@@ -118,10 +118,30 @@ def filter_feed(src: Path, dst: Path, day: dt.date) -> dict[str, int]:
             stops.add(row[ix["stop_id"]])
             return True
 
+        kept_stops: set[str] = set()
+
         def keep_stop(row: Row, ix: Header) -> bool:
-            # Stations stay whole, so a kept platform never loses its parent.
-            is_station = "location_type" in ix and row[ix["location_type"]] == "1"
-            return is_station or row[ix["stop_id"]] in stops
+            # Stations, entrances and generic nodes (location_type 1-3) stay
+            # whole, so a kept platform never loses its parent and a pathway
+            # never loses an end. A boarding area (4) goes with its platform.
+            location_type = row[ix["location_type"]] if "location_type" in ix else ""
+            if location_type in ("1", "2", "3"):
+                keep = True
+            elif location_type == "4":
+                keep = "parent_station" in ix and row[ix["parent_station"]] in stops
+            else:
+                keep = row[ix["stop_id"]] in stops
+            if keep:
+                kept_stops.add(row[ix["stop_id"]])
+            return keep
+
+        def refs_kept(refs: dict[str, set[str]]) -> Keep:
+            # A row stays when every id it names is kept. An absent column or
+            # an empty value names nothing.
+            def keep(row: Row, ix: Header) -> bool:
+                return all(col not in ix or not row[ix[col]] or row[ix[col]] in ids for col, ids in refs.items())
+
+            return keep
 
         # Order matters: each step reads the ids the one before it collected.
         filters: list[tuple[str, Keep]] = [
@@ -131,7 +151,22 @@ def filter_feed(src: Path, dst: Path, day: dt.date) -> dict[str, int]:
             ("shapes.txt", lambda row, ix: row[ix["shape_id"]] in shapes),
             ("calendar.txt", lambda row, ix: row[ix["service_id"]] in services),
             ("calendar_dates.txt", lambda row, ix: row[ix["service_id"]] in services),
+            ("frequencies.txt", lambda row, ix: row[ix["trip_id"]] in trips),
             ("stops.txt", keep_stop),
+            (
+                "transfers.txt",
+                refs_kept(
+                    {
+                        "from_stop_id": kept_stops,
+                        "to_stop_id": kept_stops,
+                        "from_route_id": routes,
+                        "to_route_id": routes,
+                        "from_trip_id": trips,
+                        "to_trip_id": trips,
+                    }
+                ),
+            ),
+            ("pathways.txt", refs_kept({"from_stop_id": kept_stops, "to_stop_id": kept_stops})),
         ]
         for name, keep in filters:
             if name in names:

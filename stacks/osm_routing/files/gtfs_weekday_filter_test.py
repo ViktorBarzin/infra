@@ -60,13 +60,33 @@ FEED: dict[str, str] = {
         "P1,Bank platform,51.51,-0.09,0,S1\n"
         "P2,Westminster platform,51.50,-0.12,0,\n"
         "P3,Night bus stop,51.52,-0.10,0,\n"
+        "E1,Bank entrance,51.51,-0.09,2,S1\n"
+        "B1,Bank boarding area,51.51,-0.09,4,P1\n"
+        "B3,Night bus boarding area,51.52,-0.10,4,P3\n"
+    ),
+    "pathways.txt": (
+        "pathway_id,from_stop_id,to_stop_id,pathway_mode,is_bidirectional\n"
+        "W1,E1,P1,1,1\n"
+        "W2,P1,B1,1,1\n"
+        "W3,P3,B3,1,1\n"
     ),
     "shapes.txt": (
         "shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\n"
         "SH1,51.51,-0.09,1\n"
         "SH2,51.52,-0.10,1\n"
     ),
-    "transfers.txt": "from_stop_id,to_stop_id,transfer_type\nP1,P2,2\n",
+    "transfers.txt": (
+        "from_stop_id,to_stop_id,from_trip_id,to_trip_id,transfer_type\n"
+        "P1,P2,,,2\n"
+        "P1,P3,,,2\n"
+        "P2,P2,T1,T5,1\n"
+        "P2,P2,T1,T3,1\n"
+    ),
+    "frequencies.txt": (
+        "trip_id,start_time,end_time,headway_secs\n"
+        "T1,07:00:00,10:00:00,300\n"
+        "T2,07:00:00,10:00:00,600\n"
+    ),
 }
 
 
@@ -122,14 +142,25 @@ class FilterFeedTest(unittest.TestCase):
         self.assertEqual(column(self.dst, "shapes.txt", "shape_id"), ["SH1"])
         self.assertEqual(column(self.dst, "calendar.txt", "service_id"), ["weekday"])
         self.assertEqual(column(self.dst, "calendar_dates.txt", "service_id"), ["extra"])
-        # Stations stay so platforms keep their parent.
-        self.assertEqual(column(self.dst, "stops.txt", "stop_id"), ["S1", "P1", "P2"])
+        # Stations and their entrances stay whole, so platforms keep their
+        # parent and pathways keep their ends. A boarding area goes with its
+        # platform.
+        self.assertEqual(column(self.dst, "stops.txt", "stop_id"), ["S1", "P1", "P2", "E1", "B1"])
+
+    def test_drops_transfers_frequencies_and_pathways_to_dropped_rows(self) -> None:
+        write_feed(self.src, FEED)
+        f.filter_feed(self.src, self.dst, TUESDAY)
+        # P3 and T3 are gone, so are the transfers that name them.
+        self.assertEqual(column(self.dst, "transfers.txt", "to_stop_id"), ["P2", "P2"])
+        self.assertEqual(column(self.dst, "transfers.txt", "to_trip_id"), ["", "T5"])
+        self.assertEqual(column(self.dst, "frequencies.txt", "trip_id"), ["T1"])
+        self.assertEqual(column(self.dst, "pathways.txt", "pathway_id"), ["W1", "W2"])
 
     def test_copies_other_files_unchanged(self) -> None:
         write_feed(self.src, FEED)
         f.filter_feed(self.src, self.dst, TUESDAY)
         with zipfile.ZipFile(self.dst) as z:
-            for name in ("agency.txt", "feed_info.txt", "transfers.txt"):
+            for name in ("agency.txt", "feed_info.txt"):
                 self.assertEqual(z.read(name).decode("utf-8"), FEED[name])
 
     def test_returns_the_counts(self) -> None:
