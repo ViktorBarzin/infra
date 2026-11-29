@@ -8638,7 +8638,7 @@ serverFiles:
       - name: Wrongmove
         # The old Python Wrongmove app's scheduled Rightmove scrapes
         # (immovika/realestate-crawler). celery-beat runs london-rent-daily at
-        # 03:00 UTC and london-buy-weekly on Sundays at 04:00 UTC. Each api pod
+        # 03:00 UTC and london-buy-daily at 15:00 UTC. Each api pod
         # exports the newest last_seen per listing type (api/metrics.py); the
         # scrape stalled on 27 Nov 2026 and nothing paged. A fresh pod exports
         # no series until its first background read, so the stale rules take
@@ -8661,18 +8661,16 @@ serverFiles:
               summary: "Wrongmove has not scraped rent listings for over 30 hours"
               description: "No rent listing's last_seen is newer than 30 hours, so the daily london-rent-daily scrape (03:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-rent-daily at 3:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
           - alert: WrongmoveBuyScrapeStale
-            # Weekly run, so a normal gap is 7 days; 8 d 6 h leaves a day and
-            # a quarter. Lower it to 30 h when the buy scrape goes daily
-            # (bead wm-ingest-python-widen).
+            # Daily run, same reasoning as the rent rule.
             expr: |
-              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"}) > (8 * 24 + 6) * 3600
+              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"}) > 30 * 3600
             for: 15m
             labels:
               severity: warning
               subsystem: wrongmove
             annotations:
-              summary: "Wrongmove has not scraped buy listings for over 8 days"
-              description: "No buy listing's last_seen is newer than 8 days 6 hours, so the weekly london-buy-weekly scrape (Sundays 04:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-buy-weekly at 4:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
+              summary: "Wrongmove has not scraped buy listings for over 30 hours"
+              description: "No buy listing's last_seen is newer than 30 hours, so the daily london-buy-daily scrape (15:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-buy-daily at 15:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
           - alert: WrongmoveScrapeFreshnessMissing
             # Without the series the two rules above cannot fire. An hour
             # covers a rollout, where new pods export nothing until their

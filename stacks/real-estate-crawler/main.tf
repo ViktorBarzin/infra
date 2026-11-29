@@ -204,8 +204,14 @@ resource "kubernetes_manifest" "dockerhub_pull_secret" {
 locals {
   # Periodic scrape schedules consumed by celery-beat via SCRAPE_SCHEDULES env var.
   # Schema: config/schedule_config.py:ScheduleConfig. Cron fields are UTC.
-  # Daily RENT London 1-2 bed £1900-4000 at 03:00 UTC (~04:00 BST).
-  # Weekly BUY London 1-2 bed £400k-1.2M at Sun 04:00 UTC.
+  # Daily RENT London studio-3 bed £1,200-6,000 at 03:00 UTC.
+  # Daily BUY London studio-3 bed £250k-2M at 15:00 UTC.
+  # Until the cutover, MySQL is the only Rightmove source, so these ranges
+  # match the new app's (realestate-crawler docs/plans/2026-11-29-market-launch.md).
+  # min_bedrooms 0 is a studio: the query splitter makes one subquery per
+  # bedroom count, 0 included. BUY runs 12 h after RENT because both take one
+  # scrape lock: on 29 Nov 2026 the 03:00 rent run still held it at 04:00 and
+  # the buy run was skipped.
   scrape_schedules = jsonencode([
     {
       name           = "london-rent-daily"
@@ -213,22 +219,22 @@ locals {
       minute         = "0"
       hour           = "3"
       day_of_week    = "*"
-      min_bedrooms   = 1
-      max_bedrooms   = 2
-      min_price      = 1900
-      max_price      = 4000
+      min_bedrooms   = 0
+      max_bedrooms   = 3
+      min_price      = 1200
+      max_price      = 6000
       district_names = ["London"]
     },
     {
-      name           = "london-buy-weekly"
+      name           = "london-buy-daily"
       listing_type   = "BUY"
       minute         = "0"
-      hour           = "4"
-      day_of_week    = "0"
-      min_bedrooms   = 1
-      max_bedrooms   = 2
-      min_price      = 400000
-      max_price      = 1200000
+      hour           = "15"
+      day_of_week    = "*"
+      min_bedrooms   = 0
+      max_bedrooms   = 3
+      min_price      = 250000
+      max_price      = 2000000
       district_names = ["London"]
     },
   ])
