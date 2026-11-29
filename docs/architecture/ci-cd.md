@@ -578,7 +578,10 @@ the homelab's at run time:
 - `gha-runner` runs on `woodpecker-agent-builder` (`stacks/woodpecker/builder.tf`,
   one slot, label `builder=true`) and registers one-shot self-hosted runners
   (image `ghcr.io/viktorbarzin/gha-runner`, source `images/gha-runner/`) next to
-  a Docker-in-Docker service until no `homelab` job of the repo waits.
+  a Docker-in-Docker service until no `homelab` job of the repo waits. It
+  starts no job after 25 minutes: Woodpecker kills the pipeline at repo 1's
+  60-minute timeout, and a build job may take 30. A job still waiting then
+  goes to the gha-runner pipeline that ci-route queued for it.
 - the DinD service is `privileged`, which Woodpecker's linter allows only in a
   repo trusted for `security`. The linter checks every file in `.woodpecker/`
   on every pipeline, not only the workflows whose `when` matches, so **both**
