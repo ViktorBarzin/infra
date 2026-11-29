@@ -33,6 +33,8 @@ import time
 import urllib.error
 import urllib.request
 
+# A bare repo name means ViktorBarzin/<name>; "owner/name" names a repo of
+# another owner, such as immovika/realestate-crawler.
 OWNER = "ViktorBarzin"
 # 2,000 included minutes, less a margin for the billing figure's lag behind
 # finished jobs (under 45 minutes measured on 2026-11-26).
@@ -69,6 +71,11 @@ class GitHub:
 
     def post(self, path, body):
         return self._call("POST", path, body)
+
+
+def repo_path(repo):
+    """The API path of a repo given as a bare name or as owner/name."""
+    return f"/repos/{repo}" if "/" in repo else f"/repos/{OWNER}/{repo}"
 
 
 def weighted(item):
@@ -111,7 +118,7 @@ def refused(jobs, annotations_for):
 
 def dispatch(gh, repo, workflow, ref, runner):
     gh.post(
-        f"/repos/{OWNER}/{repo}/actions/workflows/{workflow}/dispatches",
+        f"{repo_path(repo)}/actions/workflows/{workflow}/dispatches",
         {"ref": ref, "inputs": {"runner": runner}},
     )
 
@@ -121,12 +128,12 @@ def watch_for_refusal(gh, repo, workflow, since):
     deadline = time.time() + WATCH_SECONDS
     while time.time() < deadline:
         time.sleep(10)
-        runs = gh.get(f"/repos/{OWNER}/{repo}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=5")
+        runs = gh.get(f"{repo_path(repo)}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=5")
         fresh = [r for r in runs["workflow_runs"] if r["created_at"] >= since]
         if not fresh:
             continue
-        jobs = gh.get(f"/repos/{OWNER}/{repo}/actions/runs/{fresh[0]['id']}/jobs")["jobs"]
-        if refused(jobs, lambda job_id: gh.get(f"/repos/{OWNER}/{repo}/check-runs/{job_id}/annotations")):
+        jobs = gh.get(f"{repo_path(repo)}/actions/runs/{fresh[0]['id']}/jobs")["jobs"]
+        if refused(jobs, lambda job_id: gh.get(f"{repo_path(repo)}/check-runs/{job_id}/annotations")):
             return True
         if any(j.get("runner_name") or j.get("steps") for j in jobs):
             return False
@@ -178,7 +185,7 @@ def route(gh, repo, workflow, ref, minutes_used, watch, start_runner, force=None
     """Dispatch the workflow and return where it runs: 'hosted' or 'homelab'."""
     target = force
     if target is None:
-        if not gh.get(f"/repos/{OWNER}/{repo}")["private"]:
+        if not gh.get(repo_path(repo))["private"]:
             target = "hosted"
         else:
             used = minutes_used()
@@ -226,7 +233,7 @@ def main(argv=None):
         return private_minutes(gh, now.year, now.month)
 
     if a.check:
-        private = gh.get(f"/repos/{OWNER}/{a.repo}")["private"]
+        private = gh.get(repo_path(a.repo))["private"]
         used = minutes_used() if private else 0
         where = "homelab" if a.force == "homelab" or (private and used >= GATE_MINUTES) else "hosted"
         print(f"ci-route --check: {a.repo} private={private} minutes={used:.0f} -> {where}")

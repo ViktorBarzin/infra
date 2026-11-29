@@ -603,6 +603,16 @@ The infra pipelines use `github_ci_token` in Vault `secret/ci/global`, a copy
 of `secret/viktor` `github_pat`. Viktor chose to reuse it on 2026-11-26. It
 has every scope, so only infra's own pipelines read it. A migrated repo gets
 only `woodpecker_api_token`. Rotate both Vault copies together.
+
+`ci-route --repo` and gha-runner's `RUNNER_REPO` take a bare name, which means
+`ViktorBarzin/<name>`, or `owner/name` for a repo of another owner. Wrongmove
+(`immovika/realestate-crawler`, Woodpecker repo 7) passes `--repo
+immovika/realestate-crawler --force-homelab`, so its `web/` builds run on the
+homelab runners and spend no minutes of the immovika org. The minutes gate
+counts only ViktorBarzin's private repos, so a private repo of another owner
+should force a target. `github_ci_token` has admin on that repo (checked
+2026-11-29), which dispatching and JIT runners need.
+
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
 with it: app-kit's template (and so viktor/app-template) has no push trigger and
 ships `.woodpecker/build.yml`, and `scripts/offinfra-onboard` runs the codemod and

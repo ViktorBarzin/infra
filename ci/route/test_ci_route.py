@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s ci/route
 import json
 import pathlib
 import unittest
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import ci_route
@@ -26,6 +27,7 @@ class FakeGitHub:
         self.jobs = jobs or {}
         self.annotations = annotations or {}
         self.dispatched = []
+        self.dispatch_paths = []
 
     def get(self, path):
         if path.startswith("/users/ViktorBarzin/settings/billing/usage"):
@@ -34,19 +36,21 @@ class FakeGitHub:
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             names = sorted(self.private)
             return [{"name": n, "private": True} for n in names] if page == 1 else []
-        if path.startswith("/repos/ViktorBarzin/") and path.count("/") == 3:
-            name = path.split("/")[3]
-            return {"name": name, "private": name in self.private}
+        if path.startswith("/repos/") and path.count("/") == 3:
+            owner, name = path.split("/")[2:4]
+            full = name if owner == "ViktorBarzin" else f"{owner}/{name}"
+            return {"name": name, "private": full in self.private}
         if "/actions/workflows/" in path and path.endswith("/runs?event=workflow_dispatch&per_page=5"):
             return {"workflow_runs": self.runs}
         if "/actions/runs/" in path and path.endswith("/jobs"):
-            return self.jobs[int(path.split("/")[5])]
+            return self.jobs[int(path.split("/")[-2])]
         if "/check-runs/" in path and path.endswith("/annotations"):
-            return self.annotations.get(int(path.split("/")[5]), [])
+            return self.annotations.get(int(path.split("/")[-2]), [])
         raise AssertionError(f"unexpected GET {path}")
 
     def post(self, path, body):
         if path.endswith("/dispatches"):
+            self.dispatch_paths.append(path)
             self.dispatched.append((path.split("/")[6], body["ref"], body["inputs"]["runner"]))
             return None
         raise AssertionError(f"unexpected POST {path}")
@@ -130,6 +134,49 @@ class Route(unittest.TestCase):
         gh = FakeGitHub(private={"wealth"})
         self.assertEqual(self.route(gh, "wealth", force="homelab"), "homelab")
         self.assertEqual(self.started, ["wealth"])
+
+
+    def test_a_bare_name_is_a_repo_under_viktorbarzin(self):
+        gh = FakeGitHub(private={"wealth"})
+        self.route(gh, "wealth", force="homelab")
+        self.assertEqual(gh.dispatch_paths, ["/repos/ViktorBarzin/wealth/actions/workflows/build.yml/dispatches"])
+
+    def test_an_owner_and_name_repo_is_dispatched_under_that_owner(self):
+        gh = FakeGitHub(private=set())
+        repo = "immovika/realestate-crawler"
+        self.assertEqual(self.route(gh, repo, force="homelab"), "homelab")
+        self.assertEqual(
+            gh.dispatch_paths, ["/repos/immovika/realestate-crawler/actions/workflows/build.yml/dispatches"]
+        )
+        self.assertEqual(self.started, [repo])
+
+    def test_a_public_repo_of_another_owner_goes_to_github(self):
+        gh = FakeGitHub(private=set())
+        self.assertEqual(self.route(gh, "immovika/realestate-crawler", minutes=5000), "hosted")
+        self.assertEqual(
+            gh.dispatch_paths, ["/repos/immovika/realestate-crawler/actions/workflows/build.yml/dispatches"]
+        )
+
+    def test_a_private_repo_of_another_owner_is_looked_up_under_that_owner(self):
+        gh = FakeGitHub(private={"immovika/realestate-crawler"})
+        self.assertEqual(
+            self.route(gh, "immovika/realestate-crawler", minutes=ci_route.GATE_MINUTES), "homelab"
+        )
+
+
+class WatchForRefusal(unittest.TestCase):
+    def test_watches_the_run_under_the_repo_owner(self):
+        jobs = load("jobs-ok.json")
+        run = {"id": 42, "created_at": "2026-11-29T10:00:01Z"}
+        gh = FakeGitHub(private=set(), runs=[run], jobs={42: jobs})
+        seen = []
+        get = gh.get
+        gh.get = lambda path: (seen.append(path), get(path))[1]
+        with mock.patch.object(ci_route.time, "sleep"):
+            refused = ci_route.watch_for_refusal(gh, "immovika/realestate-crawler", "build.yml", "2026-11-29T10:00:00Z")
+        self.assertFalse(refused)
+        self.assertTrue(seen)
+        self.assertTrue(all(p.startswith("/repos/immovika/realestate-crawler/") for p in seen), seen)
 
 
 class Request(unittest.TestCase):

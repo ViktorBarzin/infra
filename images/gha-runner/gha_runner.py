@@ -8,7 +8,8 @@ with the label homelab, which takes one job and exits. A workflow with
 several jobs queues the next one when the last ends, so the loop goes on
 until no homelab job of the repo has waited for IDLE_SECONDS.
 
-Env: RUNNER_REPO (repo name under ViktorBarzin), GITHUB_RUNNER_TOKEN
+Env: RUNNER_REPO (a bare name under ViktorBarzin, or owner/name such as
+immovika/realestate-crawler), GITHUB_RUNNER_TOKEN
 (fine-grained: Administration read and write, Actions read).
 Exit 1 on a GitHub API error, so the pipeline fails and Slack hears of it.
 A failed job is the workflow's own business: its notify step reports it.
@@ -47,6 +48,11 @@ def api(method, path, token, body=None):
     return json.loads(raw) if raw else None
 
 
+def repo_path(repo):
+    """The API path of a repo given as a bare name or as owner/name."""
+    return f"/repos/{repo}" if "/" in repo else f"/repos/{OWNER}/{repo}"
+
+
 def waiting_jobs(runs_jobs):
     """Queued jobs that ask for the homelab runner, from {run_id: [jobs]}."""
     return [
@@ -57,16 +63,16 @@ def waiting_jobs(runs_jobs):
 def fetch_runs_jobs(repo, token):
     out = {}
     for status in ("queued", "in_progress"):
-        runs = api("GET", f"/repos/{OWNER}/{repo}/actions/runs?status={status}&per_page=20", token)
+        runs = api("GET", f"{repo_path(repo)}/actions/runs?status={status}&per_page=20", token)
         for run in runs["workflow_runs"]:
-            out[run["id"]] = api("GET", f"/repos/{OWNER}/{repo}/actions/runs/{run['id']}/jobs", token)["jobs"]
+            out[run["id"]] = api("GET", f"{repo_path(repo)}/actions/runs/{run['id']}/jobs", token)["jobs"]
     return out
 
 
 def run_one_job(repo, token):
     jit = api(
         "POST",
-        f"/repos/{OWNER}/{repo}/actions/runners/generate-jitconfig",
+        f"{repo_path(repo)}/actions/runners/generate-jitconfig",
         token,
         {"name": f"homelab-{uuid.uuid4().hex[:8]}", "runner_group_id": 1, "labels": [LABEL], "work_folder": "_work"},
     )
