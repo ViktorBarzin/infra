@@ -232,6 +232,17 @@ locals {
       district_names = ["London"]
     },
   ])
+
+  # The images running live when the cutover to the TypeScript app was
+  # prepared. CI still sets the running tag (image stays in ignore_changes),
+  # so these do not change a live Deployment. They matter after a revert of
+  # the cutover commit: the recreated Deployments start these exact builds,
+  # not whatever :latest is on DockerHub by then.
+  # Re-pin to the live tags just before the cutover commit:
+  #   kubectl -n realestate-crawler get deploy -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].image}{"\n"}{end}'
+  # Runbook: realestate-crawler docs/runbooks/cutover.md, "Revert".
+  pinned_api_image = "viktorbarzin/realestatecrawler:aac074ba"
+  pinned_ui_image  = "viktorbarzin/immoweb:a22ff4cf"
 }
 
 
@@ -299,7 +310,7 @@ resource "kubernetes_deployment" "realestate-crawler-ui" {
         }
         container {
           name  = "realestate-crawler-ui"
-          image = "viktorbarzin/immoweb:latest"
+          image = local.pinned_ui_image
           port {
             name           = "http"
             container_port = 8080
@@ -395,7 +406,7 @@ resource "kubernetes_deployment" "realestate-crawler-api" {
         }
         container {
           name  = "realestate-crawler-api"
-          image = "viktorbarzin/realestatecrawler:latest"
+          image = local.pinned_api_image
           env {
             name  = "ENV"
             value = "prod"
@@ -735,7 +746,7 @@ resource "kubernetes_deployment" "realestate-crawler-celery" {
         }
         container {
           name    = "celery-worker"
-          image   = "viktorbarzin/realestatecrawler:latest"
+          image   = local.pinned_api_image
           command = ["python", "-m", "celery", "-A", "celery_app", "worker", "--loglevel=info", "--pool=threads"]
           # 512Mi OOMed during full London RENT 1-2 bed scrape (~76k existing IDs
           # + 10k fetched into memory at concurrency=8 threads). Bumped to 1Gi.
@@ -898,8 +909,8 @@ resource "kubernetes_deployment" "realestate-crawler-celery-beat" {
           name = "dockerhub-pull-secret"
         }
         container {
-          name    = "celery-beat"
-          image   = "viktorbarzin/realestatecrawler:latest"
+          name  = "celery-beat"
+          image = local.pinned_api_image
           # In-memory scheduler. The schedules come from SCRAPE_SCHEDULES, so
           # the default PersistentScheduler's shelf at /app/celerybeat-schedule
           # holds nothing we need. It raised "invalid operation on closed
