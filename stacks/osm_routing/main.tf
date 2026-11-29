@@ -668,10 +668,10 @@ resource "kubernetes_cron_job_v1" "osrm_refresh" {
 # The full feed (19M stop times) does not build in 5 GiB of heap, and the
 # tier-defaults LimitRange caps a container at 4Gi. files/gtfs_weekday_filter.py
 # keeps the trips whose service runs on the coming Tuesday (4.4M stop times),
-# which builds in 3.62 GiB peak RSS with -Xmx3g. The graph answers for every day
-# those services run, so ordinary weekdays until the timetables change. Weekend
-# only trips are left out. A Tuesday in a holiday week gives that week's reduced
-# service until the next run.
+# which builds in 3.29 GiB peak RSS with -Xmx2800m. The graph answers for every
+# day those services run, so ordinary weekdays until the timetables change.
+# Weekend only trips are left out. A Tuesday in a holiday week gives that week's
+# reduced service until the next run.
 #
 # Weekly because timetables change and transitServiceEnd (P4W) stops a graph
 # answering four weeks after its build: if this job fails four weeks running,
@@ -921,7 +921,7 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
               args    = [local.otp_build_script]
               env {
                 name  = "JAVA_TOOL_OPTIONS"
-                value = "-Xmx3g"
+                value = "-Xmx2800m"
               }
               volume_mount {
                 name       = "otp-data"
@@ -932,9 +932,12 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
                 name       = "otp-data"
                 mount_path = "/data"
               }
-              # Peak RSS 3.62 GiB with -Xmx3g on the devvm (5m56s). 4Gi is the
-              # per-container ceiling from the tier-defaults LimitRange. No cpu
-              # limit: strip-cpu-limits removes it cluster-wide anyway.
+              # Measured on the devvm under a 4g docker cap: -Xmx3g peaked at
+              # 3.62 GiB RSS, 380 MiB under the limit. -Xmx2800m peaks at 3.29
+              # GiB with the live heap at most 2.1 GiB after GC (one full GC,
+              # 6m33s), so heap and container each keep about 700 MiB spare.
+              # 4Gi is the per-container ceiling from the tier-defaults
+              # LimitRange. No cpu limit: strip-cpu-limits removes it anyway.
               resources {
                 requests = {
                   cpu    = "1"
