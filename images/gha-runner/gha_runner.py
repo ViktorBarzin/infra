@@ -71,9 +71,16 @@ def waiting_jobs(runs_jobs):
     ]
 
 
+# Run statuses whose jobs may be queued for a runner. GitHub reports a run
+# whose only job waits for the homelab runner as pending, not queued: on
+# 2026-11-29 two wrongmove runs sat 20 minutes under status=pending while
+# status=queued and status=in_progress listed nothing.
+RUN_STATUSES = ("requested", "queued", "pending", "in_progress")
+
+
 def fetch_runs_jobs(repo, token):
     out = {}
-    for status in ("queued", "in_progress"):
+    for status in RUN_STATUSES:
         runs = api("GET", f"{repo_path(repo)}/actions/runs?status={status}&per_page=20", token)
         for run in runs["workflow_runs"]:
             out[run["id"]] = api("GET", f"{repo_path(repo)}/actions/runs/{run['id']}/jobs", token)["jobs"]

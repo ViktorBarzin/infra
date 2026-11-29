@@ -59,6 +59,34 @@ class RepoOwner(unittest.TestCase):
         self.assertTrue(all(p.startswith("/repos/immovika/realestate-crawler/") for p in paths), paths)
 
 
+class RunStatus(unittest.TestCase):
+    """GitHub lists a run whose homelab job waits for a runner under
+    status=pending, not queued: wrongmove's Build web and Build OpenRent
+    image runs sat 20 minutes that way on 2026-11-29 while every gha-runner
+    pass saw nothing and exited idle."""
+
+    def jobs_seen(self, run_status):
+        def fake(method, path, token, body=None):
+            if "/actions/runs?" in path:
+                return {"workflow_runs": [{"id": 8}] if f"status={run_status}&" in path else []}
+            if path.endswith("/runs/8/jobs"):
+                return {"jobs": [{"id": 80, "status": "queued", "labels": ["homelab"]}]}
+            raise AssertionError(f"unexpected {method} {path}")
+
+        with mock.patch.object(gha_runner, "api", fake):
+            runs_jobs = gha_runner.fetch_runs_jobs("immovika/realestate-crawler", "t")
+        return [j["id"] for j in gha_runner.waiting_jobs(runs_jobs)]
+
+    def test_a_queued_job_of_a_pending_run_waits(self):
+        self.assertEqual(self.jobs_seen("pending"), [80])
+
+    def test_a_queued_job_of_a_requested_run_waits(self):
+        self.assertEqual(self.jobs_seen("requested"), [80])
+
+    def test_a_queued_job_of_a_queued_run_still_waits(self):
+        self.assertEqual(self.jobs_seen("queued"), [80])
+
+
 class Clock:
     """A fake time.time and time.sleep, for main()'s timing."""
 
