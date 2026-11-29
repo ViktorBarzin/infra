@@ -1,0 +1,87 @@
+# promtool unit tests for the Wrongmove alert group (stacks/monitoring
+# prometheus_chart_values.tpl, "- name: Wrongmove"). tests/wrongmove-freshness.test.sh
+# cuts the group out into wrongmove.rules.yml and runs these with promtool.
+# The gauge is Unix seconds of the newest last_seen, one series per api pod;
+# promtool starts time() at 0.
+rule_files:
+  - wrongmove.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # Rent stops at t=0 on pod-a and at 2h on pod-b. The newest pod decides:
+  # nothing at 31h, firing once 30h + 15m have passed since 2h.
+  - interval: 1m
+    input_series:
+      - series: 'wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", instance="pod-a", listing_type="RENT"}'
+        values: '0x2000'
+      - series: 'wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", instance="pod-b", listing_type="RENT"}'
+        values: '7200x2000'
+      - series: 'wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", instance="pod-a", listing_type="BUY"}'
+        values: '0x2000'
+    alert_rule_test:
+      - eval_time: 31h
+        alertname: WrongmoveRentScrapeStale
+        exp_alerts: []
+      - eval_time: 32h20m
+        alertname: WrongmoveRentScrapeStale
+        exp_alerts:
+          - exp_labels: {listing_type: RENT, severity: warning, subsystem: wrongmove}
+            exp_annotations:
+              summary: "Wrongmove has not scraped rent listings for over 30 hours"
+              description: "No rent listing's last_seen is newer than 30 hours, so the daily london-rent-daily scrape (03:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-rent-daily at 3:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
+      - eval_time: 32h20m
+        alertname: WrongmoveBuyScrapeStale
+        exp_alerts: []
+      - eval_time: 32h20m
+        alertname: WrongmoveScrapeFreshnessMissing
+        exp_alerts: []
+  # Buy on its weekly schedule: a 7-day gap is normal, 8d 6h + 15m fires.
+  # Rent keeps scraping, so only the buy rule fires.
+  # Samples every 4m: wider than the 5m lookback, the series would vanish
+  # between samples and reset the for.
+  - interval: 4m
+    input_series:
+      - series: 'wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", instance="pod-a", listing_type="BUY"}'
+        values: '0x3100'
+      - series: 'wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", instance="pod-a", listing_type="RENT"}'
+        values: '0+240x3100'
+    alert_rule_test:
+      - eval_time: 7d
+        alertname: WrongmoveBuyScrapeStale
+        exp_alerts: []
+      - eval_time: 198h
+        alertname: WrongmoveBuyScrapeStale
+        exp_alerts: []
+      - eval_time: 198h20m
+        alertname: WrongmoveBuyScrapeStale
+        exp_alerts:
+          - exp_labels: {listing_type: BUY, severity: warning, subsystem: wrongmove}
+            exp_annotations:
+              summary: "Wrongmove has not scraped buy listings for over 8 days"
+              description: "No buy listing's last_seen is newer than 8 days 6 hours, so the weekly london-buy-weekly scrape (Sundays 04:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-buy-weekly at 4:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
+      - eval_time: 198h20m
+        alertname: WrongmoveRentScrapeStale
+        exp_alerts: []
+  # A rollout: both series vanish for 20 minutes and come back, no alert.
+  # Then buy vanishes for good at 2h and fires an hour later.
+  - interval: 1m
+    input_series:
+      - series: 'wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", instance="pod-a", listing_type="RENT"}'
+        values: '0x30 _x20 0x200'
+      - series: 'wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", instance="pod-a", listing_type="BUY"}'
+        values: '0x30 _x20 0x69'
+    alert_rule_test:
+      - eval_time: 1h50m
+        alertname: WrongmoveScrapeFreshnessMissing
+        exp_alerts: []
+      - eval_time: 2h50m
+        alertname: WrongmoveScrapeFreshnessMissing
+        exp_alerts: []
+      - eval_time: 3h15m
+        alertname: WrongmoveScrapeFreshnessMissing
+        exp_alerts:
+          - exp_labels: {job: realestate-crawler-api, listing_type: BUY, severity: warning, subsystem: wrongmove}
+            exp_annotations:
+              summary: "Wrongmove exports no BUY scrape freshness"
+              description: "No realestate-crawler-api pod has exported wrongmove_listing_newest_last_seen_timestamp_seconds for BUY for an hour, so WrongmoveRentScrapeStale and WrongmoveBuyScrapeStale cannot fire. Either the api is down or not scraped (up{job=\"realestate-crawler-api\"}), or its database read fails: homelab logs query '{namespace=\"realestate-crawler\", container=\"realestate-crawler-api\"} |= \"newest last_seen\"'."
