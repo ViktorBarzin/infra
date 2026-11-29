@@ -72,7 +72,7 @@ func leaveStartingDir() error {
 	return nil
 }
 
-const deployReleaseHelp = `homelab deploy <app> [--server] [--tv] [--sha SHA] [--check]
+const deployReleaseHelp = `homelab deploy <app> [--server] [--tv] [--sha SHA] [--local] [--check]
 
 Build an app's landed master on this box and put it live, the way its GitHub
 Actions workflows would. Apps: tv.
@@ -81,10 +81,17 @@ Actions workflows would. Apps: tv.
   --server   only the server image (ghcr :<sha8>, then the Woodpecker deploy)
   --tv       only the TV app (ghcr tv-android:<versionCode>, then publish-tv)
   --sha SHA  a commit on master other than its tip
+  --local    build the TV app on this box even when GitHub could build it
 
 Without --server or --tv each half runs only when a path it is built from
 changed since what is live (the workflows' own path filters). Whatever is
-already live, or already built on ghcr, is skipped. A TV versionCode that is
+already live, or already built on ghcr, is skipped.
+
+The TV app builds on GitHub's runners first: the command asks the infra
+router ci-route to start the app's workflow there, and waits for it to
+publish. When GitHub does not take the job (the month's private minutes are
+at the router's gate, or GitHub refuses it), or with --sha or --local, it
+builds here. A TV versionCode that is
 not above the one televisions are offered is refused. One release runs at a
 time on the devvm (` + defaultReleaseLock + `).
 
@@ -457,6 +464,10 @@ func (r *releaseRun) plan() error {
 		r.tv = decideTV(f)
 	}
 	r.say("TV app %s:%d: %s (%s)", r.spec.TVRepo, r.version.Code, r.tv.Action, r.tv.Reason)
+	if r.tv.Action == actionBuild {
+		place, why := tvBuildPlace(r.opts, r.target, r.masterTip)
+		r.say("TV app builds on %s (%s)", place, why)
+	}
 
 	if r.server.Action == actionRefuse || r.tv.Action == actionRefuse {
 		return fmt.Errorf("refused; nothing was built or pushed")
@@ -647,6 +658,9 @@ func (r *releaseRun) releaseTV() error {
 	tag := strconv.Itoa(code)
 	var expect string
 	if r.tv.Action == actionBuild {
+		if place, _ := tvBuildPlace(r.opts, r.target, r.masterTip); place == buildOnGitHub && r.routeTVToGitHub() {
+			return r.awaitGitHubTV(code)
+		}
 		sum, err := r.buildTV()
 		if err != nil {
 			return err

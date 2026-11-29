@@ -616,6 +616,16 @@ counts only ViktorBarzin's private repos, so a private repo of another owner
 should force a target. `github_ci_token` has admin on that repo (checked
 2026-11-29), which dispatching and JIT runners need.
 
+A workflow that can build only on GitHub's runners is routed
+`--hosted-only` (`ROUTE_FORCE=hosted-only`): ci-route dispatches it to GitHub
+under the gate, and when the minutes are at the gate or GitHub refuses the
+job it dispatches nothing, exits 3, and the pipeline posts no Slack alert.
+Its caller then builds it another way. tv's `android.yml` is the one user
+(since 2026-11-29): the homelab runner has no Android SDK and its job
+container has 4 GiB, so `homelab deploy tv --tv` asks for it this way and
+builds on the devvm when ci-route says no (tv ADR
+2026-11-29-tv-builds-on-github-first).
+
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
 with it: app-kit's template (and so viktor/app-template) has no push trigger and
 ships `.woodpecker/build.yml`, and `scripts/offinfra-onboard` runs the codemod and

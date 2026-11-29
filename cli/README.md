@@ -499,7 +499,7 @@ Design: `docs/plans/2026-10-08-homelab-map-verb-design.md`, ADR-0028.
 
 ### v0.32 verb — releasing tv by hand
 
-`homelab deploy tv [--check] [--server] [--tv] [--sha SHA]` builds a
+`homelab deploy tv [--check] [--server] [--tv] [--sha SHA] [--local]` builds a
 landed tv commit on the devvm and puts it live the way
 `.github/workflows/build.yml` and `android.yml` would, for when GitHub Actions
 cannot build (infra#152) and so emo can release without Viktor (infra#153).
@@ -526,7 +526,14 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   published from a worktree branch before `homelab work land` merged it has
   a count no first-parent commit has, and two commits can share a count, so
   an app change since any of them counts. When none has the count, the plan
-  line says so and the app is rebuilt. Built with
+  line says so and the app is rebuilt. Since v0.49 the build runs on GitHub
+  first: the command starts infra pipeline `ci-route` with
+  `ROUTE_FORCE=hosted-only` for tv's `android.yml`, and when that pipeline
+  succeeds it waits up to 45 minutes for `/api/app/latest` to offer the
+  planned code or a newer one (the workflow builds master's tip when it
+  starts), then confirms it as below against the ghcr manifest's APK digest.
+  When ci-route dispatches nothing (minutes at the gate, a billing refusal),
+  or with `--sha` (not master's tip) or `--local`, it builds on the devvm:
   `android/scripts/build-apk.sh testDebugUnitTest assembleRelease` (which
   takes the shared APK build lock), then checked for the shared signer,
   `baseline.prof`, the versionCode and a non-debuggable build, pushed with
