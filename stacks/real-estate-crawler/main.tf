@@ -495,10 +495,10 @@ resource "kubernetes_deployment" "realestate-crawler-api" {
           }
           # Audience for verifying Authentik-issued tokens (api/auth.py passes it
           # to jwt.decode). Empty until now, so every SSO login failed audience
-          # validation while passkey login kept working. The Authentik app and
-          # provider are in authentik.tf; keep this value equal to the
-          # provider's client_id there. Not a secret: the provider is a
-          # public/PKCE client and the same id ships in the frontend bundle.
+          # validation while passkey login kept working. The client_id of the
+          # old app's Authentik provider, which the cutover deletes
+          # (authentik.tf). Not a secret: the provider was a public/PKCE
+          # client and the same id ships in the frontend bundle.
           env {
             name  = "OIDC_CLIENT_ID"
             value = "5AJKRgcdgVm1OyApBzFkadDFfStW9a555zwv2MOe"
