@@ -321,8 +321,9 @@ resource "kubernetes_service" "osrm-bicycle" {
 # --- OTP (OpenTripPlanner) ---
 # Transit travel times for wrongmove. Scaled back up on 2026-11-29 (bead
 # wm-otp-infra): the market-launch plan computes transit times in bulk, which the
-# per-journey TfL API cannot do. The graph comes from the otp-refresh CronJob
-# below; design in realestate-crawler docs/adr/0008-transit-from-self-hosted-otp.md.
+# TfL API, one origin and destination per request, cannot do. The graph comes
+# from the otp-refresh CronJob below; design in realestate-crawler
+# docs/adr/0008-transit-from-self-hosted-otp.md.
 resource "kubernetes_deployment" "otp" {
   metadata {
     name      = "otp"
