@@ -693,7 +693,9 @@ locals {
   otp_image   = "opentripplanner/opentripplanner:2.10.0"
   otp_version = regex(":([0-9]+\\.[0-9]+\\.[0-9]+)(@|$)", local.otp_image)[0]
 
-  otp_filter_image  = "docker.io/library/python:3.15-alpine"
+  # Pinned by digest like the kubectl image, so a rebuilt tag cannot change
+  # what the filter does between weekly runs without a commit here.
+  otp_filter_image  = "docker.io/library/python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd"
   otp_restart_image = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
 
   otp_download_script = <<-EOT
@@ -859,6 +861,10 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
           spec {
             restart_policy       = "Never"
             service_account_name = kubernetes_service_account.otp_refresh.metadata[0].name
+            # Only the restart container talks to the API. The init containers
+            # fetch and parse data from the internet, so they get no token;
+            # restart mounts one from the sa-token volume below.
+            automount_service_account_token = false
             init_container {
               name    = "download"
               image   = local.osrm_download_image
@@ -950,6 +956,11 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
                 kubectl -n osm-routing rollout status deployment/otp --timeout=15m
               EOT
               ]
+              volume_mount {
+                name       = "sa-token"
+                mount_path = "/var/run/secrets/kubernetes.io/serviceaccount"
+                read_only  = true
+              }
               resources {
                 requests = {
                   cpu    = "10m"
@@ -970,6 +981,38 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
               name = "scripts"
               config_map {
                 name = kubernetes_config_map.otp_refresh.metadata[0].name
+              }
+            }
+            # The same three files the automatic mount provides, which is what
+            # kubectl's in-cluster config reads.
+            volume {
+              name = "sa-token"
+              projected {
+                sources {
+                  service_account_token {
+                    path               = "token"
+                    expiration_seconds = 3600
+                  }
+                }
+                sources {
+                  config_map {
+                    name = "kube-root-ca.crt"
+                    items {
+                      key  = "ca.crt"
+                      path = "ca.crt"
+                    }
+                  }
+                }
+                sources {
+                  downward_api {
+                    items {
+                      path = "namespace"
+                      field_ref {
+                        field_path = "metadata.namespace"
+                      }
+                    }
+                  }
+                }
               }
             }
           }
