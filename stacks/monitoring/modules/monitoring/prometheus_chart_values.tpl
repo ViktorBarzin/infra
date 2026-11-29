@@ -8642,7 +8642,9 @@ serverFiles:
         # exports the newest last_seen per listing type (api/metrics.py); the
         # scrape stalled on 27 Nov 2026 and nothing paged. A fresh pod exports
         # no series until its first background read, so the stale rules take
-        # the max over pods and the absent() rule waits an hour. Remove this
+        # the max over pods and the absent() rule waits an hour. Viktor is
+        # subscribed to this whole group on Slack at notify.viktorbarzin.me,
+        # so a rule added here reaches him with no other step. Remove this
         # group at the cutover to the new app (realestate-crawler
         # docs/plans/2026-11-29-market-launch.md).
         rules:

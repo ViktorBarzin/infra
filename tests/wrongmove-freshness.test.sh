@@ -7,7 +7,7 @@
 # Needs docker with the prom/prometheus image.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
-PROM_IMAGE="${WRONGMOVE_PROM_IMAGE:-prom/prometheus:v3.5.0}"
+PROM_IMAGE="${WRONGMOVE_PROM_IMAGE:-prom/prometheus:v3.16.0}"
 TPL="$HERE/stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
