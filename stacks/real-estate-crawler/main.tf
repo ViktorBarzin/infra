@@ -900,7 +900,12 @@ resource "kubernetes_deployment" "realestate-crawler-celery-beat" {
         container {
           name    = "celery-beat"
           image   = "viktorbarzin/realestatecrawler:latest"
-          command = ["python", "-m", "celery", "-A", "celery_app", "beat", "--loglevel=info"]
+          # In-memory scheduler. The schedules come from SCRAPE_SCHEDULES, so
+          # the default PersistentScheduler's shelf at /app/celerybeat-schedule
+          # holds nothing we need. It raised "invalid operation on closed
+          # shelf" on 2026-11-24 and 2026-11-29 and left beat running without
+          # scheduling anything until someone restarted it.
+          command = ["python", "-m", "celery", "-A", "celery_app", "beat", "-S", "celery.beat:Scheduler", "--loglevel=info"]
           resources {
             requests = {
               cpu    = "10m"
