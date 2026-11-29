@@ -756,13 +756,17 @@ resource "kubernetes_deployment" "realestate-crawler-celery" {
           command = ["python", "-m", "celery", "-A", "celery_app", "worker", "--loglevel=info", "--pool=threads"]
           # 512Mi OOMed during full London RENT 1-2 bed scrape (~76k existing IDs
           # + 10k fetched into memory at concurrency=8 threads). Bumped to 1Gi.
+          # The 1-2 bed rent scrape still reached 1023Mi and the pod restarted
+          # during the 25 and 27 Nov 2026 runs (OOMKilled), and the studio-3
+          # bed ranges fetch about twice the IDs, so the limit is 2Gi. The request stays 1Gi: the namespace
+          # quota allows 3Gi of requests and 2Gi here would pass it.
           resources {
             requests = {
               cpu    = "15m"
               memory = "1Gi"
             }
             limits = {
-              memory = "1Gi"
+              memory = "2Gi"
             }
           }
           port {
