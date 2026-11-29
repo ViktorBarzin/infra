@@ -691,7 +691,7 @@ locals {
   # while the old pod keeps serving, until otp-refresh has built for the new
   # version. Bump recipe: change otp_image, apply, run otp-refresh once.
   otp_image   = "opentripplanner/opentripplanner:2.10.0"
-  otp_version = element(split(":", local.otp_image), 1)
+  otp_version = regex(":([0-9]+\\.[0-9]+\\.[0-9]+)(@|$)", local.otp_image)[0]
 
   otp_filter_image  = "docker.io/library/python:3.15-alpine"
   otp_restart_image = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
@@ -700,21 +700,43 @@ locals {
     set -eu
     mkdir -p /data/inputs
     cd /data/inputs
-    # Same retry as osrm-refresh: a transient upstream failure should not need
-    # all three pod attempts within a minute.
+    # Retry only a network error or a 5xx, up to 6 attempts 10 minutes apart.
+    # A 401, 403 or 429 stops the job at once, and so does any other status
+    # that is not a success. Geofabrik blocks addresses that download
+    # repeatedly, so a refusal must not be retried. The Job itself does not
+    # retry (backoff_limit = 0).
     fetch() {
       url=$1
       file=$2
-      rm -f "$file.tmp"
       n=1
-      until curl -fsSL --max-time 1800 -o "$file.tmp" "$url"; do
-        if [ "$n" -ge 6 ]; then echo "download of $url failed $n times, giving up"; exit 1; fi
-        echo "download attempt $n of $url failed, retrying in 10 minutes"
-        n=$((n + 1))
+      while :; do
         rm -f "$file.tmp"
+        rc=0
+        code=$(curl -sSL --max-time 1800 -o "$file.tmp" -w '%%{http_code}' "$url") || rc=$?
+        case "$code" in
+          2??)
+            if [ "$rc" -eq 0 ]; then mv "$file.tmp" "$file"; return 0; fi
+            reason="transfer failed after HTTP $code (curl exit $rc)"
+            ;;
+          401 | 403 | 429)
+            rm -f "$file.tmp"
+            echo "$url refused the download with HTTP $code; stopping without a retry"
+            exit 1
+            ;;
+          5??) reason="HTTP $code" ;;
+          000) reason="network error (curl exit $rc)" ;;
+          *)
+            rm -f "$file.tmp"
+            echo "$url returned HTTP $code; stopping without a retry"
+            exit 1
+            ;;
+        esac
+        rm -f "$file.tmp"
+        if [ "$n" -ge 6 ]; then echo "download of $url failed $n times, last: $reason; giving up"; exit 1; fi
+        echo "download attempt $n of $url failed: $reason; retrying in 10 minutes"
+        n=$((n + 1))
         sleep 600
       done
-      mv "$file.tmp" "$file"
     }
     fetch https://data.bus-data.dft.gov.uk/timetable/download/gtfs-file/london/ bods-london-gtfs.zip
     fetch https://download.geofabrik.de/europe/united-kingdom/england/greater-london-latest.osm.pbf greater-london-latest.osm.pbf
@@ -827,7 +849,11 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
     job_template {
       metadata { labels = { app = "otp-refresh" } }
       spec {
-        backoff_limit = 2
+        # No Job-level retry. A rerun starts again from the download, so a
+        # failed restart would fetch both inputs from BODS and Geofabrik again
+        # and rebuild a graph that is already in place. The download step
+        # retries transient failures itself; the next weekly run covers the rest.
+        backoff_limit = 0
         template {
           metadata { labels = { app = "otp-refresh" } }
           spec {
