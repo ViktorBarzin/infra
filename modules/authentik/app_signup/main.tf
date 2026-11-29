@@ -15,6 +15,11 @@
 #                     var.pending_url. An admin approves in the app, which
 #                     adds the person to the group with the approver token.
 #
+# Both modes also take the email path of the signup-passkey flow
+# (stacks/authentik/signup-passkey.tf): email, captcha, passkey, then the
+# email link, with no invite code. var.social_passkey = "skip" drops the
+# passkey step after a Google, GitHub or Facebook sign-up for this app only.
+#
 # The module does not create the application or its access binding. The app
 # stack binds the application to `group_id` (and to its admin group), which
 # app-access-guard.tf in the authentik stack requires anyway.
@@ -44,6 +49,9 @@ locals {
       app  = var.app_slug
       mode = var.mode
     },
+    # Read by app-signup-social-passkey. Written only when it differs from
+    # the default, so apps that keep the passkey see no change.
+    var.social_passkey == "skip" ? { passkey = "skip" } : {},
     local.request_mode ? {
       approver_role = authentik_rbac_role.approver[0].id
       pending_url   = var.pending_url
