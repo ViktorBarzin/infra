@@ -28,9 +28,10 @@ HOP = RATE // 30  # new samples per frame, 30 frames a second
 WINDOW = 1024  # samples per spectrum, 64 ms
 EDGES = np.geomspace(40, 7600, BANDS + 1)  # band edges in Hz, spaced like hearing
 RANGE_DB = 36.0  # how far below a band's recent peak still shows as lit
-FLOOR_DB = -60.0  # quieter than this is silence, however long it lasts
-PEAK_FALL_DB = 0.05  # how fast a band's remembered peak falls, per frame
+FLOOR_DB = -70.0  # quieter than this is silence; -70 keeps a phone at low AirPlay volume lit
+PEAK_FALL_DB = 0.15  # how fast a band's remembered peak falls, per frame: 4.5 dB a second
 SNARE_BANDS = slice(6, 10)  # 0.9 to 7.6 kHz, where a snare or clap cracks
+CRACK_SHARE_DB = 40.0  # a snare's crack is at most this far below all the sound
 
 _HANN = np.hanning(WINDOW).astype(np.float32)
 _FREQS = np.fft.rfftfreq(WINDOW, 1 / RATE)
@@ -87,11 +88,14 @@ class Analyser:
 
         # A snare or clap: at least three of the four treble bands jump to
         # twice their recent average at once. It may land with a kick, as a
-        # clap on 2 and 4 does in dance music.
+        # clap on 2 and 4 does in dance music. The crack must be a real part
+        # of the sound: the click at the edge of a bass hit is 60 dB under it.
         crack = power[SNARE_BANDS]
         jumped = int(np.sum(crack > 2.0 * self.crack_avg))
+        crack_db = float(db(float(crack.sum())))
         self.since_snare += 1
-        if (jumped >= 3 and db(float(crack.sum())) > FLOOR_DB + 10
+        if (jumped >= 3 and crack_db > FLOOR_DB + 10
+                and crack_db > float(db(float(power.sum()))) - CRACK_SHARE_DB
                 and self.since_snare > 4):
             self.snare = 1.0
             self.since_snare = 0
