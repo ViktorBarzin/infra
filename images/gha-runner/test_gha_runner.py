@@ -59,5 +59,61 @@ class RepoOwner(unittest.TestCase):
         self.assertTrue(all(p.startswith("/repos/immovika/realestate-crawler/") for p in paths), paths)
 
 
+class Clock:
+    """A fake time.time and time.sleep, for main()'s timing."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class StartWindow(unittest.TestCase):
+    """Woodpecker kills the gha-runner pipeline at its repo timeout, and with
+    it any job still running (wrongmove's OpenRent build, 2026-11-29). So a
+    job starts only while it can still finish before that timeout."""
+
+    def run_main(self, job_seconds):
+        clock, started = Clock(), []
+
+        def run_one_job(repo, token):
+            started.append(clock.now - 1000.0)
+            clock.now += job_seconds
+
+        env = {"RUNNER_REPO": "immovika/realestate-crawler", "GITHUB_RUNNER_TOKEN": "t"}
+        always_waiting = {7: [{"status": "queued", "labels": ["homelab"]}]}
+        with (
+            mock.patch.dict(gha_runner.os.environ, env),
+            mock.patch.object(gha_runner.time, "time", clock.time),
+            mock.patch.object(gha_runner.time, "sleep", clock.sleep),
+            mock.patch.object(gha_runner, "fetch_runs_jobs", return_value=always_waiting),
+            mock.patch.object(gha_runner, "run_one_job", run_one_job),
+        ):
+            rc = gha_runner.main()
+        return rc, started
+
+    def test_no_job_starts_too_late_to_finish_before_the_pipeline_timeout(self):
+        _, started = self.run_main(job_seconds=4 * 60)
+        self.assertTrue(started)
+        for at in started:
+            self.assertLessEqual(at + gha_runner.JOB_SECONDS, gha_runner.PIPELINE_SECONDS)
+
+    def test_jobs_keep_starting_until_the_window_closes(self):
+        _, started = self.run_main(job_seconds=4 * 60)
+        self.assertGreater(started[-1] + 4 * 60, gha_runner.LAST_START_SECONDS)
+
+    def test_waiting_jobs_at_the_window_close_are_left_for_the_next_pipeline(self):
+        rc, _ = self.run_main(job_seconds=4 * 60)
+        self.assertEqual(rc, 0)
+
+    def test_the_window_leaves_room_for_the_longest_job(self):
+        self.assertGreater(gha_runner.LAST_START_SECONDS, 0)
+        self.assertLessEqual(gha_runner.LAST_START_SECONDS + gha_runner.JOB_SECONDS, gha_runner.PIPELINE_SECONDS)
+
+
 if __name__ == "__main__":
     unittest.main()

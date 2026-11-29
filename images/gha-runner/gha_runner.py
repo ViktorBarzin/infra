@@ -6,7 +6,8 @@ dispatched a workflow with runner=homelab (plan docs/plans/
 2026-11-26-gha-quota-fallback.md). Each pass registers a just-in-time runner
 with the label homelab, which takes one job and exits. A workflow with
 several jobs queues the next one when the last ends, so the loop goes on
-until no homelab job of the repo has waited for IDLE_SECONDS.
+until no homelab job of the repo has waited for IDLE_SECONDS, or until a new
+job could not finish before Woodpecker's pipeline timeout.
 
 Env: RUNNER_REPO (a bare name under ViktorBarzin, or owner/name such as
 immovika/realestate-crawler), GITHUB_RUNNER_TOKEN
@@ -28,7 +29,17 @@ OWNER = "ViktorBarzin"
 LABEL = "homelab"
 IDLE_SECONDS = 90
 POLL_SECONDS = 10
-MAX_SECONDS = 90 * 60
+# Woodpecker kills this pipeline, and the job its runner is running, at the
+# infra repo's timeout: 60 minutes on repo 1, a repo setting outside
+# Terraform. A job may run for JOB_SECONDS, the timeout-minutes of the build
+# workflows sent here, and the pipeline needs about SETUP_SECONDS for
+# Docker-in-Docker and registration. So no job starts after
+# LAST_START_SECONDS. On 2026-11-29 a run that kept taking jobs for an hour
+# lost wrongmove's OpenRent build to the timeout five minutes into it.
+PIPELINE_SECONDS = 60 * 60
+JOB_SECONDS = 30 * 60
+SETUP_SECONDS = 5 * 60
+LAST_START_SECONDS = PIPELINE_SECONDS - JOB_SECONDS - SETUP_SECONDS
 RUNNER_DIR = "/home/runner"
 
 
@@ -85,7 +96,7 @@ def main():
     repo, token = os.environ["RUNNER_REPO"], os.environ["GITHUB_RUNNER_TOKEN"]
     start, idle_since, ran = time.time(), time.time(), 0
     try:
-        while time.time() - start < MAX_SECONDS:
+        while time.time() - start < LAST_START_SECONDS:
             if waiting_jobs(fetch_runs_jobs(repo, token)):
                 run_one_job(repo, token)
                 ran += 1
@@ -98,8 +109,11 @@ def main():
     except urllib.error.HTTPError as e:
         print(f"gha-runner: {e.code} from {e.url}: {e.read()[:300]!r}", file=sys.stderr)
         return 1
-    print(f"gha-runner: {repo}: stopped after {MAX_SECONDS // 60} minutes with jobs still waiting", file=sys.stderr)
-    return 1
+    # ci-route starts one gha-runner pipeline for each workflow it sends
+    # here, and the builder agent runs them one at a time, so the pipeline
+    # started for a waiting job is queued behind this one and takes it next.
+    print(f"gha-runner: {repo}: ran {ran} job(s); no new job starts after {LAST_START_SECONDS // 60} minutes")
+    return 0
 
 
 if __name__ == "__main__":
