@@ -1557,7 +1557,8 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:14 mysql-nextcloud   10:15 pg-reels (app_db_roles.tf)   10:16 mysql-speedtest
 #   10:17 Cloud: pg-cloud (app_db_roles.tf), pg-cloud-provisioner and
 #         pg-cloud-state (cloud.tf)
-#   10:18 mysql-wrongmove   10:19 pg-vermont-access (app_db_roles.tf)
+#   10:18 Wrongmove: mysql-wrongmove and pg-wrongmove (app_db_roles.tf)
+#   10:19 pg-vermont-access (app_db_roles.tf)
 #   10:21 Infra: pg-infra-map (app_db_roles.tf) and pg-goldmane-edges-read
 #   10:23 pg-datenight (app_db_roles.tf)
 #   10:25 pg-bambuddy (app_db_roles.tf)

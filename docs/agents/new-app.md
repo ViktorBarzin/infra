@@ -20,7 +20,8 @@ same name with underscores.
    any app secrets the stack will map through `app_secret_env`.
 2. Database: add `<db> = {}` to `local.app_databases` in
    `stacks/dbaas/modules/dbaas/app_databases.tf`. The next dbaas apply creates
-   the role and database once.
+   the role and database once. An app that needs PostGIS, which only a
+   superuser can create, uses `<db> = { extensions = ["postgis"] }`.
 3. Password rotation: add an entry to `var.pg_app_roles` in
    `stacks/vault/app_db_roles.tf`, keyed by `<slug>`:
    `<slug> = { username = "<db>", rotation_schedule = "<m> 10 * * TUE", rotation_window = 3600 }`,

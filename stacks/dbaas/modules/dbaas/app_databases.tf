@@ -4,7 +4,8 @@
 # the Vault static role pg-<app> (stacks/vault app_db_roles.tf, pg_app_roles)
 # rotates on its first run. `{ owner = "<role>" }` makes the database owned by
 # another entry's role instead, for an app that needs two databases under one
-# user (prowlarr).
+# user (prowlarr). `{ extensions = ["postgis"] }` creates superuser-only
+# extensions in the database (null_resource.pg_app_db_extension below).
 #
 # Adding `<db> = {}` creates one null_resource on the next dbaas apply, which
 # runs the script below once. Provisioners run only on create, and a
@@ -71,7 +72,21 @@ locals {
     # household finance planner that replaced fire-planner. Drizzle
     # migrations run from the `migrate` init container.
     wealth = {}
+    # wrongmove (TanStack Start rebuild of Wrongmove, GitHub
+    # immovika/realestate-crawler web/): listings, properties and the pg-boss
+    # queue. PostGIS for the map and travel-time queries. Created before the
+    # cutover so rehearsal copies load into the real target; the live Python
+    # app stays on MySQL until then.
+    wrongmove = { extensions = ["postgis"] }
   }
+
+  # One entry per (database, extension) pair, keyed "<db>/<extension>".
+  app_db_extensions = merge([
+    for db, cfg in local.app_databases : {
+      for ext in lookup(cfg, "extensions", []) :
+      "${db}/${ext}" => { database = db, extension = ext }
+    }
+  ]...)
 }
 
 resource "null_resource" "pg_app_db" {
@@ -105,6 +120,36 @@ resource "null_resource" "pg_app_db" {
             psql -U postgres -c "CREATE DATABASE ${each.key} OWNER ${lookup(each.value, "owner", each.key)}"
           psql -U postgres -c "GRANT ALL PRIVILEGES ON DATABASE ${each.key} TO ${lookup(each.value, "owner", each.key)}"
         '
+    EOT
+  }
+}
+
+# Extensions that need a superuser, such as PostGIS, which the app's owner role
+# cannot create itself. A separate resource from pg_app_db, keyed on the
+# (database, extension) pair, so adding an extension to an existing entry
+# creates one new resource and never re-runs pg_app_db for any database.
+# CREATE EXTENSION IF NOT EXISTS makes a re-run harmless.
+resource "null_resource" "pg_app_db_extension" {
+  for_each   = local.app_db_extensions
+  depends_on = [null_resource.pg_app_db]
+
+  triggers = {
+    database  = each.value.database
+    extension = each.value.extension
+  }
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^[a-z][a-z0-9_]*$", each.value.extension))
+      error_message = "app_databases extensions are Postgres extension names: lowercase letters, digits and underscores, starting with a letter."
+    }
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
+      kubectl --kubeconfig ${var.kube_config_path} exec -n dbaas $PRIMARY -c postgres -- \
+        psql -U postgres -d ${each.value.database} -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS ${each.value.extension}"
     EOT
   }
 }

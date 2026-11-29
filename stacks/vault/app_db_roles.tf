@@ -36,6 +36,8 @@ variable "pg_app_roles" {
     wifi            = { username = "wifi", rotation_schedule = "27 10 * * TUE", rotation_window = 3600 }
     wealth          = { username = "wealth", rotation_schedule = "29 10 * * TUE", rotation_window = 3600 }
     homebox         = { username = "homebox", rotation_schedule = "31 10 * * TUE", rotation_window = 3600 }
+    # Same slot as mysql-wrongmove (main.tf): one consumer, one restart.
+    wrongmove = { username = "wrongmove", rotation_schedule = "18 10 * * TUE", rotation_window = 3600 }
   }
 }
 
