@@ -95,9 +95,10 @@ resource "null_resource" "gpu_node_config" {
   # pods Pending and 51 deployments down while each worker drained.
   #
   # What now protects the GPU tenants instead: every GPU pod runs at
-  # priorityClass gpu-workload (1,200,000, PreemptLowerPriority), the highest
-  # non-system class, so if overflow pods fill node1 a Pending GPU pod preempts
-  # the lowest-priority ones. PreferNoSchedule also keeps non-GPU pods off node1
+  # priorityClass gpu-workload (1,200,000, PreemptLowerPriority), so if
+  # overflow pods fill node1 a Pending GPU pod preempts the lowest-priority
+  # ones. The tv Transcoder runs one above it, at gpu-workload-first
+  # (1,300,000, since 2026-11-30). PreferNoSchedule also keeps non-GPU pods off node1
   # whenever another node fits them, so in normal operation it stays GPU-only.
   # Overflow pods that land on node1 during a drain stay there until their next
   # restart; nothing moves them back.
