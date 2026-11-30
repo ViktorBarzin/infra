@@ -180,3 +180,19 @@ T4 headless (ADR-0001 amendment of the same date). Its seat is 800 MiB, from
 a measured 693 MiB peak over 10 minutes of Chrome scrolling. The declared
 total on node1 is 13,950 of 15,000 MiB.
 
+## Amendment (2026-11-30): one tenant ranks above the rest
+
+Viktor said tv is high priority on the GPU when the tv Transcoder's channel
+ladder slots went from 2 to 4. Its seat went from 1850 to 2400 MiB, and
+claude-memory's from 2500 to 1600 (49-day peak 1,448 MiB at 1-minute
+resolution) so a Transcoder rollout's surge pod still fits once the Android
+emulator sleeps: 13,100 of 15,000 declared with the emulator awake.
+
+- A PriorityClass `gpu-workload-first` (1,300,000) sits above `gpu-workload`.
+  Only the tv Transcoder sets it; `inject-gpu-workload-priority` skips a pod
+  that does. On a short budget the scheduler evicts a lower-priority GPU pod
+  to seat it.
+- The Android emulator leaves the GPU priority injection, as tts did, and
+  runs at `tier-1-cluster` (800,000). It is the first GPU pod evicted on a
+  short budget, ahead of frigate, immich and claude-memory.
+
