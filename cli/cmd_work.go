@@ -39,6 +39,25 @@ func flagValue(args []string, name string) string {
 	return ""
 }
 
+// wantsHelp reports whether args ask for usage: a bare -h, --help or -help
+// token before any "--". The token after --verify-cmd is its value, not a
+// flag, so it is skipped. The work verbs check this before touching git:
+// `homelab work land --help` used to run a real land — merge master in,
+// verify, push HEAD:master — because nothing looked for the flag (infra#232).
+func wantsHelp(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--":
+			return false
+		case "-h", "--help", "-help":
+			return true
+		case "--verify-cmd":
+			i++
+		}
+	}
+	return false
+}
+
 func remotesOrEmpty(repoRoot string) []string {
 	r, _ := gitRemotes(repoRoot)
 	return r
@@ -46,6 +65,9 @@ func remotesOrEmpty(repoRoot string) []string {
 
 // workStart creates .worktrees/<topic> on branch <user>/<topic> off <remote>/master.
 func workStart(args []string) error {
+	if wantsHelp(args) {
+		return workHelp(nil)
+	}
 	topic, _ := firstPositional(args)
 	if topic == "" {
 		return fmt.Errorf("usage: homelab work start <topic>")
@@ -80,6 +102,9 @@ func workStart(args []string) error {
 // verify, push HEAD:master (retrying on non-fast-forward), with a feature-branch
 // fallback when the direct push is rejected (e.g. branch protection).
 func workLand(args []string) error {
+	if wantsHelp(args) {
+		return workHelp(nil)
+	}
 	verifyCmd := flagValue(args, "--verify-cmd")
 	cwd, _ := os.Getwd()
 	repoRoot, err := gitRepoRoot(cwd)
@@ -381,6 +406,9 @@ func landFallback(repoRoot string, flags []string, remote, branch string, pushEr
 
 // workClean removes a task's worktree and branch. Run from the main checkout.
 func workClean(args []string) error {
+	if wantsHelp(args) {
+		return workHelp(nil)
+	}
 	topic, _ := firstPositional(args)
 	if topic == "" {
 		return fmt.Errorf("usage: homelab work clean <topic>  (run from the main checkout)")

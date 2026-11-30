@@ -64,6 +64,11 @@ worktree of an unlocked clone holds plaintext. A locked clone, or a worktree
 that already holds ciphertext, gets the `filter.git-crypt.*=cat` bypass flags
 on each git command instead (never persisted).
 
+**`work start|land|clean -h/--help` print the `homelab work` usage and exit 0**
+without touching git. Until v0.49.1 they did not look for the flag, so
+`work land --help` ran a real land — merge, verify, push `HEAD:master`
+(infra#232).
+
 **A repo can declare its own land checks** in a `.land-verify` file at its
 root: the first line that is not blank or a `#` comment is the command. When
 the file exists, every `work land` in that repo runs it, in place of
