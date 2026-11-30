@@ -6257,10 +6257,10 @@ serverFiles:
           - alert: HighServiceLatency
             expr: |
               (
-                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*",protocol!="websocket"}[5m])) by (service)
-                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!="websocket"}[5m])) by (service)
+                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
+                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
               ) > 10
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!="websocket"}[5m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 5m
             labels:
@@ -6379,9 +6379,9 @@ serverFiles:
             # tripit /api/trips, homepage widgets).
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 1
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 10m
             # Was 1h, to damp the mean's fire/resolve churn. The p95 doesn't
@@ -6428,9 +6428,9 @@ serverFiles:
             # source, at 11 critical episodes re-paging every 6h for an outage.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 3
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 5m
             keep_firing_for: 15m
@@ -6517,9 +6517,9 @@ serverFiles:
             # work for anybody, which is what critical is reserved for here.
             expr: |
               histogram_quantile(0.5,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service=~"tv-.*",protocol!="websocket"}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service=~"tv-.*",protocol!~"websocket|sse"}[30m])) by (service, le)
               ) > 2
-              and sum(rate(traefik_service_request_duration_seconds_count{service=~"tv-.*",protocol!="websocket"}[30m])) by (service) > 0.005
+              and sum(rate(traefik_service_request_duration_seconds_count{service=~"tv-.*",protocol!~"websocket|sse"}[30m])) by (service) > 0.005
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 30m
             keep_firing_for: 15m
