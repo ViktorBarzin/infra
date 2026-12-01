@@ -9520,6 +9520,23 @@ serverFiles:
           # tv_f1_extraction_last_run_timestamp_seconds is the anchor because the
           # contract makes it a single unlabelled gauge that is always present
           # while /metrics answers.
+          # dlhd (tv/channels/dlhd.py, tv/channels/dlhd_tickets.py): since
+          # 2026-11 a dlhd Feed plays only with a Ticket a chrome-fleet pool
+          # worker redeems through Cloudflare Turnstile, once per Channel every
+          # 12 h. 806 Channels exist on dlhd alone, and the site changed its flow
+          # without notice in 2026-11 (tv docs/investigation-2026-11-30-dlhd-
+          # tickets.md). Redeems are tried by presses and proving checks; when
+          # every one fails for 6 h the site has changed again.
+          - alert: DlhdTicketsFailing
+            expr: |
+              sum(increase(tv_dlhd_tickets_total{result="redeemed"}[6h])) == 0
+              and on() sum(increase(tv_dlhd_tickets_total{result="failed"}[6h])) > 0
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "tv: no dlhd Ticket redeemed in 6 h while redeems were tried, so dlhd Channels do not play"
+              description: "Every dlhd Ticket redeem in the last 6 hours failed (tv_dlhd_tickets_total{result=\"failed\"} rose, {result=\"redeemed\"} did not). The redeem loads thedaddy.li/watch.php?id=<n> on a chrome-fleet pool worker, passes Turnstile and reads the ticket off the player's playlist-token request. Check `homelab logs query '{namespace=\"tv\"} |= \"dlhd\"' --since 6h`, then re-learn the site with the tv repo's docs/architecture/relearning-a-site.md (worked example: docs/investigation-2026-11-30-dlhd-tickets.md)."
           - alert: F1AllSourcesDry
             expr: |
               (sum(tv_f1_streams_served{role=~"worker|"}) or on() vector(0)) == 0
