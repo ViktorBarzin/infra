@@ -1,0 +1,456 @@
+# Background work for the new Wrongmove app (wrongmove.tf): one pg-boss
+# worker and the scrape CronJobs, in the module's namespace and on its
+# database (realestate-crawler AGENTS.md, "web/ (new app)").
+#
+# This file merges at cutover with wrongmove.tf. Every scrape CronJob is
+# created suspended: bead wm-ingest-first-prod-sweeps unsuspends each one
+# after the cutover, so the new app never scrapes Rightmove beside the
+# Python app's celery-beat.
+#
+# The worker works every job in the app's registry and runs the pg-boss
+# schedules the jobs declare (enrich, estimates, market aggregates, alerts,
+# travel time refresh), so those need no CronJob. The CronJobs only queue a
+# sweep job and exit; the worker sends the requests to the listing site.
+#
+# Postgres connections (role wrongmove, pg-cluster-v18), against the 31 that
+# bead wm-infra-db recorded:
+#   2 app pods x 5 (pool 4 + 1 LISTEN), 1 surge pod x 5, migrate 1  = 16
+#   worker JOB_POOL_MAX 5                                           =  5
+#   5 scrape CronJobs x JOB_POOL_MAX 2                              = 10
+#   every process at once                                           = 31
+# The CronJobs start 30 minutes apart and the four app-image ones exit
+# within seconds, so at most one runs at a time: the real peak is 23.
+
+variable "wrongmove_openrent_image_tag" {
+  type        = string
+  default     = "32657332"
+  description = "Tag of ghcr.io/immovika/wrongmove-openrent for the OpenRent CronJob. build-openrent.yml builds it from the same web/ commit as the app image; set it with wrongmove_image_tag at cutover."
+}
+
+locals {
+  wrongmove_worker_labels = { app = "wrongmove-worker" }
+  wrongmove_scrape_labels = { app = "wrongmove-scrape" }
+  wrongmove_app_image     = "ghcr.io/immovika/wrongmove:${var.wrongmove_image_tag}"
+
+  # The schedules, ranges and request budgets live in the app image
+  # (web/src/server/ingest/schedules.server.ts, SCRAPE_SCHEDULES); a CronJob
+  # names only its site and listing type. The cron here is the same UTC time
+  # as there. The scope annotation repeats the range, so a plan shows it.
+  wrongmove_scrapes = {
+    "rightmove-rent" = {
+      site  = "rightmove"
+      type  = "rent"
+      cron  = "0 2 * * *"
+      scope = "London, studio to 3 bed, £1,200-6,000 pcm, budget 3,000 requests"
+    }
+    "onthemarket-rent" = {
+      site  = "onthemarket"
+      type  = "rent"
+      cron  = "30 2 * * *"
+      scope = "London, studio to 3 bed, £1,200-6,000 pcm, budget 3,000 requests"
+    }
+    "rightmove-buy" = {
+      site  = "rightmove"
+      type  = "buy"
+      cron  = "0 3 * * *"
+      scope = "London, studio to 3 bed, £250,000-2,000,000, budget 5,000 requests"
+    }
+    "onthemarket-buy" = {
+      site  = "onthemarket"
+      type  = "buy"
+      cron  = "30 3 * * *"
+      scope = "London, studio to 3 bed, £250,000-2,000,000, budget 5,000 requests"
+    }
+  }
+
+  # Read by every process that opens a connection. The password file is the
+  # module's wrongmove-db-creds, which the app reads on each new connection,
+  # so a Vault rotation needs no restart.
+  wrongmove_db_env = [
+    { name = "DATABASE_URL", value = module.wrongmove.database_url },
+    { name = "DATABASE_PASSWORD_FILE", value = "/secrets/db/password" },
+  ]
+}
+
+resource "kubernetes_deployment" "wrongmove_worker" {
+  # No CI deploys the worker before wm-web-deploy-pipeline, and the first
+  # apply may run before the image is pullable; waiting would taint it.
+  wait_for_rollout = false
+
+  metadata {
+    name      = "wrongmove-worker"
+    namespace = module.wrongmove.namespace
+    labels    = local.wrongmove_worker_labels
+    annotations = {
+      # Not wrongmove-db-creds: the password file is read on every new
+      # connection.
+      "secret.reloader.stakater.com/reload" = local.wrongmove_telemetry_secret
+    }
+  }
+
+  spec {
+    # One worker. OTP_CONCURRENCY (default 4) caps transit plans per process,
+    # so a second replica would double the load on OTP. Recreate, so a
+    # rollout never runs two workers on the same queues.
+    replicas = 1
+    strategy {
+      type = "Recreate"
+    }
+    selector {
+      match_labels = local.wrongmove_worker_labels
+    }
+
+    template {
+      metadata {
+        labels = local.wrongmove_worker_labels
+      }
+      spec {
+        image_pull_secrets {
+          name = "ghcr-credentials"
+        }
+        security_context {
+          run_as_non_root = true
+          run_as_user     = 10001
+          run_as_group    = 10001
+          fs_group        = 10001
+        }
+        # pg-boss stops taking jobs on SIGTERM and waits for the ones in
+        # flight. A job cut off after this is retried by pg-boss.
+        termination_grace_period_seconds = 60
+
+        container {
+          name    = "worker"
+          image   = local.wrongmove_app_image
+          command = ["bun", "entrypoints/worker.js"]
+
+          port {
+            name           = "metrics"
+            container_port = 9090
+          }
+
+          dynamic "env" {
+            for_each = concat(local.wrongmove_db_env, [
+              { name = "NODE_ENV", value = "production" },
+              # 5 is the worker's share of the connection budget above.
+              { name = "JOB_POOL_MAX", value = "5" },
+              # Travel times: the osm-routing stack's Services, as in wrongmove.tf.
+              { name = "OSRM_FOOT_URL", value = "http://osrm-foot.osm-routing.svc.cluster.local:5000" },
+              { name = "OSRM_BICYCLE_URL", value = "http://osrm-bicycle.osm-routing.svc.cluster.local:5000" },
+              { name = "OTP_URL", value = "http://otp.osm-routing.svc.cluster.local:8080" },
+              # 0 disables every Anthropic request; the $25 cap comes after
+              # wm-owner-api-keys, as for the app pods.
+              { name = "AI_MONTHLY_BUDGET_USD", value = "0" },
+            ])
+            content {
+              name  = env.value.name
+              value = env.value.value
+            }
+          }
+          # Errors and product events (telemetry.tf).
+          dynamic "env" {
+            for_each = [for e in local.wrongmove_telemetry_secret_env : e if e.name != "SENTRY_BROWSER_DSN"]
+            content {
+              name = env.value.name
+              value_from {
+                secret_key_ref {
+                  name = env.value.secret
+                  key  = env.value.key
+                }
+              }
+            }
+          }
+
+          volume_mount {
+            name       = "db-password"
+            mount_path = "/secrets/db"
+            read_only  = true
+          }
+
+          # enrich.streets peaked at about 770 MB (OS Open Roads load) and
+          # enrich.lidar-tiles at 1.15 GB on 500 properties (bead wm-20hw),
+          # in the same process as every other job.
+          resources {
+            requests = { cpu = "50m", memory = "512Mi" }
+            limits   = { memory = "1536Mi" }
+          }
+        }
+
+        volume {
+          name = "db-password"
+          secret {
+            secret_name  = "wrongmove-db-creds"
+            default_mode = "0440"
+            items {
+              key  = "DB_PASSWORD"
+              path = "password"
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],
+      spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: moves with the app image
+      metadata[0].labels["tier"],                     # stamped by Kyverno sync-tier-label-from-namespace
+    ]
+  }
+
+  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry]
+}
+
+# The worker's /metrics: job counts and durations, scrape and ingest
+# counters, circuit breakers. The module's NetworkPolicy selects only the
+# app pods, so Prometheus reaches this port.
+resource "kubernetes_service" "wrongmove_worker_metrics" {
+  metadata {
+    name      = "wrongmove-worker-metrics"
+    namespace = module.wrongmove.namespace
+    labels    = local.wrongmove_worker_labels
+    annotations = {
+      "prometheus.io/scrape" = "true"
+      "prometheus.io/path"   = "/metrics"
+      "prometheus.io/port"   = "9090"
+    }
+  }
+  spec {
+    type     = "ClusterIP"
+    selector = local.wrongmove_worker_labels
+    port {
+      name        = "metrics"
+      port        = 9090
+      target_port = 9090
+    }
+  }
+}
+
+# One CronJob per Rightmove and OnTheMarket schedule. scrape.js queues the
+# schedule's sweep, keyed on the schedule with a window of one UTC day, so a
+# second start that day queues nothing and exits 0. The image has no shell,
+# so the command is argv only.
+resource "kubernetes_cron_job_v1" "wrongmove_scrape" {
+  for_each = local.wrongmove_scrapes
+
+  metadata {
+    name      = "wrongmove-scrape-${each.key}"
+    namespace = module.wrongmove.namespace
+    labels    = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = each.key })
+    annotations = {
+      "wrongmove/scope" = each.value.scope
+    }
+  }
+
+  spec {
+    schedule                      = each.value.cron
+    timezone                      = "Etc/UTC"
+    suspend                       = true # wm-ingest-first-prod-sweeps unsuspends after cutover
+    concurrency_policy            = "Forbid"
+    starting_deadline_seconds     = 3600
+    successful_jobs_history_limit = 3
+    failed_jobs_history_limit     = 3
+
+    job_template {
+      metadata {
+        labels = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = each.key })
+      }
+      spec {
+        # A retry only queues the same job again, which pg-boss drops.
+        backoff_limit           = 2
+        active_deadline_seconds = 600
+        template {
+          metadata {
+            labels = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = each.key })
+          }
+          spec {
+            restart_policy = "Never"
+            image_pull_secrets {
+              name = "ghcr-credentials"
+            }
+            security_context {
+              run_as_non_root = true
+              run_as_user     = 10001
+              run_as_group    = 10001
+              fs_group        = 10001
+            }
+
+            container {
+              name    = "scrape"
+              image   = local.wrongmove_app_image
+              command = ["bun", "entrypoints/scrape.js", "--site", each.value.site, "--schedule", each.value.type]
+
+              dynamic "env" {
+                for_each = concat(local.wrongmove_db_env, [
+                  { name = "NODE_ENV", value = "production" },
+                  # 2, the most a CronJob may use (app-kit docs/stack.md).
+                  { name = "JOB_POOL_MAX", value = "2" },
+                ])
+                content {
+                  name  = env.value.name
+                  value = env.value.value
+                }
+              }
+              env {
+                name = "SENTRY_DSN"
+                value_from {
+                  secret_key_ref {
+                    name = local.wrongmove_telemetry_secret
+                    key  = "sentry_dsn"
+                  }
+                }
+              }
+
+              volume_mount {
+                name       = "db-password"
+                mount_path = "/secrets/db"
+                read_only  = true
+              }
+
+              resources {
+                requests = { cpu = "10m", memory = "64Mi" }
+                limits   = { memory = "256Mi" }
+              }
+            }
+
+            volume {
+              name = "db-password"
+              secret {
+                secret_name  = "wrongmove-db-creds"
+                default_mode = "0440"
+                items {
+                  key  = "DB_PASSWORD"
+                  path = "password"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: moves with the app image
+    ]
+  }
+
+  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry]
+}
+
+# OpenRent, from its own image: its AWS WAF challenge needs a browser, and
+# the app image has none (realestate-crawler web/openrent.Dockerfile). One
+# run loads the London search page once, stores every listing, and fetches
+# at most 200 detail pages 2 s apart. The image's entrypoint is
+# `bun openrent.js`.
+resource "kubernetes_cron_job_v1" "wrongmove_scrape_openrent" {
+  metadata {
+    name      = "wrongmove-scrape-openrent-rent"
+    namespace = module.wrongmove.namespace
+    labels    = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = "openrent-rent" })
+    annotations = {
+      "wrongmove/scope" = "London, studio to 3 bed, £1,200-6,000 pcm, at most 200 detail pages"
+    }
+  }
+
+  spec {
+    schedule                      = "0 4 * * *"
+    timezone                      = "Etc/UTC"
+    suspend                       = true # wm-ingest-first-prod-sweeps unsuspends after cutover
+    concurrency_policy            = "Forbid"
+    starting_deadline_seconds     = 3600
+    successful_jobs_history_limit = 3
+    failed_jobs_history_limit     = 3
+
+    job_template {
+      metadata {
+        labels = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = "openrent-rent" })
+      }
+      spec {
+        # 0: a challenged detail page exits 1, and a retry would launch the
+        # browser and load OpenRent again the same day.
+        backoff_limit = 0
+        # A run is a 60 s page load, 200 details at 2 s and about 100 s of
+        # writes: under 10 minutes.
+        active_deadline_seconds = 1800
+        template {
+          metadata {
+            labels = merge(local.wrongmove_scrape_labels, { "wrongmove/schedule" = "openrent-rent" })
+          }
+          spec {
+            restart_policy = "Never"
+            image_pull_secrets {
+              name = "ghcr-credentials"
+            }
+            # The image runs as pwuser. fs_group adds group 10001 to it, so it
+            # reads the 0440 password file.
+            security_context {
+              fs_group = 10001
+            }
+
+            container {
+              name  = "openrent"
+              image = "ghcr.io/immovika/wrongmove-openrent:${var.wrongmove_openrent_image_tag}"
+
+              dynamic "env" {
+                for_each = concat(local.wrongmove_db_env, [
+                  { name = "JOB_POOL_MAX", value = "2" },
+                ])
+                content {
+                  name  = env.value.name
+                  value = env.value.value
+                }
+              }
+              env {
+                name = "SENTRY_DSN"
+                value_from {
+                  secret_key_ref {
+                    name = local.wrongmove_telemetry_secret
+                    key  = "sentry_dsn"
+                  }
+                }
+              }
+
+              volume_mount {
+                name       = "db-password"
+                mount_path = "/secrets/db"
+                read_only  = true
+              }
+
+              # Chromium and the whole London search page in one process.
+              resources {
+                requests = { cpu = "100m", memory = "512Mi" }
+                limits   = { memory = "2Gi" }
+              }
+            }
+
+            volume {
+              name = "db-password"
+              secret {
+                secret_name  = "wrongmove-db-creds"
+                default_mode = "0440"
+                items {
+                  key  = "DB_PASSWORD"
+                  path = "password"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    ignore_changes = [
+      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
+      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: moves with the OpenRent image
+    ]
+  }
+
+  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry]
+}
