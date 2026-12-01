@@ -120,6 +120,11 @@ locals {
     # finance planner; Forgejo viktor/wealth, private GitHub mirror). The
     # Deployment and its job pods reference the cloned secret.
     "wealth",
+    # wrongmove: PRIVATE ghcr.io/immovika/wrongmove (the TypeScript rebuild of
+    # Wrongmove, immovika/realestate-crawler web/; stacks/real-estate-crawler
+    # wrongmove.tf). The Deployment references the cloned secret. The PAT
+    # reads the immovika package (skopeo inspect, 2026-12-01).
+    "wrongmove",
   ]
 }
 
