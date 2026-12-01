@@ -1161,7 +1161,7 @@ resource "kubernetes_deployment" "openclaw" {
           # agentRuntime"), crashlooping the gateway on any restart. 2026.2.26
           # predates that bug. Revisit the openai-codex/ChatGPT-Plus OAuth
           # primary (commit 4b39cb72) when upgrading openclaw again.
-          image = "ghcr.io/openclaw/openclaw:2026.11.11"
+          image = "ghcr.io/openclaw/openclaw:2026.11.13"
           # Startup sequence:
           #   1. doctor --fix     — repair sessions/state (also resets some config)
           #   2. models set       — pin gpt-5.4-mini (doctor auto-promotes to gpt-5-pro otherwise)
@@ -1439,7 +1439,7 @@ resource "kubernetes_deployment" "openclaw" {
         # Sidecar: modelrelay — auto-routes to fastest healthy free model
         container {
           name  = "modelrelay"
-          image = "docker.io/library/node:26.13.1-alpine"
+          image = "docker.io/library/node:26.14.0-alpine"
           command = ["sh", "-c", <<-EOF
             if [ ! -f /tools/modelrelay/node_modules/.package-lock.json ]; then
               mkdir -p /tools/modelrelay
@@ -1883,7 +1883,7 @@ resource "kubernetes_cron_job_v1" "task_processor" {
 
             container {
               name  = "task-processor"
-              image = "bitnami/kubectl:latest@sha256:a34afebf8bf3b99cac63c1ff5d449b0cc66ce636c7451b95a00e91d3bab1330d"
+              image = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
               command = ["bash", "-c", <<-EOF
                 # Find the openclaw pod
                 POD=$(kubectl get pods -n openclaw -l app=openclaw -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
@@ -2014,7 +2014,7 @@ resource "kubernetes_cron_job_v1" "memory_sync" {
 
             container {
               name  = "memory-sync"
-              image = "bitnami/kubectl:latest@sha256:a34afebf8bf3b99cac63c1ff5d449b0cc66ce636c7451b95a00e91d3bab1330d"
+              image = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
               command = ["bash", "-c", <<-EOF
                 set -eu
                 POD=$(kubectl get pods -n openclaw -l app=openclaw -o jsonpath='{.items[0].metadata.name}')

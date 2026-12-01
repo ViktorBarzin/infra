@@ -74,7 +74,7 @@ resource "kubernetes_deployment" "dashy" {
       }
       spec {
         container {
-          image = "lissy93/dashy:4.10.3"
+          image = "lissy93/dashy:4.10.4"
           name  = "dashy"
 
           resources {

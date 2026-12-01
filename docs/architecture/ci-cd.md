@@ -578,7 +578,10 @@ the homelab's at run time:
 - `gha-runner` runs on `woodpecker-agent-builder` (`stacks/woodpecker/builder.tf`,
   one slot, label `builder=true`) and registers one-shot self-hosted runners
   (image `ghcr.io/viktorbarzin/gha-runner`, source `images/gha-runner/`) next to
-  a Docker-in-Docker service until no `homelab` job of the repo waits.
+  a Docker-in-Docker service until no `homelab` job of the repo waits. It
+  starts no job after 25 minutes: Woodpecker kills the pipeline at repo 1's
+  60-minute timeout, and a build job may take 30. A job still waiting then
+  goes to the gha-runner pipeline that ci-route queued for it.
 - the DinD service is `privileged`, which Woodpecker's linter allows only in a
   repo trusted for `security`. The linter checks every file in `.woodpecker/`
   on every pipeline, not only the workflows whose `when` matches, so **both**
@@ -612,6 +615,16 @@ homelab runners and spend no minutes of the immovika org. The minutes gate
 counts only ViktorBarzin's private repos, so a private repo of another owner
 should force a target. `github_ci_token` has admin on that repo (checked
 2026-11-29), which dispatching and JIT runners need.
+
+A workflow that can build only on GitHub's runners is routed
+`--hosted-only` (`ROUTE_FORCE=hosted-only`): ci-route dispatches it to GitHub
+under the gate, and when the minutes are at the gate or GitHub refuses the
+job it dispatches nothing, exits 3, and the pipeline posts no Slack alert.
+Its caller then builds it another way. tv's `android.yml` is the one user
+(since 2026-11-29): the homelab runner has no Android SDK and its job
+container has 4 GiB, so `homelab deploy tv --tv` asks for it this way and
+builds on the devvm when ci-route says no (tv ADR
+2026-11-29-tv-builds-on-github-first).
 
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
 with it: app-kit's template (and so viktor/app-template) has no push trigger and

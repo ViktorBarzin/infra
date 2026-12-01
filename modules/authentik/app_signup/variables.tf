@@ -45,3 +45,14 @@ variable "existing_account_state_prefix" {
     error_message = "existing_account_state_prefix is 2 to 32 URL-safe characters (letters, digits, . _ ~ -)."
   }
 }
+
+variable "social_passkey" {
+  type        = string
+  default     = "required"
+  description = "\"required\" keeps social-signup's passkey step for this app's Google, GitHub and Facebook sign-ups. \"skip\" leaves it out, so the person signs in with the same provider next time. Email sign-up (the signup-passkey flow) always makes a passkey, because it is the only way back in."
+
+  validation {
+    condition     = contains(["required", "skip"], var.social_passkey)
+    error_message = "social_passkey is \"required\" or \"skip\"."
+  }
+}

@@ -164,6 +164,54 @@ class Route(unittest.TestCase):
         )
 
 
+class HostedOnly(unittest.TestCase):
+    """A workflow that builds only on GitHub's runners, such as tv's
+    android.yml: the homelab runner has no Android SDK. Its caller (homelab
+    deploy tv) builds on the devvm when GitHub does not take the job."""
+
+    def setUp(self):
+        self.started = []
+
+    def route(self, gh, minutes=0, refusal=False):
+        return ci_route.route(
+            gh,
+            repo="tv",
+            workflow="android.yml",
+            ref="master",
+            minutes_used=lambda: minutes,
+            watch=lambda *a: refusal,
+            start_runner=lambda r: self.started.append(r),
+            force="hosted-only",
+        )
+
+    def test_under_the_gate_it_goes_to_github(self):
+        gh = FakeGitHub(private={"tv"})
+        self.assertEqual(self.route(gh, minutes=1200), "hosted")
+        self.assertEqual(gh.dispatched, [("android.yml", "master", "ubuntu-latest")])
+        self.assertEqual(self.started, [])
+
+    def test_at_the_gate_nothing_is_dispatched(self):
+        gh = FakeGitHub(private={"tv"})
+        self.assertEqual(self.route(gh, minutes=ci_route.GATE_MINUTES), "not-routed")
+        self.assertEqual(gh.dispatched, [])
+        self.assertEqual(self.started, [])
+
+    def test_a_refused_job_does_not_move_to_the_cluster(self):
+        gh = FakeGitHub(private={"tv"})
+        self.assertEqual(self.route(gh, minutes=1900, refusal=True), "not-routed")
+        self.assertEqual(gh.dispatched, [("android.yml", "master", "ubuntu-latest")])
+        self.assertEqual(self.started, [])
+
+    def test_main_exits_with_the_not_routed_code(self):
+        env = {"GITHUB_ROUTE_TOKEN": "t", "ROUTE_FORCE": "hosted-only"}
+        with mock.patch.dict(ci_route.os.environ, env), mock.patch.object(
+            ci_route, "route", return_value="not-routed"
+        ):
+            code = ci_route.main(["android.yml", "--repo", "tv", "--ref", "master"])
+        self.assertEqual(code, ci_route.NOT_ROUTED)
+        self.assertNotIn(ci_route.NOT_ROUTED, (0, 1))
+
+
 class WatchForRefusal(unittest.TestCase):
     def test_watches_the_run_under_the_repo_owner(self):
         jobs = load("jobs-ok.json")

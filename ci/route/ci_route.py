@@ -11,6 +11,13 @@ A private repo spends the account's 2,000 monthly minutes, so:
 - at GATE_MINUTES or more: dispatch with runner=homelab and start the infra
   pipeline gha-runner, which registers a one-shot self-hosted runner.
 
+A workflow that can build only on GitHub's runners (tv's android.yml needs
+the Android SDK and about 6 GB, which the homelab runner lacks) is routed
+with force "hosted-only": it is dispatched to GitHub as above, and when the
+minutes are at the gate or GitHub refuses the job, nothing is dispatched and
+ci-route exits with NOT_ROUTED, so its caller builds it some other way
+(homelab deploy tv builds on the devvm).
+
 Each job's runs-on reads `${{ inputs.runner || 'ubuntu-latest' }}`.
 
 Two halves, so the GitHub token never reaches an app repo:
@@ -21,7 +28,7 @@ Two halves, so the GitHub token never reaches an app repo:
   ROUTE_REF and ROUTE_FORCE routes it (env GITHUB_ROUTE_TOKEN,
   WOODPECKER_TOKEN).
 
-By hand: ci-route <workflow> --repo R --ref master [--check] [--force-homelab | --force-hosted]
+By hand: ci-route <workflow> --repo R --ref master [--check] [--force-homelab | --force-hosted | --hosted-only]
 """
 
 import argparse
@@ -45,6 +52,8 @@ WATCH_SECONDS = 180
 WOODPECKER = "https://ci.viktorbarzin.me"
 INFRA_REPO_ID = 1  # ViktorBarzin/infra in Woodpecker
 REFUSAL_WORDS = ("spending limit", "payments have failed")
+# Exit code when a hosted-only workflow was not dispatched.
+NOT_ROUTED = 3
 
 
 class GitHub:
@@ -182,8 +191,10 @@ def request_route(repo, workflow, ref, force, post=start_infra_pipeline):
 
 
 def route(gh, repo, workflow, ref, minutes_used, watch, start_runner, force=None):
-    """Dispatch the workflow and return where it runs: 'hosted' or 'homelab'."""
-    target = force
+    """Dispatch the workflow and return where it runs: 'hosted' or 'homelab',
+    or 'not-routed' when a hosted-only workflow was not dispatched."""
+    hosted_only = force == "hosted-only"
+    target = None if hosted_only else force
     if target is None:
         if not gh.get(repo_path(repo))["private"]:
             target = "hosted"
@@ -191,12 +202,18 @@ def route(gh, repo, workflow, ref, minutes_used, watch, start_runner, force=None
             used = minutes_used()
             print(f"ci-route: private minutes this month {used:.0f} of 2000 (gate {GATE_MINUTES})")
             target = "hosted" if used < GATE_MINUTES else "homelab"
+    if target == "homelab" and hosted_only:
+        print(f"ci-route: {repo} {workflow} builds only on GitHub, and the minutes are at the gate; not dispatched")
+        return "not-routed"
     if target == "hosted":
         since = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         dispatch(gh, repo, workflow, ref, "ubuntu-latest")
         print(f"ci-route: {repo} {workflow} on {ref} -> GitHub runners")
         if force == "hosted" or not watch(gh, repo, workflow, since):
             return "hosted"
+        if hosted_only:
+            print("ci-route: GitHub refused the job for billing; it builds only on GitHub, so nothing else is dispatched")
+            return "not-routed"
         print("ci-route: GitHub refused the job for billing; moving it to the homelab")
     dispatch(gh, repo, workflow, ref, "homelab")
     start_runner(repo)
@@ -219,6 +236,7 @@ def main(argv=None):
     force = p.add_mutually_exclusive_group()
     force.add_argument("--force-homelab", dest="force", action="store_const", const="homelab")
     force.add_argument("--force-hosted", dest="force", action="store_const", const="hosted")
+    force.add_argument("--hosted-only", dest="force", action="store_const", const="hosted-only")
     a = p.parse_args(argv)
     if not a.workflow or not a.repo or not a.ref:
         p.error("need a workflow, --repo and --ref (or the ROUTE_* or CI_* variables)")
@@ -236,14 +254,16 @@ def main(argv=None):
         private = gh.get(repo_path(a.repo))["private"]
         used = minutes_used() if private else 0
         where = "homelab" if a.force == "homelab" or (private and used >= GATE_MINUTES) else "hosted"
+        if where == "homelab" and a.force == "hosted-only":
+            where = "not routed"
         print(f"ci-route --check: {a.repo} private={private} minutes={used:.0f} -> {where}")
         return 0
     try:
-        route(gh, a.repo, a.workflow, a.ref, minutes_used, watch_for_refusal, start_runner_pipeline, a.force)
+        where = route(gh, a.repo, a.workflow, a.ref, minutes_used, watch_for_refusal, start_runner_pipeline, a.force)
     except urllib.error.HTTPError as e:
         print(f"ci-route: {e.code} from {e.url}: {e.read()[:300]!r}", file=sys.stderr)
         return 1
-    return 0
+    return NOT_ROUTED if where == "not-routed" else 0
 
 
 if __name__ == "__main__":

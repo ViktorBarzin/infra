@@ -119,7 +119,7 @@ resource "kubernetes_deployment" "vector" {
       spec {
         container {
           name  = "vector"
-          image = "docker.io/timberio/vector:0.62.0-debian"
+          image = "docker.io/timberio/vector:0.63.0-debian"
           args  = ["--config", "/etc/vector/vector.yaml"]
           port {
             name           = "opnsense"
@@ -436,7 +436,7 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
             restart_policy = "Never"
             container {
               name    = "pull"
-              image   = "clickhouse/clickhouse-server:26.11.5.8"
+              image   = "clickhouse/clickhouse-server:26.11.6.4"
               command = ["/bin/bash", "/scripts/technitium_pull.sh"]
               env {
                 name  = "CH_HOST"

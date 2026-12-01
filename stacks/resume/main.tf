@@ -116,7 +116,7 @@ resource "kubernetes_deployment" "resume" {
       spec {
         container {
           name  = "resume"
-          image = "amruthpillai/reactive-resume:v6.1.1"
+          image = "amruthpillai/reactive-resume:v6.1.2"
 
           port {
             container_port = 3000

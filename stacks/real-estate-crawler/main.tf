@@ -204,8 +204,14 @@ resource "kubernetes_manifest" "dockerhub_pull_secret" {
 locals {
   # Periodic scrape schedules consumed by celery-beat via SCRAPE_SCHEDULES env var.
   # Schema: config/schedule_config.py:ScheduleConfig. Cron fields are UTC.
-  # Daily RENT London 1-2 bed £1900-4000 at 03:00 UTC (~04:00 BST).
-  # Weekly BUY London 1-2 bed £400k-1.2M at Sun 04:00 UTC.
+  # Daily RENT London studio-3 bed £1,200-6,000 at 03:00 UTC.
+  # Daily BUY London studio-3 bed £250k-2M at 15:00 UTC.
+  # Until the cutover, MySQL is the only Rightmove source, so these ranges
+  # match the new app's (realestate-crawler docs/plans/2026-11-29-market-launch.md).
+  # min_bedrooms 0 is a studio: the query splitter makes one subquery per
+  # bedroom count, 0 included. BUY runs 12 h after RENT because both take one
+  # scrape lock: on 29 Nov 2026 the 03:00 rent run still held it at 04:00 and
+  # the buy run was skipped.
   scrape_schedules = jsonencode([
     {
       name           = "london-rent-daily"
@@ -213,25 +219,36 @@ locals {
       minute         = "0"
       hour           = "3"
       day_of_week    = "*"
-      min_bedrooms   = 1
-      max_bedrooms   = 2
-      min_price      = 1900
-      max_price      = 4000
+      min_bedrooms   = 0
+      max_bedrooms   = 3
+      min_price      = 1200
+      max_price      = 6000
       district_names = ["London"]
     },
     {
-      name           = "london-buy-weekly"
+      name           = "london-buy-daily"
       listing_type   = "BUY"
       minute         = "0"
-      hour           = "4"
-      day_of_week    = "0"
-      min_bedrooms   = 1
-      max_bedrooms   = 2
-      min_price      = 400000
-      max_price      = 1200000
+      hour           = "15"
+      day_of_week    = "*"
+      min_bedrooms   = 0
+      max_bedrooms   = 3
+      min_price      = 250000
+      max_price      = 2000000
       district_names = ["London"]
     },
   ])
+
+  # The images running live when the cutover to the TypeScript app was
+  # prepared. CI still sets the running tag (image stays in ignore_changes),
+  # so these do not change a live Deployment. They matter after a revert of
+  # the cutover commit: the recreated Deployments start these exact builds,
+  # not whatever :latest is on DockerHub by then.
+  # Re-pin to the live tags just before the cutover commit:
+  #   kubectl -n realestate-crawler get deploy -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].image}{"\n"}{end}'
+  # Runbook: realestate-crawler docs/runbooks/cutover.md, "Revert".
+  pinned_api_image = "viktorbarzin/realestatecrawler:aac074ba"
+  pinned_ui_image  = "viktorbarzin/immoweb:a22ff4cf"
 }
 
 
@@ -299,7 +316,7 @@ resource "kubernetes_deployment" "realestate-crawler-ui" {
         }
         container {
           name  = "realestate-crawler-ui"
-          image = "viktorbarzin/immoweb:latest"
+          image = local.pinned_ui_image
           port {
             name           = "http"
             container_port = 8080
@@ -395,7 +412,7 @@ resource "kubernetes_deployment" "realestate-crawler-api" {
         }
         container {
           name  = "realestate-crawler-api"
-          image = "viktorbarzin/realestatecrawler:latest"
+          image = local.pinned_api_image
           env {
             name  = "ENV"
             value = "prod"
@@ -735,17 +752,21 @@ resource "kubernetes_deployment" "realestate-crawler-celery" {
         }
         container {
           name    = "celery-worker"
-          image   = "viktorbarzin/realestatecrawler:latest"
+          image   = local.pinned_api_image
           command = ["python", "-m", "celery", "-A", "celery_app", "worker", "--loglevel=info", "--pool=threads"]
           # 512Mi OOMed during full London RENT 1-2 bed scrape (~76k existing IDs
           # + 10k fetched into memory at concurrency=8 threads). Bumped to 1Gi.
+          # The 1-2 bed rent scrape still reached 1023Mi and the pod restarted
+          # during the 25 and 27 Nov 2026 runs (OOMKilled), and the studio-3
+          # bed ranges fetch about twice the IDs, so the limit is 2Gi. The request stays 1Gi: the namespace
+          # quota allows 3Gi of requests and 2Gi here would pass it.
           resources {
             requests = {
               cpu    = "15m"
               memory = "1Gi"
             }
             limits = {
-              memory = "1Gi"
+              memory = "2Gi"
             }
           }
           port {
@@ -898,8 +919,8 @@ resource "kubernetes_deployment" "realestate-crawler-celery-beat" {
           name = "dockerhub-pull-secret"
         }
         container {
-          name    = "celery-beat"
-          image   = "viktorbarzin/realestatecrawler:latest"
+          name  = "celery-beat"
+          image = local.pinned_api_image
           # In-memory scheduler. The schedules come from SCRAPE_SCHEDULES, so
           # the default PersistentScheduler's shelf at /app/celerybeat-schedule
           # holds nothing we need. It raised "invalid operation on closed

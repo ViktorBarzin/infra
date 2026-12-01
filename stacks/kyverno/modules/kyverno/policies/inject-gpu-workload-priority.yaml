@@ -25,6 +25,10 @@ spec:
           operator: NotIn
           values: ${gpu_exclude}
   matchConditions:
+    # A pod that already runs above gpu-workload keeps its class
+    # (gpu-workload-first, resource-governance.tf).
+    - name: not-already-first
+      expression: "object.spec.?priorityClassName.orValue('') != 'gpu-workload-first'"
     - name: requests-a-gpu
       expression: >-
         object.spec.containers.exists(c,

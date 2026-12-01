@@ -333,6 +333,13 @@ module "nfs_data" {
 # Transcoder keeps serving and the pipeline rolls the remaining Roles and
 # fails the run.
 #
+# Since 2026-11-30 the Transcoder's seat is 2400 and claude-memory's 1600
+# (was 2500). Declared with the emulator awake: 13,100 of 15,000, so the
+# surge pod fits once the emulator sleeps (1,900 + 800 free). The
+# Transcoder also runs at gpu-workload-first, so if a parked tenant came
+# back and the budget is short, the scheduler evicts a lower-priority GPU
+# pod (the emulator first) instead of leaving the surge pod Pending.
+#
 # Two other things roll the Transcoder without that pipeline: Reloader, when
 # tv-secrets changes (its ExternalSecret refreshes hourly), and a
 # Terraform apply that changes the pod template (this resource waits for the
@@ -937,7 +944,7 @@ resource "kubernetes_deployment_v1" "tv_transcoder" {
   }
   spec {
     replicas = 1
-    # The surge pod takes a second 1850 gpumem seat for the length of a
+    # The surge pod takes a second 2400 gpumem seat for the length of a
     # handover, which needs the Android emulator asleep. The deploy pipeline
     # sleeps it first; for a roll from Reloader or Terraform, the emulator's
     # gate sleeps it when it sees the pod label below. See the GPU seat note
@@ -967,6 +974,13 @@ resource "kubernetes_deployment_v1" "tv_transcoder" {
         }
       }
       spec {
+        # Above the other GPU tenants (gpu-workload, 1,200,000): Viktor,
+        # 2026-11-30, "TV is high priority on the GPU". When the gpumem
+        # budget is short the scheduler evicts a lower-priority pod to seat
+        # this one, the emulator first (it runs at tier-1-cluster). The
+        # class is in stacks/kyverno, and the GPU priority rule there leaves
+        # it alone.
+        priority_class_name = "gpu-workload-first"
         # The preStop handover is bounded at 75s, then uvicorn gets 10s, plus
         # lifespan shutdown and margin.
         termination_grace_period_seconds = 120
@@ -1002,12 +1016,22 @@ resource "kubernetes_deployment_v1" "tv_transcoder" {
               # hold during a surge exactly. If a parked GPU tenant comes back
               # first, the surge pod waits Pending and the old one keeps
               # serving. Measure an HDR session at cutover.
-              "viktorbarzin.me/gpumem" = "1850"
+              #
+              # 1850 -> 2400 on 2026-11-30 for 4 channel deinterlace sessions
+              # (CHANNEL_DEINTERLACE_MAX_SESSIONS below). A channel ladder
+              # measured about 458 MiB on 2026-11-03, and the pod peaked at
+              # 1,129 MiB over the 30 days to 2026-11-30 with 2. Four ladders
+              # and the app come to about 2,000; with both F1 SDR ladders too,
+              # about 2,600, and with an HDR live session more. The seat only
+              # reserves: the watchdog recycles a pod over its seat only when
+              # the card has under 1,536 MiB really free.
+              "viktorbarzin.me/gpumem" = "2400"
               # Two encoders at about 360 MB RSS each, the app, and the 256Mi
               # memory emptyDir, which counts against this limit. Raised from
               # 2Gi on 2026-11-01 for the channel deinterlace sessions (up to
-              # CHANNEL_DEINTERLACE_MAX_SESSIONS=2, tv ADR-0029
-              # amendment) and their own 256Mi emptyDir below. The pod peaked
+              # CHANNEL_DEINTERLACE_MAX_SESSIONS=2 then, 4 since 2026-11-30,
+              # tv ADR-0029 amendment) and their own emptyDir below. The pod
+              # peaked at 908 MB working set over the 30 days to 2026-11-30. The pod peaked
               # at 706 MB working set in the 21 days to 2026-11-01; a
               # deinterlace session's RSS on the card is not measured yet.
               # Limits at a rollout's peak go from about 13.7Gi to 14.7Gi of
@@ -1084,6 +1108,15 @@ resource "kubernetes_deployment_v1" "tv_transcoder" {
           env {
             name  = "TRANSCODE_LIVE_HDR"
             value = "1"
+          }
+          # Channel ladders (deinterlace, and HEVC or sparse-keyframe Feeds for
+          # browsers) running at once, apart from TRANSCODE_MAX_SESSIONS. 2 ->
+          # 4 on 2026-11-30: with 2 people watching, both slots were full and
+          # Feeds were refused about 120 times an hour each (Viktor asked for
+          # more slots). The gpumem seat above is sized for 4.
+          env {
+            name  = "CHANNEL_DEINTERLACE_MAX_SESSIONS"
+            value = "4"
           }
           # Channel deinterlace sessions write their segments here, apart from
           # the F1 ladders' /transcode: a 1080p rung fills a tmpfs several
@@ -1192,13 +1225,14 @@ resource "kubernetes_deployment_v1" "tv_transcoder" {
         }
         # Channel deinterlace scratch: 8 segments per rung at the 1080p and
         # 540p rungs' peak rates, two sessions, come to about 200 MB during a
-        # takeover (tv repo tests/test_channel_deinterlace.py). Memory-backed
-        # for the same reason as /transcode, and counted against the limit.
+        # takeover (tv repo tests/test_channel_deinterlace.py), so four come to
+        # about 400 MB. Memory-backed for the same reason as /transcode, and
+        # counted against the limit.
         volume {
           name = "deinterlace"
           empty_dir {
             medium     = "Memory"
-            size_limit = "256Mi"
+            size_limit = "512Mi"
           }
         }
         image_pull_secrets {

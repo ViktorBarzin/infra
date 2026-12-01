@@ -20,6 +20,8 @@ type releaseSpec struct {
 	LocalClone     string // under $HOME; used only to speed up the clone
 	Image          string // server image, tagged :<sha8> (and :latest at master's tip)
 	TVRepo         string // TV app artifact, tagged :<versionCode>
+	GitHubRepo     string // the GitHub mirror, under ViktorBarzin
+	TVWorkflow     string // its workflow that builds and publishes the TV app
 	WoodpeckerRepo int    // the GitHub mirror's Woodpecker repo the deploys run on
 	Site           string // public base URL answering /api/version and /api/app/latest
 	Namespace      string
@@ -42,6 +44,8 @@ func tvRelease() releaseSpec {
 		LocalClone:     "code/tv",
 		Image:          "ghcr.io/viktorbarzin/tv",
 		TVRepo:         "ghcr.io/viktorbarzin/tv-android",
+		GitHubRepo:     "tv",
+		TVWorkflow:     "android.yml",
 		WoodpeckerRepo: 10,
 		Site:           "https://tv.viktorbarzin.me",
 		Namespace:      "tv",
@@ -378,11 +382,12 @@ type releaseOpts struct {
 	TV     bool
 	SHA    string
 	Check  bool
+	Local  bool // build the TV app on the devvm, not on GitHub
 }
 
 func (o releaseOpts) auto() bool { return !o.Server && !o.TV }
 
-const releaseUsage = "usage: homelab deploy <app> [--server] [--tv] [--sha SHA] [--check]   (apps: tv)"
+const releaseUsage = "usage: homelab deploy <app> [--server] [--tv] [--sha SHA] [--local] [--check]   (apps: tv)"
 
 func parseReleaseArgs(args []string) (releaseOpts, error) {
 	var o releaseOpts
@@ -407,6 +412,7 @@ func parseReleaseArgs(args []string) (releaseOpts, error) {
 	fs.BoolVar(&o.TV, "tv", false, "")
 	fs.StringVar(&o.SHA, "sha", "", "")
 	fs.BoolVar(&o.Check, "check", false, "")
+	fs.BoolVar(&o.Local, "local", false, "")
 	if err := fs.Parse(rest); err != nil {
 		return o, fmt.Errorf("%v\n%s", err, releaseUsage)
 	}

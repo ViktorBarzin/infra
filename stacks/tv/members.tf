@@ -196,6 +196,12 @@ module "tv_users" {
 
   # /join/<ref> starts the authorize request with state j.<ref>.<random>.
   existing_account_state_prefix = "j."
+
+  # A TV sign-up with Google, GitHub or Facebook asks for no passkey: the
+  # person signs in with the same provider on the next device (tv plan
+  # docs/plans/2026-11-29-new-people-sign-up-in-one-choice.md). Email
+  # sign-up still makes one.
+  social_passkey = "skip"
 }
 
 # --- Trials: TV Trial --------------------------------------------------------

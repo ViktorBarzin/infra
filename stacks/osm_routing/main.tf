@@ -27,9 +27,14 @@ resource "kubernetes_resource_quota_v1" "osm_routing" {
   }
   spec {
     hard = {
-      "requests.cpu"    = "4"
-      "requests.memory" = "6Gi"
-      "limits.memory"   = "16Gi"
+      "requests.cpu" = "4"
+      # Raised 6Gi -> 12Gi and 16Gi -> 20Gi when OTP came back (2026-11-29).
+      # Worst case, both refresh jobs and both rolling restarts at once:
+      # requests 2x640Mi + 640Mi surge (osrm) + 2x2560Mi (otp + surge)
+      # + 3Gi (otp-refresh) + 2Gi (osrm-refresh) = 11.9Gi; limits
+      # 3x1Gi + 2x3Gi + 4Gi + 4Gi = 17Gi.
+      "requests.memory" = "12Gi"
+      "limits.memory"   = "20Gi"
       pods              = "20"
       # NO "limits.cpu" — deliberately. A quota that includes limits.cpu makes
       # every pod in the namespace REQUIRED to set a CPU limit, but the
@@ -314,6 +319,11 @@ resource "kubernetes_service" "osrm-bicycle" {
 }
 
 # --- OTP (OpenTripPlanner) ---
+# Transit travel times for wrongmove. Scaled back up on 2026-11-29 (bead
+# wm-otp-infra): the market-launch plan computes transit times in bulk, which the
+# TfL API, one origin and destination per request, cannot do. The graph comes
+# from the otp-refresh CronJob below; design in realestate-crawler
+# docs/adr/0008-transit-from-self-hosted-otp.md.
 resource "kubernetes_deployment" "otp" {
   metadata {
     name      = "otp"
@@ -323,15 +333,23 @@ resource "kubernetes_deployment" "otp" {
       tier = local.tiers.aux
     }
   }
+  # The pod is not ready until a graph for its OTP version exists, and that
+  # graph is built only after an apply has created otp-refresh. Waiting for the
+  # rollout would time the apply out on the first landing and on every image
+  # bump; readiness and verify.sh judge health instead.
+  wait_for_rollout = false
   spec {
-    # Deliberately NOT revived (2026-08-04). Originally disabled for cluster
-    # memory pressure after the 2026-03-14 OOM; OTP was the memory hog and the
-    # only reason a GTFS pipeline was needed. Transit now comes from the free TfL
-    # Journey Planner API on demand instead — see
-    # realestate-crawler/docs/plans/2026-08-04-routing-backends-design.md
-    replicas = 0
+    replicas = 1
+    # Rolling, not Recreate: otp-refresh restarts this deployment after every
+    # build, and the old pod keeps answering until the new one has loaded the
+    # graph (about a minute). NFS volume, no RWO conflict; the surge pod briefly
+    # adds a second 2560Mi request, which the quota above allows for.
     strategy {
-      type = "Recreate"
+      type = "RollingUpdate"
+      rolling_update {
+        max_surge       = "1"
+        max_unavailable = "0"
+      }
     }
     selector {
       match_labels = {
@@ -347,8 +365,18 @@ resource "kubernetes_deployment" "otp" {
       spec {
         container {
           name  = "otp"
-          image = "opentripplanner/opentripplanner:2.10.0"
-          args  = ["--build", "--save"]
+          image = local.otp_image
+          # The image's entrypoint always reads /var/opentripplanner. Wait for a
+          # graph instead of crash-looping when there is none yet (a fresh
+          # volume, or an image bump before otp-refresh has built for it).
+          command = ["/bin/sh", "-c", <<-EOT
+            until [ -s /var/opentripplanner/graph.obj ]; do
+              echo "no graph.obj for OTP ${local.otp_version} yet; run otp-refresh"
+              sleep 30
+            done
+            exec /docker-entrypoint.sh --load --serve
+          EOT
+          ]
           port {
             name           = "http"
             container_port = 8080
@@ -357,18 +385,34 @@ resource "kubernetes_deployment" "otp" {
           volume_mount {
             name       = "otp-data"
             mount_path = "/var/opentripplanner"
+            sub_path   = local.otp_version
           }
           env {
-            name  = "JAVA_TOOL_OPTIONS"
-            value = "-Xmx3g"
+            name = "JAVA_TOOL_OPTIONS"
+            # Measured on the devvm with the weekday London graph: -Xmx2g peaks
+            # at 2.47 GiB RSS and answered 40 of 40 plans at 8 concurrent, p50
+            # 1.8 s. -Xmx1500m inside 2Gi failed 8 of 40. The old -Xmx3g in a
+            # 2Gi limit could only end in an OOM kill.
+            value = "-Xmx2g"
+          }
+          # OTP opens its HTTP port only after the graph has loaded, so /otp/
+          # answers 200 exactly when the pod can plan.
+          readiness_probe {
+            http_get {
+              path = "/otp/"
+              port = 8080
+            }
+            initial_delay_seconds = 20
+            period_seconds        = 10
+            timeout_seconds       = 5
           }
           resources {
             requests = {
               cpu    = "300m"
-              memory = "2Gi"
+              memory = "2560Mi"
             }
             limits = {
-              memory = "2Gi"
+              memory = "3Gi"
             }
           }
         }
@@ -384,13 +428,13 @@ resource "kubernetes_deployment" "otp" {
   lifecycle {
     ignore_changes = [
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      # The image is not ignored: this stack owns it. While it was ignored
-      # (Keel era, before 2026-10), Keel rewrote the serving image to
-      # v26.5.0-debug-amd64-debian, which cannot read a graph built by the pinned
-      # builder — "File is incompatible with this version of OSRM: prepared with
-      # OSRM 6.0.0 but this is v26.5.0". Build and serve MUST use one version.
+      # The image is not ignored: this stack owns it, and otp-refresh builds
+      # with the same local.otp_image. A graph from one OTP version does not
+      # load in another (2.10.0 refuses a 2.6.0 graph: serialization version).
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
+      # Set by `kubectl rollout restart` in otp-refresh after each build.
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],
     ]
   }
 }
@@ -522,8 +566,8 @@ locals {
 #   kubectl -n osm-routing logs -f -l job-name=osrm-bootstrap
 #
 # Monthly rebuild so the graphs cannot rot the way they just did. OSM geometry
-# changes slowly and there are no timetables to chase (OTP is deliberately not
-# revived — transit comes from the free TfL API on demand), so monthly is ample.
+# changes slowly and walking and cycling have no timetables to chase, so monthly
+# is ample. Transit timetables do change weekly; otp-refresh below handles them.
 # NOTE: osrm-routed loads its graph at startup, so a refreshed graph is only
 # picked up when the serving pods restart.
 resource "kubernetes_cron_job_v1" "osrm_refresh" {
@@ -598,6 +642,381 @@ resource "kubernetes_cron_job_v1" "osrm_refresh" {
               name = "osrm-data"
               persistent_volume_claim {
                 claim_name = module.nfs_osrm_data_host.claim_name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+# =============================================================================
+# OTP graph build + weekly refresh (added 2026-11-29, bead wm-otp-infra)
+# =============================================================================
+# Builds the London transit graph the otp deployment serves, then restarts that
+# deployment so it loads the new graph. Measured first on the devvm:
+# realestate-crawler docs/research/2026-11-29-otp-london-graph.md.
+#
+# Inputs, both without an account:
+# - BODS London GTFS (DfT, Open Government Licence v3): buses, all 11 tube
+#   lines, DLR, Tramlink, cable car, river boats. Overground, Elizabeth line and
+#   National Rail are not in it (they need a National Rail Data Portal
+#   registration; tracked as bead wm-ffau).
+# - Geofabrik Greater London extract (ODbL), for the walk legs.
+#
+# The full feed (19M stop times) does not build in 5 GiB of heap, and the
+# tier-defaults LimitRange caps a container at 4Gi. files/gtfs_weekday_filter.py
+# keeps the trips whose service runs on the coming Tuesday (4.4M stop times),
+# which builds in 3.29 GiB peak RSS with -Xmx2800m. The graph answers for every
+# day those services run, so ordinary weekdays until the timetables change.
+# Weekend only trips are left out. A Tuesday in a holiday week gives that week's
+# reduced service until the next run.
+#
+# Weekly because timetables change and transitServiceEnd (P4W) stops a graph
+# answering four weeks after its build: if this job fails four weeks running,
+# OTP returns walk-only plans.
+#
+# NFS layout (192.168.1.127:/srv/nfs/osm-routing/otp):
+#   inputs/         the two downloads
+#   build/          scratch for one build, recreated by the next run
+#   <otp version>/  the graph the deployment serves (graph.obj)
+#
+# To build on demand (first landing, or after an image bump):
+#   kubectl -n osm-routing create job otp-bootstrap --from=cronjob/otp-refresh
+#   kubectl -n osm-routing logs -f -l job-name=otp-bootstrap --all-containers
+locals {
+  # One image for build and serve: a graph from one OTP version does not load
+  # in another. Graphs live in a directory named after the version, so a bump
+  # points the deployment at an empty directory. Its pod then waits (not ready)
+  # while the old pod keeps serving, until otp-refresh has built for the new
+  # version. Bump recipe: change otp_image, apply, run otp-refresh once.
+  otp_image   = "opentripplanner/opentripplanner:2.10.0"
+  otp_version = regex(":([0-9]+\\.[0-9]+\\.[0-9]+)(@|$)", local.otp_image)[0]
+
+  # Pinned by digest like the kubectl image, so a rebuilt tag cannot change
+  # what the filter does between weekly runs without a commit here.
+  otp_filter_image  = "docker.io/library/python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd"
+  otp_restart_image = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
+
+  otp_download_script = <<-EOT
+    set -eu
+    mkdir -p /data/inputs
+    cd /data/inputs
+    # Retry only a network error or a 5xx, up to 6 attempts 10 minutes apart.
+    # A 401, 403 or 429 stops the job at once, and so does any other status
+    # that is not a success. Geofabrik blocks addresses that download
+    # repeatedly, so a refusal must not be retried. The Job itself does not
+    # retry (backoff_limit = 0).
+    fetch() {
+      url=$1
+      file=$2
+      n=1
+      while :; do
+        rm -f "$file.tmp"
+        rc=0
+        code=$(curl -sSL --max-time 1800 -o "$file.tmp" -w '%%{http_code}' "$url") || rc=$?
+        case "$code" in
+          2??)
+            if [ "$rc" -eq 0 ]; then mv "$file.tmp" "$file"; return 0; fi
+            reason="transfer failed after HTTP $code (curl exit $rc)"
+            ;;
+          401 | 403 | 429)
+            rm -f "$file.tmp"
+            echo "$url refused the download with HTTP $code; stopping without a retry"
+            exit 1
+            ;;
+          5??) reason="HTTP $code" ;;
+          000) reason="network error (curl exit $rc)" ;;
+          *)
+            rm -f "$file.tmp"
+            echo "$url returned HTTP $code; stopping without a retry"
+            exit 1
+            ;;
+        esac
+        rm -f "$file.tmp"
+        if [ "$n" -ge 6 ]; then echo "download of $url failed $n times, last: $reason; giving up"; exit 1; fi
+        echo "download attempt $n of $url failed: $reason; retrying in 10 minutes"
+        n=$((n + 1))
+        sleep 600
+      done
+    }
+    fetch https://data.bus-data.dft.gov.uk/timetable/download/gtfs-file/london/ bods-london-gtfs.zip
+    fetch https://download.geofabrik.de/europe/united-kingdom/england/greater-london-latest.osm.pbf greater-london-latest.osm.pbf
+    ls -la
+  EOT
+
+  # OTP finds its inputs by name in the build directory: a .zip with "gtfs" in
+  # its name, a .osm.pbf, and build-config.json.
+  otp_filter_script = <<-EOT
+    set -eu
+    rm -rf /data/build
+    mkdir -p /data/build
+    python3 /scripts/gtfs_weekday_filter.py /data/inputs/bods-london-gtfs.zip /data/build/london-gtfs.zip --weekday tuesday
+    cp /data/inputs/greater-london-latest.osm.pbf /data/build/
+    cp /scripts/build-config.json /data/build/
+    ls -la /data/build
+  EOT
+
+  # build/ is mounted at /var/opentripplanner, where the image's entrypoint
+  # reads and writes. The graph is copied to graph.obj.new beside the served
+  # one and renamed over it, so the deployment never sees a half-written file.
+  otp_build_script = <<-EOT
+    set -eu
+    /docker-entrypoint.sh --build --save
+    test -s /var/opentripplanner/graph.obj
+    mkdir -p "/data/${local.otp_version}"
+    cp /var/opentripplanner/graph.obj "/data/${local.otp_version}/graph.obj.new"
+    mv "/data/${local.otp_version}/graph.obj.new" "/data/${local.otp_version}/graph.obj"
+    ls -la "/data/${local.otp_version}"
+  EOT
+
+  otp_build_config = jsonencode({
+    osmDefaults         = { osmTagMapping = "uk" }
+    transitServiceStart = "-P1W"
+    transitServiceEnd   = "P4W"
+  })
+}
+
+resource "kubernetes_config_map" "otp_refresh" {
+  metadata {
+    name      = "otp-refresh"
+    namespace = kubernetes_namespace.osm-routing.metadata[0].name
+  }
+  data = {
+    # Logic and tests: files/gtfs_weekday_filter{,_test}.py.
+    "gtfs_weekday_filter.py" = file("${path.module}/files/gtfs_weekday_filter.py")
+    "build-config.json"      = local.otp_build_config
+  }
+}
+
+# otp-refresh may restart the otp deployment and read its rollout, nothing else.
+resource "kubernetes_service_account" "otp_refresh" {
+  metadata {
+    name      = "otp-refresh"
+    namespace = kubernetes_namespace.osm-routing.metadata[0].name
+  }
+}
+
+resource "kubernetes_role" "otp_refresh" {
+  metadata {
+    name      = "otp-refresh"
+    namespace = kubernetes_namespace.osm-routing.metadata[0].name
+  }
+  rule {
+    api_groups     = ["apps"]
+    resources      = ["deployments"]
+    resource_names = [kubernetes_deployment.otp.metadata[0].name]
+    verbs          = ["patch"]
+  }
+  # `kubectl rollout status` lists and watches; resource_names cannot narrow a
+  # plain list, and this namespace holds only the three routing deployments.
+  rule {
+    api_groups = ["apps"]
+    resources  = ["deployments", "replicasets"]
+    verbs      = ["get", "list", "watch"]
+  }
+}
+
+resource "kubernetes_role_binding" "otp_refresh" {
+  metadata {
+    name      = "otp-refresh"
+    namespace = kubernetes_namespace.osm-routing.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role.otp_refresh.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.otp_refresh.metadata[0].name
+    namespace = kubernetes_namespace.osm-routing.metadata[0].name
+  }
+}
+
+resource "kubernetes_cron_job_v1" "otp_refresh" {
+  metadata {
+    name      = "otp-refresh"
+    namespace = kubernetes_namespace.osm-routing.metadata[0].name
+    labels    = { app = "otp-refresh" }
+  }
+  spec {
+    # 03:00 UTC on Sundays: the filter then picks the Tuesday two days later.
+    # Away from osrm-refresh (04:00 on the 1st) except when the 1st is a Sunday,
+    # and the quota allows for both at once.
+    schedule                      = "0 3 * * 0"
+    concurrency_policy            = "Forbid"
+    successful_jobs_history_limit = 1
+    failed_jobs_history_limit     = 2
+    job_template {
+      metadata { labels = { app = "otp-refresh" } }
+      spec {
+        # No Job-level retry. A rerun starts again from the download, so a
+        # failed restart would fetch both inputs from BODS and Geofabrik again
+        # and rebuild a graph that is already in place. The download step
+        # retries transient failures itself; the next weekly run covers the rest.
+        backoff_limit = 0
+        template {
+          metadata { labels = { app = "otp-refresh" } }
+          spec {
+            restart_policy       = "Never"
+            service_account_name = kubernetes_service_account.otp_refresh.metadata[0].name
+            # Only the restart container talks to the API. The init containers
+            # fetch and parse data from the internet, so they get no token;
+            # restart mounts one from the sa-token volume below.
+            automount_service_account_token = false
+            init_container {
+              name    = "download"
+              image   = local.osrm_download_image
+              command = ["/bin/sh", "-c"]
+              args    = [local.otp_download_script]
+              # The curl image runs as uid 100; the NFS directory belongs to root.
+              security_context {
+                run_as_user = 0
+              }
+              volume_mount {
+                name       = "otp-data"
+                mount_path = "/data"
+              }
+              resources {
+                requests = {
+                  cpu    = "50m"
+                  memory = "64Mi"
+                }
+                limits = {
+                  memory = "256Mi"
+                }
+              }
+            }
+            init_container {
+              name    = "filter"
+              image   = local.otp_filter_image
+              command = ["/bin/sh", "-c"]
+              args    = [local.otp_filter_script]
+              volume_mount {
+                name       = "otp-data"
+                mount_path = "/data"
+              }
+              volume_mount {
+                name       = "scripts"
+                mount_path = "/scripts"
+                read_only  = true
+              }
+              # Streams stop_times; 34 MB RSS on the devvm, 80 s.
+              resources {
+                requests = {
+                  cpu    = "200m"
+                  memory = "128Mi"
+                }
+                limits = {
+                  memory = "512Mi"
+                }
+              }
+            }
+            init_container {
+              name    = "build"
+              image   = local.otp_image
+              command = ["/bin/sh", "-c"]
+              args    = [local.otp_build_script]
+              env {
+                name  = "JAVA_TOOL_OPTIONS"
+                value = "-Xmx2800m"
+              }
+              volume_mount {
+                name       = "otp-data"
+                mount_path = "/var/opentripplanner"
+                sub_path   = "build"
+              }
+              volume_mount {
+                name       = "otp-data"
+                mount_path = "/data"
+              }
+              # Measured on the devvm under a 4g docker cap: -Xmx3g peaked at
+              # 3.62 GiB RSS, 380 MiB under the limit. -Xmx2800m peaks at 3.29
+              # GiB with the live heap at most 2.1 GiB after GC (one full GC,
+              # 6m33s), so heap and container each keep about 700 MiB spare.
+              # 4Gi is the per-container ceiling from the tier-defaults
+              # LimitRange. No cpu limit: strip-cpu-limits removes it anyway.
+              resources {
+                requests = {
+                  cpu    = "1"
+                  memory = "3Gi"
+                }
+                limits = {
+                  memory = "4Gi"
+                }
+              }
+            }
+            # OTP loads its graph at startup. The rolling update keeps the old
+            # pod serving until the new one has loaded the new graph.
+            container {
+              name    = "restart"
+              image   = local.otp_restart_image
+              command = ["/bin/sh", "-c"]
+              args = [<<-EOT
+                set -eu
+                kubectl -n osm-routing rollout restart deployment/otp
+                kubectl -n osm-routing rollout status deployment/otp --timeout=15m
+              EOT
+              ]
+              volume_mount {
+                name       = "sa-token"
+                mount_path = "/var/run/secrets/kubernetes.io/serviceaccount"
+                read_only  = true
+              }
+              resources {
+                requests = {
+                  cpu    = "10m"
+                  memory = "32Mi"
+                }
+                limits = {
+                  memory = "128Mi"
+                }
+              }
+            }
+            volume {
+              name = "otp-data"
+              persistent_volume_claim {
+                claim_name = module.nfs_otp_data_host.claim_name
+              }
+            }
+            volume {
+              name = "scripts"
+              config_map {
+                name = kubernetes_config_map.otp_refresh.metadata[0].name
+              }
+            }
+            # The same three files the automatic mount provides, which is what
+            # kubectl's in-cluster config reads.
+            volume {
+              name = "sa-token"
+              projected {
+                sources {
+                  service_account_token {
+                    path               = "token"
+                    expiration_seconds = 3600
+                  }
+                }
+                sources {
+                  config_map {
+                    name = "kube-root-ca.crt"
+                    items {
+                      key  = "ca.crt"
+                      path = "ca.crt"
+                    }
+                  }
+                }
+                sources {
+                  downward_api {
+                    items {
+                      path = "namespace"
+                      field_ref {
+                        field_path = "metadata.namespace"
+                      }
+                    }
+                  }
+                }
               }
             }
           }

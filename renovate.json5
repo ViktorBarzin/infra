@@ -352,6 +352,11 @@
       enabled: false,
     },
     {
+      description: "HELD: OpenTripPlanner, every update, on 2.10.0 (2026-11-29). A graph from one OTP version does not load in another (2.10.0 refuses a 2.6.0 graph), and stacks/osm_routing keeps graphs in a directory named after the version, so a bump leaves the otp pod waiting, not ready, until otp-refresh has built for it. Bump recipe: change otp_image, apply, kubectl -n osm-routing create job <name> --from=cronjob/otp-refresh.",
+      matchPackageNames: ["opentripplanner/opentripplanner", "docker.io/opentripplanner/opentripplanner"],
+      enabled: false,
+    },
+    {
       description: "HELD: MySQL majors for the servers and the dump clients whose output must restore into them. Servers: stacks/dbaas, on 26.7.0 since 2026-10-15, moved blue-green from 8.4.8 to the mysql-v26 StatefulSet (mysql-standalone stays on 8.4.8, read-only, as the rollback copy). Oracle lists no in-place jump that skips an LTS, and innovation releases cannot be downgraded in place, so a major gets a dump and, where no in-place path is listed, its own blue-green copy (docs/runbooks/mysql-major-upgrade.md). Dump clients: stacks/beads-server dumps Dolt, which speaks MySQL 8, with the mysql 8.4 LTS client. Scoped to these two stacks since 2026-11-10: before that the rule matched the image name everywhere, so any client was held too.",
       matchDatasources: ["docker"],
       matchFileNames: ["stacks/dbaas/**", "stacks/beads-server/**"],

@@ -2011,7 +2011,7 @@ resource "kubernetes_cron_job_v1" "crowdsec_ipv6_ban_widen" {
 
             container {
               name    = "widen"
-              image   = "bitnami/kubectl:latest@sha256:a34afebf8bf3b99cac63c1ff5d449b0cc66ce636c7451b95a00e91d3bab1330d"
+              image   = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
               command = ["/bin/bash", "-c"]
               args = [
                 <<-EOF
@@ -2231,7 +2231,7 @@ resource "kubernetes_cron_job_v1" "crowdsec_lapi_reconcile" {
 
             container {
               name    = "reconcile"
-              image   = "bitnami/kubectl:latest@sha256:a34afebf8bf3b99cac63c1ff5d449b0cc66ce636c7451b95a00e91d3bab1330d"
+              image   = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
               command = ["/bin/bash", "-c"]
               args = [
                 <<-EOF

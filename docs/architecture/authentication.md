@@ -242,6 +242,21 @@ Limits, by design:
 - The Turnstile widget is the one `stacks/turnstile-gate` creates (`site-gate`, domain `viktorbarzin.me`). Its keys are read from the Cloudflare API at plan time, since they are not in Vault and CI cannot write Vault KV.
 - Browsers on the Simplified Flow Executor (iOS 16.3 and older) cannot render the captcha, so they can use the invite path but not an app path.
 
+#### An app's own choice page: one-source flows and email sign-up (2026-11-29)
+
+An app can show its own sign-up choice instead of Authentik's login page (tv does, tv plan `docs/plans/2026-11-29-new-people-sign-up-in-one-choice.md`). It builds its authorize request as usual and sends the browser to one of:
+
+| URL | What happens |
+|---|---|
+| `/if/flow/sign-in-with-google/?next=<relative authorize path>` (also `-github`, `-facebook`) | `stacks/authentik/app-signup-sources.tf`. A deny stage refuses any `next` that is not a relative `/application/o/authorize/` request, before anything else. A user-logout stage signs out whoever the browser is signed in as, so the source cannot LINK the new identity to `guest` or anyone else. The identification stage has one source and nothing else, so the UI goes to the provider with no click. Then the normal source path: an existing account returns to `next`, a new one runs `social-signup` on its app path. |
+| `/if/flow/signup-passkey/?next=<authorize path>` | `stacks/authentik/signup-passkey.tf`, "The app path". Captcha, email only (no invite code), the address must belong to no account, the user is written inactive as `<email>#<6 hex>`, the passkey is made in the same browser, then the email link (it may open in another browser; the plan rides in the FlowToken), then login, which renames the account to its email and runs `app-signup-finish`. Off an app path the flow is the invite flow as before. |
+
+Logging out inside a flow keeps `next` only as a stage: `logout()` flushes the session, but `stage_ok()` writes the plan into the new session and redirects to the executor with the same query, which stores `next` again. A policy that logs out loses it.
+
+Unconfirmed email sign-ups carry `attributes.signup_email = "unconfirmed"`. The `signup-passkey-sweep` CronJob (every 15 minutes, `ak shell` on the server image) deletes them once they are inactive, more than 1 hour old and have no unexpired email link. The email prompt applies the same test, so the address can sign up again. The sources match by email (`email_link`), so a left-over account would otherwise catch a later Google sign-up with that address.
+
+`social_passkey = "skip"` on `modules/authentik/app_signup` drops the passkey step from `social-signup` for that app's social sign-ups (`app-signup-social-passkey` on the order-3 binding). Only `stacks/tv/members.tf` sets it. The email path always makes a passkey, since it is the account's only credential.
+
 ### Device-code login (2026-10-16)
 
 `stacks/authentik/device-code.tf` creates the `device-code` flow (designation `stage_configuration`, require authenticated, no stages) and sets it as `flow_device_code` on the default brand, which this stack now manages for that one field. Before this, `https://authentik.viktorbarzin.me/device` answered 404. A CLI requests a code at `/application/o/device/`, the person enters it at `/device` after signing in, and the CLI polls `/application/o/token/` with `grant_type=urn:ietf:params:oauth:grant-type:device_code`. Each app's OAuth2 provider must also list that grant in `grant_types`, which the provider pin (2026.8.0 since 2026-10-16; first release with the attribute is 2026.5.0) can set.

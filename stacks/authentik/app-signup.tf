@@ -73,7 +73,13 @@ locals {
         # directly has no source and no provider-vouched email.
         if ctx.get("source") is None:
             return None
-        target = ctx.get("redirect")
+        return app_signup_group_for_target(ctx.get("redirect"))
+
+
+    def app_signup_group_for_target(target):
+        # The app behind an authorize request: the social path passes the
+        # plan's redirect, the email path (signup-passkey.tf) the `next` it
+        # copied at flow start.
         if not isinstance(target, str) or not target:
             return None
         parts = urlsplit(target)
@@ -101,11 +107,14 @@ locals {
 
 
     def app_signup_state(ctx):
+        return app_signup_state_for_target(ctx.get("redirect"))
+
+
+    def app_signup_state_for_target(target):
         # The authorize request's OAuth `state`, which the app chose. Recorded
         # on a request-mode account so the app can tell which of its own
         # requests the account came from (f1-stream ties it to the TV that
         # showed the QR). URL-safe and at most 256 characters, else None.
-        target = ctx.get("redirect")
         if not isinstance(target, str):
             return None
         states = parse_qs(urlsplit(target).query).get("state") or []
@@ -329,4 +338,39 @@ resource "authentik_policy_binding" "app_signup_finish_on_login" {
   policy         = authentik_policy_expression.app_signup_finish.id
   failure_result = true
   order          = 10
+}
+
+# --- Passkey after a social sign-up, per app ----------------------------------
+#
+# social-signup asks every new account for a passkey (gpe_passkey,
+# invite-flow.tf). An app whose sign-up group says `signup.passkey = "skip"`
+# (modules/authentik/app_signup, var.social_passkey) takes it out of the plan
+# for its own sign-ups: the person signs in with the same provider next time.
+# Every other path keeps it: the invite path has no app, and the email path in
+# signup-passkey.tf never binds this policy, because there the passkey is the
+# only way back in.
+#
+# gpe_passkey evaluates on plan only. The source flow manager plans
+# social-signup with the source and the authorize request in the context
+# (core/sources/flow_manager.py, _prepare_flow) and with the plan cache off,
+# so the answer is per sign-up. failure_result = true: an error keeps the
+# passkey step.
+resource "authentik_policy_expression" "app_signup_social_passkey" {
+  name              = "app-signup-social-passkey"
+  execution_logging = true
+  expression        = <<-EOT
+    ${local.app_signup_lookup}
+
+    group = app_signup_group(request.context)
+    if group is None:
+        return True
+    return group.attributes["signup"].get("passkey") != "skip"
+  EOT
+}
+
+resource "authentik_policy_binding" "app_signup_social_passkey" {
+  target         = authentik_flow_stage_binding.gpe_passkey.id
+  policy         = authentik_policy_expression.app_signup_social_passkey.id
+  failure_result = true
+  order          = 0
 }

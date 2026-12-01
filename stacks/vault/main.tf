@@ -39,7 +39,7 @@ resource "helm_release" "vault" {
   create_namespace = false
   repository       = "https://helm.releases.hashicorp.com"
   chart            = "vault"
-  version          = "0.34.1"
+  version          = "0.35.0"
   atomic           = false # HA pods start sealed — readiness probes fail until unsealed
   timeout          = 600
 

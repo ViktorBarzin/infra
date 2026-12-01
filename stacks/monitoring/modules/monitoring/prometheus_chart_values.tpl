@@ -6257,10 +6257,10 @@ serverFiles:
           - alert: HighServiceLatency
             expr: |
               (
-                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*",protocol!="websocket"}[5m])) by (service)
-                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!="websocket"}[5m])) by (service)
+                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
+                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
               ) > 10
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!="websocket"}[5m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 5m
             labels:
@@ -6379,9 +6379,9 @@ serverFiles:
             # tripit /api/trips, homepage widgets).
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 1
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 10m
             # Was 1h, to damp the mean's fire/resolve churn. The p95 doesn't
@@ -6428,9 +6428,9 @@ serverFiles:
             # source, at 11 critical episodes re-paging every 6h for an outage.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 3
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!="websocket",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|.*loki.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 5m
             keep_firing_for: 15m
@@ -6517,9 +6517,9 @@ serverFiles:
             # work for anybody, which is what critical is reserved for here.
             expr: |
               histogram_quantile(0.5,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service=~"tv-.*",protocol!="websocket"}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service=~"tv-.*",protocol!~"websocket|sse"}[30m])) by (service, le)
               ) > 2
-              and sum(rate(traefik_service_request_duration_seconds_count{service=~"tv-.*",protocol!="websocket"}[30m])) by (service) > 0.005
+              and sum(rate(traefik_service_request_duration_seconds_count{service=~"tv-.*",protocol!~"websocket|sse"}[30m])) by (service) > 0.005
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 30m
             keep_firing_for: 15m
@@ -8638,7 +8638,7 @@ serverFiles:
       - name: Wrongmove
         # The old Python Wrongmove app's scheduled Rightmove scrapes
         # (immovika/realestate-crawler). celery-beat runs london-rent-daily at
-        # 03:00 UTC and london-buy-weekly on Sundays at 04:00 UTC. Each api pod
+        # 03:00 UTC and london-buy-daily at 15:00 UTC. Each api pod
         # exports the newest last_seen per listing type (api/metrics.py); the
         # scrape stalled on 27 Nov 2026 and nothing paged. A fresh pod exports
         # no series until its first background read, so the stale rules take
@@ -8661,18 +8661,16 @@ serverFiles:
               summary: "Wrongmove has not scraped rent listings for over 30 hours"
               description: "No rent listing's last_seen is newer than 30 hours, so the daily london-rent-daily scrape (03:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-rent-daily at 3:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
           - alert: WrongmoveBuyScrapeStale
-            # Weekly run, so a normal gap is 7 days; 8 d 6 h leaves a day and
-            # a quarter. Lower it to 30 h when the buy scrape goes daily
-            # (bead wm-ingest-python-widen).
+            # Daily run, same reasoning as the rent rule.
             expr: |
-              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"}) > (8 * 24 + 6) * 3600
+              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"}) > 30 * 3600
             for: 15m
             labels:
               severity: warning
               subsystem: wrongmove
             annotations:
-              summary: "Wrongmove has not scraped buy listings for over 8 days"
-              description: "No buy listing's last_seen is newer than 8 days 6 hours, so the weekly london-buy-weekly scrape (Sundays 04:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-buy-weekly at 4:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
+              summary: "Wrongmove has not scraped buy listings for over 30 hours"
+              description: "No buy listing's last_seen is newer than 30 hours, so the daily london-buy-daily scrape (15:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-buy-daily at 15:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
           - alert: WrongmoveScrapeFreshnessMissing
             # Without the series the two rules above cannot fire. An hour
             # covers a rollout, where new pods export nothing until their
@@ -9522,6 +9520,23 @@ serverFiles:
           # tv_f1_extraction_last_run_timestamp_seconds is the anchor because the
           # contract makes it a single unlabelled gauge that is always present
           # while /metrics answers.
+          # dlhd (tv/channels/dlhd.py, tv/channels/dlhd_tickets.py): since
+          # 2026-11 a dlhd Feed plays only with a Ticket a chrome-fleet pool
+          # worker redeems through Cloudflare Turnstile, once per Channel every
+          # 12 h. 806 Channels exist on dlhd alone, and the site changed its flow
+          # without notice in 2026-11 (tv docs/investigation-2026-11-30-dlhd-
+          # tickets.md). Redeems are tried by presses and proving checks; when
+          # every one fails for 6 h the site has changed again.
+          - alert: DlhdTicketsFailing
+            expr: |
+              sum(increase(tv_dlhd_tickets_total{result="redeemed"}[6h])) == 0
+              and on() sum(increase(tv_dlhd_tickets_total{result="failed"}[6h])) > 0
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "tv: no dlhd Ticket redeemed in 6 h while redeems were tried, so dlhd Channels do not play"
+              description: "Every dlhd Ticket redeem in the last 6 hours failed (tv_dlhd_tickets_total{result=\"failed\"} rose, {result=\"redeemed\"} did not). The redeem loads thedaddy.li/watch.php?id=<n> on a chrome-fleet pool worker, passes Turnstile and reads the ticket off the player's playlist-token request. Check `homelab logs query '{namespace=\"tv\"} |= \"dlhd\"' --since 6h`, then re-learn the site with the tv repo's docs/architecture/relearning-a-site.md (worked example: docs/investigation-2026-11-30-dlhd-tickets.md)."
           - alert: F1AllSourcesDry
             expr: |
               (sum(tv_f1_streams_served{role=~"worker|"}) or on() vector(0)) == 0

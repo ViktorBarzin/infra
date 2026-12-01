@@ -23,7 +23,14 @@ locals {
   # tier-2-gpu (600,000) priority so it is ALWAYS the pod evicted under GPU-node
   # pressure, never immich-ml/frigate/llama-swap. See the tts stack
   # (stacks/tts/) + docs/plans/2026-06-08-chatterbox-tts-infra.md §3.
-  gpu_priority_excluded_namespaces = concat(local.excluded_namespaces, ["tts"])
+  #
+  # `android-emulator` is excluded for the same reason (2026-11-30). It is the
+  # shared test emulator and already yields its seat to tv deploys. Without
+  # gpu-workload it keeps its tier-1-cluster (800,000) priority, so when the
+  # card's budget is short a GPU pod evicts the emulator rather than frigate,
+  # immich or claude-memory. That matters for the tv Transcoder, which runs
+  # at gpu-workload-first (below) and preempts on a short budget.
+  gpu_priority_excluded_namespaces = concat(local.excluded_namespaces, ["tts", "android-emulator"])
 
   # gpumem-declaration exclude list (Layer 6, below). Four namespaces on top of
   # the base set, each holding a GPU tenant that is seatless ON PURPOSE, so
@@ -98,6 +105,22 @@ resource "kubernetes_priority_class" "gpu_workload" {
   global_default    = false
   preemption_policy = "PreemptLowerPriority"
   description       = "GPU-pinned workloads. Higher than all user tiers. Auto-injected by Kyverno on pods requesting nvidia.com/gpu."
+}
+
+# One class above gpu-workload, for GPU pods that win the card over the other
+# GPU tenants. Viktor, 2026-11-30: "TV is high priority on the GPU". Only the
+# tv Transcoder sets it. A pod that sets this class keeps it, because
+# inject-gpu-workload-priority skips it. When the gpumem budget on k8s-node1
+# is short, the scheduler evicts lower-priority pods to seat it. Normal tv
+# deploys fit without that, because the emulator sleeps first.
+resource "kubernetes_priority_class" "gpu_workload_first" {
+  metadata {
+    name = "gpu-workload-first"
+  }
+  value             = 1300000
+  global_default    = false
+  preemption_policy = "PreemptLowerPriority"
+  description       = "GPU pods that win the card over other GPU tenants (the tv Transcoder). Set explicitly; inject-gpu-workload-priority leaves it alone."
 }
 
 resource "kubernetes_priority_class" "tier_3_edge" {

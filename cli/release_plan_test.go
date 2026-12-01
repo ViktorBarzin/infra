@@ -348,6 +348,8 @@ func TestReleaseSpecUsesTheTVNames(t *testing.T) {
 		LocalClone:     "code/tv",
 		Image:          "ghcr.io/viktorbarzin/tv",
 		TVRepo:         "ghcr.io/viktorbarzin/tv-android",
+		GitHubRepo:     "tv",
+		TVWorkflow:     "android.yml",
 		WoodpeckerRepo: 10,
 		Site:           "https://tv.viktorbarzin.me",
 		Namespace:      "tv",

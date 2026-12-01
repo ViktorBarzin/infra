@@ -79,6 +79,23 @@ class AnalyserTest(unittest.TestCase):
         levels = feed(analyser, np.zeros(RATE, dtype=np.float32))[-1]
         self.assertLess(max(levels.bands), 0.05)
 
+    def test_the_bars_come_back_soon_after_a_loud_part(self):
+        rng = np.random.default_rng(1)
+        loud = (0.3 * rng.standard_normal(RATE * 10)).astype(np.float32)
+        quiet = (0.03 * rng.standard_normal(RATE * 4)).astype(np.float32)  # 20 dB lower
+        levels = feed(music.Analyser(), np.concatenate([loud, quiet]))
+        before = np.mean(levels[len(loud) // music.HOP - 30].bands)
+        self.assertGreater(np.mean(levels[-1].bands), 0.8 * before)
+
+    def test_a_quiet_phone_still_lights_the_meter(self):
+        levels = feed(music.Analyser(), tone(200, 2.0, amp=0.0009))[-1]  # about -64 dBFS
+        self.assertGreater(levels.level, 0.5)
+
+    def test_snares_are_heard_at_a_low_phone_volume(self):
+        cracks = np.concatenate([np.concatenate([snare_hit(amp=0.005), rests(0.4)])] * 8)
+        levels = feed(music.Analyser(), cracks)[14:]
+        self.assertGreaterEqual(onsets([lv.snare for lv in levels]), 6)
+
     def test_bass_hits_are_beats(self):
         hit = np.concatenate([tone(60, 0.1, amp=0.8), np.zeros(int(RATE * 0.4), dtype=np.float32)])
         signal = np.concatenate([hit] * 8)

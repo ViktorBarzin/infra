@@ -479,8 +479,15 @@ resource "kubernetes_deployment" "claude-memory" {
               # prompt peaks above it for the length of one request, which is a
               # transient the watchdog only acts on under contention. fp16 vectors
               # match fp32 at cosine >= 0.99997, so stored embeddings stay valid.
+              #
+              # 2026-11-30: 2500 -> 1600 so the tv Transcoder can take 2400
+              # (Viktor: tv is high priority on the GPU). Measured at 1-minute
+              # resolution since the fp16 change: 1,448 MiB peak over 49 days,
+              # 1,310 at p99.9 over 30. A prompt long enough to pass 1600 does
+              # so for one request, and the watchdog acts on that only when the
+              # card has under 1,536 MiB really free.
               "nvidia.com/gpu"         = "1"
-              "viktorbarzin.me/gpumem" = "2500"
+              "viktorbarzin.me/gpumem" = "1600"
             }
           }
         }

@@ -212,7 +212,12 @@ extraction cache holds.
    comment with what you checked and what you saw, close the issue, and stop. A
    confident "this recovered on its own, here is the evidence" is a good
    outcome.
-3. **Diagnose per Feed**, cheapest fix first:
+3. **Diagnose per Feed**, cheapest fix first. When every Feed of one Site
+   fails at the same step, the Site changed its flow: follow the tv repo's
+   `docs/architecture/relearning-a-site.md` (measure, rule out our address,
+   watch the site's own player, find what each new value is bound to, write
+   it down). `docs/investigation-2026-11-30-dlhd-tickets.md` is a worked
+   example. Per Feed:
    - a refused token: compare what the resolver sends (Referer, User-Agent,
      client and exit) against what the site's own player sends; read the embed
      page;
