@@ -1,4 +1,4 @@
-# Authentik groups for the new Wrongmove app (TypeScript rebuild on the
+# Authentik for the new Wrongmove app (TypeScript rebuild on the
 # default stack, realestate-crawler docs/plans/2026-11-29-market-launch.md).
 #
 # This branch merges at cutover. The old app's hand-made OAuth2 provider
@@ -10,20 +10,20 @@
 # authentik stack stops managing that binding in the same commit
 # (app-access-bindings.tf).
 #
+# Terraform can run the old application's destroy and the module's create of
+# slug wrongmove at the same time. If Authentik refuses the duplicate slug,
+# apply again: the destroy has finished by then.
+#
 # Checked 2026-11-29 before deleting the provider: no OAuth2 provider lists
 # it in jwt_federation_providers, and the Google source does not reference
 # providers at all. The provider's jwt_federation_sources entry let Google
 # tokens be exchanged for this client; no code in realestate-crawler uses
 # that exchange. The catch-all provider keeps its own federation entry.
 #
-# The groups below are standalone until the module call ("wrongmove",
-# modules/kubernetes/tanstack_app) lands on this branch. When it does, the
-# module creates the same three groups, so that change replaces each resource
-# here with its module address:
-#   authentik_group.wrongmove_users   -> module.wrongmove.module.signup.authentik_group.users
-#   authentik_group.wrongmove_admins  -> module.wrongmove.authentik_group.admins
-#   authentik_group.wrongmove_agents  -> module.wrongmove.authentik_group.agents[0]
-# and points the import block at the module's users group.
+# The three groups come from module.wrongmove (wrongmove.tf): "Wrongmove
+# Users" through module.signup, "Wrongmove Admins" (the owner) and "Wrongmove
+# Agents" (the service accounts that run the e2e checks and the persona
+# rounds on the live site). The users group is imported below.
 
 data "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
@@ -41,41 +41,20 @@ locals {
   wrongmove_owner_pk = 12
 }
 
-# The existing members group, made by hand in the Authentik UI. Imported, not
-# created, so today's members keep access to the new app.
+# The existing members group, made by hand in the Authentik UI. Imported into
+# the module's users group, not created, so today's members keep access to
+# the new app. The module ignores changes to its members: the owner approves
+# people in the app.
+#
+# The live group is a child of "Allow Login Users"; the import drops that
+# parent, since the module's group has none. Its only effect (checked
+# 2026-11-29: one policy binding in all of Authentik names that group) is
+# Vault OIDC login with the default policy (stacks/authentik/vault-authz-binding.tf).
+# People the owner approves into a public app must not get a Vault login. Two
+# of today's four members lose it; the other two keep it through other groups.
 import {
-  to = authentik_group.wrongmove_users
+  to = module.wrongmove.module.signup.authentik_group.users
   id = "476c6949-a235-4329-b281-0f8c6f0ba44d"
-}
-
-resource "authentik_group" "wrongmove_users" {
-  name = "Wrongmove Users"
-
-  # The live group is a child of "Allow Login Users"; the import drops that
-  # parent. Its only effect (checked 2026-11-29: one policy binding in all of
-  # Authentik names that group) is Vault OIDC login with the default policy
-  # (stacks/authentik/vault-authz-binding.tf). People the owner approves into
-  # a public app must not get a Vault login. Two of today's four members lose
-  # it; the other two keep it through other groups. The module's users group
-  # has no parent either, so this is where it would end up anyway.
-
-  lifecycle {
-    # Membership is runtime state: the owner approves people in the app. An
-    # empty users list here would remove every member on the first apply.
-    ignore_changes = [users]
-  }
-}
-
-# Approve sign-up requests inside the app. Membership is authoritative.
-resource "authentik_group" "wrongmove_admins" {
-  name  = "Wrongmove Admins"
-  users = [local.wrongmove_owner_pk]
-}
-
-# Non-human clients: the service accounts that run the e2e checks and the
-# persona rounds on the live site.
-resource "authentik_group" "wrongmove_agents" {
-  name = "Wrongmove Agents"
 }
 
 # The new provider sends this mapping for scope `email` in place of
@@ -85,8 +64,7 @@ resource "authentik_group" "wrongmove_agents" {
 # verified it, or an Operator added it to Cloud Email Vouched (rules in
 # stacks/cloud/email_claim.tf, the stack that owns the mapping). Old
 # accounts get their data back only on a verified email (wm-legacy-claim).
-# The module call passes local.wrongmove_email_scope_mapping_id as
-# email_scope_mapping_id.
+# module.wrongmove passes it as email_scope_mapping_id.
 data "authentik_property_mapping_provider_scope" "email_vouched" {
   name = "cloud: email (verified when vouched for)"
 }
