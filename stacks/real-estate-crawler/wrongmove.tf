@@ -120,6 +120,11 @@ module "wrongmove" {
     # 0 disables every Anthropic request (web/src/server/ai/budget.server.ts).
     # The owner's approved cap is $25 a month, set after wm-owner-api-keys.
     { name = "AI_MONTHLY_BUDGET_USD", value = "0" },
+    # Launch (realestate-crawler bead wm-launch-flip): anyone may search and
+    # read properties without signing in (web/src/server/visitor.server.ts).
+    # What a person keeps (decisions, saved queries, destinations, alerts)
+    # still needs a member.
+    { name = "PUBLIC_MODE", value = "true" },
   ], local.wrongmove_alert_env)
   # TELEMETRY_WRITE_KEY, SENTRY_DSN, SENTRY_BROWSER_DSN (telemetry.tf).
   secret_env = local.wrongmove_telemetry_secret_env
@@ -129,9 +134,19 @@ module "wrongmove" {
   users_group  = "Wrongmove Users"
   admins_group = "Wrongmove Admins"
   agents_group = "Wrongmove Agents"
-  # The owner approves sign-up requests in the app. initial_user_pks applies
-  # only when the group is created, so it changes nothing on the imported one.
-  signup_mode      = "request"
+  # Open sign-up from launch (bead wm-launch-flip). A new person who signs up
+  # with Google, GitHub, Facebook or email from the app's sign-in goes into
+  # "Wrongmove Users" during the sign-up flow
+  # (stacks/authentik/app-signup.tf, app-signup-path and
+  # assign-invite-group) and is sent back into the app's authorize request.
+  # Open mode has no approver, so the module drops the approver role, its
+  # service account and token, and the wrongmove-authentik-approver Secret;
+  # approve any request still waiting in /admin/requests before this
+  # applies. An account that already exists in Authentik outside the group
+  # is not added: Authentik refuses its authorize request, and an admin adds
+  # it to the group by hand. initial_user_pks applies only when the group is
+  # created, so it changes nothing on the imported one.
+  signup_mode      = "open"
   initial_user_pks = [local.wrongmove_owner_pk]
   admin_user_pks   = [local.wrongmove_owner_pk]
   # email_verified true only for vouched accounts, so a legacy account goes

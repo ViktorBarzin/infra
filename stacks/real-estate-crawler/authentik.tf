@@ -36,8 +36,7 @@ provider "authentik" {
 }
 
 locals {
-  # Authentik user pk of the app's owner. The only Wrongmove admin until
-  # launch: admins approve sign-up requests inside the app.
+  # Authentik user pk of the app's owner, the only Wrongmove admin.
   wrongmove_owner_pk = 12
 }
 
