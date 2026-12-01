@@ -162,7 +162,10 @@ Prometheus query, not by curling `/metrics`.
 
 Each pod holds a pool of 4 plus 1 LISTEN connection on the shared primary
 (`max_connections` 300), and the `migrate` init container holds 1 while it
-runs. More replicas, CronJobs or workers multiply this.
+runs. More replicas, CronJobs or workers multiply this. An app whose peak is
+large enough to matter sets `connection_limit` on its `app_databases` entry
+(`stacks/dbaas/modules/dbaas/app_databases.tf`), which puts that figure on its
+role as a CONNECTION LIMIT; wrongmove carries 31.
 
 ## Rotation
 
