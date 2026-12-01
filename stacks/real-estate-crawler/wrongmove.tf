@@ -16,7 +16,13 @@
 # Prerequisites, all in place on 2026-12-01:
 # - Vault KV secret/wrongmove: better_auth_secret, oidc_client_id
 #   (= wrongmove), oidc_client_secret, mapbox_token and slack_webhook_url,
-#   seeded by hand on 2026-11-29.
+#   seeded by hand on 2026-11-29; smtp_user, smtp_password, vapid_public_key
+#   and vapid_private_key, added on 2026-12-01 (realestate-crawler bead
+#   wm-alerts-secrets).
+# - The mailbox wrongmove@viktorbarzin.me, which sends alert email: its
+#   password in Vault secret/platform mailserver_accounts and its self-alias
+#   in mailserver_aliases, so the @viktorbarzin.me catch-all leaves its mail
+#   alone (stacks/mailserver).
 # - The `wrongmove` database with PostGIS (stacks/dbaas app_databases) and the
 #   Vault static role pg-wrongmove (stacks/vault pg_app_roles).
 # - "wrongmove" in ghcr_private_namespaces (stacks/kyverno), which copies the
@@ -24,6 +30,28 @@
 #   a private package.
 
 variable "postgresql_host" { type = string }
+
+locals {
+  # Alerts (realestate-crawler web/src/server/env.server.ts smtpSettings and
+  # webPushSettings), for the app pods and the worker, which sends them. Mail
+  # goes to the homelab mailserver's Service and on through Brevo. Its
+  # certificate names mail.viktorbarzin.me, so SMTP_TLS_SERVERNAME checks it
+  # by that name. The mailserver lets wrongmove@ send only as itself, which is
+  # the From the app uses by default.
+  wrongmove_alert_env = [
+    { name = "SMTP_HOST", value = "mailserver.mailserver.svc.cluster.local" },
+    { name = "SMTP_PORT", value = "587" },
+    { name = "SMTP_TLS_SERVERNAME", value = "mail.viktorbarzin.me" },
+    { name = "VAPID_SUBJECT", value = "mailto:wrongmove@viktorbarzin.me" },
+  ]
+  # Env var -> property in Vault secret/wrongmove, the same name in lower case.
+  wrongmove_alert_secret_env = {
+    for name in ["SMTP_USER", "SMTP_PASSWORD", "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY"] : name => lower(name)
+  }
+  # The module's <name>-secrets Secret, which app_secret_env fills. Its keys
+  # are the env var names.
+  wrongmove_app_secret = "wrongmove-secrets"
+}
 
 variable "wrongmove_image_tag" {
   type        = string
@@ -74,11 +102,14 @@ module "wrongmove" {
   # as a whole, so they are added here in the apply after they are seeded.
   # Until then AI is off (AI_MONTHLY_BUDGET_USD = 0 below) and the EPC job
   # skips.
-  app_secret_env = {
-    SLACK_WEBHOOK_URL = "slack_webhook_url"
-  }
+  #
+  # The alert settings (local.wrongmove_alert_secret_env) come from it too.
+  app_secret_env = merge(
+    { SLACK_WEBHOOK_URL = "slack_webhook_url" },
+    local.wrongmove_alert_secret_env,
+  )
 
-  extra_env = [
+  extra_env = concat([
     # Travel times (web/src/server/routing): the osm-routing stack's Services.
     { name = "OSRM_FOOT_URL", value = "http://osrm-foot.osm-routing.svc.cluster.local:5000" },
     { name = "OSRM_BICYCLE_URL", value = "http://osrm-bicycle.osm-routing.svc.cluster.local:5000" },
@@ -89,7 +120,7 @@ module "wrongmove" {
     # 0 disables every Anthropic request (web/src/server/ai/budget.server.ts).
     # The owner's approved cap is $25 a month, set after wm-owner-api-keys.
     { name = "AI_MONTHLY_BUDGET_USD", value = "0" },
-  ]
+  ], local.wrongmove_alert_env)
   # TELEMETRY_WRITE_KEY, SENTRY_DSN, SENTRY_BROWSER_DSN (telemetry.tf).
   secret_env = local.wrongmove_telemetry_secret_env
 

@@ -84,7 +84,7 @@ resource "kubernetes_deployment" "wrongmove_worker" {
     annotations = {
       # Not wrongmove-db-creds: the password file is read on every new
       # connection.
-      "secret.reloader.stakater.com/reload" = local.wrongmove_telemetry_secret
+      "secret.reloader.stakater.com/reload" = "${local.wrongmove_telemetry_secret},${local.wrongmove_app_secret}"
     }
   }
 
@@ -140,10 +140,25 @@ resource "kubernetes_deployment" "wrongmove_worker" {
               # 0 disables every Anthropic request; the $25 cap comes after
               # wm-owner-api-keys, as for the app pods.
               { name = "AI_MONTHLY_BUDGET_USD", value = "0" },
-            ])
+              # alerts.send runs here (wrongmove.tf, local.wrongmove_alert_env).
+            ], local.wrongmove_alert_env)
             content {
               name  = env.value.name
               value = env.value.value
+            }
+          }
+          # The mail account and the VAPID key pair, from the module's
+          # wrongmove-secrets (Vault secret/wrongmove).
+          dynamic "env" {
+            for_each = sort(keys(local.wrongmove_alert_secret_env))
+            content {
+              name = env.value
+              value_from {
+                secret_key_ref {
+                  name = local.wrongmove_app_secret
+                  key  = env.value
+                }
+              }
             }
           }
           # Errors and product events (telemetry.tf).
