@@ -23,6 +23,17 @@
       ],
       "matchNewValue": "11-2026",
       "enabled": false
+    },
+    {
+      "description": "rails revert 2026-12-02 pipeline #4773: stack anisette failed after this bump: its verify checks failed (scripts/verify/run exit 1; newly failing: floor: restarted pod anisette/anisette) (commit 38948e2b)",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "docker.io/dadoum/anisette-v3-server"
+      ],
+      "matchNewValue": "12-2026",
+      "enabled": false
     }
   ]
 }

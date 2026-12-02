@@ -83,7 +83,7 @@ resource "kubernetes_deployment" "anisette" {
           # `dadoum/anisette-v3-server@...` is denied at admission; the explicit
           # docker.io/ registry matches the allowlist and still pulls via the
           # 10.0.20.10 pull-through cache.
-          image = "docker.io/dadoum/anisette-v3-server:12-2026@sha256:270729f9d47c46d6309e7458655ae8a0ac19409042ecafaaf11a80a71fa1e8dc"
+          image = "docker.io/dadoum/anisette-v3-server:11-2026@sha256:d551c75454bcbee68dc262d4247d5f87fa309dfc8f2125644d333c648596e3c7"
           name  = "anisette"
           port {
             name           = "http"
