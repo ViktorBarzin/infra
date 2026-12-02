@@ -97,7 +97,7 @@ The title marker says which kind of issue it is:
 
 | title | filed by | what it means | section |
 |---|---|---|---|
-| `<name> has no smooth Feed [channel-source: <slug>]` | the Watcher | a Tier 1 Channel (hand-picked, or an F1-group Channel watched automatically) has had no smooth Feed for 10 minutes | "A Channel is down" |
+| `<name> has no Feed that passes its checks [channel-source: <slug>]` (before 2026-12-02: `<name> has no smooth Feed`) | the Watcher | every Feed of a Tier 1 Channel (hand-picked, or an F1-group Channel watched automatically) failed 3 Quick-check rounds in a row, about 10 minutes | "A Channel is down" |
 | `F1 Live has no Feed 30 min before <session> [channel-source: f1-live]` | the Watcher | a session starts in 30 minutes and extraction has given F1 Live nothing | "F1 Live has no Feed" |
 | `<name> thin: <n> clean Feed(s) for 24 h [channel-source: <slug>]` | the Watcher | the Channel plays, with fewer than 2 clean Feeds | "A thin Channel" |
 | `<site> answers again [source-site: <site>]` | the daily source probe | a switched-off site's upstream answers in the shape its extractor reads | "A dormant site answers again" |
@@ -131,7 +131,7 @@ kubectl -n tv exec deploy/tv-watcher -- python -c "
 import asyncio, json; from tv import shared_redis
 card = json.loads(asyncio.run(shared_redis.client().get('tv:v1:watcher:card')))
 print(json.dumps(card['channels']['<slug>'], indent=1))"
-# Is the Channel up? (1 = a smooth minute in the last 2 minutes)
+# Is the Channel up? (1 = a Feed passed a check in the last 10 minutes, 35 for stgledai)
 kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- \
   wget -qO- 'http://localhost:9090/api/v1/query?query=tv_watcher_channel_up{channel="<slug>"}'
 # An F1 extractor, run the way the Worker runs it:
@@ -395,8 +395,9 @@ recovery**.
   release did not run (tv's `AGENTS.md`, "Releasing by hand"). Comment that the
   fix is on master and needs `homelab deploy tv --server` from the devvm, add
   `needs-human`, and leave the issue open.
-- A Channel: the Watcher needs a few minutes of smooth watching to call it up.
-  Wait up to 15 minutes after the rollout, reading
+- A Channel: the Watcher calls it up at the next Quick check that passes, one
+  every 5 minutes (every 30 for bg-gledai and gledaitv Feeds). Wait up to 15
+  minutes after the rollout (40 for a stgledai-only Channel), reading
   `tv_watcher_channel_up{channel="<slug>"}` and the Watcher's log. Up =
   recovered. A Channel the Watcher does not watch (not Tier 1, not in the F1
   group): press it the way a viewer does,

@@ -10028,10 +10028,13 @@ serverFiles:
           # keep it equal to WATCHER_DOWNLOAD_BUDGET_MBPS in watcher.tf.
           # The 30m rate and 30m hold leave out the minutes after a restart,
           # when unmeasured Feeds are costed at an estimate.
+          # Since 2026-12-02 the gauge reads 45 in an F1 window and 15 outside
+          # (tv ADR-0044, Spot checks); the threshold takes the gauge's 30m
+          # max so the 30m rate of a window that just ended does not fire.
           - alert: TvWatcherDownloadOverBudget
             expr: |
               sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-watcher-.*"}[30m])) * 8 / 1e6
-              > on() 1.2 * (max(tv_watcher_download_budget_mbps) or on() vector(45))
+              > on() 1.2 * (max(max_over_time(tv_watcher_download_budget_mbps[30m])) or on() vector(45))
             for: 30m
             labels:
               severity: warning

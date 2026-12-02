@@ -125,7 +125,7 @@ curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
 | `agent-in-progress` | A run holds this issue. Applied for you; leave it while you work and drop it when you close (Step 5). |
 | `paused` | A human brake. If you see it, stop and say you stopped. |
 | `needs-human` | Escalated. |
-| `channel-source` | A source of the tv app needs repair. Filed automatically by the tv Watcher (a Tier 1 or F1-group Channel with no smooth Feed for 10 minutes; F1 Live with no Feed 30 minutes before a session; or a thin Channel, title `thin:`) and by tv's daily source probe (a switched-off site answers again, title marker `[source-site: <site>]`). **You do not fix these yourself** — see "Routing: `channel-source`" in Step 4. |
+| `channel-source` | A source of the tv app needs repair. Filed automatically by the tv Watcher (a Tier 1 or F1-group Channel whose every Feed failed 3 Quick-check rounds in a row, about 10 minutes; F1 Live with no Feed 30 minutes before a session; or a thin Channel, title `thin:`) and by tv's daily source probe (a switched-off site answers again, title marker `[source-site: <site>]`). **You do not fix these yourself** — see "Routing: `channel-source`" in Step 4. |
 | `f1-source` | No longer filed: the tv source guard that filed it was retired in 2026-11. An issue that still carries it routes like `channel-source`. |
 | `incident`, `sev1`/`sev2`/`sev3`, `postmortem-required` | You apply these during triage. |
 
@@ -203,8 +203,14 @@ marker:
 - the tv Watcher (`ROLE=watcher`, tv ADR-0044), with `[channel-source: <slug>]`
   in the title and one line to `#alerts`, when a Tier 1 Channel (BNT 1, bTV,
   Nova and the rest of the hand-picked list, plus the F1-group Channels it
-  watches on its own, such as Sky Sports F1) has had no smooth Feed for 10
-  minutes;
+  watches on its own, such as Sky Sports F1) had no Feed pass its checks for
+  3 rounds in a row, about 10 minutes (title `<name> has no Feed that passes
+  its checks`, before 2026-12-02 `<name> has no smooth Feed`);
+- the Watcher, as `Every Tier 1 Channel failed its checks at once
+  [tv-watcher: every Channel]`, labelled `broken` only, when every Tier 1
+  Channel failed the same round. That is a fault of the Watcher, the Edges or
+  the cluster, not of the sources: treat it as a broken tv service, not as
+  `channel-source`;
 - the Watcher again, as `F1 Live has no Feed 30 min before <session>
   [channel-source: f1-live]`, when an F1 session is about to start and
   extraction has found nothing for F1 Live;
@@ -224,7 +230,8 @@ You still own the issue. Your part:
 
 1. **Read the thread** (Step 1) and **verify the fault is current** (Step 2):
    - a Channel: `tv_watcher_channel_up{channel="<slug>"}` in Prometheus reads 1
-     when it is up again;
+     when it is up again (a Feed passed a check in its freshness window:
+     10 minutes, 35 for bg-gledai and gledaitv);
    - F1 Live: `curl -s https://tv.viktorbarzin.me/api/channels/f1-live/feeds`
      lists Feeds again;
    - a probe issue: there is no fault to recover from; skip to step 2;
