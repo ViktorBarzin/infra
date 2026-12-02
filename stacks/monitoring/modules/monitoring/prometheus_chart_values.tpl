@@ -8715,11 +8715,13 @@ serverFiles:
             # Without the series WrongmoveSiteStale cannot fire for the site.
             # The web server exports it once the site has a listing, so this
             # also catches a web server that is down, not scraped, or failing
-            # its database read. An hour covers a rollout.
+            # its database read. An hour covers a rollout. OpenRent is
+            # deferred from launch (2026-12-02) and has no listings, so its
+            # term would fire with no end: add
+            # absent(...{listing_site="openrent"}) when its sweep launches.
             expr: |
               absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="rightmove"})
                 or absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="onthemarket"})
-                or absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="openrent"})
             for: 1h
             labels:
               severity: warning

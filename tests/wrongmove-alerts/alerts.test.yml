@@ -11,8 +11,8 @@ evaluation_interval: 1m
 tests:
   # Rightmove rent was last seen at 0 by pod-a's read and at 2h by pod-b's.
   # The newest decides: nothing at 26h, firing once 24h + 15m have passed
-  # since 2h. OnTheMarket rent keeps being seen, and the three sites have
-  # series, so nothing else fires.
+  # since 2h. OnTheMarket rent keeps being seen, and both launched sites
+  # have series, so nothing else fires.
   - interval: 1m
     input_series:
       - series: 'wrongmove_site_newest_seen_timestamp_seconds{instance="pod-a", listing_site="rightmove", listing_type="rent"}'
@@ -20,8 +20,6 @@ tests:
       - series: 'wrongmove_site_newest_seen_timestamp_seconds{instance="pod-b", listing_site="rightmove", listing_type="rent"}'
         values: '7200x1700'
       - series: 'wrongmove_site_newest_seen_timestamp_seconds{instance="pod-a", listing_site="onthemarket", listing_type="rent"}'
-        values: '0+60x1700'
-      - series: 'wrongmove_site_newest_seen_timestamp_seconds{instance="pod-a", listing_site="openrent", listing_type="rent"}'
         values: '0+60x1700'
     alert_rule_test:
       - eval_time: 26h
@@ -129,13 +127,13 @@ tests:
               summary: "Wrongmove queue alerts.send has a job waiting over an hour"
               description: "The oldest due job of the pg-boss queue alerts.send has waited over an hour, so the worker is down, stuck on a long job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, and homelab metrics query 'wrongmove_jobs_active{job_name=\"alerts.send\"}'."
 
-  # A rollout: every series vanishes for 20 minutes and comes back, no
-  # alert. OnTheMarket never has a series and fires after an hour.
+  # A rollout: Rightmove's series vanishes for 20 minutes and comes back, no
+  # alert. OnTheMarket never has a series and fires after an hour. OpenRent
+  # is not launched (deferred from launch on 2026-12-02), so it has no series
+  # and no alert.
   - interval: 1m
     input_series:
       - series: 'wrongmove_site_newest_seen_timestamp_seconds{instance="pod-a", listing_site="rightmove", listing_type="rent"}'
-        values: '0+60x30 _x20 1860+60x100'
-      - series: 'wrongmove_site_newest_seen_timestamp_seconds{instance="pod-a", listing_site="openrent", listing_type="rent"}'
         values: '0+60x30 _x20 1860+60x100'
     alert_rule_test:
       - eval_time: 58m
