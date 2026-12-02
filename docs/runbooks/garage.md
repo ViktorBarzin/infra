@@ -62,6 +62,9 @@ If the bucket itself is gone, Cloud recreates it from the Project (its reconcile
 - **RPC secret**: `-replace='random_bytes.rpc_secret'`. Only the pod's own CLI uses RPC; a restart is all it needs.
 - **Backup key**: `kubectl -n garage exec deploy/garage -- /garage key delete --yes cloud-backup`. The next backup run makes a new one.
 - **App keys**: Cloud's (`cloud:<project>/<service>`); rotate them through Cloud.
+- **App bucket keys** (`app:<bucket>`, apps outside Cloud, `local.app_buckets`): `cd stacks/garage && ../../scripts/tg apply -replace='random_bytes.app_key_id["<bucket>"]' -replace='random_bytes.app_key_secret["<bucket>"]'`. Replace both: Garage cannot change a key's secret, and the Job `garage-app-buckets` stops on an id it already has with another secret. The Job imports the new key and deletes the old one; the app's ExternalSecret reads the new values from `secret/garage-apps/<bucket>` within its refresh interval (force it with the `force-sync` annotation, as above). The app's requests fail with the old key from the Job's run until then.
+
+If the Job fails, the apply fails with it. Its log names the admin API call and Garage's answer: `kubectl -n garage logs job/garage-app-buckets`.
 
 ## Disk full
 

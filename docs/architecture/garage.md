@@ -12,6 +12,8 @@ flowchart LR
   P["Prometheus<br/>ns monitoring"] -->|/metrics :3903| G
   B["CronJob garage-backup"] -->|S3 read + admin| G
   B -->|rclone sync| N[("NFS /srv/nfs/cloud-buckets")]
+  W["app pods outside Cloud<br/>e.g. ns wrongmove"] -->|S3 :3900| G
+  J["Job garage-app-buckets"] -->|admin API :3903<br/>app buckets, keys, quotas| G
   G --- M[("PVC garage-meta-encrypted<br/>LMDB")]
   G --- D[("PVC garage-data-encrypted<br/>blocks")]
 ```
@@ -32,7 +34,7 @@ NetworkPolicy `garage` (Kubernetes, default tier) polices ingress only:
 
 | Port | From |
 |---|---|
-| 3900 S3 | every namespace labelled `cloud.viktorbarzin.me/managed=true`; all of namespace `cloud` (console, reconciler, `cloud bucket restore` Jobs); `garage` (the backup); `uptime-kuma` (its TCP monitor) |
+| 3900 S3 | every namespace labelled `cloud.viktorbarzin.me/managed=true`; all of namespace `cloud` (console, reconciler, `cloud bucket restore` Jobs); `garage` (the backup); `uptime-kuma` (its TCP monitor); the namespace of each app bucket (`local.app_buckets`: `wrongmove`) |
 | 3903 admin | pods `app in (cloud, cloud-reconciler)` in `cloud`; `monitoring`; `garage`; the node network 10.0.20.0/24 (the kubelet's readiness probe on `/health`) |
 
 A Project pod passes Calico tier `cloud` first. The Project egress floor there denies other namespaces unless a rule passes them; the Pass to Garage 3900, and the Project policy that allows it only for Projects with a Bucket, belong to Cloud's Bucket kind (cloud B26a, `stacks/cloud`). Every admin call except `/health` and `/metrics` needs the admin token; `/metrics` is open to whoever reaches 3903.
@@ -42,6 +44,8 @@ A Project pod passes Calico tier `cloud` first. The Project egress floor there d
 Cloud owns them: bucket global aliases `p-<project>-<service>-<10 hex>`, keys named `cloud:<project>/<service>`, quotas from the Bucket's Size. Garage accepts global aliases that are valid S3 bucket names: lowercase letters, digits, dashes and dots, 3 to 63 characters. A quota is `maxSize` in bytes; a PUT that would pass it gets HTTP 403, S3 code `AccessDenied`, message `Forbidden: Bucket size quota is reached, ...` (checked per object before the write, `tests/garage.test.sh`).
 
 One key belongs to this stack: `cloud-backup`, read only, granted on every bucket by the backup each night. Cloud must not delete or change it.
+
+An app deployed from its own stack, outside Cloud, gets its bucket from this stack instead (`local.app_buckets` in `stacks/garage/main.tf`): bucket `wrongmove`, quota 50 GiB, for the realestate-crawler worker. Terraform makes the key id (`GK` and 12 random bytes in hex, the form Garage's own keys take) and secret, and writes the app's S3 settings to Vault `secret/garage-apps/<bucket>` (`S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`), which the app's stack reads with an ExternalSecret. The Job `garage-app-buckets` (`files/app_buckets.py`, tests in `files/test_app_buckets.py`) makes the bucket, sets its quota, imports the key as `app:<bucket>` with read and write on that bucket, and deletes any older `app:<bucket>` key. Terraform runs it again when the script, the map or a key changes, and a failed run fails the apply. It never touches `cloud:` keys or `cloud-backup`. App buckets have a global alias, so the nightly backup copies them too.
 
 ## Backup
 

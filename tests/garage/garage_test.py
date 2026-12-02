@@ -306,6 +306,60 @@ class Garage(unittest.TestCase):
         self.assertEqual(after["backup_last_success_timestamp"], before)
         self.assertGreater(after["garage_backup_last_run_timestamp"], before)
 
+    def test_8_app_bucket(self):
+        """files/app_buckets.py in the pinned image, as Job garage-app-buckets runs it."""
+        key_id, secret = "GK" + secrets.token_hex(12), secrets.token_hex(32)
+        conf = os.path.join(self.tmp, "app_buckets.json")
+        with open(conf, "w") as f:
+            json.dump({"app-test": {"quota_bytes": 1000}}, f)
+        env_file = os.path.join(self.tmp, "app-keys.env")
+        fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(f"APP_KEY_ID_APP_TEST={key_id}\nAPP_KEY_SECRET_APP_TEST={secret}\nGARAGE_ADMIN_TOKEN={self.admin_token}\n")
+
+        def ensure():
+            return docker(
+                "run", "--rm", "--network", NET, "--user", UID,
+                "-e", f"GARAGE_ADMIN_URL=http://{GARAGE}:3903", "-e", "APP_BUCKETS_FILE=/conf/app_buckets.json",
+                "--env-file", env_file,
+                "-v", f"{STACK}/files:/scripts:ro", "-v", f"{conf}:/conf/app_buckets.json:ro",
+                PYTHON_IMAGE, "python3", "-I", "/scripts/app_buckets.py", check=False,
+            )
+
+        r = ensure()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(secret, r.stdout + r.stderr)
+        info = self.api("GET", "/v2/GetBucketInfo?globalAlias=app-test")
+        self.assertEqual(info["quotas"], {"maxSize": 1000, "maxObjects": None})
+        self.assertEqual(
+            [(k["accessKeyId"], k["name"], k["permissions"]) for k in info["keys"]],
+            [(key_id, "app:app-test", {"read": True, "write": True, "owner": False})],
+        )
+        # A second run writes nothing.
+        r = ensure()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "1 app bucket(s) in place")
+
+        # The imported key reads and writes the bucket, and the quota holds.
+        rclone_env = os.path.join(self.tmp, "app-test-rclone.env")
+        fd = os.open(rclone_env, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(
+                "RCLONE_CONFIG_G_TYPE=s3\nRCLONE_CONFIG_G_PROVIDER=Other\n"
+                f"RCLONE_CONFIG_G_ENDPOINT=http://{GARAGE}:3900\nRCLONE_CONFIG_G_REGION=garage\n"
+                "RCLONE_CONFIG_G_FORCE_PATH_STYLE=true\n"
+                f"RCLONE_CONFIG_G_ACCESS_KEY_ID={key_id}\nRCLONE_CONFIG_G_SECRET_ACCESS_KEY={secret}\n"
+            )
+        self.put(rclone_env, "app-test", "images/abc", "x" * 600)
+        self.assertEqual(self.rclone(rclone_env, "cat", "g:app-test/images/abc").stdout, "x" * 600)
+        with open(os.path.join(self.tmp, "up", "big"), "w") as f:
+            f.write("y" * 600)
+        r = self.rclone(rclone_env, "copyto", "/up/big", "g:app-test/big", "--retries", "1", "--low-level-retries", "1", check=False)
+        self.assertIn("Bucket size quota is reached", r.stderr)
+        # The key may not touch another bucket.
+        r = self.rclone(rclone_env, "lsf", f"g:{BUCKET}", "--retries", "1", "--low-level-retries", "1", check=False)
+        self.assertNotEqual(r.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

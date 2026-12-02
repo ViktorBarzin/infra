@@ -11,7 +11,11 @@
 #      what that night overwrote or deleted, a same-day rerun keeping the
 #      dated copies, deleted buckets ageing out, 7
 #      dated directories kept, Pushgateway metrics, a failed bucket failing
-#      the run without moving the success timestamp.
+#      the run without moving the success timestamp, and the Job
+#      garage-app-buckets (files/app_buckets.py) making an app bucket whose
+#      imported key reads and writes it, within its quota, and nothing else.
+#   1b. tests/garage/app_buckets_test.py: the same script against a fake
+#      admin API (reruns, quota and key changes, errors).
 #   2. The Garage alert group in stacks/monitoring passes `promtool check
 #      rules` and tests/garage/alerts.test.yml; the `garage` scrape job loads
 #      in `promtool check config`.
@@ -32,6 +36,11 @@ FAILS=0
 # GARAGE_TEST_ALERTS_ONLY=1 skips it (steps 2 and 3 take seconds).
 if [ "${GARAGE_TEST_ALERTS_ONLY:-0}" != 1 ] && ! python3 -I "$HERE/tests/garage/garage_test.py"; then
   echo "FAIL: garage_test.py"; FAILS=$((FAILS + 1))
+fi
+
+# 1b. files/app_buckets.py (Job garage-app-buckets) against a fake admin API.
+if ! python3 -I "$HERE/tests/garage/app_buckets_test.py"; then
+  echo "FAIL: app_buckets_test.py"; FAILS=$((FAILS + 1))
 fi
 
 # 2. promtool. Cut the Garage group and the garage scrape job out of the

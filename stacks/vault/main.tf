@@ -840,6 +840,14 @@ resource "vault_policy" "ci" {
     path "secret/metadata/cloud/garage" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/garage also writes the S3 settings of each bucket it makes for
+    # an app outside Cloud (local.app_buckets) under secret/garage-apps/.
+    path "secret/data/garage-apps/*" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/garage-apps/*" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/devvm: the bootstrap handoff (scripts/devvm-drill-handoff) mints
     # one wrapped token per new devvm through this role, nothing wider.
     path "auth/token/create/devvm-bootstrap" {

@@ -7,6 +7,8 @@
 #   cloud reconciler, console --admin :3903---->  buckets, keys, quotas
 #   monitoring (Prometheus) --/metrics :3903--->  (no token; policy-limited)
 #   garage-backup CronJob ---S3 + admin-------->  rclone sync -> NFS
+#   app_buckets namespaces ---S3 :3900--------->  (apps outside Cloud, below)
+#   garage-app-buckets Job ---admin :3903------>  their buckets, keys, quotas
 #
 # One Garage node, replication_factor 1, started with `--single-node`: the
 # server assigns its own layout on first start and leaves it alone after, so a
@@ -31,6 +33,9 @@
 #   secret/cloud/garage  admin_token (the same value), admin_url, s3_url, for
 #                        Cloud's reconciler. Kept apart so nothing in Cloud
 #                        needs read on secret/garage.
+#   secret/garage-apps/<bucket>
+#                        S3_* for an app outside Cloud (local.app_buckets),
+#                        read by that app's own ExternalSecret.
 # CI's Vault policy may write both paths (stacks/vault, policy `ci`).
 
 variable "nfs_server" { type = string }
@@ -375,7 +380,8 @@ resource "kubernetes_service" "garage" {
 #               in stacks/cloud, and Cloud's Project policy allows it only for
 #               Projects with a Bucket), all of namespace cloud (console,
 #               reconciler, `cloud bucket restore` Jobs), this namespace (the
-#               backup CronJob) and uptime-kuma (its TCP monitor).
+#               backup CronJob), uptime-kuma (its TCP monitor) and the
+#               namespace of each app bucket (local.app_buckets).
 #   admin 3903: the reconciler and the console pods in cloud (buckets, keys,
 #               quotas), monitoring (/metrics, open without a token), this
 #               namespace (the backup's key and grants), and the node network
@@ -400,7 +406,7 @@ resource "kubernetes_network_policy_v1" "garage" {
         }
       }
       dynamic "from" {
-        for_each = ["cloud", local.namespace, "uptime-kuma"]
+        for_each = distinct(concat(["cloud", local.namespace, "uptime-kuma"], sort([for b in values(local.app_buckets) : b.namespace])))
         content {
           namespace_selector {
             match_labels = { "kubernetes.io/metadata.name" = from.value }
@@ -445,6 +451,182 @@ resource "kubernetes_network_policy_v1" "garage" {
       }
     }
   }
+}
+
+# ── Buckets for apps outside Cloud ──
+#
+# Cloud's reconciler makes the Buckets of Cloud Projects. An app deployed
+# from its own stack gets its bucket here instead: one entry per bucket,
+# with the namespace its pods run in and its size quota. For each:
+#
+#   Terraform          a key id (GK + 12 random bytes in hex, the form
+#                      Garage's own CreateKey makes) and a secret (32 bytes)
+#   Vault              secret/garage-apps/<bucket>: S3_ENDPOINT, S3_REGION,
+#                      S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY,
+#                      the env names Cloud gives an App with a Bucket. The
+#                      app's stack reads it with an ExternalSecret.
+#   Job                garage-app-buckets (files/app_buckets.py) makes the
+#                      bucket, sets its quota, imports the key as
+#                      app:<bucket> with read and write on that bucket, and
+#                      deletes any older app:<bucket> key. It runs again when
+#                      the script, the map or a key changes.
+#   NetworkPolicy      the namespace may reach S3 on 3900 (garage, above).
+#
+# The key is imported rather than made by Garage, so that Terraform alone
+# writes Vault and the Job needs no Vault token. A bucket past its quota
+# refuses a write with S3 AccessDenied. Every app bucket has a global alias,
+# so the nightly backup copies it like a Cloud Bucket ("Storage cost" in
+# docs/runbooks/garage.md: each GiB costs about 4 to 5 GiB across the host).
+# Removing an entry deletes its key and Vault entry, not the bucket.
+#
+# To rotate a key: scripts/tg apply -replace='random_bytes.app_key_id["<bucket>"]'
+# -replace='random_bytes.app_key_secret["<bucket>"]'. The Job imports the new
+# key and deletes the old one, and the app's ExternalSecret picks the new
+# values up within its refresh interval.
+locals {
+  app_buckets = {
+    # realestate-crawler web/ worker (bead wm-c4fg): listing photos and
+    # floorplans (images/), LiDAR squares (lidar/), police.uk and Defra
+    # answers, the ONSPD and OS Open Roads zips. 50 GiB is half of the data
+    # volume's 100Gi limit, so Cloud Buckets keep the other half.
+    wrongmove = { namespace = "wrongmove", quota_gib = 50 }
+  }
+
+  app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }
+}
+
+resource "random_bytes" "app_key_id" {
+  for_each = local.app_buckets
+  length   = 12
+}
+
+resource "random_bytes" "app_key_secret" {
+  for_each = local.app_buckets
+  length   = 32
+}
+
+resource "vault_kv_secret_v2" "app_bucket" {
+  for_each = local.app_buckets
+  mount    = "secret"
+  name     = "garage-apps/${each.key}"
+  data_json = jsonencode({
+    S3_ENDPOINT          = local.s3_url
+    S3_REGION            = "garage"
+    S3_BUCKET            = each.key
+    S3_ACCESS_KEY_ID     = "GK${random_bytes.app_key_id[each.key].hex}"
+    S3_SECRET_ACCESS_KEY = random_bytes.app_key_secret[each.key].hex
+  })
+}
+
+# The same keys for the Job to import. Not in garage-secrets: a change there
+# restarts the server (Reloader), and an app key needs no restart.
+resource "kubernetes_secret" "app_bucket_keys" {
+  metadata {
+    name      = "garage-app-keys"
+    namespace = kubernetes_namespace.garage.metadata[0].name
+  }
+  data = merge([
+    for b, name in local.app_bucket_env : {
+      "APP_KEY_ID_${name}"     = "GK${random_bytes.app_key_id[b].hex}"
+      "APP_KEY_SECRET_${name}" = random_bytes.app_key_secret[b].hex
+    }
+  ]...)
+}
+
+resource "kubernetes_config_map" "app_buckets" {
+  metadata {
+    name      = "garage-app-buckets"
+    namespace = kubernetes_namespace.garage.metadata[0].name
+  }
+  data = {
+    "app_buckets.py" = file("${path.module}/files/app_buckets.py")
+    "app_buckets.json" = jsonencode({
+      for b, v in local.app_buckets : b => { quota_bytes = v.quota_gib * 1024 * 1024 * 1024 }
+    })
+  }
+}
+
+resource "kubernetes_job_v1" "app_buckets" {
+  metadata {
+    name      = "garage-app-buckets"
+    namespace = kubernetes_namespace.garage.metadata[0].name
+  }
+  spec {
+    # A failed run fails the apply; the next apply tries again.
+    backoff_limit = 1
+    # No ttl_seconds_after_finished: Terraform owns the finished Job, and a
+    # Job that deleted itself would be created again by every plan (see
+    # stacks/nextcloud/external_storage.tf).
+    template {
+      metadata {
+        labels = { app = "garage-app-buckets" }
+      }
+      spec {
+        restart_policy = "Never"
+        security_context {
+          run_as_user     = local.backup_uid
+          run_as_group    = local.backup_uid
+          run_as_non_root = true
+        }
+        container {
+          name    = "ensure"
+          image   = local.python_image
+          command = ["python3", "-I", "/scripts/app_buckets.py"]
+          env {
+            name  = "APP_BUCKETS_FILE"
+            value = "/scripts/app_buckets.json"
+          }
+          env {
+            name  = "GARAGE_ADMIN_URL"
+            value = local.admin_url
+          }
+          env {
+            name = "GARAGE_ADMIN_TOKEN"
+            value_from {
+              secret_key_ref {
+                name = "garage-secrets"
+                key  = "admin_token"
+              }
+            }
+          }
+          env_from {
+            secret_ref {
+              name = kubernetes_secret.app_bucket_keys.metadata[0].name
+            }
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "32Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
+          volume_mount {
+            name       = "scripts"
+            mount_path = "/scripts"
+          }
+        }
+        volume {
+          name = "scripts"
+          config_map {
+            name = kubernetes_config_map.app_buckets.metadata[0].name
+          }
+        }
+      }
+    }
+  }
+  wait_for_completion = true
+  timeouts {
+    create = "5m"
+  }
+  lifecycle {
+    # Run again when the script, the quotas or a key changes.
+    replace_triggered_by = [kubernetes_config_map.app_buckets, kubernetes_secret.app_bucket_keys]
+    ignore_changes       = [spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
+  }
+  depends_on = [kubernetes_deployment.garage, kubernetes_network_policy_v1.garage]
 }
 
 # ── Backup ──
