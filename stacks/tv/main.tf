@@ -64,6 +64,8 @@ resource "kubernetes_namespace" "tv" {
 # and 14.7Gi since the Transcoder's limit went to 2560Mi (2026-11-01). The
 # Edges went to 2Gi on 2026-11-09 for Server preloads (three at the peak:
 # +1.5Gi, about 16.2Gi), so limits.memory is 20Gi. Requests are unchanged.
+# The Edges went to 3Gi on 2026-12-02 (three at the peak: +3Gi, about
+# 19.2Gi, still under 20Gi; requests at the peak about 4.6Gi of 6Gi).
 resource "kubernetes_resource_quota_v1" "tv" {
   metadata {
     name      = "tv-quota"
@@ -694,13 +696,18 @@ resource "kubernetes_deployment_v1" "tv_edge" {
           # server-preload): the Upstream reader's copy goes from 384 to 768
           # MiB so Server preloads fit beside the ordinary copy. The 7-day
           # working-set peak before the change was 984 MiB.
+          # 3Gi and a 1Gi request since 2026-12-02: Edges were OOM-killed at
+          # the evening peak on 11-26, 11-29 and twice on 12-02 (both at once
+          # at 20:14 UTC). Outside the copy the process reached 1.0-1.1 GiB,
+          # so copy plus the rest passed 2Gi. The request is what an Edge
+          # holds at rest, so the scheduler stops packing them as 384Mi pods.
           resources {
             requests = {
               cpu    = "100m"
-              memory = "384Mi"
+              memory = "1Gi"
             }
             limits = {
-              memory = "2Gi"
+              memory = "3Gi"
             }
           }
           # Ready once one read of the shared stream cache in Redis has
