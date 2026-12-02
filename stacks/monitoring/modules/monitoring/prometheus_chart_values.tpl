@@ -8639,56 +8639,6 @@ serverFiles:
             annotations:
               summary: "wealth's {{ $labels.kind }} connector is failing for every household"
               description: "Every {{ $labels.kind }} connector that has run is failing ({{ $value }} red cards, no green one), so the broker or the connector code is broken for everyone, not one household's credentials. The alert holds until a run turns a card green. Cards: homelab k8s db wealth -- \"select status, last_run_at, last_error from connectors where kind = '{{ $labels.kind }}'\"; runs: homelab k8s db wealth -- \"select status, error_code, error, finished_at from connector_runs where kind = '{{ $labels.kind }}' order by started_at desc limit 20\". Connectors make one attempt per run and stop at the first 401, 403 or 429. Design: wealth repo src/connectors/README.md."
-      - name: Wrongmove
-        # The old Python Wrongmove app's scheduled Rightmove scrapes
-        # (immovika/realestate-crawler). celery-beat runs london-rent-daily at
-        # 03:00 UTC and london-buy-daily at 15:00 UTC. Each api pod
-        # exports the newest last_seen per listing type (api/metrics.py); the
-        # scrape stalled on 27 Nov 2026 and nothing paged. A fresh pod exports
-        # no series until its first background read, so the stale rules take
-        # the max over pods and the absent() rule waits an hour. Viktor is
-        # subscribed to this whole group on Slack at notify.viktorbarzin.me,
-        # so a rule added here reaches him with no other step. Remove this
-        # group at the cutover to the new app (realestate-crawler
-        # docs/plans/2026-11-29-market-launch.md).
-        rules:
-          - alert: WrongmoveRentScrapeStale
-            # The daily run refreshes last_seen, so the newest one is at most
-            # a day old; 30 h leaves 6 h for a slow run.
-            expr: |
-              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="RENT"}) > 30 * 3600
-            for: 15m
-            labels:
-              severity: warning
-              subsystem: wrongmove
-            annotations:
-              summary: "Wrongmove has not scraped rent listings for over 30 hours"
-              description: "No rent listing's last_seen is newer than 30 hours, so the daily london-rent-daily scrape (03:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-rent-daily at 3:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
-          - alert: WrongmoveBuyScrapeStale
-            # Daily run, same reasoning as the rent rule.
-            expr: |
-              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"}) > 30 * 3600
-            for: 15m
-            labels:
-              severity: warning
-              subsystem: wrongmove
-            annotations:
-              summary: "Wrongmove has not scraped buy listings for over 30 hours"
-              description: "No buy listing's last_seen is newer than 30 hours, so the daily london-buy-daily scrape (15:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-buy-daily at 15:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
-          - alert: WrongmoveScrapeFreshnessMissing
-            # Without the series the two rules above cannot fire. An hour
-            # covers a rollout, where new pods export nothing until their
-            # first database read finishes.
-            expr: |
-              absent(wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="RENT"})
-                or absent(wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"})
-            for: 1h
-            labels:
-              severity: warning
-              subsystem: wrongmove
-            annotations:
-              summary: "Wrongmove exports no {{ $labels.listing_type }} scrape freshness"
-              description: "No realestate-crawler-api pod has exported wrongmove_listing_newest_last_seen_timestamp_seconds for {{ $labels.listing_type }} for an hour, so WrongmoveRentScrapeStale and WrongmoveBuyScrapeStale cannot fire. Either the api is down or not scraped (up{job=\"realestate-crawler-api\"}), or its database read fails: homelab logs query '{namespace=\"realestate-crawler\", container=\"realestate-crawler-api\"} |= \"newest last_seen\"'."
       - name: Vermont access archive
         # stacks/vermont-access (infra#176): every Monday 00:00 Sofia the
         # acs-archive CronJob copies the Vermont complex access-control events

@@ -55,7 +55,7 @@ locals {
 
 variable "wrongmove_image_tag" {
   type        = string
-  default     = "32657332"
+  default     = "50003ec2"
   description = "Tag of ghcr.io/immovika/wrongmove used when the Deployment is (re)created. The running tag is set by the app's deploy (kubectl set image). build-web.yml keeps 5 versions, so set this to the tag the cutover deploys."
 }
 
@@ -120,6 +120,9 @@ module "wrongmove" {
     # 0 disables every Anthropic request (web/src/server/ai/budget.server.ts).
     # The owner's approved cap is $25 a month, set after wm-owner-api-keys.
     { name = "AI_MONTHLY_BUDGET_USD", value = "0" },
+    # Lets an admin start a sweep from the app (POST /api/refresh). It stayed
+    # off until the cutover so nobody scraped Rightmove beside the Python app.
+    { name = "LISTING_REFRESH", value = "on" },
   ], local.wrongmove_alert_env)
   # TELEMETRY_WRITE_KEY, SENTRY_DSN, SENTRY_BROWSER_DSN (telemetry.tf).
   secret_env = local.wrongmove_telemetry_secret_env

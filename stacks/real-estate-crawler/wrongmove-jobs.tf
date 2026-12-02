@@ -38,7 +38,7 @@ variable "wrongmove_worker_replicas" {
 
 variable "wrongmove_openrent_image_tag" {
   type        = string
-  default     = "32657332"
+  default     = "50003ec2"
   description = "Tag of ghcr.io/immovika/wrongmove-openrent for the OpenRent CronJob. build-openrent.yml builds it from the same web/ commit as the app image; set it with wrongmove_image_tag at cutover."
 }
 
