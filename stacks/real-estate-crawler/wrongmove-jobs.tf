@@ -2,10 +2,11 @@
 # worker and the scrape CronJobs, in the module's namespace and on its
 # database (realestate-crawler AGENTS.md, "web/ (new app)").
 #
-# This file merges at cutover with wrongmove.tf. Every scrape CronJob is
-# created suspended: bead wm-ingest-first-prod-sweeps unsuspends each one
-# after the cutover, so the new app never scrapes Rightmove beside the
-# Python app's celery-beat.
+# This file merges at cutover with wrongmove.tf. Every scrape CronJob was
+# created suspended, so the new app never scraped Rightmove beside the
+# Python app's celery-beat. Bead wm-ingest-first-prod-sweeps unsuspended
+# the Rightmove and OnTheMarket ones after their first production sweeps on
+# 2026-12-02. OpenRent stays suspended: it is deferred from launch.
 #
 # The worker works every job in the app's registry and runs the pg-boss
 # schedules the jobs declare (enrich, estimates, market aggregates, alerts,
@@ -278,7 +279,7 @@ resource "kubernetes_cron_job_v1" "wrongmove_scrape" {
   spec {
     schedule                      = each.value.cron
     timezone                      = "Etc/UTC"
-    suspend                       = true # wm-ingest-first-prod-sweeps unsuspends after cutover
+    suspend                       = false # unsuspended by wm-ingest-first-prod-sweeps after the first production sweeps
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 3600
     successful_jobs_history_limit = 3
