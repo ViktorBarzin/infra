@@ -777,7 +777,7 @@ resource "kubernetes_deployment" "rybbit" {
       }
       spec {
         container {
-          image = "ghcr.io/rybbit-io/rybbit-backend:v2.9.3"
+          image = "ghcr.io/rybbit-io/rybbit-backend:v2.10.0"
           name  = "rybbit"
 
           env {
@@ -966,7 +966,7 @@ resource "kubernetes_deployment" "rybbit-client" {
       spec {
         container {
           name  = "rybbit-client"
-          image = "ghcr.io/rybbit-io/rybbit-client:v2.9.3"
+          image = "ghcr.io/rybbit-io/rybbit-client:v2.10.0"
           env {
             name  = "NODE_ENV"
             value = "production"

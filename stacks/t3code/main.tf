@@ -241,8 +241,11 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
       routes = [
         for r in [
           # 1. Every authenticated API call the app makes after pairing.
+          #    The iOS app pairs into a renewable DPoP session and sends
+          #    `Authorization: DPoP <token>`; older pairings and CLI tokens
+          #    send `Bearer`. t3 serve accepts both (parseDpopToken).
           {
-            match       = "HeaderRegexp(`Authorization`, `(?i)^Bearer `)"
+            match       = "HeaderRegexp(`Authorization`, `(?i)^(Bearer|DPoP) `)"
             middlewares = local.t3_native_middlewares
           },
           # 2. The two pre-pairing endpoints, which carry no credential at
