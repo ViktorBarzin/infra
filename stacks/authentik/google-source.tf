@@ -42,7 +42,7 @@ resource "authentik_source_oauth" "google" {
   lifecycle {
     # Authentik refreshes the keys from oidc_jwks_url itself. Ignoring them
     # makes every update send the live keys back instead of an empty set,
-    # which the JWT federation of the catch-all provider reads.
+    # which the wrongmove provider's JWT federation reads.
     ignore_changes = [oidc_jwks]
   }
 }

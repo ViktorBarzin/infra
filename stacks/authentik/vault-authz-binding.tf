@@ -7,8 +7,7 @@
 # token self-management/cubbyhole, no secret access, but still more than an
 # outside user should hold). Bind it to "Allow Login Users" so only established
 # homelab users can log in: they inherit that base group via its children
-# (Home Server Admins / Headscale Users; Wrongmove Users until the Wrongmove
-# cutover, stacks/real-estate-crawler/authentik.tf — verified live that
+# (Home Server Admins / Headscale Users / Wrongmove Users — verified live that
 # `User.all_groups()` includes the parent). Closes the one OIDC app the forward-auth
 # fence cannot reach; the other sensitive OIDC apps already bind a trusted group.
 #
