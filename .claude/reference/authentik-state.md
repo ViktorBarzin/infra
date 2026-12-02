@@ -118,9 +118,7 @@ pages, which is the signal to add pages.
 | authentik Admins | -- | Yes | Full admin access |
 | Headscale Users | Allow Login Users | No | VPN access |
 | Home Server Admins | Allow Login Users | No | Server admin access |
-| Wrongmove Users | -- | No | Wrongmove members (stacks/real-estate-crawler; parent dropped at the Wrongmove cutover) |
-| Wrongmove Admins | -- | No | Approve Wrongmove sign-up requests in the app |
-| Wrongmove Agents | -- | No | Wrongmove service accounts for e2e and persona runs |
+| Wrongmove Users | Allow Login Users | No | Real-estate app access |
 | kubernetes-admins | -- | No | K8s cluster-admin RBAC (group-keyed binding `oidc-group-kubernetes-admins` since 2026-09-01) |
 | kubernetes-power-users | -- | No | K8s power-user RBAC (read-only per ADR-0005) |
 | kubernetes-namespace-owners | -- | No | K8s namespace-owner RBAC |
