@@ -247,7 +247,7 @@ locals {
   # Re-pin to the live tags just before the cutover commit:
   #   kubectl -n realestate-crawler get deploy -o jsonpath='{range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].image}{"\n"}{end}'
   # Runbook: realestate-crawler docs/runbooks/cutover.md, "Revert".
-  pinned_api_image = "viktorbarzin/realestatecrawler:aac074ba"
+  pinned_api_image = "viktorbarzin/realestatecrawler:27ce5a11"
   pinned_ui_image  = "viktorbarzin/immoweb:a22ff4cf"
 }
 
