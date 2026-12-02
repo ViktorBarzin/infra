@@ -848,6 +848,14 @@ resource "vault_policy" "ci" {
     path "secret/metadata/garage-apps/*" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/authentik writes the passwords of Wrongmove's persona accounts
+    # here (wrongmove-personas.tf). Same shape as redis/users above.
+    path "secret/data/wrongmove-personas" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/wrongmove-personas" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/devvm: the bootstrap handoff (scripts/devvm-drill-handoff) mints
     # one wrapped token per new devvm through this role, nothing wider.
     path "auth/token/create/devvm-bootstrap" {
