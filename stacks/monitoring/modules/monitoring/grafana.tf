@@ -129,9 +129,11 @@ locals {
     "cluster-logs.json" = "Logs"
 
     # Applications
-    "qbittorrent.json"        = "Applications"
-    "realestate-crawler.json" = "Applications"
-    "openclaw.json"           = "Applications"
+    "qbittorrent.json" = "Applications"
+    # Wrongmove (immovika/realestate-crawler); a copy of its web/grafana/
+    # dashboard.json, which says which process serves each family.
+    "wrongmove.json" = "Applications"
+    "openclaw.json"  = "Applications"
     # Developer tooling. These MUST be listed: the fallback below is "General",
     # which is Grafana's reserved built-in folder — the sidecar cannot create
     # it, so provisioning fails with "A folder with that name already exists"

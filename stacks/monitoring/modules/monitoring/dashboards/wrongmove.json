@@ -1,0 +1,3437 @@
+{
+	"annotations": {
+		"list": [
+			{
+				"builtIn": 1,
+				"datasource": {
+					"type": "grafana",
+					"uid": "-- Grafana --"
+				},
+				"enable": true,
+				"hide": true,
+				"iconColor": "rgba(0, 211, 255, 1)",
+				"name": "Annotations & Alerts",
+				"type": "dashboard"
+			}
+		]
+	},
+	"description": "Wrongmove, the TypeScript app in web/: scraping, jobs, the API, the search stream and the browser. Built from the old Real Estate Crawler dashboard without its Redis cache panels; web/grafana/README.md lists the changes.",
+	"editable": true,
+	"fiscalYearStartMonth": 0,
+	"graphTooltip": 1,
+	"links": [],
+	"preload": false,
+	"refresh": "30s",
+	"schemaVersion": 42,
+	"tags": ["wrongmove", "scraping", "jobs", "frontend"],
+	"templating": {
+		"list": [
+			{
+				"name": "namespace",
+				"label": "Namespace",
+				"type": "query",
+				"datasource": {
+					"type": "prometheus",
+					"uid": "PBFA97CFB590B2093"
+				},
+				"definition": "label_values(wrongmove_queue_depth, namespace)",
+				"query": {
+					"qryType": 1,
+					"query": "label_values(wrongmove_queue_depth, namespace)",
+					"refId": "PrometheusVariableQueryEditor-VariableQuery"
+				},
+				"refresh": 2,
+				"includeAll": false,
+				"multi": false,
+				"description": "The web server's namespace: the one that serves the queue gauges. The http_* families are the template's, and pods scraped through annotations share one job, so the namespace tells this app's series from other apps'"
+			}
+		]
+	},
+	"time": {
+		"from": "now-24h",
+		"to": "now"
+	},
+	"timepicker": {},
+	"timezone": "",
+	"title": "Wrongmove",
+	"uid": "wrongmove",
+	"version": 1,
+	"panels": [
+		{
+			"type": "row",
+			"title": "Scraping Overview",
+			"collapsed": false,
+			"id": 1,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 0
+			},
+			"panels": []
+		},
+		{
+			"type": "stat",
+			"title": "Listings Found",
+			"description": "Distinct listings the finished sweeps returned in the time range",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 2,
+			"gridPos": {
+				"h": 4,
+				"w": 4,
+				"x": 0,
+				"y": 1
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(increase(wrongmove_scrape_listings_found_total[$__range]))",
+					"legendFormat": "Listings Found",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Listings Processed",
+			"description": "Listings whose detail the finished detail batches fetched in the time range",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 3,
+			"gridPos": {
+				"h": 4,
+				"w": 4,
+				"x": 4,
+				"y": 1
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(increase(wrongmove_scrape_listings_processed_total[$__range]))",
+					"legendFormat": "Listings Processed",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Listings Failed",
+			"description": "Listings whose detail fetch failed in the time range",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 4,
+			"gridPos": {
+				"h": 4,
+				"w": 4,
+				"x": 8,
+				"y": 1
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(increase(wrongmove_scrape_listings_failed_total[$__range]))",
+					"legendFormat": "Listings Failed",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Pages Fetched",
+			"description": "Search pages the finished sweeps read in the time range",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 5,
+			"gridPos": {
+				"h": 4,
+				"w": 4,
+				"x": 12,
+				"y": 1
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(increase(wrongmove_scrape_pages_fetched_total[$__range]))",
+					"legendFormat": "Pages Fetched",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Subqueries",
+			"description": "Leaves the finished sweeps' splits gave in the time range",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 6,
+			"gridPos": {
+				"h": 4,
+				"w": 4,
+				"x": 16,
+				"y": 1
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(increase(wrongmove_scrape_subqueries_total[$__range]))",
+					"legendFormat": "Subqueries",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Circuit Breaker",
+			"description": "Worst circuit breaker state across listing sites: 0 closed, 1 half open, 2 open",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 7,
+			"gridPos": {
+				"h": 4,
+				"w": 4,
+				"x": 20,
+				"y": 1
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [
+						{
+							"type": "value",
+							"options": {
+								"0": {
+									"text": "Closed",
+									"color": "green"
+								},
+								"1": {
+									"text": "Half open",
+									"color": "yellow"
+								},
+								"2": {
+									"text": "Open",
+									"color": "red"
+								}
+							}
+						}
+					],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "green",
+								"value": null
+							},
+							{
+								"color": "yellow",
+								"value": 1
+							},
+							{
+								"color": "red",
+								"value": 2
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "max(wrongmove_circuit_breaker_state)",
+					"legendFormat": "State",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Newest Listing Seen (age)",
+			"description": "Time since the newest last_seen of each listing site's listings; the stale-scrape alert reads the same gauge",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 8,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 5
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "time() - wrongmove_site_newest_seen_timestamp_seconds",
+					"legendFormat": "{{listing_site}} {{listing_type}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Last Complete Run (age)",
+			"description": "Time since each listing site's newest complete scrape run finished",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 9,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 5
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "time() - wrongmove_site_last_complete_run_timestamp_seconds",
+					"legendFormat": "{{listing_site}} {{listing_type}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Scraping Activity",
+			"collapsed": false,
+			"id": 10,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 13
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Listing Activity (5m increase)",
+			"description": "Listings found by sweeps, and processed or failed by detail batches",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 11,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 14
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site) (increase(wrongmove_scrape_listings_found_total[5m]))",
+					"legendFormat": "Found {{listing_site}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site) (increase(wrongmove_scrape_listings_processed_total[5m]))",
+					"legendFormat": "Processed {{listing_site}}",
+					"range": true,
+					"refId": "B"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site) (increase(wrongmove_scrape_listings_failed_total[5m]))",
+					"legendFormat": "Failed {{listing_site}}",
+					"range": true,
+					"refId": "C"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Sweep Duration",
+			"description": "How long the sweep jobs ran: the average and p95 over 30 minutes",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 12,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 14
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (job_name) (rate(wrongmove_job_duration_seconds_sum{job_name=~\"ingest\\\\..+\\\\.sweep\"}[30m])) / sum by (job_name) (rate(wrongmove_job_duration_seconds_count{job_name=~\"ingest\\\\..+\\\\.sweep\"}[30m]))",
+					"legendFormat": "avg {{job_name}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, job_name) (rate(wrongmove_job_duration_seconds_bucket{job_name=~\"ingest\\\\..+\\\\.sweep\"}[30m])))",
+					"legendFormat": "p95 {{job_name}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Scrape Runs by Outcome (1h increase)",
+			"description": "Finished scrape runs by listing site and outcome, from scrape_runs",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 13,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 22
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "bars",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site, outcome) (increase(wrongmove_scrape_runs_total[1h]))",
+					"legendFormat": "{{listing_site}} {{outcome}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Listings on the Market",
+			"description": "Listings live, let agreed or under offer, by listing site and type",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 14,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 22
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site, listing_type) (wrongmove_site_listings)",
+					"legendFormat": "{{listing_site}} {{listing_type}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Throttling & Errors",
+			"collapsed": false,
+			"id": 15,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 30
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Throttle Events (5m increase)",
+			"description": "429 rate_limit, 403 ip_blocked, 503 service_unavailable, and slow, empty or invalid responses",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 16,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 31
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site, type) (increase(wrongmove_throttle_events_total[5m]))",
+					"legendFormat": "{{listing_site}} {{type}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Circuit Breaker State",
+			"description": "0 closed, 1 half open, 2 open, per listing site",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 17,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 31
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "wrongmove_circuit_breaker_state",
+					"legendFormat": "{{listing_site}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Requests by Status (5m increase)",
+			"description": "Requests the worker sent to listing sites, by HTTP status or timeout and network",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 18,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 39
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site, status) (increase(wrongmove_ingest_requests_total[5m]))",
+					"legendFormat": "{{listing_site}} {{status}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Last Run Outcome",
+			"description": "1 for the outcome of each listing site's newest finished run",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 19,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 39
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "wrongmove_site_last_run_outcome == 1",
+					"legendFormat": "{{listing_site}} {{listing_type}} {{outcome}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Cache & OCR",
+			"collapsed": false,
+			"id": 20,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 47
+			},
+			"panels": []
+		},
+		{
+			"type": "stat",
+			"title": "Points Cache Hit Rate",
+			"description": "Search streams whose points came from the in-process points cache, over 15 minutes. Replaces the Redis GeoJSON cache hit rate",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 21,
+			"gridPos": {
+				"h": 8,
+				"w": 6,
+				"x": 0,
+				"y": 48
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "percentunit",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(rate(wrongmove_stream_time_to_first_byte_seconds_count{cache=\"hit\"}[15m])) / sum(rate(wrongmove_stream_time_to_first_byte_seconds_count{cache=~\"hit|miss\"}[15m]))",
+					"legendFormat": "Hit rate",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Points Cache Results",
+			"description": "Search streams by points cache result: hit, miss, or bypass for per-hunter queries",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 22,
+			"gridPos": {
+				"h": 8,
+				"w": 18,
+				"x": 6,
+				"y": 48
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "reqps",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (cache) (rate(wrongmove_stream_time_to_first_byte_seconds_count[5m]))",
+					"legendFormat": "{{cache}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Vision Calls vs Fallback Reads Today",
+			"description": "Floor area reads by the vision model and by the OCR fallback so far this UTC day, with or without a value. OCR reads a floorplan when the vision budget is spent (ADR-0005)",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 58,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 0,
+				"y": 56
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(wrongmove_floor_area_reads{method=\"vision\"})",
+					"legendFormat": "Vision",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(wrongmove_floor_area_reads{method=\"ocr\"})",
+					"legendFormat": "OCR fallback",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "OCR Reads with a Value Today",
+			"description": "Share of this UTC day's OCR reads that found square meters. Replaces the old OCR attempts and successes",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 59,
+			"gridPos": {
+				"h": 8,
+				"w": 4,
+				"x": 8,
+				"y": 56
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "percentunit",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(wrongmove_floor_area_reads{method=\"ocr\",outcome=\"value\"}) / sum(wrongmove_floor_area_reads{method=\"ocr\"})",
+					"legendFormat": "With a value",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Floor Area Reads by Method (UTC day so far)",
+			"description": "Floor area reads made so far this UTC day, by method (onthemarket, epc, vision, ocr) and outcome (value, or failed with no square meters). Each line climbs through the day and starts again at 0 at UTC midnight, so the value just before the drop is the day's count",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 60,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 56
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["lastNotNull", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (method, outcome) (wrongmove_floor_area_reads)",
+					"legendFormat": "{{method}} {{outcome}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Jobs",
+			"collapsed": false,
+			"id": 23,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 64
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Jobs by Name & State (5m increase)",
+			"description": "Jobs the worker ran, by the state pg-boss left them in. Replaces celery_tasks_total",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 24,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 65
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (job_name, state) (increase(wrongmove_jobs_total[5m]))",
+					"legendFormat": "{{job_name}} {{state}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Job Duration",
+			"description": "How long job handlers ran: the average and p95 over 30 minutes. Replaces celery_task_duration_seconds",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 25,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 65
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (job_name) (rate(wrongmove_job_duration_seconds_sum[30m])) / sum by (job_name) (rate(wrongmove_job_duration_seconds_count[30m]))",
+					"legendFormat": "avg {{job_name}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, job_name) (rate(wrongmove_job_duration_seconds_bucket[30m])))",
+					"legendFormat": "p95 {{job_name}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Active Jobs",
+			"description": "Job handlers running now. Replaces celery_tasks_active",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 26,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 0,
+				"y": 73
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (job_name) (wrongmove_jobs_active) > 0",
+					"legendFormat": "{{job_name}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Queue Depth",
+			"description": "Jobs waiting to start in each pg-boss queue, due or not",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 27,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 8,
+				"y": 73
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "wrongmove_queue_depth > 0",
+					"legendFormat": "{{queue}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Oldest Ready Job",
+			"description": "How long the oldest due job of each queue has waited",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 28,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 16,
+				"y": 73
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "wrongmove_queue_oldest_ready_seconds > 0",
+					"legendFormat": "{{queue}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Scraping Pagination (5m increase)",
+			"description": "Search pages read and subqueries run by finished sweeps",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 29,
+			"gridPos": {
+				"h": 8,
+				"w": 24,
+				"x": 0,
+				"y": 81
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site) (increase(wrongmove_scrape_pages_fetched_total[5m]))",
+					"legendFormat": "Pages {{listing_site}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (listing_site) (increase(wrongmove_scrape_subqueries_total[5m]))",
+					"legendFormat": "Subqueries {{listing_site}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "API Performance",
+			"collapsed": false,
+			"id": 30,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 89
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Request Rate by Endpoint",
+			"description": "Requests per second by route",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 31,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 0,
+				"y": 90
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "reqps",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (handler) (rate(http_requests_total{namespace=\"$namespace\"}[5m]))",
+					"legendFormat": "{{handler}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Latency Percentiles",
+			"description": "p50, p95 and p99 of every request",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 32,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 8,
+				"y": 90
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"$namespace\"}[5m])))",
+					"legendFormat": "p50",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"$namespace\"}[5m])))",
+					"legendFormat": "p95",
+					"range": true,
+					"refId": "B"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{namespace=\"$namespace\"}[5m])))",
+					"legendFormat": "p99",
+					"range": true,
+					"refId": "C"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Responses by Status Class",
+			"description": "Requests per second by status class (2xx, 4xx, 5xx)",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 33,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 16,
+				"y": 90
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "reqps",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (status) (rate(http_requests_total{namespace=\"$namespace\"}[5m]))",
+					"legendFormat": "{{status}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Frontend Performance",
+			"collapsed": false,
+			"id": 34,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 98
+			},
+			"panels": []
+		},
+		{
+			"type": "stat",
+			"title": "Avg Feature Count",
+			"description": "Points per heatmap load, from the browser",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 35,
+			"gridPos": {
+				"h": 8,
+				"w": 6,
+				"x": 0,
+				"y": 99
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(rate(wrongmove_frontend_feature_count_sum[5m])) / sum(rate(wrongmove_frontend_feature_count_count[5m]))",
+					"legendFormat": "Features",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Worker Round-Trip (p50/p95)",
+			"description": "Browser round trip of a heatmap worker message",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 36,
+			"gridPos": {
+				"h": 8,
+				"w": 9,
+				"x": 6,
+				"y": 99
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, operation) (rate(wrongmove_frontend_worker_roundtrip_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{operation}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, operation) (rate(wrongmove_frontend_worker_roundtrip_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{operation}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Worker Compute Time (p50/p95)",
+			"description": "Time the heatmap worker computed for a message",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 37,
+			"gridPos": {
+				"h": 8,
+				"w": 9,
+				"x": 15,
+				"y": 99
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, operation) (rate(wrongmove_frontend_worker_compute_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{operation}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, operation) (rate(wrongmove_frontend_worker_compute_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{operation}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Main Thread Blocking (p50/p95)",
+			"description": "Main-thread work that blocks the page",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 38,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 107
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, operation) (rate(wrongmove_frontend_main_thread_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{operation}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, operation) (rate(wrongmove_frontend_main_thread_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{operation}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Feature Count Over Time",
+			"description": "Average and p95 points per heatmap load",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 39,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 107
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(rate(wrongmove_frontend_feature_count_sum[5m])) / sum(rate(wrongmove_frontend_feature_count_count[5m]))",
+					"legendFormat": "avg",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le) (rate(wrongmove_frontend_feature_count_bucket[5m])))",
+					"legendFormat": "p95",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Database Query Performance",
+			"collapsed": false,
+			"id": 61,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 115
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Search Queries (p50/p95)",
+			"description": "Search streams that read the database, a points cache miss or bypass. The first message waits for the points query; the last also waits for the summaries query. Replaces the old per-query timings of the listing reads",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 62,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 0,
+				"y": 116
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, cache) (rate(wrongmove_stream_time_to_first_byte_seconds_bucket{cache=~\"miss|bypass\"}[5m])))",
+					"legendFormat": "p50 points {{cache}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, cache) (rate(wrongmove_stream_time_to_first_byte_seconds_bucket{cache=~\"miss|bypass\"}[5m])))",
+					"legendFormat": "p95 points {{cache}}",
+					"range": true,
+					"refId": "B"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, cache) (rate(wrongmove_stream_total_duration_seconds_bucket{cache=~\"miss|bypass\"}[5m])))",
+					"legendFormat": "p50 points and summaries {{cache}}",
+					"range": true,
+					"refId": "C"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, cache) (rate(wrongmove_stream_total_duration_seconds_bucket{cache=~\"miss|bypass\"}[5m])))",
+					"legendFormat": "p95 points and summaries {{cache}}",
+					"range": true,
+					"refId": "D"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Property Detail Queries (p50/p95)",
+			"description": "The steps of GET /api/property/:id/detail that query the database. parse_detail is left out: it works on rows already read",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 63,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 8,
+				"y": 116
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, step) (rate(wrongmove_property_detail_step_duration_seconds_bucket{step=~\"fetch_property|load_decision|load_travel_times\"}[5m])))",
+					"legendFormat": "p50 {{step}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, step) (rate(wrongmove_property_detail_step_duration_seconds_bucket{step=~\"fetch_property|load_decision|load_travel_times\"}[5m])))",
+					"legendFormat": "p95 {{step}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "bargauge",
+			"title": "Top Offenders (Avg Duration)",
+			"description": "Average time of each route over 5 minutes, slowest first. The routes that read the database rank here, as the old per-query offenders did",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 64,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 16,
+				"y": 116
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "green",
+								"value": null
+							},
+							{
+								"color": "yellow",
+								"value": 0.5
+							},
+							{
+								"color": "red",
+								"value": 2
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"displayMode": "gradient",
+				"orientation": "horizontal",
+				"showUnfilled": true,
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sort_desc(sum by (handler) (rate(http_request_duration_seconds_sum{namespace=\"$namespace\"}[5m])) / sum by (handler) (rate(http_request_duration_seconds_count{namespace=\"$namespace\"}[5m])))",
+					"legendFormat": "{{handler}}",
+					"range": false,
+					"refId": "A",
+					"instant": true
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Streaming Performance",
+			"collapsed": false,
+			"id": 40,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 124
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Stream TTFB by Cache (p50/p95)",
+			"description": "From the stream handler's start to its first message, by points cache result",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 41,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 125
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, cache) (rate(wrongmove_stream_time_to_first_byte_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{cache}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, cache) (rate(wrongmove_stream_time_to_first_byte_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{cache}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Stream Total Duration by Cache (p50/p95)",
+			"description": "From the stream handler's start to its last message, for streams that complete",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 42,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 125
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, cache) (rate(wrongmove_stream_total_duration_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{cache}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, cache) (rate(wrongmove_stream_total_duration_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{cache}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Stream Requests (5m increase)",
+			"description": "Search stream requests in the last 5 minutes",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 43,
+			"gridPos": {
+				"h": 4,
+				"w": 6,
+				"x": 0,
+				"y": 133
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(increase(http_requests_total{namespace=\"$namespace\",handler=\"/api/search/stream\"}[5m]))",
+					"legendFormat": "Requests",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Completed Streams (5m increase)",
+			"description": "Search streams that sent their last message in the last 5 minutes; the map cancels a stream on each filter change",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 44,
+			"gridPos": {
+				"h": 4,
+				"w": 6,
+				"x": 6,
+				"y": 133
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(increase(wrongmove_stream_total_duration_seconds_count[5m]))",
+					"legendFormat": "Completed",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Stream Download (browser, avg)",
+			"description": "The browser's time to download the whole stream",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 45,
+			"gridPos": {
+				"h": 4,
+				"w": 6,
+				"x": 12,
+				"y": 133
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(rate(wrongmove_frontend_stream_download_seconds_sum[5m])) / sum(rate(wrongmove_frontend_stream_download_seconds_count[5m]))",
+					"legendFormat": "avg",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Avg Features per Heatmap",
+			"description": "Points per heatmap load, from the browser",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 46,
+			"gridPos": {
+				"h": 4,
+				"w": 6,
+				"x": 18,
+				"y": 133
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(rate(wrongmove_frontend_feature_count_sum[5m])) / sum(rate(wrongmove_frontend_feature_count_count[5m]))",
+					"legendFormat": "avg",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Listing Detail Breakdown",
+			"collapsed": false,
+			"id": 47,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 137
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Property Detail Step Duration (p50/p95)",
+			"description": "Each step of GET /api/property/:id/detail",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 48,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 138
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, step) (rate(wrongmove_property_detail_step_duration_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{step}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, step) (rate(wrongmove_property_detail_step_duration_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{step}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Property Detail Stacked Avg by Step",
+			"description": "Average time of each step, stacked",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 49,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 138
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 60,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "normal",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (step) (rate(wrongmove_property_detail_step_duration_seconds_sum[5m])) / sum by (step) (rate(wrongmove_property_detail_step_duration_seconds_count[5m]))",
+					"legendFormat": "{{step}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Frontend Navigation Metrics",
+			"collapsed": false,
+			"id": 50,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 146
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Page Load Time (p50/p95)",
+			"description": "From a page or filter load to its data on screen",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 51,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 147
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, operation) (rate(wrongmove_frontend_page_load_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{operation}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, operation) (rate(wrongmove_frontend_page_load_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{operation}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Time to First Listing (p50/p95)",
+			"description": "From a page or filter load to the first listings on screen",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 52,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 147
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, operation) (rate(wrongmove_frontend_time_to_first_listing_seconds_bucket[5m])))",
+					"legendFormat": "p50 {{operation}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, operation) (rate(wrongmove_frontend_time_to_first_listing_seconds_bucket[5m])))",
+					"legendFormat": "p95 {{operation}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Stream Download Duration (p50/p95)",
+			"description": "The browser's time to download the whole search stream",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 53,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 155
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.50, sum by (le) (rate(wrongmove_frontend_stream_download_seconds_bucket[5m])))",
+					"legendFormat": "p50",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le) (rate(wrongmove_frontend_stream_download_seconds_bucket[5m])))",
+					"legendFormat": "p95",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "stat",
+			"title": "Listing Detail Load Time",
+			"description": "Average time from a click to the property detail on screen",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 54,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 155
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"mappings": [],
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "blue",
+								"value": null
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"colorMode": "background",
+				"graphMode": "area",
+				"justifyMode": "auto",
+				"orientation": "auto",
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				},
+				"textMode": "auto"
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum(rate(wrongmove_frontend_listing_detail_load_seconds_sum[5m])) / sum(rate(wrongmove_frontend_listing_detail_load_seconds_count[5m]))",
+					"legendFormat": "avg",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "row",
+			"title": "Per-Endpoint Latency Comparison",
+			"collapsed": false,
+			"id": 55,
+			"gridPos": {
+				"h": 1,
+				"w": 24,
+				"x": 0,
+				"y": 163
+			},
+			"panels": []
+		},
+		{
+			"type": "timeseries",
+			"title": "Endpoint Latency p50/p95",
+			"description": "p50 and p95 of each route",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 56,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 164
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.5, sum by (le, handler) (rate(http_request_duration_seconds_bucket{namespace=\"$namespace\"}[5m])))",
+					"legendFormat": "p50 {{handler}}",
+					"range": true,
+					"refId": "A"
+				},
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, handler) (rate(http_request_duration_seconds_bucket{namespace=\"$namespace\"}[5m])))",
+					"legendFormat": "p95 {{handler}}",
+					"range": true,
+					"refId": "B"
+				}
+			]
+		},
+		{
+			"type": "bargauge",
+			"title": "Endpoint Latency Ranking (p95)",
+			"description": "p95 of each route over 5 minutes",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 57,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 164
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"thresholds": {
+						"mode": "absolute",
+						"steps": [
+							{
+								"color": "green",
+								"value": null
+							},
+							{
+								"color": "yellow",
+								"value": 0.5
+							},
+							{
+								"color": "red",
+								"value": 2
+							}
+						]
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"displayMode": "gradient",
+				"orientation": "horizontal",
+				"showUnfilled": true,
+				"reduceOptions": {
+					"calcs": ["lastNotNull"],
+					"fields": "",
+					"values": false
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "histogram_quantile(0.95, sum by (le, handler) (rate(http_request_duration_seconds_bucket{namespace=\"$namespace\"}[5m])))",
+					"legendFormat": "{{handler}}",
+					"range": false,
+					"refId": "A",
+					"instant": true
+				}
+			]
+		}
+	]
+}
