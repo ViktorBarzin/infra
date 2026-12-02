@@ -46,6 +46,9 @@ variable "wrongmove_openrent_image_tag" {
 locals {
   wrongmove_worker_labels = { app = "wrongmove-worker" }
   wrongmove_bucket_secret = "wrongmove-bucket"
+  # The module's <name>-auth Secret: BETTER_AUTH_SECRET, OIDC client id and
+  # secret (modules/kubernetes/tanstack_app/secrets.tf).
+  wrongmove_auth_secret = "wrongmove-auth"
   # bucketSettings in realestate-crawler web/src/server/env.server.ts.
   wrongmove_bucket_env    = ["S3_ACCESS_KEY_ID", "S3_BUCKET", "S3_ENDPOINT", "S3_REGION", "S3_SECRET_ACCESS_KEY"]
   wrongmove_scrape_labels = { app = "wrongmove-scrape" }
@@ -103,7 +106,7 @@ resource "kubernetes_deployment" "wrongmove_worker" {
     annotations = {
       # Not wrongmove-db-creds: the password file is read on every new
       # connection.
-      "secret.reloader.stakater.com/reload" = "${local.wrongmove_telemetry_secret},${local.wrongmove_app_secret},${local.wrongmove_bucket_secret}"
+      "secret.reloader.stakater.com/reload" = "${local.wrongmove_telemetry_secret},${local.wrongmove_app_secret},${local.wrongmove_bucket_secret},${local.wrongmove_auth_secret}"
     }
   }
 
@@ -206,6 +209,25 @@ resource "kubernetes_deployment" "wrongmove_worker" {
                   name = env.value.secret
                   key  = env.value.key
                 }
+              }
+            }
+          }
+          # Alert email (alertLinkSettings in web/src/server/env.server.ts):
+          # its links go to the first public origin, and BETTER_AUTH_SECRET
+          # signs its unsubscribe links. The app pods check those links, so
+          # the key comes from the module's wrongmove-auth Secret that they
+          # read. Without both the worker keeps every email delivery
+          # scheduled. Last, so a plan shows them as additions.
+          env {
+            name  = "PUBLIC_ORIGINS"
+            value = join(",", module.wrongmove.public_origins)
+          }
+          env {
+            name = "BETTER_AUTH_SECRET"
+            value_from {
+              secret_key_ref {
+                name = local.wrongmove_auth_secret
+                key  = "BETTER_AUTH_SECRET"
               }
             }
           }
