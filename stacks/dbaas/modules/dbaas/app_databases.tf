@@ -6,6 +6,11 @@
 # another entry's role instead, for an app that needs two databases under one
 # user (prowlarr). `{ extensions = ["postgis"] }` creates superuser-only
 # extensions in the database (null_resource.pg_app_db_extension below).
+# `{ connection_limit = <n> }` sets CONNECTION LIMIT <n> on the owner role
+# (null_resource.pg_app_db_connection_limit below), so one app cannot take more
+# than its share of the cluster's max_connections. Changing <n> re-runs the
+# ALTER ROLE; removing the key leaves the last limit on the role, so set it to
+# -1 first to lift it.
 #
 # Adding `<db> = {}` creates one null_resource on the next dbaas apply, which
 # runs the script below once. Provisioners run only on create, and a
@@ -77,7 +82,20 @@ locals {
     # queue. PostGIS for the map and travel-time queries. Created before the
     # cutover so rehearsal copies load into the real target; the live Python
     # app stays on MySQL until then.
-    wrongmove = { extensions = ["postgis"] }
+    #
+    # connection_limit 31 is every wrongmove process at once
+    # (stacks/real-estate-crawler wrongmove-jobs.tf on the cutover branch):
+    # 2 app pods x 5 (pool 4 + LISTEN), 1 surge pod x 5, migrate 1, the
+    # pg-boss worker 5, and 5 scrape CronJobs x 2.
+    wrongmove = { extensions = ["postgis"], connection_limit = 31 }
+  }
+
+  # The entries that set a connection_limit, keyed by database.
+  app_db_connection_limits = {
+    for db, cfg in local.app_databases : db => {
+      role             = lookup(cfg, "owner", db)
+      connection_limit = cfg.connection_limit
+    } if lookup(cfg, "connection_limit", null) != null
   }
 
   # One entry per (database, extension) pair, keyed "<db>/<extension>".
@@ -150,6 +168,35 @@ resource "null_resource" "pg_app_db_extension" {
       PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
       kubectl --kubeconfig ${var.kube_config_path} exec -n dbaas $PRIMARY -c postgres -- \
         psql -U postgres -d ${each.value.database} -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS ${each.value.extension}"
+    EOT
+  }
+}
+
+# CONNECTION LIMIT on an app's owner role, for the entries that set
+# connection_limit. A separate resource, like the extensions, so setting a limit
+# on an existing entry never re-runs pg_app_db. ALTER ROLE takes effect for new
+# connections at once and restarts nothing; sessions already open stay.
+resource "null_resource" "pg_app_db_connection_limit" {
+  for_each   = local.app_db_connection_limits
+  depends_on = [null_resource.pg_app_db]
+
+  triggers = {
+    role             = each.value.role
+    connection_limit = tostring(each.value.connection_limit)
+  }
+
+  lifecycle {
+    precondition {
+      condition     = each.value.connection_limit == -1 || (each.value.connection_limit >= 1 && floor(each.value.connection_limit) == each.value.connection_limit)
+      error_message = "app_databases connection_limit is a whole number of connections, at least 1, or -1 for no limit."
+    }
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
+      kubectl --kubeconfig ${var.kube_config_path} exec -n dbaas $PRIMARY -c postgres -- \
+        psql -U postgres -v ON_ERROR_STOP=1 -c "ALTER ROLE ${each.value.role} CONNECTION LIMIT ${each.value.connection_limit}"
     EOT
   }
 }

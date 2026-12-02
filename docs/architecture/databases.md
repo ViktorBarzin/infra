@@ -71,7 +71,7 @@ graph TB
    - Auto-failover on primary failure
    - Replicas for read scaling
 
-2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`). `max_connections` is 300 on `pg-cluster-v18` (raised from 200 on 2026-11-16 for Cloud, backlog B15), so each app's pool size counts against one shared budget.
+2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`). `max_connections` is 350 on `pg-cluster-v18` (raised from 200 to 300 on 2026-11-16 for Cloud, backlog B15, and to 350 on 2026-12-02 for wrongmove, bead wm-kbg7), so each app's pool size counts against one shared budget.
 
 3. **Credential Rotation**: Vault DB engine rotates credentials every 7 days
    - Apps fetch credentials from Vault on startup
@@ -298,7 +298,7 @@ resource "kubernetes_secret" "db_creds" {
 
 ### Why no pooler for app databases?
 
-Earlier versions of this page described a shared 3-replica PgBouncer in `dbaas`. As of 2026-10-16 none runs there, and `postgresql_host` points at the primary. Direct connections keep session features such as `LISTEN/NOTIFY` and prepared statements working. The trade-off is that every app's pool counts against `max_connections` (300).
+Earlier versions of this page described a shared 3-replica PgBouncer in `dbaas`. As of 2026-10-16 none runs there, and `postgresql_host` points at the primary. Direct connections keep session features such as `LISTEN/NOTIFY` and prepared statements working. The trade-off is that every app's pool counts against `max_connections` (350).
 
 ### Why a single MySQL instance?
 
@@ -337,7 +337,7 @@ The cluster ran MySQL InnoDB Cluster until 2026-04-16, when MySQL moved to the s
 
 ### PostgreSQL: "Too many connections"
 
-**Cause**: the sum of app connection pools has reached `max_connections` (300). There is no pooler in front of app databases.
+**Cause**: the sum of app connection pools has reached `max_connections` (350). There is no pooler in front of app databases.
 
 **Fix**: find which roles hold the connections, then lower that app's pool size in its stack.
 ```bash

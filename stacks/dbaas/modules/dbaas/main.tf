@@ -1906,7 +1906,7 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "5Gi"
     memory_request = "3328Mi"
-    pg_params      = "v3-max-connections-300"
+    pg_params      = "v4-max-connections-350"
     affinity       = "required-hostname-v1"
     monitoring     = "custom-queries-v1"
     probes         = "isolation-check-relaxed-v1"
@@ -2008,7 +2008,15 @@ resource "null_resource" "pg_cluster_v18" {
             # Cloud 80 (POSTGRES_CONNECTION_CEILING) with 24 spare:
             # 297 - 163 - 20 (cloud_provisioner, cloud_state) - 10 (role cloud).
             # A postmaster setting: CNPG restarts the replica, then the primary.
-            max_connections: "300"
+            # 300 -> 350, 2026-12-02 (wrongmove bead wm-kbg7, Viktor's call):
+            # the 30-day peak of non-Cloud client backends was 194, Cloud
+            # reserves 114 (Projects 80, cloud_provisioner and cloud_state 20,
+            # role cloud 14; 120 during a console rollout) and role wrongmove
+            # is capped at 31, so 347 - 194 - 114 - 31 = 8 spare, 2 during a
+            # rollout (docs/agents/databases.md). 300 left -42. Memory: anon
+            # 1.06-1.27 GB + shmem 2.25 GB on the primary, 6.6 to 9.6 MiB anon
+            # per backend, so 50 more slots need at most 480 MiB of the 5Gi.
+            max_connections: "350"
             shared_buffers: "2048MB"
             # 3072MB -> 4096MB with the 5Gi limit, 2026-11-16. A planner hint only.
             effective_cache_size: "4096MB"
