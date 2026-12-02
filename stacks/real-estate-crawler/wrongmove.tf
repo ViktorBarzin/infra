@@ -55,7 +55,7 @@ locals {
 
 variable "wrongmove_image_tag" {
   type        = string
-  default     = "50003ec2"
+  default     = "55fb35ef"
   description = "Tag of ghcr.io/immovika/wrongmove used when the Deployment is (re)created. The running tag is set by the app's deploy (kubectl set image). build-web.yml keeps 5 versions, so set this to the tag the cutover deploys."
 }
 
