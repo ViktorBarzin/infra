@@ -45,6 +45,9 @@ variable "wrongmove_openrent_image_tag" {
 
 locals {
   wrongmove_worker_labels = { app = "wrongmove-worker" }
+  wrongmove_bucket_secret = "wrongmove-bucket"
+  # bucketSettings in realestate-crawler web/src/server/env.server.ts.
+  wrongmove_bucket_env    = ["S3_ACCESS_KEY_ID", "S3_BUCKET", "S3_ENDPOINT", "S3_REGION", "S3_SECRET_ACCESS_KEY"]
   wrongmove_scrape_labels = { app = "wrongmove-scrape" }
   wrongmove_app_image     = "ghcr.io/immovika/wrongmove:${var.wrongmove_image_tag}"
 
@@ -100,7 +103,7 @@ resource "kubernetes_deployment" "wrongmove_worker" {
     annotations = {
       # Not wrongmove-db-creds: the password file is read on every new
       # connection.
-      "secret.reloader.stakater.com/reload" = "${local.wrongmove_telemetry_secret},${local.wrongmove_app_secret}"
+      "secret.reloader.stakater.com/reload" = "${local.wrongmove_telemetry_secret},${local.wrongmove_app_secret},${local.wrongmove_bucket_secret}"
     }
   }
 
@@ -178,6 +181,21 @@ resource "kubernetes_deployment" "wrongmove_worker" {
               }
             }
           }
+          # The app's Bucket on Garage (wrongmove_bucket below): images,
+          # photo hashes, OCR, LiDAR, crime, noise and flood, and the cached
+          # ONSPD and OS Open Roads zips read and write it.
+          dynamic "env" {
+            for_each = local.wrongmove_bucket_env
+            content {
+              name = env.value
+              value_from {
+                secret_key_ref {
+                  name = local.wrongmove_bucket_secret
+                  key  = env.value
+                }
+              }
+            }
+          }
           # Errors and product events (telemetry.tf).
           dynamic "env" {
             for_each = [for e in local.wrongmove_telemetry_secret_env : e if e.name != "SENTRY_BROWSER_DSN"]
@@ -232,7 +250,51 @@ resource "kubernetes_deployment" "wrongmove_worker" {
     ]
   }
 
-  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry]
+  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry, kubernetes_manifest.wrongmove_bucket]
+}
+
+# The worker's Bucket: bucket `wrongmove` on Garage, which stacks/garage
+# makes (local.app_buckets) with a 50 GiB quota, and whose S3 settings and
+# key it writes to Vault secret/garage-apps/wrongmove. stacks/garage applies
+# before this stack in CI (app stacks run in name order), so the entry
+# exists when this ExternalSecret is first read. A rotated key reaches the
+# worker within the refresh interval, and Reloader restarts it.
+resource "kubernetes_manifest" "wrongmove_bucket" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = local.wrongmove_bucket_secret
+      namespace = module.wrongmove.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = local.wrongmove_bucket_secret
+        template = {
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
+      }
+      data = [
+        for name in local.wrongmove_bucket_env : {
+          secretKey = name
+          remoteRef = { key = "garage-apps/wrongmove", property = name }
+        }
+      ]
+    }
+  }
+  depends_on = [module.wrongmove]
 }
 
 # The worker's /metrics: job counts and durations, scrape and ingest
