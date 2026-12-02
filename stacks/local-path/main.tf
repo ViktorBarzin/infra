@@ -168,7 +168,7 @@ resource "kubernetes_deployment" "local_path_provisioner" {
         enable_service_links            = false
         container {
           name              = "local-path-provisioner"
-          image             = "rancher/local-path-provisioner:v0.0.37"
+          image             = "rancher/local-path-provisioner:v0.0.38"
           image_pull_policy = "IfNotPresent"
           command = [
             "local-path-provisioner",
