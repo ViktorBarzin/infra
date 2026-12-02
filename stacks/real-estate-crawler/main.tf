@@ -722,7 +722,7 @@ resource "kubernetes_deployment" "realestate-crawler-celery" {
     }
   }
   spec {
-    replicas = 1
+    replicas = 0
     # Recreate, because surging needs a second 1Gi pod and the namespace
     # tier-quota (3Gi requests.memory) has no room for one — the roll would sit
     # on "exceeded quota: tier-quota" and the worker would silently stay on its
@@ -896,7 +896,7 @@ resource "kubernetes_deployment" "realestate-crawler-celery-beat" {
     }
   }
   spec {
-    replicas = 1
+    replicas = 0
     strategy {
       type = "Recreate" # Only one beat instance should run at a time
     }
