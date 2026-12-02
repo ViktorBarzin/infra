@@ -107,8 +107,9 @@ tests:
               summary: "Wrongmove job alerts.match failed"
               description: "A job of the pg-boss queue alerts.match failed in the last 26 hours. Its error is the job's output: homelab k8s db wrongmove -- \"select id, completed_on, output from pgboss.job where name = 'alerts.match' and state = 'failed' order by completed_on desc limit 5\". Worker logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"alerts.match\"'."
 
-  # alerts.send's oldest due job waits from 0 and passes an hour at 60m; the
-  # alert fires 15m later. A queue whose oldest job has waited 30m does not.
+  # alerts.send's oldest due job waits from 0 and passes an hour at 60m,
+  # and no worker reports the queue at all (the worker is down); the alert
+  # fires 15m later. A queue whose oldest job has waited 30m does not.
   - interval: 1m
     input_series:
       - series: 'wrongmove_queue_oldest_ready_seconds{instance="pod-a", queue="alerts.send"}'
@@ -125,7 +126,51 @@ tests:
           - exp_labels: {queue: alerts.send, severity: warning, subsystem: wrongmove}
             exp_annotations:
               summary: "Wrongmove queue alerts.send has a job waiting over an hour"
-              description: "The oldest due job of the pg-boss queue alerts.send has waited over an hour, so the worker is down, stuck on a long job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, and homelab metrics query 'wrongmove_jobs_active{job_name=\"alerts.send\"}'."
+              description: "The oldest due job of the pg-boss queue alerts.send has waited over an hour and no job of that queue finished in the last hour, so the worker is down, hung on one job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, homelab metrics query 'wrongmove_jobs_active{job_name=\"alerts.send\"}', and its logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"alerts.send\"'."
+
+  # A backlog the worker is draining: the OnTheMarket sweeps queue about 150
+  # detail batches of 9 minutes each, so the oldest due batch waits for
+  # hours while a batch finishes every few minutes. No alert. Rightmove's
+  # detail worker hangs on one batch from 10m: nothing of that queue
+  # finishes after it, so once its oldest due batch has waited an hour and
+  # the last finish is an hour old (70m), the alert fires 15m later. The
+  # finished counter is per state; a failed job counts as finished too.
+  - interval: 1m
+    input_series:
+      - series: 'wrongmove_queue_oldest_ready_seconds{instance="pod-a", queue="ingest.onthemarket.detail"}'
+        values: '0+60x300'
+      - series: 'wrongmove_jobs_total{instance="worker", job_name="ingest.onthemarket.detail", state="completed"}'
+        values: '0+1x300'
+      - series: 'wrongmove_jobs_total{instance="worker", job_name="ingest.onthemarket.detail", state="failed"}'
+        values: '0x300'
+      - series: 'wrongmove_jobs_active{instance="worker", job_name="ingest.onthemarket.detail"}'
+        values: '1x300'
+      - series: 'wrongmove_queue_oldest_ready_seconds{instance="pod-a", queue="ingest.rightmove.detail"}'
+        values: '0+60x300'
+      - series: 'wrongmove_jobs_total{instance="worker", job_name="ingest.rightmove.detail", state="completed"}'
+        values: '0+1x9 10x290'
+      - series: 'wrongmove_jobs_total{instance="worker", job_name="ingest.rightmove.detail", state="failed"}'
+        values: '0x300'
+      - series: 'wrongmove_jobs_active{instance="worker", job_name="ingest.rightmove.detail"}'
+        values: '1x300'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: WrongmoveQueueStuck
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: WrongmoveQueueStuck
+        exp_alerts:
+          - exp_labels: {queue: ingest.rightmove.detail, severity: warning, subsystem: wrongmove}
+            exp_annotations:
+              summary: "Wrongmove queue ingest.rightmove.detail has a job waiting over an hour"
+              description: "The oldest due job of the pg-boss queue ingest.rightmove.detail has waited over an hour and no job of that queue finished in the last hour, so the worker is down, hung on one job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, homelab metrics query 'wrongmove_jobs_active{job_name=\"ingest.rightmove.detail\"}', and its logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"ingest.rightmove.detail\"'."
+      - eval_time: 4h
+        alertname: WrongmoveQueueStuck
+        exp_alerts:
+          - exp_labels: {queue: ingest.rightmove.detail, severity: warning, subsystem: wrongmove}
+            exp_annotations:
+              summary: "Wrongmove queue ingest.rightmove.detail has a job waiting over an hour"
+              description: "The oldest due job of the pg-boss queue ingest.rightmove.detail has waited over an hour and no job of that queue finished in the last hour, so the worker is down, hung on one job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, homelab metrics query 'wrongmove_jobs_active{job_name=\"ingest.rightmove.detail\"}', and its logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"ingest.rightmove.detail\"'."
 
   # A rollout: Rightmove's series vanishes for 20 minutes and comes back, no
   # alert. OnTheMarket never has a series and fires after an hour. OpenRent

@@ -8699,18 +8699,26 @@ serverFiles:
               summary: "Wrongmove job {{ $labels.queue }} failed"
               description: "A job of the pg-boss queue {{ $labels.queue }} failed in the last 26 hours. Its error is the job's output: homelab k8s db wrongmove -- \"select id, completed_on, output from pgboss.job where name = '{{ $labels.queue }}' and state = 'failed' order by completed_on desc limit 5\". Worker logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"{{ $labels.queue }}\"'."
           - alert: WrongmoveQueueStuck
-            # A due job no worker has started. The worker takes one job at a
-            # time per queue, and a daily sweep queues a few detail and
-            # enrichment batches, so an hour is a stuck or missing worker.
+            # A due job has waited over an hour and no job of its queue
+            # finished in the last hour: the worker is down, hung on one job,
+            # or not working the queue. A backlog the worker is draining does
+            # not fire: the worker takes one job at a time per queue, and the
+            # first OnTheMarket sweeps of 2026-12-02 queued about 150 detail
+            # batches of about 9 minutes each, whose oldest waited for hours
+            # while a batch finished every 9 minutes. wrongmove_jobs_total is
+            # the worker's own counter of finished jobs (completed or failed),
+            # so a worker that is down has no series and the rule fires.
             expr: |
               max by (queue) (wrongmove_queue_oldest_ready_seconds) > 3600
+                unless on (queue)
+                  label_replace(sum by (job_name) (increase(wrongmove_jobs_total[1h])) > 0, "queue", "$1", "job_name", "(.+)")
             for: 15m
             labels:
               severity: warning
               subsystem: wrongmove
             annotations:
               summary: "Wrongmove queue {{ $labels.queue }} has a job waiting over an hour"
-              description: "The oldest due job of the pg-boss queue {{ $labels.queue }} has waited over an hour, so the worker is down, stuck on a long job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, and homelab metrics query 'wrongmove_jobs_active{job_name=\"{{ $labels.queue }}\"}'."
+              description: "The oldest due job of the pg-boss queue {{ $labels.queue }} has waited over an hour and no job of that queue finished in the last hour, so the worker is down, hung on one job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, homelab metrics query 'wrongmove_jobs_active{job_name=\"{{ $labels.queue }}\"}', and its logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"{{ $labels.queue }}\"'."
           - alert: WrongmoveSiteFreshnessMissing
             # Without the series WrongmoveSiteStale cannot fire for the site.
             # The web server exports it once the site has a listing, so this
