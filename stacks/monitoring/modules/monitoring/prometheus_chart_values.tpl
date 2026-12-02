@@ -954,6 +954,10 @@ serverFiles:
           # LondonRoleSyncStale.
           # cloud_.+ is Cloud's (stacks/cloud): the reconciler's reconcile, queue and
           # Postgres size series and the console's, read by the Cloud alert group.
+          # wrongmove_.+ is the new Wrongmove app's (stacks/real-estate-crawler
+          # wrongmove.tf): scrape runs, queue depth, AI spend and stream timings. The
+          # Python app's wrongmove_* series come through its own realestate-crawler-api
+          # job, which this keep does not touch.
           # NB the realtime_* and tasks_ops_total names are the tasks app's (TypeScript
           # build); listed by full name because realtime_ is a generic prefix.
           # NB kube_cronjob_spec_suspend is required by RenovateNotSucceeding (quiet
@@ -965,7 +969,7 @@ serverFiles:
           # (allowlisted on kube-state-metrics above), which every node-down and
           # capacity rule uses to leave Opportunistic workers out.
           - source_labels: [__name__]
-            regex: 'memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_conditions|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*'
+            regex: 'memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|wrongmove_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_conditions|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*'
             action: keep
       - job_name: kubernetes-service-endpoints-slow
         honor_labels: true
@@ -8635,56 +8639,6 @@ serverFiles:
             annotations:
               summary: "wealth's {{ $labels.kind }} connector is failing for every household"
               description: "Every {{ $labels.kind }} connector that has run is failing ({{ $value }} red cards, no green one), so the broker or the connector code is broken for everyone, not one household's credentials. The alert holds until a run turns a card green. Cards: homelab k8s db wealth -- \"select status, last_run_at, last_error from connectors where kind = '{{ $labels.kind }}'\"; runs: homelab k8s db wealth -- \"select status, error_code, error, finished_at from connector_runs where kind = '{{ $labels.kind }}' order by started_at desc limit 20\". Connectors make one attempt per run and stop at the first 401, 403 or 429. Design: wealth repo src/connectors/README.md."
-      - name: Wrongmove
-        # The old Python Wrongmove app's scheduled Rightmove scrapes
-        # (immovika/realestate-crawler). celery-beat runs london-rent-daily at
-        # 03:00 UTC and london-buy-daily at 15:00 UTC. Each api pod
-        # exports the newest last_seen per listing type (api/metrics.py); the
-        # scrape stalled on 27 Nov 2026 and nothing paged. A fresh pod exports
-        # no series until its first background read, so the stale rules take
-        # the max over pods and the absent() rule waits an hour. Viktor is
-        # subscribed to this whole group on Slack at notify.viktorbarzin.me,
-        # so a rule added here reaches him with no other step. Remove this
-        # group at the cutover to the new app (realestate-crawler
-        # docs/plans/2026-11-29-market-launch.md).
-        rules:
-          - alert: WrongmoveRentScrapeStale
-            # The daily run refreshes last_seen, so the newest one is at most
-            # a day old; 30 h leaves 6 h for a slow run.
-            expr: |
-              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="RENT"}) > 30 * 3600
-            for: 15m
-            labels:
-              severity: warning
-              subsystem: wrongmove
-            annotations:
-              summary: "Wrongmove has not scraped rent listings for over 30 hours"
-              description: "No rent listing's last_seen is newer than 30 hours, so the daily london-rent-daily scrape (03:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-rent-daily at 3:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
-          - alert: WrongmoveBuyScrapeStale
-            # Daily run, same reasoning as the rent rule.
-            expr: |
-              time() - max by (listing_type) (wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"}) > 30 * 3600
-            for: 15m
-            labels:
-              severity: warning
-              subsystem: wrongmove
-            annotations:
-              summary: "Wrongmove has not scraped buy listings for over 30 hours"
-              description: "No buy listing's last_seen is newer than 30 hours, so the daily london-buy-daily scrape (15:00 UTC) did not run or saw nothing. Check that celery-beat registered it (kubectl -n realestate-crawler logs deployment/realestate-crawler-celery-beat -c celery-beat shows 'Registering periodic task: london-buy-daily at 15:0'), then the worker logs (homelab logs query '{namespace=\"realestate-crawler\", container=\"celery-worker\"}') for a Rightmove 401, 403 or 429 or a tripped circuit breaker."
-          - alert: WrongmoveScrapeFreshnessMissing
-            # Without the series the two rules above cannot fire. An hour
-            # covers a rollout, where new pods export nothing until their
-            # first database read finishes.
-            expr: |
-              absent(wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="RENT"})
-                or absent(wrongmove_listing_newest_last_seen_timestamp_seconds{job="realestate-crawler-api", listing_type="BUY"})
-            for: 1h
-            labels:
-              severity: warning
-              subsystem: wrongmove
-            annotations:
-              summary: "Wrongmove exports no {{ $labels.listing_type }} scrape freshness"
-              description: "No realestate-crawler-api pod has exported wrongmove_listing_newest_last_seen_timestamp_seconds for {{ $labels.listing_type }} for an hour, so WrongmoveRentScrapeStale and WrongmoveBuyScrapeStale cannot fire. Either the api is down or not scraped (up{job=\"realestate-crawler-api\"}), or its database read fails: homelab logs query '{namespace=\"realestate-crawler\", container=\"realestate-crawler-api\"} |= \"newest last_seen\"'."
       - name: Vermont access archive
         # stacks/vermont-access (infra#176): every Monday 00:00 Sofia the
         # acs-archive CronJob copies the Vermont complex access-control events

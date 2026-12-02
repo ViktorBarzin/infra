@@ -115,12 +115,6 @@ locals {
       group   = "10c1b854-7d02-45ba-b7ab-c8dba19b7cff" # Headscale Users
       order   = 0
     }
-    "wrongmove-users" = {
-      binding = "b61bc20b-de0b-4055-893a-991c565b014c"
-      target  = "f75c2d76-4c83-42e6-883c-f053d964d214" # app "wrongmove"
-      group   = "476c6949-a235-4329-b281-0f8c6f0ba44d" # Wrongmove Users
-      order   = 0
-    }
     "forgejo-task-submitters" = {
       binding = "80940ff1-b8be-422c-9dff-cb8367761765"
       target  = "769dc61f-b0de-4c38-b89c-774beeaf40cb" # app "Forgejo"
@@ -154,4 +148,25 @@ resource "authentik_policy_binding" "ui_app_access" {
   target   = each.value.target
   group    = each.value.group
   order    = each.value.order
+}
+
+# The old Wrongmove application's "Wrongmove Users" binding (pk b61bc20b...)
+# left this map at the Wrongmove cutover. It is forgotten here, not deleted:
+# stacks/real-estate-crawler deletes the old application, and Authentik
+# deletes the application's bindings with it. Deleting the binding here
+# instead would fail this stack's apply, because the authentik stack applies
+# first (.woodpecker/default.yml) and app-access-guard.tf would then find the
+# old application, still live, with no binding. A removed block cannot name a
+# for_each instance, so the moved block gives the binding its own address
+# first.
+moved {
+  from = authentik_policy_binding.ui_app_access["wrongmove-users"]
+  to   = authentik_policy_binding.wrongmove_users_legacy
+}
+
+removed {
+  from = authentik_policy_binding.wrongmove_users_legacy
+  lifecycle {
+    destroy = false
+  }
 }
