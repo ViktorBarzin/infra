@@ -8639,6 +8639,89 @@ serverFiles:
             annotations:
               summary: "wealth's {{ $labels.kind }} connector is failing for every household"
               description: "Every {{ $labels.kind }} connector that has run is failing ({{ $value }} red cards, no green one), so the broker or the connector code is broken for everyone, not one household's credentials. The alert holds until a run turns a card green. Cards: homelab k8s db wealth -- \"select status, last_run_at, last_error from connectors where kind = '{{ $labels.kind }}'\"; runs: homelab k8s db wealth -- \"select status, error_code, error, finished_at from connector_runs where kind = '{{ $labels.kind }}' order by started_at desc limit 20\". Connectors make one attempt per run and stop at the first 401, 403 or 429. Design: wealth repo src/connectors/README.md."
+      - name: Wrongmove
+        # The Wrongmove app in immovika/realestate-crawler web/ (stacks/real-estate-crawler
+        # wrongmove.tf). The web server reads these families from Postgres when
+        # Prometheus scrapes it (web/src/server/gauges.server.ts and
+        # ingest/run-gauges.server.ts), so they hold across restarts, and every
+        # web pod exports the same values: each rule takes the max over pods.
+        # A read that fails leaves the families without series, which
+        # WrongmoveSiteFreshnessMissing catches. Viktor is subscribed to this
+        # whole group on Slack at notify.viktorbarzin.me, so a rule added here
+        # reaches him with no other step.
+        rules:
+          - alert: WrongmoveSiteStale
+            # Gate A's freshness rule (realestate-crawler web/quality/gates/
+            # freshness.ts): each scrape schedule counts on its own, and its
+            # newest sighting must be under 24 hours old. Every schedule runs
+            # daily (web/src/server/ingest/schedules.server.ts), and a sweep
+            # sets last_seen on each listing it stores from its first page on,
+            # so the next run refreshes the newest one before 24 hours pass.
+            expr: |
+              time() - max by (listing_site, listing_type) (wrongmove_site_newest_seen_timestamp_seconds) > 24 * 3600
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove has not seen a {{ $labels.listing_site }} {{ $labels.listing_type }} listing for over 24 hours"
+              description: "The newest last_seen of {{ $labels.listing_site }} {{ $labels.listing_type }} listings is over 24 hours old, so the daily sweep did not run or stored nothing. Check that the CronJob wrongmove-scrape-{{ $labels.listing_site }}-{{ $labels.listing_type }} is not suspended (kubectl -n wrongmove get cronjobs), then the newest runs: homelab k8s db wrongmove -- \"select started_at, finished_at, outcome, requests_by_status from scrape_runs where listing_site = '{{ $labels.listing_site }}' and listing_type = '{{ $labels.listing_type }}' order by started_at desc limit 5\". The sweep runs on the worker: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"}'."
+          - alert: WrongmoveScrapeBlocked
+            # The newest finished run of a schedule ended blocked: the site
+            # answered 401, 403 or 429, and the run sent nothing more. The
+            # value holds until the next run of the schedule finishes, so a
+            # daily schedule that stays blocked is one alert.
+            expr: |
+              max by (listing_site, listing_type) (wrongmove_site_last_run_outcome{outcome="blocked"}) == 1
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove's last {{ $labels.listing_site }} {{ $labels.listing_type }} scrape was blocked"
+              description: "The newest finished {{ $labels.listing_site }} {{ $labels.listing_type }} scrape run ended blocked: the site answered 401, 403 or 429, and the run stopped. Do not retry by hand from the devvm, which shares the home address. Statuses: homelab k8s db wrongmove -- \"select started_at, finished_at, requests_by_status from scrape_runs where listing_site = '{{ $labels.listing_site }}' and listing_type = '{{ $labels.listing_type }}' order by started_at desc limit 5\"."
+          - alert: WrongmoveQueueFailing
+            # A scrape or alert job (ingest.* and alerts.* pg-boss queues)
+            # failed. The newest failure's time comes from pg-boss's job
+            # table, so a worker restart does not clear it. Fires for 26
+            # hours after the last failure, so a daily job that keeps failing
+            # stays one alert.
+            expr: |
+              (time() - max by (queue) (wrongmove_queue_last_failed_timestamp_seconds{queue=~"(ingest|alerts)[.].+"})) < 26 * 3600
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove job {{ $labels.queue }} failed"
+              description: "A job of the pg-boss queue {{ $labels.queue }} failed in the last 26 hours. Its error is the job's output: homelab k8s db wrongmove -- \"select id, completed_on, output from pgboss.job where name = '{{ $labels.queue }}' and state = 'failed' order by completed_on desc limit 5\". Worker logs: homelab logs query '{namespace=\"wrongmove\", container=\"worker\"} |= \"{{ $labels.queue }}\"'."
+          - alert: WrongmoveQueueStuck
+            # A due job no worker has started. The worker takes one job at a
+            # time per queue, and a daily sweep queues a few detail and
+            # enrichment batches, so an hour is a stuck or missing worker.
+            expr: |
+              max by (queue) (wrongmove_queue_oldest_ready_seconds) > 3600
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove queue {{ $labels.queue }} has a job waiting over an hour"
+              description: "The oldest due job of the pg-boss queue {{ $labels.queue }} has waited over an hour, so the worker is down, stuck on a long job of that queue, or not working it. Check the worker: kubectl -n wrongmove get deploy wrongmove-worker, and homelab metrics query 'wrongmove_jobs_active{job_name=\"{{ $labels.queue }}\"}'."
+          - alert: WrongmoveSiteFreshnessMissing
+            # Without the series WrongmoveSiteStale cannot fire for the site.
+            # The web server exports it once the site has a listing, so this
+            # also catches a web server that is down, not scraped, or failing
+            # its database read. An hour covers a rollout.
+            expr: |
+              absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="rightmove"})
+                or absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="onthemarket"})
+                or absent(wrongmove_site_newest_seen_timestamp_seconds{listing_site="openrent"})
+            for: 1h
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove exports no {{ $labels.listing_site }} freshness"
+              description: "No Wrongmove web pod has exported wrongmove_site_newest_seen_timestamp_seconds for {{ $labels.listing_site }} for an hour, so WrongmoveSiteStale cannot fire for it. Either the site has no listings yet, the web server is down or not scraped (up{namespace=\"wrongmove\", service=\"wrongmove\"}), or its database read fails: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"metrics read failed\"'."
       - name: Vermont access archive
         # stacks/vermont-access (infra#176): every Monday 00:00 Sofia the
         # acs-archive CronJob copies the Vermont complex access-control events
