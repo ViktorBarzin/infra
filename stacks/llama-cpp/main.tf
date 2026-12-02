@@ -26,7 +26,7 @@ locals {
   # Upgrades: Renovate proposes newer vNNN-cuda-bNNNNN tags (a packageRule in
   # renovate.json5 reads the llama-swap release as major and the llama.cpp
   # build as minor). After a bump, check generation output on each model.
-  llamaswap_image = "ghcr.io/mostlygeek/llama-swap:v278-cuda-b12888@sha256:eedbc09cbe09d5fb2ae6214bcaa1e76cfcc5f92cd6a20932db107639601e472b"
+  llamaswap_image = "ghcr.io/mostlygeek/llama-swap:v278-cuda-b12921@sha256:de7c94d925c5d0d9feabf6a2203f2b56805657214a8a33dadc26cc1e555e77c2"
 
   # Model set: one text-only LLM (qwen3-8b), for paperless-ngx's native AI
   # (paperless-ai until 2026-10-12, now scaled to 0). Since 2026-10-11
