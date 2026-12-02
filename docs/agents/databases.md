@@ -46,8 +46,9 @@ Project roles are matched by name (PG 16+ regex), not by membership of `cloud_pr
 | `cloud_provisioner` 10 + `cloud_state` 10 | -20 | -20 |
 | Role `cloud`: 2 console pods x (pool 4 + LISTEN 1), reconciler pool 4; during a rollout a third console pod surges and its `migrate` init container holds 1 more (`docs/architecture/cloud.md`) | -14 (10 + 4) | -20 (15 + 1 + 4) |
 | Role `wrongmove`: CONNECTION LIMIT 31 (`connection_limit` in `app_databases.tf`), its 2 app pods, a surge pod, migrate, the worker and 5 scrape CronJobs at once | -31 | -31 |
-| Left for Project roles | 88 | 82 |
-| **Project ceiling** | **80**, 8 spare at the peak | **80**, 2 spare at the peak |
+| Role `wrongmove_readonly`: CONNECTION LIMIT 2 (`wrongmove_readonly.sql`), Wrongmove's gate checks from the devvm, one connection each | -2 | -2 |
+| Left for Project roles | 86 | 80 |
+| **Project ceiling** | **80**, 6 spare at the peak | **80**, 0 spare at the peak |
 
 The console rolls one pod at a time (maxSurge 1), so the third pod exists only for the minute a Cloud deploy or a drain takes. The reconciler stays one pod with Recreate, so it never surges.
 
@@ -66,6 +67,8 @@ To give Projects more, raise `max_connections` together with the primary's memor
 ## ha-london's history database
 
 `ha_london` (`stacks/dbaas/modules/dbaas/ha_london_db.tf`, since 2026-11-28) is the recorder database of the London Home Assistant Pi, which connects from London through `postgresql-lb` (10.0.20.200:5432). Its role is static, not a Vault static role: the Pi keeps the URL in its own `secrets.yaml` and cannot follow the Tuesday rotation. The password is Vault `secret/viktor` `pg_ha_london_password`; changing it re-runs the provisioner on the next `dbaas` apply, and then the Pi's `secrets.yaml` needs the new value. CONNECTION LIMIT 20, CONNECT revoked from PUBLIC. The CNPG query `ha_london_recorder` exports `cnpg_ha_london_recorder_age_seconds`. Operation and rollback: `docs/architecture/london-site.md`, "History (recorder)".
+
+`wrongmove_readonly` (`stacks/dbaas/modules/dbaas/wrongmove_readonly.tf` and `wrongmove_readonly.sql`, since 2026-12-02) is the read-only login on the `wrongmove` database, for Wrongmove's SQL task checks and data gates, which run on the devvm against the live database. It has SELECT on schema `public`, with default privileges for the tables the migrations add later as `wrongmove`, and nothing on `pgboss` or `drizzle`. Its sessions start read-only, with a 120 s statement timeout and a 5 min idle-in-transaction timeout, and it cannot make temporary tables: TEMPORARY on the database is revoked from PUBLIC, and the owner `wrongmove` keeps its own. CONNECTION LIMIT 2. The password is the Vault static role `pg-wrongmove-readonly` (`database/static-creds/pg-wrongmove-readonly`, Tuesday 10:18 with Wrongmove's other roles); no pod reads it, so its rotation restarts nothing. Clients connect through `postgresql-lb` (10.0.20.200:5432). `tests/wrongmove-readonly.test.sh` runs the SQL against PostgreSQL 18 and checks that the role reads old and new tables and that every write fails.
 
 ## MySQL
 
