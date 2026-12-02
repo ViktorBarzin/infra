@@ -137,8 +137,12 @@ resource "kubernetes_deployment" "wrongmove_worker" {
           run_as_group    = 10001
           fs_group        = 10001
         }
-        # pg-boss stops taking jobs on SIGTERM and waits for the ones in
-        # flight. A job cut off after this is retried by pg-boss.
+        # On SIGTERM the worker aborts each running job's signal, stops
+        # taking jobs and waits up to 30 s for the handlers. A job that
+        # stops with work left hands it on to a new job of the same name.
+        # A handler still running after the 30 s is failed by pg-boss and
+        # not retried (every queue has retryLimit 0); see "On SIGTERM" in
+        # the realestate-crawler AGENTS.md.
         termination_grace_period_seconds = 60
 
         container {
