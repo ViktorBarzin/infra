@@ -26,8 +26,8 @@
 
 variable "wrongmove_worker_replicas" {
   type        = number
-  default     = 0
-  description = "Replicas of wrongmove-worker: 0 or 1. It stays 0 until the cutover copy is placed (realestate-crawler docs/runbooks/cutover.md, step 6), because the worker's hourly enrich.pipeline.resume would place the newest copied listings before the older adverts they follow. That step sets 1 in its own commit."
+  default     = 1
+  description = "Replicas of wrongmove-worker: 0 or 1. It was 0 until the cutover copy was placed on 2026-12-02 (realestate-crawler docs/runbooks/cutover.md, step 6), because the worker's hourly enrich.pipeline.resume would place the newest copied listings before the older adverts they follow. Set it to 0 again before a copy runs again."
 
   validation {
     # Recreate and OTP_CONCURRENCY assume one worker (see the Deployment).
