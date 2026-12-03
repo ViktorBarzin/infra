@@ -121,7 +121,7 @@ resource "kubernetes_deployment" "paperless-mcp" {
       spec {
         container {
           name  = "paperless-mcp"
-          image = "ghcr.io/barryw/paperlessmcp:v0.7.0"
+          image = "ghcr.io/barryw/paperlessmcp:v0.7.1"
           port {
             container_port = 5000
           }
