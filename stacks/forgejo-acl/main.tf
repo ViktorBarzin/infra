@@ -76,3 +76,80 @@ resource "forgejo_collaborator" "infra_map_reader" {
   user          = "infra-map-reader"
   permission    = "read"
 }
+
+# The Error bridge and the fixer's error playbook (docs/plans/
+# 2026-12-03-error-bridge-and-user-reports.md). The bridge files GlitchTip
+# Errors as issues in each app's own repo; the fixer works them.
+#
+# - error-bot files the issues. Its token is write:issue + read:repository
+#   (Vault secret/error-bridge), so the Write grant lets it label issues but
+#   not push. It also files outage issues in viktor/infra.
+# - error-fixer pushes the fixes. It is a Write collaborator of the app repos
+#   only, never of viktor/infra, and its token (secret/error-fixer) is held only
+#   by the restricted claude-agent pod, because Error text can carry input
+#   from users.
+# - infra-agent is the fixer's own account: it reads the issue, takes the run
+#   lock label and comments. tv already has it, granted by hand.
+# Both bot accounts are restricted and were made with the in-pod CLI
+# (docs/runbooks/cloud.md, "Forgejo bot accounts").
+locals {
+  error_bridge_repos = toset([
+    "tv", "tripit", "health", "tasks", "vpn-portal", "priority-pass",
+    "offline-reader", "nextcloud-todos", "trip-reel", "cloud", "alexa-assistant",
+  ])
+  error_bridge_grants = merge(
+    { for r in local.error_bridge_repos : "${r}/error-bot" => { repo = r, user = "error-bot" } },
+    { for r in local.error_bridge_repos : "${r}/error-fixer" => { repo = r, user = "error-fixer" } },
+    { for r in setsubtract(local.error_bridge_repos, ["tv"]) : "${r}/infra-agent" => { repo = r, user = "infra-agent" } },
+  )
+  # The fixer's webhook, on every repo it works. infra (#40) and tv (#41) were
+  # made by hand on 2026-08-25 and are adopted by the import blocks below.
+  fixer_webhook_repos = setunion(local.error_bridge_repos, ["infra"])
+}
+
+data "forgejo_repository" "error_bridge" {
+  for_each = local.error_bridge_repos
+  owner    = "viktor"
+  name     = each.key
+}
+
+resource "forgejo_collaborator" "error_bridge" {
+  for_each      = local.error_bridge_grants
+  repository_id = data.forgejo_repository.error_bridge[each.value.repo].id
+  user          = each.value.user
+  permission    = "write"
+}
+
+resource "forgejo_collaborator" "infra_error_bot" {
+  repository_id = data.forgejo_repository.infra.id
+  user          = "error-bot"
+  permission    = "write"
+}
+
+data "vault_kv_secret_v2" "claude_agent_service" {
+  mount = "secret"
+  name  = "claude-agent-service"
+}
+
+resource "forgejo_repository_webhook" "fixer" {
+  for_each      = local.fixer_webhook_repos
+  repository_id = each.key == "infra" ? data.forgejo_repository.infra.id : data.forgejo_repository.error_bridge[each.key].id
+  type          = "forgejo"
+  active        = true
+  events        = ["issues", "issue_assign", "issue_label", "issue_milestone", "issue_comment"]
+  config = {
+    url          = "http://claude-agent-service.claude-agent.svc.cluster.local:8080/hooks/forgejo"
+    content_type = "json"
+    secret       = data.vault_kv_secret_v2.claude_agent_service.data["fixer_webhook_secret"]
+  }
+}
+
+import {
+  to = forgejo_repository_webhook.fixer["infra"]
+  id = "viktor/infra/40"
+}
+
+import {
+  to = forgejo_repository_webhook.fixer["tv"]
+  id = "viktor/tv/41"
+}

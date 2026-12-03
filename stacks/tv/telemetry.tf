@@ -13,12 +13,10 @@ data "vault_kv_secret_v2" "glitchtip" {
   name  = "glitchtip"
 }
 
-locals {
-  # dsn_tv is the browser form, https://<key>@tv.viktorbarzin.me/_t/x/1.
-  # The backend uses the same key and project against the in-cluster Service.
-  glitchtip_tv_key     = regex("^https://([^@]+)@", data.vault_kv_secret_v2.glitchtip.data["dsn_tv"])[0]
-  glitchtip_tv_project = regex("/([0-9]+)$", data.vault_kv_secret_v2.glitchtip.data["dsn_tv"])[0]
-}
+# dsn_tv is the browser form, https://<key>@tv.viktorbarzin.me/_t/x/1. The
+# server sends to its own project, tv-server, with a key that only the cluster
+# holds (dsn_tv_server), so a server Error can be trusted to come from the
+# server (infra plan 2026-12-03).
 
 resource "kubernetes_secret" "tv_telemetry" {
   metadata {
@@ -27,6 +25,6 @@ resource "kubernetes_secret" "tv_telemetry" {
   }
   data = {
     write_key  = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["tv"]
-    sentry_dsn = "http://${local.glitchtip_tv_key}@glitchtip.glitchtip.svc.cluster.local/${local.glitchtip_tv_project}"
+    sentry_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_tv_server"]
   }
 }

@@ -13,12 +13,11 @@ data "vault_kv_secret_v2" "glitchtip" {
   name  = "glitchtip"
 }
 
-locals {
-  # dsn_health is the browser form, https://<key>@health.viktorbarzin.me/_t/x/<id>.
-  # The backend uses the same key and project against the in-cluster Service.
-  glitchtip_health_key     = regex("^https://([^@]+)@", data.vault_kv_secret_v2.glitchtip.data["dsn_health"])[0]
-  glitchtip_health_project = regex("/([0-9]+)$", data.vault_kv_secret_v2.glitchtip.data["dsn_health"])[0]
-}
+# dsn_health is the browser form,
+# https://<key>@health.viktorbarzin.me/_t/x/<id>. The server sends to its own
+# project, health-server, with a key that only the cluster holds
+# (dsn_health_server), so a server Error can be trusted to come from the
+# server (infra plan 2026-12-03).
 
 resource "kubernetes_secret" "health_telemetry" {
   metadata {
@@ -27,6 +26,6 @@ resource "kubernetes_secret" "health_telemetry" {
   }
   data = {
     write_key  = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["health"]
-    sentry_dsn = "http://${local.glitchtip_health_key}@glitchtip.glitchtip.svc.cluster.local/${local.glitchtip_health_project}"
+    sentry_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_health_server"]
   }
 }

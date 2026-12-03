@@ -16,12 +16,11 @@ data "vault_kv_secret_v2" "glitchtip" {
   name  = "glitchtip"
 }
 
-locals {
-  # dsn_tripit is the browser form, https://<key>@tripit.viktorbarzin.me/_t/x/<id>.
-  # The backend uses the same key and project against the in-cluster Service.
-  glitchtip_tripit_key     = regex("^https://([^@]+)@", data.vault_kv_secret_v2.glitchtip.data["dsn_tripit"])[0]
-  glitchtip_tripit_project = regex("/([0-9]+)$", data.vault_kv_secret_v2.glitchtip.data["dsn_tripit"])[0]
-}
+# dsn_tripit is the browser form,
+# https://<key>@tripit.viktorbarzin.me/_t/x/<id>. The server sends to its own
+# project, tripit-server, with a key that only the cluster holds
+# (dsn_tripit_server), so a server Error can be trusted to come from the
+# server (infra plan 2026-12-03).
 
 resource "kubernetes_secret" "tripit_telemetry" {
   metadata {
@@ -34,6 +33,6 @@ resource "kubernetes_secret" "tripit_telemetry" {
   # Keys are the env var names: containers take the whole Secret with env_from.
   data = {
     TELEMETRY_WRITE_KEY = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["tripit"]
-    SENTRY_DSN          = "http://${local.glitchtip_tripit_key}@glitchtip.glitchtip.svc.cluster.local/${local.glitchtip_tripit_project}"
+    SENTRY_DSN          = data.vault_kv_secret_v2.glitchtip.data["dsn_tripit_server"]
   }
 }

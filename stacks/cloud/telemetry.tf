@@ -19,11 +19,11 @@ data "vault_kv_secret_v2" "glitchtip" {
 
 locals {
   # dsn_cloud is the browser form,
-  # https://<key>@cloud.viktorbarzin.me/_t/x/<project>. The server uses the
-  # same key and project against the in-cluster Service.
-  glitchtip_dsn     = data.vault_kv_secret_v2.glitchtip.data["dsn_cloud"]
-  glitchtip_key     = regex("^https://([^@]+)@", local.glitchtip_dsn)[0]
-  glitchtip_project = regex("/([0-9]+)$", local.glitchtip_dsn)[0]
+  # https://<key>@cloud.viktorbarzin.me/_t/x/<project>. The server sends to its
+  # own project, cloud-server, with a key that only the cluster holds
+  # (dsn_cloud_server), so a server Error can be trusted to come from the server
+  # (infra plan 2026-12-03).
+  glitchtip_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_cloud"]
 
   telemetry_secret = "cloud-telemetry"
   telemetry_secret_env = [
@@ -40,7 +40,7 @@ resource "kubernetes_secret" "telemetry" {
   }
   data = {
     write_key          = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["cloud"]
-    sentry_dsn         = "http://${local.glitchtip_key}@glitchtip.glitchtip.svc.cluster.local/${local.glitchtip_project}"
+    sentry_dsn         = data.vault_kv_secret_v2.glitchtip.data["dsn_cloud_server"]
     sentry_browser_dsn = local.glitchtip_dsn
   }
 }

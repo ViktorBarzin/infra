@@ -32,9 +32,24 @@ DSNs point at the app's own host: `https://<key>@tv.viktorbarzin.me/_t/x/<projec
 
 `ALLOWED_HOSTS` is `.viktorbarzin.me` plus the Service names, so requests arriving with an app's Host header are accepted. GlitchTip adds the pod IP itself for the kubelet probes.
 
-The DSN that the GlitchTip UI shows uses `GLITCHTIP_DOMAIN` (`https://<key>@glitchtip.viktorbarzin.me/<project_id>`). Apps rewrite the host and add `/_t/x` when they set their DSN. In-cluster backends can use `http://<key>@glitchtip.glitchtip.svc.cluster.local/<project_id>` and skip the public route.
+The DSN that the GlitchTip UI shows uses `GLITCHTIP_DOMAIN` (`https://<key>@glitchtip.viktorbarzin.me/<project_id>`). Apps rewrite the host and add `/_t/x` when they set their DSN. In-cluster backends use `http://<key>@glitchtip.glitchtip.svc.cluster.local/<project_id>` with their server project's key and skip the public route.
 
 The pod also serves its dashboard, API, `/admin/`, OTLP logs at `/v1/logs` and uptime pages on the same port. The Ingest path route should forward only the ingest paths: `/_t/x/api/<digits>/envelope/`, and `/_t/x/api/<digits>/minidump/` if native crash reports are wanted.
+
+## Server and web projects
+
+Each app that reports from its server has two projects (plan `docs/plans/2026-12-03-error-bridge-and-user-reports.md`):
+
+| Project | Who sends | Key |
+|---|---|---|
+| `<app>` | browsers and the TV app, through the Ingest path | public: it ships in every page and APK, Vault `secret/glitchtip` `dsn_<app>` |
+| `<app>-server` | the app's server, in-cluster | secret: only the cluster holds it, Vault `secret/glitchtip` `dsn_<app>_server` |
+
+Anyone can read a browser key and send any event with it, so an Error in `<app>` may be forged. An Error in `<app>-server` came from the server, and only those start a fix without Viktor. Server projects exist for tv, tripit, health, tasks, vpn-portal, priority-pass, offline-reader, nextcloud-todos, reels, cloud and alexa-assistant (ids 21 to 31), made on 2026-12-03 from the Django shell. Errors from before that date stay in `<app>`.
+
+Each stack's `telemetry.tf` writes `dsn_<app>_server` into the app's `SENTRY_DSN`. A new server project: create it and its key in the Django shell (`Project`, `ProjectKey` in `apps.projects.models`), put `http://<key>@glitchtip.glitchtip.svc.cluster.local/<id>` into `dsn_<app>_server`, and point the stack at it.
+
+The account `error-bridge@viktorbarzin.me` is an Admin of the organization with no password. Its API token (scopes `project:read`, `event:read`, `event:write`, `org:read`) is in Vault `secret/error-bridge` and `secret/error-fixer` as `glitchtip_token`.
 
 ## Sign-in and access
 
