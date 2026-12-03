@@ -1,5 +1,5 @@
 ---
-status: approved
+status: executing
 plan: true
 ---
 
@@ -35,11 +35,11 @@ nodes:
   - {id: tv, label: tv server, note: skips upstream failures, group: apps, state: changed, risk: low}
   - {id: servers, label: App servers, note: in-cluster DSN with a secret key, group: apps, state: changed, risk: low}
   - {id: browsers, label: Browsers and TV app, note: public key, group: apps, state: same}
-  - {id: sproj, label: "Server projects <app>", group: gt, state: new, risk: low}
-  - {id: wproj, label: "Web projects <app>-web", note: the current projects, renamed, group: gt, state: changed, risk: low}
+  - {id: sproj, label: "Server projects <app>-server", note: secret key, group: gt, state: new, risk: low}
+  - {id: wproj, label: "Web projects <app>", note: the current projects, unchanged, group: gt, state: same}
   - {id: bridge, label: Error bridge, note: daily CronJob, main pod, group: cas, state: new, risk: medium}
   - {id: fixer, label: Fixer, note: "profiles by repo and label, 2 runs at once", group: cas, state: changed, risk: high}
-  - {id: run, label: Error playbook run, note: restricted pod, app-repo token only, group: cas, state: new, risk: medium}
+  - {id: run, label: Error playbook run, note: "own pod claude-agent-error-runner, app-repo token only", group: cas, state: new, risk: medium}
   - {id: repos, label: App repos, note: webhooks in Terraform, group: forge, state: changed, risk: low}
   - {id: infra, label: viktor/infra, note: outage issues for issue-responder, group: forge, state: same}
 edges:
@@ -54,11 +54,13 @@ edges:
   - {from: fixer, to: run, state: new}
   - {from: run, to: repos, state: new, label: push the fix}
 checks:
-  - {node: tv, text: "tv events per day fall below 150 within 24 hours of the deploy", status: open}
-  - {node: sproj, text: "an event sent with a web key to a server project id is refused", status: open}
-  - {node: bridge, text: "a dry run lists what it would file; the first live run files those issues only", status: open}
-  - {node: run, text: "a seeded server Error in a scratch app is fixed, deployed and resolved end to end", status: open}
-  - {node: fixer, text: "a web Error issue waits for approved; an outage issue lands in viktor/infra", status: open}
+  - {node: tv, text: "tv events per day fall below 150 within 24 hours of the deploy; 3 in the first hour", status: passed}
+  - {node: sproj, text: "an event sent with a web key to a server project id is refused; 403", status: passed}
+  - {node: bridge, text: "a dry run after the tv backlog listed nothing, which the database confirms", status: passed}
+  - {node: bridge, text: "the first live run, 2026-12-04 06:00, files only Errors over the threshold", status: open}
+  - {node: run, text: "tv#13, a live server Error: dispatched to the error runner, checked against the deployed fix, resolved and closed", status: passed}
+  - {node: fixer, text: "a web Error issue waits for approved (tv#11)", status: passed}
+  - {node: fixer, text: "an outage issue lands in viktor/infra", status: open}
 left_out:
   - "User reports for app-kit apps: cut, the apps have almost no other users"
   - "wrongmove and the other GitHub-only apps: the fixer works Forgejo only"
@@ -78,9 +80,10 @@ left_out:
   why: Browsers send with a public key, so only a secret server key proves where an Error came from.
 - question: Where does an Error fix run?
   options:
-    - {name: "Restricted pod, with a token that pushes only to app repos", chosen: true}
+    - {name: "Its own pod, built like the restricted pod, with a token that pushes only to app repos", chosen: true}
+    - {name: The restricted pod, note: "its other agents read strangers' email and could read the push token from the pod environment"}
     - {name: Main pod, note: reads all of secret/* and can write across the cluster}
-  why: Error text can carry input from users, and the restricted pod was built for that.
+  why: Error text can carry input from users, so the run holds no rights beyond the app repos.
 - question: Where do outage Errors go?
   options:
     - {name: "viktor/infra as broken", chosen: true}
@@ -133,9 +136,9 @@ caption: Every step reverts with a commit or by deleting what it made
 steps:
   - {when: 1. tv, what: "Upstream failures raise UpstreamUnavailable, which Sentry drops; their logs become warnings", rollback: revert the tv commit}
   - {when: 2. tv backlog, what: "Resolve tv's unresolved Errors after a day of quiet", rollback: "set them unresolved again by id"}
-  - {when: 3. Projects, what: "A server project with a secret key per Forgejo app; rename the current one to <app>-web; switch SENTRY_DSN in each stack", rollback: switch SENTRY_DSN back}
+  - {when: 3. Projects, what: "A new server project <app>-server with a secret key per Forgejo app; the current project keeps its name for the browser; switch SENTRY_DSN in each stack", rollback: switch SENTRY_DSN back}
   - {when: 4. Accounts, what: "GlitchTip bot token; Forgejo error-bot (files) and error-fixer (pushes to app repos only); tokens in Vault", rollback: delete the accounts}
-  - {when: 5. Fixer, what: "Profiles by repo and label, error playbook on the restricted pod, run limits, webhooks and access in Terraform, then the allowlist", rollback: revert and apply}
+  - {when: 5. Fixer, what: "Profiles by repo and label, error playbook on its own pod, run limits, webhooks and access in Terraform, then the allowlist", rollback: revert and apply}
   - {when: 6. Error bridge, what: "CronJob in dry-run mode for one run, then live", rollback: suspend the CronJob}
   - {when: 7. Docs, what: "glitchtip.md, the fixer docs, CONTEXT.md, the service catalog", rollback: revert}
 ```
@@ -148,7 +151,7 @@ steps:
 - {key: forgejo_repository_webhook, where: stacks/forgejo-acl, old: "infra #40 and tv #41, by hand", new: "one per allowlisted repo; #40 and #41 imported"}
 - {key: bridge rules, where: Error bridge config, old: "none", new: "production; 3 events in 24h; 10 a day; 2 tries; outage types go to infra"}
 - {key: glitchtip_bot_token, where: Vault secret/glitchtip, old: "none", new: "API token of the GlitchTip bot user"}
-- {key: error_fixer_forgejo_token, where: "Vault, read only by the restricted pod", old: "none", new: "token of Forgejo user error-fixer"}
+- {key: error_fixer_forgejo_token, where: "Vault secret/error-fixer, read only by the error runner pod", old: "none", new: "token of Forgejo user error-fixer"}
 ```
 
 ## Commands
