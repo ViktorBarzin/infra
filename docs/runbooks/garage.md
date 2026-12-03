@@ -78,6 +78,20 @@ On the metadata volume, a big `db.lmdb` does not mean a lot of metadata. While t
 
 Which Buckets use the space: `/garage bucket info <bucket>` or the admin API `GetBucketInfo`. Shrinking a Bucket is the Project owner's job; each Bucket has a quota from its Size.
 
+## Slow writes: compact the metadata database
+
+Symptom: PutObject, DeleteObjects and ListObjectsV2 take seconds while GetObject and HeadObject stay fast, the readiness probe on `/health` times out, and clients get `ECONNREFUSED` on 3900 while the pod is out of the Service. Look at the metadata volume's disk (the `dm-*`/`sd*` device of `garage-meta-encrypted` on Garage's node in `node_disk_*`): near 100% busy with hundreds of small writes a second, and the SAS pair `sdd` on the PVE host saturated (`HDDSaturated`), while CPU stays low.
+
+Cause: a `db.lmdb/data.mdb` many times its compacted size (see Disk full). LMDB is copy-on-write and allocates from its free pages, so in a file that is mostly free pages each commit writes to scattered places, and the HDD pair sees random 4 KB writes. infra#245: 8.9 GB live, 1.12 GB compacted, PutObject 3 s average. Compaction made the meta volume go from 540 writes/s at 99% busy to about 50 writes/s at 20%.
+
+Fix: an offline compacting copy. S3 is down for the copy, which took 38 minutes for 8.9 GB on the saturated pool.
+
+1. `presence claim stack:garage`, then `kubectl -n garage patch deploy garage -p '{"spec":{"replicas":0}}'`. Terraform declares `replicas = 1`; step 4 returns it there.
+2. In a pod pinned to Garage's node (`nodeName`), mounting `garage-meta-encrypted` at `/meta`, run as uid 1000, with alpine and `apk add lmdb-tools`: `mdb_copy -c /meta/db.lmdb /meta/db.lmdb.compact`. The volume needs free space for the compacted size. `mdb_stat -e` on both should show the same number of entries in the main DB.
+3. `mv db.lmdb db.lmdb.bloated && mv db.lmdb.compact db.lmdb && chmod 600 db.lmdb/data.mdb`. Make sure `db.lmdb/lock.mdb` is absent or owned by uid 1000: a `lock.mdb` left by a tool run as root stops Garage from opening the database.
+4. `kubectl -n garage patch deploy garage -p '{"spec":{"replicas":1}}'`, then check `/garage status` and `/garage bucket info <bucket>`.
+5. Delete `db.lmdb.bloated` once Garage has run cleanly for a day. Until then, rolling back is the same swap in reverse.
+
 ## Storage cost
 
 For B GiB of objects of which C GiB change or are deleted each night:
