@@ -694,7 +694,7 @@ resource "kubernetes_deployment" "claude_agent" {
           }
           env {
             name  = "AFK_ALLOWLIST"
-            value = "infra,tv"
+            value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud,alexa-assistant"
           }
           env {
             name  = "AFK_READY_LABEL"
@@ -1194,7 +1194,7 @@ resource "kubernetes_cron_job_v1" "fixer_tick" {
               }
               env {
                 name  = "AFK_ALLOWLIST"
-                value = "infra,tv"
+                value = "infra,tv,tripit,health,tasks,vpn-portal,priority-pass,offline-reader,nextcloud-todos,trip-reel,cloud,alexa-assistant"
               }
               env {
                 name  = "AFK_READY_LABEL"

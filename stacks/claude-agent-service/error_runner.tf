@@ -307,7 +307,8 @@ resource "kubernetes_service" "claude_agent_error_runner" {
 # GlitchTip as Forgejo issues (claude-agent-service app/error_bridge). It
 # writes only issues, labels and comments, as Forgejo user error-bot, and a
 # note on each Error in GlitchTip. Its two tokens are Vault secret/error-bridge.
-# ERROR_BRIDGE_DRY_RUN=true prints what it would file and writes nothing.
+# ERROR_BRIDGE_DRY_RUN=true prints what it would file and writes nothing;
+# live since 2026-12-03, after a dry run that listed only real Errors.
 # -----------------------------------------------------------------------------
 resource "kubernetes_manifest" "error_bridge_external_secret" {
   field_manager {
@@ -384,7 +385,7 @@ resource "kubernetes_cron_job_v1" "error_bridge" {
               }
               env {
                 name  = "ERROR_BRIDGE_DRY_RUN"
-                value = "true"
+                value = "false"
               }
               resources {
                 requests = { cpu = "20m", memory = "64Mi" }
