@@ -17,7 +17,7 @@ flowchart LR
 
 | Piece | Value |
 |---|---|
-| Image | `docker.io/glitchtip/glitchtip:6.2.6`, an exact pin that Renovate bumps |
+| Image | `docker.io/glitchtip/glitchtip`, an exact pin in `stacks/glitchtip/main.tf` that Renovate bumps |
 | Workload | Deployment `glitchtip`, 1 replica, `Recreate`. The web server runs the background worker in the same process (`GLITCHTIP_EMBED_WORKER=true`), as GlitchTip's Helm chart does since 6.x. There is no Celery or beat process |
 | Init containers | `migrate` runs `bin/run-migrate.sh` (migrations, cache table, partitions). `oidc-app` writes the allauth SocialApp for Authentik |
 | Service | `glitchtip.glitchtip`, port 80 to container port 8000 |
@@ -41,6 +41,19 @@ The pod also serves its dashboard, API, `/admin/`, OTLP logs at `/v1/logs` and u
 - Authentik OIDC application `glitchtip` (`stacks/glitchtip/authentik.tf`), confidential client `glitchtip`, bound to Home Server Admins only.
 - The `oidc-app` init container upserts the matching allauth SocialApp (provider `openid_connect`, id `authentik`, PKCE on) on every pod start from the client secret in Vault, so nothing is configured by hand in `/admin/`. The callback is `https://glitchtip.viktorbarzin.me/accounts/oidc/authentik/login/callback/`.
 - Local sign-up is closed (`ENABLE_USER_REGISTRATION=false`) once the first account exists. OIDC sign-up is open (`ENABLE_SOCIAL_APPS_USER_REGISTRATION=true`), because Authentik admits only Home Server Admins. A new admin gets an account on first login and then needs adding to the organization in GlitchTip.
+- An account that belongs to no organization sees an empty dashboard, with no projects and no issues, even though events are arriving. The organization `viktor` holds every app's project. To make an account its owner:
+
+  ```sh
+  kubectl -n glitchtip exec deploy/glitchtip -c glitchtip -- ./manage.py shell -c "
+  from apps.users.models import User
+  from apps.organizations_ext.models import Organization, OrganizationUser, OrganizationOwner
+  from apps.organizations_ext.constants import OrganizationUserRole
+  u = User.objects.get(email='<email>'); o = Organization.objects.get(slug='viktor')
+  ou, _ = OrganizationUser.objects.update_or_create(user=u, organization=o, defaults={'role': OrganizationUserRole.OWNER})
+  OrganizationOwner.objects.get_or_create(organization=o, defaults={'organization_user': ou})"
+  ```
+
+  An owner can then invite other admins from Organization, Members in the dashboard.
 - `ENABLE_ORGANIZATION_CREATION=false`: after the first organization, only superusers create organizations.
 - The ingress is `auth = "app"`, so GlitchTip's own login is the gate. Forward auth would block `sentry-cli` and `glitchtip-cli`, which upload source maps and ProGuard mappings from CI with GlitchTip API tokens.
 
@@ -72,11 +85,5 @@ Order: `dbaas` (creates the database and role), `vault` (the `pg-glitchtip` role
 
 1. `kubectl -n glitchtip logs deploy/glitchtip -c migrate` ends with the partition step, and `-c oidc-app` prints `SocialApp openid_connect/authentik configured`.
 2. `https://glitchtip.viktorbarzin.me/login` shows an Authentik button. Signing in lands back on GlitchTip. If Authentik reports a redirect URI mismatch with `http://`, the settings module is not loaded.
-3. The first account to sign in creates the first organization. Make it a superuser if `/admin/` is needed: `kubectl -n glitchtip exec deploy/glitchtip -- ./manage.py shell -c "from apps.users.models import User; User.objects.filter(email='<email>').update(is_staff=True, is_superuser=True)"`.
+3. The first account to sign in creates the first organization. If the organization already exists, for example because projects were made from the shell first, the account joins nothing: make it the owner as in "Sign-in and access". Make it a superuser if `/admin/` is needed: `kubectl -n glitchtip exec deploy/glitchtip -- ./manage.py shell -c "from apps.users.models import User; User.objects.filter(email='<email>').update(is_staff=True, is_superuser=True)"`.
 4. Send a test event through the Ingest path once the route in `stacks/rybbit` exists, for example with `sentry-cli send-event` against the `/_t/x/` DSN, and check it appears.
-
-## Open questions
-
-- Not yet checked on a live install: the SocialApp upsert, the https redirect fix through the settings module, the first login, and ingest through the Ingest path. The checks above cover them.
-- Memory requests are an estimate (384Mi request, 1Gi limit). Right-size with `krr` after a few weeks of traffic.
-- GlitchTip finds the project from the path and the key. Whether it also compares the `dsn` field in the envelope header with its own domain has not been checked; the test event in step 4 settles it.
