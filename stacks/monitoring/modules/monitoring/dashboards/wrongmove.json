@@ -757,7 +757,7 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum by (listing_site, outcome) (increase(wrongmove_scrape_runs_total[1h]))",
+					"expr": "sum by (listing_site, outcome) (max by (listing_site, listing_type, outcome) (increase(wrongmove_scrape_runs_total[1h])))",
 					"legendFormat": "{{listing_site}} {{outcome}}",
 					"range": true,
 					"refId": "A"
@@ -813,7 +813,7 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum by (listing_site, listing_type) (wrongmove_site_listings)",
+					"expr": "sum by (listing_site, listing_type) (max by (listing_site, listing_type, status) (wrongmove_site_listings))",
 					"legendFormat": "{{listing_site}} {{listing_type}}",
 					"range": true,
 					"refId": "A"
@@ -1233,7 +1233,7 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum(wrongmove_floor_area_reads{method=\"vision\"})",
+					"expr": "sum(max by (day, method, outcome) (wrongmove_floor_area_reads{method=\"vision\"}))",
 					"legendFormat": "Vision",
 					"range": true,
 					"refId": "A"
@@ -1244,7 +1244,7 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum(wrongmove_floor_area_reads{method=\"ocr\"})",
+					"expr": "sum(max by (day, method, outcome) (wrongmove_floor_area_reads{method=\"ocr\"}))",
 					"legendFormat": "OCR fallback",
 					"range": true,
 					"refId": "B"
@@ -1301,7 +1301,7 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum(wrongmove_floor_area_reads{method=\"ocr\",outcome=\"value\"}) / sum(wrongmove_floor_area_reads{method=\"ocr\"})",
+					"expr": "sum(max by (day, method, outcome) (wrongmove_floor_area_reads{method=\"ocr\",outcome=\"value\"})) / sum(max by (day, method, outcome) (wrongmove_floor_area_reads{method=\"ocr\"}))",
 					"legendFormat": "With a value",
 					"range": true,
 					"refId": "A"
@@ -1357,7 +1357,7 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum by (method, outcome) (wrongmove_floor_area_reads)",
+					"expr": "max by (method, outcome) (wrongmove_floor_area_reads)",
 					"legendFormat": "{{method}} {{outcome}}",
 					"range": true,
 					"refId": "A"
