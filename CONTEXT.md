@@ -367,6 +367,14 @@ _Avoid_: one site per app (it splits a Person into one user per app).
 One human across every app, keyed by their Authentik hashed user id (`uid`). That is the OIDC `sub` under Authentik's default `hashed_user_id` mode, which tv and every `tanstack_app` use; an app whose provider issues another `sub` (tripit's is the email) sends `uid` instead. Anonymous events from before sign-in join the Person at sign-in.
 _Avoid_: "user" unqualified (each app has its own user records); "visitor" for a signed-in Person (a visitor is anonymous).
 
+**Error**:
+A group of crash or exception events from one app that GlitchTip treats as the same fault, because their fingerprints match. An Error is resolved, unresolved or ignored, and it is a regression when it comes back after being resolved.
+_Avoid_: "issue" (on its own that means a Forgejo issue); "exception" for the group (an exception is one event).
+
+**Error bridge**:
+The daily job that files new and regressed production **Errors** as Forgejo issues in each app's own repo, where the fixer works them. It files at most 10 a day.
+_Avoid_: "error intake" (Intake is tv's agent run over a User report); "error triage" (in tv, triage is Viktor's Approval).
+
 ### Personal finance
 
 **Net worth**:
