@@ -8737,6 +8737,61 @@ serverFiles:
             annotations:
               summary: "Wrongmove exports no {{ $labels.listing_site }} freshness"
               description: "No Wrongmove web pod has exported wrongmove_site_newest_seen_timestamp_seconds for {{ $labels.listing_site }} for an hour, so WrongmoveSiteStale cannot fire for it. Either the site has no listings yet, the web server is down or not scraped (up{namespace=\"wrongmove\", service=\"wrongmove\"}), or its database read fails: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"metrics read failed\"'."
+          # The AI spend cap (launch plan: "hard cap enforced in code with an
+          # alert"). Every Anthropic request goes through the budget guard
+          # (web/src/server/ai/budget.server.ts), which reserves its cost in
+          # ai_spend_ledger only while the month's spend stays within
+          # AI_MONTHLY_BUDGET_USD, so the spend never passes the budget.
+          # wrongmove_ai_spend_usd{month} is that sum for the current UTC
+          # month, read from the ledger by the web pods. wrongmove_ai_budget_usd
+          # is the setting, exported by the web pods from boot and by the
+          # worker from its first AI request. A budget of 0 turns AI off, and
+          # the `> 0` keeps all three rules quiet then.
+          - alert: WrongmoveAiSpendNearCap
+            expr: |
+              max(wrongmove_ai_spend_usd) / (max(wrongmove_ai_budget_usd) > 0) >= 0.8 < 1
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove has spent {{ $value | humanizePercentage }} of this month's AI budget"
+              description: "This UTC month's AI spend (wrongmove_ai_spend_usd) has passed 80% of AI_MONTHLY_BUDGET_USD (wrongmove_ai_budget_usd). At 100% the budget guard refuses every Anthropic request until the month ends. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\". The cap is AI_MONTHLY_BUDGET_USD in infra stacks/real-estate-crawler (wrongmove.tf and wrongmove-jobs.tf); raising it spends more money, so it is the owner's decision."
+          - alert: WrongmoveAiSpendAtCap
+            # The guard lets the spend reach the budget, never pass it. A
+            # request that would pass it is refused, which
+            # WrongmoveAiRequestsRefused reports even while the spend sits
+            # just under 100%.
+            expr: |
+              max(wrongmove_ai_spend_usd) / (max(wrongmove_ai_budget_usd) > 0) >= 1
+            labels:
+              severity: critical
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove has spent this month's AI budget"
+              description: "This UTC month's AI spend (wrongmove_ai_spend_usd) has reached AI_MONTHLY_BUDGET_USD (wrongmove_ai_budget_usd), so the budget guard refuses every Anthropic request until the 1st of next month (UTC). Haiku work waits; the keyword rules and the OCR floor area reader still run. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\". The cap is AI_MONTHLY_BUDGET_USD in infra stacks/real-estate-crawler (wrongmove.tf and wrongmove-jobs.tf); raising it spends more money, so it is the owner's decision."
+          - alert: WrongmoveAiRequestsRefused
+            # wrongmove_ai_requests_refused_total{purpose} counts the
+            # refusals of one process. A web pod makes it at boot at 0, so
+            # increase() sees its first refusal. The worker makes it on its
+            # first AI request, so a refusal then is the series' first
+            # sample, already at 1, which increase() cannot see: the second
+            # term catches a series above 0 that had no sample an hour ago.
+            # Both terms hold for about an hour after the last refusal. Only
+            # a pod whose budget is above 0 counts.
+            expr: |
+              sum by (purpose) (
+                (
+                  increase(wrongmove_ai_requests_refused_total[1h]) > 0
+                    or (wrongmove_ai_requests_refused_total unless wrongmove_ai_requests_refused_total offset 1h) > 0
+                )
+                and on (instance) wrongmove_ai_budget_usd > 0
+              )
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "Wrongmove's AI budget refused a {{ $labels.purpose }} request"
+              description: "The budget guard (realestate-crawler web/src/server/ai/budget.server.ts) refused an Anthropic request for {{ $labels.purpose }} in the last hour before sending it, because this month's spend plus the request's cost would pass AI_MONTHLY_BUDGET_USD. Nothing was spent on it. The alert holds for an hour after the last refusal. Refusals by pod: homelab metrics query 'wrongmove_ai_requests_refused_total > 0'. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\"."
       - name: Vermont access archive
         # stacks/vermont-access (infra#176): every Monday 00:00 Sofia the
         # acs-archive CronJob copies the Vermont complex access-control events

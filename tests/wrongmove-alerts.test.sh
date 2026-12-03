@@ -4,7 +4,9 @@
 # rules` and tests/wrongmove-alerts/alerts.test.yml. A schedule pages 24h
 # after its newest sighting, a blocked run and a failed scrape or alert job
 # page at once, a due job pages after an hour, and a site with no freshness
-# series after an hour.
+# series after an hour. AI spend warns at 80% of the month's budget and is
+# critical at 100%, a refused AI request pages at once, and a budget of 0
+# (AI off) pages for neither.
 #
 # Needs docker with the prom/prometheus image, or PROMTOOL=<path> to a
 # promtool binary of the same version (the release tarball has one).
