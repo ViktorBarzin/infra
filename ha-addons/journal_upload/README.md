@@ -32,6 +32,16 @@ file from the card file). On the card that rewrite cost about 0.05 GB a day of
 filesystem journal writes. After a freeze the uploader resumes from the last
 hourly copy; Loki drops lines it already has with the same timestamp.
 
+After a freeze that copy can point past the end of the journal. journald
+numbers entries from the tail of the card journal under one seqnum ID, so when
+a freeze loses the RAM journal, the new boot reuses seqnums below the saved
+cursor. The uploader compares cursors by seqnum first and would skip every new
+entry for days (infra#242: nothing reached Loki from 2026-12-02 07:08). Since
+1.3.0 the add-on checks the saved cursor at start with
+`journalctl --cursor=<saved>`, which seeks the same way. If that finds no entry,
+it logs `saved cursor is past the end of the journal`, drops the cursor and
+uploads from the start of the current boot.
+
 Stopping the add-on stops the uploader and removes the drop-in.
 
 ## Journal in RAM

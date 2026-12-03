@@ -35,6 +35,19 @@ option_url() { jq -r '.url // empty' "$1"; }
 # The __CURSOR of the first JSON journal entry on stdin, empty when none.
 first_cursor() { head -n 1 | jq -r '.__CURSOR // empty' 2>/dev/null || true; }
 
+# The cursor in a systemd-journal-upload --save-state file on stdin, empty when
+# none. The file is "# comment" lines plus LAST_CURSOR=<cursor>.
+state_cursor() { sed -n 's/^LAST_CURSOR=//p' | tail -n 1; }
+
+# A journal cursor is key=hex fields joined by ';' (s=..;i=..;b=..;m=..;t=..;x=..).
+# Refuse anything else before it goes into a host shell command.
+valid_cursor() {
+  case "$1" in
+    ''|*[!a-z0-9=\;]*) return 1 ;;
+  esac
+  return 0
+}
+
 # A URL we are willing to paste into a unit file: http(s), no spaces or quotes.
 valid_url() {
   case "$1" in

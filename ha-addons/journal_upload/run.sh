@@ -55,6 +55,30 @@ save_cursor() {
     cp -p '$RUN_STATE' '$STATE.tmp' && mv '$STATE.tmp' '$STATE'"
 }
 
+# The cursor of the first JSON entry journalctl prints for "$1" (extra
+# journalctl arguments), cut on the host so the whole journal never streams
+# through nsenter.
+host_first_cursor() {
+  host sh -c "journalctl -q -o json --no-pager $1 2>/dev/null | head -n 1" | first_cursor
+}
+
+# A saved cursor can be AHEAD of the journal. journald numbers entries from the
+# tail of the card journal under one seqnum ID, so after a freeze (the RAM
+# journal is lost; the card copy of the cursor points into it) the new boot
+# reuses seqnums below the cursor. The uploader compares by seqnum first, so it
+# skips every new entry until the numbers climb past it, for days (infra#242).
+# journalctl --cursor seeks the same way: if it finds nothing at or after the
+# cursor, drop it and start from this boot.
+drop_stale_cursor() {
+  saved=$(host cat "$RUN_STATE" 2>/dev/null | state_cursor || true)
+  [ -n "$saved" ] || return 0
+  if valid_cursor "$saved" && [ -n "$(host_first_cursor "--cursor='$saved'")" ]; then
+    return 0
+  fi
+  log "saved cursor is past the end of the journal (entries lost in a freeze); uploading from the start of this boot"
+  host rm -f "$RUN_STATE"
+}
+
 start_unit() {
   host systemctl reset-failed "$UNIT" 2>/dev/null || true
   host systemctl restart "$UNIT"
@@ -83,12 +107,13 @@ cleanup() {
 }
 trap cleanup TERM INT
 
-# With no cursor yet (first install), start from the first entry of the
+# With no cursor yet (first install, or a stale one dropped), start from the first entry of the
 # current boot rather than the whole 500 MB journal.
 seed_cursor
+drop_stale_cursor
 cursor=""
 if ! host test -s "$RUN_STATE"; then
-  cursor=$(host journalctl -b -o json --no-pager 2>/dev/null | first_cursor)
+  cursor=$(host_first_cursor -b)
 fi
 install_dropin "$cursor"
 start_unit
