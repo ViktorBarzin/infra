@@ -8,9 +8,14 @@ metadata_dir = "/var/lib/garage/meta"
 data_dir = "/var/lib/garage/data"
 db_engine = "lmdb"
 replication_factor = 1
-# A daily copy of the metadata database inside metadata_dir/snapshots, to
-# recover from a corrupted LMDB file without the backup.
+# A daily copy of the metadata database, to recover from a corrupted LMDB
+# file without the backup. Garage keeps the two newest and briefly needs room
+# for a third. They go on the data volume, not the metadata one: the copy
+# competes with the live db.lmdb for space, and a full metadata volume stops
+# every S3 write (infra#241). Garage's blocks live in two-hex-digit
+# directories under data_dir, so "snapshots" cannot collide with them.
 metadata_auto_snapshot_interval = "24h"
+metadata_snapshots_dir = "/var/lib/garage/data/snapshots"
 
 # RPC is for other Garage nodes. There are none; the CLI in the pod
 # (`kubectl exec deploy/garage -- /garage status`) uses it over localhost.

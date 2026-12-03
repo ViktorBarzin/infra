@@ -68,7 +68,9 @@ If the Job fails, the apply fails with it. Its log names the admin API call and 
 
 ## Disk full
 
-`GarageDiskFull` fires above 85% on either volume. pvc-autoresizer grows the PVCs at 80% full (`resize.topolvm.io/threshold` 20%) up to `resize.topolvm.io/storage_limit` (data 100Gi, metadata 10Gi), so the alert usually means a volume reached its limit.
+`GarageDiskFull` fires above 85% on either volume. pvc-autoresizer grows the PVCs at 80% full (`resize.topolvm.io/threshold` 20%) up to `resize.topolvm.io/storage_limit` (data 100Gi, metadata 30Gi), so the alert usually means a volume reached its limit.
+
+On the metadata volume, a big `db.lmdb` does not mean a lot of metadata. While the daily snapshot is being copied, LMDB cannot reuse freed pages, so the file grows during the copy and never shrinks afterwards; the free pages inside it are reused later. Compare it with the newest compacted copy in `/var/lib/garage/data/snapshots/` (infra#241: 8.3 GB live against 834 MB compacted). The image has no shell. To read the files, mount the PVC read-only in a busybox pod pinned to the same node as Garage (`nodeName`, uid 1000); RWO allows a second pod on the same node.
 
 1. Check the PVCs: `kubectl -n garage get pvc` and the annotations.
 2. Before raising a limit, check the SAS thin pool: `ssh root@192.168.1.127 'lvs sas/data'` (`SASThinPoolFilling` warns at 80%) and `/srv/nfs` free space (the backup needs room for current plus 7 nights of changes).
@@ -82,7 +84,8 @@ For B GiB of objects of which C GiB change or are deleted each night:
 
 | Copy | Size |
 |---|---|
-| Garage data PVC (SAS pool, encrypted) | B, plus metadata about 1% |
+| Garage data PVC (SAS pool, encrypted) | B, plus up to three compacted metadata snapshots (about 0.5% of B each) |
+| Garage metadata PVC | about 0.5% of B compacted, and several times that after a snapshot under heavy writes (see Disk full) |
 | Host `lvm-pvc-snapshot`, 3 days | changed blocks only |
 | Host `daily-backup` file copy on sda, 4 weekly generations, hardlinked | B plus a week's changes per generation |
 | NFS `/srv/nfs/cloud-buckets` | B for `current/`, plus up to 7 C for the dated directories; up to 8 B if every object changes every night |

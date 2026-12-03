@@ -152,6 +152,15 @@ resource "kubernetes_config_map" "garage" {
 # Both PVCs grow at 80% full (threshold 20% free), before GarageDiskFull at
 # 85%, so the alert means a volume reached its storage_limit or the resizer
 # is stuck.
+#
+# The metadata limit is 30Gi, not the 10Gi it started with (infra#241). The
+# daily snapshot keeps an LMDB read transaction open for as long as the copy
+# takes, and LMDB cannot reuse freed pages while one is open, so under heavy
+# writes the live db.lmdb grows by several times its real size. On
+# 2026-12-03 an 85-minute snapshot took db.lmdb from 0.9 to 8.3 GB (its
+# compacted copy is 834 MB), filled the 10Gi volume, and S3 writes failed
+# with "LMDB: No space". The freed pages are reused once the copy ends, but
+# the file never shrinks, so the volume needs headroom above that peak.
 resource "kubernetes_persistent_volume_claim" "meta" {
   wait_until_bound = false
   metadata {
@@ -160,7 +169,7 @@ resource "kubernetes_persistent_volume_claim" "meta" {
     annotations = {
       "resize.topolvm.io/threshold"     = "20%"
       "resize.topolvm.io/increase"      = "100%"
-      "resize.topolvm.io/storage_limit" = "10Gi"
+      "resize.topolvm.io/storage_limit" = "30Gi"
     }
   }
   spec {
