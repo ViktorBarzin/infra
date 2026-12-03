@@ -244,10 +244,12 @@ resource "kubernetes_deployment" "wrongmove_worker" {
 
           # enrich.streets peaked at about 770 MB (OS Open Roads load) and
           # enrich.lidar-tiles at 1.15 GB on 500 properties (bead wm-20hw),
-          # in the same process as every other job.
+          # in the same process as every other job. The floor area check
+          # pass adds about 0.24 GB beside them, and the worker idles at up
+          # to 0.25 GB, so 1536Mi left about 0.2 GB (bead wm-m2ch).
           resources {
             requests = { cpu = "50m", memory = "512Mi" }
-            limits   = { memory = "1536Mi" }
+            limits   = { memory = "2Gi" }
           }
         }
 
