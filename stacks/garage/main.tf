@@ -286,7 +286,11 @@ resource "kubernetes_deployment" "garage" {
             container_port = local.admin_port
           }
           # /health is unauthenticated: 200 while this node can serve reads
-          # and writes.
+          # and writes. It answers in milliseconds, but stalls past the
+          # default 1 s timeout while the metadata disk is saturated
+          # (infra#246). This is the only replica, so marking it unready
+          # never moves traffic anywhere: it only turns slow requests into
+          # ECONNREFUSED. Hence 5 s.
           readiness_probe {
             http_get {
               path = "/health"
@@ -294,6 +298,7 @@ resource "kubernetes_deployment" "garage" {
             }
             initial_delay_seconds = 5
             period_seconds        = 10
+            timeout_seconds       = 5
             failure_threshold     = 3
           }
           liveness_probe {
@@ -325,8 +330,12 @@ resource "kubernetes_deployment" "garage" {
             }
             limits = {
               # block_ram_buffer_max defaults to 256 MiB, on top of LMDB's
-              # mapped pages.
-              memory = "1Gi"
+              # mapped pages. The page cache of db.lmdb is charged to this
+              # cgroup too: with 1Gi the 1.3 GB database did not fit, it was
+              # re-read from disk, and dirty pages were written back early
+              # one by one instead of being coalesced (infra#246). 3Gi holds
+              # the whole file plus room for dirty pages.
+              memory = "3Gi"
             }
           }
         }

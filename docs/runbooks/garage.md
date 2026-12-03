@@ -92,6 +92,14 @@ Fix: an offline compacting copy. S3 is down for the copy, which took 38 minutes 
 4. `kubectl -n garage patch deploy garage -p '{"spec":{"replicas":1}}'`, then check `/garage status` and `/garage bucket info <bucket>`.
 5. Delete `db.lmdb.bloated` once Garage has run cleanly for a day. Until then, rolling back is the same swap in reverse.
 
+## Slow writes with a compact database: the GC echo
+
+Symptom: as above, but `db.lmdb/data.mdb` is near its compacted size, `mdb_stat -r` shows no long-held reader, and the metadata disk stays near 100% busy with no S3 traffic at all. Then the writes are Garage's own background work. `kubectl -n garage exec deploy/garage -- /garage worker list` shows large queues on `object GC`, `version GC`, `block_ref GC` and the matching `Merkle` workers.
+
+Cause: every deleted object leaves tombstones in `object`, `version` and `block_ref`, and Garage removes them 24 h later. A bulk delete (wrongmove's hourly `enrich.images.prune`, tens of thousands of objects a run) therefore comes back as a second burst of metadata writes a day later, about a dozen scattered 4 KB page writes per LMDB commit. infra#246: the GC of the 2026-12-02 prune started at 16:21 the next day and drove the volume to 1,780 writes/s at 98% busy while clearing about 17 queue items a second. It also saturated the SAS pair that the CNPG, Redis and Immich databases share.
+
+Compaction does not help here. It is an IO-capacity limit of the HDD pool. What helps is less delete churn from the writer, or faster storage for the metadata volume. The memory limit (3Gi) keeps the database cached so that LMDB's reused pages coalesce before writeback.
+
 ## Storage cost
 
 For B GiB of objects of which C GiB change or are deleted each night:
