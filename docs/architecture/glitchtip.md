@@ -51,6 +51,22 @@ Each stack's `telemetry.tf` writes `dsn_<app>_server` into the app's `SENTRY_DSN
 
 The account `error-bridge@viktorbarzin.me` is an Admin of the organization with no password. Its API token (scopes `project:read`, `event:read`, `event:write`, `org:read`) is in Vault `secret/error-bridge` and `secret/error-fixer` as `glitchtip_token`.
 
+## Error bridge and fixes
+
+Once a day at 06:00 London the CronJob `error-bridge` (namespace `claude-agent`, code `app/error_bridge` in claude-agent-service) files Errors as Forgejo issues, as the account `error-bot`:
+
+| Error | Filed in | Labels | What starts the fix |
+|---|---|---|---|
+| server project, code fault | the app's repo | `error` | the label itself, from `error-bot` |
+| web project, code fault | the app's repo | `error-web`, `needs-approval` | Viktor adds `approved` |
+| either, a dependency unreachable (connection refused, DNS, database connect) | viktor/infra | `broken` | issue-responder, as for any `broken` issue |
+
+It files an unresolved production Error with 3 or more events in the last 24 hours, at most 10 a run, highest count first. Outage issues carry only structured fields, never the Error's message, because issue-responder runs with full rights. Each issue's URL goes on the Error as a note; an Error that fires after its issue closed reopens it, and a second regression adds `needs-human` and stops. The repo map and rules are `app/error_bridge/projects.json`. `ERROR_BRIDGE_DRY_RUN=true` prints and writes nothing; one run by hand: `kubectl -n claude-agent create job --from=cronjob/error-bridge error-bridge-manual`.
+
+The fixer runs the error playbook on the Deployment `claude-agent-error-runner` (`stacks/claude-agent-service/error_runner.tf`), never on the main pod: no Vault, no cluster rights, and the only pod holding `error-fixer`'s push token. At most 2 fixer runs go at once, each with a 2-hour limit. The run reproduces the fault, adds a failing test, pushes the fix, waits for the deploy, checks the Error has stopped, resolves it and closes the issue. Brakes: the `paused` label on one issue, or removing a repo from `AFK_ALLOWLIST`.
+
+Apps outside the bridge: wrongmove, plotting-book, interview-prep and learning keep their code on GitHub; blog, kms, pages and terminal-lobby send no server Errors.
+
 ## Sign-in and access
 
 - Authentik OIDC application `glitchtip` (`stacks/glitchtip/authentik.tf`), confidential client `glitchtip`, bound to Home Server Admins only.

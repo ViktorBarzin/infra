@@ -114,6 +114,15 @@ resource "kubernetes_manifest" "external_secret" {
           }
         },
         {
+          # The error runner's bearer token (error_runner.tf): the fixer hands
+          # each Error run to that pod, and only this pod can submit there.
+          secretKey = "FIXER_ERROR_RUNNER_TOKEN"
+          remoteRef = {
+            key      = "error-fixer"
+            property = "api_bearer_token"
+          }
+        },
+        {
           # Memory API key, so a run can recall what earlier runs learned and
           # record what it learned itself. Without it every run starts blind
           # about faults it has already diagnosed once.
@@ -691,6 +700,16 @@ resource "kubernetes_deployment" "claude_agent" {
             name  = "AFK_READY_LABEL"
             value = "broken"
           }
+          # Error runs (the error playbook) go to their own pod, never this one
+          # (error_runner.tf). Unset, the fixer refuses Error issues.
+          env {
+            name  = "FIXER_ERROR_RUNNER_URL"
+            value = "http://claude-agent-error-runner.${local.namespace}.svc.cluster.local:8080"
+          }
+          env {
+            name  = "GLITCHTIP_URL"
+            value = local.glitchtip_internal_url
+          }
 
           # No budget or timeout ceiling on a fixer run (design decision 14): a
           # hard diagnosis is never truncated, and burn rate is bounded by the
@@ -1180,6 +1199,14 @@ resource "kubernetes_cron_job_v1" "fixer_tick" {
               env {
                 name  = "AFK_READY_LABEL"
                 value = "broken"
+              }
+              env {
+                name  = "FIXER_ERROR_RUNNER_URL"
+                value = "http://claude-agent-error-runner.${local.namespace}.svc.cluster.local:8080"
+              }
+              env {
+                name  = "GLITCHTIP_URL"
+                value = local.glitchtip_internal_url
               }
               env {
                 name  = "FIXER_FORGEJO_API"
