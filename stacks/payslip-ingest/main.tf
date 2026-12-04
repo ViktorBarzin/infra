@@ -608,7 +608,7 @@ resource "kubernetes_cron_job_v1" "payslip_freshness_export" {
             restart_policy = "OnFailure"
             container {
               name  = "export"
-              image = "alpine:3.24"
+              image = "alpine:3.25"
 
               # DB_CONNECTION_STRING lives here.
               env_from {
@@ -619,7 +619,10 @@ resource "kubernetes_cron_job_v1" "payslip_freshness_export" {
 
               command = ["/bin/sh", "-c", <<EOT
 set -eu
-apk add --no-cache postgresql16-client curl >/dev/null 2>&1
+# postgresqlNN-client must be a version the current alpine still ships in
+# main (3.25 dropped postgresql16-client). Match the shared server (PG 18).
+# apk output stays visible so a missing package shows in the Job log.
+apk add --no-cache -q postgresql18-client curl
 
 # The app stores a SQLAlchemy URL. psql does not understand the +asyncpg
 # driver suffix, so strip it.

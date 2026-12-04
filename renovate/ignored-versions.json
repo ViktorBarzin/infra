@@ -34,17 +34,6 @@
       ],
       "matchNewValue": "12-2026",
       "enabled": false
-    },
-    {
-      "description": "rails revert 2026-12-04 pipeline #4875: stack payslip-ingest failed after this bump: its verify checks failed (scripts/verify/run exit 1; newly failing: payslip-freshness-export Job completes) (commit af08e830)",
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "alpine"
-      ],
-      "matchNewValue": "3.25",
-      "enabled": false
     }
   ]
 }
