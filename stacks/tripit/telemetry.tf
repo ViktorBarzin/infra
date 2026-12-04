@@ -17,8 +17,10 @@ data "vault_kv_secret_v2" "glitchtip" {
 }
 
 # dsn_tripit is the browser form,
-# https://<key>@tripit.viktorbarzin.me/_t/x/<id>. The server sends to its own
-# project, tripit-server, with a key that only the cluster holds
+# https://<key>@tripit.viktorbarzin.me/_t/x/<id>. The backend hands it to the
+# website in GET /api/analytics (SENTRY_BROWSER_DSN), so browser errors reach
+# the tripit web project through the same-origin /_t/x/ tunnel. The server
+# sends to its own project, tripit-server, with a key that only the cluster holds
 # (dsn_tripit_server), so a server Error can be trusted to come from the
 # server (infra plan 2026-12-03).
 
@@ -34,5 +36,6 @@ resource "kubernetes_secret" "tripit_telemetry" {
   data = {
     TELEMETRY_WRITE_KEY = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["tripit"]
     SENTRY_DSN          = data.vault_kv_secret_v2.glitchtip.data["dsn_tripit_server"]
+    SENTRY_BROWSER_DSN  = data.vault_kv_secret_v2.glitchtip.data["dsn_tripit"]
   }
 }
