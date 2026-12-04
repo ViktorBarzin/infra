@@ -1152,7 +1152,7 @@ resource "kubernetes_cron_job_v1" "chrome_service_backup" {
             }
             container {
               name  = "backup"
-              image = "docker.io/library/alpine:3.24"
+              image = "docker.io/library/alpine:3.25"
               command = ["/bin/sh", "-c", <<-EOT
                 set -euxo pipefail
                 apk add --no-cache rsync
