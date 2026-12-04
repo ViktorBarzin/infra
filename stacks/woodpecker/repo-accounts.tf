@@ -64,6 +64,7 @@ locals {
     "546" = "datenight"                # ViktorBarzin/datenight
     "547" = "wifi"                     # ViktorBarzin/wifi
     "580" = "wealth"                   # ViktorBarzin/wealth
+    "589" = "priority-pass"            # ViktorBarzin/priority-pass, registered 2026-11-26
     "7"   = "realestate-crawler"       # immovika/realestate-crawler
     "9"   = "ebook2audiobook"          # ViktorBarzin/audiblez-web
     "10"  = "tv"                       # ViktorBarzin/tv
