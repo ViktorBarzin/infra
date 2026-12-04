@@ -153,9 +153,10 @@ global:
   # lives, and a version move is a one-line change.
   #
   # A custom overlay image ran here from June to 2026-09-18, to serve
-  # authentik's no-JS simplified executor to old WebKit. That now happens at
-  # the ingress instead, see modules/authentik/sfe-compat.tf, so the image is
-  # stock. The overlay's other patch went upstream in 2026.8.1.
+  # authentik's no-JS simplified executor to old WebKit. A Traefik rewrite did
+  # that job until 2026.11.0, which ships the same check upstream (#25247), so
+  # the image is stock with no ingress help. The overlay's other patch went
+  # upstream in 2026.8.1.
   #
   # Do NOT reintroduce a pinned tag without also moving the chart version: the
   # 2026-06-10 boot storm came from an image and chart that disagreed.

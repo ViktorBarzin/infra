@@ -114,20 +114,18 @@ Signin latency is dominated by screen count and round trips, not server time
   (the repo's old `strategy:` key was silently inert → live ran the chart-default
   25%/25% and dropped a server pod out of rotation on every roll). Now
   `maxSurge:1/maxUnavailable:0` keeps all 3 ready throughout a roll.
-- **Old-browser login (SFE)** (2026-06-28): authentik's modern flow SPA is ES2022
-  and renders a **blank login** on Safari/WebKit ≤16.3 (every iOS browser shares
-  the system WebKit, so it's not browser-choice — e.g. iPadOS ≤15). The overlay
-  image patches `flows/views/interface.py::compat_needs_sfe()` to also serve
-  authentik's built-in no-JS **Simplified Flow Executor** (SFE, ES5) to old Safari
-  **and any iOS browser** (Chrome/Firefox on iOS are WebKit skins) on iOS ≤16.3,
-  so those clients get the *real* authentik login (password + MFA + reputation —
-  no auth downgrade). The SFE can't render Identification-stage **sources**
-  (authentik limitation), so the patch also injects static social-login `<a>`
-  links into `flow-sfe.html` (→ `/source/oauth/login/<slug>/`, plain redirects) —
-  required for password-less accounts (e.g. Google-only users). A Traefik
-  basic-auth fallback was rejected: it would have put a single spoofable-UA
-  password in front of `vbarzin→wizard` (passwordless root on the devvm). See
-  `stacks/authentik/patch-compat-sfe.py`.
+- **Old-browser login (SFE)**: authentik's modern flow SPA is ES2022 and renders
+  a **blank login** on Safari/WebKit 16.3 and older. Every iOS browser shares the
+  system WebKit, so switching browser does not help (e.g. iPadOS 15). Since
+  2026.11.0, stock authentik's `compat_needs_sfe()` serves its no-JS
+  **Simplified Flow Executor** (SFE, ES5) to these clients by itself: iOS below
+  16.4 and Safari below 16.4, which also covers iPadOS in desktop mode
+  (upstream PR #25247). The SFE is the real authentik login (password, MFA,
+  reputation), so this is no auth downgrade. Any browser can force it with
+  `?sfe` on a flow URL. The SFE does not render Identification-stage
+  **sources**, so a user there signs in with a password, not the Google button.
+  History: an overlay image patched this from 2026-06-28 to 2026-09-18, then a
+  Traefik rewrite that appended `?sfe=1` (`sfe-compat.tf`, deleted 2026-12-04).
 - **SFE + forced-WebAuthn MFA gotcha** (2026-06-28): the `default-authentication-flow`
   MFA stage (`not_configured_action=configure`, `conf_stages=[webauthn]`) force-enrols
   a WebAuthn passkey for any **password**-path user with no MFA device — but the SFE
