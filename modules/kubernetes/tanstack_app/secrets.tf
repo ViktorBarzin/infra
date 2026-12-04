@@ -154,6 +154,6 @@ resource "kubernetes_secret" "authentik_reader" {
     namespace = kubernetes_namespace.this.metadata[0].name
   }
   data = {
-    AUTHENTIK_READER_TOKEN = authentik_token.membership_reader.key
+    AUTHENTIK_READER_TOKEN = module.membership_reader_token.key
   }
 }

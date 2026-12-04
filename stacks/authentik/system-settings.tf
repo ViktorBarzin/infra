@@ -34,10 +34,14 @@ resource "authentik_system_settings" "settings" {
   pagination_default_page_size = 20
   pagination_max_page_size     = 100
 
+  # The server returns every flag it knows. Leaving one out plans a diff that
+  # removes it. rbac_custom_permissions arrived with server 2026.11 (live value
+  # false).
   flags = jsonencode({
     core_default_app_access                = false
     enterprise_audit_include_expanded_diff = false
     flows_continuous_login                 = false
     flows_refresh_others                   = false
+    rbac_custom_permissions                = false
   })
 }

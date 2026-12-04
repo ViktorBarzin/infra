@@ -203,14 +203,23 @@ resource "authentik_user" "membership_reader" {
   })
 }
 
-resource "authentik_token" "membership_reader" {
-  identifier   = "svc-${var.name}-reader"
-  user         = authentik_user.membership_reader.id
-  intent       = "api"
-  retrieve_key = true
+# authentik_token is unreadable under Authentik 2026.11 with every provider
+# release so far (infra#249); modules/authentik/api_token manages it over
+# the REST API. The live token, and its key, carry over unchanged.
+module "membership_reader_token" {
+  source = "../../authentik/api_token"
+
+  identifier = "svc-${var.name}-reader"
+  user       = authentik_user.membership_reader.id
+  intent     = "api"
   # Non-expiring, like the approver token: a token that lapses on a date
-  # nobody watches turns every re-check into a sign-out. Rotate by tainting
-  # this resource.
-  expiring    = false
-  description = "${var.name} membership re-check. Rotate by tainting this resource."
+  # nobody watches turns every re-check into a sign-out.
+  description = "${var.name} membership re-check. Rotate: see modules/authentik/api_token."
+}
+
+removed {
+  from = authentik_token.membership_reader
+  lifecycle {
+    destroy = false
+  }
 }

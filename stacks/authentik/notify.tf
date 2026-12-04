@@ -23,7 +23,8 @@
 #   - The page writes only the signed-in person's own `notify` key; the
 #     identity comes from forward auth plus an ingress-only header
 #     (stacks/notify/ingress.tf).
-# Rotate: taint authentik_token.notify_settings and apply; the kubelet
+# Rotate: delete the notify-settings token in Authentik, taint
+# module.notify_settings_token.terraform_data.token and apply; the kubelet
 # refreshes the mounted Secret and the adapter reads it on every call.
 
 resource "authentik_rbac_role" "notify_settings" {
@@ -57,14 +58,24 @@ resource "authentik_user" "notify_settings" {
   })
 }
 
-resource "authentik_token" "notify_settings" {
-  identifier   = "notify-settings"
-  user         = authentik_user.notify_settings.id
-  intent       = "api"
-  retrieve_key = true
+# authentik_token is unreadable under Authentik 2026.11 with every provider
+# release so far (infra#249); modules/authentik/api_token manages it over
+# the REST API. The live token, and its key, carry over unchanged.
+module "notify_settings_token" {
+  source = "../../modules/authentik/api_token"
+
+  identifier = "notify-settings"
+  user       = authentik_user.notify_settings.id
+  intent     = "api"
   # Non-expiring: a lapsed token would silently stop every notification.
-  expiring    = false
-  description = "notify-adapter: the settings page and alert routing. Rotate by tainting this resource."
+  description = "notify-adapter: the settings page and alert routing. Rotate: see modules/authentik/api_token."
+}
+
+removed {
+  from = authentik_token.notify_settings
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "kubernetes_secret" "notify_authentik_token" {
@@ -73,7 +84,7 @@ resource "kubernetes_secret" "notify_authentik_token" {
     namespace = "notify"
   }
   data = {
-    token = authentik_token.notify_settings.key
+    token = module.notify_settings_token.key
   }
 }
 

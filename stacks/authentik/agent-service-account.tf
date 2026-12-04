@@ -62,15 +62,27 @@ resource "authentik_user" "agent" {
   })
 }
 
-resource "authentik_token" "agent_app_password" {
-  identifier = "svc-agent-app-password"
-  user       = authentik_user.agent.id
-  intent     = "app_password"
+# authentik_token is unreadable under Authentik 2026.11 with every provider
+# release so far (infra#249); modules/authentik/api_token manages it over
+# the REST API. The live token, and its key, carry over unchanged.
+module "agent_app_password_token" {
+  source = "../../modules/authentik/api_token"
+
+  identifier   = "svc-agent-app-password"
+  user         = authentik_user.agent.id
+  intent       = "app_password"
+  retrieve_key = false
   # Non-expiring, like the terraform-infra-stack token beside it. A password
   # that dies on a date nobody is watching turns into an outage during a race
   # weekend, and revoking is a one-line delete here when that is wanted.
-  expiring    = false
-  description = "Agent flow login. Rotate by tainting this resource."
+  description = "Agent flow login. Rotate: see modules/authentik/api_token."
+}
+
+removed {
+  from = authentik_token.agent_app_password
+  lifecycle {
+    destroy = false
+  }
 }
 
 # --- The MFA stage -------------------------------------------------------------

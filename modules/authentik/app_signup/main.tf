@@ -129,17 +129,26 @@ resource "authentik_user" "approver" {
   })
 }
 
-resource "authentik_token" "approver" {
-  count        = local.request_mode ? 1 : 0
-  identifier   = "svc-${var.app_slug}-approver"
-  user         = authentik_user.approver[0].id
-  intent       = "api"
-  retrieve_key = true
+# authentik_token is unreadable under Authentik 2026.11 with every provider
+# release so far (infra#249); modules/authentik/api_token manages it over
+# the REST API. The live token, and its key, carry over unchanged.
+module "approver_token" {
+  source = "../api_token"
+  count  = local.request_mode ? 1 : 0
+
+  identifier = "svc-${var.app_slug}-approver"
+  user       = authentik_user.approver[0].id
+  intent     = "api"
   # Non-expiring, like f1-stream's membership token: a token that lapses on a
-  # date nobody watches turns approvals into silent failures. Rotate by
-  # tainting this resource.
-  expiring    = false
-  description = "${var.app_slug} sign-up approvals. Rotate by tainting this resource."
+  # date nobody watches turns approvals into silent failures.
+  description = "${var.app_slug} sign-up approvals. Rotate: see modules/authentik/api_token."
+}
+
+removed {
+  from = authentik_token.approver
+  lifecycle {
+    destroy = false
+  }
 }
 
 # --- Request + approve: people who already have an account -------------------

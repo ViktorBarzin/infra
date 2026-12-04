@@ -7,7 +7,11 @@ mock_provider "authentik" {
   mock_resource "authentik_application" { defaults = { slug = "demo-one" } }
 }
 mock_provider "vault" {
-  mock_data "vault_kv_secret_v2" { defaults = { data = { oidc_client_secret = "s" } } }
+  mock_data "vault_kv_secret_v2" { defaults = { data = { oidc_client_secret = "s", tf_api_token = "t" } } }
+}
+# modules/authentik/api_token reads the token key over HTTP.
+mock_provider "http" {
+  mock_data "http" { defaults = { status_code = 200, response_body = "{\"key\":\"k\"}" } }
 }
 mock_provider "cloudflare" {}
 mock_provider "kubectl" {}
