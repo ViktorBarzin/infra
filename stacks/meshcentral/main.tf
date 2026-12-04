@@ -149,7 +149,7 @@ resource "kubernetes_deployment" "meshcentral" {
 
         init_container {
           name              = "fix-config"
-          image             = "alpine:3.24.4"
+          image             = "alpine:3.25.0"
           image_pull_policy = "IfNotPresent"
           command           = ["/bin/sh"]
           # The script, with its reasons, is files/fix-config.sh (test:
