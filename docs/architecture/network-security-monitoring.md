@@ -17,6 +17,7 @@ As-built record of the network IDS pipeline. Plan and decisions:
 | 4b | Tetragon process starts and outbound connects into `netsec.tetragon`, watch-only | live 2026-11-10 |
 | 5 | Squid decryption for machines in alias `opted_in` (empty), JSON log into `netsec.proxy` | live 2026-11-10, nobody opted in |
 | 7 | Every table kept 365 days; Suricata `ssh` events into `netsec.eve`; mail-port connections with the real client address into `netsec.haproxy` | live 2026-11-11 |
+| 8 | London: the Flint's DPI (netifyd connections with app, SNI and JA4; per-app bytes) and dnsmasq lookups into `netsec.london_*` | live 2026-12-04 |
 
 ## Phase 1: store and shipper
 
@@ -478,6 +479,40 @@ flowchart TD
   alerts and decisions stay in the LAPI database (`cscli`). Traffic that ends
   on OPNsense itself (WireGuard hub, the GUI) is on WAN, which Suricata does
   not inspect; firewall blocks are in Loki (`app="filterlog"`).
+
+## Phase 8: London
+
+London traffic leaves through its own ISP, so none of the Sofia tables see
+it. The London Flint's DPI agent netifyd and its dnsmasq fill four tables of
+their own. How the router side works, what it can and cannot see, and its
+cost: `docs/architecture/london-site.md`, "DPI".
+
+```mermaid
+flowchart TD
+  FL["London Flint<br/>london-netify: flows, apps, dns"] -->|HTTP POST over the tunnel<br/>10.0.20.211:5141, from 10.3.2.6| SRC["netsec-vector<br/>source london (http_server)"]
+  SRC -->|path /london/flows| LF[("london_flows<br/>london_flow_ends")]
+  SRC -->|path /london/apps| LA[("london_apps")]
+  SRC -->|path /london/dns| LD[("london_dns")]
+```
+
+- **Source**: `london` is an `http_server` source on 5141; the path names the
+  kind and each body line is one record. Port 5141 is on the same
+  LoadBalancer as OPNsense's 5140 (`svc/netsec-opnsense`, ETP Local). The
+  London tunnel has no masquerade, so posts arrive from the Flint's tunnel
+  address 10.3.2.6; the source ranges and the NetworkPolicy admit it on 5141
+  only.
+- **Tables** (365 days): `london_flows`, one row per classified connection,
+  keyed by the device's MAC; `london_flow_ends`, its totals, joined on
+  `digest`; `london_apps`, bytes per device and app each 15 s; `london_dns`,
+  one row per dnsmasq query, answer, cache hit or error line, with lines of
+  one lookup sharing `serial`, `client_ip` and `client_port`. Rollups kept
+  forever and backed up: `london_apps_hourly`, `london_flows_hourly` (per
+  device, app and server name: SNI, else HTTP host, else the resolved name)
+  and `london_dns_hourly`.
+- **Sinks** block when full. The router's POST then times out, and the router
+  drops that batch and logs the loss instead of queueing it.
+- **Alert**: `NetsecLondonStale`, one of the three kinds writing no row for
+  30 minutes while the tunnel is up.
 
 ## Open questions
 

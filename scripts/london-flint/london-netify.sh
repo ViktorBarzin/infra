@@ -22,6 +22,8 @@ set -u
 URL=${LONDON_NETIFY_URL:-http://10.0.20.211:5141/london}
 BATCH_MAX=${BATCH_MAX:-500}
 BATCH_SECONDS=${BATCH_SECONDS:-5}
+FLOWS_PORT=${FLOWS_PORT:-1781}
+APPS_PORT=${APPS_PORT:-1780}
 
 # flow_dpi_complete: the connection is classified (the record to keep).
 # flow_purge: the connection is gone; its totals, matched by digest_prev[0],
@@ -58,12 +60,13 @@ JQ
 
 filter() {
 	case "$1" in
-	flows) jq -c --unbuffered "$FLOWS_JQ" ;;
-	apps) jq -c --unbuffered "$APPS_JQ" ;;
+	# exec: in run, each stage's pid is then the program's own.
+	flows) exec jq -c --unbuffered "$FLOWS_JQ" ;;
+	apps) exec jq -c --unbuffered "$APPS_JQ" ;;
 	# logread -t lines: '<date> [<epoch.ms>] daemon.info dnsmasq[pid]: <serial> <client>/<port> ...'.
 	# Keep lookups and their answers as '<epoch.ms> <serial> <client>/<port> ...';
 	# forwarded lines only name the upstream.
-	dns) awk '{
+	dns) exec awk '{
 		if (!match($0, /\[[0-9]+\.[0-9]+\]/)) next
 		ts = substr($0, RSTART + 1, RLENGTH - 2)
 		i = index($0, "]: ")
@@ -79,7 +82,7 @@ filter() {
 
 batch() {
 	kind=$1
-	awk -v url="$URL/$kind" -v kind="$kind" -v max="$BATCH_MAX" -v every="$BATCH_SECONDS" \
+	exec awk -v url="$URL/$kind" -v kind="$kind" -v max="$BATCH_MAX" -v every="$BATCH_SECONDS" \
 		-v tmp="${TMPDIR:-/tmp}/london-netify.$kind" '
 	function post(   rc) {
 		if (n == 0) return
@@ -106,14 +109,55 @@ batch() {
 	END { post(); system("rm -f " tmp) }'
 }
 
+# One pipeline, source -> filter -> batch, built from FIFOs so this shell
+# knows every stage's pid. procd starts its services in its own process group
+# and stops one by signalling the pid it started, so a plain pipeline would
+# outlive a stop. When any stage ends (netifyd restarting closes its socket),
+# the rest are stopped and run returns; procd starts it again.
 run() {
 	kind=$1
 	case "$kind" in
-	flows) nc 127.0.0.1 1781 | filter flows | batch flows ;;
-	apps) nc 127.0.0.1 1780 | filter apps | batch apps ;;
-	dns) logread -f -t -l 1 -e dnsmasq | filter dns | batch dns ;;
+	flows) port=$FLOWS_PORT ;;
+	apps) port=$APPS_PORT ;;
+	dns) port= ;;
 	*) echo "unknown kind: $kind" >&2; return 64 ;;
 	esac
+	dir=${TMPDIR:-/tmp}/london-netify.$kind.d
+	rm -rf "$dir"
+	mkdir -p "$dir"
+	mkfifo "$dir/raw" "$dir/lines"
+	pids=
+	if [ -n "$port" ]; then
+		# busybox nc stops at the end of its stdin, and procd's stdin is
+		# /dev/null: a sleep holds a FIFO open for it instead.
+		mkfifo "$dir/hold"
+		sleep 2147483647 >"$dir/hold" &
+		pids=$!
+		nc 127.0.0.1 "$port" <"$dir/hold" >"$dir/raw" &
+	else
+		logread -f -t -l 1 -e dnsmasq >"$dir/raw" &
+	fi
+	pids="$pids $!"
+	(filter "$kind") <"$dir/raw" >"$dir/lines" &
+	pids="$pids $!"
+	(batch "$kind") <"$dir/lines" &
+	pids="$pids $!"
+	tick=
+	stop() {
+		trap - TERM INT
+		for p in $pids $tick; do kill "$p" 2>/dev/null; done
+		rm -rf "$dir"
+	}
+	trap 'stop; exit 0' TERM INT
+	while :; do
+		for p in $pids; do
+			kill -0 "$p" 2>/dev/null || { stop; return 0; }
+		done
+		# In the background, so a TERM is handled at once rather than after the sleep.
+		sleep 2 &
+		tick=$!
+		wait "$tick"
+	done
 }
 
 cmd=${1:-}

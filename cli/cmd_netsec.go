@@ -140,6 +140,16 @@ How to read it
                VLAN 10 and 20, pods via CoreDNS. response and blocked say whether
                it was blocked. The only source for the home LAN and VLAN 20
                hosts. Copied from Technitium's Postgres every 5 minutes.
+  london_*     the London Flint, which none of the Sofia tables see. mac is the
+               device's real MAC (names: homelab k8s db wifi -- "SELECT mac,
+               name FROM device_names"). london_flows: one row per connection
+               netifyd classified (app, sni, host, dns_host, ja4); its byte
+               totals are in london_flow_ends, same digest. london_apps: bytes
+               per device and app each 15 s. london_dns: dnsmasq lines (kind
+               query, reply, cached, config, error); one lookup's lines share
+               serial, client_ip and client_port; AdGuard blocks answer 0.0.0.0
+               or ::. london_dns has addresses only: take the MAC from
+               london_flows or london_apps rows with the same ip.
   *_hourly     one row per hour and key, kept forever, filled by materialized
                views from the raw table of the same name (eve_* from eve).
                SummingMergeTree: a key can sit in several rows until a merge,
@@ -165,6 +175,10 @@ Examples
   -- which home devices looked up a name, and whether Technitium blocked it
   SELECT toString(client_ip) c, response, sum(n) n FROM netsec.technitium_hourly
   WHERE qname = 'example.com' GROUP BY c, response ORDER BY n DESC
+
+  -- London: which servers each device talked to today
+  SELECT mac, server, sum(n) n FROM netsec.london_flows_hourly
+  WHERE hour > now() - INTERVAL 1 DAY GROUP BY mac, server ORDER BY n DESC LIMIT 50
 
   -- long range: bytes per month to an address, from the rollup
   SELECT toStartOfMonth(hour) m, sum(bytes) b FROM netsec.flows_hourly

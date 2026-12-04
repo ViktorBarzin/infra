@@ -210,6 +210,64 @@ membership empty at boot, kill switch after the ESTABLISHED accept, IPv6
 refused, a shared NordLynx key), and P2P via Sofia replaced it the same night.
 `provision.sh` makes sure none of it is left.
 
+## DPI
+
+Since 2026-12-04 (Viktor asked) the Flint sends what its DPI agent sees to
+netsec, the ClickHouse database that holds Sofia's network records, so
+London traffic is visible per device the way Sofia's is.
+
+```mermaid
+flowchart LR
+  ND["netifyd 5.2.9<br/>GL's DPI agent"] -->|core plugin, stream-flows<br/>127.0.0.1:1781| F["london-netify flows"]
+  ND -->|GL aggregator, every 15 s<br/>127.0.0.1:1780| A["london-netify apps"]
+  DM["dnsmasq<br/>--log-queries=extra"] -->|logread -f -t| D["london-netify dns"]
+  F & A & D -->|POST line batches, tunnel<br/>10.0.20.211:5141| V["netsec Vector<br/>source london"]
+  V --> CH[("netsec.london_flows, london_flow_ends,<br/>london_apps, london_dns + *_hourly")]
+```
+
+- **What netifyd records.** The core plugin (`proc-core`, GPL; GL's licence
+  covers only the aggregator and flow actions, and the core plugin needs
+  none) streams one record per connection. `london_flows` keeps the one sent
+  when classification completes: device MAC and address, the remote end, the
+  protocol and app (`netify.facebook`), the TLS SNI, the HTTP host, the name
+  dnsmasq resolved for the address, JA4 and nDPI's risk score.
+  `london_flow_ends` holds each connection's byte and packet totals when it
+  ends, joined on `digest`. `london_apps` is GL's own per-app byte count per
+  device for each 15 s interval, the numbers behind GL's per-app stats page.
+- **Why MACs matter.** netifyd records the device's real MAC, so one device
+  stays one row key across its rotating IPv6 addresses. It also sees devices
+  that never ask dnsmasq: on the first day, anca-mba-london (DNS over HTTPS and
+  WARP), the Mac's plain DNS to 1.1.1.1 and the Portal's DNS over TLS.
+  `london_dns` has client addresses only; match them to a MAC through
+  `london_flows` or `london_apps` (query in `docs/runbooks/network-ids.md`,
+  "London DPI").
+- **What it cannot see.** An encrypted ClientHello (ECH) hides the SNI, and
+  iCloud Private Relay and VPNs hide everything past the relay; such
+  connections show only the relay's app and address. Encrypted DNS is not
+  decoded, only seen as a connection.
+- **Config.** `provision.sh` adds a second sink-socket channel `flows`
+  (`tcp://127.0.0.1:1781`) to `/etc/netifyd/netify-sink-socket.json`, writes
+  `/etc/netifyd/netify-proc-core.json` with that channel as its only sink,
+  and sets `enable = yes` in `plugins.d/10-netify-proc-core.conf`. The stock
+  core config also sent to `sink.netify.ai`; this one does not. All three
+  files are in `sysupgrade.conf`, and `provision.sh` restores them after a
+  firmware upgrade either way.
+- **Shipper.** `scripts/london-flint/london-netify.sh` (tests in
+  `london_netify_test.py`), installed as `/usr/bin/london-netify`, procd
+  service `london-netify` with one instance per kind. jq trims each netifyd
+  record; busybox awk batches the lines and posts them with curl every 5 s or
+  500 lines, whichever comes first, counted when a line arrives. A batch that
+  fails (tunnel down, Vector down) is dropped, and the log says
+  `london-netify: <kind>: posts ... fail` once and
+  `posts work again, N lines dropped` when they return. Nothing is buffered
+  on the router. procd keeps its services in its own process group, so the
+  script builds its pipeline from FIFOs and stops every stage itself.
+- **Cost.** Measured on 2026-12-04: netifyd at 2% CPU and 40-48 MB RSS with
+  the core plugin on; about 7 connection records and 10 DNS lines a second in
+  the evening; the router had 560 MB available afterwards.
+- **Alert.** `NetsecLondonStale`: no row written for flows, apps or DNS in
+  30 minutes, unless the tunnel is down.
+
 ## Monitoring
 
 | piece | where | what |

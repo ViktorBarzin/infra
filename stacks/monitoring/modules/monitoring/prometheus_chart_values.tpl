@@ -6834,6 +6834,23 @@ serverFiles:
               lane: security
             annotations:
               summary: "No new Technitium lookups copied to netsec.technitium for 30m"
+          - alert: NetsecLondonStale
+            # london-netify on the London Flint posts connections, per-app bytes
+            # and DNS lookups (hundreds a minute each). 30 minutes with no row
+            # written for one of them means its shipper, netifyd or the Vector
+            # source is stuck (docs/runbooks/network-ids.md, "London DPI").
+            # A tunnel outage has its own alert, LondonTunnelDown.
+            expr: |
+              (
+                sum by (component_id) (increase(vector_component_sent_events_total{namespace="netsec", component_id=~"london_(flows|apps|dns)_ch"}[30m])) == 0
+                or (count(vector_component_sent_events_total{namespace="netsec", component_id=~"london_(flows|apps|dns)_ch"}) or on() vector(0)) < 3
+              ) unless on() (probe_success{job="london-flint-icmp"} == 0)
+            for: 15m
+            labels:
+              severity: warning
+              lane: security
+            annotations:
+              summary: "No London {{ $labels.component_id }} rows written to netsec for 30m"
           - alert: NetsecEveStale
             # Suricata's eve-meta.json carries every DNS response crossing VLAN 10
             # and 20, so 30 minutes with no row written to netsec.eve means

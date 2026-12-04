@@ -82,6 +82,7 @@ nothing, although the TCP port answers.
 | `NetsecEveStale` | no row written to `eve` for 30 minutes | "Is Suricata metadata flowing?" above |
 | `NetsecHaproxyStale` | no mail connection written to `haproxy` for an hour | `ssh root@10.0.10.1 'tail -n 2 /var/log/haproxy/latest.log'` shows JSON lines; then `syslog-ng-ctl stats \| grep netsec_vector_haproxy` and the Vector logs |
 | `NetsecTechnitiumStale` | CronJob `netsec-technitium` copied no newer Technitium lookup for 30 minutes | "Technitium query log" below |
+| `NetsecLondonStale` | no London flows, apps or DNS row written for 30 minutes while the tunnel is up | "London DPI" below |
 | `SuricataCaptureDrops` | Suricata missed more than 1% of the packets it should inspect over an hour (blind spots, not dropped traffic) | `docs/runbooks/opnsense.md`, "Suricata tuning", capture section |
 | `NetsecHomeHostMalware` | a malware or C2 alert involving one of our hosts (CronJob `netsec-alerts`) | "A home host hit a malware rule" below |
 | `CameraVlanBlockedTraffic` | the VLAN 30 camera started traffic the firewall blocked | "Camera VLAN blocked traffic" below |
@@ -124,6 +125,47 @@ lo=<min-1>; while [ $lo -lt <max dlid> ]; do pull $lo $((lo + 2000000)); lo=$((l
 Each 2,000,000-dlid chunk took about 14 s on 2026-11-11. Do not kill a
 running copy: the raw insert and the rollup drift apart, and both tables then
 need a TRUNCATE and a fresh backfill.
+
+## London DPI
+
+The London Flint posts its netifyd connections, per-app bytes and dnsmasq
+lookups to `netsec.london_*` (`docs/architecture/london-site.md`, "DPI").
+Rows are keyed by MAC; device names live in the wifi app:
+`homelab k8s db wifi -- "SELECT mac, name FROM device_names"`.
+
+```sh
+# Is it flowing? Each kind writes many rows a minute.
+homelab netsec sql "SELECT 'flows', count(), max(ts) FROM netsec.london_flows WHERE ts > now() - INTERVAL 10 MINUTE UNION ALL SELECT 'apps', count(), max(ts) FROM netsec.london_apps WHERE ts > now() - INTERVAL 10 MINUTE UNION ALL SELECT 'dns', count(), max(ts) FROM netsec.london_dns WHERE ts > now() - INTERVAL 10 MINUTE"
+# Which servers each device talked to today (SNI, else HTTP host, else resolved name)
+homelab netsec sql "SELECT mac, server, sum(n) AS n FROM netsec.london_flows_hourly WHERE hour > now() - INTERVAL 1 DAY GROUP BY mac, server ORDER BY n DESC LIMIT 50"
+# Bytes per device today
+homelab netsec sql "SELECT mac, formatReadableSize(sum(download)) AS down, formatReadableSize(sum(upload)) AS up FROM netsec.london_apps_hourly WHERE hour > now() - INTERVAL 1 DAY GROUP BY mac ORDER BY sum(download) DESC"
+# DNS lookups per device: an address gets the MAC netifyd saw on it
+homelab netsec sql "WITH m AS (SELECT ip, any(mac) AS device FROM (SELECT ip, mac FROM netsec.london_apps WHERE ts > now() - INTERVAL 1 DAY UNION ALL SELECT ip, mac FROM netsec.london_flows WHERE ts > now() - INTERVAL 1 DAY) WHERE mac NOT IN ('', '00:00:00:00:00:00') GROUP BY ip) SELECT m.device AS device, d.name AS name, count() AS n FROM netsec.london_dns AS d LEFT JOIN m ON m.ip = d.client_ip WHERE d.kind = 'query' AND d.ts > now() - INTERVAL 1 DAY GROUP BY device, name ORDER BY n DESC LIMIT 50"
+# Names AdGuard blocked
+homelab netsec sql "SELECT name, count() AS n FROM netsec.london_dns WHERE kind IN ('reply', 'cached') AND answer IN ('0.0.0.0', '::') AND ts > now() - INTERVAL 1 DAY GROUP BY name ORDER BY n DESC LIMIT 50"
+```
+
+An address the DNS join leaves empty made lookups but no connection netifyd
+classified in the window; `{job="london-neigh"}` in Loki maps it to a MAC.
+Connections with MAC `00:00:00:00:00:00` and `iface` `wgclient1` come in from
+Sofia through the tunnel.
+
+No rows (`NetsecLondonStale`):
+
+1. On the router: `ssh root@10.3.2.6 'ubus call service list "{\"name\":\"london-netify\"}"'`
+   shows three running instances, and `netstat -lnt | grep 178` shows netifyd
+   listening on 1780 and 1781. If 1781 is missing, a firmware upgrade or the
+   GL UI reset netifyd's config: run `scripts/london-flint/provision.sh`.
+2. `ssh root@10.3.2.6 'logread -e london-netify'`: `posts ... fail` means the
+   router cannot reach `10.0.20.211:5141` (the curl exit code is in the line;
+   7 is refused, 28 a timeout).
+3. Vector: `kubectl logs -n netsec deploy/netsec-vector`, and
+   `vector_component_received_events_total{component_id="london"}` by
+   `http_path` in Prometheus.
+
+GL stops netifyd when QoS, flow statistics and content protection are all off
+in its UI; London DPI then stops too.
 
 ## Vector config tests
 

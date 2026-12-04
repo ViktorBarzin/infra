@@ -509,6 +509,76 @@ fi
 /usr/bin/london-bittorrent apply
 EOF
 
+# DPI into netsec (docs/architecture/london-site.md, "DPI"; Viktor, 2026-12-04).
+# netifyd's core plugin (GPL, no GL licence needed) streams one record per
+# connection to a second sink-socket channel, 127.0.0.1:1781, next to GL's
+# aggregator on 1780. Its only sink is that socket: the plugin's stock config
+# also sends to sink.netify.ai, and this one does not. london-netify posts the
+# flows, GL's per-app byte counts and dnsmasq's lookups to the netsec Vector.
+for f in london-netify.sh:london-netify london-netify.init:london-netify.init; do
+	# shellcheck disable=SC2086
+	ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" "cat > /tmp/${f#*:}.new" <"$HERE/${f%%:*}"
+done
+# shellcheck disable=SC2086
+ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'sh -s' <<'EOF'
+set -eu
+changed=0
+place() { # new-file target mode
+	if ! cmp -s "$1" "$2"; then
+		mv "$1" "$2"
+		changed=1
+		echo "london-netify: installed $2"
+	else
+		rm -f "$1"
+	fi
+	chmod "$3" "$2"
+	grep -qxF "$2" /etc/sysupgrade.conf || echo "$2" >>/etc/sysupgrade.conf
+}
+place /tmp/london-netify.new /usr/bin/london-netify 755
+place /tmp/london-netify.init.new /etc/init.d/london-netify 755
+
+nd=/etc/netifyd
+dpi=0
+sock=$nd/netify-sink-socket.json
+jq -e '.channels.flows == {"enable": true, "bind_address": "tcp://127.0.0.1:1781"}' "$sock" >/dev/null || {
+	jq '.channels.flows = {"enable": true, "bind_address": "tcp://127.0.0.1:1781"}' "$sock" >/tmp/sink-socket.json
+	mv /tmp/sink-socket.json "$sock"
+	dpi=1
+}
+cat >/tmp/proc-core.json <<'JSON'
+{
+    "format": "json",
+    "compressor": "none",
+    "sinks": {
+        "sink-socket": {
+            "flows": { "enable": true, "types": [ "stream-flows" ] }
+        }
+    }
+}
+JSON
+if ! cmp -s /tmp/proc-core.json $nd/netify-proc-core.json; then mv /tmp/proc-core.json $nd/netify-proc-core.json; dpi=1; else rm -f /tmp/proc-core.json; fi
+loader=$nd/plugins.d/10-netify-proc-core.conf
+if grep -q '^enable = no' "$loader"; then sed -i 's/^enable = no/enable = yes/' "$loader"; dpi=1; fi
+for f in "$sock" $nd/netify-proc-core.json "$loader"; do
+	grep -qxF "$f" /etc/sysupgrade.conf || echo "$f" >>/etc/sysupgrade.conf
+done
+if [ "$dpi" = 1 ]; then
+	/etc/init.d/netifyd restart
+	echo "netifyd: core plugin streaming flows to 127.0.0.1:1781"
+else
+	echo "netifyd: core plugin present"
+fi
+
+/etc/init.d/london-netify enable
+running=$(pgrep -f '/usr/bin/london-netify run' | wc -l)
+if [ "$changed" = 1 ] || [ "$running" -lt 3 ]; then
+	/etc/init.d/london-netify restart
+	echo "london-netify: service (re)started"
+else
+	echo "london-netify: service running"
+fi
+EOF
+
 # Verify from this side of the tunnel, the same path Prometheus uses.
 metrics=$(curl -s -m 10 http://10.3.2.6:9100/metrics | grep -c '^node_' || true)
 # shellcheck disable=SC2086
@@ -532,4 +602,8 @@ echo "london-roles: $roles"
 # shellcheck disable=SC2086
 bt=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -C FORWARD -m connmark --mark 0x1000000/0x1000000 -j london_bittorrent 2>/dev/null && ip6tables -C FORWARD -m connmark --mark 0x1000000/0x1000000 -j london_bittorrent 2>/dev/null && pgrep netifyd >/dev/null && ! ip link show nordvpn >/dev/null 2>&1 && echo loaded || echo missing')
 echo "BitTorrent WAN block: $bt"
-[ "$metrics" -gt 0 ] && [ "$probe" = running ] && [ "$ring" = 8192 ] && [ "$auth" = publickey ] && [ "$bans" = loaded ] && [ "$roles" = running ] && [ "$bt" = loaded ]
+# The core plugin's socket listening and one shipper per kind.
+# shellcheck disable=SC2086
+dpi=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'netstat -lnt | grep -q "127.0.0.1:1781 " && [ "$(pgrep -f "/usr/bin/london-netify run" | wc -l)" -ge 3 ] && echo running || echo missing')
+echo "DPI shipper: $dpi"
+[ "$metrics" -gt 0 ] && [ "$probe" = running ] && [ "$ring" = 8192 ] && [ "$auth" = publickey ] && [ "$bans" = loaded ] && [ "$roles" = running ] && [ "$bt" = loaded ] && [ "$dpi" = running ]

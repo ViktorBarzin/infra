@@ -15,8 +15,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -198,3 +201,78 @@ def test_batch_logs_when_posts_work_again(stubs: Path) -> None:
     log = (stubs / "logger.log").read_text().splitlines()
     assert len(log) == 2
     assert "unreachable" in log[0] and "1 lines dropped" in log[1]
+
+
+class Netifyd:
+    """A local socket in netifyd's place: sends `payload` to the first client, then holds or closes."""
+
+    def __init__(self, payload: bytes, hold: bool) -> None:
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        self.payload, self.hold = payload, hold
+        self.client: socket.socket | None = None
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self) -> None:
+        conn, _ = self.server.accept()
+        conn.sendall(self.payload)
+        if self.hold:
+            self.client = conn
+        else:
+            conn.close()
+
+    def close(self) -> None:
+        if self.client:
+            self.client.close()
+        self.server.close()
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # A zombie still answers kill 0, but it has exited.
+    return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+
+
+def test_run_returns_when_the_socket_closes_and_posts_what_it_read(stubs: Path) -> None:
+    # One aggregate, then netifyd "restarts" and closes the socket.
+    netifyd = Netifyd(json.dumps(AGGREGATE).encode(), hold=False)
+    try:
+        res = run(["run", "apps"], "", stubs, {"BATCH_SECONDS": "0", "APPS_PORT": str(netifyd.port)})
+    finally:
+        netifyd.close()
+    assert res.returncode == 0, res.stderr
+    posted = [json.loads(line) for p in sorted(stubs.glob("post.*")) for line in p.read_text().splitlines()]
+    assert [r["app"] for r in posted] == ["10327.netify.tp-link", "0.netify.unclassified"]
+    assert (stubs / "url.0").read_text().strip() == "http://10.0.20.211:5141/london/apps"
+    assert not (stubs / "london-netify.apps.d").exists()
+
+
+def test_run_stops_every_stage_on_term(stubs: Path) -> None:
+    # The socket stays open, as netifyd's does, so every stage keeps running.
+    netifyd = Netifyd(b"", hold=True)
+    env = {"PATH": f"{stubs / 'bin'}:{os.environ['PATH']}", "TMPDIR": str(stubs), "FLOWS_PORT": str(netifyd.port)}
+    proc = subprocess.Popen([BUSYBOX, "sh", str(SCRIPT), "run", "flows"], env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        kids: list[int] = []
+        # Wait for the sleep holding the FIFO, nc, jq and awk to start.
+        for _ in range(100):
+            kids = [int(p) for p in subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True,
+                                                    text=True, check=False).stdout.split()]
+            if len(kids) >= 4:
+                break
+            time.sleep(0.05)
+        assert len(kids) >= 4
+        proc.terminate()
+        proc.wait(timeout=10)
+        time.sleep(0.3)
+        assert [k for k in kids if alive(k)] == []
+        assert not (stubs / "london-netify.flows.d").exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        netifyd.close()
