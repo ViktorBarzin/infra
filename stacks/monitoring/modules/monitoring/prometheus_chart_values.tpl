@@ -593,7 +593,7 @@ server:
       readOnly: true
   sidecarContainers:
     prometheus-backup:
-      image: docker.io/library/alpine:3.24
+      image: docker.io/library/alpine:3.25
       command:
         - /bin/sh
         - -c
