@@ -253,7 +253,7 @@ resource "kubernetes_deployment" "proxy_gw_uk" {
           # was verified to carry BOTH the http proxy and socks5, end to end.
           # Same pattern as NEKO_IMAGE in main.tf. If you bump this, re-verify
           # `socks5` appears in the gluetun startup log before trusting :1080.
-          image = "ghcr.io/qdm12/gluetun@sha256:2007375f8f39570976b89a1ee26ab5aae54d66d3d847defbe0cc04011a5caff0"
+          image = "ghcr.io/qdm12/gluetun@sha256:5758e81676767df5718a465f504c6baf406eb906d86dc93db218c22f88607b86"
           security_context {
             capabilities {
               # Kernelspace WireGuard needs no /dev/net/tun, no privileged and
