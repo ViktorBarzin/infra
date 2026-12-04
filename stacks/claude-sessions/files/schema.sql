@@ -753,3 +753,165 @@ AS
 SELECT toStartOfHour(ts) AS hour, instance, client_ip, qname, qtype, rcode, response, count() AS n
 FROM netsec.technitium
 GROUP BY ALL;
+
+-- ===== netsec: London ========================================================
+-- The London Flint's DPI agent (netifyd) and dnsmasq, posted by london-netify
+-- (scripts/london-flint/london-netify.sh) to the netsec Vector's london source
+-- (docs/architecture/london-site.md, "DPI"). Sofia's tables do not see London:
+-- its traffic leaves through its own ISP. mac is the device's real MAC, which
+-- names a device across its rotating IPv6 addresses; london_dns has addresses
+-- only, matched to a MAC through london_flows or london_apps.
+
+-- One row per connection, when netifyd has classified it. 365 days.
+CREATE TABLE IF NOT EXISTS netsec.london_flows
+(
+    ts          DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
+    digest      String CODEC(ZSTD(1)),
+    mac         LowCardinality(String),
+    ip          IPv6,
+    port        UInt16,
+    other_ip    IPv6,
+    other_port  UInt16,
+    other_type  LowCardinality(String),
+    ip_version  UInt8,
+    ip_protocol UInt8,
+    origin      Bool,
+    proto       LowCardinality(String),
+    app         LowCardinality(String),
+    host        String CODEC(ZSTD(3)),
+    dns_host    String CODEC(ZSTD(3)),
+    sni         String CODEC(ZSTD(3)),
+    ja4         LowCardinality(String),
+    risk        UInt32,
+    iface       LowCardinality(String)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(ts)
+ORDER BY (toStartOfHour(ts), mac, ts)
+TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
+SETTINGS ttl_only_drop_parts = 1;
+
+-- A connection's totals when netifyd stops tracking it (closed or expired),
+-- joined to london_flows on digest. 365 days.
+CREATE TABLE IF NOT EXISTS netsec.london_flow_ends
+(
+    ts            DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
+    digest        String CODEC(ZSTD(1)),
+    reason        LowCardinality(String),
+    total_bytes   UInt64 CODEC(T64, ZSTD(1)),
+    total_packets UInt64 CODEC(T64, ZSTD(1)),
+    local_bytes   UInt64 CODEC(T64, ZSTD(1)),
+    other_bytes   UInt64 CODEC(T64, ZSTD(1))
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(ts)
+ORDER BY (toStartOfHour(ts), digest)
+TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
+SETTINGS ttl_only_drop_parts = 1;
+
+-- Bytes per device and app for each 15 s interval (GL's aggregator). 365 days.
+CREATE TABLE IF NOT EXISTS netsec.london_apps
+(
+    ts          DateTime('UTC') CODEC(Delta, ZSTD(1)),
+    mac         LowCardinality(String),
+    ip          IPv6,
+    app         LowCardinality(String),
+    protocol_id UInt16,
+    upload      UInt64 CODEC(T64, ZSTD(1)),
+    download    UInt64 CODEC(T64, ZSTD(1)),
+    packets     UInt64 CODEC(T64, ZSTD(1))
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(ts)
+ORDER BY (toStartOfHour(ts), mac, app, ts)
+TTL ts + INTERVAL 365 DAY DELETE
+SETTINGS ttl_only_drop_parts = 1;
+
+-- dnsmasq's lookup lines: kind query (with qtype), reply, cached, config or
+-- error. The lines of one lookup share serial, client_ip and client_port;
+-- AdGuard's blocks are answers 0.0.0.0 and ::. 365 days.
+CREATE TABLE IF NOT EXISTS netsec.london_dns
+(
+    ts          DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
+    serial      UInt32,
+    client_ip   IPv6,
+    client_port UInt16,
+    kind        LowCardinality(String),
+    qtype       LowCardinality(String),
+    name        String,
+    answer      String CODEC(ZSTD(3))
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMMDD(ts)
+ORDER BY (toStartOfHour(ts), client_ip, ts)
+TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
+SETTINGS ttl_only_drop_parts = 1;
+
+-- London rollups, kept forever and backed up like the other *_hourly tables.
+-- They fill on every insert: london-netify is the only writer.
+
+-- Bytes per hour, device and app.
+CREATE TABLE IF NOT EXISTS netsec.london_apps_hourly
+(
+    hour     DateTime('UTC'),
+    mac      LowCardinality(String),
+    app      LowCardinality(String),
+    upload   UInt64,
+    download UInt64,
+    packets  UInt64
+)
+ENGINE = SummingMergeTree((upload, download, packets))
+PARTITION BY toYYYYMM(hour)
+ORDER BY (hour, mac, app);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.london_apps_hourly_mv TO netsec.london_apps_hourly
+DEFINER = default SQL SECURITY DEFINER
+AS
+SELECT toStartOfHour(ts) AS hour, mac, app, sum(upload) AS upload, sum(download) AS download, sum(packets) AS packets
+FROM netsec.london_apps
+GROUP BY ALL;
+
+-- Connections per hour, device, app and server name (the SNI, else the
+-- HTTP host or the name dnsmasq resolved for the address).
+CREATE TABLE IF NOT EXISTS netsec.london_flows_hourly
+(
+    hour       DateTime('UTC'),
+    mac        LowCardinality(String),
+    app        LowCardinality(String),
+    proto      LowCardinality(String),
+    server     String,
+    other_port UInt16,
+    n          UInt64
+)
+ENGINE = SummingMergeTree((n))
+PARTITION BY toYYYYMM(hour)
+ORDER BY (hour, mac, app, server, proto, other_port);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.london_flows_hourly_mv TO netsec.london_flows_hourly
+DEFINER = default SQL SECURITY DEFINER
+AS
+SELECT toStartOfHour(ts) AS hour, mac, app, proto,
+       multiIf(sni != '', sni, host != '', host, dns_host) AS server, other_port, count() AS n
+FROM netsec.london_flows
+GROUP BY ALL;
+
+-- Lookups per hour, client address and name.
+CREATE TABLE IF NOT EXISTS netsec.london_dns_hourly
+(
+    hour      DateTime('UTC'),
+    client_ip IPv6,
+    name      String,
+    qtype     LowCardinality(String),
+    n         UInt64
+)
+ENGINE = SummingMergeTree((n))
+PARTITION BY toYYYYMM(hour)
+ORDER BY (hour, client_ip, name, qtype);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.london_dns_hourly_mv TO netsec.london_dns_hourly
+DEFINER = default SQL SECURITY DEFINER
+AS
+SELECT toStartOfHour(ts) AS hour, client_ip, name, qtype, count() AS n
+FROM netsec.london_dns
+WHERE kind = 'query'
+GROUP BY ALL;

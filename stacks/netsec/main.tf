@@ -16,6 +16,9 @@ locals {
   # OPNsense's own addresses on VLAN 20 and VLAN 10. ETP Local keeps them as
   # the source, so the LB source ranges and the NetworkPolicy both see them.
   opnsense_sources = ["10.0.20.1/32", "10.0.10.1/32"]
+  # The London Flint's tunnel address. The tunnel has no masquerade, so its
+  # posts (london-netify, port 5141) arrive from this address.
+  london_sources = ["10.3.2.6/32"]
 }
 
 resource "kubernetes_namespace" "netsec" {
@@ -124,6 +127,10 @@ resource "kubernetes_deployment" "vector" {
           port {
             name           = "opnsense"
             container_port = 5140
+          }
+          port {
+            name           = "london"
+            container_port = 5141
           }
           port {
             name           = "shippers"
@@ -236,8 +243,10 @@ resource "kubernetes_service" "vector" {
   }
 }
 
-# OPNsense sends raw EVE JSON lines here (phase 2). Dedicated IP with
-# externalTrafficPolicy Local so the source stays OPNsense's own address.
+# OPNsense sends raw EVE JSON lines here (phase 2), and the London Flint posts
+# its DPI and DNS lines to 5141. Dedicated IP with externalTrafficPolicy Local
+# so the source stays the sender's own address; the NetworkPolicy below keeps
+# each sender to its own port.
 resource "kubernetes_service" "opnsense" {
   metadata {
     name      = "netsec-opnsense"
@@ -252,7 +261,7 @@ resource "kubernetes_service" "opnsense" {
   spec {
     type                        = "LoadBalancer"
     external_traffic_policy     = "Local"
-    load_balancer_source_ranges = local.opnsense_sources
+    load_balancer_source_ranges = concat(local.opnsense_sources, local.london_sources)
     selector = {
       app = "netsec-vector"
     }
@@ -262,6 +271,12 @@ resource "kubernetes_service" "opnsense" {
       target_port = 5140
       protocol    = "TCP"
     }
+    port {
+      name        = "london"
+      port        = 5141
+      target_port = 5141
+      protocol    = "TCP"
+    }
   }
   lifecycle {
     # METALLB_LIFECYCLE_V1
@@ -269,7 +284,8 @@ resource "kubernetes_service" "opnsense" {
   }
 }
 
-# Only OPNsense, the goflow2 sidecar and Prometheus reach the pod.
+# Only OPNsense, the London Flint, the goflow2 sidecar, Alloy and Prometheus
+# reach the pod.
 resource "kubernetes_network_policy" "vector" {
   metadata {
     name      = "netsec-vector"
@@ -293,6 +309,20 @@ resource "kubernetes_network_policy" "vector" {
       }
       ports {
         port     = "5140"
+        protocol = "TCP"
+      }
+    }
+    ingress {
+      dynamic "from" {
+        for_each = local.london_sources
+        content {
+          ip_block {
+            cidr = from.value
+          }
+        }
+      }
+      ports {
+        port     = "5141"
         protocol = "TCP"
       }
     }

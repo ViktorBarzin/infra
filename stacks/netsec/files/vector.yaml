@@ -7,6 +7,7 @@
 #   OPNsense syslog-ng, HAProxy JSON lines --TCP 5140--> opnsense --> haproxy
 #   goflow2 sidecar Vector ------------vector 6000----> shippers --> flows
 #   node Alloy, node-cache + tetragon lines --OTLP 4318--> otlp --> dns, tetragon
+#   London Flint london-netify, line batches --HTTP 5141--> london --> london_*
 #
 # Kept apart from rybbit's event-pipeline on purpose: a netsec fault or a
 # NetFlow burst must not stop app analytics (plan decision 10).
@@ -58,6 +59,24 @@ sources:
     http:
       address: 0.0.0.0:4318
 
+  # London (docs/architecture/london-site.md, "DPI"): london-netify on the
+  # Flint posts batches of lines to /london/<kind> through the tunnel, via
+  # LoadBalancer 10.0.20.211:5141 (source range 10.3.2.6/32). The kind is in
+  # the path; one line is one record.
+  london:
+    type: http_server
+    address: 0.0.0.0:5141
+    path: /london
+    strict_path: false
+    path_key: path
+    method: POST
+    decoding:
+      codec: bytes
+    framing:
+      method: newline_delimited
+      newline_delimited:
+        max_length: 65536
+
   internal:
     type: internal_metrics
 
@@ -102,6 +121,118 @@ transforms:
         "next_hop": string(d.next_hop) ?? "",
         "src_net": string(d.src_net) ?? "",
         "dst_net": string(d.dst_net) ?? ""
+      }
+
+  # London: one route per kind; a path the shipper does not use is dropped.
+  route_london:
+    type: route
+    inputs: [london]
+    reroute_unmatched: false
+    route:
+      flows: '.path == "/london/flows"'
+      apps: '.path == "/london/apps"'
+      dns: '.path == "/london/dns"'
+
+  # netifyd flow_dpi_complete, trimmed on the router: one row per connection.
+  london_flows:
+    type: remap
+    inputs: [route_london.flows]
+    drop_on_abort: true
+    source: |
+      d = object(parse_json(string(.message) ?? "") ?? null) ?? {}
+      if d.k != "flow" { abort }
+      ms = int(d.ts) ?? 0
+      if ms <= 0 { abort }
+      . = {
+        "ts": from_unix_timestamp!(ms, unit: "milliseconds"),
+        "digest": string(d.digest) ?? "",
+        "mac": string(d.mac) ?? "",
+        "ip": string(d.ip) ?? "::",
+        "port": int(d.port) ?? 0,
+        "other_ip": string(d.other_ip) ?? "::",
+        "other_port": int(d.other_port) ?? 0,
+        "other_type": string(d.other_type) ?? "",
+        "ip_version": int(d.ip_version) ?? 0,
+        "ip_protocol": int(d.ip_protocol) ?? 0,
+        "origin": bool(d.origin) ?? false,
+        "proto": string(d.proto) ?? "",
+        "app": string(d.app) ?? "",
+        "host": string(d.host) ?? "",
+        "dns_host": string(d.dns_host) ?? "",
+        "sni": string(d.sni) ?? "",
+        "ja4": string(d.ja4) ?? "",
+        "risk": int(d.risk) ?? 0,
+        "iface": string(d.iface) ?? ""
+      }
+
+  # netifyd flow_purge: a connection's totals when it ends, by the same digest.
+  london_flow_ends:
+    type: remap
+    inputs: [route_london.flows]
+    drop_on_abort: true
+    source: |
+      d = object(parse_json(string(.message) ?? "") ?? null) ?? {}
+      if d.k != "end" { abort }
+      ms = int(d.ts) ?? 0
+      if ms <= 0 { abort }
+      . = {
+        "ts": from_unix_timestamp!(ms, unit: "milliseconds"),
+        "digest": string(d.digest) ?? "",
+        "reason": string(d.reason) ?? "",
+        "total_bytes": int(d.total_bytes) ?? 0,
+        "total_packets": int(d.total_packets) ?? 0,
+        "local_bytes": int(d.local_bytes) ?? 0,
+        "other_bytes": int(d.other_bytes) ?? 0
+      }
+
+  # GL's aggregator: bytes per device and app for each 15 s interval.
+  london_apps:
+    type: remap
+    inputs: [route_london.apps]
+    drop_on_abort: true
+    source: |
+      d = object(parse_json(string(.message) ?? "") ?? null) ?? {}
+      s = int(d.ts) ?? 0
+      if s <= 0 { abort }
+      . = {
+        "ts": from_unix_timestamp!(s),
+        "mac": string(d.mac) ?? "",
+        "ip": string(d.ip) ?? "::",
+        "app": string(d.app) ?? "",
+        "protocol_id": int(d.protocol_id) ?? 0,
+        "upload": int(d.upload) ?? 0,
+        "download": int(d.download) ?? 0,
+        "packets": int(d.packets) ?? 0
+      }
+
+  # dnsmasq --log-queries=extra, trimmed on the router to
+  # '<epoch.ms> <serial> <client>/<port> <kind> <name> from <client>|is <answer>'.
+  # The lines of one lookup share serial, client and port. An error line
+  # ('reply error is SERVFAIL') names no domain: kind error, answer the rcode.
+  london_dns:
+    type: remap
+    inputs: [route_london.dns]
+    drop_on_abort: true
+    source: |
+      p = parse_regex(string(.message) ?? "", r'^(?P<ts>\d+\.\d+) (?P<serial>\d+) (?P<ip>[^/ ]+)/(?P<port>\d+) (?P<kind>query|reply|cached|config)(?:\[(?P<qtype>[A-Za-z0-9]+)\])? (?P<name>\S+) (?:from \S+|is (?P<answer>.*))$') ?? null
+      if p == null { abort }
+      kind = string!(p.kind)
+      name = string!(p.name)
+      if kind != "query" && name == "error" {
+        kind = "error"
+        name = ""
+      }
+      # A link-local client carries its zone (fe80::1%br-lan); IPv6 columns refuse it.
+      ip = replace(string!(p.ip), r'%.*$', "")
+      . = {
+        "ts": from_unix_timestamp!(to_int(parse_float!(p.ts) * 1000), unit: "milliseconds"),
+        "serial": to_int!(p.serial),
+        "client_ip": ip,
+        "client_port": to_int!(p.port),
+        "kind": kind,
+        "qtype": string(p.qtype) ?? "",
+        "name": downcase(name),
+        "answer": string(p.answer) ?? ""
       }
 
   # Phase 5: syslog-ng sends Squid's netsec.json (squid-netsec-log.conf on
@@ -425,6 +556,92 @@ sinks:
       timeout_secs: 10
     # Blocks like eve_ch: all three share the syslog-ng connection, which
     # queues on OPNsense.
+    buffer:
+      type: memory
+      max_events: 20000
+      when_full: block
+
+  # London sinks block when full: the router's POST then times out, and
+  # london-netify drops that batch and logs it, so nothing piles up in Sofia.
+  london_flows_ch:
+    type: clickhouse
+    inputs: [london_flows]
+    endpoint: http://clickhouse.claude-sessions.svc.cluster.local:8123
+    database: netsec
+    table: london_flows
+    auth:
+      strategy: basic
+      user: netsec_writer
+      password: "SECRET[k8s.netsec_writer_password]"
+    date_time_best_effort: true
+    skip_unknown_fields: true
+    compression: gzip
+    batch:
+      max_events: 10000
+      timeout_secs: 10
+    buffer:
+      type: memory
+      max_events: 20000
+      when_full: block
+
+  london_flow_ends_ch:
+    type: clickhouse
+    inputs: [london_flow_ends]
+    endpoint: http://clickhouse.claude-sessions.svc.cluster.local:8123
+    database: netsec
+    table: london_flow_ends
+    auth:
+      strategy: basic
+      user: netsec_writer
+      password: "SECRET[k8s.netsec_writer_password]"
+    date_time_best_effort: true
+    skip_unknown_fields: true
+    compression: gzip
+    batch:
+      max_events: 10000
+      timeout_secs: 10
+    buffer:
+      type: memory
+      max_events: 20000
+      when_full: block
+
+  london_apps_ch:
+    type: clickhouse
+    inputs: [london_apps]
+    endpoint: http://clickhouse.claude-sessions.svc.cluster.local:8123
+    database: netsec
+    table: london_apps
+    auth:
+      strategy: basic
+      user: netsec_writer
+      password: "SECRET[k8s.netsec_writer_password]"
+    date_time_best_effort: true
+    skip_unknown_fields: true
+    compression: gzip
+    batch:
+      max_events: 10000
+      timeout_secs: 10
+    buffer:
+      type: memory
+      max_events: 20000
+      when_full: block
+
+  london_dns_ch:
+    type: clickhouse
+    inputs: [london_dns]
+    endpoint: http://clickhouse.claude-sessions.svc.cluster.local:8123
+    database: netsec
+    table: london_dns
+    auth:
+      strategy: basic
+      user: netsec_writer
+      password: "SECRET[k8s.netsec_writer_password]"
+    date_time_best_effort: true
+    skip_unknown_fields: true
+    compression: gzip
+    batch:
+      max_events: 10000
+      timeout_secs: 10
     buffer:
       type: memory
       max_events: 20000
@@ -759,3 +976,118 @@ tests:
               assert_eq!(.src_ip, "202.165.25.8")
               assert_eq!(.dest_port, 22)
               assert_eq!(.payload.ssh.client.software_version, "Go")
+
+  # London lines as london-netify posts them (scripts/london-flint/london_netify_test.py
+  # checks the router side of the same formats).
+  - name: a London flow line maps to a london_flows row
+    inputs:
+      - insert_at: route_london
+        type: log
+        log_fields:
+          path: /london/flows
+          message: '{"k":"flow","ts":1796426538991,"digest":"8735b005cb9d0ef8","mac":"aa:aa:aa:aa:aa:01","ip":"192.168.8.199","port":51000,"other_ip":"2a03:2880:f319:8d:face:b00c:0:2","other_port":443,"other_type":"remote","ip_version":6,"ip_protocol":6,"origin":true,"proto":"HTTP/S","app":"netify.facebook","host":"graph.facebook.com","dns_host":"star.c10r.facebook.com","sni":"graph.facebook.com","ja4":"t13d1517h2_8daaf6152771_b0da82dd1658","risk":10,"iface":"br-lan"}'
+    outputs:
+      - extract_from: london_flows
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(to_unix_timestamp(timestamp!(.ts), unit: "milliseconds"), 1796426538991)
+              assert_eq!(.mac, "aa:aa:aa:aa:aa:01")
+              assert_eq!(.other_ip, "2a03:2880:f319:8d:face:b00c:0:2")
+              assert_eq!(.other_port, 443)
+              assert_eq!(.sni, "graph.facebook.com")
+              assert_eq!(.app, "netify.facebook")
+              assert_eq!(.origin, true)
+              assert_eq!(.risk, 10)
+              assert!(!exists(.message))
+              assert!(!exists(.path))
+
+  - name: a London flow end line maps to a london_flow_ends row and not to london_flows
+    inputs:
+      - insert_at: route_london
+        type: log
+        log_fields:
+          path: /london/flows
+          message: '{"k":"end","ts":1796426599000,"digest":"8735b005cb9d0ef8","reason":"closed","total_bytes":8529,"total_packets":21,"local_bytes":431,"other_bytes":98}'
+    outputs:
+      - extract_from: london_flow_ends
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.digest, "8735b005cb9d0ef8")
+              assert_eq!(.reason, "closed")
+              assert_eq!(.total_bytes, 8529)
+              assert_eq!(.total_packets, 21)
+    no_outputs_from:
+      - london_flows
+
+  - name: a London apps line maps to a london_apps row
+    inputs:
+      - insert_at: route_london
+        type: log
+        log_fields:
+          path: /london/apps
+          message: '{"ts":1796426126,"mac":"aa:aa:aa:aa:aa:02","ip":"192.168.8.118","app":"10327.netify.tp-link","protocol_id":196,"upload":181,"download":125,"packets":3}'
+    outputs:
+      - extract_from: london_apps
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(to_unix_timestamp(timestamp!(.ts)), 1796426126)
+              assert_eq!(.app, "10327.netify.tp-link")
+              assert_eq!(.upload, 181)
+              assert_eq!(.download, 125)
+
+  - name: a London DNS query line maps to a london_dns row
+    inputs:
+      - insert_at: route_london
+        type: log
+        log_fields:
+          path: /london/dns
+          message: '1796426800.974 4748528 192.168.8.199/56108 query[AAAA] Example.com from 192.168.8.199'
+    outputs:
+      - extract_from: london_dns
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(to_unix_timestamp(timestamp!(.ts), unit: "milliseconds"), 1796426800974)
+              assert_eq!(.serial, 4748528)
+              assert_eq!(.client_ip, "192.168.8.199")
+              assert_eq!(.client_port, 56108)
+              assert_eq!(.kind, "query")
+              assert_eq!(.qtype, "AAAA")
+              assert_eq!(.name, "example.com")
+              assert_eq!(.answer, "")
+
+  - name: a London cached answer from a link-local client drops the zone
+    inputs:
+      - insert_at: route_london
+        type: log
+        log_fields:
+          path: /london/dns
+          message: '1796426801.001 4748529 fe80::1%br-lan/5353 cached ads.example is 0.0.0.0'
+    outputs:
+      - extract_from: london_dns
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.client_ip, "fe80::1")
+              assert_eq!(.kind, "cached")
+              assert_eq!(.name, "ads.example")
+              assert_eq!(.answer, "0.0.0.0")
+
+  - name: a London error line has kind error and no name
+    inputs:
+      - insert_at: route_london
+        type: log
+        log_fields:
+          path: /london/dns
+          message: '1796426801.002 4748530 192.168.8.20/40000 reply error is SERVFAIL'
+    outputs:
+      - extract_from: london_dns
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.kind, "error")
+              assert_eq!(.name, "")
+              assert_eq!(.answer, "SERVFAIL")
