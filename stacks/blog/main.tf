@@ -65,7 +65,7 @@ resource "kubernetes_deployment" "blog" {
         }
 
         container {
-          image = "nginx/nginx-prometheus-exporter:1.5.3"
+          image = "nginx/nginx-prometheus-exporter:1.5.4"
           name  = "nginx-exporter"
           args  = ["-nginx.scrape-uri", "http://127.0.0.1:8080/nginx_status"]
           port {
