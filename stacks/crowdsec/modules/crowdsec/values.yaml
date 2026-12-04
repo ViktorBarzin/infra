@@ -438,6 +438,13 @@ appsec:
     #  - ci.viktorbarzin.me /api/hook (Woodpecker): GitHub's push webhooks
     #    tripped CRS on go-live; Woodpecker verifies each hook's HMAC
     #    signature. Host and exact path both have to match (chained rule).
+    #  - /_t/r/session-replay/ (Rybbit session replay on the shared Ingest
+    #    path, every host): each chunk is a DOM snapshot full of HTML, so CRS
+    #    XSS rules (941130, 941370) 403 it. Over 3 days to 2026-12-04 that was
+    #    39 blocks on tasks and 17 on wrongmove, all from Viktor; on 2026-12-04
+    #    five in a minute made appsec-native ban his London /64 for 4h. Only
+    #    the CRS detection rules (911100-944999) are removed, so the anomaly
+    #    score stays 0 and the virtual-patching rules still run.
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
     # URL) is off everywhere. Over the 7 days to 2026-10-03 the only requests
@@ -455,6 +462,7 @@ appsec:
         - SecRule REQUEST_HEADERS:Host "@streq ci.viktorbarzin.me" "id:1000103,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@streq /api/hook" "t:none,ctl:ruleEngine=Off"
         - SecAction "id:1000104,phase:1,pass,nolog,t:none,ctl:ruleRemoveById=931100"
+        - SecRule REQUEST_FILENAME "@beginsWith /_t/r/session-replay/" "id:1000105,phase:1,pass,nolog,t:none,ctl:ruleRemoveById=911100-944999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
