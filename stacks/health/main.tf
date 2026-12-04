@@ -204,6 +204,17 @@ resource "kubernetes_deployment" "health" {
             }
           }
           env {
+            # Public: the website's own DSN, handed out by /api/auth/me.
+            name = "SENTRY_BROWSER_DSN"
+            value_from {
+              secret_key_ref {
+                name     = kubernetes_secret.health_telemetry.metadata[0].name
+                key      = "browser_dsn"
+                optional = true
+              }
+            }
+          }
+          env {
             # ADR-0008 (health repo): identity for the internal LAN test host.
             # Only reached when no X-authentik-email header is present — i.e. via
             # the auth="none" test ingress below. The public host's forward-auth
