@@ -286,16 +286,25 @@ resource "authentik_user" "tv" {
   })
 }
 
-resource "authentik_token" "tv_membership" {
-  identifier   = "svc-tv-membership"
-  user         = authentik_user.tv.id
-  intent       = "api"
-  retrieve_key = true
+# authentik_token is unreadable under Authentik 2026.11 with every provider
+# release so far (infra#249); modules/authentik/api_token manages it over
+# the REST API. The live token, and its key, carry over unchanged.
+module "tv_membership_token" {
+  source = "../../modules/authentik/api_token"
+
+  identifier = "svc-tv-membership"
+  user       = authentik_user.tv.id
+  intent     = "api"
   # Non-expiring, like svc-agent's: a token that lapses on a date nobody is
   # watching would quietly turn every check into "Authentik unreachable".
-  # Rotate by tainting this resource.
-  expiring    = false
-  description = "tv membership check. Rotate by tainting this resource."
+  description = "tv membership check. Rotate: see modules/authentik/api_token."
+}
+
+removed {
+  from = authentik_token.tv_membership
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "kubernetes_secret" "tv_members" {
@@ -305,7 +314,7 @@ resource "kubernetes_secret" "tv_members" {
   }
   data = {
     oidc_client_secret       = random_password.oidc_client_secret.result
-    authentik_api_token      = authentik_token.tv_membership.key
+    authentik_api_token      = module.tv_membership_token.key
     authentik_approver_token = module.tv_users.approver_token
   }
 }

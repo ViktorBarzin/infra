@@ -467,8 +467,9 @@ What holds it:
 
 - Each owner's Apps get at most 20 codes a day (Cloud's own limit).
 
-Rotate the token: taint `authentik_token.cloud_inviter` and apply the
-authentik stack (`homelab tf apply authentik`, from the main checkout). The
+Rotate the token: delete the `cloud-inviter` token in Authentik
+(`DELETE /api/v3/core/tokens/cloud-inviter/`), then apply the authentik stack
+with `-replace='module.cloud_inviter_token.terraform_data.token'` (`homelab tf apply authentik`, from the main checkout). The
 apply writes the new key to `secret/cloud/inviter`; ESO refreshes
 `cloud-console-inviter` within its 1 h interval (annotate it with
 `force-sync=$(date +%s)` to do it now) and Reloader restarts the console. The
@@ -1352,8 +1353,10 @@ takes the release of the dump time.
 
   ```sh
   cd ~/code/infra/stacks/cloud
-  ../../scripts/tg apply -replace='module.console.authentik_token.membership_reader'
-  # approver: -replace='module.console.module.signup.authentik_token.approver[0]'
+  # delete the live token first (DELETE /api/v3/core/tokens/svc-cloud-reader/,
+  # or svc-cloud-approver/), then mint a new one:
+  ../../scripts/tg apply -replace='module.console.module.membership_reader_token.terraform_data.token'
+  # approver: -replace='module.console.module.signup.module.approver_token[0].terraform_data.token'
   ```
 
   Reloader restarts the console with the new value.

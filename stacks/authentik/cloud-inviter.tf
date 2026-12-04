@@ -55,7 +55,8 @@
 # CI writes it through its policy grant (stacks/vault main.tf, policy ci), so
 # stacks/vault applies before this file's first CI apply.
 #
-# Rotate: taint authentik_token.cloud_inviter and apply; the ExternalSecret
+# Rotate: delete the cloud-inviter token in Authentik, taint
+# module.cloud_inviter_token.terraform_data.token and apply; the ExternalSecret
 # picks the new value up within its refresh interval and Reloader restarts the
 # console. Revoke every outstanding code: docs/runbooks/cloud.md, "Guest
 # invites".
@@ -151,23 +152,33 @@ resource "authentik_user" "cloud_inviter" {
   })
 }
 
-resource "authentik_token" "cloud_inviter" {
-  identifier   = local.cloud_inviter_username
-  user         = authentik_user.cloud_inviter.id
-  intent       = "api"
-  retrieve_key = true
+# authentik_token is unreadable under Authentik 2026.11 with every provider
+# release so far (infra#249); modules/authentik/api_token manages it over
+# the REST API. The live token, and its key, carry over unchanged.
+module "cloud_inviter_token" {
+  source = "../../modules/authentik/api_token"
+
+  identifier = local.cloud_inviter_username
+  user       = authentik_user.cloud_inviter.id
+  intent     = "api"
   # Non-expiring, like the sign-up approvers' tokens (modules/authentik/
   # app_signup): a token that lapses on a date nobody watches turns invites
-  # into silent failures. Rotate by tainting this resource.
-  expiring    = false
-  description = "Cloud's guest invite codes and onboarding. Rotate by tainting this resource."
+  # into silent failures.
+  description = "Cloud's guest invite codes and onboarding. Rotate: see modules/authentik/api_token."
+}
+
+removed {
+  from = authentik_token.cloud_inviter
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "vault_kv_secret_v2" "cloud_inviter" {
   mount = "secret"
   name  = "cloud/inviter"
   data_json = jsonencode({
-    token = authentik_token.cloud_inviter.key
+    token = module.cloud_inviter_token.key
   })
 }
 

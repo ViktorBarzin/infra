@@ -14,7 +14,7 @@ output "approver_username" {
 
 output "approver_token" {
   description = "Request mode: API token of the approver. Put it in a Secret in the app's namespace, as stacks/f1-stream/members.tf does. Null in open mode."
-  value       = one(authentik_token.approver[*].key)
+  value       = one(module.approver_token[*].key)
   sensitive   = true
 }
 
