@@ -94,6 +94,26 @@ locals {
   ]
 }
 
+# At tier-4-aux the kube-scheduler preempted the worker 7 times from
+# 2026-12-03 00:17 to 2026-12-04 10:22 UTC (bead wm-wx33), on 4 nodes.
+# Each time infra pipelines were starting their Woodpecker step pods
+# (tier-3-edge, 400000), 5 times for Renovate's hourly commit. A step
+# pod must run on the node of its local-path workspace. Each stop cost the work in flight,
+# as a deploy does: at 04:20 on 2026-12-04 the OnTheMarket buy sweep. At
+# 400000 a step pod cannot preempt the worker, because only a strictly
+# higher priority preempts. preemption_policy Never: the worker never
+# evicts another pod to get scheduled, as at tier-4-aux; it waits for
+# room. Same shape as the renovate class (stacks/renovate).
+resource "kubernetes_priority_class_v1" "wrongmove_worker" {
+  metadata {
+    name = "wrongmove-worker"
+  }
+  value             = 400000
+  preemption_policy = "Never"
+  global_default    = false
+  description       = "wrongmove-worker: tier-3-edge value, never preempts (stacks/real-estate-crawler, bead wm-wx33)."
+}
+
 resource "kubernetes_deployment" "wrongmove_worker" {
   # No CI deploys the worker before wm-web-deploy-pipeline, and the first
   # apply may run before the image is pullable; waiting would taint it.
@@ -128,6 +148,8 @@ resource "kubernetes_deployment" "wrongmove_worker" {
         labels = local.wrongmove_worker_labels
       }
       spec {
+        # Set here, so Kyverno's inject-priority-class-from-tier leaves it.
+        priority_class_name = kubernetes_priority_class_v1.wrongmove_worker.metadata[0].name
         image_pull_secrets {
           name = "ghcr-credentials"
         }
