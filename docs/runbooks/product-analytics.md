@@ -54,18 +54,27 @@ Vector reads its secrets from files (`/etc/vector/secrets`, the mounted `rybbit-
 
 1. Add a Write key: `vault kv patch secret/rybbit write_keys='{"tv":"...","<app>":"<openssl rand -hex 16>"}'`. Keep the existing keys in the JSON.
 2. Add `<app> = "<app host>"` to `local.analytics_apps` in `stacks/rybbit/event_pipeline.tf`, then land it. CI applies it and Reloader restarts Vector.
-3. Create a GlitchTip project and store its DSN. A Django shell in the pod works, and so does the dashboard:
+3. Create the two GlitchTip projects, `<app>` for the browser and `<app>-server` for the server, and store their DSNs. The commands print no keys, and a second run changes nothing:
 
    ```sh
-   kubectl -n glitchtip exec deploy/glitchtip -c glitchtip -- ./manage.py shell -c "
+   APP=<app> HOST=<app host>
+   read -r web_id web_key srv_id srv_key < <(kubectl -n glitchtip exec deploy/glitchtip -c glitchtip -- ./manage.py shell -c "
    from apps.organizations_ext.models import Organization
    from apps.projects.models import Project, ProjectKey
    org = Organization.objects.get(slug='viktor')
-   p, _ = Project.objects.get_or_create(organization=org, slug='<app>', defaults={'name': '<app>'})
-   k = ProjectKey.objects.filter(project=p).first() or ProjectKey.objects.create(project=p)
-   print(p.id, k.public_key.hex)"
-   vault kv patch secret/glitchtip dsn_<app>="https://<key>@<app host>/_t/x/<id>"
+   out = []
+   for slug in ('$APP', '$APP-server'):
+       p, _ = Project.objects.get_or_create(organization=org, slug=slug, defaults={'name': slug})
+       k = ProjectKey.objects.filter(project=p).first() or ProjectKey.objects.create(project=p)
+       out += [str(p.id), k.public_key.hex]
+   print(' '.join(out))" | tail -1)
+   vault kv patch -method=rw secret/glitchtip \
+     "dsn_$APP=https://$web_key@$HOST/_t/x/$web_id" \
+     "dsn_${APP}_server=http://$srv_key@glitchtip.glitchtip.svc.cluster.local/$srv_id"
+   unset web_key srv_key
    ```
+
+   A template app's AGENTS.md, "Turn on error reports", has the same steps and the module lines that hand both DSNs to the pod.
 
 4. Wire the app with the shared telemetry library (design, "Client libraries").
 5. Give the pod the key and DSN. Most stacks write a `<app>-telemetry` Secret in a `telemetry.tf` (`stacks/offline-reader`). An app on `modules/kubernetes/tanstack_app` passes it through the module's `secret_env`, with `TELEMETRY_HOST` and `TELEMETRY_ENVIRONMENT` in `extra_env` and the public DSN as `SENTRY_BROWSER_DSN` for the browser (`stacks/tasks/telemetry.tf`). A Python backend with its own web frontend takes the same `SENTRY_BROWSER_DSN` and hands it to the browser with the Write key: health, offline-reader and priority-pass in their `/api/me` answer, tv in the HTML shell (`stacks/tv/telemetry.tf`, a Secret read by the Edge only). The server keeps its own `dsn_<app>_server`.
