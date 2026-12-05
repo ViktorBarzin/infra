@@ -148,8 +148,9 @@ homelab netsec sql "SELECT name, count() AS n FROM netsec.london_dns WHERE kind 
 
 An address the DNS join leaves empty made lookups but no connection netifyd
 classified in the window; `{job="london-neigh"}` in Loki maps it to a MAC.
-Connections with MAC `00:00:00:00:00:00` and `iface` `wgclient1` come in from
-Sofia through the tunnel.
+Connections that come in from Sofia through the tunnel (MAC
+`00:00:00:00:00:00`, `iface` `wgclient1`) are dropped on the router since
+2026-12-05; rows before that date still hold them.
 
 No rows (`NetsecLondonStale`):
 
