@@ -582,7 +582,8 @@ The Mac is addressed as `mbp-london.viktorbarzin.lan`. Since 2026-10-13 the
 name follows whatever address the Mac currently leases, as long as the MAC it
 presents carries the name `mbp-london` on the wifi app's manager page
 (`wifi.viktorbarzin.me/admin`; `docs/architecture/london-site.md`, "Device
-names"); no address is pinned. A Mac that joins another SSID presents a new
+names"), with the fixed address 192.168.8.199 so the name is published even
+when the Flint's lease file lacks the Mac's lease. A Mac that joins another SSID presents a new
 private MAC, and the name stays on the old one (seen 2026-12-05): move the name
 to the new MAC on the manager page. Until the name is fixed, point the rig
 somewhere else without touching code:

@@ -151,7 +151,8 @@ then publishes `<name>.viktorbarzin.lan` within 30 minutes (it runs every 30). A
 address takes effect when the device next renews its lease. Fixed addresses
 are for devices that something else reaches by address: the plugs (Home
 Assistant), the projector, dell-worker (its Kubernetes node address) and the
-iOS rig phone (`iphone-london`, 192.168.8.205). The app refuses a name or an
+iOS rig phone (`iphone-london`, 192.168.8.205) and the Mac the rig drives
+(`mbp-london`, 192.168.8.199). The app refuses a name or an
 address another device has, and an address another device leased in the last
 24 hours. The router's reservations count as leases there. The agent also leaves out an address
 that another host section reserves, because dnsmasq does not start with two
