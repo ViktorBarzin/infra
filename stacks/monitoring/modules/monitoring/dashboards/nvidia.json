@@ -117,7 +117,7 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "nvidia_tesla_t4_DCGM_FI_DEV_GPU_TEMP",
+                    "expr": "max by (gpu) (nvidia_tesla_t4_DCGM_FI_DEV_GPU_TEMP)",
                     "instant": false,
                     "interval": "",
                     "legendFormat": "GPU 0",
@@ -191,7 +191,7 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "nvidia_tesla_t4_DCGM_FI_DEV_GPU_TEMP",
+                    "expr": "max by (gpu) (nvidia_tesla_t4_DCGM_FI_DEV_GPU_TEMP)",
                     "interval": "",
                     "legendFormat": "",
                     "range": true,
@@ -295,7 +295,7 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "nvidia_tesla_t4_DCGM_FI_DEV_POWER_USAGE",
+                    "expr": "max by (gpu) (nvidia_tesla_t4_DCGM_FI_DEV_POWER_USAGE)",
                     "interval": "",
                     "legendFormat": "GPU {{gpu}}",
                     "range": true,
@@ -370,7 +370,7 @@
                     },
                     "editorMode": "code",
                     "exemplar": false,
-                    "expr": "sum(nvidia_tesla_t4_DCGM_FI_DEV_POWER_USAGE)",
+                    "expr": "sum(max by (gpu) (nvidia_tesla_t4_DCGM_FI_DEV_POWER_USAGE))",
                     "instant": true,
                     "interval": "",
                     "legendFormat": "",
@@ -477,7 +477,7 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "nvidia_tesla_t4_DCGM_FI_DEV_GPU_UTIL",
+                    "expr": "max by (gpu) (nvidia_tesla_t4_DCGM_FI_DEV_GPU_UTIL)",
                     "interval": "",
                     "legendFormat": "GPU {{gpu}}",
                     "range": true,
@@ -580,7 +580,7 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "nvidia_tesla_t4_DCGM_FI_DEV_FB_USED",
+                    "expr": "max by (gpu) (nvidia_tesla_t4_DCGM_FI_DEV_FB_USED)",
                     "interval": "",
                     "legendFormat": "GPU {{gpu}}",
                     "range": true,
@@ -684,7 +684,7 @@
                         "uid": "PBFA97CFB590B2093"
                     },
                     "editorMode": "code",
-                    "expr": "nvidia_tesla_t4_DCGM_FI_DEV_SM_CLOCK* 1000000",
+                    "expr": "max by (gpu) (nvidia_tesla_t4_DCGM_FI_DEV_SM_CLOCK) * 1000000",
                     "format": "time_series",
                     "interval": "",
                     "intervalFactor": 1,
