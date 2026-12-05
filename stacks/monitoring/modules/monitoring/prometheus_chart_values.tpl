@@ -4893,10 +4893,10 @@ serverFiles:
               summary: "Nightly backup chain step {{ $labels.step }} failed on its last run"
               description: "A step is a host unit (journalctl -u <step> on the PVE host) or a dump as <namespace>/<cronjob> (kubectl get jobs -n <namespace>, Jobs named <cronjob>-chain-<stamp>). The chain carries on after a failed step. Docs: docs/architecture/backup-dr.md."
           # T3 snapshots off the devvm (scripts/t3-state-pull.sh, a nightly-chain
-          # step since 2026-11-11). The devvm writes one per user at ~03:30
-          # UTC and the chain pulls it the next night, so the newest copy on sda
-          # is ~23 h old after a pull and ~47 h just before the next one. 72 h
-          # means at least one night's T3 threads exist only on the devvm.
+          # step since 2026-11-11). The devvm writes one per user on Sundays at
+          # ~03:30 UTC (weekly since 2026-12-05) and the chain pulls it that
+          # night, so the newest copy on sda is up to ~7.9 days old just before
+          # the next one. 9 days means a whole week's snapshot never reached sda.
           # ancamilea left the roster on 2026-08-17 and her last snapshot stays
           # on sda on purpose, so she is excluded by name. A user who leaves
           # T3 later is added here and in docs/architecture/backup-dr.md
@@ -4904,7 +4904,7 @@ serverFiles:
           # page resolve itself after 30 days.
           - alert: T3SnapshotOffVmStale
             expr: |
-              (time() - t3_state_pull_newest_snapshot_timestamp{job="t3-state-pull", user!="ancamilea"}) > 259200
+              (time() - t3_state_pull_newest_snapshot_timestamp{job="t3-state-pull", user!="ancamilea"}) > 777600
             for: 3h
             labels:
               severity: warning

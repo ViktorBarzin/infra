@@ -14,7 +14,8 @@ DEST="${T3_BACKUP_DEST:-/var/backups/t3-state}"
 # fill the devvm root fs. 6 is ample (rollback only ever needs the most recent
 # pre-bump backup). Bump per user via T3_BACKUP_KEEP if a DB is small.
 # 3 (was 6) since 2026-12-05: wizard's statev2.sqlite reached 6.1 GB and the six
-# copies took 13 GB of the 223 GB root fs. Three days of rollback is enough.
+# copies took 13 GB of the 223 GB root fs. The timer is weekly since the same
+# day, so 3 copies are three weeks of rollback.
 KEEP="${T3_BACKUP_KEEP:-3}"
 MAP="${T3_USER_MAP:-/etc/ttyd-user-map}"
 LOG() { logger -t t3-backup-state "$*"; echo "t3-backup-state: $*"; }
