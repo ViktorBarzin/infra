@@ -12,7 +12,11 @@ Run: python3 frame_sync_viktor_test.py
 import unittest
 from datetime import datetime, timezone
 
-from frame_sync_viktor import plan
+import http.client
+import io
+import urllib.error
+
+from frame_sync_viktor import call_with_retry, plan
 
 VIKTOR = "409ea64b-7163-4189-a211-ab55651f645b"
 ANCA = "fc207035-ae2a-4baa-9aa5-f0082846777e"
@@ -75,6 +79,46 @@ class Plan(unittest.TestCase):
         # shows them, so there is nothing to undo.
         self.assertEqual(run([], in_album={"gone"})[:2], (set(), set()))
 
+
+
+class RetryTest(unittest.TestCase):
+    """infra#257: an immich-api pod restart must not fail the run."""
+
+    def run_with(self, outcomes):
+        calls, slept = [], []
+
+        def fn():
+            calls.append(1)
+            o = outcomes[len(calls) - 1]
+            if isinstance(o, BaseException):
+                raise o
+            return o
+        return call_with_retry(fn, "POST /x", delays=(1, 2, 3),
+                               sleep=slept.append), calls, slept
+
+    def http_error(self, code):
+        return urllib.error.HTTPError("u", code, "m", {}, io.BytesIO(b"x"))
+
+    def test_dropped_then_refused_connection_is_retried(self):
+        res, calls, slept = self.run_with([
+            http.client.RemoteDisconnected("closed"),
+            urllib.error.URLError(ConnectionRefusedError(111, "refused")),
+            {"ok": True}])
+        self.assertEqual(res, {"ok": True})
+        self.assertEqual(slept, [1, 2])
+
+    def test_bad_gateway_is_retried(self):
+        res, _, _ = self.run_with([self.http_error(502), "done"])
+        self.assertEqual(res, "done")
+
+    def test_client_error_fails_at_once(self):
+        with self.assertRaises(SystemExit):
+            self.run_with([self.http_error(400), "never"])
+
+    def test_gives_up_after_the_last_delay(self):
+        err = ConnectionRefusedError(111, "refused")
+        with self.assertRaises(SystemExit):
+            self.run_with([err, err, err, err, "never"])
 
 if __name__ == "__main__":
     unittest.main()
