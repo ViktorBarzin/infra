@@ -51,6 +51,14 @@ Each stack's `telemetry.tf` writes `dsn_<app>_server` into the app's `SENTRY_DSN
 
 The account `error-bridge@viktorbarzin.me` is an Admin of the organization with no password. Its API token (scopes `project:read`, `event:read`, `event:write`, `org:read`) is in Vault `secret/error-bridge` and `secret/error-fixer` as `glitchtip_token`.
 
+## Cloud Apps: org cloud and the ingest proxy
+
+Cloud Apps report to a second organization, `cloud` (plan `docs/plans/2026-12-05-zero-setup-error-reports.md`). Cloud's reconciler creates two projects per App in it, in team `apps`, and deletes them when the App leaves the Project or the Project is purged. The error bridge scans only the slugs in its `projects.json`, so it never files Cloud App Errors.
+
+- `stacks/glitchtip/cloud_org.tf` makes the org, team `apps`, the user `cloud-reconciler@glitchtip.invalid` (Admin of org `cloud` only, no password) and its API token (`project:read`, `project:write`, `project:admin`, `team:read`), all get-or-create. The token goes to Vault `secret/cloud/system` `glitchtip_token`. GlitchTip checks a token against the user's organization role, so the token cannot reach org `viktor`. Every owner of org `viktor` is an owner of org `cloud` too; pick the org in the dashboard's switcher.
+- Cloud Apps' servers cannot reach GlitchTip itself. Their DSN names `glitchtip-ingest.glitchtip.svc.cluster.local` (`stacks/glitchtip/ingest.tf`): an nginx that passes only `/api/<id>/(envelope|store|minidump)/` and limits each pod to 20 requests a second with a burst of 200, like the public Ingest path. Everything else gets 404. Cloud's egress floor passes App, Worker and Cron pods to it on port 8080 (`stacks/cloud/access_rules.tf`).
+- Browsers of Cloud Apps use the App's own host, `/_t/x/`, as every other app does.
+
 ## Error bridge and fixes
 
 Once a day at 06:00 London the CronJob `error-bridge` (namespace `claude-agent`, code `app/error_bridge` in claude-agent-service) files Errors as Forgejo issues, as the account `error-bot`:

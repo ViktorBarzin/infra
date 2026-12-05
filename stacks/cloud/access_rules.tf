@@ -422,6 +422,15 @@ locals {
   # deploy_rules.tf gives the reconciler and the console these addresses.
   # Garage's own NetworkPolicy admits S3 from managed namespaces and all of
   # namespace cloud, and the admin API from the console and reconciler pods.
+  # GlitchTip's in-cluster ingest proxy for Cloud Apps' server errors
+  # (stacks/glitchtip ingest.tf). Pod port, as Calico matches it.
+  cloud_glitchtip_ingest = {
+    namespace = "glitchtip"
+    pod_label = { key = "app", value = "glitchtip-ingest" }
+    port      = 8080
+    url       = "http://glitchtip-ingest.glitchtip.svc.cluster.local"
+  }
+
   cloud_garage = {
     namespace  = "garage"
     pod_label  = { key = "app", value = "garage" }
@@ -1044,6 +1053,21 @@ locals {
             namespaceSelector = "projectcalico.org/name == '${local.cloud_garage.namespace}'"
             selector          = "${local.cloud_garage.pod_label.key} == '${local.cloud_garage.pod_label.value}'"
             ports             = [local.cloud_garage.s3_port]
+          }
+        },
+        # Error reports (plan 2026-12-05-zero-setup-error-reports): the
+        # glitchtip-ingest proxy, passed to the default tier, where Cloud's
+        # Project policy allows it for App, Worker and Cron pods. The proxy
+        # passes only GlitchTip's envelope, store and minidump paths and
+        # limits each pod (stacks/glitchtip ingest.tf); GlitchTip itself stays
+        # out of reach.
+        {
+          action   = "Pass"
+          protocol = "TCP"
+          destination = {
+            namespaceSelector = "projectcalico.org/name == '${local.cloud_glitchtip_ingest.namespace}'"
+            selector          = "${local.cloud_glitchtip_ingest.pod_label.key} == '${local.cloud_glitchtip_ingest.pod_label.value}'"
+            ports             = [local.cloud_glitchtip_ingest.port]
           }
         },
         # Pods in a managed namespace: the Project policy allows only its own

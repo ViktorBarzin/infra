@@ -189,6 +189,10 @@ locals {
     # never asks Vault, so without this it posts nothing and makes no check
     # builds (found 2026-11-17 after the token went into Vault).
     FORGEJO_STATUS_TOKEN = "forgejo_status_token"
+    # Error reports (plan 2026-12-05-zero-setup-error-reports): GlitchTip
+    # user cloud-reconciler's token for org cloud (stacks/glitchtip
+    # cloud_org.tf). Optional and a file for the same reason as the two above.
+    GLITCHTIP_TOKEN = "glitchtip_token"
   }
   cloud_reconciler_system_secret = "${local.cloud_reconciler}-system"
 
@@ -299,6 +303,14 @@ locals {
       { name = "GARAGE_S3_URL", value = local.cloud_garage.s3_url },
       { name = "BUCKET_TASK_IMAGE", value = local.cloud_bucket_task.image },
       { name = "BUCKET_TASK_UID", value = tostring(local.cloud_bucket_task.uid) },
+      # Error reports (plan 2026-12-05-zero-setup-error-reports): GlitchTip's
+      # API for the two projects per App, in org cloud and team apps
+      # (stacks/glitchtip cloud_org.tf), and the ingest proxy the Apps'
+      # server DSNs name. Browser DSNs use the App's own host, /_t/x/.
+      { name = "GLITCHTIP_API_URL", value = "http://glitchtip.glitchtip.svc.cluster.local" },
+      { name = "GLITCHTIP_ORG", value = "cloud" },
+      { name = "GLITCHTIP_TEAM", value = "apps" },
+      { name = "GLITCHTIP_INGEST_URL", value = local.cloud_glitchtip_ingest.url },
       # B09: OpenTofu state encryption. The passphrase is read from Vault
       # secret/cloud/state-key by the reconciler itself, never as a file.
       # false since 2026-11-17: every Project state was rewritten encrypted

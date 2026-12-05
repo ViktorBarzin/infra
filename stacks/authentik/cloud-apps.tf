@@ -269,6 +269,10 @@ locals {
     "build_log_key",
     # Notifications (cloud B04): the SMTP password of cloud@viktorbarzin.me.
     "smtp_password",
+    # Error reports (plan 2026-12-05-zero-setup-error-reports): the API token
+    # of GlitchTip user cloud-reconciler, written by stacks/glitchtip
+    # cloud_org.tf. It reaches org cloud only.
+    "glitchtip_token",
   ]
   cloud_system_live = length(data.vault_kv_secret_v2.cloud_system_live) > 0 ? data.vault_kv_secret_v2.cloud_system_live[0].data : {}
 }
