@@ -112,14 +112,17 @@ left_out:
 - question: Jobs left unchanged
   options:
     - {name: "camera-cap, fixer-tick, immich-search-probe, net-worth-to-ha, wealthfolio daily-sync, lapi-reconcile", chosen: true}
+    - {name: Slow them too, note: delays fixes, search and Apple Watch updates}
   why: each does real work or is a privacy safety net.
 - question: Stale suspended CronJobs
   options:
     - {name: "Delete beads-dispatcher, beads-reaper, openclaw task-processor and memory-sync, tts chatterbox x4, webterminal-probe, aiostreams-stream-probe, servarr mam-*", chosen: true}
+    - {name: Keep them suspended, note: dead code in Terraform}
   why: suspended since August.
 - question: Woodpecker pipelines for the GitHub mirror
   options:
     - {name: Add a repo filter, chosen: true}
+    - {name: Leave the forge guard alone, note: 76 idle pods a day}
   why: 76 pods a day that do nothing.
 - question: realestate-crawler agent test runs
   options:
@@ -129,6 +132,7 @@ left_out:
 - question: T3 backup and devvm-cleanup
   options:
     - {name: One compressed pass, read IOPS cap, no du runs, weekly cache trim, chosen: true}
+    - {name: Leave both jobs, note: two reads of 6.5 GB at full speed}
   why: the same 6.5 GB file is read twice each night.
 - question: Nightly backups, which send 10-56 GB a night to the Synology
   options:
@@ -143,6 +147,7 @@ left_out:
 - question: anisette, failing jobs
   options:
     - {name: "anisette in its own T3 thread; acs-archive, chrome-service-backup, frame-sync-viktor as broken issues", chosen: true}
+    - {name: Fix them in this pass, note: outside CPU and IO waste}
   why: they are faults, not waste.
 ```
 

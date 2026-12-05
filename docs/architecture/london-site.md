@@ -530,8 +530,11 @@ time, so falling asleep after midnight counts for the evening before.
 - **Kitchen camera**: a VStarcam C7835WIP, `kitchen-camera-london`
   (192.168.8.208, fixed in the wifi app). Frigate in Sofia pulls RTSP
   `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (1280x720) over the
-  tunnel. It detects people at 5 fps and records nothing: record, snapshots
-  and review items are off. Face recognition is on globally and off on every
+  tunnel. It detects people at 5 fps and records no video: record and review
+  items are off. Snapshots are on and kept 7 days, because Frigate deletes
+  every 5 minutes each event that has neither a clip nor a snapshot. With
+  both off, the kitchen poll found no event on 2026-12-05 while faces
+  matched `Viktor` at 0.94 to 0.98. Face recognition is on globally and off on every
   Sofia camera. Face `Viktor` started from 11 Immich crops. The camera's admin
   password is in Vault `secret/viktor` (`london_kitchen_camera_password`) and
   in Viktor's Vaultwarden (`kitchen-camera-london.viktorbarzin.lan`), and
