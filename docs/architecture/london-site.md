@@ -543,6 +543,10 @@ time, so falling asleep after midnight counts for the evening before.
   `none` when there is none and `error` when Frigate does not answer. It calls
   `https://10.0.20.203` with `Host: frigate-lan.viktorbarzin.lan`: by name, HA
   resolved the public AAAA record, left over IPv6, and Frigate answered 403.
+- **Alert**: automation `day_timeline_broken` creates an HA notification (not
+  a phone push) when `sensor.day_timeline` or the Frigate poll reads `error`
+  for 30 minutes, or when `sensor.day_kitchen_camera_fps` (Frigate
+  `/api/stats`, every 5 minutes) stays below 1 fps for 30 minutes.
 - **Fallback**: if fewer than 8 of 10 morning visits are recognised in the
   first week, the step becomes "a person in the kitchen after Wake while the
   other people at home are away or asleep".
