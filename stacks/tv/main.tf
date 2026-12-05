@@ -867,6 +867,18 @@ resource "kubernetes_deployment_v1" "tv_edge" {
             name  = "EDGE_PEERS_DNS"
             value = "${kubernetes_service_v1.tv_edge_peers.metadata[0].name}.${kubernetes_namespace.tv.metadata[0].name}.svc.cluster.local"
           }
+          # The website's own GlitchTip DSN (telemetry.tf), public: the Edge
+          # serves the HTML shell, which hands it to the browser.
+          env {
+            name = "SENTRY_BROWSER_DSN"
+            value_from {
+              secret_key_ref {
+                name     = kubernetes_secret.tv_browser_telemetry.metadata[0].name
+                key      = "dsn"
+                optional = true
+              }
+            }
+          }
           volume_mount {
             name       = "viewing-db"
             mount_path = "/secrets/viewing-db"
