@@ -79,10 +79,20 @@ RUN_STATUSES = ("requested", "queued", "pending", "in_progress")
 
 
 def fetch_runs_jobs(repo, token):
-    out = {}
+    """{run_id: [jobs]} for each run that has not completed.
+
+    The status filters can go stale: during GitHub's Actions outage of
+    2026-12-02 wrongmove's Build web run sat pending, absent from every
+    status filter while the unfiltered list showed it, and two passes found
+    no job. So the newest runs of the unfiltered list count too."""
+    runs = []
     for status in RUN_STATUSES:
-        runs = api("GET", f"{repo_path(repo)}/actions/runs?status={status}&per_page=20", token)
-        for run in runs["workflow_runs"]:
+        runs += api("GET", f"{repo_path(repo)}/actions/runs?status={status}&per_page=20", token)["workflow_runs"]
+    newest = api("GET", f"{repo_path(repo)}/actions/runs?per_page=20", token)["workflow_runs"]
+    runs += [run for run in newest if run.get("status") != "completed"]
+    out = {}
+    for run in runs:
+        if run["id"] not in out:
             out[run["id"]] = api("GET", f"{repo_path(repo)}/actions/runs/{run['id']}/jobs", token)["jobs"]
     return out
 

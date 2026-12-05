@@ -87,6 +87,53 @@ class RunStatus(unittest.TestCase):
         self.assertEqual(self.jobs_seen("queued"), [80])
 
 
+class StaleStatusFilter(unittest.TestCase):
+    """During GitHub's Actions outage of 2026-12-02, wrongmove's Build web
+    run 46941433631 sat pending with its job queued for the homelab runner.
+    The unfiltered runs list showed it, but every status filter still
+    answered as it had 1.5 hours before, so two gha-runner pipelines saw no
+    job and exited, and the build waited until one was started by hand."""
+
+    PENDING = {"id": 46941433631, "name": "Build web", "status": "pending"}
+    DONE = {"id": 46941000001, "name": "Build web", "status": "completed"}
+    STALE = {"id": 46939000002, "name": "Build OpenRent image", "status": "in_progress"}
+
+    def fetch(self, filtered):
+        calls = []
+
+        def fake(method, path, token, body=None):
+            calls.append(path)
+            if "/actions/runs?" in path:
+                if "status=" not in path:
+                    return {"total_count": 3, "workflow_runs": [self.PENDING, self.DONE, self.STALE]}
+                status = path.split("status=")[1].split("&")[0]
+                return {"total_count": 1, "workflow_runs": filtered.get(status, [])}
+            run_id = int(path.split("/runs/")[1].split("/")[0])
+            if run_id == self.PENDING["id"]:
+                return {"jobs": [{"id": 1, "status": "queued", "labels": ["homelab"]}]}
+            if run_id == self.STALE["id"]:
+                return {"jobs": [{"id": 2, "status": "completed", "labels": ["homelab"]}]}
+            raise AssertionError(f"unexpected {method} {path}")
+
+        with mock.patch.object(gha_runner, "api", fake):
+            runs_jobs = gha_runner.fetch_runs_jobs("immovika/realestate-crawler", "t")
+        return runs_jobs, calls
+
+    def test_a_run_missing_from_every_status_filter_still_gives_its_queued_job(self):
+        runs_jobs, _ = self.fetch(filtered={"in_progress": [self.STALE]})
+        self.assertEqual([j["id"] for j in gha_runner.waiting_jobs(runs_jobs)], [1])
+
+    def test_a_completed_run_in_the_unfiltered_list_is_not_read(self):
+        runs_jobs, calls = self.fetch(filtered={})
+        self.assertNotIn(self.DONE["id"], runs_jobs)
+        self.assertFalse(any(f"/runs/{self.DONE['id']}/" in c for c in calls), calls)
+
+    def test_a_run_in_both_lists_has_its_jobs_read_once(self):
+        _, calls = self.fetch(filtered={"pending": [self.PENDING], "in_progress": [self.STALE]})
+        self.assertEqual(sum(c.endswith(f"/runs/{self.PENDING['id']}/jobs") for c in calls), 1)
+        self.assertEqual(sum(c.endswith(f"/runs/{self.STALE['id']}/jobs") for c in calls), 1)
+
+
 class Clock:
     """A fake time.time and time.sleep, for main()'s timing."""
 
