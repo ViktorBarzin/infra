@@ -118,7 +118,7 @@ def env(tmp_path: Path) -> Env:
         '[ -n "$CURL_REPLY" ] && cat "$CURL_REPLY"\n'
         'printf "\\n%s" "${CURL_CODE:-200}"\n',
     )
-    for tool in ("sha256sum", "sort", "awk", "cat", "mv", "mkdir", "rm", "cut", "date", "tr", "grep", "sed", "printf", "cmp", "sleep", "head", "tail"):
+    for tool in ("sha256sum", "sort", "awk", "cat", "cp", "mv", "mkdir", "rm", "cut", "date", "tr", "grep", "sed", "printf", "cmp", "sleep", "head", "tail"):
         target = bin_dir / tool
         if not target.exists():
             target.symlink_to(BUSYBOX)
@@ -418,10 +418,30 @@ def test_media_reaches_only_traefik_https(env: Env) -> None:
     r = rules(env)
     assert "-A london_roles -m set --match-set lr_media src -d 10.0.20.203 -p tcp --dport 443 -j RETURN" in r
     assert not any("lr_media" in x and "10.0.20.203" not in x for x in r)
-    assert "create lr_media hash:mac -exist" in env.calls("ipset")
+    assert "create lr_media hash:mac" in env.calls("ipset")
 
 
 def test_a_media_line_is_accepted(env: Env) -> None:
     reply(env, "version 7\nleases ok\naa:aa:aa:aa:aa:03 media projector-london 192.168.8.100\n")
     env.run("once")
     assert "add lr_media_new aa:aa:aa:aa:aa:03 -exist" in env.calls("ipset")
+
+
+def test_a_new_set_starts_from_the_saved_list(env: Env) -> None:
+    # After a boot the sets do not exist yet, and the agent may not run at all
+    # (a firmware upgrade dropped its boot link, infra#253). The firewall
+    # include then loads the last known roles instead of rejecting everyone.
+    env.list_file.write_text("version 9\nc4:e9:84:10:52:c8 infra-ha\naa:aa:aa:aa:aa:01 admin\n")
+    env.run("firewall")
+    calls = env.calls("ipset")
+    assert "add lr_infra_ha c4:e9:84:10:52:c8 -exist" in calls
+    assert "add lr_admin aa:aa:aa:aa:aa:01 -exist" in calls
+
+
+def test_a_reload_leaves_existing_sets_to_the_agent(env: Env) -> None:
+    # ipset create without -exist fails on a set that exists: the agent owns
+    # it, and the saved list may already be older than what it holds.
+    _stub(env.root / "bin", "ipset", f'echo "ipset $*" >> "{env.log}"\n[ "$1" = create ] && [ "$4" != -exist ] && exit 1\nexit 0\n')
+    env.list_file.write_text("version 9\nc4:e9:84:10:52:c8 infra-ha\n")
+    env.run("firewall")
+    assert not any(c.startswith("add lr_infra_ha") for c in env.calls("ipset"))

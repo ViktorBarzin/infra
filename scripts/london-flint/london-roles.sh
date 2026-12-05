@@ -240,7 +240,18 @@ poll_once() {
 # The wifi app's role map describes these rules in plain words (ROLE_ACCESS
 # in src/lib/roles.ts of Forgejo viktor/wifi); change both together.
 firewall() {
-	for role in $ROLES; do ipset create "$(set_name "$role")" hash:mac -exist; done
+	# A set that does not exist yet is new since boot: start it from the saved
+	# list, so the roles hold even before (or without) the agent's first sync
+	# instead of rejecting every device (infra#253). A set that exists is the
+	# agent's, and a reload leaves it alone.
+	for role in $ROLES; do
+		s=$(set_name "$role")
+		ipset create "$s" hash:mac 2>/dev/null || continue
+		[ -f "$LR_LIST" ] || continue
+		awk -v r="$role" 'NR > 1 && $2 == r { print $1 }' "$LR_LIST" | while read -r mac; do
+			ipset add "$s" "$mac" -exist
+		done
+	done
 	ipset create lr_changed hash:mac timeout 3600 -exist
 	iptables -N london_roles 2>/dev/null
 	iptables -F london_roles

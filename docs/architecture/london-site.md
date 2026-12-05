@@ -26,7 +26,7 @@ most likely shared with other Hyperoptic customers, so it is not ours to
 allowlist. IPv6 is native: Hyperoptic delegates 2a01:4b00:ab23:1200::/56 and the
 LAN gets real addresses from it.
 
-Firmware is GL 4.11.0 since 2026-10-02 (was 4.9.1).
+Firmware is GL 4.11.3 since 2026-12-05 (a one-click upgrade; 4.11.0 from 2026-10-02, 4.9.1 before).
 
 ## Access
 
@@ -148,10 +148,11 @@ devices away from laptops on one SSID.
 | `/usr/bin/london-roles` | the agent (`scripts/london-flint/london-roles.sh`, tests in `london_roles_test.py`) |
 | `/etc/init.d/london-roles` | procd service running `london-roles run` |
 | `/etc/hotplug.d/dhcp/90-london-roles` | sends the lease table when a lease changes |
-| `/etc/firewall.london-roles` | firewall include that rebuilds the chain on every reload |
+| `/etc/firewall.london-roles` | firewall include that rebuilds the chain on every reload; a role set it creates (first run after boot) starts from `/etc/london-roles.list`, and it enables and starts the agent if it is not running |
 | `/etc/london-roles.conf` | `LR_URL`, `LR_MODE` |
 | `/etc/london-roles.token` | bearer token, from Vault `secret/wifi` `router_token` |
 | `/etc/london-roles.list` | last role list, loaded at boot before the first poll |
+| `/etc/rc.d/S99london-roles` | boot link of the service; listed in `sysupgrade.conf` too, because sysupgrade keeps the init script but not its link |
 
 The device table the agent sends holds the DHCP leases, then neighbour
 entries for MACs without a lease (ha-london has a fixed address), then
@@ -381,6 +382,14 @@ UI settings (log ring, SSH login methods, tunnel masquerade, DNS) and prints a
 upgrade, also check that the tunnel came up (`ifstatus wgclient1` shows
 `"up": true`): on 2026-10-02 a network restart left it `pending` with no
 address until `ifup wgclient1`.
+
+An upgrade also drops the `/etc/rc.d` links of services whose files it keeps.
+On 2026-12-05 (4.11.3, infra#253) that left `london-roles` off after the
+reboot: the firewall include built the chain with empty role sets, and in
+enforce mode every London device was cut off from Sofia for 13 minutes, until
+the agent was started by hand. Since then the include fills new sets from the
+saved list and starts the agent itself, and `provision.sh` keeps the
+`london-roles` and `london-netify` links in `sysupgrade.conf`.
 
 ## Rebuilding the probe package
 

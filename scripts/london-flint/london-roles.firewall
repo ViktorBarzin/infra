@@ -2,4 +2,16 @@
 # /etc/firewall.london-roles: firewall include that rebuilds the london_roles
 # chain after every firewall reload (scripts/london-flint/london-roles.sh).
 [ -x /usr/bin/london-roles ] && /usr/bin/london-roles firewall
+# A GL firmware upgrade keeps /etc/init.d/london-roles (it is in
+# /etc/sysupgrade.conf) but drops its /etc/rc.d link, so after the upgrade's
+# reboot the agent stays off and roles never sync (infra#253). This include is
+# a uci setting and runs on every boot and reload, so it turns the agent back
+# on. In the background, so the firewall never waits for procd.
+if [ -x /etc/init.d/london-roles ] && ! pgrep -f '/usr/bin/london-roles run' >/dev/null; then
+	(
+		/etc/init.d/london-roles enabled || /etc/init.d/london-roles enable
+		/etc/init.d/london-roles start
+		logger -t london-roles "agent was not running: started it from the firewall include"
+	) >/dev/null 2>&1 </dev/null &
+fi
 exit 0

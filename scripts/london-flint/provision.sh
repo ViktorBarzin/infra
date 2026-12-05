@@ -265,6 +265,9 @@ if [ "$(uci -q get firewall.london_roles.path)" != /etc/firewall.london-roles ];
 fi
 /usr/bin/london-roles firewall
 /etc/init.d/london-roles enable
+# sysupgrade keeps the init script but not its boot link, so a firmware upgrade
+# left the agent off (infra#253); keep the link too.
+grep -qxF /etc/rc.d/S99london-roles /etc/sysupgrade.conf || echo /etc/rc.d/S99london-roles >>/etc/sysupgrade.conf
 if [ "$changed" = 1 ] || ! pgrep -f '/usr/bin/london-roles run' >/dev/null; then
 	/etc/init.d/london-roles restart
 	echo "london-roles: service (re)started, mode $mode"
@@ -408,6 +411,7 @@ else
 fi
 
 /etc/init.d/london-netify enable
+grep -qxF /etc/rc.d/S99london-netify /etc/sysupgrade.conf || echo /etc/rc.d/S99london-netify >>/etc/sysupgrade.conf
 running=$(pgrep -f '/usr/bin/london-netify run' | wc -l)
 if [ "$changed" = 1 ] || [ "$running" -lt 3 ]; then
 	/etc/init.d/london-netify restart
