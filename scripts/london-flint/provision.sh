@@ -4,6 +4,8 @@
 # A GL firmware upgrade keeps UCI settings but drops every package installed
 # with opkg. The 4.9.1 -> 4.11.0 upgrade on 2026-10-02 removed the node
 # exporter and london-drop-probe this way, so run this after every upgrade.
+# An upgrade also drops the boot links of london-roles and london-netify; until
+# this runs, every London device is a guest (4.11.3, 2026-12-05).
 # It is idempotent: packages already present at the wanted version are left
 # alone, so a second run changes nothing.
 #
