@@ -156,21 +156,42 @@ echo "firewall: WAN brute-force bans loaded"
 # DNS: log every lookup (--log-queries=extra puts a serial and the client on
 # each line; the lines leave over the TCP syslog to Loki and nothing goes to
 # flash), and raise the concurrent-query limit from 150, which was being hit.
-# AdGuard is also asked over IPv6: over IPv4 the flat shares a CGNAT address,
-# and AdGuard stopped answering it for up to 283 s at a time while IPv6 kept
-# answering. "All servers" is on, so the first answer wins.
 changed=0
 [ "$(uci -q get dhcp.@dnsmasq[0].logqueries)" = 1 ] || { uci set dhcp.@dnsmasq[0].logqueries='1'; changed=1; }
 [ "$(uci -q get dhcp.@dnsmasq[0].dnsforwardmax)" = 1000 ] || { uci set dhcp.@dnsmasq[0].dnsforwardmax='1000'; changed=1; }
-for s in 2a10:50c0::ad1:ff 2a10:50c0::ad2:ff; do
-	uci -q get dhcp.@dnsmasq[0].server | tr ' ' '\n' | grep -qxF "$s" || { uci add_list dhcp.@dnsmasq[0].server="$s"; changed=1; }
-done
 if [ "$changed" = 1 ]; then
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart
-	echo "dnsmasq: query log on, forward-max 1000, AdGuard IPv6 upstreams"
+	echo "dnsmasq: query log on, forward-max 1000"
 else
 	echo "dnsmasq settings present"
+fi
+
+# DNS upstream: AdGuard public DNS over TLS (since 2026-12-05), so the ISP
+# cannot read the flat's lookups; AdGuard's default list still blocks ads.
+# These are GL's own settings (GL -> Network -> DNS -> Manual DNS: Encrypted
+# DNS, DNS over TLS, "Apply Manual DNS to Router Itself" on). GL runs dnsproxy
+# on port 5453 and points dnsmasq at it alone. GL re-applies them on every
+# boot (/etc/init.d/gl_dns) and every save of that page, and each time it
+# replaces dnsmasq's server list, so nothing else may live in that list.
+gl_dns=0
+[ "$(uci -q get gl-dns-v2.@dns[0].mode)" = secure ] || { uci set gl-dns-v2.@dns[0].mode='secure'; gl_dns=1; }
+for o in manual_type=secure provider=manual proto=dot proto_manual=dot manual_enable=1 manual_local_dns=1 override_vpn=1; do
+	[ "$(uci -q get "gl-dns-v2.@dns[0].${o%%=*}")" = "${o#*=}" ] || { uci set "gl-dns-v2.@dns[0].$o"; gl_dns=1; }
+done
+if [ "$(uci -q get gl-dns-v2.@dns[0].secure_manual_list)" != tls://dns.adguard-dns.com ]; then
+	uci -q delete gl-dns-v2.@dns[0].secure_manual_list || true
+	uci add_list gl-dns-v2.@dns[0].secure_manual_list='tls://dns.adguard-dns.com'
+	gl_dns=1
+fi
+if [ "$gl_dns" = 1 ]; then
+	uci commit gl-dns-v2
+	# The same call GL's boot script makes: read the settings, apply them.
+	config=$(ubus call gl-session call '{"module":"dns","func":"get_config"}' | jsonfilter -e '@.result')
+	ubus call gl-session call "{\"module\":\"dns\",\"func\":\"set_config\",\"params\":$config}" >/dev/null
+	echo "dns: AdGuard over TLS applied"
+else
+	echo "dns: AdGuard over TLS present"
 fi
 
 # London traffic to Sofia keeps its own source address: no masquerade on the
@@ -265,18 +286,31 @@ fi
 # from its own leases, and those keep working when the tunnel is down.
 # dnsmasq's TCP fallback is dropped by GL's tcp_dns_leak_drop rule, so an
 # answer over 1232 bytes fails; plain A lookups are far below that.
-for s in /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201; do
-	uci -q get dhcp.@dnsmasq[0].server | tr ' ' '\n' | grep -qxF "$s" || { uci add_list dhcp.@dnsmasq[0].server="$s"; dhcp_changed=1; echo "dnsmasq: server $s"; }
-done
+# The entries live in a servers file, not dnsmasq's server list, because GL
+# replaces that list on every boot and every save of its DNS page.
+servers=/etc/dnsmasq.servers
+printf 'server=%s\n' /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201 >/tmp/dnsmasq.servers.new
+if ! cmp -s /tmp/dnsmasq.servers.new "$servers"; then
+	mv /tmp/dnsmasq.servers.new "$servers"
+	dhcp_changed=1
+	echo "dnsmasq: wrote $servers"
+else
+	rm -f /tmp/dnsmasq.servers.new
+fi
+grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.conf
+[ "$(uci -q get dhcp.@dnsmasq[0].serversfile)" = "$servers" ] || { uci set dhcp.@dnsmasq[0].serversfile="$servers"; dhcp_changed=1; }
 if [ "$dhcp_changed" = 1 ]; then
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart
 else
 	echo "dhcp: Technitium forwarding present"
 fi
-# Canary: a name only Technitium knows. The GL DNS page and the Tailscale
-# toggle both rewrite dnsmasq settings, so a run that finds this failing after
-# changing nothing means something else undid the forwarding.
+# Every other name goes through dnsproxy over TLS only: a plain upstream left
+# in the server list would get a copy of every lookup ("All servers" is on).
+[ "$(uci -q get dhcp.@dnsmasq[0].server)" = '127.0.0.1#5453' ] || { echo "dnsmasq: server list is '$(uci -q get dhcp.@dnsmasq[0].server)', want only 127.0.0.1#5453 (GL encrypted DNS)" >&2; exit 1; }
+# Canary: a name only Technitium knows. The Tailscale toggle rewrites dnsmasq
+# settings, so a run that finds this failing after changing nothing means
+# something else undid the forwarding.
 # It runs on the router, whose own lookups carry no GL mark, so it cannot see
 # a routing fault that only hits client lookups (the 9950 rule above). Check
 # one from a London client after changing routing.
@@ -287,6 +321,14 @@ until [ "$(dig +short +time=2 +tries=1 @127.0.0.1 openwrt-london.viktorbarzin.la
 	sleep 1
 done
 echo "dnsmasq: viktorbarzin.lan resolves via Technitium"
+# Canary: AdGuard answers through the TLS path and still blocks ads.
+i=0
+until [ "$(dig +short +time=3 +tries=1 @127.0.0.1 doubleclick.net)" = 0.0.0.0 ]; do
+	i=$((i + 1))
+	[ "$i" -lt 10 ] || { echo "dns: doubleclick.net is not blocked; is dnsproxy reaching dns.adguard-dns.com?" >&2; exit 1; }
+	sleep 1
+done
+echo "dns: AdGuard over TLS answers and blocks ads"
 
 # System log: an 8 MB ring in RAM (was 512 KB, which the DNS query log filled
 # in 3 to 14 minutes). The drop probe backfills tunnel outages from this ring,
