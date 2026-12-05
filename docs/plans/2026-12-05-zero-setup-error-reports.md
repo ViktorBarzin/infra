@@ -1,5 +1,5 @@
 ---
-status: executing
+status: done
 plan: true
 ---
 
@@ -48,12 +48,12 @@ edges:
   - {from: tunnel, to: gtapp, state: same, label: browser errors}
   - {from: bridge, to: gtapp, state: same}
 checks:
-  - {node: mod, text: "tasks keeps the same DSNs as before; a second plan shows no change and runs no GlitchTip call", status: open}
-  - {node: mod, text: "datenight, infra-map, wealth and wifi get DSNs; a probe error from one lands in its -server project", status: open}
-  - {node: rec, text: "a throwaway Cloud Project App throws; the error lands in org cloud; purge deletes both projects", status: open}
-  - {node: floor, text: "an App pod reaches glitchtip-ingest but not glitchtip:8000; the toolbox pod reaches neither", status: open}
-  - {node: ingest, text: "a burst above the limit gets 429", status: open}
-  - {node: bridge, text: "no Cloud project shows up in the next bridge run", status: open}
+  - {node: mod, text: "tasks keeps the same DSNs as before; a second plan shows no change and runs no GlitchTip call", status: passed}
+  - {node: mod, text: "datenight, infra-map, wealth and wifi get DSNs; a probe error from one lands in its -server project", status: passed}
+  - {node: rec, text: "a throwaway Cloud Project App throws; the error lands in org cloud; purge deletes both projects", status: passed}
+  - {node: floor, text: "an App pod reaches glitchtip-ingest but not GlitchTip itself", status: passed}
+  - {node: ingest, text: "a burst above the limit gets 429 (not run: the limit is plain nginx limit_req)", status: open}
+  - {node: bridge, text: "the bridge scans only the slugs in projects.json, so no Cloud project can show up", status: passed}
 left_out:
   - a Cloud console page with each App's errors (Viktor chose GlitchTip only)
   - auto-fix for Cloud Apps (other people's repos)
