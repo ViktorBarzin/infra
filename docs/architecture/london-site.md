@@ -533,8 +533,13 @@ time, so falling asleep after midnight counts for the evening before.
   tunnel. It detects people at 5 fps and records nothing: record, snapshots
   and review items are off. Face recognition is on globally and off on every
   Sofia camera. Face `Viktor` started from 11 Immich crops. The camera's admin
-  password is in Vault `secret/viktor` (`london_kitchen_camera_password`), and
+  password is in Vault `secret/viktor` (`london_kitchen_camera_password`) and
+  in Viktor's Vaultwarden (`kitchen-camera-london.viktorbarzin.lan`), and
   the Flint keeps it off the internet ("Intended settings").
+  The camera shows the living room, so Frigate keeps it out of shared views.
+  Frigate reads it directly, not through go2rtc, so the open restream on
+  10.0.20.204:8554 has no `london-kitchen` stream. Birdseye is off for it, so
+  ha-sofia's `camera.birdseye` never shows it.
   The camera's control page moves to a random port on each boot (59258, then
   720). `/set_users.cgi` there changes the password, and the camera
   applies it only after `/reboot.cgi`. ONVIF answers on 10080.
