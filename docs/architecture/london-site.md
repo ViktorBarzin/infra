@@ -531,8 +531,12 @@ time, so falling asleep after midnight counts for the evening before.
 - **Kitchen camera**: a VStarcam C7835WIP, `kitchen-camera-london`
   (192.168.8.208, fixed in the wifi app). Frigate in Sofia pulls RTSP
   `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (1280x720) over the
-  tunnel. It detects people at 5 fps and records no video: record and review
-  detections are off, and review alerts are on for "Kitchen people". Snapshots are on and kept 7 days, because Frigate deletes
+  tunnel. It detects people at 5 fps and keeps no video. Recording is on only
+  because Frigate creates alerts only for cameras that record: every
+  retention is 0 days, so alert video and previews sit on `/media` (NFS
+  `/srv/nfs/frigate/media`, never backed up) while the alert is open and
+  until the next cleanup pass (`record.expire_interval: 10`, global, minutes)
+  after it ends. Review detections are off. Snapshots are on and kept 7 days, because Frigate deletes
   every 5 minutes each event that has neither a clip nor a snapshot. With
   both off, the kitchen poll found no event on 2026-12-05 while faces
   matched `Viktor` at 0.94 to 0.98. Face recognition is on globally and off on every
@@ -586,6 +590,10 @@ person comes into the kitchen. Package `/homeassistant/packages/kitchen_people.y
 | another name from the face library | "<name> is in the kitchen." |
 | none 45 s after the alert started, or when it ended | "I saw another person in the kitchen." |
 
+- **Alerts need recording.** Frigate 0.18 skips review items for a camera
+  with `record.enabled: false` (`review/maintainer.py`), so the first real
+  visit on 2026-12-05 opened no alert and sent no push. The kitchen camera
+  now records with 0-day retention ("Kitchen camera" above).
 - **One alert is one visit.** Frigate's review alert stays open while a person
   is active and closes 40 s (`review.alerts.cutoff_time`, default) after the
   last one leaves. A person who sits still stops being active, so the camera
