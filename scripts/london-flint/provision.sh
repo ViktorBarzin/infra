@@ -453,4 +453,7 @@ ui_check() { if [ "$2" = "$3" ]; then echo "ui: $1 $2"; else echo "WARNING ui: $
 ui_check "system log ring (KB)" "$ring" 8192
 ui_check "ssh login methods" "$auth" publickey
 ui_check "tunnel masquerade" "$masq" off
+# shellcheck disable=SC2086
+cam=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -S zone_lan_forward | grep -qi "mac-source 28:ad:40:0a:b9:e1 .*REJECT" && echo blocked || echo open')
+ui_check "kitchen camera internet" "$cam" blocked
 [ "$metrics" -gt 0 ] && [ "$probe" = running ] && [ "$bans" = loaded ] && [ "$roles" = running ] && [ "$bt" = loaded ] && [ "$dpi" = running ]

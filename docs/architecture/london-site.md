@@ -75,6 +75,7 @@ hardcoded in `/usr/share/gl-ngx/oui-access.lua`). A browser on the LAN using
 | DPI / per-app stats | on | GL → Network | Viktor uses them. |
 | Wi-Fi networks | `5G-Tower` (rax0, 5 GHz) and `2.4G-Tower` (ra0), both on br-lan; the guest SSIDs (`guest5g`, `guest2g`) are off and `5G-Tower Admin` is gone | GL → Wireless | Since 2026-11-22 (Viktor): one network, so casting works between any two devices. The main 5 GHz SSID took the guest SSID's name and password, so the guest devices stayed connected; devices on `5G-Tower Admin` joined `5G-Tower` once. The guest interface (br-guest, 192.168.9.0/24) still exists with no SSID on it. Backup of the earlier config: `/etc/config/wireless.bak.20261122-roles`. Roles, not SSIDs, decide what reaches Sofia ("Device roles" below). |
 | No masquerade on the tunnel | `firewall.wgclient1.masq '0'` and `wireguard.peer_855.masq '0'` | GL UI, the "IP Masquerading" option of the WireGuard VPN client, off; LuCI → Network → Firewall → zone `wgclient1` shows it. `provision.sh` warns if the zone masquerades | Since 2026-11-22 (Viktor): London traffic reaches Sofia under each device's own address, which also covers the Kubernetes node's need (ADR-0045). Sofia routes 192.168.8.0/24 and 192.168.9.0/24 back through the tunnel. One NAT stays, on OPNsense: traffic to the Sofia home LAN (192.168.1.0/24) arrives as 192.168.1.2 (alias `wg_site_lans`), because the TP-Link's stateful firewall drops the home hosts' replies that it routes back to OPNsense without having seen the opening packet (tested 2026-11-22). The TP-Link already holds the static route 192.168.8.0/24 via 192.168.1.2. |
+| Kitchen camera off the internet | traffic rule `kitchen_cam_no_wan` ("Kitchen camera: no internet"): from `lan` to `wan`, MAC 28:ad:40:0a:b9:e1, REJECT, IPv4 and IPv6 | LuCI → Network → Firewall → Traffic Rules; `provision.sh` warns if the rule is missing | The VStarcam C7835WIP (Frigate camera `london_kitchen`, "Day timeline" below) calls its maker's P2P cloud (47.254.27.19 TCP 2999, 119.23.133.106 UDP 32100). Since 2026-12-05 (Viktor) it reaches nothing outside the flat. Frigate in Sofia still opens RTSP to it over the tunnel. Its admin password is in Vault `secret/viktor`, key `london_kitchen_camera_password`. |
 | Dell worker lease | `dell-worker` 48:89:e7:18:0e:66 → 192.168.8.20 | the wifi app (fixed address) | The Ubuntu worker on the Dell Precision registers this address as its node IP (ADR-0045). Fedora and Windows on the same laptop use private Wi-Fi addresses and get ordinary leases. |
 | SSH and admin page on WAN | open to every source; SSH takes keys only (`PasswordAuth` and `RootPasswordAuth` off) | LuCI → System → Administration → SSH Access (password logins off) and SSH-Keys; `provision.sh` warns if SSH offers anything but `publickey` | Open by Viktor's call (2026-09-27) so the router stays reachable over IPv6 when the tunnel is down. Over IPv4 the WAN is behind the ISP's CGNAT, but over IPv6 the whole internet reaches both ports: in the 30 days to 2026-11-22 scanners from DigitalOcean, IONOS and China Telecom connected to SSH, and none got past authentication. Password login went off on 2026-11-22 (Viktor). Until 2026-12-05 `provision.sh` replaced the key list from the repo on every run; the list now lives on the router only. |
 | WAN brute-force bans | A source that opens 5 new SSH connections within 60 s is dropped on SSH for 24 h; 20 new admin-page connections within 10 s drop it on 443 for 1 h. Each new attempt during a ban restarts the timer. Sofia's IPv6 ranges (`2001:470:5a7f::/48`, `2001:470:6f:43d::/64`) are exempt | firewall include `/etc/firewall.bruteforce` from `scripts/london-flint/wan-bruteforce.sh`, kept across upgrades via `/etc/sysupgrade.conf`; set by `provision.sh` | Kernel `recent` lists, IPv4 and IPv6, WAN (`eth1`) only, so the tunnel and the LAN are never counted. The exemption keeps `provision.sh` working over IPv6, which opens about ten connections in a row. Chosen over fail2ban and CrowdSec, which would need Python or a Go agent on a router with about 480 MB free, and which a firmware upgrade removes. A ban logs `wan-bruteforce ban ssh` or `ban admin` (kernel, `{job="syslog", host="flint-london"} |= "wan-bruteforce"`). Lift one with `echo -<address> > /proc/net/xt_recent/bf_ssh_ban` (or `bf_admin_ban`). Tested 2026-11-22 with the exemption removed: the 5th SSH connection and the 20th admin request from the devvm timed out. |
@@ -103,7 +104,7 @@ flowchart TD
 |---|---|---|
 | admin | everything | sign-in by a member of `london-admin`, or Viktor on `/admin` |
 | storage | 192.168.1.13 TCP 445 | sign-in by a member of `london-storage`, or Viktor |
-| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 5432 (history database) | Viktor (ha-london) |
+| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 5432 (history database), 10.0.20.203 TCP 443 (Frigate camera events, "Day timeline" below) | Viktor (ha-london) |
 | infra-k8s | 10.0.20.0/24 | Viktor (dell-worker) |
 | media | 10.0.20.203 TCP 443, Traefik's web services | Viktor (the projector and portal-london, for ImmichFrame; the tablet). The Portal's frame app shows "The frame stopped showing photos" without it |
 | iot | nothing; same as guest | Viktor (plugs, air sensor) |
@@ -495,6 +496,59 @@ Limits:
 
 Remove the job when a companion app release counts each stage from one source:
 delete the `command_line` entry and the automation, then the folder.
+
+### Day timeline
+
+Since 2026-12-05 ha-london records the steps of Viktor's day (`GLOSSARY.md`,
+"Viktor's London day") and shows them on the Day tab of the Location dashboard
+(`/location-map/day`): today's list and a 7-day table. It only records. It
+switches nothing and sends no push. A day runs from 04:00 to 04:00 London
+time, so falling asleep after midnight counts for the evening before.
+
+| Step | Source | Rule |
+|---|---|---|
+| Wake | Sleep Focus turns off | 04:00 to 14:00, once a day |
+| Morning kitchen visit | Frigate camera `london_kitchen` recognises face `Viktor` | first sighting after Wake, once a day |
+| Left home, Arrived home | `device_tracker.viktor_barzins_iphone_17` leaves or enters `home` | every time |
+| Ride start, Ride end | Cowboy `sensor.classic_performance_last_trip_ended` | English workdays; start is end minus the trip duration |
+| Arrived at office, Left office | zone `zone.office` (51.5256, -0.1402, 150 m), made in the UI | English workdays |
+| Bedtime | phone battery state turns Charging or Full | 21:30 to 04:00, at home, once a day |
+| Asleep | Sleep Focus turns on | 19:00 to 05:00, at home, once a day |
+
+- **Code**: `scripts/ha-london/day_timeline/` in this repo. Copy changes to
+  the Pi by hand: `day_timeline.yaml` to `/homeassistant/packages/`, the two
+  Python files to `/homeassistant/day_timeline/`. Then check the config and
+  reload or restart Core.
+- **Package** `/homeassistant/packages/day_timeline.yaml`: the automations,
+  `script.day_step_record`, `input_datetime.day_*` for the once-a-day steps and
+  `sensor.day_timeline` (the 7-day table, every 15 minutes).
+- **Store**: `/homeassistant/day_timeline/day_step.py` writes table `day_step`
+  (day, step, at, source; unique on step and time) in the `ha_london`
+  database, with the recorder's URL from `secrets.yaml`. Rows are kept with no
+  end date. The table holds a backfill of the week before 2026-12-05 from HA
+  history. Tests: `test_day_step.py` next to it (pytest).
+- **Kitchen camera**: a VStarcam C7835WIP, `kitchen-camera-london`
+  (192.168.8.208, fixed in the wifi app). Frigate in Sofia pulls RTSP
+  `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (1280x720) over the
+  tunnel. It detects people at 5 fps and records nothing: record, snapshots
+  and review items are off. Face recognition is on globally and off on every
+  Sofia camera. Face `Viktor` started from 11 Immich crops. The camera's admin
+  password is in Vault `secret/viktor` (`london_kitchen_camera_password`), and
+  the Flint keeps it off the internet ("Intended settings").
+  The camera's control page moves to a random port on each boot (59258, then
+  720). `/set_users.cgi` there changes the password, and the camera
+  applies it only after `/reboot.cgi`. ONVIF answers on 10080.
+- **Frigate poll**: the REST sensor `sensor.day_kitchen_first_sighting` asks
+  `/api/events` for the first `Viktor` sighting since Wake every 30 s. It reads
+  `none` when there is none and `error` when Frigate does not answer. It calls
+  `https://10.0.20.203` with `Host: frigate-lan.viktorbarzin.lan`: by name, HA
+  resolved the public AAAA record, left over IPv6, and Frigate answered 403.
+- **Fallback**: if fewer than 8 of 10 morning visits are recognised in the
+  first week, the step becomes "a person in the kitchen after Wake while Anca
+  is away or asleep".
+- **Known risk**: Frigate's person classifier `Мичка` (Sofia family names,
+  threshold 0.95) runs on every camera. A person has one sub-label, so on a
+  close score it can take the place of `Viktor`.
 
 ## Alexa voice control
 

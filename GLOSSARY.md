@@ -156,10 +156,6 @@ _Avoid_: event, phase, routine
 The **Day step** that starts Viktor's day: the end of his sleep after the morning alarm.
 _Avoid_: alarm, get-up, morning
 
-**Brushing**:
-A **Day step** for each time Viktor's toothbrush runs, morning or evening.
-_Avoid_: bathroom visit, teeth
-
 **Morning kitchen visit**:
 The first time Viktor is seen in the kitchen after **Wake**. Later kitchen visits are not **Day steps**.
 _Avoid_: breakfast, kitchen presence

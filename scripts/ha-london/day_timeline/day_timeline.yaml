@@ -1,0 +1,326 @@
+# Viktor's London day: detect each Day step and keep the Day timeline
+# (infra GLOSSARY.md "Viktor's London day"; decisions: homelab memory #19434).
+# Phase 1 records only: no action in the flat and no notification.
+# day_timeline/day_step.py writes one row per step to the table day_step in
+# the ha_london Postgres database and reads the last 7 days back for
+# sensor.day_timeline, which the Day tab of the Location dashboard shows.
+# A day runs 04:00-04:00 London time. Ride and office steps count on English
+# working days only. The kitchen step waits for the London kitchen camera in Frigate.
+
+shell_command:
+  day_step_record: >-
+    python3 -B /config/day_timeline/day_step.py record {{ step }} --at '{{ at }}' --source '{{ source | replace("'", "") }}'
+
+command_line:
+  - sensor:
+      name: Day timeline
+      unique_id: day_timeline
+      command: python3 -B /config/day_timeline/day_step.py week
+      scan_interval: 900
+      command_timeout: 30
+      value_template: "{{ value_json.get('today_count', 'error') }}"
+      json_attributes:
+        - days
+        - steps
+        - error
+
+input_datetime:
+  day_wake:
+    name: Day step Wake
+    has_date: true
+    has_time: true
+  day_kitchen:
+    name: Day step Morning kitchen visit
+    has_date: true
+    has_time: true
+  day_bedtime:
+    name: Day step Bedtime
+    has_date: true
+    has_time: true
+  day_asleep:
+    name: Day step Asleep
+    has_date: true
+    has_time: true
+
+script:
+  day_step_record:
+    alias: Record a Day step
+    mode: queued
+    max: 20
+    fields:
+      step:
+        description: One of the keys in day_step.py STEPS
+      at:
+        description: ISO time with timezone
+      source:
+        description: What detected it
+    sequence:
+      - action: shell_command.day_step_record
+        data:
+          step: "{{ step }}"
+          at: "{{ at }}"
+          source: "{{ source | default('') }}"
+        response_variable: result
+      - if:
+          - condition: template
+            value_template: "{{ step in ['wake', 'kitchen', 'bedtime', 'asleep'] }}"
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: "input_datetime.day_{{ step }}"
+            data:
+              timestamp: "{{ as_timestamp(at) }}"
+      - action: homeassistant.update_entity
+        target:
+          entity_id: sensor.day_timeline
+
+template:
+  - binary_sensor:
+      # On when the once-a-day step already happened in today's 04:00-04:00 day.
+      - name: Day wake recorded
+        unique_id: day_wake_recorded
+        state: >-
+          {% set t = as_local(as_datetime(state_attr('input_datetime.day_wake', 'timestamp') | float(0))) %}
+          {{ (t - timedelta(hours=4)).date() == (now() - timedelta(hours=4)).date() }}
+      - name: Day kitchen recorded
+        unique_id: day_kitchen_recorded
+        state: >-
+          {% set t = as_local(as_datetime(state_attr('input_datetime.day_kitchen', 'timestamp') | float(0))) %}
+          {{ (t - timedelta(hours=4)).date() == (now() - timedelta(hours=4)).date() }}
+      - name: Day bedtime recorded
+        unique_id: day_bedtime_recorded
+        state: >-
+          {% set t = as_local(as_datetime(state_attr('input_datetime.day_bedtime', 'timestamp') | float(0))) %}
+          {{ (t - timedelta(hours=4)).date() == (now() - timedelta(hours=4)).date() }}
+      - name: Day asleep recorded
+        unique_id: day_asleep_recorded
+        state: >-
+          {% set t = as_local(as_datetime(state_attr('input_datetime.day_asleep', 'timestamp') | float(0))) %}
+          {{ (t - timedelta(hours=4)).date() == (now() - timedelta(hours=4)).date() }}
+
+automation:
+  - id: day_wake
+    alias: Day step - Wake
+    description: Sleep Focus ends in the morning (Sleep Cycle rings the alarm).
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.viktor_barzins_iphone_17_focus
+        from: "on"
+        to: "off"
+    conditions:
+      - condition: time
+        after: "04:00:00"
+        before: "14:00:00"
+      - condition: state
+        entity_id: binary_sensor.day_wake_recorded
+        state: "off"
+    actions:
+      - action: script.day_step_record
+        data:
+          step: wake
+          at: "{{ trigger.to_state.last_changed.isoformat() }}"
+          source: "focus off; focus name {{ states('sensor.viktor_barzins_iphone_17_focus_name') }}"
+
+  - id: day_asleep
+    alias: Day step - Asleep
+    description: Sleep Focus starts in the evening or night while the phone is at home.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.viktor_barzins_iphone_17_focus
+        from: "off"
+        to: "on"
+    conditions:
+      - condition: time
+        after: "19:00:00"
+        before: "05:00:00"
+      - condition: state
+        entity_id: device_tracker.viktor_barzins_iphone_17
+        state: home
+      - condition: state
+        entity_id: binary_sensor.day_asleep_recorded
+        state: "off"
+    actions:
+      - action: script.day_step_record
+        data:
+          step: asleep
+          at: "{{ trigger.to_state.last_changed.isoformat() }}"
+          source: "focus on; focus name {{ states('sensor.viktor_barzins_iphone_17_focus_name') }}"
+
+  - id: day_bedtime
+    alias: Day step - Bedtime
+    description: The phone goes on the charger at home late in the evening.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.viktor_barzins_iphone_17_battery_state
+        to:
+          - Charging
+          - Full
+    conditions:
+      - condition: time
+        after: "21:30:00"
+        before: "04:00:00"
+      - condition: state
+        entity_id: device_tracker.viktor_barzins_iphone_17
+        state: home
+      - condition: state
+        entity_id: binary_sensor.day_bedtime_recorded
+        state: "off"
+    actions:
+      - action: script.day_step_record
+        data:
+          step: bedtime
+          at: "{{ trigger.to_state.last_changed.isoformat() }}"
+          source: "battery state {{ trigger.to_state.state }}"
+
+  - id: day_left_home
+    alias: Day step - Left home
+    description: >-
+      The phone's GPS tracker leaves the home zone. Not person.viktorbarzin,
+      which lags 11-12 minutes behind because the Wi-Fi tracker holds home.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: device_tracker.viktor_barzins_iphone_17
+        from: home
+        not_to:
+          - unknown
+          - unavailable
+    actions:
+      - action: script.day_step_record
+        data:
+          step: left_home
+          at: "{{ trigger.to_state.last_changed.isoformat() }}"
+          source: "gps tracker home -> {{ trigger.to_state.state }}"
+
+  - id: day_home
+    alias: Day step - Arrived home
+    description: The phone's GPS tracker enters the home zone.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: device_tracker.viktor_barzins_iphone_17
+        to: home
+        not_from:
+          - unknown
+          - unavailable
+    actions:
+      - action: script.day_step_record
+        data:
+          step: home
+          at: "{{ trigger.to_state.last_changed.isoformat() }}"
+          source: "gps tracker {{ trigger.from_state.state }} -> home"
+
+  - id: day_office
+    alias: Day step - Office
+    description: The phone's GPS tracker enters or leaves zone.office on a working day.
+    mode: queued
+    triggers:
+      - trigger: zone
+        entity_id: device_tracker.viktor_barzins_iphone_17
+        zone: zone.office
+        event: enter
+        id: office_in
+      - trigger: zone
+        entity_id: device_tracker.viktor_barzins_iphone_17
+        zone: zone.office
+        event: leave
+        id: office_out
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.workday_sensor_gb_eng
+        state: "on"
+    actions:
+      - action: script.day_step_record
+        data:
+          step: "{{ trigger.id }}"
+          at: "{{ trigger.to_state.last_changed.isoformat() }}"
+          source: "gps tracker {{ trigger.event }} office"
+
+  - id: day_ride
+    alias: Day step - Ride
+    description: >-
+      The Cowboy reports a new finished trip (trips are polled every 15 min).
+      Start = end - duration; both times come from the bike, so they are exact
+      even when HA hears late. Duplicates after a restart are dropped by the
+      table's UNIQUE (step, at).
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.classic_performance_last_trip_ended
+        not_to:
+          - unknown
+          - unavailable
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.workday_sensor_gb_eng
+        state: "on"
+    actions:
+      - delay: "00:00:30"
+      - variables:
+          ended_ts: "{{ as_timestamp(trigger.to_state.state) }}"
+          seconds: "{{ states('sensor.classic_performance_last_trip_duration') | int(0) }}"
+      - action: script.day_step_record
+        data:
+          step: ride_start
+          at: "{{ (ended_ts - seconds) | as_datetime | as_local }}"
+          source: "cowboy trip {{ states('sensor.classic_performance_last_trip_distance') | round(2) }} km"
+      - action: script.day_step_record
+        data:
+          step: ride_end
+          at: "{{ ended_ts | as_datetime | as_local }}"
+          source: "cowboy trip {{ states('sensor.classic_performance_last_trip_distance') | round(2) }} km"
+
+  - id: day_kitchen
+    alias: Day step - Morning kitchen visit
+    description: >-
+      Frigate (Sofia cluster) recognises Viktor's face on the London kitchen
+      camera for the first time after Wake (after 04:00 when no Wake was
+      recorded). sensor.day_kitchen_first_sighting polls Frigate's internal API.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.day_kitchen_first_sighting
+        not_to:
+          - none
+          - error
+          - unknown
+          - unavailable
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.day_kitchen_recorded
+        state: "off"
+    actions:
+      - action: script.day_step_record
+        data:
+          step: kitchen
+          at: "{{ trigger.to_state.state | float | as_datetime | as_local }}"
+          source: "frigate face Viktor on london_kitchen"
+
+rest:
+  # Frigate's internal API (stacks/frigate, ingress frigate-lan, no login,
+  # local networks only). The Flint lets role infra-ha reach Traefik on 443.
+  # Its certificate is not trusted outside the cluster, hence verify_ssl.
+  # The URL names Traefik's IPv4 address with the host in a header: by name,
+  # HA connects over IPv6 across the internet, and the local-only allowlist
+  # answers 403.
+  - resource_template: >-
+      {%- set wake = state_attr('input_datetime.day_wake', 'timestamp') | float(0) -%}
+      {%- set start = now().replace(hour=4, minute=0, second=0, microsecond=0) -%}
+      {%- set start = start - timedelta(days=1) if now().hour < 4 else start -%}
+      https://10.0.20.203/api/events?cameras=london_kitchen&labels=person&sub_labels=Viktor&sort=date_asc&limit=1&include_thumbnails=0&after={{ [wake, start.timestamp()] | max | int }}
+    headers:
+      Host: frigate-lan.viktorbarzin.lan
+    verify_ssl: false
+    scan_interval: 30
+    timeout: 15
+    sensor:
+      - name: Day kitchen first sighting
+        unique_id: day_kitchen_first_sighting
+        value_template: >-
+          {%- if value_json is not defined or value_json is not list -%} error
+          {%- elif value_json | count > 0 -%} {{ value_json[0].start_time }}
+          {%- else -%} none
+          {%- endif -%}
