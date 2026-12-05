@@ -47,7 +47,9 @@ Each app that reports from its server has two projects (plan `docs/plans/2026-12
 
 Anyone can read a browser key and send any event with it, so an Error in `<app>` may be forged. An Error in `<app>-server` came from the server, and only those start a fix without Viktor. Server projects exist for tv, tripit, health, tasks, vpn-portal, priority-pass, offline-reader, nextcloud-todos, reels, cloud and alexa-assistant (ids 21 to 31), made on 2026-12-03 from the Django shell. Errors from before that date stay in `<app>`.
 
-Each stack's `telemetry.tf` writes `dsn_<app>_server` into the app's `SENTRY_DSN`. A new server project: create it and its key in the Django shell (`Project`, `ProjectKey` in `apps.projects.models`), put `http://<key>@glitchtip.glitchtip.svc.cluster.local/<id>` into `dsn_<app>_server`, and point the stack at it.
+Apps on `modules/kubernetes/tanstack_app` get both projects with no manual step (plan `docs/plans/2026-12-05-zero-setup-error-reports.md`). On the stack's first apply, `errors.tf` in the module runs `kubectl exec` into this Deployment once, gets or creates `<app>` and `<app>-server` in org `viktor` with the Django shell, and writes `dsn_<app>` and `dsn_<app>_server` to Vault `secret/glitchtip`. CI's Vault policy can write that one path. The ExternalSecret `<app>-errors` gives the pod `SENTRY_DSN` and `SENTRY_BROWSER_DSN`. Plans never call GlitchTip, so a GlitchTip outage blocks only the first apply of a new app. wrongmove keeps its own wiring (`error_reports = false`). wifi's host is an nginx on its own IP, not Traefik, so `stacks/wifi` forwards `/_t/x/api/<id>/(envelope|store|minidump)/` to GlitchTip itself.
+
+Other apps: each stack's `telemetry.tf` writes `dsn_<app>_server` into the app's `SENTRY_DSN`. A new server project for one of them: run the get-or-create in `docs/runbooks/product-analytics.md` step 3, then point the stack at `dsn_<app>_server`.
 
 The account `error-bridge@viktorbarzin.me` is an Admin of the organization with no password. Its API token (scopes `project:read`, `event:read`, `event:write`, `org:read`) is in Vault `secret/error-bridge` and `secret/error-fixer` as `glitchtip_token`.
 

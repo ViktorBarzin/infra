@@ -805,6 +805,12 @@ resource "vault_policy" "ci" {
     path "secret/data/cloud/inviter" {
       capabilities = ["create", "read", "update"]
     }
+    # modules/kubernetes/tanstack_app (errors.tf) writes an app's GlitchTip
+    # DSNs here, dsn_<app> and dsn_<app>_server, with `vault kv patch`, once
+    # per app.
+    path "secret/data/glitchtip" {
+      capabilities = ["create", "read", "update"]
+    }
     # The vault_kv_secret_v2 resource writes the secret's metadata after its
     # data, so the two paths above need metadata write too. Without it every
     # CI apply of stacks/authentik that touched cloud/system wrote the data,
@@ -813,6 +819,9 @@ resource "vault_policy" "ci" {
       capabilities = ["create", "read", "update", "list"]
     }
     path "secret/metadata/cloud/inviter" {
+      capabilities = ["create", "read", "update", "list"]
+    }
+    path "secret/metadata/glitchtip" {
       capabilities = ["create", "read", "update", "list"]
     }
     # stacks/redis writes the shared Redis's ACL user passwords here

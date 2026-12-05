@@ -40,8 +40,9 @@ module "console" {
   image_tag          = var.image_tag
   image_pull_secrets = ["ghcr-credentials"]
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
 
   # Two pods that roll one at a time, so a Cloud deploy or a node drain
   # answers every request (cloud backlog, ops fixes). The console holds no
@@ -84,8 +85,9 @@ module "console" {
 
   extra_env = local.cloud_console_env
   # M5: SECRETS_PUBLIC_KEY and GITHUB_API_TOKEN from Secret
-  # cloud-console-system (below), optional. TELEMETRY_WRITE_KEY, SENTRY_DSN
-  # and SENTRY_BROWSER_DSN from Secret cloud-telemetry (telemetry.tf).
+  # cloud-console-system (below), optional. TELEMETRY_WRITE_KEY from Secret
+  # cloud-telemetry (telemetry.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come
+  # from the module (error_reports).
   # K5: CLOUD_INVITER_TOKEN from Secret cloud-console-inviter (below).
   secret_env = concat(local.cloud_console_secret_env, local.telemetry_secret_env, local.cloud_console_inviter_env)
 

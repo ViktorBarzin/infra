@@ -53,8 +53,9 @@ same name with underscores.
        tier            = local.tiers.aux
        image           = "ghcr.io/viktorbarzin/<slug>"
        image_tag       = var.image_tag
-       postgresql_host = var.postgresql_host
-       tls_secret_name = var.tls_secret_name
+       postgresql_host  = var.postgresql_host
+       tls_secret_name  = var.tls_secret_name
+       kube_config_path = var.kube_config_path
 
        # The owner signs in as a member and approves everyone else. Request
        # mode refuses to plan without an admin.
@@ -63,7 +64,14 @@ same name with underscores.
      }
      ```
 
-     `postgresql_host` and `tls_secret_name` come from `config.tfvars`.
+     `postgresql_host` and `tls_secret_name` come from `config.tfvars`;
+     terragrunt gives every stack `kube_config_path`.
+
+     Error reports need no setup. The stack's first apply creates the
+     GlitchTip projects `<slug>` and `<slug>-server`, writes their DSNs to
+     Vault `secret/glitchtip`, and gives the pod `SENTRY_DSN` and
+     `SENTRY_BROWSER_DSN` (module README, "Env contract"). Do not set those
+     two names yourself.
 5. Apply in order: dbaas, vault, then the new stack (CI does this on push to
    master; check each one landed, see `docs/agents/terraform.md`). The stack
    can go in before the app's first image exists: the module does not wait

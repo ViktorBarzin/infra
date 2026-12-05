@@ -173,6 +173,25 @@ variable "volumes" {
   description = "PVCs mounted into the app container (not the migrate init container), e.g. an nfs_volume claim. Any volume sets fs_group_change_policy = OnRootMismatch, so the kubelet does not re-own every file on the volume at each pod start."
 }
 
+variable "error_reports" {
+  type        = bool
+  default     = true
+  description = "Give the app its GlitchTip projects and DSNs with no manual step (errors.tf): projects <name> (browser) and <name>-server in org viktor, and SENTRY_BROWSER_DSN and SENTRY_DSN from the `<name>-errors` ExternalSecret. False for an app that wires its own SENTRY_* env."
+
+  validation {
+    condition = !var.error_reports || length(setintersection(
+      toset(["SENTRY_DSN", "SENTRY_BROWSER_DSN"]),
+      toset(concat([for e in var.extra_env : e.name], [for e in var.secret_env : e.name], keys(var.app_secret_env))),
+    )) == 0
+    error_message = "error_reports sets SENTRY_DSN and SENTRY_BROWSER_DSN itself. Remove them from extra_env, secret_env and app_secret_env, or set error_reports = false."
+  }
+}
+
+variable "kube_config_path" {
+  type        = string
+  description = "Kubeconfig for the one-time kubectl exec into GlitchTip (errors.tf). Every stack has var.kube_config_path from terragrunt.hcl; pass that."
+}
+
 variable "emit_group_env" {
   type        = bool
   default     = true

@@ -57,8 +57,9 @@ module "app" {
   image_tag          = var.image_tag
   image_pull_secrets = ["ghcr-credentials"]
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
 
   # Reads ingresses and PVCs with this account's token (ClusterRole below).
   service_account = { name = local.service_account, automount_token = true }

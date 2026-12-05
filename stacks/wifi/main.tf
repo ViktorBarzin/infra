@@ -39,8 +39,9 @@ module "app" {
   image     = "ghcr.io/viktorbarzin/wifi"
   image_tag = var.image_tag
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
 
   app_secret_env = { ROUTER_TOKEN = "router_token" }
 
@@ -70,6 +71,7 @@ module "app" {
 # nginx terminates TLS with the wildcard certificate and passes the client's
 # own address in X-Real-IP, which the app maps to a MAC from the Flint's lease
 # table. It holds the router's 50 s long poll, so the read timeout is 70 s.
+# It also forwards browser error reports under /_t/x/ to GlitchTip.
 resource "kubernetes_config_map" "proxy" {
   metadata {
     name      = "wifi-proxy"
@@ -84,6 +86,19 @@ resource "kubernetes_config_map" "proxy" {
         ssl_certificate     /tls/tls.crt;
         ssl_certificate_key /tls/tls.key;
         client_max_body_size 1m;
+        # Browser error reports (the module's SENTRY_BROWSER_DSN points here).
+        # Traefik's Ingest path in stacks/rybbit does this for every other
+        # host; this host does not go through Traefik. Only GlitchTip's ingest
+        # endpoints, without the /_t/x prefix.
+        location ~ ^/_t/x/api/[0-9]+/(envelope|store|minidump)/ {
+          rewrite ^/_t/x(/.*)$ $1 break;
+          proxy_pass http://glitchtip.glitchtip.svc.cluster.local;
+          proxy_http_version 1.1;
+          proxy_set_header Host glitchtip.glitchtip.svc.cluster.local;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $remote_addr;
+          proxy_set_header X-Forwarded-Proto https;
+        }
         location / {
           proxy_pass http://wifi.wifi.svc.cluster.local:3000;
           proxy_http_version 1.1;

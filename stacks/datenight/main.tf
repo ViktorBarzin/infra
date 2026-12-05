@@ -55,8 +55,9 @@ module "app" {
   image     = "ghcr.io/viktorbarzin/datenight"
   image_tag = var.image_tag
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
 
   app_secret_env = local.vault_env
   extra_env = [

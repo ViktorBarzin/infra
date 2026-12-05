@@ -17,19 +17,20 @@ mock_provider "cloudflare" {}
 mock_provider "kubectl" {}
 
 variables {
-  name            = "demo-one"
-  display_name    = "Demo One"
-  image           = "ghcr.io/viktorbarzin/demo-one"
-  image_tag       = "latest"
-  postgresql_host = "pg.example"
-  tls_secret_name = "tls"
-  admin_user_pks  = [7]
+  name             = "demo-one"
+  display_name     = "Demo One"
+  image            = "ghcr.io/viktorbarzin/demo-one"
+  image_tag        = "latest"
+  postgresql_host  = "pg.example"
+  tls_secret_name  = "tls"
+  admin_user_pks   = [7]
+  kube_config_path = "/repo/config"
 }
 
 run "defaults" {
   command = plan
   assert {
-    condition     = [for e in kubernetes_deployment.this.spec[0].template[0].spec[0].container[0].env : e.name] == ["DATABASE_URL", "DATABASE_PASSWORD_FILE", "NODE_ENV", "PUBLIC_ORIGINS", "OIDC_DISCOVERY_URL", "AUTHENTIK_API_URL", "AUTH_USERS_GROUP", "AUTH_ADMINS_GROUP"]
+    condition     = [for e in kubernetes_deployment.this.spec[0].template[0].spec[0].container[0].env : e.name] == ["DATABASE_URL", "DATABASE_PASSWORD_FILE", "NODE_ENV", "PUBLIC_ORIGINS", "OIDC_DISCOVERY_URL", "AUTHENTIK_API_URL", "AUTH_USERS_GROUP", "AUTH_ADMINS_GROUP", "SENTRY_DSN", "SENTRY_BROWSER_DSN"]
     error_message = "default env changed"
   }
   assert {
@@ -122,6 +123,7 @@ run "nfs_volume_mounts_without_rechowning" {
 run "secret_env_reads_single_keys_and_restarts_on_change" {
   command = plan
   variables {
+    error_reports = false
     secret_env = [
       { name = "TELEMETRY_WRITE_KEY", secret = "demo-one-telemetry", key = "write_key" },
       { name = "SENTRY_DSN", secret = "demo-one-telemetry", key = "sentry_dsn", optional = false },
@@ -322,4 +324,78 @@ run "own_rate_limit_keys_on_the_client_after_real_ip" {
     condition     = local.ingress_middlewares == tolist(["traefik-real-ip@kubernetescrd", "demo-one-demo-one-rate-limit@kubernetescrd", "traefik-strip-auth-headers@kubernetescrd"])
     error_message = "real-ip, then the limiter, then the rest"
   }
+}
+
+run "error_reports_by_default" {
+  command = plan
+  assert {
+    condition     = length(terraform_data.error_projects) == 1 && terraform_data.error_projects[0].triggers_replace == { name = "demo-one", host = "demo-one.viktorbarzin.me" }
+    error_message = "the projects are made once per name and host"
+  }
+  assert {
+    condition     = kubernetes_manifest.error_reports[0].manifest.metadata.name == "demo-one-errors"
+    error_message = "the DSNs come in their own ExternalSecret, so a missing DSN never blocks the auth Secret"
+  }
+  assert {
+    condition     = [for d in kubernetes_manifest.error_reports[0].manifest.spec.data : "${d.secretKey}=${d.remoteRef.key}/${d.remoteRef.property}"] == ["SENTRY_BROWSER_DSN=glitchtip/dsn_demo-one", "SENTRY_DSN=glitchtip/dsn_demo-one_server"]
+    error_message = "browser DSN from dsn_<name>, server DSN from dsn_<name>_server in secret/glitchtip"
+  }
+  assert {
+    condition     = [for e in kubernetes_deployment.this.spec[0].template[0].spec[0].container[0].env : "${e.name}=${e.value_from[0].secret_key_ref[0].name}/${e.value_from[0].secret_key_ref[0].key}/${e.value_from[0].secret_key_ref[0].optional}" if e.value_from != null && length(e.value_from) > 0] == ["SENTRY_DSN=demo-one-errors/SENTRY_DSN/true", "SENTRY_BROWSER_DSN=demo-one-errors/SENTRY_BROWSER_DSN/true"]
+    error_message = "both DSNs are optional, so the pod starts without them"
+  }
+  assert {
+    condition     = contains(split(",", kubernetes_deployment.this.metadata[0].annotations["secret.reloader.stakater.com/reload"]), "demo-one-errors")
+    error_message = "Reloader restarts the pod when a DSN changes"
+  }
+}
+
+run "error_reports_use_the_app_host" {
+  command = plan
+  variables {
+    host = "other.example.org"
+  }
+  assert {
+    condition     = terraform_data.error_projects[0].triggers_replace.host == "other.example.org"
+    error_message = "the browser DSN points at the host the app serves"
+  }
+}
+
+run "error_reports_off" {
+  command = plan
+  variables {
+    error_reports = false
+  }
+  assert {
+    condition     = length(terraform_data.error_projects) == 0 && length(kubernetes_manifest.error_reports) == 0
+    error_message = "no projects and no ExternalSecret"
+  }
+  assert {
+    condition     = !contains([for e in kubernetes_deployment.this.spec[0].template[0].spec[0].container[0].env : e.name], "SENTRY_DSN")
+    error_message = "no SENTRY_DSN from the module"
+  }
+}
+
+run "own_sentry_env_is_refused_with_error_reports" {
+  command = plan
+  variables {
+    secret_env = [{ name = "SENTRY_DSN", secret = "demo-one-telemetry", key = "sentry_dsn" }]
+  }
+  expect_failures = [var.error_reports]
+}
+
+run "own_sentry_extra_env_is_refused_with_error_reports" {
+  command = plan
+  variables {
+    extra_env = [{ name = "SENTRY_BROWSER_DSN", value = "https://k@example.org/1" }]
+  }
+  expect_failures = [var.error_reports]
+}
+
+run "own_sentry_app_secret_env_is_refused_with_error_reports" {
+  command = plan
+  variables {
+    app_secret_env = { SENTRY_DSN = "sentry_dsn" }
+  }
+  expect_failures = [var.error_reports]
 }

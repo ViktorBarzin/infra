@@ -33,15 +33,17 @@ module "app" {
   image     = "ghcr.io/viktorbarzin/tasks"
   image_tag = var.image_tag
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
 
   app_secret_env = { TASKS_FERNET_KEY = "fernet_key" }
   extra_env = concat([
     { name = "TASKS_CALDAV_BASE_URL", value = "https://nextcloud.viktorbarzin.me/remote.php/dav" },
     { name = "TASKS_LOCAL_TZ", value = "Europe/Sofia" },
   ], local.telemetry_env)
-  # TELEMETRY_WRITE_KEY, SENTRY_DSN, SENTRY_BROWSER_DSN (telemetry.tf).
+  # TELEMETRY_WRITE_KEY (telemetry.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come
+  # from the module (error_reports).
   secret_env = local.telemetry_secret_env
   # tasks reads AUTH_USERS_GROUP and AUTH_ADMINS_GROUP since it runs on the
   # @viktorbarzin packages; the values equal its built-in defaults.

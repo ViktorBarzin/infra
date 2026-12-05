@@ -41,8 +41,9 @@ module "app" {
   # namespace name and pod label, so this namespace carries no client label:
   # the web and engine pods get no CDP access.
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
 
   app_secret_env = { CONNECTOR_SECRETS_KEY = "connector_secrets_key" }
 

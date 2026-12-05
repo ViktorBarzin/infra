@@ -89,8 +89,11 @@ module "wrongmove" {
     limits   = { memory = "768Mi" }
   }
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
+  # Wrongmove keeps its own GlitchTip wiring (telemetry.tf, decided 2026-12-03).
+  error_reports = false
 
   # SLACK_WEBHOOK_URL tells the owner about each new hunter
   # (web/src/server/hunter-arrivals.server.ts). It is a copy of secret/viktor

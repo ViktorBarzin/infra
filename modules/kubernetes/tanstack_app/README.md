@@ -19,10 +19,12 @@ flowchart LR
     ES3["ExternalSecret &lt;name&gt;-db-creds"]
     K1["Secret &lt;name&gt;-authentik-approver"]
     K2["Secret &lt;name&gt;-authentik-reader"]
+    ES4["ExternalSecret &lt;name&gt;-errors<br/>(error_reports)"]
   end
   I["ingress_factory<br/>auth = app"] --> S --> D
   V1[("Vault KV secret/&lt;name&gt;")] --> ES1 & ES2
   V2[("Vault static-creds/pg-&lt;name&gt;")] --> ES3
+  GT["GlitchTip org viktor<br/>&lt;name&gt;, &lt;name&gt;-server"] -. "first apply" .-> V3[("Vault secret/glitchtip<br/>dsn_&lt;name&gt;, dsn_&lt;name&gt;_server")] --> ES4
   subgraph ak["Authentik"]
     P["OAuth2 provider + application &lt;name&gt;"]
     G["&lt;App&gt; Users (app_signup)<br/>&lt;App&gt; Admins, optional &lt;App&gt; Agents"]
@@ -74,8 +76,9 @@ module "app" {
   image     = "ghcr.io/viktorbarzin/myapp"
   image_tag = var.image_tag
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path # error reports: one kubectl exec into GlitchTip
 
   # Request mode needs at least one admin (a precondition checks it), and an
   # admin is not a member unless listed here too.
@@ -141,12 +144,30 @@ The app container gets, in this order:
 | env, when `emit_group_env` | `AUTH_USERS_GROUP`, `AUTH_ADMINS_GROUP`, `AUTH_AGENTS_GROUP` (when `agents_group` is set) |
 | env | `extra_env`, in list order |
 | env, `secret_key_ref` | `secret_env`, in list order: one key each from a Secret the stack owns, `optional` by default. Reloader restarts the pod when one of those Secrets changes |
+| env, `secret_key_ref`, when `error_reports` | `SENTRY_DSN`, `SENTRY_BROWSER_DSN` from `<name>-errors`, both optional |
 
-Telemetry (infra ADR-0041, app-kit ADR-0002) uses `secret_env`: the stack's
-`telemetry.tf` writes a `<name>-telemetry` Secret from `secret/rybbit`
-`write_keys` and `secret/glitchtip` `dsn_<name>`, and passes
-`TELEMETRY_WRITE_KEY`, `SENTRY_DSN` (the in-cluster GlitchTip Service) and
-`SENTRY_BROWSER_DSN` (the app host's `/_t/x/` path) through it, with
+Error reports need no setup (`errors.tf`, plan
+`docs/plans/2026-12-05-zero-setup-error-reports.md`). With `error_reports`
+on, the default, the first apply runs `kubectl exec` into GlitchTip once and
+gets or creates the projects `<name>` (browser) and `<name>-server` in org
+`viktor`, then writes their DSNs to Vault `secret/glitchtip`:
+`dsn_<name>` (`https://<key>@<host>/_t/x/<id>`, the app host's Ingest path)
+and `dsn_<name>_server` (`http://<key>@glitchtip.glitchtip.svc.cluster.local/<id>`).
+An app that already has those projects keeps its DSNs. The script runs again
+only when `name` or `host` changes; plans never call GlitchTip. The
+ExternalSecret `<name>-errors` hands the DSNs to the pod as `SENTRY_DSN` and
+`SENTRY_BROWSER_DSN`. It is separate from `<name>-auth`, because ESO fails a
+whole Secret when one property is missing, and the env reads it as optional,
+so a missing DSN never stops the pod. The Deployment waits until the
+ExternalSecret is Ready, so the first pod starts with both. Pass
+`kube_config_path = var.kube_config_path`. With `error_reports` on, the
+module refuses `SENTRY_DSN` and `SENTRY_BROWSER_DSN` in `extra_env`,
+`secret_env` and `app_secret_env`; `error_reports = false` is for an app
+that wires its own (`stacks/real-estate-crawler`, wrongmove).
+
+Product telemetry (infra ADR-0041, app-kit ADR-0002) uses `secret_env`: the
+stack's `telemetry.tf` writes a `<name>-telemetry` Secret from
+`secret/rybbit` `write_keys` and passes `TELEMETRY_WRITE_KEY` through it, with
 `TELEMETRY_HOST` and `TELEMETRY_ENVIRONMENT` in `extra_env`. `stacks/tasks`
 and `stacks/alexa-assistant` show the shape.
 
@@ -194,6 +215,8 @@ pulls ghcr anonymously. For a private app, add its namespace to
   hand.
 - An `app_databases` entry in `stacks/dbaas/modules/dbaas/app_databases.tf`.
 - A `pg_app_roles` entry in `stacks/vault/app_db_roles.tf`.
+- Nothing for error reports: the module makes the GlitchTip projects and
+  DSNs (Env contract).
 
 ## Outputs
 

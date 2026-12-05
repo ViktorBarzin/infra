@@ -77,7 +77,8 @@ Kuma monitor `[External] cloud` by itself.
 | M5: `SECRETS_PUBLIC_KEY`, `GITHUB_API_TOKEN` (optional) | Vault KV `secret/cloud/system` keys `secrets_public_key`, `github_api_token`, written by hand | console | ExternalSecret `cloud-console-system` (env, optional) |
 | B26: Garage's admin token (buckets, keys, quotas, usage) | Vault KV `secret/cloud/garage` `admin_token`, written by `stacks/garage`; never `secret/cloud/system` | reconciler only | ExternalSecret `cloud-reconciler-garage`, file `/secrets/garage/admin-token` (`GARAGE_ADMIN_TOKEN_FILE`), optional: before the path exists the pod starts without it |
 | B26: a Bucket's own key | the reconciler's OpenTofu writes `secret/cloud/<namespace>/_cloud/bucket-<service>` (`endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`) | the Project's processes; the console for `cloud bucket ls`, `cp`, `rm`; a restore Job | ExternalSecret `s3-<service>` in the Project; console: Kubernetes auth role `cloud-console-buckets` (policy: read on `secret/data/cloud/+/_cloud/bucket-*` only, 1 h tokens); restore: Secret `bucket-restore-<9 hex>` owned by its Job |
-| `TELEMETRY_WRITE_KEY`, `SENTRY_DSN`, `SENTRY_BROWSER_DSN` | Vault KV `secret/rybbit` `write_keys` (key `cloud`) and `secret/glitchtip` `dsn_cloud` | console | Secret `cloud-telemetry` written by Terraform (`telemetry.tf`, env); product events and errors, cloud ADR-0007 |
+| `TELEMETRY_WRITE_KEY` | Vault KV `secret/rybbit` `write_keys` (key `cloud`) | console | Secret `cloud-telemetry` written by Terraform (`telemetry.tf`, env); product events, cloud ADR-0007 |
+| `SENTRY_DSN`, `SENTRY_BROWSER_DSN` | Vault KV `secret/glitchtip` `dsn_cloud_server` and `dsn_cloud` | console | ExternalSecret `cloud-errors` from the tanstack_app module (`error_reports`, env); errors, cloud ADR-0007 |
 
 The two M5 ExternalSecrets read all of `secret/cloud/system` (`dataFrom`
 `extract`) and write only their own keys, through a template that uses

@@ -40,8 +40,9 @@ module "app" {
   image_tag          = var.image_tag
   image_pull_secrets = ["ghcr-credentials"]
 
-  postgresql_host = var.postgresql_host
-  tls_secret_name = var.tls_secret_name
+  postgresql_host  = var.postgresql_host
+  tls_secret_name  = var.tls_secret_name
+  kube_config_path = var.kube_config_path
 
   app_secret_env = {
     AGENT_API_TOKEN = "agent_api_token"
@@ -55,7 +56,8 @@ module "app" {
     # agent-api through Traefik's terminal-api routes, as wa-bot does.
     { name = "AGENT_API_URL", value = "https://terminal-api.viktorbarzin.me" },
   ], local.telemetry_env)
-  # TELEMETRY_WRITE_KEY, SENTRY_DSN, SENTRY_BROWSER_DSN (telemetry.tf).
+  # TELEMETRY_WRITE_KEY (telemetry.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come
+  # from the module (error_reports).
   secret_env     = local.telemetry_secret_env
   emit_group_env = true
 
