@@ -3,7 +3,9 @@ package main
 // The Wi-Fi side of the iOS rig: the phone driven from this box with no Mac in
 // the loop. ios_assets/wifi/ios_rig_wifi.py holds the RemotePairing tunnel and
 // serves a loopback HTTP API (ios-rig-wifi.service runs it via `ios wifi-fg`);
-// this file is the client and the verbs that only exist on this path.
+// this file is the client and the verbs that only exist on this path. The
+// service runs on demand: iosWifiEnsure starts it, and it stops itself after
+// 10 idle minutes.
 //
 // What needs no Mac: screenshots, Safari, launching apps, installing a signed
 // .ipa, location simulation, and WebDriverAgent taps while WDA's 7-day
@@ -16,7 +18,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -60,7 +64,7 @@ func iosSignatureCheck(expires, signErr string, now time.Time) (level int, detai
 		if signErr != "" {
 			return 1, "not signed on the devvm yet: " + signErr
 		}
-		return 1, "not signed on the devvm yet; the Wi-Fi service signs it within 6h of starting"
+		return 1, "not signed on the devvm yet; the Wi-Fi service signs it once a verb has opened the tunnel"
 	}
 	t, err := time.Parse(time.RFC3339, expires)
 	if err != nil {
@@ -109,9 +113,70 @@ func iosWifiGetStatus(base string) (*iosWifiStatus, error) {
 	return &st, nil
 }
 
+// iosWifiEnsure starts the on-demand Wi-Fi service when nothing answers on
+// base, then waits up to timeout for it to listen. Listening is local and
+// quick; the tunnel to the phone opens on the first request after that.
+func iosWifiEnsure(base string, start func() error, timeout time.Duration) error {
+	u, err := neturl.Parse(base)
+	if err != nil {
+		return fmt.Errorf("IOS_RIG_WIFI_URL %q: %w", base, err)
+	}
+	listening := func() bool {
+		conn, err := net.DialTimeout("tcp", u.Host, time.Second)
+		if err != nil {
+			return false
+		}
+		conn.Close()
+		return true
+	}
+	if listening() {
+		return nil
+	}
+	if err := start(); err != nil {
+		return fmt.Errorf("could not start the Wi-Fi service (%v); repair with `homelab ios bootstrap --units-only`", err)
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if listening() {
+			return nil
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return fmt.Errorf("the Wi-Fi service started but is not listening on %s after %s; "+
+		"`systemctl --user status ios-rig-wifi`, log in ~/.local/state/ios-rig/service.log", u.Host, timeout)
+}
+
+func iosWifiStart() error { return iosSystemctl("start", "ios-rig-wifi.service") }
+
+// iosWifiUp starts the service if needed and reads its status.
+func iosWifiUp() (*iosWifiStatus, error) {
+	if err := iosWifiEnsure(iosWifiURL(), iosWifiStart, 30*time.Second); err != nil {
+		return nil, err
+	}
+	return iosWifiGetStatus(iosWifiURL())
+}
+
+// iosWaitForWDA polls status until WebDriverAgent is ready, it reports a
+// failure, or timeout passes. A cold start opens the tunnel on the first
+// request and launches WDA after it, so a tap would otherwise find WDA down.
+func iosWaitForWDA(st *iosWifiStatus, get func() (*iosWifiStatus, error), timeout, poll time.Duration) *iosWifiStatus {
+	deadline := time.Now().Add(timeout)
+	for !st.WDA.Ready && st.WDA.Error == "" && time.Now().Before(deadline) {
+		next, err := get()
+		if err != nil || next == nil || !next.Connected {
+			return st
+		}
+		st = next
+		if !st.WDA.Ready && st.WDA.Error == "" {
+			time.Sleep(poll)
+		}
+	}
+	return st
+}
+
 // iosWifiStatusOrNil is the "is the Wi-Fi path usable" probe the verbs share.
 func iosWifiStatusOrNil() *iosWifiStatus {
-	st, err := iosWifiGetStatus(iosWifiURL())
+	st, err := iosWifiUp()
 	if err != nil {
 		return nil
 	}
@@ -280,7 +345,7 @@ func iosWDATap(wda string, x, y int) error {
 // --- verbs that exist only on the Wi-Fi path ------------------------------------
 
 func iosNeedWifi() (*iosWifiStatus, error) {
-	st, err := iosWifiGetStatus(iosWifiURL())
+	st, err := iosWifiUp()
 	if err != nil {
 		return nil, fmt.Errorf("the Wi-Fi service is not answering on %s (%v); "+
 			"`systemctl --user status ios-rig-wifi`, repair with `homelab ios bootstrap --units-only`", iosWifiURL(), err)
@@ -424,13 +489,12 @@ func iosWifiInstall(ipa string) error {
 // iosWifiChecks are doctor's view of the Wi-Fi path. connected reports whether
 // the phone answered, which decides how hard a missing Mac counts.
 func iosWifiChecks(add func(level int, name, detail string)) (connected bool) {
-	st, err := iosWifiGetStatus(iosWifiURL())
+	st, err := iosWifiUp()
 	if err != nil {
-		add(2, "wifi-service", fmt.Sprintf("not answering on %s; `systemctl --user status ios-rig-wifi`, "+
-			"repair with `homelab ios bootstrap --units-only`", iosWifiURL()))
+		add(2, "wifi-service", fmt.Sprintf("not answering on %s (%v)", iosWifiURL(), err))
 		return false
 	}
-	add(0, "wifi-service", iosWifiURL())
+	add(0, "wifi-service", iosWifiURL()+", started on demand, stops after 10 idle minutes")
 	if !st.Connected {
 		add(2, "phone-wifi", "no tunnel to "+st.Host+": "+st.Error)
 		return false

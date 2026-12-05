@@ -149,7 +149,7 @@ FAKE_ADDR=10.0.10.10 install_ios_rig_units "$me" admin
 ok "the live box restores the units" grep -q "^homelab ios bootstrap --units-only (HOME=$home VAULT_TOKEN=<unset>)" "$CALLS"
 ok "the rig check reads Vault as the user, with the user's own token file" grep -q '^vault kv get .*secret/ios-rig (VAULT_TOKEN=<unset>)' "$CALLS"
 ok "and logs it" logged "iOS rig units restored -> $me"
-mkdir -p "$home/.config/systemd/user"; touch "$home/.config/systemd/user/ios-rig-tunnel.service"; : > "$CALLS"
+mkdir -p "$home/.config/systemd/user"; touch "$home/.config/systemd/user/ios-rig-wifi.service"; : > "$CALLS"
 FAKE_ADDR=10.0.10.10 install_ios_rig_units "$me" admin
 no "units already there: nothing runs" grep -q '^homelab ' "$CALLS"
 rm -rf "$home/.config" "$home/.vault-token"

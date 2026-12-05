@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -194,5 +196,97 @@ func TestIosSignatureCheck(t *testing.T) {
 		if level != c.level || !strings.Contains(detail, c.want) {
 			t.Errorf("%s: got (%d, %q), want level %d containing %q", c.name, level, detail, c.level, c.want)
 		}
+	}
+}
+
+// A verb finds the service stopped (it runs on demand) and starts it.
+func TestIosWifiEnsureStartsAStoppedService(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+
+	started := 0
+	var srv *http.Server
+	start := func() error {
+		started++
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return err
+		}
+		srv = &http.Server{Handler: http.NotFoundHandler()}
+		go srv.Serve(ln)
+		return nil
+	}
+	if err := iosWifiEnsure("http://"+addr, start, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	if started != 1 {
+		t.Errorf("start called %d times, want 1", started)
+	}
+}
+
+func TestIosWifiEnsureLeavesARunningServiceAlone(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	start := func() error {
+		t.Error("start called for a service that is already answering")
+		return nil
+	}
+	if err := iosWifiEnsure(srv.URL, start, time.Second); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIosWifiEnsureNamesTheRepairWhenStartFails(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	err = iosWifiEnsure("http://"+addr, func() error { return errors.New("Unit ios-rig-wifi.service not found.") }, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "bootstrap --units-only") {
+		t.Errorf("want the repair named, got %v", err)
+	}
+}
+
+// A cold start brings the tunnel up on the first request and WDA a little
+// later, so a tap waits for WDA instead of falling to the Mac at once.
+func TestIosWaitForWDA(t *testing.T) {
+	polls := 0
+	ready := func() (*iosWifiStatus, error) {
+		polls++
+		st := &iosWifiStatus{Connected: true}
+		st.WDA.Ready = polls >= 3
+		return st, nil
+	}
+	st := iosWaitForWDA(&iosWifiStatus{Connected: true}, ready, time.Second, time.Millisecond)
+	if st == nil || !st.WDA.Ready || polls != 3 {
+		t.Errorf("want WDA ready after 3 polls, got %+v after %d", st, polls)
+	}
+
+	polls = 0
+	failed := func() (*iosWifiStatus, error) {
+		polls++
+		st := &iosWifiStatus{Connected: true}
+		st.WDA.Error = "WDA would not launch: its free-team signature expired"
+		return st, nil
+	}
+	st = iosWaitForWDA(&iosWifiStatus{Connected: true}, failed, time.Second, time.Millisecond)
+	if polls != 1 || st.WDA.Ready {
+		t.Errorf("a WDA failure must end the wait at once, polled %d times", polls)
+	}
+
+	already := &iosWifiStatus{Connected: true}
+	already.WDA.Ready = true
+	if got := iosWaitForWDA(already, func() (*iosWifiStatus, error) {
+		t.Error("polled although WDA was ready")
+		return nil, nil
+	}, time.Second, time.Millisecond); got != already {
+		t.Error("a ready status must come back unchanged")
 	}
 }

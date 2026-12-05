@@ -1,11 +1,17 @@
 """Drive the iOS rig phone over Wi-Fi from the devvm, with no Mac in the loop.
 
-`homelab ios wifi-fg` runs this as a long-lived service. It holds one
-RemotePairing tunnel to the phone (pymobiledevice3, userspace, no root), keeps
-the developer disk image mounted, keeps WebDriverAgent running while its
-free-team signature is valid, and serves a small HTTP API on loopback that the
-Go CLI calls. One process has to own the tunnel anyway: WDA lives only as long
-as the process that launched its XCUITest session.
+`homelab ios wifi-fg` runs this as an on-demand service: a `homelab ios` verb
+starts it, and it exits after IOS_RIG_IDLE_SECONDS with no request. While it
+runs it holds one RemotePairing tunnel to the phone (pymobiledevice3,
+userspace, no root), keeps the developer disk image mounted, keeps
+WebDriverAgent running while its free-team signature is valid, and serves a
+small HTTP API on loopback that the Go CLI calls. One process has to own the
+tunnel anyway: WDA lives only as long as the process that launched its
+XCUITest session.
+
+Only a request opens the tunnel. The background loops (WDA, re-signing) act
+on a tunnel a request opened and never reconnect on their own, so an idle or
+absent phone sees no traffic from this box.
 
 The pairing comes from the London Mac (docs/runbooks/ios-test-rig.md):
 ~/.pymobiledevice3/remote_<UDID>.plist, with `host_identifier` set to the
@@ -54,6 +60,9 @@ MAC_WDA_BUNDLE = "me.viktorbarzin.wda"
 # night does not cost the taps.
 RESIGN_MARGIN = timedelta(days=3)
 RESIGN_CHECK_SECONDS = 6 * 3600
+# How often the background loops look for a tunnel a request opened. Local
+# only: no packet leaves the box while there is no tunnel.
+TUNNEL_POLL_SECONDS = 5.0
 # Installed by playbooks/devvm.yml.
 WDASIGN = Path("/opt/ios-rig/bin/wdasign")
 RCODESIGN = Path("/opt/ios-rig/bin/rcodesign")
@@ -70,6 +79,7 @@ class Config:
     apple_id: str
     state_dir: Path
     scan_cooldown: float
+    idle_seconds: float
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -84,7 +94,10 @@ class Config:
             wda_runners=wda_runners(env("IOS_RIG_WDA_RUNNERS"), env("IOS_RIG_WDA_BUNDLE_ID")),
             apple_id=env("IOS_RIG_APPLE_ID", "vbarzin@gmail.com"),
             state_dir=Path(env("IOS_RIG_STATE_DIR", str(Path.home() / ".local/state/ios-rig"))),
-            scan_cooldown=float(env("IOS_RIG_SCAN_COOLDOWN_SECONDS", "300")),
+            scan_cooldown=float(env("IOS_RIG_SCAN_COOLDOWN_SECONDS", "3600")),
+            # Long enough to cover the gaps in one test session (shot, tap,
+            # shot), short enough that a forgotten session ends on its own.
+            idle_seconds=float(env("IOS_RIG_IDLE_SECONDS", "600")),
         )
 
 
@@ -145,15 +158,49 @@ def candidate_ports(cached: int | None, scanned: list[int]) -> list[int]:
     return out
 
 
-def should_scan(last_failed_scan: float | None, now: float, cooldown: float) -> bool:
+def should_scan(last_scan: float | None, now: float, cooldown: float) -> bool:
     """A scan is 16k connection attempts. Without a cooldown a phone that is
     simply away turns the reconnect loop into a port scanner (the Mac
     discovery had exactly this bug, see #13488). A clock that went backwards
     reads as "long ago" so recovery is never blocked."""
-    if last_failed_scan is None:
+    if last_scan is None:
         return True
-    elapsed = now - last_failed_scan
+    elapsed = now - last_scan
     return elapsed < 0 or elapsed >= cooldown
+
+
+def worth_scanning(errors: list[BaseException]) -> bool:
+    """Scan for a moved pairing port only when the phone is on the network:
+    it refused the connection, or answered with something that is not
+    RemotePairing. Silence or "no route to host" means the phone is away,
+    and on 2026-12-04 sweeping an absent phone cost 31,827 connections in
+    20 minutes, 80% of all London traffic."""
+    return any(
+        isinstance(e, ConnectionRefusedError) or type(e).__name__ == "ConnectionTerminatedError" for e in errors
+    )
+
+
+def idle_expired(last_activity: float, now: float, idle: float, busy: bool) -> bool:
+    """The service stops itself after `idle` seconds with no request, unless
+    a request or a re-sign is still running. A clock that went backwards
+    reads as "just used", which keeps serving."""
+    if busy:
+        return False
+    elapsed = now - last_activity
+    return elapsed >= idle
+
+
+def should_try_resign(expires: datetime | None, last_attempt: float | None, now: datetime) -> bool:
+    """Re-sign when the profile is near its end, at most once per
+    RESIGN_CHECK_SECONDS. The last attempt is kept on disk because the
+    service now restarts with every session; without it each restart would
+    log in to Apple again. A clock that went backwards allows a try."""
+    if not needs_resign(expires, now):
+        return False
+    if last_attempt is None:
+        return True
+    elapsed = now.timestamp() - last_attempt
+    return elapsed < 0 or elapsed >= RESIGN_CHECK_SECONDS
 
 
 def summarise_battery(raw: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -272,6 +319,18 @@ class Rig:
     _last_error: str | None = None
     wda: WdaState = field(default_factory=WdaState)
     signing: SignState = field(default_factory=SignState)
+    # Requests and re-signs in progress, and when the last one ended; the idle
+    # stop reads both.
+    busy: int = 0
+    last_activity: float = field(default_factory=time.monotonic)
+
+    def begin(self) -> None:
+        self.busy += 1
+        self.last_activity = time.monotonic()
+
+    def end(self) -> None:
+        self.busy -= 1
+        self.last_activity = time.monotonic()
 
     # -- addressing
 
@@ -289,10 +348,14 @@ class Rig:
         (self.cfg.state_dir / name).write_text(value)
 
     async def _scan(self, ip: str) -> list[int]:
-        last = self._read_state("scan-failed")
+        last = self._read_state("last-scan")
         last_ts = float(last) if last else None
         if not should_scan(last_ts, time.time(), self.cfg.scan_cooldown):
             return []
+        # Written before the first probe, so a scan that a deadline cancels
+        # half way still starts the cooldown. Writing it only after a failed
+        # scan let every cancelled one be followed by another.
+        self._write_state("last-scan", str(time.time()))
         sem = asyncio.Semaphore(256)
 
         async def probe(port: int) -> int | None:
@@ -306,10 +369,7 @@ class Rig:
 
         found = [p for p in await asyncio.gather(*(probe(p) for p in range(SCAN_RANGE[0], SCAN_RANGE[1] + 1))) if p]
         # 62078 is classic lockdown and 8100 is WDA; neither is the pairing channel.
-        found = [p for p in found if p not in (62078, WDA_PORT)]
-        if not found:
-            self._write_state("scan-failed", str(time.time()))
-        return found
+        return [p for p in found if p not in (62078, WDA_PORT)]
 
     # -- tunnel
 
@@ -321,6 +381,7 @@ class Rig:
         cached = self._read_state("pairing-port")
         ports = candidate_ports(int(cached) if cached else None, [])
         errors: list[str] = []
+        failures: list[BaseException] = []
 
         async def attempt(port: int) -> Any:
             async def provider(serial, autopair, remotepairing_fallback=True):
@@ -346,7 +407,10 @@ class Rig:
                         # is the useful part, and other ports will not change it.
                         raise PhoneUnavailable(connect_failure_reason(str(e) or type(e).__name__)) from e
                     errors.append(f"{port}: {type(e).__name__} {e}"[:200])
+                    failures.append(e)
             if round_ == 0:
+                if not worth_scanning(failures):
+                    break
                 ports = [p for p in candidate_ports(None, await self._scan(ip)) if p not in ports]
                 if not ports:
                     break
@@ -551,10 +615,14 @@ class Rig:
         self.wda.task = asyncio.create_task(XCUITestService(rsd).run(cfg), name="wda")
 
     async def keep_wda(self) -> None:
-        """Keep WDA up while it can be. After a failure, wait longer each time
-        (capped at 30 minutes) so an expired signature costs one launch
-        attempt per half hour, not one per loop."""
+        """Keep WDA up while a request holds the tunnel open. After a failure,
+        wait longer each time (capped at 30 minutes) so an expired signature
+        costs one launch attempt per half hour, not one per loop. With no
+        tunnel it does nothing: reconnecting is a request's job."""
         while True:
+            if self._rsd is None:
+                await asyncio.sleep(TUNNEL_POLL_SECONDS)
+                continue
             delay = 30.0
             try:
                 if not self.wda_ready():
@@ -670,14 +738,20 @@ class Rig:
         return data, profile["ExpirationDate"].replace(tzinfo=UTC)
 
     async def resign_wda(self) -> dict[str, Any]:
-        """Sign WDA on the devvm and install it over Wi-Fi."""
+        """Sign WDA on the devvm and install it over Wi-Fi. The phone is
+        checked first, so an absent phone costs no Apple login."""
+        self.begin()
         try:
+            await self.rsd()
+            self._write_state("resign-attempted", str(time.time()))
             ipa, expires = await asyncio.to_thread(self._sign_bundle)
             await self.install(ipa)
         except Exception as e:
             self.signing.last_error = str(e)
             log.warning("WDA re-sign failed: %s", e)
             raise
+        finally:
+            self.end()
         self._signature_file().write_text(json.dumps({"expires": expires.isoformat(), "signed_at": datetime.now(UTC).isoformat()}))
         self.signing.expires, self.signing.last_error = expires, None
         # Installing replaced the running build; launch the fresh one first.
@@ -686,16 +760,23 @@ class Rig:
         return {"expires": expires.isoformat()}
 
     async def keep_signed(self) -> None:
-        """Renew the devvm-signed WDA before its 7-day profile lapses."""
+        """Renew the devvm-signed WDA before its 7-day profile lapses. The
+        service runs only on demand now, so this happens in the first session
+        after the profile has 3 days or less left, once a request has opened
+        the tunnel."""
         while True:
+            if self._rsd is None:
+                await asyncio.sleep(TUNNEL_POLL_SECONDS)
+                continue
             if WDASIGN.exists() and RCODESIGN.exists() and WDA_UNSIGNED.exists():
                 self.signing.expires = self.signature_expiry()
-                if needs_resign(self.signing.expires, datetime.now(UTC)):
+                last = self._read_state("resign-attempted")
+                if should_try_resign(self.signing.expires, float(last) if last else None, datetime.now(UTC)):
                     try:
                         await self.resign_wda()
                     except Exception as e:  # noqa: BLE001
-                        log.debug("re-sign will retry next round: %s", e)
-            await asyncio.sleep(RESIGN_CHECK_SECONDS)
+                        log.debug("re-sign will retry in a later session: %s", e)
+            await asyncio.sleep(TUNNEL_POLL_SECONDS)
 
     async def status(self) -> dict[str, Any]:
         out: dict[str, Any] = {"host": self.cfg.host, "checked_at": datetime.now(UTC).isoformat()}
@@ -735,6 +816,14 @@ def build_app(rig: Rig) -> Any:
     from pydantic import BaseModel
 
     app = FastAPI(title="ios-rig-wifi")
+
+    @app.middleware("http")
+    async def track_activity(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        rig.begin()
+        try:
+            return await call_next(request)
+        finally:
+            rig.end()
 
     class LaunchBody(BaseModel):
         bundle_id: str
@@ -799,19 +888,33 @@ def build_app(rig: Rig) -> Any:
     return app
 
 
+async def stop_when_idle(rig: Rig, server: Any) -> None:
+    """Ask uvicorn to exit once the service has been idle for idle_seconds.
+    It exits 0, so systemd leaves it stopped until a verb starts it again."""
+    while True:
+        await asyncio.sleep(min(30.0, rig.cfg.idle_seconds / 4))
+        if idle_expired(rig.last_activity, time.monotonic(), rig.cfg.idle_seconds, rig.busy > 0):
+            log.info("idle for %.0fs, stopping", rig.cfg.idle_seconds)
+            server.should_exit = True
+            return
+
+
 async def serve(cfg: Config) -> None:
     import uvicorn
 
     rig = Rig(cfg)
     host, port = cfg.listen.rsplit(":", 1)
     server = uvicorn.Server(uvicorn.Config(build_app(rig), host=host, port=int(port), log_level="warning"))
-    keeper = asyncio.create_task(rig.keep_wda(), name="keep-wda")
-    signer = asyncio.create_task(rig.keep_signed(), name="keep-signed")
+    tasks = [
+        asyncio.create_task(rig.keep_wda(), name="keep-wda"),
+        asyncio.create_task(rig.keep_signed(), name="keep-signed"),
+        asyncio.create_task(stop_when_idle(rig, server), name="stop-when-idle"),
+    ]
     try:
         await server.serve()
     finally:
-        keeper.cancel()
-        signer.cancel()
+        for task in tasks:
+            task.cancel()
         await rig.drop()
 
 

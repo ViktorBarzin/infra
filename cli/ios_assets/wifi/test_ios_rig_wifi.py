@@ -9,18 +9,23 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from ios_rig_wifi import (
     DEFAULT_PAIRING_PORT,
+    Config,
+    Rig,
     candidate_ports,
     connect_failure_reason,
     describe_nserror,
+    idle_expired,
     launch_failure_reason,
     matching_certificate,
     needs_resign,
     profile_plist,
     runner_for_attempt,
     should_scan,
+    should_try_resign,
     summarise_battery,
     wda_failure_reason,
     wda_runners,
+    worth_scanning,
 )
 
 
@@ -185,3 +190,107 @@ def test_matching_certificate_picks_the_leaf_for_our_key():
     leaf, ca = _self_signed(ours), _self_signed(other)
     assert matching_certificate([ca, leaf], ours) is leaf
     assert matching_certificate([ca], ours) is None
+
+
+# ------------------------------------------------------------ on demand only
+
+
+@pytest.mark.parametrize(
+    "last,now,idle,busy,want",
+    [
+        (1000.0, 1599.0, 600, False, False),  # inside the idle window
+        (1000.0, 1600.0, 600, False, True),  # idle long enough: stop
+        (1000.0, 5000.0, 600, True, False),  # a request or a re-sign is still running
+        (1000.0, 500.0, 600, False, False),  # clock went backwards: keep serving
+    ],
+)
+def test_idle_expired_stops_only_an_idle_service(last, now, idle, busy, want):
+    assert idle_expired(last, now, idle, busy) is want
+
+
+def test_worth_scanning_only_when_the_phone_answered():
+    ConnectionTerminatedError = type("ConnectionTerminatedError", (Exception,), {})
+    # Host up, port closed or not RemotePairing: the port may have moved.
+    assert worth_scanning([ConnectionRefusedError()])
+    assert worth_scanning([TimeoutError(), ConnectionTerminatedError()])
+    # Silence or no route: the phone is off the network, and 16k probes
+    # would not find it (the 2026-12-04 sweeps of an absent phone).
+    assert not worth_scanning([TimeoutError()])
+    assert not worth_scanning([OSError(113, "No route to host")])
+    assert not worth_scanning([])
+
+
+H = 3600.0
+
+
+@pytest.mark.parametrize(
+    "expires,last_attempt,want",
+    [
+        (NOW + timedelta(days=7), None, False),  # signature fine
+        (None, None, True),  # never signed, never tried
+        (NOW + timedelta(days=1), NOW.timestamp() - 7 * H, True),  # last try long ago
+        (NOW + timedelta(days=1), NOW.timestamp() - 1 * H, False),  # tried an hour ago: wait
+        (NOW + timedelta(days=1), NOW.timestamp() + 1 * H, True),  # clock went backwards
+    ],
+)
+def test_should_try_resign_limits_apple_logins_across_restarts(expires, last_attempt, want):
+    assert should_try_resign(expires, last_attempt, NOW) is want
+
+
+def _rig(tmp_path):
+    cfg = Config(
+        udid="u", host="phone.invalid", fallback_ip="192.0.2.1", listen="127.0.0.1:0",
+        wda_runners=["a"], apple_id="a@example.invalid", state_dir=tmp_path,
+        scan_cooldown=3600, idle_seconds=600,
+    )
+    return Rig(cfg)
+
+
+def test_background_loops_leave_the_phone_alone_without_a_tunnel(tmp_path, monkeypatch):
+    """Nothing but a request may open the tunnel: the always-on loops that
+    reconnected on their own were what kept sweeping the phone."""
+    import asyncio
+
+    rig = _rig(tmp_path)
+
+    async def no_connect():
+        raise AssertionError("a background loop opened the tunnel")
+
+    def no_probe():
+        raise AssertionError("a background loop probed WDA on the phone")
+
+    monkeypatch.setattr(rig, "rsd", no_connect)
+    monkeypatch.setattr(rig, "wda_ready", no_probe)
+
+    async def run():
+        for loop in (rig.keep_wda(), rig.keep_signed()):
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(loop, 0.2)
+
+    asyncio.run(run())
+
+
+def test_a_cancelled_scan_still_starts_the_cooldown(tmp_path, monkeypatch):
+    """The outer connect deadline cancelled sweeps half way, before the old
+    code wrote its marker, so the next attempt swept again."""
+    import asyncio
+
+    import ios_rig_wifi
+
+    rig = _rig(tmp_path)
+
+    async def hang(*_a, **_k):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(ios_rig_wifi.asyncio, "open_connection", hang)
+
+    async def run():
+        task = asyncio.create_task(rig._scan("192.0.2.1"))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await rig._scan("192.0.2.1") == []  # inside the cooldown: no probes
+
+    asyncio.run(run())
+    assert (tmp_path / "last-scan").exists()

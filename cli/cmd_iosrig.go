@@ -47,9 +47,9 @@ func iosCommands() []Command {
 		{Path: []string{"ios", "bootstrap"}, Tier: TierWrite,
 			Summary: "provision the Mac agents and the devvm units; idempotent, safe to re-run", Run: iosBootstrap},
 		{Path: []string{"ios", "tunnel-fg"}, Tier: TierRead,
-			Summary: "run the Appium SSH tunnel in the foreground (ios-rig-tunnel.service runs this)", Run: iosTunnelFg},
+			Summary: "hold the Appium SSH forward to the Mac in the foreground until interrupted (ios shot opens its own when it needs the Mac)", Run: iosTunnelFg},
 		{Path: []string{"ios", "wifi-fg"}, Tier: TierRead,
-			Summary: "run the Wi-Fi service in the foreground (ios-rig-wifi.service runs this)", Run: iosWifiFg},
+			Summary: "run the Wi-Fi service in the foreground (ios-rig-wifi.service runs this; verbs start it on demand)", Run: iosWifiFg},
 	}
 }
 
@@ -59,8 +59,11 @@ func iosHelp() string {
 	return `homelab ios — drive the iPhone test rig
 
 The phone sits on a charger in London and is driven over Wi-Fi from this box
-(ios-rig-wifi.service). The Mac is only needed to build Xcode projects; the
-service re-signs WebDriverAgent (7-day free-team signature) on this box.
+(ios-rig-wifi.service). Nothing runs until a verb needs the phone: the verb
+starts the service (the first call takes about 20s to open the tunnel) and
+the service stops after 10 minutes without a request. The Mac is only needed
+to build Xcode projects; the service re-signs WebDriverAgent (7-day free-team
+signature) on this box.
 
   ios doctor                       check every link in the chain
   ios shot <out.png> [flags]       screenshot, optionally driving the phone first
@@ -237,15 +240,15 @@ func iosDoctor(args []string) error {
 	}
 
 	// Appium binds the Mac's loopback, so the check above says nothing about
-	// whether THIS box can reach it. `ios shot` dials our own 127.0.0.1, which
-	// exists only while ios-rig-tunnel.service holds the forward open. Between
-	// 2026-09-12 and 2026-09-19 that unit failed at exec every 15 seconds while
-	// doctor reported every check green, so the two are worth testing apart.
-	if httpOK("http://127.0.0.1:"+c.AppiumPort+"/status", 8*time.Second) {
-		add(0, "appium-tunnel", "reachable from this box on 127.0.0.1:"+c.AppiumPort)
+	// whether THIS box can reach it. `ios shot` opens an SSH forward to our own
+	// 127.0.0.1 for the length of the verb; this opens one the same way. The
+	// two are worth testing apart: between 2026-09-12 and 2026-09-19 the
+	// forward failed while doctor reported every check green.
+	if stop, err := iosAppiumForward(c); err == nil {
+		add(0, "appium-forward", "reachable from this box through an SSH forward on 127.0.0.1:"+c.AppiumPort)
+		stop()
 	} else {
-		add(2, "appium-tunnel", "127.0.0.1:"+c.AppiumPort+" is not answering HERE; "+
-			"`systemctl --user status ios-rig-tunnel.service`, repair with `homelab ios bootstrap --units-only`")
+		add(2, "appium-forward", err.Error())
 	}
 
 	if out, _ := c.onMac(fmt.Sprintf("%s/usr/bin/devicectl device info apps --device %s 2>/dev/null", c.DeveloperDir, c.UDID)); strings.Contains(out, c.WDABundleID) {
@@ -347,7 +350,12 @@ func iosShot(args []string) error {
 		}
 	}
 
-	if st := iosWifiStatusOrNil(); iosShotTransport(st, tap) == "wifi" {
+	st := iosWifiStatusOrNil()
+	if tap != "" && st != nil && st.Connected {
+		st = iosWaitForWDA(st, func() (*iosWifiStatus, error) { return iosWifiGetStatus(iosWifiURL()) },
+			90*time.Second, 3*time.Second)
+	}
+	if iosShotTransport(st, tap) == "wifi" {
 		return iosWifiShot(st, out, url, tap, bundle)
 	}
 	c, err := iosResolved()
@@ -358,6 +366,11 @@ func iosShot(args []string) error {
 	if err != nil {
 		return err
 	}
+	stopForward, err := iosAppiumForward(c)
+	if err != nil {
+		return err
+	}
+	defer stopForward()
 	base := "http://127.0.0.1:" + c.AppiumPort
 
 	// webDriverAgentUrl is what makes this work at all: it tells the driver to
@@ -766,22 +779,23 @@ func (c iosConfig) putAsset(asset, dest, mode string, dry bool) error {
 	return err
 }
 
-// iosInstallUnits writes the devvm-side systemd user units. They are user units
-// rather than system ones because they run as whoever owns the SSH key that
-// reaches the Mac.
+// iosRetiredUnits ran all the time until 2026-12-05: the Appium tunnel
+// (Restart=always, sweeping the London LAN for an absent Mac every 5 minutes)
+// and the 6-hourly doctor timer. Bootstrap stops and deletes them.
+var iosRetiredUnits = []string{"ios-rig-tunnel.service", "ios-rig-doctor.timer", "ios-rig-doctor.service"}
+
+// iosInstallUnits writes the devvm-side systemd user unit. It is a user unit
+// rather than a system one because it runs as whoever holds the pairing
+// records and the Vault token.
 func iosInstallUnits(dry bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	dir := filepath.Join(home, ".config", "systemd", "user")
-	units := []string{"ios-rig-tunnel.service", "ios-rig-wifi.service", "ios-rig-doctor.service", "ios-rig-doctor.timer"}
 	if dry {
-		fmt.Printf("    would write %v into %s\n", units, dir)
+		fmt.Printf("    would write ios-rig-wifi.service into %s and remove %v\n", dir, iosRetiredUnits)
 		return nil
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
 	}
 	wrote, err := iosRestorePairRecords(filepath.Join(home, ".pymobiledevice3"), iosDefaults().UDID, iosVaultField)
 	for _, w := range wrote {
@@ -790,24 +804,59 @@ func iosInstallUnits(dry bool) error {
 	if err != nil {
 		fmt.Printf("    warning: %v; the Wi-Fi path needs the pairing (runbook: re-pair over the cable)\n", err)
 	}
-	for _, u := range units {
-		body, err := iosAssets.ReadFile("ios_assets/" + u)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(dir, u), body, 0o644); err != nil {
-			return err
-		}
-	}
-	if err := exec.Command("systemctl", "--user", "daemon-reload").Run(); err != nil {
+	return iosInstallUnitFiles(dir, iosSystemctl)
+}
+
+// iosInstallUnitFiles retires the always-on units and writes the on-demand
+// Wi-Fi unit into dir. Nothing is enabled: verbs start the service.
+func iosInstallUnitFiles(dir string, systemctl func(args ...string) error) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if err := exec.Command("systemctl", "--user", "enable", "--now",
-		"ios-rig-tunnel.service", "ios-rig-wifi.service", "ios-rig-doctor.timer").Run(); err != nil {
+	// Errors are expected here on a box that never had these units.
+	_ = systemctl(append([]string{"disable", "--now"}, iosRetiredUnits...)...)
+	// Removes the boot-time link the old unit's [Install] section created.
+	// Done before the new file lands, which has no [Install] section.
+	_ = systemctl("disable", "ios-rig-wifi.service")
+	for _, u := range iosRetiredUnits {
+		if err := os.Remove(filepath.Join(dir, u)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	body, err := iosAssets.ReadFile("ios_assets/ios-rig-wifi.service")
+	if err != nil {
 		return err
 	}
-	// enable --now leaves an already-running service on the old script.
-	return exec.Command("systemctl", "--user", "restart", "ios-rig-wifi.service").Run()
+	if err := os.WriteFile(filepath.Join(dir, "ios-rig-wifi.service"), body, 0o644); err != nil {
+		return err
+	}
+	if err := systemctl("daemon-reload"); err != nil {
+		return err
+	}
+	// A running copy keeps the old script until it restarts; one that is
+	// stopped stays stopped.
+	return systemctl("try-restart", "ios-rig-wifi.service")
+}
+
+// iosSystemctl runs `systemctl --user`. A shell without a login session (an
+// agent, cron, runuser) often lacks the bus variables, which makes systemctl
+// fail with "Failed to connect to bus", so they are filled in when missing.
+func iosSystemctl(args ...string) error {
+	cmd := exec.Command("systemctl", append([]string{"--user"}, args...)...)
+	cmd.Env = os.Environ()
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if runtimeDir == "" {
+		runtimeDir = fmt.Sprintf("/run/user/%d", os.Getuid())
+		cmd.Env = append(cmd.Env, "XDG_RUNTIME_DIR="+runtimeDir)
+	}
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		cmd.Env = append(cmd.Env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+runtimeDir+"/bus")
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemctl --user %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // iosTunnelArgs builds the ssh invocation. It is separate from iosTunnelFg so
@@ -838,9 +887,49 @@ func iosTunnelArgs(c iosConfig) []string {
 	}
 }
 
+// iosAppiumForward makes 127.0.0.1:<AppiumPort> reach the Mac's Appium for
+// the length of one verb and returns the function that closes it. Until
+// 2026-12-05 an always-on unit held this forward, and while the Mac was away
+// it swept the London LAN for it every 5 minutes. A forward someone already
+// holds (`ios tunnel-fg`) is used as it is.
+func iosAppiumForward(c iosConfig) (func(), error) {
+	status := "http://127.0.0.1:" + c.AppiumPort + "/status"
+	if httpOK(status, 3*time.Second) {
+		return func() {}, nil
+	}
+	var stderr strings.Builder
+	cmd := exec.Command("ssh", iosTunnelArgs(c)...)
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("could not start the SSH forward to %s: %w", c.target(), err)
+	}
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+	stop := func() {
+		cmd.Process.Kill()
+		<-exited
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-exited:
+			return nil, fmt.Errorf("the SSH forward to %s exited: %s", c.target(), strings.TrimSpace(stderr.String()))
+		default:
+		}
+		if httpOK(status, 3*time.Second) {
+			return stop, nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	stop()
+	return nil, fmt.Errorf("Appium did not answer through the SSH forward to %s within 20s; "+
+		"on the Mac: launchctl kickstart gui/$(id -u)/me.viktorbarzin.appium", c.target())
+}
+
 // iosTunnelFg carries Appium from the Mac's loopback to ours and stays in the
-// foreground, because ios-rig-tunnel.service supervises it. It is a verb
-// rather than a raw ssh line in the unit file so that the IOS_RIG_* overrides
+// foreground until interrupted, for a person who wants the forward held open
+// across several commands. `ios shot` opens its own forward when it needs one.
+// It is a verb rather than a raw ssh line so that the IOS_RIG_* overrides
 // reach it: a second rig changes MAC_HOST and APPIUM_PORT and nothing else.
 func iosTunnelFg(args []string) error {
 	if iosHelpWanted(args) {
@@ -859,8 +948,7 @@ func iosTunnelFg(args []string) error {
 	if err != nil {
 		return err
 	}
-	// exec rather than run: systemd should supervise ssh itself, so a dropped
-	// link exits the unit's main process instead of being swallowed here.
+	// exec rather than run, so a dropped link ends the verb with ssh's status.
 	return syscall.Exec(ssh, append([]string{"ssh"}, iosTunnelArgs(c)...), os.Environ())
 }
 

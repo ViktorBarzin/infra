@@ -27,7 +27,6 @@ import (
 
 //go:embed ios_assets/build-install.sh ios_assets/resign-wda.sh ios_assets/run-wda.sh
 //go:embed ios_assets/launchagents/*.tmpl
-//go:embed ios_assets/ios-rig-tunnel.service ios_assets/ios-rig-doctor.service ios_assets/ios-rig-doctor.timer
 //go:embed ios_assets/ios-rig-wifi.service ios_assets/wifi/ios_rig_wifi.py
 //go:embed ios_assets/testapp/project.yml ios_assets/testapp/Sources/RigTestApp.swift
 var iosAssets embed.FS
@@ -486,7 +485,7 @@ func readFileString(path string) string {
 }
 
 // A sweep is the expensive half of discovery, and a Mac that is away stays
-// away for hours. Left ungated the tunnel unit ran 137 sweeps in the hour
+// away for hours. Left ungated the old tunnel unit ran 137 sweeps in the hour
 // after the laptop left on 2026-09-19, roughly 35,000 connection attempts
 // into the LAN for a machine that was never going to answer, which is both
 // wasteful and indistinguishable from someone scanning the network.

@@ -121,6 +121,8 @@ func capabilities() []capability {
 				"        needed only to build Xcode projects; the devvm re-signs",
 				"        WebDriverAgent (taps) itself, and screenshots, Safari, launch and",
 				"        .ipa installs work without the Mac.",
+				"runs:   on demand only. A verb starts the Wi-Fi service (first call",
+				"        ~20s for the tunnel); it stops after 10 idle minutes.",
 			},
 		},
 		{

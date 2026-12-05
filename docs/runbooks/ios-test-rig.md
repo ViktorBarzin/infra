@@ -19,13 +19,40 @@ with no root. It keeps the developer disk image mounted, keeps WebDriverAgent
 running while its signature is valid, and serves a small HTTP API on
 `127.0.0.1:8102` that `homelab ios` calls.
 
+**The rig runs on demand only.** Since 2026-12-05 nothing on the devvm
+connects to the phone or the London LAN until a verb needs it:
+
+- A verb that needs the phone starts the service with `systemctl --user
+  start ios-rig-wifi.service` and waits for the loopback API.
+- The first request opens the tunnel. That took about 17 seconds when
+  measured on 2026-10-12. Later requests reuse the tunnel.
+- The service stops itself after 10 minutes with no request
+  (`IOS_RIG_IDLE_SECONDS`, default 600). It exits with status 0, so systemd
+  leaves it stopped until the next verb.
+- Only a request opens the tunnel. The WDA and re-signing loops use a tunnel
+  that a request opened, and never reconnect on their own.
+- A verb that needs the Mac opens an SSH forward for its own length. No unit
+  holds a forward, and there is no doctor timer.
+
+Ten minutes covers the pauses inside one test session, such as shot, tap,
+shot. It also limits a forgotten session to 20 WDA status probes. Driving
+WebDriverAgent directly, without a verb, is not a request. To keep a long
+session open, run any verb or `curl -s 127.0.0.1:8102/status`.
+
+Why: until then the service, a tunnel unit and a doctor timer ran all the
+time. On 2026-12-04 they made 31,827 connections from the devvm to the phone
+in 20 minutes, 80% of London's traffic records. Those were two sweeps of
+ports 49152-65535 for a phone that was off the network. The tunnel unit also
+swept 192.168.8.0/24 for the absent Mac every 5 minutes. Viktor asked for the
+rig to run on demand only.
+
 ```mermaid
 flowchart TD
   CLI["homelab ios<br/>devvm"] -->|HTTP, loopback| SVC["ios-rig-wifi.service<br/>pymobiledevice3"]
   SVC -->|RemotePairing, TCP 49152| P["iPhone, iphone-london<br/>192.168.8.205"]
   CLI -->|W3C WebDriver, taps| WDA["WebDriverAgent :8100<br/>on the phone"]
   WDA --- P
-  SVC -->|re-signs and installs WDA<br/>every few days| WDA
+  SVC -->|re-signs and installs WDA<br/>when a session finds it near expiry| WDA
   MAC["MacBook, when present"] -.->|USB: build Xcode projects| P
 ```
 
@@ -96,20 +123,19 @@ doctor`.
 | `me.viktorbarzin.wda-resign` | Mac LaunchAgent, every 48h | re-signs WebDriverAgent before its 7-day certificate lapses |
 | `me.viktorbarzin.ios-rig-build` | Mac LaunchAgent, on demand | builds an Xcode project with the free team and installs it |
 | `me.viktorbarzin.ios-rig-awake` | Mac LaunchAgent, KeepAlive | `caffeinate -s`, stops the laptop sleeping the rig away |
-| `ios-rig-wifi.service` | devvm, `systemd --user` | the Wi-Fi path: RemotePairing tunnel to the phone, loopback API on 8102 |
-| `ios-rig-tunnel.service` | devvm, `systemd --user` | SSH tunnel carrying Appium 4723 (Mac path) |
-| `ios-rig-doctor.timer` | devvm, `systemd --user`, 6-hourly | checks every link; reports by exit code, see below |
+| `ios-rig-wifi.service` | devvm, `systemd --user`, started by verbs, stops after 10 idle minutes | the Wi-Fi path: RemotePairing tunnel to the phone, loopback API on 8102 |
+| SSH forward of Appium 4723 | devvm, opened by `ios shot` and `ios doctor` for their own length | the Mac path; `homelab ios tunnel-fg` holds one open by hand |
 | `homelab ios` | this repo, `cli/` | every verb; the Mac-side assets are embedded in the binary |
 
 ```mermaid
 flowchart TD
-  CLI["ios-rig CLI + doctor timer<br/>devvm, Sofia"]
+  CLI["homelab ios<br/>devvm, Sofia"]
   AP["Appium 3.5.2<br/>127.0.0.1:4723"]
   RUN["wda-run agent<br/>KeepAlive"]
   RES["wda-resign agent<br/>every 48h"]
   P["iPhone 13 Pro<br/>WebDriverAgent :8100"]
 
-  CLI -->|SSH tunnel over WireGuard| AP
+  CLI -->|SSH forward per verb, over WireGuard| AP
   AP -->|Wi-Fi, webDriverAgentUrl| P
   RUN -->|USB, CoreDevice| P
   RES -->|USB, signs with the free team| P
@@ -207,9 +233,13 @@ leaves, building and re-signing wait for it; the Wi-Fi path carries on.
 ## Signing WebDriverAgent on the devvm
 
 Since 2026-10-15 the devvm signs WebDriverAgent itself, so taps keep working
-while the Mac is away. The Wi-Fi service checks every 6 hours and re-signs when
-the 7-day free-team profile has 3 days or less left, then installs the new
-build over Wi-Fi. `homelab ios doctor` shows the expiry as `wda-signature`.
+while the Mac is away. The Wi-Fi service runs on demand, so it checks once a
+request has opened the tunnel. It re-signs when the 7-day free-team profile
+has 3 days or less left, then installs the new build over Wi-Fi. It tries at
+most once per 6 hours, across restarts (`~/.local/state/ios-rig/resign-attempted`),
+so a failing re-sign does not log in to Apple on every session. If nobody
+uses the rig for more than 7 days, the next session re-signs before taps
+work. `homelab ios doctor` shows the expiry as `wda-signature`.
 
 ```mermaid
 flowchart TD
@@ -252,6 +282,7 @@ d=$(mktemp -d) && unzip -q /opt/ios-rig/wda/WebDriverAgentRunner-Runner.zip -d "
 ISIDELOAD_PASSWORD="$(homelab vault get id.apple.com --field password)" \
   /opt/ios-rig/bin/wdasign <apple-id> "$d"/*.app 00008110-001614D03442801E ~/.local/state/ios-rig/isideload
 rm -rf "$d"
+systemctl --user start ios-rig-wifi.service
 curl -s -X POST http://127.0.0.1:8102/resign   # sign and install for real
 ```
 
@@ -374,43 +405,31 @@ Builds go through `devicectl`, not `ideviceinstaller`, because the lockdown
 pairing `ideviceinstaller` needs is blocked on this phone.
 
 > [!IMPORTANT]
-> **Nothing notifies you when the rig breaks.** The timer runs `homelab ios
-> doctor` at 02:17, 08:17, 14:17 and 20:17, and a degraded rig makes it exit
-> non-zero and stop there. systemd does not notify on unit failure by default,
-> so the result reaches a person only when someone looks.
->
-> Until 2026-09-19 the unit said "alerts Slack when degraded" and passed an
-> `--alert` flag. `iosDoctor` reads its arguments only for `--help`, so the
-> flag was accepted and discarded and no message was ever sent. The claim is
-> removed rather than implemented: Viktor decided on 2026-09-19 that the rig
-> does not need alerting, since it is driven on demand rather than relied on
-> continuously.
->
-> This is worth knowing because it is half of why the rig sat broken from
-> 2026-09-12 to 2026-09-19. The other half, `ios-rig-doctor.service` failing
-> at exec before the check could run, is fixed. If alerting is wanted later,
+> **Nothing checks the rig until someone uses it.** There is no doctor timer
+> since 2026-12-05: it connected to the phone and swept the London LAN four
+> times a day. Run `homelab ios doctor` before a session. Viktor decided on
+> 2026-09-19 that the rig does not need alerting, since it is driven on
+> demand rather than relied on continuously. If alerting is wanted later,
 > `secret/viktor` in Vault already holds `slack_bot_token`, and
 > `scripts/cluster_healthcheck.sh` has the established pattern.
 >
-> Checking the last run, which is less obvious than it should be: the devvm
-> user journal is not persisted and Loki's `devvm-journal` job does not carry
-> user-slice units, so `journalctl --user` and a Loki query both come back
-> empty. Use `systemctl --user show ios-rig-doctor.service -p Result -p
-> ExecMainStatus` instead.
+> The devvm user journal is not persisted, and Loki's `devvm-journal` job does
+> not carry user-slice units. So `journalctl --user` and a Loki query both come
+> back empty. The Wi-Fi service also logs to
+> `~/.local/state/ios-rig/service.log`.
 
-`doctor` is the first thing to run for any symptom. It reports each link
-separately, so it distinguishes "the laptop is away" from "the certificate
-expired". A healthy run is **13 ok, 0 failing**, with one standing warning for
-the current iOS version. It was 11 ok with two warnings when the rig was built:
-`appium-tunnel` was added on 2026-09-19, and `pairing-lockdown` moved from a
-standing warning to ok when that pairing appeared.
+`doctor` is the first thing to run for any symptom. It starts the Wi-Fi
+service if it is stopped. It reports each link separately, so it
+distinguishes "the laptop is away" from "the certificate expired". A healthy
+run with the Mac present is **13 ok, 0 failing**, with one standing warning
+for the current iOS version.
 
 `doctor` reports Appium twice, because there are two separate things to know.
 The `appium` check curls the Mac's own loopback over SSH, which says the server
-is running. The `appium-tunnel` check dials `127.0.0.1:4723` on the devvm, which
-says this box can actually reach it. Appium binds loopback on the Mac, so only
-`ios-rig-tunnel.service` connects the two, and a green `appium` alongside a red
-`appium-tunnel` means the server is fine and the forward is not.
+is running. The `appium-forward` check opens an SSH forward to
+`127.0.0.1:4723` on the devvm and asks Appium through it, the same way
+`ios shot` does. A green `appium` alongside a red `appium-forward` means the
+server is fine and the forward is not.
 
 The phone takes a DHCP lease and WebDriverAgent rebinds on every restart, so
 its address is never hardcoded. The runner writes whatever WDA actually bound
@@ -426,16 +445,17 @@ noticing it went stale.
 
 ```sh
 homelab ios bootstrap --dry-run     # see what would change
-homelab ios bootstrap               # tooling, all five LaunchAgents, devvm units
-homelab ios bootstrap --units-only  # this box's systemd units alone, no Mac needed
-systemctl --user enable --now ios-rig-tunnel.service ios-rig-doctor.timer
+homelab ios bootstrap               # tooling, all five LaunchAgents, the devvm unit
+homelab ios bootstrap --units-only  # this box's systemd unit alone, no Mac needed
 ```
 
 A full `bootstrap` starts by checking it can SSH to the Mac and stops there if
-it cannot, since almost everything it does happens on the Mac. The devvm units
-are the exception: they are written locally from the embedded assets and the
-Mac plays no part, so `--units-only` writes them, reloads systemd and enables
-both units while the laptop is away.
+it cannot, since almost everything it does happens on the Mac. The devvm unit
+is the exception: it is written locally from the embedded assets and the Mac
+plays no part, so `--units-only` works while the laptop is away. It writes
+`ios-rig-wifi.service` and enables nothing, because verbs start it. It also
+stops and deletes the units that ran all the time until 2026-12-05:
+`ios-rig-tunnel.service`, `ios-rig-doctor.timer` and `ios-rig-doctor.service`.
 
 Three steps need a human holding the phone, because Apple requires physical
 confirmation:
@@ -589,12 +609,12 @@ then 4s once the result is cached in `~/.ios-rig-mac-host`. The cache is only
 ever a hint, re-checked on every read, and the configured name always wins
 when it answers, so a healthy rig never pays for any of this.
 
-A failed sweep is remembered for five minutes in
-`~/.ios-rig-discovery-failed`, and a sweep inside that window is skipped.
-Without it a Mac that is genuinely away turns the tunnel unit into a scanner:
-measured on 2026-09-19, 137 restarts in the hour after the laptop left, each
-sweeping all 254 addresses, about 35,000 connection attempts for a machine
-that was not going to answer. The cooldown suppresses only the sweep, and the
+Discovery runs only inside a verb that needs the Mac. A failed sweep is
+remembered for five minutes in `~/.ios-rig-discovery-failed`, and a sweep
+inside that window is skipped. Without it a Mac that is genuinely away turned
+the old always-on tunnel unit into a scanner: measured on 2026-09-19, 137
+restarts in the hour after the laptop left, each sweeping all 254 addresses,
+about 35,000 connection attempts for a machine that was not going to answer. The cooldown suppresses only the sweep, and the
 two direct probes still run every cycle, so a Mac returning to either the
 configured name or the cached address is picked up at once (14s falls to 6s
 with the sweep skipped). Only a Mac appearing at a third address waits out the
@@ -628,22 +648,27 @@ The service cannot complete RemotePairing with the phone. Check, in order:
    `5G-Tower`, or give the new MAC the name `iphone-london` and the address
    192.168.8.205 on `wifi.viktorbarzin.me/admin` (clear them from the old
    MAC first).
-2. `journalctl --user -u ios-rig-wifi -n 50`. `PairVerify ... kNotFoundErr` on
-   the phone side, or a reset right after the handshake, means the pairing
+2. `tail -50 ~/.local/state/ios-rig/service.log`. `PairVerify ... kNotFoundErr`
+   on the phone side, or a reset right after the handshake, means the pairing
    record is wrong: check `host_identifier` in
    `~/.pymobiledevice3/remote_<UDID>.plist` (see the Wi-Fi section).
 3. If the phone moved its pairing port off 49152, the service scans
-   49152-65535 once, then waits 5 minutes before scanning again
-   (`IOS_RIG_SCAN_COOLDOWN_SECONDS`). `curl -X POST 127.0.0.1:8102/reconnect`
-   forces a fresh attempt.
+   49152-65535. It scans only when the phone answered on 49152 with a
+   refusal or with something that is not RemotePairing. Silence or "no route
+   to host" means the phone is off the network, and a scan would not find it.
+   A scan starts a 1-hour cooldown (`IOS_RIG_SCAN_COOLDOWN_SECONDS`, marker
+   `~/.local/state/ios-rig/last-scan`), even when it is cut short.
+   `curl -X POST 127.0.0.1:8102/reconnect` forces a fresh attempt while the
+   service runs.
 
 ### `doctor` says `wda-wifi` is not running
 
 Screenshots, Safari, launch and installs still work; only taps need WDA. The
 detail names the cause. "signature has most likely expired" means WDA's 7-day
 free-team profile lapsed. Check `wda-signature` in doctor: the devvm renews it
-itself, and its detail names why a renewal failed. `curl -s -X POST
-http://127.0.0.1:8102/resign` retries at once. With the Mac present, plugging
+in the first session that finds 3 days or less left, and its detail names why
+a renewal failed. `systemctl --user start ios-rig-wifi.service`, then
+`curl -s -X POST http://127.0.0.1:8102/resign`, retries at once. With the Mac present, plugging
 the phone in and running `launchctl kickstart gui/$(id -u)/me.viktorbarzin.wda-resign`
 there also works. The
 service retries the launch with a growing delay, capped at 30 minutes, and
@@ -665,7 +690,9 @@ network.
 > [!WARNING]
 > WebDriverAgent listens on the phone's Wi-Fi address on port 8100 with no
 > authentication, which the pairing constraint leaves no way around. While the
-> rig is up, anyone on the London LAN can drive the phone. That is a
+> rig is up, anyone on the London LAN can drive the phone. WDA lives only as
+> long as the Wi-Fi service, which runs on demand, so that window is a test
+> session plus 10 minutes. That is a
 > reasonable trade for a dedicated test device holding nothing we care about,
 > and worth re-examining before applying the same pattern to a phone that
 > holds real data.

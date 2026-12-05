@@ -108,9 +108,7 @@ func TestEmbeddedAssetsPresent(t *testing.T) {
 		"ios_assets/build-install.sh",
 		"ios_assets/resign-wda.sh",
 		"ios_assets/run-wda.sh",
-		"ios_assets/ios-rig-tunnel.service",
-		"ios_assets/ios-rig-doctor.service",
-		"ios_assets/ios-rig-doctor.timer",
+		"ios_assets/ios-rig-wifi.service",
 		"ios_assets/testapp/project.yml",
 		"ios_assets/testapp/Sources/RigTestApp.swift",
 	}
@@ -584,5 +582,81 @@ func TestIosPasscodeRequiredFromDevicectlJSON(t *testing.T) {
 		if got := iosPasscodeRequired(tc.raw); got != tc.want {
 			t.Errorf("iosPasscodeRequired(%q) = %v, want %v", tc.raw, got, tc.want)
 		}
+	}
+}
+
+// The rig runs on demand only (2026-12-05): an always-on unit or a timer kept
+// connecting to the London phone and sweeping the London LAN while nobody used
+// the rig. No embedded unit may start itself, restart forever, or be a timer.
+func TestIosUnitsRunOnDemandOnly(t *testing.T) {
+	entries, err := iosAssets.ReadDir("ios_assets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	units := 0
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, ".timer") {
+			t.Errorf("%s: no timers; the rig runs only when a verb needs it", name)
+		}
+		if !strings.HasSuffix(name, ".service") {
+			continue
+		}
+		units++
+		b, err := iosAssets.ReadFile("ios_assets/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(b)
+		for _, banned := range []string{"[Install]", "WantedBy=", "Restart=always"} {
+			if strings.Contains(body, banned) {
+				t.Errorf("%s contains %q; a verb starts it and it stops when idle", name, banned)
+			}
+		}
+	}
+	if units == 0 {
+		t.Fatal("no embedded units found; the test is not looking at anything")
+	}
+}
+
+// Bootstrap on a box that still has the always-on units must stop and remove
+// them, and must not enable anything.
+func TestIosInstallUnitFilesRetiresTheAlwaysOnUnits(t *testing.T) {
+	dir := t.TempDir()
+	for _, u := range iosRetiredUnits {
+		if err := os.WriteFile(filepath.Join(dir, u), []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls []string
+	systemctl := func(args ...string) error {
+		calls = append(calls, strings.Join(args, " "))
+		return nil
+	}
+	if err := iosInstallUnitFiles(dir, systemctl); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range iosRetiredUnits {
+		if _, err := os.Stat(filepath.Join(dir, u)); !os.IsNotExist(err) {
+			t.Errorf("%s is still on disk", u)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "ios-rig-wifi.service")); err != nil || !strings.Contains(string(b), "wifi-fg") {
+		t.Errorf("ios-rig-wifi.service not written from the embed: %v", err)
+	}
+	joined := strings.Join(calls, "\n")
+	for _, u := range iosRetiredUnits {
+		if !strings.Contains(joined, u) || !strings.Contains(joined, "disable --now") {
+			t.Errorf("%s was not disabled and stopped; calls:\n%s", u, joined)
+		}
+	}
+	if !strings.Contains(joined, "disable ios-rig-wifi.service") {
+		t.Errorf("the Wi-Fi service must lose its old boot-time enable; calls:\n%s", joined)
+	}
+	if strings.Contains(joined, "enable --now") || strings.Contains(joined, "\nenable") || strings.HasPrefix(joined, "enable") {
+		t.Errorf("nothing may be enabled; calls:\n%s", joined)
+	}
+	if !strings.Contains(joined, "daemon-reload") {
+		t.Errorf("systemd was not reloaded; calls:\n%s", joined)
 	}
 }

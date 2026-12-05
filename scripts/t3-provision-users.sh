@@ -1829,19 +1829,19 @@ is_live_devvm() {
   ip -4 -o addr show scope global 2>/dev/null | grep -qF " ${LIVE_DEVVM_ADDR:-10.0.10.10}/"
 }
 
-# install_ios_rig_units USER TIER: the iOS test rig's user units
+# install_ios_rig_units USER TIER: the iOS test rig's on-demand user unit
 # (docs/runbooks/ios-test-rig.md), which only `homelab ios bootstrap
-# --units-only` writes, so a rebuilt box lacked them (drill 5). Run as the
+# --units-only` writes, so a rebuilt box lacked it (drill 5). Run as the
 # user, with an empty environment and their own ~/.vault-token, for an admin
 # whose Vault token reads secret/ios-rig (the rig is configured), when the
-# units are absent, and only on the live box's address: a drill must not hold
-# a second tunnel to the Mac or talk to the phone beside the live box.
+# unit is absent, and only on the live box's address: a drill must not talk
+# to the phone beside the live box.
 install_ios_rig_units() {
   local user="$1" tier="$2" home="" uid="" bin="${HOMELAB_BIN:-/usr/local/bin/homelab}" vault_bin out
   [[ "$tier" == admin ]] || return 0
   IFS=: read -r _ _ uid _ _ home _ < <(getent passwd "$user") || return 0
   [[ -n "$home" && -n "$uid" && -d "$home" && -x "$bin" ]] || return 0
-  [[ -e "$home/.config/systemd/user/ios-rig-tunnel.service" ]] && return 0
+  [[ -e "$home/.config/systemd/user/ios-rig-wifi.service" ]] && return 0
   is_live_devvm || return 0
   [[ -s "$home/.vault-token" ]] || return 0
   vault_bin="$(command -v vault)" || return 0

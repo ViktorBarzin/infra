@@ -575,11 +575,12 @@ Gaps it found, none fixed in the drill itself:
   `~/.agents/skills` folders. Since the drill provisioning starts it once
   per box, when every user's `~/.claude` is back; the missing skills are a
   separate gap.
-- MINOR: wizard's `ios-rig-doctor.timer`, `ios-rig-tunnel.service` and
-  `ios-rig-wifi.service` come back only through `homelab ios bootstrap
-  --units-only` (`ios-test-rig.md`), which no rebuild step runs. Since the
-  drill provisioning runs it for an admin whose token reads
+- MINOR: wizard's iOS rig user units came back only through `homelab ios
+  bootstrap --units-only` (`ios-test-rig.md`), which no rebuild step ran.
+  Since the drill provisioning runs it for an admin whose token reads
   `secret/ios-rig`, on the live box's address only, so a drill never does.
+  Since 2026-12-05 the rig has one unit, `ios-rig-wifi.service`, started on
+  demand.
 - MINOR: no known_hosts entry for Forgejo on a new box, so wizard's first
   `git` over SSH asks to trust `git.viktorbarzin.me`. Since the drill
   provisioning writes Forgejo's pinned host key for every user.

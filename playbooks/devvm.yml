@@ -1303,8 +1303,9 @@
       when: not ansible_check_mode
 
     # ---- iOS rig Wi-Fi service (added 2026-10-12) ---------------------------
-    # `homelab ios wifi-fg` (ios-rig-wifi.service, a user unit) drives the
-    # London iPhone over Wi-Fi with pymobiledevice3. Its tunnel needs Python
+    # `homelab ios wifi-fg` (ios-rig-wifi.service, a user unit that `homelab
+    # ios` verbs start on demand) drives the London iPhone over Wi-Fi with
+    # pymobiledevice3. Its tunnel needs Python
     # 3.13+ for TLS-PSK; Ubuntu's 3.12 fails with NO_CIPHERS_AVAILABLE. uv
     # provides a managed 3.13, kept under /opt/ios-rig so it does not shadow
     # anyone's own uv. pymobiledevice3 is pinned because the service reaches
