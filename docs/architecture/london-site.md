@@ -529,9 +529,12 @@ time, so falling asleep after midnight counts for the evening before.
   end date. The table holds a backfill of the week before 2026-12-05 from HA
   history. Tests: `test_day_step.py` next to it (pytest).
 - **Kitchen camera**: a VStarcam C7835WIP, `kitchen-camera-london`
-  (192.168.8.208, fixed in the wifi app). Frigate in Sofia pulls RTSP
-  `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (1280x720) over the
-  tunnel. It detects people at 5 fps and keeps no video. Recording is on only
+  (192.168.8.208, fixed in the wifi app). Frigate's go2rtc in Sofia pulls RTSP
+  `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (H.264 1280x720, AAC)
+  over the tunnel as stream `london_kitchen`, the one connection to the
+  camera. Detection reads the restream `rtsp://127.0.0.1:8554/london_kitchen`
+  (`preset-rtsp-restream`), and the live view in the Frigate UI plays the same
+  stream. Without the go2rtc stream the live view shows no video. It detects people at 5 fps and keeps no video. Recording is on only
   because Frigate creates alerts only for cameras that record: every
   retention is 0 days, so alert video and previews sit on `/media` (NFS
   `/srv/nfs/frigate/media`, never backed up) while the alert is open and
