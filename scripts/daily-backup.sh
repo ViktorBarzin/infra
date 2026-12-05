@@ -67,7 +67,7 @@ cleanup() {
         [ -e "$m" ] || continue
         cryptsetup close "$(basename "$m")" 2>/dev/null || true
     done
-    rm -f "${LOCKFILE}"
+    rm -f "${LOCKFILE}" "${CHANGED_LIST:-}" "${RSYNC_OUT:-}"
     if [ -n "${KILLED}" ]; then
         # status=2 = aborted (matches lvm-pvc-snapshot's convention)
         push_metrics 2 "${TOTAL_BYTES:-0}"
@@ -187,6 +187,16 @@ TOTAL_BYTES=0
 log "--- Step 1: PVC file copy from snapshots ---"
 WEEK=$(date +%Y-%W)
 PREV=$(ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | tail -1 || true)
+# The first run of a week starts a new pvc-data/<week>/ whose unchanged files
+# are hard links into last week's (--link-dest). Those links are not in the
+# change list below, so that night offsite-sync must walk everything with -H
+# to rebuild them on the Synology; see the end of this step.
+NEW_WEEK=""
+[ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ] || NEW_WEEK=1
+# Files this run actually wrote, relative to BACKUP_ROOT, for the offsite
+# manifest. Filled per PVC from rsync's own report.
+CHANGED_LIST=$(mktemp)
+RSYNC_OUT=$(mktemp)
 
 # Cache LV→PVC mapping (fallback if kubectl is down next time)
 if kubectl get pv -o json > /tmp/pv-list.json 2>/dev/null; then
@@ -246,6 +256,52 @@ else
                 continue ;;
             repowise/repowise-workspace)
                 log "  skip ${ns_pvc} (regenerable index, live-only)"
+                continue ;;
+            # Database and object-store volumes whose own backup job already
+            # writes a restorable copy to /srv/nfs, which nfs-mirror (or, for
+            # Immich, offsite-sync Step 2) carries to sda and the Synology.
+            # Copying their raw files here as well sent the same data offsite
+            # twice: on 2026-12-05 these five were 72.7k of the 75.2k changed
+            # files and 11.6 of the 17.5 GB, and garage-data hit the 30-minute
+            # rsync timeout three nights running (12-03..12-05), which failed
+            # the whole backup. Raw database files copied from a live snapshot
+            # are also a worse restore source than the dumps. Before each was
+            # added (2026-12-05) its job had succeeded on the two previous
+            # nights and its newest copy was on the Synology. Their LVM
+            # snapshots (lvm-pvc-snapshot, 3 days) are unchanged. Copies
+            # already in pvc-data/<week>/ age out with the 4-week prune.
+            immich/immich-postgresql-data-encrypted)
+                # immich/postgresql-backup: pg_dumpall to
+                # /srv/nfs/immich/postgresql/dump_<date>.sql.gz, 14 kept;
+                # offsite by Step 2 (immich bypasses sda).
+                log "  skip ${ns_pvc} (covered by immich/postgresql-backup dumps)"
+                continue ;;
+            rybbit/rybbit-clickhouse-data-proxmox)
+                # rybbit/clickhouse-backup: chunked native export to
+                # /srv/nfs/clickhouse-backup/<date>/.
+                log "  skip ${ns_pvc} (covered by rybbit/clickhouse-backup)"
+                continue ;;
+            garage/garage-data-encrypted)
+                # garage/garage-backup: rclone sync of every bucket to
+                # /srv/nfs/cloud-buckets/{current,<date>}/, 7 nights. The
+                # data blocks are useless without garage-meta anyway, and
+                # garage-meta stays in this backup.
+                log "  skip ${ns_pvc} (covered by garage/garage-backup)"
+                continue ;;
+            claude-sessions/claude-sessions-data-encrypted)
+                # claude-sessions/clickhouse-backup: ClickHouse native BACKUP,
+                # weekly full plus daily incrementals, to
+                # /srv/nfs/claude-sessions-backup/. It leaves out the raw
+                # netsec tables on purpose (Viktor, 2026-11-11; files/backup.sh
+                # in stacks/claude-sessions), so they now have no copy here
+                # either.
+                log "  skip ${ns_pvc} (covered by claude-sessions/clickhouse-backup)"
+                continue ;;
+            mailserver/mailserver-data-encrypted)
+                # mailserver/mailserver-backup: rsync --link-dest of the mail
+                # and its state to /srv/nfs/mailserver-backup/<week>/. Only
+                # the container logs are left out of that copy.
+                log "  skip ${ns_pvc} (covered by mailserver/mailserver-backup)"
                 continue ;;
         esac
 
@@ -311,9 +367,17 @@ else
             # (immich-postgres ~10 GiB, ~3 min on local ext4) and well
             # below the unit-level budget so we still have headroom to
             # finish the rest.
-            timeout 1800 rsync -a --delete \
+            # --out-format lists what rsync wrote (">f" new or changed file,
+            # "hf" new hard link, "cL" new symlink); files it hard-linked
+            # from --link-dest are not listed. Only those go to the offsite
+            # manifest. -H keeps hard links inside a volume as links.
+            timeout 1800 rsync -aH --delete \
                 ${PREV:+--link-dest="${PREV}/${ns_pvc}/"} \
-                "${PVC_MOUNT}/" "${dst}/" 2>&1 || rsync_rc=$?
+                --out-format='%i %n' \
+                "${PVC_MOUNT}/" "${dst}/" > "${RSYNC_OUT}" || rsync_rc=$?
+            # Listed even after a timeout or partial run: what was written is on sda.
+            sed -n -E 's/^(>f|hf|cL)[^ ]* //p' "${RSYNC_OUT}" | \
+                sed "s|^|pvc-data/${WEEK}/${ns_pvc}/|" >> "${CHANGED_LIST}"
             if [ "$rsync_rc" -eq 0 ]; then
                 PVC_COUNT=$((PVC_COUNT + 1))
             elif [ "$rsync_rc" -eq 23 ] && [ -n "${LUKS_NAME}" ]; then
@@ -348,8 +412,9 @@ else
                         # block .backup indefinitely.
                         if timeout 300 sqlite3 "file://${dbfile}?mode=ro" ".backup '${dest_file}'" 2>/dev/null; then
                             log "    SQLite: ${ns_pvc}/${relpath}"
-                        else
-                            cp "${dbfile}" "${dest_file}" 2>/dev/null || true
+                            echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
+                        elif cp "${dbfile}" "${dest_file}" 2>/dev/null; then
+                            echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
                         fi
                     fi
                 done
@@ -370,10 +435,22 @@ else
     log "  PVC copy: ${PVC_COUNT} OK, ${PVC_FAIL} failed"
     [ "${PVC_FAIL}" -gt 0 ] && STATUS=1
 
-    # Add PVC files to manifest (locked append)
-    if [ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ]; then
-        find "${BACKUP_ROOT}/pvc-data/${WEEK}" -type f 2>/dev/null | \
-            sed "s|^${BACKUP_ROOT}/||" | manifest_append
+    # Add what this run wrote to the manifest (locked append). Until
+    # 2026-12-05 this added EVERY file of the week's folder (570k-870k lines a
+    # night), which tripped the 500k cap below every night, so offsite-sync
+    # Step 1 never used the list and walked all of /mnt/backup instead.
+    # sqlite-backup/ was in no list at all and reached the Synology only on
+    # those full walks; its fresh copies are listed now too.
+    CHANGED_COUNT=$(wc -l < "${CHANGED_LIST}")
+    manifest_append < "${CHANGED_LIST}"
+    log "  ${CHANGED_COUNT} written files added to the offsite manifest"
+    rm -f "${CHANGED_LIST}" "${RSYNC_OUT}"
+
+    # Weekly full offsite walk: see NEW_WEEK above. It also carries this
+    # week's deletions and the prune below to the Synology.
+    if [ -n "${NEW_WEEK}" ] && [ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ]; then
+        log "  new week ${WEEK}: flagging next offsite-sync as full"
+        touch "${BACKUP_ROOT}/.force-full-sync"
     fi
 
     # Prune old weekly versions (keep 4)

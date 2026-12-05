@@ -1,6 +1,6 @@
 # Backup & Disaster Recovery Architecture
 
-Last updated: 2026-11-22
+Last updated: 2026-12-05
 
 > **Rule (Viktor, 2026-11-22): every backup on sda belongs to a periodic job
 > that expires its own copies.** When a job retires, delete its data on sda the
@@ -11,6 +11,42 @@ Last updated: 2026-11-22
 > (~105 GB). Deleting them, and the retired pfSense backups (4.9 GB), took sda
 > to 50%. Hand-made copies such as `manual-upgrade-*/` are removed by hand once
 > the upgrade is settled.
+
+> **2026-12-05: less data sent offsite twice.** On 2026-12-05 about 37 GB
+> left the host during offsite Step 1, and Step 1 walked all of
+> `/mnt/backup` every night. Three changes:
+>
+> 1. `daily-backup` skips the raw volumes of five services whose own job
+>    already writes a restorable copy that goes offsite:
+>    `immich-postgresql-data` (`immich/postgresql-backup`),
+>    `rybbit-clickhouse-data` (`rybbit/clickhouse-backup`),
+>    `garage-data` (`garage/garage-backup`),
+>    `claude-sessions-data` (`claude-sessions/clickhouse-backup`) and
+>    `mailserver-data` (`mailserver/mailserver-backup`). They were 72.7k of
+>    the 75.2k files and 11.6 of the 17.5 GB that daily-backup wrote on
+>    2026-12-05, and `garage-data` hit the 30-minute rsync timeout on
+>    12-03, 12-04 and 12-05, which failed the run. `garage-meta` stays. Their
+>    LVM snapshots are unchanged.
+> 2. `daily-backup` adds only the files it wrote to `.changed-files`, not
+>    every file of the week's folder (570k-870k lines). The list had tripped
+>    the 500k cap every night, so Step 1 never used it. On the first run of a
+>    week, daily-backup sets `.force-full-sync`, so Step 1 walks everything
+>    with `-H` once a week and rebuilds that week's hard links on the
+>    Synology. A failed full walk now keeps the flag.
+> 3. `nfs-mirror` and offsite Step 1 fill a new
+>    `cloud-buckets/<YYYY-MM-DD>/` with hard links to their own `current/`
+>    copies before they sync it (`rsync --link-dest=../current`). That is
+>    where `garage-backup` moves each object it overwrites or deletes, and
+>    rsync used to copy those objects again: 30k objects, 2.5 GB, on
+>    2026-12-05.
+>
+> Offsite Step 2 also keeps the Immich change-log entries until a sync
+> succeeds (`/var/lib/offsite-sync-backup/nfs-changes.pending`). Before, a
+> failed night emptied the log anyway. The change tracker itself was checked
+> and misses nothing: 165 of 168 Immich library files written from 11-21 to
+> 12-05 reached the Synology the night after (the other 3 were written after
+> the last run), as did all 183 thumbnails written from 11-28 and every
+> database dump.
 
 > **2026-11-10 — the night runs as one ordered chain.** `nightly-chain` on the
 > PVE host (`scripts/nightly-chain.sh`, `nightly-chain.timer` at 00:00 UTC) is
@@ -582,6 +618,8 @@ instead so T3 runs its own import.
 - 62 PVCs covered (all except dbaas + monitoring)
 - Organized as `/mnt/backup/pvc-data/<YYYY-WW>/<namespace>/<pvc-name>/`
 - 4 weekly versions with `--link-dest` hardlink dedup (unchanged files share inodes)
+- **Skipped** (2026-12-05), because their own job writes a restorable copy that goes offsite: `immich/immich-postgresql-data-encrypted` (`immich/postgresql-backup` dumps), `rybbit/rybbit-clickhouse-data-proxmox` (`rybbit/clickhouse-backup`), `garage/garage-data-encrypted` (`garage/garage-backup`; `garage-meta-encrypted` is still copied), `claude-sessions/claude-sessions-data-encrypted` (`claude-sessions/clickhouse-backup`), `mailserver/mailserver-data-encrypted` (`mailserver/mailserver-backup`). Also skipped: `nextcloud/nextcloud-data-proxmox` (orphaned) and `repowise/repowise-workspace` (regenerable). Their LVM snapshots are still taken. The list is the `case` in `daily-backup.sh`, with the covering job named on each entry.
+- **Offsite manifest**: only the files rsync wrote (`--out-format`, items `>f`, `hf`, `cL`) and the fresh SQLite copies go to `/mnt/backup/.changed-files`, about 2.5k lines a night. The first run of a week sets `/mnt/backup/.force-full-sync`, because the new week's folder is mostly hard links into the last one, which only a full `-H` walk rebuilds on the Synology.
 
 **2. Auto SQLite Backup** (`/mnt/backup/sqlite-backup/`):
 - Detects SQLite databases in PVC snapshots via magic number check (`SQLite format 3`)
@@ -673,6 +711,11 @@ Two-step offsite sync:
 **Method**: `rsync` from `/mnt/backup/` to `synology.viktorbarzin.lan:/Backup/Viki/pve-backup/`
 **Content**: PVC snapshots (`pvc-data/`), OPNsense backups, PVE config, SQLite backups, **plus the nfs-mirror output** (anca-elements + ~30 critical NFS subtrees) — see Layer 3a. After consolidation, sda is the single source for the bulk of Synology's payload.
 
+**Modes**:
+- **Incremental** (default): `rsync -rltH --files-from=/mnt/backup/.changed-files`. The list is what nfs-mirror, daily-backup, t3-state-pull and router-config-backup wrote since the last successful run; it is emptied only after a successful run. It does not carry deletions.
+- **Full** `rsync -rltH --delete` of all of `/mnt/backup`: on days 1-7 of each month, and on any night that finds `/mnt/backup/.force-full-sync`. daily-backup sets that flag on the first run of each week (the weekly full walk) and when the list passes 500k lines. The flag is removed only after a successful full walk.
+- **Cloud bucket dated directories** (since 2026-12-05): before either mode, each `cloud-buckets/<YYYY-MM-DD>/` that the Synology does not have yet is filled with hard links to the Synology's `current/` copies (`rsync --link-dest=../current`). `garage-backup` moves the objects it overwrites or deletes into that directory, so without this step rsync sent every one of them again. nfs-mirror does the same on sda.
+
 **Destination**: `Synology/Backup/Viki/pve-backup/`:
 - `pvc-data/<YYYY-WW>/` — 4 weekly PVC file backups
 - `sqlite-backup/` — auto SQLite backups
@@ -686,9 +729,9 @@ Two-step offsite sync:
 
 **Method**: `rsync --files-from /mnt/backup/.nfs-changes.log` with regex filter `^/srv/nfs/immich/`. The monthly full sync uses `--include='/immich/***' --exclude='*'` for the HDD leg, and a plain `--delete` for the SSD leg.
 
-**Change tracking**: `nfs-change-tracker.service` (systemd, inotifywait) on PVE host watches `/srv/nfs` and `/srv/nfs-ssd` continuously. Changed file paths are logged to `/mnt/backup/.nfs-changes.log`. Step 2 reads this log and transfers only changed files matching the bypass regex. Incremental syncs complete in seconds.
+**Change tracking**: `nfs-change-tracker.service` (systemd, inotifywait) on PVE host watches `/srv/nfs` and `/srv/nfs-ssd` continuously. Changed file paths are logged to `/mnt/backup/.nfs-changes.log`. Step 2 first moves the log's lines to `/var/lib/offsite-sync-backup/nfs-changes.pending` and empties the log, then transfers only the changed files matching the bypass regex. The pending file is deleted only after Step 2 succeeds, so a failed night's entries are tried again the next night (before 2026-12-05 they were dropped). Incremental syncs complete in seconds.
 
-**Monthly full sync**: On 1st Sunday of month, runs `rsync --delete` with the immich-only include list. The `--delete` pass also reaps any stale Synology `/Viki/nfs/<dir>/` from the broader pre-2026-05-26 bypass list (ollama, audiblez, ebook2audiobook, *-backup, frigate, prometheus, loki, temp, alertmanager).
+**Monthly full sync**: On days 1-7 of each month, runs `rsync --delete` with the immich-only include list. The `--delete` pass also reaps any stale Synology `/Viki/nfs/<dir>/` from the broader pre-2026-05-26 bypass list (ollama, audiblez, ebook2audiobook, *-backup, frigate, prometheus, loki, temp, alertmanager).
 
 **`/srv/nfs/anca-elements/` history**: had its own dedicated Synology exclusion line earlier in 2026-05-24 because the original Synology source (`/volume1/Backup/Anca/Elements`) was being preserved while we moved canonical to PVE. After the original was deleted (same day), anca-elements joined the broader "NOT bypassing sda" category and is covered by Step 1 via `nfs-mirror`.
 
@@ -861,6 +904,9 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/vzdump/` | PVE host: vzdump VM images (keep 3 per VMID). Empty since 2026-11-22: the job is retired and its images were deleted |
 | `/mnt/backup/devvm-home/` | PVE host: devvm `/home` hardlink generations (keep 14). Deleted 2026-11-22: the job is retired |
 | `/mnt/backup/.nfs-changes.log` | NFS change log from inotifywait, consumed by offsite-sync |
+| `/var/lib/offsite-sync-backup/nfs-changes.pending` | offsite-sync Step 2: change-log lines taken out of the log and not yet synced; deleted after a successful Step 2 |
+| `/mnt/backup/.changed-files` | offsite manifest: files written to sda since the last successful offsite run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup) |
+| `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite Step 1 walks everything |
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |
 | `/etc/systemd/system/nightly-chain.timer` | 00:00 UTC daily, the only nightly backup timer |
@@ -1267,7 +1313,7 @@ the 2026-04-22 backup_offsite_sync FAIL (node3 kubelet hiccup at
 - — = Not needed (other layers cover it, or data is regenerable/disposable)
 - excluded = Too large/regenerable, not worth offsite bandwidth
 
-**Note**: All proxmox-lvm and proxmox-lvm-encrypted PVCs get LVM snapshots (except `dbaas` and `monitoring` namespaces, excluded for write-amplification reasons) + file-level backup. NFS-backed media syncs directly to Synology `nfs/` and `nfs-ssd/` via inotify change tracking.
+**Note**: All proxmox-lvm and proxmox-lvm-encrypted PVCs get LVM snapshots (except `dbaas` and `monitoring` namespaces, excluded for write-amplification reasons) + file-level backup, except the volumes daily-backup skips (Layer 2, "Skipped"): Immich Postgres, the rybbit and claude-sessions ClickHouse data, garage-data and mailserver-data rely on their own app backup for the file and offsite layers. NFS-backed media syncs directly to Synology `nfs/` and `nfs-ssd/` via inotify change tracking.
 
 ² **Hand-managed VMs** — **no VM is imaged since 2026-09-15**, when `vzdump-vms` was retired; devvm (102) was the only one, and its protection is now the devvm playbook plus `devvm-home-backup`. The k8s nodes are deliberately uncovered (reprovisioned from cloud-init; their data lives in the PVCs already backed up above). **home-assistant (103) and docker-registry (220) are a documented gap** — add their VMIDs to `VZDUMP_VMIDS` to image them (registry content is also re-pullable from upstreams; HA has its own add-on backups). OPNsense (100) is covered separately by `daily-backup` (config.xml), and its configuration source is in git; pfSense (101) is stopped and kept as the rollback.
 

@@ -66,7 +66,9 @@ So an object that changes every night has up to 8 copies on NFS. Directory names
 
 The CronJob carries `backup.viktorbarzin.me/nightly-chain=daily` and `suspend = true`: the Proxmox host's `nightly-chain` starts it from 00:00 UTC with the other dumps, before `nfs-mirror` copies `/srv/nfs` to sda and `offsite-sync-backup` to the Synology (`docs/architecture/backup-dr.md`). It pushes `backup_last_success_timestamp{job="garage-backup"}` only when every bucket synced, plus `garage_backup_buckets`, `garage_backup_failed_buckets`, `garage_backup_duration_seconds` and `garage_backup_last_run_timestamp`.
 
-The Garage PVCs are also in the host's `lvm-pvc-snapshot` (3 days) and `daily-backup` (weekly file copies, 4 weeks) like every PVC outside dbaas and monitoring. Those are crash-consistent copies of Garage's own files; the NFS mirror is the one to restore objects from.
+Both Garage PVCs are in the host's `lvm-pvc-snapshot` (3 days). Since 2026-12-05 `daily-backup` (weekly file copies, 4 weeks) copies only `garage-meta`: `garage-data` was skipped because this NFS mirror already holds every object, and its raw copy timed out at 30 minutes three nights running. Those are crash-consistent copies of Garage's own files; the NFS mirror is the one to restore objects from.
+
+On sda and on the Synology, `nfs-mirror` and `offsite-sync-backup` fill each new dated directory with hard links to their own `current/` copies before they sync it (`rsync --link-dest=../current`). The objects in it were in `current/` the night before, so this step keeps rsync from copying them again (30k objects, 2.5 GB, on 2026-12-05). The layout on NFS is unchanged.
 
 ## Limits
 

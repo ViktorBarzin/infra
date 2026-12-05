@@ -238,6 +238,30 @@ log "skip: immich (Synology direct), frigate/temp (no backup), anca-elements, ol
 # their paths to the offsite-sync manifest. Touch BEFORE rsync; `find -newer` AFTER.
 STAMP=$(mktemp)
 
+# Cloud bucket backups: garage-backup (stacks/garage) MOVES each object it
+# overwrites or deletes from cloud-buckets/current/ into a new
+# cloud-buckets/<YYYY-MM-DD>/. rsync has no rename detection, so the pass
+# below would copy every moved object again although sda holds the same bytes
+# under current/ from last night (~2.5 GB, 30k objects, on 2026-12-05). So a
+# dated directory that sda does not have yet is first filled with hard links
+# to sda's current/ copies: --link-dest=../current links a file whose size and
+# mtime match. The pass below then finds it up to date, and its -H keeps the
+# links. Runs first, while sda's current/ still holds last night's versions.
+# offsite-sync-backup does the same on the Synology.
+GB_SRC="${SRC}cloud-buckets"
+GB_DST="${DST}cloud-buckets"
+if [ -d "$GB_SRC/current" ] && [ -d "$GB_DST/current" ]; then
+    for d in "$GB_SRC"/????-??-??/; do
+        [ -d "$d" ] || continue
+        day=$(basename "$d")
+        [ -e "$GB_DST/$day" ] && continue
+        log "cloud-buckets/$day is new: linking it to current/ first"
+        rsync -rlt --no-perms --no-owner --no-group --link-dest=../current \
+            --info=stats1 "$d" "$GB_DST/$day/" 2>&1 | tee -a "$LOG" \
+            || warn "linking cloud-buckets/$day failed; the pass below copies it"
+    done
+fi
+
 RSYNC_RC=0
 rsync \
     -rlt --delete -H \

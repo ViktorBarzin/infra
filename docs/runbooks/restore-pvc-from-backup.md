@@ -1,6 +1,6 @@
 # Runbook: Restore PVC from sda File Backup
 
-Last updated: 2026-04-06
+Last updated: 2026-12-05
 
 ## When to Use
 
@@ -20,6 +20,18 @@ Last updated: 2026-04-06
 **Path**: `/mnt/backup/pvc-data/<YYYY-WW>/<namespace>/<pvc-name>/` on PVE host
 **Retention**: 4 weekly versions (weeks 0-3)
 **Deduplication**: `--link-dest` hardlink dedup (unchanged files share inodes across weeks)
+
+**Not here** (skipped by `daily-backup` since 2026-12-05; older weeks may still hold a copy until they age out). Restore these from their own backup:
+
+| PVC | Restore from |
+|---|---|
+| `immich/immich-postgresql-data-encrypted` | `restore-immich-postgresql.md` (`/srv/nfs/immich/postgresql/dump_*.sql.gz`) |
+| `rybbit/rybbit-clickhouse-data-proxmox` | `restore-clickhouse.md` (`/srv/nfs/clickhouse-backup/`) |
+| `claude-sessions/claude-sessions-data-encrypted` | `restore-claude-sessions.md` (`/srv/nfs/claude-sessions-backup/`; the raw netsec tables are not in that backup, by design) |
+| `garage/garage-data-encrypted` | `garage.md` (objects in `/srv/nfs/cloud-buckets/`); `garage-meta-encrypted` is still here |
+| `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`mail/`, `mail-state/`) |
+
+The 3-day LVM snapshots still cover all five.
 
 ## Procedure
 
@@ -193,7 +205,7 @@ For databases (MySQL, PostgreSQL), prefer the app-level backup restore (see `res
 | Problem | Cause | Fix |
 |---------|-------|-----|
 | "LV is active" during mount | Workload pod still running or stuck | `kubectl get pods -A | grep <pvc-name>`, delete pod if stuck |
-| "No such file or directory" in backup | PVC not backed up (in excluded namespace) | Check `daily-backup` script EXCLUDE_NAMESPACES |
+| "No such file or directory" in backup | PVC not backed up (dbaas or monitoring namespace, or on the skip list) | Check the skip-list `case` in `scripts/daily-backup.sh` and "Not here" above |
 | rsync shows 0 files transferred | Wrong backup week or PVC name | Double-check paths: `ls /mnt/backup/pvc-data/<week>/<ns>/<pvc>/` |
 | Pod stuck in ContainerCreating after restore | LV still active on PVE host | `lvchange -an pve/<lv-name>`, wait 30s, check pod again |
 | Backup week missing | Daily backup hasn't run for that week | Check `systemctl status daily-backup.service`, verify retention |

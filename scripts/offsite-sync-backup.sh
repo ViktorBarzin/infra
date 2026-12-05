@@ -11,11 +11,15 @@ set -euo pipefail
 # --- Configuration ---
 BACKUP_ROOT="/mnt/backup"
 SYNOLOGY="Administrator@192.168.1.13"
-PVE_BACKUP_DEST="${SYNOLOGY}:/volume1/Backup/Viki/pve-backup"
+PVE_BACKUP_PATH="/volume1/Backup/Viki/pve-backup"
+PVE_BACKUP_DEST="${SYNOLOGY}:${PVE_BACKUP_PATH}"
 NFS_DEST="${SYNOLOGY}:/volume1/Backup/Viki/nfs"
 NFS_SSD_DEST="${SYNOLOGY}:/volume1/Backup/Viki/nfs-ssd"
 MANIFEST="${BACKUP_ROOT}/.changed-files"
 NFS_CHANGE_LOG="${BACKUP_ROOT}/.nfs-changes.log"
+# Change-log entries taken out of NFS_CHANGE_LOG and not yet synced (Step 2).
+# Outside /mnt/backup so nfs-mirror's --delete and Step 1 never see it.
+NFS_PENDING="${OFFSITE_NFS_PENDING:-/var/lib/offsite-sync-backup/nfs-changes.pending}"
 PUSHGATEWAY="${OFFSITE_SYNC_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB="offsite-backup-sync"
 LOCKFILE="/run/offsite-sync-backup.lock"
@@ -54,13 +58,43 @@ DAY_OF_MONTH=$(date +%d)
 # ============================================================
 log "--- Step 1: sda → Synology pve-backup/ ---"
 
-# Trigger: monthly cleanup window OR daily-backup signalled the manifest grew
-# past its cap (Synology was unreachable too long for incremental to keep up).
+# Cloud bucket backups: garage-backup (stacks/garage) MOVES each object it
+# overwrites or deletes from cloud-buckets/current/ into a new
+# cloud-buckets/<YYYY-MM-DD>/. rsync has no rename detection, so it would send
+# every moved object again although the Synology holds the same bytes under
+# current/ from last night (~2.5 GB, 30k objects, on 2026-12-05). So a dated
+# directory the Synology does not have yet is first filled with hard links to
+# its own current/ copies: --link-dest=../current links a file whose size and
+# mtime match. The pass below then finds those files up to date, whichever
+# mode it runs in. nfs-mirror does the same on sda. Runs before the pass below,
+# while the Synology's current/ still holds last night's versions.
+GB_LOCAL="${BACKUP_ROOT}/cloud-buckets"
+GB_REMOTE="${PVE_BACKUP_PATH}/cloud-buckets"
+if [ -d "${GB_LOCAL}/current" ]; then
+    GB_REMOTE_DIRS=$(ssh -o BatchMode=yes "${SYNOLOGY}" "ls -1 '${GB_REMOTE}' 2>/dev/null" || true)
+    if printf '%s\n' "${GB_REMOTE_DIRS}" | grep -qx current; then
+        for d in "${GB_LOCAL}"/????-??-??/; do
+            [ -d "${d}" ] || continue
+            day=$(basename "${d}")
+            printf '%s\n' "${GB_REMOTE_DIRS}" | grep -qxF "${day}" && continue
+            log "cloud-buckets/${day} is new on the Synology: linking it to current/ first"
+            rsync -rlt --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r --link-dest=../current --info=stats1 \
+                "${d}" "${SYNOLOGY}:${GB_REMOTE}/${day}/" 2>&1 \
+                || warn "linking cloud-buckets/${day} failed; the pass below copies it"
+        done
+    fi
+fi
+
+# Trigger: monthly cleanup window (days 1-7) OR daily-backup set the flag. It
+# does so on the first run of each week, whose new pvc-data/<week>/ is mostly
+# hard links that only a full -H walk rebuilds on the Synology (the weekly
+# full walk), and when the manifest grows past its cap (Synology unreachable
+# for days).
 FORCE_FULL_FLAG="${BACKUP_ROOT}/.force-full-sync"
 FORCE_FULL=""
 [ -f "${FORCE_FULL_FLAG}" ] && FORCE_FULL=1
 if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
-    [ -n "${FORCE_FULL}" ] && log "Forced full sync (manifest size cap tripped)..." || log "Monthly full sync (1st Sunday)..."
+    [ -n "${FORCE_FULL}" ] && log "Forced full sync (.force-full-sync set by daily-backup)..." || log "Monthly full sync (days 1-7)..."
     # No -z on LAN: gigabit hop to 192.168.1.13 doesn't benefit from compression
     # and burns CPU on the PVE host that's already busy with cluster IO.
     #
@@ -83,8 +117,13 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
         --exclude='/f1-stream/replays-mp4/' \
         --exclude='/tv/replays-mp4/' \
         --exclude='/tv/recordings/' \
-        "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || STATUS=1
-    rm -f "${FORCE_FULL_FLAG}"
+        "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || FULL_RC=$?
+    if [ "${FULL_RC:-0}" -eq 0 ]; then
+        rm -f "${FORCE_FULL_FLAG}"
+    else
+        warn "full sync failed (rc=${FULL_RC}); .force-full-sync kept for the next run"
+        STATUS=1
+    fi
 elif [ -s "${MANIFEST}" ]; then
     MANIFEST_LINES=$(wc -l < "${MANIFEST}")
     log "Incremental sync (${MANIFEST_LINES} files from manifest)..."
@@ -136,6 +175,21 @@ log "--- Step 2: NFS → Synology (immich-only on both nfs/ and nfs-ssd/) ---"
 # Regex matching paths NOT on sda (must reach Synology directly).
 NFS_SDA_BYPASS_RE='^/srv/nfs/immich/'
 
+# Take the change log's entries out before syncing them, and keep them in
+# NFS_PENDING until a sync succeeds. Until 2026-12-05 the log was emptied
+# after the sync whatever its result, so a failed night dropped its entries
+# and those files waited for the next monthly full pass, up to a month for
+# Immich. Moving them out first also keeps events that arrive while this step
+# runs in the log for tomorrow; before, they were emptied with the rest.
+# Copy and truncate are not atomic: a line written between the two is lost, a
+# window of microseconds against the minutes it was before.
+mkdir -p "$(dirname "${NFS_PENDING}")"
+if [ -s "${NFS_CHANGE_LOG}" ]; then
+    cat "${NFS_CHANGE_LOG}" >> "${NFS_PENDING}"
+    : > "${NFS_CHANGE_LOG}"
+fi
+STEP2_STATUS=0
+
 # rsync include/exclude args for the monthly full sync (HDD).
 NFS_FULL_INCLUDES=(
     --include='/immich/'  --include='/immich/***'
@@ -149,14 +203,13 @@ if [ "${DAY_OF_MONTH}" -le 7 ]; then
     # alertmanager) since they're no longer in NFS_FULL_INCLUDES.
     log "Monthly full NFS sync (immich-only — reaps legacy bypass dirs)..."
     rsync -rlt --delete "${NFS_FULL_INCLUDES[@]}" /srv/nfs/ "${NFS_DEST}/" 2>&1 \
-        && log "  OK: nfs/ full sync (immich-only)" || { warn "nfs/ full sync failed"; STATUS=1; }
+        && log "  OK: nfs/ full sync (immich-only)" || { warn "nfs/ full sync failed"; STEP2_STATUS=1; }
     # nfs-ssd: immich-only (2026-06-01) — --delete reaps legacy ollama/llamacpp.
     rsync -rlt --delete "${NFS_FULL_INCLUDES[@]}" /srv/nfs-ssd/ "${NFS_SSD_DEST}/" 2>&1 \
-        && log "  OK: nfs-ssd/ full sync (immich-only)" || { warn "nfs-ssd/ full sync failed"; STATUS=1; }
-    > "${NFS_CHANGE_LOG}"
-elif [ -s "${NFS_CHANGE_LOG}" ]; then
+        && log "  OK: nfs-ssd/ full sync (immich-only)" || { warn "nfs-ssd/ full sync failed"; STEP2_STATUS=1; }
+elif [ -s "${NFS_PENDING}" ]; then
     # Incremental: only sync changed files matching the bypass leg (immich).
-    sort -u "${NFS_CHANGE_LOG}" > /tmp/nfs-changes-deduped
+    sort -u "${NFS_PENDING}" > /tmp/nfs-changes-deduped
 
     # HDD NFS — include only /srv/nfs/immich/ paths.
     # `|| true` is REQUIRED: if the last iteration's `[ -f "$f" ]` is false
@@ -171,7 +224,7 @@ elif [ -s "${NFS_CHANGE_LOG}" ]; then
     if [ "${NFS_COUNT:-0}" -gt 0 ]; then
         rsync -rlt --files-from=/tmp/sync-nfs.list /srv/nfs/ "${NFS_DEST}/" 2>&1 \
             && log "  OK: nfs/ (${NFS_COUNT} immich files)" \
-            || { warn "nfs/ incremental failed"; STATUS=1; }
+            || { warn "nfs/ incremental failed"; STEP2_STATUS=1; }
     fi
 
     # SSD NFS — immich-only (2026-06-01); ollama/llamacpp are live-only, no offsite.
@@ -182,15 +235,20 @@ elif [ -s "${NFS_CHANGE_LOG}" ]; then
     if [ "${SSD_COUNT:-0}" -gt 0 ]; then
         rsync -rlt --files-from=/tmp/sync-nfs-ssd.list /srv/nfs-ssd/ "${NFS_SSD_DEST}/" 2>&1 \
             && log "  OK: nfs-ssd/ (${SSD_COUNT} files)" \
-            || { warn "nfs-ssd/ incremental failed"; STATUS=1; }
+            || { warn "nfs-ssd/ incremental failed"; STEP2_STATUS=1; }
     fi
 
     TOTAL=$(wc -l < /tmp/nfs-changes-deduped)
     log "  Processed ${TOTAL} change events (${NFS_COUNT} nfs/immich + ${SSD_COUNT} nfs-ssd files synced)"
-    > "${NFS_CHANGE_LOG}"
     rm -f /tmp/nfs-changes-deduped /tmp/sync-nfs.list /tmp/sync-nfs-ssd.list
 else
     log "  No NFS changes to sync"
+fi
+if [ "${STEP2_STATUS}" -eq 0 ]; then
+    rm -f "${NFS_PENDING}"
+else
+    warn "Step 2 had errors: $(wc -l < "${NFS_PENDING}" 2>/dev/null || echo 0) change events kept in ${NFS_PENDING} for the next run"
+    STATUS=1
 fi
 
 # ============================================================
