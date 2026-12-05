@@ -142,7 +142,7 @@ resource "kubernetes_cron_job_v1" "remover" {
               name = "remove-offline"
               # bitnami/kubectl publishes only :latest on Docker Hub; the digest
               # pins it and Renovate bumps it (same pin as stacks/kured).
-              image             = "bitnami/kubectl:latest@sha256:2e3118eead7cc4090a4a682f39b6532e8788955b3560e24694255d5bf6760e07"
+              image             = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
               image_pull_policy = "IfNotPresent"
               command           = ["/bin/bash", "/script/remove-offline.sh"]
               volume_mount {
