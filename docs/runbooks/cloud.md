@@ -1089,6 +1089,69 @@ restore fails as `job_refused` and Buckets keep working. Do not remove only
 the restore Jobs would go unchecked. Removing the floor's Pass to Garage
 cuts every App off its Bucket.
 
+## Error reports
+
+Every App gets two GlitchTip projects, `server` and `browser`, in
+GlitchTip's organization `cloud`, and the env vars `SENTRY_DSN` and
+`SENTRY_BROWSER_DSN` from Secret `errors-<app>` in its namespace. The
+design is in [docs/architecture/cloud.md](../architecture/cloud.md),
+"Error reports". Only Viktor reads the reports, at
+`https://glitchtip.viktorbarzin.me`, organization `cloud`.
+
+### Apply order
+
+1. `stacks/glitchtip`: organization `cloud`, team `apps`, user
+   `cloud-reconciler` and its token in `secret/cloud/system`
+   `glitchtip_token`, and the ingest proxy `glitchtip-ingest`.
+2. `stacks/cloud`: the egress floor's Pass to `glitchtip-ingest` and the
+   reconciler's GlitchTip settings and token file.
+3. The cloud release with error reports.
+
+The token is optional, so a release before step 1 starts and logs
+`error reports: GlitchTip failed` on each apply; the Apps get no DSNs
+until the token arrives. Every apply after that makes what is missing.
+
+### List a Project's error projects
+
+The Cloud DB has the truth: one row per App and kind.
+
+```sh
+kubectl --context kubernetes-admin@kubernetes -n dbaas exec pod/pg-cluster-v18-1 -c postgres -- \
+  psql -U postgres -d cloud -c "select p.slug, e.service_name, e.kind, e.slug, e.glitchtip_id, e.dsn is not null as has_dsn
+    from error_projects e join projects p on p.id = e.project_id order by 1, 2, 3"
+```
+
+A row with no `glitchtip_id` is one GlitchTip has not made yet; the next
+apply of that Project makes it with the slug the row holds. GlitchTip's
+own view, in its database:
+
+```sh
+kubectl --context kubernetes-admin@kubernetes -n dbaas exec pod/pg-cluster-v18-1 -c postgres -- \
+  psql -U postgres -d glitchtip -c "select p.id, p.slug, p.is_deleted from projects_project p
+    join organizations_ext_organization o on o.id = p.organization_id where o.slug = 'cloud' order by p.id"
+```
+
+### An App has no DSNs
+
+1. Read the reconciler's `error reports:` lines:
+   `kubectl --context kubernetes-admin@kubernetes -n cloud logs deploy/cloud-reconciler --since 1h | grep 'error reports'`.
+   `GlitchTip failed` names the call and the answer; a missing token
+   names `glitchtip_token`.
+2. Fix GlitchTip, then apply the Project again (`cloud deploy <p> <app>`
+   or a Project File change). The pods roll when the Secret changes, by
+   the annotation `cloud.viktorbarzin.me/error-reports`.
+
+An App pod reaches only `glitchtip-ingest` on port 8080, never GlitchTip
+itself. The proxy answers 429 above 20 requests a second per pod.
+
+### Removing projects
+
+An App that leaves the Project File loses both projects after the next
+apply, and a purge deletes all of a Project's. GlitchTip marks them
+deleted and a task removes them later; their slugs stay taken, which is why
+each slug ends in 6 random hex digits. A purge whose GlitchTip call failed
+keeps its rows, and any later job deletes them.
+
 ## State encryption key
 
 Cloud backlog B09. Every Project's OpenTofu state and saved plan is

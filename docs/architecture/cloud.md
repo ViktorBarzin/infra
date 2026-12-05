@@ -49,6 +49,7 @@ flowchart LR
 | Postgres tasks (cloud B28b, B28c) | Jobs `pg-<kind>-<9 hex>` the reconciler runs in namespace `cloud` for `cloud pg backups`, `backup`, `export` and `restore`, each from the pinned `postgres:18.7-trixie` image as uid 999 (renovate.json5 holds its major at the shared server's, 18), with a credentials Secret `pg-task-<9 hex>` the Job owns. PersistentVolumes and claims `cloud-pg-backups-nightly` (`/srv/nfs/postgresql-backup/cloud-per-db`, `ReadOnlyMany` and `ro`) and `cloud-pg-backups-manual` (`/srv/nfs/postgresql-backup/cloud-manual`, writable only by a backup Job). Role `cloud-reconciler-tasks` (Jobs, pods, logs, Secret create); admission policies `cloud-pg-task` and `cloud-pg-task-secret` pin the shapes and `cloud-reconciler-scope` admits nothing else of the reconciler in `cloud`; NetworkPolicy `cloud-pg-tasks` lets only the console's pods reach a task pod, on 8080, where an export serves its dump once, and lets task pods reach only DNS and the dbaas Postgres pods on 5432. `postgresql-backup` in `stacks/dbaas` writes the `p_*` nightly dumps there and deletes both directories' dumps after 14 days | `stacks/cloud/pg_backups.tf`, `access_rules.tf`; `stacks/dbaas` |
 | Bucket store (cloud B25) | Garage in namespace `garage`, cluster-only: S3 `http://garage.garage.svc.cluster.local:3900` (region `garage`), admin API `:3903`. The admin token for the reconciler is in Vault `secret/cloud/garage` (`admin_token`, `admin_url`, `s3_url`), written by `stacks/garage`. Nightly backup of every bucket to `/srv/nfs/cloud-buckets` (`current/` plus 7 dated directories) for `cloud bucket restore`. See `docs/architecture/garage.md` | `stacks/garage` |
 | Buckets (cloud B26) | Garage in namespace `garage` (`stacks/garage`, B25) holds one bucket per Bucket Service, alias `p-<project>-<service>-<10 hex>`, with its own key `cloud:<project>/<service>` and a `maxSize` quota from the Size. The reconciler makes them through Garage's admin API (`GARAGE_ADMIN_URL`, port 3903) with the admin token, and writes the key to `secret/cloud/<namespace>/_cloud/bucket-<service>`; Apps get it as `S3_*` env from Secret `s3-<service>`. The console runs `cloud bucket ls`, `cp` and `rm` with that key, read from Vault as role `cloud-console-buckets`. Restores: Jobs `bucket-restore-<9 hex>` in `cloud`, PersistentVolume and claim `cloud-bucket-backups` (`/srv/nfs/cloud-buckets`, read-only), policies `cloud-bucket-task`, `cloud-bucket-task-secret` and `cloud-bucket-backups-mount`, NetworkPolicy `cloud-bucket-tasks`. See "Buckets" below | `stacks/cloud/buckets.tf`, `access_rules.tf`, `deploy_rules.tf`, `reconciler.tf`; `stacks/vault/cloud.tf`; `stacks/garage` |
+| Error reports (plan `2026-12-05-zero-setup-error-reports`) | GlitchTip's organization `cloud`, team `apps` and user `cloud-reconciler` (a member of that organization only), and the ingest proxy `glitchtip-ingest` in namespace `glitchtip`. The reconciler makes a `server` and a `browser` project for every App and gives the App `SENTRY_DSN` and `SENTRY_BROWSER_DSN`. See "Error reports" below | `stacks/glitchtip` `cloud_org.tf`, `ingest.tf`; `stacks/cloud/access_rules.tf`, `deploy_rules.tf`; the cloud repo |
 | Alerts | group `Cloud` | `stacks/monitoring` `prometheus_chart_values.tpl` |
 | App hosts in internal DNS | Helm release `external-dns-cloud` (namespace `technitium`) writes `CNAME <host> -> viktorbarzin.me` plus an owner TXT record in Technitium within seconds of an App Ingress appearing, and deletes both with the Ingress. It reads only Ingresses labelled `cloud.viktorbarzin.me/managed=true`, which Cloud's `modules/app` sets. Publicly the hosts ride the Cloudflare wildcard. See `docs/architecture/dns.md`, "Cloud App hosts" | `stacks/technitium` `external_dns.tf` |
 
@@ -77,6 +78,7 @@ Kuma monitor `[External] cloud` by itself.
 | M5: `SECRETS_PUBLIC_KEY`, `GITHUB_API_TOKEN` (optional) | Vault KV `secret/cloud/system` keys `secrets_public_key`, `github_api_token`, written by hand | console | ExternalSecret `cloud-console-system` (env, optional) |
 | B26: Garage's admin token (buckets, keys, quotas, usage) | Vault KV `secret/cloud/garage` `admin_token`, written by `stacks/garage`; never `secret/cloud/system` | reconciler only | ExternalSecret `cloud-reconciler-garage`, file `/secrets/garage/admin-token` (`GARAGE_ADMIN_TOKEN_FILE`), optional: before the path exists the pod starts without it |
 | B26: a Bucket's own key | the reconciler's OpenTofu writes `secret/cloud/<namespace>/_cloud/bucket-<service>` (`endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`) | the Project's processes; the console for `cloud bucket ls`, `cp`, `rm`; a restore Job | ExternalSecret `s3-<service>` in the Project; console: Kubernetes auth role `cloud-console-buckets` (policy: read on `secret/data/cloud/+/_cloud/bucket-*` only, 1 h tokens); restore: Secret `bucket-restore-<9 hex>` owned by its Job |
+| Error reports: `GLITCHTIP_TOKEN` (GlitchTip user `cloud-reconciler`; reaches organization `cloud` only) | Vault KV `secret/cloud/system` `glitchtip_token`, written by `stacks/glitchtip` `cloud_org.tf` | reconciler only | ExternalSecret `cloud-reconciler-system`, file `/secrets/system/glitchtip-token` (`GLITCHTIP_TOKEN_FILE`); optional, and a file for the reason `cloud_reconciler_system_keys` gives: with every other key a file, the reconciler never asks Vault |
 | `TELEMETRY_WRITE_KEY` | Vault KV `secret/rybbit` `write_keys` (key `cloud`) | console | Secret `cloud-telemetry` written by Terraform (`telemetry.tf`, env); product events, cloud ADR-0007 |
 | `SENTRY_DSN`, `SENTRY_BROWSER_DSN` | Vault KV `secret/glitchtip` `dsn_cloud_server` and `dsn_cloud` | console | ExternalSecret `cloud-errors` from the tanstack_app module (`error_reports`, env); errors, cloud ADR-0007 |
 
@@ -600,6 +602,32 @@ read every Project's backup, so the policy keeps the key argument inside
 its bucket's directory. `tests/cloud-access.test.sh` checks the Job, Secret
 and pod shapes, the refused variants, the floor rule and the console's
 Vault role in kind.
+
+## Error reports
+
+Every Cloud App reports its errors to GlitchTip with no setup (plan
+`docs/plans/2026-12-05-zero-setup-error-reports.md`, cloud ADR-0008). Cloud's
+projects live in GlitchTip's organization `cloud`, apart from Viktor's own
+projects in `viktor`: GlitchTip checks only a member's organization role, so
+a token with access to both could delete Viktor's projects too.
+
+```mermaid
+flowchart LR
+  P["App, worker, cron pods<br/>p-*"] -->|"SENTRY_DSN, :8080<br/>(floor Pass + Project policy)"| I["glitchtip-ingest<br/>ns glitchtip"]
+  I -->|"envelope, store paths"| G["GlitchTip<br/>org cloud"]
+  B["visitor's browser"] -->|"SENTRY_BROWSER_DSN<br/>https://app host/_t/x/"| G
+  R["reconciler<br/>ns cloud"] -->|"REST API, token of org cloud"| G
+  R -->|"error_projects rows"| D[("Cloud DB")]
+```
+
+| Piece | What it is |
+|---|---|
+| Projects | two per App, `server` and `browser`, slug and name `<project>-<app>-<kind>-<6 hex>`, team `apps`; GlitchTip 7 makes a slug from the name and ignores the slug it is sent. The Cloud DB table `error_projects` records each slug, GlitchTip id and DSN, and is the truth; nothing is looked up by name |
+| DSNs | `SENTRY_DSN` = `http://<key>@glitchtip-ingest.glitchtip.svc.cluster.local/<id>`, the key in hex as Sentry SDKs require; `SENTRY_BROWSER_DSN` = `https://<key>@<App host>/_t/x/<id>`, through the Ingest path, whose IngressRoute matches every host. Secret `errors-<app>` in the Project namespace, read as optional env by App, worker and cron containers and by migrate and one-off Jobs |
+| Settings | reconciler: `GLITCHTIP_API_URL` (`http://glitchtip.glitchtip.svc.cluster.local`), `GLITCHTIP_ORG` (`cloud`), `GLITCHTIP_TEAM` (`apps`), `GLITCHTIP_INGEST_URL`, `GLITCHTIP_TOKEN_FILE` (`deploy_rules.tf`) |
+| Network | the egress floor `cloud.project-egress-floor` Passes managed namespaces to pods `app == 'glitchtip-ingest'` in `glitchtip` on TCP 8080; Cloud's Project policy then allows it for App, worker and cron pods only. No Project pod reaches GlitchTip itself. `glitchtip-ingest` passes only `/api/<id>/{envelope,store,minidump}/` and allows 20 requests a second per pod with a burst of 200, answering 429 beyond that |
+| Lifecycle | before each apply the reconciler makes the projects an App lacks; when GlitchTip fails, the apply goes on with the DSNs Cloud has stored, or none, and a later apply makes the rest. A deleted Project held for restore keeps its projects and gets no new ones. After an apply the projects of a removed App are deleted, and a purge deletes all of the Project's |
+| Who reads them | Viktor only, in GlitchTip. The error bridge reads only the slugs in its own list, so Cloud's projects never reach the fixer |
 
 ## Connections on the shared primary
 
