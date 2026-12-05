@@ -279,11 +279,15 @@ sudo journalctl -u playwright-snapshot-refresh@<user>.service -n 20
 tv extracts the whole `secret/chrome-service` path and picks a rotated read token
 up on its own ESO refresh.
 
-## Restore from a backup tarball
+## Restore from a backup generation
 
-The 6-hourly backup CronJob writes `tar -czf /backup/YYYY_MM_DD_HH.tar.gz
--C /profile .` to NFS at `/srv/nfs/chrome-service-backup/`. To restore
-the entire profile:
+The backup CronJob runs daily at 12:47 UTC. It writes the profile as a plain
+directory, `/srv/nfs/chrome-service-backup/YYYY_MM_DD_HH/`, and keeps the
+newest 14. Each generation is a complete copy of the profile without its
+caches, so a restore copies one generation directory back. Chrome rebuilds the
+caches on its next start. List the generations with
+`ssh root@192.168.1.127 ls /srv/nfs/chrome-service-backup/`. To restore the
+entire profile:
 
 ```bash
 # 1. Scale chrome-service down so its lock is released.
@@ -314,7 +318,7 @@ kubectl -n chrome-service wait --for=condition=ready pod/restore-helper
 
 kubectl -n chrome-service exec restore-helper -- sh -c '
   rm -rf /profile/chromium-data /profile/snapshots &&
-  tar -xzf /backup/2026_06_04_18.tar.gz -C /profile
+  cp -a /backup/2026_12_06_12/. /profile/
 '
 
 # 3. Cleanup helper, scale chrome-service back up.

@@ -1118,7 +1118,11 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
   }
 }
 
-# --- Backup CronJob: tar+gzip the profile every 6h, 30-day retention. ---
+# --- Backup CronJob: one rsync --link-dest generation a day, 14 kept. ---
+# Daily at 12:47 UTC, away from the nightly backup chain that starts at 00:00
+# (nfs-mirror copies this directory to sda in that chain). Until 2026-12-05 it
+# ran 4x a day keeping 120 generations; each run adds ~39 changed files
+# (~20 MB) to a ~3,030-file profile, so a day's state is enough history.
 resource "kubernetes_cron_job_v1" "chrome_service_backup" {
   metadata {
     name      = "chrome-service-backup"
@@ -1128,7 +1132,7 @@ resource "kubernetes_cron_job_v1" "chrome_service_backup" {
     concurrency_policy            = "Replace"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    schedule                      = "47 */6 * * *"
+    schedule                      = "47 12 * * *"
     starting_deadline_seconds     = 60
     job_template {
       metadata {}
@@ -1204,16 +1208,14 @@ resource "kubernetes_cron_job_v1" "chrome_service_backup" {
                   --exclude='BrowserMetrics*' \
                   /profile/ "/backup/$${ts}/"
 
-                # Keep 120 generations = 30 days at 4 runs a day, matching the
-                # window the old -mtime +30 tarball rule kept. Count-based
+                # Keep 14 generations = 14 days at one run a day. Count-based
                 # rather than -mtime because rsync -a stamps a generation
                 # directory with the SOURCE mtime, so -mtime would not measure
-                # when the backup was taken.
-                find /backup -maxdepth 1 -mindepth 1 -type d -regex "$gens" | sort | head -n -120 | xargs -r rm -rf
-
-                # Legacy tarballs from before 2026-09-01 age out on their
-                # original 30-day rule; nothing is deleted early.
-                find /backup -maxdepth 1 -type f -name '*.tar.gz' -mtime +30 -delete
+                # when the backup was taken. Names sort oldest first, so
+                # head -n -14 deletes everything except the newest 14, and the
+                # generation this run just wrote is always among those. A
+                # failed rsync exits above (set -e) before anything is pruned.
+                find /backup -maxdepth 1 -mindepth 1 -type d -regex "$gens" | sort | head -n -14 | xargs -r rm -rf
 
                 echo "Backup complete: $${ts} ($(du -sh /backup | cut -f1) total across $(find /backup -maxdepth 1 -mindepth 1 -type d -regex "$gens" | wc -l) generations)"
               EOT
@@ -1273,7 +1275,7 @@ resource "kubernetes_cron_job_v1" "chrome_service_snapshot_harvester" {
     concurrency_policy            = "Replace"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    # Hourly, offset from the backup CronJob (which runs at :47 every 6h)
+    # Hourly, offset from the backup CronJob (which runs daily at 12:47)
     # so they don't fight for the encrypted PVC at the same minute.
     schedule                  = "23 * * * *"
     starting_deadline_seconds = 60

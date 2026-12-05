@@ -90,8 +90,9 @@ between minors.
 - **Storage**: encrypted PVC at `/profile`. Chromium user-data-dir lives
   at `/profile/chromium-data` — cookies + localStorage + IndexedDB
   persist here. Snapshots at `/profile/snapshots/storage-state.json`.
-  Backed up tar+gzip every 6h to `/srv/nfs/chrome-service-backup/`,
-  30-day retention.
+  Backed up daily at 12:47 UTC to `/srv/nfs/chrome-service-backup/<YYYY_MM_DD_HH>/`
+  as plain directories (rsync `--link-dest`, so unchanged files are hard
+  links to the previous day). Caches are excluded. 14 generations kept.
 - **Probes**: TCP/9222. Chrome's CDP serves `/json/version` once it's
   bound; TCP-open is enough for readiness.
 - **Health page**: visit `https://chrome.viktorbarzin.me` (Authentik-

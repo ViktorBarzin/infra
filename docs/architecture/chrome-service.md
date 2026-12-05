@@ -223,9 +223,15 @@ browser download — that caller runs on a plain `python:3.12-slim` with
   `/profile/chromium-data` + snapshot at `/profile/snapshots/storage-state.json`.
   Encrypted because cookies/localStorage may include third-party auth tokens
   for sites callers drive.
-- **`chrome-service-backup-host`** (NFS, RWX) — destination for a 6-hourly
-  CronJob that `tar -czf /backup/<YYYY_MM_DD_HH>.tar.gz -C /profile .`,
-  retention 30 days.
+- **`chrome-service-backup-host`** (NFS, RWX) — destination for the
+  `chrome-service-backup` CronJob, daily at 12:47 UTC. Each run writes a
+  generation directory `/backup/<YYYY_MM_DD_HH>/` with
+  `rsync -aH --link-dest=<previous generation>`, so files that did not change
+  are hard links and a generation costs only its changed files (~39 files,
+  ~20 MB a day against a ~3,030-file, ~273 MB profile). Browser caches and
+  re-downloadable component stores are excluded. The newest 14 generations
+  are kept. nfs-mirror copies the directory to sda and offsite with its hard
+  links (`docs/architecture/backup-dr.md`).
 
 ## Auth + secrets
 
