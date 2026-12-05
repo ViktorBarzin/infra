@@ -349,13 +349,15 @@ outcome lets it through.
   (rule 911100), the allowed versions include HTTP/3 (920430; without it every
   HTTP/3 request was blocked on go-live), the allowed request content types
   include `text/plain` (920420; Home Assistant's login page posts with it, and
-  every HA login got a 403 from 2026-10-02 to 2026-10-14), and four narrow
+  every HA login got a 403 from 2026-10-02 to 2026-10-14), and five narrow
   path exclusions
   (Vaultwarden `/icons/`, Home Assistant `/api/camera_proxy`, Woodpecker's
   signed webhook `ci.viktorbarzin.me/api/hook`, and Rybbit session replay
   `/_t/r/session-replay/` on every host, whose DOM snapshots trip the XSS
   rules; there only the CRS detection rules are removed, so virtual patching
-  still runs). Rule 931100 (a parameter
+  still runs, and GlitchTip's dashboard API `glitchtip.viktorbarzin.me/api/0/`,
+  whose `field=sum(quantity)` query strings trip SQLi rule 942100; there only
+  the SQLi rules 942100-942999 are removed). Rule 931100 (a parameter
   holding an `http://<IPv4>` URL) is off on every host: in 7 days only Music
   Assistant's Home Assistant login sent one (2026-10-03). Fix a false
   positive with a path exclusion there, or exclude the host in `crs-hosts.tf`.

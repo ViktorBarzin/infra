@@ -445,6 +445,13 @@ appsec:
     #    five in a minute made appsec-native ban his London /64 for 4h. Only
     #    the CRS detection rules (911100-944999) are removed, so the anomaly
     #    score stays 0 and the virtual-patching rules still run.
+    #  - glitchtip.viktorbarzin.me/api/0/ (GlitchTip's logged-in dashboard
+    #    API): Sentry-style query strings such as field=sum(quantity) on
+    #    stats_v2 trip the libinjection SQLi rule 942100. On 2026-12-05 one
+    #    dashboard load sent 4 in 2s and appsec-native banned Viktor's London
+    #    /64 for 4h. Only the SQLi rules (942100-942999) are removed there; the
+    #    SDK ingest paths (/api/<project>/envelope/, /store/) keep full CRS.
+    #    Host and path both have to match (chained rule).
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
     # URL) is off everywhere. Over the 7 days to 2026-10-03 the only requests
@@ -463,6 +470,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@streq /api/hook" "t:none,ctl:ruleEngine=Off"
         - SecAction "id:1000104,phase:1,pass,nolog,t:none,ctl:ruleRemoveById=931100"
         - SecRule REQUEST_FILENAME "@beginsWith /_t/r/session-replay/" "id:1000105,phase:1,pass,nolog,t:none,ctl:ruleRemoveById=911100-944999"
+        - SecRule REQUEST_HEADERS:Host "@streq glitchtip.viktorbarzin.me" "id:1000106,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@beginsWith /api/0/" "t:none,ctl:ruleRemoveById=942100-942999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
