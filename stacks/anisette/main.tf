@@ -3,8 +3,9 @@
 # Purpose (infra issue #40): the TripIt iOS Shell is sideloaded with SideStore
 # using a free Apple ID. SideStore needs an "anisette" server to broker the
 # Apple-ID auth dance; the public community anisette servers see every login,
-# so we run our own. Stateless HTTP service on a stable INTERNAL endpoint
-# (anisette.viktorbarzin.lan) that SideStore points at.
+# so we run our own. Stateless HTTP service on two INTERNAL names: SideStore
+# uses https://anisette.viktorbarzin.me (valid certificate, home LANs and VPN
+# only); anisette.viktorbarzin.lan stays for LAN tools.
 #
 # Image: fdkevin0/anisette-server-rs with its Windows ADI backend (iTunes
 # CoreADI.dll run in a Unicorn emulator), speaking the same V1 (GET /) and V3
@@ -171,6 +172,29 @@ module "ingress" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   ssl_redirect            = false
+  extra_annotations = {
+    "gethomepage.dev/enabled" = "false"
+  }
+}
+
+# Same server on a .me name, for SideStore on iOS: the .lan ingress above
+# serves the *.viktorbarzin.me certificate, which iOS refuses for a .lan name.
+# dns_type = "internal" publishes a Cloudflare A record to the internal Traefik
+# LB IP, so the name resolves anywhere but routes only from home LANs, WG sites
+# and VPN. allow_local_access_only is the gate, and it includes the London LAN
+# (192.168.8.0/24, the rig iPhone), which reaches Sofia unmasqueraded.
+module "ingress_me" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # auth = "none": same reason as the .lan ingress, SideStore is a native client
+  # that cannot do Authentik forward-auth; the local-only allowlist is the gate.
+  auth                    = "none"
+  namespace               = kubernetes_namespace.anisette.metadata[0].name
+  name                    = "anisette-me"
+  host                    = "anisette"
+  service_name            = kubernetes_service.anisette.metadata[0].name
+  dns_type                = "internal"
+  tls_secret_name         = var.tls_secret_name
+  allow_local_access_only = true
   extra_annotations = {
     "gethomepage.dev/enabled" = "false"
   }
