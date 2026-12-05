@@ -147,6 +147,17 @@ resource "kubernetes_deployment" "priority-pass" {
               }
             }
           }
+          env {
+            # Public: the website's own DSN, handed out by GET /api/me.
+            name = "SENTRY_BROWSER_DSN"
+            value_from {
+              secret_key_ref {
+                name     = kubernetes_secret.telemetry.metadata[0].name
+                key      = "browser_dsn"
+                optional = true
+              }
+            }
+          }
           volume_mount {
             name       = "uploads"
             mount_path = "/data/uploads"
