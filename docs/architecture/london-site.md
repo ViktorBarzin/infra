@@ -502,7 +502,8 @@ delete the `command_line` entry and the automation, then the folder.
 Since 2026-12-05 ha-london records the steps of Viktor's day (`GLOSSARY.md`,
 "Viktor's London day") and shows them on the Day tab of the Location dashboard
 (`/location-map/day`): today's list and a 7-day table. It only records. It
-switches nothing and sends no push. A day runs from 04:00 to 04:00 London
+switches nothing and sends no push; the kitchen pushes are a separate package
+("Kitchen people" below). A day runs from 04:00 to 04:00 London
 time, so falling asleep after midnight counts for the evening before.
 
 | Step | Source | Rule |
@@ -535,7 +536,9 @@ time, so falling asleep after midnight counts for the evening before.
   every 5 minutes each event that has neither a clip nor a snapshot. With
   both off, the kitchen poll found no event on 2026-12-05 while faces
   matched `Viktor` at 0.94 to 0.98. Face recognition is on globally and off on every
-  Sofia camera. Face `Viktor` started from 11 Immich crops. The camera's admin
+  Sofia camera. Face `Viktor` started from 11 Immich crops; two more people
+  Viktor named were added from Immich crops for "Kitchen people". Their names
+  and photos stay in Frigate. The camera's admin
   password is in Vault `secret/viktor` (`london_kitchen_camera_password`) and
   in Viktor's Vaultwarden (`kitchen-camera-london.viktorbarzin.lan`), and
   the Flint keeps it off the internet ("Intended settings").
@@ -570,6 +573,31 @@ time, so falling asleep after midnight counts for the evening before.
 - **Known risk**: Frigate's person classifier `Мичка` (Sofia family names,
   threshold 0.95) runs on every camera. A person has one sub-label, so on a
   close score it can take the place of `Viktor`.
+
+### Kitchen people
+
+Since 2026-12-05, at Viktor's request, ha-london pushes to his iPhone when the
+kitchen camera sees a person. Package `/homeassistant/packages/kitchen_people.yaml`
+(source `scripts/ha-london/day_timeline/kitchen_people.yaml`).
+
+| Frigate's sub-label | Push |
+|---|---|
+| `Viktor` | "Recognised you entering the kitchen." |
+| another name from the face library | "<name> is in the kitchen." |
+| none 45 s after the event started, or when it ended | "I saw another person in the kitchen." |
+
+- `sensor.kitchen_people` polls `/api/events` every 10 s for the last 10
+  minutes of kitchen person events, by the same route and login as the Day
+  timeline poll. Its state lists the events that are ready as
+  `<event id>=<name>`.
+- Automation `kitchen_people_push` sends one push for each new name, at most
+  once in 10 minutes per name. `input_text.kitchen_push_last` holds the time of
+  each name's last push.
+- Add a person: `POST /api/faces/<name>/create`, then
+  `POST /api/faces/<name>/register` with each face crop as `file`, through
+  `kubectl -n frigate exec` to `localhost:5000`. Front-facing crops work best.
+- The `Мичка` risk above applies here too: a Sofia family name on a London
+  person reads as that name.
 
 ## Alexa voice control
 

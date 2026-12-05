@@ -1,0 +1,107 @@
+# Kitchen people: a push to Viktor's phone when the London kitchen camera
+# sees a person (Viktor asked on 2026-12-05). Frigate (Sofia cluster) matches
+# faces against its face library and sets the event's sub_label to the name.
+#   Viktor        -> "Recognised you entering the kitchen."
+#   another name  -> "<name> is in the kitchen."
+#   no name       -> "I saw another person in the kitchen."
+# A name gets at most one push in 10 minutes. The face library itself (who is
+# in it, the photos) lives in Frigate only, never in this repo.
+# Docs: docs/architecture/london-site.md, "Kitchen people".
+
+input_text:
+  # JSON map: push key (a name, or "other") -> epoch of its last push.
+  kitchen_push_last:
+    name: Kitchen people last push
+    max: 255
+
+rest:
+  # Same route and login as the Day timeline poll (packages/day_timeline.yaml):
+  # ingress frigate-london, basic auth as ha-london, kitchen camera only.
+  - resource_template: >-
+      https://10.0.20.203/api/events?cameras=london_kitchen&labels=person&sort=date_desc&limit=5&include_thumbnails=0&after={{ (now().timestamp() - 600) | int }}
+    headers:
+      Host: frigate-london.viktorbarzin.lan
+    authentication: basic
+    username: ha-london
+    password: !secret frigate_ha_london_password
+    verify_ssl: false
+    scan_interval: 10
+    timeout: 8
+    sensor:
+      # State: the events that are ready, oldest first, as "<event id>=<name>"
+      # joined by ";". An event is ready when Frigate has named it, or when it
+      # has no name 45 s after it started or once it ended ("other"). The event
+      # id starts with its start time in epoch seconds.
+      - name: Kitchen people
+        unique_id: kitchen_people
+        value_template: >-
+          {%- if value_json is not defined or value_json is not list -%} error
+          {%- else -%}
+            {%- set ns = namespace(out=[]) -%}
+            {%- for e in value_json | reverse -%}
+              {%- if e.sub_label -%}
+                {%- set ns.out = ns.out + [e.id ~ '=' ~ e.sub_label] -%}
+              {%- elif e.end_time or now().timestamp() - e.start_time > 45 -%}
+                {%- set ns.out = ns.out + [e.id ~ '=other'] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.out | join(';') if ns.out else 'none' }}
+          {%- endif -%}
+
+automation:
+  - id: kitchen_people_push
+    alias: Kitchen people - push when a person comes in
+    description: >-
+      Push to Viktor's iPhone for each person the London kitchen camera sees,
+      once per name in 10 minutes. sensor.kitchen_people polls Frigate.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.kitchen_people
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.to_state.state not in ['none', 'error', 'unknown', 'unavailable'] }}
+    actions:
+      - variables:
+          last: "{{ states('input_text.kitchen_push_last') | from_json(default={}) }}"
+          due: >-
+            {%- set ns = namespace(keys=[]) -%}
+            {%- for item in trigger.to_state.state.split(';') if '=' in item -%}
+              {%- set id = item.split('=')[0] -%}
+              {%- set key = item.split('=')[1:] | join('=') -%}
+              {%- set started = id.split('-')[0] | float(0) -%}
+              {%- if started > last.get(key, 0) | float(0) + 600 and key not in ns.keys -%}
+                {%- set ns.keys = ns.keys + [key] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.keys }}
+      - condition: template
+        value_template: "{{ due | count > 0 }}"
+      - action: notify.mobile_app_viktor_barzins_iphone_17
+        data:
+          title: Kitchen
+          message: >-
+            {%- set lines = [] -%}
+            {%- if 'Viktor' in due -%}{%- set lines = lines + ['Recognised you entering the kitchen.'] -%}{%- endif -%}
+            {%- set names = due | reject('in', ['Viktor', 'other']) | list -%}
+            {%- if names | count == 1 -%}{%- set lines = lines + [names[0] ~ ' is in the kitchen.'] -%}
+            {%- elif names | count > 1 -%}{%- set lines = lines + [names[:-1] | join(', ') ~ ' and ' ~ names[-1] ~ ' are in the kitchen.'] -%}
+            {%- endif -%}
+            {%- if 'other' in due -%}{%- set lines = lines + ['I saw another person in the kitchen.'] -%}{%- endif -%}
+            {{ lines | join('\n') }}
+      # Keep only the last day of pushes so the map stays under 255 characters.
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.kitchen_push_last
+        data:
+          value: >-
+            {%- set ts = now().timestamp() | int -%}
+            {%- set ns = namespace(d={}) -%}
+            {%- for k, v in last.items() if v | float(0) > ts - 86400 -%}
+              {%- set ns.d = dict(ns.d, **{k: v}) -%}
+            {%- endfor -%}
+            {%- for k in due -%}
+              {%- set ns.d = dict(ns.d, **{k: ts}) -%}
+            {%- endfor -%}
+            {{ ns.d | to_json }}
