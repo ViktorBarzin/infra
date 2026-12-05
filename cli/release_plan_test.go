@@ -46,6 +46,10 @@ func TestReleaseClassifyPathsFollowsTheWorkflowFilters(t *testing.T) {
 		{[]string{".woodpecker/publish-tv.yml"}, false, true},
 		{[]string{".github/workflows/android.yml"}, false, true},
 		{[]string{"tracker/server.js", ".github/workflows/tracker.yml"}, false, false},
+		// The TypeScript port and the API contract are not in the image.
+		{[]string{"server/packages/core/src/x.ts"}, false, false},
+		{[]string{"contract/proto/tv/v1/release.proto", "server/bun.lock"}, false, false},
+		{[]string{"server/roles/gateway/src/main.ts", "tv/main.py"}, true, false},
 		{[]string{"frontend/src/routes/+page.svelte"}, true, false},
 		{[]string{"backend/main.py"}, true, false},
 		// Not in build.yml's ignore list, so it rebuilds the image too.

@@ -30,9 +30,10 @@ type releaseSpec struct {
 	Signer         string // SHA-256 of the key every television accepts updates from
 	VersionFloor   int
 	TVPackage      string // the TV app's applicationId, sent as ?package= on the update endpoints
-	// GitHub's own path filters, copied from .github/workflows/build.yml
-	// (paths-ignore) and android.yml (paths). The image is chosen by
-	// EXCLUSION, so a directory nobody listed still deploys.
+	// The tv repo's path filters, copied from .woodpecker/build.yml: the
+	// build.yml step's exclude list and the android.yml step's include list.
+	// The image is chosen by EXCLUSION, so a directory nobody listed still
+	// deploys.
 	ServerIgnore []string
 	TVPaths      []string
 }
@@ -55,7 +56,8 @@ func tvRelease() releaseSpec {
 		VersionFloor:   30000,
 		TVPackage:      "me.viktorbarzin.tv",
 		ServerIgnore: []string{"docs/**", "**.md", "android/**", ".woodpecker/publish-tv.yml",
-			".github/workflows/android.yml", "tracker/**", ".github/workflows/tracker.yml"},
+			".github/workflows/android.yml", "tracker/**", ".github/workflows/tracker.yml",
+			"server/**", "contract/**"},
 		TVPaths: []string{"android/**", ".woodpecker/publish-tv.yml", ".github/workflows/android.yml",
 			"scripts/ci-version.sh"},
 	}
