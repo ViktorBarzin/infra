@@ -539,15 +539,24 @@ time, so falling asleep after midnight counts for the evening before.
   The camera shows the living room, so Frigate keeps it out of shared views.
   Frigate reads it directly, not through go2rtc, so the open restream on
   10.0.20.204:8554 has no `london-kitchen` stream. Birdseye is off for it, so
-  ha-sofia's `camera.birdseye` never shows it.
+  ha-sofia's `camera.birdseye` never shows it. Its MQTT images are off.
+  Frigate's roles show it only to Viktor (`authentik Admins`) and to
+  ha-london; Emil, the home networks and ha-sofia see only the Sofia cameras.
+  Nobody can watch it live: Traefik refuses its jsmpeg path. ha-sofia's
+  `london_kitchen` entities are disabled. Details:
+  `docs/agents/service-notes.md`, Frigate row.
   The camera's control page moves to a random port on each boot (59258, then
   720). `/set_users.cgi` there changes the password, and the camera
   applies it only after `/reboot.cgi`. ONVIF answers on 10080.
 - **Frigate poll**: the REST sensor `sensor.day_kitchen_first_sighting` asks
   `/api/events` for the first `Viktor` sighting since Wake every 30 s. It reads
   `none` when there is none and `error` when Frigate does not answer. It calls
-  `https://10.0.20.203` with `Host: frigate-lan.viktorbarzin.lan`: by name, HA
-  resolved the public AAAA record, left over IPv6, and Frigate answered 403.
+  `https://10.0.20.203` with `Host: frigate-london.viktorbarzin.lan` and basic
+  auth as `ha-london` (password in Vault `secret/frigate` and in the Pi's
+  `secrets.yaml` as `frigate_ha_london_password`). By name, HA resolved the
+  public AAAA record, left over IPv6, and got 403. London traffic reaches
+  Traefik as 10.3.2.6, shared by the router, the projector and the Pi, so the
+  password is the gate and the address allowlist only a second fence.
 - **Alert**: automation `day_timeline_broken` creates an HA notification (not
   a phone push) when `sensor.day_timeline` or the Frigate poll reads `error`
   for 30 minutes, or when `sensor.day_kitchen_camera_fps` (Frigate

@@ -335,7 +335,10 @@ rest:
   # unplugged or its password no longer matches.
   - resource: https://10.0.20.203/api/stats
     headers:
-      Host: frigate-lan.viktorbarzin.lan
+      Host: frigate-london.viktorbarzin.lan
+    authentication: basic
+    username: ha-london
+    password: !secret frigate_ha_london_password
     verify_ssl: false
     scan_interval: 300
     timeout: 15
@@ -345,8 +348,9 @@ rest:
         unit_of_measurement: fps
         value_template: "{{ value_json.cameras.london_kitchen.camera_fps | default(0) }}"
 
-  # Frigate's internal API (stacks/frigate, ingress frigate-lan, no login,
-  # local networks only). The Flint lets role infra-ha reach Traefik on 443.
+  # Frigate's API through ingress frigate-london (stacks/frigate): basic auth
+  # as ha-london (Vault secret/frigate), and Frigate shows this login only the
+  # kitchen camera. The Flint lets role infra-ha reach Traefik on 443.
   # Its certificate is not trusted outside the cluster, hence verify_ssl.
   # The URL names Traefik's IPv4 address with the host in a header: by name,
   # HA connects over IPv6 across the internet, and the local-only allowlist
@@ -357,7 +361,10 @@ rest:
       {%- set start = start - timedelta(days=1) if now().hour < 4 else start -%}
       https://10.0.20.203/api/events?cameras=london_kitchen&labels=person&sub_labels=Viktor&sort=date_asc&limit=1&include_thumbnails=0&after={{ [wake, start.timestamp()] | max | int }}
     headers:
-      Host: frigate-lan.viktorbarzin.lan
+      Host: frigate-london.viktorbarzin.lan
+    authentication: basic
+    username: ha-london
+    password: !secret frigate_ha_london_password
     verify_ssl: false
     scan_interval: 30
     timeout: 15

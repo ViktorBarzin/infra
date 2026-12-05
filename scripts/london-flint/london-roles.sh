@@ -270,7 +270,7 @@ firewall() {
 	iptables -A london_roles -m set --match-set lr_infra_ha src -d 10.0.20.200 -p tcp --dport 8080 -j RETURN
 	# ha-london's recorder database (stacks/dbaas, ha_london_db.tf).
 	iptables -A london_roles -m set --match-set lr_infra_ha src -d 10.0.20.200 -p tcp --dport 5432 -j RETURN
-	# ha-london's Day timeline polls Frigate (frigate-lan.viktorbarzin.lan) for the kitchen camera.
+	# ha-london's Day timeline polls Frigate (frigate-london.viktorbarzin.lan) for the kitchen camera.
 	iptables -A london_roles -m set --match-set lr_infra_ha src -d "$TRAEFIK_IP" -p tcp --dport 443 -j RETURN
 	iptables -A london_roles -m set --match-set lr_infra_k8s src -d 10.0.20.0/24 -j RETURN
 	# Media players (the projector's ImmichFrame): the cluster's web services on Traefik.

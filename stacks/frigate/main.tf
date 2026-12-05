@@ -138,6 +138,9 @@ resource "kubernetes_deployment" "frigate" {
             container_port = 5000
           }
           port {
+            container_port = 8971
+          }
+          port {
             container_port = 8554
           }
           port {
@@ -274,10 +277,19 @@ resource "kubernetes_service" "frigate" {
     selector = {
       app = "frigate"
     }
+    # Port 5000 has no auth and gives every caller admin rights: only the
+    # homepage widget and verify jobs reach it (network policy below).
     port {
       name        = "http"
       target_port = 5000
       port        = 80
+      protocol    = "TCP"
+    }
+    # Port 8971 enforces Frigate's roles from the headers the ingresses set.
+    port {
+      name        = "auth"
+      target_port = 8971
+      port        = 8971
       protocol    = "TCP"
     }
   }
@@ -354,13 +366,138 @@ resource "kubernetes_service" "frigate-rtsp" {
   }
 }
 
+# Who sees which camera. Frigate's port 8971 trusts the user and group
+# headers only with X-Proxy-Secret, and maps groups to roles in config.yml
+# (proxy.header_map.role_map): "authentik Admins" is admin and sees every
+# camera; "Home Server Admins" and "frigate-sofia" see the Sofia cameras;
+# "frigate-london" sees only london_kitchen, which shows Viktor's living room
+# and is for him alone (docs/architecture/london-site.md, "Day timeline").
+data "vault_kv_secret_v2" "frigate" {
+  mount = "secret"
+  name  = "frigate"
+}
+
+locals {
+  proxy_secret = data.vault_kv_secret_v2.frigate.data["proxy_auth_secret"]
+}
+
+# frigate.viktorbarzin.me: Authentik forward-auth sets the user and group
+# headers, so this only adds the secret.
+resource "kubernetes_manifest" "proxy_secret" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "proxy-secret"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customRequestHeaders = {
+          "X-Proxy-Secret" = local.proxy_secret
+        }
+      }
+    }
+  }
+}
+
+# frigate-lan: everyone on the home networks and ha-sofia get the Sofia
+# role. The values replace any the client sends.
+resource "kubernetes_manifest" "lan_role" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "lan-role"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customRequestHeaders = {
+          "X-Proxy-Secret"       = local.proxy_secret
+          "X-authentik-username" = "sofia-lan"
+          "X-authentik-groups"   = "frigate-sofia"
+        }
+      }
+    }
+  }
+}
+
+# frigate-london: ha-london only, for its Day timeline poll. London traffic
+# reaches Traefik as 10.3.2.6, which the router and the projector share, so
+# a password is the gate and the address check is a second fence.
+resource "kubernetes_secret" "london_users" {
+  metadata {
+    name      = "frigate-london-users"
+    namespace = kubernetes_namespace.frigate.metadata[0].name
+  }
+  data = {
+    users = data.vault_kv_secret_v2.frigate.data["ha_london_htpasswd"]
+  }
+}
+
+resource "kubernetes_manifest" "london_ips" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "london-ips"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      ipAllowList = {
+        sourceRange = ["10.3.2.6/32", "192.168.8.103/32"]
+      }
+    }
+  }
+}
+
+resource "kubernetes_manifest" "london_auth" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "london-auth"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      basicAuth = {
+        secret       = kubernetes_secret.london_users.metadata[0].name
+        removeHeader = true
+      }
+    }
+  }
+}
+
+resource "kubernetes_manifest" "london_role" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "london-role"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customRequestHeaders = {
+          "X-Proxy-Secret"       = local.proxy_secret
+          "X-authentik-username" = "ha-london"
+          "X-authentik-groups"   = "frigate-london"
+        }
+      }
+    }
+  }
+}
+
 module "ingress" {
-  source          = "../../modules/kubernetes/ingress_factory"
-  dns_type        = "proxied"
-  namespace       = kubernetes_namespace.frigate.metadata[0].name
-  name            = "frigate"
-  tls_secret_name = var.tls_secret_name
-  auth            = "required"
+  source            = "../../modules/kubernetes/ingress_factory"
+  dns_type          = "proxied"
+  namespace         = kubernetes_namespace.frigate.metadata[0].name
+  name              = "frigate"
+  tls_secret_name   = var.tls_secret_name
+  auth              = "required"
+  port              = 8971
+  extra_middlewares = ["frigate-proxy-secret@kubernetescrd"]
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Frigate"
@@ -375,23 +512,148 @@ module "ingress" {
 
 module "ingress-internal" {
   source = "../../modules/kubernetes/ingress_factory"
-  # Auth disabled: HA Sofia's frigate integration uses an API key
-  # (set inside HA), not browser SSO. With auth=required, the integration
-  # gets a 302 to authentik.viktorbarzin.me on every poll and reports
-  # the integration as broken. local-only IP allowlist + Frigate's own
-  # API-key auth are sufficient.
-  # auth = "none": HA Sofia Frigate integration uses API key, not browser SSO; forward-auth 302s break integration on every poll.
+  # Auth disabled: HA Sofia's frigate integration has no browser SSO. With
+  # auth=required, the integration gets a 302 to authentik.viktorbarzin.me on
+  # every poll and reports the integration as broken. The local-only IP
+  # allowlist gates it, and middleware lan-role limits it to the Sofia cameras.
+  # auth = "none": HA Sofia Frigate integration has no browser SSO; local-only allowlist plus Frigate's Sofia-only role gate it.
   auth                    = "none"
   namespace               = kubernetes_namespace.frigate.metadata[0].name
   name                    = "frigate-lan"
   host                    = "frigate-lan"
   root_domain             = "viktorbarzin.lan"
   service_name            = "frigate"
+  port                    = 8971
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   ssl_redirect            = false
+  extra_middlewares       = ["frigate-lan-role@kubernetescrd"]
   extra_annotations = {
     "gethomepage.dev/enabled" = "false"
+  }
+}
+
+module "ingress-london" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # auth = "none": ha-london has no browser SSO; basic auth (middleware london-auth) and an address allowlist gate it, and Frigate's role shows it only london_kitchen.
+  auth              = "none"
+  namespace         = kubernetes_namespace.frigate.metadata[0].name
+  name              = "frigate-london"
+  host              = "frigate-london"
+  root_domain       = "viktorbarzin.lan"
+  service_name      = "frigate"
+  port              = 8971
+  tls_secret_name   = var.tls_secret_name
+  ssl_redirect      = false
+  extra_middlewares = ["frigate-london-ips@kubernetescrd", "frigate-london-auth@kubernetescrd", "frigate-london-role@kubernetescrd"]
+  extra_annotations = {
+    "gethomepage.dev/enabled" = "false"
+  }
+}
+
+# Frigate checks roles on its API and media, but not on the jsmpeg live view
+# (nginx /live/jsmpeg/ skips the camera check), so every role could watch
+# the kitchen live. Refuse that path for everyone; the camera is detect-only.
+resource "kubernetes_manifest" "deny_all" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "deny-all"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      ipAllowList = {
+        sourceRange = ["127.0.0.1/32"]
+      }
+    }
+  }
+}
+
+resource "kubernetes_manifest" "kitchen_live_block" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "kitchen-live-block"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [{
+        match       = "(Host(`frigate.viktorbarzin.me`) || Host(`frigate-lan.viktorbarzin.lan`) || Host(`frigate-london.viktorbarzin.lan`)) && PathPrefix(`/live/jsmpeg/london_kitchen`)"
+        kind        = "Rule"
+        priority    = 100000
+        middlewares = [{ name = "deny-all", namespace = kubernetes_namespace.frigate.metadata[0].name }]
+        services = [{
+          name = kubernetes_service.frigate.metadata[0].name
+          port = 8971
+        }]
+      }]
+      tls = { secretName = var.tls_secret_name }
+    }
+  }
+}
+
+# Port 5000 is admin without a login, so only the homepage widget and the
+# verify jobs (stacks/nvidia/verify.sh) may call it. Traefik reaches 8971.
+# RTSP and WebRTC on the 10.0.20.204 load balancer stay open. Kubelet probes
+# from the node are always allowed.
+resource "kubernetes_network_policy" "frigate" {
+  metadata {
+    name      = "frigate-ingress"
+    namespace = kubernetes_namespace.frigate.metadata[0].name
+  }
+  spec {
+    pod_selector {
+      match_labels = { app = "frigate" }
+    }
+    policy_types = ["Ingress"]
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "traefik" }
+        }
+      }
+      ports {
+        port     = "8971"
+        protocol = "TCP"
+      }
+    }
+    ingress {
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "homepage" }
+        }
+      }
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "verify" }
+        }
+      }
+      ports {
+        port     = "5000"
+        protocol = "TCP"
+      }
+    }
+    ingress {
+      ports {
+        port     = "8554"
+        protocol = "TCP"
+      }
+      ports {
+        port     = "8554"
+        protocol = "UDP"
+      }
+      ports {
+        port     = "8555"
+        protocol = "TCP"
+      }
+      ports {
+        port     = "8555"
+        protocol = "UDP"
+      }
+    }
   }
 }
 
