@@ -15,7 +15,9 @@ data "vault_kv_secret_v2" "glitchtip" {
 
 locals {
   # dsn_offline-reader is the browser form,
-  # https://<key>@offline-reader.viktorbarzin.me/_t/x/<project>. The server
+  # https://<key>@offline-reader.viktorbarzin.me/_t/x/<project>. The backend
+  # hands it to the PWA in GET /api/me (SENTRY_BROWSER_DSN), so browser errors
+  # reach the web project through the same-origin /_t/x/ tunnel. The server
   # sends to its own project, offline-reader-server, with a key that only the
   # cluster holds (dsn_offline-reader_server), so a server Error can be trusted
   # to come from the server (infra plan 2026-12-03).
@@ -28,7 +30,8 @@ resource "kubernetes_secret" "telemetry" {
     namespace = kubernetes_namespace.offline_reader.metadata[0].name
   }
   data = {
-    write_key  = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["offline-reader"]
-    sentry_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_offline-reader_server"]
+    write_key   = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["offline-reader"]
+    sentry_dsn  = data.vault_kv_secret_v2.glitchtip.data["dsn_offline-reader_server"]
+    browser_dsn = local.glitchtip_dsn
   }
 }

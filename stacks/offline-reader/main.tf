@@ -162,6 +162,17 @@ resource "kubernetes_deployment" "offline_reader" {
               }
             }
           }
+          env {
+            # Public: the PWA's own DSN, handed out by GET /api/me.
+            name = "SENTRY_BROWSER_DSN"
+            value_from {
+              secret_key_ref {
+                name     = kubernetes_secret.telemetry.metadata[0].name
+                key      = "browser_dsn"
+                optional = true
+              }
+            }
+          }
           # Share-ingest token (INGEST_TOKEN) from Vault via the ExternalSecret below,
           # so the token-gated /api/ingest endpoint (iOS Shortcut) can authenticate.
           env_from {
