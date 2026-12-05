@@ -1,5 +1,5 @@
 ---
-status: draft
+status: done
 plan: true
 ---
 
@@ -21,6 +21,14 @@ rows:
   - {label: devvm disk writes (guest w/s), before: "238", after: "under 100"}
   - {label: host swap-out to the sdc HDD, before: "about 10 GiB a day", after: "near 0"}
 ```
+
+## Result on 2026-12-05, same day
+
+- OPNsense VM: 2.6 to 0.3 cores after the kill.
+- Loki: 51 to 5.6 queries/s; the monitoring namespace: 2.5 to 1.4 cores.
+- wrongmove rows read on Postgres: 39,391/s to 6,534/s.
+- csi-leak-reconcile: 49-54 to 27 CPU-seconds a run, every 15 min instead of 5.
+- Host CPU pressure: not yet comparable, because the devvm ran 7 cores of Rust builds that evening. Read it again on 2026-12-08 against the baseline in commit 1f15c73b0.
 
 ## The system, with the change on it
 
@@ -122,6 +130,16 @@ left_out:
   options:
     - {name: One compressed pass, read IOPS cap, no du runs, weekly cache trim, chosen: true}
   why: the same 6.5 GB file is read twice each night.
+- question: Nightly backups, which send 10-56 GB a night to the Synology
+  options:
+    - {name: "daily-backup skips 5 raw database volumes that have dumps (keeps garage-meta); offsite change list holds only changed files; new Garage dated folders are hard-linked on sda and the Synology", chosen: true}
+    - {name: Chain claude-sessions backups on the previous one, note: "not taken: restores would need up to 7 backups"}
+  why: about 70% of each night's bytes were data already backed up by another job.
+- question: tts chatterbox CronJobs
+  options:
+    - {name: Leave them suspended in Terraform, chosen: true}
+    - {name: Delete them, note: they are the only thing that starts chatterbox-tts}
+  why: chatterbox_scheduling_enabled = true brings them back.
 - question: anisette, failing jobs
   options:
     - {name: "anisette in its own T3 thread; acs-archive, chrome-service-backup, frame-sync-viktor as broken issues", chosen: true}
@@ -139,6 +157,7 @@ steps:
   - {when: step 3, what: "devvm.yml: T3 backup and devvm-cleanup; --check --diff, then apply", rollback: revert and re-run the playbook}
   - {when: step 4, what: "realestate-crawler: delete the gauge; add the tmpfs test Postgres and point TEST_DATABASE_URL at it", rollback: git revert}
   - {when: step 5, what: "open the anisette T3 thread and file 3 broken issues", rollback: none needed}
+  - {when: step 6, what: "backups: daily-backup exclusions, change list, Garage hard links (commit 67d58fc5a)", rollback: git revert; scripts re-sync to the host}
   - {when: after 3 days, what: re-measure host CPU pressure, steal, swap-out and Loki volume; decide on zram, rollback: none needed}
 ```
 
