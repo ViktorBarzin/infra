@@ -411,5 +411,10 @@
       matchPackageNames: ["telmate/proxmox"],
       enabled: false,
     },
+    {
+      description: "HELD: anisette-server-rs, all updates (2026-12-05). stacks/anisette is scaled to 0: Apple refuses the Xcode app token (-80046) through its Windows ADI identity, so SideStore uses ani.jkcoxson.com instead. A bump would only restart nothing. Re-enable with the stack, see infra#229.",
+      matchPackageNames: ["ghcr.io/fdkevin0/anisette-server-rs"],
+      enabled: false,
+    },
   ],
 }

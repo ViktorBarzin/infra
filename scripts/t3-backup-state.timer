@@ -1,8 +1,11 @@
 [Unit]
-Description=Daily t3 state.sqlite backup (the only copy of ~/.t3; enables version-bump rollback)
+Description=Weekly t3 state.sqlite backup (the only copy of ~/.t3; enables version-bump rollback)
 
 [Timer]
-OnCalendar=*-*-* 03:30:00
+# Weekly since 2026-12-05 (was daily): Viktor judged a week-old copy good
+# enough, and each run reads the 6.5 GB database about twice from the HDD.
+# A version bump still makes its own fresh pre-bump copy (t3-safe-restart.sh).
+OnCalendar=Sun *-*-* 03:30:00
 RandomizedDelaySec=20m
 Persistent=true
 

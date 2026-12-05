@@ -488,8 +488,8 @@ own disk. Three pieces carry it:
 
 | Piece | Where | What it does |
 |---|---|---|
-| `t3-backup-state` | devvm, own timer, ~03:30 UTC + up to 20 min jitter | Online-backup-API copy per user (python3 `sqlite3` `backup(pages=-1)`: one read snapshot, page copy, no temp files; `VACUUM INTO` until 2026-12-01, when a 6.5 GB DB outgrew it, infra#234) → `/var/backups/t3-state/<user>/state-<YYYYMMDD-HHMMSS>.sqlite.gz`, keep 3 (6 until 2026-12-05). The copy is gzipped in the same run and the uncompressed file deleted, so the database is read from disk once a night (until 2026-12-05 `devvm-cleanup` gzipped the previous copy, a second full read). The unit caps reads at 100 IOPS on `/` (`IOReadIOPSMax`), runs at idle IO priority, and the script timeout is 3 h. Skipped with a `backup SKIPPED` line (exit 1) when free space is below the source size plus 2 GiB (`T3_BACKUP_HEADROOM_MB`), so the copy cannot fill the root fs. Pre-bump copies from `t3-safe-restart.sh` stay uncompressed `.sqlite` until retention removes them. Each copy, and each pre-bump copy from `t3-safe-restart.sh`, is written as a hidden `.state-<ts>.partial` and renamed when complete. Since 2026-11-14: on 2026-11-12 a pre-bump copy ran beside the daily one, `devvm-cleanup` gzipped the unfinished daily, and the run failed and left a truncated `state-20261112-034332.sqlite.gz` (header page count 0) |
-| `t3-state-pull` | PVE host, nightly chain step 7 | pulls the newest 3 daily snapshots per user to `/mnt/backup/t3-state/<user>/`, always stored as `.sqlite.gz` |
+| `t3-backup-state` | devvm, own timer, Sundays ~03:30 UTC + up to 20 min jitter (daily until 2026-12-05; a week-old copy is enough) | Online-backup-API copy per user (python3 `sqlite3` `backup(pages=-1)`: one read snapshot, page copy, no temp files; `VACUUM INTO` until 2026-12-01, when a 6.5 GB DB outgrew it, infra#234) → `/var/backups/t3-state/<user>/state-<YYYYMMDD-HHMMSS>.sqlite.gz`, keep 3 (6 until 2026-12-05). The copy is gzipped in the same run and the uncompressed file deleted, so the database is read once more for the gzip instead of a second night-time pass (until 2026-12-05 `devvm-cleanup` gzipped the previous copy, a second full read). The unit caps reads at 100 IOPS on `/` (`IOReadIOPSMax`), runs at idle IO priority, and the script timeout is 3 h. Skipped with a `backup SKIPPED` line (exit 1) when free space is below the source size plus 2 GiB (`T3_BACKUP_HEADROOM_MB`), so the copy cannot fill the root fs. Pre-bump copies from `t3-safe-restart.sh` stay uncompressed `.sqlite` until retention removes them. Each copy, and each pre-bump copy from `t3-safe-restart.sh`, is written as a hidden `.state-<ts>.partial` and renamed when complete. Since 2026-11-14: on 2026-11-12 a pre-bump copy ran beside the daily one, `devvm-cleanup` gzipped the unfinished daily, and the run failed and left a truncated `state-20261112-034332.sqlite.gz` (header page count 0) |
+| `t3-state-pull` | PVE host, nightly chain step 7 | pulls the newest 3 weekly snapshots per user to `/mnt/backup/t3-state/<user>/`, always stored as `.sqlite.gz` |
 | `t3-restore-state` | devvm, `/usr/local/bin` | puts the newest snapshot back as the user's live database |
 | `devvm-bootstrap` step 4c | a Terraform-built devvm's first boot | copies `/mnt/backup/t3-state` from the host back into `/var/backups/t3-state` before provisioning |
 
@@ -517,10 +517,11 @@ directory and nothing else. The authorisation is declared in `playbooks/devvm.ym
 `root-t3-state-pull`, like the admin's keys, because this repo is publicly mirrored.
 The snapshots hold live T3 session tokens, so the host keeps them root-only (0700/0600).
 
-**Freshness.** The chain pulls the snapshot the devvm wrote ~23 h earlier, so the newest
-copy off the VM is ~23 h old after a pull and ~47 h just before the next. A rebuild loses
-at most that much T3 history. Alerts: `T3SnapshotOffVmStale` (newest snapshot of a user
-older than 72 h, page; ancamilea is excluded by name because her copy is frozen on
+**Freshness.** Since 2026-12-05 the devvm writes a snapshot once a week, on Sundays at
+~03:30 UTC, and the chain pulls it the next night. The newest copy off the VM is up to
+~7.9 days old, so a rebuild loses at most about a week of T3 history; Viktor accepted that
+on 2026-12-05. Alerts: `T3SnapshotOffVmStale` (newest snapshot of a user
+older than 9 days, page; ancamilea is excluded by name because her copy is frozen on
 purpose since she left the roster on 2026-08-17; there is no age cut-off, so a missed page
 keeps firing) and `T3SnapshotPullNeverReported`
 (no metric for 48 h, page). A failed run also shows as `NightlyChainStepFailed`.
