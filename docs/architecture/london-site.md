@@ -245,6 +245,12 @@ flowchart LR
   iCloud Private Relay and VPNs hide everything past the relay; such
   connections show only the relay's app and address. Encrypted DNS is not
   decoded, only seen as a connection.
+- **What it leaves out.** Connections that come in from Sofia over the tunnel
+  (`wgclient1`, MAC `00:00:00:00:00:00`) are dropped on the router. On
+  2026-12-05 they were 80% of all flows (32,924 of 41,217 in an hour), nearly
+  all the devvm's iOS rig polling iphone-london on a new port each time. They
+  say nothing about London's devices. Their purge record names no interface, so the filter keeps
+  their digests until it arrives.
 - **Config.** `provision.sh` adds a second sink-socket channel `flows`
   (`tcp://127.0.0.1:1781`) to `/etc/netifyd/netify-sink-socket.json`, writes
   `/etc/netifyd/netify-proc-core.json` with that channel as its only sink,
@@ -264,7 +270,8 @@ flowchart LR
   script builds its pipeline from FIFOs and stops every stage itself.
 - **Cost.** Measured on 2026-12-04: netifyd at 2% CPU and 40-48 MB RSS with
   the core plugin on; about 7 connection records and 10 DNS lines a second in
-  the evening; the router had 560 MB available afterwards.
+  the evening; the router had 560 MB available afterwards. In ClickHouse a
+  flow row takes about 17 bytes and a flow-end row about 14.
 - **Alert.** `NetsecLondonStale`: no row written for flows, apps or DNS in
   30 minutes, unless the tunnel is down.
 

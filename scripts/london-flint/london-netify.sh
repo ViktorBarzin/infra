@@ -28,7 +28,13 @@ APPS_PORT=${APPS_PORT:-1780}
 # flow_dpi_complete: the connection is classified (the record to keep).
 # flow_purge: the connection is gone; its totals, matched by digest_prev[0],
 # the digest that never changes. flow and flow_dpi_update repeat the first.
+#
+# Connections that come in from Sofia over the tunnel (wgclient1: the devvm's
+# iOS rig polling iphone-london, SSH, scrapes) were 80% of all flows and say
+# nothing about London's devices, so they are dropped. A purge names no
+# interface: $s.tunnel holds their digests until it arrives.
 FLOWS_JQ=$(cat <<'JQ'
+def keep:
 if .type == "flow_dpi_complete" then
   .flow | {
     k: "flow", ts: .first_seen_at, digest: .digest_prev[0],
@@ -46,7 +52,14 @@ elif .type == "flow_purge" then
     total_bytes: .total_bytes, total_packets: .total_packets,
     local_bytes: (.total_local_bytes // 0), other_bytes: (.total_other_bytes // 0)
   }
-else empty end
+else empty end;
+foreach inputs as $r ({tunnel: {}};
+  ($r.flow.digest_prev[0] // "") as $d
+  | .out = null
+  | if $r.flow.nfq.src_iface == "wgclient1" then .tunnel[$d] = true
+    elif .tunnel[$d] then (if $r.type == "flow_purge" then del(.tunnel[$d]) else . end)
+    else .out = $r end;
+  .out // empty | keep)
 JQ
 )
 
@@ -61,7 +74,7 @@ JQ
 filter() {
 	case "$1" in
 	# exec: in run, each stage's pid is then the program's own.
-	flows) exec jq -c --unbuffered "$FLOWS_JQ" ;;
+	flows) exec jq -cn --unbuffered "$FLOWS_JQ" ;;
 	apps) exec jq -c --unbuffered "$APPS_JQ" ;;
 	# logread -t lines: '<date> [<epoch.ms>] daemon.info dnsmasq[pid]: <serial> <client>/<port> ...'.
 	# Keep lookups and their answers as '<epoch.ms> <serial> <client>/<port> ...';

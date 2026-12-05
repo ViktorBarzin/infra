@@ -132,6 +132,28 @@ def test_flows_keep_dpi_complete_and_purge_only(stubs: Path) -> None:
     }
 
 
+def test_flows_from_sofia_over_the_tunnel_are_dropped_with_their_end(stubs: Path) -> None:
+    # Sofia reaches London devices over wgclient1 (the devvm's iOS rig, SSH,
+    # scrapes). Those connections say nothing about London's own devices, and
+    # their purge record names no interface, so the filter remembers them.
+    tunnel = {**FLOW, "local_mac": "00:00:00:00:00:00", "local_ip": "10.0.10.10",
+              "nfq": {"src_iface": "wgclient1", "dst_iface": "br-lan"},
+              "digest_prev": ["5555555555555555", "6666666666666666"]}
+    tunnel_end = {**PURGE, "digest_prev": ["5555555555555555", "6666666666666666"]}
+    stream = "".join(json.dumps(r, separators=(",", ":")) for r in (
+        {"type": "flow", "interface": "nfq0", "flow": tunnel},
+        {"type": "flow_dpi_complete", "interface": "nfq0", "flow": FLOW},
+        {"type": "flow_dpi_complete", "interface": "nfq0", "flow": tunnel},
+        {"type": "flow_purge", "interface": "nfq0", "reason": "closed", "flow": tunnel_end},
+        {"type": "flow_purge", "interface": "nfq0", "reason": "closed", "flow": PURGE},
+    ))
+    res = run(["filter", "flows"], stream, stubs)
+    assert res.returncode == 0, res.stderr
+    assert [(r["k"], r["digest"]) for r in lines(res.stdout)] == [
+        ("flow", "8735b005cb9d0ef8"), ("end", "8735b005cb9d0ef8"),
+    ]
+
+
 def test_flow_without_tls_or_names_gets_empty_strings(stubs: Path) -> None:
     bare = {k: v for k, v in FLOW.items() if k not in ("ssl", "host_server_name", "dns_host_name", "risks", "nfq")}
     res = run(["filter", "flows"], json.dumps({"type": "flow_dpi_complete", "flow": bare}), stubs)
