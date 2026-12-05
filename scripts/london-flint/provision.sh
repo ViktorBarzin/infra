@@ -7,8 +7,15 @@
 # It is idempotent: packages already present at the wanted version are left
 # alone, so a second run changes nothing.
 #
-# It also locks SSH to the keys in authorized_keys and loads the WAN
-# brute-force bans from wan-bruteforce.sh.
+# It also loads the WAN brute-force bans from wan-bruteforce.sh, the device
+# roles, the BitTorrent block and the DPI shipper.
+#
+# Settings live in the web UI (GL's pages and LuCI on port 8443), not here:
+# DNS, the query log, the log ring, SSH login, Wi-Fi, tunnel masquerade
+# (docs/architecture/london-site.md, "Intended settings"). This
+# script only reports them, with a WARNING line when one differs. It sets only
+# what has no page in the UI: the Technitium servers file and the router's
+# 10.0.0.0/8 rule.
 #
 # Run from the devvm, which reaches the router over the WireGuard tunnel:
 #   scripts/london-flint/provision.sh
@@ -42,9 +49,6 @@ ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'cat > /tmp/thermal.lua' <"$HERE/therma
 
 # shellcheck disable=SC2086
 ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'cat > /tmp/firewall.bruteforce' <"$HERE/wan-bruteforce.sh"
-# The router gets the key list without its comment lines.
-# shellcheck disable=SC2086
-grep -v '^#' "$HERE/authorized_keys" | ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'cat > /tmp/authorized_keys'
 
 # ssh joins its arguments into one remote command line, so the package list
 # needs its own quotes to arrive as a single argument.
@@ -109,27 +113,6 @@ chmod 755 "$hook"
 grep -qxF "$hook" /etc/sysupgrade.conf || echo "$hook" >>/etc/sysupgrade.conf
 for i in ra0 rax0; do iwpriv "$i" set Debug=0; done
 
-# SSH: keys from authorized_keys only, no passwords (Viktor, 2026-11-22). SSH
-# and the admin page stay open on the WAN, and over IPv6 that is the whole
-# internet. The key list replaces the router's, and this script's own key is
-# in it, so the next run still gets in.
-if ! cmp -s /tmp/authorized_keys /etc/dropbear/authorized_keys; then
-	cp /tmp/authorized_keys /etc/dropbear/authorized_keys
-	echo "ssh: authorized_keys updated"
-fi
-chmod 600 /etc/dropbear/authorized_keys
-rm -f /tmp/authorized_keys
-if [ "$(uci -q get dropbear.@dropbear[0].PasswordAuth)" != off ] || [ "$(uci -q get dropbear.@dropbear[0].RootPasswordAuth)" != off ]; then
-	uci set dropbear.@dropbear[0].PasswordAuth='off'
-	uci set dropbear.@dropbear[0].RootPasswordAuth='off'
-	uci commit dropbear
-	# Open sessions, this one included, survive the restart.
-	/etc/init.d/dropbear restart
-	echo "ssh: password login off"
-else
-	echo "ssh: password login already off"
-fi
-
 # Ban WAN sources that open SSH or admin-page connections too fast. A firewall
 # include, so every firewall reload puts the rules back; listed in
 # sysupgrade.conf, so it outlives a firmware upgrade.
@@ -153,112 +136,7 @@ fi
 sh "$bf"
 echo "firewall: WAN brute-force bans loaded"
 
-# DNS: log every lookup (--log-queries=extra puts a serial and the client on
-# each line; the lines leave over the TCP syslog to Loki and nothing goes to
-# flash), and raise the concurrent-query limit from 150, which was being hit.
-changed=0
-[ "$(uci -q get dhcp.@dnsmasq[0].logqueries)" = 1 ] || { uci set dhcp.@dnsmasq[0].logqueries='1'; changed=1; }
-[ "$(uci -q get dhcp.@dnsmasq[0].dnsforwardmax)" = 1000 ] || { uci set dhcp.@dnsmasq[0].dnsforwardmax='1000'; changed=1; }
-if [ "$changed" = 1 ]; then
-	uci commit dhcp
-	/etc/init.d/dnsmasq restart
-	echo "dnsmasq: query log on, forward-max 1000"
-else
-	echo "dnsmasq settings present"
-fi
-
-# DNS upstream: AdGuard public DNS over TLS (since 2026-12-05), so the ISP
-# cannot read the flat's lookups; AdGuard's default list still blocks ads.
-# These are GL's own settings (GL -> Network -> DNS -> Manual DNS: Encrypted
-# DNS, DNS over TLS, "Apply Manual DNS to Router Itself" on). GL runs dnsproxy
-# on port 5453 and points dnsmasq at it alone. GL re-applies them on every
-# boot (/etc/init.d/gl_dns) and every save of that page, and each time it
-# replaces dnsmasq's server list, so nothing else may live in that list.
-gl_dns=0
-[ "$(uci -q get gl-dns-v2.@dns[0].mode)" = secure ] || { uci set gl-dns-v2.@dns[0].mode='secure'; gl_dns=1; }
-for o in manual_type=secure provider=manual proto=dot proto_manual=dot manual_enable=1 manual_local_dns=1 override_vpn=1; do
-	[ "$(uci -q get "gl-dns-v2.@dns[0].${o%%=*}")" = "${o#*=}" ] || { uci set "gl-dns-v2.@dns[0].$o"; gl_dns=1; }
-done
-if [ "$(uci -q get gl-dns-v2.@dns[0].secure_manual_list)" != tls://dns.adguard-dns.com ]; then
-	uci -q delete gl-dns-v2.@dns[0].secure_manual_list || true
-	uci add_list gl-dns-v2.@dns[0].secure_manual_list='tls://dns.adguard-dns.com'
-	gl_dns=1
-fi
-if [ "$gl_dns" = 1 ]; then
-	uci commit gl-dns-v2
-	# The same call GL's boot script makes: read the settings, apply them.
-	config=$(ubus call gl-session call '{"module":"dns","func":"get_config"}' | jsonfilter -e '@.result')
-	ubus call gl-session call "{\"module\":\"dns\",\"func\":\"set_config\",\"params\":$config}" >/dev/null
-	echo "dns: AdGuard over TLS applied"
-else
-	echo "dns: AdGuard over TLS present"
-fi
-
-# London traffic to Sofia keeps its own source address: no masquerade on the
-# tunnel (Viktor, 2026-11-22, docs/plans/2026-11-22-london-network-roles-design.md).
-# Sofia routes 192.168.8.0/24 back through the tunnel. The one NAT left is
-# OPNsense's, for traffic to the Sofia home LAN (192.168.1.0/24), whose
-# TP-Link drops asymmetric replies (playbooks/files/opnsense/aliases.yml,
-# wg_site_lans). GL keeps the
-# setting per WireGuard peer (the "IP Masquerading" option of the VPN client)
-# and writes it into the firewall zone, so both are set.
-fw_changed=0
-for p in $(uci -X show wireguard | sed -n "s/^wireguard\.\(peer_[0-9]*\)\.masq='1'$/\1/p"); do
-	[ "$(uci -q get "wireguard.$p.end_point" || true)" = "" ] && continue
-	case "$(uci -q get "wireguard.$p.end_point")" in vpn.viktorbarzin.me:*) ;; *) continue ;; esac
-	uci set "wireguard.$p.masq=0"
-	uci commit wireguard
-	echo "wireguard: $p masquerade off"
-done
-for k in masq masq6; do
-	[ "$(uci -q get firewall.wgclient1.$k)" = 0 ] || { uci set "firewall.wgclient1.$k=0"; fw_changed=1; }
-done
-# The rule that exempted 192.168.8.0/24 -> 10.0.20.0/24 from the masquerade
-# (ADR-0045) is no longer needed.
-if grep -q 'london-lan-no-nat' /etc/firewall.user; then
-	grep -v -e 'london-lan-no-nat' -e 'postrouting_rule -s 192.168.8.0/24 -d 10.0.20.0/24' /etc/firewall.user >/tmp/firewall.user.new
-	cat /tmp/firewall.user.new >/etc/firewall.user
-	rm -f /tmp/firewall.user.new
-	iptables -t nat -D postrouting_rule -s 192.168.8.0/24 -d 10.0.20.0/24 -j ACCEPT 2>/dev/null || true
-	echo "firewall.user: london-lan-no-nat removed"
-fi
-if [ "$fw_changed" = 1 ]; then
-	uci commit firewall
-	/etc/init.d/firewall reload >/dev/null 2>&1
-	echo "firewall: tunnel masquerade off"
-fi
-if iptables -t nat -S zone_wgclient1_postrouting | grep -q MASQUERADE; then
-	echo "firewall: tunnel still masquerades" >&2
-	exit 1
-fi
-echo "firewall: no masquerade on the tunnel"
-
-# Device names and fixed addresses live in the wifi app's manager page
-# (wifi.viktorbarzin.me/admin) since 2026-11-22. The role agent writes each
-# named device as a host section lr_<mac hex> (london-roles.sh, apply_names),
-# which phpipam-import publishes as <name>.viktorbarzin.lan. The sections this
-# script kept before then are removed; the app holds their names now.
 dhcp_changed=0
-for sec in iphone_london dell_worker plug_livia plug_jinx plug_pikkachu plug_michelle plug_thor plug_tapo mbp_london anca_mba_london portal_london projector_london; do
-	if uci -q get "dhcp.$sec" >/dev/null; then
-		uci delete "dhcp.$sec"
-		dhcp_changed=1
-		echo "dhcp: $sec removed (named in the wifi app)"
-	fi
-done
-# Reservations made in the GL.iNet UI before the app, for devices that are
-# gone: the retired rpi-london (.103, now ha-london's fixed address) and two
-# old private MACs (.184, .105). Removed 2026-11-22 (Viktor).
-for sec in $(uci -X show dhcp | sed -n "s/^dhcp\.\([^.=]*\)=host$/\1/p"); do
-	case "$(uci -q get "dhcp.$sec.mac" | tr 'A-F' 'a-f')" in
-	b8:27:eb:e9:18:92 | 28:05:a5:08:0c:00 | ce:4d:cb:95:b2:20)
-		echo "dhcp: removed stale reservation $sec ($(uci -q get "dhcp.$sec.mac") $(uci -q get "dhcp.$sec.ip"))"
-		uci delete "dhcp.$sec"
-		dhcp_changed=1
-		;;
-	esac
-done
-
 # The router's own traffic to 10.0.0.0/8 goes through the tunnel (table 1001),
 # ahead of GL's fwmark rules at 6000. dnsmasq copies each client query's mark
 # onto its upstream query (GL's conntrack option), and LAN traffic is marked
@@ -305,77 +183,37 @@ if [ "$dhcp_changed" = 1 ]; then
 else
 	echo "dhcp: Technitium forwarding present"
 fi
-# Every other name goes through dnsproxy over TLS only: a plain upstream left
+# The checks below cover settings made in the web UI (docs/architecture/london-site.md,
+# "Intended settings"). They warn and do not stop the run.
+# Every other name should go through GL's encrypted DNS: a plain upstream left
 # in the server list would get a copy of every lookup ("All servers" is on).
-[ "$(uci -q get dhcp.@dnsmasq[0].server)" = '127.0.0.1#5453' ] || { echo "dnsmasq: server list is '$(uci -q get dhcp.@dnsmasq[0].server)', want only 127.0.0.1#5453 (GL encrypted DNS)" >&2; exit 1; }
+[ "$(uci -q get dhcp.@dnsmasq[0].server)" = '127.0.0.1#5453' ] || echo "WARNING dns: server list is '$(uci -q get dhcp.@dnsmasq[0].server)'; GL's encrypted DNS sets only 127.0.0.1#5453"
 # Canary: a name only Technitium knows. The Tailscale toggle rewrites dnsmasq
 # settings, so a run that finds this failing after changing nothing means
 # something else undid the forwarding.
 # It runs on the router, whose own lookups carry no GL mark, so it cannot see
 # a routing fault that only hits client lookups (the 9950 rule above). Check
 # one from a London client after changing routing.
-i=0
-until [ "$(dig +short +time=2 +tries=1 @127.0.0.1 openwrt-london.viktorbarzin.lan)" = 192.168.8.1 ]; do
-	i=$((i + 1))
-	[ "$i" -lt 10 ] || { echo "dnsmasq: openwrt-london.viktorbarzin.lan does not resolve via Technitium" >&2; exit 1; }
-	sleep 1
-done
-echo "dnsmasq: viktorbarzin.lan resolves via Technitium"
-# Canary: AdGuard answers through the TLS path and still blocks ads.
-i=0
-until [ "$(dig +short +time=3 +tries=1 @127.0.0.1 doubleclick.net)" = 0.0.0.0 ]; do
-	i=$((i + 1))
-	[ "$i" -lt 10 ] || { echo "dns: doubleclick.net is not blocked; is dnsproxy reaching dns.adguard-dns.com?" >&2; exit 1; }
-	sleep 1
-done
-echo "dns: AdGuard over TLS answers and blocks ads"
-
-# System log: an 8 MB ring in RAM (was 512 KB, which the DNS query log filled
-# in 3 to 14 minutes). The drop probe backfills tunnel outages from this ring,
-# so its size is how long an outage can be and still arrive in Loki whole.
-# Never log_file: that would write to flash (Viktor, 2026-09-28).
-if [ "$(uci -q get system.@system[0].log_size)" != 8192 ]; then
-	uci set system.@system[0].log_size='8192'
-	uci commit system
-	/etc/init.d/log restart
-	# dnsmasq keeps writing to the old logd's socket after a log restart and
-	# the query log goes silent (seen 2026-10-03), so restart it too.
-	/etc/init.d/dnsmasq restart
-	echo "system log: 8 MB ring"
+answers() {
+	i=0
+	until [ "$(dig +short +time=2 +tries=1 @127.0.0.1 "$1" | tail -1)" = "$2" ]; do
+		i=$((i + 1))
+		[ "$i" -lt 10 ] || return 1
+		sleep 1
+	done
+}
+if answers openwrt-london.viktorbarzin.lan 192.168.8.1; then
+	echo "dnsmasq: viktorbarzin.lan resolves via Technitium"
 else
-	echo "system log ring present"
+	echo "WARNING dnsmasq: openwrt-london.viktorbarzin.lan does not resolve via Technitium"
 fi
-EOF
-
-# One Wi-Fi network for the flat (docs/plans/2026-11-22-london-network-roles-design.md,
-# 2026-11-22): the main 5 GHz SSID (rax0, on br-lan) carries the name and
-# password that the guest SSID had, and the guest SSID is off. Devices that were
-# on the guest "5G-Tower" see the same name and password and stay; devices on
-# the old "5G-Tower Admin" join "5G-Tower" once. Roles, not SSIDs, now decide
-# what a device reaches in Sofia. GL's UI applies Wi-Fi changes with
-# "wifi reload <radio>"; if an SSID is set in uci but its raX interface is
-# missing afterwards, only a reboot fixes it (memory #14586).
-# shellcheck disable=SC2086
-ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'sh -s' <<'EOF'
-set -eu
-changed=0
-if [ "$(uci -q get wireless.wifi5g.ssid)" != 5G-Tower ]; then
-	guest_key=$(uci -q get wireless.guest5g.key || true)
-	[ -n "$guest_key" ] || { echo "wifi: guest5g has no key to carry over" >&2; exit 1; }
-	uci set wireless.wifi5g.ssid='5G-Tower'
-	uci set wireless.wifi5g.key="$guest_key"
-	changed=1
-fi
-for s in guest5g guest2g; do
-	[ "$(uci -q get wireless.$s.disabled)" = 1 ] || { uci set "wireless.$s.disabled=1"; changed=1; }
-done
-if [ "$changed" = 1 ]; then
-	uci commit wireless
-	/sbin/wifi reload mt798612
-	echo "wifi: one 5 GHz SSID, 5G-Tower on br-lan; guest SSID off"
+# Canary: AdGuard answers through GL's encrypted DNS and still blocks ads.
+if answers doubleclick.net 0.0.0.0; then
+	echo "dns: AdGuard answers and blocks ads"
 else
-	echo "wifi: one 5 GHz SSID present"
+	echo "WARNING dns: doubleclick.net is not blocked; check GL's encrypted DNS (AdGuard over TLS)"
 fi
+
 EOF
 
 # London device roles (docs/plans/2026-11-22-london-network-roles-design.md):
@@ -504,50 +342,6 @@ if [ "$(uci -q get firewall.london_bittorrent.path)" != /etc/firewall.london-bit
 	echo "firewall: include /etc/firewall.london-bittorrent"
 fi
 
-# From 2026-11-23 20:54 to the next night, media players sent all their
-# traffic through a NordVPN tunnel on the Flint (london-nordvpn); P2P via
-# Sofia replaced it. Make sure none of it is left.
-net=0
-fw=0
-for sec in network.nordvpn network.nordvpn_server network.nordvpn_media network.nordvpn_blackhole; do
-	if uci -q get "$sec" >/dev/null; then uci delete "$sec"; net=1; fi
-done
-for sec in firewall.nordvpn firewall.nordvpn_lan firewall.london_nordvpn; do
-	if uci -q get "$sec" >/dev/null; then uci delete "$sec"; fw=1; fi
-done
-if grep -q 'london-nordvpn' /etc/crontabs/root 2>/dev/null; then
-	sed -i '/london-nordvpn/d' /etc/crontabs/root
-	/etc/init.d/cron restart
-	echo "cron: london-nordvpn watchdog removed"
-fi
-pid=/var/run/london-nordvpn-dns.pid
-if [ -f "$pid" ]; then kill "$(cat "$pid")" 2>/dev/null || true; rm -f "$pid"; echo "london-nordvpn: DNS forwarder stopped"; fi
-for ipt in iptables ip6tables; do
-	for table in filter nat mangle; do
-		$ipt -t "$table" -S 2>/dev/null | grep -E 'london_nordvpn|london_media_dns|lr_media src -j MARK --set-xmark 0x10000/0x10000|--to-ports 2154' | grep '^-A' |
-			while read -r rule; do
-				# shellcheck disable=SC2086 # the rule is a list of words
-				$ipt -t "$table" -D ${rule#-A } 2>/dev/null || true
-			done
-	done
-	for chain in london_nordvpn london_media_dns; do
-		$ipt -F "$chain" 2>/dev/null && $ipt -X "$chain" 2>/dev/null || true
-	done
-done
-for f in /usr/bin/london-nordvpn /etc/firewall.london-nordvpn /etc/london-nordvpn.token; do
-	if [ -e "$f" ]; then rm -f "$f"; echo "london-nordvpn: removed $f"; fi
-	sed -i "\\|^$f\$|d" /etc/sysupgrade.conf
-done
-if [ "$net" = 1 ]; then
-	uci commit network
-	ubus call network reload
-	echo "network: nordvpn interface, rule and blackhole removed"
-fi
-if [ "$fw" = 1 ]; then
-	uci commit firewall
-	/etc/init.d/firewall reload
-	echo "firewall: nordvpn zone, forwarding and include removed"
-fi
 /usr/bin/london-bittorrent apply
 EOF
 
@@ -634,8 +428,6 @@ auth=$(ssh -v -o BatchMode=yes -o PubkeyAuthentication=no $SSH_OPTS "$ROUTER" tr
 # shellcheck disable=SC2086
 bans=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'ip6tables -C input_wan_rule -j wan_bruteforce && iptables -C input_wan_rule -j wan_bruteforce && echo loaded || echo missing')
 echo "drop probe: $probe"
-echo "log ring: ${ring} KB"
-echo "ssh login methods: $auth"
 echo "WAN brute-force bans: $bans"
 # shellcheck disable=SC2086
 roles=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'pgrep -f "/usr/bin/london-roles run" >/dev/null && iptables -C forwarding_lan_rule -o wgclient1 -j london_roles 2>/dev/null && echo running || echo missing')
@@ -648,4 +440,11 @@ echo "BitTorrent WAN block: $bt"
 # shellcheck disable=SC2086
 dpi=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'netstat -lnt | grep -q "127.0.0.1:1781 " && [ "$(pgrep -f "/usr/bin/london-netify run" | wc -l)" -ge 3 ] && echo running || echo missing')
 echo "DPI shipper: $dpi"
-[ "$metrics" -gt 0 ] && [ "$probe" = running ] && [ "$ring" = 8192 ] && [ "$auth" = publickey ] && [ "$bans" = loaded ] && [ "$roles" = running ] && [ "$bt" = loaded ] && [ "$dpi" = running ]
+# Settings made in the web UI: report them, never fail on them.
+# shellcheck disable=SC2086
+masq=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -t nat -S zone_wgclient1_postrouting | grep -q MASQUERADE && echo on || echo off')
+ui_check() { if [ "$2" = "$3" ]; then echo "ui: $1 $2"; else echo "WARNING ui: $1 is '$2', want '$3'"; fi; }
+ui_check "system log ring (KB)" "$ring" 8192
+ui_check "ssh login methods" "$auth" publickey
+ui_check "tunnel masquerade" "$masq" off
+[ "$metrics" -gt 0 ] && [ "$probe" = running ] && [ "$bans" = loaded ] && [ "$roles" = running ] && [ "$bt" = loaded ] && [ "$dpi" = running ]
