@@ -135,6 +135,12 @@ locals {
     # unknown enum). fli needs no CDP/browser; FARE_CDP_URL is retained only for
     # a manual revert to FARE_PROVIDER=playwright and is otherwise unused.
     FARE_PROVIDER = "fli"
+    # Exchange rates: ECB reference rates via Frankfurter (keyless, cached 24h in
+    # the pod). They convert Decision cost cells and show a segment's Price paid
+    # in pounds (tripit ADR-0080). Was unset, so prod used the fake fixed table.
+    # api.frankfurter.app now 301s here and the adapter does not follow redirects.
+    FX_PROVIDER          = "frankfurter"
+    FRANKFURTER_BASE_URL = "https://api.frankfurter.dev/v1"
     FARE_CDP_URL  = "http://chrome-service.chrome-service.svc.cluster.local:9222"
     # Live flight-Offer search (tripit ADR-0046): concrete flights (airline,
     # times, stops, price, fare brand, cabin/checked bag counts) scraped from
