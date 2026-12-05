@@ -74,7 +74,7 @@ resource "kubernetes_deployment" "tor-proxy" {
           # 2026-10-30: the consensus started requiring Desc=3 Microdesc=3 and
           # tor exited on every start. tor-simple tags track Tor releases
           # (osminogin/* is on the Kyverno trusted-registry allowlist).
-          image = "osminogin/tor-simple:0.4.9.17@sha256:46111caf16b334e556d90d504352adecba78408b68c88c2a3045e475ce857b34"
+          image = "osminogin/tor-simple:0.4.9.18@sha256:66ef601cad46f8058aaf5f5ce99844bf3ac02754696d283a71cb3e3b7caaad3d"
           # The image has SOCKS on 9050 only. Tor's own HTTPTunnelPort keeps
           # 8118 as an HTTP proxy (CONNECT only, so HTTPS targets; the old
           # privoxy also proxied plain-HTTP GETs). The image's torrc logs to a
