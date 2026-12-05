@@ -472,7 +472,7 @@ that ends `error` at lint or config time has no steps, so it posts nothing:
 from 2026-11-26 12:08 every repo-82 pipeline did that for a day (infra#226).
 Two monitors cover repo 82 now, both in `stacks/ci-pipeline-health`:
 
-- **`infra-ci-status`** (CronJob, every 10 minutes): reads repo 82's newest
+- **`infra-ci-status`** (CronJob, every 30 minutes): reads repo 82's newest
   master push pipelines and pushes `infra_ci_red_streak`,
   `infra_ci_last_success_timestamp_seconds`, `infra_ci_newest_red_pipeline`
   and a heartbeat to the Pushgateway. Alert **`InfraCIRed`** (critical) fires

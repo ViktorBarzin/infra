@@ -256,7 +256,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  J["sshd journals in Loki<br/>pve, devvm, rpi-sofia, k8s nodes"] --> CJ["crowdsec-journals<br/>one agent, bans enforced"]
+  J["sshd journals in Loki<br/>pve, devvm"] --> CJ["crowdsec-journals<br/>one agent, bans enforced"]
   CJ --> LAPI["CrowdSec LAPI"]
   P["pod DNS query"] --> NL["node-local-dns<br/>log, .:53 block only"]
   NL --> AL["Alloy on the node<br/>netsec-dns lines"]
@@ -264,8 +264,8 @@ flowchart TD
   V --> CH[("netsec.dns_queries")]
 ```
 
-- **Server journals**: nothing runs on the servers. The journals they already
-  ship to Loki are read by one CrowdSec agent Deployment, `crowdsec-journals`
+- **Server journals**: nothing runs on the servers. The sshd journals that
+  Proxmox and the devvm ship to Loki are read by one CrowdSec agent Deployment, `crowdsec-journals`
   (`stacks/crowdsec/modules/crowdsec/journals.tf`), registered with the LAPI as
   machine `journals` by the `crowdsec-lapi-reconcile` CronJob (password: Vault
   `secret/platform` `crowdsec_journals_agent_password`). A Loki acquisition in

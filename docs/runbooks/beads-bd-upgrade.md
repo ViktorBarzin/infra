@@ -13,7 +13,7 @@ fleet change rather than a single image rebuild.
 |---|---|---|
 | devvm `bd` (wizard; emo's `~/.local/bin/bd` links to it) | `playbooks/devvm.yml`: `devvm_bd_version`, `devvm_bd_sha256` | `/usr/local/bin/bd` is a wrapper that sets `BD_DISABLE_METRICS=1` and runs `/usr/local/lib/bd/<version>/bd`. `~/.local/bin/bd` links to the wrapper. |
 | Claude hooks (`~/code/.claude/hooks/agent-state-context.sh`, `~/.claude/hooks/beads-*.sh`) | call `/home/wizard/.local/bin/bd` | follow the devvm `bd` |
-| claude-agent-service image (agent runs, `beads-dispatcher`, `beads-reaper`, `claude-breakglass`, other CronJobs on `:latest`) | `claude-agent-service/Dockerfile`: `BD_VERSION`, `BD_COMMIT` | built from source against musl in a `golang:alpine` stage; see below |
+| claude-agent-service image (agent runs, `claude-breakglass`, other CronJobs on `:latest`) | `claude-agent-service/Dockerfile`: `BD_VERSION`, `BD_COMMIT` | built from source against musl in a `golang:alpine` stage; see below |
 | BeadBoard | `beadboard/Dockerfile`: `BD_VERSION`, `BD_COMMIT` (since 2026-10-20) | reads go straight to Dolt over SQL (`src/lib/read-issues-dolt.ts`), so check its queries against the new schema. Writes (new task, update, close, comment) and the swarm and mission views run `bd` in the pod, built against musl like the agent image, with `BEADS_ACTOR=beadboard` |
 | dolt-workbench | generic SQL UI | not schema-specific |
 | presence CLI (`/usr/local/bin/presence`) | uses the `beads` database, table `presence_claims` | not touched by `bd migrate schema`, which only migrates `code` |
@@ -58,8 +58,7 @@ shared server.
    throwaway bead, the hook output
    (`AGENT_STATE_CACHE_DIR=<tmp> ~/code/.claude/hooks/agent-state-context.sh --refresh`),
    a presence claim and release, BeadBoard's `/api/beads/read`, and manual
-   runs of `beads-dispatcher`, `beads-reaper`, `dolt-backup` and
-   `dolt-history-backup`.
+   runs of `dolt-backup` and `dolt-history-backup`.
 
 ## Compatibility notes from the 1.3.1 upgrade
 

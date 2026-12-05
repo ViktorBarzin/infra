@@ -12,7 +12,7 @@
 #
 # First apply rode the DIFF_BASE fix (pipeline-128 merge-commit detection bug).
 #
-# A second CronJob, infra-ci-status (bottom of this file), checks every 10
+# A second CronJob, infra-ci-status (bottom of this file), checks every 30
 # minutes whether canonical infra CI (Woodpecker repo 82) is applying; alert
 # InfraCIRed, runbook docs/runbooks/infra-ci-red.md.
 
@@ -184,7 +184,7 @@ resource "kubernetes_cron_job_v1" "sweep" {
   depends_on = [kubernetes_manifest.external_secret]
 }
 
-# infra-ci-status: every 10 minutes, is canonical infra CI red? Reads Woodpecker
+# infra-ci-status: every 30 minutes, is canonical infra CI red? Reads Woodpecker
 # repo 82's newest master push pipelines and pushes infra_ci_red_streak,
 # infra_ci_last_success_timestamp_seconds and a heartbeat to the Pushgateway.
 # Alerts InfraCIRed and InfraCIStatusStale (prometheus_chart_values.tpl, group
@@ -211,7 +211,8 @@ resource "kubernetes_cron_job_v1" "infra_ci_status" {
     }
   }
   spec {
-    schedule                      = "*/10 * * * *"
+    # Every 30 minutes since 2026-12-05: InfraCIRed waits 1 h anyway.
+    schedule                      = "*/30 * * * *"
     timezone                      = "Etc/UTC"
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 300

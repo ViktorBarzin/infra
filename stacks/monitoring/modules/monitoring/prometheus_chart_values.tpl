@@ -5221,12 +5221,12 @@ serverFiles:
               summary: "Redis pod {{ $labels.pod }} AOF rewrite running >10m — COW memory risk, investigate"
           - alert: RedisAclSyncStale
             # redis-acl-sync (stacks/redis/modules/redis/acl.tf, B40) runs
-            # every minute and pushes this only after a run that applied the
+            # every 10 minutes and pushes this only after a run that applied the
             # ACL users and checked AUTH for each. It fails closed, so a
             # stale value means user changes are not reaching Redis; no
             # client loses access. Its log names the reason:
             # docs/runbooks/redis-acl.md.
-            expr: time() - redis_acl_sync_last_success_timestamp_seconds{job="redis-acl-sync"} > 600
+            expr: time() - redis_acl_sync_last_success_timestamp_seconds{job="redis-acl-sync"} > 1800
             for: 1m
             labels:
               severity: warning
@@ -6823,9 +6823,9 @@ serverFiles:
               summary: "No HAProxy mail connections written to netsec.haproxy for 1h"
           - alert: NetsecTechnitiumStale
             # netsec-technitium (stacks/netsec) copies Technitium's Postgres query
-            # log every 5 minutes and pushes the newest copied row's time. Sofia
+            # log every 15 minutes and pushes the newest copied row's time. Sofia
             # makes hundreds of lookups a minute, so 30 minutes without a newer
-            # row means the job, Postgres logging or ClickHouse is stuck
+            # row (two missed runs) means the job, Postgres logging or ClickHouse is stuck
             # (docs/runbooks/network-ids.md, "Technitium query log").
             expr: (time() - max(netsec_technitium_newest_row_timestamp)) > 1800 or absent(netsec_technitium_newest_row_timestamp)
             for: 15m
@@ -7598,38 +7598,6 @@ serverFiles:
               summary: "external-dns-cloud has failed {{ $value | printf \"%.0f\" }} consecutive syncs of viktorbarzin.me. Check its log in the technitium namespace"
       - name: qbittorrent
         rules:
-          - alert: MAMCookieExpired
-            expr: mam_farming_cookie_expired > 0
-            for: 0m
-            labels:
-              severity: critical
-            annotations:
-              summary: "MAM session cookie has expired — refresh `mam_id` in Vault servarr/mam_id"
-          - alert: MAMRatioBelowOne
-            expr: mam_ratio < 1.0
-            for: 24h
-            labels:
-              severity: warning
-            annotations:
-              summary: "MAM ratio is {{ $value | printf \"%.2f\" }} for 24h (target: >= 1.0)"
-          - alert: MAMFarmingStuck
-            # Metric source: stacks/servarr/mam-farming/files/freeleech-grabber.py
-            # Heartbeat-based: fires only when the grabber CronJob has not COMPLETED
-            # a run in >4h (the original failure mode: Forbid-blocked / wedged in
-            # ContainerCreating). The grabber heartbeats mam_grabber_last_run_timestamp
-            # on every completed run — including legit dry runs that grab 0 (its random
-            # search offset lands on an empty/over-filtered page, which is normal). The
-            # old increase(mam_farming_grabbed[4h])==0 could not tell "didn't run" from
-            # "ran, nothing to grab" (Pushgateway serves the last value forever), so a
-            # dry freeleech period false-fired. Cookie-expiry and qBittorrent-down have
-            # their own alerts (MAM session cookie / QBittorrentDisconnected).
-            expr: |
-              time() - mam_grabber_last_run_timestamp > 4 * 3600
-            for: 15m
-            labels:
-              severity: warning
-            annotations:
-              summary: "MAM freeleech grabber has not completed a run in {{ $value | humanizeDuration }} — CronJob stuck/blocked"
           - alert: MAMJanitorStuckBacklog
             expr: mam_janitor_skipped_active > 400
             for: 6h
@@ -8094,7 +8062,7 @@ serverFiles:
               summary: "stray-workload-detect hasn't reported in {{ $value | humanizeDuration }} — the declared-versus-running signal is stale, check the CronJob in monitoring (a failed init container means the Tier-1 state extraction could not complete, which is deliberately fatal rather than a short inventory)"
       - name: Infra CI
         # Is canonical infra CI applying? The infra-ci-status CronJob
-        # (stacks/ci-pipeline-health, every 10 minutes) reads Woodpecker repo
+        # (stacks/ci-pipeline-health, every 30 minutes) reads Woodpecker repo
         # 82's newest master push pipelines and pushes these to the
         # Pushgateway (job="infra-ci-status"). Repo 82 is Forgejo viktor/infra,
         # the registration whose push pipelines terragrunt-apply; repo 1 (the
@@ -8126,15 +8094,15 @@ serverFiles:
             # reach the Pushgateway pushes nothing, so the heartbeat ages.
             # Three missed runs. absent() covers a Pushgateway that lost it.
             expr: |
-              (time() - max(infra_ci_status_last_run_timestamp_seconds{job="infra-ci-status"})) > 1800
+              (time() - max(infra_ci_status_last_run_timestamp_seconds{job="infra-ci-status"})) > 5400
               or
               absent(infra_ci_status_last_run_timestamp_seconds{job="infra-ci-status"})
             for: 10m
             labels:
               severity: warning
             annotations:
-              summary: 'infra-ci-status has not reported for 30m+, so InfraCIRed cannot see whether infra CI is applying'
-              description: 'The infra-ci-status CronJob (namespace ci-pipeline-health, every 10 minutes) has not pushed infra_ci_status_last_run_timestamp_seconds. kubectl -n ci-pipeline-health get jobs -l app=infra-ci-status; kubectl -n ci-pipeline-health logs job/<latest>. It reads http://woodpecker-server.woodpecker.svc.cluster.local/api, so WoodpeckerDown may be the cause. Runbook: docs/runbooks/infra-ci-red.md'
+              summary: 'infra-ci-status has not reported for 90m+, so InfraCIRed cannot see whether infra CI is applying'
+              description: 'The infra-ci-status CronJob (namespace ci-pipeline-health, every 30 minutes) has not pushed infra_ci_status_last_run_timestamp_seconds. kubectl -n ci-pipeline-health get jobs -l app=infra-ci-status; kubectl -n ci-pipeline-health logs job/<latest>. It reads http://woodpecker-server.woodpecker.svc.cluster.local/api, so WoodpeckerDown may be the cause. Runbook: docs/runbooks/infra-ci-red.md'
       - name: Infrastructure Drift
         # Metrics pushed by .woodpecker/drift-detection.yml after each cron run.
         # See Wave 7 of the state-drift consolidation plan.
@@ -8195,18 +8163,6 @@ serverFiles:
               severity: warning
             annotations:
               summary: "{{ $value | printf \"%.0f\" }} stack(s) FAILED to plan in the drift run — those stacks cannot be planned or applied and their real drift is unknown. The failing stack names and their last 30 plan lines are in the drift-detection step log."
-      # Webterminal availability. Metrics pushed by the webterminal-probe
-      # CronJob in stacks/terminal/main.tf every 5 minutes. The probe targets
-      # terminal.viktorbarzin.me via Cloudflare so any failure in the chain
-      # (CDN → tunnel → Traefik → ttyd) lights up an alert.
-      #
-      # The 2026-05-17 incident that motivated these alerts: a Traefik replica
-      # came up missing the kubernetes_ingress-derived router for
-      # terminal.viktorbarzin.me, so ~70% of /token preflight requests routed
-      # to that replica returned 404 with router="-". The WS upgrade failed
-      # intermittently. Fix: `kubectl delete pod -n traefik <replica>`.
-      - name: Webterminal
-        rules:
       # Traefik router parity — detects the root cause of the webterminal
       # outage. When a Traefik replica's Kubernetes Ingress provider fails to
       # sync, its router table will diverge from siblings. Catches the issue
@@ -9296,60 +9252,6 @@ serverFiles:
             annotations:
               summary: "MyProtein daily digest has never posted successfully"
               description: "The myprotein-watch-digest CronJob has no successful run on record, so the daily heartbeat has never arrived. Most likely a deploy-time problem — missing SLACK_WEBHOOK_URL from ESO, or the script ConfigMap not mounted — rather than anything about MyProtein's page."
-      # Deal watches: changedetection.io watches in the "deals" group
-      # (docs/runbooks/deal-watches.md). changedetection itself posts the
-      # price drops to Slack; these rules catch the silent failures, where a
-      # watch stopped checking or lost the price, which otherwise look exactly
-      # like a price that did not move. Gauges come from the deal-watch-exporter
-      # CronJob (stacks/changedetection, every 15 min) via the Pushgateway.
-      - name: Deal Watches
-        rules:
-          # The exporter reads changedetection's API, so this also fires when
-          # changedetection is down or its API key stopped working.
-          - alert: DealWatchExporterStale
-            expr: (time() - deal_watches_exporter_last_success_timestamp_seconds) > 3600
-            for: 15m
-            labels:
-              severity: warning
-            annotations:
-              summary: "Deal-watch exporter has not reported in {{ $value | humanizeDuration }}"
-              description: "The deal-watch-exporter CronJob (ns changedetection, every 15 min) has not pushed for over an hour, so deal-watch health is unknown. Either changedetection is down or its API refused the key (kubectl -n changedetection get pods; last job logs: kubectl -n changedetection logs job/<newest deal-watch-exporter job>), or the push to the Pushgateway failed. Runbook: docs/runbooks/deal-watches.md."
-          - alert: DealWatchExporterAbsent
-            expr: absent(deal_watches_exporter_last_success_timestamp_seconds)
-            for: 1h
-            labels:
-              severity: warning
-            annotations:
-              summary: "Deal-watch exporter has never reported"
-              description: "No deal_watches_exporter_last_success_timestamp_seconds in Prometheus. The deal-watch-exporter CronJob in ns changedetection has not run successfully since the Pushgateway last lost its data, or it was never deployed. Runbook: docs/runbooks/deal-watches.md."
-          # Three missed check intervals (12 h for a 4 h watch). A paused
-          # watch is a user choice, not a fault, so it is excluded.
-          - alert: DealWatchNotChecked
-            expr: (time() - deal_watch_last_checked_timestamp_seconds) > 3 * deal_watch_check_interval_seconds and deal_watch_paused == 0
-            for: 30m
-            labels:
-              severity: warning
-            annotations:
-              summary: "Deal watch '{{ $labels.title }}' has not been checked for {{ $value | humanizeDuration }}"
-              description: "changedetection has not checked this deal watch for more than three of its intervals, so a price drop would go unreported. Check the changedetection pod and its fetch queue in the UI (https://changedetection.viktorbarzin.me). Runbook: docs/runbooks/deal-watches.md."
-          # A one-off fetch error clears on the next check; 5 h is more than
-          # one 4 h interval, so this fires only on a repeated failure.
-          - alert: DealWatchFailing
-            expr: deal_watch_check_failing == 1 and deal_watch_paused == 0
-            for: 5h
-            labels:
-              severity: warning
-            annotations:
-              summary: "Deal watch '{{ $labels.title }}' cannot read its price"
-              description: "The watch's last_error has been set for 5 h, so it no longer reads a price and cannot alert on a drop. Usual causes: the shop changed its page layout (fix the include filter), served a captcha or another currency, or the product is gone. Open the watch in https://changedetection.viktorbarzin.me to see the error. Runbook: docs/runbooks/deal-watches.md, Troubleshooting."
-          - alert: DealWatchNotificationFailing
-            expr: deal_watch_notification_failing == 1
-            for: 10m
-            labels:
-              severity: warning
-            annotations:
-              summary: "Deal watch '{{ $labels.title }}' could not post its alert to Slack"
-              description: "changedetection recorded a notification error on this watch, so a price-drop alert did not reach Slack. Check the 'deals' group's notification URL (Vault secret/changedetection key deals_slack_webhook) and the watch's last_notification_error. Runbook: docs/runbooks/deal-watches.md."
       # Broker feeds reconcile what a broker says it holds against what
       # Wealthfolio derives from its own activity ledger. broker-sync pushes
       # the comparison to Pushgateway at the end of each daily run

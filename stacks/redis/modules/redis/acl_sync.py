@@ -1,6 +1,6 @@
 """redis-acl-sync: keep the shared Redis's ACL users equal to the desired set.
 
-Runs every minute as the CronJob redis-acl-sync in namespace redis
+Runs every 10 minutes as the CronJob redis-acl-sync in namespace redis
 (stacks/redis/modules/redis/acl.tf). One run:
 
   1. connects to Redis as acl-admin and counts CLIENT LIST by user=

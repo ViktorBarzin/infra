@@ -21,7 +21,7 @@
 #                    acl-admin as a #<sha256> hash). The init container in
 #                    main.tf writes it when /data/acl/users.acl is missing,
 #                    because Redis does not start without its aclfile.
-#   redis-acl-sync   CronJob, every minute (acl_sync.py): reads Vault,
+#   redis-acl-sync   CronJob, every 10 minutes (acl_sync.py): reads Vault,
 #                    renders every user with #<sha256> hashes, sends the
 #                    difference with ACL SETUSER/DELUSER in one MULTI as
 #                    acl-admin, and ends every run with ACL SAVE; fails
@@ -179,7 +179,9 @@ resource "kubernetes_cron_job_v1" "redis_acl_sync" {
     namespace = kubernetes_namespace.redis.metadata[0].name
   }
   spec {
-    schedule                      = "* * * * *"
+    # Every 10 minutes since 2026-12-05: ACL users change only with a commit,
+    # and 10,000 one-minute runs changed nothing in a week.
+    schedule                      = "*/10 * * * *"
     concurrency_policy            = "Forbid"
     suspend                       = var.acl_sync_suspended
     starting_deadline_seconds     = 30

@@ -3,21 +3,27 @@
 # Purpose (infra issue #40): the TripIt iOS Shell is sideloaded with SideStore
 # using a free Apple ID. SideStore needs an "anisette" server to broker the
 # Apple-ID auth dance; the public community anisette servers see every login,
-# so we run our own. Stateless HTTP service on a stable INTERNAL endpoint
-# (anisette.viktorbarzin.lan) that SideStore points at.
+# so we run our own. Stateless HTTP service on two INTERNAL names: SideStore
+# uses https://anisette.viktorbarzin.me (valid certificate, home LANs and VPN
+# only); anisette.viktorbarzin.lan stays for LAN tools.
 #
-# Image: Dadoum/anisette-v3-server — the de-facto standard anisette-v3 server
-# for SideStore/AltStore (the same project SideStore's own docs point at).
-# Upstream now publishes monthly MM-YYYY tags (09-2026, 10-2026) next to
-# :latest, so we pin tag@digest and Renovate bumps it (a packageRule in
-# renovate.json5 reads MM-YYYY as a version). DockerHub is pulled
-# transparently via the registry-VM pull-through cache, same as echo/cyberchef.
+# Image: fdkevin0/anisette-server-rs with its Windows ADI backend (iTunes
+# CoreADI.dll run in a Unicorn emulator), speaking the same V1 (GET /) and V3
+# (/v3/*) protocol as Dadoum/anisette-v3-server. It replaced Dadoum's server
+# on 2026-12-05 (infra#229): Dadoum's server runs Apple's Android ADI, and since
+# Oct/Nov 2026 Apple refuses Android-made anisette (GrandSlam -80045) and stopped
+# provisioning new Android-ADI machines ("Machine requires provisioning..."),
+# see Dadoum/anisette-v3-server#61 and #62. Windows CoreADI with the iTunes
+# client identity still passes GrandSlam. --backend windows is the upstream
+# choice for queryless V3 clients like SideStore (docs/compatibility.md).
+# ghcr.io is pulled through the registry-VM cache on 10.0.20.10:5010.
 #
-# Stateless: the container caches Apple provisioning libraries under
-# /home/Alcoholic/.config/anisette-v3/lib (a regenerable download — re-fetched
-# if absent — and per upstream issue #23 it does NOT preserve client auth across
-# restarts anyway). So an emptyDir is the honest fit: keeps that path writable
-# without taking on a backup-pipeline obligation. No PVC, no Vault secret.
+# State: on startup the server provisions one V1 identity with Apple and keeps
+# it in ANISETTE_STATE_DIR. V3 clients (SideStore) provision their own identity
+# and keep it on the phone, so the server state is only the V1 identity: an
+# emptyDir is enough. It survives container restarts; a new pod provisions
+# once more. The server requires the state dir to be its own and mode 0700, so
+# it points at a subdirectory it creates inside the emptyDir.
 
 variable "tls_secret_name" {
   type      = string
@@ -53,11 +59,10 @@ resource "kubernetes_deployment" "anisette" {
       tier = local.tiers.aux
     }
   }
-  # anisette downloads + initializes Apple's CoreADI provisioning library on
-  # first start (slow, memory-spiky). wait_for_rollout=false so the apply never
-  # blocks on — and never strands out of terraform state — a pod that is still
-  # warming up (mirrors tts/llama-cpp). Pod health is still gated by the
-  # readiness probe below, so the Service only routes once it's actually up.
+  # A new pod provisions its V1 identity with Apple before it binds :6969.
+  # wait_for_rollout=false so the apply never blocks on, and never strands out
+  # of terraform state, a pod that Apple is slow to answer (mirrors
+  # tts/llama-cpp). The readiness probe still gates the Service.
   wait_for_rollout = false
   spec {
     replicas = 1
@@ -75,26 +80,20 @@ resource "kubernetes_deployment" "anisette" {
       spec {
         container {
           # Pinned tag@digest; Renovate owns the bump.
-          # The `docker.io/` prefix is REQUIRED, not cosmetic: the Kyverno
-          # require-trusted-registries policy allowlists `docker.io/*` but NOT a
-          # bare `dadoum/*` prefix (only enumerated DockerHub user repos like
-          # mendhak/*, mpepping/* are listed in
-          # stacks/kyverno/modules/kyverno/security-policies.tf). A bare
-          # `dadoum/anisette-v3-server@...` is denied at admission; the explicit
-          # docker.io/ registry matches the allowlist and still pulls via the
-          # 10.0.20.10 pull-through cache.
-          image = "docker.io/dadoum/anisette-v3-server:11-2026@sha256:d551c75454bcbee68dc262d4247d5f87fa309dfc8f2125644d333c648596e3c7"
+          image = "ghcr.io/fdkevin0/anisette-server-rs:0.2.1@sha256:a8b61e1a74fc041ebba6e7a0aedcbf795c83823b63d057aab1e10af63aa663f3"
+          args  = ["--backend", "windows"]
           name  = "anisette"
           port {
             name           = "http"
             container_port = 6969
           }
-          # The image runs as the non-root user "Alcoholic" and writes its
-          # provisioning-library cache here; back it with an emptyDir so the
-          # path is writable (stateless — wiped on restart, re-downloaded).
+          env {
+            name  = "ANISETTE_STATE_DIR"
+            value = "/data/state"
+          }
           volume_mount {
-            name       = "provisioning-cache"
-            mount_path = "/home/Alcoholic/.config/anisette-v3/lib"
+            name       = "state"
+            mount_path = "/data"
           }
           resources {
             requests = {
@@ -102,10 +101,6 @@ resource "kubernetes_deployment" "anisette" {
               memory = "256Mi"
             }
             limits = {
-              # anisette downloads + initializes Apple's CoreADI provisioning
-              # library at startup, which spikes past 128Mi → OOMKilled (exit
-              # 137) before it can bind :6969. 512Mi gives headroom; steady
-              # state is much lower.
               memory = "512Mi"
             }
           }
@@ -116,6 +111,7 @@ resource "kubernetes_deployment" "anisette" {
             }
             period_seconds        = 15
             initial_delay_seconds = 5
+            timeout_seconds       = 5
           }
           liveness_probe {
             http_get {
@@ -124,10 +120,11 @@ resource "kubernetes_deployment" "anisette" {
             }
             period_seconds    = 30
             failure_threshold = 6
+            timeout_seconds   = 5
           }
         }
         volume {
-          name = "provisioning-cache"
+          name = "state"
           empty_dir {}
         }
       }
@@ -175,6 +172,29 @@ module "ingress" {
   tls_secret_name         = var.tls_secret_name
   allow_local_access_only = true
   ssl_redirect            = false
+  extra_annotations = {
+    "gethomepage.dev/enabled" = "false"
+  }
+}
+
+# Same server on a .me name, for SideStore on iOS: the .lan ingress above
+# serves the *.viktorbarzin.me certificate, which iOS refuses for a .lan name.
+# dns_type = "internal" publishes a Cloudflare A record to the internal Traefik
+# LB IP, so the name resolves anywhere but routes only from home LANs, WG sites
+# and VPN. allow_local_access_only is the gate, and it includes the London LAN
+# (192.168.8.0/24, the rig iPhone), which reaches Sofia unmasqueraded.
+module "ingress_me" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # auth = "none": same reason as the .lan ingress, SideStore is a native client
+  # that cannot do Authentik forward-auth; the local-only allowlist is the gate.
+  auth                    = "none"
+  namespace               = kubernetes_namespace.anisette.metadata[0].name
+  name                    = "anisette-me"
+  host                    = "anisette"
+  service_name            = kubernetes_service.anisette.metadata[0].name
+  dns_type                = "internal"
+  tls_secret_name         = var.tls_secret_name
+  allow_local_access_only = true
   extra_annotations = {
     "gethomepage.dev/enabled" = "false"
   }

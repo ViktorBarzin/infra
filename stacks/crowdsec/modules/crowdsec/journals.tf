@@ -20,9 +20,12 @@ locals {
   journals_sources = [
     { query = "{job=\"sshd-pve\"}", host = "pve" },
     { query = "{job=\"sshd-devvm\"}", host = "devvm" },
-    { query = "{job=\"systemd-journal\", host=\"rpi-sofia\", unit=\"ssh.service\"}", host = "rpi-sofia" },
-    { query = "{job=\"node-journal\", unit=\"ssh.service\"}", host = "{{ .node }}" },
   ]
+  # No rpi-sofia or k8s-node source (removed 2026-12-05): neither ships sshd
+  # lines to Loki, so their queries matched 0 lines, and the agent re-polled
+  # each empty stream about 25 times a second (Loki 2.8 -> 51 queries/s, about
+  # 1 core with Loki's own per-query log lines). Add a source back only after
+  # its sshd lines are in Loki.
   journals_acquisition = join("---\n", [for s in local.journals_sources : yamlencode({
     source         = "loki"
     url            = "http://loki.monitoring.svc.cluster.local:3100"

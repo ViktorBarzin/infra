@@ -110,6 +110,10 @@ resource "kubernetes_cron_job_v1" "remover" {
     labels    = local.labels
   }
   spec {
+    # Suspended since 2026-12-05: no Opportunistic worker is registered, and
+    # Viktor has not decided whether dell-worker stays one. Set suspend = false
+    # when it rejoins, or its Node object stays NotReady after it goes offline.
+    suspend                       = true
     schedule                      = "*/5 * * * *"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1

@@ -674,9 +674,14 @@ resource "kubernetes_deployment" "immich_api" {
             }
             initial_delay_seconds = 0
             period_seconds        = 10
-            timeout_seconds       = 1
-            failure_threshold     = 3
-            success_threshold     = 1
+            # 5s, up from 1s on 2026-12-05 (infra#257): the kubelet restarted
+            # two of the three api pods within two minutes, each mid-request,
+            # and a restart costs ~2 min of startup. A ping that is a few
+            # seconds slow is not a dead process; a truly hung one still fails
+            # 3 x 10s and is restarted at the same pace as before.
+            timeout_seconds   = 5
+            failure_threshold = 3
+            success_threshold = 1
           }
 
           readiness_probe {

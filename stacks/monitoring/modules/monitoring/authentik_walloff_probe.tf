@@ -97,9 +97,6 @@ locals {
     "pages-assets"  = "https://pages.viktorbarzin.me/assets/page.css"
     "pages-bundles" = "https://pages.viktorbarzin.me/c/00000000000000000000000000000000/"
     "pages-public"  = "https://pages.viktorbarzin.me/p/00000000000000000000000000000000/"
-    # NOTE: openclaw task-webhook (auth="none") is intentionally NOT probed — it
-    # has no public DNS record (NXDOMAIN, external_monitor=false), so there is no
-    # externally GET-able URL to probe. Its carve-out is internal-only.
   }
 
   # Carve-outs keyed on the request METHOD rather than the path, probed with an
