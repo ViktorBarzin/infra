@@ -532,7 +532,7 @@ time, so falling asleep after midnight counts for the evening before.
   (192.168.8.208, fixed in the wifi app). Frigate in Sofia pulls RTSP
   `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (1280x720) over the
   tunnel. It detects people at 5 fps and records no video: record and review
-  items are off. Snapshots are on and kept 7 days, because Frigate deletes
+  detections are off, and review alerts are on for "Kitchen people". Snapshots are on and kept 7 days, because Frigate deletes
   every 5 minutes each event that has neither a clip nor a snapshot. With
   both off, the kitchen poll found no event on 2026-12-05 while faces
   matched `Viktor` at 0.94 to 0.98. Face recognition is on globally and off on every
@@ -576,34 +576,56 @@ time, so falling asleep after midnight counts for the evening before.
 
 ### Kitchen people
 
-Since 2026-12-05, at Viktor's request, ha-london pushes to his iPhone when the
-kitchen camera sees a person. Package `/homeassistant/packages/kitchen_people.yaml`
+Since 2026-12-05, at Viktor's request, ha-london pushes to his iPhone when a
+person comes into the kitchen. Package `/homeassistant/packages/kitchen_people.yaml`
 (source `scripts/ha-london/day_timeline/kitchen_people.yaml`).
 
-| Frigate's sub-label | Push |
+| Name on the Frigate alert | Push |
 |---|---|
 | `Viktor` | "Recognised you entering the kitchen." |
 | another name from the face library | "<name> is in the kitchen." |
-| none 45 s after the event started, or when it ended | "I saw another person in the kitchen." |
+| none 45 s after the alert started, or when it ended | "I saw another person in the kitchen." |
 
-- A push means the person came in: nobody of that name was in view in the 5
-  minutes before. Staying in view, for example to watch something, sends
-  nothing more. Frigate starts a new event when it loses a person for a few
-  seconds; that event does not push, because the earlier one of that name
-  ended less than 5 minutes before. A new event with no name right after
-  another one ended counts as the same person.
-- `sensor.kitchen_people` polls `/api/events` every 10 s for the last 12 hours
-  of kitchen person events (20 at most), by the same route and login as the
-  Day timeline poll, so a long stay stays in the list. Its state lists the
-  entries of the last 10 minutes as `<event id>=<name>`.
-- Automation `kitchen_people_push` sends one push per entry.
-  `input_text.kitchen_push_last` holds the time of each name's last push, so
-  the same entry never pushes twice.
+- **One alert is one visit.** Frigate's review alert stays open while a person
+  is active and closes 40 s (`review.alerts.cutoff_time`, default) after the
+  last one leaves. A person who sits still stops being active, so the camera
+  has zone `kitchen` over the whole frame with `loitering_time: 1`; Frigate
+  keeps a person in a loitering zone active until they leave it. The zone
+  covers the whole frame, so moving or panning the camera needs no change.
+- **Each name pushes once per alert.** Face recognition adds names to the
+  alert's `sub_labels` as it matches them, so a person who joins an open
+  alert gets their own push. Frigate's own web push is not used: it sends
+  when the alert opens, before a face is matched, and not again when the name
+  arrives, and its only repeat filter is a cooldown per camera.
+- `sensor.kitchen_people` polls `/api/review?cameras=london_kitchen&severity=alert`
+  every 10 s, by the same route and login as the Day timeline poll. Its state
+  lists `<alert id>=<name>`. Automation `kitchen_people_push` pushes;
+  `input_text.kitchen_push_last` holds the start of the alert each name last
+  pushed for.
 - Add a person: `POST /api/faces/<name>/create`, then
   `POST /api/faces/<name>/register` with each face crop as `file`, through
   `kubectl -n frigate exec` to `localhost:5000`. Front-facing crops work best.
 - The `Мичка` risk above applies here too: a Sofia family name on a London
   person reads as that name.
+
+#### Pan and tilt
+
+The camera pans and tilts. Frigate controls it over ONVIF (`onvif` on
+camera `london_kitchen`: 192.168.8.208 port 10080, the RTSP login); the
+arrows show in Frigate's live view for admins. Commands go to Frigate's
+websocket `/ws` as `{"topic": "london_kitchen/ptz", "payload": "MOVE_LEFT"}`
+(`MOVE_UP|DOWN|LEFT|RIGHT`, then `STOP`), from `kubectl -n frigate exec` on
+`localhost:5000`.
+
+- ONVIF presets do not work: the camera accepts `SetPreset` and `GotoPreset`
+  but does not move, and its position always reads 0,0. Do not add ONVIF
+  presets; Frigate would show them and they would do nothing.
+- The camera's own CGI presets work: `/decoder_control.cgi?loginuse=admin&loginpas=<password>&command=<n>`
+  on the control page port (720 since the last boot; it changes on each boot).
+  Command 30 saves preset 0 and 31 goes to it; preset 0 is the view Viktor
+  chose, facing the counter. A recall lands within about 5% of the frame
+  width. Continuous moves are open loop: 1.5 s of pan is about a quarter of
+  the frame.
 
 ## Alexa voice control
 
