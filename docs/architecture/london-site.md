@@ -544,8 +544,8 @@ time, so falling asleep after midnight counts for the evening before.
   `https://10.0.20.203` with `Host: frigate-lan.viktorbarzin.lan`: by name, HA
   resolved the public AAAA record, left over IPv6, and Frigate answered 403.
 - **Fallback**: if fewer than 8 of 10 morning visits are recognised in the
-  first week, the step becomes "a person in the kitchen after Wake while Anca
-  is away or asleep".
+  first week, the step becomes "a person in the kitchen after Wake while the
+  other people at home are away or asleep".
 - **Known risk**: Frigate's person classifier `Мичка` (Sofia family names,
   threshold 0.95) runs on every camera. A person has one sub-label, so on a
   close score it can take the place of `Viktor`.
