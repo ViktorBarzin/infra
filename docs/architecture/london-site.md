@@ -610,7 +610,11 @@ person comes into the kitchen. Package `/homeassistant/packages/kitchen_people.y
 
 #### Pan and tilt
 
-The camera pans and tilts. Frigate controls it over ONVIF (`onvif` on
+The camera pans and tilts. Viktor allows agents to use it to look around the
+living room when they need to see something, and to reframe it when Frigate
+sees people badly. Afterwards, recall preset 0 and check a snapshot
+(`/api/london_kitchen/latest.jpg` on `localhost:5000`). If a better view
+should stay, save it as preset 0 again. Keep snapshots out of git. Frigate controls it over ONVIF (`onvif` on
 camera `london_kitchen`: 192.168.8.208 port 10080, the RTSP login); the
 arrows show in Frigate's live view for admins. Commands go to Frigate's
 websocket `/ws` as `{"topic": "london_kitchen/ptz", "payload": "MOVE_LEFT"}`
