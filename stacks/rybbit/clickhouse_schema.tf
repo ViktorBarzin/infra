@@ -70,7 +70,7 @@ resource "kubernetes_config_map" "clickhouse_schema" {
 
 locals {
   clickhouse_schema_pod = {
-    image = "clickhouse/clickhouse-server:26.11.9.22"
+    image = "clickhouse/clickhouse-server:26.11.10.7"
   }
 }
 
