@@ -1974,9 +1974,10 @@ resource "kubernetes_cron_job_v1" "crowdsec_ipv6_ban_widen" {
   }
 
   spec {
-    # Every 2 minutes: a ban takes effect at the /64 within ~2 minutes of the
-    # address ban, and the Traefik plugin polls LAPI every 30 s on top.
-    schedule                      = "*/2 * * * *"
+    # Every 5 minutes since 2026-12-05 (was 2): a ban takes effect at the /64
+    # within ~5 minutes of the address ban, and the Traefik plugin polls LAPI
+    # every 30 s on top. 5,038 runs in a week widened 4 bans.
+    schedule                      = "*/5 * * * *"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3

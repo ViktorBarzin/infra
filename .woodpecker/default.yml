@@ -11,9 +11,15 @@
 # - Global-file fallback (modules/config changes trigger full apply)
 # - Lock-aware: skips stacks locked by users instead of failing
 
+# repo: only the Forgejo canonical registration (Woodpecker repo 82). The
+# GitHub mirror registration (repo 1) fires the same push, and the forge guard
+# in the apply step made it a no-op that still started about 76 pods a day.
+# The filter stops that pipeline before any pod starts (2026-12-05). The guard
+# stays as a second line of defence.
 when:
   event: push
   branch: master
+  repo: viktor/infra
 
 clone:
   git:

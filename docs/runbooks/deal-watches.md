@@ -169,26 +169,13 @@ a page with many variants and per-variant rules, write a dedicated job, as
 ## Alerts
 
 changedetection posts only when a price drops, so a dead watch is silent too.
-The `deal-watch-exporter` CronJob (`stacks/changedetection`, every 15 min,
-script `deal_watch_exporter.py`) reads every watch in the group through the
-API and pushes gauges to the Pushgateway (job `deal-watches`). It replaces the
-whole group on each push, so a deleted watch drops out. Rules are in the
-`Deal Watches` group of `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`:
-
-| alert | fires when |
-|---|---|
-| `DealWatchExporterStale` | no push for 1 h: changedetection is down, the API key fails, or the push fails |
-| `DealWatchExporterAbsent` | the success gauge has never existed for 1 h |
-| `DealWatchNotChecked` | a watch that is not paused went 3 check intervals without a check |
-| `DealWatchFailing` | a watch's `last_error` stayed set for 5 h, so it reads no price |
-| `DealWatchNotificationFailing` | a watch recorded a Slack notification error |
-
-Gauges, each labelled `uuid` and `title`: `deal_watch_last_checked_timestamp_seconds`,
-`deal_watch_check_interval_seconds`, `deal_watch_check_failing`,
-`deal_watch_notification_failing`, `deal_watch_paused`, `deal_watch_price`,
-`deal_watch_target_price`; plus `deal_watches_total` and
-`deal_watches_exporter_last_success_timestamp_seconds`. Tests:
-`python3 -m pytest stacks/changedetection/test_deal_watch_exporter.py -q`.
+Nothing watches for that today. The `deal-watch-exporter` CronJob and its
+`Deal Watches` alert group were removed on 2026-12-05: no watch had been
+active since 2026-11-29, and the job ran every 15 minutes for nothing. To get
+the health alerts back with the next watch, restore both from git
+(`git log --diff-filter=D -- stacks/changedetection/deal_watch_exporter.py`).
+Until then, open the watch in changedetection and check its last check time
+and error.
 
 ## Troubleshooting
 

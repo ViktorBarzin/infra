@@ -1,5 +1,5 @@
 #!/bin/bash
-# netsec-technitium (stacks/netsec CronJob, every 5 minutes): copies new rows
+# netsec-technitium (stacks/netsec CronJob, every 15 minutes): copies new rows
 # of Technitium's Postgres query log into netsec.technitium with
 # technitium_pull.sql, then pushes its freshness to Pushgateway for
 # NetsecTechnitiumStale. The 90 days that existed on 2026-11-11 were

@@ -378,7 +378,7 @@ resource "kubernetes_network_policy" "vector" {
   }
 }
 
-# netsec-alerts (network IDS plan, decision 9): every minute, Suricata malware
+# netsec-alerts (network IDS plan, decision 9): every 15 minutes, Suricata malware
 # and C2 alerts that involve one of our hosts go to Alertmanager with
 # lane=security, so Slack #alerts. CrowdSec whitelists private sources, so an
 # infected home host never becomes a CrowdSec alert; this is the path that
@@ -394,7 +394,7 @@ resource "kubernetes_config_map" "alerts" {
   }
 }
 
-# netsec-technitium: every 5 minutes, copies new rows of Technitium's Postgres
+# netsec-technitium: every 15 minutes, copies new rows of Technitium's Postgres
 # query log (technitium.dns_logs) into netsec.technitium, so the home LAN and
 # VLAN 20, whose lookups never cross OPNsense, are in ClickHouse too. The
 # query runs on the ClickHouse server through postgresql(); this pod only
@@ -447,7 +447,7 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
     namespace = kubernetes_namespace.netsec.metadata[0].name
   }
   spec {
-    schedule                      = "*/5 * * * *"
+    schedule                      = "*/15 * * * *"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
@@ -539,7 +539,9 @@ resource "kubernetes_cron_job_v1" "alerts" {
     namespace = kubernetes_namespace.netsec.metadata[0].name
   }
   spec {
-    schedule                      = "* * * * *"
+    # Every 15 minutes since 2026-12-05: in 10,000 one-minute runs it never
+    # posted, and the query looks back 20 minutes, so a slower run loses no hit.
+    schedule                      = "*/15 * * * *"
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3

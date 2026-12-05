@@ -26,7 +26,8 @@ resource "kubernetes_cron_job_v1" "signup_passkey_sweep" {
     namespace = "authentik"
   }
   spec {
-    schedule                      = "*/15 * * * *"
+    # Hourly since 2026-12-05: one deletion in 573 quarter-hour runs.
+    schedule                      = "17 * * * *"
     concurrency_policy            = "Forbid"
     starting_deadline_seconds     = 600
     successful_jobs_history_limit = 1

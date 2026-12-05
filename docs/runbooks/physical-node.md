@@ -59,7 +59,7 @@ The Tether starts a unit only when it has just opened or mounted the volume. A k
 
 ## Offline and back
 
-An Opportunistic worker that is off is not in the cluster. The CronJob `opportunistic-nodes/remove-offline` (`stacks/opportunistic-nodes`) runs every 5 minutes. It deletes the Node object of an Opportunistic worker when both are true:
+An Opportunistic worker that is off is not in the cluster. The CronJob `opportunistic-nodes/remove-offline` (`stacks/opportunistic-nodes`) runs every 5 minutes when it is not suspended. It is suspended since 2026-12-05, while no Opportunistic worker is registered: set `suspend = false` in `stacks/opportunistic-nodes/main.tf` and apply before dell-worker joins again. It deletes the Node object of an Opportunistic worker when both are true:
 
 - the node is not Ready;
 - kubelet has not renewed the node's Lease in `kube-node-lease` for 15 minutes.
