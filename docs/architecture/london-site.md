@@ -586,13 +586,19 @@ kitchen camera sees a person. Package `/homeassistant/packages/kitchen_people.ya
 | another name from the face library | "<name> is in the kitchen." |
 | none 45 s after the event started, or when it ended | "I saw another person in the kitchen." |
 
-- `sensor.kitchen_people` polls `/api/events` every 10 s for the last 10
-  minutes of kitchen person events, by the same route and login as the Day
-  timeline poll. Its state lists the events that are ready as
-  `<event id>=<name>`.
-- Automation `kitchen_people_push` sends one push for each new name, at most
-  once in 10 minutes per name. `input_text.kitchen_push_last` holds the time of
-  each name's last push.
+- A push means the person came in: nobody of that name was in view in the 5
+  minutes before. Staying in view, for example to watch something, sends
+  nothing more. Frigate starts a new event when it loses a person for a few
+  seconds; that event does not push, because the earlier one of that name
+  ended less than 5 minutes before. A new event with no name right after
+  another one ended counts as the same person.
+- `sensor.kitchen_people` polls `/api/events` every 10 s for the last 12 hours
+  of kitchen person events (20 at most), by the same route and login as the
+  Day timeline poll, so a long stay stays in the list. Its state lists the
+  entries of the last 10 minutes as `<event id>=<name>`.
+- Automation `kitchen_people_push` sends one push per entry.
+  `input_text.kitchen_push_last` holds the time of each name's last push, so
+  the same entry never pushes twice.
 - Add a person: `POST /api/faces/<name>/create`, then
   `POST /api/faces/<name>/register` with each face crop as `file`, through
   `kubectl -n frigate exec` to `localhost:5000`. Front-facing crops work best.

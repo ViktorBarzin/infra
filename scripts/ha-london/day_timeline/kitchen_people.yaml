@@ -4,8 +4,10 @@
 #   Viktor        -> "Recognised you entering the kitchen."
 #   another name  -> "<name> is in the kitchen."
 #   no name       -> "I saw another person in the kitchen."
-# A name gets at most one push in 10 minutes. The face library itself (who is
-# in it, the photos) lives in Frigate only, never in this repo.
+# A push means the person came in: nobody of that name was in view for the
+# 5 minutes before. Staying in view, however long, sends nothing more. The face
+# library itself (who is in it, the photos) lives in Frigate only, never in
+# this repo.
 # Docs: docs/architecture/london-site.md, "Kitchen people".
 
 input_text:
@@ -18,7 +20,7 @@ rest:
   # Same route and login as the Day timeline poll (packages/day_timeline.yaml):
   # ingress frigate-london, basic auth as ha-london, kitchen camera only.
   - resource_template: >-
-      https://10.0.20.203/api/events?cameras=london_kitchen&labels=person&sort=date_desc&limit=5&include_thumbnails=0&after={{ (now().timestamp() - 600) | int }}
+      https://10.0.20.203/api/events?cameras=london_kitchen&labels=person&sort=date_desc&limit=20&include_thumbnails=0&after={{ (now().timestamp() - 43200) | int }}
     headers:
       Host: frigate-london.viktorbarzin.lan
     authentication: basic
@@ -28,21 +30,37 @@ rest:
     scan_interval: 10
     timeout: 8
     sensor:
-      # State: the events that are ready, oldest first, as "<event id>=<name>"
-      # joined by ";". An event is ready when Frigate has named it, or when it
-      # has no name 45 s after it started or once it ended ("other"). The event
-      # id starts with its start time in epoch seconds.
+      # State: the entries of the last 10 minutes, oldest first, as
+      # "<event id>=<name>" joined by ";". The event id starts with its start
+      # time in epoch seconds. An event has a name when Frigate set one, or
+      # "other" when it has none 45 s after it started or once it ended.
+      # It is an entry when, in the 5 minutes before it started:
+      #   named:   no earlier event of that name was in view;
+      #   "other": no earlier event ended. Frigate starts a new event when it
+      #            loses a person for a few seconds, and that new event often
+      #            has no face yet, so it is the same person.
+      # The poll covers 12 hours so that a long stay is still in the list.
       - name: Kitchen people
         unique_id: kitchen_people
         value_template: >-
           {%- if value_json is not defined or value_json is not list -%} error
           {%- else -%}
+            {%- set t = now().timestamp() -%}
+            {%- set gap = 300 -%}
             {%- set ns = namespace(out=[]) -%}
-            {%- for e in value_json | reverse -%}
-              {%- if e.sub_label -%}
-                {%- set ns.out = ns.out + [e.id ~ '=' ~ e.sub_label] -%}
-              {%- elif e.end_time or now().timestamp() - e.start_time > 45 -%}
-                {%- set ns.out = ns.out + [e.id ~ '=other'] -%}
+            {%- for e in value_json | sort(attribute='start_time') if e.start_time > t - 600 -%}
+              {%- set name = e.sub_label if e.sub_label else ('other' if e.end_time or t - e.start_time > 45 else '') -%}
+              {%- if name -%}
+                {%- set p = namespace(seen=false) -%}
+                {%- for o in value_json if o.id != e.id and o.start_time < e.start_time -%}
+                  {%- set o_end = o.end_time if o.end_time else t -%}
+                  {%- if name != 'other' and o.sub_label == name and o_end > e.start_time - gap -%}
+                    {%- set p.seen = true -%}
+                  {%- elif name == 'other' and o.end_time and o.end_time > e.start_time - gap and o.end_time <= e.start_time -%}
+                    {%- set p.seen = true -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- if not p.seen -%}{%- set ns.out = ns.out + [e.id ~ '=' ~ name] -%}{%- endif -%}
               {%- endif -%}
             {%- endfor -%}
             {{ ns.out | join(';') if ns.out else 'none' }}
@@ -52,8 +70,9 @@ automation:
   - id: kitchen_people_push
     alias: Kitchen people - push when a person comes in
     description: >-
-      Push to Viktor's iPhone for each person the London kitchen camera sees,
-      once per name in 10 minutes. sensor.kitchen_people polls Frigate.
+      Push to Viktor's iPhone when a person comes into the London kitchen
+      camera's view. sensor.kitchen_people polls Frigate and lists the entries;
+      input_text.kitchen_push_last stops a second push for the same entry.
     mode: queued
     triggers:
       - trigger: state
@@ -71,7 +90,7 @@ automation:
               {%- set id = item.split('=')[0] -%}
               {%- set key = item.split('=')[1:] | join('=') -%}
               {%- set started = id.split('-')[0] | float(0) -%}
-              {%- if started > last.get(key, 0) | float(0) + 600 and key not in ns.keys -%}
+              {%- if started > last.get(key, 0) | float(0) and key not in ns.keys -%}
                 {%- set ns.keys = ns.keys + [key] -%}
               {%- endif -%}
             {%- endfor -%}
