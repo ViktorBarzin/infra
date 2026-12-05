@@ -191,6 +191,70 @@
       ignore_errors: "{{ ansible_check_mode }}"
       tags: zram
 
+    # ---- THP compaction and KSM ----------------------------------------------
+    # Measured 2026-12-05 after 43 days of uptime: 2.2M compaction stalls, 83%
+    # of them failed, and the host swapped about 10 GiB a day to sdc with 43 GiB
+    # available, because zram was full. KSM merges guest pages into 4K pages and
+    # THP compaction tries to rebuild 2M pages from the same memory, so each
+    # undoes the other's work. defer+madvise stops a page fault from stalling
+    # on direct compaction (kcompactd does it in the background instead), and
+    # khugepaged/defrag=0 stops khugepaged from compacting to collapse pages.
+    # THP itself stays at madvise. tmpfiles.d writes the values at every boot.
+    # Plan: docs/plans/2026-12-05-pve-cpu-io-waste.md ("Host memory churn").
+    - name: Set THP defrag at boot
+      ansible.builtin.copy:
+        dest: /etc/tmpfiles.d/90-thp-defrag.conf
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by infra playbooks/pve-host.yml. THP compaction fights KSM.
+          w /sys/kernel/mm/transparent_hugepage/defrag - - - - defer+madvise
+          w /sys/kernel/mm/transparent_hugepage/khugepaged/defrag - - - - 0
+      tags: thp
+
+    - name: Read the live THP defrag settings
+      ansible.builtin.command: >-
+        cat /sys/kernel/mm/transparent_hugepage/defrag
+        /sys/kernel/mm/transparent_hugepage/khugepaged/defrag
+      register: pve_thp_defrag
+      changed_when: false
+      check_mode: false
+      tags: thp
+
+    - name: Apply the THP defrag settings live
+      ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/90-thp-defrag.conf
+      when: pve_thp_defrag.stdout_lines != ['always defer [defer+madvise] madvise never', '0']
+      tags: thp
+
+    # ksmtuned (ksm-control-daemon) raises KSM's pages_to_scan by 300 a minute
+    # while free memory is under 20%, up to KSM_NPAGES_MAX. At the default 1250
+    # pages every 10 ms it sat at the ceiling and kept splitting pages that
+    # khugepaged had just collapsed. 300 scans a quarter as fast; pages_sharing
+    # was 6.97M (26.6 GiB) before the change, and the plan checks that it stays
+    # above 20 GiB. Only this line is managed; the rest of the file is the
+    # package default. Restarting ksmtuned leaves merged pages merged.
+    - name: Install ksmtuned
+      ansible.builtin.apt:
+        name: ksm-control-daemon
+        state: present
+      tags: ksm
+
+    - name: Cap the KSM scan rate
+      ansible.builtin.lineinfile:
+        path: /etc/ksmtuned.conf
+        regexp: '^#? *KSM_NPAGES_MAX='
+        line: KSM_NPAGES_MAX=300
+      register: pve_ksmtuned_conf
+      tags: ksm
+
+    - name: Keep ksmtuned running
+      ansible.builtin.systemd_service:
+        name: ksmtuned
+        enabled: true
+        state: "{{ 'restarted' if pve_ksmtuned_conf is changed else 'started' }}"
+      tags: ksm
+
     # ---- journald in RAM -----------------------------------------------------
     # This host was the last one still writing its journal to disk, and that
     # disk is pve-root on sdc. Measured 2026-09-13: 258.9 GB over 57.6 days of
@@ -479,7 +543,8 @@
 
     # Clears Proxmox CSI disk slots a timed-out detach left poisoned
     # (qemu-server skips drive_del when its 5s query-pci poll times out, and a
-    # retried detach then reports success). See the script header and
+    # retried detach then reports success). Every 15 minutes, Kubernetes node
+    # VMs only, since 2026-12-05 (the script header has the numbers). See the script header and
     # docs/runbooks/proxmox-csi-wedged-attach.md. Writes its metrics to the
     # node_exporter textfile directory created above.
     - name: Install csi-leak-reconcile

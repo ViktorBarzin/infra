@@ -1,6 +1,6 @@
 #!/bin/bash
 # Clears Proxmox CSI disk slots that a timed-out detach left poisoned.
-# Installed by playbooks/pve-host.yml; runs every 5 minutes from
+# Installed by playbooks/pve-host.yml; runs every 15 minutes from
 # csi-leak-reconcile.timer. Tests: csi-leak-reconcile.test.sh next to this file.
 #
 # Why this exists (2026-11-02, docs/runbooks/proxmox-csi-wedged-attach.md):
@@ -18,13 +18,22 @@
 #   - QEMU has a throttle-drive-scsiN object,
 #   - scsiN is not in the VM config (so no attach or detach is in progress),
 #   - no device is attached to drive-scsiN,
-# and the same was true on the previous run, five minutes earlier.
+# and the same was true on the previous run, fifteen minutes earlier.
 # The cleanup is the step qemu-server skipped: drive_del, then object_del.
+#
+# Only Kubernetes node VMs are inspected (names matching CSI_VM_NAME_RE).
+# Proxmox CSI attaches a volume to the VM whose name is the Kubernetes node
+# name, so no other VM ever gets a CSI disk. Each inspected VM costs three
+# `qm` calls, and each is a perl process: on 2026-12-05 the eleven running VMs
+# took 34 calls and ~48 CPU-seconds a run, every 5 minutes, and the script had
+# cleaned 0 slots in 33 days. Skipping opnsense, devvm, home-assistant,
+# docker-registry and Windows10 and running every 15 minutes cuts that ~6x.
 set -euo pipefail
 
 TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/node_exporter/textfile}
 STATE_FILE=${STATE_FILE:-/var/lib/node_exporter/csi-leak-reconcile.state}
 LOCK_DIR=${LOCK_DIR:-/var/lock/qemu-server}
+CSI_VM_NAME_RE=${CSI_VM_NAME_RE:-^k8s-}
 
 monitor() { echo "$2" | qm monitor "$1" 2>/dev/null; }
 
@@ -74,7 +83,7 @@ main() {
   prev=${seen:-}
   cleaned_total=${cleaned_total:-0}
 
-  for vmid in $(qm list | awk 'NR > 1 && $3 == "running" { print $1 }'); do
+  for vmid in $(qm list | awk -v re="$CSI_VM_NAME_RE" 'NR > 1 && $3 == "running" && $2 ~ re { print $1 }'); do
     # Hold the lock `qm set` takes (PVE::QemuConfig, opened '>>' and flock'd),
     # so no CSI attach or detach can change this VM while it is inspected.
     if ! out=$(
@@ -97,7 +106,7 @@ main() {
   local tmp
   tmp=$(mktemp "$TEXTFILE_DIR/.pve_csi_leak_reconcile.XXXXXX")
   {
-    echo '# HELP pve_csi_leaked_slots SCSI slots with a leaked block node after this run, per running VM.'
+    echo '# HELP pve_csi_leaked_slots SCSI slots with a leaked block node after this run, per running Kubernetes node VM.'
     echo '# TYPE pve_csi_leaked_slots gauge'
     printf '%s' "$metrics"
     echo '# HELP pve_csi_leak_cleaned_total Leaked SCSI slots removed by csi-leak-reconcile since it was installed.'

@@ -18,7 +18,7 @@ There are two ways a slot ends up like this. Both show the same pod symptom.
 | PVE journal | `qmp command 'query-pci' failed - got timeout`, later `object-add failed - attempt to add duplicate property 'throttle-drive-scsiN'` | no duplicate-property error |
 | `qm config` | slot absent | slot present |
 | `qom-list /objects` | `throttle-drive-scsiN` present with no device attached | normal |
-| Fixed by | `csi-leak-reconcile` on the PVE host, within ~10 minutes | the steps below |
+| Fixed by | `csi-leak-reconcile` on the PVE host, within ~30 minutes | the steps below |
 
 **Leaked block node.** qemu-server 9.2.x unplugs a disk with `device_del`,
 then polls QMP `query-pci` (5s timeout) before removing the block node. When
@@ -31,7 +31,7 @@ nothing cleans it. Every later attach that draws that slot fails with
 volume: 8 failed detaches left exactly 8 poisoned slots on VMs 204 and 205.
 
 `csi-leak-reconcile` (PVE host, `playbooks/pve-host.yml` tag `csi-leak`, every
-5 minutes) clears a slot once it has looked leaked on two runs in a row: a
+15 minutes, Kubernetes node VMs only) clears a slot once it has looked leaked on two runs in a row: a
 throttle object, no config entry, no attached device, checked under the same
 per-VM lock `qm set` takes. It runs the step qemu-server skipped. By hand:
 

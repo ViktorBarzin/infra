@@ -77,7 +77,7 @@ d="$STUB_ROOT/vm/$2"
 case "$1" in
   list)
     printf '      VMID NAME                 STATUS     MEM(MB)    BOOTDISK(GB) PID\n'
-    for v in "$STUB_ROOT"/vm/*; do printf '       %s node                 %s    1024   1.00 1\n' "$(basename "$v")" "$(cat "$v/running")"; done ;;
+    for v in "$STUB_ROOT"/vm/*; do printf '       %s %-20s %s    1024   1.00 1\n' "$(basename "$v")" "$(cat "$v/name")" "$(cat "$v/running")"; done ;;
   config) cat "$d/config" ;;
   monitor)
     cmd=$(cat)
@@ -95,8 +95,8 @@ EOF
 printf '#!/bin/sh\nexit 0\n' >"$T/bin/flock"   # flock -w N <fd>: always granted
 chmod +x "$T/bin/qm" "$T/bin/flock"
 
-setup_vm() { # vmid running qom-slots / config-slots / attached-slots
-  mkdir -p "$T/vm/$1"; echo "$2" >"$T/vm/$1/running"
+setup_vm() { # vmid running qom-slots / config-slots / attached-slots [name]
+  mkdir -p "$T/vm/$1"; echo "$2" >"$T/vm/$1/running"; echo "${6:-k8s-node$1}" >"$T/vm/$1/name"
   # shellcheck disable=SC2086
   { qom_fixture $3 >"$T/vm/$1/qom"; config_fixture $4 >"$T/vm/$1/config"; block_fixture $5 >"$T/vm/$1/block"; }
 }
@@ -107,6 +107,9 @@ run() {
 setup_vm 205 running "scsi0 scsi1 scsi3" "scsi0 scsi3" "scsi0 scsi3"
 setup_vm 204 running "scsi0 scsi7" "scsi0 scsi7" "scsi0 scsi7"
 setup_vm 300 stopped "scsi0 scsi9" "scsi0" "scsi0"
+# A running VM that is not a Kubernetes node never gets a CSI disk, so it is
+# never inspected, even when its monitor would show a leak-shaped slot.
+setup_vm 100 running "scsi0 scsi4" "scsi0" "scsi0" opnsense
 : >"$T/monitor.log"
 
 run
@@ -122,6 +125,7 @@ if has x 'pve_csi_leaked_slots{vmid="205"} 0'; then ok "second run reports the s
 if has x 'pve_csi_leak_cleaned_total 1'; then ok "cleanups are counted"; else bad "cleanups are counted"; fi
 if has x 'pve_csi_leak_reconcile_errors 0'; then ok "no VM failed inspection"; else bad "no VM failed inspection" "$(cat "$T/out.log")"; fi
 eq "a stopped VM is never inspected" "0" "$(grep -c '^300 ' "$T/monitor.log")"
+eq "a VM that is not a Kubernetes node is never inspected" "0" "$(grep -c '^100 ' "$T/monitor.log")"
 eq "a healthy VM is never cleaned" "0" "$(grep -c '^204 drive_del\|^204 object_del' "$T/monitor.log")"
 
 echo

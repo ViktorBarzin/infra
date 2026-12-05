@@ -1,9 +1,9 @@
 [Unit]
-Description=Every 5 minutes, clear Proxmox CSI disk slots poisoned by a timed-out detach
+Description=Every 15 minutes, clear Proxmox CSI disk slots poisoned by a timed-out detach
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=5min
+OnUnitActiveSec=15min
 
 [Install]
 WantedBy=timers.target
