@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio and saved films and episodes; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day and saved films and episodes; add other areas as their terms settle.
 
 ## Language
 
@@ -145,6 +145,40 @@ _Avoid_: equalizer, visualiser, sound-reactive mode
 **Follow music**:
 The setting that makes the strip show the chosen Music pattern while the radio plays, and the earlier Pattern again when it stops.
 _Avoid_: sync, music mode, auto lights
+
+### Viktor's London day
+
+**Day step**:
+One recognisable moment in Viktor's day in London, such as **Wake**, leaving home or arriving at the office. Each Day step is detected from his own phone, bike or a sensor, never from Anca's.
+_Avoid_: event, phase, routine
+
+**Wake**:
+The **Day step** that starts Viktor's day: the end of his sleep after the morning alarm.
+_Avoid_: alarm, get-up, morning
+
+**Brushing**:
+A **Day step** for each time Viktor's toothbrush runs, morning or evening.
+_Avoid_: bathroom visit, teeth
+
+**Morning kitchen visit**:
+The first time Viktor is seen in the kitchen after **Wake**. Later kitchen visits are not **Day steps**.
+_Avoid_: breakfast, kitchen presence
+
+**Bedtime**:
+The **Day step** when Viktor puts his phone on the charger at home late in the evening. It comes before **Asleep**.
+_Avoid_: lights out, night mode
+
+**Asleep**:
+The **Day step** when Viktor's sleep starts, the opposite end of the night from **Wake**.
+_Avoid_: bedtime, sleeping
+
+**Day timeline**:
+The record of when each **Day step** happened on a given day, shown on the London dashboard.
+_Avoid_: log, history, diary
+
+**Action push**:
+A phone notification to Viktor that asks him to do something, such as take a rain jacket. No notification only reports a **Day step**, and there is no morning summary.
+_Avoid_: alert, status notification
 
 ### Saved films and episodes
 
