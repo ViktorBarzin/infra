@@ -705,15 +705,6 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             {
-              alert  = "LondonInternetDrop"
-              expr   = "sum by (source, drop_id, layer, duration_s) (count_over_time({job=\"london-drops\", source=\"mac\", layer=~\"wifi|client-dns\"} | json duration_s=\"duration_s\" [10m])) > 0"
-              for    = "0s"
-              labels = { severity = "warning", subsystem = "london", lane = "event" }
-              annotations = {
-                summary = "London internet drop: {{ $labels.layer }} for {{ $labels.duration_s }}s, seen by the {{ $labels.source }} ({{ $labels.drop_id }})"
-              }
-            },
-            {
               # MediaTek Wi-Fi firmware self-recovery (SER): clients stay
               # associated but traffic pauses. Signature from the 2026-09-23
               # events: mt7986_dump_ser_stat followed by warp_woctrl RESET.
