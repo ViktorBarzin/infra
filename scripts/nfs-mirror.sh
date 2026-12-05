@@ -42,16 +42,17 @@
 
 set -euo pipefail
 
-SRC=/srv/nfs/
-DST=/mnt/backup/
-LOG=/var/log/nfs-mirror.log
-LOCKFILE=/run/nfs-mirror.lock
+# Overridable so scripts/nfs-mirror.test.sh can run it against temp dirs.
+SRC="${NFS_MIRROR_SRC:-/srv/nfs/}"
+DST="${NFS_MIRROR_DST:-/mnt/backup/}"
+LOG="${NFS_MIRROR_LOG:-/var/log/nfs-mirror.log}"
+LOCKFILE="${NFS_MIRROR_LOCKFILE:-/run/nfs-mirror.lock}"
 # Manifest of files changed under /mnt/backup since the last offsite-sync.
 # offsite-sync-backup Step 1 reads this and rsyncs the listed files to Synology
 # pve-backup/ on its next daily run. Without populating it, nfs-mirror's writes
 # would only reach Synology via the monthly full sync (1st-7th of month), and
 # the monthly --delete pass would also wipe any pre-positioned data.
-MANIFEST=/mnt/backup/.changed-files
+MANIFEST="${DST}.changed-files"
 PUSHGATEWAY="${NFS_MIRROR_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB=nfs-mirror
 
@@ -212,10 +213,12 @@ EOF
 }
 
 KILLED=""
-STAMP=""
+ITEMS=""
+WRITTEN=""
 cleanup() {
     rm -f "$LOCKFILE"
-    [ -n "$STAMP" ] && rm -f "$STAMP"
+    [ -n "$ITEMS" ] && rm -f "$ITEMS"
+    [ -n "$WRITTEN" ] && rm -f "$WRITTEN"
     if [ -n "$KILLED" ]; then
         push_metrics 2 0  # status=2 = aborted
     fi
@@ -228,15 +231,16 @@ if ! ( set -o noclobber; echo $$ > "$LOCKFILE" ) 2>/dev/null; then
     exit 1
 fi
 
-mountpoint -q /mnt/backup || { log "FATAL: /mnt/backup not mounted"; push_metrics 1 0; exit 1; }
+mountpoint -q "$DST" || { log "FATAL: $DST not mounted"; push_metrics 1 0; exit 1; }
 [ -d "$SRC" ]              || { log "FATAL: source $SRC missing"; push_metrics 1 0; exit 1; }
 
 log "=== mirror starting: $SRC → $DST ==="
 log "skip: immich (Synology direct), frigate/temp (no backup), anca-elements, ollama/prometheus-backup/audiblez/ebook2audiobook (regenerable, live-only)"
 
-# Marker file used to identify files written by this rsync run, so we can append
-# their paths to the offsite-sync manifest. Touch BEFORE rsync; `find -newer` AFTER.
-STAMP=$(mktemp)
+# What this run wrote, for the offsite manifest. ITEMS is the main rsync's
+# itemized output; WRITTEN collects the paths to list.
+ITEMS=$(mktemp)
+WRITTEN=$(mktemp)
 
 # Cloud bucket backups: garage-backup (stacks/garage) MOVES each object it
 # overwrites or deletes from cloud-buckets/current/ into a new
@@ -259,46 +263,72 @@ if [ -d "$GB_SRC/current" ] && [ -d "$GB_DST/current" ]; then
         rsync -rlt --no-perms --no-owner --no-group --link-dest=../current \
             --info=stats1 "$d" "$GB_DST/$day/" 2>&1 | tee -a "$LOG" \
             || warn "linking cloud-buckets/$day failed; the pass below copies it"
+        # List the whole new folder for the offsite manifest. rsync does not
+        # itemize the files it hard-linked from --link-dest, and the
+        # Synology's own pre-seed in offsite Step 1 skips a folder it already
+        # has, so a pre-seed that failed there would leave the folder
+        # incomplete until the next full walk. Listed files the Synology
+        # already linked cost one stat each.
+        find "$GB_DST/$day" \( -type f -o -type l \) -printf "cloud-buckets/$day/%P\n" >>"$WRITTEN"
     done
 fi
 
 RSYNC_RC=0
+# --out-format itemizes every item rsync changes on sda; the manifest is built
+# from those lines below. -8 keeps UTF-8 names unescaped in that output.
 rsync \
-    -rlt --delete -H \
+    -rlt --delete -H -8 \
     --no-perms --no-owner --no-group \
     --info=stats2 \
+    --out-format='%i %n%L' \
     "${EXCLUDES[@]}" \
-    "$SRC" "$DST" 2>&1 | tee -a "$LOG" || RSYNC_RC=${PIPESTATUS[0]}
+    "$SRC" "$DST" >"$ITEMS" 2> >(tee -a "$LOG" >&2) || RSYNC_RC=$?
 
-DST_BYTES=$(df -B1 --output=used /mnt/backup | tail -1)
+# The log keeps rsync's summary, not the item lines.
+ITEM_RE='^([<>ch.][fdLDS][^ ]{9}|\*deleting ) '
+grep -v -E "$ITEM_RE" "$ITEMS" | tee -a "$LOG" || true
+log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
+
+# Offsite manifest: what rsync wrote on sda, from its own item lines, not
+# `find -cnewer`. Making a hard link changes the inode's ctime, so find listed
+# every path of each file that gained one. chrome-service-backup keeps its
+# generations as --link-dest hard links, so each new generation made find
+# list every unchanged file in every generation: 135,799 paths (10.6 GB
+# apparent) on 2026-12-05 for 4,255 written inodes (0.43 GB).
+#   ">f"  new or changed file
+#   "cL"  new or changed symlink
+#   "hf"/"hL" new hard link, printed as "<path> => <first path of its group>".
+#         Both paths are listed: offsite Step 1 runs rsync -H --files-from, and
+#         -H links two paths only when both are in the list. With the group's
+#         first path listed (already on the Synology and unchanged), the new
+#         path becomes a hard link there too instead of a full copy.
+# rsync escapes bytes it cannot print as \#ooo; those are decoded, except a
+# newline, which a --files-from list cannot hold.
+perl -ne '
+    sub dec { my $p = shift; $p =~ s/\\#([0-7]{3})/$1 eq "012" ? "\\#012" : chr(oct($1))/ge; return "$p\n" }
+    chomp;
+    if    (/^>f\S* (.*)$/)                { print dec($1) }
+    elsif (/^cL\S* (.*?) -> /)            { print dec($1) }
+    elsif (/^h[fL]\S* (.*?) => (.*)$/)    { print dec($1), dec($2) }
+' "$ITEMS" >>"$WRITTEN"
+# Listed even when rsync failed: what it wrote is on sda.
+sort -u -o "$WRITTEN" "$WRITTEN"
+NEW_COUNT=$(wc -l <"$WRITTEN")
+manifest_append <"$WRITTEN"
+
+DST_BYTES=$(df -B1 --output=used "$DST" | tail -1)
 
 # rsync exit 24 = "some source files vanished before transfer" — benign for a
 # backup mirror: everything else copied; the vanished files are transient (e.g.
 # SQLite WAL/SHM, now mostly caught by the excludes above). Treat as success so
-# the offsite manifest still updates and NfsMirrorFailing doesn't false-fire.
+# NfsMirrorFailing doesn't false-fire.
 if [ "$RSYNC_RC" -eq 0 ] || [ "$RSYNC_RC" -eq 24 ]; then
     [ "$RSYNC_RC" -eq 24 ] && warn "rsync exited 24 (source files vanished mid-transfer) — treating as success"
-    # Capture files that rsync created/modified and feed them to the offsite-sync
-    # manifest so daily Step 1 incremental picks them up tomorrow morning.
-    # Use -cnewer (ctime), not -newer (mtime): rsync -t preserves SOURCE mtime
-    # on the dest, so freshly-written files with old source mtime look "older"
-    # than $STAMP and -newer misses them. ctime is set when the inode is written,
-    # regardless of -t, so it correctly identifies what this run created.
-    # (Bug hit 2026-05-26 full bypass-list mirror: 800k files copied, manifest
-    # captured only 2 entries → forced a .force-full-sync to recover.)
-    NEW_COUNT=$(find /mnt/backup -cnewer "$STAMP" -type f \
-        ! -path '/mnt/backup/.changed-files' \
-        ! -path '/mnt/backup/.changed-files.lock' \
-        ! -path '/mnt/backup/.lv-pvc-mapping.json' \
-        ! -path '/mnt/backup/.nfs-changes.log' \
-        ! -path '/mnt/backup/.last-offsite-sync' \
-        ! -path '/mnt/backup/.force-full-sync' \
-        -printf '%P\n' 2>/dev/null | tee >(manifest_append) | wc -l)
     log "=== mirror complete; ${NEW_COUNT} files added to offsite manifest ==="
-    log "/mnt/backup used: $(df -h --output=used /mnt/backup | tail -1 | tr -d ' ')"
+    log "$DST used: $(df -h --output=used "$DST" | tail -1 | tr -d ' ')"
     push_metrics 0 "$DST_BYTES"
 else
-    log "=== mirror failed: rsync exited $RSYNC_RC ==="
+    log "=== mirror failed: rsync exited $RSYNC_RC; ${NEW_COUNT} written files added to offsite manifest ==="
     push_metrics 1 "$DST_BYTES"
     exit "$RSYNC_RC"
 fi

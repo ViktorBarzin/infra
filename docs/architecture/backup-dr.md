@@ -39,6 +39,12 @@ Last updated: 2026-12-05
 >    where `garage-backup` moves each object it overwrites or deletes, and
 >    rsync used to copy those objects again: 30k objects, 2.5 GB, on
 >    2026-12-05.
+> 4. `nfs-mirror` builds its part of `.changed-files` from rsync's own list of
+>    what it wrote, not `find -cnewer` (Layer 3a, "Offsite manifest"). A new
+>    hard link changes the ctime of every path of that file, so the
+>    `chrome-service-backup` generations alone put 135,799 paths (10.6 GB
+>    apparent) in the list for 4,255 written files (0.43 GB). That CronJob
+>    now runs once a day and keeps 14 generations instead of 4 a day and 120.
 >
 > Offsite Step 2 also keeps the Immich change-log entries until a sync
 > succeeds (`/var/lib/offsite-sync-backup/nfs-changes.pending`). Before, a
@@ -713,7 +719,7 @@ Two-step offsite sync:
 **Content**: PVC snapshots (`pvc-data/`), OPNsense backups, PVE config, SQLite backups, **plus the nfs-mirror output** (anca-elements + ~30 critical NFS subtrees) — see Layer 3a. After consolidation, sda is the single source for the bulk of Synology's payload.
 
 **Modes**:
-- **Incremental** (default): `rsync -rltH --files-from=/mnt/backup/.changed-files`. The list is what nfs-mirror, daily-backup, t3-state-pull and router-config-backup wrote since the last successful run; it is emptied only after a successful run. It does not carry deletions.
+- **Incremental** (default): `rsync -rltH --files-from=/mnt/backup/.changed-files`. The list is what nfs-mirror, daily-backup, t3-state-pull and router-config-backup wrote since the last successful run; it is emptied only after a successful run. It does not carry deletions. `-H` links two paths only when both are in the list, so for each new hard link nfs-mirror lists the first path of its group too (Layer 3a).
 - **Full** `rsync -rltH --delete` of all of `/mnt/backup`: on days 1-7 of each month, and on any night that finds `/mnt/backup/.force-full-sync`. daily-backup sets that flag on the first run of each week (the weekly full walk) and when the list passes 500k lines. The flag is removed only after a successful full walk.
 - **Cloud bucket dated directories** (since 2026-12-05): before either mode, each `cloud-buckets/<YYYY-MM-DD>/` that the Synology does not have yet is filled with hard links to the Synology's `current/` copies (`rsync --link-dest=../current`). `garage-backup` moves the objects it overwrites or deletes into that directory, so without this step rsync sent every one of them again. nfs-mirror does the same on sda.
 
@@ -746,7 +752,9 @@ Two-step offsite sync:
 
 Everything else under `/srv/nfs/` — mysql, postgresql, nextcloud, health, real-estate-crawler, audiobookshelf, servarr, technitium, openclaw, ollama (HDD), audiblez, ebook2audiobook, every `*-backup` CronJob output, … — lands at `/mnt/backup/<svc>/`. Mirror size ≈ 400 GB post-2026-05-26 (was ~900 GB with anca-elements).
 
-Pushes `nfs_mirror_last_run_timestamp` + `nfs_mirror_last_status` + `nfs_mirror_bytes` to Pushgateway. Alerts: `NfsMirrorStale` (>16d), `NfsMirrorFailing` (status != 0). `rsync -rlt --delete -H --no-perms --no-owner --no-group`; idempotent. Nice=10, IOSchedulingClass=idle (won't compete with foreground IO).
+**Offsite manifest** (since 2026-12-05): nfs-mirror runs its rsync with `--out-format='%i %n%L'` and appends to `/mnt/backup/.changed-files` the paths of its `>f` (new or changed file), `cL` (symlink) and `hf`/`hL` (new hard link) lines. rsync prints a new hard link as `<path> => <first path of its group>`, and both paths are listed. Offsite Step 1's `rsync -H --files-from` then sees the group's first path, which is already on the Synology and unchanged, and makes the new path a hard link to it instead of a full copy. A new `cloud-buckets/<YYYY-MM-DD>/` is listed whole, because rsync does not itemize the files it linked from `--link-dest`. The list is written even when rsync fails. Before, the list was `find /mnt/backup -cnewer <stamp>`: making a hard link changes the inode's ctime, so find listed every path of each file that gained a link. `chrome-service-backup` keeps its generations as `rsync --link-dest` hard links, and each new generation put every unchanged file of every generation in the list. `scripts/nfs-mirror.test.sh` checks that a Synology fed only by the list matches sda, hard links included.
+
+Pushes `nfs_mirror_last_run_timestamp` + `nfs_mirror_last_status` + `nfs_mirror_bytes` to Pushgateway. Alerts: `NfsMirrorStale` (>16d), `NfsMirrorFailing` (status != 0). `rsync -rlt --delete -H -8 --no-perms --no-owner --no-group`; idempotent. Nice=10, IOSchedulingClass=idle (won't compete with foreground IO).
 
 > History: `anca-elements-mirror.{sh,service,timer}` was a precursor (2026-05-24 morning) dedicated to /srv/nfs/anca-elements only. Subsumed by `nfs-mirror` later the same day to consolidate ad-hoc copy scripts into one.
 
