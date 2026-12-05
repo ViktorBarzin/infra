@@ -14,8 +14,12 @@
 # Oct/Nov 2026 Apple refuses Android-made anisette (GrandSlam -80045) and stopped
 # provisioning new Android-ADI machines ("Machine requires provisioning..."),
 # see Dadoum/anisette-v3-server#61 and #62. Windows CoreADI with the iTunes
-# client identity still passes GrandSlam. --backend windows is the upstream
-# choice for queryless V3 clients like SideStore (docs/compatibility.md).
+# client identity passes GrandSlam login and trusted-device 2FA, but Apple
+# refuses it the Xcode app token (-80046, tested 2026-12-05), so the stack is
+# scaled to 0; see the replicas comment. --backend windows is the upstream
+# choice for queryless V3 clients like SideStore (docs/compatibility.md); the
+# macos backend needs clients to forward X-Apple-I-MD-RINFO, which SideStore
+# and isideload do not.
 # ghcr.io is pulled through the registry-VM cache on 10.0.20.10:5010.
 #
 # State: on startup the server provisions one V1 identity with Apple and keeps
@@ -65,7 +69,11 @@ resource "kubernetes_deployment" "anisette" {
   # tts/llama-cpp). The readiness probe still gates the Service.
   wait_for_rollout = false
   spec {
-    replicas = 1
+    # 0 since 2026-12-05 (infra#229): Apple signs in through this server but
+    # refuses the Xcode app token (-80046) that SideStore needs to sign apps,
+    # from the home IP and a VPN exit alike, so the Windows iTunes identity is
+    # the cause. SideStore uses ani.jkcoxson.com. Renovate holds the image.
+    replicas = 0
     selector {
       match_labels = {
         app = "anisette"
