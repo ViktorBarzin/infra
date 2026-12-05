@@ -1019,6 +1019,11 @@ rules:
   linked_nat_rule: nat_6a9dc06d2bf487.08020455
 # infra#176: must stay above the block rule below, which is quick and would
 # otherwise drop the k8s nodes (sequence follows YAML order).
+# Reply-to off (infra#256): OPNsense adds reply-to (vtnet0 192.168.1.1) to a
+# WAN rule by default, and on this out rule it caught the devices' SYN-ACKs
+# coming back from rpi-sofia and sent them out to the TP-Link instead of on to
+# the node, so every archive run timed out on all seven devices. The replies
+# must follow the routing table back to the k8s VLAN.
 - description: 'Vermont access devices: k8s nodes on TCP 80 only (infra#176)'
   interface:
   - wan
@@ -1036,6 +1041,7 @@ rules:
   log: false
   disabled: false
   statetype: keep state
+  reply_to_disabled: true
 - pfsense_tracker: '1792256910'
   description: 'Vermont complex alias: only k8s nodes and devvm (ADR-0035)'
   interface:

@@ -7598,38 +7598,6 @@ serverFiles:
               summary: "external-dns-cloud has failed {{ $value | printf \"%.0f\" }} consecutive syncs of viktorbarzin.me. Check its log in the technitium namespace"
       - name: qbittorrent
         rules:
-          - alert: MAMCookieExpired
-            expr: mam_farming_cookie_expired > 0
-            for: 0m
-            labels:
-              severity: critical
-            annotations:
-              summary: "MAM session cookie has expired — refresh `mam_id` in Vault servarr/mam_id"
-          - alert: MAMRatioBelowOne
-            expr: mam_ratio < 1.0
-            for: 24h
-            labels:
-              severity: warning
-            annotations:
-              summary: "MAM ratio is {{ $value | printf \"%.2f\" }} for 24h (target: >= 1.0)"
-          - alert: MAMFarmingStuck
-            # Metric source: stacks/servarr/mam-farming/files/freeleech-grabber.py
-            # Heartbeat-based: fires only when the grabber CronJob has not COMPLETED
-            # a run in >4h (the original failure mode: Forbid-blocked / wedged in
-            # ContainerCreating). The grabber heartbeats mam_grabber_last_run_timestamp
-            # on every completed run — including legit dry runs that grab 0 (its random
-            # search offset lands on an empty/over-filtered page, which is normal). The
-            # old increase(mam_farming_grabbed[4h])==0 could not tell "didn't run" from
-            # "ran, nothing to grab" (Pushgateway serves the last value forever), so a
-            # dry freeleech period false-fired. Cookie-expiry and qBittorrent-down have
-            # their own alerts (MAM session cookie / QBittorrentDisconnected).
-            expr: |
-              time() - mam_grabber_last_run_timestamp > 4 * 3600
-            for: 15m
-            labels:
-              severity: warning
-            annotations:
-              summary: "MAM freeleech grabber has not completed a run in {{ $value | humanizeDuration }} — CronJob stuck/blocked"
           - alert: MAMJanitorStuckBacklog
             expr: mam_janitor_skipped_active > 400
             for: 6h
@@ -8195,18 +8163,6 @@ serverFiles:
               severity: warning
             annotations:
               summary: "{{ $value | printf \"%.0f\" }} stack(s) FAILED to plan in the drift run — those stacks cannot be planned or applied and their real drift is unknown. The failing stack names and their last 30 plan lines are in the drift-detection step log."
-      # Webterminal availability. Metrics pushed by the webterminal-probe
-      # CronJob in stacks/terminal/main.tf every 5 minutes. The probe targets
-      # terminal.viktorbarzin.me via Cloudflare so any failure in the chain
-      # (CDN → tunnel → Traefik → ttyd) lights up an alert.
-      #
-      # The 2026-05-17 incident that motivated these alerts: a Traefik replica
-      # came up missing the kubernetes_ingress-derived router for
-      # terminal.viktorbarzin.me, so ~70% of /token preflight requests routed
-      # to that replica returned 404 with router="-". The WS upgrade failed
-      # intermittently. Fix: `kubectl delete pod -n traefik <replica>`.
-      - name: Webterminal
-        rules:
       # Traefik router parity — detects the root cause of the webterminal
       # outage. When a Traefik replica's Kubernetes Ingress provider fails to
       # sync, its router table will diverge from siblings. Catches the issue
