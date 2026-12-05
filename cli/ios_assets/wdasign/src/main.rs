@@ -17,8 +17,8 @@ use isideload::{
 use rootcause::Report;
 use std::{env, path::PathBuf, process::exit};
 
-/// Never revoke a certificate to make room: the Mac's WebDriverAgent build
-/// is signed with one of them, and revoking it breaks that build at once.
+/// Never revoke a certificate to make room: apps the Mac builds with Xcode
+/// are signed with one of them, and revoking it breaks those apps at once.
 async fn never_revoke(_: Vec<DevelopmentCertificate>) -> Result<Option<Vec<String>>, Report> {
     Ok(None)
 }

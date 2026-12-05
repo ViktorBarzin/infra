@@ -46,6 +46,23 @@ type capability struct {
 func capabilities() []capability {
 	return []capability{
 		{
+			// Viktor, 2026-12-05: the kitchen camera is how an agent sees the
+			// London living room; it may turn it, and should reframe it when
+			// Frigate sees people badly.
+			Intent:  "see something in the London flat or living room: look around, check whether a device is on, reframe the kitchen camera",
+			Use:     "homelab camera snapshot | move <left|right|up|down> [--seconds S] | home | save-home | status",
+			Instead: "asking Viktor to look, guessing from Home Assistant states, or driving Frigate's websocket and the camera's CGI by hand",
+			Synonyms: []string{"london", "flat", "living room", "lounge", "kitchen", "camera", "cam", "look",
+				"look around", "see", "view", "picture", "photo", "snapshot", "pan", "tilt", "turn", "rotate",
+				"ptz", "point", "reframe", "calibrate", "projector", "counter", "room", "check"},
+			Detail: []string{
+				"Camera london_kitchen in Frigate (Sofia cluster); needs kubectl access to the frigate namespace.",
+				"move then snapshot to look; always finish with `homelab camera home` and a snapshot to confirm.",
+				"save-home only when a better view should stay, for example to help face recognition.",
+				"Snapshots are private (0600 under $TMPDIR/homelab-camera); never commit or publish them.",
+			},
+		},
+		{
 			// Viktor, 2026-11-26: anything about finance planning starts with
 			// wealth, his own app, and a gap in the CLI gets built, not
 			// worked around.

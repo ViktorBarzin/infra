@@ -4,7 +4,10 @@ A personal iPhone in London, on a charger, driven from the devvm. Since
 2026-10-12 the devvm reaches it directly over Wi-Fi, so day-to-day testing
 works with the MacBook away. Since 2026-10-15 the devvm also re-signs
 WebDriverAgent, so taps keep working too; the Mac is still where Xcode
-projects are built. Sideloads and drives custom builds with a free
+projects are built. Since 2026-12-05 the devvm-signed WebDriverAgent is the
+only one on the phone: the Mac's own copy, its `wda-run` and `wda-resign`
+jobs and the `ios shot` path through Appium were retired, which frees one of
+the three free-team app slots. Sideloads and drives custom builds with a free
 Apple ID, no paid Apple Developer Program membership.
 
 Built 2026-09-12 around the Mac; the Wi-Fi path was added 2026-10-12. Every
@@ -119,37 +122,36 @@ doctor`.
 |---|---|---|
 | iPhone 13 Pro `00008110-001614D03442801E` | London, on the cable | the device under test, iOS 26.5.2 at setup |
 | `me.viktorbarzin.appium` | Mac LaunchAgent | Appium 3.5.2 + `xcuitest` 11.17.1, bound to `127.0.0.1:4723` |
-| `me.viktorbarzin.wda-run` | Mac LaunchAgent, KeepAlive | keeps WebDriverAgent running, publishes its URL to `~/.ios-rig-wda-url` |
-| `me.viktorbarzin.wda-resign` | Mac LaunchAgent, every 48h | re-signs WebDriverAgent before its 7-day certificate lapses |
 | `me.viktorbarzin.ios-rig-build` | Mac LaunchAgent, on demand | builds an Xcode project with the free team and installs it |
 | `me.viktorbarzin.ios-rig-awake` | Mac LaunchAgent, KeepAlive | `caffeinate -s`, stops the laptop sleeping the rig away |
 | `ios-rig-wifi.service` | devvm, `systemd --user`, started by verbs, stops after 10 idle minutes | the Wi-Fi path: RemotePairing tunnel to the phone, loopback API on 8102 |
-| SSH forward of Appium 4723 | devvm, opened by `ios shot` and `ios doctor` for their own length | the Mac path; `homelab ios tunnel-fg` holds one open by hand |
+| SSH forward of Appium 4723 | devvm, opened by `ios doctor` for its own length | no verb drives the phone through Appium since 2026-12-05; `homelab ios tunnel-fg` holds one open by hand |
 | `homelab ios` | this repo, `cli/` | every verb; the Mac-side assets are embedded in the binary |
 
 ```mermaid
 flowchart TD
   CLI["homelab ios<br/>devvm, Sofia"]
-  AP["Appium 3.5.2<br/>127.0.0.1:4723"]
-  RUN["wda-run agent<br/>KeepAlive"]
-  RES["wda-resign agent<br/>every 48h"]
+  SVC["ios-rig-wifi.service<br/>devvm, loopback :8102"]
+  BUILD["ios-rig-build agent<br/>Mac, on demand"]
   P["iPhone 13 Pro<br/>WebDriverAgent :8100"]
 
-  CLI -->|SSH forward per verb, over WireGuard| AP
-  AP -->|Wi-Fi, webDriverAgentUrl| P
-  RUN -->|USB, CoreDevice| P
-  RES -->|USB, signs with the free team| P
+  CLI --> SVC
+  SVC -->|RemotePairing tunnel, over WireGuard and Wi-Fi| P
+  SVC -->|re-signs WDA on the devvm, 3 days before it lapses| P
+  CLI -->|Wi-Fi, WebDriver protocol| P
+  BUILD -->|USB, CoreDevice: Xcode builds| P
 ```
 
 ```stats
 7 | days a free certificate lasts
-48 | hours between re-signs
+4 | days between WDA re-signs
 3 | sideloaded apps at once
 2 | slots left after WebDriverAgent
 ```
 
-The USB cable carries signing, installs and device state through CoreDevice.
-Automation itself goes over **Wi-Fi** to WebDriverAgent. That split is forced
+For apps the Mac builds, the USB cable carries signing and installs through
+CoreDevice. Everything else, WebDriverAgent included, goes over **Wi-Fi** from
+the devvm. That split is forced
 rather than chosen, and the next section explains what forces it.
 
 ## Constraints that shape everything else
@@ -199,13 +201,9 @@ CoreDevice, because that record is the one we can actually keep.
 at `CodeSign ... errSecInternalComponent`, because the login keychain holding
 the signing key is not reachable from a Background session. `launchctl
 managername` prints `Background` in an SSH session and `Aqua` in a login
-session. That is why both Xcode-touching jobs are LaunchAgents with
-`LimitLoadToSessionType: Aqua` rather than things the devvm runs over SSH. To
-run one on demand:
-
-```sh
-launchctl kickstart gui/$(id -u)/me.viktorbarzin.wda-resign
-```
+session. That is why the Xcode build job is a LaunchAgent with
+`LimitLoadToSessionType: Aqua` rather than something the devvm runs over SSH.
+`homelab ios install <dir>` starts it on demand.
 
 **The phone cannot be wiped.** Activation Lock is held by a different Apple ID
 than the one that signs the builds. Erase All Content and Settings would need
@@ -247,7 +245,7 @@ flowchart TD
     vault["Vault id.apple.com"] --> wdasign
     wdasign["wdasign (isideload)<br/>login, certificate, App IDs, 7-day profile"] --> rcodesign
     rcodesign["rcodesign<br/>re-signs the bundle"] --> install["service installs it over Wi-Fi"]
-    install --> wda["keep_wda launches it first,<br/>the Mac's build second"]
+    install --> wda["keep_wda launches it"]
 ```
 
 The pieces, all installed by `playbooks/devvm.yml`:
@@ -260,15 +258,15 @@ The pieces, all installed by `playbooks/devvm.yml`:
 | `~/.local/state/ios-rig/isideload/` | the anisette identity Apple trusts after one 2FA code, and the signing key |
 
 The runner's bundle id is `com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL`
-(isideload appends the team id). The service tries it first and the Mac's
-`me.viktorbarzin.wda.xctrunner` second; `IOS_RIG_WDA_RUNNERS` overrides the list.
+(isideload appends the team id). It is the only WebDriverAgent on the phone since
+2026-12-05; `IOS_RIG_WDA_RUNNERS` overrides it.
 
 Why two signers: isideload signs the test bundle under its own App ID
 (`….tests`), and only the main app's profile is installed on the phone, so
 amfid refuses to load the test bundle (`No matching profile found`, seen in
 the phone's syslog). rcodesign re-signs the test bundle with the main app's
 entitlements, which that profile covers. The certificate is never revoked to
-make room: the Mac's build is signed with another one.
+make room: apps the Mac builds are signed with another one.
 
 ### When Apple asks for a 2FA code
 
@@ -296,8 +294,9 @@ fix the same day (commit `d424b17`) takes the client identity from the
 anisette server, and its default server (`ani.jkcoxson.com`) reports a
 Windows iTunes one. Impactor/plumesign 2.7.0 still sent a hardcoded identity
 and got HTTP 401 at the first login step. Expect this part to break again when
-Apple changes the login; doctor shows the failure, and the Mac's build is the
-fallback.
+Apple changes the login; doctor shows the failure. There is no second WebDriverAgent to fall
+back on: taps stop until the signer works again, while screenshots, Safari,
+launch and installs keep working.
 
 ## Where the code lives
 
@@ -333,7 +332,7 @@ while all of it holds, and two of them are human-dependent by design.
 | Phone cabled and booted | the cable | unplugged |
 | Phone **unlocked** | Auto-Lock setting | **the screen locks**, see below |
 | Developer Mode on | survives reboots | a factory reset |
-| Certificate under 7 days old | `me.viktorbarzin.wda-resign` for WDA only, and only while the phone is attached | your own apps, which need a reinstall; or the phone spends 7 days off the cable, after which WDA needs a re-sign **and** a trust tap |
+| Certificate under 7 days old | the Wi-Fi service, for WDA only, in a session that opens the tunnel with 3 days or less left | your own apps, which need a reinstall; or nobody uses the rig for 7 days, after which WDA needs a re-sign **and** a trust tap |
 
 ### The phone must stay unlocked
 
@@ -420,32 +419,28 @@ pairing `ideviceinstaller` needs is blocked on this phone.
 
 `doctor` is the first thing to run for any symptom. It starts the Wi-Fi
 service if it is stopped. It reports each link separately, so it
-distinguishes "the laptop is away" from "the certificate expired". A healthy
-run with the Mac present is **13 ok, 0 failing**, with one standing warning
-for the current iOS version.
+distinguishes "the laptop is away" from "the certificate expired". Healthy means 0 failing. Measured on 2026-12-05 with
+WebDriverAgent up and the phone on Wi-Fi only, off the Mac's cable and the
+charger: 12 ok, with warnings for power, the two cable-only checks (`device`,
+`ddi-services`), the iOS version and the lockdown pairing.
 
 `doctor` reports Appium twice, because there are two separate things to know.
 The `appium` check curls the Mac's own loopback over SSH, which says the server
 is running. The `appium-forward` check opens an SSH forward to
 `127.0.0.1:4723` on the devvm and asks Appium through it, the same way
-`ios shot` does. A green `appium` alongside a red `appium-forward` means the
+`homelab ios tunnel-fg` does. No verb drives the phone through Appium since
+2026-12-05. A green `appium` alongside a red `appium-forward` means the
 server is fine and the forward is not.
 
 The phone takes a DHCP lease and WebDriverAgent rebinds on every restart, so
-its address is never hardcoded. The runner writes whatever WDA actually bound
-to into `~/.ios-rig-wda-url`, and the CLI reads it from there.
-
-WebDriverAgent reports that address only once, at launch, so a new lease leaves
-it listening on a socket while the published URL points somewhere nobody
-answers. The CLI checks the published URL before using it and restarts the
-runner when it does not answer, so a stale address heals without anyone
-noticing it went stale.
+its address is never hardcoded. The Wi-Fi service reports the address WDA
+answers on in its `/status`, and `homelab ios wda-url` prints it.
 
 ## Rebuilding from nothing
 
 ```sh
 homelab ios bootstrap --dry-run     # see what would change
-homelab ios bootstrap               # tooling, all five LaunchAgents, the devvm unit
+homelab ios bootstrap               # tooling, all three LaunchAgents, the devvm unit
 homelab ios bootstrap --units-only  # this box's systemd unit alone, no Mac needed
 ```
 
@@ -456,6 +451,9 @@ plays no part, so `--units-only` works while the laptop is away. It writes
 `ios-rig-wifi.service` and enables nothing, because verbs start it. It also
 stops and deletes the units that ran all the time until 2026-12-05:
 `ios-rig-tunnel.service`, `ios-rig-doctor.timer` and `ios-rig-doctor.service`.
+On the Mac, a full `bootstrap` also boots out and deletes the retired
+WebDriverAgent jobs `me.viktorbarzin.wda-run` and `me.viktorbarzin.wda-resign`
+and their scripts, so they cannot reinstall the Mac's WDA into an app slot.
 
 Three steps need a human holding the phone, because Apple requires physical
 confirmation:
@@ -494,16 +492,17 @@ Device Protection blocks. There is no workaround while that holds.
 ### WebDriverAgent will not launch
 
 ```
-Unable to launch me.viktorbarzin.wda.xctrunner because it has an invalid code
-signature, inadequate entitlements or its profile has not been explicitly
-trusted by the user
+Unable to launch com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL because
+it has an invalid code signature, inadequate entitlements or its profile has
+not been explicitly trusted by the user
 ```
 
-Step 3 above. Settings, General, VPN and Device Management, tap the
-`Apple Development: vbarzin@gmail.com` certificate, Trust. The phone needs
-internet access to verify it.
+doctor's `wda-wifi` then says "iOS refused to launch WDA". On the phone:
+Settings, General, VPN & Device Management, Developer App, tap the
+`Apple Development: vbarzin@gmail.com` entry, Trust. Passcode, not Face ID.
+The phone needs internet access to verify it.
 
-### `doctor` says `wda-reachable` failed, or a session dies with `EHOSTUNREACH`
+### A session dies with `EHOSTUNREACH`
 
 Usually the phone's Wi-Fi is asleep. An idle iPhone shows this as spiky
 latency: 8.9ms to 79.7ms with 35ms stddev on a two-packet ping. Wake the
@@ -511,70 +510,27 @@ screen and retry. Guest-network client isolation would look the same, so if it
 persists, check `uci show wireless | grep isolate` on the Flint, where `0`
 means isolation is off.
 
-### `doctor` says `wda-running` has no published URL
+### WebDriverAgent's certificate lapsed after a week unused
 
-The runner could not start WebDriverAgent. Look at the reason:
+The free-team certificate lasts 7 days. The Wi-Fi service renews it with 3 days
+left, but only in a session that opens the tunnel, so a rig nobody uses for a
+week lets it lapse. Seen 2026-12-05, after the phone had been off since
+2026-11-05.
 
-```sh
-ssh mac 'tail -30 /tmp/wda-run.log'
-launchctl kickstart -k gui/$(id -u)/me.viktorbarzin.wda-run
-```
-
-### `0xe8008011 This provisioning profile has expired`
-
-The free-team certificate lapsed rather than rolling over, and the phone now
-needs a human. Measured on 2026-09-19, seven days after the rig was built.
-
-`me.viktorbarzin.wda-resign` runs every 48 hours and re-signs inside the
-7-day window, which normally means the identity is never new and nothing has
-to be trusted again. That only holds while the phone is attached. The run at
-2026-09-18T23:29:51Z recorded
-`{"ok":false,"stage":"device-absent"}` because the phone was unplugged, no
-later run fell inside the window, and the certificate expired.
-
-Recovering takes two steps, the second of which no automation can do:
-
-```sh
-ssh <mac> 'launchctl kickstart -k gui/$(id -u)/me.viktorbarzin.wda-resign'
-```
-
-Then, **on the phone**, Settings, General, VPN & Device Management, Developer
-App, the `Apple Development: <appleid>` entry, Trust. Passcode, not Face ID.
-A re-sign inside the window reuses an identity the device already trusts; once
-the certificate has fully lapsed the replacement is a new identity, and iOS
-refuses to launch it until someone confirms it:
-
-```
-Unable to launch me.viktorbarzin.wda.xctrunner because it has an invalid code
-signature, inadequate entitlements or its profile has not been explicitly
-trusted by the user
-```
-
-Then `launchctl kickstart -k gui/$(id -u)/me.viktorbarzin.wda-run` and the
-runner publishes its URL again.
-
-`doctor`'s `last-resign` check reports this the moment it happens, reading
-`~/.ios-rig-status.json` on the Mac. In this instance nobody saw it, because
-`ios-rig-doctor.service` was itself failing at exec for the whole week.
-Leaving the phone attached is what prevents it; the re-sign job cannot sign a
-device that is not there.
-
-### Sessions fail after about a week
-
-The 7-day certificate lapsed and the 48-hour re-sign job has not run, usually
-because the laptop was closed. On the Mac:
-
-```sh
-launchctl kickstart gui/$(id -u)/me.viktorbarzin.wda-resign
-tail -40 /tmp/wda-resign.log
-```
+The next session re-signs on the devvm by itself, with no 2FA code while the
+anisette identity in `~/.local/state/ios-rig/isideload/` holds. doctor then
+shows a fresh `wda-signature`. A lapsed certificate is replaced by a new
+identity, though, and iOS refuses to launch WDA until someone trusts it on the
+phone: see "WebDriverAgent will not launch" above. After the tap, the service
+picks it up on its next retry. The retry delay grows to at most 30 minutes;
+`curl -X POST 127.0.0.1:8102/reconnect` tries again at once.
 
 ### A screenshot after `--url` comes back blurred
 
 That is the iOS app-switch animation, caught mid-transition. The client polls
-`mobile: activeAppInfo` until the target app is frontmost before capturing, so
-a blurred frame means the poll was skipped or timed out. It prints
-`warning: <bundle> never came to the front` when that happens.
+WebDriverAgent's `/wda/activeAppInfo` until Safari is frontmost, then waits 2
+seconds before capturing. If Safari never comes to the front within 30 seconds,
+the verb fails with `Safari never came to the front`.
 
 ### `doctor` says `ssh` failed
 
@@ -593,7 +549,7 @@ IOS_RIG_MAC_HOST=192.168.8.42 homelab ios doctor
 ```
 
 Every field has an `IOS_RIG_*` override: `MAC_HOST`, `MAC_USER`, `UDID`,
-`TEAM_ID`, `WDA_BUNDLE_ID`, `DEVELOPER_DIR`, `APPIUM_PORT`, plus `SSH_PORT`,
+`TEAM_ID`, `DEVELOPER_DIR`, `APPIUM_PORT`, plus `SSH_PORT`,
 `MAC_SUBNET`, `MAC_HW_ADDR` and `DISCOVERY_COOLDOWN` for the discovery
 described next. A second phone needs no code change.
 
@@ -671,9 +627,7 @@ detail names the cause. "signature has most likely expired" means WDA's 7-day
 free-team profile lapsed. Check `wda-signature` in doctor: the devvm renews it
 in the first session that finds 3 days or less left, and its detail names why
 a renewal failed. `systemctl --user start ios-rig-wifi.service`, then
-`curl -s -X POST http://127.0.0.1:8102/resign`, retries at once. With the Mac present, plugging
-the phone in and running `launchctl kickstart gui/$(id -u)/me.viktorbarzin.wda-resign`
-there also works. The
+`curl -s -X POST http://127.0.0.1:8102/resign`, retries at once. The
 service retries the launch with a growing delay, capped at 30 minutes, and
 picks up the fresh signature without a restart.
 

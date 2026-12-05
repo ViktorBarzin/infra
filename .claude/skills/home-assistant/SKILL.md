@@ -38,7 +38,6 @@ There are **two** Home Assistant instances:
 
 - **Default**: ha-london (use unless user specifies "sofia" or "ha-sofia")
 - **Aliases**: "ha" or "HA" = ha-london. "ha sofia" or "ha-sofia" = ha-sofia.
-- **Seeing the London flat**: to check something you cannot read from an entity (is a light or the projector on, where the vacuum is), look through the kitchen camera, Frigate `london_kitchen`. Viktor allows panning and tilting it to look around the living room, and reframing it when detection sees badly. Put it back on the home view after. How: `docs/architecture/london-site.md`, "Pan and tilt". Snapshots stay out of git.
 
 ## Prerequisites
 - Python 3 with `requests` package available (installed via PYTHONPATH or system packages)
