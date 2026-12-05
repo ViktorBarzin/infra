@@ -164,8 +164,11 @@ resource "kubernetes_cron_job_v1" "check" {
     labels    = local.labels
   }
   spec {
-    schedule                      = "23 */6 * * *"
-    timezone                      = "Europe/London"
+    schedule = "23 */6 * * *"
+    timezone = "Europe/London"
+    # Paused 2026-12-05: Viktor is stocked up on protein for the next months.
+    # Set back to false (both CronJobs) to resume watching.
+    suspend                       = true
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 3
     failed_jobs_history_limit     = 3
@@ -305,6 +308,7 @@ resource "kubernetes_cron_job_v1" "digest" {
   spec {
     schedule = "0 8 * * *"
     timezone = "Europe/London"
+    suspend  = true # paused 2026-12-05 with the check job above
     # Forbid + a 10-min deadline: a wedged digest should skip, not queue up a
     # backlog of yesterday's heartbeats.
     concurrency_policy            = "Forbid"

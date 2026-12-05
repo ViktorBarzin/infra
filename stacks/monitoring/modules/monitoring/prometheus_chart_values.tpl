@@ -9233,9 +9233,12 @@ serverFiles:
           # cannot be read as "no deals" without something else vouching for it.
           #
           # These two are that voucher. They cover every way the job can stop
-          # reporting — pod failing, run wedged, CronJob suspended, RBAC on its
+          # reporting — pod failing, run wedged, RBAC on its
           # state ConfigMap revoked, or the product page changing shape (which
           # exits non-zero on a zero-variant parse, by design).
+          #
+          # A suspended CronJob is a deliberate pause (`suspend = true` in
+          # stacks/myprotein-watch), so all four rules stay silent while it is set.
           #
           # Not covered, and worth knowing: a run that succeeds while silently
           # evaluating the wrong thing. Success here means "fetched, parsed and
@@ -9250,7 +9253,7 @@ serverFiles:
             # 13h ~= two missed 6h runs, matching TailscaleSubnetRouterProbeStale
             # above. One transient failure recovers on the next run without
             # saying anything.
-            expr: (time() - kube_cronjob_status_last_successful_time{cronjob="myprotein-watch", namespace="myprotein-watch"}) > 46800
+            expr: (time() - kube_cronjob_status_last_successful_time{cronjob="myprotein-watch", namespace="myprotein-watch"}) > 46800 unless on() kube_cronjob_spec_suspend{cronjob="myprotein-watch", namespace="myprotein-watch"} == 1
             for: 30m
             labels:
               severity: warning
@@ -9258,7 +9261,7 @@ serverFiles:
               summary: "MyProtein price watcher has not completed successfully in {{ $value | humanizeDuration }} (>2 missed 6h runs)"
               description: "The myprotein-watch CronJob (every 6h, ns myprotein-watch) has no recent successful run, so price alerts are UNVERIFIED rather than absent — a deal could be running unreported. Check `kubectl -n myprotein-watch get jobs` and the last pod's logs. A zero-variant parse (exit 1) means the product page shape changed and check.py's parser needs updating; code + tests live in infra/stacks/myprotein-watch/."
           - alert: MyProteinWatchNeverSucceeded
-            expr: kube_cronjob_status_last_successful_time{cronjob="myprotein-watch", namespace="myprotein-watch"} == 0
+            expr: kube_cronjob_status_last_successful_time{cronjob="myprotein-watch", namespace="myprotein-watch"} == 0 unless on() kube_cronjob_spec_suspend{cronjob="myprotein-watch", namespace="myprotein-watch"} == 1
             for: 1h
             labels:
               severity: warning
@@ -9274,7 +9277,7 @@ serverFiles:
           # 50h ~= two missed daily runs, the same "one transient failure is not
           # worth waking anyone" logic as the 13h above applied to a 24h cadence.
           - alert: MyProteinWatchDigestStale
-            expr: (time() - kube_cronjob_status_last_successful_time{cronjob="myprotein-watch-digest", namespace="myprotein-watch"}) > 180000
+            expr: (time() - kube_cronjob_status_last_successful_time{cronjob="myprotein-watch-digest", namespace="myprotein-watch"}) > 180000 unless on() kube_cronjob_spec_suspend{cronjob="myprotein-watch-digest", namespace="myprotein-watch"} == 1
             for: 30m
             labels:
               severity: warning
@@ -9286,7 +9289,7 @@ serverFiles:
           # has no last-success timestamp to age, so the staleness rule alone
           # would stay silent about a digest that was broken from its first run.
           - alert: MyProteinWatchDigestNeverSucceeded
-            expr: kube_cronjob_status_last_successful_time{cronjob="myprotein-watch-digest", namespace="myprotein-watch"} == 0
+            expr: kube_cronjob_status_last_successful_time{cronjob="myprotein-watch-digest", namespace="myprotein-watch"} == 0 unless on() kube_cronjob_spec_suspend{cronjob="myprotein-watch-digest", namespace="myprotein-watch"} == 1
             for: 1h
             labels:
               severity: warning
