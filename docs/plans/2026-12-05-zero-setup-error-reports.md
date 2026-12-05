@@ -52,7 +52,7 @@ checks:
   - {node: mod, text: "datenight, infra-map, wealth and wifi get DSNs; a probe error from one lands in its -server project", status: passed}
   - {node: rec, text: "a throwaway Cloud Project App throws; the error lands in org cloud; purge deletes both projects", status: passed}
   - {node: floor, text: "an App pod reaches glitchtip-ingest but not GlitchTip itself", status: passed}
-  - {node: ingest, text: "a burst above the limit gets 429 (not run: the limit is plain nginx limit_req)", status: open}
+  - {node: ingest, text: "a burst of 260 gets 206 through and 54 answered 429", status: passed}
   - {node: bridge, text: "the bridge scans only the slugs in projects.json, so no Cloud project can show up", status: passed}
 left_out:
   - a Cloud console page with each App's errors (Viktor chose GlitchTip only)
