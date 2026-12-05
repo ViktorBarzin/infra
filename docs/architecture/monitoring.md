@@ -399,6 +399,18 @@ device's rated continuous capacity is not recorded in this repo — revisit the
 
 NVIDIA GPU metrics are collected via dcgm-exporter with configurable resource limits (`dcgmExporter.resources`). Metrics include GPU utilization, memory usage, temperature, and power consumption.
 
+The gpu-operator's dcgm-exporter DaemonSet (`nvidia` namespace) serves them
+through the `nvidia-exporter` Service, and the `nvidia` scrape job prefixes
+each name with `nvidia_tesla_t4_`. The exporter runs with
+`DCGM_EXPORTER_KUBERNETES=false` (`stacks/nvidia/modules/nvidia/values.yaml`),
+so the device metrics carry no `pod`, `namespace` or `container` label. With
+pod mapping on, the time-sliced T4 got the label of one sharing pod, picked
+again on every scrape, so the series changed every few minutes. That split
+the dashboard lines and reset the `for` timers of the GPU alerts. Per-pod
+VRAM comes from `gpu-pod-exporter` (`gpu_pod_memory_used_bytes`). Data from
+before 2026-12-05 still carries the flipping labels, so the dashboards
+aggregate with `max by (gpu)`.
+
 `GPUAllocatableBelowExpected` (warning, added 2026-10-09) fires when
 `max by (node) (kube_node_status_allocatable{resource="nvidia_com_gpu"}) < 100`
 holds for 10m. The T4 is time-sliced into 100 slots by the `time-slicing-config`
@@ -891,9 +903,9 @@ Check inhibition rules in Alertmanager. The alert may be suppressed due to a hig
 
 ### GPU metrics not showing
 
-1. Verify dcgm-exporter is running: `kubectl get pods -n monitoring -l app=dcgm-exporter`
+1. Verify dcgm-exporter is running: `kubectl get pods -n nvidia -l app=nvidia-dcgm-exporter`
 2. Check GPU node has NVIDIA drivers installed
-3. Verify dcgm-exporter has access to GPU: `kubectl logs -n monitoring deployment/dcgm-exporter`
+3. Verify dcgm-exporter has access to GPU: `kubectl logs -n nvidia ds/nvidia-dcgm-exporter`
 
 ### Uptime Kuma monitor shows down but service is healthy
 
