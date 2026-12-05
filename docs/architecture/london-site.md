@@ -360,14 +360,8 @@ TCP); earlier router lines in Loki are a sample.
 
 A GL firmware upgrade keeps UCI settings (everything in the Intended settings
 table survived 4.9.1 → 4.11.0) but removes every package installed with opkg.
-On 2026-10-02 that took out the node exporter and the drop probe. It also
-drops the `/etc/rc.d` boot links of our own services. Their files stay, because
-they are in `sysupgrade.conf`, but `london-roles` and `london-netify` do not
-start. With no roles agent every role set is empty, so every device is a guest
-in enforce mode: after the 4.11.3 upgrade on 2026-12-05 the Portal frame,
-ha-london and the admin laptops could not reach Sofia until this script ran.
-`LondonRoleSyncStale` and `NetsecLondonStale` fire in that state. The same
-upgrade turned tunnel masquerade back on. Reinstall everything from the devvm:
+On 2026-10-02 that took out the node exporter and the drop probe. Reinstall
+everything from the devvm:
 
 ```sh
 scripts/london-flint/provision.sh
@@ -384,12 +378,16 @@ upgrade, also check that the tunnel came up (`ifstatus wgclient1` shows
 address until `ifup wgclient1`.
 
 An upgrade also drops the `/etc/rc.d` links of services whose files it keeps.
-On 2026-12-05 (4.11.3, infra#253) that left `london-roles` off after the
-reboot: the firewall include built the chain with empty role sets, and in
-enforce mode every London device was cut off from Sofia for 13 minutes, until
-the agent was started by hand. Since then the include fills new sets from the
-saved list and starts the agent itself, and `provision.sh` keeps the
-`london-roles` and `london-netify` links in `sysupgrade.conf`.
+On 2026-12-05 (4.11.3, infra#253) that left `london-roles` and `london-netify`
+off after the 16:17 reboot: the firewall include built the chain with empty
+role sets, and in enforce mode every London device was cut off from Sofia
+(the Portal frame, ha-london's database and NFS, the admin laptops) until
+`provision.sh` ran at 18:26. `LondonRoleSyncStale` and `NetsecLondonStale`
+fired. The same upgrade turned tunnel masquerade back on. Since then the
+include fills new sets from the saved list and starts the agent itself, and
+`provision.sh` keeps the `london-roles` and `london-netify` links in
+`sysupgrade.conf`. Run `provision.sh` after an upgrade all the same: the
+opkg packages still need it.
 
 ## Rebuilding the probe package
 

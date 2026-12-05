@@ -4,8 +4,8 @@
 # A GL firmware upgrade keeps UCI settings but drops every package installed
 # with opkg. The 4.9.1 -> 4.11.0 upgrade on 2026-10-02 removed the node
 # exporter and london-drop-probe this way, so run this after every upgrade.
-# An upgrade also drops the boot links of london-roles and london-netify; until
-# this runs, every London device is a guest (4.11.3, 2026-12-05).
+# An upgrade also drops /etc/rc.d boot links (4.11.3, 2026-12-05); this script
+# lists ours in sysupgrade.conf so the next upgrade keeps them.
 # It is idempotent: packages already present at the wanted version are left
 # alone, so a second run changes nothing.
 #
@@ -424,7 +424,7 @@ EOF
 # Verify from this side of the tunnel, the same path Prometheus uses.
 metrics=$(curl -s -m 10 http://10.3.2.6:9100/metrics | grep -c '^node_' || true)
 # shellcheck disable=SC2086
-probe=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'pgrep -f /usr/bin/london-drop-probe >/dev/null && echo running || echo stopped')
+probe=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'pgrep -f "[/]usr/bin/london-drop-probe" >/dev/null && echo running || echo stopped')
 echo "node exporter: $metrics node_* series over the tunnel"
 # shellcheck disable=SC2086
 ring=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'ps w | sed -n "s|.*/sbin/logd -S \([0-9][0-9]*\).*|\1|p"')
@@ -436,7 +436,7 @@ bans=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'ip6tables -C input_wan_rule -j 
 echo "drop probe: $probe"
 echo "WAN brute-force bans: $bans"
 # shellcheck disable=SC2086
-roles=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'pgrep -f "/usr/bin/london-roles run" >/dev/null && iptables -C forwarding_lan_rule -o wgclient1 -j london_roles 2>/dev/null && echo running || echo missing')
+roles=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'pgrep -f "[/]usr/bin/london-roles run" >/dev/null && iptables -C forwarding_lan_rule -o wgclient1 -j london_roles 2>/dev/null && echo running || echo missing')
 echo "london-roles: $roles"
 # The BitTorrent block hooked in, netifyd running, and no NordVPN tunnel left.
 # shellcheck disable=SC2086
@@ -444,7 +444,7 @@ bt=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -C FORWARD -m connmark -
 echo "BitTorrent WAN block: $bt"
 # The core plugin's socket listening and one shipper per kind.
 # shellcheck disable=SC2086
-dpi=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'netstat -lnt | grep -q "127.0.0.1:1781 " && [ "$(pgrep -f "/usr/bin/london-netify run" | wc -l)" -ge 3 ] && echo running || echo missing')
+dpi=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'netstat -lnt | grep -q "127.0.0.1:1781 " && [ "$(pgrep -f "[/]usr/bin/london-netify run" | wc -l)" -ge 3 ] && echo running || echo missing')
 echo "DPI shipper: $dpi"
 # Settings made in the web UI: report them, never fail on them.
 # shellcheck disable=SC2086
