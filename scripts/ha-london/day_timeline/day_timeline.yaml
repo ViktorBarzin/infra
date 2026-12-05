@@ -299,7 +299,52 @@ automation:
           at: "{{ trigger.to_state.state | float | as_datetime | as_local }}"
           source: "frigate face Viktor on london_kitchen"
 
+  # A broken store, Frigate poll or kitchen camera would leave steps
+  # silently missing. An HA notification, not a phone push: Viktor wants
+  # pushes only when he must act.
+  - id: day_timeline_broken
+    alias: "Day timeline: a source is broken"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id:
+          - sensor.day_timeline
+          - sensor.day_kitchen_first_sighting
+        to: error
+        for: "00:30:00"
+      - trigger: numeric_state
+        entity_id: sensor.day_kitchen_camera_fps
+        below: 1
+        for: "00:30:00"
+      - trigger: state
+        entity_id: sensor.day_kitchen_camera_fps
+        to: unavailable
+        for: "00:30:00"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: day_timeline_broken
+          title: Day timeline
+          message: >-
+            {{ trigger.to_state.name }} reads {{ trigger.to_state.state }}
+            since 30 minutes. See docs/architecture/london-site.md,
+            "Day timeline".
+
 rest:
+  # The kitchen camera's frame rate in Frigate: 0 when the camera is off,
+  # unplugged or its password no longer matches.
+  - resource: https://10.0.20.203/api/stats
+    headers:
+      Host: frigate-lan.viktorbarzin.lan
+    verify_ssl: false
+    scan_interval: 300
+    timeout: 15
+    sensor:
+      - name: Day kitchen camera fps
+        unique_id: day_kitchen_camera_fps
+        unit_of_measurement: fps
+        value_template: "{{ value_json.cameras.london_kitchen.camera_fps | default(0) }}"
+
   # Frigate's internal API (stacks/frigate, ingress frigate-lan, no login,
   # local networks only). The Flint lets role infra-ha reach Traefik on 443.
   # Its certificate is not trusted outside the cluster, hence verify_ssl.
