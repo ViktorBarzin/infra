@@ -21,8 +21,6 @@ func TestStripOSCEscapes(t *testing.T) {
 			"http://192.168.9.205:8100"},
 		// An UNTERMINATED escape is deliberately left intact rather than
 		// guessed at: stripping it greedily ate the payload it was clearing.
-		// wdaURLRe finds the URL inside it regardless, which is the point of
-		// extracting with an unanchored match.
 		{"unterminated escape left alone",
 			"\x1b]1337;SetUserVar=x=http://10.0.0.1:8100",
 			"\x1b]1337;SetUserVar=x=http://10.0.0.1:8100"},
@@ -36,26 +34,6 @@ func TestStripOSCEscapes(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
-	}
-}
-
-// WebDriverAgent prints its address once, at launch, and the phone holds a
-// DHCP lease, so the URL is always read back rather than assumed.
-func TestWDAURLExtraction(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"http://192.168.9.205:8100", "http://192.168.9.205:8100"},
-		{"\x1b]1337;SetUserVar=t=\x07http://192.168.8.219:8100\n", "http://192.168.8.219:8100"},
-		// The unterminated case the strip deliberately leaves alone.
-		{"\x1b]1337;SetUserVar=x=http://10.0.0.1:8100", "http://10.0.0.1:8100"},
-		{"ServerURLHere->http://10.1.2.3:8100<-ServerURLHere", "http://10.1.2.3:8100"},
-		{"https://phone.viktorbarzin.lan:8100", "https://phone.viktorbarzin.lan:8100"},
-		{"", ""},
-		{"cat: no such file", ""},
-	}
-	for _, c := range cases {
-		if got := wdaURLRe.FindString(c.in); got != c.want {
-			t.Errorf("FindString(%q) = %q, want %q", c.in, got, c.want)
-		}
 	}
 }
 
@@ -106,8 +84,6 @@ func TestConfigEnvOverrides(t *testing.T) {
 func TestEmbeddedAssetsPresent(t *testing.T) {
 	want := []string{
 		"ios_assets/build-install.sh",
-		"ios_assets/resign-wda.sh",
-		"ios_assets/run-wda.sh",
 		"ios_assets/ios-rig-wifi.service",
 		"ios_assets/testapp/project.yml",
 		"ios_assets/testapp/Sources/RigTestApp.swift",
@@ -125,8 +101,6 @@ func TestEmbeddedAssetsPresent(t *testing.T) {
 	for _, label := range []string{
 		"me.viktorbarzin.appium",
 		"me.viktorbarzin.ios-rig-awake",
-		"me.viktorbarzin.wda-run",
-		"me.viktorbarzin.wda-resign",
 		"me.viktorbarzin.ios-rig-build",
 	} {
 		b, err := iosAssets.ReadFile("ios_assets/launchagents/" + label + ".plist.tmpl")
@@ -137,9 +111,9 @@ func TestEmbeddedAssetsPresent(t *testing.T) {
 		if !strings.Contains(string(b), "<key>Label</key><string>"+label+"</string>") {
 			t.Errorf("%s template does not declare its own Label", label)
 		}
-		// Aqua is load-bearing on the three that touch Xcode: codesign cannot
+		// Aqua is load-bearing on the one that touches Xcode: codesign cannot
 		// reach the login keychain from a Background (SSH) session.
-		if strings.Contains(label, "wda") || strings.Contains(label, "build") {
+		if strings.Contains(label, "build") {
 			if !strings.Contains(string(b), "LimitLoadToSessionType</key><string>Aqua") {
 				t.Errorf("%s must be Aqua-only or codesign fails with errSecInternalComponent", label)
 			}
@@ -658,5 +632,28 @@ func TestIosInstallUnitFilesRetiresTheAlwaysOnUnits(t *testing.T) {
 	}
 	if !strings.Contains(joined, "daemon-reload") {
 		t.Errorf("systemd was not reloaded; calls:\n%s", joined)
+	}
+}
+
+// The Mac's WebDriverAgent jobs were retired on 2026-12-05. Bootstrap must take
+// them off a Mac that still has them, or the resign job reinstalls the Mac's
+// WDA into one of the phone's three free-team app slots.
+func TestIosRetireMacWDAScript(t *testing.T) {
+	script := iosRetireMacWDAScript()
+	for _, label := range []string{"me.viktorbarzin.wda-run", "me.viktorbarzin.wda-resign"} {
+		if !strings.Contains(script, "launchctl bootout gui/$(id -u)/"+label) {
+			t.Errorf("script does not boot out %s", label)
+		}
+		if !strings.Contains(script, "Library/LaunchAgents/"+label+".plist") {
+			t.Errorf("script does not remove the plist of %s", label)
+		}
+	}
+	for _, f := range []string{"bin/ios-rig-resign-wda.sh", "bin/ios-rig-run-wda.sh"} {
+		if !strings.Contains(script, f) {
+			t.Errorf("script does not remove %s", f)
+		}
+	}
+	if _, err := iosAssets.ReadFile("ios_assets/launchagents/me.viktorbarzin.wda-run.plist.tmpl"); err == nil {
+		t.Error("the retired wda-run template is still embedded")
 	}
 }

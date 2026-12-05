@@ -84,17 +84,25 @@ func iosSignatureCheck(expires, signErr string, now time.Time) (level int, detai
 	return level, detail
 }
 
-// iosShotTransport picks the path for `ios shot`. Wi-Fi whenever the phone is
-// connected, except that a tap needs WebDriverAgent, so a tap with WDA down
-// goes to the Mac, which can re-sign and restart it.
-func iosShotTransport(st *iosWifiStatus, tap string) string {
-	if st == nil || !st.Connected {
-		return "mac"
+// iosShotBlocker says why `ios shot` cannot run, or "" when it can. The Wi-Fi
+// path is the only one since 2026-12-05, when the Mac's WebDriverAgent was
+// retired: a shot needs the phone connected, and a tap also needs the
+// devvm-signed WebDriverAgent up.
+func iosShotBlocker(st *iosWifiStatus, tap string) string {
+	if st == nil {
+		return "the rig's Wi-Fi service is not answering on " + iosWifiURL() + "; run `homelab ios doctor`"
+	}
+	if !st.Connected {
+		return "the phone is not reachable over Wi-Fi: " + st.Error
 	}
 	if tap != "" && !st.WDA.Ready {
-		return "mac"
+		reason := st.WDA.Error
+		if reason == "" {
+			reason = "it is still starting"
+		}
+		return "a tap needs WebDriverAgent, which is not running: " + reason
 	}
-	return "wifi"
+	return ""
 }
 
 func iosWifiGetStatus(base string) (*iosWifiStatus, error) {

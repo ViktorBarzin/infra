@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -93,7 +92,7 @@ What the rig cannot do for itself:
   - Safari driving needs Settings > Apps > Safari > Advanced > Web Inspector
     and Remote Automation switched on, once.
   - a Mac reboot needs a human, because FileVault holds the disk until someone
-    types the password. Only building and re-signing wait on that.
+    types the password. Only building Xcode projects waits on that.
 
 Free Apple ID limits: certificates last 7 days, 3 apps installed at once
 (WebDriverAgent permanently holds one), 10 new App IDs per week. Reusing a
@@ -251,32 +250,6 @@ func iosDoctor(args []string) error {
 		add(2, "appium-forward", err.Error())
 	}
 
-	if out, _ := c.onMac(fmt.Sprintf("%s/usr/bin/devicectl device info apps --device %s 2>/dev/null", c.DeveloperDir, c.UDID)); strings.Contains(out, c.WDABundleID) {
-		add(0, "wda-installed", c.WDABundleID)
-	} else {
-		add(2, "wda-installed", "not installed; launchctl kickstart gui/$(id -u)/me.viktorbarzin.wda-resign")
-	}
-
-	// wdaURL restarts the Mac's WDA runner and waits up to 3 minutes. With the
-	// Wi-Fi path up, wda-wifi above already answers whether WDA is usable.
-	if !wifiOK {
-		if u, err := c.wdaURL(); err == nil {
-			add(0, "wda-reachable", u)
-		} else {
-			add(2, "wda-reachable", err.Error())
-		}
-	}
-
-	if st, _ := c.onMac("cat ~/.ios-rig-status.json 2>/dev/null"); st != "" {
-		if strings.Contains(st, `"ok":true`) {
-			add(0, "last-resign", st)
-		} else {
-			add(2, "last-resign", st)
-		}
-	} else {
-		add(1, "last-resign", "never run")
-	}
-
 	return iosReport(checks)
 }
 
@@ -355,123 +328,10 @@ func iosShot(args []string) error {
 		st = iosWaitForWDA(st, func() (*iosWifiStatus, error) { return iosWifiGetStatus(iosWifiURL()) },
 			90*time.Second, 3*time.Second)
 	}
-	if iosShotTransport(st, tap) == "wifi" {
-		return iosWifiShot(st, out, url, tap, bundle)
+	if reason := iosShotBlocker(st, tap); reason != "" {
+		return fmt.Errorf("ios shot: %s", reason)
 	}
-	c, err := iosResolved()
-	if err != nil {
-		return err
-	}
-	wda, err := c.wdaURL()
-	if err != nil {
-		return err
-	}
-	stopForward, err := iosAppiumForward(c)
-	if err != nil {
-		return err
-	}
-	defer stopForward()
-	base := "http://127.0.0.1:" + c.AppiumPort
-
-	// webDriverAgentUrl is what makes this work at all: it tells the driver to
-	// proxy to a WebDriverAgent already running on the device rather than
-	// attaching over usbmux, which Stolen Device Protection blocks here.
-	caps := map[string]interface{}{"capabilities": map[string]interface{}{
-		"alwaysMatch": map[string]interface{}{
-			"platformName":             "iOS",
-			"appium:automationName":    "XCUITest",
-			"appium:udid":              c.UDID,
-			"appium:webDriverAgentUrl": wda,
-			"appium:newCommandTimeout": 120,
-		},
-		"firstMatch": []interface{}{map[string]interface{}{}},
-	}}
-	if bundle != "" {
-		caps["capabilities"].(map[string]interface{})["alwaysMatch"].(map[string]interface{})["appium:bundleId"] = bundle
-	}
-
-	resp, err := postJSON(base+"/session", caps, 5*time.Minute)
-	if err != nil {
-		return err
-	}
-	sid, _ := resp["value"].(map[string]interface{})["sessionId"].(string)
-	if sid == "" {
-		return fmt.Errorf("appium returned no session id")
-	}
-	defer doJSON("DELETE", base+"/session/"+sid, nil, time.Minute)
-	fmt.Fprintf(os.Stderr, "session %s\n", sid)
-
-	if url != "" {
-		if _, err := postJSON(base+"/session/"+sid+"/execute/sync", map[string]interface{}{
-			"script": "mobile: deepLink",
-			// Naming Safari explicitly matters: the phone's default browser is
-			// Chrome, so an unqualified deepLink opens the wrong app.
-			"args": []interface{}{map[string]interface{}{"url": url, "bundleId": "com.apple.mobilesafari"}},
-		}, 2*time.Minute); err != nil {
-			return err
-		}
-		waitForFront(base, sid, "com.apple.mobilesafari")
-	}
-	if tap != "" {
-		x, y, err := parseXY(tap)
-		if err != nil {
-			return err
-		}
-		if _, err := postJSON(base+"/session/"+sid+"/actions", map[string]interface{}{
-			"actions": []interface{}{map[string]interface{}{
-				"type": "pointer", "id": "finger1",
-				"parameters": map[string]interface{}{"pointerType": "touch"},
-				"actions": []interface{}{
-					map[string]interface{}{"type": "pointerMove", "duration": 0, "x": x, "y": y},
-					map[string]interface{}{"type": "pointerDown", "button": 0},
-					map[string]interface{}{"type": "pause", "duration": 120},
-					map[string]interface{}{"type": "pointerUp", "button": 0},
-				},
-			}},
-		}, time.Minute); err != nil {
-			return err
-		}
-		fmt.Fprintf(os.Stderr, "tapped %d,%d\n", x, y)
-	}
-
-	shot, err := getJSON(base+"/session/"+sid+"/screenshot", 2*time.Minute)
-	if err != nil {
-		return err
-	}
-	b64, _ := shot["value"].(string)
-	raw, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		return fmt.Errorf("screenshot was not valid base64: %w", err)
-	}
-	if err := os.WriteFile(out, raw, 0o644); err != nil {
-		return err
-	}
-	fmt.Printf("%s (%d bytes)\n", out, len(raw))
-	return nil
-}
-
-// waitForFront polls until the target app is frontmost. A screenshot taken
-// straight after a deepLink otherwise catches the iOS app-switch animation and
-// comes back as a blurred frosted pane.
-func waitForFront(base, sid, bundle string) {
-	deadline := time.Now().Add(30 * time.Second)
-	var last string
-	for time.Now().Before(deadline) {
-		r, err := postJSON(base+"/session/"+sid+"/execute/sync",
-			map[string]interface{}{"script": "mobile: activeAppInfo", "args": []interface{}{}}, 30*time.Second)
-		if err == nil {
-			if v, ok := r["value"].(map[string]interface{}); ok {
-				last, _ = v["bundleId"].(string)
-			}
-		}
-		if last == bundle {
-			time.Sleep(1500 * time.Millisecond) // frontmost is not finished animating
-			fmt.Fprintf(os.Stderr, "%s frontmost\n", bundle)
-			return
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	fmt.Fprintf(os.Stderr, "warning: %s never came to the front (saw %q)\n", bundle, last)
+	return iosWifiShot(st, out, url, tap, bundle)
 }
 
 func parseXY(s string) (int, int, error) {
@@ -614,15 +474,16 @@ func iosWdaURL(args []string) error {
 		fmt.Print(iosHelp())
 		return nil
 	}
-	c, err := iosResolved()
+	st, err := iosNeedWifi()
 	if err != nil {
 		return err
 	}
-	u, err := c.wdaURL()
-	if err != nil {
-		return err
+	st = iosWaitForWDA(st, func() (*iosWifiStatus, error) { return iosWifiGetStatus(iosWifiURL()) },
+		90*time.Second, 3*time.Second)
+	if !st.WDA.Ready {
+		return fmt.Errorf("WebDriverAgent is not running: %s", st.WDA.Error)
 	}
-	fmt.Println(u)
+	fmt.Println(st.WDA.URL)
 	return nil
 }
 
@@ -698,21 +559,17 @@ echo "appium $(appium --version)"`); err != nil {
 		return err
 	}
 
-	for _, s := range []struct{ asset, dest string }{
-		{"ios_assets/resign-wda.sh", "bin/ios-rig-resign-wda.sh"},
-		{"ios_assets/run-wda.sh", "bin/ios-rig-run-wda.sh"},
-		{"ios_assets/build-install.sh", "bin/ios-rig-build-install.sh"},
-	} {
-		if err := c.putAsset(s.asset, s.dest, "0755", dry); err != nil {
-			return err
-		}
+	if err := c.putAsset("ios_assets/build-install.sh", "bin/ios-rig-build-install.sh", "0755", dry); err != nil {
+		return err
+	}
+
+	if err := step("retire the Mac's WebDriverAgent jobs", iosRetireMacWDAScript()); err != nil {
+		return err
 	}
 
 	agents := []string{
 		"me.viktorbarzin.appium",
 		"me.viktorbarzin.ios-rig-awake",
-		"me.viktorbarzin.wda-run",
-		"me.viktorbarzin.wda-resign",
 		"me.viktorbarzin.ios-rig-build",
 	}
 	devDir := c.DeveloperDir
@@ -763,6 +620,24 @@ launchctl list | grep -F $L || { echo "FAILED to load $L"; exit 1; }`)
 
 	fmt.Println("\nDone. Next: homelab ios doctor")
 	return nil
+}
+
+// iosRetiredMacAgents built, re-signed and ran the Mac's own WebDriverAgent
+// until 2026-12-05. The devvm signs and runs WDA over Wi-Fi now, and the Mac's
+// copy only took one of the phone's three free-team app slots, so bootstrap
+// takes these jobs and their scripts off the Mac.
+var iosRetiredMacAgents = []string{"me.viktorbarzin.wda-run", "me.viktorbarzin.wda-resign"}
+
+func iosRetireMacWDAScript() string {
+	var b strings.Builder
+	for _, label := range iosRetiredMacAgents {
+		fmt.Fprintf(&b, "launchctl bootout gui/$(id -u)/%s 2>/dev/null || true\n", label)
+		fmt.Fprintf(&b, "launchctl enable gui/$(id -u)/%s 2>/dev/null || true\n", label)
+		fmt.Fprintf(&b, "rm -f $HOME/Library/LaunchAgents/%s.plist\n", label)
+	}
+	b.WriteString("rm -f $HOME/bin/ios-rig-resign-wda.sh $HOME/bin/ios-rig-run-wda.sh $HOME/.ios-rig-wda-url $HOME/.ios-rig-status.json\n")
+	b.WriteString("echo retired: " + strings.Join(iosRetiredMacAgents, " ") + "\n")
+	return b.String()
 }
 
 func (c iosConfig) putAsset(asset, dest, mode string, dry bool) error {

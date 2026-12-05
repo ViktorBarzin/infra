@@ -13,30 +13,35 @@ import (
 	"time"
 )
 
-// The transport decision is the part that silently picks the wrong path, so it
-// is a pure function and tested on its own.
-func TestIosShotTransport(t *testing.T) {
+// Since 2026-12-05 the Wi-Fi path is the only one: the Mac's WebDriverAgent is
+// gone, so a shot either runs over Wi-Fi or says why it cannot.
+func TestIosShotBlocker(t *testing.T) {
 	ready := &iosWifiStatus{Connected: true}
 	ready.WDA.Ready = true
 	noWDA := &iosWifiStatus{Connected: true}
-	down := &iosWifiStatus{Connected: false}
+	noWDA.WDA.Error = "WDA's developer certificate is not trusted"
+	down := &iosWifiStatus{Connected: false, Error: "no RemotePairing answer"}
 
 	cases := []struct {
 		name string
 		st   *iosWifiStatus
 		tap  string
-		want string
+		want string // substring of the reason; "" means the shot can run
 	}{
-		{"service not running", nil, "", "mac"},
-		{"phone not connected", down, "", "mac"},
-		{"plain screenshot over wifi", noWDA, "", "wifi"},
-		{"tap needs WDA, which is up", ready, "10,20", "wifi"},
-		{"tap needs WDA, which is down", noWDA, "10,20", "mac"},
+		{"service not running", nil, "", "Wi-Fi service"},
+		{"phone not connected", down, "", "no RemotePairing answer"},
+		{"plain screenshot over wifi", noWDA, "", ""},
+		{"tap needs WDA, which is up", ready, "10,20", ""},
+		{"tap needs WDA, which is down", noWDA, "10,20", "not trusted"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := iosShotTransport(tc.st, tc.tap); got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
+			got := iosShotBlocker(tc.st, tc.tap)
+			if tc.want == "" && got != "" {
+				t.Errorf("got blocker %q, want none", got)
+			}
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Errorf("got %q, want it to mention %q", got, tc.want)
 			}
 		})
 	}

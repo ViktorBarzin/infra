@@ -25,7 +25,7 @@ import (
 //
 // Architecture and every measured constraint: docs/runbooks/ios-test-rig.md.
 
-//go:embed ios_assets/build-install.sh ios_assets/resign-wda.sh ios_assets/run-wda.sh
+//go:embed ios_assets/build-install.sh
 //go:embed ios_assets/launchagents/*.tmpl
 //go:embed ios_assets/ios-rig-wifi.service ios_assets/wifi/ios_rig_wifi.py
 //go:embed ios_assets/testapp/project.yml ios_assets/testapp/Sources/RigTestApp.swift
@@ -39,7 +39,6 @@ type iosConfig struct {
 	MacUser      string
 	UDID         string
 	TeamID       string
-	WDABundleID  string
 	DeveloperDir string
 	AppiumPort   string
 	// SSHPort, MacSubnet and MacHWAddr exist only for finding the Mac again
@@ -55,9 +54,6 @@ func iosDefaults() iosConfig {
 		MacUser: envOr("IOS_RIG_MAC_USER", "viktorbarzin"),
 		UDID:    envOr("IOS_RIG_UDID", "00008110-001614D03442801E"),
 		TeamID:  envOr("IOS_RIG_TEAM_ID", "26NB4W97WL"),
-		// The .xctrunner suffix is appended by Xcode, so the installed bundle
-		// is me.viktorbarzin.wda.xctrunner while this is what we sign as.
-		WDABundleID: envOr("IOS_RIG_WDA_BUNDLE_ID", "me.viktorbarzin.wda"),
 		// A shell expression, expanded on the Mac, unless overridden.
 		DeveloperDir: envOr("IOS_RIG_DEVELOPER_DIR", iosNewestXcodeExpr("/Applications")),
 		AppiumPort:   envOr("IOS_RIG_APPIUM_PORT", "4723"),
@@ -195,13 +191,6 @@ func (c iosConfig) phoneLocked() bool {
 	return iosPasscodeRequired(out)
 }
 
-var wdaURLRe = regexp.MustCompile(`https?://[0-9A-Za-z.\-]+:\d+`)
-
-func (c iosConfig) publishedWDAURL() string {
-	out, _ := c.onMac("cat ~/.ios-rig-wda-url 2>/dev/null")
-	return wdaURLRe.FindString(out)
-}
-
 func httpOK(url string, timeout time.Duration) bool {
 	client := &http.Client{Timeout: timeout}
 	resp, err := client.Get(url)
@@ -211,32 +200,6 @@ func httpOK(url string, timeout time.Duration) bool {
 	defer resp.Body.Close()
 	io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode == http.StatusOK
-}
-
-// wdaURL returns a WebDriverAgent that actually answers.
-//
-// WDA reports its address once, at launch, and the phone holds a DHCP lease, so
-// a new lease leaves it listening while the published URL points at nobody.
-// Restarting the runner makes it rebind and republish. A locked phone cannot be
-// healed that way, so that case returns immediately rather than burning the
-// retry window on something only a human fixes.
-func (c iosConfig) wdaURL() (string, error) {
-	if u := c.publishedWDAURL(); u != "" && httpOK(u+"/status", 8*time.Second) {
-		return u, nil
-	}
-	if c.phoneLocked() {
-		return "", fmt.Errorf("phone is locked; WebDriverAgent cannot run until someone unlocks it. Set Auto-Lock to Never")
-	}
-	fmt.Fprintln(os.Stderr, "WebDriverAgent is not answering, restarting the runner")
-	c.onMac("launchctl kickstart -k gui/$(id -u)/me.viktorbarzin.wda-run")
-	deadline := time.Now().Add(3 * time.Minute)
-	for time.Now().Before(deadline) {
-		if u := c.publishedWDAURL(); u != "" && httpOK(u+"/status", 8*time.Second) {
-			return u, nil
-		}
-		time.Sleep(5 * time.Second)
-	}
-	return "", fmt.Errorf("WebDriverAgent did not come up; check /tmp/wda-run.log on %s", c.MacHost)
 }
 
 // postJSON and getJSON speak the W3C WebDriver protocol to Appium directly, so
@@ -293,7 +256,7 @@ func jsonErrMessage(out map[string]interface{}, raw []byte) string {
 // The hardware address does not rotate. So when the name stops answering, the
 // rig sweeps the LAN for SSH and asks each candidate for its hardware address,
 // which is the one identity the rotation cannot change. This mirrors how
-// wdaURL already heals the phone's address when its DHCP lease moves.
+// the Wi-Fi service heals the phone's address when its DHCP lease moves.
 
 // iosHardwareAddr pulls the MAC out of `networksetup -getmacaddress`, whose
 // output is "Ethernet Address: 84:2f:57:39:9a:d9 (Device: en0)". Compared

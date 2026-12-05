@@ -53,9 +53,9 @@ SCAN_RANGE = (49152, 65535)
 WDA_PORT = 8100
 # WebDriverAgent signed on the devvm (see resign_wda). isideload appends the
 # team id to the bundle id it signs, so this is Appium's prebuilt runner id
-# plus the free team's id. The Mac's Xcode build stays second in line.
+# plus the free team's id. It is the only WDA on the phone since 2026-12-05:
+# the Mac's Xcode build took a free-team app slot and is gone.
 LINUX_WDA_RUNNER = "com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL"
-MAC_WDA_BUNDLE = "me.viktorbarzin.wda"
 # Free-team profiles last 7 days; renew with this much left so one failed
 # night does not cost the taps.
 RESIGN_MARGIN = timedelta(days=3)
@@ -91,7 +91,7 @@ class Config:
             # manager page), used when the name does not resolve.
             fallback_ip=env("IOS_RIG_PHONE_ADDR", "192.168.8.205"),
             listen=env("IOS_RIG_WIFI_LISTEN", "127.0.0.1:8102"),
-            wda_runners=wda_runners(env("IOS_RIG_WDA_RUNNERS"), env("IOS_RIG_WDA_BUNDLE_ID")),
+            wda_runners=wda_runners(env("IOS_RIG_WDA_RUNNERS")),
             apple_id=env("IOS_RIG_APPLE_ID", "vbarzin@gmail.com"),
             state_dir=Path(env("IOS_RIG_STATE_DIR", str(Path.home() / ".local/state/ios-rig"))),
             scan_cooldown=float(env("IOS_RIG_SCAN_COOLDOWN_SECONDS", "3600")),
@@ -104,12 +104,12 @@ class Config:
 # ---------------------------------------------------------------- pure logic
 
 
-def wda_runners(explicit: str | None, legacy_bundle: str | None) -> list[str]:
+def wda_runners(explicit: str | None) -> list[str]:
     """WDA runner bundle ids to launch, in order of preference: the build the
-    devvm signs itself, then the Mac's Xcode build."""
+    devvm signs itself, unless IOS_RIG_WDA_RUNNERS lists others."""
     if explicit and explicit.strip():
         return [r.strip() for r in explicit.split(",") if r.strip()]
-    return [LINUX_WDA_RUNNER, (legacy_bundle or MAC_WDA_BUNDLE) + ".xctrunner"]
+    return [LINUX_WDA_RUNNER]
 
 
 def runner_for_attempt(runners: list[str], attempts: int) -> str:
@@ -278,8 +278,8 @@ def wda_failure_reason(message: str) -> str:
         )
     if "failed to launch process" in low:
         return (
-            "iOS refused to launch WDA: its 7-day signature may have expired (doctor's last-resign shows "
-            "when it was signed), or the launch raced another session that was ending. The service retries."
+            "iOS refused to launch WDA: its 7-day signature may have expired (doctor's wda-signature shows "
+            "when it expires), or the launch raced another session that was ending. The service retries."
         )
     if "not trusted" in low:
         return "WDA's developer certificate is not trusted: Settings > General > VPN & Device Management > Trust."

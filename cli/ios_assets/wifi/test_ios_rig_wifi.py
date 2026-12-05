@@ -132,16 +132,15 @@ def test_only_connection_errors_mean_try_another_port():
 
 
 @pytest.mark.parametrize(
-    "explicit,legacy,want",
+    "explicit,want",
     [
-        (None, None, ["com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL", "me.viktorbarzin.wda.xctrunner"]),
-        ("a.xctrunner, b.xctrunner", None, ["a.xctrunner", "b.xctrunner"]),
-        (None, "com.example.wda", ["com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL", "com.example.wda.xctrunner"]),
-        ("  ", None, ["com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL", "me.viktorbarzin.wda.xctrunner"]),
+        (None, ["com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL"]),
+        ("a.xctrunner, b.xctrunner", ["a.xctrunner", "b.xctrunner"]),
+        ("  ", ["com.facebook.WebDriverAgentRunner.xctrunner.26NB4W97WL"]),
     ],
 )
-def test_wda_runners_prefers_the_linux_signed_build(explicit, legacy, want):
-    assert wda_runners(explicit, legacy) == want
+def test_wda_runners_is_the_devvm_signed_build_unless_overridden(explicit, want):
+    assert wda_runners(explicit) == want
 
 
 @pytest.mark.parametrize("attempts,want", [(0, "a"), (1, "a"), (2, "b"), (3, "a"), (4, "b")])
