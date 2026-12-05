@@ -59,12 +59,11 @@ for home in /home/*; do
   u=$(basename "$home")
   id "$u" >/dev/null 2>&1 || continue
   [ -d "$home/.cache/uv" ] || continue
-  sz_before=$(du -sx "$home/.cache/uv" 2>/dev/null | awk '{printf "%.1f", $1/1048576}')
+  freed_before=$(avail_kb)
   find "$home/.cache/uv" -type f -atime +"$UV_MAX_AGE_DAYS" -delete 2>/dev/null
   find "$home/.cache/uv" -type d -empty -delete 2>/dev/null
   su -s /bin/bash -c 'command -v uv >/dev/null 2>&1 && uv cache prune' "$u" >/dev/null 2>&1
-  sz_after=$(du -sx "$home/.cache/uv" 2>/dev/null | awk '{printf "%.1f", $1/1048576}')
-  echo "    ${u}: ${sz_before:-0} GB -> ${sz_after:-0} GB"
+  echo "    ${u}: freed $(gib $(( $(avail_kb) - freed_before ))) GiB"
 done
 
 # ------------------------------------------------- per-user tool caches ----
@@ -212,27 +211,13 @@ for home in /home/*; do
 done
 
 # ------------------------------------------------- t3 state backups --------
-# t3-backup-state already keeps only KEEP=3 generations per user, so this is
-# not a retention problem. It is a size one: each state.sqlite is ~2.4 GB, so
-# six of them is 14.2 GB for one user.
-#
-# They compress 6.6x (measured on a 10 MB sample), so gzipping is worth more
-# than halving the rollback window would be. The NEWEST generation is left
-# uncompressed on purpose, so the copy most likely to be restored needs no
-# extra step under pressure.
+# t3-backup-state writes each daily snapshot gzipped in the same run since
+# 2026-12-05, so nothing here compresses them any more (this job used to read
+# each 5-6 GB copy back from disk to gzip it). Pre-bump copies from
+# t3-safe-restart.sh stay uncompressed until retention removes them.
+# SQLite rollback journals left behind by an interrupted copy are litter.
 step "t3 state backups"
-if [ -d /var/backups/t3-state ]; then
-  for d in /var/backups/t3-state/*/; do
-    [ -d "$d" ] || continue
-    find "$d" -maxdepth 1 -name '*.sqlite' -printf '%T@ %p\n' 2>/dev/null \
-      | sort -rn | tail -n +2 | cut -d' ' -f2- \
-      | while read -r f; do gzip -6 "$f" 2>/dev/null || true; done
-  done
-  # SQLite rollback journals left behind by an interrupted copy; the live DB
-  # is never touched here, so a stray zero-length journal is just litter.
-  find /var/backups/t3-state -name '*-journal' -size -1k -delete 2>/dev/null
-  echo "    $(du -sh /var/backups/t3-state 2>/dev/null | cut -f1) after compression"
-fi
+find /var/backups/t3-state -name '*-journal' -size -1k -delete 2>/dev/null
 
 after=$(avail_kb)
 echo "  after:  $(df -h / | awk 'NR==2 {print $3" used, "$4" free, "$5}')"

@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily devvm disk cleanup (docker, uv cache, t3 state backups)
+Description=Weekly devvm disk cleanup (docker, uv and tool caches)
 Documentation=https://pages.viktorbarzin.me/2026-09-15-remaining-read-iops.html
 
 [Service]

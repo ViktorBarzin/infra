@@ -2,8 +2,9 @@
 # Tests for scripts/t3-backup-state.sh. The home base, backup directory and
 # user map are temp dirs, the user is whoever runs the test (so the ownership
 # calls work without root), runuser is a stub that runs the command, and
-# python3 is a wrapper that logs the copy target (its last argument) before
-# running the real python3 (or failing, when SQLITE_FAIL=1).
+# python3 is a wrapper that logs the copy targets (its last two arguments:
+# the uncompressed copy and the gzip) before running the real python3 (or
+# failing, when SQLITE_FAIL=1).
 #
 # The regression this guards: on 2026-11-12 devvm-cleanup gzipped a copy that
 # was still being written, because it compresses every *.sqlite in the backup
@@ -40,11 +41,11 @@ exec "$@"
 STUB
 cat >"$WORK/bin/python3" <<STUB
 #!/bin/bash
-# Log the backup target (the last argument).
-t=\${@: -1}
-echo "\$t" >>"$TARGETS"
+# Log the backup targets (the last two arguments).
+c=\${@: -2:1}; t=\${@: -1}
+echo "\$c" >>"$TARGETS"; echo "\$t" >>"$TARGETS"
 if [ "\${SQLITE_FAIL:-0}" = 1 ]; then
-  echo partial >"\$t"
+  echo partial >"\$c"; echo partial >"\$t"
   exit 1
 fi
 exec "$REAL_PY" "\$@"
@@ -56,33 +57,41 @@ run() {
     T3_USER_MAP=$WORK/map bash "$HERE/t3-backup-state.sh" >"$WORK/out" 2>&1
 }
 
-# 1. A successful run leaves one complete daily snapshot and no temp file.
+# unpack <snapshot.gz> -> path of a decompressed copy in $WORK
+unpack() { gzip -dc "$1" >"$WORK/unpacked.sqlite" && echo "$WORK/unpacked.sqlite"; }
+
+# 1. A successful run leaves one complete, gzipped daily snapshot and no temp
+# file. It is written compressed in the same run, so nothing has to read the
+# copy again later to compress it (devvm-cleanup did, until 2026-12-05).
 : >"$TARGETS"
 if run; then ok "run exits 0"; else bad "run exits 0: $(cat "$WORK/out")"; fi
-mapfile -t snaps < <(find "$DEST/$ME" -maxdepth 1 -name 'state-*.sqlite')
-if [ "${#snaps[@]}" = 1 ] && [[ $(basename "${snaps[0]}") =~ ^state-[0-9]{8}-[0-9]{6}\.sqlite$ ]]; then
-  ok "one daily snapshot with the restore name"
+mapfile -t snaps < <(find "$DEST/$ME" -maxdepth 1 -name 'state-*')
+if [ "${#snaps[@]}" = 1 ] && [[ $(basename "${snaps[0]}") =~ ^state-[0-9]{8}-[0-9]{6}\.sqlite\.gz$ ]]; then
+  ok "one gzipped daily snapshot with the restore name"
 else
-  bad "one daily snapshot with the restore name: ${snaps[*]:-none}"
+  bad "one gzipped daily snapshot with the restore name: ${snaps[*]:-none}"
 fi
-if [ "${#snaps[@]}" = 1 ] && [ "$("$REAL_SQLITE" "${snaps[0]}" 'PRAGMA integrity_check; SELECT count(*) FROM t;' | tr '\n' ' ')" = "ok 3 " ]; then
+if [ "${#snaps[@]}" = 1 ] && gzip -t "${snaps[0]}" 2>/dev/null; then ok "snapshot passes gzip -t"; else bad "snapshot passes gzip -t"; fi
+if [ "${#snaps[@]}" = 1 ] && u=$(unpack "${snaps[0]}") \
+  && [ "$("$REAL_SQLITE" "$u" 'PRAGMA integrity_check; SELECT count(*) FROM t;' | tr '\n' ' ')" = "ok 3 " ]; then
   ok "snapshot passes integrity_check and has the rows"
 else
   bad "snapshot passes integrity_check and has the rows"
 fi
-left=$(find "$DEST/$ME" -maxdepth 1 -type f ! -name 'state-*.sqlite' | wc -l)
+left=$(find "$DEST/$ME" -maxdepth 1 -type f ! -name 'state-*.sqlite.gz' | wc -l)
 if [ "$left" = 0 ]; then ok "no temp file left after success"; else bad "no temp file left after success: $(ls -A "$DEST/$ME")"; fi
 
-# 2. The copy in progress has a name no other tool matches.
-tgt=$(head -1 "$TARGETS")
-b=$(basename "$tgt")
-case "$b" in
-  *.sqlite) bad "in-progress copy is not *.sqlite (devvm-cleanup gzips those): $b" ;;
-  state-*) bad "in-progress copy is not state-* (retention, restore and the seed glob match those): $b" ;;
-  *) ok "in-progress copy has a name nothing else matches ($b)" ;;
-esac
-[ "$(dirname "$tgt")" = "$DEST/$ME" ] && ok "in-progress copy is on the same filesystem (rename is atomic)" \
-  || bad "in-progress copy is on the same filesystem: $tgt"
+# 2. The copies in progress have names no other tool matches.
+while read -r tgt; do
+  b=$(basename "$tgt")
+  case "$b" in
+    *.sqlite|*.sqlite.gz) bad "in-progress file is not *.sqlite[.gz] (the updater seed glob and t3-state-pull match those): $b" ;;
+    state-*) bad "in-progress file is not state-* (retention, restore and the seed glob match those): $b" ;;
+    *) ok "in-progress file has a name nothing else matches ($b)" ;;
+  esac
+  [ "$(dirname "$tgt")" = "$DEST/$ME" ] && ok "in-progress file is on the same filesystem (rename is atomic)" \
+    || bad "in-progress file is on the same filesystem: $tgt"
+done <"$TARGETS"
 
 # 3. A failed copy exits 1 and leaves nothing behind.
 rm -rf "$DEST"; : >"$TARGETS"
@@ -104,10 +113,22 @@ left=$(find "$DEST/$ME" -maxdepth 1 -type f 2>/dev/null | wc -l)
 rm -rf "$DEST"
 "$REAL_SQLITE" "$HOMES/$ME/.t3/userdata/statev2.sqlite" "PRAGMA journal_mode=WAL;" >/dev/null
 run
-snap=$(find "$DEST/$ME" -maxdepth 1 -name 'state-*.sqlite' | head -1)
-jm=$("$REAL_SQLITE" "$snap" 'PRAGMA journal_mode;' 2>/dev/null)
+snap=$(find "$DEST/$ME" -maxdepth 1 -name 'state-*.sqlite.gz' | head -1)
+jm=$([ -n "$snap" ] && "$REAL_SQLITE" "$(unpack "$snap")" 'PRAGMA journal_mode;' 2>/dev/null)
 [ "$jm" = delete ] && ok "snapshot of a WAL db is not WAL ($jm)" || bad "snapshot of a WAL db is not WAL: ${jm:-none}"
-[ ! -e "$snap-wal" ] && ok "snapshot has no -wal sidecar" || bad "snapshot has no -wal sidecar"
+left=$(find "$DEST/$ME" -maxdepth 1 -type f ! -name 'state-*.sqlite.gz' | wc -l)
+[ "$left" = 0 ] && ok "snapshot has no sidecar or uncompressed copy" || bad "snapshot has no sidecar: $(ls -A "$DEST/$ME")"
+
+# 6. Retention keeps the newest KEEP across .sqlite and .sqlite.gz names.
+rm -rf "$DEST"; mkdir -p "$DEST/$ME"
+for d in 1 2 3 4; do
+  f="$DEST/$ME/state-2026110$d-033000.sqlite.gz"; echo old | gzip >"$f"; touch -d "$((5 - d)) days ago" "$f"
+done
+touch -d "6 days ago" "$DEST/$ME/state-20261031-033000.sqlite"
+run
+n=$(find "$DEST/$ME" -maxdepth 1 -name 'state-*' | wc -l)
+[ "$n" = 3 ] && ok "retention keeps 3 snapshots" || bad "retention keeps 3 snapshots: $(ls -A "$DEST/$ME")"
+[ -e "$DEST/$ME/state-20261104-033000.sqlite.gz" ] && ok "retention keeps the newest old ones" || bad "retention order: $(ls -A "$DEST/$ME")"
 
 echo
 if [ "$fails" = 0 ]; then echo "all passed"; else echo "$fails failed"; exit 1; fi

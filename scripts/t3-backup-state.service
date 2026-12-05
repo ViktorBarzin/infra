@@ -4,3 +4,11 @@ Description=Consistent backup of per-user t3 ~/.t3 state.sqlite (history + auth)
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/t3-backup-state
+# Reading wizard's 6.5 GB statev2.sqlite ran at about 210 reads/s for 40 min
+# every night, on a disk the devvm shares with etcd's spindle. The read cap
+# is on the device under / (dm-0), which holds both the live database and
+# /var/backups. The copy is slower and nobody waits for it; the script's own
+# timeout (3 h) allows for that.
+IOReadIOPSMax=/ 100
+IOSchedulingClass=idle
+Nice=10

@@ -452,18 +452,18 @@ own disk. Three pieces carry it:
 
 | Piece | Where | What it does |
 |---|---|---|
-| `t3-backup-state` | devvm, own timer, ~03:30 UTC + up to 20 min jitter | Online-backup-API copy per user (python3 `sqlite3` `backup(pages=-1)`: one read snapshot, page copy, no temp files; `VACUUM INTO` until 2026-12-01, when a 6.5 GB DB outgrew it, infra#234) → `/var/backups/t3-state/<user>/state-<YYYYMMDD-HHMMSS>.sqlite`, keep 3 (6 until 2026-12-05). Skipped with a `backup SKIPPED` line (exit 1) when free space is below the source size plus 2 GiB (`T3_BACKUP_HEADROOM_MB`), so the copy cannot fill the root fs. `devvm-cleanup` (04:00 UTC) gzips all but the newest. Each copy, and each pre-bump copy from `t3-safe-restart.sh`, is written as a hidden `.state-<ts>.partial` and renamed when complete. Since 2026-11-14: on 2026-11-12 a pre-bump copy ran beside the daily one, `devvm-cleanup` gzipped the unfinished daily, and the run failed and left a truncated `state-20261112-034332.sqlite.gz` (header page count 0) |
+| `t3-backup-state` | devvm, own timer, ~03:30 UTC + up to 20 min jitter | Online-backup-API copy per user (python3 `sqlite3` `backup(pages=-1)`: one read snapshot, page copy, no temp files; `VACUUM INTO` until 2026-12-01, when a 6.5 GB DB outgrew it, infra#234) → `/var/backups/t3-state/<user>/state-<YYYYMMDD-HHMMSS>.sqlite.gz`, keep 3 (6 until 2026-12-05). The copy is gzipped in the same run and the uncompressed file deleted, so the database is read from disk once a night (until 2026-12-05 `devvm-cleanup` gzipped the previous copy, a second full read). The unit caps reads at 100 IOPS on `/` (`IOReadIOPSMax`), runs at idle IO priority, and the script timeout is 3 h. Skipped with a `backup SKIPPED` line (exit 1) when free space is below the source size plus 2 GiB (`T3_BACKUP_HEADROOM_MB`), so the copy cannot fill the root fs. Pre-bump copies from `t3-safe-restart.sh` stay uncompressed `.sqlite` until retention removes them. Each copy, and each pre-bump copy from `t3-safe-restart.sh`, is written as a hidden `.state-<ts>.partial` and renamed when complete. Since 2026-11-14: on 2026-11-12 a pre-bump copy ran beside the daily one, `devvm-cleanup` gzipped the unfinished daily, and the run failed and left a truncated `state-20261112-034332.sqlite.gz` (header page count 0) |
 | `t3-state-pull` | PVE host, nightly chain step 7 | pulls the newest 3 daily snapshots per user to `/mnt/backup/t3-state/<user>/`, always stored as `.sqlite.gz` |
 | `t3-restore-state` | devvm, `/usr/local/bin` | puts the newest snapshot back as the user's live database |
 | `devvm-bootstrap` step 4c | a Terraform-built devvm's first boot | copies `/mnt/backup/t3-state` from the host back into `/var/backups/t3-state` before provisioning |
 
 **What the pull takes.** Only daily `state-<ts>.sqlite[.gz]` files. Pre-bump copies
 (`state-prebump-*`) are taken minutes after the daily one and serve version rollback on
-the box itself; journals and `-wal`/`-shm` files are skipped. When the devvm still has a
-snapshot uncompressed (its newest) the host gzips it, so the first copy of wizard's ~1.7 GB
-database is ~400 MB on sda; once the devvm's own `.gz` exists, nothing is fetched again.
+the box itself; journals and `-wal`/`-shm` files are skipped. The devvm writes its daily
+snapshots as `.gz` since 2026-12-05; an uncompressed `.sqlite` (an older box, or a hand
+copy) is gzipped by the host before it is kept. A snapshot already on sda is not fetched again.
 A file modified in the last 30 minutes is left for the next night, because the chain can
-reach this step while `t3-backup-state` or `devvm-cleanup` is still writing. Every file is
+reach this step while `t3-backup-state` is still writing. Every file is
 checked (SQLite header, or `gzip -t`) before it is kept. New files go into
 `/mnt/backup/.changed-files`, so the same night's offsite incremental carries them; the
 monthly full pass reaps pruned ones on the Synology. `nfs-mirror` excludes `/t3-state/`.
