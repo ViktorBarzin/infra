@@ -165,9 +165,11 @@ needs re-issuing if wanted. Nothing needs reinstalling or re-granting.
 
 ### The USB host: `mbp-london.viktorbarzin.lan`
 
-The Mac is pinned to `192.168.8.168` by a static lease on the London Flint, and
-`mbp-london.viktorbarzin.lan` is declared for it in
-`stacks/technitium/.../static_records.tf`.
+The name follows whatever address the Mac currently leases: the Mac's Wi-Fi
+MAC carries the name `mbp-london` on the wifi app's manager page
+(`wifi.viktorbarzin.me/admin`), the role agent writes it to the Flint, and
+phpipam-import publishes it in `viktorbarzin.lan` within 30 minutes
+(`docs/architecture/london-site.md`, "Device names"). No address is pinned.
 
 > This name was invisible LAN-wide when it was first added, and the cause is worth
 > knowing: the edge firewall does not forward `.lan`; it holds its own AXFR copy
@@ -182,17 +184,12 @@ The Mac is pinned to `192.168.8.168` by a static lease on the London Flint, and
 > compare `dig +short @10.0.20.201 viktorbarzin.lan SOA` with what the firewall
 > (`10.0.20.1`) returns: a lower serial upstream is the signature.
 
-The reservation lists **two** MACs — the hardware Wi-Fi address
-`84:2f:57:39:9a:d9` and the macOS *private* Wi-Fi address currently in use. That
-is deliberate: private Wi-Fi addresses rotate, and the previous reservation had
-already gone stale that way, leaving the Mac on a DHCP-pool address under an old
-entry pointing somewhere else. Covering both means the pin holds whichever the
-Mac presents.
-
-If the private address rotates again the pin will still be lost. The durable fix
-is to turn **Private Wi-Fi Address off** for this SSID on the Mac (System
-Settings → Wi-Fi → the network → Private Wi-Fi Address), after which it always
-presents the hardware MAC.
+The name is keyed by the MAC the Mac presents, and macOS uses a private
+Wi-Fi address per network. If the Mac joins another SSID or the address
+rotates, the name stays on the old MAC and must move to the new one on the
+manager page. Set **Private Wi-Fi Address** to Fixed for the network on the
+Mac (System Settings, Wi-Fi, the network, Private Wi-Fi Address) so it does
+not rotate.
 
 ## Human prerequisites (do these first, on the Portal)
 
@@ -221,7 +218,7 @@ Idempotent — safe to re-run. Useful env overrides:
 
 | var | default | purpose |
 |---|---|---|
-| `MAC` | `viktorbarzin@192.168.8.168` | USB host on the Portal's LAN (pinned by a Flint reservation; the name `mbp-london.viktorbarzin.lan` is the intended value — see below) |
+| `MAC` | `viktorbarzin@mbp-london.viktorbarzin.lan` | USB host on the Portal's LAN (see below) |
 | `RADB` | `/Users/viktorbarzin/Library/Android/sdk/platform-tools/adb` | adb path on the Mac |
 | `FRAME_REPO` | `$HOME/code/portal-immich-frame` | frame source for the build |
 | `FRAME_URL` | *(build default = London)* | override to point the frame elsewhere |
