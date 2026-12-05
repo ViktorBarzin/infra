@@ -119,6 +119,21 @@ only logs, with prefix `london-roles-would-block`. To let a role reach one more 
 add a rule to `firewall()` in `scripts/london-flint/london-roles.sh` and run
 `provision.sh`.
 
+**Open connections.** The roles decide which connections a London device may
+open. The chain's first rule lets every TCP packet other than a SYN through,
+so a connection that is already open survives a firewall reload. GL reloads
+the firewall on every WAN lease renewal, which loses conntrack state, and the
+next packet of an open connection then arrives as NEW. Before 2026-12-05
+(infra#231) the chain rejected those packets: Sofia-initiated sessions to
+devices with no role were cut several times a day, e.g. the devvm's session to
+the iOS rig phone. A device whose role changes is the exception. The agent
+deletes its connections to Sofia and puts its MAC in the ipset `lr_changed`
+for an hour, which the first rule skips, so those connections meet the role
+rules again and stay closed. UDP is not covered. Tested 2026-12-05 from the
+devvm to the projector (role media) by deleting the conntrack entry and
+letting the projector send first: delivered with the rule, 7 rejects and
+nothing delivered without it.
+
 **iot is only a label.** The closed MediaTek driver drops client-to-client
 frames inside the radio when isolation is on (`iwpriv ra0 set NoForwarding=1`),
 and they never reach `br-lan`, although the bridge port has hairpin mode on

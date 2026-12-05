@@ -105,11 +105,15 @@ apply_list() {
 }
 
 # A device whose role changed or went away keeps no open connection to Sofia
-# that its new role would not allow.
+# that its new role would not allow. Its connections are deleted, and for an
+# hour it is in lr_changed, so their next packets meet the role rules again
+# instead of the open-connection rule at the top of london_roles.
 drop_changed() { # old new
 	[ -f "$1" ] || return 0
+	ipset create lr_changed hash:mac timeout 3600 -exist
 	awk 'NR > 1 { print $1 }' "$1" | while read -r mac; do
 		[ "$(role_of "$1" "$mac")" = "$(role_of "$2" "$mac")" ] && continue
+		ipset add lr_changed "$mac" -exist
 		ip=$(ip_of "$mac")
 		[ -n "$ip" ] || continue
 		conntrack -D -s "$ip" -d 10.0.0.0/8 >/dev/null 2>&1
@@ -237,8 +241,15 @@ poll_once() {
 # in src/lib/roles.ts of Forgejo viktor/wifi); change both together.
 firewall() {
 	for role in $ROLES; do ipset create "$(set_name "$role")" hash:mac -exist; done
+	ipset create lr_changed hash:mac timeout 3600 -exist
 	iptables -N london_roles 2>/dev/null
 	iptables -F london_roles
+	# Connections already open. A firewall reload (GL does one on every WAN
+	# lease renewal) loses conntrack state, and the next packet of an open
+	# connection then arrives as NEW, e.g. a Sofia-initiated session to a
+	# device with no role (infra#231). Only a SYN opens a TCP connection, so
+	# every other TCP packet passes, except from a device whose role changed.
+	iptables -A london_roles -p tcp ! --syn -m set ! --match-set lr_changed src -j RETURN
 	iptables -A london_roles -m set --match-set lr_admin src -j RETURN
 	iptables -A london_roles -m set --match-set lr_storage src -d 192.168.1.13 -p tcp --dport 445 -j RETURN
 	iptables -A london_roles -m set --match-set lr_infra_ha src -d 192.168.1.127 -p tcp --dport 2049 -j RETURN

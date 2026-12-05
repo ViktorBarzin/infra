@@ -208,6 +208,14 @@ def test_a_device_that_loses_its_role_loses_its_sofia_connections(env: Env) -> N
     assert not any("192.168.8.118" in d for d in deletes)
 
 
+def test_a_device_whose_role_changed_is_marked_for_an_hour(env: Env) -> None:
+    env.list_file.write_text("version 3\naa:aa:aa:aa:aa:01 admin\naa:aa:aa:aa:aa:02 iot\n")
+    reply(env, "version 4\nleases ok\naa:aa:aa:aa:aa:02 iot\n")
+    env.run("once")
+    adds = [c for c in env.calls("ipset") if c.startswith("add lr_changed")]
+    assert adds == ["add lr_changed aa:aa:aa:aa:aa:01 -exist"]
+
+
 def test_an_error_reply_changes_nothing_and_fails(env: Env) -> None:
     env.list_file.write_text("version 3\naa:aa:aa:aa:aa:01 admin\n")
     reply(env, "nope", code=401)
@@ -263,6 +271,15 @@ def test_enforce_mode_rejects_after_logging(env: Env) -> None:
     r = rules(env)
     assert any("LOG --log-prefix london-roles-blocked:" in x for x in r)
     assert r[-1] == "-A london_roles -j REJECT --reject-with icmp-admin-prohibited"
+
+
+def test_open_connections_survive_a_firewall_reload(env: Env) -> None:
+    # A reload loses conntrack state, so the next packet of a connection that
+    # was already open arrives as NEW. Only a SYN opens a connection, so the
+    # rest pass, except from a device whose role just changed.
+    env.run("firewall")
+    assert "create lr_changed hash:mac timeout 3600 -exist" in env.calls("ipset")
+    assert rules(env)[0] == "-A london_roles -p tcp ! --syn -m set ! --match-set lr_changed src -j RETURN"
 
 
 def test_firewall_hooks_lan_and_guest_traffic_to_the_tunnel(env: Env) -> None:
