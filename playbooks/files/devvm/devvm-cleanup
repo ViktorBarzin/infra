@@ -80,6 +80,7 @@ done
 NPM_MAX_AGE_DAYS="${NPM_MAX_AGE_DAYS:-30}"
 GO_MODCACHE_MAX_GB="${GO_MODCACHE_MAX_GB:-5}"
 VSCODE_KEEP="${VSCODE_KEEP:-2}"
+CACHE_MAX_AGE_DAYS="${CACHE_MAX_AGE_DAYS:-30}"   # bun, poetry
 
 # Paths any running process has open, as cwd, executable, mapped file or
 # argument. A cache entry listed here is never removed.
@@ -145,6 +146,27 @@ for home in /home/*; do
     done
   fi
 
+  # Bun: ~/.bun/install/cache keeps one directory per package version and
+  # bun never trims it (wizard's was 5.6 GB on 2026-12-05). On Linux bun
+  # hardlinks from the cache into node_modules, so a removed entry costs only
+  # a re-download. Whole entries only, because bun takes a present entry to be
+  # complete. Linking an entry reads its directory, which refreshes its atime.
+  bc="$home/.bun/install/cache"
+  if [ -d "$bc" ]; then
+    find "$bc" -mindepth 1 -maxdepth 1 -atime +"$CACHE_MAX_AGE_DAYS" 2>/dev/null \
+      | while read -r d; do is_in_use "$d" || rm -rf "${d:?}"; done
+  fi
+
+  # Poetry: downloaded wheels (artifacts/) and the HTTP index cache (cache/).
+  # Poetry trims neither (emo's was 6 GB on 2026-12-05). Each file is a
+  # standalone download, so per-file removal is safe. The virtualenvs/
+  # directory next to them holds real environments and is not touched.
+  for pc in "$home/.cache/pypoetry/artifacts" "$home/.cache/pypoetry/cache"; do
+    [ -d "$pc" ] || continue
+    find "$pc" -type f -atime +"$CACHE_MAX_AGE_DAYS" -delete 2>/dev/null
+    find "$pc" -mindepth 1 -type d -empty -delete 2>/dev/null
+  done
+
   echo "    ${u}: freed $(gib $(( $(avail_kb) - freed_before ))) GiB"
 done
 
@@ -167,8 +189,30 @@ if command -v docker >/dev/null 2>&1; then
   done
 fi
 
+# Rootless Docker: a user who runs their own daemon keeps images and build
+# cache under ~/.local/share/docker, out of reach of the system prune above
+# (emo's held 5.5 GB of images, none in use, on 2026-12-05). Same prunes, with
+# a 30-day window instead of 24 h, since these are personal and nothing else
+# ages them. Volumes are left alone because they hold data. A user whose
+# daemon is not running is skipped.
+ROOTLESS_KEEP_AGE="${ROOTLESS_KEEP_AGE:-720h}"
+step "rootless docker"
+for home in /home/*; do
+  u=$(basename "$home")
+  uid=$(id -u "$u" 2>/dev/null) || continue
+  sock="/run/user/$uid/docker.sock"
+  [ -S "$sock" ] || continue
+  user_docker() {
+    runuser -u "$u" -- env XDG_RUNTIME_DIR="/run/user/$uid" DOCKER_HOST="unix://$sock" \
+      docker "$@" 2>&1 | sed "s/^/    ${u}: /"
+  }
+  user_docker container prune -f --filter "until=${ROOTLESS_KEEP_AGE}"
+  user_docker image prune -a -f --filter "until=${ROOTLESS_KEEP_AGE}"
+  user_docker builder prune -f --filter "unused-for=${ROOTLESS_KEEP_AGE}"
+done
+
 # ------------------------------------------------- t3 state backups --------
-# t3-backup-state already keeps only KEEP=6 generations per user, so this is
+# t3-backup-state already keeps only KEEP=3 generations per user, so this is
 # not a retention problem. It is a size one: each state.sqlite is ~2.4 GB, so
 # six of them is 14.2 GB for one user.
 #
