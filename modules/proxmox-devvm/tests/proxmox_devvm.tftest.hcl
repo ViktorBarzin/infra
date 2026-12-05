@@ -25,7 +25,7 @@ run "drill_has_the_live_shape" {
     error_message = "memory differs from the live devvm"
   }
   assert {
-    condition     = proxmox_virtual_environment_vm.devvm.disk[0].size == 228 && proxmox_virtual_environment_vm.devvm.disk[0].speed[0].write == 60
+    condition     = proxmox_virtual_environment_vm.devvm.disk[0].size == 328 && proxmox_virtual_environment_vm.devvm.disk[0].speed[0].write == 60
     error_message = "disk differs from the live devvm"
   }
   assert {

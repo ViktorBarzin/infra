@@ -79,7 +79,7 @@ variable "memory_mb" {
 
 variable "disk_gb" {
   type    = number
-  default = 228
+  default = 328
 }
 
 variable "disk_mbps" {

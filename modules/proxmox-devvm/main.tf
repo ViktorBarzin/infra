@@ -3,7 +3,8 @@
 # docs/runbooks/devvm-drill.md.
 #
 # The defaults are the live devvm's shape (VMID 102, read from `qm config 102`
-# on 2026-11-11): 32 host cores, 32 GiB with no balloon, a 228 GiB scsi0 on
+# on 2026-11-11; disk grown live to 328 GiB on 2026-12-05): 32 host cores, 32 GiB
+# with no balloon, a 328 GiB scsi0 on
 # local-lvm with discard, iothread, aio=threads and the same 60/60 MB/s and
 # 400 read-IOPS caps scripts/apply-mbps-caps.sh holds it to, one virtio NIC on
 # vmbr1 VLAN 10, serial console, guest agent. Name, VMID and address have no

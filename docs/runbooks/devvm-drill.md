@@ -9,7 +9,7 @@ back, delete it. This runbook is how.
 
 | Piece | Where | What it does |
 |---|---|---|
-| VM definition | `modules/proxmox-devvm` | One VM with the live devvm's shape (32 cores, 32 GiB, 228 GiB scsi0 capped 60/60 MB/s, vmbr1 VLAN 10, guest agent), a static address and the admin's keys on the cloud-init drive. Refuses the live name, VMID 102, 10.0.10.10 and its MAC unless `allow_live_identity = true`. |
+| VM definition | `modules/proxmox-devvm` | One VM with the live devvm's shape (32 cores, 32 GiB, 328 GiB scsi0 capped 60/60 MB/s, vmbr1 VLAN 10, guest agent), a static address and the admin's keys on the cloud-init drive. Refuses the live name, VMID 102, 10.0.10.10 and its MAC unless `allow_live_identity = true`. |
 | Stack | `stacks/devvm` | `local.drills` lists the drill VMs. Empty means the stack holds only the pinned Ubuntu image (~600 MB in `local`), kept because deleting it would need a wider grant. Standalone terragrunt (bpg/proxmox as `proxmoxbpg`, like `stacks/opnsense`). |
 | Token | Vault `secret/devvm` `pve_api_token` | `terraform-devvm@pve!tf`, role `TFDevvm` on `/pool/devvm`, the VMID slots `/vms/9100`-`/vms/9109`, and storage, network and node paths. PVE checks `/vms/<id>` during create, before the VM joins the pool, so a drill needs a slot. VM 102 is neither, so the token gets 403 on it. Declared by `playbooks/pve-host.yml --tags devvm-tf`. |
 | Slot grants | `pve-devvm-tf-acl.timer` on the host | Every VM destroy deletes the ACLs on its `/vms/<id>`, purge or not, so each teardown takes its slot grant with it. `scripts/pve-devvm-tf-acl` puts the grants back every minute, for the VMIDs in `pve_devvm_tf_vmids` (`pve-host.yml`), and never for a VMID that holds a guest outside pool `devvm`. |
@@ -53,7 +53,7 @@ new Vault path, add it to the policy, or a fresh build fails at that task.
    }
    ```
    Left out, `cores`, `memory_mb` and `disk_gb` are 4, 8192 and 80 in a
-   drill entry, not the live box's 32, 32768 and 228.
+   drill entry, not the live box's 32, 32768 and 328.
    `infra_ref = "<branch>"` builds from a branch instead of master.
 2. Land it. CI applies the stack: it downloads the pinned Ubuntu image, creates
    the VM in pool `devvm`, waits for the guest agent and hands over the token.
@@ -238,7 +238,7 @@ old disk until the new box passes "What to check":
    ```sh
    qm create 9190 --name devvm-old --memory 512 --description "VM 102's disk, kept until the replacement passes its checks"
    qm disk move 102 scsi0 --target-vmid 9190 --target-disk scsi0
-   qm config 9190 | grep scsi0    # vm-9190-disk-0, 228G
+   qm config 9190 | grep scsi0    # vm-9190-disk-0, 328G
    qm destroy 102
    ```
    If the new box fails, `qm disk move 9190 scsi0 --target-vmid <a new 102>`
@@ -256,7 +256,7 @@ Then add an instance with the live identity
 (`name = "devvm"`, `vm_id = 102`, `ipv4_cidr = "10.0.10.10/24"`,
 `mac_address = "00:0c:29:c0:89:ec"` so the DHCP reservation and every
 neighbour cache still match, `allow_live_identity = true`) and the full size
-(`cores = 32, memory_mb = 32768, disk_gb = 228`; a drill entry defaults to
+(`cores = 32, memory_mb = 32768, disk_gb = 328`; a drill entry defaults to
 4, 8192 and 80). With `allow_live_identity` the VM carries PVE's protection
 flag, so an apply that drops the entry or forces a replacement fails instead
 of destroying the box. To take it down on purpose, root runs `qm set 102
