@@ -219,6 +219,7 @@ func capabilities() []capability {
 				"start work", "clean up", "feature"},
 			Detail: []string{
 				"work start reads the real remote; git-crypt files decrypt in the worktree when the clone is unlocked.",
+				"work start links the gitignored local files the repo lists in .worktree-links (infra: the kubeconfig `config`), so `homelab tf plan` works in the worktree.",
 				"work land merges master in, verifies, pushes HEAD:master and watches CI.",
 				"Verification comes from .land-verify, or is auto-detected (go.mod, Cargo.toml,",
 				"        pytest, a Makefile test target, a package.json test script); otherwise pass --verify-cmd.",

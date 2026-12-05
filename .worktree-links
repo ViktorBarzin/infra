@@ -1,0 +1,4 @@
+# Gitignored local files that `homelab work start` links into each new
+# worktree from the main checkout (cli/cmd_work.go, linkLocalFiles).
+# config: the kubeconfig every stack's kubernetes provider reads as ../../config.
+config

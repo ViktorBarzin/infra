@@ -93,6 +93,9 @@ func workStart(args []string) error {
 		return fmt.Errorf("worktree add failed: %w", err)
 	}
 	wtPath := filepath.Join(repoRoot, wtRel)
+	for _, name := range linkLocalFiles(repoRoot, wtPath) {
+		fmt.Printf("homelab: linked %s from the main checkout\n", name)
+	}
 	fmt.Printf("homelab: created worktree %s (branch %s off %s/master)\n", wtPath, branch, remote)
 	fmt.Printf("homelab: enter it with the native tool: EnterWorktree(path=%q)\n", wtPath)
 	return nil
@@ -434,6 +437,51 @@ func workClean(args []string) error {
 	}
 	fmt.Printf("homelab: removed worktree %s and branch %s\n", wtRel, branch)
 	return nil
+}
+
+// worktreeLinksFile lists, one path per line, the gitignored local files a
+// worktree needs from the main checkout, such as the infra repo's kubeconfig
+// `config`. Blank lines and lines starting with # are skipped.
+const worktreeLinksFile = ".worktree-links"
+
+// linkLocalFiles symlinks into the new worktree each path that the worktree's
+// .worktree-links names and the main checkout has, and returns the linked
+// paths. A path that is absolute, leaves the repository, or already exists in
+// the worktree is skipped.
+func linkLocalFiles(repoRoot, wtPath string) []string {
+	list, err := os.ReadFile(filepath.Join(wtPath, worktreeLinksFile))
+	if err != nil {
+		return nil
+	}
+	var linked []string
+	for _, line := range strings.Split(string(list), "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" || strings.HasPrefix(name, "#") {
+			continue
+		}
+		clean := filepath.Clean(name)
+		if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+			fmt.Fprintf(os.Stderr, "homelab: %s: skipping %q, not a path inside the repository\n", worktreeLinksFile, name)
+			continue
+		}
+		src := filepath.Join(repoRoot, clean)
+		dst := filepath.Join(wtPath, clean)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			continue
+		}
+		if err := os.Symlink(src, dst); err != nil {
+			fmt.Fprintf(os.Stderr, "homelab: could not link %s: %v\n", clean, err)
+			continue
+		}
+		linked = append(linked, clean)
+	}
+	return linked
 }
 
 // ensureWorktreesIgnored makes sure git ignores .worktrees/ before a worktree is
