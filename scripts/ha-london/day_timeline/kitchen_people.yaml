@@ -1,17 +1,19 @@
-# Kitchen people: a push to Viktor's phone when the London kitchen camera
-# sees a person (Viktor asked on 2026-12-05). Frigate (Sofia cluster) matches
-# faces against its face library and sets the event's sub_label to the name.
+# Kitchen people: a push to Viktor's phone when a person comes into the London
+# kitchen (Viktor asked on 2026-12-05). Frigate (Sofia cluster) keeps one
+# alert (review item) open for the whole visit: the camera's zone "kitchen"
+# covers the whole frame and has a loitering time, so a person who sits still
+# stays active, and the alert closes 40 s after the last person leaves.
+# Face recognition adds each recognised name to the alert's sub_labels.
 #   Viktor        -> "Recognised you entering the kitchen."
 #   another name  -> "<name> is in the kitchen."
 #   no name       -> "I saw another person in the kitchen."
-# A push means the person came in: nobody of that name was in view for the
-# 5 minutes before. Staying in view, however long, sends nothing more. The face
-# library itself (who is in it, the photos) lives in Frigate only, never in
-# this repo.
+# Each name pushes once per alert. The face library itself (who is in it, the
+# photos) lives in Frigate only, never in this repo.
 # Docs: docs/architecture/london-site.md, "Kitchen people".
 
 input_text:
-  # JSON map: push key (a name, or "other") -> epoch of its last push.
+  # JSON map: push key (a name, or "other") -> start time of the alert it
+  # last pushed for.
   kitchen_push_last:
     name: Kitchen people last push
     max: 255
@@ -19,8 +21,9 @@ input_text:
 rest:
   # Same route and login as the Day timeline poll (packages/day_timeline.yaml):
   # ingress frigate-london, basic auth as ha-london, kitchen camera only.
+  # /api/review returns alerts still open plus those that ended after "after".
   - resource_template: >-
-      https://10.0.20.203/api/events?cameras=london_kitchen&labels=person&sort=date_desc&limit=20&include_thumbnails=0&after={{ (now().timestamp() - 43200) | int }}
+      https://10.0.20.203/api/review?cameras=london_kitchen&severity=alert&limit=5&after={{ (now().timestamp() - 600) | int }}
     headers:
       Host: frigate-london.viktorbarzin.lan
     authentication: basic
@@ -30,37 +33,23 @@ rest:
     scan_interval: 10
     timeout: 8
     sensor:
-      # State: the entries of the last 10 minutes, oldest first, as
-      # "<event id>=<name>" joined by ";". The event id starts with its start
-      # time in epoch seconds. An event has a name when Frigate set one, or
-      # "other" when it has none 45 s after it started or once it ended.
-      # It is an entry when, in the 5 minutes before it started:
-      #   named:   no earlier event of that name was in view;
-      #   "other": no earlier event ended. Frigate starts a new event when it
-      #            loses a person for a few seconds, and that new event often
-      #            has no face yet, so it is the same person.
-      # The poll covers 12 hours so that a long stay is still in the list.
+      # State: "<alert id>=<name>" for each name on each alert, oldest alert
+      # first, joined by ";". An alert with no name 45 s after it started, or
+      # once it ended, gives "<alert id>=other". The alert id starts with its
+      # start time in epoch seconds.
       - name: Kitchen people
         unique_id: kitchen_people
         value_template: >-
           {%- if value_json is not defined or value_json is not list -%} error
           {%- else -%}
             {%- set t = now().timestamp() -%}
-            {%- set gap = 300 -%}
             {%- set ns = namespace(out=[]) -%}
-            {%- for e in value_json | sort(attribute='start_time') if e.start_time > t - 600 -%}
-              {%- set name = e.sub_label if e.sub_label else ('other' if e.end_time or t - e.start_time > 45 else '') -%}
-              {%- if name -%}
-                {%- set p = namespace(seen=false) -%}
-                {%- for o in value_json if o.id != e.id and o.start_time < e.start_time -%}
-                  {%- set o_end = o.end_time if o.end_time else t -%}
-                  {%- if name != 'other' and o.sub_label == name and o_end > e.start_time - gap -%}
-                    {%- set p.seen = true -%}
-                  {%- elif name == 'other' and o.end_time and o.end_time > e.start_time - gap and o.end_time <= e.start_time -%}
-                    {%- set p.seen = true -%}
-                  {%- endif -%}
-                {%- endfor -%}
-                {%- if not p.seen -%}{%- set ns.out = ns.out + [e.id ~ '=' ~ name] -%}{%- endif -%}
+            {%- for r in value_json | sort(attribute='start_time') -%}
+              {%- set names = r.data.sub_labels | default([]) -%}
+              {%- if names -%}
+                {%- for n in names -%}{%- set ns.out = ns.out + [r.id ~ '=' ~ n] -%}{%- endfor -%}
+              {%- elif r.end_time or t - r.start_time > 45 -%}
+                {%- set ns.out = ns.out + [r.id ~ '=other'] -%}
               {%- endif -%}
             {%- endfor -%}
             {{ ns.out | join(';') if ns.out else 'none' }}
@@ -70,9 +59,9 @@ automation:
   - id: kitchen_people_push
     alias: Kitchen people - push when a person comes in
     description: >-
-      Push to Viktor's iPhone when a person comes into the London kitchen
-      camera's view. sensor.kitchen_people polls Frigate and lists the entries;
-      input_text.kitchen_push_last stops a second push for the same entry.
+      Push to Viktor's iPhone once per name per Frigate alert on the London
+      kitchen camera. sensor.kitchen_people polls Frigate's alerts;
+      input_text.kitchen_push_last stops a second push for the same alert.
     mode: queued
     triggers:
       - trigger: state
@@ -84,43 +73,45 @@ automation:
     actions:
       - variables:
           last: "{{ states('input_text.kitchen_push_last') | from_json(default={}) }}"
+          # key -> start time of the alert to push for
           due: >-
-            {%- set ns = namespace(keys=[]) -%}
+            {%- set ns = namespace(d={}) -%}
             {%- for item in trigger.to_state.state.split(';') if '=' in item -%}
               {%- set id = item.split('=')[0] -%}
               {%- set key = item.split('=')[1:] | join('=') -%}
               {%- set started = id.split('-')[0] | float(0) -%}
-              {%- if started > last.get(key, 0) | float(0) and key not in ns.keys -%}
-                {%- set ns.keys = ns.keys + [key] -%}
+              {%- if started > last.get(key, 0) | float(0) and key not in ns.d -%}
+                {%- set ns.d = dict(ns.d, **{key: started}) -%}
               {%- endif -%}
             {%- endfor -%}
-            {{ ns.keys }}
+            {{ ns.d }}
       - condition: template
         value_template: "{{ due | count > 0 }}"
       - action: notify.mobile_app_viktor_barzins_iphone_17
         data:
           title: Kitchen
           message: >-
+            {%- set keys = due.keys() | list -%}
             {%- set lines = [] -%}
-            {%- if 'Viktor' in due -%}{%- set lines = lines + ['Recognised you entering the kitchen.'] -%}{%- endif -%}
-            {%- set names = due | reject('in', ['Viktor', 'other']) | list -%}
+            {%- if 'Viktor' in keys -%}{%- set lines = lines + ['Recognised you entering the kitchen.'] -%}{%- endif -%}
+            {%- set names = keys | reject('in', ['Viktor', 'other']) | list -%}
             {%- if names | count == 1 -%}{%- set lines = lines + [names[0] ~ ' is in the kitchen.'] -%}
             {%- elif names | count > 1 -%}{%- set lines = lines + [names[:-1] | join(', ') ~ ' and ' ~ names[-1] ~ ' are in the kitchen.'] -%}
             {%- endif -%}
-            {%- if 'other' in due -%}{%- set lines = lines + ['I saw another person in the kitchen.'] -%}{%- endif -%}
+            {%- if 'other' in keys -%}{%- set lines = lines + ['I saw another person in the kitchen.'] -%}{%- endif -%}
             {{ lines | join('\n') }}
-      # Keep only the last day of pushes so the map stays under 255 characters.
+      # Keep only the last day so the map stays under 255 characters.
       - action: input_text.set_value
         target:
           entity_id: input_text.kitchen_push_last
         data:
           value: >-
-            {%- set ts = now().timestamp() | int -%}
+            {%- set ts = now().timestamp() -%}
             {%- set ns = namespace(d={}) -%}
             {%- for k, v in last.items() if v | float(0) > ts - 86400 -%}
               {%- set ns.d = dict(ns.d, **{k: v}) -%}
             {%- endfor -%}
-            {%- for k in due -%}
-              {%- set ns.d = dict(ns.d, **{k: ts}) -%}
+            {%- for k, v in due.items() -%}
+              {%- set ns.d = dict(ns.d, **{k: v}) -%}
             {%- endfor -%}
             {{ ns.d | to_json }}
