@@ -45,6 +45,7 @@ func buildRegistry() []Command {
 	reg = append(reg, pasteCommands()...)
 	reg = append(reg, crowdsecCommands()...)
 	reg = append(reg, iosCommands()...)
+	reg = append(reg, cameraCommands()...)
 	return reg
 }
 

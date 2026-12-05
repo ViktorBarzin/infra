@@ -636,6 +636,24 @@ original flag-based path unchanged, so the webhook handler is unaffected.
 
 See `infra/docs/adr/0004`–`0013` for the architecture decisions.
 
+### v0.50 verbs — camera (look around the London living room)
+
+| Command | Tier | What it does |
+|---|---|---|
+| `camera status [--json]` | read | frame rate and pan/tilt support of Frigate camera `london_kitchen` |
+| `camera snapshot [--out FILE] [--height N]` | read | save the current picture, mode 0600, default under `$TMPDIR/homelab-camera`; refuses anything that is not a JPEG |
+| `camera move <left\|right\|up\|down> [--seconds S]` | write | pan or tilt through Frigate's websocket (`MOVE_<dir>`, always followed by `STOP`), then wait 2 s so the next snapshot shows the new view |
+| `camera home` | write | recall the camera's CGI preset 0, the home view, then wait 8 s |
+| `camera save-home` | write | save the current view as preset 0 |
+
+Viktor asked on 2026-12-05 for agents to see the London living room through
+this camera and to reframe it when Frigate sees people badly. All calls go
+through `kubectl -n frigate exec deploy/frigate`, because Frigate's port 5000
+admits only in-cluster callers. The camera ignores ONVIF presets, so the home
+view is its CGI preset; the password is read from Vault
+`secret/viktor#london_kitchen_camera_password` and sent on stdin. Doc:
+`docs/architecture/london-site.md`, "Pan and tilt".
+
 ### v0.48 verbs — print (publish designed parts into Bambuddy)
 
 | Command | Tier | What it does |

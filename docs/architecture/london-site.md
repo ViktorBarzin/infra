@@ -612,24 +612,30 @@ person comes into the kitchen. Package `/homeassistant/packages/kitchen_people.y
 
 The camera pans and tilts. Viktor allows agents to use it to look around the
 living room when they need to see something, and to reframe it when Frigate
-sees people badly. Afterwards, recall preset 0 and check a snapshot
-(`/api/london_kitchen/latest.jpg` on `localhost:5000`). If a better view
-should stay, save it as preset 0 again. Keep snapshots out of git. Frigate controls it over ONVIF (`onvif` on
-camera `london_kitchen`: 192.168.8.208 port 10080, the RTSP login); the
-arrows show in Frigate's live view for admins. Commands go to Frigate's
-websocket `/ws` as `{"topic": "london_kitchen/ptz", "payload": "MOVE_LEFT"}`
-(`MOVE_UP|DOWN|LEFT|RIGHT`, then `STOP`), from `kubectl -n frigate exec` on
-`localhost:5000`.
+sees people badly. Use `homelab camera` (infra `cli/cmd_camera.go`):
 
+```sh
+homelab camera snapshot [--height 360]     # private JPEG under $TMPDIR/homelab-camera
+homelab camera move left --seconds 1.5     # left|right|up|down; 1.5 s is about a quarter of the frame
+homelab camera home                        # back to Viktor's view of the counter
+homelab camera save-home                   # only when a better view should stay
+homelab camera status
+```
+
+Finish with `homelab camera home` and a snapshot. Keep snapshots out of git.
+
+- Frigate controls the camera over ONVIF (`onvif` on camera `london_kitchen`:
+  192.168.8.208 port 10080, the RTSP login), and its live view shows the
+  arrows to admins. `move` sends `MOVE_<dir>` then `STOP` to Frigate's
+  websocket on `localhost:5000` through `kubectl -n frigate exec`.
 - ONVIF presets do not work: the camera accepts `SetPreset` and `GotoPreset`
   but does not move, and its position always reads 0,0. Do not add ONVIF
   presets; Frigate would show them and they would do nothing.
-- The camera's own CGI presets work: `/decoder_control.cgi?loginuse=admin&loginpas=<password>&command=<n>`
-  on the control page port (720 since the last boot; it changes on each boot).
-  Command 30 saves preset 0 and 31 goes to it; preset 0 is the view Viktor
-  chose, facing the counter. A recall lands within about 5% of the frame
-  width. Continuous moves are open loop: 1.5 s of pan is about a quarter of
-  the frame.
+- `home` and `save-home` use the camera's own CGI preset 0
+  (`/decoder_control.cgi`, command 31 and 30) on its control port, 720, the
+  camera's stored `port` setting. If that port stops answering, the verb
+  searches every port and says which one it found. The password comes from
+  Vault on stdin. A recall lands within about 5% of the frame width.
 
 ## Alexa voice control
 
