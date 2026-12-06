@@ -318,10 +318,11 @@ resource "kubernetes_service" "gate" {
   }
 }
 
-# Sleep side: every 15 min, ask the emulator how long since it was actually
+# Sleep side: once an hour, ask the emulator how long since it was actually
 # USED — dumpsys power's last user-activity time (taps/keys/app-launches,
-# including noVNC clicks) vs guest uptime. No activity for 6h → scale the
-# deployment to zero. This deliberately IGNORES open adb/noVNC connections:
+# including noVNC clicks) vs guest uptime. No activity for 1h → scale the
+# deployment to zero (1h since 2026-12-06: while awake the emulator runs a
+# nested VM on k8s-node1 that costs the host about 2-3 cores). This deliberately IGNORES open adb/noVNC connections:
 # a forgotten adb transport (connect with no disconnect) stays ESTABLISHED
 # forever, so the old connection-count check kept resetting and the emulator
 # never slept (up 6+ days while idle ~5). Reads activity via `kubectl exec`
@@ -358,7 +359,7 @@ resource "kubernetes_cron_job_v1" "idle_sleeper" {
                 set -eu
                 NS=android-emulator
                 DEPLOY=android-emulator
-                IDLE_LIMIT_SECONDS=21600   # 6h with no user activity -> sleep
+                IDLE_LIMIT_SECONDS=3600    # 1h with no user activity -> sleep
                 spec=$(kubectl -n $NS get deploy $DEPLOY -o jsonpath='{.spec.replicas}')
                 [ "$spec" = "0" ] && { echo "already asleep"; exit 0; }
                 pod=$(kubectl -n $NS get pods -l app=$DEPLOY --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
@@ -380,12 +381,12 @@ resource "kubernetes_cron_job_v1" "idle_sleeper" {
                   exit 0
                 fi
                 idle_s=$(( (uptime_ms - last_ms) / 1000 ))
-                echo "idle for $idle_s s (limit $IDLE_LIMIT_SECONDS s / 6h)"
+                echo "idle for $idle_s s (limit $IDLE_LIMIT_SECONDS s / 1h)"
                 if [ "$idle_s" -ge "$IDLE_LIMIT_SECONDS" ]; then
-                  echo "idle >= 6h with no user activity — scaling to zero"
+                  echo "idle >= 1h with no user activity — scaling to zero"
                   kubectl -n $NS patch deploy $DEPLOY --type=merge -p '{"spec":{"replicas":0}}'
                 else
-                  echo "used within 6h — staying up"
+                  echo "used within 1h — staying up"
                 fi
               EOT
               ]

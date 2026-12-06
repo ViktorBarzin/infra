@@ -707,7 +707,10 @@ homelab logs query '{namespace="projector-logcat"} |= "adjust_fan_speed"' --sinc
 ```
 
 It reads the main, system, crash and kernel buffers at debug level and above,
-so every app's log lines are included and only verbose lines are left out.
+so every app's log lines are included and only verbose lines are left out. One
+tag is silenced: `mali_winsys` logs the same `get_private_data_from_egl_image`
+error once per video frame, about 60 lines a second and 80% of the stream on
+2026-12-06. `LOGCAT_SILENCE=""` on the pod ships it again.
 Measured on 2026-12-06: about 1,200 lines a minute on the home screen and about
 37,000 a minute while a video plays, mostly per-frame `Gralloc4` and
 `a2dp_sbc_encoder` errors. Each line carries the device's own time; Loki's

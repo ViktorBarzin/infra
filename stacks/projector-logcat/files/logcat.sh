@@ -22,6 +22,10 @@ set -u
 
 DEVICE="${PROJECTOR_HOST:-projector-london.viktorbarzin.lan}:5555"
 FILTER="${LOGCAT_FILTER:-*:D}"
+# Tags silenced on top of FILTER. mali_winsys logs one identical error per
+# video frame ("get_private_data_from_egl_image"), about 60 lines/s and 80% of
+# this stream on 2026-12-06. Set LOGCAT_SILENCE="" to ship it again.
+SILENCE="${LOGCAT_SILENCE-mali_winsys:S}"
 KEYS="${ADBKEY_DIR:-/adbkey}"
 BUFFER_SIZE="${LOGD_BUFFER_SIZE:-2M}"
 
@@ -51,7 +55,7 @@ while true; do
       || note "could not set the log buffer size"
     watchdog &
     wd=$!
-    adb -s "$DEVICE" logcat -b main,system,crash,kernel -v threadtime -v year "$FILTER"
+    adb -s "$DEVICE" logcat -b main,system,crash,kernel -v threadtime -v year "$FILTER" ${SILENCE:+"$SILENCE"}
     kill "$wd" 2>/dev/null
     wait "$wd" 2>/dev/null
     note "stream ended"

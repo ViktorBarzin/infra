@@ -117,6 +117,14 @@ through this stage.
 > the bounded catch-up read — watch sdc IO (the 2026-05-26 storm surface; mem
 > limits are the safeguard).
 
+The pod-log `local.file_match` components re-scan `/var/log/pods` every 60 s
+(`sync_period`; the default is 10 s), and their `loki.source.file` tailers poll
+an idle file at most every 5 s and a busy one every 250 ms (`file_watch`). A CPU
+profile on 2026-12-06 put 31% of Alloy's CPU in the glob re-scan and about 17%
+in idle-file polling, against a few percent for the log lines themselves. The
+cost: a new pod's first lines reach Loki up to 60 s late. No lines are lost,
+because Alloy reads a new file from the start.
+
 Search/observe everything via the **"Cluster Logs"** Grafana dashboard
 (`dashboards/cluster-logs.json`, *Logs* folder): `$namespace`/`$app`/`$pod`
 dropdowns + free-text regex `$search`, log-volume-by-namespace, error/warn rate,

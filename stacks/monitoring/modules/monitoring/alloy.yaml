@@ -143,8 +143,16 @@ alloy:
       // ZERO pod logs (regression found 2026-06-05 — this component was missing;
       // only node/Pi journals were reaching Loki). See Grafana Alloy docs
       // "local.file_match > Send Kubernetes Pod logs to Loki".
+      //
+      // sync_period 60s (default 10s) and the file_watch back-off below: a CPU
+      // profile on 2026-12-06 put 31% of Alloy's CPU in this glob re-scan of
+      // /var/log/pods and ~17% in tailers polling idle files every 250ms, and
+      // only a few percent in the log lines themselves. A new pod's logs now
+      // appear up to 60s later; none are lost, since new files are read from
+      // the start. Busy files keep polling at 250ms.
       local.file_match "pod_logs" {
         path_targets = discovery.relabel.pod_logs.output
+        sync_period  = "60s"
       }
 
       // loki.source.file tails pod logs from /var/log/pods/* on the host filesystem.
@@ -153,6 +161,10 @@ alloy:
       loki.source.file "pod_logs" {
         targets    = local.file_match.pod_logs.targets
         forward_to = [loki.process.pod_logs.receiver]
+        file_watch {
+          min_poll_frequency = "250ms"
+          max_poll_frequency = "5s"
+        }
       }
 
       // Network IDS phase 4 (docs/runbooks/network-ids.md): node-local-dns logs
@@ -173,11 +185,16 @@ alloy:
 
       local.file_match "netsec_dns" {
         path_targets = discovery.relabel.netsec_dns.output
+        sync_period  = "60s"
       }
 
       loki.source.file "netsec_dns" {
         targets    = local.file_match.netsec_dns.targets
         forward_to = [loki.process.netsec_dns.receiver]
+        file_watch {
+          min_poll_frequency = "250ms"
+          max_poll_frequency = "5s"
+        }
       }
 
       loki.process "netsec_dns" {
@@ -205,11 +222,16 @@ alloy:
 
       local.file_match "netsec_tetragon" {
         path_targets = discovery.relabel.netsec_tetragon.output
+        sync_period  = "60s"
       }
 
       loki.source.file "netsec_tetragon" {
         targets    = local.file_match.netsec_tetragon.targets
         forward_to = [loki.process.netsec_tetragon.receiver]
+        file_watch {
+          min_poll_frequency = "250ms"
+          max_poll_frequency = "5s"
+        }
       }
 
       loki.process "netsec_tetragon" {
@@ -276,6 +298,18 @@ alloy:
           stage.drop {
             expression          = `.*v1 Endpoints is deprecated in v1\.33\+; use discovery\.k8s\.io/v1 EndpointSlice.*`
             drop_counter_reason = "calico_endpoints_deprecation_warning"
+          }
+        }
+
+        // calico-kube-controllers logs "No ippools with allowedUse LoadBalancer
+        // found" for every LoadBalancer Service on each resync: 47% of
+        // calico-system lines on 2026-12-06. MetalLB assigns those IPs, not
+        // Calico, so the warning never needs action.
+        stage.match {
+          selector = `{namespace="calico-system", container="calico-kube-controllers"}`
+          stage.drop {
+            expression          = `.*No ippools with allowedUse LoadBalancer found.*`
+            drop_counter_reason = "calico_no_loadbalancer_ippool"
           }
         }
 
