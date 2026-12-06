@@ -55,7 +55,7 @@ python3-venv         # the /opt/poetry venv behind /usr/local/bin/poetry (devvm.
 # @anthropic-ai/claude-code   -> npm install -g
 # kubectl                     -> k8s apt repo, declared in playbooks/devvm.yml
 # terraform, vault            -> HashiCorp apt repo, pinned in playbooks/devvm.yml (devvm_terraform_version)
-# terragrunt, sops            -> pinned release binaries, playbooks/devvm.yml (devvm_terragrunt_version)
+# terragrunt, sops, age       -> pinned release binaries, playbooks/devvm.yml (devvm_terragrunt_version, devvm_age_version)
 # kubelogin (kubectl oidc-login) -> `kubectl krew install oidc-login` or int128/kubelogin release.
 #                                NOTE: the apt package literally named "kubelogin" is the AZURE
 #                                tool, NOT the OIDC one we need -- do not apt-install it.
@@ -147,7 +147,6 @@ sshpass              # LAN devices that only take passwords
 sshfs                # hand mounts of a LAN host's files (shell history, 2026-01)
 nfs-common           # hand NFS mounts and showmount against the Proxmox host
 mosh                 # installed by hand on purpose 2026-05-15; mosh-server for roaming logins
-age                  # age-keygen for a new SOPS operator (docs/agents/terraform.md)
 whois
 mtr-tiny
 traceroute

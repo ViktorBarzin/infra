@@ -8,7 +8,11 @@ FROM alpine:3.20
 # old-core + new-provider-SDK pairing is the broken combination.
 ARG TERRAFORM_VERSION=1.15.4
 ARG TERRAGRUNT_VERSION=0.99.4
-ARG SOPS_VERSION=3.9.4
+# sops 3.12.0+ reads post-quantum age recipients (age1pq1...); keep it in step
+# with devvm_sops_version in playbooks/devvm.yml. CI needs no age binary: sops
+# carries its own age code, and CI decrypts with Vault Transit.
+ARG SOPS_VERSION=3.13.3
+ARG SOPS_SHA256=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
 ARG KUBECTL_VERSION=1.34.0
 ARG VAULT_VERSION=1.18.1
 
@@ -46,7 +50,9 @@ RUN curl -fsSL "https://github.com/gruntwork-io/terragrunt/releases/download/v${
 # SOPS (for state encryption)
 RUN curl -fsSL "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" \
     -o /usr/local/bin/sops \
-    && chmod +x /usr/local/bin/sops
+    && echo "${SOPS_SHA256}  /usr/local/bin/sops" | sha256sum -c - \
+    && chmod +x /usr/local/bin/sops \
+    && sops --version --disable-version-check
 
 # kubectl
 RUN curl -fsSL "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
