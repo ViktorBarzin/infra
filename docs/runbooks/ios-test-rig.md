@@ -436,6 +436,52 @@ The phone takes a DHCP lease and WebDriverAgent rebinds on every restart, so
 its address is never hardcoded. The Wi-Fi service reports the address WDA
 answers on in its `/status`, and `homelab ios wda-url` prints it.
 
+## SideStore on the phone
+
+SideStore 0.7.0-alpha re-signs sideloaded apps on the phone itself, so an app
+such as the TripIt shell keeps working past its 7 days without the devvm or
+the Mac. It takes one of the 3 free-team slots, next to WebDriverAgent. Our own
+anisette server (`stacks/anisette`) is scaled to 0, so SideStore uses the
+public `ani.jkcoxson.com` instead (infra#229).
+
+How it was installed, in the order it has to happen:
+
+1. **Sign it with WebDriverAgent's certificate.** Run `wdasign` on the
+   extracted `SideStore.app`, as in "When Apple asks for a 2FA code" above.
+   isideload recognises SideStore, embeds that certificate as
+   `ALTCertificate.p12` and adds the app group, so SideStore reuses the
+   certificate and revokes nothing. Then `homelab ios install <ipa>`.
+2. **LocalDevVPN** from the App Store (`com.jkcoxson.LocalDevVPN`). Set
+   Tunnel IP `10.7.0.2/30` and Device IP `10.7.0.1/32`, and turn on
+   auto-connect. With the default `10.7.1.1/32` SideStore reports that the
+   device is not reachable.
+3. **Pairing file.** SideStore reads only
+   `Documents/ALTPairingFile.mobiledevicepairing` in its own container. A copy
+   inside the app bundle or in `Info.plist` is ignored. Build the plist from
+   the rig's RemotePairing record `~/.pymobiledevice3/remote_<UDID>.plist`:
+   `identifier` is its `host_identifier`, plus `public_key` and
+   `private_key`. Write it with pymobiledevice3's `HouseArrestService` for
+   `com.SideStore.SideStore.26NB4W97WL` over `ios_rig_wifi.Rig`, with the
+   Wi-Fi service stopped. Never commit the file: it holds the pairing's
+   private key.
+4. **Anisette**, in SideStore Settings: on-device anisette off (restart the
+   app after changing it), server `https://ani.jkcoxson.com`, and client info
+   override
+   `<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>`.
+5. **Health Check**, under Settings, Techy Things, must read "SideStore Ready":
+   Wi-Fi, VPN tunnel, device reachable, pairing file verified.
+6. **Sign in** with `vbarzin@gmail.com`. Apple sends a 2FA code to Viktor's
+   devices, and SideStore's prompt waits only a few minutes, so someone at the
+   phone or holding a code must be ready. Keep Apple logins to one at a time,
+   about 15 minutes apart: more than 3 in 10 minutes returns `-22406`.
+
+To refresh, open My Apps and tap the days button next to an app. SideStore's
+own log is in `Documents/ConsoleLogs/` in its container, readable the same way
+as step 3; the phone's system log redacts it. A good refresh logs
+`Operation: refresh ... Status: SUCCESS`, keeps the same certificate serial,
+and installs a new profile that expires 7 days later. `MisagentService` lists
+the installed profiles and their expiry dates.
+
 ## Rebuilding from nothing
 
 ```sh
@@ -501,6 +547,16 @@ doctor's `wda-wifi` then says "iOS refused to launch WDA". On the phone:
 Settings, General, VPN & Device Management, Developer App, tap the
 `Apple Development: vbarzin@gmail.com` entry, Trust. Passcode, not Face ID.
 The phone needs internet access to verify it.
+
+### WebDriverAgent fails with "Timed out while enabling automation mode"
+
+The phone shows "Enter iPhone Passcode for XCTest, Enable UI Automation".
+iOS asks for this when the phone has a passcode, and only a person at the
+phone can type it, because WebDriverAgent is what would do the typing. If
+nobody types it within a minute, the service logs
+`initializationForUITestingDidFailWithError` and the next attempt fails with
+`Runner DTX connection closed`. Once the passcode is in, `homelab ios wda-url`
+starts WebDriverAgent normally.
 
 ### A session dies with `EHOSTUNREACH`
 
