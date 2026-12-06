@@ -552,7 +552,11 @@ time, so falling asleep after midnight counts for the evening before.
   matched `Viktor` at 0.94 to 0.98. Face recognition is on globally and off on every
   Sofia camera. Face `Viktor` started from 11 Immich crops; two more people
   Viktor named were added from Immich crops for "Kitchen people". Their names
-  and photos stay in Frigate. The camera's admin
+  and photos stay in Frigate. In the dim room the camera runs in infrared, and
+  Immich colour crops do not match its grey faces, so face `Viktor` also holds
+  infrared crops from this camera. `face_recognition.save_attempts` is 2000, not
+  the default 200, so unlabelled face crops in `/media/frigate/clips/faces/train`
+  stay until someone labels them in the Face Library. The camera's admin
   password is in Vault `secret/viktor` (`london_kitchen_camera_password`) and
   in Viktor's Vaultwarden (`kitchen-camera-london.viktorbarzin.lan`), and
   the Flint keeps it off the internet ("Intended settings").
