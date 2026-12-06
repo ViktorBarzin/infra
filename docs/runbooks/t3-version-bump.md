@@ -33,7 +33,7 @@ between builds; the gate is what makes auto-tracking safe.
 2. **Resolve + downgrade-guard** — `npm view t3@latest version`; proceed only if
    the target is strictly newer than installed (and, on the nightly track, a `-nightly.` build; the tag is
    mutable and can point backward).
-3. **Pre-bump backup** — online `VACUUM INTO` of every user's `state.sqlite` to
+3. **Pre-bump backup** — online copy (SQLite backup API, as in `t3-backup-state`) of every user's `state.sqlite` to
    `/var/backups/t3-state/<u>/state-prebump-<ver>-<ts>.sqlite` (runs AS the owner;
    never stops a serve). Rollback is then a RESTORE, not sqlite surgery.
 4. **Install + health-check** — `npm i --prefix /usr/local/lib/t3/<ver> t3@<ver>`

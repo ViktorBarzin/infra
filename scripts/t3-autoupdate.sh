@@ -34,7 +34,7 @@
 #     (the old `npm i -g` made them answer 404 mid-install, 2026-09-28), and a
 #     rollback is a symlink swap back to last-good;
 #   - pre-bump per-user state.sqlite backup BEFORE install (rollback => restore,
-#     not sqlite surgery), via the same online VACUUM INTO as t3-backup-state;
+#     not sqlite surgery), via the same online backup-API copy as t3-backup-state;
 #   - a health-check that seeds a throwaway instance with a COPY of a real
 #     POPULATED state.sqlite, so it exercises the forward MIGRATION (the actual
 #     2026-06-09 failure class) + the real pairing handshake before trusting a build;

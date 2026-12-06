@@ -103,4 +103,30 @@ head -c 4096 /dev/urandom >"$T3_HOME_BASE/alice/.t3/userdata/statev2.sqlite-wal"
 ok warm_db alice
 ok warm_db nobody
 
+# --- backup_user: a consistent copy that includes rows still in the WAL ---
+# It copies pages in file order (one sequential read). VACUUM INTO walked the
+# b-tree in random order: on the HDD-backed devvm it read about 1.2 MB/s and hit
+# its 3600s timeout twice on a 6.5 GB DB (2026-12-06).
+db="$T3_HOME_BASE/alice/.t3/userdata/statev2.sqlite"
+rm -f "$db" "$db-wal" "$db-shm"
+python3 - "$db" <<'PY' &
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("CREATE TABLE t(x)"); c.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(1000)])
+open(sys.argv[1] + ".ready", "w").close()
+time.sleep(5)   # stay open so the rows stay in the WAL, not the main file
+PY
+holder=$!
+until [ -e "$db.ready" ]; do sleep 0.1; done
+BACKUP_DIR="$TMP/backups"; export BACKUP_DIR; target=0.1.14
+out="$(backup_user alice)"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+ok test -s "$out"
+ok test "$out" = "$BACKUP_DIR/alice/state-prebump-0.1.14-${out##*-0.1.14-}"
+ok test "$(sqlite3 "$out" 'SELECT count(*) FROM t')" = 1000
+ok test "$(sqlite3 "$out" 'PRAGMA integrity_check')" = ok
+ok test "$(sqlite3 "$out" 'PRAGMA journal_mode')" = delete   # one self-contained file
+ok test -z "$(ls -A "$BACKUP_DIR/alice" | grep partial)"   # no temp file left behind
+
 echo "PASS=$pass FAIL=$fail"; [ "$fail" -eq 0 ]

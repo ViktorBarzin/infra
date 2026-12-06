@@ -98,6 +98,16 @@ state_db() {
 # Online consistent snapshot of ONE user's state.sqlite (run AS the owner so the
 # WAL stays owned; never stops the serve). Uses global $target for the filename.
 # Echoes the backup path on success; non-zero on failure.
+# Same copy as t3-backup-state.sh (infra#234): SQLite's online backup API in one
+# step, then a self-contained file without the WAL flag.
+BACKUP_PY='import sqlite3, sys
+src = sqlite3.connect(sys.argv[1], timeout=120)
+dst = sqlite3.connect(sys.argv[2])
+src.backup(dst, pages=-1)
+dst.execute("PRAGMA journal_mode=DELETE").fetchall()
+dst.close()
+src.close()'
+
 backup_user() {
   local u="$1" src out dst tmp ts
   src="$(state_db "$u")"; [ -f "$src" ] || return 1
@@ -108,7 +118,10 @@ backup_user() {
   # not match it (2026-11-12, see t3-backup-state.sh).
   tmp="$out/.state-prebump-$ts.partial"
   install -d -o "$u" -g "$u" -m700 "$out" 2>/dev/null || mkdir -p "$out"
-  if runuser -u "$u" -- timeout "$T3_BACKUP_TIMEOUT" sqlite3 "$src" "VACUUM INTO '$tmp'" 2>/dev/null && [ -s "$tmp" ] && mv -f "$tmp" "$dst"; then
+  # One read snapshot, pages copied in file order. VACUUM INTO walks the b-tree
+  # in random order; on the HDD-backed devvm it read about 1.2 MB/s and timed
+  # out on a 6.5 GB DB (2026-12-06).
+  if runuser -u "$u" -- timeout "$T3_BACKUP_TIMEOUT" python3 -I -c "$BACKUP_PY" "$src" "$tmp" 2>/dev/null && [ -s "$tmp" ] && mv -f "$tmp" "$dst"; then
     printf '%s\n' "$dst"; return 0
   fi
   rm -f "$tmp" "$tmp-journal"; return 1
