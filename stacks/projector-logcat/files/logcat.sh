@@ -4,9 +4,16 @@
 #
 # Each (re)connect dumps the device's whole ring buffer first, then follows.
 # After a reboot that buffer is the boot log; after a network blip it repeats
-# up to ~1 MB of lines already sent. The projector keeps ~256 KiB per buffer
-# and nothing across a reboot, so this stream is the only record of what it
-# did before it froze (2026-12-06).
+# up to ~8 MB of lines already sent. The projector keeps nothing across a
+# reboot, so this stream is the only record of what it did before it froze
+# (2026-12-06).
+#
+# Its default 256 KiB buffers last about 3 s during video playback (~600
+# lines/s of per-frame Gralloc4 and a2dp errors), and logd skipped this reader
+# 26 times in 10 minutes ("Skipping entries from slow reader"). Each connect
+# raises them to 2 MiB with logcat -G. The shell user cannot set
+# persist.logd.size, so the size resets on reboot and the next connect sets it
+# again.
 #
 # A frozen projector does not close the TCP connection, so logcat would block
 # forever. The watchdog runs a trivial shell command every 60 s and drops the
@@ -16,6 +23,7 @@ set -u
 DEVICE="${PROJECTOR_HOST:-projector-london.viktorbarzin.lan}:5555"
 FILTER="${LOGCAT_FILTER:-*:D}"
 KEYS="${ADBKEY_DIR:-/adbkey}"
+BUFFER_SIZE="${LOGD_BUFFER_SIZE:-2M}"
 
 mkdir -p "$HOME/.android"
 cp "$KEYS/adbkey" "$HOME/.android/adbkey"
@@ -39,6 +47,8 @@ while true; do
   out=$(timeout 15 adb connect "$DEVICE" 2>&1)
   if [ "$(timeout 10 adb -s "$DEVICE" get-state 2>/dev/null)" = "device" ]; then
     note "connected to $DEVICE"
+    timeout 15 adb -s "$DEVICE" shell logcat -G "$BUFFER_SIZE" >/dev/null 2>&1 \
+      || note "could not set the log buffer size"
     watchdog &
     wd=$!
     adb -s "$DEVICE" logcat -b main,system,crash,kernel -v threadtime -v year "$FILTER"

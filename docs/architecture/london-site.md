@@ -703,10 +703,19 @@ homelab logs query '{namespace="projector-logcat"} |= "adjust_fan_speed"' --sinc
 ```
 
 It reads the main, system, crash and kernel buffers at debug level and above,
-about 1,200 lines a minute with the set awake. Each line carries the device's
-own time; Loki's timestamp is when the pod printed it. On every connect the pod
-first dumps the whole buffer, so after a reboot the boot log arrives at once,
-and after a network blip up to about 1 MB of lines repeats. A watchdog runs
+so every app's log lines are included and only verbose lines are left out.
+Measured on 2026-12-06: about 1,200 lines a minute on the home screen and about
+37,000 a minute while a video plays, mostly per-frame `Gralloc4` and
+`a2dp_sbc_encoder` errors. Each line carries the device's own time; Loki's
+timestamp is when the pod printed it. On every connect the pod first dumps the
+whole buffer, so after a reboot the boot log arrives at once, and after a
+network blip up to about 8 MB of lines repeats.
+
+The set's default 256 KiB log buffers last about 3 s during playback, and logd
+then drops lines before a reader gets them (`Skipping entries from slow
+reader`). The pod runs `logcat -G 2M` on every connect, which costs about
+8 MB of the set's RAM. The shell user cannot set `persist.logd.size`, so the
+size resets on reboot and the next connect sets it again. A watchdog runs
 `adb shell true` every 60 s and drops the connection when it fails, because a
 frozen set does not close the TCP connection. The pod logs
 `projector-logcat: cannot reach ...` while the set is off.
