@@ -520,6 +520,10 @@ resource "kubernetes_deployment" "mailserver" {
     }
     annotations = {
       "reloader.stakater.com/search" = "true"
+      # The cert and key are subPath mounts, which the kubelet never refreshes,
+      # so Postfix and Dovecot keep serving the old certificate until the pod
+      # restarts. Reloader restarts it when renew-tls updates tls-secret.
+      "secret.reloader.stakater.com/reload" = var.tls_secret_name
     }
   }
   spec {
