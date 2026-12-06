@@ -42,9 +42,9 @@ alertmanager:
       # smtp_smarthost: "smtp.viktorbarzin.me:587"
       smtp_smarthost: "mailserver.mailserver.svc.cluster.local:587"
       smtp_auth_username: "alertmanager@viktorbarzin.me"
-      smtp_auth_password: "@@ALERTMANAGER_MAIL_PASS@@"
+      # smtp_auth_password and slack_api_url come from set_sensitive in
+      # prometheus.tf, so Terraform redacts them in plan and apply output.
       smtp_require_tls: true
-      slack_api_url: "@@ALERTMANAGER_SLACK_API_URL@@"
     # templates:
     #   - "/etc/alertmanager/template/*.tmpl"
     route:
