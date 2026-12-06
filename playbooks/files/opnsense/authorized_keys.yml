@@ -8,8 +8,9 @@ root:
   # phpIPAM import (stacks/phpipam/files/fetch_sources.sh), private key in
   # Vault secret/viktor phpipam_pfsense_ssh_key.
   - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK5eyQoaets5ns5UPn9bLOJtlSkeYMeDrC11np7IDYYH phpipam-cronjob"
-  # Viktor (mac), through the bastion
-  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMhUazoXEeKwAbq+jg+ilSdQ29UCnM3KNFJLwtv0XfAh viktorbarzin@viktorbarzin-mac"
+  # Viktor's Mac, key ~/.ssh/id_ed25519 made on 2026-12-06 (the old one was
+  # exposed in public repo history)
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJh2qPmf7THU1NI25YO3Xt1le5fMYPc/eX4gX44T0uCz viktorbarzin@viktorbarzin-mbp-m4-2026-12-06"
   # openclaw agent
   - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKokd+cdRj8aS6fKdq1c6/e/CGL+yYrATGTVzXfg6lug node@openclaw-58cd9f7987-884bv"
   # devvm Claude sessions

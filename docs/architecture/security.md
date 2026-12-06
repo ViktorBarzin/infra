@@ -784,6 +784,13 @@ Routed via **Loki ruler → Alertmanager → the `slack-security` receiver, whic
 
 **Two privileged footholds for the warm break-glass UI (2026-06-12):** the in-cluster `claude-breakglass` service (`breakglass.viktorbarzin.me`, warm case = devvm wedged, cluster healthy) holds one ed25519 key (Vault `secret/claude-breakglass/ssh_key`) authorising: (1) a `breakglass` user on the **devvm** with NOPASSWD sudo (`from="10.0.20.0/24"` — the Calico-SNAT node subnet); (2) a **PVE** `authorized_keys` entry pinned to `command="/usr/local/bin/breakglass-pve",restrict,from="192.168.1.2"` (the firewall's inter-VLAN SNAT address, OPNsense's since 2026-11-10) that only runs the verbs `status|forensics|reset|stop|start|cycle` against VM 102. The key is reachable ONLY by the breakglass pod (own namespace, no Vault role, ESO-synced); the shared `claude-agent` pod's `terraform-state` Vault policy is explicitly DENIED `secret/claude-breakglass/*`. Reset is autonomous (the agent may fire it), forensics-first. Reachable via Authentik or the basic-auth fallback — LAN-routed, not WAN-exposed. Runbook: `docs/runbooks/breakglass-ui.md`; ADR: `claude-agent-service/docs/adr/0001-breakglass-security-architecture.md`.
 
+**Viktor's Mac key and the infra stack's key are separate (since 2026-12-06).** Until then Vault `secret/infra#ssh_private_key` was the Mac's own private key, so the stack state and the public repo history held a key that was root on PVE and OPNsense. Now:
+
+| Key | Private half | Authorised on | How to change it |
+|---|---|---|---|
+| Viktor's Mac, `~/.ssh/id_ed25519` (`viktorbarzin@viktorbarzin-mbp-m4-2026-12-06`) | the Mac only, never Vault | OPNsense root (`playbooks/files/opnsense/authorized_keys.yml`), devvm wizard (Vault `secret/devvm-authorized-keys#wizard`, exclusive), GitHub; by hand: PVE root (`/root/.ssh/authorized_keys` and `/etc/pve/priv/authorized_keys`), wizard on k8s-master and k8s-node1 to node3, root on the registry VM, pi on rpi-sofia, Synology `Administrator`, the HA SSH add-on options on ha-sofia and ha-london, `/etc/dropbear/authorized_keys` on the London Flint and Valchedrym (the `:2222` OpenSSH reads it too) | the playbook or Vault path where one exists, otherwise edit the file on the host |
+| infra stack automation (`infra-stack-automation@pve-2026-12-06`) | Vault `secret/infra#ssh_private_key`, public half in `ssh_public_key` | PVE root only, with `from="192.168.1.2"` (the firewall's SNAT address, the source for the devvm and for CI), no forwarding | `stacks/infra` reads it for the `create-template-vm` provisioners; replace the Vault field and the PVE line together |
+
 #### Why no canary tokens
 
 Original plan included canary tokens (fake K8s Secret, Vault KV path, PVE file, sinkhole hostname). Rejected because Viktor routinely greps `secret/viktor` (135 keys) and lists `kubectl get secret -A` — any read-trigger canary self-fires. Use-based canaries (zero-RBAC SA tokens with audit alerts on use) were also considered but rejected in favor of cleaner source-IP anomaly detection (K9, V7) on REAL tokens — same threat model, no fake-token operational burden.
@@ -1096,6 +1103,7 @@ Runbook: `docs/runbooks/breakglass-ssh.md`.
 - **CrowdSec API key**: `secret/crowdsec/api-key` - LAPI authentication
 - **BasicAuth fallback**: `secret/authentik/fallback-creds` - Emergency auth
 - **TLS certificates**: `secret/tls/` - Certificate private keys
+- **infra stack SSH key**: `secret/infra#ssh_private_key` - root on PVE for the template provisioners; a key of its own, not Viktor's
 
 ### Terraform Stacks
 
