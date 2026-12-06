@@ -533,8 +533,15 @@ time, so falling asleep after midnight counts for the evening before.
   `rtsp://admin:<password>@192.168.8.208:10554/tcp/av0_0` (H.264 1280x720, AAC)
   over the tunnel as stream `london_kitchen`, the one connection to the
   camera. Detection reads the restream `rtsp://127.0.0.1:8554/london_kitchen`
-  (`preset-rtsp-restream`), and the live view in the Frigate UI plays the same
-  stream. Without the go2rtc stream the live view shows no video. It detects people at 5 fps and keeps no video. Recording is on only
+  (`preset-rtsp-restream`). It detects people at 5 fps and keeps no video.
+  The camera sends a keyframe every 60 frames, 10 s at night (about 6 fps),
+  and ignores ONVIF `GovLength`. Frigate's live player gives up after about
+  6 s, so the live view plays `london_kitchen_live` instead: go2rtc
+  re-encodes the stream on the T4 (`h264_nvenc`, a keyframe every 6 frames,
+  template `h264_live`) and `preload` keeps it running, so video starts in
+  under 1 s. It costs about 4% of a CPU core and 1% of the encoder. Frigate's
+  config API refuses new go2rtc ffmpeg templates, so `h264_live` was written
+  to `config.yml` directly; later saves that keep it unchanged pass. Recording is on only
   because Frigate creates alerts only for cameras that record: every
   retention is 0 days, so alert video and previews sit on `/media` (NFS
   `/srv/nfs/frigate/media`, never backed up) while the alert is open and
@@ -550,16 +557,21 @@ time, so falling asleep after midnight counts for the evening before.
   in Viktor's Vaultwarden (`kitchen-camera-london.viktorbarzin.lan`), and
   the Flint keeps it off the internet ("Intended settings").
   The camera shows the living room, so Frigate keeps it out of shared views.
-  Frigate reads it directly, not through go2rtc, so the open restream on
-  10.0.20.204:8554 has no `london-kitchen` stream. Birdseye is off for it, so
+  go2rtc's RTSP restream on 10.0.20.204:8554 needs a login from outside the
+  pod (user `frigate`, Vault `secret/viktor#frigate_go2rtc_rtsp_password`;
+  go2rtc never asks localhost), so nobody on the network pulls the kitchen
+  stream. ha-sofia's Frigate integration has the login in its
+  `rtsp_url_template`. Birdseye is off for it, so
   ha-sofia's `camera.birdseye` never shows it. Its MQTT images are off.
   Frigate's roles show it only to Viktor (`authentik Admins`) and to
   ha-london; Emil, the home networks and ha-sofia see only the Sofia cameras.
-  Nobody can watch it live: Traefik refuses its jsmpeg path. ha-sofia's
+  Only those two can watch it live: Frigate maps both kitchen streams to the
+  camera and refuses them to other roles, and Traefik refuses the jsmpeg path,
+  which Frigate does not check. ha-sofia's
   `london_kitchen` entities are disabled. Details:
   `docs/agents/service-notes.md`, Frigate row.
-  The camera's control page moves to a random port on each boot (59258, then
-  720). `/set_users.cgi` there changes the password, and the camera
+  The camera's control page moves to a random port on each boot (59258, 720,
+  then 36673). `/set_users.cgi` there changes the password, and the camera
   applies it only after `/reboot.cgi`. ONVIF answers on 10080.
 - **Frigate poll**: the REST sensor `sensor.day_kitchen_first_sighting` asks
   `/api/events` for the first `Viktor` sighting since Wake every 30 s. It reads
@@ -641,11 +653,13 @@ Finish with `homelab camera home` and a snapshot. Keep snapshots out of git.
   websocket on `localhost:5000` through `kubectl -n frigate exec`.
 - ONVIF presets do not work: the camera accepts `SetPreset` and `GotoPreset`
   but does not move, and its position always reads 0,0. Do not add ONVIF
-  presets; Frigate would show them and they would do nothing.
+  presets; Frigate would show them and they would do nothing. ONVIF
+  `SetVideoEncoderConfiguration` is the same: a new `GovLength` reads back,
+  changes nothing, and is gone after a reboot.
 - `home` and `save-home` use the camera's own CGI preset 0
-  (`/decoder_control.cgi`, command 31 and 30) on its control port, 720, the
-  camera's stored `port` setting. If that port stops answering, the verb
-  searches every port and says which one it found. The password comes from
+  (`/decoder_control.cgi`, command 31 and 30) on its control port. The port
+  changes at every boot, so the verb tries the last one it knew and otherwise
+  searches every port. The password comes from
   Vault on stdin. A recall lands within about 5% of the frame width.
 
 ## Alexa voice control

@@ -35,10 +35,11 @@ const (
 	cameraTarget    = "deploy/frigate"
 	cameraVaultPath = "secret/viktor"
 	cameraVaultKey  = "london_kitchen_camera_password"
-	// cameraCGIPort is the camera's stored `port` setting (get_params.cgi). It
-	// was 59258 before a reboot on 2026-12-05; the CGI script searches every
-	// port when this one stops answering.
-	cameraCGIPort       = 720
+	// cameraCGIPort is the camera's control port when last seen (get_params.cgi
+	// `port`). The camera picks a new random port at every boot (59258, 720,
+	// 36673 so far), so the CGI script searches every port when this one does
+	// not answer.
+	cameraCGIPort       = 36673
 	cameraCGIGoHome     = 31
 	cameraCGISaveHome   = 30
 	cameraMaxMoveSecond = 5.0
@@ -322,7 +323,7 @@ func cameraCGI(command int) (cameraCGIResult, error) {
 		return r, err
 	}
 	if r.Port != cameraCGIPort {
-		fmt.Fprintf(os.Stderr, "note: the camera's control port moved from %d to %d; update cameraCGIPort in infra cli/cmd_camera.go and london-site.md\n", cameraCGIPort, r.Port)
+		fmt.Fprintf(os.Stderr, "note: the camera rebooted and moved its control port from %d to %d (found by searching)\n", cameraCGIPort, r.Port)
 	}
 	return r, nil
 }

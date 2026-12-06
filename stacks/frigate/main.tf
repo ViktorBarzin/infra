@@ -329,9 +329,11 @@ resource "kubernetes_service" "frigate-rtsp" {
     selector = {
       app = "frigate"
     }
-    # item 2 - RTSP restream reachable from HA for native HLS. Companion (NOT
-    # Terraform): in HA -> Frigate integration set
-    #   rtsp_url_template = rtsp://10.0.20.204:8554/{{ name }}
+    # item 2 - RTSP restream reachable from HA for native HLS. It needs
+    # go2rtc's RTSP login (config.yml go2rtc.rtsp, Vault
+    # secret/viktor#frigate_go2rtc_rtsp_password). Companion (NOT Terraform):
+    # in HA -> Frigate integration set
+    #   rtsp_url_template = rtsp://frigate:<password>@10.0.20.204:8554/{{ name }}
     port {
       name        = "rtsp-tcp"
       target_port = 8554
@@ -553,7 +555,8 @@ module "ingress-london" {
 
 # Frigate checks roles on its API and media, but not on the jsmpeg live view
 # (nginx /live/jsmpeg/ skips the camera check), so every role could watch
-# the kitchen live. Refuse that path for everyone; the camera is detect-only.
+# the kitchen live. Refuse that path for everyone; the Frigate UI plays the
+# kitchen over go2rtc (/live/mse), where Frigate does check roles.
 resource "kubernetes_manifest" "deny_all" {
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
@@ -597,7 +600,8 @@ resource "kubernetes_manifest" "kitchen_live_block" {
 
 # Port 5000 is admin without a login, so only the homepage widget and the
 # verify jobs (stacks/nvidia/verify.sh) may call it. Traefik reaches 8971.
-# RTSP and WebRTC on the 10.0.20.204 load balancer stay open. Kubelet probes
+# RTSP on the 10.0.20.204 load balancer needs go2rtc's login; WebRTC media
+# there follows signalling that Frigate authorises. Kubelet probes
 # from the node are always allowed.
 resource "kubernetes_network_policy" "frigate" {
   metadata {

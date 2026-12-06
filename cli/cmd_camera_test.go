@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -156,8 +157,8 @@ func TestCameraHomeSendsThePasswordOnStdinNotInArgv(t *testing.T) {
 		t.Errorf("password not sent on stdin: %q", kube.stdin)
 	}
 	args := strings.Join(kube.args, " ")
-	if !strings.Contains(args, " 31 ") || !strings.Contains(args, " 720") {
-		t.Errorf("home should send CGI command 31 to port 720: %q", args)
+	if !strings.Contains(args, " 31 ") || !strings.Contains(args, " "+strconv.Itoa(cameraCGIPort)) {
+		t.Errorf("home should send CGI command 31 to port %d: %q", cameraCGIPort, args)
 	}
 }
 
