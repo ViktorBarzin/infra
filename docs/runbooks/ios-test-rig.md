@@ -359,6 +359,12 @@ The phone is permanently on the cable, so there is no battery cost. Without
 it the rig stops the first time the screen times out and stays stopped until
 someone picks the phone up.
 
+To keep the screen dark at night without locking it, two Shortcuts personal
+automations on the phone run without asking: at 22:00 they set brightness to
+0%, and at 08:00 back to 20%. The screen stays on and unlocked. Screenshots
+and WebDriverAgent work the same at 0%, because screenshots read what the
+screen shows, not its light. Change the times in Shortcuts, Automation.
+
 `doctor` checks this first and fails in about 10 seconds rather than spending
 the WebDriverAgent retry window on something no restart can fix.
 
