@@ -115,7 +115,7 @@ resource "kubernetes_deployment" "frigate" {
         container {
           # image = "ghcr.io/blakeblackshear/frigate:stable"
           # image = "ghcr.io/blakeblackshear/frigate:stable-tensorrt"
-          image = "ghcr.io/blakeblackshear/frigate:0.18.3-tensorrt"
+          image = "ghcr.io/blakeblackshear/frigate:0.18.4-tensorrt"
           name  = "frigate"
 
           resources {
