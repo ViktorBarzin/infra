@@ -6,7 +6,7 @@ tenant: tripit). Decision record: `docs/adr/0001-android-emulator-in-cluster.md`
 
 ## On-demand lifecycle (since 2026-06-12)
 
-The emulator **scales to zero when idle** (no user interaction for 6h —
+The emulator **scales to zero when idle** (no user interaction for 1h, checked hourly —
 taps/keys/app-launches/noVNC clicks, read from `dumpsys power` by the
 `android-emulator-idle-sleeper` CronJob) and **wakes on visit**: the wake
 gate owns `/` on both hostnames. Warm boot is ~90s. Idle is measured from
