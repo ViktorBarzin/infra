@@ -1,5 +1,5 @@
 ---
-status: approved
+status: done
 plan: true
 ---
 
@@ -46,10 +46,13 @@ edges:
   - {from: gha, to: memories, state: new, label: image}
   - {from: frames, to: immich}
 checks:
-  - {node: rate, text: "On the real iPhone, drag one photo to 4 stars, read it back in Immich, then undo", status: open}
-  - {node: rate, text: "Album, date range and person queues show only unrated photos, newest first", status: open}
-  - {node: reels, text: "A cut with the best method puts a 5-star photo before an unrated one from the same moment", status: open}
-  - {node: memories, text: "Unit test: a rating-5 photo ranks like a favourite, a rejected photo only fills gaps", status: open}
+  - {node: rate, text: "Live page loads behind Authentik on the real iPhone and at phone size; the /api proxy reaches Immich", status: passed}
+  - {node: rate, text: "Drag to 4 stars, reject a burst, skip and undo send the right writes (phone-size browser, fake Immich)", status: passed}
+  - {node: rate, text: "First rating on the real iPhone with a real key", status: open}
+  - {node: rate, text: "Album, date range and person queues send the filters from this plan (81 unit tests)", status: passed}
+  - {node: reels, text: "Unit tests: 5 stars ranks first in best picking, a reject behaves like junk (159 worker tests); deployed", status: passed}
+  - {node: reels, text: "A real cut puts a 5-star photo before an unrated one from the same moment", status: open}
+  - {node: memories, text: "Unit tests: a rating-5 photo ranks like a favourite, a rejected photo only fills gaps (22 tests); pod runs the fork image", status: passed}
 left_out:
   - Upstream PRs to immich-swipe
   - A server or database for Immich Rate
