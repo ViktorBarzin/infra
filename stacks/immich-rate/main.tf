@@ -6,7 +6,8 @@ variable "tls_secret_name" {
 # Immich Rate: a phone web page where a person rates their own Immich photos
 # with one drag (reject, or 1 to 5 stars). Each person uses an Immich API key
 # of their own with user.read, asset.read, asset.view, asset.update,
-# album.read and person.read. Plan:
+# album.read, person.read, tag.read, tag.create and tag.asset (a reject is the
+# Immich tag "Immich Rate/Rejected", because Immich 3.4 drops rating -1). Plan:
 # docs/plans/2026-12-06-immich-rate-design.md.
 #
 # The app is our fork of immich-swipe (MIT), Forgejo viktor/immich-rate. It

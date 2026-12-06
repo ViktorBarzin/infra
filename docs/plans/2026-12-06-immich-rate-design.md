@@ -31,7 +31,7 @@ nodes:
   - {id: safari, label: Safari web page, group: phone, state: same}
   - {id: authentik, label: Authentik forward auth, group: cluster, state: same}
   - {id: rate, label: immich-rate, note: "fork of immich-swipe, nginx with /api proxy", group: cluster, state: new, risk: medium}
-  - {id: immich, label: Immich server v3.4.2, note: stores rating -1 or 1-5, group: cluster, state: same}
+  - {id: immich, label: Immich server v3.4.2, note: stores rating 1-5 and the reject tag, group: cluster, state: same}
   - {id: reels, label: Reels worker, note: rating first in best picking, group: cluster, state: changed, risk: low}
   - {id: memories, label: immich-memories, note: own build, rating first in ranking, group: cluster, state: changed, risk: low}
   - {id: gha, label: GitHub Actions to ghcr, group: build, state: same}
@@ -65,20 +65,29 @@ left_out:
 
 A person drags across the photo. The value snaps to one of six positions. Release saves the value, and a release near the centre does nothing.
 
-| Drag | Rating in Immich | Favourite |
+| Drag | Stored in Immich | Favourite |
 |---|---|---|
-| Left of centre | -1 (reject) | off |
+| Left of centre | tag `Immich Rate/Rejected`, no rating | off |
 | Right, 1st to 5th step | 1 to 5 stars | on only at 5 |
 | Flick down | none (skip, comes back later) | unchanged |
 | Tap | opens the burst | unchanged |
 
-A **burst** is a run of photos taken less than 5 seconds apart. The page shows the first photo of the burst. The photo the person rates gets the value, and its unrated burst-mates get -1. A tap shows all photos of the burst, so the person can rate a different one. The undo button restores the old rating and favourite of every photo that the last action changed.
+A **burst** is a run of photos taken less than 5 seconds apart. The page shows the first photo of the burst. The photo the person rates gets the value, and its unrated burst-mates are rejected. A tap shows all photos of the burst, so the person can rate a different one. The undo button restores the old rating and favourite of every photo that the last action changed.
 
 The **queue** shows unrated, unfavourited photos only, newest first. The default queue is the whole library, so the last week comes first and the backlog follows year by year. A person can pick one album, one date range or one person instead. A re-rate switch also shows rated photos with their stars, and it turns burst grouping off. An oldest-first switch reverses the order. Each device keeps its last choice in the browser.
 
 > [!NOTE]
 > The page sends one filter to `POST /search/metadata`: `rating: {eq: null}`, `isFavorite: {eq: false}`, `type: {eq: IMAGE}`.
 > A picked source adds `albumIds`, `personIds` or `takenAt`. Immich v3.4.2 supports all of them.
+> The filter also has `tagIds: {none: [reject tag]}`, so rejected photos stay out.
+
+> [!IMPORTANT]
+> Amendment, 2026-12-06: a reject is the tag `Immich Rate/Rejected`, not rating -1.
+> Immich v3.4.2 takes -1 through `PUT /assets`. After each write it writes the sidecar file and reads it back. That reader accepts only 1 to 5, so -1 becomes "unrated" again within a second.
+> A tag survives the read-back, and Immich hides tags until a person turns on Tags.
+> Viktor chose the tag over a patch to Immich and over an album, because albums cannot be hidden.
+> The 72 rejects made before the change were tagged from their sidecar files.
+> Reels and immich-memories still read only rating -1, so they do not see these rejects yet.
 
 ## Decisions
 
