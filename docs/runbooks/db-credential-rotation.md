@@ -154,3 +154,35 @@ Jobs use them.
   changed; `HTTP 403` on externalsecrets means the ClusterRole did. Rotations
   that day fell back to the 15-minute poll, so check
   `DbAuthFailuresAfterRotation` history for anything that stayed broken.
+
+## Rotating the admin passwords by hand
+
+Vault rotates only the static roles. The admin logins below change only when
+someone rotates them, and each lives in more places than its name suggests.
+Find every copy by value before you start: walk Vault KV and the cluster
+Secrets with a containment check, and never print the value.
+
+- **Postgres `postgres` superuser** (`secret/vault#dbaas_postgresql_root_password`).
+  CNPG sets this password from the Secret `dbaas/pg-superuser`. A dbaas
+  provisioner creates that Secret once and Terraform does not manage it.
+  Put the new value in its `password` key. The Secret carries the label
+  `cnpg.io/reload=true`, so CNPG applies the change at once; without the
+  label CNPG applies it at some later reconcile, and Vault breaks then.
+  Next, write the value to Vault and apply only the connection:
+  `scripts/tg apply -target=vault_database_secret_backend_connection.postgresql`
+  in `stacks/vault`. Vault checks the connection when it writes it.
+- **Postgres `root` role** (`secret/platform#dbaas_postgresql_root_password`,
+  with copies in `secret/viktor`, `claude-memory`, `goldmane-edge-aggregator`,
+  `trading-bot` and `woodpecker` as `dbaas_root_password`). Run `ALTER ROLE
+  root PASSWORD '<SCRAM verifier>'` as `postgres`, write every copy, then
+  apply claude-memory, goldmane-edge-aggregator, linkwarden, monitoring,
+  technitium and uptime-kuma. The db-init Jobs in three of them log in as root.
+- **MySQL `root`** (`secret/vault#dbaas_root_password`, with copies in
+  `secret/platform`, `secret/viktor` and `secret/broker-sync#finance_db_password`).
+  Use MySQL's dual passwords so that no client breaks: `ALTER USER
+  'root'@'%' IDENTIFIED BY '<new>' RETAIN CURRENT PASSWORD` (and the same for
+  `'root'@'localhost'`), write every copy, apply `dbaas` and the
+  `vault_database_secret_backend_connection.mysql` target, then `ALTER USER
+  ... DISCARD OLD PASSWORD`. The dbaas provisioners log in with the pod's
+  `MYSQL_ROOT_PASSWORD` environment value, which changes only when
+  `mysql-v26-0` restarts. Until that restart, a provisioner run fails.
