@@ -7,7 +7,7 @@ root:
   - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHFnzotiDl9GeK2I+HKD2/ipOvbBN1lxLKCQ+C27CrI0 opnsense-config-backup@pve"
   # phpIPAM import (stacks/phpipam/files/fetch_sources.sh), private key in
   # Vault secret/viktor phpipam_pfsense_ssh_key.
-  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID7ArzDLAxSH/CiR5IeWf3CzuKEgKG7OSpjmhEgYO2e3 phpipam-cronjob"
+  - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK5eyQoaets5ns5UPn9bLOJtlSkeYMeDrC11np7IDYYH phpipam-cronjob"
   # Viktor (mac), through the bastion
   - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMhUazoXEeKwAbq+jg+ilSdQ29UCnM3KNFJLwtv0XfAh viktorbarzin@viktorbarzin-mac"
   # openclaw agent
