@@ -264,6 +264,53 @@ resource "null_resource" "woodpecker_server_host_alias" {
   depends_on = [helm_release.woodpecker]
 }
 
+# The Forgejo forge's OAuth client secret lives in Woodpecker's DATABASE, not
+# in the env (infra#262). Woodpecker 3.x seeds only the primary forge (GitHub,
+# forges.id 1) from WOODPECKER_* env; the Forgejo forge is forges.id 2, a
+# DB-only row, so WOODPECKER_FORGEJO_SECRET in values.yaml never reaches it.
+# On 2026-12-06 the secret was rotated in Forgejo and Vault and the server
+# restarted with the new env, but row 2 kept the old secret: every token
+# refresh for viktor then failed `invalid_client "invalid client secret"`,
+# the 1 h access token expired, and every infra pipeline errored with
+# "could not load config from forge ... token is expired".
+#
+# This pushes Vault's forgejo_client_id/secret into forge 2 through the admin
+# API whenever they change. The server caches a forge client for 10 minutes
+# (forgeCacheTTL, server/services/manager.go), so a change can take that long
+# to take effect if the restarted server loaded the row before this ran.
+data "vault_kv_secret_v2" "ci_global" {
+  mount = "secret"
+  name  = "ci/global"
+}
+
+resource "null_resource" "forgejo_forge_oauth_secret" {
+  triggers = {
+    client = sha256("${data.vault_kv_secret_v2.secrets.data["forgejo_client_id"]}:${data.vault_kv_secret_v2.secrets.data["forgejo_client_secret"]}")
+  }
+
+  provisioner "local-exec" {
+    command     = <<-BASH
+      set -euo pipefail
+      API=https://ci.viktorbarzin.me/api/forges/2
+      CUR=$(curl -sSf -H "Authorization: Bearer $WP_TOKEN" "$API")
+      [ "$(printf '%s' "$CUR" | jq -r .type)" = forgejo ] || { echo "forge 2 is not forgejo: $CUR" >&2; exit 1; }
+      printf '%s' "$CUR" | jq -c --arg id "$CLIENT_ID" --arg s "$CLIENT_SECRET" \
+        '. + {client: $id, oauth_client_secret: $s}' \
+        | curl -sSf -o /dev/null -X PATCH -H "Authorization: Bearer $WP_TOKEN" \
+            -H "Content-Type: application/json" --data-binary @- "$API"
+      echo "Woodpecker forge 2 (forgejo) OAuth client synced from Vault"
+    BASH
+    interpreter = ["/bin/bash", "-c"]
+    environment = {
+      WP_TOKEN      = data.vault_kv_secret_v2.ci_global.data["woodpecker_api_token"]
+      CLIENT_ID     = data.vault_kv_secret_v2.secrets.data["forgejo_client_id"]
+      CLIENT_SECRET = data.vault_kv_secret_v2.secrets.data["forgejo_client_secret"]
+    }
+  }
+
+  depends_on = [null_resource.woodpecker_server_host_alias]
+}
+
 # The agent and the step pods held cluster-admin through the woodpecker and
 # woodpecker-default ClusterRoleBindings until 2026-11-15. The agent needs only
 # the chart's Role in this namespace (pods, logs, PVCs, services, secrets), and
