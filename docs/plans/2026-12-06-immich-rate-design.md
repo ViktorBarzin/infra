@@ -119,7 +119,7 @@ The **queue** shows unrated, unfavourited photos only, newest first. The default
   options:
     - {name: "Any Immich user, with their own API key", chosen: true}
     - {name: Viktor and Anca only}
-  why: "Authentik groups Home Server Admins and Home Users, the same groups that open Immich."
+  why: "Authentik groups Home Server Admins and Home Users, the same groups that open Immich. Viktor and Anca have their keys on the server and paste nothing."
 ```
 
 ## Order of work
@@ -141,6 +141,7 @@ steps:
 - {key: host, where: stacks/immich-rate/main.tf, old: "none", new: "immich-rate.viktorbarzin.me"}
 - {key: allowed_groups, where: stacks/immich-rate/main.tf, old: "none", new: "Home Server Admins, Home Users"}
 - {key: IMMICH_URL, where: immich-rate Deployment, old: "none", new: "http://immich-server.immich:2283"}
+- {key: IMMICH_RATE_USER_KEYS, where: immich-rate Deployment, old: "none", new: "Vault secret/immich-rate user_keys: Viktor's and Anca's keys, added by nginx from X-authentik-email"}
 - {key: image, where: stacks/immich-memories/main.tf, old: "ghcr.io/sam-dumont/immich-memories:1.0.0", new: "ghcr.io/viktorbarzin/immich-memories:<sha8>"}
 ```
 
