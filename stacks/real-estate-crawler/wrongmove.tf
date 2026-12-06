@@ -51,6 +51,19 @@ locals {
   # The module's <name>-secrets Secret, which app_secret_env fills. Its keys
   # are the env var names.
   wrongmove_app_secret = "wrongmove-secrets"
+  # AI jobs (realestate-crawler web/src/server/env.server.ts
+  # claudeAgentSettings, bead wm-31j0), for the app pods and the worker.
+  # The owner decided on 2026-12-06 that they go through claude-agent-service's
+  # restricted pod (stacks/claude-agent-service/restricted.tf), not an
+  # Anthropic API key. Its CLAUDE_AGENT_TOKEN is a copy of Vault
+  # secret/claude-agent-service api_bearer_token, the shared caller token,
+  # in secret/wrongmove as claude_agent_token. AI_MONTHLY_BUDGET_USD is the
+  # owner's approved cap of $25 a month (web/src/server/ai/budget.server.ts).
+  wrongmove_ai_env = [
+    { name = "CLAUDE_AGENT_URL", value = "http://claude-agent-restricted.claude-agent.svc.cluster.local:8080" },
+    { name = "AI_MONTHLY_BUDGET_USD", value = "25" },
+  ]
+  wrongmove_ai_secret_env = { CLAUDE_AGENT_TOKEN = "claude_agent_token" }
 }
 
 variable "wrongmove_image_tag" {
@@ -100,16 +113,16 @@ module "wrongmove" {
   # alertmanager_slack_api_url. mapbox_token is read at build time only
   # (VITE_MAPBOX_TOKEN in build-web.yml), so the pod does not get it.
   #
-  # anthropic_api_key and epc_api_token are not in secret/wrongmove yet (bead
-  # wm-owner-api-keys). An ExternalSecret that names a missing property fails
-  # as a whole, so they are added here in the apply after they are seeded.
-  # Until then AI is off (AI_MONTHLY_BUDGET_USD = 0 below) and the EPC job
-  # skips.
+  # epc_api_token is not in secret/wrongmove yet (bead wm-owner-api-keys). An
+  # ExternalSecret that names a missing property fails as a whole, so it is
+  # added here in the apply after it is seeded. Until then the EPC job skips.
   #
-  # The alert settings (local.wrongmove_alert_secret_env) come from it too.
+  # The alert settings (local.wrongmove_alert_secret_env) and the AI token
+  # (local.wrongmove_ai_secret_env) come from it too.
   app_secret_env = merge(
     { SLACK_WEBHOOK_URL = "slack_webhook_url" },
     local.wrongmove_alert_secret_env,
+    local.wrongmove_ai_secret_env,
   )
 
   extra_env = concat([
@@ -120,13 +133,10 @@ module "wrongmove" {
     # The shared webhook posts to its own default channel unless a message
     # names one. The Python app posts to #alerts, so the new one does too.
     { name = "SLACK_CHANNEL", value = "#alerts" },
-    # 0 disables every Anthropic request (web/src/server/ai/budget.server.ts).
-    # The owner's approved cap is $25 a month, set after wm-owner-api-keys.
-    { name = "AI_MONTHLY_BUDGET_USD", value = "0" },
     # Lets an admin start a sweep from the app (POST /api/refresh). It stayed
     # off until the cutover so nobody scraped Rightmove beside the Python app.
     { name = "LISTING_REFRESH", value = "on" },
-  ], local.wrongmove_alert_env)
+  ], local.wrongmove_alert_env, local.wrongmove_ai_env)
   # TELEMETRY_WRITE_KEY, SENTRY_DSN, SENTRY_BROWSER_DSN (telemetry.tf).
   secret_env = local.wrongmove_telemetry_secret_env
 

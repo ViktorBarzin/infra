@@ -186,20 +186,18 @@ resource "kubernetes_deployment" "wrongmove_worker" {
               { name = "OSRM_FOOT_URL", value = "http://osrm-foot.osm-routing.svc.cluster.local:5000" },
               { name = "OSRM_BICYCLE_URL", value = "http://osrm-bicycle.osm-routing.svc.cluster.local:5000" },
               { name = "OTP_URL", value = "http://otp.osm-routing.svc.cluster.local:8080" },
-              # 0 disables every Anthropic request; the $25 cap comes after
-              # wm-owner-api-keys, as for the app pods.
-              { name = "AI_MONTHLY_BUDGET_USD", value = "0" },
-              # alerts.send runs here (wrongmove.tf, local.wrongmove_alert_env).
-            ], local.wrongmove_alert_env)
+              # alerts.send runs here (wrongmove.tf, local.wrongmove_alert_env),
+              # and the AI jobs (local.wrongmove_ai_env).
+            ], local.wrongmove_alert_env, local.wrongmove_ai_env)
             content {
               name  = env.value.name
               value = env.value.value
             }
           }
-          # The mail account and the VAPID key pair, from the module's
-          # wrongmove-secrets (Vault secret/wrongmove).
+          # The mail account, the VAPID key pair and the AI token, from the
+          # module's wrongmove-secrets (Vault secret/wrongmove).
           dynamic "env" {
-            for_each = sort(keys(local.wrongmove_alert_secret_env))
+            for_each = sort(keys(merge(local.wrongmove_alert_secret_env, local.wrongmove_ai_secret_env)))
             content {
               name = env.value
               value_from {
