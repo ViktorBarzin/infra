@@ -196,9 +196,17 @@
     # of them failed, and the host swapped about 10 GiB a day to sdc with 43 GiB
     # available, because zram was full. KSM merges guest pages into 4K pages and
     # THP compaction tries to rebuild 2M pages from the same memory, so each
-    # undoes the other's work. defer+madvise stops a page fault from stalling
-    # on direct compaction (kcompactd does it in the background instead), and
-    # khugepaged/defrag=0 stops khugepaged from compacting to collapse pages.
+    # undoes the other's work. khugepaged/defrag=0 stops khugepaged from
+    # compacting to collapse pages.
+    #
+    # defrag is never since 2026-12-06. The first try, defer+madvise, did not
+    # change the fault path: QEMU marks all guest RAM MADV_HUGEPAGE (VmFlags
+    # hg), and for marked memory defer+madvise still reclaims and compacts
+    # inline, the same as madvise. In the 27 h after it, the host swapped
+    # out 10.6 GiB (about 3 GiB a day before) and stalled on compaction 115k
+    # times, with 21 GB free but no free 2 MB block. never takes a huge page
+    # only when a free 2 MB block exists and never reclaims to make one. Little
+    # is lost: KSM had split k8s-node3 to 1 GiB of huge pages in 32 GiB.
     # THP itself stays at madvise. tmpfiles.d writes the values at every boot.
     # Plan: docs/plans/2026-12-05-pve-cpu-io-waste.md ("Host memory churn").
     - name: Set THP defrag at boot
@@ -209,7 +217,7 @@
         group: root
         content: |
           # Managed by infra playbooks/pve-host.yml. THP compaction fights KSM.
-          w /sys/kernel/mm/transparent_hugepage/defrag - - - - defer+madvise
+          w /sys/kernel/mm/transparent_hugepage/defrag - - - - never
           w /sys/kernel/mm/transparent_hugepage/khugepaged/defrag - - - - 0
       tags: thp
 
@@ -224,7 +232,7 @@
 
     - name: Apply the THP defrag settings live
       ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/90-thp-defrag.conf
-      when: pve_thp_defrag.stdout_lines != ['always defer [defer+madvise] madvise never', '0']
+      when: pve_thp_defrag.stdout_lines != ['always defer defer+madvise madvise [never]', '0']
       tags: thp
 
     # ksmtuned (ksm-control-daemon) raises KSM's pages_to_scan by 300 a minute
