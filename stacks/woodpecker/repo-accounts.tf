@@ -83,6 +83,7 @@ locals {
     "163" = "recruiter-responder"      # viktor/recruiter-responder
     "164" = "tuya-bridge"              # viktor/tuya_bridge
     "165" = "tripit"                   # viktor/tripit
+    "614" = "immich-rate"              # ViktorBarzin/immich-rate
   }
   ci_deploy_namespaces = toset(values(local.ci_deploy_repos))
 

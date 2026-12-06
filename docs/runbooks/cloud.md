@@ -1899,7 +1899,10 @@ its tools: `PATH`, `LD_*`, `DOCKER_*`, `BUILDX_*`, `BUILDKIT_*`,
 `BUN_*` and `RAILPACK_CONFIG_FILE`, in any case.
 
 The values go from `age-keygen` to Vault and GitHub through pipes, never to
-the terminal or a file. Only the recipient is printed. Do the steps in this
+the terminal or a file. Only the recipient is printed. The steps make
+classic X25519 keys with `age-keygen -pq=false`: age 1.4.0, the devvm's
+version, makes post-quantum keys by default, and the `grep` below matches
+only a classic identity, so without the flag it passes an empty key on. Do the steps in this
 order; each needs the one before.
 
 1. Turn builds off: set `default = false` on `builds_enabled` in
@@ -1909,7 +1912,7 @@ order; each needs the one before.
 
    ```sh
    vault login -method=oidc
-   age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-1' | tr -d '\n' \
+   age-keygen -pq=false 2>/dev/null | grep '^AGE-SECRET-KEY-1' | tr -d '\n' \
      | vault kv put secret/cloud/builder job_key=-
    vault kv get -field=job_key secret/cloud/builder | age-keygen -y
    ```
@@ -1923,7 +1926,7 @@ order; each needs the one before.
 5. Make Cloud's log key, then copy it to the reconciler:
 
    ```sh
-   age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY-1' | tr -d '\n' \
+   age-keygen -pq=false 2>/dev/null | grep '^AGE-SECRET-KEY-1' | tr -d '\n' \
      | vault kv patch secret/cloud/system build_log_key=-
    vault kv get -format=json secret/cloud/system | jq '.data.data | keys'
    kubectl -n cloud annotate externalsecret cloud-reconciler-system force-sync=$(date +%s) --overwrite

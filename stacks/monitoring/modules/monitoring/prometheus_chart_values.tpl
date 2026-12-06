@@ -6290,6 +6290,21 @@ serverFiles:
               severity: warning
             annotations:
               summary: "TLS cert {{ $labels.cn }} expires in {{ $value | printf \"%.0f\" }} days — renewal may have failed (LE certs valid 90d, renewed at 60d)"
+          # Post-quantum plan, step 1 (docs/plans/2026-12-06-post-quantum-hardening.md).
+          # Job traefik-pq-tls probes Traefik directly. The left side fires
+          # with the group Traefik chose when it is not the hybrid ML-KEM
+          # group; `or on() absent(...)` fires when the probe has no TLS
+          # answer at all (probe failing, job or exporter gone).
+          - alert: TraefikPQKeyExchangeMissing
+            expr: |
+              max by (key_exchange) (probe_tls_key_exchange_info{job="traefik-pq-tls", key_exchange!="X25519MLKEM768"})
+              or on() absent(probe_tls_key_exchange_info{job="traefik-pq-tls"})
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Traefik TLS key exchange is {{ or $labels.key_exchange \"unknown (no TLS answer)\" }}, not X25519MLKEM768"
+              description: "The traefik-pq-tls blackbox probe of https://headscale.viktorbarzin.me/health (Traefik at 10.0.20.203, no Cloudflare) has not negotiated the hybrid post-quantum group X25519MLKEM768 for 30m. Traffic recorded now could be decrypted later by a quantum computer. A classical group (X25519, CurveP256) means Traefik stopped offering ML-KEM: Traefik has no TLSOption today and uses Go's defaults, so check for a new TLSOption whose curvePreferences leave out X25519MLKEM768, and the Traefik version. Unknown means the probe got no TLS answer: check probe_success{job=\"traefik-pq-tls\"}, the blackbox-exporter pod (it must be v0.30.0 or later to export probe_tls_key_exchange_info) and headscale. Test by hand: `openssl s_client -groups X25519MLKEM768 -connect 10.0.20.203:443 -servername headscale.viktorbarzin.me`."
           - alert: TraefikHighOpenConnections
             expr: sum(traefik_service_open_connections) by (service) > 500
             for: 5m
@@ -10328,6 +10343,30 @@ extraScrapeConfigs: |
       - targets: ["https://status.viktorbarzin.me"]
         labels:
           service: 'status-page'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
+  # --- Traefik post-quantum key exchange (post-quantum plan, step 1) ---------
+  # HTTPS blackbox probe (http_2xx module) of a host that Traefik serves
+  # directly, not through Cloudflare. In the cluster, headscale.viktorbarzin.me
+  # resolves to the Traefik LB IP 10.0.20.203. blackbox v0.30.0 exports the
+  # negotiated TLS group as probe_tls_key_exchange_info{key_exchange=...};
+  # Go's default client offers X25519MLKEM768 first on TLS 1.3. Alert:
+  # TraefikPQKeyExchangeMissing (alerting_rules.yml, group "Traefik Ingress").
+  - job_name: 'traefik-pq-tls'
+    scrape_interval: 5m
+    scrape_timeout: 15s
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["https://headscale.viktorbarzin.me/health"]
+        labels:
+          service: 'traefik'
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
