@@ -2511,6 +2511,7 @@
         - { src: t3-migrate-idle.sh, dest: /usr/local/bin/t3-migrate-idle, mode: "0755" }
         - { src: t3-watchdog.sh, dest: /usr/local/bin/t3-watchdog, mode: "0755" }
         - { src: t3-backup-state.sh, dest: /usr/local/bin/t3-backup-state, mode: "0755" }
+        - { src: t3-prune-subagents.py, dest: /usr/local/bin/t3-prune-subagents, mode: "0755" }
 
     # The first t3 build on a new box (2026-11-11). setup-devvm.sh used to put
     # it in, and a box built from stacks/devvm never runs that, so on the third
@@ -2780,6 +2781,8 @@
         - t3-cgroup-snap.service
         - t3-backup-state.service
         - t3-backup-state.timer
+        - t3-prune-subagents@.service
+        - t3-prune-subagents@.timer
         - t3-provision-users.service
         - t3-provision-users.timer
         - tmux-persist-save.service
@@ -2804,6 +2807,9 @@
         - { name: t3-backup-state.timer }
         - { name: t3-migrate-idle.timer }
         - { name: t3-watchdog.timer }
+        # Per user, and opt-in: it deletes thread history, so each user's
+        # instance is listed here by name (wizard since 2026-12-06).
+        - { name: t3-prune-subagents@wizard.timer }
         - { name: tmux-persist-save.timer }
         - { name: t3-cgroup-snap.service }
         - { name: tmux-persist-restore.service, boot_only: true }

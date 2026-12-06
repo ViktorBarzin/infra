@@ -48,6 +48,7 @@ python3-paramiko     # SSH from Python to LAN devices
 python3-paho-mqtt    # MQTT — Home Assistant / ESPHome device traffic
 python3-pymysql      # /usr/local/bin/presence, the agent presence board (beads MySQL)
 python3-venv         # the /opt/poetry venv behind /usr/local/bin/poetry (devvm.yml)
+python3-websockets   # t3-prune-subagents talks to t3 serve's WebSocket API
 
 # --- installed by setup-devvm.sh via NON-apt paths (not apt-installable) ---
 # nodejs + npm                -> NodeSource repo (claude-code needs node >= 18; distro nodejs is too old)

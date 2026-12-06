@@ -210,3 +210,19 @@ T3 agent: anything a T3 agent starts lives in the `t3-serve@` cgroup and dies
 when the serve stops. A CLI newer than the running serve refuses to touch the
 database (`ServerOwnsDatabaseError`), so `t3 thread send` works only after the
 serve runs the same version.
+
+### Nightly prune of subagent threads  (`scripts/t3-prune-subagents.py`)
+
+`t3-prune-subagents@<u>.timer` runs at 00:30 UTC as the user. It deletes that
+user's subagent threads that have not changed for 7 days, the same
+`thread.delete` the web app sends, and T3 purges their rows afterwards.
+Subagent threads were about half of the database on 2026-12-06 and added about
+250 MB a day. The parent thread keeps each subagent's result and resumes
+normally; the subagent's full transcript stays in `~/.claude/projects` and in
+ClickHouse (`homelab claude-sessions`). Top-level threads are never deleted.
+
+The job waits up to 15 minutes for the update lock and skips the night if it
+stays held. It stops after 5 failed deletes in a row or after 3 hours. It is
+opt-in per user: the instances are listed in `playbooks/devvm.yml` (wizard
+only). Check it with `journalctl -u t3-prune-subagents@<u>`; preview with
+`runuser -u <u> -- t3-prune-subagents --dry-run`.

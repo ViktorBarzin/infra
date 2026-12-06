@@ -1,0 +1,13 @@
+[Unit]
+Description=Nightly prune of %i's old T3 subagent threads
+
+[Timer]
+# 00:30 UTC: before t3-migrate-idle (01:00-05:00) and the weekly state backup
+# (Sunday night), when no one is usually working. T3 purges the rows afterwards
+# in its throttled compaction pass.
+OnCalendar=*-*-* 00:30:00
+RandomizedDelaySec=600
+Persistent=false
+
+[Install]
+WantedBy=timers.target

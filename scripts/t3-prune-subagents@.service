@@ -1,0 +1,10 @@
+[Unit]
+Description=Delete %i's T3 subagent threads 7 days after their last update
+Documentation=https://forgejo.viktorbarzin.me/viktor/infra/src/branch/master/docs/runbooks/t3-version-bump.md
+After=t3-serve@%i.service
+Requisite=t3-serve@%i.service
+
+[Service]
+Type=oneshot
+User=%i
+ExecStart=/usr/local/bin/t3-prune-subagents
