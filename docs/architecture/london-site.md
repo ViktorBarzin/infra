@@ -561,8 +561,8 @@ time, so falling asleep after midnight counts for the evening before.
   pod (user `frigate`, Vault `secret/viktor#frigate_go2rtc_rtsp_password`;
   go2rtc never asks localhost), so nobody on the network pulls the kitchen
   stream. ha-sofia's Frigate integration has the login in its
-  `rtsp_url_template`. Birdseye is off for it, so
-  ha-sofia's `camera.birdseye` never shows it. Its MQTT images are off.
+  `rtsp_url_template`. Birdseye is off for it, and Birdseye's RTSP restream
+  is off since 2026-12-06, so ha-sofia's `camera.birdseye` has no stream. Its MQTT images are off.
   Frigate's roles show it only to Viktor (`authentik Admins`) and to
   ha-london; Emil, the home networks and ha-sofia see only the Sofia cameras.
   Only those two can watch it live: Frigate maps both kitchen streams to the
