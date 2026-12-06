@@ -95,6 +95,18 @@ Without that key, pair-verify fails and the phone logs
 Vault at `secret/ios-rig` (base64), and `homelab ios bootstrap --units-only`
 restores any that are missing into `~/.pymobiledevice3/` at mode 600.
 
+> [!WARNING]
+> **Keep the phone's passcode on.** iOS accepts developer connections over
+> Wi-Fi only from a phone with a passcode, and turning the passcode off
+> deletes the RemotePairing record on the phone. Turning it back on does not
+> restore the record. Measured on 2026-12-06: with the passcode off, and again
+> after it was back on, the phone closed every connection at the first
+> handshake message (`ConnectionTerminatedError` in `_attempt_pair_verify`).
+> Recovery needs the cable: run `lockdown remotepairing --pair` on the Mac,
+> add `host_identifier` to the new record, copy it to the devvm, update
+> `remote_pair_record` in `secret/ios-rig`, and push a new pairing file into
+> SideStore (see "SideStore on the phone").
+
 **Things that did not work, so they are not used.** Classic lockdown over
 Wi-Fi (port 62078): iOS 26 resets the connection at the first request even
 with a valid pair record. Accessibility "press" to tap without WDA: the focus
@@ -552,7 +564,10 @@ The phone needs internet access to verify it.
 
 The phone shows "Enter iPhone Passcode for XCTest, Enable UI Automation".
 iOS asks for this when the phone has a passcode, and only a person at the
-phone can type it, because WebDriverAgent is what would do the typing. If
+phone can type it, because WebDriverAgent is what would do the typing. Do not
+remove the passcode to avoid this prompt: that breaks the Wi-Fi path (see the
+warning in "Wi-Fi path"). On 2026-12-06 the prompt appeared once and did not
+return when WebDriverAgent restarted later that day. If
 nobody types it within a minute, the service logs
 `initializationForUITestingDidFailWithError` and the next attempt fails with
 `Runner DTX connection closed`. Once the passcode is in, `homelab ios wda-url`
