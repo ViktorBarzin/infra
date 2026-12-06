@@ -1,7 +1,7 @@
 # Immich Memories (https://github.com/sam-dumont/immich-memories, MIT): turns
 # photos and videos from Immich into MP4 films with titles and music: per
 # year (year_in_review), per album, month, trip and person.
-# Upstream image, pinned tag; Renovate proposes bumps.
+# Our fork of the upstream image, pinned by digest (see var.image_tag).
 #
 # ONE INSTANCE PER PERSON. The app holds one Immich connection per
 # installation, and everyone who signs in to an installation uses that
@@ -47,15 +47,21 @@ variable "tls_secret_name" {
 
 variable "nfs_server" { type = string }
 
+# Our fork (Forgejo viktor/immich-memories, GitHub mirror
+# ViktorBarzin/immich-memories): upstream v1.0.0 plus Immich star ratings in
+# ranking (5 stars counts as a favourite, rejected photos only fill gaps), for
+# Immich Rate (docs/plans/2026-12-06-immich-rate-design.md). Pinned by digest.
+# A push does not start a build; run `gh workflow run build.yml -R
+# ViktorBarzin/immich-memories`, then put the new tag and digest here.
+# Upstream bumps are no longer proposed by Renovate: rebase the fork instead.
 variable "image_tag" {
-  type = string
-  # renovate: datasource=docker depName=ghcr.io/sam-dumont/immich-memories
-  default = "1.0.0"
+  type    = string
+  default = "21438c37@sha256:a87c4c6518290ca1db2daea9a50e1f4621b054de4a03be8e236095b059096c5a"
 }
 
 locals {
   namespace = "immich-memories"
-  image     = "ghcr.io/sam-dumont/immich-memories:${var.image_tag}"
+  image     = "ghcr.io/viktorbarzin/immich-memories:${var.image_tag}"
 
   # key = person; name = Deployment, Service, volume and ingress name, and the
   # host is <name>.viktorbarzin.me; NFS folder /srv/nfs/<name>.

@@ -63,7 +63,7 @@ apple-health-data, audiblez-web, plotting-book, insta2spotify,
 audiobook-search) now also land on ghcr.
 - **PUBLIC ghcr packages:** beadboard, nextcloud-todos, claude-agent-service,
   claude-memory-mcp, kms-website, freedify, tuya_bridge, x402-gateway,
-  android-emulator.
+  android-emulator, immich-rate, immich-memories (fork, built by hand).
 - **PRIVATE ghcr:** tv, tv-android, tv-tracker, job-hunter, instagram-poster, payslip-ingest,
   wealthfolio-sync, recruiter-responder, tripit, infra-cli,
   infra-ci, k8s-portal, excalidraw-library, chesscom-streak, cloud, cloud-reconciler. Pulled via the Kyverno-synced `ghcr-credentials` allowlist
