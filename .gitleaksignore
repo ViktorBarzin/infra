@@ -37,3 +37,8 @@ CONTEXT.md:generic-api-key:265
 # "smtp_password" is the Vault key's name; the value stays in
 # secret/cloud/system and reaches the pod through an ExternalSecret.
 stacks/cloud/deploy_rules.tf:hashicorp-tf-password:139
+
+# False positive: the `generic-api-key` rule matches the name of the DKIM key
+# entry in the mailserver.opendkim.key Secret. Its value is a Terraform
+# variable fed from Vault secret/platform#mailserver_dkim_key_2026.
+stacks/mailserver/modules/mailserver/main.tf:generic-api-key:479

@@ -3,6 +3,7 @@ variable "tier" { type = string }
 variable "mailserver_accounts" {}
 variable "postfix_account_aliases" {}
 variable "opendkim_key" {}
+variable "dkim_key_2026" {} # RSA-3072 key for DKIM selector mail2026
 variable "sasl_passwd" {} # SMTP relay (Brevo) SASL credentials
 variable "nfs_server" { type = string }
 variable "redis_host" { type = string }
@@ -158,12 +159,12 @@ resource "kubernetes_config_map" "mailserver_config" {
     use_domain = "header";
     use_redis = false;
     use_esld = true;
-    selector = "mail";
-    path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail.private";
+    selector = "mail2026";
+    path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail2026.private";
     domain {
         viktorbarzin.me {
-            path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail.private";
-            selector = "mail";
+            path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail2026.private";
+            selector = "mail2026";
         }
     }
     EOF
@@ -474,7 +475,8 @@ resource "kubernetes_secret" "opendkim_key" {
   }
   type = "Opaque"
   data = {
-    "viktorbarzin.me-mail.key" = var.opendkim_key
+    "viktorbarzin.me-mail.key"     = var.opendkim_key
+    "viktorbarzin.me-mail2026.key" = var.dkim_key_2026
   }
 }
 
@@ -658,6 +660,12 @@ resource "kubernetes_deployment" "mailserver" {
             name       = "opendkim-key"
             mount_path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail.private"
             sub_path   = "viktorbarzin.me-mail.key"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "opendkim-key"
+            mount_path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail2026.private"
+            sub_path   = "viktorbarzin.me-mail2026.key"
             read_only  = true
           }
           volume_mount {

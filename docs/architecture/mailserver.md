@@ -1,6 +1,6 @@
 # Mail Server Architecture
 
-Last updated: 2026-11-10 (OPNsense replaced pfSense as the edge firewall on the same addresses; HAProxy and the mail NAT moved with it. Previously 2026-04-19, code-yiu Phase 6: MetalLB LB retired; traffic enters via the firewall's HAProxy with PROXY v2)
+Last updated: 2026-12-06 (rspamd signs with the RSA-3072 DKIM selector `mail2026`; the RSA-2048 selector `mail` stays published until 2026-12-13. Previously 2026-11-10: OPNsense replaced pfSense as the edge firewall on the same addresses; HAProxy and the mail NAT moved with it. Previously 2026-04-19, code-yiu Phase 6: MetalLB LB retired; traffic enters via the firewall's HAProxy with PROXY v2)
 
 ## Overview
 
@@ -226,8 +226,9 @@ All managed in Terraform at `stacks/cloudflared/modules/cloudflared/cloudflare.t
 | A | `mail.viktorbarzin.me` | `176.12.22.76` (non-proxied) | Mail server IP |
 | AAAA | `mail.viktorbarzin.me` | `2001:470:5a7f:20::203` | IPv6: Traefik's VIP (webmail); OPNsense forwards the mail ports on it to `mailserver-v6` `::204` (cluster dual-stack, 2026-11-03) |
 | TXT (SPF) | `viktorbarzin.me` | `v=spf1 include:spf.brevo.com ~all` | Authorize Brevo for outbound (soft-fail during cutover; was `include:mailgun.org -all` until 2026-04-18 Brevo migration) |
-| TXT (DKIM) | `s1._domainkey` | RSA 1024-bit key | Mailgun DKIM (roundtrip probe only — inbound testing still uses Mailgun API) |
-| TXT (DKIM) | `mail._domainkey` | RSA 2048-bit key | Rspamd self-hosted DKIM signing |
+| TXT (DKIM) | `mail2026._domainkey` | RSA 3072-bit key, three 255-character strings | Rspamd self-hosted DKIM signing since 2026-12-06 |
+| TXT (DKIM) | `mail._domainkey` | RSA 2048-bit key | Retired rspamd selector. It stays published until 2026-12-13 so mail signed before the switch still verifies; then delete `cloudflare_dns_record.mail_domainkey_rspamd`, its `add_txt` line in the Technitium sync CronJob, the record in the Technitium zone, and the `viktorbarzin.me-mail.key` Secret entry |
+| TXT (DKIM) | `cf2024-1._domainkey` | RSA 2048-bit key | Cloudflare Email Routing key, managed and read-only in Cloudflare. Email Routing is enabled but reports `misconfigured`, because the MX records point at our own servers, so it receives and signs nothing |
 | CNAME (DKIM) | `brevo1._domainkey` | b1.viktorbarzin-me.dkim.brevo.com | Brevo outbound DKIM (delegated) |
 | CNAME (DKIM) | `brevo2._domainkey` | b2.viktorbarzin-me.dkim.brevo.com | Brevo outbound DKIM (delegated) |
 | TXT | `viktorbarzin.me` | `brevo-code:a6ef1dd9...` | Brevo domain verification |
@@ -252,7 +253,7 @@ docker-mailserver ships Fail2ban, but it is explicitly disabled here: `ENABLE_FA
 
 ### Rspamd
 - Spam filtering with phishing detection and Oletools
-- DKIM signing (selector `mail`, 2048-bit RSA)
+- DKIM signing (selector `mail2026`, RSA-3072, since 2026-12-06; selector `mail`, RSA-2048, before). Brevo relays all outbound mail and, with its tracking on, rewrites every body to HTML, so Gmail reports this signature as `body hash did not verify`. DMARC passes on Brevo's own `brevo1`/`brevo2` signatures (RSA-2048, keys held by Brevo). Check the signature on a local copy instead: `rspamc symbols < <message file>` shows `R_DKIM_ALLOW (viktorbarzin.me:s=mail2026)`
 - DMARC verification on inbound mail
 - Auto-learns from Junk folder movements (`RSPAMD_LEARN=1`)
 - DNS through an `unbound` sidecar (loopback `127.0.0.1:5335`, cluster DNS as fallback), set in `override.d/options.inc`. DNS blocklists (Spamhaus, URIBL, DNSWL, SURBL) refuse queries forwarded through public resolvers, and both CoreDNS and OPNsense forward to public resolvers (CoreDNS to 8.8.8.8/1.1.1.1, OPNsense's Unbound to Cloudflare over DNS-over-TLS). Before 2026-10-31 Spamhaus answered `127.255.255.254` and rspamd switched those lists off. Check: `rspamc stat` scans should show `RBL_*`/`URIBL_*` hits and no `*_BLOCKED*` symbols.
@@ -327,7 +328,8 @@ drain, so `EmailRoundtripFailing` can mean "delayed via backup MX", not lost.
 |------|-----|---------|
 | `secret/platform` | `mailserver_accounts` | User credentials (JSON) |
 | `secret/platform` | `mailserver_aliases` | Postfix virtual aliases |
-| `secret/platform` | `mailserver_opendkim_key` | DKIM private key |
+| `secret/platform` | `mailserver_dkim_key_2026` | DKIM private key for selector `mail2026` (RSA-3072, plain PEM) |
+| `secret/platform` | `mailserver_opendkim_key` | DKIM private key for the retired selector `mail` (RSA-2048, JSON-encoded PEM) |
 | `secret/platform` | `mailserver_sasl_passwd` | Brevo relay credentials (`[smtp-relay.brevo.com]:587 <login>:<key>`) |
 | `secret/viktor` | `brevo_api_key` | Brevo API key — used by BOTH outbound SMTP SASL (postfix) AND the E2E roundtrip probe (sends external test mail via Brevo HTTP) |
 | `secret/viktor` | `mailgun_api_key` | Historical; no longer used by the probe post code-n5l/Phase-5 work. Kept for reference. |
@@ -360,7 +362,7 @@ drain, so `EmailRoundtripFailing` can mean "delayed via backup MX", not lost.
 ### Brevo for Outbound (migrated from Mailgun 2026-04-12)
 - **Decision**: All outbound relays through Brevo EU (ex-Sendinblue). 300 emails/day free tier (3x Mailgun's 100/day).
 - **Why migrated**: Mailgun's 100/day limit was too tight — the E2E probe uses ~72/day, leaving only 28 for real mail.
-- **DKIM**: Brevo uses delegated DKIM via CNAME (`brevo1._domainkey`, `brevo2._domainkey`). Mailgun's `s1._domainkey` retained for the roundtrip probe (still uses Mailgun API for inbound testing).
+- **DKIM**: Brevo uses delegated DKIM via CNAME (`brevo1._domainkey`, `brevo2._domainkey`). Mailgun's `s1._domainkey` record is gone from DNS.
 - **Tradeoff**: Dependency on Brevo SaaS for outbound.
 
 ### Rspamd over SpamAssassin/OpenDKIM

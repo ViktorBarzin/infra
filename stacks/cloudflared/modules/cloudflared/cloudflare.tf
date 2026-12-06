@@ -285,9 +285,22 @@ resource "cloudflare_dns_record" "mail_spf" {
   zone_id = var.cloudflare_zone_id
 }
 
+# Retired selector: rspamd signs with mail2026 since 2026-12-06. Kept so mail
+# signed before the switch still verifies (docs/architecture/mailserver.md).
 resource "cloudflare_dns_record" "mail_domainkey_rspamd" {
   content = "\"v=DKIM1; h=sha256; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs9XHeFBKhUAEJSikXx+P49Q3nEBbnaSpn6h/9TqIhKaZWSVa2uGUGYQieNdon7DEJZ0VFo0Tvm3/UFsy2qF7ZmF+E/+N8EmkcPrMlxgJT281dpk5DxrZ+kbzw/DosfHH71K6vCLB4rSexzxJHaAx0AUddI3bFUJGjMgCXXCMZF+p8YCx+DDGPIX\" \"z2FOTtlJlR7aeZ2xXavwE/lBfI3MLnsq7X+GhPjQEax070nndOdZI0S8HpZkVxdGWl1N2Ec6LukYm2RiUkEMMQHSYX7WF3JBc+CGqUyd706Iy/5oeC3UGwZSM2uLkrp8YBjmw/h1rAeyv/ITt6ZXraP/cIMRiVQIDAQAB\""
   name    = "mail._domainkey.viktorbarzin.me"
+  proxied = false
+  ttl     = 1
+  type    = "TXT"
+  zone_id = var.cloudflare_zone_id
+}
+
+# RSA-3072 rspamd signing key (selector mail2026). A TXT string holds at most
+# 255 characters, so the record is three quoted strings.
+resource "cloudflare_dns_record" "mail2026_domainkey_rspamd" {
+  content = "\"v=DKIM1; h=sha256; k=rsa; p=MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAphZ97d47lV9P6oljkBKqjY2h/2crHqyJfpIqBfRQ7cWt5JOSG0qmAxRcTC01oNxyb+RdlsD4Wxs/RV98ho+grAMJrUUwftiQ1KAfEaA01ett3qYRxpGhSxszJXuvg236IYbxcqhqbGosi691nsHiifbzt9iZKVSKmFptu7x5jnyYyyKa3WwX/jZ\" \"9gLgX4fLka5syjfn5eeWvm0UV4J1rYRGrGJGFv94oahSLP6mrnN2yhIVcUkXoylW0Hj3iNwZye0fP4xfKNLBJokXlq0nO9lY28aY+QaqC79/W3uvjpq1GkP+o3nmaJ5gYJQBY+gADQukuvIY11bOB74fPoXzGr2ouwIrL2bOUmNZ/yEs9ZacxznfcMvmJTOiFrxcsm9ZEsT1I7jKahS9p0rfqguuCSWgVYZ+uwQlyiB4oUpOuLNULAstngPmJOo\" \"5qhyko/otsSeuhVEtpFMIpzZ4cJpUP6j1x4buvm2jAMj1k/93ppnu4E/qK9pfgsUMBhVVY3zV5AgMBAAE=\""
+  name    = "mail2026._domainkey.viktorbarzin.me"
   proxied = false
   ttl     = 1
   type    = "TXT"
