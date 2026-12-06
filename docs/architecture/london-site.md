@@ -690,6 +690,31 @@ answer. Put it back to standby with
 `scripts/london-projector/wake_projector_test.py` (pytest, no network). The
 device's measured quirks live in the tv repo, `docs/design/device-facts.md`.
 
+### Logs in Loki
+
+The projector keeps about 256 KiB per log buffer and nothing across a reboot,
+so a freeze leaves no record on the set. Stack `projector-logcat` runs one pod
+that holds an adb connection open and prints logcat to stdout, which Alloy
+ships to Loki:
+
+```sh
+homelab logs query '{namespace="projector-logcat"}' --since 1h
+homelab logs query '{namespace="projector-logcat"} |= "adjust_fan_speed"' --since 24h
+```
+
+It reads the main, system, crash and kernel buffers at debug level and above,
+about 1,200 lines a minute with the set awake. Each line carries the device's
+own time; Loki's timestamp is when the pod printed it. On every connect the pod
+first dumps the whole buffer, so after a reboot the boot log arrives at once,
+and after a network blip up to about 1 MB of lines repeats. A watchdog runs
+`adb shell true` every 60 s and drops the connection when it fails, because a
+frozen set does not close the TCP connection. The pod logs
+`projector-logcat: cannot reach ...` while the set is off.
+
+The pod signs in with its own adb key (Vault `secret/projector-logcat`),
+approved on the set with "Always allow". After a factory reset the pod logs
+`unauthorized` until someone approves the key on the screen again.
+
 When the set's address changes, its Cast receiver keeps advertising the old
 one and phones and laptops stop listing it. Force-stopping
 `com.google.android.apps.mediashell` does not fix this; `adb reboot` does,
