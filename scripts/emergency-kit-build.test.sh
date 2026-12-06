@@ -25,6 +25,8 @@ recipient=$(age-keygen -y "$WORK/fake/sops.id")
 printf 'creation_rules:\n  - age: >-\n      %s\n' "$recipient" >"$WORK/fake/sops.yaml"
 printf 'unseal-key-fake' >"$WORK/fake/unseal"
 printf 'test-pass-phrase' >"$WORK/fake/passphrase"
+printf 'tofu-tier0-passphrase-fake-0123456789' >"$WORK/fake/tofu"
+cp "$WORK/fake/tofu" "$WORK/fake/tofu-vault"
 
 cat >"$STUBS/vault" <<'STUB'
 #!/bin/bash
@@ -33,6 +35,7 @@ case "$*" in
   "token lookup") echo ok ;;
   *"-field=git_crypt_key_b64 secret/recovery/infra-git-crypt") base64 -w0 "$FAKE/gitcrypt.key" ;;
   *"-field=git_crypt_key_old_b64 secret/recovery/infra-git-crypt") base64 -w0 "$FAKE/gitcrypt-old.key" ;;
+  *"-field=tier0_passphrase secret/recovery/tofu-tier0-passphrase") cat "$FAKE/tofu-vault"; echo ;;
   *) echo "vault stub: unexpected: $*" >&2; exit 1 ;;
 esac
 STUB
@@ -44,6 +47,7 @@ cat >"$STUBS/homelab" <<'STUB'
 case "$3|$4" in
   "sops age offline recovery key|--field") cat "$FAKE/sops.id"; echo ;;
   "homelab emergency kit passphrase|--field") cat "$FAKE/passphrase"; echo ;;
+  "homelab tofu Tier-0 state passphrase|--field") cat "$FAKE/tofu"; echo ;;
   *"|--all") printf '{"name":"item %s","username":"u","password":"p"}\n' "$3" ;;
   *) echo "homelab stub: unexpected: $*" >&2; exit 1 ;;
 esac
@@ -102,6 +106,7 @@ cmp -s "$K/git-crypt/infra-git-crypt-old.key" "$WORK/fake/gitcrypt-old.key" && o
 [ "$(base64 -d "$K/git-crypt/infra-git-crypt.key.b64" | sha256sum)" = "$(sha256sum <"$WORK/fake/gitcrypt.key")" ] && ok "base64 git-crypt key" || bad "base64 git-crypt key"
 [ "$(age-keygen -y "$K/sops/age-offline-identity.txt")" = "$recipient" ] && ok "sops offline identity" || bad "sops offline identity"
 cmp -s "$K/vault/unseal-key.txt" "$WORK/fake/unseal" && ok "vault unseal key" || bad "vault unseal key"
+cmp -s "$K/tofu/tier0-passphrase.txt" "$WORK/fake/tofu" && ok "OpenTofu Tier-0 passphrase" || bad "OpenTofu Tier-0 passphrase"
 ls "$K"/credentials/*.json >/dev/null 2>&1 && ok "credentials exported" || bad "credentials exported"
 [ -f "$K/RECOVERY.md" ] && (cd "$K" && sha256sum -c --quiet MANIFEST.sha256) && ok "manifest matches" || bad "manifest matches"
 ! grep -rq 'test-pass-phrase' "$OUT" "$WORK/log1" && ok "passphrase not in output or log" || bad "passphrase not in output or log"
@@ -119,6 +124,13 @@ head -c 148 /dev/urandom >"$WORK/fake/gitcrypt.key"
 if LOCAL_KEY="$WORK/fake/gitcrypt.key.good" run --out "$WORK/out3" --no-copy >"$WORK/log3" 2>&1; then
   bad "stale git-crypt key refused"; else ok "stale git-crypt key refused"; fi
 cp "$WORK/fake/gitcrypt.key.good" "$WORK/fake/gitcrypt.key"
+
+# 3b. A Vaultwarden Tier-0 passphrase that differs from Vault's stops the build.
+printf 'some-other-passphrase-0123456789abcdef' >"$WORK/fake/tofu-vault"
+if run --out "$WORK/out3b" --no-copy >"$WORK/log3b" 2>&1; then
+  bad "mismatched Tier-0 passphrase refused"; else ok "mismatched Tier-0 passphrase refused"; fi
+! grep -q -e 'tofu-tier0-passphrase-fake' -e 'some-other-passphrase' "$WORK/log3b" && ok "Tier-0 passphrase not in the log" || bad "Tier-0 passphrase not in the log"
+cp "$WORK/fake/tofu" "$WORK/fake/tofu-vault"
 
 # 4. A full build copies to both places, and each copy decrypts.
 if run --out "$WORK/out4" >"$WORK/log4" 2>&1; then ok "build with copies exits 0"; else bad "build with copies exits 0"; cat "$WORK/log4"; fi

@@ -21,6 +21,9 @@ Last updated: 2026-12-06
   Transit is down at this point. Use sops 3.12.0 or later, which reads
   post-quantum `age1pq1` keys (`docs/runbooks/git-crypt-rekey.md`).
 - Vault unseal key: `vault/unseal-key.txt` in the emergency kit (below)
+- Once OpenTofu encrypts the Tier-0 states (ADR-0046): their passphrase,
+  `tofu/tier0-passphrase.txt` in the emergency kit or Vaultwarden ("homelab
+  tofu Tier-0 state passphrase"). Vault is down at this point.
 
 ## Emergency kit
 
@@ -35,9 +38,10 @@ cluster. The emergency kit is an offline copy of them.
   The file is an age passphrase (scrypt) file, so no key pair is needed.
 - **Contents**: `RECOVERY.md` (the order of steps), the current infra
   git-crypt key as a raw file and as base64, the git-crypt key from before
-  2026-12-06, the SOPS offline age identity, the Vault unseal key, the
-  Vaultwarden logins for Proxmox root, OPNsense root, iDRAC, the breakglass
-  SSH key, the Synology NAS and Cloudflare, and `MANIFEST.sha256`.
+  2026-12-06, the SOPS offline age identity, the OpenTofu Tier-0 state
+  passphrase, the Vault unseal key, the Vaultwarden logins for Proxmox
+  root, OPNsense root, iDRAC, the breakglass SSH key, the Synology NAS and
+  Cloudflare, and `MANIFEST.sha256`.
 - **Decrypt** with any age version:
   `age -d homelab-emergency-kit.age > kit.tar && tar -xf kit.tar`, then read
   `homelab-emergency-kit/RECOVERY.md`. Delete the plaintext when you finish.
@@ -48,7 +52,10 @@ cluster. The emergency kit is an offline copy of them.
   key that differs from the local clone and a SOPS identity that
   `.sops.yaml` does not list, and uploads each copy under a temp name. It
   replaces a copy only after the uploaded file decrypts to the same
-  checksums. With one place down it stores the other and reports `FAILED`.
+  checksums. It also refuses a Tier-0 passphrase whose Vaultwarden and
+  Vault copies differ. It needs an admin Vault token, because only admins
+  read `secret/recovery/*`. With one place down it stores the other and
+  reports `FAILED`.
   The Mac's address moves; set `EMERGENCY_KIT_MAC_HOST=viktorbarzin@<ip>`
   when `mbp-london.viktorbarzin.lan` does not answer. Tests:
   `bash scripts/emergency-kit-build.test.sh`.

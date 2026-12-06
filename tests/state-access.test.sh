@@ -11,7 +11,14 @@
 #   only ci and terraform-state (the CI and claude-agent apply roles) can
 #     read database/static-creds/pg-terraform-state; eso-reader is refused
 #     it and still reads other static credentials;
-#   no reader is left out: the lists below match main.tf exactly.
+#   the OpenTofu state keys (ADR-0046): only ci and terraform-state read
+#     the Tier-0 passphrase (secret/tofu-state) and use the transit key
+#     tofu-state; eso-reader and openclaw-k8s are refused both;
+#   the CI apply token (ci + ci-vault-admin) can write the passphrase and its
+#     recovery copy, cannot read the recovery copy, and cannot delete the
+#     transit key;
+#   no reader is left out: the lists below match main.tf exactly, and no
+#     other policy names tofu-state.
 #
 # Needs vault and python3. Runs in seconds; no cluster. HOME is a temp
 # directory, so ~/.vault-token is never touched.
@@ -33,12 +40,13 @@ bad() { echo "BAD  $1"; FAILS=$((FAILS + 1)); }
 KV_READERS="ci eso-reader openclaw-k8s terraform-state"
 DB_READERS="ci eso-reader terraform-state"
 STATE_LOGIN="ci terraform-state"
+STATE_KEYS="ci terraform-state"
 
 python3 - "$HERE" "$TMP" <<'PY'
 import re, sys, pathlib
 here, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 main = (here / "stacks/vault/main.tf").read_text()
-kv, db = [], []
+kv, db, tofu = [], [], []
 for chunk in main.split('resource "vault_policy" ')[1:]:
     name = re.search(r'\n\s*name\s*=\s*"([^"]+)"', chunk).group(1)
     body = re.search(r'policy = <<-EOT\n(.*?)\n\s*EOT', chunk, re.S)
@@ -50,6 +58,9 @@ for chunk in main.split('resource "vault_policy" ')[1:]:
         kv.append(name)
     if 'path "database/static-creds/*"' in text:
         db.append(name)
+    if 'tofu-state' in text:
+        tofu.append(name)
+(tmp / "tofu.txt").write_text(" ".join(sorted(tofu)))
 (tmp / "kv.txt").write_text(" ".join(sorted(kv)))
 (tmp / "db.txt").write_text(" ".join(sorted(db)))
 PY
@@ -65,10 +76,18 @@ VPID=$!
 for _ in $(seq 1 30); do vault status >/dev/null 2>&1 && break; sleep 1; done
 vault status >/dev/null 2>&1 || { echo "FAIL: dev vault did not start"; tail "$TMP/vault.log"; exit 1; }
 
-for p in $KV_READERS; do vault policy write "$p" "$TMP/$p.hcl" >/dev/null; done
+[ "$(cat "$TMP/tofu.txt")" = "$(sorted "$KV_READERS ci-vault-admin")" ] && ok "policies that name tofu-state: $(cat "$TMP/tofu.txt")" \
+  || bad "policies that name tofu-state are '$(cat "$TMP/tofu.txt")', the test knows '$KV_READERS ci-vault-admin'"
 
-# What Vault itself decides for a token of policy $1 on path $2.
-caps() { vault token capabilities "$(vault token create -policy="$1" -field=token)" "$2"; }
+for p in $KV_READERS ci-vault-admin; do vault policy write "$p" "$TMP/$p.hcl" >/dev/null; done
+
+# What Vault itself decides for a token of policy $1 (comma-separated for
+# several) on path $2.
+caps() {
+  local args=() p
+  for p in ${1//,/ }; do args+=(-policy="$p"); done
+  vault token capabilities "$(vault token create "${args[@]}" -field=token)" "$2"
+}
 is() { local got; got="$(caps "$2" "$3")"; [ "$got" = "$4" ] && ok "$1" || bad "$1 (got: $got)"; }
 reads() { local got; got="$(caps "$2" "$3")"; [[ ",$(tr -d ' ' <<<"$got")," == *,read,* ]] && ok "$1" || bad "$1 (got: $got)"; }
 
@@ -88,6 +107,28 @@ for p in $DB_READERS; do
   fi
   reads "$p still reads other static credentials" "$p" database/static-creds/pg-woodpecker
 done
+
+for p in $KV_READERS; do
+  if [[ " $STATE_KEYS " == *" $p "* ]]; then
+    reads "$p reads the Tier-0 passphrase" "$p" secret/data/tofu-state
+    for op in datakey/plaintext encrypt decrypt; do
+      is "$p may use transit/$op/tofu-state" "$p" "transit/$op/tofu-state" update
+    done
+  else
+    is "$p cannot read the Tier-0 passphrase" "$p" secret/data/tofu-state deny
+    is "$p cannot read the Tier-0 passphrase metadata" "$p" secret/metadata/tofu-state deny
+    for op in datakey/plaintext encrypt decrypt; do
+      is "$p may not use transit/$op/tofu-state" "$p" "transit/$op/tofu-state" deny
+    done
+  fi
+done
+
+CI="ci,ci-vault-admin"
+is "the CI apply token writes and reads the Tier-0 passphrase" "$CI" secret/data/tofu-state "create, read, update"
+is "the CI apply token writes the recovery copy but cannot read it" "$CI" secret/data/recovery/tofu-tier0-passphrase "create, update"
+is "the CI apply token still cannot read other recovery keys" "$CI" secret/data/recovery/infra-git-crypt deny
+is "the CI apply token manages the transit key but cannot delete it" "$CI" transit/keys/tofu-state "create, read, update"
+is "the CI apply token cannot read the Cloud state key" "$CI" secret/data/cloud/state-key deny
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "PASS: recovery keys and the state login stay with admins, CI and the apply role"; else echo "FAIL: $FAILS check(s)"; exit 1; fi

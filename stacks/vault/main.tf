@@ -974,6 +974,18 @@ resource "vault_policy" "ci" {
     path "secret/metadata/recovery/*" {
       capabilities = ["deny"]
     }
+    # OpenTofu state keys (ADR-0046): Tier-1 states take a data key from the
+    # transit key tofu-state (scripts/tofu-transit-key). The Tier-0
+    # passphrase at secret/tofu-state comes through the secret/data/* grant.
+    path "transit/datakey/plaintext/tofu-state" {
+      capabilities = ["update"]
+    }
+    path "transit/encrypt/tofu-state" {
+      capabilities = ["update"]
+    }
+    path "transit/decrypt/tofu-state" {
+      capabilities = ["update"]
+    }
     # SOPS state encrypt/decrypt (per-stack Transit keys)
     path "transit/encrypt/sops-state-*" {
       capabilities = ["update"]
@@ -1098,6 +1110,30 @@ resource "vault_policy" "ci_vault_admin" {
     }
     path "secret/metadata/vault" {
       capabilities = ["read"]
+    }
+    # vault_transit_secret_backend_key.tofu_state, incl. /config. No delete:
+    # the key opens every Tier-1 state (ADR-0046).
+    path "transit/keys/tofu-state" {
+      capabilities = ["create", "read", "update"]
+    }
+    path "transit/keys/tofu-state/config" {
+      capabilities = ["create", "read", "update"]
+    }
+    # vault_kv_secret_v2.tofu_tier0_passphrase(_recovery): the Tier-0 state
+    # passphrase. An exact path outranks the ci policy's globs, so read is
+    # listed again for secret/tofu-state. The recovery copy is write-only
+    # for CI: secret/recovery/* stays admin-read (ADR-0046).
+    path "secret/data/tofu-state" {
+      capabilities = ["create", "read", "update"]
+    }
+    path "secret/metadata/tofu-state" {
+      capabilities = ["create", "read", "update"]
+    }
+    path "secret/data/recovery/tofu-tier0-passphrase" {
+      capabilities = ["create", "update"]
+    }
+    path "secret/metadata/recovery/tofu-tier0-passphrase" {
+      capabilities = ["create", "read", "update"]
     }
   EOT
 }
@@ -1261,6 +1297,15 @@ resource "vault_policy" "eso_reader" {
     path "secret/metadata/recovery/*" {
       capabilities = ["deny"]
     }
+    # The Tier-0 OpenTofu state passphrase (ADR-0046): only admins, CI and
+    # the agent apply role read it, so the secret/data/* grant above stops
+    # short of it.
+    path "secret/data/tofu-state" {
+      capabilities = ["deny"]
+    }
+    path "secret/metadata/tofu-state" {
+      capabilities = ["deny"]
+    }
     # The Tier-1 state login can read and rewrite every stack's state, so
     # only admins, CI and the agent apply role hold it (ADR-0046,
     # 2026-12-06). No ExternalSecret uses it.
@@ -1391,6 +1436,15 @@ resource "vault_policy" "openclaw_k8s" {
     path "secret/metadata/recovery/*" {
       capabilities = ["deny"]
     }
+    # The Tier-0 OpenTofu state passphrase (ADR-0046): only admins, CI and
+    # the agent apply role read it, so the secret/data/* grant above stops
+    # short of it.
+    path "secret/data/tofu-state" {
+      capabilities = ["deny"]
+    }
+    path "secret/metadata/tofu-state" {
+      capabilities = ["deny"]
+    }
   EOT
 }
 
@@ -1510,6 +1564,18 @@ resource "vault_policy" "terraform_state" {
     }
     path "secret/metadata/recovery/*" {
       capabilities = ["deny"]
+    }
+    # OpenTofu state keys (ADR-0046): Tier-1 states take a data key from the
+    # transit key tofu-state (scripts/tofu-transit-key). The Tier-0
+    # passphrase at secret/tofu-state comes through the secret/data/* grant.
+    path "transit/datakey/plaintext/tofu-state" {
+      capabilities = ["update"]
+    }
+    path "transit/encrypt/tofu-state" {
+      capabilities = ["update"]
+    }
+    path "transit/decrypt/tofu-state" {
+      capabilities = ["update"]
     }
   EOT
 }
@@ -2262,6 +2328,62 @@ resource "vault_mount" "transit" {
   path       = "transit"
   type       = "transit"
   depends_on = [helm_release.vault]
+}
+
+# --- OpenTofu state keys (ADR-0046, docs/architecture/secrets.md) ---
+#
+# Tier-1 states: scripts/tofu-transit-key asks this key for a new data key on
+# every write and keeps only the wrapped copy in the state. One shared key,
+# never rotated, never exported. Losing it loses every Tier-1 state, so it
+# cannot be deleted from Vault or from this stack. Readers: vault-admin, ci,
+# terraform-state.
+resource "vault_transit_secret_backend_key" "tofu_state" {
+  backend          = vault_mount.transit.path
+  name             = "tofu-state"
+  type             = "aes256-gcm96"
+  exportable       = false
+  deletion_allowed = false
+  # CI applies this stack; its ci-vault-admin grant on this key must exist first.
+  depends_on = [vault_policy.ci_vault_admin]
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+# Tier-0 states (pbkdf2 key provider): a passphrase that opens them while
+# Vault is down. Generated once, written to Vault without a copy in state
+# (write-only argument, disable_read). Copies: secret/tofu-state (CI and the
+# apply role), secret/recovery/tofu-tier0-passphrase (admins), Vaultwarden
+# "homelab tofu Tier-0 state passphrase" and the emergency kit. Bumping
+# *_wo_version writes a NEW passphrase, which no longer opens the states that
+# the old one encrypted: re-encrypt them with the old passphrase as fallback.
+ephemeral "random_password" "tofu_tier0_passphrase" {
+  length  = 64
+  special = false
+}
+
+resource "vault_kv_secret_v2" "tofu_tier0_passphrase" {
+  mount                = "secret"
+  name                 = "tofu-state"
+  data_json_wo         = jsonencode({ tier0_passphrase = ephemeral.random_password.tofu_tier0_passphrase.result })
+  data_json_wo_version = 1
+  disable_read         = true
+  depends_on           = [vault_policy.ci_vault_admin]
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "vault_kv_secret_v2" "tofu_tier0_passphrase_recovery" {
+  mount                = "secret"
+  name                 = "recovery/tofu-tier0-passphrase"
+  data_json_wo         = jsonencode({ tier0_passphrase = ephemeral.random_password.tofu_tier0_passphrase.result })
+  data_json_wo_version = 1
+  disable_read         = true
+  depends_on           = [vault_policy.ci_vault_admin]
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # --- SOPS State Encryption — Per-Stack Transit Keys ---

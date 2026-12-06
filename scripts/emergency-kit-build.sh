@@ -14,8 +14,9 @@
 # Each copy is uploaded under a temp name, read back, decrypted and checked
 # against the kit's MANIFEST.sha256, and only then renamed into place.
 #
-# Needs: a Vault token that reads secret/recovery, an unlocked `homelab vault`,
-# kubectl read access to the vault namespace, age 1.4+ (batchpass plugin).
+# Needs: a Vault token that reads secret/recovery (admins only), an unlocked
+# `homelab vault`, kubectl read access to the vault namespace, age 1.4+
+# (batchpass plugin).
 set -euo pipefail
 
 OUT=""
@@ -33,6 +34,7 @@ SOPS_YAML=${EMERGENCY_KIT_SOPS_YAML:-$REPO/.sops.yaml}
 LOCAL_GITCRYPT_KEY=${EMERGENCY_KIT_LOCAL_GITCRYPT_KEY:-$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/git-crypt/keys/default}
 PASSPHRASE_ITEM="homelab emergency kit passphrase"
 SOPS_OFFLINE_ITEM="sops age offline recovery key"
+TOFU_TIER0_ITEM="homelab tofu Tier-0 state passphrase"
 # The Mac's Wi-Fi address moves; its host key is the one known as 192.168.1.204.
 MAC_HOST=${EMERGENCY_KIT_MAC_HOST:-viktorbarzin@mbp-london.viktorbarzin.lan}
 MAC_SSH_OPTS=(-o HostKeyAlias=192.168.1.204)
@@ -67,7 +69,7 @@ cleanup() {
 trap cleanup EXIT
 
 KIT=$WORK/homelab-emergency-kit
-mkdir -p "$KIT/git-crypt" "$KIT/sops" "$KIT/vault" "$KIT/credentials"
+mkdir -p "$KIT/git-crypt" "$KIT/sops" "$KIT/tofu" "$KIT/vault" "$KIT/credentials"
 
 log "reading the git-crypt keys from Vault"
 vault kv get -field=git_crypt_key_b64 secret/recovery/infra-git-crypt >"$KIT/git-crypt/infra-git-crypt.key.b64"
@@ -86,6 +88,13 @@ homelab vault get "$SOPS_OFFLINE_ITEM" --field password | tr -d '\n' >"$KIT/sops
 echo >>"$KIT/sops/age-offline-identity.txt"
 recipient=$(age-keygen -y "$KIT/sops/age-offline-identity.txt") || die "the SOPS offline item is not an age identity"
 grep -qF "$recipient" "$SOPS_YAML" || die "the SOPS offline identity's recipient is not in $SOPS_YAML"
+
+log "reading the OpenTofu Tier-0 state passphrase from Vaultwarden"
+homelab vault get "$TOFU_TIER0_ITEM" --field password | tr -d '\n' >"$KIT/tofu/tier0-passphrase.txt"
+[ -s "$KIT/tofu/tier0-passphrase.txt" ] || die "Vaultwarden item \"$TOFU_TIER0_ITEM\" has no password"
+vault kv get -field=tier0_passphrase secret/recovery/tofu-tier0-passphrase | tr -d '\n' >"$WORK/tofu-vault"
+cmp -s "$KIT/tofu/tier0-passphrase.txt" "$WORK/tofu-vault" ||
+  die "the Vaultwarden Tier-0 passphrase differs from Vault secret/recovery/tofu-tier0-passphrase; settle which is current first"
 
 log "reading the Vault unseal key"
 kubectl -n vault get secret vault-unseal-key -o 'jsonpath={.data.unseal-key}' | base64 -d >"$KIT/vault/unseal-key.txt"
@@ -111,7 +120,10 @@ The full procedure is docs/runbooks/restore-full-cluster.md in the infra repo.
 - git-crypt/infra-git-crypt-old.key(.b64): the key before 2026-12-06. Use it
   only to read old history.
 - sops/age-offline-identity.txt: the offline SOPS age identity for the
-  Tier-0 Terraform states.
+  Tier-0 Terraform states while they are SOPS files.
+- tofu/tier0-passphrase.txt: the OpenTofu passphrase (pbkdf2 key provider)
+  for the Tier-0 states once OpenTofu encrypts them (ADR-0046). Give it to
+  OpenTofu as the passphrase of the Tier-0 encryption block.
 - vault/unseal-key.txt: the Vault unseal key (one Shamir share, threshold 1).
 - credentials/*.json: Vaultwarden logins for Proxmox root, OPNsense root,
   iDRAC, the breakglass SSH key, the Synology NAS and Cloudflare.
@@ -149,8 +161,9 @@ Homelab emergency kit
 
 homelab-emergency-kit.age holds the keys to rebuild Viktor's homelab after a
 full cluster loss: the infra git-crypt key, the SOPS offline age key, the
-Vault unseal key and the logins for Proxmox, OPNsense, iDRAC, the NAS and
-Cloudflare. This README holds no secrets.
+OpenTofu Tier-0 state passphrase, the Vault unseal key and the logins for
+Proxmox, OPNsense, iDRAC, the NAS and Cloudflare. This README holds no
+secrets.
 
 The file is encrypted with an age passphrase (scrypt). The passphrase is the
 Vaultwarden item "homelab emergency kit passphrase" (Bitwarden apps keep an

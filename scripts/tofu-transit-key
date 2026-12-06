@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# tofu-transit-key: OpenTofu external key provider for the Tier-1 Stack
+# states (ADR-0046). Each state is encrypted with its own data key from the
+# Vault transit key tofu-state; the state keeps only the transit-wrapped copy.
+#
+#   key_provider "external" "transit" {
+#     command = ["<repo>/scripts/tofu-transit-key"]   # optional arg: key name
+#   }
+#
+# Protocol (https://opentofu.org/docs/language/state/encryption/, "External"):
+# write the header line, read the stored meta on stdin (null when there is
+# nothing to decrypt), write {"keys": {...}, "meta": {"external_data": {...}}}.
+#   - encryption_key: a new 256-bit data key from transit/datakey/plaintext,
+#     every run; meta.external_data holds its wrapped form and the key name.
+#   - decryption_key (only when meta came in): the wrapped key from that meta,
+#     unwrapped through transit/decrypt.
+#
+# Uses VAULT_ADDR and the caller's token (VAULT_TOKEN or ~/.vault-token).
+# Needs update on transit/datakey/plaintext/<key> and transit/decrypt/<key>:
+# admins, the ci policy and the terraform-state policy (stacks/vault). Keys go
+# to stdout only, through pipes; errors go to stderr and print no key.
+# Tests: bash scripts/tofu-transit-key.test.sh
+set -euo pipefail
+
+KEY="${1:-tofu-state}"
+MOUNT="transit"
+
+die() { echo "tofu-transit-key: $*" >&2; exit 1; }
+
+printf '%s\n' '{"magic":"OpenTofu-External-Key-Provider","version":1}'
+
+input="$(cat)"
+printf '%s' "$input" | jq -e . >/dev/null 2>&1 || [ "$input" = null ] || die "stdin is not JSON"
+
+# A new data key for this write. vault prints the plaintext key in its JSON
+# reply; it stays in shell variables and pipes.
+datakey="$(vault write -format=json -f "$MOUNT/datakey/plaintext/$KEY" 2>/dev/null)" ||
+  die "transit datakey on $MOUNT/$KEY failed (VAULT_ADDR=${VAULT_ADDR:-unset}; check the token and its transit grant)"
+enc_key="$(printf '%s' "$datakey" | jq -r '.data.plaintext // empty')"
+wrapped="$(printf '%s' "$datakey" | jq -r '.data.ciphertext // empty')"
+[ -n "$enc_key" ] && [ -n "$wrapped" ] || die "transit datakey returned no key"
+
+if [ "$(printf '%s' "$input" | jq -r 'type')" = null ]; then
+  jq -n --arg e "$enc_key" --arg w "$wrapped" --arg k "$KEY" \
+    '{keys: {encryption_key: $e}, meta: {external_data: {key: $k, ciphertext: $w}}}'
+  exit 0
+fi
+
+stored_key="$(printf '%s' "$input" | jq -r '.external_data.key // empty')"
+stored_ct="$(printf '%s' "$input" | jq -r '.external_data.ciphertext // empty')"
+[ "$stored_key" = "$KEY" ] || die "the state was encrypted under transit key '${stored_key:-none}', not '$KEY'"
+[[ "$stored_ct" == vault:v* ]] || die "the state meta holds no transit-wrapped key"
+
+decrypted="$(vault write -format=json "$MOUNT/decrypt/$KEY" ciphertext="$stored_ct" 2>/dev/null)" ||
+  die "transit decrypt on $MOUNT/$KEY failed (altered meta, or the token may not decrypt)"
+dec_key="$(printf '%s' "$decrypted" | jq -r '.data.plaintext // empty')"
+[ -n "$dec_key" ] || die "transit decrypt returned no key"
+
+jq -n --arg e "$enc_key" --arg d "$dec_key" --arg w "$wrapped" --arg k "$KEY" \
+  '{keys: {encryption_key: $e, decryption_key: $d}, meta: {external_data: {key: $k, ciphertext: $w}}}'
