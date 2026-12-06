@@ -258,8 +258,7 @@ spec:
 ### Vault Backup
 
 **CronJob**: `vault-raft-backup`
-- Uses manually-created `vault-root-token` K8s Secret
-- Cannot use ESO (circular dependency during restore)
+- Logs in through Kubernetes auth as ServiceAccount `vault-raft-backup` (role `vault-raft-backup`, policy `raft-backup`: read on `sys/storage/raft/snapshot` only, 15-minute token). It used the root token in the hand-made `vault-root-token` Secret until 2026-12-06; that token was revoked and the Secret deleted, and Vault keeps no standing root token
 - Writes a Raft snapshot weekly (Sunday 02:00) to the NFS share `192.168.1.127:/srv/nfs/vault-backup` on the PVE host (PVC `vault-backup-host`), 30-day retention
 - Runs the same `hashicorp/vault` image as the server (`local.vault_version`)
 - Since Vault 2.x the image runs as `USER vault` (uid 100) and the CronJob sets no securityContext, so snapshots written from 2026-10-09 onward are owned by uid 100; older ones are owned by root. The share is mode 2777 (group 33, no sticky bit), so the 30-day `find -delete` removes both

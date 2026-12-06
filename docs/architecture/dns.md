@@ -430,7 +430,7 @@ Counts are exact as of the 2026-07-08 record cleanup (zone total **185**):
 | Internal-IP A (`dns_type = "internal"`) | 2 | `10.0.20.203` (internal Traefik LB) | highlights-immich kiosks — publicly resolvable, routable only from home/WG/VPN |
 | MX | 2 | `mail.viktorbarzin.me` (pri 1), `mx2.viktorbarzin.me` (pri 20, ADR-0019) | Inbound email + offsite store-and-forward backup |
 | TXT (SPF) | 1 | `v=spf1 include:spf.brevo.com ~all` | Email authentication (Brevo relay) |
-| TXT (DKIM) | 3 | RSA keys (`mail2026`, `mail` until 2026-12-13, `cf2024-1`) | Email signing; `cf2024-1` belongs to Cloudflare Email Routing and is not in Terraform (Brevo selectors are the 2 CNAMEs below) |
+| TXT (DKIM) | 4 | RSA keys (`mail2026b`, `mail` and `mail2026` until 2026-12-13, `cf2024-1`) | Email signing; `cf2024-1` belongs to Cloudflare Email Routing and is not in Terraform (Brevo selectors are the 2 CNAMEs below) |
 | CNAME (DKIM, Brevo) | 2 | `b{1,2}.viktorbarzin-me.dkim.brevo.com` | brevo1/brevo2 selector delegation |
 | TXT (DMARC) | 1 | `v=DMARC1; p=quarantine; pct=100` | Email policy |
 | TXT (MTA-STS) | 1 | `v=STSv1; id=20261031` | MTA-STS policy pointer; the policy itself is served by the `mta-sts` Worker on `mta-sts.viktorbarzin.me` (`mta_sts.tf`) |

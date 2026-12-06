@@ -1,8 +1,9 @@
 authentik:
   # NOTE: because we set existingSecret below, the chart does NOT render the
   # authentik.* values into an AUTHENTIK_* env Secret — the live env comes
-  # from the orphaned, helm-keep-policy `goauthentik` Secret created by chart
-  # 2025.10.3. Anything under authentik.* here is effectively INERT. All new
+  # from the `goauthentik` Secret, which Terraform owns since 2026-12-06
+  # (kubernetes_secret.goauthentik in main.tf). Anything under authentik.*
+  # here is effectively INERT. All new
   # or tuned config MUST go through server.env / worker.env instead (see
   # .claude/reference/authentik-state.md).
   log_level: warning

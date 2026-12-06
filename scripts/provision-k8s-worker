@@ -8,15 +8,21 @@
 # inside the VM installs containerd + kubelet, applies the bundled
 # setup script, and runs the kubeadm join. No manual steps after this.
 #
+# The shared snippet holds no join token, only the line
+# __K8S_JOIN_COMMAND__. The script reads a fresh join command on stdin
+# and writes a per-node copy of the snippet with it (mode 600). Mint it
+# with a short TTL on a control-plane node, so no standing token exists:
+#   ssh wizard@10.0.20.100 'sudo kubeadm token create --ttl 2h --print-join-command'
+
+#
 # Hostname is derived from `qm set --name $NAME` and read by cloud-init
 # from Proxmox metadata — DO NOT hard-code in the snippet.
 #
 # Idempotent: aborts if VMID already exists or IP is already in use.
 #
-# Usage:
-#   ssh root@192.168.1.127 bash -s -- k8s-node6 206 10.0.20.106 < provision-k8s-worker
-# or, if the script lives on the PVE host:
-#   provision-k8s-worker k8s-node6 206 10.0.20.106
+# Usage (the script lives on the PVE host; the join command comes on stdin):
+#   ssh wizard@10.0.20.100 'sudo kubeadm token create --ttl 2h --print-join-command' \
+#     | ssh root@192.168.1.127 provision-k8s-worker k8s-node6 206 10.0.20.106
 #
 # Run on the PVE host (needs qm + /var/lib/vz/snippets access).
 set -euo pipefail
@@ -36,7 +42,10 @@ DNS="10.0.20.201"
 SEARCH="viktorbarzin.lan"
 TEMPLATE_ID=2000
 STORAGE="local-lvm"
-USER_SNIPPET="local:snippets/k8s_cloud_init.yaml"
+SHARED_SNIPPET_FILE="/var/lib/vz/snippets/k8s_cloud_init.yaml"
+# Per-node user-data snippet: the shared one with the join command filled in.
+USER_SNIPPET_FILE="/var/lib/vz/snippets/${NAME}-user.yaml"
+USER_SNIPPET="local:snippets/${NAME}-user.yaml"
 # Per-node meta-data snippet — written below — supplies local-hostname.
 # Proxmox's auto-generated metadata DOESN'T include hostname when
 # cicustom user=… is set, so the shared user-data snippet alone leaves
@@ -67,13 +76,31 @@ if [ ! -f "/var/lib/vz/snippets/k8s_cloud_init.yaml" ]; then
     exit 1
 fi
 
+# Join command from stdin, never from argv (argv lands in shell history and logs)
+JOIN_COMMAND=""
+read -r JOIN_COMMAND || true
+case "$JOIN_COMMAND" in
+    "kubeadm join "*) ;;
+    *)
+        echo "ERROR: expected a 'kubeadm join ...' command on stdin." >&2
+        echo "  ssh wizard@10.0.20.100 'sudo kubeadm token create --ttl 2h --print-join-command' | $0 $NAME $VMID $IP" >&2
+        exit 1
+        ;;
+esac
+if ! grep -q '__K8S_JOIN_COMMAND__' "$SHARED_SNIPPET_FILE"; then
+    echo "ERROR: $SHARED_SNIPPET_FILE has no __K8S_JOIN_COMMAND__ line." >&2
+    exit 1
+fi
+
 # Sanity: template must be a template
 if ! qm config "$TEMPLATE_ID" | grep -q '^template: 1'; then
     echo "ERROR: VMID $TEMPLATE_ID is not a template." >&2
     exit 1
 fi
 
-echo "[1/6] write per-node meta-data snippet ($META_SNIPPET_FILE)"
+echo "[1/6] write per-node snippets ($USER_SNIPPET_FILE, $META_SNIPPET_FILE)"
+( umask 077; JOIN_COMMAND="$JOIN_COMMAND" awk '{ if (index($0, "__K8S_JOIN_COMMAND__")) sub(/__K8S_JOIN_COMMAND__/, ENVIRON["JOIN_COMMAND"]); print }' \
+    "$SHARED_SNIPPET_FILE" > "$USER_SNIPPET_FILE" )
 cat > "$META_SNIPPET_FILE" <<META
 local-hostname: $NAME
 instance-id: $NAME-$(date +%s)

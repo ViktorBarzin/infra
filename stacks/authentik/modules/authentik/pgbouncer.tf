@@ -5,7 +5,10 @@ resource "kubernetes_config_map" "pgbouncer_config" {
   }
 
   data = {
-    "pgbouncer.ini" = templatefile("${path.module}/pgbouncer.ini", { password = var.postgres_password })
+    # replace(file()), not templatefile(): templatefile() with a changed
+    # sensitive input fails at apply with "function returned an inconsistent
+    # result" (seen rotating the password on 2026-12-06).
+    "pgbouncer.ini" = replace(file("${path.module}/pgbouncer.ini"), "$${password}", var.postgres_password)
   }
 }
 
@@ -17,7 +20,7 @@ resource "kubernetes_secret" "pgbouncer_auth" {
   }
 
   data = {
-    "userlist.txt" = templatefile("${path.module}/userlist.txt", { password = var.postgres_password })
+    "userlist.txt" = replace(file("${path.module}/userlist.txt"), "$${password}", var.postgres_password)
   }
 
   type = "Opaque"

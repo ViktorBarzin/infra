@@ -703,10 +703,11 @@ EOT
 # The password is derived from the root password rather than generated, so the
 # stack needs no new provider and no new Vault key, and it changes whenever the
 # root password does. sha256 is one-way, so the exporter credential does not
-# reveal the root password.
+# reveal the root password. Bump the "v2" to rotate the exporter password on
+# its own (v1 was in classically encrypted SOPS state, rotated 2026-12-06).
 locals {
   mysql_exporter_user     = "exporter"
-  mysql_exporter_password = substr(sha256("mysqld-exporter/${var.dbaas_root_password}"), 0, 32)
+  mysql_exporter_password = substr(sha256("mysqld-exporter/v2/${var.dbaas_root_password}"), 0, 32)
 }
 
 resource "null_resource" "mysql_exporter_user" {

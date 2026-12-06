@@ -95,6 +95,18 @@ Without that key, pair-verify fails and the phone logs
 Vault at `secret/ios-rig` (base64), and `homelab ios bootstrap --units-only`
 restores any that are missing into `~/.pymobiledevice3/` at mode 600.
 
+> [!WARNING]
+> **Keep the phone's passcode on.** iOS accepts developer connections over
+> Wi-Fi only from a phone with a passcode, and turning the passcode off
+> deletes the RemotePairing record on the phone. Turning it back on does not
+> restore the record. Measured on 2026-12-06: with the passcode off, and again
+> after it was back on, the phone closed every connection at the first
+> handshake message (`ConnectionTerminatedError` in `_attempt_pair_verify`).
+> Recovery needs the cable: run `lockdown remotepairing --pair` on the Mac,
+> add `host_identifier` to the new record, copy it to the devvm, update
+> `remote_pair_record` in `secret/ios-rig`, and push a new pairing file into
+> SideStore (see "SideStore on the phone").
+
 **Things that did not work, so they are not used.** Classic lockdown over
 Wi-Fi (port 62078): iOS 26 resets the connection at the first request even
 with a valid pair record. Accessibility "press" to tap without WDA: the focus
@@ -347,6 +359,16 @@ The phone is permanently on the cable, so there is no battery cost. Without
 it the rig stops the first time the screen times out and stays stopped until
 someone picks the phone up.
 
+The screen stays on but dark: brightness 0%, Auto-Brightness off (Settings,
+Accessibility, Display & Text Size). A Shortcuts personal automation sets
+brightness back to 0% every day at 22:00, without asking, in case someone
+turned it up. Screenshots and WebDriverAgent work the same at 0%, because
+screenshots read what the screen shows, not its light. Measured on 2026-12-06
+on the 8 W MagSafe charger, screen at 0% and WebDriverAgent stopped: the phone
+draws about 1.1 W (`SystemLoad` in `PowerTelemetryData` of the
+`IOPMPowerSource` ioregistry entry, read with pymobiledevice3's
+`DiagnosticsService`).
+
 `doctor` checks this first and fails in about 10 seconds rather than spending
 the WebDriverAgent retry window on something no restart can fix.
 
@@ -552,7 +574,10 @@ The phone needs internet access to verify it.
 
 The phone shows "Enter iPhone Passcode for XCTest, Enable UI Automation".
 iOS asks for this when the phone has a passcode, and only a person at the
-phone can type it, because WebDriverAgent is what would do the typing. If
+phone can type it, because WebDriverAgent is what would do the typing. Do not
+remove the passcode to avoid this prompt: that breaks the Wi-Fi path (see the
+warning in "Wi-Fi path"). On 2026-12-06 the prompt appeared once and did not
+return when WebDriverAgent restarted later that day. If
 nobody types it within a minute, the service logs
 `initializationForUITestingDidFailWithError` and the next attempt fails with
 `Runner DTX connection closed`. Once the passcode is in, `homelab ios wda-url`

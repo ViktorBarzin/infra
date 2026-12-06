@@ -54,6 +54,40 @@ resource "kubernetes_resource_quota" "authentik" {
   }
 }
 
+# The env Secret the chart reads through authentik.existingSecret (values.yaml).
+# Chart 2025.10.3 created it and its helm keep policy left it behind; adopted
+# into Terraform on 2026-12-06 so the secret key and the database password come
+# from Vault secret/platform instead of a hand-kept copy. Server and worker
+# read it only at start, so delete their pods after a change here.
+resource "kubernetes_secret" "goauthentik" {
+  metadata {
+    name      = "goauthentik"
+    namespace = kubernetes_namespace.authentik.metadata[0].name
+  }
+  data = {
+    AUTHENTIK_EMAIL__PORT                       = "587"
+    AUTHENTIK_EMAIL__TIMEOUT                    = "30"
+    AUTHENTIK_EMAIL__USE_SSL                    = "false"
+    AUTHENTIK_EMAIL__USE_TLS                    = "false"
+    AUTHENTIK_ENABLED                           = "true"
+    AUTHENTIK_ERROR_REPORTING__ENABLED          = "false"
+    AUTHENTIK_ERROR_REPORTING__ENVIRONMENT      = "k8s"
+    AUTHENTIK_ERROR_REPORTING__SEND_PII         = "false"
+    AUTHENTIK_EVENTS__CONTEXT_PROCESSORS__ASN   = "/geoip/GeoLite2-ASN.mmdb"
+    AUTHENTIK_EVENTS__CONTEXT_PROCESSORS__GEOIP = "/geoip/GeoLite2-City.mmdb"
+    AUTHENTIK_LOG_LEVEL                         = "warning"
+    AUTHENTIK_OUTPOSTS__CONTAINER_IMAGE_BASE    = "ghcr.io/goauthentik/%(type)s:%(version)s"
+    AUTHENTIK_POSTGRESQL__HOST                  = "pgbouncer.authentik"
+    AUTHENTIK_POSTGRESQL__NAME                  = "authentik"
+    AUTHENTIK_POSTGRESQL__PASSWORD              = var.postgres_password
+    AUTHENTIK_POSTGRESQL__PORT                  = "6432"
+    AUTHENTIK_POSTGRESQL__USER                  = "authentik"
+    AUTHENTIK_REDIS__HOST                       = "redis-master.redis.svc.cluster.local"
+    AUTHENTIK_SECRET_KEY                        = var.secret_key
+    AUTHENTIK_WEB__PATH                         = "/"
+  }
+}
+
 resource "helm_release" "authentik" {
   namespace        = kubernetes_namespace.authentik.metadata[0].name
   create_namespace = true

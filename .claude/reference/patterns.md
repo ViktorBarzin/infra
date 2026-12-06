@@ -61,9 +61,8 @@ To add a user: export NFS share, add Cloudflare route in tfvars, add module bloc
 1. Drain: `kubectl drain k8s-nodeX --ignore-daemonsets --delete-emptydir-data`
 2. Delete: `kubectl delete node k8s-nodeX`
 3. Destroy VM (remove from `stacks/infra/main.tf`)
-4. Get fresh join command: `ssh wizard@10.0.20.100 'sudo kubeadm token create --print-join-command'` (tokens expire 24h)
-5. Update `k8s_join_command` in `terraform.tfvars`, add VM to `stacks/infra/main.tf`, apply
-6. GPU node (k8s-node1): apply platform stack to re-apply GPU label/taint
+4. Provision with a fresh join command: `ssh wizard@10.0.20.100 'sudo kubeadm token create --ttl 2h --print-join-command' | ssh root@192.168.1.127 provision-k8s-worker <name> <vmid> <ip>` (`docs/runbooks/scale-k8s-cluster.md`). The cluster keeps no standing bootstrap token and `config.tfvars` holds none: the shared snippet has a `__K8S_JOIN_COMMAND__` line the script fills in
+5. GPU node (k8s-node1): apply platform stack to re-apply GPU label/taint
 
 ## Kyverno Resource Governance
 

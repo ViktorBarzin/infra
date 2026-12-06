@@ -28,7 +28,7 @@ module "mailserver" {
   mailserver_accounts     = local.mailserver_accounts
   postfix_account_aliases = local.mailserver_aliases
   opendkim_key            = local.mailserver_opendkim_key
-  dkim_key_2026           = data.vault_kv_secret_v2.secrets.data["mailserver_dkim_key_2026"]
+  dkim_key_2026b          = data.vault_kv_secret_v2.secrets.data["mailserver_dkim_key_2026b"]
   sasl_passwd             = local.mailserver_sasl_passwd
   roundcube_db_password   = data.vault_kv_secret_v2.secrets.data["mailserver_roundcubemail_db_password"]
   tier                    = local.tiers.edge

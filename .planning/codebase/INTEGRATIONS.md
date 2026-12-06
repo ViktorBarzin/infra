@@ -53,7 +53,7 @@
 **Proxmox:**
 - Virtualization platform for VM provisioning
 - Host: `192.168.1.127:8006` (`proxmox_pm_api_url`)
-- Auth: API token ID `terraform-prov@pve!terrform-prov`, secret in tfvars
+- Auth: API token ID `terraform-prov@pve!tf-2026-12`, id and secret in Vault `secret/viktor` (`proxmox_pm_api_token_id`, `proxmox_pm_api_token_secret`)
 - Provider: `telmate/proxmox` v3.0.2-rc10
 - Access: IDRAC credentials for physical server monitoring (`idrac_host`, `idrac_username`, `idrac_password`)
 

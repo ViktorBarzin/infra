@@ -15,8 +15,10 @@ variable "ssh_public_key" {
   description = "DEPRECATED: was a tfvars input. Now read from Vault secret/viktor.ssh_public_key directly (see locals.k8s_ssh_public_key) so no apply-time argument can leave the snippet's authorized_keys empty."
 }
 
-variable "k8s_join_command" { type = string }
 
+# ssh_private_key here is this stack's own key (since 2026-12-06), authorised
+# only as PVE root from 192.168.1.2. It is not Viktor's Mac key: see
+# docs/architecture/security.md, "Viktor's Mac key and the infra stack's key".
 data "vault_kv_secret_v2" "secrets" {
   mount = "secret"
   name  = "infra"
@@ -73,7 +75,10 @@ module "k8s-node-template" {
   # (k8s-node-containerd-setup.sh); the deprecated variable is
   # ignored when is_k8s_template=true.
   containerd_config_update_command = ""
-  k8s_join_command                 = var.k8s_join_command
+  # No standing bootstrap token: scripts/provision-k8s-worker swaps this
+  # placeholder for a fresh 2-hour `kubeadm token create` join command in a
+  # per-node copy of the snippet.
+  k8s_join_command = "__K8S_JOIN_COMMAND__"
 }
 
 # ---------------------------------------------------------------------------

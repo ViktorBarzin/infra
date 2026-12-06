@@ -6,7 +6,8 @@
 FROM python:3.15-alpine3.24
 
 # postgresql-client: net-worth-to-ha (wealthfolio) reads the wealthfolio_sync DB
-RUN apk add --no-cache curl jq sqlite openssh-client postgresql-client
+# android-tools (adb): projector-logcat streams the London projector's logcat
+RUN apk add --no-cache curl jq sqlite openssh-client postgresql-client android-tools
 
 # pip is removed once the pins are installed: nothing pip-installs at runtime,
 # and pip's vendored urllib3, msgpack and setuptools carry High CVEs that no

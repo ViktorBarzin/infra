@@ -16,7 +16,7 @@ secrets that those files hold as a separate step.
 | git-crypt key (current) | Vault `secret/recovery/infra-git-crypt#git_crypt_key_b64` (base64); Vaultwarden "infra git-crypt key"; emergency kit | wizard's `~/code/infra/.git/git-crypt/keys/default`; Secrets `woodpecker/git-crypt-key` and `claude-agent/git-crypt-key` (both built from that file at apply time); `scripts/t3-provision-users.sh` on a rebuilt devvm |
 | git-crypt key (before 2026-12-06) | `secret/recovery/infra-git-crypt#git_crypt_key_old_b64` | reading old history only |
 | SOPS age, automation (`age1pq1ql65...`) | Vault `secret/recovery/sops-age-automation#age_key` | devvm `~/.config/sops/age/keys.txt` (a `workstation-creds` ref); Secret `claude-agent/sops-age-key` |
-| SOPS age, offline (`age1pq18wsz...`) | Vaultwarden "sops age offline recovery key"; emergency kit | none; recovery only |
+| SOPS age, offline (`age1pq18wsz...`) | Vaultwarden "sops age offline recovery key"; emergency kit (`docs/runbooks/restore-full-cluster.md`, "Emergency kit") | none; recovery only |
 | SOPS Vault Transit | `transit/keys/sops-state-<stack>` | CI and the devvm, through `scripts/state-sync` |
 
 No Terraform stack reads `secret/recovery/infra-git-crypt`. Do not put a key
@@ -59,8 +59,8 @@ stack.
    ```
 7. Put the new key in Vaultwarden, then read it back:
    `homelab vault put "infra git-crypt key" --from-kv 'secret/recovery/infra-git-crypt#git_crypt_key_b64' --username infra --uri https://forgejo.viktorbarzin.me/viktor/infra --note ...`
-   (`--update` when the item exists). Give Viktor the new key for the
-   emergency kit. Remove any copy from a path that a stack reads whole. The
+   (`--update` when the item exists). Remove any copy from a path that a
+   stack reads whole. The
    admin token has no `patch`, so write the rest of the secret back with a
    check-and-set:
    `vault kv get -format=json secret/infra | jq '.data.data | del(.git_crypt_key_b64)' > rest.json && vault kv put -cas=<version> secret/infra @rest.json`
@@ -112,7 +112,11 @@ stack.
     `config.tfvars` changed, so it applies every platform stack, plus
     `headscale` and `recruiter-responder`. Each apply must be a no-op.
     `homelab ci watch <sha>`.
-18. Shred the scratch copies and run `presence release repo:infra-git-crypt`.
+18. Rebuild the emergency kit with `scripts/emergency-kit-build.sh`
+    (`docs/runbooks/restore-full-cluster.md`, "Emergency kit"). It refuses a
+    Vault key that differs from `.git/git-crypt/keys/default`, so run it after
+    step 9.
+19. Shred the scratch copies and run `presence release repo:infra-git-crypt`.
 
 Other clones: emo's and Anca's clones are locked (`filter=cat`) and need
 nothing. A worktree made before 2026-11-27 holds ciphertext and keeps working
@@ -158,3 +162,5 @@ key.
 9. Commit the `.enc` files and `.sops.yaml` before a CI apply writes a newer
    state: check `git fetch` first, because CI commits Tier-0 state after each
    apply.
+10. Rebuild the emergency kit with `scripts/emergency-kit-build.sh`. It
+    refuses an offline identity whose recipient is not in `.sops.yaml`.

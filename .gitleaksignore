@@ -40,7 +40,7 @@ stacks/cloud/deploy_rules.tf:hashicorp-tf-password:139
 
 # False positive: the `generic-api-key` rule matches the name of the DKIM key
 # entry in the mailserver.opendkim.key Secret. Its value is a Terraform
-# variable fed from Vault secret/platform#mailserver_dkim_key_2026.
+# variable fed from Vault secret/platform#mailserver_dkim_key_2026b.
 stacks/mailserver/modules/mailserver/main.tf:generic-api-key:479
 
 # Not a secret: the name of the Vault field that holds the Mladost 3 WireGuard
