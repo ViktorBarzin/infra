@@ -93,20 +93,30 @@ resource "helm_release" "prometheus" {
   # inconsistent result" -- the monitoring apply broke from ~2026-11-02 (infra
   # #172; grafana.tf hit the same on 2026-10-17). The template carries literal
   # @@NAME@@ placeholders instead and replace() fills them after rendering;
-  # replace() is not consistency-checked. set_sensitive cannot be used because
-  # the tuya and dawarich values sit inside extraScrapeConfigs strings.
+  # replace() is not consistency-checked. set_sensitive cannot be used for
+  # the tuya and dawarich values because they sit inside extraScrapeConfigs
+  # strings.
   values = [
-    replace(replace(replace(replace(replace(
+    replace(replace(replace(
       templatefile("${path.module}/prometheus_chart_values.tpl", {
         authentik_walloff_targets         = local.authentik_walloff_targets
         authentik_walloff_options_targets = local.authentik_walloff_options_targets
         pages_public_targets              = local.pages_public_targets
       }),
-      "@@ALERTMANAGER_MAIL_PASS@@", var.alertmanager_account_password),
-      "@@ALERTMANAGER_SLACK_API_URL@@", var.alertmanager_slack_api_url),
       "@@TUYA_API_KEY@@", var.tiny_tuya_service_secret),
       "@@DAWARICH_METRICS_USERNAME@@", var.dawarich_metrics_username),
     "@@DAWARICH_METRICS_PASSWORD@@", var.dawarich_metrics_password)
+  ]
+
+  # The helm provider prints the release's deployed values (the metadata
+  # attribute) in plain text in every plan that changes this release, and CI
+  # logs are public. It cloaks only set_sensitive paths there, so the
+  # Alertmanager SMTP password and Slack webhook go in here, not in values.
+  # A set_sensitive path must contain no escaped dot: the provider splits it
+  # on every "." when it cloaks, and an escaped key stays in plain text.
+  set_sensitive = [
+    { name = "alertmanager.config.global.smtp_auth_password", value = var.alertmanager_account_password, type = "string" },
+    { name = "alertmanager.config.global.slack_api_url", value = var.alertmanager_slack_api_url, type = "string" },
   ]
 
   # The haos scrape job now reads its credential from this Secret's mount, so
