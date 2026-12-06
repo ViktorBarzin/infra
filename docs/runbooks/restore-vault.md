@@ -4,7 +4,7 @@ Last updated: 2026-10-09 (Vault 2.1.2)
 
 ## Prerequisites
 - `kubectl` access to the cluster
-- Vault root token (from `vault-root-token` secret in `vault` namespace — manually created, independent of automation)
+- A Vault token with `sudo` on `sys/storage/raft/snapshot-force`: the devvm admin token (`~/.vault-token`, policy `vault-admin`). Vault keeps no standing root token since 2026-12-06. If no admin token works, see "Vault 2.x: generate-root and rekey need a token" below
 - Raft snapshot available on NFS at `192.168.1.127:/srv/nfs/vault-backup/` (PVC `vault-backup-host` in the `vault` namespace)
 - The unseal key (single Shamir share, threshold 1; kept in the `vault-unseal-key` K8s Secret, also in `secret/viktor` or the emergency kit)
 
@@ -34,8 +34,8 @@ ls -lt /srv/nfs/vault-backup/vault-raft-*.db | head -10   # on the PVE host 192.
 
 ### 2. Restore Raft snapshot
 ```bash
-# Get root token
-VAULT_TOKEN=$(kubectl get secret vault-root-token -n vault -o jsonpath='{.data.vault-root-token}' | base64 -d)
+# Admin token (devvm: ~/.vault-token, policy vault-admin)
+VAULT_TOKEN=$(cat ~/.vault-token)
 
 # Port-forward to Vault
 kubectl port-forward svc/vault-active -n vault 8200:8200 &
@@ -45,6 +45,8 @@ export VAULT_ADDR=http://127.0.0.1:8200
 export VAULT_TOKEN
 vault operator raft snapshot restore -force /path/to/vault-raft-YYYYMMDD-HHMMSS.db
 ```
+
+A snapshot taken before 2026-12-06 still holds the root token that was revoked that day (accessor `W7nklWFmQByUtt7RmF2PTkjQ`). After restoring one, revoke it again: `vault token revoke -accessor W7nklWFmQByUtt7RmF2PTkjQ`.
 
 ### 3. Unseal Vault (if sealed after restore)
 
@@ -113,7 +115,7 @@ ls -lt /mnt/backup/nfs-mirror/vault-backup/
 # Port-forward to Vault and restore
 kubectl port-forward svc/vault-active -n vault 8200:8200 &
 export VAULT_ADDR=http://127.0.0.1:8200
-export VAULT_TOKEN=$(kubectl get secret vault-root-token -n vault -o jsonpath='{.data.vault-root-token}' | base64 -d)
+export VAULT_TOKEN=$(cat ~/.vault-token)   # admin token, run from the devvm
 
 # Copy snapshot from PVE host to local workstation, then restore
 scp root@192.168.1.127:/mnt/backup/nfs-mirror/vault-backup/vault-raft-YYYYMMDD-HHMMSS.db ./
@@ -151,7 +153,7 @@ If Vault needs to be rebuilt from scratch:
    unseal key and accepts the old root token, not the ones `init` printed. Put
    the old key into `vault-unseal-key` (same key name) so the sidecar can unseal
    restarted pods.
-6. Recreate the `vault-root-token` Secret (key `vault-root-token`) for the backup CronJob if it is missing
+6. The backup CronJob needs no token Secret: it logs in through Kubernetes auth (role `vault-raft-backup`), which the snapshot restores with the rest of Vault
 7. Populate `secret/vault` with OIDC credentials
 8. Uncomment data sources + OIDC
 9. Re-apply: `scripts/tg apply stacks/vault`

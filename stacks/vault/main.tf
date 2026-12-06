@@ -505,6 +505,38 @@ resource "vault_audit" "file" {
 }
 
 # --- Raft Snapshot Backups ---
+#
+# The backup job logs in through Kubernetes auth as its own ServiceAccount and
+# gets a 15-minute token that can only read a raft snapshot. It used the root
+# token from the hand-made vault-root-token Secret until 2026-12-06; that token
+# was revoked because a copy of it sat in the public repo's history under
+# classical encryption (docs/plans/2026-12-06-post-quantum-hardening.md, 4c).
+
+resource "vault_policy" "raft_backup" {
+  name   = "raft-backup"
+  policy = <<-EOT
+    path "sys/storage/raft/snapshot" {
+      capabilities = ["read"]
+    }
+  EOT
+}
+
+resource "kubernetes_service_account" "raft_backup" {
+  metadata {
+    name      = "vault-raft-backup"
+    namespace = kubernetes_namespace.vault.metadata[0].name
+  }
+}
+
+resource "vault_kubernetes_auth_backend_role" "raft_backup" {
+  backend                          = vault_auth_backend.kubernetes.path
+  role_name                        = "vault-raft-backup"
+  bound_service_account_names      = [kubernetes_service_account.raft_backup.metadata[0].name]
+  bound_service_account_namespaces = [kubernetes_namespace.vault.metadata[0].name]
+  token_policies                   = [vault_policy.raft_backup.name]
+  token_ttl                        = 900
+  token_max_ttl                    = 900
+}
 
 module "vault_backup_nfs_host" {
   source     = "../../modules/kubernetes/nfs_volume"
@@ -553,7 +585,7 @@ resource "kubernetes_cron_job_v1" "vault_backup" {
                 "_rb0=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0); ",
                 "_wb0=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0); ",
                 "export VAULT_ADDR=http://vault-active.vault.svc.cluster.local:8200 && ",
-                "export VAULT_TOKEN=$(cat /vault/token/vault-root-token) && ",
+                "export VAULT_TOKEN=$(vault write -field=token auth/kubernetes/login role=${vault_kubernetes_auth_backend_role.raft_backup.role_name} jwt=@/var/run/secrets/kubernetes.io/serviceaccount/token) && ",
                 "TIMESTAMP=$(date +%Y%m%d-%H%M%S) && ",
                 "vault operator raft snapshot save /backup/vault-raft-$TIMESTAMP.db && ",
                 "find /backup -name '*.db' -mtime +30 -delete && ",
@@ -574,23 +606,13 @@ resource "kubernetes_cron_job_v1" "vault_backup" {
                 mount_path = "/backup"
                 name       = "backup-storage"
               }
-              volume_mount {
-                mount_path = "/vault/token"
-                name       = "vault-token"
-                read_only  = true
-              }
             }
-            restart_policy = "OnFailure"
+            service_account_name = kubernetes_service_account.raft_backup.metadata[0].name
+            restart_policy       = "OnFailure"
             volume {
               name = "backup-storage"
               persistent_volume_claim {
                 claim_name = module.vault_backup_nfs_host.claim_name
-              }
-            }
-            volume {
-              name = "vault-token"
-              secret {
-                secret_name = "vault-root-token"
               }
             }
           }
