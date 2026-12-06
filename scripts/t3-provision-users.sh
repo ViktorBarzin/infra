@@ -827,7 +827,7 @@ install_admin_infra_clone() {  # install_admin_infra_clone USER
 
 # The admin's ~/code/infra comes from install_admin_infra_clone git-crypt
 # locked, and until round 3 of the disposable-devvm plan the admin unlocked it
-# by hand on every rebuild. On a run whose admin Vault token reads secret/infra,
+# by hand on every rebuild. On a run whose admin Vault token reads secret/recovery/infra-git-crypt,
 # this does it: the key (git_crypt_key_b64) goes through pipes into a 0600 file
 # in a 0700 directory the admin owns, git-crypt unlocks the clone as the admin,
 # and the directory is removed. The key is never on a command line, in an
@@ -852,15 +852,15 @@ unlock_admin_infra_clone() {  # unlock_admin_infra_clone USER
     log "not the live devvm: $user:~/code/infra stays locked (a drill opts in with: touch $STATEDIR/drill-unlock-infra)"
     return 0
   fi
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] git-crypt unlock $user:~/code/infra with secret/infra git_crypt_key_b64"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] git-crypt unlock $user:~/code/infra with secret/recovery/infra-git-crypt git_crypt_key_b64"; return 0; fi
   export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
   if ! vault_admin token lookup >/dev/null 2>&1; then
     log "infra unlock skipped: no admin Vault token (expected on the hourly run)"
     return 0
   fi
   command -v git-crypt >/dev/null || { log "WARN: git-crypt is not installed -> $user:~/code/infra stays locked"; return 0; }
-  if ! b64="$(vault_admin kv get -field=git_crypt_key_b64 secret/infra 2>/dev/null)" || [[ -z "$b64" ]]; then
-    log "infra unlock skipped: this Vault token cannot read secret/infra git_crypt_key_b64 (the bootstrap's cannot; the admin run unlocks)"
+  if ! b64="$(vault_admin kv get -field=git_crypt_key_b64 secret/recovery/infra-git-crypt 2>/dev/null)" || [[ -z "$b64" ]]; then
+    log "infra unlock skipped: this Vault token cannot read secret/recovery/infra-git-crypt git_crypt_key_b64 (the bootstrap's cannot; the admin run unlocks)"
     return 0
   fi
   if ! d="$(runuser -u "$user" -- mktemp -d "${INFRA_UNLOCK_TMP:-/tmp}/infra-unlock.XXXXXX")"; then
@@ -875,7 +875,7 @@ unlock_admin_infra_clone() {  # unlock_admin_infra_clone USER
       runuser -u "$user" -- env HOME="$home" git -C "$dst" config filter.git-crypt.clean "\"git-crypt\" clean --key-file $kf" &&
       runuser -u "$user" -- env HOME="$home" git -C "$dst" config diff.git-crypt.textconv "\"git-crypt\" diff --key-file $kf" ||
       log "WARN: could not add --key-file to $user:~/code/infra's git-crypt filters (worktrees will not decrypt)"
-    log "unlocked $user:~/code/infra with secret/infra git_crypt_key_b64"
+    log "unlocked $user:~/code/infra with secret/recovery/infra-git-crypt git_crypt_key_b64"
   fi
   unset b64
   runuser -u "$user" -- rm -rf "$d"

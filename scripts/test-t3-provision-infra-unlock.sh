@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks unlock_admin_infra_clone in t3-provision-users.sh: on a run with an
 # admin Vault token, the admin's locked ~/code/infra is git-crypt unlocked with
-# Vault secret/infra git_crypt_key_b64, so a rebuilt devvm needs no hand unlock
+# Vault secret/recovery/infra-git-crypt git_crypt_key_b64, so a rebuilt devvm needs no hand unlock
 # (docs/runbooks/devvm-credentials.md, "Rebuild: put a user's credentials back").
 #   - only on the live box's address, or on a drill root opted in
 #   - only with an admin token that reads the key
@@ -56,7 +56,7 @@ cat > "$tmp/bin/vault" <<EOF
 #!/usr/bin/env bash
 echo "vault \$* (VAULT_TOKEN=\${VAULT_TOKEN:-<unset>})" >> "\$CALLS"
 [[ "\$1 \$2" == "token lookup" ]] && { [[ -n "\${FAKE_NO_TOKEN:-}" ]] && exit 2; exit 0; }
-[[ "\$*" == "kv get -field=git_crypt_key_b64 secret/infra" ]] && { [[ -n "\${FAKE_DENY:-}" ]] && exit 2; cat "$tmp/key.b64"; exit 0; }
+[[ "\$*" == "kv get -field=git_crypt_key_b64 secret/recovery/infra-git-crypt" ]] && { [[ -n "\${FAKE_DENY:-}" ]] && exit 2; cat "$tmp/key.b64"; exit 0; }
 exit 1
 EOF
 chmod +x "$tmp/bin/"*
@@ -103,27 +103,27 @@ ok "a fresh clone is locked" locked
 reset
 FAKE_ADDR=10.0.10.14 unlock_admin_infra_clone "$me"
 ok "a drill without the opt-in stays locked" locked
-no "and never reads the key" grep -q 'secret/infra' "$CALLS"
+no "and never reads the key" grep -q 'secret/recovery/infra-git-crypt' "$CALLS"
 ok "and says how to opt in" logged "touch $STATEDIR/drill-unlock-infra"
 
 # --- no admin token: the hourly run -----------------------------------------------
 reset
 FAKE_NO_TOKEN=1 unlock_admin_infra_clone "$me"
 ok "no admin token: stays locked" locked
-no "and the key is not read" grep -q 'secret/infra' "$CALLS"
+no "and the key is not read" grep -q 'secret/recovery/infra-git-crypt' "$CALLS"
 ok "and logs the skip" logged "no admin Vault token"
 
-# --- a token that cannot read secret/infra: the bootstrap's own run ---------------
+# --- a token that cannot read secret/recovery/infra-git-crypt: the bootstrap's own run ---------------
 reset
 FAKE_DENY=1 unlock_admin_infra_clone "$me"
-ok "a token without secret/infra: stays locked" locked
+ok "a token without secret/recovery/infra-git-crypt: stays locked" locked
 no "and leaves no key directory" leftovers
-ok "and logs why" logged "cannot read secret/infra"
+ok "and logs why" logged "cannot read secret/recovery/infra-git-crypt"
 
 # --- dry run ----------------------------------------------------------------------
 reset
 DRY_RUN=1
-eq "dry run only reports" "[dry-run] git-crypt unlock $me:~/code/infra with secret/infra git_crypt_key_b64" \
+eq "dry run only reports" "[dry-run] git-crypt unlock $me:~/code/infra with secret/recovery/infra-git-crypt git_crypt_key_b64" \
   "$(unlock_admin_infra_clone "$me")"
 DRY_RUN=0
 ok "dry run leaves it locked" locked
@@ -158,7 +158,7 @@ no "and is gone afterwards" leftovers
 ok "the unlock is logged" logged "unlocked $me:~/code/infra"
 ok "the clone holds its key" test -s "$dst/.git/git-crypt/keys/default"
 eq "git status is clean after the unlock" "" "$(git -C "$dst" status --porcelain)"
-ok "vault read the key with the admin token" grep -qF "vault kv get -field=git_crypt_key_b64 secret/infra (VAULT_TOKEN=s.admin-token)" "$CALLS"
+ok "vault read the key with the admin token" grep -qF "vault kv get -field=git_crypt_key_b64 secret/recovery/infra-git-crypt (VAULT_TOKEN=s.admin-token)" "$CALLS"
 no "no command run as the user carried the admin token" grep -q '^runuser .*VAULT_TOKEN=s\.' "$CALLS"
 no "the key is on no command line" grep -qF -f "$tmp/key.b64" "$CALLS"
 no "and in no log line" grep -qF -f "$tmp/key.b64" "$LOG"
