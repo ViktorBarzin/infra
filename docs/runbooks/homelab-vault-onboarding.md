@@ -208,6 +208,32 @@ password — not an infra/Terraform operation):
 4. The user runs `homelab vault list` — the shared items now appear alongside
    their own (a `homelab vault status` sync picks them up).
 
+## Opening another user's vault (`--as`, admins)
+
+Every Vaultwarden verb takes `--as <unix-user>`. It opens that user's vault with
+the credentials in `secret/workstation/claude-users/<unix-user>`:
+
+```bash
+homelab vault status --as ancamilea
+homelab vault search github --as ancamilea
+homelab vault get github.com --field username --as ancamilea
+```
+
+- Only an admin's own Vault token can read another user's path. Under `--as`
+  the CLI does not use the scoped claude-auth-sync token, because that token
+  reaches only the caller's own path.
+- Each target has its own bw profile, `/run/user/<uid>/homelab-bw-as-<user>`,
+  and its own lock. Your own vault session stays as it is.
+- The syslog line names the actor and the target: `user=wizard as=ancamilea`.
+- The path needs all four `vaultwarden_*` keys. With the personal API key the
+  sign-in does not ask for a 2FA code. Without one, an account with email 2FA
+  gets a code by email at every sign-in. Make the key with `POST
+  /api/accounts/api-key` (body: `masterPasswordHash`) while signed in, or in the
+  web vault under Settings, Security, Keys. Then run
+  `homelab vault setup --as <user>`.
+
+Configured targets: `ancamilea` (Anca, since 2026-12-06).
+
 ## Security model (the no-HITL trade)
 
 Identity is the kernel UID. Anything running as the user can decrypt the user's

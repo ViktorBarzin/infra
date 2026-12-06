@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 )
@@ -21,21 +22,21 @@ func vaultCommands() []Command {
 	cmds := []Command{
 		// Vaultwarden — your personal password manager (logins/passwords/TOTP).
 		{Path: []string{"vault", "setup"}, Tier: TierWrite,
-			Summary: "[vaultwarden] one-time: store your master password + API key in your Vault path", Run: vaultSetup},
+			Summary: "[vaultwarden] one-time: store your master password + API key in your Vault path", Run: withAs(vaultSetup)},
 		{Path: []string{"vault", "status"}, Tier: TierRead,
-			Summary: "[vaultwarden] show whether your vault is configured/reachable (no secrets)", Run: vaultStatus},
+			Summary: "[vaultwarden] show whether your vault is configured/reachable (no secrets)", Run: withAs(vaultStatus)},
 		{Path: []string{"vault", "list"}, Tier: TierRead,
-			Summary: "[vaultwarden] list your item names: vault list [--search Q]", Run: vaultList},
+			Summary: "[vaultwarden] list your item names: vault list [--search Q]", Run: withAs(vaultList)},
 		{Path: []string{"vault", "get"}, Tier: TierRead,
-			Summary: "[vaultwarden] fetch one login: vault get <name> [--field password|username|uri|notes|totp] [--json] [--all]", Run: vaultGet},
+			Summary: "[vaultwarden] fetch one login: vault get <name> [--field password|username|uri|notes|totp] [--json] [--all]", Run: withAs(vaultGet)},
 		{Path: []string{"vault", "search"}, Tier: TierRead,
-			Summary: "[vaultwarden] search your item names: vault search <query>", Run: vaultSearch},
+			Summary: "[vaultwarden] search your item names: vault search <query>", Run: withAs(vaultSearch)},
 		{Path: []string{"vault", "put"}, Tier: TierWrite,
-			Summary: "[vaultwarden] create/update one login: vault put <name> (--from-kv <path>#<key> | --password-stdin)", Run: vaultPut},
+			Summary: "[vaultwarden] create/update one login: vault put <name> (--from-kv <path>#<key> | --password-stdin)", Run: withAs(vaultPut)},
 		{Path: []string{"vault", "code"}, Tier: TierRead,
-			Summary: "[vaultwarden] current TOTP code for an item: vault code <name>", Run: vaultCode},
+			Summary: "[vaultwarden] current TOTP code for an item: vault code <name>", Run: withAs(vaultCode)},
 		{Path: []string{"vault", "lock"}, Tier: TierWrite,
-			Summary: "[vaultwarden] lock/log out the local bw session", Run: vaultLock},
+			Summary: "[vaultwarden] lock/log out the local bw session", Run: withAs(vaultLock)},
 		{Path: []string{"vault"}, Tier: TierRead,
 			Summary: "two stores: Vaultwarden (logins) + HashiCorp Vault/OpenBao kv (infra secrets) — run `homelab vault` for help",
 			Run:     func([]string) error { fmt.Print(vaultHelp()); return nil }},
@@ -48,6 +49,60 @@ func vaultCommands() []Command {
 // between the two unrelated "vaults" this command fronts, because the name
 // collides: Vaultwarden (a password manager) vs HashiCorp Vault / OpenBao (the
 // infra secrets store).
+// vaultAs is the unix user whose Vaultwarden vault the current verb opens, set
+// by --as; "" means the caller's own. Their credentials are read from
+// secret/workstation/claude-users/<vaultAs>, which only an admin's own Vault
+// token can read, so --as is an admin tool by construction.
+var vaultAs string
+
+var asUserRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+// splitAsFlag removes one `--as <user>` (or `--as=<user>`) from args.
+func splitAsFlag(args []string) (rest []string, as string, err error) {
+	seen := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		var v string
+		switch {
+		case a == "--as":
+			if i+1 >= len(args) {
+				return nil, "", fmt.Errorf("--as needs a unix user name, e.g. --as ancamilea")
+			}
+			v = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--as="):
+			v = strings.TrimPrefix(a, "--as=")
+		default:
+			rest = append(rest, a)
+			continue
+		}
+		if seen {
+			return nil, "", fmt.Errorf("--as may be given only once")
+		}
+		if !asUserRe.MatchString(v) {
+			return nil, "", fmt.Errorf("invalid --as %q: want a unix user name", v)
+		}
+		seen, as = true, v
+	}
+	return rest, as, nil
+}
+
+// withAs lets every Vaultwarden verb take --as <user>. Naming yourself is the
+// same as leaving it out.
+func withAs(run func([]string) error) func([]string) error {
+	return func(args []string) error {
+		rest, as, err := splitAsFlag(args)
+		if err != nil {
+			return err
+		}
+		if as == os.Getenv("USER") {
+			as = ""
+		}
+		vaultAs = as
+		return run(rest)
+	}
+}
+
 func vaultHelp() string {
 	return `homelab vault — two different secret stores under one command:
 
@@ -72,6 +127,10 @@ func vaultHelp() string {
                                                 (without it, a name clash errors);
                                                 no password source keeps the password
   homelab vault lock              lock / log out the local bw session
+  --as <user>                     any verb above on another user's vault, e.g.
+                                  'vault get github.com --as ancamilea'. Reads their
+                                  creds from secret/workstation/claude-users/<user>,
+                                  so it works only with an admin's own Vault token.
 
 Moving a value the OTHER way — password manager into the infra KV store — needs
 no verb, the two existing ones pipe:
@@ -156,7 +215,15 @@ func realRunnerStdin(name string, argv, envv []string, stdin string) (string, er
 
 func vwCredsPath(user string) string { return vwUserPathPrefix + user }
 
-func bwAppDataDir(uid string) string { return "/run/user/" + uid + "/homelab-bw" }
+// bwAppDataDir is the bw profile for the caller's own vault (as == "") or for
+// another user's vault opened with --as. Separate profiles keep two accounts'
+// logins from overwriting each other.
+func bwAppDataDir(uid, as string) string {
+	if as != "" {
+		return "/run/user/" + uid + "/homelab-bw-as-" + as
+	}
+	return "/run/user/" + uid + "/homelab-bw"
+}
 
 // readVaultField returns one field from a KV-v2 path, "" if absent/error.
 func readVaultField(run cmdRunner, field, path string) string {
@@ -177,6 +244,9 @@ func loadCreds(run cmdRunner, user string) (vwCreds, error) {
 		ClientID:       readVaultField(run, "vaultwarden_client_id", p),
 		ClientSecret:   readVaultField(run, "vaultwarden_client_secret", p),
 	}
+	if c.MasterPassword == "" && vaultAs != "" {
+		return vwCreds{}, fmt.Errorf("no Vaultwarden credentials for %s readable at %s (needs an admin Vault token; store them with `homelab vault setup --as %s`)", user, p, user)
+	}
 	if c.MasterPassword == "" {
 		return vwCreds{}, fmt.Errorf("vault not configured for this user — run `homelab vault setup`")
 	}
@@ -184,7 +254,14 @@ func loadCreds(run cmdRunner, user string) (vwCreds, error) {
 }
 
 // vaultCurrentUser/vaultCurrentUID are seams for tests (avoid conflict with repo.go's currentUser func).
-var vaultCurrentUser = func() string { return os.Getenv("USER") }
+// vaultCurrentUser names whose vault (and creds path) a verb opens: the --as
+// target when set, else the caller.
+var vaultCurrentUser = func() string {
+	if vaultAs != "" {
+		return vaultAs
+	}
+	return os.Getenv("USER")
+}
 var vaultCurrentUID = func() string { return fmt.Sprintf("%d", os.Getuid()) }
 
 // scopedTokenPath is where claude-auth-sync keeps the user's scoped Vault token.
@@ -207,11 +284,13 @@ func scopedTokenPath(home string) string {
 // right credential when there is no scoped token (admins). Returns the token to
 // export — "" when the vault CLI should read the ambient/native credential —
 // plus a source tag for tests/logging.
-func vaultTokenSource(envToken string, haveVaultTokenFile bool, scopedToken string) (token, source string) {
+//
+// crossUser (--as) skips the scoped token: it reaches only the caller's own path.
+func vaultTokenSource(envToken string, haveVaultTokenFile bool, scopedToken string, crossUser bool) (token, source string) {
 	switch {
 	case envToken != "":
 		return "", "env"
-	case strings.TrimSpace(scopedToken) != "":
+	case !crossUser && strings.TrimSpace(scopedToken) != "":
 		return strings.TrimSpace(scopedToken), "scoped"
 	case haveVaultTokenFile:
 		return "", "file"
@@ -264,7 +343,7 @@ func ensureVaultToken() {
 	ensureVaultAddr()
 	home := os.Getenv("HOME")
 	scoped, _ := os.ReadFile(scopedTokenPath(home))
-	tok, src := vaultTokenSource(os.Getenv("VAULT_TOKEN"), home != "" && fileNonEmpty(home+"/.vault-token"), string(scoped))
+	tok, src := vaultTokenSource(os.Getenv("VAULT_TOKEN"), home != "" && fileNonEmpty(home+"/.vault-token"), string(scoped), vaultAs != "")
 	if src == "scoped" {
 		os.Setenv("VAULT_TOKEN", tok)
 	}
@@ -393,6 +472,7 @@ func terminalAllowed(term, termProgram string) bool {
 // are invisible server-side anyway (spec §9a).
 type opRecord struct {
 	User       string
+	As         string // the vault opened with --as; "" for the caller's own
 	Verb       string
 	PID        int
 	PPID       int
@@ -401,8 +481,12 @@ type opRecord struct {
 }
 
 func opLogLine(r opRecord) string {
-	return fmt.Sprintf("user=%s verb=%s pid=%d ppid=%d parent=%s",
-		r.User, r.Verb, r.PID, r.PPID, r.ParentComm)
+	as := ""
+	if r.As != "" {
+		as = " as=" + r.As
+	}
+	return fmt.Sprintf("user=%s%s verb=%s pid=%d ppid=%d parent=%s",
+		r.User, as, r.Verb, r.PID, r.PPID, r.ParentComm)
 }
 
 // parentComm reads /proc/<ppid>/comm (best-effort; "" on failure).
@@ -417,10 +501,19 @@ func parentComm(ppid int) string {
 // writeOpLog appends one privacy-aware line to the user's op-log (best-effort;
 // never blocks or fails the command). Goes to syslog so it ships to Loki.
 func writeOpLog(r opRecord) {
+	// Verbs pass the vault's owner as User; under --as the actor is the caller.
+	if vaultAs != "" {
+		r.User, r.As = os.Getenv("USER"), vaultAs
+	}
 	exec.Command("logger", "-t", "homelab-vault", opLogLine(r)).Run() // best-effort
 }
 
-func vaultLockPath(uid string) string { return "/run/user/" + uid + "/homelab-vault.lock" }
+func vaultLockPath(uid, as string) string {
+	if as != "" {
+		return "/run/user/" + uid + "/homelab-vault-as-" + as + ".lock"
+	}
+	return "/run/user/" + uid + "/homelab-vault.lock"
+}
 
 // hardenProcess disables core dumps so a bw/homelab crash can't spill the master
 // password to a core file. Best-effort.
@@ -431,7 +524,7 @@ func hardenProcess() {
 // withUserLock serializes bw mutations for this user (concurrent Claude sessions
 // as the same user otherwise race bw's appdata). Returns an unlock func.
 func withUserLock(uid string) (func(), error) {
-	f, err := os.OpenFile(vaultLockPath(uid), os.O_CREATE|os.O_RDWR, 0600)
+	f, err := os.OpenFile(vaultLockPath(uid, vaultAs), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +547,7 @@ func openSession(run cmdRunner, user, uid string) (session, error) {
 	if err != nil {
 		return session{}, err
 	}
-	appdata := bwAppDataDir(uid)
+	appdata := bwAppDataDir(uid, vaultAs)
 	if err := os.MkdirAll(appdata, 0700); err != nil {
 		return session{}, fmt.Errorf("create bw appdata %s: %w", appdata, err)
 	}
@@ -773,14 +866,25 @@ func vaultCode(args []string) error {
 	}
 	// TOTP is the most sensitive op: log AND emit an ntfy-bound marker (spec §9a-d).
 	writeOpLog(opRecord{User: user, Verb: "code", PID: os.Getpid(), PPID: os.Getppid(), ParentComm: parentComm(os.Getppid()), ItemName: name})
-	exec.Command("logger", "-t", "homelab-vault-totp", "user="+user+" totp-fetch parent="+parentComm(os.Getppid())).Run()
+	exec.Command("logger", "-t", "homelab-vault-totp", "user="+os.Getenv("USER")+asTag()+" totp-fetch parent="+parentComm(os.Getppid())).Run()
 	emitSecret(val)
 	return nil
+}
+
+// asTag is the " as=<user>" suffix for audit lines under --as.
+func asTag() string {
+	if vaultAs == "" {
+		return ""
+	}
+	return " as=" + vaultAs
 }
 
 // statusSummary reports config/reachability without revealing secrets.
 func statusSummary(run cmdRunner, user, uid string) string {
 	if _, err := loadCreds(run, user); err != nil {
+		if vaultAs != "" {
+			return "vault: " + err.Error()
+		}
 		return "vault: not configured — run `homelab vault setup`"
 	}
 	s, err := openSession(run, user, uid)
@@ -815,7 +919,7 @@ func vaultLock(args []string) error {
 		return err
 	}
 	defer unlock()
-	appdata := bwAppDataDir(uid)
+	appdata := bwAppDataDir(uid, vaultAs)
 	_, _ = realRunner("bw", []string{"lock"}, bwBaseEnv(appdata))
 	_, logoutErr := realRunner("bw", []string{"logout"}, bwBaseEnv(appdata))
 	if logoutErr == nil {

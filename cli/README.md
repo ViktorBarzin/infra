@@ -386,6 +386,15 @@ existing one); usage and behaviour are in
 the note, username, URIs or fields passed; a create still needs exactly one of
 `--from-kv` / `--password-stdin`.
 
+### v0.51 — `vault --as <user>` (another user's Vaultwarden vault)
+
+Every Vaultwarden verb (`setup`, `status`, `list`, `search`, `get`, `code`,
+`put`, `lock`) takes `--as <unix-user>` and opens that user's vault from
+`secret/workstation/claude-users/<user>`. Only an admin's Vault token can read
+that path. Each target gets its own bw profile and lock, and the op-log line
+reads `user=<caller> as=<target>`. Details:
+`docs/runbooks/homelab-vault-onboarding.md`, "Opening another user's vault".
+
 ### v0.13 — memory links + the 1,400-char bound (ADR-0007)
 
 Memories gain typed Memory→Memory **links** — a closed enum of four, each with

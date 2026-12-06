@@ -45,7 +45,7 @@ func TestVaultCredsPath(t *testing.T) {
 }
 
 func TestBwAppDataDir(t *testing.T) {
-	if got := bwAppDataDir("1001"); got != "/run/user/1001/homelab-bw" {
+	if got := bwAppDataDir("1001", ""); got != "/run/user/1001/homelab-bw" {
 		t.Fatalf("bwAppDataDir = %q", got)
 	}
 }
@@ -196,7 +196,7 @@ func TestOpLogLineHasNoSecretOrItem(t *testing.T) {
 }
 
 func TestLockPath(t *testing.T) {
-	if got := vaultLockPath("1001"); got != "/run/user/1001/homelab-vault.lock" {
+	if got := vaultLockPath("1001", ""); got != "/run/user/1001/homelab-vault.lock" {
 		t.Fatalf("vaultLockPath = %q", got)
 	}
 }
@@ -460,7 +460,7 @@ func TestVaultTokenSource(t *testing.T) {
 		{"nothing configured", "", false, "", "", "none"},
 	}
 	for _, c := range cases {
-		tok, src := vaultTokenSource(c.env, c.haveVaultToken, c.scoped)
+		tok, src := vaultTokenSource(c.env, c.haveVaultToken, c.scoped, false)
 		if tok != c.wantTok || src != c.wantSrc {
 			t.Errorf("%s: vaultTokenSource(%q,%v,%q) = (%q,%q), want (%q,%q)",
 				c.name, c.env, c.haveVaultToken, c.scoped, tok, src, c.wantTok, c.wantSrc)

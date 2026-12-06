@@ -216,6 +216,19 @@ func capabilities() []capability {
 			},
 		},
 		{
+			Intent:  "read or change a login in another user's password manager vault (Anca, Emo)",
+			Use:     "homelab vault <get|list|search|code|put|status> ... --as <unix-user>",
+			Instead: "a hand-made bw profile with an email sign-in code, or asking the person for the password",
+			Synonyms: []string{"anca", "ancamilea", "emo", "another user", "someone else", "her vault",
+				"his vault", "family", "password manager", "vaultwarden", "bitwarden", "login", "password"},
+			Detail: []string{
+				"e.g. homelab vault get github.com --field username --as ancamilea",
+				"Reads their creds from secret/workstation/claude-users/<user>: admins only.",
+				"Uses its own bw profile per user, so your own vault session is untouched.",
+				"Configured: ancamilea (Anca). Others: homelab vault setup --as <user>.",
+			},
+		},
+		{
 			Intent:  "get a landed tv change live (server image or TV app) when CI has not",
 			Use:     "homelab deploy tv [--check] [--server] [--tv] [--sha SHA]",
 			Instead: "scripts/deploy-server-image.sh / scripts/publish-tv.sh, or filing an issue and waiting for someone with access",

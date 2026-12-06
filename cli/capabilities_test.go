@@ -149,6 +149,20 @@ func TestCapabilityForWritingAPasswordIntoTheManager(t *testing.T) {
 	}
 }
 
+func TestCapabilityForAnotherUsersVault(t *testing.T) {
+	// 2026-12-06: reading Anca's vault meant a hand-rolled bw profile and an
+	// email code per sign-in. `vault <verb> --as <user>` replaces that.
+	for _, q := range []string{
+		"read a login from Anca's password manager",
+		"get a password from another user's vaultwarden vault",
+	} {
+		hits := matchCapabilities(capabilities(), q)
+		if len(hits) == 0 || !strings.Contains(hits[0].Use, "--as") {
+			t.Errorf("query %q should rank the `vault --as` row first, got %v", q, hits)
+		}
+	}
+}
+
 func TestCapabilitiesNameTheCompetitor(t *testing.T) {
 	// The one controlled result we have (2026-08-15) is that naming the built-in
 	// competitor is what makes a rule fire. Every capability that exists to beat
