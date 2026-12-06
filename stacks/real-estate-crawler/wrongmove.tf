@@ -140,6 +140,12 @@ module "wrongmove" {
   signup_mode      = "request"
   initial_user_pks = [local.wrongmove_owner_pk]
   admin_user_pks   = [local.wrongmove_owner_pk]
+  # An existing Authentik account in none of the groups above reaches /pending
+  # and files an access request, instead of Authentik's access-denied page
+  # (bead wm-uzmb). Must equal ACCESS_REQUEST_STATE_PREFIX in
+  # web/src/server/access-request-state.server.ts, which every Wrongmove
+  # sign-in puts on its OAuth state.
+  existing_account_state_prefix = "request."
   # email_verified true only for vouched accounts, so a legacy account goes
   # only to the person who owns its email (web/src/server/legacy/claim.server.ts).
   email_scope_mapping_id = local.wrongmove_email_scope_mapping_id

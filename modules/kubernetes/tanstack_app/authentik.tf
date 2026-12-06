@@ -108,6 +108,8 @@ module "signup" {
   mode          = var.signup_mode
   pending_url   = "https://${local.host}${var.pending_path}"
   initial_users = var.initial_user_pks
+
+  existing_account_state_prefix = var.existing_account_state_prefix
 }
 
 # Approves requests inside the app. Membership is declared here and is
@@ -131,8 +133,9 @@ resource "authentik_group" "agents" {
   name  = var.agents_group
 }
 
-# Every binding is a group membership check, which app-access-guard.tf in the
-# authentik stack requires under policy_engine_mode "any".
+# Every binding but access_request is a group membership check, which
+# app-access-guard.tf in the authentik stack requires under
+# policy_engine_mode "any"; it accepts the access-request policy by name.
 resource "authentik_policy_binding" "users" {
   target = authentik_application.this.uuid
   group  = module.signup.group_id
@@ -157,6 +160,19 @@ resource "authentik_policy_binding" "agents" {
   target = authentik_application.this.uuid
   group  = authentik_group.agents[0].id
   order  = 3
+}
+
+# An account in none of the groups above that asks for access: the app puts
+# var.existing_account_state_prefix on the authorize request's state, and the
+# "<name>-access-request" policy (modules/authentik/app_signup) lets it through
+# to the app's pending page after recording the request. app-access-guard.tf
+# accepts this binding by the policy's name. Same shape as
+# stacks/tv/members.tf (tv_access_request).
+resource "authentik_policy_binding" "access_request" {
+  count  = var.existing_account_state_prefix != null ? 1 : 0
+  target = authentik_application.this.uuid
+  policy = module.signup.existing_account_policy_id
+  order  = 4
 }
 
 # Membership re-checks (every 15 minutes per signed-in user) read the user and

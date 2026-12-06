@@ -108,6 +108,7 @@ module "app" {
 | `pre_stop_sleep_seconds` | `0` | Seconds a stopping pod keeps serving before SIGTERM, so Traefik drops it first. Runs `/usr/local/bin/bun -e` (distroless has no `sleep`). 0 to 25. |
 | `min_available` | `null` | A PodDisruptionBudget with this minimum, below `replicas`. |
 | `signup_mode` | `request` | New accounts wait for an admin to approve them in the app. |
+| `existing_account_state_prefix` | `null` | Request mode only. Set to the OAuth state prefix the app puts on its sign-in, and the module binds the `<name>-access-request` policy (`modules/authentik/app_signup`) at order 4, so an existing account in none of the app's groups reaches `pending_path` instead of Authentik's access-denied page. Wrongmove uses `request.`. |
 | `access_token_validity` | `minutes=15` | ADR-0001: removing someone from a group takes effect within 15 minutes. |
 | `grant_types` | `["authorization_code"]` | Authentik 2026.x creates a provider with an empty list otherwise, which refuses every authorize request. No `offline_access`, no refresh tokens. |
 | `bind_home_server_admins` | `true` | As for every other app here. |

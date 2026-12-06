@@ -320,6 +320,12 @@ variable "signup_mode" {
   }
 }
 
+variable "existing_account_state_prefix" {
+  type        = string
+  default     = null
+  description = "Request mode only: the OAuth state prefix the app puts on a sign-in that may ask for access. Set, it creates the \"<name>-access-request\" policy (modules/authentik/app_signup) and binds it to the application, so an existing account in none of the app's groups reaches pending_path instead of Authentik's access-denied page. null binds nothing."
+}
+
 variable "pending_path" {
   type        = string
   default     = "/pending"

@@ -399,3 +399,30 @@ run "own_sentry_app_secret_env_is_refused_with_error_reports" {
   }
   expect_failures = [var.error_reports]
 }
+
+run "no_access_request_policy_by_default" {
+  command = plan
+  assert {
+    condition     = length(authentik_policy_binding.access_request) == 0
+    error_message = "no access-request binding unless the app asks for one, so other apps plan unchanged"
+  }
+  assert {
+    condition     = module.signup.existing_account_policy_id == null
+    error_message = "no access-request policy by default"
+  }
+}
+
+run "access_request_policy_bound_with_a_state_prefix" {
+  command = plan
+  variables {
+    existing_account_state_prefix = "request."
+  }
+  assert {
+    condition     = length(authentik_policy_binding.access_request) == 1
+    error_message = "one access-request binding"
+  }
+  assert {
+    condition     = authentik_policy_binding.access_request[0].order == 4 && authentik_policy_binding.access_request[0].group == null
+    error_message = "the binding is a policy binding at order 4, after the group bindings"
+  }
+}
