@@ -272,6 +272,24 @@ the ESO-managed Secret rather than being interpolated into the spec. Rotating th
 credential in the UI means updating Vault too, and forgetting shows up as
 `BankSyncConsentCheckFailing` rather than as silence.
 
+## Changing a server password
+
+Each instance has one server password, stored as a bcrypt hash in
+`/data/server-files/account.sqlite` on its PVC. Vault keeps the plain value in
+`secret/actualbudget#credentials` (`.<user>.password`), and Terraform passes it
+to the http-api as `ACTUAL_SERVER_PASSWORD`. A copy of Viktor's is in
+`secret/payslip-ingest#actualbudget_encryption_password`.
+
+1. Write the new value into Vault with `vault kv patch -cas=<version>`. Keep the GoCardless keys and `sync_id` as they are.
+2. Change it on the server through its own API, from a port-forward to `svc/budget-<user>`: `POST /account/login` with `{"loginMethod":"password","password":"<old>"}` returns a token; then `POST /account/change-password` with header `X-ACTUAL-TOKEN: <token>` and body `{"password":"<new>","currentPassword":"<old>"}`. The server then ends every password session, so each browser and phone signs in again.
+3. Force-sync `externalsecret/actualbudget-secrets`, then `homelab tf apply actualbudget`. Expect two in-place changes: the `ACTUAL_SERVER_PASSWORD` env of each http-api Deployment.
+4. Check: login with the new password returns `ok`, with the old one `400`, and `GET /v1/budgets/<syncId>/accounts` on the http-api returns 200.
+
+A disabled instance (`enabled = false`, today `emo`) has no server Pod. Run a
+short-lived Pod of the same `actualbudget/actual-server` image with the
+instance's PVC mounted at `/data`, port-forward to it, do step 2, and delete
+the Pod.
+
 ## Backups
 
 The actual-server PVCs (`actualbudget-{viktor,anca}-data-encrypted`) are covered

@@ -337,6 +337,15 @@ drain, so `EmailRoundtripFailing` can mean "delayed via backup MX", not lost.
 | `secret/viktor` | `brevo_api_key` | Brevo API key — used by BOTH outbound SMTP SASL (postfix) AND the E2E roundtrip probe (sends external test mail via Brevo HTTP) |
 | `secret/viktor` | `mailgun_api_key` | Historical; no longer used by the probe post code-n5l/Phase-5 work. Kept for reference. |
 
+### Changing a mailbox password
+1. Write the new value into `secret/platform#mailserver_accounts` with `vault kv patch -cas=<version>`.
+2. Update the copies. `secret/affine`, `secret/grampsweb` and `secret/resume` each hold their own older subset of the map in `mailserver_accounts` (13 of 18 accounts on 2026-12-06; the apps read only `info@`). Change only the keys a copy already has. `me@` is also in `secret/recruiter-responder` (`imap_me_pass`, `smtp_password`) and in paperless-ngx mail account 1, which keeps the password in its own database (update it with `manage.py shell`). `spam@` is also in `secret/tripit`. Find other copies by value: walk Vault KV and the cluster Secrets and compare in memory.
+3. Apply with the ConfigMap replaced, because `ignore_changes` hides a changed `postfix-accounts.cf`: from `stacks/mailserver`, `../../scripts/tg apply -replace=module.mailserver.kubernetes_config_map.mailserver_config`.
+4. Restart the pod: `kubectl -n mailserver rollout restart deploy/mailserver`. The file is a `subPath` mount, and Reloader does not act on a re-created ConfigMap, so the running pod keeps the old accounts until it restarts.
+5. Check: SMTP AUTH on `mail.viktorbarzin.me:587` with the new password succeeds and the old one gets `535`.
+
+Device mailboxes: `alarm-valchedrym@` is for the Paradox IP150 module at Valchedrym (web UI `http://192.168.0.10`, page "Email Configuration", which has a Test button; login needs the panel user code and the module password). `r730-idrac@` is not stored in the iDRAC: iDRAC8 firmware 2.84 has only `SMTPServerIPAddress` and `SMTPPort` in `iDRAC.RemoteHosts`, no SMTP authentication.
+
 ## Storage
 
 | PVC | Size | Storage Class | Purpose |
