@@ -427,7 +427,7 @@ resource "kubernetes_deployment" "blackbox_exporter" {
       spec {
         container {
           name  = "blackbox-exporter"
-          image = "prom/blackbox-exporter:v0.29.1"
+          image = "prom/blackbox-exporter:v0.30.0"
           args  = ["--config.file=/etc/blackbox_exporter/blackbox.yml"]
           port {
             container_port = 9115
