@@ -157,8 +157,8 @@ sequenceDiagram
 | Component | Version/Type | Location | Purpose |
 |-----------|-------------|----------|---------|
 | WireGuard | Built-in (OPNsense/OpenWRT) | Sofia (OPNsense), London (GL-iNet Flint 2), Valchedrym (OpenWRT) | Site-to-site encrypted tunnels (hub-and-spoke) |
-| Headscale | v0.23.x (container) | K8s (headscale.viktorbarzin.me) | Tailscale control server, mesh coordinator |
-| Tailscale | Client v1.x | User devices | Mesh VPN client |
+| Headscale | v0.29.8 (container) | K8s (headscale.viktorbarzin.me) | Tailscale control server, mesh coordinator |
+| Tailscale | Client, 1.106 or later for a post-quantum handshake | User devices, mx2, OPNsense | Mesh VPN client |
 | Authentik | OIDC provider | K8s | SSO authentication for Headscale |
 | DERP Relay | Embedded in Headscale | K8s (region 999) | Relay for NAT traversal |
 | AdGuard DNS | Container | K8s | Global DNS resolver with ad-blocking |
@@ -211,6 +211,24 @@ the exit node, and **their own other devices** (the `autogroup:self` rule in
 everything. Full policy: `stacks/headscale/acl.hujson`.
 
 **Connectivity test**: `ping 10.0.20.100` (Sofia K8s API server) verifies full access to the homelab network.
+
+### Post-quantum key exchange
+
+Results of the post-quantum plan (`docs/plans/2026-12-06-post-quantum-hardening.md`), step 7:
+
+| Link | Key exchange | Check |
+|------|--------------|-------|
+| Tailscale, both nodes 1.106 or later | hybrid X25519 + ML-KEM-768 | `tailscale status --verbose` shows `hybrid-pq` on the peer's line |
+| Tailscale, either node below 1.106 | X25519 only | the same line has no `hybrid-pq` |
+| Tailscale control plane (node to Headscale) | X25519 only (Noise) | Tailscale has no PQ control protocol yet |
+| Xray REALITY, Sofia (`xray-reality`, `176.12.22.76:8080`) and mx2 (`:8443`) | X25519MLKEM768 | ServerHello `key_share` group `0x11ec` |
+| status page on mx2 (nginx) | X25519 only | needs OpenSSL 3.5, see below |
+
+**Tailscale.** The hybrid handshake works through Headscale 0.29.8 with no server setting, including over a DERP relay. A node gets it by moving to 1.106 or later; it needs no flag. mx2 runs 1.106 from `pkgs.tailscale.com` (`apt-get install --only-upgrade tailscale`), and the subnet-router probe image is 1.106. OPNsense's `os-tailscale` package stays at 1.104 until its repo moves, so tailnet traffic through the Sofia subnet router and exit node is not yet PQ. List each node's client version read-only from the Headscale debug port: `kubectl -n headscale port-forward deploy/headscale 19090:9090`, then `curl -s 'localhost:19090/debug/nodestore?format=json'` and read `Hostinfo.IPNVersion`. That output holds node endpoints and public addresses, so keep it out of commits.
+
+**REALITY.** A client with `fp: chrome` (uTLS) offers X25519MLKEM768 first, and both servers select it, so REALITY needs no PQ-specific inbound. Check it with a throwaway Xray client built from the portal's `vless://` format, `tcpdump` on its network namespace, and `tshark -d tcp.port==8080,tls -d tcp.port==8443,tls -Y 'tls.handshake.type==2' -T fields -e tls.handshake.extensions_key_share_group`. `4588` (`0x11ec`) is X25519MLKEM768; `29` is X25519.
+
+**Status page.** mx2 runs Ubuntu 24.04 with OpenSSL 3.0.13 and nginx 1.24, and OpenSSL 3.0 has no ML-KEM. OpenSSL 3.5 puts X25519MLKEM768 first in its default groups, and nginx keeps that default when `ssl_ecdh_curve` is unset. Ubuntu 26.04 ships OpenSSL 3.5.5 and nginx 1.28.3. The route is a rebuild of mx2 on 26.04 (`operating_system_version` in `stacks/backup-mx/main.tf`, cloud-init as the recipe) or a `do-release-upgrade` in place.
 
 ### DERP Relay for NAT Traversal
 
