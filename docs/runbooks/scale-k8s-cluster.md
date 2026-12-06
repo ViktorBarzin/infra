@@ -58,9 +58,12 @@ ssh root@192.168.1.127 'free -h; pvesh get /nodes/pve/status --output-format=jso
 # 3. Verify thin pool has space (need ≥256 GiB raw thin allocation, but thin so only growth matters)
 ssh root@192.168.1.127 'lvs pve/data'
 
-# 4. Clone + cloud-init + auto-join (idempotent — aborts if VMID or IP exists)
+# 4. Clone + cloud-init + auto-join (idempotent — aborts if VMID or IP exists).
+#    The join command comes on stdin from a 2-hour token minted now; the
+#    cluster keeps no standing bootstrap token.
 scp scripts/provision-k8s-worker root@192.168.1.127:/tmp/
-ssh root@192.168.1.127 'bash /tmp/provision-k8s-worker '"$NAME $NEXT_VMID $NEXT_IP"
+ssh wizard@10.0.20.100 'sudo kubeadm token create --ttl 2h --print-join-command' \
+  | ssh root@192.168.1.127 'bash /tmp/provision-k8s-worker '"$NAME $NEXT_VMID $NEXT_IP"
 
 # 5. Wait for node to appear Ready (3-5 min for cloud-init + kubeadm join)
 kubectl get nodes -w
