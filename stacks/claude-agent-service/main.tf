@@ -3,9 +3,12 @@ data "vault_kv_secret_v2" "secrets" {
   name  = "claude-agent-service"
 }
 
-data "vault_kv_secret_v2" "viktor_secrets" {
+# The post-quantum age identity that decrypts the Tier-0 SOPS states (one of
+# the two .sops.yaml recipients since 2026-12-06). Its own path, so this read
+# brings nothing else into state.
+data "vault_kv_secret_v2" "sops_age_automation" {
   mount = "secret"
-  name  = "viktor"
+  name  = "recovery/sops-age-automation"
 }
 
 locals {
@@ -212,7 +215,7 @@ resource "kubernetes_secret" "sops_age_key" {
     namespace = kubernetes_namespace.claude_agent.metadata[0].name
   }
   data = {
-    "keys.txt" = data.vault_kv_secret_v2.viktor_secrets.data["sops_age_key_devvm"]
+    "keys.txt" = data.vault_kv_secret_v2.sops_age_automation.data["age_key"]
   }
   type = "Opaque"
 }
