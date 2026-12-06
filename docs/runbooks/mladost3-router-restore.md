@@ -29,6 +29,16 @@ scp root@192.168.1.127:/mnt/backup/routers/mladost3-openwrt/full-20261127/mlados
 The archives hold the WireGuard private key and the root password hash. Keep
 the copies private and delete them when you are done.
 
+The `full-20261127` snapshot predates the WireGuard preshared key
+(2026-12-06) and the PQ SSH server on port 2222. After a restore from it the
+tunnel does not come up until the router has the key again. Install
+`openssh-server` as `docs/architecture/vpn.md` describes, then send the key from
+Vault `secret/opnsense` `wg_psk_mladost3` over
+`ssh -J root@77.85.22.145 -p 2222 root@127.0.0.1`, and set it with
+`wg set wg0 peer <hub key> preshared-key <file>` and `network.sofia.preshared_key`.
+Weekly `router-config-backup` archives taken after the change (03:00 UTC on
+2026-12-06) hold the key.
+
 ## The stick fails or you replace it
 
 Use this when the router works but the stick drops out, reads errors, or is

@@ -1,8 +1,10 @@
 # WireGuard hub (wireguard.yml), production only: pfSense's tun_wg0 with its
 # private key from Vault (secret/opnsense, field named in the YAML), so the four
-# sites keep their configuration. The first instance is device wg0, which
-# scripts/opnsense-production-config.py assigns to opt2 with pfSense's
-# 10.3.2.1/24. Routes to the sites' LANs are static routes via their gateways
+# sites keep their configuration. Each peer's preshared key comes from the Vault
+# field its preshared_key_vault_field names; both peer and instance tasks are
+# no_log, so neither key reaches the output or the --diff. The first instance
+# is device wg0, which scripts/opnsense-production-config.py assigns to opt2
+# with pfSense's 10.3.2.1/24. Routes to the sites' LANs are static routes via their gateways
 # (routes.yml), as on pfSense, so the instance adds none of its own.
 - name: Read wireguard.yml
   ansible.builtin.set_fact:
@@ -25,11 +27,14 @@
              'name': p.name | regex_replace('[^A-Za-z0-9_.-]+', '_') | truncate(64, true, ''),
              'pubkey': p.public_key,
              'tunneladdress': p.allowed_ips | join(','),
-             'keepalive': p.keepalive}) -%}
+             'keepalive': p.keepalive,
+             'psk': lookup('pipe', 'vault kv get -field=' ~ p.preshared_key_vault_field ~ ' secret/opnsense')
+                    if p.preshared_key_vault_field is defined else ''}) -%}
       {%- endfor -%}
       {{ out }}
     prune: true
   register: opn_wg_peers
+  no_log: true
 
 - name: WireGuard instance
   opnsense_mvc:

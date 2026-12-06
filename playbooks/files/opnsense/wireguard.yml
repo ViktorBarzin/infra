@@ -1,7 +1,8 @@
 # Generated from pfSense config.xml on 2026-11-04 by scripts/pfsense-to-opnsense.py, then reviewed;
 # edit this file, do not regenerate.
 # WireGuard hub. Production only. No private or pre-shared key is stored here;
-# private_key_vault_field names the field in Vault secret/opnsense the playbook reads. preshared_key: false means none is in use.
+# private_key_vault_field names the field in Vault secret/opnsense the playbook reads, and each
+# peer's preshared_key_vault_field names its preshared key there (docs/architecture/vpn.md).
 
 profile: production
 tunnels:
@@ -26,7 +27,7 @@ peers:
   - 10.3.2.5/32
   endpoint: null
   keepalive: 25
-  preshared_key: false
+  preshared_key_vault_field: wg_psk_valchedrym
 - name: london flint 2
   tunnel: tun_wg0
   enabled: true
@@ -38,7 +39,7 @@ peers:
   - 192.168.10.0/24
   endpoint: null
   keepalive: 25
-  preshared_key: false
+  preshared_key_vault_field: wg_psk_london
 - name: backup-mx (Oracle mx2, ADR-0019)
   tunnel: tun_wg0
   enabled: true
@@ -47,7 +48,7 @@ peers:
   - 10.3.2.10/32
   endpoint: null
   keepalive: 25
-  preshared_key: false
+  preshared_key_vault_field: wg_psk_backup_mx
 - name: mladost3 (OpenWrt WDR4300)
   tunnel: tun_wg0
   enabled: true
@@ -57,4 +58,4 @@ peers:
   - 192.168.3.0/24
   endpoint: null
   keepalive: 25
-  preshared_key: false
+  preshared_key_vault_field: wg_psk_mladost3

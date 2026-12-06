@@ -35,7 +35,10 @@ write_files:
   # WireGuard client -> pfSense (drain tunnel). mx2 dials out to pfSense's WAN
   # WG endpoint; the drain to 10.0.20.1:25 is UDP-encapsulated so Oracle's
   # egress-25 block never applies. Private key from Vault (stable across
-  # rebuilds -> the pfSense peer never needs re-adding). AllowedIPs is JUST the
+  # rebuilds -> the pfSense peer never needs re-adding). The preshared key is
+  # Vault secret/opnsense wg_psk_backup_mx, the same field the hub's playbook
+  # reads; it adds a symmetric layer a quantum computer cannot strip off
+  # recorded traffic. AllowedIPs is JUST the
   # mailserver HAProxy VIP, so the tunnel carries nothing but the drain.
   # Endpoint is the vpn.viktorbarzin.me grey-cloud A record (same IP today),
   # NOT the raw WAN IP: an ISP change at home then heals via DNS alone
@@ -50,6 +53,7 @@ write_files:
 
       [Peer]
       PublicKey = 3OeDa6Z3Z6vPVxn/WKJujYL7DoDYPPpI5W+2glUYLHU=
+      PresharedKey = ${wg_preshared_key}
       Endpoint = vpn.viktorbarzin.me:51821
       AllowedIPs = 10.0.20.1/32
       PersistentKeepalive = 25

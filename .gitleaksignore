@@ -42,3 +42,7 @@ stacks/cloud/deploy_rules.tf:hashicorp-tf-password:139
 # entry in the mailserver.opendkim.key Secret. Its value is a Terraform
 # variable fed from Vault secret/platform#mailserver_dkim_key_2026.
 stacks/mailserver/modules/mailserver/main.tf:generic-api-key:479
+
+# Not a secret: the name of the Vault field that holds the Mladost 3 WireGuard
+# preshared key (the generic-api-key rule matches "key: wg_psk_...").
+playbooks/files/opnsense/wireguard.yml:generic-api-key:61

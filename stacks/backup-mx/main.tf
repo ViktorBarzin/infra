@@ -19,6 +19,13 @@ data "vault_kv_secret_v2" "platform" {
   name  = "platform"
 }
 
+# The WireGuard preshared key for the drain tunnel lives next to the hub's
+# other keys in secret/opnsense, where playbooks/opnsense.yml reads it too.
+data "vault_kv_secret_v2" "opnsense" {
+  mount = "secret"
+  name  = "opnsense"
+}
+
 locals {
   tenancy_ocid = data.vault_kv_secret_v2.viktor.data["oci_tenancy_ocid"]
   mx_hostname  = "mx2.viktorbarzin.me"
@@ -230,6 +237,7 @@ resource "oci_core_instance" "mx2" {
       headscale_preauth = data.vault_kv_secret_v2.viktor.data["backup_mx_headscale_preauth"]
       homelab_wan_ip    = var.public_ip
       wg_private_key    = data.vault_kv_secret_v2.viktor.data["backup_mx_wg_private_key"]
+      wg_preshared_key  = data.vault_kv_secret_v2.opnsense.data["wg_psk_backup_mx"]
       # try(): if the key is ever absent, gatus renders display-only (the
       # template guards every alerting block on non-empty) instead of
       # breaking the plan or the VM.

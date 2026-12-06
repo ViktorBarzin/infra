@@ -51,6 +51,7 @@ sender ─MX─┬─ pri 1  mail.viktorbarzin.me → OPNsense HAProxy → mails
 | `oci_api_private_key`, `oci_api_key_fingerprint`, `oci_user_ocid`, `oci_tenancy_ocid` | OCI Terraform provider + `oci` CLI |
 | `backup_mx_ssh_private_key` / `_public_key` | break-glass SSH (key at `~/.ssh/backup-mx`) |
 | `backup_mx_wg_private_key` / `_public_key` | WireGuard drain tunnel (pubkey is in the firewall's WireGuard peer, `playbooks/files/opnsense/wireguard.yml`) |
+| `wg_psk_backup_mx`, in **`secret/opnsense`** | WireGuard preshared key of the drain tunnel. Cloud-init writes it to `wg0.conf` as `PresharedKey`, and the OPNsense playbook sets the same key on the hub peer. Change it on both ends together: `wg set wg0 peer <hub key> preshared-key <file>` on mx2, then the playbook |
 | `backup_mx_headscale_preauth` | tailnet enrollment — **reusable + ephemeral**, so rebuilds need no re-mint |
 | Slack webhook — in **`secret/platform`** | gatus edge-unreachable alerts (ADR-0020) — **baked into the gatus config at provision**; mx2 never reads Vault at runtime (unreachable mid-outage), so rotation = re-converge/rebuild |
 
@@ -95,7 +96,8 @@ degrades to its inline-HTML fallback), and the firewall's WireGuard peer
 mx2 is a peer on the OPNsense WireGuard instance (device `wg0`, interface
 `opt2`, `10.3.2.1/24`, port `51821`, pfSense's key), declared in
 `playbooks/files/opnsense/wireguard.yml` as `backup-mx (Oracle mx2, ADR-0019)`
-with public key `jxwL9ZmO…` and allowed IP `10.3.2.10/32`, like the London,
+with public key `jxwL9ZmO…`, allowed IP `10.3.2.10/32` and the preshared key
+from Vault `secret/opnsense` `wg_psk_backup_mx`, like the London,
 Valchedrym and Mladost 3 site peers. It is part of OPNsense's `config.xml`,
 which generates `/usr/local/etc/wireguard/wg0.conf`, so mx2 **survives reboots
 and config restores**: no boot hook needed. Never add it in the GUI; edit the
