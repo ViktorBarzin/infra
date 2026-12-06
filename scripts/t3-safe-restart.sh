@@ -297,6 +297,78 @@ instance_up() {
   [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$port/" 2>/dev/null)" = "200" ]
 }
 
+# warm_db <user>: read the user's state DB and its WAL once, front to back, so the
+# restarted serve finds them in the page cache. On 2026-11-21 wizard's restart
+# onto 0.1.11 read a cold 6 GB statev2.sqlite at random from the shared HDD for
+# over 20 minutes, ran past RESTART_VERIFY_TIMEOUT, and was rolled back and frozen
+# for being slow. A sequential read of the same file takes about two minutes.
+warm_db() {
+  local db; db="$(state_db "$1")"
+  [ -f "$db" ] || return 0
+  timeout "${T3_WARM_TIMEOUT:-900}" cat "$db" "$db-wal" >/dev/null 2>&1 || true
+  return 0
+}
+
+# Top-level threads with a live run: what a restart interrupts. Child threads
+# (thread:subagent:*, thread:delegated-task:*, ...) are left out because their
+# parent restarts them. "waiting" covers a thread whose turn ended but whose
+# monitors, background commands or workflows still run in the agent process.
+ACTIVE_THREADS_SQL="SELECT DISTINCT thread_id FROM orchestration_v2_projection_runs
+  WHERE status IN ('queued','preparing','starting','running','waiting')
+    AND thread_id NOT LIKE 'thread:%' ORDER BY thread_id;"
+
+# active_threads_query <db path or file: URI>: one thread id per line; nothing
+# for a DB without the v2 tables.
+active_threads_query() { sqlite3 -batch -noheader "$1" "$ACTIVE_THREADS_SQL" 2>/dev/null; }
+
+# active_threads <user>: the same, read as the owner from the live DB.
+active_threads() {
+  local u="$1" db; db="$(state_db "$u")"; [ -f "$db" ] || return 0
+  runuser -u "$u" -- sqlite3 -batch -noheader "file:$db?mode=ro" "$ACTIVE_THREADS_SQL" 2>/dev/null
+}
+
+# send_resume <user> <version> <thread...>: after a restart that stopped running
+# work, give each interrupted thread a turn that says so, so its agent picks the
+# work back up instead of the thread sitting stopped until someone notices.
+send_resume() {
+  local u="$1" v="$2" id msg sent=0; shift 2
+  [ "$#" -gt 0 ] || return 0
+  msg="T3 restarted at $(date -u +%H:%M) UTC to update to $v. Any turn, subagent, monitor or background command this thread had running was stopped. Check what was in flight, restart what is still needed, and carry on."
+  for id in "$@"; do
+    if runuser -u "$u" -- "$T3_LINK" thread send --base-dir "$T3_HOME_BASE/$u/.t3" "$id" "$msg" >/dev/null 2>&1; then
+      sent=$((sent + 1))
+    else
+      LOG "WARN: could not send the resume message to $u thread $id"
+    fi
+  done
+  LOG "sent the resume message to $sent of $# interrupted threads of $u"
+}
+
+# Deferral markers ($DEFER_DIR/<user>): line 1 is the target version, and
+# "since=<epoch>" is when the running serve was first deferred. A new release
+# rewrites the target but keeps "since", so a user who is busy every night
+# still reaches t3-migrate-idle's forced limit. A marker without "since" (written
+# before 2026-12-06) falls back to its mtime.
+defer_target() { head -n1 "$1" 2>/dev/null | tr -d '[:space:]'; }
+defer_since() {
+  local s; s="$(sed -n 's/^since=\([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -n1)"
+  [ -n "$s" ] && { printf '%s\n' "$s"; return 0; }
+  stat -c %Y "$1" 2>/dev/null
+}
+
+# write_defer_marker <user> <target> <unit>: keep the first deferral time while
+# the same serve process is still running; a serve started after it begins a
+# new deferral.
+write_defer_marker() {
+  local u="$1" t="$2" unit="$3" m since old started
+  m="$DEFER_DIR/$u"; since="$(date +%s)"
+  mkdir -p "$DEFER_DIR" 2>/dev/null || return 1
+  old="$(sed -n 's/^since=\([0-9][0-9]*\)$/\1/p' "$m" 2>/dev/null | head -n1)"
+  started="$(date -d "$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null)" +%s 2>/dev/null || echo 0)"
+  if [ -n "$old" ] && [ "$old" -ge "$started" ]; then since="$old"; fi
+  printf '%s\nsince=%s\n' "$t" "$since" >"$m"
+}
+
 # safe_restart_unit <unit> <user>: restart the unit, verify pairing; on failure
 # restore the user's DB from its pre-restart backup, roll the binary back, freeze.
 # Assumes a pre-restart backup already exists for <user> at the current $target
@@ -304,6 +376,7 @@ instance_up() {
 # Returns 0 on verified success, non-zero after recovery+freeze on failure.
 safe_restart_unit() {
   local unit="$1" u="$2" ok=0 bak start deadline db
+  warm_db "$u"
   systemctl restart "$unit" || LOG "WARN: systemctl restart $unit returned non-zero"
   start=$(date +%s); deadline=$(( start + RESTART_VERIFY_TIMEOUT ))
   while [ "$(date +%s)" -lt "$deadline" ]; do

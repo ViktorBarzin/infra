@@ -192,7 +192,7 @@ for unit in $units; do
   u="$(printf '%s' "$unit" | sed -n 's/^t3-serve@\(.*\)\.service$/\1/p')"; [ -n "$u" ] || continue
   if unit_busy "$unit"; then
     LOG "deferring $unit (active agent) — migrates on its next idle restart"
-    mkdir -p "$DEFER_DIR" 2>/dev/null && printf '%s\n' "$target" >"$DEFER_DIR/$u"   # record for t3-migrate-idle
+    write_defer_marker "$u" "$target" "$unit"   # record for t3-migrate-idle (keeps the first deferral time)
     deferred=$((deferred+1)); continue
   fi
   if safe_restart_unit "$unit" "$u"; then
