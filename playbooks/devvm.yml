@@ -33,9 +33,6 @@
 #      login and the per-person chrome hub configs. Root here has no Vault
 #      token; t3-provision-users stages both on a run that holds an admin one
 #      (stage_shared_auth). The group, directory and wrapper are declared below.
-#   3. The MeshCentral agent (/usr/local/mesh_services). Its installer is
-#      issued per device group by the MeshCentral server; this playbook only
-#      tunes the installed agent.
 #
 # NOT ADOPTED, and why
 #   agent-conductor    stopped and disabled since 2026-09-13; its files stay
@@ -1436,45 +1433,36 @@
               + lookup('file', ios_rig_wdasign_src + '/src/main.rs')) | hash('sha256') }}
       when: ios_rig_wdasign_stamp.stdout | trim != ios_rig_wdasign_hash
 
-    # ---- meshagent: nightly restart (added 2026-10-02) ----------------------
-    # The MeshCentral agent is installed by MeshCentral itself, not by this
-    # playbook; this only bounds its memory leak. It grew to 10.4 GB RSS plus
-    # 8 GB of swap in under 20 days, which starved the devvm. Viktor chose a
-    # nightly restart over a memory cap. Reasons and numbers are in the units.
-    - name: Create the meshagent drop-in directory
-      ansible.builtin.file:
-        path: /etc/systemd/system/meshagent.service.d
-        state: directory
-        mode: "0755"
-
-    - name: Shorten meshagent's stop timeout
-      ansible.builtin.copy:
-        src: files/devvm/meshagent-stop-timeout.conf
-        dest: /etc/systemd/system/meshagent.service.d/stop-timeout.conf
-        mode: "0644"
-        owner: root
-        group: root
-      notify: reload systemd
-
-    - name: Install the meshagent nightly-restart units
-      ansible.builtin.copy:
-        src: "files/devvm/{{ item }}"
-        dest: "/etc/systemd/system/{{ item }}"
-        mode: "0644"
-        owner: root
-        group: root
-      loop:
-        - meshagent-restart.service
-        - meshagent-restart.timer
-      notify: reload systemd
-
-    - name: Enable the meshagent nightly-restart timer
+    # ---- meshagent: removed (2026-12-05) -------------------------------------
+    # The MeshCentral agent was installed by MeshCentral itself. It leaked
+    # memory (10.4 GB RSS plus 8 GB swap in 20 days, hence a nightly restart
+    # from 2026-10-02), and on 2026-12-05 it spun a full core in a pselect6
+    # error loop (~3,300 failing calls a second). Viktor chose to remove it:
+    # the devvm is reached over SSH and T3, not MeshCentral. These tasks keep
+    # it gone; reinstalling needs a new installer from the MeshCentral server.
+    - name: Stop and disable the MeshCentral agent and its restart timer
       ansible.builtin.systemd_service:
-        name: meshagent-restart.timer
-        enabled: true
-        state: started
-        daemon_reload: true
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      loop:
+        - meshagent-restart.timer
+        - meshagent.service
+      failed_when: false
       when: not ansible_check_mode
+
+    - name: Remove the MeshCentral agent, its unit and the restart units
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/lib/systemd/system/meshagent.service
+        - /etc/systemd/system/meshagent.service
+        - /etc/systemd/system/meshagent.service.d
+        - /etc/systemd/system/meshagent-restart.service
+        - /etc/systemd/system/meshagent-restart.timer
+        - /usr/local/mesh_services
+      notify: reload systemd
 
     # Ansible's copy and template do NOT create parent directories, and every one
     # of these already existed on the live box -- so a check run there could never
