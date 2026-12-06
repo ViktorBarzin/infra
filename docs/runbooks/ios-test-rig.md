@@ -369,6 +369,17 @@ draws about 1.1 W (`SystemLoad` in `PowerTelemetryData` of the
 `IOPMPowerSource` ioregistry entry, read with pymobiledevice3's
 `DiagnosticsService`).
 
+**After the phone restarts or locks**, a person in London has to:
+
+1. Unlock the phone. Until then the service logs `DeviceLocked`.
+2. Type the passcode if the phone shows "Enable UI Automation" for XCTest.
+   See "WebDriverAgent fails with 'Timed out while enabling automation mode'".
+
+If WDA then reports "Developer services are missing: the developer disk image
+is not mounted" right after the service logged `mounting the developer disk
+image`, the service's list of developer services is out of date. Run
+`curl -X POST 127.0.0.1:8102/reconnect` to rebuild it. Seen on 2026-12-06.
+
 `doctor` checks this first and fails in about 10 seconds rather than spending
 the WebDriverAgent retry window on something no restart can fix.
 
@@ -576,9 +587,11 @@ The phone shows "Enter iPhone Passcode for XCTest, Enable UI Automation".
 iOS asks for this when the phone has a passcode, and only a person at the
 phone can type it, because WebDriverAgent is what would do the typing. Do not
 remove the passcode to avoid this prompt: that breaks the Wi-Fi path (see the
-warning in "Wi-Fi path"). On 2026-12-06 the prompt appeared once and did not
-return when WebDriverAgent restarted later that day. If
-nobody types it within a minute, the service logs
+warning in "Wi-Fi path"). The prompt does not come with every start. On
+2026-12-06 it appeared in the morning, appeared again at 12:54 after the
+phone had locked and been unlocked, and a start at 16:45 went through
+without it. Take a screenshot with `homelab ios shot` before you ask
+someone to type it. If nobody types it within a minute, the service logs
 `initializationForUITestingDidFailWithError` and the next attempt fails with
 `Runner DTX connection closed`. Once the passcode is in, `homelab ios wda-url`
 starts WebDriverAgent normally.
