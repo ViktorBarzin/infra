@@ -37,11 +37,13 @@ Stack: `stacks/claude-breakglass/`. ADR: `claude-agent-service/docs/adr/0001-*`.
 
 - **Normal:** Authentik SSO (you're already logged in to the SSO).
 - **Authentik down:** the auth-proxy falls back to HTTP basic-auth ("Emergency
-  Access"). Username `admin`; password is the shared `auth_fallback_htpasswd`
-  (Vault `secret/platform`). This same credential gates every `auth="required"`
-  app. Rotate: regenerate the htpasswd, `vault kv patch secret/platform
-  auth_fallback_htpasswd=...`, apply the `traefik` stack (the auth-proxy rolls
-  on the `checksum/auth-proxy-htpasswd` annotation).
+  Access"). Username `vbarzin`; the password is in Vault
+  `secret/platform#auth_fallback_password` and in Vaultwarden as "Traefik
+  emergency access (auth fallback)". Its bcrypt line is
+  `secret/platform#auth_fallback_htpasswd`. This same credential gates every
+  `auth="required"` app. Rotate: write a new password and its bcrypt line to
+  both fields and Vaultwarden, then apply the `traefik` stack (the auth-proxy
+  rolls on the `checksum/auth-proxy-htpasswd` annotation).
 
 ## The PVE forced-command (the reset path)
 
