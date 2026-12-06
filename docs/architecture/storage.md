@@ -80,7 +80,7 @@ The orphans are invisible to `qm config`, to `info block`, to `qom-list /machine
 
 Seen live on **k8s-node3 / VM 203 scsi2**, poisoned since the 2026-06-27 aiostreams (`pvc-d83539be`) half-attach and silently breaking every attach that drew that slot for weeks. It surfaced only when `stirling-pdf` — Sablier scale-to-zero, so it re-attaches its RWO PVC on every wake (~daily) — started landing on node3 (10/10 wakes onto node5 worked, 0/3 onto node3).
 
-**Ground truth is the PVE task log**, not the CSI logs: `pvesh get /nodes/pve/tasks --vmid <id> --limit 25 --output-format json` shows the real status of every `csi-token` `qmconfig` call.
+**Ground truth is the PVE task log**, not the CSI logs: `pvesh get /nodes/pve/tasks --vmid <id> --limit 25 --output-format json` shows the real status of every `qmconfig` call by the CSI token (`csi@pve!csi-token-2026-12`).
 
 **Fix — data-safe, no reboot** (`object_del` alone fails `"in use"`; the block node must go first):
 
@@ -186,7 +186,7 @@ graph TB
 
 **Key advantage**: Single CoW layer (LVM-thin only). No ZFS, no iSCSI network hop, no double-CoW corruption.
 
-**Proxmox API token**: `csi@pve!csi-token` with CSI role (`VM.Audit VM.Config.Disk Datastore.Allocate Datastore.AllocateSpace Datastore.Audit`). Stored in Vault at `secret/viktor`.
+**Proxmox API token**: `csi@pve!csi-token-2026-12` (privsep off; it replaced `csi@pve!csi-token` on 2026-12-06), using the `csi@pve` user's CSI role (`VM.Audit VM.Config.Disk Datastore.Allocate Datastore.AllocateSpace Datastore.Audit`). Stored in Vault at `secret/viktor`.
 
 ### Encrypted Block Storage Flow (proxmox-lvm-encrypted) — 2026-04-15
 

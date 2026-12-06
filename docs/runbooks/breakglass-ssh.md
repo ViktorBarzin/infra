@@ -34,7 +34,7 @@ your laptop (anywhere) ── ssh -p 52222 ──▶ edge router 192.168.1.1
 | Key | Use |
 |---|---|
 | `breakglass_ssh_pubkey` | authorized on the host (`authorized_keys.breakglass`) |
-| `breakglass_ssh_privkey` | the private key (also on your laptop at `~/.ssh/breakglass_ed25519`) |
+| `breakglass_ssh_privkey` | the private key (also on your laptop at `~/.ssh/breakglass_ed25519`, and in Vaultwarden as "breakglass ssh key", whose offline cache keeps it reachable when the cluster is down) |
 
 The key has **no passphrase** (so it works in a true cold event without anything
 to recall). Treat the private key as the sole credential — guard the laptop copy.
@@ -198,9 +198,13 @@ Forwarding. The break-glass rule:
 ## Rotate / revoke
 
 - **Revoke instantly:** remove the line from `/root/.ssh/authorized_keys.breakglass`.
+  The same public key is also in `/root/.ssh/authorized_keys` for LAN logins; remove it there too.
 - **Rotate the key:** `ssh-keygen -t ed25519 -a 100 -f ~/.ssh/breakglass_ed25519`,
   `vault kv patch secret/viktor breakglass_ssh_privkey=@... breakglass_ssh_pubkey=...`,
-  redeploy step 1 above.
+  redeploy step 1 above. Add the new key next to the old one, test `ssh -p 52222` with it,
+  then remove the old line from both authorized_keys files. Update the Vaultwarden item
+  (`homelab vault put "breakglass ssh key" --update --from-kv 'secret/viktor#breakglass_ssh_privkey'`)
+  and the laptop copy.
 - **Router reset wipes forwards:** re-add the `breakglass-ssh` rule above.
 
 ## History
