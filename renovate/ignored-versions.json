@@ -12,17 +12,6 @@
       ],
       "matchNewValue": "v3.33.1",
       "enabled": false
-    },
-    {
-      "description": "rails revert 2026-12-06 pipeline #5055: stack notify failed after this bump: its terragrunt apply failed (commit 9beb46af)",
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "docker.io/caronc/apprise"
-      ],
-      "matchNewValue": "2.4.0",
-      "enabled": false
     }
   ]
 }
