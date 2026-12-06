@@ -6,7 +6,7 @@ Last updated: 2026-10-09 (Vault 2.1.2)
 - `kubectl` access to the cluster
 - A Vault token with `sudo` on `sys/storage/raft/snapshot-force`: the devvm admin token (`~/.vault-token`, policy `vault-admin`). Vault keeps no standing root token since 2026-12-06. If no admin token works, see "Vault 2.x: generate-root and rekey need a token" below
 - Raft snapshot available on NFS at `192.168.1.127:/srv/nfs/vault-backup/` (PVC `vault-backup-host` in the `vault` namespace)
-- The unseal key (single Shamir share, threshold 1; kept in the `vault-unseal-key` K8s Secret, also in `secret/viktor` or the emergency kit)
+- The unseal key (single Shamir share, threshold 1; kept in the `vault-unseal-key` K8s Secret, and in the emergency kit, `vault/unseal-key.txt`: `docs/runbooks/restore-full-cluster.md`, "Emergency kit")
 
 ## Backup Location
 - NFS: `192.168.1.127:/srv/nfs/vault-backup/vault-raft-YYYYMMDD-HHMMSS.db`
@@ -65,7 +65,7 @@ Manual fallback, only if the sidecar is not running or the Secret is missing:
 
 ```bash
 vault status                  # Sealed: true
-vault operator unseal <key>   # one key, from secret/viktor or the emergency kit
+vault operator unseal <key>   # one key, from the emergency kit (vault/unseal-key.txt)
 ```
 
 `sys/unseal` needs no token in Vault 2.x either, so the sidecar and the manual

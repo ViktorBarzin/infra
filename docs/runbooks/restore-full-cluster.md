@@ -20,7 +20,38 @@ Last updated: 2026-12-06
   recovery key"), or the automation key from a surviving devvm. Vault
   Transit is down at this point. Use sops 3.12.0 or later, which reads
   post-quantum `age1pq1` keys (`docs/runbooks/git-crypt-rekey.md`).
-- Vault unseal keys (emergency kit)
+- Vault unseal key: `vault/unseal-key.txt` in the emergency kit (below)
+
+## Emergency kit
+
+The keys above live in Vault and Vaultwarden, which both run in the
+cluster. The emergency kit is an offline copy of them.
+
+- **Copies**: Viktor's Mac, `~/Documents/Homelab emergency kit/`, and the
+  Synology NAS, `/volume1/Backup/Viki/emergency-kit/`. Each holds
+  `homelab-emergency-kit.age` and a plaintext `README.txt` with no secrets.
+- **Passphrase**: Vaultwarden item "homelab emergency kit passphrase". The
+  Bitwarden apps keep an offline copy of it, and Viktor keeps one on paper.
+  The file is an age passphrase (scrypt) file, so no key pair is needed.
+- **Contents**: `RECOVERY.md` (the order of steps), the current infra
+  git-crypt key as a raw file and as base64, the git-crypt key from before
+  2026-12-06, the SOPS offline age identity, the Vault unseal key, the
+  Vaultwarden logins for Proxmox root, OPNsense root, iDRAC, the breakglass
+  SSH key, the Synology NAS and Cloudflare, and `MANIFEST.sha256`.
+- **Decrypt** with any age version:
+  `age -d homelab-emergency-kit.age > kit.tar && tar -xf kit.tar`, then read
+  `homelab-emergency-kit/RECOVERY.md`. Delete the plaintext when you finish.
+- **Rebuild** the kit when one of these keys or logins changes (a git-crypt
+  or SOPS re-key, a new unseal key, a new Proxmox or OPNsense password):
+  `scripts/emergency-kit-build.sh` from the devvm. It reads every value from
+  Vault, Vaultwarden and the `vault-unseal-key` Secret, refuses a git-crypt
+  key that differs from the local clone and a SOPS identity that
+  `.sops.yaml` does not list, and uploads each copy under a temp name. It
+  replaces a copy only after the uploaded file decrypts to the same
+  checksums. With one place down it stores the other and reports `FAILED`.
+  The Mac's address moves; set `EMERGENCY_KIT_MAC_HOST=viktorbarzin@<ip>`
+  when `mbp-london.viktorbarzin.lan` does not answer. Tests:
+  `bash scripts/emergency-kit-build.test.sh`.
 
 ## Rebuild Order
 
