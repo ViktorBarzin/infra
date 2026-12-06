@@ -718,10 +718,15 @@ PYEOF
 locals {
   internal_monitors = [
     {
+      # Logs in as the app's own `uptimekuma` user. Its password is the Vault
+      # static role mysql-uptimekuma, which rotates every Tuesday, so the sync
+      # reads it from the uptime-kuma-db-creds Secret on each run. A copy in
+      # Vault KV went stale at the first rotations and left this monitor down.
       name                        = "MySQL Standalone (dbaas)"
       type                        = "mysql"
       database_connection_string  = "mysql://uptimekuma@mysql.dbaas.svc.cluster.local:3306"
-      database_password_vault_key = "uptimekuma_db_password"
+      database_password_vault_key = null
+      password_env                = "MYSQL_UPTIME_KUMA_PASSWORD"
       hostname                    = null
       port                        = null
       url                         = null
@@ -1358,6 +1363,15 @@ PYEOF
               env_from {
                 secret_ref {
                   name = kubernetes_secret.internal_monitor_sync.metadata[0].name
+                }
+              }
+              env {
+                name = "MYSQL_UPTIME_KUMA_PASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.db_external_secret.manifest.spec.target.name
+                    key  = "password"
+                  }
                 }
               }
               env {

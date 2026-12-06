@@ -970,7 +970,10 @@ resource "kubernetes_deployment" "claude_agent" {
       # (init_container[2] and [3]; [0] and [1] are the pinned busybox ones).
       spec[0].template[0].spec[0].init_container[2].image, # CI_SETS_IMAGE
       spec[0].template[0].spec[0].init_container[3].image, # CI_SETS_IMAGE
-    ]                                                      # KYVERNO_LIFECYCLE_V1
+      # set by `kubectl rollout restart`, the documented way to pick up a
+      # rotated secret once no job is running
+      spec[0].template[0].metadata[0].annotations["kubectl.kubernetes.io/restartedAt"],
+    ] # KYVERNO_LIFECYCLE_V1
   }
 }
 
