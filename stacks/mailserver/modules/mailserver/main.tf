@@ -4,7 +4,7 @@ variable "mailserver_accounts" {}
 variable "postfix_account_aliases" {}
 variable "opendkim_key" {}
 variable "dkim_key_2026" {} # RSA-3072 key for DKIM selector mail2026
-variable "sasl_passwd" {} # SMTP relay (Brevo) SASL credentials
+variable "sasl_passwd" {}   # SMTP relay (Brevo) SASL credentials
 variable "nfs_server" { type = string }
 variable "redis_host" { type = string }
 # Build the virtual-alias map, dropping aliases where BOTH the source and
