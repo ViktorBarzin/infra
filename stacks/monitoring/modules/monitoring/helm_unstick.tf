@@ -165,8 +165,7 @@ resource "kubernetes_cron_job_v1" "helm_unstick" {
               # -o jsonpath accumulates the whole list regardless of paging. A
               # further fix is to stop fetching the secret BODIES at all, since
               # the script reads only labels and creationTimestamp: a
-              # PartialObjectMetadataList request, as stray_workload_detect
-              # already does in this same namespace, holds metadata only.
+              # PartialObjectMetadataList request holds metadata only.
               resources {
                 requests = {
                   cpu    = "10m"

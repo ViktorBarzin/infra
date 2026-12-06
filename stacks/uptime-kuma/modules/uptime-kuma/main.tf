@@ -886,8 +886,7 @@ locals {
 # connection limit of 3: enough for Kuma's `SELECT 1`, nothing else. The role
 # lives here rather than in the dbaas stack so the password never has to cross
 # stacks: this stack generates it, creates the role, and hands it to the sync.
-# Same bootstrap shape as stray_workload_db_init in stacks/monitoring. The Job
-# name carries a hash of the password and the SQL, so a change to either is a
+# The Job name carries a hash of the password and the SQL, so a change to either is a
 # new Job (Jobs are immutable and an unchanged one never re-runs); to rotate,
 # taint random_password.pg_probe.
 resource "random_password" "pg_probe" {

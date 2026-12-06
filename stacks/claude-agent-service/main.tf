@@ -3,14 +3,6 @@ data "vault_kv_secret_v2" "secrets" {
   name  = "claude-agent-service"
 }
 
-# The post-quantum age identity that decrypts the Tier-0 SOPS states (one of
-# the two .sops.yaml recipients since 2026-12-06). Its own path, so this read
-# brings nothing else into state.
-data "vault_kv_secret_v2" "sops_age_automation" {
-  mount = "secret"
-  name  = "recovery/sops-age-automation"
-}
-
 locals {
   namespace = "claude-agent"
   # Phase 3 cutover 2026-05-07 — see infra/docs/plans/2026-05-07-forgejo-registry-consolidation-plan.md.
@@ -206,18 +198,6 @@ resource "kubernetes_manifest" "external_secret" {
     }
   }
   depends_on = [kubernetes_namespace.claude_agent]
-}
-
-# SOPS age key for terraform state decryption
-resource "kubernetes_secret" "sops_age_key" {
-  metadata {
-    name      = "sops-age-key"
-    namespace = kubernetes_namespace.claude_agent.metadata[0].name
-  }
-  data = {
-    "keys.txt" = data.vault_kv_secret_v2.sops_age_automation.data["age_key"]
-  }
-  type = "Opaque"
 }
 
 # Claude OAuth credentials (for claude -p)
@@ -823,10 +803,6 @@ resource "kubernetes_deployment" "claude_agent" {
             mount_path = "/persistent"
           }
           volume_mount {
-            name       = "sops-age-key"
-            mount_path = "/home/agent/.config/sops/age"
-          }
-          volume_mount {
             name       = "claude-home"
             mount_path = "/home/agent/.claude"
           }
@@ -919,14 +895,6 @@ resource "kubernetes_deployment" "claude_agent" {
           name = "persistent"
           persistent_volume_claim {
             claim_name = module.persistent.claim_name
-          }
-        }
-
-        volume {
-          name = "sops-age-key"
-          secret {
-            secret_name  = kubernetes_secret.sops_age_key.metadata[0].name
-            default_mode = "0600"
           }
         }
 

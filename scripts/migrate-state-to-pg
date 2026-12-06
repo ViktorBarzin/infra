@@ -25,7 +25,7 @@ PG_CREDS=$(vault read -format=json database/static-creds/pg-terraform-state) || 
 }
 PG_USER=$(echo "$PG_CREDS" | jq -r .data.username)
 PG_PASS=$(echo "$PG_CREDS" | jq -r .data.password)
-export PG_CONN_STR="postgres://${PG_USER}:${PG_PASS}@10.0.20.200:5432/terraform_state?sslmode=disable"
+export PG_CONN_STR="postgres://${PG_USER}:${PG_PASS}@10.0.20.200:5432/terraform_state?sslmode=require"
 echo "    PG_CONN_STR set (user: $PG_USER)"
 
 # Enable provider cache

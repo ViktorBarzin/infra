@@ -15,7 +15,7 @@ secrets that those files hold as a separate step.
 |---|---|---|
 | git-crypt key (current) | Vault `secret/recovery/infra-git-crypt#git_crypt_key_b64` (base64); Vaultwarden "infra git-crypt key"; emergency kit | wizard's `~/code/infra/.git/git-crypt/keys/default`; Secrets `woodpecker/git-crypt-key` and `claude-agent/git-crypt-key` (both built from that file at apply time); `scripts/t3-provision-users.sh` on a rebuilt devvm |
 | git-crypt key (before 2026-12-06) | `secret/recovery/infra-git-crypt#git_crypt_key_old_b64` | reading old history only |
-| SOPS age, automation (`age1pq1ql65...`) | Vault `secret/recovery/sops-age-automation#age_key` | devvm `~/.config/sops/age/keys.txt` (a `workstation-creds` ref); Secret `claude-agent/sops-age-key` |
+| SOPS age, automation (`age1pq1ql65...`) | Vault `secret/recovery/sops-age-automation#age_key` | devvm `~/.config/sops/age/keys.txt` (a `workstation-creds` ref); admins only, every non-admin policy denies `secret/recovery/*` (ADR-0046) |
 | SOPS age, offline (`age1pq18wsz...`) | Vaultwarden "sops age offline recovery key"; emergency kit (`docs/runbooks/restore-full-cluster.md`, "Emergency kit") | none; recovery only |
 | SOPS Vault Transit | `transit/keys/sops-state-<stack>` | CI and the devvm, through `scripts/state-sync` |
 
@@ -156,8 +156,8 @@ key.
    env VAULT_TOKEN=invalid HOME=$(mktemp -d) SOPS_AGE_KEY_FILE=key.txt sops -d state/stacks/<stack>/terraform.tfstate.enc | sha256sum
    ```
 7. Put the automation key in each consumer: `~/.config/sops/age/keys.txt`
-   (mode 0600), `workstation-creds capture-ref wizard .config/sops/age/keys.txt 'secret/recovery/sops-age-automation#age_key'`,
-   and `homelab tf apply claude-agent-service`.
+   (mode 0600) and `workstation-creds capture-ref wizard .config/sops/age/keys.txt 'secret/recovery/sops-age-automation#age_key'`.
+   No workload holds it since 2026-12-06 (ADR-0046).
 8. Run `homelab tf plan` on two Tier-0 stacks to show that the state reads.
 9. Commit the `.enc` files and `.sops.yaml` before a CI apply writes a newer
    state: check `git fetch` first, because CI commits Tier-0 state after each

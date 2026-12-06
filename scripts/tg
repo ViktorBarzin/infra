@@ -98,7 +98,7 @@ if [ -n "$STACK_NAME" ]; then
       }
       PG_USER=$(echo "$VAULT_OUT" | jq -r .data.username)
       PG_PASS=$(echo "$VAULT_OUT" | jq -r .data.password)
-      export PG_CONN_STR="postgres://${PG_USER}:${PG_PASS}@10.0.20.200:5432/terraform_state?sslmode=disable"
+      export PG_CONN_STR="postgres://${PG_USER}:${PG_PASS}@10.0.20.200:5432/terraform_state?sslmode=require"
     fi
   fi
 fi

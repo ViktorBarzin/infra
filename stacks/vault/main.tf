@@ -965,6 +965,15 @@ resource "vault_policy" "ci" {
     path "secret/metadata/cloud/state-key" {
       capabilities = ["deny"]
     }
+    # Recovery keys: the Tier-0 SOPS age identity and the infra git-crypt
+    # key. Only admins read them (ADR-0046, 2026-12-06); the secret/data/*
+    # grant above stops short of them.
+    path "secret/data/recovery/*" {
+      capabilities = ["deny"]
+    }
+    path "secret/metadata/recovery/*" {
+      capabilities = ["deny"]
+    }
     # SOPS state encrypt/decrypt (per-stack Transit keys)
     path "transit/encrypt/sops-state-*" {
       capabilities = ["update"]
@@ -1243,6 +1252,21 @@ resource "vault_policy" "eso_reader" {
     path "secret/metadata/cloud/state-key" {
       capabilities = ["deny"]
     }
+    # Recovery keys: the Tier-0 SOPS age identity and the infra git-crypt
+    # key. Only admins read them (ADR-0046, 2026-12-06); the secret/data/*
+    # grant above stops short of them.
+    path "secret/data/recovery/*" {
+      capabilities = ["deny"]
+    }
+    path "secret/metadata/recovery/*" {
+      capabilities = ["deny"]
+    }
+    # The Tier-1 state login can read and rewrite every stack's state, so
+    # only admins, CI and the agent apply role hold it (ADR-0046,
+    # 2026-12-06). No ExternalSecret uses it.
+    path "database/static-creds/pg-terraform-state" {
+      capabilities = ["deny"]
+    }
     path "database/static-creds/*" {
       capabilities = ["read"]
     }
@@ -1358,6 +1382,15 @@ resource "vault_policy" "openclaw_k8s" {
     path "secret/metadata/cloud/state-key" {
       capabilities = ["deny"]
     }
+    # Recovery keys: the Tier-0 SOPS age identity and the infra git-crypt
+    # key. Only admins read them (ADR-0046, 2026-12-06); the secret/data/*
+    # grant above stops short of them.
+    path "secret/data/recovery/*" {
+      capabilities = ["deny"]
+    }
+    path "secret/metadata/recovery/*" {
+      capabilities = ["deny"]
+    }
   EOT
 }
 
@@ -1467,6 +1500,15 @@ resource "vault_policy" "terraform_state" {
       capabilities = ["deny"]
     }
     path "secret/metadata/cloud/state-key" {
+      capabilities = ["deny"]
+    }
+    # Recovery keys: the Tier-0 SOPS age identity and the infra git-crypt
+    # key. Only admins read them (ADR-0046, 2026-12-06); the secret/data/*
+    # grant above stops short of them.
+    path "secret/data/recovery/*" {
+      capabilities = ["deny"]
+    }
+    path "secret/metadata/recovery/*" {
       capabilities = ["deny"]
     }
   EOT

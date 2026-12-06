@@ -23,9 +23,10 @@ Cloud (Forgejo `viktor/cloud`, plan `docs/plans/2026-11-12-cloud-v1-and-operator
 
 **PG 16+ CREATEROLE (live: 18.6).** `cloud_provisioner` can alter, drop and grant only roles it holds ADMIN OPTION on: the ones it created, plus `cloud_projects`. It cannot change any existing app's role or password, drop its database, or create SUPERUSER, REPLICATION or BYPASSRLS roles. To create a database owned by a Project role it first grants itself SET on that role (`GRANT p_x TO cloud_provisioner WITH SET TRUE`). `tests/cloud-postgres.test.sh` checks all of this on PostgreSQL 18.6. ADMIN OPTION on `cloud_projects` lets it add any existing role, `postgres` included, to the group. That changes nothing, because pg_hba matches Project roles by name and the group carries no network rule.
 
-**pg_hba.** `.spec.postgresql.pg_hba` on `pg-cluster-v18` carries seven rules, which CNPG places after its fixed rules and before `host all all all scram-sha-256`. The first match wins:
+**pg_hba.** `.spec.postgresql.pg_hba` on `pg-cluster-v18` carries eight rules (`local.pg_cluster_v18_pg_hba` in `stacks/dbaas`), which CNPG places after its fixed rules and before `host all all all scram-sha-256`. The first match wins. The first rule refuses any non-TLS connection to the Terraform state database (ADR-0046, 2026-12-06); `scripts/tg` connects with `sslmode=require`, and other databases still accept plain connections:
 
 ```
+hostnossl terraform_state all all reject
 host postgres cloud_provisioner all scram-sha-256
 host "/^p_[a-z0-9_]+$" cloud_provisioner all scram-sha-256   # Project databases
 host all cloud_provisioner all reject

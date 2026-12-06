@@ -577,8 +577,8 @@ module "ingress" {
 #
 # Adopted into Terraform on 2026-09-02. It was created by hand on 2026-03-25
 # and had been running ever since in no state file and no commit, which is what
-# StrayWorkloadDetected flagged; the stray-workload job names it as the case it
-# exists for. Nothing about the workload was wrong, it was simply never written
+# StrayWorkloadDetected flagged (that detector was retired on 2026-12-06 by
+# ADR-0046). Nothing about the workload was wrong, it was simply never written
 # down, so this declares what is already live rather than changing it.
 #
 # The prometheus.io annotations on the Service are the one addition. Without

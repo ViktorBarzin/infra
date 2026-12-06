@@ -1897,6 +1897,21 @@ resource "kubernetes_config_map" "pg_custom_queries" {
   }
 }
 
+# pg_hba rules of pg-cluster-v18, first match wins (CNPG puts them after its
+# fixed local, replication and pooler rules and before its default
+# `host all all all scram-sha-256`). The first line refuses any connection to
+# terraform_state that is not TLS, so Terraform state never crosses the
+# network in clear text (ADR-0046, 2026-12-06). It is scoped to that one
+# database because most apps still connect with sslmode=disable. scripts/tg
+# connects with sslmode=require; pg_dump in the postgresql-backup CronJob uses
+# libpq's default, prefer, so it negotiates TLS.
+locals {
+  pg_cluster_v18_pg_hba = concat(
+    ["hostnossl terraform_state all all reject"],
+    local.cloud_pg_hba,
+  )
+}
+
 resource "null_resource" "pg_cluster_v18" {
   depends_on = [kubernetes_config_map.pg_custom_queries]
 
@@ -1911,9 +1926,9 @@ resource "null_resource" "pg_cluster_v18" {
     affinity       = "required-hostname-v1"
     monitoring     = "custom-queries-v1"
     probes         = "isolation-check-relaxed-v1"
-    # Cloud's pg_hba rules (cloud_postgres_rules.tf). CNPG reloads on a
+    # pg_hba rules (local.pg_cluster_v18_pg_hba). CNPG reloads on a
     # pg_hba change; it does not restart an instance.
-    pg_hba = sha1(jsonencode(local.cloud_pg_hba))
+    pg_hba = sha1(jsonencode(local.pg_cluster_v18_pg_hba))
   }
 
   provisioner "local-exec" {
@@ -1991,11 +2006,11 @@ resource "null_resource" "pg_cluster_v18" {
         # Parameters, preload libraries and resources match pg-cluster above; the
         # reasoning for each value lives in that resource's comments.
         postgresql:
-          # Cloud: cloud_* roles and p_* Project roles stay in their own
-          # databases (cloud_postgres_rules.tf). JSON is valid YAML here.
-          # pg-cluster (the PG16 rollback copy) does not carry these rules: a
-          # rollback must add them there before Cloud's roles move with it.
-          pg_hba: ${jsonencode(local.cloud_pg_hba)}
+          # local.pg_cluster_v18_pg_hba: TLS-only terraform_state, then
+          # Cloud's rules. JSON is valid YAML here. pg-cluster (the PG16
+          # rollback copy) does not carry these rules: a rollback must add
+          # them there before Cloud's roles move with it.
+          pg_hba: ${jsonencode(local.pg_cluster_v18_pg_hba)}
           shared_preload_libraries:
             - pg_prewarm
           parameters:
