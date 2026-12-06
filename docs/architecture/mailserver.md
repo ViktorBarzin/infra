@@ -271,7 +271,7 @@ anvil_rate_time_unit = 60s
 ```
 
 ### TLS
-- Wildcard Let's Encrypt cert (`*.viktorbarzin.me`) for SMTP STARTTLS and IMAPS
+- Wildcard Let's Encrypt cert (`*.viktorbarzin.me`, ECDSA P-384 key) for SMTP STARTTLS and IMAPS
 - Renewed via Woodpecker CI cron pipeline (DNS-01 challenge via Cloudflare)
 - MTA-STS policy at `https://mta-sts.viktorbarzin.me/.well-known/mta-sts.txt`, served by the `mta-sts` Cloudflare Worker (`stacks/cloudflared/modules/cloudflared/mta_sts.tf`). Mode `testing` since 2026-10-31, listing `mail` and `mx2`, `max_age` 1 day. In testing mode senders still deliver if TLS fails; `enforce` would make them refuse. Before switching to `enforce`, add an expiry alert for mx2's cert (the wildcard cert on `mail` already has `TLSCertExpiringSoon`). Any policy change needs a new `id` in the `_mta-sts` record.
 - No TLS-RPT record: the `_smtp._tls` reporting record was removed on 2026-10-31 because the daily reports were all clean

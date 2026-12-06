@@ -40,7 +40,6 @@ sleep 25
 EOF
 
 chmod 700 $certbot_auth
-cat $certbot_auth
 
 
 echo "Creating $certbot_cleanup"
@@ -64,7 +63,6 @@ done
 EOF
 
 chmod 700 $certbot_cleanup
-cat $certbot_cleanup
 
 
 echo "Cleaning up stale _acme-challenge TXT records from Cloudflare"
@@ -76,7 +74,7 @@ curl -s "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/dns_reco
 done
 
 echo "Executing certbot renew command"
-certbot certonly --manual --preferred-challenges=dns --email me@viktorbarzin.me --server https://acme-v02.api.letsencrypt.org/directory --agree-tos --manual-auth-hook $certbot_auth --config-dir $config_dir --work-dir $le_dir/workdir --logs-dir $le_dir/logsdir --no-eff-email --manual-cleanup-hook $certbot_cleanup -d viktorbarzin.me -d *.viktorbarzin.me
+certbot certonly --manual --preferred-challenges=dns --email me@viktorbarzin.me --server https://acme-v02.api.letsencrypt.org/directory --agree-tos --manual-auth-hook $certbot_auth --config-dir $config_dir --work-dir $le_dir/workdir --logs-dir $le_dir/logsdir --no-eff-email --manual-cleanup-hook $certbot_cleanup --key-type ecdsa --elliptic-curve secp384r1 -d viktorbarzin.me -d *.viktorbarzin.me
 
 
 cp --remove-destination $config_dir/live/viktorbarzin.me/fullchain.pem ./secrets
