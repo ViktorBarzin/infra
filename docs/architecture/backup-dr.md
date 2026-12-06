@@ -635,7 +635,7 @@ instead so T3 runs its own import.
 - Covers all SQLite files across all PVC snapshots automatically
 
 **3. OPNsense Backup** (`/mnt/backup/opnsense/`, ADR-0038):
-- `scp root@10.0.20.1:/conf/config.xml` to `config-<date>.xml`; root on the PVE host logs in with `/root/.ssh/id_rsa`, authorized by `playbooks/opnsense.yml --tags users`
+- `scp root@10.0.20.1:/conf/config.xml` to `config-<date>.xml`; root on the PVE host logs in with the Ed25519 key `/root/.ssh/id_opnsense_backup` (`OPNSENSE_SSH_KEY`, `IdentitiesOnly=yes`), authorized by `playbooks/opnsense.yml --tags users`
 - The newest 14 copies are kept
 - The configuration source is also in git (`playbooks/files/opnsense/*.yml`), so this copy is for a fast restore of the exact running state
 - Replaced the pfSense step, which took config.xml via the API plus a weekly filesystem tar, at the 2026-11-10 cutover. The last pfSense backups in `/mnt/backup/pfsense/` were deleted on 2026-11-22; the stopped pfSense VM 101 is the rollback. `nfs-mirror` protects `/opnsense/` since 2026-11-22: before that its nightly `--delete` removed all but the newest copy, so sda held 1 copy, not 14
@@ -1132,7 +1132,7 @@ journalctl -u daily-backup.service --since -2d | grep -i opnsense
 ```
 
 **Common causes**:
-- SSH key rejected: the PVE host's `/root/.ssh/id_rsa` is not in OPNsense root's authorized keys
+- SSH key rejected: the public half of the PVE host's `/root/.ssh/id_opnsense_backup` is not in OPNsense root's authorized keys. The host's `id_rsa` is no longer authorized there (removed 2026-12-06)
 - Host key mismatch: the host's `known_hosts` entry for 10.0.20.1 must hold OPNsense's key, which replaced pfSense's at the cutover
 - OPNsense unreachable
 

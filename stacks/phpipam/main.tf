@@ -449,8 +449,8 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               command = ["/bin/sh", "-c", <<-EOT
                 set -eu
                 mkdir -p /root/.ssh
-                cp /ssh/ssh_key /root/.ssh/id_rsa
-                chmod 600 /root/.ssh/id_rsa
+                cp /ssh/ssh_key /root/.ssh/id_ed25519
+                chmod 600 /root/.ssh/id_ed25519
                 echo "StrictHostKeyChecking no" > /root/.ssh/config
                 sh /app/fetch_sources.sh /tmp/sources
                 exec python3 /app/phpipam_import.py

@@ -465,16 +465,19 @@ fi
 # STEP 3: OPNsense backup (config.xml) — ADR-0038
 # ============================================================
 # The edge firewall (pfSense until the 2026-11-10 cutover; its step is gone).
-# Root on this host logs in with /root/.ssh/id_rsa (authorized by
-# playbooks/opnsense.yml --tags users). Metrics go to the opnsense-backup job
-# in both paths, so OpnsenseBackupStale fires when the copy stops working.
+# Root on this host logs in with the dedicated Ed25519 key
+# /root/.ssh/id_opnsense_backup (authorized by playbooks/opnsense.yml --tags
+# users). Metrics go to the opnsense-backup job in both paths, so
+# OpnsenseBackupStale fires when the copy stops working.
 log "--- Step 3: OPNsense backup ---"
 OPNSENSE_HOST="${OPNSENSE_HOST:-10.0.20.1}"
+OPNSENSE_SSH_KEY="${OPNSENSE_SSH_KEY:-/root/.ssh/id_opnsense_backup}"
 OPNSENSE_DEST="${BACKUP_ROOT}/opnsense"
 DATE=$(date +%Y%m%d)
 OPNSENSE_STATUS=0
 mkdir -p "${OPNSENSE_DEST}"
-if scp -o BatchMode=yes -o ConnectTimeout=10 "root@${OPNSENSE_HOST}:/conf/config.xml" \
+if scp -i "${OPNSENSE_SSH_KEY}" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+    "root@${OPNSENSE_HOST}:/conf/config.xml" \
     "${OPNSENSE_DEST}/config-${DATE}.xml" 2>/dev/null; then
     log "  OK: opnsense config.xml"
     echo "opnsense/config-${DATE}.xml" | manifest_append
