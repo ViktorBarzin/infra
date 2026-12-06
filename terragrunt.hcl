@@ -169,17 +169,22 @@ EOF
 # Generate Cloudflare provider config (separate file to avoid conflicts
 # with stacks that override providers.tf, e.g. infra stack).
 # DNS records are created per-service via ingress_factory's dns_type param.
+# The key comes from an ephemeral read: a data source would save a copy of the
+# whole of secret/platform into every stack's state (docs/agents/terraform.md,
+# "Provider credentials"). Ephemeral values fit only provider blocks, locals and
+# write-only arguments, so a stack that needs another secret/platform key in a
+# resource reads it with its own data source.
 generate "cloudflare_provider" {
   path      = "cloudflare_provider.tf"
   if_exists = "overwrite_terragrunt"
   contents  = <<EOF
-data "vault_kv_secret_v2" "cf_platform" {
+ephemeral "vault_kv_secret_v2" "cf_platform" {
   mount = "secret"
   name  = "platform"
 }
 
 provider "cloudflare" {
-  api_key = data.vault_kv_secret_v2.cf_platform.data["cloudflare_api_key"]
+  api_key = ephemeral.vault_kv_secret_v2.cf_platform.data["cloudflare_api_key"]
   email   = "vbarzin@gmail.com"
 }
 EOF

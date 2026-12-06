@@ -34,8 +34,10 @@ variable "pve_endpoint" {
 }
 
 variable "pve_api_token" {
-  type        = string
-  sensitive   = true
+  type      = string
+  sensitive = true
+  # Used only by the handoff provisioner, so the token never enters state.
+  ephemeral   = true
   description = "Proxmox API token (user@realm!id=uuid) with VM.GuestAgent.FileWrite on this VM, for the handoff."
 }
 

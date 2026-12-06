@@ -7,14 +7,14 @@
 # GlitchTip's own sign-up stays closed (ENABLE_USER_REGISTRATION = false), and
 # an account is created on the first OIDC login of someone Authentik admits.
 
-data "vault_kv_secret_v2" "authentik_tf" {
+ephemeral "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
   name  = "authentik"
 }
 
 provider "authentik" {
   url   = "https://authentik.viktorbarzin.me"
-  token = data.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
+  token = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
 }
 
 data "vault_kv_secret_v2" "glitchtip" {

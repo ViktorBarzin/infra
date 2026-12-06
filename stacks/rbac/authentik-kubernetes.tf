@@ -37,14 +37,14 @@
 # file only creates an Authentik application that no issuer list mentions yet.
 # -----------------------------------------------------------------------------
 
-data "vault_kv_secret_v2" "authentik_tf" {
+ephemeral "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
   name  = "authentik"
 }
 
 provider "authentik" {
   url   = "https://authentik.viktorbarzin.me"
-  token = data.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
+  token = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
 }
 
 # --- Shared references (all four already exist; none is created here) --------

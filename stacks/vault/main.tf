@@ -301,11 +301,17 @@ resource "kubernetes_annotations" "audit_vault_autoresizer" {
 
 # --- Self-read: Vault's own OIDC credentials from KV ---
 
+# Ephemeral, and read only by write-only arguments, so neither secret/vault nor
+# the secrets it holds are saved in this stack's state (docs/agents/terraform.md,
+# "Provider credentials"). Write-only arguments are sent only when their
+# *_wo_version changes: after changing authentik_client_secret,
+# dbaas_root_password or dbaas_postgresql_root_password in secret/vault, bump the
+# matching version below and apply.
+#
 # No depends_on on helm_release.vault, for the same reason as
 # data.vault_kv_secret_v2.platform below: with it, a pending change to the
-# release defers this read to apply time and the OIDC backend plans a
-# spurious update of its client credentials on every chart or image bump.
-data "vault_kv_secret_v2" "vault" {
+# release defers this read to apply time.
+ephemeral "vault_kv_secret_v2" "vault" {
   mount = "secret"
   name  = "vault"
 }
@@ -316,9 +322,13 @@ resource "vault_jwt_auth_backend" "oidc" {
   path               = "oidc"
   type               = "oidc"
   oidc_discovery_url = "https://authentik.viktorbarzin.me/application/o/vault/"
-  oidc_client_id     = data.vault_kv_secret_v2.vault.data["authentik_client_id"]
-  oidc_client_secret = data.vault_kv_secret_v2.vault.data["authentik_client_secret"]
-  default_role       = "default"
+  # The client ID is public (every login redirect carries it); it matches
+  # secret/vault authentik_client_id. A normal argument cannot take an
+  # ephemeral value, so it is written here.
+  oidc_client_id                = "cwvzwynkmitTTGSBvIfnFzbSG2btJJ62b6T0uA5M"
+  oidc_client_secret_wo         = ephemeral.vault_kv_secret_v2.vault.data["authentik_client_secret"]
+  oidc_client_secret_wo_version = 1
+  default_role                  = "default"
   # Every tune field spelled out with its live value. Declaring only
   # listing_visibility left a permanent plan diff (the provider plans the
   # undeclared fields away every time) that sat unapplied and was mistaken for
@@ -1529,9 +1539,10 @@ resource "vault_database_secret_backend_connection" "mysql" {
   ]
 
   mysql {
-    connection_url = "{{username}}:{{password}}@tcp(mysql.dbaas.svc.cluster.local:3306)/"
-    username       = "root"
-    password       = data.vault_kv_secret_v2.vault.data["dbaas_root_password"]
+    connection_url      = "{{username}}:{{password}}@tcp(mysql.dbaas.svc.cluster.local:3306)/"
+    username            = "root"
+    password_wo         = ephemeral.vault_kv_secret_v2.vault.data["dbaas_root_password"]
+    password_wo_version = 1
   }
   depends_on = [vault_mount.database]
 }
@@ -1570,9 +1581,10 @@ resource "vault_database_secret_backend_connection" "postgresql" {
   ]))
 
   postgresql {
-    connection_url = "postgresql://{{username}}:{{password}}@postgresql.dbaas.svc.cluster.local:5432/postgres?sslmode=disable"
-    username       = "postgres"
-    password       = data.vault_kv_secret_v2.vault.data["dbaas_postgresql_root_password"]
+    connection_url      = "postgresql://{{username}}:{{password}}@postgresql.dbaas.svc.cluster.local:5432/postgres?sslmode=disable"
+    username            = "postgres"
+    password_wo         = ephemeral.vault_kv_secret_v2.vault.data["dbaas_postgresql_root_password"]
+    password_wo_version = 1
   }
   depends_on = [vault_mount.database]
 }

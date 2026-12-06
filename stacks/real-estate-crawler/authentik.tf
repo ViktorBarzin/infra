@@ -25,14 +25,14 @@
 # Agents" (the service accounts that run the e2e checks and the persona
 # rounds on the live site). The users group is imported below.
 
-data "vault_kv_secret_v2" "authentik_tf" {
+ephemeral "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
   name  = "authentik"
 }
 
 provider "authentik" {
   url   = "https://authentik.viktorbarzin.me"
-  token = data.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
+  token = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
 }
 
 locals {

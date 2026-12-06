@@ -241,7 +241,7 @@ locals {
   turnstile_api_headers = {
     Accept       = "application/json"
     X-Auth-Email = "vbarzin@gmail.com"
-    X-Auth-Key   = data.vault_kv_secret_v2.cf_platform.data["cloudflare_api_key"]
+    X-Auth-Key   = data.vault_kv_secret_v2.platform.data["cloudflare_api_key"]
   }
   turnstile_widget_name = "site-gate"
 }

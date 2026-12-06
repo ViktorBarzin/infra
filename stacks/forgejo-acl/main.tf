@@ -12,14 +12,14 @@ variable "forgejo_people" {
   description = "Forgejo username -> Authentik username (config.tfvars)."
 }
 
-data "vault_kv_secret_v2" "ci_global" {
+ephemeral "vault_kv_secret_v2" "ci_global" {
   mount = "secret"
   name  = "ci/global"
 }
 
 provider "forgejo" {
   host      = "https://forgejo.viktorbarzin.me"
-  api_token = data.vault_kv_secret_v2.ci_global.data["forgejo_repo_token"]
+  api_token = ephemeral.vault_kv_secret_v2.ci_global.data["forgejo_repo_token"]
 }
 
 data "forgejo_repository" "infra" {

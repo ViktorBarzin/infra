@@ -61,6 +61,21 @@ Rules: never write an `import {}` block, a data source loop or a resource for a 
 
 Apply order for the Cloud pieces from a fresh start: `dbaas` (roles must exist before Vault's static roles rotate them), then `vault` (static roles, policies, and CI's write grants on `secret/cloud/system`, `secret/cloud/inviter`, `secret/garage` and `secret/cloud/garage`), then `garage` (the S3 store for Buckets; it writes `secret/cloud/garage`), then `authentik` and `cloud`. M5 keeps that order (`docs/runbooks/cloud.md`, "Apply M5"). Before the first `cloud` apply with the console (M4), seed `secret/cloud-console` (`docs/runbooks/cloud.md`).
 
+## Provider credentials: ephemeral reads, never data sources
+
+Terraform saves every data source in state, with all of its attributes. A `data "vault_kv_secret_v2"` therefore puts a copy of the whole Vault path in the state, not only the key that the stack uses. Until 2026-12-06 the root `terragrunt.hcl` read all of `secret/platform` this way for the Cloudflare API key, so every state held a copy of `secret/platform`.
+
+Rules:
+
+- **A provider credential comes from `ephemeral "vault_kv_secret_v2"`.** Terraform (1.10 and later) does not save ephemeral values in the plan or the state. Use it as `ephemeral.vault_kv_secret_v2.<name>.data["<key>"]` in the `provider` block. The root `cloudflare_provider.tf` (`cf_platform`), every `provider "authentik"` block, `stacks/forgejo-acl`, `stacks/opnsense` and `stacks/devvm` use this pattern.
+- **vault provider 5.13 cannot open a path that holds a null value ephemerally.** The plan fails with `Value Conversion Error ... cannot construct attr.Type from <nil>`. `secret/viktor` holds one, so `stacks/infra` configures its Proxmox provider from the `data.vault_kv_secret_v2.viktor` that it reads anyway. Check a path with `vault kv get -format=json secret/<path> | jq '[.data.data[] | type] | unique'`.
+- **An ephemeral value goes only to a provider block, a `locals` value, a write-only argument (`*_wo`), another ephemeral block, a variable or module output with `ephemeral = true`, or a provisioner.** Terraform refuses it in a normal resource argument, a data source argument and `for_each`.
+- **A secret that a resource needs goes into a write-only argument when the resource has one.** Examples: `password_wo` on `vault_database_secret_backend_connection`, `oidc_client_secret_wo` on `vault_jwt_auth_backend` (both in `stacks/vault`). A write-only value is sent only when its `*_wo_version` changes. After you change the value in Vault, increment the version and apply.
+- **New code does not read a whole KV path into state.** If a resource argument needs a Vault value and the resource has no write-only argument, use an ExternalSecret (`docs/agents/secrets.md`). A `data "vault_kv_secret_v2"` is the last choice; read a path that holds only the keys the stack needs.
+- **A stack that needs a key of `secret/platform` in a resource (for example `k8s_users`) declares its own `data "vault_kv_secret_v2" "platform"`.** `stacks/authentik` and `stacks/k8s-dashboard` do this. Do not reuse `cf_platform`: it is ephemeral.
+
+A data source removed from the configuration stays in the state until the next apply of that stack. `terraform apply -refresh-only` writes the state without it and changes no resource.
+
 ## Terraform State — Two-Tier Backend
 - **Tier 0 (bootstrap)**: Local state, SOPS-encrypted in git. Stacks: `infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets`. These must exist before PG is reachable.
 - **Tier 1 (everything else)**: PostgreSQL backend (`pg`) on CNPG cluster at `pg-cluster-rw.dbaas.svc.cluster.local:5432/terraform_state`. Native `pg_advisory_lock` for concurrent safety. Each stack gets its own PG schema. **Lock contention is non-fatal**: `scripts/tg` passes `-lock-timeout` (default `5m`) so a contended lock waits rather than hard-failing — this was the #1 cause of infra CI failures (a Woodpecker-killed run's unreaped PG lock, a concurrent local apply, or the daily drift `plan`; Tier-1 stacks have no Vault advisory-lock skip to fall back on, unlike Tier-0).

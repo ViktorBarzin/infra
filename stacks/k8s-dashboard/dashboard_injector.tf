@@ -15,8 +15,16 @@
 # namespace-owner cannot read other users' tokens. Forward-auth overwrites
 # X-authentik-* (anti-spoofing), so a client can't forge another user's identity.
 
+# secret/platform holds k8s_users. The root's cloudflare_provider.tf reads the
+# same path ephemerally, and an ephemeral value cannot feed a resource or a
+# for_each, so this stack keeps its own data source.
+data "vault_kv_secret_v2" "platform" {
+  mount = "secret"
+  name  = "platform"
+}
+
 locals {
-  k8s_users_injector = jsondecode(data.vault_kv_secret_v2.cf_platform.data["k8s_users"])
+  k8s_users_injector = jsondecode(data.vault_kv_secret_v2.platform.data["k8s_users"])
 
   # namespace-owner email -> their per-namespace dashboard SA token Secret
   # (created by stacks/rbac/modules/rbac/dashboard-sa.tf). One namespace per

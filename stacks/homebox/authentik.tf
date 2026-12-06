@@ -7,14 +7,14 @@
 # collection; sharing a collection is an invitation inside Homebox. To let the
 # household in, bind "Home Users" here as well.
 
-data "vault_kv_secret_v2" "authentik_tf" {
+ephemeral "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
   name  = "authentik"
 }
 
 provider "authentik" {
   url   = "https://authentik.viktorbarzin.me"
-  token = data.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
+  token = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
 }
 
 data "vault_kv_secret_v2" "homebox" {
