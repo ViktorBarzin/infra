@@ -129,7 +129,9 @@ fetch was still streaming from upstream when that stream broke, and
 a short byte count and `cache=MISS`. Kubelet's retry then gets the whole
 blob. Check with `docker logs registry-nginx --since 1h | grep <A>`. If a
 deployment's rollout wait cannot cover a cold pull plus one retry, give
-it `timeouts` (frigate's ~2.85 GB `-tensorrt` layer: 30m, infra#204).
+it `timeouts` (frigate's ~2.85 GB `-tensorrt` layer: 30m, infra#204) and a
+matching `progress_deadline_seconds`: the default 600 s Deployment deadline
+fires first otherwise, and the provider fails the apply on it (infra#264).
 
 ## DNS configuration
 

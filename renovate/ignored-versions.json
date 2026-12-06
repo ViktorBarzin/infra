@@ -12,17 +12,6 @@
       ],
       "matchNewValue": "v3.33.1",
       "enabled": false
-    },
-    {
-      "description": "rails revert 2026-12-06 pipeline #5047: stack frigate failed after this bump: its terragrunt apply failed (commit e3d99fde)",
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "ghcr.io/blakeblackshear/frigate"
-      ],
-      "matchNewValue": "0.18.4-tensorrt",
-      "enabled": false
     }
   ]
 }

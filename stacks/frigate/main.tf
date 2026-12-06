@@ -83,6 +83,11 @@ resource "kubernetes_deployment" "frigate" {
   }
   spec {
     replicas = 1 # Temporarily disabled due to high power consumption
+    # Matches timeouts.update below. A cold -tensorrt pull (5.0 GB) took
+    # 10m25s for 0.18.4; with the default 600 s deadline Kubernetes marks the
+    # rollout failed mid-pull and the provider errors regardless of its own
+    # 30m timeout, so the Renovate rails reverted it (infra#264).
+    progress_deadline_seconds = 1800
     strategy {
       type = "Recreate"
     }
@@ -249,7 +254,9 @@ for name, det in stats.get('detectors', {}).items():
   # pull-through cache (10.0.20.10:5010). That cold pull alone has taken 8-9
   # minutes, and when the upstream stream breaks, kubelet's retry needs another
   # ~3. The provider's default 10m rollout wait is too short for that, and the
-  # Renovate rails reverted 0.18.3-tensorrt for it (infra#204).
+  # Renovate rails reverted 0.18.3-tensorrt for it (infra#204). The Deployment's
+  # progress_deadline_seconds must be raised with it, or the deadline fires
+  # first (infra#264).
   timeouts {
     create = "30m"
     update = "30m"
