@@ -190,10 +190,19 @@ resource "kubernetes_deployment" "wireguard" {
 
         # Reconciles portal-registered roaming peers onto the live wg0. The
         # vpn-portal (secret/vpn-portal wg_peers) registers only client PUBLIC
-        # keys (client-side keygen); the ExternalSecret renders them to
-        # peers.txt ("<pubkey> <ip/32>" per line). This loop `wg set`s each
-        # (add/update) and removes peers it previously managed but that are no
-        # longer desired (rotate/revoke).
+        # keys (client-side keygen) plus a server-minted preshared key; the
+        # ExternalSecret renders them to peers.txt ("<pubkey> <ip/32> [psk]"
+        # per line). This loop `wg set`s each (add/update) and removes peers it
+        # previously managed but that are no longer desired (rotate/revoke).
+        #
+        # The PSK (post-quantum review, 2026-12) goes to `wg set` as a file on
+        # the wg-psk tmpfs, mode 600, deleted straight after. It never appears
+        # in argv or in a log line: wg quotes a key it cannot parse, so a
+        # malformed one is skipped before wg sees it, and wg's own error text
+        # is filtered. A peer with no PSK gets `preshared-key /dev/null`, which
+        # clears any key, so the live peer always matches peers.txt. A device
+        # registered before PSKs keeps working until its owner downloads a new
+        # config.
         #
         # It only ever REMOVES pubkeys it added itself, so a static peer in
         # wg0.conf is never deleted. That invariant is about pubkeys and says
@@ -208,8 +217,10 @@ resource "kubernetes_deployment" "wireguard" {
           image = "sclevine/wg:latest@sha256:52af4627e6cd0fb11ee47ad3a8e3e35a5909391d872594371561abfad51364c4"
           command = ["/bin/sh", "-c", <<-EOT
             set -u
+            umask 077
             STATE=/run/wg-managed/managed.list
             DESIRED=/etc/wg-peers/peers.txt
+            PSK_DIR=/run/wg-psk
             # The emptyDir outlives a container restart, so keep what we
             # managed. Truncating discarded it and orphaned any peer revoked
             # while the container was down - it would never be removed.
@@ -220,7 +231,7 @@ resource "kubernetes_deployment" "wireguard" {
                 # Gating removals on the file existing froze revocation.
                 [ -f "$DESIRED" ] || : > /tmp/empty-desired
                 src="$DESIRED"; [ -f "$DESIRED" ] || src=/tmp/empty-desired
-                while read -r pk ip; do
+                while read -r pk ip psk; do
                   [ -z "$pk" ] && continue
                   # A blank address would wipe that peer's allowed-ips.
                   [ -z "$ip" ] && echo "SKIP $pk: no address" && continue
@@ -234,7 +245,20 @@ resource "kubernetes_deployment" "wireguard" {
                     echo "REFUSING $ip for $pk: held by unmanaged peer $owner"
                     continue
                   fi
-                  wg set wg0 peer "$pk" allowed-ips "$ip" || echo "wg set failed: $pk $ip"
+                  pskf=/dev/null
+                  if [ -n "$psk" ]; then
+                    if ! printf '%s' "$psk" | grep -qxE '[A-Za-z0-9+/]{43}='; then
+                      echo "SKIP $pk: malformed preshared key"
+                      continue
+                    fi
+                    pskf=$(mktemp "$PSK_DIR/psk.XXXXXX")
+                    printf '%s\n' "$psk" > "$pskf"
+                  fi
+                  if ! err=$(wg set wg0 peer "$pk" preshared-key "$pskf" allowed-ips "$ip" 2>&1); then
+                    [ -n "$psk" ] && err=$(printf '%s\n' "$err" | grep -vF -- "$psk")
+                    echo "wg set failed for $pk $ip: $err"
+                  fi
+                  [ "$pskf" = /dev/null ] || rm -f "$pskf"
                 done < "$src"
                 desired=$(awk '{print $1}' "$src" | sort -u)
                 while read -r ppk; do
@@ -261,6 +285,10 @@ resource "kubernetes_deployment" "wireguard" {
             name       = "wg-managed"
             mount_path = "/run/wg-managed"
           }
+          volume_mount {
+            name       = "wg-psk"
+            mount_path = "/run/wg-psk"
+          }
           security_context {
             capabilities {
               add = ["NET_ADMIN"]
@@ -278,9 +306,12 @@ resource "kubernetes_deployment" "wireguard" {
         }
 
         container {
-          name    = "prometheus-exporter"
-          image   = "mindflavor/prometheus-wireguard-exporter:3.6.6"
-          command = ["prometheus_wireguard_exporter", "-a", "true", "-v", "true", "-n", "/etc/wireguard/wg0.conf"]
+          name  = "prometheus-exporter"
+          image = "mindflavor/prometheus-wireguard-exporter:3.6.6"
+          # No -v. Verbose mode logs the raw `wg show all dump`, which holds
+          # the interface private key and every peer's preshared key, and Loki
+          # keeps container logs for 26 weeks.
+          command = ["prometheus_wireguard_exporter", "-a", "true", "-n", "/etc/wireguard/wg0.conf"]
           volume_mount {
             name       = "wg0-conf"
             mount_path = "/etc/wireguard/wg0.conf"
@@ -328,6 +359,14 @@ resource "kubernetes_deployment" "wireguard" {
           name = "wg-managed"
           empty_dir {}
         }
+        # tmpfs, so a PSK written for `wg set` never reaches a node disk.
+        volume {
+          name = "wg-psk"
+          empty_dir {
+            medium     = "Memory"
+            size_limit = "1Mi"
+          }
+        }
         dns_config {
           option {
             name  = "ndots"
@@ -347,9 +386,11 @@ resource "kubernetes_deployment" "wireguard" {
 }
 
 # Renders the vpn-portal WireGuard peer list (secret/vpn-portal field wg_peers,
-# a JSON array of {publicKey,label,address,identity}) into a K8s secret keyed
-# `peers.txt` = "<publicKey> <address>" per line, consumed by the wg-peer-sync
-# sidecar. `optional`/no-peers → empty file → sidecar no-op.
+# a JSON array of {publicKey,label,address,identity,presharedKey?}) into a K8s
+# secret keyed `peers.txt` = "<publicKey> <address> [presharedKey]" per line,
+# consumed by the wg-peer-sync sidecar. `get` returns "" for a peer registered
+# before PSKs, so its line keeps two fields. `optional`/no-peers → empty file
+# → sidecar no-op.
 resource "kubernetes_manifest" "wg_peers_external_secret" {
   field_manager {
     force_conflicts = true
@@ -380,7 +421,7 @@ resource "kubernetes_manifest" "wg_peers_external_secret" {
         template = {
           engineVersion = "v2"
           data = {
-            "peers.txt" = "{{ range ( .wg_peers | fromJson ) }}{{ .publicKey }} {{ .address }}\n{{ end }}"
+            "peers.txt" = "{{ range ( .wg_peers | fromJson ) }}{{ .publicKey }} {{ .address }}{{ with get . \"presharedKey\" }} {{ . }}{{ end }}\n{{ end }}"
           }
         }
       }
