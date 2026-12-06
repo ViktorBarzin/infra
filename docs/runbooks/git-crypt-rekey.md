@@ -60,7 +60,10 @@ stack.
 7. Put the new key in Vaultwarden, then read it back:
    `homelab vault put "infra git-crypt key" --from-kv 'secret/recovery/infra-git-crypt#git_crypt_key_b64' --username infra --uri https://forgejo.viktorbarzin.me/viktor/infra --note ...`
    (`--update` when the item exists). Give Viktor the new key for the
-   emergency kit.
+   emergency kit. Remove any copy from a path that a stack reads whole. The
+   admin token has no `patch`, so write the rest of the secret back with a
+   check-and-set:
+   `vault kv get -format=json secret/infra | jq '.data.data | del(.git_crypt_key_b64)' > rest.json && vault kv put -cas=<version> secret/infra @rest.json`
 8. Record the plaintext hash of each git-crypt file in HEAD with the old key:
    ```sh
    git ls-files | git check-attr --stdin filter | sed -n 's/: filter: git-crypt$//p' > paths
@@ -81,7 +84,9 @@ stack.
     git cat-file blob ":$p" | git-crypt smudge --key-file new.key | sha256sum
     ```
     Use `git cat-file --filters --path=<p> HEAD:<p>` after the commit. `git show` returns ciphertext.
-12. Commit with `[ci skip]` in the subject. Do not push yet.
+12. Commit with `[ci skip]` in the subject. Do not push yet. The gitleaks
+    pre-commit shim prints `encrypted file has been tampered with` here: it
+    decrypts the old HEAD blob with the new key. The commit still lands.
 13. Clone the local repo into the scratch directory, run
     `git-crypt unlock new.key`, and compare each file's hash with step 8.
 14. Update the two Secrets from this checkout (`homelab tf plan` first; expect

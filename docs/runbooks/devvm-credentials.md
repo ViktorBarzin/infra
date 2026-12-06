@@ -19,7 +19,7 @@ live set):
 
 | User | Files | What they are |
 |---|---|---|
-| wizard | 44 | SSH keys and config (two as refs to `secret/viktor` and `secret/opnsense`), both GPG keys with keyring, trust DB, agent config and revocation certificates, `.gitconfig`, `.git-credentials`, gh, gcloud, docker, the OCI CLI config and API key, the admin `.kube/config`, the zsh secrets file (mode 0600 since 2026-11-11; it was 0664), `~/.venvs/claude/secrets.env`, the lobby-local env file, chezmoi's config, the ADB key `~/.android/adbkey` with its `.pub`, the iOS rig's isideload signing key and anisette state under `~/.local/state/ios-rig/isideload/`, `~/.config/tripit/config.json`, and the SOPS age key (a ref to `secret/viktor#sops_age_key_devvm`) |
+| wizard | 44 | SSH keys and config (two as refs to `secret/viktor` and `secret/opnsense`), both GPG keys with keyring, trust DB, agent config and revocation certificates, `.gitconfig`, `.git-credentials`, gh, gcloud, docker, the OCI CLI config and API key, the admin `.kube/config`, the zsh secrets file (mode 0600 since 2026-11-11; it was 0664), `~/.venvs/claude/secrets.env`, the lobby-local env file, chezmoi's config, the ADB key `~/.android/adbkey` with its `.pub`, the iOS rig's isideload signing key and anisette state under `~/.local/state/ios-rig/isideload/`, `~/.config/tripit/config.json`, and the SOPS age key (a ref to `secret/recovery/sops-age-automation#age_key` since 2026-12-06; before that `secret/viktor#sops_age_key_devvm`) |
 | emo | 19 | SSH keys, config and authorized_keys, `.gitconfig`, `.git-credentials`, three service token files under `.config/`, the Bambu printer config beside its token, his own ADB key and `milka-adbkey`, each with its `.pub` |
 | ancamilea | 7 | SSH key and authorized_keys, `.gitconfig`, `.git-credentials`, gh |
 
@@ -98,7 +98,7 @@ against Vault first and then deleted:
 | Was | Now |
 |---|---|
 | `~/code/keys.txt` (61 `sk-` API keys, none already in Vault) | `secret/workstation/wizard/loose/keys-txt`, field `content_b64` |
-| `~/code/infra-git-crypt-key` (the infra repo's git-crypt key; until then it was in no Vault path, only there, in the clone's `.git` and in three ConfigMaps: `woodpecker/git-crypt-key` and the `git_crypt_key` ones in `stacks/claude-agent-service` and `stacks/openclaw`) | `secret/infra`, field `git_crypt_key_b64` |
+| `~/code/infra-git-crypt-key` (the infra repo's git-crypt key; until then it was in no Vault path, only there, in the clone's `.git` and in three ConfigMaps: `woodpecker/git-crypt-key` and the `git_crypt_key` ones in `stacks/claude-agent-service` and `stacks/openclaw`) | `secret/infra`, field `git_crypt_key_b64`; since the re-key of 2026-12-06 `secret/recovery/infra-git-crypt` (`git_crypt_key_b64` new, `git_crypt_key_old_b64` old), because the Tier-0 `infra` stack reads `secret/infra` whole into its public SOPS state |
 | `~/meshcentral-data/*-private.key` (5 keys, byte-identical to the live meshcentral pod's) | `secret/workstation/wizard/loose/meshcentral`, one field per key. First stored at `secret/meshcentral`, which every `secret/data/*` reader above could read, and moved here the same day; the agent-server key would let its holder pose as the server to agents that run as root. Nothing reads it: the pod keeps its own copy on its volume. |
 | `~/code/tmp_id` (a single newline, no secret) | deleted |
 | The rest of `~/meshcentral-data` (a 2024 copy of the live server's data volume: `config.json` with the `sessionKey` that signs MeshCentral's web login cookie, `meshcentral.db` with the live login-cookie and invitation-link encryption keys, public certs and stale agent builds; mode 664 in a 755 folder until 2026-11-11, so every devvm user could read it) | Deleted 2026-11-11. The pod now reads its `sessionKey` from `secret/meshcentral` field `session_key` (ExternalSecret `meshcentral-secrets`, written into `config.json` by the `fix-config` init container), and that key was replaced with a new one the same day. The three keys in `meshcentral.db` (login cookie, invitation link, AMT event secret) were still the live ones, and the login-cookie key forged a working admin `/control.ashx` session (tested 2026-11-11). They were rotated the same day by the `DB_KEY_GENERATION` label in `stacks/meshcentral/main.tf` (see `docs/agents/service-notes.md`). Since then the backed-up copy holds no key the server accepts, except the five certificate private keys, which were not re-keyed, and the users' password hashes. |
@@ -204,7 +204,7 @@ later (since 2026-11-12).
 The same run unlocks wizard's infra clone (`unlock_admin_infra_clone`,
 since 2026-11-12; before that it was a hand step after the run). For an
 admin whose `~/code/infra` has no git-crypt key yet, root reads
-`secret/infra` field `git_crypt_key_b64` with the admin token and pipes it,
+`secret/recovery/infra-git-crypt` field `git_crypt_key_b64` with the admin token and pipes it,
 decoded, into a 0600 file in a 0700 directory under `/tmp` that the admin
 owns. `git-crypt unlock` then runs as the admin in the clone, the directory
 is deleted, and the three git-crypt filters get `--key-file
@@ -218,7 +218,7 @@ when:
 - the box is not on 10.0.10.10, unless root opted the drill in with
   `touch /var/lib/t3-provision/drill-unlock-infra` (drills keep the key off
   throwaway disks; `devvm-drill.md`);
-- the token cannot read `secret/infra`: the hourly run has none, and the
+- the token cannot read `secret/recovery/infra-git-crypt`: the hourly run has none, and the
   bootstrap's own run cannot (log `infra unlock skipped: ...`);
 - the tree has local changes, which `git-crypt unlock` refuses (`WARN:
   git-crypt unlock of wizard:~/code/infra failed: Error: Working directory

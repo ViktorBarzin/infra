@@ -1,6 +1,6 @@
 # Full Cluster Rebuild
 
-Last updated: 2026-04-06
+Last updated: 2026-12-06
 
 ## When to Use
 - Complete cluster failure (all VMs lost)
@@ -11,8 +11,15 @@ Last updated: 2026-04-06
 - Proxmox host (192.168.1.127) accessible, with NFS exports on `/srv/nfs` and `/srv/nfs-ssd`
 - Synology NAS (192.168.1.13) accessible for offsite backup restore if the PVE host backup disk is also lost
 - sda backup disk mounted at `/mnt/backup` on PVE host (or restore from Synology first)
-- Git repo with infra code
-- SOPS age keys for state decryption (`~/.config/sops/age/keys.txt`)
+- Git repo with infra code, unlocked with the git-crypt key from the
+  emergency kit or Vaultwarden ("infra git-crypt key", base64):
+  `base64 -d > key && git-crypt unlock key`. Phase 1 needs the plaintext
+  `config.tfvars` before Vault exists, so Vault cannot be the source here.
+- A SOPS age key for the Tier-0 states, as `~/.config/sops/age/keys.txt`:
+  the offline key from the emergency kit or Vaultwarden ("sops age offline
+  recovery key"), or the automation key from a surviving devvm. Vault
+  Transit is down at this point. Use sops 3.12.0 or later, which reads
+  post-quantum `age1pq1` keys (`docs/runbooks/git-crypt-rekey.md`).
 - Vault unseal keys (emergency kit)
 
 ## Rebuild Order
