@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day and saved films and episodes; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, and stack state and secrets; add other areas as their terms settle.
 
 ## Language
 
@@ -202,3 +202,32 @@ _Avoid_: seen, finished, completed
 A film or episode copied onto the London tablet for offline viewing. It is not a save.
 _Avoid_: save, offline copy
 
+### Stack state and secrets
+
+**Stack**:
+One unit of infrastructure code with its own **Stack state**, applied on its own.
+_Avoid_: module, workspace, service
+
+**Stack state**:
+The record of what a **Stack** last applied: every object it manages and the attributes the provider returned for each.
+_Avoid_: tfstate, state file
+
+**Tier-0 stack**:
+A **Stack** that must apply before the state database exists, so its **Stack state** is kept encrypted in git.
+_Avoid_: bootstrap stack, core stack
+
+**Tier-1 stack**:
+A **Stack** whose **Stack state** is kept in the state database.
+_Avoid_: app stack, normal stack
+
+**Secret value**:
+The sensitive bytes themselves: a password, token or private key. It lives only in Vault and in the running system that uses it.
+_Avoid_: secret, credential
+
+**Secret reference**:
+The Vault path and key that name where a **Secret value** lives. A **Stack** holds references, never values.
+_Avoid_: secret pointer, secret ref
+
+**Residual secret**:
+A **Secret value** that must stay in **Stack state** because no reference form exists for it, such as a value a provider returns. Each one is listed by name and kept only under encryption.
+_Avoid_: leftover, exception
