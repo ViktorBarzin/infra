@@ -188,3 +188,25 @@ t3 --version
 
 (The 2026-06-09 incident had no pre-bump backup, so rollback meant per-user sqlite
 surgery. The tracker now takes a guaranteed pre-bump snapshot — rollback is a restore.)
+
+## Shrink a user's state database
+
+Deleting threads frees no disk space by itself. From 0.1.13, the serve purges a
+deleted thread's rows in the background: its first compaction pass starts one
+minute after startup and runs at about 10% duty, so 1,655 deleted threads took
+about 9 hours on the devvm. The pass writes `~/.t3/userdata/compacted-at-v2`
+when it finishes. `t3 doctor --fix` then rewrites the file with VACUUM and turns
+on automatic shrinking; it estimates more than an hour for a 6 GB database on
+this disk, and the serve must stay stopped for the whole time.
+
+1. Wait for `compacted-at-v2` to exist. `t3 doctor --dry-run --base-dir /home/<u>/.t3` shows how much it can reclaim.
+2. Take a backup (`backup_user` in `/usr/local/lib/t3-safe-restart.sh`).
+3. Hold the update lock (`take_update_lock`), so the watchdog does not restart the stopped serve.
+4. Record the active threads (`active_threads <u>`), stop `t3-serve@<u>`, and run `runuser -u <u> -- t3 doctor --base-dir /home/<u>/.t3 --fix`.
+5. `warm_db <u>`, start the serve, and send each recorded thread a resume message with `t3 thread send`.
+
+Run it from a transient root unit (`systemd-run --on-calendar=...`), not from a
+T3 agent: anything a T3 agent starts lives in the `t3-serve@` cgroup and dies
+when the serve stops. A CLI newer than the running serve refuses to touch the
+database (`ServerOwnsDatabaseError`), so `t3 thread send` works only after the
+serve runs the same version.
