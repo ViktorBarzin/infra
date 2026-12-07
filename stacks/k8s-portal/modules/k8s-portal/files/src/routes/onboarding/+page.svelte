@@ -62,7 +62,7 @@
 			<strong>Already done for you</strong> on the workstation:
 			<ul>
 				<li><code>kubectl</code> + your kubeconfig, scoped to your namespaces (no login dance)</li>
-				<li><code>vault</code>, <code>terragrunt</code>, <code>terraform</code>, <code>sops</code>, <code>kubeseal</code></li>
+				<li><code>vault</code>, <code>terragrunt</code>, <code>tofu</code> (OpenTofu), <code>kubeseal</code></li>
 				<li>Your repos cloned under <code>~/code</code> — the <code>infra</code> repo plus your own project repos</li>
 				<li>Claude Code, ready to pair with you on changes</li>
 			</ul>
@@ -135,7 +135,7 @@
 
 		<section>
 			<h3>Step 2 — Install the tools</h3>
-			<p>Run one of these to install everything automatically (kubectl, kubelogin, vault, terragrunt, terraform, kubeseal) and write your kubeconfig to <code>~/.kube/config-home</code>:</p>
+			<p>Run one of these to install everything automatically (kubectl, kubelogin, vault, terragrunt, OpenTofu, kubeseal) and write your kubeconfig to <code>~/.kube/config-home</code>:</p>
 			<h4>macOS</h4>
 			<p class="prereq">Requires <a href="https://brew.sh" target="_blank">Homebrew</a>. Install it first if you don't have it.</p>
 			<pre>bash &lt;(curl -fsSL https://k8s-portal.viktorbarzin.me/setup/script?os=mac)</pre>
@@ -172,55 +172,14 @@
 				<h3>Step 5 — Clone the infra repo</h3>
 				<pre>git clone https://github.com/ViktorBarzin/infra.git
 cd infra</pre>
-				<p>This is where all the infrastructure configuration lives. Terraform state is committed as encrypted files.</p>
+				<p>This is where all the infrastructure configuration lives. Stack state is not in git: OpenTofu keeps it encrypted in the state database.</p>
 			</section>
 
 			<section>
-				<h3>Step 6 — Decrypt your state</h3>
-				<p>Terraform state is encrypted with SOPS. Your Vault login gives you access to <strong>only your stacks</strong>.</p>
-				<pre># Make sure you're logged into Vault
-vault login -method=oidc
-
-# Decrypt your stack's state
-scripts/state-sync decrypt YOUR_NAMESPACE
-
-# Plan changes (auto-decrypts before, auto-encrypts after)
-cd stacks/YOUR_NAMESPACE
-../../scripts/tg plan</pre>
-
-				<div class="diagram">
-					<h3>How state encryption works</h3>
-					<div class="flow-diagram">
-						<div class="flow-row">
-							<div class="flow-box accent">vault login -method=oidc</div>
-							<div class="flow-arrow">→</div>
-							<div class="flow-box">Authentik SSO</div>
-							<div class="flow-arrow">→</div>
-							<div class="flow-box accent">~/.vault-token</div>
-						</div>
-						<div class="flow-separator">↓</div>
-						<div class="flow-row">
-							<div class="flow-box accent">scripts/tg plan</div>
-							<div class="flow-arrow">→</div>
-							<div class="flow-box">state-sync decrypt</div>
-							<div class="flow-arrow">→</div>
-							<div class="flow-box">Vault Transit<br/><small>sops-state-YOUR_NS</small></div>
-						</div>
-						<div class="flow-separator">↓</div>
-						<div class="flow-row">
-							<div class="flow-box">terragrunt plan/apply</div>
-							<div class="flow-arrow">→</div>
-							<div class="flow-box">state-sync encrypt</div>
-							<div class="flow-arrow">→</div>
-							<div class="flow-box accent">git commit + push</div>
-						</div>
-					</div>
-				</div>
-
+				<h3>Step 6 — How your changes get applied</h3>
+				<p>OpenTofu encrypts every stack's state (ADR-0046). Only admins and CI hold the key, so you do not plan or apply on your machine. You open a pull request from your fork; Viktor approves it, and CI plans and applies it.</p>
 				<div class="callout info">
-					<strong>Access control:</strong> You can only decrypt state for your own namespaces.
-					Each namespace has its own Vault Transit encryption key. Your Vault policy
-					(<code>sops-user-YOUR_USERNAME</code>) only grants access to your keys.
+					<strong>Why:</strong> a stack's state can hold secret values, so only the readers who can apply anyway (admins and CI) can open it. Your secrets go in Vault, and the stack refers to them by path.
 				</div>
 			</section>
 
@@ -233,15 +192,12 @@ mv stacks/myapp/main.tf.example stacks/myapp/main.tf</pre></li>
 					<li>Store secrets in Vault:
 						<pre>vault kv put secret/YOUR_USERNAME/myapp DB_PASSWORD=secret123</pre>
 					</li>
-					<li>Apply your stack:
-						<pre>cd stacks/myapp && ../../scripts/tg apply</pre>
-					</li>
-					<li>Commit encrypted state:
-						<pre>cd ../..
-git add stacks/myapp/ state/stacks/myapp/terraform.tfstate.enc
+					<li>Commit the stack and push it to your fork:
+						<pre>git add stacks/myapp/
 git commit -m "add myapp stack"
-git push</pre>
+git push fork HEAD:YOUR_USERNAME/myapp</pre>
 					</li>
+					<li>Open a pull request to <code>viktor/infra</code>. After Viktor approves it, CI plans and applies the stack.</li>
 				</ol>
 			</section>
 
@@ -254,21 +210,17 @@ git push</pre>
 					<div class="arch-grid">
 						<div class="arch-col">
 							<div class="arch-header">Your Machine</div>
-							<div class="arch-box">git pull</div>
+							<div class="arch-box">edit stack</div>
 							<div class="arch-arrow">↓</div>
-							<div class="arch-box">scripts/tg plan</div>
-							<div class="arch-arrow">↓ <small>auto-decrypt</small></div>
-							<div class="arch-box">scripts/tg apply</div>
-							<div class="arch-arrow">↓ <small>auto-encrypt</small></div>
-							<div class="arch-box">git push</div>
+							<div class="arch-box">push to your fork</div>
+							<div class="arch-arrow">↓</div>
+							<div class="arch-box">pull request</div>
 						</div>
 						<div class="arch-col">
-							<div class="arch-header">Vault</div>
-							<div class="arch-box small">OIDC auth<br/><small>Authentik SSO</small></div>
+							<div class="arch-header">CI</div>
+							<div class="arch-box small">Viktor approves</div>
 							<div class="arch-arrow">↓</div>
-							<div class="arch-box small">Transit decrypt<br/><small>sops-state-*</small></div>
-							<div class="arch-arrow">↓</div>
-							<div class="arch-box small">Transit encrypt<br/><small>per-stack key</small></div>
+							<div class="arch-box small">tofu plan + apply<br/><small>state encrypted with Vault Transit</small></div>
 						</div>
 						<div class="arch-col">
 							<div class="arch-header">Cluster</div>
@@ -287,9 +239,9 @@ git push</pre>
 						<thead><tr><th>Layer</th><th>What</th><th>How</th></tr></thead>
 						<tbody>
 						<tr><td>Authentication</td><td>Who are you?</td><td>Authentik SSO (OIDC) → Vault token</td></tr>
-						<tr><td>Authorization</td><td>What can you access?</td><td>Vault policy (<code>sops-user-*</code>) scoped to your namespaces</td></tr>
-						<tr><td>Encryption at rest</td><td>State in git</td><td>SOPS + Vault Transit (per-stack key)</td></tr>
-						<tr><td>Encryption fallback</td><td>Bootstrap / DR</td><td>age keys (admin only)</td></tr>
+						<tr><td>Authorization</td><td>What can you access?</td><td>Vault policy scoped to your own secret paths</td></tr>
+						<tr><td>Encryption at rest</td><td>Stack state</td><td>OpenTofu, Vault Transit key (Tier-1) or passphrase (Tier-0)</td></tr>
+						<tr><td>Who can read state</td><td>Admins and CI</td><td>Only readers that can apply anyway</td></tr>
 						<tr><td>Network</td><td>Cluster access</td><td>Headscale VPN (private 10.0.20.0/24)</td></tr>
 						</tbody>
 					</table>

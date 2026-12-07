@@ -10,16 +10,17 @@
 # hand (kubernetes-admins held only akadmin), every right was also a binding
 # per email, and Vault admin came from "authentik Admins", a superuser group.
 
-# secret/platform holds k8s_users. The root's cloudflare_provider.tf reads the
-# same path ephemerally, and an ephemeral value cannot feed a resource or a
-# for_each, so this stack keeps its own data source.
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
+# secret/platform holds k8s_users. An ephemeral value cannot feed a for_each,
+# and k8s_users is not a Secret value, so kv_field reads that one field and the
+# state holds it and not the rest of secret/platform (ADR-0046).
+module "k8s_users" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "k8s_users"
 }
 
 locals {
-  rights_users = jsondecode(nonsensitive(data.vault_kv_secret_v2.platform.data["k8s_users"]))
+  rights_users = jsondecode(module.k8s_users.value)
   rights_emails = {
     for role in ["admin", "power-user", "namespace-owner"] :
     role => sort([for name, u in local.rights_users : u.email if u.role == role])

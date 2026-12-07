@@ -34,12 +34,6 @@ resource "kubernetes_service_account" "vpn_portal" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.vpn_portal.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "vpn_portal" {
   metadata {
     name      = "vpn-portal"
@@ -116,7 +110,7 @@ resource "kubernetes_deployment" "vpn_portal" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }
@@ -126,7 +120,7 @@ resource "kubernetes_deployment" "vpn_portal" {
             name = "SENTRY_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "sentry_dsn"
                 optional = true
               }

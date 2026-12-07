@@ -53,12 +53,6 @@ resource "kubernetes_manifest" "secrets_external_secret" {
   depends_on = [kubernetes_namespace.matrix]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.matrix.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # RocksDB lives here. proxmox-lvm-encrypted (local SSD, LUKS2) suits the
 # homeserver DB's many small writes; NFS would be the wrong backend.
 resource "kubernetes_persistent_volume_claim" "data_encrypted" {

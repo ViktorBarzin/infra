@@ -2,10 +2,6 @@ variable "tls_secret_name" {}
 variable "tier" { type = string }
 variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
-variable "homepage_credentials" {
-  type      = map(any)
-  sensitive = true
-}
 
 
 module "nfs_downloads_host" {
@@ -242,6 +238,6 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "prowlarr"
     "gethomepage.dev/widget.url"   = "http://prowlarr.servarr.svc.cluster.local"
-    "gethomepage.dev/widget.key"   = var.homepage_credentials["prowlarr"]["api_key"]
+    "gethomepage.dev/widget.key"   = "{{HOMEPAGE_VAR_PROWLARR_KEY}}"
   }
 }

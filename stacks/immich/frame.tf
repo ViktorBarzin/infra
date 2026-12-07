@@ -1,20 +1,34 @@
 
-resource "kubernetes_config_map" "mailserver_config" {
-  metadata {
-    name      = "config"
-    namespace = "immich"
 
-    labels = {
-      app = "frame-config"
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
+# Settings.yml holds two API keys, so ESO renders it from Vault into a Secret
+# instead of a ConfigMap, and the keys stay out of the stack state.
+resource "kubernetes_manifest" "frame_config_secret" {
+  field_manager {
+    force_conflicts = true
   }
-
-  data = {
-    # Actual mail settings
-    "Settings.yml" = <<-EOF
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "config"
+      namespace = "immich"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "config"
+        template = {
+          engineVersion = "v2"
+          type          = "Opaque"
+          metadata = {
+            annotations = { "reloader.stakater.com/match" = "true" }
+          }
+          data = {
+            "Settings.yml" = <<-EOF
     General:
         Layout: single
         Interval: 30
@@ -23,13 +37,13 @@ resource "kubernetes_config_map" "mailserver_config" {
         ShowProgressBar: false
         ClockFormat: "HH:mm"
         PhotoDateFormat: "dd/MM/yyyy"
-        WeatherApiKey: ${data.vault_kv_secret_v2.secrets.data["frame_weather_api_key"]}
+        WeatherApiKey: {{ .frame_weather_api_key }}
         UnitSystem: metric
         WeatherLatLong: "51.5074,-0.1278"
         Language: en
     Accounts:
         - ImmichServerUrl: https://immich.viktorbarzin.me
-          ApiKey: ${data.vault_kv_secret_v2.secrets.data["frame_api_key"]}
+          ApiKey: {{ .frame_api_key }}
           # 4 years (was 730). ImmichFrame draws 25 random assets per batch and keeps
           # no record of what it showed, so repeats scale with 1/pool: 730 days left
           # 25,950 of 57,001 images and gave 29 repeats in 10.2h measured 2026-09-12;
@@ -40,9 +54,16 @@ resource "kubernetes_config_map" "mailserver_config" {
           ExcludedAlbums:
             - ${local.frame_viktor_excluded_album}
     EOF
+          }
+        }
+      }
+      data = [
+        { secretKey = "frame_weather_api_key", remoteRef = { key = "immich", property = "frame_weather_api_key" } },
+        { secretKey = "frame_api_key", remoteRef = { key = "immich", property = "frame_api_key" } },
+      ]
+    }
   }
 }
-
 
 resource "kubernetes_deployment" "immich-frame" {
   metadata {
@@ -101,10 +122,10 @@ resource "kubernetes_deployment" "immich-frame" {
           }
           # From v1.0.38 ImmichFrame keeps its settings in a SQLite DB
           # (immichframe.db) in /app/Config and imports Settings.yml into it
-          # only when the DB is empty, so a read-only ConfigMap mount there
+          # only when the DB is empty, so a read-only mount there
           # crash-loops it. Same pattern as frame-emo.tf: /app/Config is a
           # writable emptyDir with Settings.yml mounted into it, every new pod
-          # re-imports the file, and the ConfigMap stays the source of truth.
+          # re-imports the file, and the Secret stays the source of truth.
           volume_mount {
             name       = "data"
             mount_path = "/app/Config"
@@ -122,8 +143,8 @@ resource "kubernetes_deployment" "immich-frame" {
         }
         volume {
           name = "config"
-          config_map {
-            name = "config"
+          secret {
+            secret_name = kubernetes_manifest.frame_config_secret.manifest.metadata.name
           }
         }
       }
@@ -138,7 +159,6 @@ resource "kubernetes_deployment" "immich-frame" {
     ]
   }
 }
-
 
 resource "kubernetes_service" "immich-frame" {
   metadata {

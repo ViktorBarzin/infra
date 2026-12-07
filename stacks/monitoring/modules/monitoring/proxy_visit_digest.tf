@@ -61,7 +61,7 @@ resource "kubernetes_cron_job_v1" "proxy_visit_digest" {
                 name = "SLACK_WEBHOOK_URL"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.alert_digest.metadata[0].name
+                    name = kubernetes_manifest.external_secret["alert_digest"].manifest.spec.target.name
                     key  = "SLACK_WEBHOOK_URL"
                   }
                 }

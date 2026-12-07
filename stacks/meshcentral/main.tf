@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "meshcentral" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.meshcentral.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Vault secret/meshcentral: session_key, MeshCentral's settings.sessionKey,
 # and backup_zip_password, the AES password for the nightly autobackup zips.
 # The fix-config init container writes both into config.json. Until

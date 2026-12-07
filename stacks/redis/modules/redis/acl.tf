@@ -10,17 +10,20 @@
 #   acl_users.json   one user per consumer namespace in the B40 inventory,
 #                    plus exporter, backup, probe, verify and acl-admin, each
 #                    with its fixed rule. The rule lives here, not in Vault.
-#   random_password  one per user, written to Vault secret/redis/users (one
-#                    key per user), plus one for default (R4; rybbit sends it
-#                    from R2, see local.redis_default_user_namespaces). From R2 each consumer's ExternalSecret
+#   passwords        one per user, in Vault secret/redis/users (one key per
+#                    user), plus one for default (R4; rybbit sends it from
+#                    R2, see local.redis_default_user_namespaces). Generated
+#                    ephemerally and written write-only, so no state holds
+#                    them (ADR-0046). From R2 each consumer's ExternalSecret
 #                    names its own key. Vault cannot enforce that per key:
 #                    the eso-reader and ci policies read all of
 #                    secret/data/*, so the isolation rests on reviewing each
 #                    ExternalSecret.
-#   redis-acl-seed   Secret: the first aclfile (default, unchanged, and
-#                    acl-admin as a #<sha256> hash). The init container in
-#                    main.tf writes it when /data/acl/users.acl is missing,
-#                    because Redis does not start without its aclfile.
+#   redis-acl-seed   ExternalSecret: the first aclfile (default, unchanged,
+#                    and acl-admin as a #<sha256> hash). The init container
+#                    in main.tf writes it when /data/acl/users.acl is
+#                    missing, because Redis does not start without its
+#                    aclfile.
 #   redis-acl-sync   CronJob, every 10 minutes (acl_sync.py): reads Vault,
 #                    renders every user with #<sha256> hashes, sends the
 #                    difference with ACL SETUSER/DELUSER in one MULTI as
@@ -63,19 +66,41 @@ locals {
   redis_default_user_namespaces = ["rybbit"]
 }
 
-resource "random_password" "redis_acl" {
-  for_each = local.redis_acl_users
+locals {
+  # Every key of secret/redis/users: one per user, plus default's password
+  # (not used by the render until R4, which sets it on default instead of
+  # turning default off; rybbit sends it from R2 on, and Redis ignores a
+  # password for a nopass default).
+  redis_user_names = toset(concat(keys(local.redis_acl_users), ["default"]))
+
+  # To rotate passwords: name the users and raise round by one. The next
+  # apply gives them new passwords and keeps every other one.
+  redis_rotation = { round = 0, users = [] }
+
+  # The write-only value is written only when this number changes: when a
+  # user is added or removed, or redis_rotation changes. A plain apply
+  # writes nothing.
+  redis_users_version = parseint(substr(sha256(jsonencode({
+    users    = sort(local.redis_user_names)
+    rotation = local.redis_rotation
+  })), 0, 12), 16)
+}
+
+# The passwords are generated secrets that no state holds (ADR-0046). A
+# write keeps each password Vault already has and generates one only for a
+# new user or a user in redis_rotation, so adding a user never changes the
+# others. The ephemeral read needs the path to exist, which it does after a
+# Vault restore.
+ephemeral "vault_kv_secret_v2" "redis_users_current" {
+  mount = "secret"
+  name  = "redis/users"
+}
+
+ephemeral "random_password" "redis_user" {
+  for_each = local.redis_user_names
   length   = 40
   # Letters and digits only, so every password fits a redis:// URL without
   # escaping.
-  special = false
-}
-
-# default's password. Not used by the render until R4, which sets it on
-# default instead of turning default off; rybbit sends it from R2 on, and
-# Redis ignores a password for a nopass default.
-resource "random_password" "redis_default" {
-  length  = 40
   special = false
 }
 
@@ -84,38 +109,75 @@ resource "random_password" "redis_default" {
 resource "vault_kv_secret_v2" "redis_users" {
   mount = "secret"
   name  = "redis/users"
-  data_json = jsonencode(merge(
-    { for name, _ in local.redis_acl_users : name => random_password.redis_acl[name].result },
-    { default = random_password.redis_default.result },
-  ))
+  data_json_wo = jsonencode({
+    for name in local.redis_user_names : name => (
+      contains(local.redis_rotation.users, name)
+      ? ephemeral.random_password.redis_user[name].result
+      : try(ephemeral.vault_kv_secret_v2.redis_users_current.data[name], ephemeral.random_password.redis_user[name].result)
+    )
+  })
+  data_json_wo_version = local.redis_users_version
+  disable_read         = true
 }
 
-resource "kubernetes_secret" "redis_acl_seed" {
-  metadata {
-    name      = "redis-acl-seed"
-    namespace = kubernetes_namespace.redis.metadata[0].name
+# The first aclfile (default, unchanged, and acl-admin as a #<sha256> hash),
+# rendered by ESO from acl-admin's Vault key.
+resource "kubernetes_manifest" "redis_acl_seed" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    "users.acl" = <<-EOT
-      user default on nopass ~* &* +@all
-      user acl-admin on #${sha256(random_password.redis_acl["acl-admin"].result)} ${local.redis_acl_users["acl-admin"]}
-    EOT
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "redis-acl-seed"
+      namespace = kubernetes_namespace.redis.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "redis-acl-seed"
+        creationPolicy = "Owner"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          data = {
+            "users.acl" = "user default on nopass ~* &* +@all\nuser acl-admin on #{{ .acl_admin | sha256sum }} ${local.redis_acl_users["acl-admin"]}\n"
+          }
+        }
+      }
+      data = [{ secretKey = "acl_admin", remoteRef = { key = "redis/users", property = "acl-admin" } }]
+    }
   }
 }
 
 # The passwords of the users this namespace runs as itself (B40 R2): probe
 # for the redis container's probes, exporter for the redis_exporter sidecar,
-# backup for the redis-backup CronJob. A Terraform Secret, not an
-# ExternalSecret, because the Redis pod needs it to start: Terraform creates
-# it before the StatefulSet changes, and Redis does not wait on ESO. A
-# -replace of one of these passwords updates this Secret in the same apply.
-resource "kubernetes_secret" "redis_infra_users" {
-  metadata {
-    name      = "redis-infra-users"
-    namespace = kubernetes_namespace.redis.metadata[0].name
+# backup for the redis-backup CronJob. The Redis pod's references to it are
+# optional, so a Secret that ESO has not written yet never keeps Redis from
+# starting.
+resource "kubernetes_manifest" "redis_infra_users" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    for name in ["probe", "exporter", "backup"] : name => random_password.redis_acl[name].result
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "redis-infra-users"
+      namespace = kubernetes_namespace.redis.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "redis-infra-users"
+        creationPolicy = "Owner"
+        template       = { type = "Opaque" }
+      }
+      data = [for name in ["probe", "exporter", "backup"] : { secretKey = name, remoteRef = { key = "redis/users", property = name } }]
+    }
   }
 }
 

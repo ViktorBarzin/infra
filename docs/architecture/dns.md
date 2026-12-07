@@ -103,7 +103,7 @@ graph TB
 
 | Stack | Path | DNS Resources |
 |-------|------|---------------|
-| Technitium | `stacks/technitium/` | 3 deployments, services, PVCs, CronJobs (including `technitium-dynamic-updates`), external-dns Helm release, CoreDNS ConfigMap |
+| Technitium | `stacks/technitium/` | 3 deployments, services, PVCs, CronJobs (including `technitium-dynamic-updates`), external-dns Helm release, CoreDNS ConfigMap, ExternalSecrets `technitium-api` (admin login), `technitium-dynamic-updates` (admin login and Kea key) and `technitium-pg-root` |
 | NodeLocal DNSCache | `stacks/nodelocal-dns/` | DaemonSet (5 pods), ConfigMap, kube-dns-upstream Service, headless metrics Service |
 | Cloudflared | `stacks/cloudflared/` | Cloudflare DNS records (A, AAAA, CNAME, MX, TXT), tunnel config |
 | phpIPAM | `stacks/phpipam/` | `phpipam-import` CronJob |
@@ -261,8 +261,8 @@ All three pods share the `dns-server=true` label, so the DNS LoadBalancer (10.0.
 
 | writer | key | sends to | allowed |
 |---|---|---|---|
-| external-dns | `external-dns` (Terraform `random_id`, `stacks/technitium/modules/technitium/dynamic_updates.tf`) | the primary, via ClusterIP `technitium-primary` | A, AAAA, CNAME, TXT under `*.viktorbarzin.lan` |
-| external-dns-cloud | `external-dns-cloud` (Terraform `random_id`, same file) | the primary, via ClusterIP `technitium-primary` | CNAME, TXT under `*.viktorbarzin.me` |
+| external-dns | `external-dns` (Terraform `random_id`, `stacks/technitium/modules/technitium/dynamic_updates.tf`, a Residual secret in the stack state; Secret `external-dns-tsig`) | the primary, via ClusterIP `technitium-primary` | A, AAAA, CNAME, TXT under `*.viktorbarzin.lan` |
+| external-dns-cloud | `external-dns-cloud` (Terraform `random_id`, same file; Secret `external-dns-cloud-tsig`) | the primary, via ClusterIP `technitium-primary` | CNAME, TXT under `*.viktorbarzin.me` |
 | Kea DHCP-DDNS | `kea-ddns` (Vault `secret/viktor` `kea_ddns_tsig_secret`) | LB 10.0.20.201, so any instance; a replica checks the signature with its own copy of the key and forwards to the primary | ANY under `*.viktorbarzin.lan` and the three Kea reverse zones |
 
 The update ACL is the firewall addresses (10.0.20.1, 10.0.10.1, 192.168.1.2, OPNsense's since the cutover) plus the pod network 10.10.0.0/16 on the primary (external-dns, and replicas forwarding Kea updates), and the firewall addresses on the replicas. Key policies exist on the primary only, since Technitium accepts them on primary zones only. On the replicas only the zones Kea writes get the firewall ACL; `viktorbarzin.me` stays at `update=Deny` there. Zone options and TSIG keys are per-instance settings that AXFR does not copy, and a replica zone recreated by `technitium-zone-sync` starts at `update=Deny`. The hourly `technitium-dynamic-updates` CronJob therefore sets the full key list and these options on all three instances. When it first ran on 2026-10-14, all three had drifted back to `update=Deny` with no policies, so neither writer could update. Kea itself is also off: pfSense regenerated `kea-dhcp4.conf` on 2026-07-18 without the DDNS settings added by hand on 2026-04-19, and OPNsense's Kea has no DDNS configured (`playbooks/files/opnsense/dhcp.yml` has none, and `kea-dhcp-ddns` was not running on 2026-11-10). Re-enabling it is a separate task; the Technitium side accepts its updates again from 2026-10-14.

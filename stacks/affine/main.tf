@@ -23,6 +23,12 @@ resource "kubernetes_manifest" "external_secret" {
       }
       target = {
         name = "affine-secrets"
+        template = {
+          engineVersion = "v2"
+          data = {
+            MAILER_PASSWORD = "{{ .mailserver_accounts | fromJson | dig \"info@viktorbarzin.me\" \"\" }}"
+          }
+        }
       }
       dataFrom = [{
         extract = {
@@ -32,14 +38,6 @@ resource "kubernetes_manifest" "external_secret" {
     }
   }
   depends_on = [kubernetes_namespace.affine]
-}
-
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "affine-secrets"
-    namespace = kubernetes_namespace.affine.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
 }
 
 # DB credentials from Vault database engine (rotated automatically)
@@ -116,9 +114,6 @@ resource "kubernetes_manifest" "redis_external_secret" {
   depends_on = [kubernetes_namespace.affine]
 }
 
-locals {
-  mailserver_accounts = jsondecode(data.kubernetes_secret.eso_secrets.data["mailserver_accounts"])
-}
 variable "redis_host" { type = string }
 variable "postgresql_host" { type = string }
 variable "mail_host" { type = string }
@@ -135,12 +130,6 @@ resource "kubernetes_namespace" "affine" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.affine.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 locals {
@@ -184,10 +173,6 @@ locals {
     {
       name  = "MAILER_USER"
       value = "info@viktorbarzin.me"
-    },
-    {
-      name  = "MAILER_PASSWORD"
-      value = local.mailserver_accounts["info@viktorbarzin.me"]
     },
     {
       name  = "MAILER_SENDER"
@@ -296,6 +281,16 @@ resource "kubernetes_deployment" "affine" {
               }
             }
           }
+          env {
+            # info@'s mail password, picked out of Vault secret/affine by ESO.
+            name = "MAILER_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "affine-secrets"
+                key  = "MAILER_PASSWORD"
+              }
+            }
+          }
 
           volume_mount {
             name       = "data"
@@ -348,6 +343,16 @@ resource "kubernetes_deployment" "affine" {
               secret_key_ref {
                 name = "affine-redis"
                 key  = "password"
+              }
+            }
+          }
+          env {
+            # info@'s mail password, picked out of Vault secret/affine by ESO.
+            name = "MAILER_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "affine-secrets"
+                key  = "MAILER_PASSWORD"
               }
             }
           }

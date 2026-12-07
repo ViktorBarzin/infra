@@ -46,6 +46,8 @@ variable "k8s_master_host" {
 variable "ssh_private_key" {
   type      = string
   sensitive = true
+  # The root reads it from Vault ephemerally. It feeds only connection blocks.
+  ephemeral = true
 }
 
 variable "oidc_issuer_url" {

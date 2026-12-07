@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "vault" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.vault.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 locals {
   # One pin for the server, the auto-unseal sidecar and the raft-backup
   # CronJob, so the three cannot drift apart. Chart 0.34.1 defaults
@@ -856,6 +850,16 @@ resource "vault_policy" "ci" {
     path "secret/metadata/glitchtip" {
       capabilities = ["create", "read", "update", "list"]
     }
+    # .woodpecker/renew-tls.yml writes the renewed *.viktorbarzin.me
+    # certificate and key here (keys fullchain and privkey). The ExternalSecret
+    # tls-secret in the kyverno namespace reads it, and Kyverno clones that
+    # Secret into every namespace. No stack state holds the key (ADR-0046).
+    path "secret/data/tls" {
+      capabilities = ["create", "read", "update"]
+    }
+    path "secret/metadata/tls" {
+      capabilities = ["create", "read", "update", "list"]
+    }
     # stacks/redis writes the shared Redis's ACL user passwords here
     # (modules/redis/acl.tf, B40). Data and metadata, for the same reason
     # as the two paths above, and delete, so reverting that change can
@@ -889,6 +893,25 @@ resource "vault_policy" "ci" {
     path "secret/metadata/garage-apps/*" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
+    # writes ephemeral random values here with data_json_wo, so no state
+    # holds them. One module call owns one path below this prefix. Delete,
+    # so removing a call can destroy its secret instead of failing on 403.
+    path "secret/data/generated/*" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/generated/*" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
+    # stacks/plotting-book copies its telemetry write key and DSN here with
+    # data_json_wo (ADR-0046). plotting-book is a tenant namespace, so its
+    # ExternalSecret reads only secret/plotting-book and secret/plotting-book/*.
+    path "secret/data/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/authentik writes the passwords of Wrongmove's persona accounts
     # here (wrongmove-personas.tf). Same shape as redis/users above.
     path "secret/data/wrongmove-personas" {
@@ -914,6 +937,11 @@ resource "vault_policy" "ci" {
     }
     path "database/creds/*" {
       capabilities = ["read"]
+    }
+    # Rotate the state login on demand, after a suspected leak, instead of
+    # waiting for its Tuesday rotation (ADR-0046). Only this one role.
+    path "database/rotate-role/pg-terraform-state" {
+      capabilities = ["update"]
     }
     # The breakglass SSH key stays out of CI's reach, as it was while the
     # role carried terraform-state (which denies it).
@@ -986,16 +1014,8 @@ resource "vault_policy" "ci" {
     path "transit/decrypt/tofu-state" {
       capabilities = ["update"]
     }
-    # SOPS state encrypt/decrypt (per-stack Transit keys)
-    path "transit/encrypt/sops-state-*" {
-      capabilities = ["update"]
-    }
-    path "transit/decrypt/sops-state-*" {
-      capabilities = ["update"]
-    }
-    path "transit/keys/sops-state-*" {
-      capabilities = ["read"]
-    }
+    # The SOPS grants on sops-state-* went with SOPS (ADR-0046 Finish,
+    # 2026-12-07); the six Tier-0 sops-state-<stack> keys were deleted then.
   EOT
 }
 
@@ -1103,7 +1123,7 @@ resource "vault_policy" "ci_vault_admin" {
     path "transit/keys/sops-state-*" {
       capabilities = ["create", "read", "update", "delete"]
     }
-    # data.vault_kv_secret_v2.vault: OIDC client and DB root passwords this
+    # ephemeral.vault_kv_secret_v2.vault: OIDC client and DB root passwords this
     # stack configures Vault with.
     path "secret/data/vault" {
       capabilities = ["read"]
@@ -1477,7 +1497,8 @@ resource "vault_policy" "terraform_state" {
   # credential. Every agent that runs on this pod inherits it. Vault's own
   # admin/root secrets are under secret/data/vault — now explicitly DENIED
   # below (2026-06-04, Viktor's choice) so they stay out of the pod's reach.
-  # No write/delete on secret/ or database/.
+  # No write/delete on secret/ or database/, except secret/generated/*
+  # (2026-12-07, ADR-0046), where generated secrets live.
   policy = <<-EOT
     path "database/static-creds/*" {
       capabilities = ["read"]
@@ -1576,6 +1597,27 @@ resource "vault_policy" "terraform_state" {
     }
     path "transit/decrypt/tofu-state" {
       capabilities = ["update"]
+    }
+    # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
+    # writes ephemeral random values here with data_json_wo, so no state
+    # holds them. One module call owns one path below this prefix. This and
+    # plotting-book/telemetry below are the only KV writes the policy grants;
+    # delete, so removing a call can destroy its secret instead of failing on
+    # 403.
+    path "secret/data/generated/*" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/generated/*" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
+    # stacks/plotting-book copies its telemetry write key and DSN here with
+    # data_json_wo. plotting-book is a tenant namespace, so its ExternalSecret
+    # reads only secret/plotting-book and secret/plotting-book/*.
+    path "secret/data/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete", "list"]
     }
   EOT
 }
@@ -2214,21 +2256,23 @@ resource "vault_kubernetes_secret_backend_role" "local_admin" {
 # All resources below are auto-generated from the k8s_users map in Vault KV.
 # Adding a new user requires only a JSON entry in secret/platform → k8s_users.
 
-# No depends_on on helm_release.vault: with it, any pending change to the
-# release (an image bump in its values, say) defers this read to apply time,
-# every for_each over local.user_namespaces becomes unknown, and the plan
-# fails with "Invalid for_each argument" (pipeline #2284, busybox 1.37 ->
-# 1.38). The provider
-# already needs a running Vault to plan this stack, so the read can happen at
-# plan time. A from-scratch bootstrap applies helm_release.vault first and
-# seeds secret/platform by hand anyway.
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
+# Only the k8s_users field of secret/platform, so the state holds no other
+# key of the path (ADR-0046). It drives for_each, which an ephemeral read
+# cannot. No depends_on on helm_release.vault: with it, any pending change to
+# the release (an image bump in its values, say) defers this read to apply
+# time, every for_each over local.user_namespaces becomes unknown, and the
+# plan fails with "Invalid for_each argument" (pipeline #2284, busybox 1.37 ->
+# 1.38). The provider already needs a running Vault to plan this stack, so the
+# read can happen at plan time. A from-scratch bootstrap applies
+# helm_release.vault first and seeds secret/platform by hand anyway.
+module "k8s_users" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "k8s_users"
 }
 
 locals {
-  k8s_users = jsondecode(data.vault_kv_secret_v2.platform.data["k8s_users"])
+  k8s_users = jsondecode(module.k8s_users.value)
 
   # Workstation roster is the source of truth for Claude credential isolation.
   # Each user's renewal agent receives a periodic Vault token carrying exactly

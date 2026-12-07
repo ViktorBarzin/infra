@@ -76,12 +76,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.claude_sessions]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.claude_sessions.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Encrypted, and on the SAS pool where database engines live
 # (docs/agents/databases.md), not on sdc, which is shared with etcd.
 resource "kubernetes_persistent_volume_claim" "data" {

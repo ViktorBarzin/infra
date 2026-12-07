@@ -49,12 +49,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.netbox]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.netbox.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # The shared Redis ACL user netbox: only this namespace's own key of Vault
 # secret/redis/users (docs/runbooks/redis-acl.md).
 resource "kubernetes_manifest" "redis_external_secret" {

@@ -18,12 +18,6 @@ resource "kubernetes_namespace" "k8s_portal" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.k8s_portal.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_config_map" "k8s_portal_config" {
   metadata {
     name      = "k8s-portal-config"

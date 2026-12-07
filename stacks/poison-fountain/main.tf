@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "poison_fountain" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.poison_fountain.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 module "nfs_data_host" {
   source             = "../../modules/kubernetes/nfs_volume"
   name               = "poison-fountain-data-host"

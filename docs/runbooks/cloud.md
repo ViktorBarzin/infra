@@ -37,11 +37,13 @@ kubectl exec -it -n dbaas "$PRIMARY" -c postgres -- psql -U postgres -d cloud
 
 ## Seed the console's secrets
 
-`secret/cloud-console` holds `better_auth_secret`, `oidc_client_id` and
-`oidc_client_secret`. Not `secret/cloud`: that is the Project subtree. CI's
-Vault role cannot write `secret/*`, so an admin seeds it once, before the first
-apply (the plan reads `oidc_client_secret` for the Authentik provider). The
-values are generated in the command and go only to Vault. They reach `vault`
+`secret/cloud-console` holds `better_auth_secret` and `oidc_client_id`. Not
+`secret/cloud`: that is the Project subtree. CI's Vault role cannot write
+`secret/*`, so an admin seeds it once, before the first apply. The OIDC client
+secret is not seeded: Authentik generates it, and the tanstack_app module
+copies it to `secret/generated/cloud/oidc` (an older `oidc_client_secret` key
+in `secret/cloud-console` is no longer read). The values are generated in the
+command and go only to Vault. They reach `vault`
 on stdin, not as arguments: the devvm is shared, and any user can read a
 running process's arguments. `printf` is a shell builtin, so it starts no
 process that would show them:
@@ -49,8 +51,8 @@ process that would show them:
 ```sh
 vault login -method=oidc
 vault kv get secret/cloud-console >/dev/null 2>&1 && echo "already seeded" || \
-  printf '{"better_auth_secret":"%s","oidc_client_id":"cloud","oidc_client_secret":"%s"}' \
-    "$(openssl rand -base64 48)" "$(openssl rand -hex 32)" \
+  printf '{"better_auth_secret":"%s","oidc_client_id":"cloud"}' \
+    "$(openssl rand -base64 48)" \
   | vault kv put secret/cloud-console -
 ```
 
@@ -70,10 +72,11 @@ answer 404 until each owner runs `cloud webhook <project> <app>` again, and
 polling deploys meanwhile. One App's secret is rotated with `cloud webhook
 <project> <app> --rotate`.
 
-To rotate the client secret,
-`printf '{"oidc_client_secret":"%s"}' "$(openssl rand -hex 32)" | vault kv patch secret/cloud-console -`,
-then apply `cloud` (the Authentik provider takes the new secret) and wait for
-ESO's hourly refresh of `cloud-auth`, or force it with
+To rotate the client secret, regenerate it on the `cloud` provider in
+Authentik, bump `data_json_wo_version` of `vault_kv_secret_v2.oidc` in
+`modules/kubernetes/tanstack_app/authentik.tf` (it writes
+`secret/generated/cloud/oidc`), apply `cloud`, and wait for ESO's hourly
+refresh of `cloud-auth`, or force it with
 `kubectl -n cloud annotate externalsecret cloud-auth force-sync=$(date +%s) --overwrite`.
 Reloader restarts the console. Rotating `better_auth_secret` signs everyone
 out.
@@ -724,15 +727,15 @@ POSTs signed webhooks; the reconciler sends both. The full steps and live
 checks are in cloud `docs/build/b04-infra.md`. In order:
 
 1. Add `cloud@viktorbarzin.me` and `persona@viktorbarzin.me` to Vault
-   `secret/platform` `mailserver_accounts`, then
-   `scripts/tg apply mailserver -- -replace=module.mailserver.kubernetes_config_map.mailserver_config`.
-   A plain apply ignores new accounts (`ignore_changes` on the ConfigMap).
+   `secret/platform` `mailserver_accounts`, then raise
+   `local.mailserver_accounts_version` in
+   `stacks/mailserver/modules/mailserver/main.tf` by one and apply
+   `stacks/mailserver`. A plain apply does not pick up new accounts: ESO
+   renders `postfix-accounts.cf` only when its ExternalSecret changes.
    Each address also needs a self-alias in
    `stacks/mailserver/modules/mailserver/extra/aliases.txt`, or the
-   `@viktorbarzin.me` catch-all delivers its mail to `spam@`. Reloader does
-   not watch that ConfigMap, and the files are `subPath` mounts, so
-   `kubectl -n mailserver rollout restart deploy/mailserver` afterwards
-   (about a minute without mail; senders retry).
+   `@viktorbarzin.me` catch-all delivers its mail to `spam@`. Reloader
+   restarts the mailserver (about a minute without mail; senders retry).
 2. `vault kv patch secret/cloud/system smtp_password=<cloud@'s password>`.
 3. Apply `stacks/authentik`, which carries `smtp_password`
    (`cloud_system_carried_keys`); an apply from a branch without that key
@@ -744,7 +747,7 @@ checks are in cloud `docs/build/b04-infra.md`. In order:
 Without the password the reconciler logs "email is not set up" at start,
 and email deliveries stay pending and fail after 24 hours; webhooks still
 go out. To rotate: change the account's password in `mailserver_accounts`
-(step 1 with `-replace`), then steps 2 to 4; Reloader restarts the
+(step 1 with the version bump), then steps 2 to 4; Reloader restarts the
 reconciler.
 
 Debug a delivery: `kubectl -n cloud logs deploy/cloud-reconciler | grep

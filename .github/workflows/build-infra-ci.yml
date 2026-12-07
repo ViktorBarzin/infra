@@ -1,6 +1,6 @@
 name: Build infra-ci
 
-# ADR-0002: the infra CI toolbox image (terraform/terragrunt/sops/kubectl/vault)
+# ADR-0002: the infra CI toolbox image (tofu/terragrunt/kubectl/vault)
 # built off-infra on GHA → ghcr (public). BOOTSTRAP-CRITICAL: .woodpecker/default.yml's
 # apply step runs in this image. The Woodpecker build-ci-image.yml is kept until a
 # ghcr-based apply is proven, then removed.

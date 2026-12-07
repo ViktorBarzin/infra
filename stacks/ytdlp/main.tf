@@ -52,12 +52,6 @@ resource "kubernetes_namespace" "ytdlp" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.ytdlp.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Both volumes below moved nfs-truenas -> nfs-pve as part of the class rename
 # (bead code-yizt, Class A). Worth knowing before touching them again:
 #
@@ -140,7 +134,7 @@ resource "kubernetes_deployment" "ytdlp" {
       }
       spec {
         container {
-          image = "ghcr.io/alexta69/metube:2026.11.24@sha256:c423654da5b9d29b02a8092713607b906d63d17fd7e0a2f52228218a0d3e2a7b"
+          image = "ghcr.io/alexta69/metube:2026.12.07@sha256:756070f04cc193c310c540fc7e72e9e3e822bbdc844772f0c3134b300f365740"
           name  = "metube"
           env {
             name  = "PUID"

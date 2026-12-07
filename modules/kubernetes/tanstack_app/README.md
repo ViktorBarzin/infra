@@ -42,7 +42,7 @@ flowchart LR
 | `authentik.tf` | OAuth2 provider and application, `module.signup` (`modules/authentik/app_signup`), admins and optional agents groups, policy bindings, the membership-reader service account and its token |
 
 `tests/tanstack_app.tftest.hcl` checks the rendering offline with every
-provider mocked (`terraform init -backend=false && terraform test` in this
+provider mocked (`tofu init -backend=false && tofu test` in this
 directory): the default env order tasks relies on, the env for non-default
 ports and open sign-up, pull secrets, volumes, the service account, and the
 admin precondition, and the rollout shape (Recreate by default; two pods
@@ -211,9 +211,12 @@ pulls ghcr anonymously. For a private app, add its namespace to
 ## Prerequisites per app
 
 - Vault KV `secret/<name>` with `better_auth_secret`, `oidc_client_id`
-  (= `<name>`), `oidc_client_secret`, and any `app_secret_env` properties.
-  CI's Vault role can read but not write `secret/*`, so these are seeded by
-  hand.
+  (= `<name>`), and any `app_secret_env` properties. CI's Vault role can read
+  but not write `secret/*`, so these are seeded by hand. The OIDC client
+  secret is not seeded: Authentik generates it, and the module copies it to
+  `secret/generated/<name>/oidc` (rotate it in Authentik, then bump
+  `data_json_wo_version` in `authentik.tf`). An `oidc_client_secret` left in
+  `secret/<name>` by an older app is no longer read.
 - An `app_databases` entry in `stacks/dbaas/modules/dbaas/app_databases.tf`.
 - A `pg_app_roles` entry in `stacks/vault/app_db_roles.tf`.
 - Nothing for error reports: the module makes the GlitchTip projects and

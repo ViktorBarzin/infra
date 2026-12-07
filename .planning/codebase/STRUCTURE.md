@@ -46,7 +46,7 @@
   - `create-template-vm/`: Cloud-init Ubuntu template VM provisioning (K8s + non-K8s)
   - `create-vm/`: VM instance creation from templates with cloud-init injection
   - `docker-registry/`: Docker registry pull-through cache setup
-  - `kubernetes/`: K8s-specific utilities (ingress_factory, setup_tls_secret)
+  - `kubernetes/`: K8s-specific utilities (ingress_factory, nfs_volume)
 
 **`stacks/`:**
 - Purpose: Terragrunt stacks with isolated state and per-service configuration
@@ -79,7 +79,7 @@
 - Purpose: Operational and maintenance automation
 - Key scripts:
   - `cluster_healthcheck.sh`: 24-point cluster health status
-  - `renew2.sh`: TLS certificate renewal via certbot + Cloudflare
+  - `renew-tls.sh`: TLS certificate renewal via certbot + Cloudflare (run by `.woodpecker/renew-tls.yml`)
   - `setup_certs.sh`: Initial certificate setup
   - `pve_*`: Proxmox management scripts
   - `ha_*`: Home Assistant integration scripts
@@ -117,7 +117,7 @@
 **Kubernetes & Cluster Config:**
 - `config`: Kubeconfig file for cluster access
 - Namespace pattern: One namespace per service stack
-- TLS secret: `tls-secret` injected into all namespaces via `setup_tls_secret` module
+- TLS secret: `tls-secret` cloned into all namespaces by Kyverno from `kyverno/tls-secret` (ExternalSecret from Vault `secret/tls`)
 
 ## Naming Conventions
 
@@ -164,7 +164,6 @@
    - Variable declarations for required inputs from `terraform.tfvars`
    - `locals { tiers = { ... } }` (copy from existing stack)
    - `kubernetes_namespace` resource with tier label
-   - `module "tls_secret"` call to `../../modules/kubernetes/setup_tls_secret`
    - Service-specific resources (Helm releases, Deployments, etc.)
 4. Add Cloudflare DNS records in `terraform.tfvars` if needed
 5. Create optional `secrets/` symlink: `ln -s ../../secrets secrets`
@@ -243,7 +242,7 @@
 - Namespace per service: `kubernetes_namespace.<service>` with tier label
 - Helm releases: `helm_release.<chart_name>` with `templatefile` for values
 - Inline NFS volumes: `volume { name = "data"; nfs { server = "10.0.10.15"; path = "/mnt/main/<service>" } }`
-- TLS injection: Every stack calls `module "tls_secret"` to populate namespace secret
+- TLS injection: Kyverno clones `tls-secret` into every namespace; a stack only passes `tls_secret_name` to `ingress_factory`
 
 **Module Call Pattern:**
 - Standard: `module "<name>" { source = "./modules/<module>" ... }`

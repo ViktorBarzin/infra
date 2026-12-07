@@ -15,25 +15,27 @@
 # namespace-owner cannot read other users' tokens. Forward-auth overwrites
 # X-authentik-* (anti-spoofing), so a client can't forge another user's identity.
 
-# secret/platform holds k8s_users. The root's cloudflare_provider.tf reads the
-# same path ephemerally, and an ephemeral value cannot feed a resource or a
-# for_each, so this stack keeps its own data source.
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
+# The user map (email -> user key, role, namespaces), as the rbac stack
+# publishes it from k8s_users for the self-service portal. Reading it here
+# keeps secret/platform out of this stack's state (ADR-0046).
+data "kubernetes_config_map_v1" "user_roles" {
+  metadata {
+    name      = "k8s-user-roles"
+    namespace = "k8s-portal"
+  }
 }
 
 locals {
-  k8s_users_injector = jsondecode(data.vault_kv_secret_v2.platform.data["k8s_users"])
+  k8s_users_injector = jsondecode(data.kubernetes_config_map_v1.user_roles.data["users.json"])
 
   # namespace-owner email -> their per-namespace dashboard SA token Secret
   # (created by stacks/rbac/modules/rbac/dashboard-sa.tf). One namespace per
   # owner today; uses the first namespace if several.
   dashboard_owners = {
-    for name, u in local.k8s_users_injector :
-    u.email => {
+    for email, u in local.k8s_users_injector :
+    email => {
       namespace = u.namespaces[0]
-      secret    = "dashboard-${name}-token"
+      secret    = "dashboard-${u.user}-token"
     }
     if u.role == "namespace-owner" && length(try(u.namespaces, [])) > 0
   }
@@ -59,7 +61,7 @@ resource "kubernetes_secret" "dashboard_admin_token" {
 
 # Read each namespace-owner's SA token (created by the rbac stack).
 data "kubernetes_secret" "owner_token" {
-  for_each = nonsensitive(local.dashboard_owners)
+  for_each = local.dashboard_owners
   metadata {
     name      = each.value.secret
     namespace = each.value.namespace

@@ -5,12 +5,6 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.ebook2audiobook.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_namespace" "ebook2audiobook" {
   metadata {
     name = "ebook2audiobook"

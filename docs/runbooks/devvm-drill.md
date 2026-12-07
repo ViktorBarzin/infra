@@ -185,7 +185,7 @@ granted).
   `qemu-guest-agent`, usually no network: the address is taken, or the gateway
   or DNS is wrong. Open the console with `qm terminal <vmid>` on the host.
 - **`failed: no handoff`.** The handoff never wrote the file. Check the apply
-  log for `[devvm-drill-handoff]`. A re-run: `terraform apply -replace` on the
+  log for `[devvm-drill-handoff]`. A re-run: `homelab tf apply devvm -replace=<addr>` on the
   drill's `terraform_data.handoff`, or remove and re-add the drill.
 - **`failed: unwrap`.** The wrapped token was used already or expired (1 h). If
   nobody retried, someone else unwrapped it: rotate nothing yet, look at the
@@ -286,8 +286,8 @@ each private key against its `.pub`, installs them in `/etc/ssh`, writes
 which gives the next boot a new instance-id, does not regenerate them) and
 restarts sshd. The keys are fetched by the guest rather than put on the
 cloud-init drive because a Terraform-supplied key would sit in this stack's
-Tier 1 state, which is not encrypted and which every holder of the
-`pg-terraform-state` creds can read, and in the drive's ISO on the host.
+Tier 1 state as a value, which ADR-0046 keeps out of state, and in the
+drive's ISO on the host.
 
 For the first few minutes after boot, until the handoff arrives, sshd
 answers with the keys cloud-init made. A client that has the live key pinned

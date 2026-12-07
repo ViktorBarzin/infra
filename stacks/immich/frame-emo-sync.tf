@@ -12,13 +12,10 @@
 # Script + albums seeded 2026-07-11/12; see memory + docs. Self-contained: uses
 # Emo's own Immich key (frame_api_key_emo) and the in-cluster immich-server.
 
-resource "kubernetes_secret" "frame_sync_emo" {
-  metadata {
-    name      = "frame-sync-emo"
-    namespace = kubernetes_namespace.immich.metadata[0].name
-  }
-  data = {
-    immich_api_key = data.vault_kv_secret_v2.secrets.data["frame_api_key_emo"]
+removed {
+  from = kubernetes_secret.frame_sync_emo
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -66,7 +63,7 @@ resource "kubernetes_cron_job_v1" "frame-sync-emo" {
                 name = "IMMICH_API_KEY"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.frame_sync_emo.metadata[0].name
+                    name = kubernetes_manifest.frame_key_external_secret["frame-sync-emo"].manifest.metadata.name
                     key  = "immich_api_key"
                   }
                 }

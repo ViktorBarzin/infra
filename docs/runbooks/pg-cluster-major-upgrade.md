@@ -1,23 +1,26 @@
 # pg-cluster major upgrade (blue-green) and rollback
 
-Last updated: 2026-10-19 (PG16 copy hibernated after a restore test of the nightly PG18 dump)
+Last updated: 2026-12-07 (PG16 copy deleted; the PG18 per-database dumps are the only fallback)
 
 The shared CNPG cluster in `dbaas` moved from PostgreSQL 16 to 18 by building a
 second cluster next to the first and switching consumers over, rather than
-upgrading in place. The PG16 cluster stays as a read-only copy so a rollback is
-a variable change, not a restore. Since 2026-10-19 that copy is hibernated: no
-pod runs, and its PVC is kept.
+upgrading in place. The PG16 cluster stayed as a read-only copy so a rollback
+was a variable change, not a restore. It was hibernated on 2026-10-19 and
+deleted on 2026-12-07 (Viktor's decision): its volume was the last plaintext
+copy of every database as of October, including the old Terraform state. A
+rollback to PG16 is no longer possible; recover from the nightly per-database
+dumps (`docs/runbooks/restore-postgresql.md`).
 
 ## Layout after the 2026-10-15 cutover
 
 | Piece | Value |
 |---|---|
 | Active cluster | `pg-cluster-v18`: PG 18.6, PostGIS 3.6.4, pgvector 0.8.7, image `ghcr.io/viktorbarzin/cnpg-postgis-pgvector:18-pgvector0.8.7-20261117` (pinned by digest; the 2026-11-17 rebuild with `vector` trusted; before it, `18-pgvector0.8.7-20261019`) |
-| Rollback copy | `pg-cluster`: PG 16.9, one instance, `default_transaction_read_only=on`, data as of the cutover. Hibernated since 2026-10-19 (`cnpg.io/hibernation: "on"`), PVC `pg-cluster-1` (35Gi) kept |
+| Rollback copy | none since 2026-12-07. `pg-cluster` (PG 16.9, read-only, hibernated from 2026-10-19) was deleted with its Services, Secrets, PVC `pg-cluster-1`, PV `pvc-721453d8-...` and LV `pve/vm-9999-pvc-721453d8-...` (35 GiB) |
 | The switch | `var.pg_active_cluster` in `stacks/dbaas/modules/dbaas/main.tf` |
 | What follows the switch | the `postgresql` and `postgresql-lb` (10.0.20.200) Services, the `pg_*_db` provisioners, the backup CronJobs (host `postgresql.dbaas`) |
-| `pg-cluster-rw` | CoreDNS (`stacks/technitium/modules/technitium/main.tf`, Corefile `.:53` block) answers `pg-cluster-rw.dbaas.svc.cluster.local` with the `postgresql` Service, so the roughly 40 consumers that have `pg-cluster-rw` in their DSNs follow the switch too |
-| Superuser password | both clusters use the same one; `pg-cluster-v18` reads it from the `pg-superuser` secret, a copy of `pg-cluster-superuser` without owner references |
+| `pg-cluster-rw` | CoreDNS (`stacks/technitium/modules/technitium/main.tf`, Corefile `.:53` block) answers `pg-cluster-rw.dbaas.svc.cluster.local` with the `postgresql` Service, so the roughly 40 consumers that have `pg-cluster-rw` in their DSNs follow the switch too. No `pg-cluster-rw` Service exists since 2026-12-07; the name lives only in this rewrite, so the rewrite must stay |
+| Superuser password | `pg-cluster-v18` reads it from the `pg-superuser` secret, first copied from `pg-cluster-superuser` without owner references. `pg-cluster-superuser` was deleted with the PG16 cluster on 2026-12-07; every reader uses `pg-superuser` |
 | Image source | `claude-memory-mcp` repo, `deploy/infra/Dockerfile.pgvector`, built by its `pgvector-image.yml` GitHub Actions workflow (manual dispatch) |
 
 ```mermaid
@@ -27,45 +30,20 @@ flowchart LR
   tf[Terraform state backend 10.0.20.200] --> lb[Service postgresql-lb]
   svc -->|selector cnpg.io/cluster = var.pg_active_cluster| v18[(pg-cluster-v18 PG18)]
   lb --> v18
-  old[(pg-cluster PG16, read-only, hibernated)]
 ```
 
-The `pg-cluster-ro` and `pg-cluster-r` Services still belong to the PG16
-cluster; no consumer used them at the cutover. Use `pg-cluster-v18-ro` for
-replica reads.
+The `pg-cluster-ro` and `pg-cluster-r` Services went with the PG16 cluster; no
+consumer used them. Use `pg-cluster-v18-ro` for replica reads.
 
-## Rollback to PG16
+## Rollback to PG16 (no longer possible)
 
-Writes made on PG18 after the cutover are not on the PG16 copy. Before rolling
-back, dump anything written since then if it matters (`pg_dump` from
-`pg-cluster-v18-1`).
-
-0. Wake the PG16 copy: in `null_resource.pg_cluster` set the
-   `cnpg.io/hibernation` annotation and the `hibernation` trigger to `"off"`,
-   commit, push, apply `stacks/dbaas` from the main checkout, and wait for
-   `kubectl -n dbaas get cluster pg-cluster` to report `Cluster in healthy
-   state` with 1/1 ready. CNPG starts `pg-cluster-1` on the kept PVC, still
-   read-only. Then continue with step 1.
-1. In `stacks/dbaas/modules/dbaas/main.tf`:
-   - `var.pg_active_cluster` default back to `"pg-cluster"`;
-   - in `null_resource.pg_cluster`, set `default_transaction_read_only` to `"off"`
-     (or remove it), set `instances` back to 3, and bump the `instances` and
-     `pg_params` triggers so the manifest is re-applied;
-   - the two backup CronJobs can stay on the `postgres:18.6-trixie` image
-     (`pg_dump` 18 reads a PG16 server).
-2. Make PG18 read-only so nothing writes to both: add
-   `default_transaction_read_only: "on"` to `null_resource.pg_cluster_v18` and
-   bump its `pg_params` trigger.
-3. Apply `stacks/dbaas` from the main checkout (`../../scripts/tg apply`). It is
-   a tier-0 stack, so the apply does not need the Postgres state backend.
-4. Terminate client sessions on PG18 so apps reconnect through the Services:
-   `kubectl -n dbaas exec pg-cluster-v18-1 -c postgres -- psql -U postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where backend_type='client backend' and pid<>pg_backend_pid()"`.
-5. Check: `kubectl -n dbaas get endpoints postgresql` lists the PG16 primary's
-   IP, `show default_transaction_read_only` is `off` on `pg-cluster-1`, and the
-   apps in "Proving it" below answer.
-
-The CoreDNS rewrite stays in place in both directions; it always follows
-`postgresql.dbaas`.
+The rollback steps applied while the PG16 copy existed: wake it, point
+`var.pg_active_cluster` back at `pg-cluster`, lift its read-only setting and
+make PG18 read-only. The copy was deleted on 2026-12-07, so there is nothing to
+roll back to. A failed PG18 is recovered from the per-database dumps in
+`/srv/nfs/postgresql-backup/per-db/` (`docs/runbooks/restore-postgresql.md`).
+For the next major, keep the old cluster in the same way until the new one has
+run long enough, and write its rollback steps here.
 
 ## How the copy was made
 
@@ -169,12 +147,33 @@ PostGIS and pgvector load.
 3. Move the backup CronJob image and `PG_IMAGE` in `stacks/dbaas/verify.sh` to
    the new major in the same change; `pg_dump` refuses a newer server.
 
+## Deleting the PG16 copy (2026-12-07)
+
+Viktor approved the deletion after seven weeks on PG18. The checks first:
+nothing in the cluster referenced the old Services (no endpoints since
+2026-10-19), its Secrets or its ClusterIPs; `pg-cluster-rw` resolved to the
+`postgresql` Service through the CoreDNS rewrite; and the 2026-12-07 06:08 UTC
+run of `postgresql-backup` had dumped all 57 databases of `pg-cluster-v18`.
+
+`null_resource.pg_cluster` only ran `kubectl apply`, so removing it from the
+configuration would have left the Cluster running. A `removed` block with
+`lifecycle { destroy = true }` and a destroy-time `local-exec` ran
+`kubectl delete clusters.postgresql.cnpg.io pg-cluster`; a destroy-time
+provisioner may reference only `self`, so it found the kubeconfig as
+`${path.root}/../../config`. CNPG then deleted the three Services, five
+Secrets, the PodDisruptionBudget, the ServiceAccount, Role and RoleBinding,
+and PVC `pg-cluster-1` through owner references. The PV
+`pvc-721453d8-2602-41ac-a519-3241002161f9` stayed `Released` (reclaim policy
+`Retain`); it was deleted with `kubectl delete pv`, and its LV with
+`lvremove pve/vm-9999-pvc-721453d8-2602-41ac-a519-3241002161f9` on the Proxmox
+host after checking that no VM config listed it. The thin pool went from
+72.27% to 72.00%. The removed block was dropped once the apply had run. The two
+replica PVs released at the 2026-10-15 scale-down (`pvc-fea47629`,
+`pvc-ba045c5d`) had no PV object and no LV left by then; the 2026-11-10 orphan
+volume cleanup had already removed them.
+
 ## Open items
 
-- The PG16 cluster is hibernated since 2026-10-19; it and its PVC
-  (`pg-cluster-1`, 35Gi) are kept until Viktor decides to delete them. The two
-  replica PVs released by the scale-down (`pvc-fea47629`, `pvc-ba045c5d`) keep
-  their Proxmox volumes because the storage class reclaims with `Retain`.
 - Immich runs its own Postgres (`immich-postgresql`, PG15 with VectorChord) and
   was not part of this upgrade. The `immich` database in pg-cluster had no
   connections at the cutover and was copied as-is.

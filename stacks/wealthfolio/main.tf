@@ -98,12 +98,6 @@ resource "kubernetes_manifest" "wealthfolio_sync_db_external_secret" {
   depends_on = [kubernetes_namespace.wealthfolio]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.wealthfolio.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "random_string" "random" {
   length = 32
   lower  = true

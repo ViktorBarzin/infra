@@ -50,12 +50,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.speedtest]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.speedtest.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "random_id" "secret_key" {
   byte_length = 32 # 32 bytes × 2 hex chars = 64 hex characters
 }

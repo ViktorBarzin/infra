@@ -18,12 +18,6 @@ resource "kubernetes_namespace" "networking-toolbox" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.networking-toolbox.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "networking-toolbox" {
   metadata {
     name      = "networking-toolbox"

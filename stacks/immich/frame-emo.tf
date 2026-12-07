@@ -4,21 +4,35 @@
 # Portal Mini (Sofia) via the portal-immich-frame app.
 # API key: Vault secret/immich -> frame_api_key_emo (minted on Emo's account).
 
-resource "kubernetes_config_map" "frame_config_emo" {
-  metadata {
-    name      = "config-emo"
-    namespace = "immich"
-
-    labels = {
-      app = "frame-config-emo"
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
+# Settings.yml holds two API keys, so ESO renders it from Vault into a Secret
+# instead of a ConfigMap, and the keys stay out of the stack state.
+resource "kubernetes_manifest" "frame_config_emo_secret" {
+  field_manager {
+    force_conflicts = true
   }
-
-  data = {
-    "Settings.yml" = <<-EOF
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "config-emo"
+      namespace = "immich"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "config-emo"
+        template = {
+          engineVersion = "v2"
+          type          = "Opaque"
+          metadata = {
+            annotations = { "reloader.stakater.com/match" = "true" }
+          }
+          data = {
+            "Settings.yml" = <<-EOF
     General:
         Layout: single
         Interval: 45
@@ -27,20 +41,27 @@ resource "kubernetes_config_map" "frame_config_emo" {
         ShowProgressBar: false
         ClockFormat: "HH:mm"
         PhotoDateFormat: "dd/MM/yyyy"
-        WeatherApiKey: ${data.vault_kv_secret_v2.secrets.data["frame_weather_api_key"]}
+        WeatherApiKey: {{ .frame_weather_api_key }}
         UnitSystem: metric
         WeatherLatLong: "42.6977,23.3219"
         Language: en
     Accounts:
         - ImmichServerUrl: https://immich.viktorbarzin.me
-          ApiKey: ${data.vault_kv_secret_v2.secrets.data["frame_api_key_emo"]}
+          ApiKey: {{ .frame_api_key }}
           ImagesFromDays: 365
           ExcludedAlbums:
             - b703c7e1-943f-44c4-9ebb-ae3ee41473dd
     EOF
+          }
+        }
+      }
+      data = [
+        { secretKey = "frame_weather_api_key", remoteRef = { key = "immich", property = "frame_weather_api_key" } },
+        { secretKey = "frame_api_key", remoteRef = { key = "immich", property = "frame_api_key_emo" } },
+      ]
+    }
   }
 }
-
 
 resource "kubernetes_deployment" "immich-frame-emo" {
   metadata {
@@ -100,11 +121,11 @@ resource "kubernetes_deployment" "immich-frame-emo" {
           }
           # From v1.0.38 ImmichFrame keeps its settings in a SQLite DB
           # (immichframe.db) in /app/Config and imports Settings.yml into it
-          # only when the DB is empty. A read-only ConfigMap mount there
+          # only when the DB is empty. A read-only mount there
           # crash-looped v1.0.39.0 ("Cannot open the settings database in
           # '/app/Config'"). The directory is now a writable emptyDir with
           # Settings.yml mounted into it. Every new pod starts with an empty DB
-          # and re-imports the file, so the ConfigMap stays the source of
+          # and re-imports the file, so the Secret stays the source of
           # truth (reloader restarts the pod when it changes) and nothing set
           # in the /admin UI survives a restart. Having imported a config, the
           # admin UI stays disabled because IMMICHFRAME_ADMIN_PASSWORD is unset.
@@ -125,8 +146,8 @@ resource "kubernetes_deployment" "immich-frame-emo" {
         }
         volume {
           name = "config"
-          config_map {
-            name = "config-emo"
+          secret {
+            secret_name = kubernetes_manifest.frame_config_emo_secret.manifest.metadata.name
           }
         }
       }
@@ -141,7 +162,6 @@ resource "kubernetes_deployment" "immich-frame-emo" {
     ]
   }
 }
-
 
 resource "kubernetes_service" "immich-frame-emo" {
   metadata {

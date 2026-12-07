@@ -28,7 +28,7 @@ Actual Budget has two independent syncs. Conflating them costs a lot of time.
 | Servers | `actualbudget-{viktor,anca}` — `actualbudget/actual-server` |
 | API | `actualbudget-http-api-{viktor,anca}` — `jhonderson/actual-http-api`, svc `budget-http-api-<user>:80` → port 5007 |
 | Metrics | Pushgateway job `bank-sync-<user>` |
-| Credentials | `SYNC_ID` and `API_KEY` are literals in the CronJob spec; the GoCardless API credential arrives at runtime as the `CREDENTIALS` env var from the ESO-managed `actualbudget-secrets`, so it is not readable from the spec |
+| Credentials | `API_KEY` is a literal in the CronJob spec. `SYNC_ID` comes from the ESO-rendered Secret `budget-<user>-credentials`, and the GoCardless API credential arrives as the `CREDENTIALS` env var from the ESO-managed `actualbudget-secrets`, so neither is readable from the spec |
 
 Both images are pinned in Terraform (`actual_server_tag`, `actual_http_api_tag`
 locals) and Renovate bumps them through the CI rails; Keel managed them
@@ -145,9 +145,8 @@ server's `account.sqlite`), so the header buys nothing here and the CronJob no
 longer sends it. wealth's Actual Budget connector calls this API without it
 too. Restore the header if E2E encryption is ever enabled.
 
-Note that `var.budget_encryption_password` is really the server login password —
-it is passed as `ACTUAL_SERVER_PASSWORD` on the http-api Deployment. The variable
-name predates the distinction.
+The server login password reaches the http-api Deployment as
+`ACTUAL_SERVER_PASSWORD`, from the Secret `budget-<user>-credentials`.
 
 ## Failure mode: a run that never finishes
 
@@ -276,13 +275,14 @@ credential in the UI means updating Vault too, and forgetting shows up as
 
 Each instance has one server password, stored as a bcrypt hash in
 `/data/server-files/account.sqlite` on its PVC. Vault keeps the plain value in
-`secret/actualbudget#credentials` (`.<user>.password`), and Terraform passes it
-to the http-api as `ACTUAL_SERVER_PASSWORD`. A copy of Viktor's is in
+`secret/actualbudget#credentials` (`.<user>.password`). The ExternalSecret
+`budget-<user>-credentials` picks it out, with `.<user>.sync_id`, and the http-api
+reads it as `ACTUAL_SERVER_PASSWORD` (ADR-0046: no value passes through Terraform). A copy of Viktor's is in
 `secret/payslip-ingest#actualbudget_encryption_password`.
 
 1. Write the new value into Vault with `vault kv patch -cas=<version>`. Keep the GoCardless keys and `sync_id` as they are.
 2. Change it on the server through its own API, from a port-forward to `svc/budget-<user>`: `POST /account/login` with `{"loginMethod":"password","password":"<old>"}` returns a token; then `POST /account/change-password` with header `X-ACTUAL-TOKEN: <token>` and body `{"password":"<new>","currentPassword":"<old>"}`. The server then ends every password session, so each browser and phone signs in again.
-3. Force-sync `externalsecret/actualbudget-secrets`, then `homelab tf apply actualbudget`. Expect two in-place changes: the `ACTUAL_SERVER_PASSWORD` env of each http-api Deployment.
+3. Force-sync `externalsecret/budget-<user>-credentials` (`kubectl -n actualbudget annotate externalsecret budget-<user>-credentials force-sync=$(date +%s) --overwrite`), then restart the http-api: `kubectl -n actualbudget rollout restart deploy/actualbudget-http-api-<user>`. No Terraform apply is needed.
 4. Check: login with the new password returns `ok`, with the old one `400`, and `GET /v1/budgets/<syncId>/accounts` on the http-api returns 200.
 
 A disabled instance (`enabled = false`, today `emo`) has no server Pod. Run a

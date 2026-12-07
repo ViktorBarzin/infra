@@ -28,14 +28,6 @@ locals {
     "vpn-portal"      = "vpn.viktorbarzin.me"
     "wrongmove"       = "wrongmove.viktorbarzin.me"
   }
-
-  write_keys = jsondecode(data.vault_kv_secret_v2.secrets.data["write_keys"])
-
-  write_keys_csv = join("\n", concat(
-    ["write_key,app,hostname,site_id"],
-    [for app, host in local.analytics_apps :
-    "${local.write_keys[app]},${app},${host},${data.vault_kv_secret_v2.secrets.data["site_id_apps"]}"],
-  ))
 }
 
 resource "kubernetes_config_map" "event_pipeline" {
@@ -45,16 +37,6 @@ resource "kubernetes_config_map" "event_pipeline" {
   }
   data = {
     "vector.yaml" = file("${path.module}/files/vector.yaml")
-  }
-}
-
-resource "kubernetes_secret" "event_pipeline_keys" {
-  metadata {
-    name      = "event-pipeline-keys"
-    namespace = kubernetes_namespace.rybbit.metadata[0].name
-  }
-  data = {
-    "keys.csv" = "${local.write_keys_csv}\n"
   }
 }
 
@@ -153,7 +135,7 @@ resource "kubernetes_deployment" "event_pipeline" {
         volume {
           name = "keys"
           secret {
-            secret_name = kubernetes_secret.event_pipeline_keys.metadata[0].name
+            secret_name = "event-pipeline-keys"
           }
         }
         volume {
@@ -207,5 +189,55 @@ resource "kubernetes_service" "event_pipeline" {
       port        = 80
       target_port = 8080
     }
+  }
+}
+
+# keys.csv, the write key table Vector checks each event against. An
+# ExternalSecret renders it from Vault secret/rybbit (write_keys, JSON app ->
+# key, and site_id_apps), so no state holds the keys (ADR-0046). Add an app's
+# write key to Vault before its entry above: a missing key renders as
+# "<no value>", and Vector then rejects that app's events.
+resource "kubernetes_manifest" "event_pipeline_keys" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "event-pipeline-keys"
+      namespace = kubernetes_namespace.rybbit.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "event-pipeline-keys"
+        template = {
+          type = "Opaque"
+          data = {
+            "keys.csv" = join("", concat(
+              ["{{ $keys := fromJson .write_keys }}write_key,app,hostname,site_id\n"],
+              [for app, host in local.analytics_apps :
+              "{{ index $keys \"${app}\" }},${app},${host},{{ .site_id_apps }}\n"],
+            ))
+          }
+        }
+      }
+      data = [
+        { secretKey = "write_keys", remoteRef = { key = "rybbit", property = "write_keys" } },
+        { secretKey = "site_id_apps", remoteRef = { key = "rybbit", property = "site_id_apps" } },
+      ]
+    }
+  }
+}
+
+removed {
+  from = kubernetes_secret.event_pipeline_keys
+  lifecycle {
+    destroy = false
   }
 }

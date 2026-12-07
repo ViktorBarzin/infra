@@ -9,11 +9,6 @@
 #   <App> Agents        optional, for non-human clients (var.agents_group).
 #   Home Server Admins  as for every other app here (bind_home_server_admins).
 
-data "vault_kv_secret_v2" "app" {
-  mount = "secret"
-  name  = local.vault_kv_name
-}
-
 data "authentik_flow" "default_authorization_implicit_consent" {
   slug = "default-provider-authorization-implicit-consent"
 }
@@ -47,10 +42,14 @@ data "authentik_group" "home_server_admins" {
 }
 
 resource "authentik_provider_oauth2" "this" {
-  name          = var.name
-  client_id     = var.name # mirrored in secret/<vault_kv_name> oidc_client_id for the ExternalSecret
-  client_type   = "confidential"
-  client_secret = data.vault_kv_secret_v2.app.data["oidc_client_secret"]
+  name        = var.name
+  client_id   = var.name # mirrored in secret/<vault_kv_name> oidc_client_id for the ExternalSecret
+  client_type = "confidential"
+  # client_secret is not set here: Authentik generates it when it creates the
+  # provider, and vault_kv_secret_v2.oidc below copies it to Vault for the
+  # app's ExternalSecret. Reading it from secret/<vault_kv_name> would save
+  # that whole Vault path in state (ADR-0046). The provider returns the value,
+  # so the state still holds it, encrypted: a Residual secret.
 
   authorization_flow = data.authentik_flow.default_authorization_implicit_consent.id
   invalidation_flow  = var.invalidation_flow
@@ -86,6 +85,22 @@ resource "authentik_provider_oauth2" "this" {
   # Authentik 2026.x creates a provider with an empty list, which refuses every
   # authorize request.
   grant_types = var.grant_types
+
+  lifecycle {
+    # Keeps the live secret on every update. Apps made before 2026-12-07 had
+    # it set from Vault; Authentik keeps that value.
+    ignore_changes = [client_secret]
+  }
+}
+
+# The client secret, for the auth ExternalSecret (secrets.tf). Written once;
+# after a rotation in Authentik, bump data_json_wo_version.
+resource "vault_kv_secret_v2" "oidc" {
+  mount                = "secret"
+  name                 = "generated/${var.name}/oidc"
+  data_json_wo         = jsonencode({ client_secret = authentik_provider_oauth2.this.client_secret })
+  data_json_wo_version = 1
+  disable_read         = true
 }
 
 resource "authentik_application" "this" {

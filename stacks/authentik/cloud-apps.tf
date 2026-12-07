@@ -40,9 +40,11 @@
 # and read the signed-in user's profile and email. It signs nobody in to
 # another App: each oauth2-proxy has its own cookie secret and host-bound
 # cookie, and a private App's has its own allowlist.
-# Rotate by tainting random_password.cloud_apps_client_secret; the apply
-# rewrites secret/cloud/system and the reconciler copies the new secret on its
-# next run of each Project.
+# Authentik holds the client secret (a random_password made it until
+# 2026-12-07). Rotate it in Authentik, then bump
+# vault_kv_secret_v2.cloud_system's data_json_wo_version; the apply rewrites
+# secret/cloud/system and the reconciler copies the new secret on its next run
+# of each Project.
 #
 # The client id is fixed: Cloud's admission policy cloud-managed-pod pins
 # oauth2-proxy's `--client-id=cloud-apps` (stacks/cloud access_rules.tf,
@@ -98,16 +100,19 @@ data "authentik_property_mapping_provider_scope" "cloud_apps_email" {
   managed = "goauthentik.io/providers/oauth2/scope-email"
 }
 
-resource "random_password" "cloud_apps_client_secret" {
-  length  = 64
-  special = false
+removed {
+  from = random_password.cloud_apps_client_secret
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "authentik_provider_oauth2" "cloud_apps" {
-  name          = local.cloud_apps_slug
-  client_id     = local.cloud_apps_client_id
-  client_type   = "confidential"
-  client_secret = random_password.cloud_apps_client_secret.result
+  name        = local.cloud_apps_slug
+  client_id   = local.cloud_apps_client_id
+  client_type = "confidential"
+  # Not set: the live value stays (ignore_changes below), and the provider
+  # reads it back, so the state keeps it as a Residual secret (ADR-0046).
 
   # Explicit consent: a visitor sees a screen before Authentik issues a code,
   # so a hostile public App cannot silently collect one in a frame or popup.
@@ -148,6 +153,10 @@ resource "authentik_provider_oauth2" "cloud_apps" {
   # Authentik 2026.x creates a provider with an empty list, which refuses every
   # authorize request. oauth2-proxy sends PKCE S256 with the code grant.
   grant_types = ["authorization_code"]
+
+  lifecycle {
+    ignore_changes = [client_secret]
+  }
 }
 
 resource "authentik_application" "cloud_apps" {
@@ -274,7 +283,7 @@ locals {
     # cloud_org.tf. It reaches org cloud only.
     "glitchtip_token",
   ]
-  cloud_system_live = length(data.vault_kv_secret_v2.cloud_system_live) > 0 ? data.vault_kv_secret_v2.cloud_system_live[0].data : {}
+  cloud_system_live = length(ephemeral.vault_kv_secret_v2.cloud_system_live) > 0 ? ephemeral.vault_kv_secret_v2.cloud_system_live[0].data : {}
 }
 
 # Lists secret/cloud/ so a first apply, before cloud/system exists, reads
@@ -285,30 +294,37 @@ data "vault_kv_secrets_list_v2" "cloud" {
   name  = "cloud"
 }
 
-data "vault_kv_secret_v2" "cloud_system_live" {
+# Ephemeral reads and a write-only write: no state holds secret/cloud/system
+# or secret/cloud/github-narrow (ADR-0046).
+ephemeral "vault_kv_secret_v2" "cloud_system_live" {
   count = nonsensitive(contains(data.vault_kv_secrets_list_v2.cloud.names, "system")) ? 1 : 0
   mount = "secret"
   name  = "cloud/system"
 }
 
 # Narrow GitHub tokens for Cloud (cloud backlog B08b), written by Viktor.
-data "vault_kv_secret_v2" "cloud_github_narrow" {
+ephemeral "vault_kv_secret_v2" "cloud_github_narrow" {
   mount = "secret"
   name  = "cloud/github-narrow"
 }
 
+# The write happens only when data_json_wo_version changes. Bump it after a
+# change to cloud/github-narrow or to the client secret. Every write reads the
+# carried keys from the live secret first, so a bump loses none of them.
 resource "vault_kv_secret_v2" "cloud_system" {
-  mount = "secret"
-  name  = "cloud/system"
-  data_json = jsonencode(merge(
+  mount                = "secret"
+  name                 = "cloud/system"
+  data_json_wo_version = 1
+  disable_read         = true
+  data_json_wo = jsonencode(merge(
     { for k in local.cloud_system_carried_keys : k => lookup(local.cloud_system_live, k, null) if lookup(local.cloud_system_live, k, null) != null },
     {
       cloud_apps_client_id     = authentik_provider_oauth2.cloud_apps.client_id
-      cloud_apps_client_secret = random_password.cloud_apps_client_secret.result
-      ghcr_pull_token          = lookup(data.vault_kv_secret_v2.cloud_github_narrow.data, "ghcr_pull", "")
-      ghcr_delete_token        = lookup(data.vault_kv_secret_v2.cloud_github_narrow.data, "ghcr_delete", "")
-      github_dispatch_token    = lookup(data.vault_kv_secret_v2.cloud_github_narrow.data, "dispatch", "")
-      github_owner_read_token  = lookup(data.vault_kv_secret_v2.cloud_github_narrow.data, "owner_read", "")
+      cloud_apps_client_secret = authentik_provider_oauth2.cloud_apps.client_secret
+      ghcr_pull_token          = lookup(ephemeral.vault_kv_secret_v2.cloud_github_narrow.data, "ghcr_pull", "")
+      ghcr_delete_token        = lookup(ephemeral.vault_kv_secret_v2.cloud_github_narrow.data, "ghcr_delete", "")
+      github_dispatch_token    = lookup(ephemeral.vault_kv_secret_v2.cloud_github_narrow.data, "dispatch", "")
+      github_owner_read_token  = lookup(ephemeral.vault_kv_secret_v2.cloud_github_narrow.data, "owner_read", "")
     },
   ))
 }

@@ -118,7 +118,7 @@ resource "kubernetes_deployment" "proxy" {
   metadata {
     name      = "wifi-proxy"
     namespace = module.app.namespace
-    labels    = { app = "wifi-proxy" }
+    labels    = { app = "wifi-proxy", tier = local.tiers.aux }
     annotations = {
       "reloader.stakater.com/auto" = "true"
     }
@@ -177,7 +177,10 @@ resource "kubernetes_deployment" "proxy" {
     }
   }
   lifecycle {
-    ignore_changes = [spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
+    ]
   }
 }
 

@@ -18,12 +18,6 @@ resource "kubernetes_namespace" "health" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.health.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_persistent_volume_claim" "uploads_encrypted" {
   wait_until_bound = false
   metadata {
@@ -187,7 +181,7 @@ resource "kubernetes_deployment" "health" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.health_telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }
@@ -197,7 +191,7 @@ resource "kubernetes_deployment" "health" {
             name = "SENTRY_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.health_telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "sentry_dsn"
                 optional = true
               }
@@ -208,7 +202,7 @@ resource "kubernetes_deployment" "health" {
             name = "SENTRY_BROWSER_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.health_telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "browser_dsn"
                 optional = true
               }

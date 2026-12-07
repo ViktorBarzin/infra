@@ -34,13 +34,12 @@
 - Purpose: User-facing and supplementary services (Nextcloud, Immich, Matrix, Ollama, etc.)
 - Location: `stacks/<service>/main.tf` (102 total stacks)
 - Contains: Kubernetes namespaces, Helm releases, raw Kubernetes resources (Deployments, StatefulSets, Services, PersistentVolumes)
-- Depends on: Platform stack, shared TLS secret via `modules/kubernetes/setup_tls_secret`, optional NFS volumes
+- Depends on: Platform stack, shared TLS secret `tls-secret` cloned by Kyverno, optional NFS volumes
 - Used by: Self-contained; declared dependencies control execution order
 
 **Shared Modules:**
 - **Kubernetes utilities** (`modules/kubernetes/`):
   - `ingress_factory/`: Reusable Traefik ingress + service template with anti-AI scraping, CrowdSec integration, rate limiting, authentication support
-  - `setup_tls_secret/`: TLS certificate secret setup in namespaces
 - **Terraform modules** (`modules/`):
   - `create-template-vm/`: Ubuntu cloud-init template VM provisioning (K8s and non-K8s variants)
   - `create-vm/`: VM instance creation from templates
@@ -154,7 +153,7 @@ stacks/nextcloud/main.tf (Nextcloud Helm chart + storage)
 **Authentication:**
 - **Kubernetes API**: OIDC via Authentik (issuer: `https://authentik.viktorbarzin.me/application/o/kubernetes/`)
 - **Traefik Ingress**: Authentik ForwardAuth when `protected = true` in ingress_factory
-- **TLS**: Shared secret injected into all namespaces via `setup_tls_secret` module
+- **TLS**: `tls-secret` comes from Vault `secret/tls` through the ExternalSecret `kyverno/tls-secret`; Kyverno clones it into every namespace
 
 **Rate Limiting:** Traefik middleware `default-rate-limit` (applied by ingress_factory unless `skip_default_rate_limit = true`)
 

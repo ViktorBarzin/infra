@@ -7,12 +7,6 @@ variable "client_certificate_secret_name" {
 }
 
 
-resource "random_password" "csrf_token" {
-  length           = 16
-  special          = true
-  override_special = "_%@"
-}
-
 # instructions on deploying:
 # https://kubernetes.io/docs/tasks/access-application-cluster/web-ui-dashboard/#accessing-the-dashboard-ui
 
@@ -40,12 +34,6 @@ resource "kubernetes_namespace" "k8s-dashboard" {
   }
 }
 # }
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.k8s-dashboard.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
 
 resource "helm_release" "kubernetes-dashboard" {
   namespace = kubernetes_namespace.k8s-dashboard.metadata[0].name

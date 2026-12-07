@@ -6,18 +6,10 @@
 # Worker only takes it as a signal: it reads Authentik itself, at most once a
 # second, so a burst of saves costs one read.
 
-data "vault_kv_secret_v2" "tv" {
-  mount = "secret"
-  name  = "tv"
-}
-
 locals {
   # The Worker's token for this one route (tv/internal_auth.py
-  # `hashed_token`): a hash of the scope and tv's URL-signing key, so the key
-  # itself never reaches Authentik.
-  tv_access_changed_token = sha256(
-    "tv-internal-v1:access-changed:${data.vault_kv_secret_v2.tv.data["url_signing_key"]}"
-  )
+  # `hashed_token`), made in terraform-inputs.tf.
+  tv_access_changed_token = local.terraform_inputs["tv_access_changed_token"]
 }
 
 resource "authentik_property_mapping_notification" "tv_access_changed_headers" {

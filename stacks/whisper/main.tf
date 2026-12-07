@@ -18,12 +18,6 @@ resource "kubernetes_namespace" "whisper" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.whisper.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 module "nfs_data_host" {
   source             = "../../modules/kubernetes/nfs_volume"
   name               = "whisper-data-host"

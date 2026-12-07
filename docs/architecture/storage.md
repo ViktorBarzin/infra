@@ -203,7 +203,7 @@ vaultwarden, dbaas (mysql+pg+pgadmin), mailserver, nextcloud, forgejo, matrix, n
 
 **CSI node plugin memory**: Requires 1280Mi limit for LUKS2 Argon2id key derivation (~1GiB). Set via `node.plugin.resources` in Helm values (not `node.resources`).
 
-**Terraform stack**: `stacks/proxmox-csi/` manages both StorageClasses, the ExternalSecret, and CSI plugin resources.
+**Terraform stack**: `stacks/proxmox-csi/` manages both StorageClasses, the ExternalSecrets, and CSI plugin resources. The controller's cluster config (Proxmox API URL and the `csi@pve` token) is the Secret `proxmox-csi/proxmox-csi-config`, rendered by an ExternalSecret from Vault `secret/viktor` (`proxmox_csi_token_id`, `proxmox_csi_token_secret`) and passed to the chart as `existingConfigSecret`, so neither the Helm values nor the state hold the token (ADR-0046). The ghost-reconcile CronJob reads the same token from the ExternalSecret `proxmox-csi/csi-ghost-reconcile-pve`.
 
 ### iSCSI Storage Flow (DEPRECATED — replaced 2026-04-02)
 

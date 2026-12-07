@@ -42,8 +42,9 @@ Stack: `stacks/claude-breakglass/`. ADR: `claude-agent-service/docs/adr/0001-*`.
   emergency access (auth fallback)". Its bcrypt line is
   `secret/platform#auth_fallback_htpasswd`. This same credential gates every
   `auth="required"` app. Rotate: write a new password and its bcrypt line to
-  both fields and Vaultwarden, then apply the `traefik` stack (the auth-proxy
-  rolls on the `checksum/auth-proxy-htpasswd` annotation).
+  both fields and Vaultwarden. The ExternalSecret `traefik/auth-proxy-htpasswd`
+  copies the bcrypt line within its 1h refresh (annotate it `force-sync` to
+  copy it at once), and Reloader then rolls the auth-proxy.
 
 ## The PVE forced-command (the reset path)
 

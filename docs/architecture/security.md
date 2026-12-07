@@ -922,8 +922,9 @@ refined by a `service-identity` label in the few multi-Service namespaces
    (`chrome-worker-042a1115` → `chrome-worker`), so a recurring job is one edge. The mTLS
    client cert **reuses the operator's Tigera-CA-signed `whisker-backend-key-pair`**
    (Goldmane verifies CA-chain only, not identity) rather than copying the CA
-   private key into TF state — **re-apply the stack if the operator rotates that
-   Secret**.
+   private key into TF state. An ExternalSecret on a Kubernetes-provider
+   SecretStore copies it, so an operator rotation reaches the aggregator within
+   an hour, with no apply.
 3. **`goldmane-edges-digest`** CronJob — posts first-seen edges daily to
    **`#alerts`** (reuses the alert-digest webhook). All Slack now consolidates to
    `#alerts`; the `#security` channel was abandoned 2026-06-25 because that

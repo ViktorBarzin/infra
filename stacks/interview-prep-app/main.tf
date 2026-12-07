@@ -17,12 +17,6 @@ resource "kubernetes_namespace" "interview-prep-app" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.interview-prep-app.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "interview-prep-app" {
   metadata {
     name      = "interview-prep-app"
@@ -60,7 +54,7 @@ resource "kubernetes_deployment" "interview-prep-app" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }

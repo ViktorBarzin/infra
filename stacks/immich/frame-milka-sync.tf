@@ -13,19 +13,11 @@
 #
 # Script + album seeded 2026-08-22/23.
 
-resource "kubernetes_secret" "frame_sync_milka" {
-  metadata {
-    name      = "frame-sync-milka"
-    namespace = kubernetes_namespace.immich.metadata[0].name
+removed {
+  from = kubernetes_secret.frame_sync_milka
+  lifecycle {
+    destroy = false
   }
-  data = {
-    immich_api_key = data.vault_kv_secret_v2.emo_immich_sync_milka.data["key"]
-  }
-}
-
-data "vault_kv_secret_v2" "emo_immich_sync_milka" {
-  mount = "secret"
-  name  = "emo/immich_sync_key_milka"
 }
 
 resource "kubernetes_config_map" "frame_sync_milka_script" {
@@ -76,7 +68,7 @@ resource "kubernetes_cron_job_v1" "frame-sync-milka" {
                 name = "IMMICH_API_KEY"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.frame_sync_milka.metadata[0].name
+                    name = kubernetes_manifest.frame_key_external_secret["frame-sync-milka"].manifest.metadata.name
                     key  = "immich_api_key"
                   }
                 }

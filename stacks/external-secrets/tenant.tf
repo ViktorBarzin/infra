@@ -7,13 +7,16 @@
 # The list must match stacks/vault/tenant_secrets.tf: each namespace-owner's
 # namespaces from Vault secret/platform k8s_users, and novelapp.
 
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
+# Only the k8s_users field, so the state holds no other key of
+# secret/platform (ADR-0046).
+module "k8s_users" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "k8s_users"
 }
 
 locals {
-  k8s_users = jsondecode(nonsensitive(data.vault_kv_secret_v2.platform.data["k8s_users"]))
+  k8s_users = jsondecode(module.k8s_users.value)
   tenant_namespaces = sort(tolist(setunion(
     toset(flatten([for name, user in local.k8s_users : user.namespaces if user.role == "namespace-owner"])),
     ["novelapp"],

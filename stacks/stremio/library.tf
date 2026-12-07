@@ -14,22 +14,36 @@
 # Files: qBittorrent category "stremio" saves to /downloads/stremio/<imdb id>/
 # (NFS /srv/nfs/servarr/downloads/stremio, never backed up); this pod mounts
 # that folder read-only and deletes copies through qBittorrent's API.
-# Install URLs (token in Secret stremio/library):
+# Install URLs (token in Secret stremio/library, from Vault
+# secret/generated/stremio/library; bump wo_version to rotate it):
 #   viktor, shared account: https://stremio-library.viktorbarzin.me/<token>/a/viktor/manifest.json
 #     (the older /<token>/manifest.json is the same account)
 #   emo, emostremio@:       https://stremio-library-lan.viktorbarzin.me/<token>/a/emo/manifest.json
 
-resource "random_id" "library_token" {
-  byte_length = 24
+module "library_token" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/stremio/library"
+  keys       = { LIBRARY_TOKEN = { length = 48, upper = false } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.stremio.metadata[0].name
+    name      = "library"
+  }
 }
 
-resource "kubernetes_secret" "library" {
-  metadata {
-    name      = "library"
-    namespace = kubernetes_namespace.stremio.metadata[0].name
+# The token moved to the module above (ADR-0046); forget the old copies
+# without deleting the Secret, which the ExternalSecret now owns.
+removed {
+  from = random_id.library_token
+  lifecycle {
+    destroy = false
   }
-  data = {
-    LIBRARY_TOKEN = random_id.library_token.hex
+}
+
+removed {
+  from = kubernetes_secret.library
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -225,7 +239,7 @@ resource "kubernetes_deployment" "library" {
             name = "LIBRARY_TOKEN"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.library.metadata[0].name
+                name = module.library_token.secret_name
                 key  = "LIBRARY_TOKEN"
               }
             }

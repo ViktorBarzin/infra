@@ -48,12 +48,6 @@ resource "kubernetes_namespace" "anisette" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.anisette.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "anisette" {
   metadata {
     name      = "anisette"

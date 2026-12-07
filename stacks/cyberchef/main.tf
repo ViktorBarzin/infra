@@ -17,12 +17,6 @@ resource "kubernetes_namespace" "cyberchef" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.cyberchef.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "cyberchef" {
   metadata {
     name      = "cyberchef"

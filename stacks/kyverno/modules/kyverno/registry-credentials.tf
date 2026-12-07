@@ -4,42 +4,46 @@
 # =============================================================================
 # Source secret in kyverno namespace, cloned by ClusterPolicy into every NS.
 # Pods use imagePullSecrets: [{name: registry-credentials}] to pull from
-# registry.viktorbarzin.me (or 10.0.20.10:5050 internally).
+# registry.viktorbarzin.me (or 10.0.20.10:5050 internally). ESO renders the
+# source Secret from Vault secret/viktor forgejo_pull_token, so the token stays
+# out of state (ADR-0046).
 
 # Which namespaces get a copy: local.generate_skip_system_namespaces in
 # generate-conditions.tf.
 
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
-}
-
-resource "kubernetes_secret" "registry_credentials" {
-  metadata {
-    name      = "registry-credentials"
-    namespace = kubernetes_namespace.kyverno.metadata[0].name
+resource "kubernetes_manifest" "registry_credentials" {
+  field_manager {
+    force_conflicts = true
   }
-  type = "kubernetes.io/dockerconfigjson"
-  data = {
-    ".dockerconfigjson" = jsonencode({
-      auths = {
-        # Phase 4 of forgejo-registry-consolidation 2026-05-07 — registry-
-        # private decommissioned. Old auths entries (registry.viktorbarzin.me,
-        # registry.viktorbarzin.me:5050, 10.0.20.10:5050) removed to prevent
-        # silent fallback. If a pod somehow references the old hostname now,
-        # it will visibly fail with auth missing rather than silently pulling
-        # potentially-stale blobs.
-        "forgejo.viktorbarzin.me" = {
-          auth = base64encode("cluster-puller:${try(data.vault_kv_secret_v2.viktor.data["forgejo_pull_token"], "")}")
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "registry-credentials"
+      namespace = kubernetes_namespace.kyverno.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "registry-credentials"
+        # No ownerReference: deleting the ExternalSecret keeps the clone source.
+        creationPolicy = "CreateOrMerge"
+        template = {
+          type = "kubernetes.io/dockerconfigjson"
+          data = {
+            ".dockerconfigjson" = "{\"auths\":{\"forgejo.viktorbarzin.me\":{\"auth\":\"{{ printf \"cluster-puller:%s\" .token | b64enc }}\"}}}"
+          }
         }
       }
-    })
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno stamps generate.kyverno.io/clone-source onto
-    # its own clone SOURCE (null value), so Terraform planned to strip it every
-    # run and this stack never went clean. Added 2026-08-14.
-    ignore_changes = [metadata[0].labels]
+      data = [{
+        secretKey = "token"
+        remoteRef = { key = "viktor", property = "forgejo_pull_token" }
+      }]
+    }
   }
 }
 
@@ -101,7 +105,7 @@ resource "kubectl_manifest" "sync_registry_credentials" {
 
   depends_on = [
     helm_release.kyverno,
-    kubernetes_secret.registry_credentials,
+    kubernetes_manifest.registry_credentials,
     kubernetes_cluster_role_binding.kyverno_admission_secret_manager,
     kubernetes_cluster_role_binding.kyverno_background_secret_manager,
   ]

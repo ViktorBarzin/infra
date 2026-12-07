@@ -8,14 +8,16 @@
 # in the central terragrunt.hcl so every stack has it available; only this
 # stack configures a provider block.
 
-data "vault_kv_secret_v2" "authentik_tf" {
+# Ephemeral: a data source would save the whole of secret/authentik in state
+# (ADR-0046). terraform-inputs.tf keeps the values a resource needs.
+ephemeral "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
   name  = "authentik"
 }
 
 provider "authentik" {
   url   = "https://authentik.viktorbarzin.me"
-  token = data.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
+  token = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
 }
 
 data "authentik_flow" "default_authorization_implicit_consent" {

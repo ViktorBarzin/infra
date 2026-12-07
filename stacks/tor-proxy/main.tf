@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "tor-proxy" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "tor-proxy"
-  tls_secret_name = var.tls_secret_name
-}
-
 # resource "kubernetes_config_map" "tor_config" {
 #   metadata {
 #     name      = "tor-config"

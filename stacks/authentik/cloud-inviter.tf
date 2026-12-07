@@ -165,6 +165,10 @@ module "cloud_inviter_token" {
   # app_signup): a token that lapses on a date nobody watches turns invites
   # into silent failures.
   description = "Cloud's guest invite codes and onboarding. Rotate: see modules/authentik/api_token."
+  # Cloud's console reads the key here, field token. The module writes it to
+  # Vault itself, so no state holds it (ADR-0046).
+  vault_path  = "cloud/inviter"
+  vault_field = "token"
 }
 
 removed {
@@ -174,12 +178,13 @@ removed {
   }
 }
 
-resource "vault_kv_secret_v2" "cloud_inviter" {
-  mount = "secret"
-  name  = "cloud/inviter"
-  data_json = jsonencode({
-    token = module.cloud_inviter_token.key
-  })
+# Until 2026-12-07 this resource wrote the key to cloud/inviter from state.
+# Forgotten, not deleted: module.cloud_inviter_token writes the same path.
+removed {
+  from = vault_kv_secret_v2.cloud_inviter
+  lifecycle {
+    destroy = false
+  }
 }
 
 # --- Refuse cloud-inviter invitations on InvitationStage flows ---------------

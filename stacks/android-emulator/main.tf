@@ -22,12 +22,6 @@ resource "kubernetes_namespace" "android-emulator" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.android-emulator.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # SDK + system image + AVD + snapshots. First boot downloads ~2.5GB (≈9GB
 # unpacked) into here;
 # subsequent pod restarts reuse it (boot in ~1 min instead of ~15).

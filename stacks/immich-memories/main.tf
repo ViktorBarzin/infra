@@ -540,12 +540,6 @@ resource "kubernetes_network_policy" "immich_memories" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.immich_memories.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 module "ingress" {
   for_each        = local.people
   source          = "../../modules/kubernetes/ingress_factory"

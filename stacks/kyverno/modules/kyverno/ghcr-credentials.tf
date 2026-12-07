@@ -5,6 +5,8 @@
 # The credential is Viktor's admin PAT (Vault secret/viktor/ghcr_pull_token —
 # an alias of github_pat: GitHub has no API to mint tokens, so a UI-minted
 # read:packages token can replace the alias value later with no TF change).
+# ESO renders the source Secret from Vault, so the PAT stays out of state
+# (ADR-0046).
 # Because the PAT is broad, this is a positive allowlist, NOT cluster-wide
 # like registry-credentials: any workload in a listed namespace can read the
 # secret, so every entry widens the blast radius. Public-image namespaces
@@ -128,28 +130,39 @@ locals {
   ]
 }
 
-resource "kubernetes_secret" "ghcr_credentials" {
-  metadata {
-    name      = "ghcr-credentials"
-    namespace = kubernetes_namespace.kyverno.metadata[0].name
+resource "kubernetes_manifest" "ghcr_credentials" {
+  field_manager {
+    force_conflicts = true
   }
-  type = "kubernetes.io/dockerconfigjson"
-  data = {
-    ".dockerconfigjson" = jsonencode({
-      auths = {
-        "ghcr.io" = {
-          username = "ViktorBarzin"
-          password = try(data.vault_kv_secret_v2.viktor.data["ghcr_pull_token"], "")
-          auth     = base64encode("ViktorBarzin:${try(data.vault_kv_secret_v2.viktor.data["ghcr_pull_token"], "")}")
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "ghcr-credentials"
+      namespace = kubernetes_namespace.kyverno.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "ghcr-credentials"
+        # No ownerReference: deleting the ExternalSecret keeps the clone source.
+        creationPolicy = "CreateOrMerge"
+        template = {
+          type = "kubernetes.io/dockerconfigjson"
+          data = {
+            ".dockerconfigjson" = "{\"auths\":{\"ghcr.io\":{\"auth\":\"{{ printf \"ViktorBarzin:%s\" .token | b64enc }}\",\"password\":\"{{ .token }}\",\"username\":\"ViktorBarzin\"}}}"
+          }
         }
       }
-    })
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: Kyverno stamps generate.kyverno.io/clone-source onto
-    # its own clone SOURCE (null value), so Terraform planned to strip it every
-    # run and this stack never went clean. Added 2026-08-14.
-    ignore_changes = [metadata[0].labels]
+      data = [{
+        secretKey = "token"
+        remoteRef = { key = "viktor", property = "ghcr_pull_token" }
+      }]
+    }
   }
 }
 
@@ -165,7 +178,7 @@ resource "kubectl_manifest" "sync_ghcr_credentials" {
 
   depends_on = [
     helm_release.kyverno,
-    kubernetes_secret.ghcr_credentials,
+    kubernetes_manifest.ghcr_credentials,
     kubernetes_cluster_role_binding.kyverno_admission_secret_manager,
     kubernetes_cluster_role_binding.kyverno_background_secret_manager,
   ]

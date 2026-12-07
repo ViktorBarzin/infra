@@ -55,7 +55,7 @@ git commit -m "add myapp stack"
 git push -u origin feat/myapp
 ```
 
-Open a PR. Admin reviews and runs `terragrunt apply`.
+Open a PR. Admin reviews and runs `homelab tf apply <stack>`.
 
 ### 5. Set Up CI/CD (Optional)
 
@@ -92,8 +92,7 @@ Your namespace has hard limits enforced by ResourceQuota:
 |------|--------|
 | `secret/<your-username>/*` | Full CRUD (your secrets) |
 | `kubernetes/creds/<namespace>-deployer` | Read (dynamic K8s deploy tokens) |
-| `transit/encrypt/sops-state-<namespace>` | Encrypt (state encryption) |
-| `transit/decrypt/sops-state-<namespace>` | Decrypt (state encryption) |
+| `transit/{encrypt,decrypt}/sops-state-<namespace>` | Encrypt and decrypt with your namespace key. No state uses it: since ADR-0046, OpenTofu encrypts every Stack state and only admins and CI apply |
 
 ## What NOT to Do
 
@@ -101,7 +100,7 @@ Your namespace has hard limits enforced by ResourceQuota:
 - **No secrets in code**: Use Vault KV or Sealed Secrets. Never commit plaintext secrets.
 - **No `:latest` tags**: The pull-through cache serves stale `:latest` manifests. Use 8-char git SHA tags (e.g., `abc12345`).
 - **No resources outside your namespace**: RBAC prevents it. Don't try.
-- **No `terragrunt apply`**: Admin-only. Submit a PR instead.
+- **No `homelab tf apply`**: Admin-only. Submit a PR instead.
 - **No unbounded resource specs**: Always set `resources {}` with explicit CPU/memory.
 
 ## AI Agent Instructions
@@ -112,7 +111,7 @@ If you're an AI agent helping a namespace-owner:
 2. Check `stacks/_template/` for the canonical starting point
 3. Always set explicit `resources {}` (256Mi memory minimum)
 4. Store secrets at `secret/<username>/<app>` in Vault
-5. Never run `terragrunt apply` — create a PR for admin review
+5. Never run `homelab tf apply` — create a PR for admin review
 6. Use versioned image tags, never `:latest`
 7. Interactive setup: `curl -fsSL https://k8s-portal.viktorbarzin.me/setup/script?os=mac`
 8. Agent bootstrap doc: `curl -fsSL https://k8s-portal.viktorbarzin.me/agent`

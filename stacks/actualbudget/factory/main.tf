@@ -12,20 +12,10 @@ variable "http_api_tag" {
   type = string
 }
 variable "tier" { type = string }
-variable "sync_id" {
-  type    = string
-  default = null # If not passed, we won't run banksync
-}
-variable "budget_encryption_password" {
-  type      = string
-  default   = null # If not passed, we won't run banksync ;known after initial installation
-  sensitive = true
-}
-# Plan-time toggles — these MUST be known at plan time. The secret values
-# (budget_encryption_password, sync_id) are read from ESO-managed K8s Secrets
-# and are unknown at plan time on first apply, so we cannot base `count` on
-# them directly. Callers pass these booleans as hardcoded plan-time constants
-# that reflect whether the corresponding credentials are expected to exist.
+# Plan-time toggles. The server password and sync id reach the pods through
+# the ESO-rendered Secret budget-<name>-credentials (kubernetes_manifest
+# .credentials below), so no value passes through Terraform; callers pass these
+# booleans as constants that say whether those credentials exist.
 variable "enabled" {
   type        = bool
   default     = true
@@ -189,6 +179,45 @@ module "ingress" {
 }
 
 
+# This instance's server password and sync id, picked out of the shared
+# credentials blob (Vault secret/actualbudget) by ESO, so no value passes
+# through Terraform.
+resource "kubernetes_manifest" "credentials" {
+  count = var.enabled ? 1 : 0
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "budget-${var.name}-credentials"
+      namespace = "actualbudget"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "budget-${var.name}-credentials"
+        template = {
+          engineVersion = "v2"
+          data = {
+            ACTUAL_SERVER_PASSWORD = "{{ .credentials | fromJson | dig \"${var.name}\" \"password\" \"\" }}"
+            SYNC_ID                = "{{ .credentials | fromJson | dig \"${var.name}\" \"sync_id\" \"\" }}"
+          }
+        }
+      }
+      data = [{
+        secretKey = "credentials"
+        remoteRef = { key = "actualbudget", property = "credentials" }
+      }]
+    }
+  }
+}
+
 resource "random_string" "api-key" {
   length = 32
   lower  = true
@@ -244,8 +273,13 @@ resource "kubernetes_deployment" "actualbudget-http-api" {
             value = "http://budget-${var.name}.actualbudget.svc.cluster.local"
           }
           env {
-            name  = "ACTUAL_SERVER_PASSWORD"
-            value = var.budget_encryption_password
+            name = "ACTUAL_SERVER_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.credentials[0].manifest.spec.target.name
+                key  = "ACTUAL_SERVER_PASSWORD"
+              }
+            }
           }
           env {
             name  = "API_KEY"
@@ -320,7 +354,6 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
               apk add --no-cache curl jq >/dev/null 2>&1
 
               USER_NAME='${var.name}'
-              SYNC_ID='${var.sync_id}'
               API_KEY='${random_string.api-key.result}'
               PGROOT="http://prometheus-prometheus-pushgateway.monitoring:9091"
               PG="$PGROOT/metrics/job/bank-sync-$USER_NAME"
@@ -335,8 +368,8 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
               # 110,000 ms (timeout) with the header vs 108 ms without on anca, and
               # 340 ms -> 62 ms on viktor. wealth's Actual Budget connector calls this API
               # without it. RESTORE THE HEADER if E2E encryption is ever enabled.
-              # (var.budget_encryption_password is really the server login password —
-              # it is passed as ACTUAL_SERVER_PASSWORD on the http-api Deployment.)
+              # (The server login password is ACTUAL_SERVER_PASSWORD on the http-api
+              # Deployment, from the Secret budget-<name>-credentials.)
 
               # Every curl carries --max-time. Without it the GET below can block
               # forever on a slow budget load; concurrency_policy=Replace then leaves
@@ -620,9 +653,19 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
               EOT
               ]
 
+              # This instance's sync id (budget-<name>-credentials, rendered by ESO).
+              env {
+                name = "SYNC_ID"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.credentials[0].manifest.spec.target.name
+                    key  = "SYNC_ID"
+                  }
+                }
+              }
               # The whole credentials blob, straight from the ESO-managed Secret.
-              # Interpolating the GoCardless key into the script the way SYNC_ID and
-              # API_KEY are done would publish it in `kubectl get cronjob -o yaml`;
+              # Interpolating the GoCardless key into the script the way API_KEY
+              # is done would publish it in `kubectl get cronjob -o yaml`;
               # this keeps it out. The script picks its own user's entry with jq.
               env {
                 name = "CREDENTIALS"

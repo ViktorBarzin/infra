@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "privatebin" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.privatebin.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_persistent_volume_claim" "data_proxmox" {
   wait_until_bound = false
   metadata {

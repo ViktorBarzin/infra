@@ -43,12 +43,6 @@ resource "kubernetes_namespace" "lab" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.lab.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_secret" "lab" {
   metadata {
     name      = "turnstile-lab"

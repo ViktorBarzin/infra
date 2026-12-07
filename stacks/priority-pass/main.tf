@@ -28,12 +28,6 @@ resource "kubernetes_namespace" "priority-pass" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "priority-pass"
-  tls_secret_name = var.tls_secret_name
-}
-
 # Uploads on NFS. Migrated off proxmox-lvm-encrypted 2026-06-05 (Phase 1) —
 # boarding-pass images, no embedded DB; drops LUKS-at-rest (low-sensitivity, accepted).
 # See docs/plans/2026-06-05-block-storage-harden-nfs-design.md
@@ -131,7 +125,7 @@ resource "kubernetes_deployment" "priority-pass" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }
@@ -141,7 +135,7 @@ resource "kubernetes_deployment" "priority-pass" {
             name = "SENTRY_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "sentry_dsn"
                 optional = true
               }
@@ -152,7 +146,7 @@ resource "kubernetes_deployment" "priority-pass" {
             name = "SENTRY_BROWSER_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "browser_dsn"
                 optional = true
               }

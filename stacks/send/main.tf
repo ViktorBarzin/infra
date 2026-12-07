@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "send" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.send.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Upload blobs on NFS. Migrated off proxmox-lvm 2026-06-05 for LUN-cap relief —
 # Send stores encrypted file blobs on disk (metadata in Redis), no embedded DB,
 # NFS-safe. See docs/plans/2026-06-05-block-storage-harden-nfs-design.md

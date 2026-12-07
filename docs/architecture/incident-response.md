@@ -259,7 +259,7 @@ When both are present on disk, `CLAUDE_CODE_OAUTH_TOKEN` env var wins.
 The automated agent follows strict rules:
 
 - **All changes go through Terraform** — never `kubectl apply` as final state
-- **`terraform plan` before every apply** — aborts if any resources would be destroyed
+- **`scripts/tg plan` before every apply** — aborts if any resources would be destroyed
 - **Platform stacks are hands-off** — vault, dbaas, traefik, authentik, kyverno always escalate
 - **No data deletion** — never deletes PVCs, PVs, or user data
 - **One run at a time** — a per-repo lock serialises fixer runs; burn rate is bounded by that lock rather than a per-run budget or timeout ceiling

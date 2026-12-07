@@ -9,8 +9,3 @@ import {
   to = module.monitoring.kubernetes_config_map.alert_digest_script
   id = "monitoring/alert-digest-script"
 }
-
-import {
-  to = module.monitoring.kubernetes_secret.alert_digest
-  id = "monitoring/alert-digest"
-}

@@ -2,10 +2,6 @@ variable "tls_secret_name" {
   type      = string
   sensitive = true
 }
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "webhook-handler"
-}
 
 
 resource "kubernetes_namespace" "webhook-handler" {
@@ -19,12 +15,6 @@ resource "kubernetes_namespace" "webhook-handler" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.webhook-handler.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 resource "kubernetes_cluster_role" "deployment_updater" {
@@ -58,19 +48,50 @@ resource "kubernetes_cluster_role_binding" "update_deployment_binding" {
 }
 
 
-resource "kubernetes_secret" "ssh-key" {
-  metadata {
-    name      = "ssh-key"
-    namespace = kubernetes_namespace.webhook-handler.metadata[0].name
-
-    annotations = {
-      "reloader.stakater.com/match" = "true"
+# The deploy SSH key from Vault secret/webhook-handler ssh_key, through ESO so
+# the key stays out of state (ADR-0046).
+resource "kubernetes_manifest" "ssh_key" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "ssh-key"
+      namespace = kubernetes_namespace.webhook-handler.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "ssh-key"
+        template = {
+          type = "generic"
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
+      }
+      data = [{
+        secretKey = "id_rsa"
+        remoteRef = { key = "webhook-handler", property = "ssh_key" }
+      }]
     }
   }
-  data = {
-    "id_rsa" = data.vault_kv_secret_v2.secrets.data["ssh_key"]
+}
+
+# ESO adopted the Secret that this stack used to write (ADR-0046).
+removed {
+  from = kubernetes_secret.ssh-key
+  lifecycle {
+    destroy = false
   }
-  type = "generic"
 }
 resource "kubernetes_deployment" "webhook_handler" {
   metadata {

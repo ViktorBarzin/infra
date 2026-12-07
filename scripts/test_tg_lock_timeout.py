@@ -12,6 +12,7 @@ contended lock waits rather than fails.
 
 Hermetic: a stub `terragrunt` on PATH records the args tg forwards; PG_CONN_STR
 is pre-set so the Tier-1 Vault credential fetch is skipped (no network/Vault).
+A stub `tofu` satisfies tg's OpenTofu check (ADR-0046).
 """
 import os
 import shutil
@@ -22,25 +23,29 @@ import pytest
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 TG = SCRIPTS_DIR / "tg"
-AUTH_CHECK = SCRIPTS_DIR / "check-ingress-auth-comments.py"
+# Every pre-flight check tg runs before a plan or apply.
+CHECKS = sorted(SCRIPTS_DIR.glob("check-*.py"))
 
 
-def _run(tmp_path, *tg_args, env_extra=None):
-    """Run a copy of scripts/tg in an isolated fake repo; return forwarded args."""
+def _setup(tmp_path, stack_name="faketest"):
+    """Build an isolated fake repo with a copy of scripts/tg and stub tools."""
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
-    shutil.copy(TG, repo / "scripts" / "tg")
-    shutil.copy(AUTH_CHECK, repo / "scripts" / "check-ingress-auth-comments.py")
-    os.chmod(repo / "scripts" / "tg", 0o755)
-    os.chmod(repo / "scripts" / "check-ingress-auth-comments.py", 0o755)
+    for src in [TG, *CHECKS]:
+        shutil.copy(src, repo / "scripts" / src.name)
+        os.chmod(repo / "scripts" / src.name, 0o755)
 
-    # Fake Tier-1 stack ("faketest" is NOT in TIER0_STACKS), no ingress auth lines.
-    stack = repo / "stacks" / "faketest"
+    # "faketest" is NOT in TIER0_STACKS; no ingress auth lines.
+    stack = repo / "stacks" / stack_name
     stack.mkdir(parents=True)
     (stack / "terragrunt.hcl").write_text("# fake\n")
     (stack / "main.tf").write_text("# no ingress_factory auth lines here\n")
+    # check-allowed-groups.py reads the forward-auth map.
+    (repo / "stacks" / "authentik").mkdir(exist_ok=True)
+    (repo / "stacks" / "authentik" / "forward-auth-apps.json").write_text("{}\n")
 
-    # Stub terragrunt: append every forwarded arg (one per line) to a capture file.
+    # Stub terragrunt: append every forwarded arg (one per line) to a capture
+    # file, and record the env that OpenTofu would see.
     bindir = tmp_path / "bin"
     bindir.mkdir()
     capture = tmp_path / "tg_args.txt"
@@ -48,9 +53,23 @@ def _run(tmp_path, *tg_args, env_extra=None):
     stub.write_text(
         "#!/usr/bin/env bash\n"
         f'for a in "$@"; do echo "$a" >> "{capture}"; done\n'
+        f'echo "TG_TF_PATH=$TG_TF_PATH" >> "{tmp_path}/tg_env.txt"\n'
+        f'echo "TF_ENCRYPTION=${{TF_ENCRYPTION:-}}" >> "{tmp_path}/tg_env.txt"\n'
+        f'echo "TOFU_TIER0_PASSPHRASE=${{TOFU_TIER0_PASSPHRASE:-}}" >> "{tmp_path}/tg_env.txt"\n'
         "exit 0\n"
     )
     os.chmod(stub, 0o755)
+    tofu = bindir / "tofu"
+    tofu.write_text("#!/usr/bin/env bash\nexit 0\n")
+    os.chmod(tofu, 0o755)
+    return repo, stack, bindir, capture
+
+
+def _run(tmp_path, *tg_args, env_extra=None, stack_name="faketest", before=None):
+    """Run a copy of scripts/tg in an isolated fake repo; return forwarded args."""
+    repo, stack, bindir, capture = _setup(tmp_path, stack_name)
+    if before:
+        before(repo, stack, bindir)
 
     env = dict(os.environ)
     env["PATH"] = f"{bindir}:{env['PATH']}"
@@ -100,3 +119,126 @@ def test_non_locking_verb_has_no_lock_timeout(tmp_path):
 def test_lock_timeout_is_env_overridable(tmp_path):
     args = _run(tmp_path, "plan", env_extra={"TG_LOCK_TIMEOUT": "2m"})
     assert "-lock-timeout=2m" in args
+
+
+def _env(tmp_path):
+    return (tmp_path / "tg_env.txt").read_text().splitlines()
+
+
+def test_terragrunt_runs_opentofu(tmp_path):
+    _run(tmp_path, "plan")
+    assert "TG_TF_PATH=tofu" in _env(tmp_path)
+
+
+def test_missing_tofu_fails_before_terragrunt(tmp_path):
+    repo, stack, bindir, capture = _setup(tmp_path)
+    (bindir / "tofu").unlink()
+    env = dict(os.environ, PATH=f"{bindir}:/usr/bin:/bin", PG_CONN_STR="postgres://stub",
+               TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"))
+    proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), "plan"], cwd=str(stack),
+                          env=env, capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "tofu not found" in proc.stderr
+    assert not capture.exists(), "terragrunt must not run without tofu"
+
+
+def test_terraform_lockfile_is_replaced(tmp_path):
+    def terraform_lock(repo, stack, bindir):
+        (stack / ".terraform.lock.hcl").write_text(
+            'provider "registry.terraform.io/hashicorp/vault" {\n  version = "5.13.0"\n}\n')
+    args = _run(tmp_path, "plan", before=terraform_lock)
+    stack = tmp_path / "repo" / "stacks" / "faketest"
+    assert not (stack / ".terraform.lock.hcl").exists()
+    # init -upgrade ran first, then the plan itself.
+    assert args[:3] == ["init", "-upgrade", "-input=false"]
+    assert "plan" in args
+
+
+def test_tier0_key_reaches_tofu_only_through_env(tmp_path):
+    def fake_sync(repo, stack, bindir):
+        sync = repo / "scripts" / "state-sync"
+        sync.write_text("#!/usr/bin/env bash\nexit 0\n")
+        os.chmod(sync, 0o755)
+    secret = "kit-passphrase-0123456789"
+    args = _run(tmp_path, "plan", stack_name="vault", before=fake_sync,
+                env_extra={"TOFU_TIER0_PASSPHRASE": secret, "VAULT_TOKEN": ""})
+    env = _env(tmp_path)
+    enc = [l for l in env if l.startswith("TF_ENCRYPTION=")][0].split("=", 1)[1]
+    import json
+    assert json.loads(enc) == {"key_provider": {"pbkdf2": {"tier0": {"passphrase": secret}}}}
+    assert "TOFU_TIER0_PASSPHRASE=" in env, "the raw passphrase var is unset before tofu runs"
+    assert not any(secret in a for a in args), "the passphrase never goes on the command line"
+
+
+def _old_backend(repo, stack, bindir):
+    """A .terraform dir from before 2026-12-07, whose pg backend config held conn_str."""
+    (stack / ".terraform").mkdir()
+    (stack / ".terraform" / "terraform.tfstate").write_text(
+        '{"backend": {"type": "pg", "config": {"conn_str": "postgres://u:p@h/db", "schema_name": "faketest"}}}\n')
+
+
+def test_old_conn_str_backend_is_reinitialised_once(tmp_path):
+    # ADR-0046: the backend config no longer carries conn_str (the pg backend
+    # reads PG_CONN_STR), so a .terraform from before would fail every plan
+    # with "Backend configuration changed". tg re-inits it with -reconfigure.
+    args = _run(tmp_path, "plan", before=_old_backend)
+    assert "-reconfigure" in args, "an old conn_str backend config must be re-initialised"
+    assert args.index("init") < args.index("plan")
+
+
+def test_current_backend_is_not_reinitialised(tmp_path):
+    def current(repo, stack, bindir):
+        (stack / ".terraform").mkdir()
+        (stack / ".terraform" / "terraform.tfstate").write_text(
+            '{"backend": {"type": "pg", "config": {"conn_str": null, "schema_name": "faketest"}}}\n')
+    args = _run(tmp_path, "plan", before=current)
+    assert "-reconfigure" not in args
+
+
+def _service_account(tmp_path):
+    """A fake projected service-account dir, as a pod has it."""
+    sa = tmp_path / "sa"
+    sa.mkdir()
+    (sa / "token").write_text("sa-token-value-0123456789")
+    (sa / "ca.crt").write_text("fake-ca\n")
+    return sa
+
+
+def test_pod_without_kubeconfig_gets_one_from_its_service_account(tmp_path):
+    # The claude-agent-service pod has no <repo>/config, and terragrunt.hcl
+    # points every kubernetes/helm provider at it. tg writes one that reads
+    # the pod's own token and CA, so the file holds no secret.
+    sa = _service_account(tmp_path)
+    _run(tmp_path, "plan", env_extra={
+        "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443",
+        "TG_SERVICEACCOUNT_DIR": str(sa)})
+    config = tmp_path / "repo" / "config"
+    assert config.exists(), "tg must write <repo>/config inside a pod"
+    assert config.stat().st_mode & 0o777 == 0o600
+    text = config.read_text()
+    assert "server: https://10.96.0.1:443" in text
+    assert f"tokenFile: {sa}/token" in text
+    assert f"certificate-authority: {sa}/ca.crt" in text
+    assert "sa-token-value" not in text, "the token stays in its own file"
+
+
+def test_existing_kubeconfig_is_left_alone(tmp_path):
+    sa = _service_account(tmp_path)
+    def own_config(repo, stack, bindir):
+        (repo / "config").write_text("mine\n")
+    _run(tmp_path, "plan", before=own_config, env_extra={
+        "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443",
+        "TG_SERVICEACCOUNT_DIR": str(sa)})
+    assert (tmp_path / "repo" / "config").read_text() == "mine\n"
+
+
+def test_no_kubeconfig_is_written_outside_a_pod(tmp_path):
+    sa = _service_account(tmp_path)
+    env = {"TG_SERVICEACCOUNT_DIR": str(sa)}
+    saved = os.environ.pop("KUBERNETES_SERVICE_HOST", None)
+    try:
+        _run(tmp_path, "plan", env_extra=env)
+    finally:
+        if saved is not None:
+            os.environ["KUBERNETES_SERVICE_HOST"] = saved
+    assert not (tmp_path / "repo" / "config").exists()

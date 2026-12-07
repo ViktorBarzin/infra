@@ -25,7 +25,7 @@ homelab version
 | `release <kind>:<name>` | write | release a presence claim |
 | `tf plan <stack>` | read | `scripts/tg plan` for a stack (resolved from cwd) |
 | `tf validate <stack>` | read | `scripts/tg validate` |
-| `tf fmt <stack>` | read | `terraform fmt -recursive` on the stack |
+| `tf fmt <stack>` | read | `tofu fmt -recursive` on the stack |
 | `tf force-unlock <stack> <lock-id>` | write | release a stuck state lock |
 | `tf apply <stack> [tf args]` | write | `scripts/tg apply` — auto-claims `stack:<name>`, always releases, warns it's out-of-band. Extra args are forwarded, so `-target=<addr>` works (it was silently dropped before 2026-10-02, turning a targeted apply into a full one) |
 | `work start <topic>` | write | create `.worktrees/<topic>` on `<user>/<topic>` off `<remote>/master`, and symlink in each gitignored local file the repo lists in `.worktree-links` that the main checkout has (infra: the kubeconfig `config`); enter with native `EnterWorktree` |

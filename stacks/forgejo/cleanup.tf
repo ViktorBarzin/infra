@@ -15,11 +15,9 @@
 # forgejo_cleanup_token is therefore set to viktor's write:package PAT (today
 # the same value as secret/ci/global/forgejo_push_token). IF that push token
 # is ever regenerated, re-mirror it here or retention silently 403s again.
-
-data "vault_kv_secret_v2" "forgejo_viktor" {
-  mount = "secret"
-  name  = "viktor"
-}
+# ESO copies the key into the forgejo-cleanup-token Secret, so the PAT stays
+# out of state (ADR-0046). A missing key fails the ExternalSecret, and the
+# CronJob then fails visibly.
 
 locals {
   # REVERTED TO DRY-RUN 2026-06-10: the first live runs ORPHANED OCI indexes.
@@ -50,17 +48,39 @@ resource "kubernetes_config_map" "forgejo_cleanup_script" {
   }
 }
 
-resource "kubernetes_secret" "forgejo_cleanup_token" {
-  metadata {
-    name      = "forgejo-cleanup-token"
-    namespace = kubernetes_namespace.forgejo.metadata[0].name
+resource "kubernetes_manifest" "forgejo_cleanup_token" {
+  field_manager {
+    force_conflicts = true
   }
-  type = "Opaque"
-  data = {
-    # try() so the apply succeeds before the Vault key is populated during
-    # Phase 0 bootstrap (see docs/runbooks/forgejo-registry-setup.md). Empty
-    # token causes the cleanup CronJob to fail visibly — that's intended.
-    FORGEJO_TOKEN = try(data.vault_kv_secret_v2.forgejo_viktor.data["forgejo_cleanup_token"], "")
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "forgejo-cleanup-token"
+      namespace = kubernetes_namespace.forgejo.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "forgejo-cleanup-token"
+      }
+      data = [{
+        secretKey = "FORGEJO_TOKEN"
+        remoteRef = { key = "viktor", property = "forgejo_cleanup_token" }
+      }]
+    }
+  }
+}
+
+# ESO adopted the Secret that this stack used to write (ADR-0046).
+removed {
+  from = kubernetes_secret.forgejo_cleanup_token
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -90,7 +110,7 @@ resource "kubernetes_cron_job_v1" "forgejo_cleanup" {
                 name = "FORGEJO_TOKEN"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.forgejo_cleanup_token.metadata[0].name
+                    name = kubernetes_manifest.forgejo_cleanup_token.manifest.spec.target.name
                     key  = "FORGEJO_TOKEN"
                   }
                 }

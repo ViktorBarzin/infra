@@ -219,7 +219,7 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
       FOLDER='${each.value}'
       KUBECONFIG_FLAG='--kubeconfig ${var.kube_config_path}'
       POD=$(kubectl $KUBECONFIG_FLAG get pod -n monitoring -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
-      ADMIN_PW=$(kubectl $KUBECONFIG_FLAG get secret -n monitoring grafana -o jsonpath='{.data.admin-password}' | base64 -d)
+      ADMIN_PW=$(kubectl $KUBECONFIG_FLAG get secret -n monitoring grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)
 
       # Wait up to 60s for the dashboard sidecar to materialise the folder.
       for i in $(seq 1 12); do
@@ -265,15 +265,6 @@ resource "helm_release" "grafana" {
   chart      = "grafana"
   version    = "14.7.1"
 
-  values = [templatefile("${path.module}/grafana_chart_values.yaml", { mysql_host = var.mysql_host })]
-  # The admin password comes from a vault_kv_secret_v2 data source, which
-  # vault provider v5 marks deprecated. Passed into templatefile(), the
-  # sensitive + deprecation marks made Terraform 1.15 fail the apply with
-  # "function returned an inconsistent result" (2026-10-17), so it goes in
-  # through set_sensitive instead and the template gets no marked values.
-  set_sensitive = [
-    { name = "adminPassword", value = var.grafana_admin_password, type = "string" },
-    { name = "ingress.annotations.gethomepage\\.dev/widget\\.password", value = var.grafana_admin_password, type = "string" },
-  ]
-  depends_on = [kubernetes_manifest.grafana_db_creds]
+  values     = [templatefile("${path.module}/grafana_chart_values.yaml", { mysql_host = var.mysql_host })]
+  depends_on = [kubernetes_manifest.grafana_db_creds, kubernetes_manifest.external_secret["grafana_admin"]]
 }

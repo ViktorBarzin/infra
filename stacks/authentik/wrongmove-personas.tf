@@ -94,12 +94,18 @@ resource "authentik_rbac_permission_role" "agent_impersonate_wrongmove_persona" 
   object_id  = each.value.id
 }
 
-# CI writes it through the ci policy (stacks/vault/main.tf).
+# CI writes it through the ci policy (stacks/vault/main.tf). Write-only, so
+# this resource keeps no copy in state; the passwords stay in state through
+# random_password and authentik_user.password, which has no write-only form
+# (Residual secrets, ADR-0046). A changed password reaches Vault only when
+# data_json_wo_version changes: bump it after tainting a random_password.
 resource "vault_kv_secret_v2" "wrongmove_personas" {
   mount = "secret"
   name  = "wrongmove-personas"
-  data_json = jsonencode({
+  data_json_wo = jsonencode({
     for username in local.wrongmove_persona_usernames :
     username => random_password.wrongmove_persona[username].result
   })
+  data_json_wo_version = 1
+  disable_read         = true
 }

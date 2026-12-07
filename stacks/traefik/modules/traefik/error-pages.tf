@@ -210,7 +210,7 @@ resource "kubernetes_manifest" "tlsstore_default" {
     }
   }
 
-  depends_on = [helm_release.traefik, module.tls_secret]
+  depends_on = [helm_release.traefik]
 }
 
 # Rewrites every path on the catch-all route to /404. error-pages answers its

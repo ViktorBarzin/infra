@@ -4,11 +4,6 @@
 # (main.tf). The GlitchTip DSNs come from the module itself (error_reports,
 # modules/kubernetes/tanstack_app/errors.tf).
 
-data "vault_kv_secret_v2" "rybbit" {
-  mount = "secret"
-  name  = "rybbit"
-}
-
 locals {
   telemetry_secret = "alexa-assistant-telemetry"
   telemetry_env = [
@@ -20,12 +15,45 @@ locals {
   ]
 }
 
-resource "kubernetes_secret" "telemetry" {
-  metadata {
-    name      = local.telemetry_secret
-    namespace = module.app.namespace
+# The Write key, copied from Vault secret/rybbit write_keys by ESO, so no
+# state holds it (ADR-0046).
+resource "kubernetes_manifest" "telemetry" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    write_key = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["alexa-assistant"]
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = local.telemetry_secret
+      namespace = module.app.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = local.telemetry_secret
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          data = {
+            write_key = "{{ index (fromJson .write_keys) \"alexa-assistant\" }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "write_keys", remoteRef = { key = "rybbit", property = "write_keys" } },
+      ]
+    }
+  }
+}
+
+removed {
+  from = kubernetes_secret.telemetry
+  lifecycle {
+    destroy = false
   }
 }

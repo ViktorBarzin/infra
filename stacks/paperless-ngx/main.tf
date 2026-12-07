@@ -7,15 +7,6 @@ variable "redis_host" { type = string }
 variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "paperless-ngx"
-}
-
-locals {
-  homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
-}
-
 
 resource "kubernetes_namespace" "paperless-ngx" {
   metadata {
@@ -142,12 +133,6 @@ resource "kubernetes_manifest" "redis_external_secret" {
     }
   }
   depends_on = [kubernetes_namespace.paperless-ngx]
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.paperless-ngx.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 
@@ -733,8 +718,10 @@ module "ingress" {
     "gethomepage.dev/widget.type" = "paperlessngx"
     "gethomepage.dev/widget.url"  = "http://paperless-ngx.paperless-ngx.svc.cluster.local"
     # "gethomepage.dev/widget.token"    = var.homepage_token
-    "gethomepage.dev/widget.username" = local.homepage_credentials["paperless-ngx"]["username"]
-    "gethomepage.dev/widget.password" = local.homepage_credentials["paperless-ngx"]["password"]
+    # Placeholders that Homepage fills from its HOMEPAGE_VAR_* env (ExternalSecret
+    # homepage-widget-secrets in stacks/homepage), so no state holds them.
+    "gethomepage.dev/widget.username" = "{{HOMEPAGE_VAR_PAPERLESS_USERNAME}}"
+    "gethomepage.dev/widget.password" = "{{HOMEPAGE_VAR_PAPERLESS_PASSWORD}}"
     "gethomepage.dev/widget.fields"   = "[\"total\"]"
     "gethomepage.dev/pod-selector"    = ""
     # gethomepage.dev/weight: 10 # optional

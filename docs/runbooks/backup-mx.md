@@ -312,7 +312,7 @@ through Oracle and each verified end-to-end (`curl` via the transport →
 - **DNS delegation**: `t.viktorbarzin.me NS → mx2.viktorbarzin.me` (in-zone glue; `stacks/cloudflared`). A dnstt client resolves `<data>.t.viktorbarzin.me` through any DoH resolver → referred here.
 - **Secrets** (Vault `secret/viktor`): `oci_reality_privkey` / `oci_reality_pubkey` / `oci_reality_shortid`, `oci_xray_uuid`, `oci_xray_ss_password`, `dnstt_server_privkey` / `dnstt_server_pubkey`.
 - **IaC**: security-list ingress (`8443/tcp`, `8388/tcp+udp`, `53/udp`) in `stacks/backup-mx/main.tf`; provisioning in `cloud-init.yaml.tftpl` (`oci-vpn-pop-setup.sh` — installs pinned xray, builds dnstt from source, writes configs/units, opens iptables). Since `metadata` is `ignore_changes`, the running VM was configured live over break-glass SSH; the cloud-init is the rebuild recipe (see rebuild note below).
-- **On REBUILD** (`terraform taint` + apply): cloud-init runs `oci-vpn-pop-setup.sh` last (it installs `golang-go` to build dnstt — heavy on the 1 GB box, so a transient swapfile guards it). Verify with the drill below.
+- **On REBUILD** (`scripts/tg apply -replace=oci_core_instance.mx2`): cloud-init runs `oci-vpn-pop-setup.sh` last (it installs `golang-go` to build dnstt — heavy on the 1 GB box, so a transient swapfile guards it). Verify with the drill below.
 
 Verify the PoP live (from any host that can reach it):
 

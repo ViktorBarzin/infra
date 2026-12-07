@@ -1,22 +1,18 @@
 variable "tls_secret_name" { type = string }
 variable "nfs_server" { type = string }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "platform"
-}
-
-locals {
-  homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
-}
-
 module "headscale" {
   source          = "./modules/headscale"
   tls_secret_name = var.tls_secret_name
   nfs_server      = var.nfs_server
-  # SPLIT DNS: dns.nameservers.split inside this Vault value must carry BOTH
-  # viktorbarzin.lan AND viktorbarzin.me, each pointing at Technitium
-  # 10.0.20.201 (added 2026-08-31, Vault v58).
+  # config.yaml and derp.yaml come from Vault (secret/platform headscale_config
+  # and headscale_derp_map) through the ExternalSecret headscale-config, and
+  # the UI's secrets through headscale-ui, so this state holds no value
+  # (ADR-0046).
+  #
+  # SPLIT DNS: dns.nameservers.split inside the headscale_config value must
+  # carry BOTH viktorbarzin.lan AND viktorbarzin.me, each pointing at
+  # Technitium 10.0.20.201 (added 2026-08-31, Vault v58).
   #
   # Without the .me entry a tailnet client resolves it with the global public
   # nameservers, which answer every non-Cloudflare-proxied host with our own
@@ -29,7 +25,7 @@ module "headscale" {
   # and the hairpin disappears.
   #
   # The config lives in Vault, so none of this is visible in the repo.
-  headscale_config = data.vault_kv_secret_v2.secrets.data["headscale_config"]
+
   # ACL source of truth is acl.hujson in this directory, NOT Vault (moved
   # 2026-08-03). It is git-crypt encrypted because its group blocks carry family
   # email addresses and the GitHub mirror is public. Terraform reads it as
@@ -37,10 +33,6 @@ module "headscale" {
   # ciphertext into the ConfigMap and break every client's policy. The stale
   # Vault field secret/platform.headscale_acl is retained read-only as a
   # break-glass copy; do not edit it.
-  headscale_acl      = file("${path.module}/acl.hujson")
-  headscale_derp_map = data.vault_kv_secret_v2.secrets.data["headscale_derp_map"]
-  homepage_token     = try(local.homepage_credentials["headscale"]["api_key"], "")
-  tier               = local.tiers.core
-  ui_cookie_secret   = data.vault_kv_secret_v2.secrets.data["headscale_ui_cookie_secret"]
-  ui_api_key         = data.vault_kv_secret_v2.secrets.data["headscale_ui_api_key"]
+  headscale_acl = file("${path.module}/acl.hujson")
+  tier          = local.tiers.core
 }

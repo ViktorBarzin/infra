@@ -28,10 +28,11 @@
 # applies before this one in the same pipeline, so the group exists by the
 # time this plan reads it.
 #
-# Secrets never leave Terraform state. The OIDC client secret is generated
-# here and the membership API token is minted here, and both go straight into a
-# Secret in the tv namespace, the way ingress-proof.tf handles its
-# shared value. Nothing for Vault or an ExternalSecret to add.
+# No state holds the app's copies of the secrets (ADR-0046). Authentik
+# generated the OIDC client secret (it came from a random_password until
+# 2026-12-07); vault_kv_secret_v2.tv_oidc copies it to Vault. The API tokens
+# reach Vault through modules/authentik/api_token. The tv-members
+# ExternalSecret copies all three into the tv namespace.
 
 ephemeral "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
@@ -77,16 +78,19 @@ data "authentik_property_mapping_provider_scope" "email" {
   managed = "goauthentik.io/providers/oauth2/scope-email"
 }
 
-resource "random_password" "oidc_client_secret" {
-  length  = 64
-  special = false
+removed {
+  from = random_password.oidc_client_secret
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "authentik_provider_oauth2" "tv" {
-  name          = "tv"
-  client_id     = "tv"
-  client_type   = "confidential"
-  client_secret = random_password.oidc_client_secret.result
+  name        = "tv"
+  client_id   = "tv"
+  client_type = "confidential"
+  # Not set: the live value stays (ignore_changes below), and the provider
+  # reads it back, so the state keeps it as a Residual secret.
 
   authorization_flow = data.authentik_flow.default_authorization_implicit_consent.id
   # Pinned literal, as in stacks/tripit/authentik.tf: the flow data source for
@@ -123,6 +127,20 @@ resource "authentik_provider_oauth2" "tv" {
   # 2026-10-10). Until the 2026.x provider landed this was set through the API
   # by a terraform_data local-exec; the provider now manages it directly.
   grant_types = ["authorization_code"]
+
+  lifecycle {
+    ignore_changes = [client_secret]
+  }
+}
+
+# The client secret, for the tv-members ExternalSecret (bottom of this file).
+# Written once; after a rotation in Authentik, bump data_json_wo_version.
+resource "vault_kv_secret_v2" "tv_oidc" {
+  mount                = "secret"
+  name                 = "generated/tv/oidc"
+  data_json_wo         = jsonencode({ client_secret = authentik_provider_oauth2.tv.client_secret })
+  data_json_wo_version = 1
+  disable_read         = true
 }
 
 resource "authentik_application" "tv" {
@@ -307,14 +325,51 @@ removed {
   }
 }
 
-resource "kubernetes_secret" "tv_members" {
-  metadata {
-    name      = "tv-members"
-    namespace = kubernetes_namespace.tv.metadata[0].name
+resource "kubernetes_manifest" "tv_members" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    oidc_client_secret       = random_password.oidc_client_secret.result
-    authentik_api_token      = module.tv_membership_token.key
-    authentik_approver_token = module.tv_users.approver_token
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "tv-members"
+      namespace = kubernetes_namespace.tv.metadata[0].name
+      annotations = {
+        # A new token in Vault makes ESO sync at once.
+        "force-sync" = "${module.tv_membership_token.key_version}/${module.tv_users.approver_token_version}"
+      }
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "tv-members"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          data = {
+            oidc_client_secret       = "{{ .oidc_client_secret }}"
+            authentik_api_token      = "{{ .authentik_api_token }}"
+            authentik_approver_token = "{{ .authentik_approver_token }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "oidc_client_secret", remoteRef = { key = vault_kv_secret_v2.tv_oidc.name, property = "client_secret" } },
+        { secretKey = "authentik_api_token", remoteRef = { key = module.tv_membership_token.vault_path, property = module.tv_membership_token.vault_field } },
+        { secretKey = "authentik_approver_token", remoteRef = { key = module.tv_users.approver_token_vault_path, property = module.tv_users.approver_token_vault_field } },
+      ]
+    }
+  }
+}
+
+removed {
+  from = kubernetes_secret.tv_members
+  lifecycle {
+    destroy = false
   }
 }

@@ -78,7 +78,7 @@ locals {
 
   secret_env = {
     SECRET_KEY         = { secret = "glitchtip-secrets", key = "secret_key", optional = false }
-    OIDC_CLIENT_SECRET = { secret = "glitchtip-secrets", key = "oidc_client_secret", optional = false }
+    OIDC_CLIENT_SECRET = { secret = module.oidc_client_secret.secret_name, key = "client_secret", optional = false }
     DATABASE_URL       = { secret = "glitchtip-db-creds", key = "DATABASE_URL", optional = false }
     # Optional: without it GlitchTip sends no mail (alerts can still go to
     # webhooks). Format: smtp+tls://<user>:<password>@mail.viktorbarzin.me:587
@@ -144,8 +144,9 @@ resource "kubernetes_namespace" "glitchtip" {
   }
 }
 
-# Vault KV secret/glitchtip: secret_key, oidc_client_secret, and optionally
-# email_url.
+# Vault KV secret/glitchtip: secret_key, optionally email_url, and the
+# dsn_<app> keys. The OIDC client secret comes from glitchtip-oidc
+# (authentik.tf).
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
     force_conflicts = true

@@ -1,10 +1,10 @@
-# Runbook: re-key git-crypt and the SOPS recipients
+# Runbook: re-key git-crypt and the offline age key
 
 **Last run:** 2026-12-06, step 4b of `docs/plans/2026-12-06-post-quantum-hardening.md`
 **Repo:** `viktor/infra` (public mirror on GitHub)
 **Takes:** about one hour, most of it the CI run at the end
 
-Use this procedure when the git-crypt key or a SOPS age key may be known to someone else.
+Use this procedure when the git-crypt key or the offline age key may be known to someone else.
 A new key protects only what is written after the change. Every old blob and
 every old `.enc` file in history stays readable with the old key, so rotate the
 secrets that those files hold as a separate step.
@@ -15,14 +15,15 @@ secrets that those files hold as a separate step.
 |---|---|---|
 | git-crypt key (current) | Vault `secret/recovery/infra-git-crypt#git_crypt_key_b64` (base64); Vaultwarden "infra git-crypt key"; emergency kit | wizard's `~/code/infra/.git/git-crypt/keys/default`; Secrets `woodpecker/git-crypt-key` and `claude-agent/git-crypt-key` (both built from that file at apply time); `scripts/t3-provision-users.sh` on a rebuilt devvm |
 | git-crypt key (before 2026-12-06) | `secret/recovery/infra-git-crypt#git_crypt_key_old_b64` | reading old history only |
-| SOPS age, automation (`age1pq1ql65...`) | Vault `secret/recovery/sops-age-automation#age_key` | devvm `~/.config/sops/age/keys.txt` (a `workstation-creds` ref); admins only, every non-admin policy denies `secret/recovery/*` (ADR-0046) |
-| SOPS age, offline (`age1pq18wsz...`) | Vaultwarden "sops age offline recovery key"; emergency kit (`docs/runbooks/restore-full-cluster.md`, "Emergency kit") | none; recovery only |
-| SOPS Vault Transit | `transit/keys/sops-state-<stack>` | CI and the devvm, through `scripts/state-sync` |
+| age, offline (`age1pq18wsz...`, `state/age-recipient.txt`) | Vaultwarden "sops age offline recovery key"; emergency kit (`docs/runbooks/restore-full-cluster.md`, "Emergency kit") | the nightly `terraform_state` dump encrypts to it; it opens those dumps and the SOPS state files in git history |
+
+The SOPS automation age key and the six `sops-state-<stack>` transit keys
+were retired on 2026-12-07, when SOPS left the apply path (ADR-0046 Finish).
 
 No Terraform stack reads `secret/recovery/infra-git-crypt`. Do not put a key
-in `secret/viktor`, `secret/platform` or `secret/infra`: Tier-0 stacks read
-those paths whole into their SOPS state, which is published. That is how the
-old keys leaked.
+in `secret/viktor`, `secret/platform` or `secret/infra`: Tier-0 stacks used
+to read those paths whole into their SOPS state, which is published. That is
+how the old keys leaked.
 
 The repo holds no GPG-wrapped copy of the key since 2026-12-06. Do not run
 `git-crypt add-gpg-user`.
@@ -122,45 +123,21 @@ Other clones: emo's and Anca's clones are locked (`filter=cat`) and need
 nothing. A worktree made before 2026-11-27 holds ciphertext and keeps working
 with the bypass flags.
 
-## SOPS recipients
+## The offline age key
 
-Do not run `sops updatekeys`. It drops the Vault Transit recipient, which only
-`scripts/state-sync` adds with `--hc-vault-transit`, and it keeps the old data
-key.
+SOPS is no longer in the apply path (ADR-0046 Finish, 2026-12-07), so there
+are no SOPS recipients to re-key. The offline age key encrypts the nightly
+`terraform_state` dumps. To replace it:
 
-1. Make each new key with age 1.4.0. `age-keygen -o file` makes a
-   post-quantum `age1pq1` key by default.
-2. Put the automation key in Vault (`secret/recovery/sops-age-automation`,
-   fields `age_key` with the bare secret line and `public_key`). Put the
-   offline key only in Vaultwarden, through stdin:
-   `grep '^AGE-SECRET-KEY-PQ-' file | homelab vault put "sops age offline recovery key" --password-stdin ...`
-3. Write both public keys into `.sops.yaml`.
-4. For each Tier-0 stack (`vault infra platform cnpg dbaas external-secrets`),
-   use sops 3.12.0 or later (`/usr/local/bin/sops`):
-   ```sh
-   scripts/state-sync decrypt <stack>
-   touch state/stacks/<stack>/terraform.tfstate     # encrypt skips a file that is not newer
-   scripts/state-sync encrypt <stack>
-   ```
-   Encrypt on the devvm records `https://vault.viktorbarzin.me` as the Transit
-   address. A later CI apply records the in-cluster address again.
-5. Check the metadata of each file, not its values:
-   ```sh
-   jq '{age: [.sops.age[].recipient[0:16]], transit: [.sops.hc_vault[] | .vault_address + " " + .key_name]}' state/stacks/<stack>/terraform.tfstate.enc
-   ```
-6. Decrypt each file three times, with each age key alone and with Transit
-   alone, and compare the hash with the plaintext. Use an empty `HOME` so the
-   default `keys.txt` does not take part, and `VAULT_TOKEN=invalid` for the
-   age-only runs:
-   ```sh
-   env VAULT_TOKEN=invalid HOME=$(mktemp -d) SOPS_AGE_KEY_FILE=key.txt sops -d state/stacks/<stack>/terraform.tfstate.enc | sha256sum
-   ```
-7. Put the automation key in each consumer: `~/.config/sops/age/keys.txt`
-   (mode 0600) and `workstation-creds capture-ref wizard .config/sops/age/keys.txt 'secret/recovery/sops-age-automation#age_key'`.
-   No workload holds it since 2026-12-06 (ADR-0046).
-8. Run `homelab tf plan` on two Tier-0 stacks to show that the state reads.
-9. Commit the `.enc` files and `.sops.yaml` before a CI apply writes a newer
-   state: check `git fetch` first, because CI commits Tier-0 state after each
-   apply.
-10. Rebuild the emergency kit with `scripts/emergency-kit-build.sh`. It
-    refuses an offline identity whose recipient is not in `.sops.yaml`.
+1. Make the key with age 1.4.0: `age-keygen -o file` makes a post-quantum
+   `age1pq1` key. Put it only in Vaultwarden, through stdin:
+   `grep '^AGE-SECRET-KEY-PQ-' file | homelab vault put "sops age offline recovery key" --update --password-stdin`.
+   Keep the old identity until the last dump encrypted to it has aged out
+   (14 days), or you cannot open those dumps.
+2. Write the public key to `state/age-recipient.txt` and apply `dbaas`
+   (the `postgresql-backup` CronJob reads the file).
+3. Rebuild the emergency kit with `scripts/emergency-kit-build.sh`. It
+   refuses an offline identity whose recipient is not in
+   `state/age-recipient.txt`.
+4. The SOPS state files in git history stay readable only with the old key.
+   Keep the old identity if you may need them.

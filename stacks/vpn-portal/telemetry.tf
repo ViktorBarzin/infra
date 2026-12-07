@@ -5,32 +5,60 @@
 # network rather than the public Ingest path. The browser gets the write key
 # from the server at page load.
 
-data "vault_kv_secret_v2" "rybbit" {
-  mount = "secret"
-  name  = "rybbit"
-}
-
-data "vault_kv_secret_v2" "glitchtip" {
-  mount = "secret"
-  name  = "glitchtip"
-}
+# The values stay in Vault (ADR-0046): this ExternalSecret copies the app's
+# write key out of secret/rybbit write_keys and its DSNs out of
+# secret/glitchtip, so the stack state holds only their names.
+#
+# dsn_vpn-portal is the browser form,
+# https://<key>@vpn.viktorbarzin.me/_t/x/<project>. The server sends to its
+# own project, vpn-portal-server, with a key that only the cluster holds
+# (dsn_vpn-portal_server), so a server Error can be trusted to come from the
+# server (infra plan 2026-12-03).
 
 locals {
-  # dsn_vpn-portal is the browser form,
-  # https://<key>@vpn.viktorbarzin.me/_t/x/<project>. The server sends to its
-  # own project, vpn-portal-server, with a key that only the cluster holds
-  # (dsn_vpn-portal_server), so a server Error can be trusted to come from the
-  # server (infra plan 2026-12-03).
-  glitchtip_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_vpn-portal"]
+  telemetry_secret = "vpn-portal-telemetry"
 }
 
-resource "kubernetes_secret" "telemetry" {
-  metadata {
-    name      = "vpn-portal-telemetry"
-    namespace = kubernetes_namespace.vpn_portal.metadata[0].name
+resource "kubernetes_manifest" "telemetry_external_secret" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    write_key  = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["vpn-portal"]
-    sentry_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_vpn-portal_server"]
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = local.telemetry_secret
+      namespace = kubernetes_namespace.vpn_portal.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = local.telemetry_secret
+        template = {
+          type = "Opaque"
+          data = {
+            write_key  = "{{ index (fromJson .write_keys) \"vpn-portal\" }}"
+            sentry_dsn = "{{ .dsn_server }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "write_keys", remoteRef = { key = "rybbit", property = "write_keys" } },
+        { secretKey = "dsn_server", remoteRef = { key = "glitchtip", property = "dsn_vpn-portal_server" } },
+      ]
+    }
+  }
+}
+
+# Until 2026-12-07 Terraform wrote this Secret from whole-path Vault reads.
+# ESO adopted it with the same data, so Terraform forgets it without deleting it.
+removed {
+  from = kubernetes_secret.telemetry
+  lifecycle {
+    destroy = false
   }
 }

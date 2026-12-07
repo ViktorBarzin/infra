@@ -19,7 +19,7 @@ A unit of HCL consumed via `source =`. Two homes, two purposes: **shared** modul
 _Avoid_: "library", "package".
 
 **Factory module**:
-A shared **Module** that hides convention (defaults, drift handling, secret wiring) behind a small input surface. `modules/kubernetes/` holds exactly four, all factories: `ingress_factory` (103 Stacks), `setup_tls_secret` (93), `nfs_volume` (41), `anubis_instance` (8).
+A shared **Module** that hides convention (defaults, drift handling, secret wiring) behind a small input surface. Factories in `modules/kubernetes/` include `ingress_factory` (103 Stacks), `nfs_volume` (41) and `anubis_instance` (8).
 _Avoid_: "wrapper"; citing `k8s_app` / `helm_app` / `postgres_app` (these never existed in the repo).
 
 **Stack-local module**:
@@ -27,7 +27,7 @@ A single Stack's implementation factored into a nested `stacks/<name>/modules/<n
 _Avoid_: calling it a "Module" unqualified (it isn't reusable); "submodule".
 
 **State tier**:
-Terraform state-backend partition. **Tier 0** = bootstrap Stacks (`infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets`) on local SOPS-encrypted state. **Tier 1** = every other Stack, on PG-backed state.
+Terraform state-backend partition. **Tier 0** = bootstrap Stacks (`infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets`) on local state committed to git. OpenTofu encrypts both tiers (ADR-0046). **Tier 1** = every other Stack, on PG-backed state.
 _Avoid_: "phase", "bootstrap stack" — say Tier 0 explicitly.
 
 **Corpus**:

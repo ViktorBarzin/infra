@@ -107,7 +107,7 @@ for cluster in data.get('items', []):
   ready = cluster.get('status', {}).get('readyInstances', 0)
   instances = cluster.get('spec', {}).get('instances', 0)
   primary = cluster.get('status', {}).get('currentPrimary', 'unknown')
-  # A hibernated cluster (pg-cluster, the PG16 rollback copy) has no pods by design.
+  # A hibernated cluster (cnpg.io/hibernation=on) has no pods by design.
   if cluster['metadata'].get('annotations', {}).get('cnpg.io/hibernation') == 'on':
     results.append(f'{ns}/{name}: hibernated')
     continue

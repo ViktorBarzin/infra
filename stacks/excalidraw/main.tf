@@ -20,12 +20,6 @@ resource "kubernetes_namespace" "excalidraw" {
 }
 
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.excalidraw.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 module "nfs_data_host" {
   source             = "../../modules/kubernetes/nfs_volume"
   name               = "excalidraw-data-host"

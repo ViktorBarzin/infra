@@ -24,13 +24,10 @@ locals {
   milka_frame_excluded_albums = ["0d174625-d279-49dd-a446-0eaeda03d7ff"]
 }
 
-resource "kubernetes_secret" "frame_milka_key" {
-  metadata {
-    name      = "frame-milka-key"
-    namespace = "immich"
-  }
-  data = {
-    key = data.vault_kv_secret_v2.emo_immich_frame_milka.data["key"]
+removed {
+  from = kubernetes_secret.frame_milka_key
+  lifecycle {
+    destroy = false
   }
 }
 

@@ -10,3 +10,34 @@ module "redis" {
   # redis-acl-sync CronJob, so a hand-made ACL fix is not overwritten.
   acl_sync_suspended = false
 }
+
+# ADR-0046: the passwords moved to write-only Vault writes and the two
+# Secrets to ExternalSecrets that adopted them. Forget the old resources
+# without deleting the live Secrets.
+removed {
+  from = module.redis.random_password.redis_acl
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = module.redis.random_password.redis_default
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = module.redis.kubernetes_secret.redis_acl_seed
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = module.redis.kubernetes_secret.redis_infra_users
+  lifecycle {
+    destroy = false
+  }
+}

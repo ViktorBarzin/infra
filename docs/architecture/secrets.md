@@ -2,7 +2,7 @@
 
 ## Overview
 
-Secrets management is centralized in HashiCorp Vault as the single source of truth for all API keys, tokens, passwords, SSH keys, and database credentials. External Secrets Operator (ESO) syncs secrets from Vault KV to Kubernetes Secrets. Vault's database engine handles automatic credential rotation for MySQL and PostgreSQL. CI/CD systems authenticate via Kubernetes service account tokens. Sealed Secrets provide user-managed encrypted secrets without Vault access. SOPS encrypts Terraform state files at rest.
+Secrets management is centralized in HashiCorp Vault as the single source of truth for all API keys, tokens, passwords, SSH keys, and database credentials. External Secrets Operator (ESO) syncs secrets from Vault KV to Kubernetes Secrets. Vault's database engine handles automatic credential rotation for MySQL and PostgreSQL. CI/CD systems authenticate via Kubernetes service account tokens. Sealed Secrets provide user-managed encrypted secrets without Vault access. OpenTofu encrypts every stack state at rest: Tier-1 with the Vault transit key `tofu-state`, Tier-0 with a passphrase (ADR-0046).
 
 ## Architecture Diagram
 
@@ -61,7 +61,7 @@ graph LR
 | HashiCorp Vault | 2.2.0 (Helm chart 0.34.1), pinned by `local.vault_version` | `stacks/vault/` | Secret storage, dynamic credentials, rotation |
 | External Secrets Operator | v1beta1 API | `stacks/external-secrets/` | Sync Vault secrets to K8s Secrets (52 total ExternalSecrets) |
 | Sealed Secrets | 0.40.0 (Helm chart 2.20.0) | `stacks/sealed-secrets/` | User-managed encrypted secrets |
-| SOPS | Latest | `scripts/state-sync`, `scripts/tg` | Terraform state encryption (Vault Transit + age) |
+| OpenTofu | 1.13.9 | `terragrunt.hcl`, `scripts/tg`, `scripts/state-sync` | Runs every stack and encrypts every Stack state and plan (ADR-0046) |
 | Vault K8s Auth | Enabled | `stacks/vault/` | CI/CD authentication via service account tokens |
 | Vault DB Engine | Enabled | `stacks/vault/` | Dynamic DB credentials for 7 MySQL + 5 PostgreSQL databases |
 
@@ -91,6 +91,10 @@ ESO syncs secrets from Vault to Kubernetes using two ClusterSecretStores:
 - 9 DB-creds ExternalSecrets (rotated database credentials)
 
 ESO creates/updates K8s Secrets automatically when Vault values change. Applications consume these secrets via environment variables or volume mounts.
+
+### Generated secrets
+
+A secret that a stack generates lives in Vault, not in state (ADR-0046). `modules/vault/generated_secret` makes an ephemeral `random_password` per key and writes the keys to `secret/generated/<path>` with `data_json_wo` and `disable_read`. Its optional ExternalSecret copies the path into a Secret. Incrementing `wo_version` writes new values; the same version writes nothing. The `ci` and `terraform-state` policies may write `secret/{data,metadata}/generated/*` and no other new KV path. A stack that already had a `random_password` moves to the module in two applies: the first writes the current value (`seed`) and renders a shadow Secret to compare, the second adopts the Secret and forgets the old resources. Recipe: `docs/agents/secrets.md`, "Secrets in stacks".
 
 ### Plan-Time Secret Access Pattern
 
@@ -166,9 +170,9 @@ The infra apply pipeline logs in to the `ci` role (bound to the `ci-infra` SA in
 
 The four policies that read all of `secret/data/*` (`ci`, `terraform-state`, `openclaw-k8s`, `eso-reader`) deny `secret/{data,metadata}/workstation/+/files/*` and `.../loose/*` since 2026-11-11. Those paths hold each devvm user's SSH and GPG private keys, Git PATs and the admin kubeconfig, which only an admin restoring a rebuilt devvm reads ([devvm-credentials](../runbooks/devvm-credentials.md)). They also deny `secret/{data,metadata}/cloud/state-key`, Cloud's OpenTofu state encryption passphrase, which only the `cloud-reconciler` policy reads ([cloud runbook](../runbooks/cloud.md), "State encryption key"); `tests/cloud-state-key.test.sh` checks the four and fails when a fifth `secret/data/*` reader appears without the deny.
 
-Since 2026-12-06 (ADR-0046) the same four deny `secret/{data,metadata}/recovery/*`, the Tier-0 SOPS age key and the infra git-crypt key, so only an admin token reads them. The Tier-1 state login, `database/static-creds/pg-terraform-state`, reads and rewrites every stack's state: `ci` and `terraform-state` (the CI and claude-agent apply roles) keep it, and `eso-reader` denies it while it still serves every other static credential to the `vault-database` store. `tests/state-access.test.sh` checks both rules against a dev Vault.
+Since 2026-12-06 (ADR-0046) the same four deny `secret/{data,metadata}/recovery/*`, the recovery keys (the infra git-crypt key, the Tier-0 passphrase copy), so only an admin token reads them. The Tier-1 state login, `database/static-creds/pg-terraform-state`, reads and rewrites every stack's state: `ci` and `terraform-state` (the CI and claude-agent apply roles) keep it, and `eso-reader` denies it while it still serves every other static credential to the `vault-database` store. `tests/state-access.test.sh` checks both rules against a dev Vault.
 
-The OpenTofu state keys (ADR-0046) are in `stacks/vault/main.tf`. They exist since 2026-12-06; OpenTofu does not use them until the tool switch. Tier-1 states will use the transit key `tofu-state` (aes256-gcm96, not exportable, `deletion_allowed = false`, `prevent_destroy`) through `scripts/tofu-transit-key`, an OpenTofu external key provider. It asks `transit/datakey/plaintext/tofu-state` for a new data key on each write, and the state keeps only the wrapped copy. Tier-0 states will use a pbkdf2 passphrase, so they open while Vault is down. The vault stack generates it once with an ephemeral `random_password` and writes it with `data_json_wo` and `disable_read`, so no state holds it. Copies: `secret/tofu-state#tier0_passphrase`, `secret/recovery/tofu-tier0-passphrase#tier0_passphrase`, Vaultwarden "homelab tofu Tier-0 state passphrase" and the emergency kit. Only `vault-admin`, `ci` and `terraform-state` can use the transit key or read `secret/tofu-state`; `eso-reader` and `openclaw-k8s` deny that path. `ci-vault-admin` can create and update the transit key but not delete it, and can write the recovery copy but not read it. `tests/state-access.test.sh` checks these grants.
+The OpenTofu state keys (ADR-0046) are in `stacks/vault/main.tf`. Every stack has used them since 2026-12-07. Tier-1 states use the transit key `tofu-state` (aes256-gcm96, not exportable, `deletion_allowed = false`, `prevent_destroy`) through `scripts/tofu-transit-key`, an OpenTofu external key provider. It asks `transit/datakey/plaintext/tofu-state` for a new data key on each write, and the state keeps only the wrapped copy. Tier-0 states use a pbkdf2 passphrase, so they open while Vault is down. The vault stack generates it once with an ephemeral `random_password` and writes it with `data_json_wo` and `disable_read`, so no state holds it. Copies: `secret/tofu-state#tier0_passphrase`, `secret/recovery/tofu-tier0-passphrase#tier0_passphrase`, Vaultwarden "homelab tofu Tier-0 state passphrase" and the emergency kit. Only `vault-admin`, `ci` and `terraform-state` can use the transit key or read `secret/tofu-state`; `eso-reader` and `openclaw-k8s` deny that path. `ci-vault-admin` can create and update the transit key but not delete it, and can write the recovery copy but not read it. `tests/state-access.test.sh` checks these grants.
 
 **Secret sync CronJob**:
 - Runs every 6h
@@ -188,13 +192,18 @@ For users without Vault access (or git-friendly secret storage):
 
 Public key stored in cluster, private key only accessible to controller.
 
-### SOPS (State Encryption)
+### OpenTofu state encryption
 
-Terraform state files encrypted at rest:
-- `.tfstate.enc` files in git
-- Vault Transit engine (primary) + age key (fallback)
-- Scripts: `scripts/state-sync` (encrypt/decrypt), `scripts/tg` (terragrunt wrapper)
-- State decrypted in-memory during plan/apply, re-encrypted before commit
+OpenTofu encrypts every Stack state and plan file before it writes it (ADR-0046, since 2026-12-07):
+- The root `terragrunt.hcl` generates `encryption.tf` into each stack: method `aes_gcm`, `enforced = true` for state and plan.
+- Tier 1 (PG backend): key provider `external`, `scripts/tofu-transit-key`, a new data key from transit `tofu-state` per write.
+- Tier 0 (local backend): key provider `pbkdf2`, passphrase from `secret/tofu-state`. `scripts/tg` passes that block in `TF_ENCRYPTION`, so the passphrase is never on disk. With Vault down, `TOFU_TIER0_PASSPHRASE` from the emergency kit replaces the Vault read.
+- Tier-0 state is committed as `state/stacks/<stack>/terraform.tfstate.tofu`. `scripts/state-sync` copies it to and from the gitignored `terraform.tfstate` and refuses to commit a file that is not encrypted.
+- SOPS is gone from the apply path (ADR-0046 Finish, 2026-12-07): the `terraform.tfstate.enc` files and `.sops.yaml` were removed, the six `sops-state-<stack>` transit keys deleted, and sops and terraform taken off the CI image and the devvm. Git history keeps the `.enc` files; the offline age key opens them.
+- The pg backend reads `PG_CONN_STR` from the environment: no generated `backend.tf` or `.terraform` holds the state password.
+- The nightly `terraform_state` dump is piped through age to the offline recipient (`state/age-recipient.txt`).
+- Residual secrets, and the CI lint that keeps the rest out of state: `docs/agents/residual-secrets.md`.
+- Rules for agents: `docs/agents/terraform.md`, "Stack state".
 
 ### Complex Types in Vault
 
@@ -214,6 +223,7 @@ Required because Vault KV only supports string values at leaf nodes.
 
 - **Main secrets**: `secret/viktor` (135+ keys)
 - **CI/CD secrets**: `secret/ci/global`
+- **Generated secrets**: `secret/generated/<app>/<name>`, one path per `modules/vault/generated_secret` call
 - **Database engine**: `database/creds/ROLE` (dynamic)
 - **Kubernetes engine**: `kubernetes/creds/ROLE` (dynamic)
 
@@ -320,15 +330,15 @@ provider "vault" {
 
 **Cluster-scoped encryption**: Encrypted for specific cluster, can't be decrypted elsewhere.
 
-### Why SOPS for Terraform state?
+### Why OpenTofu encryption for Stack state?
 
-**State contains secrets**: Terraform state includes sensitive values (DB passwords, API keys).
+**State contains secrets**: a state saves every attribute a provider returns. ADR-0046 moves Secret values out of state; the Residual secrets stay, so the state is encrypted too.
 
-**Vault Transit integration**: Centralized key management (same as other encryption).
+**One mechanism for both tiers**: before, Tier-0 used SOPS and Tier-1 sat in Postgres as plaintext JSON. Now a copy of the state database, a dump or the git history opens only with the key.
 
-**Age fallback**: Offline decryption possible if Vault unavailable.
+**Tier-0 opens without Vault**: OpenTofu writes with the primary key only, so a fallback cannot open a transit-encrypted state. Tier-0 uses the passphrase key, which the emergency kit holds.
 
-**Transparent workflow**: `scripts/tg` wrapper handles encrypt/decrypt automatically.
+**Transparent workflow**: `scripts/tg` hands OpenTofu the key and commits Tier-0 state.
 
 ### Why Vault DB engine over static credentials?
 
@@ -367,9 +377,9 @@ provider "vault" {
 ### Terraform plan fails with "secret not found"
 
 First-apply issue:
-1. Apply ExternalSecret first: `terraform apply -target=kubernetes_manifest.external_secret`
+1. Apply ExternalSecret first: `homelab tf apply <stack> -target=kubernetes_manifest.external_secret`
 2. Wait for ESO to create K8s Secret: `kubectl wait --for=condition=Ready externalsecret/my-secret`
-3. Apply rest of stack: `terraform apply`
+3. Apply rest of stack: `homelab tf apply <stack>`
 
 ### CI/CD cannot access Vault
 
@@ -385,76 +395,12 @@ First-apply issue:
 3. Review controller logs: `kubectl logs -n sealed-secrets deployment/sealed-secrets`
 4. Ensure `sealed-*.yaml` hasn't been manually edited (breaks signature)
 
-### SOPS state decryption fails
+### A state fails to decrypt
 
-1. Check Vault access: `vault token lookup`
-2. Verify Transit engine: `vault read transit/keys/terraform-state`
-3. Check age key fallback: `~/.config/sops/age/keys.txt` exists
-4. Run manual decrypt: `scripts/state-sync decrypt path/to/state.tfstate.enc`
-
-**A valid Vault token is not enough, because sops uses the address recorded in
-the FILE.** sops writes the Transit key's address at encrypt time and reuses it
-verbatim when decrypting, ignoring `$VAULT_ADDR`. A state file last encrypted
-from inside the cluster therefore carries
-`http://vault-active.vault.svc.cluster.local:8200` and cannot be decrypted from
-the devvm at all, which surfaces as `server misbehaving` from the local
-resolver rather than as anything about keys. Check which address a file carries
-before debugging credentials:
-
-```bash
-grep -o 'vault_address[^,}]*' state/stacks/<stack>/terraform.tfstate.enc | head -1
-```
-
-**Four of the six Tier-0 states had no age recipient and no second path.
-Repaired 2026-09-16.** All six now carry two age recipients and the public
-Vault address, and all six were verified to decrypt with Vault unreachable
-(`VAULT_ADDR` pointed at a closed port, no token, age key only).
-
-| stack | before | after |
-|---|---|---|
-| `vault`, `infra` | 2 age recipients, public address | unchanged |
-| `platform`, `cnpg`, `dbaas`, `external-secrets` | **0** age recipients, in-cluster address | 2 age recipients, public address |
-
-### The cause, which was a missing Alpine package
-
-`ci/Dockerfile` installed `python3` but not `py3-yaml`, and Alpine's `python3`
-does not bundle PyYAML. `state-sync` reads the age recipients out of
-`.sops.yaml` with a Python one-liner that ended in `2>/dev/null || echo ""`, so
-the `ImportError` was swallowed and `AGE_RECIPIENTS` became the empty string.
-`sops -e --age ""` does not complain; it writes a state file with no age key
-group at all. Every Tier-0 state CI encrypted therefore lost its age fallback,
-and because sops records the Transit **address** at encrypt time and reuses it
-in preference to `$VAULT_ADDR`, it also inherited CI's in-cluster address. The
-two together made those four readable only from inside the cluster whose
-recovery they exist to serve, `dbaas` included.
-
-Both halves are fixed: `py3-yaml` is in the CI image, and `encrypt_state`
-refuses an empty recipient list with an explicit message rather than producing
-an unrecoverable file. The Python one-liner keeps its stderr now.
-
-### Repairing a state that is already in that condition
-
-No in-cluster access is needed, which was the surprise. The Transit key itself
-is reachable at `https://vault.viktorbarzin.me`; only the address recorded in
-the file is wrong. Rewrite that one field and sops decrypts normally:
-
-```bash
-python3 - state/stacks/<stack>/terraform.tfstate.enc <<'PY'
-import json, sys
-d = json.load(open(sys.argv[1]))
-for e in d["sops"]["hc_vault"]:
-    e["vault_address"] = "https://vault.viktorbarzin.me"
-json.dump(d, open(sys.argv[1], "w"))
-PY
-scripts/state-sync decrypt <stack>   # now succeeds
-touch state/stacks/<stack>/terraform.tfstate
-scripts/state-sync encrypt <stack>   # re-seals with Transit AND age
-```
-
-Verify the result decrypts to byte-identical plaintext before keeping it, and
-shred the plaintext afterwards. Note that `sops` matches its creation rules on
-the **filename**, so a temporary copy must still be named `*.tfstate` or
-re-encryption fails with `no matching creation rules found`.
+- `Unable to fetch encryption key data ... key_provider.external.transit failed` (Tier 1): Vault is unreachable, or the token cannot use transit `tofu-state`. Check `vault token lookup` and `vault write -f transit/datakey/plaintext/tofu-state >/dev/null`. Only admins, `ci` and `terraform-state` have the grant.
+- `Reference to undeclared key provider` (Tier 0): `TF_ENCRYPTION` is not set, so the command did not run through `scripts/tg`. Run it through `scripts/tg`.
+- `cannot read secret/tofu-state#tier0_passphrase` (Tier 0, from `scripts/tg`): Vault is down or the token cannot read the path. Export `TOFU_TIER0_PASSPHRASE` from the emergency kit or Vaultwarden and run again.
+- `encountered unencrypted payload without unencrypted method configured`: the state or plan is plaintext, and encryption is enforced. Every state was encrypted on 2026-12-07; a plaintext one comes from a restore of an older dump. Encrypt it once with the migration fallback (ADR-0046 plan, step 4), never by turning `enforced` off on master.
 
 ### Complex type (map/list) not parsing from Vault
 

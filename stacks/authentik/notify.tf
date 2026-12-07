@@ -18,14 +18,16 @@
 # writing attributes takes, and it is broad: whoever holds the token can edit
 # any account through the API, not only `notify` attributes. Viktor chose this
 # over moving the settings out of Authentik (2026-11-20). What limits it:
-#   - The token lives only in the Secret notify-authentik-token in namespace
-#     notify, mounted into the adapter pod. Nothing else reads it.
+#   - The token lives in Vault secret/generated/authentik/tokens/notify-settings
+#     and in the Secret notify-authentik-token in namespace notify, which an
+#     ExternalSecret fills and the adapter pod mounts. Nothing else reads it.
 #   - The page writes only the signed-in person's own `notify` key; the
 #     identity comes from forward auth plus an ingress-only header
 #     (stacks/notify/ingress.tf).
 # Rotate: delete the notify-settings token in Authentik, taint
-# module.notify_settings_token.terraform_data.token and apply; the kubelet
-# refreshes the mounted Secret and the adapter reads it on every call.
+# module.notify_settings_token.terraform_data.token and apply; ESO syncs the
+# new key at once, the kubelet refreshes the mounted Secret and the adapter
+# reads it on every call.
 
 resource "authentik_rbac_role" "notify_settings" {
   name = "notify settings"
@@ -78,13 +80,48 @@ removed {
   }
 }
 
-resource "kubernetes_secret" "notify_authentik_token" {
-  metadata {
-    name      = "notify-authentik-token"
-    namespace = "notify"
+resource "kubernetes_manifest" "notify_authentik_token" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    token = module.notify_settings_token.key
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "notify-authentik-token"
+      namespace = "notify"
+      annotations = {
+        # A new key in Vault makes ESO sync at once.
+        "force-sync" = module.notify_settings_token.key_version
+      }
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "notify-authentik-token"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          data = {
+            token = "{{ .token }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "token", remoteRef = { key = module.notify_settings_token.vault_path, property = module.notify_settings_token.vault_field } },
+      ]
+    }
+  }
+}
+
+removed {
+  from = kubernetes_secret.notify_authentik_token
+  lifecycle {
+    destroy = false
   }
 }
 

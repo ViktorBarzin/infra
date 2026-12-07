@@ -5,15 +5,9 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 variable "mail_host" { type = string }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "resume"
-}
-
 locals {
-  namespace           = "resume"
-  app_url             = "https://resume.viktorbarzin.me"
-  mailserver_accounts = jsondecode(data.vault_kv_secret_v2.secrets.data["mailserver_accounts"])
+  namespace = "resume"
+  app_url   = "https://resume.viktorbarzin.me"
 }
 
 resource "kubernetes_namespace" "resume" {
@@ -27,12 +21,6 @@ resource "kubernetes_namespace" "resume" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.resume.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 resource "kubernetes_manifest" "external_secret" {
@@ -54,6 +42,15 @@ resource "kubernetes_manifest" "external_secret" {
       }
       target = {
         name = "resume-secrets"
+        # Merge keeps every key of secret/resume and adds smtp_pass, the
+        # info@ mailbox password from the mailserver_accounts JSON.
+        template = {
+          engineVersion = "v2"
+          mergePolicy   = "Merge"
+          data = {
+            smtp_pass = "{{ .mailserver_accounts | fromJson | dig \"info@viktorbarzin.me\" \"\" }}"
+          }
+        }
       }
       dataFrom = [{
         extract = {
@@ -175,8 +172,13 @@ resource "kubernetes_deployment" "resume" {
             value = "info@viktorbarzin.me"
           }
           env {
-            name  = "SMTP_PASS"
-            value = local.mailserver_accounts["info@viktorbarzin.me"]
+            name = "SMTP_PASS"
+            value_from {
+              secret_key_ref {
+                name = "resume-secrets"
+                key  = "smtp_pass"
+              }
+            }
           }
           env {
             name  = "SMTP_FROM"

@@ -14,17 +14,24 @@
 #     token when the identifier already exists and POSTs it when it does not,
 #     so adopting a token created earlier by `authentik_token` leaves its key
 #     as it was.
-#   - data.http.key reads the key from /core/tokens/<identifier>/view_key/.
-#     Nothing here decodes `user_obj`.
+#   - terraform_data.key copies the key from /core/tokens/<identifier>/view_key/
+#     to Vault, secret/<vault_path> (default generated/authentik/tokens/
+#     <identifier>), field <vault_field>. Nothing here decodes `user_obj`.
+#   - Neither the admin token nor the key is saved in state (ADR-0046): the
+#     admin token is an ephemeral read that only the provisioners see, and
+#     the key goes from curl to `vault kv put` on stdin. A consumer copies
+#     the key into its namespace with an ExternalSecret (outputs vault_path,
+#     vault_field and key_version).
 #
 # Deleting: the token belongs to a dedicated service user, and Authentik
 # deletes a user's tokens along with the user. Removing the module together
 # with its user therefore cleans up. Removing only the module leaves the
 # token in place.
 #
-# Rotating: delete the token in Authentik (or `taint` terraform_data.token
-# after deleting it) and apply again. A new key is minted and the consuming
-# Secrets pick it up.
+# Rotating: delete the token in Authentik, `taint` terraform_data.token and
+# apply again. A new key is minted, terraform_data.key writes it to Vault, and
+# the consumers' ExternalSecrets sync at once through their force-sync
+# annotation (key_version).
 #
 # Going back: once a provider release built on client-go >= 2026.11 is out,
 # replace these module calls with `authentik_token` resources again, adopting
@@ -35,20 +42,19 @@ terraform {
     vault = {
       source = "hashicorp/vault"
     }
-    http = {
-      source = "hashicorp/http"
-    }
   }
 }
 
-data "vault_kv_secret_v2" "authentik_tf" {
+# Ephemeral: a data source would save the whole of secret/authentik in state.
+ephemeral "vault_kv_secret_v2" "authentik_tf" {
   mount = "secret"
   name  = "authentik"
 }
 
 locals {
-  api   = trimsuffix(var.authentik_url, "/")
-  token = data.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
+  api        = trimsuffix(var.authentik_url, "/")
+  token      = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
+  vault_path = var.retrieve_key ? coalesce(var.vault_path, "generated/authentik/tokens/${var.identifier}") : null
 }
 
 resource "terraform_data" "token" {
@@ -90,21 +96,36 @@ resource "terraform_data" "token" {
   }
 }
 
-data "http" "key" {
+# Copies the key to Vault once per token: on the first apply, and again when
+# terraform_data.token is replaced (a rotation) or the target path changes.
+# The key travels from curl to `vault kv put` on stdin, so it is on no command
+# line and in no state. `vault` takes VAULT_ADDR and the token from the
+# environment scripts/tg runs in; the ci and terraform-state policies may
+# write secret/generated/*.
+resource "terraform_data" "key" {
   count = var.retrieve_key ? 1 : 0
 
-  url = "${local.api}/core/tokens/${var.identifier}/view_key/"
-  request_headers = {
-    Accept        = "application/json"
-    Authorization = "Bearer ${local.token}"
+  triggers_replace = {
+    token = terraform_data.token.id
+    path  = local.vault_path
+    field = var.vault_field
   }
 
-  depends_on = [terraform_data.token]
-
-  lifecycle {
-    postcondition {
-      condition     = self.status_code == 200
-      error_message = "view_key for authentik token ${var.identifier} returned HTTP ${self.status_code}."
+  provisioner "local-exec" {
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOT
+      set -euo pipefail
+      key=$(curl -sS --fail -H "Authorization: Bearer $AK_TOKEN" -H 'Accept: application/json' \
+        "$AK_API/core/tokens/$AK_ID/view_key/" | jq -er .key)
+      printf '%s' "$key" | vault kv put -mount=secret "$VAULT_PATH" "$VAULT_FIELD=-" >/dev/null
+      echo "authentik token $AK_ID: key written to secret/$VAULT_PATH"
+    EOT
+    environment = {
+      AK_API      = local.api
+      AK_TOKEN    = local.token
+      AK_ID       = var.identifier
+      VAULT_PATH  = local.vault_path
+      VAULT_FIELD = var.vault_field
     }
   }
 }

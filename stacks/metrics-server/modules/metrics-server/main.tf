@@ -14,12 +14,6 @@ resource "kubernetes_namespace" "metrics-server" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.metrics-server.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "helm_release" "metrics-server" {
   namespace        = kubernetes_namespace.metrics-server.metadata[0].name
   create_namespace = false

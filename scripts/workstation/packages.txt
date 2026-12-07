@@ -55,8 +55,8 @@ python3-websockets   # t3-prune-subagents talks to t3 serve's WebSocket API
 # gh (GitHub CLI)             -> GitHub's own apt repo (cli.github.com), NOT in the default Ubuntu repos
 # @anthropic-ai/claude-code   -> npm install -g
 # kubectl                     -> k8s apt repo, declared in playbooks/devvm.yml
-# terraform, vault            -> HashiCorp apt repo, pinned in playbooks/devvm.yml (devvm_terraform_version)
-# terragrunt, sops, age       -> pinned release binaries, playbooks/devvm.yml (devvm_terragrunt_version, devvm_age_version)
+# vault                       -> HashiCorp apt repo, pinned in playbooks/devvm.yml (devvm_vault_version)
+# tofu, terragrunt, age       -> pinned release binaries, playbooks/devvm.yml (devvm_tofu_version, devvm_terragrunt_version, devvm_age_version)
 # kubelogin (kubectl oidc-login) -> `kubectl krew install oidc-login` or int128/kubelogin release.
 #                                NOTE: the apt package literally named "kubelogin" is the AZURE
 #                                tool, NOT the OIDC one we need -- do not apt-install it.

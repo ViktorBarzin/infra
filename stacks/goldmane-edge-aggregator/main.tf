@@ -27,12 +27,6 @@
 
 variable "postgresql_host" { type = string }
 
-# Plan-time root creds for the idempotent DB-init Job (mirrors claude-memory).
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "goldmane-edge-aggregator"
-}
-
 # -----------------------------------------------------------------------------
 # 1. Namespace
 # -----------------------------------------------------------------------------
@@ -63,13 +57,73 @@ resource "kubernetes_namespace" "goldmane_edge_aggregator" {
 # is also incompatible with this repo's global generate-providers/lockfile
 # pattern), we REUSE the operator-minted, Tigera-CA-signed client cert
 # `whisker-backend-key-pair` (calico-system). We never touch the CA key.
-# Trade-off: if the operator rotates that cert, re-apply to re-sync (hardening
-# follow-up: mint an own-identity cert in-namespace if Whisker is ever removed).
-data "kubernetes_secret" "whisker_backend" {
+# ESO copies it through a namespace SecretStore on the Kubernetes provider
+# (ADR-0046), so no Terraform state holds the key, and an operator rotation
+# reaches this namespace within the refresh interval with no apply.
+# (Hardening follow-up: mint an own-identity cert in-namespace if Whisker is
+# ever removed.)
+resource "kubernetes_service_account_v1" "whisker_reader" {
   metadata {
-    name      = "whisker-backend-key-pair"
+    name      = "whisker-key-pair-reader"
+    namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+  }
+}
+
+# Read access to the one Secret only. The provider validates the store with a
+# SelfSubjectRulesReview, which every authenticated identity may create.
+resource "kubernetes_role_v1" "whisker_reader" {
+  metadata {
+    name      = "goldmane-whisker-key-pair-reader"
     namespace = "calico-system"
   }
+  rule {
+    api_groups     = [""]
+    resources      = ["secrets"]
+    resource_names = ["whisker-backend-key-pair"]
+    verbs          = ["get"]
+  }
+}
+
+resource "kubernetes_role_binding_v1" "whisker_reader" {
+  metadata {
+    name      = "goldmane-whisker-key-pair-reader"
+    namespace = "calico-system"
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role_v1.whisker_reader.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account_v1.whisker_reader.metadata[0].name
+    namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+  }
+}
+
+resource "kubernetes_manifest" "calico_secret_store" {
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "SecretStore"
+    metadata = {
+      name      = "calico-system"
+      namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+    }
+    spec = {
+      provider = {
+        kubernetes = {
+          remoteNamespace = "calico-system"
+          server = {
+            caProvider = { type = "ConfigMap", name = "kube-root-ca.crt", key = "ca.crt" }
+          }
+          auth = {
+            serviceAccount = { name = kubernetes_service_account_v1.whisker_reader.metadata[0].name }
+          }
+        }
+      }
+    }
+  }
+  depends_on = [kubernetes_role_binding_v1.whisker_reader]
 }
 
 # The CA bundle that verifies Goldmane's serving cert. It lives ONLY in
@@ -101,18 +155,51 @@ resource "kubernetes_config_map" "tigera_ca_bundle" {
 
 # Client cert + key for mTLS to goldmane:7443, mounted at TLS_CERT_PATH /
 # TLS_KEY_PATH defaults (/etc/goldmane-client-tls/tls.crt and .../tls.key).
-# Sourced verbatim from the operator's whisker-backend client key-pair (read
-# above) — already Tigera-CA-signed, which is all Goldmane verifies. No CA key
-# is touched and no cross-namespace CA RBAC is needed.
-resource "kubernetes_secret" "goldmane_client_tls" {
-  metadata {
-    name      = "goldmane-client-tls"
-    namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+# Copied verbatim from the operator's whisker-backend client key-pair, which
+# is already Tigera-CA-signed, which is all Goldmane verifies. The source
+# Secret is Opaque, so this one is too.
+resource "kubernetes_manifest" "goldmane_client_tls" {
+  field_manager {
+    force_conflicts = true
   }
-  type = "Opaque"
-  data = {
-    "tls.crt" = data.kubernetes_secret.whisker_backend.data["tls.crt"]
-    "tls.key" = data.kubernetes_secret.whisker_backend.data["tls.key"]
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = local.goldmane_client_tls_name
+      namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = kubernetes_manifest.calico_secret_store.manifest.metadata.name
+        kind = "SecretStore"
+      }
+      target = {
+        name           = local.goldmane_client_tls_name
+        creationPolicy = "Owner"
+        template       = { type = "Opaque" }
+      }
+      data = [
+        for k in ["tls.crt", "tls.key"] : {
+          secretKey = k
+          remoteRef = { key = "whisker-backend-key-pair", property = k }
+        }
+      ]
+    }
+  }
+}
+
+locals {
+  goldmane_client_tls_name = "goldmane-client-tls"
+}
+
+# Moved to the ExternalSecret above on 2026-12-07 (ADR-0046). ESO adopted the
+# Secret with the same data, so nothing restarted.
+removed {
+  from = kubernetes_secret.goldmane_client_tls
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -120,9 +207,39 @@ resource "kubernetes_secret" "goldmane_client_tls" {
 # 3. Postgres: DB + role `goldmane_edges`, Vault 7-day rotation, DATABASE_URL
 # -----------------------------------------------------------------------------
 # Idempotent create of the role + DB using the CNPG root creds from Vault
-# (dbaas_root_password), exactly mirroring claude-memory's db_init Job. The
+# (dbaas_root_password, through an ExternalSecret), much mirroring claude-memory's db_init Job. The
 # service creates the `edge` table itself at startup (migrations/0001_edge.sql),
 # so no migration Job is needed.
+# Root and initial role passwords for the Job below, from Vault
+# secret/goldmane-edge-aggregator.
+resource "kubernetes_manifest" "db_init_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "goldmane-edges-db-init"
+      namespace = kubernetes_namespace.goldmane_edge_aggregator.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "goldmane-edges-db-init"
+      }
+      data = [
+        { secretKey = "ROOT_PASSWORD", remoteRef = { key = "goldmane-edge-aggregator", property = "dbaas_root_password" } },
+        { secretKey = "DB_PASSWORD", remoteRef = { key = "goldmane-edge-aggregator", property = "db_password" } },
+      ]
+    }
+  }
+}
+
 resource "kubernetes_job" "db_init" {
   metadata {
     name      = "goldmane-edges-db-init"
@@ -141,14 +258,34 @@ resource "kubernetes_job" "db_init" {
               set -e
               # -d postgres: psql defaults the database name to the username;
               # the root user has no root-named database, so be explicit.
-              PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_roles WHERE rolname='goldmane_edges'" | grep -q 1 || \
-                PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE ROLE goldmane_edges WITH LOGIN PASSWORD '${data.vault_kv_secret_v2.secrets.data["db_password"]}'"
-              PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='goldmane_edges'" | grep -q 1 || \
-                PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE DATABASE goldmane_edges OWNER goldmane_edges"
-              PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE goldmane_edges TO goldmane_edges"
+              # PGPASSWORD and DB_PASSWORD come from the goldmane-edges-db-init
+              # Secret, so the Job spec and the state hold no password.
+              psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_roles WHERE rolname='goldmane_edges'" | grep -q 1 || \
+                psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE ROLE goldmane_edges WITH LOGIN PASSWORD '$DB_PASSWORD'"
+              psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='goldmane_edges'" | grep -q 1 || \
+                psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE DATABASE goldmane_edges OWNER goldmane_edges"
+              psql -h ${var.postgresql_host} -U root -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE goldmane_edges TO goldmane_edges"
               echo "Database init complete"
             EOT
           ]
+          env {
+            name = "PGPASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.db_init_secret.manifest.spec.target.name
+                key  = "ROOT_PASSWORD"
+              }
+            }
+          }
+          env {
+            name = "DB_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.db_init_secret.manifest.spec.target.name
+                key  = "DB_PASSWORD"
+              }
+            }
+          }
         }
         restart_policy = "Never"
       }
@@ -265,8 +402,9 @@ resource "kubernetes_deployment" "aggregate" {
     annotations = {
       # Credential is env-injected and read only at startup; the 7-day rotation
       # must bounce the pod or it keeps the stale password and silently fails
-      # DB auth (infra CLAUDE.md Reloader rule).
-      "secret.reloader.stakater.com/reload" = "goldmane-edges-db-creds"
+      # DB auth (infra CLAUDE.md Reloader rule). The client cert is loaded at
+      # start too, so a Whisker cert rotation (ESO copies it) also bounces it.
+      "secret.reloader.stakater.com/reload" = "goldmane-edges-db-creds,goldmane-client-tls"
     }
   }
   spec {
@@ -353,7 +491,7 @@ resource "kubernetes_deployment" "aggregate" {
         volume {
           name = "goldmane-client-tls"
           secret {
-            secret_name = kubernetes_secret.goldmane_client_tls.metadata[0].name
+            secret_name = kubernetes_manifest.goldmane_client_tls.manifest.spec.target.name
           }
         }
         volume {

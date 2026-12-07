@@ -16,7 +16,10 @@ remote_state {
     if_exists = "overwrite_terragrunt"
   }
   config = {
-    conn_str    = get_env("PG_CONN_STR", "")
+    # No conn_str: the pg backend reads PG_CONN_STR from the environment
+    # (scripts/tg sets it). A conn_str here would copy the state password into
+    # the generated backend.tf and .terraform/terraform.tfstate, and from there
+    # into the devvm home backups (ADR-0046).
     schema_name = "opnsense"
   }
 }
@@ -26,6 +29,34 @@ terraform {
     commands  = ["apply", "plan", "destroy", "import"]
     arguments = ["-backup=-"]
   }
+}
+
+# State encryption, as the root terragrunt.hcl generates for every Tier-1
+# stack (ADR-0046). This stack does not include the root, so it carries its
+# own copy; keep the two in step.
+generate "encryption" {
+  path      = "encryption.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = <<EOF
+terraform {
+  encryption {
+    key_provider "external" "transit" {
+      command = ["${get_repo_root()}/scripts/tofu-transit-key", "tofu-state"]
+    }
+    method "aes_gcm" "transit" {
+      keys = key_provider.external.transit
+    }
+    state {
+      method   = method.aes_gcm.transit
+      enforced = true
+    }
+    plan {
+      method   = method.aes_gcm.transit
+      enforced = true
+    }
+  }
+}
+EOF
 }
 
 generate "providers" {

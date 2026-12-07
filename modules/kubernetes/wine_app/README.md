@@ -50,7 +50,7 @@ installer over the existing prefix on the next start.
    `ssh root@192.168.1.127 'mkdir -p /srv/nfs/<name>-backup'`
    (`docs/runbooks/nfs-prerequisites.md`).
 3. New stack: namespace with a tier that fits the memory (3-edge allows an
-   8Gi container, 4-aux caps at 4Gi), `setup_tls_secret`, the module call, and
+   8Gi container, 4-aux caps at 4Gi), the module call, and
    the app's `app/` directory. Start from the deleted `stacks/ivms` (`git show ec0ecbdd3:stacks/ivms/main.tf`).
 4. Apply, open the URL, and watch the first-start install in the pod log.
 

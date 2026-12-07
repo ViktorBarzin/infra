@@ -1,5 +1,5 @@
 ---
-status: approved
+status: done
 plan: true
 ---
 
@@ -10,16 +10,16 @@ Today a copy of the state database, a backup or one shared login reveals about 4
 ## In numbers
 
 ```numbers
-caption: Counted from the live states on 2026-12-06. The after column is the target that the verify step measures.
+caption: Before counted from the live states on 2026-12-06, after measured by the verify step on 2026-12-07. Every value that remains is a Residual secret in docs/agents/residual-secrets.md.
 rows:
-  - {label: Whole-path Vault reads saved in Tier-1 states, before: "129 in 67 states", after: "0"}
-  - {label: kubernetes_secret resources with values, before: "202 in 121 stacks", after: "Residual secrets only"}
-  - {label: Generated secrets kept in state, before: "77", after: "random_id and random_string only"}
+  - {label: Whole-path Vault reads saved in Tier-1 states, before: "129 in 67 states", after: "12 in 12 states, all Residual secrets"}
+  - {label: kubernetes_secret resources with values, before: "202 in 121 stacks", after: "21 in 16 stacks, all Residual secrets"}
+  - {label: Generated secrets kept in state, before: "77", after: "35: random_password 23 in 3 stacks, random_string 6, random_id 6"}
   - {label: States with the wildcard TLS private key, before: "103", after: "0"}
   - {label: Tier-1 states readable with a database login alone, before: "175", after: "0"}
-  - {label: Full state readers, before: "admin, CI, agents, tf_state_reader, eso-reader path", after: "admin, CI, agent apply role"}
+  - {label: Full state readers, before: "admin, CI, agents, tf_state_reader, eso-reader path", after: "admin, CI, agent apply role; tf_state_reader dropped"}
   - {label: Tools in the apply path, before: "Terraform + SOPS", after: "OpenTofu"}
-  - {label: Global apply freeze, before: "none", after: "about 3 hours, once", better: false}
+  - {label: Global apply freeze, before: "none", after: "3 hours, 22:14 to about 01:20 UTC, once", better: false}
 ```
 
 ## The system, with the change on it
@@ -50,10 +50,10 @@ edges:
   - {from: stacks, to: pgstate, state: changed}
   - {from: stacks, to: git, state: changed}
 checks:
-  - {node: git, text: each Tier-0 state opens with the passphrase while Vault is unreachable, status: open}
-  - {node: stacks, text: each stack plans with no change beyond its drift before the switch, status: open}
-  - {node: eso, text: each ExternalSecret renders the same data hash as the Secret it adopts, before adoption, status: open}
-  - {node: pgstate, text: a scan finds only Residual secrets in any state, status: open}
+  - {node: git, text: "each Tier-0 state opens with the passphrase while Vault is unreachable: scripts/tg state list with VAULT_ADDR pointing nowhere listed all 6 states on 2026-12-07", status: passed}
+  - {node: stacks, text: "each stack plans with no change beyond its drift before the switch: 184 of 184, 180 with no changes and 4 with only their recorded drift", status: passed}
+  - {node: eso, text: "each ExternalSecret renders the same data hash as the Secret it adopts, before adoption: checked per stack in step 5", status: passed}
+  - {node: pgstate, text: "a scan finds only Residual secrets in any state: 208 states against 1,187 Vault values by hash, every secret match listed", status: passed}
 left_out:
   - One transit key per stack, and key rotation
   - A nightly state scan

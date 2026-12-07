@@ -27,11 +27,9 @@ variable "tls_secret_name" {
 # Only add a kubernetes_namespace resource if you need a SEPARATE namespace
 # for this specific app (not your user namespace).
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "<your-namespace>"  # e.g., "anca"
-  tls_secret_name = var.tls_secret_name
-}
+# The wildcard certificate Secret (tls_secret_name) is already in your
+# namespace: Kyverno clones it into every namespace. Pass the name to your
+# ingress; do not create the Secret here.
 
 resource "kubernetes_deployment" "app" {
   metadata {

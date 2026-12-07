@@ -50,37 +50,6 @@ resource "kubernetes_namespace" "ac" {
   }
 }
 
-# Wildcard TLS cert for the ac namespace. Rather than ship a per-stack
-# git-crypt'd secrets/{fullchain,privkey}.pem, copy the existing wildcard cert
-# out of the traefik namespace (the same cert Traefik's default TLSStore
-# serves). Single source of truth, no cert material committed to this stack;
-# re-copied on each apply (renew-tls maintains the traefik-namespace original).
-data "kubernetes_secret" "wildcard" {
-  metadata {
-    name      = var.tls_secret_name
-    namespace = "traefik"
-  }
-}
-
-resource "kubernetes_secret" "tls" {
-  metadata {
-    name      = var.tls_secret_name
-    namespace = kubernetes_namespace.ac.metadata[0].name
-  }
-  type = "kubernetes.io/tls"
-  data = {
-    "tls.crt" = data.kubernetes_secret.wildcard.data["tls.crt"]
-    "tls.key" = data.kubernetes_secret.wildcard.data["tls.key"]
-  }
-  lifecycle {
-    # KYVERNO_LIFECYCLE_V1: the sync-tls-secret policy stamps generate.kyverno.io/*
-    # + app.kubernetes.io/managed-by labels on this Secret. Same line the shared
-    # modules/kubernetes/setup_tls_secret module already carries — this stack
-    # hand-rolls its own tls Secret instead of using that module, so it needs it too.
-    ignore_changes = [metadata[0].labels]
-  }
-}
-
 # --- acd-demux (browser WS → per-user relay → acd) : DevVM 10.0.10.10:7690 ---
 resource "kubernetes_service" "ac_demux" {
   metadata {

@@ -51,12 +51,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.drone_logbook]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.drone_logbook.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # DuckDB database + cached DJI decryption keys + uploaded originals.
 # Embedded DB -> block storage, not NFS (same rationale as freshrss data).
 # Encrypted class: flight logs are GPS traces of home/travel (sensitive data

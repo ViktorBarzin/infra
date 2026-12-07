@@ -49,7 +49,7 @@ Anyone can read a browser key and send any event with it, so an Error in `<app>`
 
 Apps on `modules/kubernetes/tanstack_app` get both projects with no manual step (plan `docs/plans/2026-12-05-zero-setup-error-reports.md`). On the stack's first apply, `errors.tf` in the module runs `kubectl exec` into this Deployment once, gets or creates `<app>` and `<app>-server` in org `viktor` with the Django shell, and writes `dsn_<app>` and `dsn_<app>_server` to Vault `secret/glitchtip`. CI's Vault policy can write that one path. The ExternalSecret `<app>-errors` gives the pod `SENTRY_DSN` and `SENTRY_BROWSER_DSN`. Plans never call GlitchTip, so a GlitchTip outage blocks only the first apply of a new app. wrongmove keeps its own wiring (`error_reports = false`). wifi's host is an nginx on its own IP, not Traefik, so `stacks/wifi` forwards `/_t/x/api/<id>/(envelope|store|minidump)/` to GlitchTip itself.
 
-Other apps: each stack's `telemetry.tf` writes `dsn_<app>_server` into the app's `SENTRY_DSN`. A new server project for one of them: run the get-or-create in `docs/runbooks/product-analytics.md` step 3, then point the stack at `dsn_<app>_server`.
+Other apps: each stack's `telemetry.tf` copies `dsn_<app>_server` into the app's `SENTRY_DSN` through an ExternalSecret. A new server project for one of them: run the get-or-create in `docs/runbooks/product-analytics.md` step 3, then point the stack at `dsn_<app>_server`.
 
 The account `error-bridge@viktorbarzin.me` is an Admin of the organization with no password. Its API token (scopes `project:read`, `event:read`, `event:write`, `org:read`) is in Vault `secret/error-bridge` and `secret/error-fixer` as `glitchtip_token`.
 
@@ -107,8 +107,10 @@ Vault KV `secret/glitchtip`, synced by the `glitchtip-secrets` ExternalSecret:
 | Key | Use |
 |---|---|
 | `secret_key` | Django `SECRET_KEY` |
-| `oidc_client_secret` | Authentik client secret, read by Terraform for the provider and by the `oidc-app` init container |
 | `email_url` (optional) | `smtp+tls://<user>:<password>@mail.viktorbarzin.me:587`, with `@` in the user written as `%40`. Without it GlitchTip sends no mail, and alerts can go to webhooks |
+| `dsn_<app>`, `dsn_<app>_server` | The DSNs of each Instrumented app (`docs/runbooks/product-analytics.md`) |
+
+The Authentik client secret is in `secret/generated/glitchtip/oidc` (key `client_secret`), written by the `modules/vault/generated_secret` call in `authentik.tf`. The `glitchtip-oidc` ExternalSecret gives it to the `oidc-app` init container and GlitchTip. Terraform reads the same path for the Authentik provider, which has no write-only argument, so the value is a Residual secret in the encrypted state (ADR-0046). To rotate it, increment `wo_version` and apply: one apply writes the new value, sets it on the provider, and Reloader restarts GlitchTip.
 
 ## Backups
 
@@ -122,7 +124,7 @@ The events live in Postgres, and the nightly `postgresql-backup` job dumps every
 
 ## First apply checks
 
-Order: `dbaas` (creates the database and role), `vault` (the `pg-glitchtip` role), then `glitchtip`. `secret/glitchtip` has to exist before the `glitchtip` plan, because Terraform reads `oidc_client_secret` from it.
+Order: `dbaas` (creates the database and role), `vault` (the `pg-glitchtip` role), then `glitchtip`. The `glitchtip` apply writes the OIDC client secret itself. `secret/glitchtip` needs `secret_key` before the pod starts.
 
 1. `kubectl -n glitchtip logs deploy/glitchtip -c migrate` ends with the partition step, and `-c oidc-app` prints `SocialApp openid_connect/authentik configured`.
 2. `https://glitchtip.viktorbarzin.me/login` shows an Authentik button. Signing in lands back on GlitchTip. If Authentik reports a redirect URI mismatch with `http://`, the settings module is not loaded.

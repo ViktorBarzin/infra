@@ -266,12 +266,6 @@ resource "kubernetes_namespace" "realestate-crawler" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.realestate-crawler.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 module "nfs_data_host" {
   source             = "../../modules/kubernetes/nfs_volume"
   name               = "real-estate-crawler-data-host"

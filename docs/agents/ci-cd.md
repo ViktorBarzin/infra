@@ -71,9 +71,11 @@ audiobook-search) now also land on ghcr.
   = Vault `secret/viktor/ghcr_pull_token`, a dedicated classic PAT scoped to
   `read:packages` (UI-minted 2026-06-15; no longer the admin `github_pat`
   alias). GitHub has no token-mint API, so rotation is manual: re-mint →
-  `vault kv patch secret/viktor ghcr_pull_token=…` → targeted apply
-  `module.kyverno.kubernetes_secret.ghcr_credentials` (reads Vault, dodges the
-  git-crypt tls-secret-sync landmine), Kyverno re-syncs the allowlist).
+  `vault kv patch secret/viktor ghcr_pull_token=…`. The ExternalSecret
+  `kyverno/ghcr-credentials` picks it up within its 1h refresh (no apply;
+  annotate it `force-sync=$(date +%s)` to sync now), and Kyverno re-syncs the
+  allowlist. `registry-credentials` (Vault `secret/viktor/forgejo_pull_token`)
+  and the `tts` copy of `ghcr-credentials` (`github_pat`) work the same way).
 
 **Infra-owned images (issues #29/#30)** build on GHA workflows IN the infra
 repo's own `.github/workflows/` (added to the GitHub lineage via PR; the

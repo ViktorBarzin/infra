@@ -2,19 +2,6 @@
 # outside of K8S but would be nice to use the Nginx-ingress
 
 variable "tls_secret_name" {}
-variable "opnsense_homepage_key" {
-  type      = string
-  sensitive = true
-}
-variable "opnsense_homepage_secret" {
-  type      = string
-  sensitive = true
-}
-variable "haos_homepage_token" {
-  type      = string
-  default   = ""
-  sensitive = true
-}
 
 resource "kubernetes_namespace" "reverse-proxy" {
   metadata {
@@ -30,13 +17,6 @@ resource "kubernetes_namespace" "reverse-proxy" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = "reverse-proxy"
-  tls_secret_name = var.tls_secret_name
-  depends_on      = [kubernetes_namespace.reverse-proxy]
 }
 
 # https://opnsense.viktorbarzin.me/ — the OPNsense edge firewall (ADR-0038),
@@ -61,11 +41,14 @@ module "opnsense" {
     "gethomepage.dev/group" : "Identity & Security"
     "gethomepage.dev/icon" : "opnsense.png"
     "gethomepage.dev/name" : "OPNsense"
-    # Read-only API user "homepage" (System Activity, Traffic only).
+    # Read-only API user "homepage" (System Activity, Traffic only), created
+    # by playbooks/opnsense.yml --tags users. Homepage fills the key and
+    # secret from its env (stacks/homepage, homepage-widget-secrets), so this
+    # state holds no credential (ADR-0046).
     "gethomepage.dev/widget.type" : "opnsense"
     "gethomepage.dev/widget.url" : "https://10.0.20.1:8443"
-    "gethomepage.dev/widget.username" : var.opnsense_homepage_key
-    "gethomepage.dev/widget.password" : var.opnsense_homepage_secret
+    "gethomepage.dev/widget.username" : "{{HOMEPAGE_VAR_OPNSENSE_KEY}}"
+    "gethomepage.dev/widget.password" : "{{HOMEPAGE_VAR_OPNSENSE_SECRET}}"
     "gethomepage.dev/widget.fields" = "[\"cpu\", \"memory\", \"wanUpload\", \"wanDownload\"]"
   }
   depends_on = [kubernetes_namespace.reverse-proxy]

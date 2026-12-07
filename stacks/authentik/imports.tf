@@ -13,10 +13,3 @@ import {
   to = module.authentik.kubernetes_service_v1.outpost
   id = "authentik/ak-outpost-authentik-embedded-outpost"
 }
-
-# The chart's env Secret, orphaned by the helm keep policy of chart 2025.10.3.
-# See modules/authentik/main.tf, kubernetes_secret.goauthentik.
-import {
-  to = module.authentik.kubernetes_secret.goauthentik
-  id = "authentik/goauthentik"
-}

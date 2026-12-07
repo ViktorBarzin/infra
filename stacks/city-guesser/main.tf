@@ -18,12 +18,6 @@ resource "kubernetes_namespace" "city-guesser" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "city-guesser"
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "city-guesser" {
   metadata {
     name      = "city-guesser"

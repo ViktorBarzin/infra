@@ -59,12 +59,6 @@ resource "kubernetes_namespace" "learn" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.learn.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # SSH deploy key for git-sync: Vault secret/learn → Secret learn-git-creds
 resource "kubernetes_manifest" "git_creds_external_secret" {
   field_manager {

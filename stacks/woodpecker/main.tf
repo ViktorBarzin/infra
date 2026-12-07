@@ -6,7 +6,10 @@ variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
 variable "woodpecker_forgejo_url" { type = string }
 
-data "vault_kv_secret_v2" "secrets" {
+# Read only by the forge-sync provisioner below. Every other consumer reads
+# the woodpecker-secrets ExternalSecret, so no value reaches the state
+# (ADR-0046).
+ephemeral "vault_kv_secret_v2" "secrets" {
   mount = "secret"
   name  = "woodpecker"
 }
@@ -47,12 +50,6 @@ resource "kubernetes_resource_quota" "woodpecker" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.woodpecker.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
     force_conflicts = true
@@ -72,6 +69,19 @@ resource "kubernetes_manifest" "external_secret" {
       }
       target = {
         name = "woodpecker-secrets"
+        # The server and agents set reloader.stakater.com/search, so a value
+        # changed in Vault restarts them once ESO syncs it. engineVersion and
+        # mergePolicy are ESO's defaults, set here because the kubernetes
+        # provider fails the update when ESO fills them in.
+        template = {
+          engineVersion = "v2"
+          mergePolicy   = "Replace"
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
       }
       dataFrom = [{
         extract = {
@@ -137,7 +147,9 @@ resource "kubernetes_manifest" "db_external_secret" {
 # The infra repo's git-crypt key, which the infra pipelines read through the
 # API (ci-infra). A Secret since 2026-11-15: as a ConfigMap, every read-only
 # role in the cluster could read it, power-user and namespace-owner included,
-# and with it decrypt every git-crypt'd file in infra.
+# and with it decrypt every git-crypt'd file in infra. ADR-0046 lists it as a
+# Residual secret: its Vault copy is in secret/recovery, which ESO may not
+# read, so the stack still builds it from the local key file.
 resource "kubernetes_secret" "git_crypt_key" {
   metadata {
     name      = "git-crypt-key"
@@ -171,13 +183,8 @@ resource "helm_release" "woodpecker" {
 
   values = [
     templatefile("${path.module}/values.yaml", {
-      github_client_id      = data.vault_kv_secret_v2.secrets.data["github_client_id"]
-      github_client_secret  = data.vault_kv_secret_v2.secrets.data["github_client_secret"]
-      agent_secret          = data.vault_kv_secret_v2.secrets.data["agent_secret"]
-      forgejo_client_id     = data.vault_kv_secret_v2.secrets.data["forgejo_client_id"]
-      forgejo_client_secret = data.vault_kv_secret_v2.secrets.data["forgejo_client_secret"]
-      forgejo_url           = var.woodpecker_forgejo_url
-      woodpecker_admins     = local.woodpecker_admins
+      forgejo_url       = var.woodpecker_forgejo_url
+      woodpecker_admins = local.woodpecker_admins
     })
   ]
 
@@ -188,7 +195,7 @@ resource "helm_release" "woodpecker" {
   timeout         = 1200
   atomic          = true
   cleanup_on_fail = true
-  depends_on      = [kubernetes_manifest.db_external_secret]
+  depends_on      = [kubernetes_manifest.db_external_secret, kubernetes_manifest.external_secret]
 }
 
 # Patch hostAliases onto the woodpecker-server StatefulSet — the chart (3.5.1,
@@ -275,17 +282,24 @@ resource "null_resource" "woodpecker_server_host_alias" {
 # "could not load config from forge ... token is expired".
 #
 # This pushes Vault's forgejo_client_id/secret into forge 2 through the admin
-# API whenever they change. The server caches a forge client for 10 minutes
+# API. The values are ephemeral reads, so the state holds neither them nor a
+# hash of them (ADR-0046). After changing either one in Vault, increment
+# forgejo_oauth_sync_version and apply; ESO and Reloader roll the server's
+# env on their own. The server caches a forge client for 10 minutes
 # (forgeCacheTTL, server/services/manager.go), so a change can take that long
 # to take effect if the restarted server loaded the row before this ran.
-data "vault_kv_secret_v2" "ci_global" {
+locals {
+  forgejo_oauth_sync_version = 1
+}
+
+ephemeral "vault_kv_secret_v2" "ci_global" {
   mount = "secret"
   name  = "ci/global"
 }
 
 resource "null_resource" "forgejo_forge_oauth_secret" {
   triggers = {
-    client = sha256("${data.vault_kv_secret_v2.secrets.data["forgejo_client_id"]}:${data.vault_kv_secret_v2.secrets.data["forgejo_client_secret"]}")
+    sync_version = local.forgejo_oauth_sync_version
   }
 
   provisioner "local-exec" {
@@ -302,9 +316,9 @@ resource "null_resource" "forgejo_forge_oauth_secret" {
     BASH
     interpreter = ["/bin/bash", "-c"]
     environment = {
-      WP_TOKEN      = data.vault_kv_secret_v2.ci_global.data["woodpecker_api_token"]
-      CLIENT_ID     = data.vault_kv_secret_v2.secrets.data["forgejo_client_id"]
-      CLIENT_SECRET = data.vault_kv_secret_v2.secrets.data["forgejo_client_secret"]
+      WP_TOKEN      = ephemeral.vault_kv_secret_v2.ci_global.data["woodpecker_api_token"]
+      CLIENT_ID     = ephemeral.vault_kv_secret_v2.secrets.data["forgejo_client_id"]
+      CLIENT_SECRET = ephemeral.vault_kv_secret_v2.secrets.data["forgejo_client_secret"]
     }
   }
 

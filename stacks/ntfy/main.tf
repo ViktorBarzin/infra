@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "ntfy" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.ntfy.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Database credentials from the Vault static role pg-ntfy (stacks/vault
 # app_db_roles.tf), rotated weekly in its Tuesday slot. The
 # db-rotation-watcher force-syncs this ExternalSecret and Reloader restarts

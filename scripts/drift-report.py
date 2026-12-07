@@ -46,8 +46,10 @@ MAX_STACKS = 12
 MAX_RESOURCES = 6
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_PREFIX = re.compile(r"(?:tofu|terraform): ")
 
-# Terragrunt prefixes terraform output with a timestamp and "STDOUT terraform: ".
+# Terragrunt prefixes each line with a timestamp and "STDOUT tofu: " (OpenTofu,
+# ADR-0046; "STDOUT terraform: " before it).
 # Match wherever the interesting part sits on the line rather than anchoring at
 # the start, which is what made an earlier grep silently return nothing.
 _PLAN = re.compile(
@@ -78,7 +80,7 @@ def parse_plan(output):
     resources = []
     seen = set()
     for raw in text.splitlines():
-        line = raw.split("terraform: ", 1)[-1]
+        line = _PREFIX.split(raw, 1)[-1]
         m = _PLAN.search(line)
         if m:
             add, change, destroy = (int(m.group(i)) for i in (1, 2, 3))

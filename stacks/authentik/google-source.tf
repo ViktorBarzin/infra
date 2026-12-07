@@ -5,7 +5,8 @@
 # Its client secret is not readable back from the API, so it was copied once
 # from Authentik's database into Vault secret/authentik google_consumer_secret.
 # The provider sends the secret on every update, so it must come from Vault:
-# an empty value would blank it and stop every Google sign-in.
+# an empty value would blank it and stop every Google sign-in. It arrives
+# through terraform-inputs.tf.
 #
 # user_matching_mode = "email_link": a Google sign-in whose email matches an
 # existing account signs in to that account and links Google to it. GitHub and
@@ -27,7 +28,7 @@ resource "authentik_source_oauth" "google" {
   provider_type = "google"
 
   consumer_key    = "533122798643-ndhvdkti8lbq7e53qifh8etpofbbfcvm.apps.googleusercontent.com"
-  consumer_secret = data.vault_kv_secret_v2.authentik_tf.data["google_consumer_secret"]
+  consumer_secret = local.terraform_inputs["google_consumer_secret"]
 
   authentication_flow = data.authentik_flow.default_source_authentication.id
   enrollment_flow     = authentik_flow.google_proxy_enrollment.uuid

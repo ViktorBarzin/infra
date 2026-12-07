@@ -1,12 +1,16 @@
 # DB as a service. Installs MySQL operator
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "dbaas_root_password" {}
+# The secret inputs are ephemeral (ADR-0046): they reach only provisioners,
+# so the state holds none of them. A trigger cannot see a change to one; each
+# null_resource that uses one has a version trigger to bump instead.
+variable "dbaas_root_password" {
+  type      = string
+  ephemeral = true
+}
 variable "cluster_master_service" {
   default = "mysql"
 }
-variable "postgresql_root_password" {}
-variable "pgadmin_password" {}
 variable "prod" {
   default = false
   type    = bool
@@ -22,16 +26,16 @@ variable "kube_config_path" {
 # drop them.
 variable "mysql_forgejo_password" {
   type      = string
-  sensitive = true
+  ephemeral = true
 }
 variable "mysql_roundcubemail_password" {
   type      = string
-  sensitive = true
+  ephemeral = true
 }
 # FreshRSS keeps this one in data/config.php on its PVC.
 variable "mysql_freshrss_password" {
   type      = string
-  sensitive = true
+  ephemeral = true
 }
 
 resource "kubernetes_namespace" "dbaas" {
@@ -68,12 +72,6 @@ resource "kubernetes_resource_quota" "dbaas" {
       pods              = "30"
     }
   }
-}
-
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.dbaas.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 #### MYSQL — Standalone (migration target)
@@ -285,7 +283,7 @@ resource "kubernetes_stateful_set_v1" "mysql_standalone" {
             name = "MYSQL_ROOT_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.cluster-password.metadata[0].name
+                name = kubernetes_manifest.external_secret["cluster-secret"].manifest.spec.target.name
                 key  = "ROOT_PASSWORD"
               }
             }
@@ -510,7 +508,7 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
             name = "MYSQL_ROOT_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.cluster-password.metadata[0].name
+                name = kubernetes_manifest.external_secret["cluster-secret"].manifest.spec.target.name
                 key  = "ROOT_PASSWORD"
               }
             }
@@ -636,27 +634,33 @@ resource "kubernetes_service" "mysql_v26" {
 # silently break the apps.
 #
 # Pattern matches `null_resource.pg_terraform_state_db` below (local-exec into
-# the DB pod). We CREATE IF NOT EXISTS + ALTER USER on every apply so a
-# password rotation in Vault is re-synced on the next `scripts/tg apply`. The
-# `password_hash` trigger re-runs the provisioner when the Vault password
-# changes; the namespace/user triggers re-run if identifiers change.
+# the DB pod). The provisioner runs CREATE IF NOT EXISTS + ALTER USER. The
+# passwords are ephemeral, so no trigger sees a change in Vault: after
+# changing one, bump its password_version and apply, and the provisioner sets
+# the new password. The user/database triggers re-run if identifiers change.
 locals {
   mysql_static_users = {
     forgejo = {
-      database = "forgejo"
-      password = var.mysql_forgejo_password
+      database         = "forgejo"
+      password_version = 1
     }
     roundcubemail = {
-      database = "roundcubemail"
-      password = var.mysql_roundcubemail_password
+      database         = "roundcubemail"
+      password_version = 1
     }
     # The freshrss user was missing on mysql-standalone and therefore on
     # mysql-v26 too; FreshRSS feed refresh had failed with error 1045 since
     # 2026-07-07 while the freshrss schema and its data stayed intact.
     freshrss = {
-      database = "freshrss"
-      password = var.mysql_freshrss_password
+      database         = "freshrss"
+      password_version = 1
     }
+  }
+  # Ephemeral, so it cannot sit in the for_each map above.
+  mysql_static_passwords = {
+    forgejo       = var.mysql_forgejo_password
+    roundcubemail = var.mysql_roundcubemail_password
+    freshrss      = var.mysql_freshrss_password
   }
 }
 
@@ -666,18 +670,18 @@ resource "null_resource" "mysql_static_user" {
   depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
-    username      = each.key
-    database      = each.value.database
-    password_hash = sha256(each.value.password)
-    instance      = local.mysql_active
+    username         = each.key
+    database         = each.value.database
+    password_version = each.value.password_version
+    instance         = local.mysql_active
   }
 
   provisioner "local-exec" {
     command = <<EOT
 kubectl --kubeconfig ${var.kube_config_path} exec -i -n dbaas ${local.mysql_active}-0 -c mysql -- sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' <<'SQL'
 CREATE DATABASE IF NOT EXISTS `${each.value.database}`;
-CREATE USER IF NOT EXISTS '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${each.value.password}';
-ALTER USER '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${each.value.password}';
+CREATE USER IF NOT EXISTS '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
+ALTER USER '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
 GRANT ALL PRIVILEGES ON `${each.value.database}`.* TO '${each.key}'@'%';
 FLUSH PRIVILEGES;
 SQL
@@ -701,23 +705,28 @@ EOT
 # this narrower grant (checked on a scratch mysql:8.4.8 pod, 2026-10-10).
 #
 # The password is derived from the root password rather than generated, so the
-# stack needs no new provider and no new Vault key, and it changes whenever the
-# root password does. sha256 is one-way, so the exporter credential does not
-# reveal the root password. Bump the "v2" to rotate the exporter password on
-# its own (v1 was in classically encrypted SOPS state, rotated 2026-12-06).
+# stack needs no new provider and no new Vault key. sha256 is one-way, so the
+# exporter credential does not reveal the root password. The Secret
+# mysqld-exporter is an ExternalSecret that computes the same value
+# (external_secrets.tf). Bump mysql_exporter_version to rotate the exporter
+# password on its own (v1 was in classically encrypted SOPS state, rotated
+# 2026-12-06). The root password is ephemeral, so after changing it in Vault,
+# bump password_version below too.
 locals {
   mysql_exporter_user     = "exporter"
-  mysql_exporter_password = substr(sha256("mysqld-exporter/v2/${var.dbaas_root_password}"), 0, 32)
+  mysql_exporter_version  = "v2"
+  mysql_exporter_password = substr(sha256("mysqld-exporter/${local.mysql_exporter_version}/${var.dbaas_root_password}"), 0, 32)
 }
 
 resource "null_resource" "mysql_exporter_user" {
   depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
-    username      = local.mysql_exporter_user
-    password_hash = sha256(local.mysql_exporter_password)
-    instance      = local.mysql_active
-    grants        = "PROCESS,REPLICATION CLIENT;performance_schema.SELECT;max3"
+    username         = local.mysql_exporter_user
+    exporter_version = local.mysql_exporter_version
+    password_version = 1
+    instance         = local.mysql_active
+    grants           = "PROCESS,REPLICATION CLIENT;performance_schema.SELECT;max3"
   }
 
   provisioner "local-exec" {
@@ -757,17 +766,6 @@ GRANT ALL PRIVILEGES ON `verify_probe`.* TO 'verify_probe'@'%';
 FLUSH PRIVILEGES;
 SQL
 EOT
-  }
-}
-
-resource "kubernetes_secret" "mysqld_exporter" {
-  metadata {
-    name      = "mysqld-exporter"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-  type = "Opaque"
-  data = {
-    MYSQLD_EXPORTER_PASSWORD = local.mysql_exporter_password
   }
 }
 
@@ -819,7 +817,7 @@ resource "kubernetes_deployment" "mysqld_exporter" {
             name = "MYSQLD_EXPORTER_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.mysqld_exporter.metadata[0].name
+                name = kubernetes_manifest.external_secret["mysqld-exporter"].manifest.spec.target.name
                 key  = "MYSQLD_EXPORTER_PASSWORD"
               }
             }
@@ -1125,20 +1123,6 @@ resource "kubernetes_cron_job_v1" "mysql-backup" {
 #     }
 #   }
 # }
-
-resource "kubernetes_secret" "cluster-password" {
-  metadata {
-    name      = "cluster-secret"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
-  }
-  type = "Opaque"
-  data = {
-    "ROOT_PASSWORD" = var.dbaas_root_password
-  }
-}
 
 # resource "kubernetes_ingress_v1" "dbaas" {
 #   metadata {
@@ -1563,206 +1547,16 @@ module "ingress" {
 #   EOF
 # }
 
-#### POSTGRESQL — CloudNativePG Cluster
+#### POSTGRESQL 16: pg-cluster, deleted 2026-12-07
 #
-# Migrated from single NFS-backed pod to CNPG on local-path storage.
-# CNPG Cluster is managed via kubectl apply (not kubernetes_manifest)
-# because the CNPG webhook mutates the spec on apply, causing
-# Terraform provider "inconsistent result" errors.
-#
-# Rollback: apply old deployment yaml, revert service selector to app=postgresql.
-
-# CNPG operand image for the shared pg-cluster. DEFAULT = the image the cluster
-# runs today (PostGIS, NO pgvector), so merging this variable is a NO-OP: the
-# rendered manifest stays byte-identical until an operator flips it to the
-# genuine-pgvector image (ghcr.io/viktorbarzin/cnpg-postgis-pgvector:16-pgvector0.8.0,
-# built from claude-memory-mcp deploy/infra/Dockerfile.pgvector) per
-# claude-memory-mcp docs/runbooks/hybrid-recall-promotion.md. MUST be a REAL
-# pgvector image — NOT pgvecto.rs/VectorChord (vectors.so), which lacks
-# CREATE EXTENSION vector / halfvec / hnsw and would leave the availability-gated
-# migration silently lexical-only. Changing this rolls a MULTI-TENANT cluster:
-# claim presence on db:pg-cluster + take a logical backup first (runbook Phase 2).
-variable "pg_cluster_image" {
-  type    = string
-  default = "ghcr.io/cloudnative-pg/postgis:16"
-}
-
-# Ensure the CNPG cluster manifest exists (idempotent kubectl apply)
-resource "null_resource" "pg_cluster" {
-  triggers = {
-    instances      = "1"
-    image          = var.pg_cluster_image
-    storage_size   = "35Gi"
-    storage_class  = "proxmox-lvm-encrypted"
-    memory_limit   = "4Gi"
-    memory_request = "2816Mi" # req < limit (Burstable); bumping this trigger forces the null_resource re-apply, 2026-07-26
-    pg_params      = "v8-shared2048-walcompZSTD-workmem16-max200-ckpt15m-wal4g-minwal1g-archoff-cdelay2500-prewarm-readonly"
-    affinity       = "required-hostname-v1"
-    hibernation    = "on"
-  }
-
-  provisioner "local-exec" {
-    command = <<-EOT
-      kubectl --kubeconfig ${var.kube_config_path} apply -f - <<'EOF'
-      apiVersion: postgresql.cnpg.io/v1
-      kind: Cluster
-      metadata:
-        name: pg-cluster
-        namespace: dbaas
-        annotations:
-          # 2026-10-19: hibernated. CNPG deletes the pod and keeps PVC
-          # pg-cluster-1 (and the cluster's config), so the PG16 rollback copy
-          # costs no memory or CPU. The nightly PG18 pg_dumpall was
-          # restore-tested first (docs/runbooks/pg-cluster-major-upgrade.md).
-          # To bring it back, set this and the hibernation trigger above to
-          # "off" and apply dbaas: CNPG starts pg-cluster-1 on the same PVC,
-          # still read-only (default_transaction_read_only below).
-          cnpg.io/hibernation: "on"
-      spec:
-        # 3 instances (1 primary + 2 replicas) so a single-node drain (e.g.
-        # kured's weekly OS-reboot wave) still leaves a primary candidate
-        # immediately available for switchover. Previously 2; CNPG would
-        # still failover with 2 but only if the lone replica was caught up
-        # — during a long WAL backlog the failover would stall the drain.
-        # Bumped 2026-05-16 ahead of Monday's first post-fix kured cycle.
-        #
-        # 2026-10-15: 1 instance. pg-cluster is the PG16 rollback copy after the
-        # cutover to pg-cluster-v18 (PG18). Its replicas stream from the host
-        # pg-cluster-rw, which CoreDNS now answers with the active cluster's
-        # primary, so replicas here would try to follow the PG18 cluster.
-        # Rollback: docs/runbooks/pg-cluster-major-upgrade.md.
-        instances: 1
-        # Hard anti-affinity: force one PG instance per node. Default is
-        # `preferred` which let all 3 pods collapse onto k8s-node1 during
-        # the 2026-05-26 node4 outage — losing node1 would have killed the
-        # whole cluster (no quorum). With 3 instances + 4 worker nodes,
-        # `required` is safe under 1-node drain.
-        affinity:
-          enablePodAntiAffinity: true
-          podAntiAffinityType: required
-          topologyKey: kubernetes.io/hostname
-        imageName: ${var.pg_cluster_image}
-        postgresql:
-          # pg_prewarm's autoprewarm worker dumps the shared_buffers page list
-          # every autoprewarm_interval seconds and reloads it at startup, so a
-          # hot index stays hot across a restart instead of being re-read from
-          # the HDD one novel query at a time.
-          #
-          # Added for claude-memory (infra#86): recall embeds each query, and a
-          # NOVEL query walks HNSW index pages nothing had cached yet. Measured
-          # 2026-09-02 — only 339 of idx_memories_embedding_hnsw's 4,456 pages
-          # were resident, and a novel query read 199-491 blocks off sdc at
-          # ~8.9 ms each (1.25-2.48 s). After pg_prewarm loaded all 4,456 pages
-          # (35 MB, plus 18 MB of table, into a 1 GB shared_buffers) the same
-          # queries read 0 blocks and returned in 0.27-0.49 s.
-          #
-          # Idle time is NOT the variable — a repeated query read 0 blocks at
-          # 0 s, 30 s, 60 s and 120 s idle. Nothing evicts these pages once
-          # loaded; only a restart loses them, which is exactly what
-          # autoprewarm covers. Same pattern immich's own Postgres has run
-          # since its clip_index work (stacks/immich/main.tf).
-          #
-          # shared_preload_libraries is postmaster-level, so this triggers ONE
-          # rolling restart (unsupervised/restart, replicas first). Removing an
-          # entry later needs a full restart of every instance.
-          shared_preload_libraries:
-            - pg_prewarm
-          parameters:
-            search_path: '"$user", public'
-            # Both default to these values once the library is loaded; set
-            # explicitly so a future default change cannot silently drop the
-            # behaviour we depend on.
-            pg_prewarm.autoprewarm: "on"
-            pg_prewarm.autoprewarm_interval: "300"
-            # Cluster grew past the 100-conn default ceiling (~90/100 idle
-            # steady-state in May 2026; authentik+matrix alone hold ~55).
-            # Bumped to 200 with shared_buffers/effective_cache_size/memory
-            # scaled proportionally. work_mem stays at 16MB — that's per
-            # sort/hash op, not per connection, so 16MB * 200 isn't the
-            # worst case.
-            max_connections: "200"
-            # 1024MB -> 2048MB, 2026-09-02 (infra#86). The pool was fully
-            # subscribed and one tenant owned nearly all of it: dawarich held
-            # 127,029 of 131,072 buffers (992 MB) with ZERO free, against
-            # claude_memory's 2,290. dawarich's `points` table is 3.5 GB with
-            # 4.7 billion buffer hits at a 96.6% hit rate, so that is a real
-            # working set, not a runaway query.
-            #
-            # The effect on a smaller tenant is total: prewarming
-            # claude-memory's 4,456-page HNSW index left only 1,095 pages (24%)
-            # resident by the time pg_prewarm returned, and 0 within 60 s.
-            # Every novel query then re-read its graph path off sdc.
-            #
-            # NOTE this raises the odds rather than guaranteeing anything —
-            # dawarich's working set exceeds 2 GB too, so it can take the extra
-            # gigabyte as well. Re-measure residency before assuming it helped.
-            shared_buffers: "2048MB"
-            # Planner hint for shared_buffers + OS page cache, sized to the new
-            # 4Gi container limit.
-            effective_cache_size: "3072MB"
-            work_mem: "16MB"
-            wal_compression: "zstd"
-            random_page_cost: "4"
-            checkpoint_completion_target: "0.9"
-            # Write-reduction (2026-06-29, code-oflt): checkpoints were 100%
-            # timer-driven at the 5-min PG default, each firing a full-page-write
-            # burst + flush onto the contended sdc HDD. Stretch the timer to 15min
-            # and raise max/min_wal_size so size-triggered checkpoints stay rare and
-            # WAL segments get recycled (not churned). All three are reloadable
-            # (sighup) -> CNPG applies them without a restart. Bounded recovery-time
-            # tradeoff; completion_target 0.9 still smears each checkpoint's IO.
-            checkpoint_timeout: "15min"
-            max_wal_size: "4GB"
-            min_wal_size: "1GB"
-            # Write-reduction (2026-06-29, analysis #6922). archive_timeout=0 stops
-            # the forced 16MB WAL segment switch every 300s that ships NOWHERE:
-            # archive_mode is CNPG-managed-on but .spec.backup is empty (no
-            # ObjectStore, firstRecoverabilityPoint empty), so it was ~4.6 GB/day of
-            # pure-waste WAL on the contended sdc. Daily pg_dump cron remains the real
-            # backup (~24h RPO). commit_delay groups concurrent fsyncs to cut fsync
-            # IOPS -- SAFE for ALL DBs incl financial: data is still fsynced before
-            # COMMIT acks; it only adds <=2.5ms latency under concurrency. (wal_compression
-            # also moved pglz->zstd above: ~30-50% smaller full-page images.)
-            archive_timeout: "0"
-            commit_delay: "2500"
-            # 2026-10-15: read-only rollback copy since the PG18 cutover. Its data
-            # stays exactly as it was at the cutover. Rollback sets this to "off"
-            # (runbook docs/runbooks/pg-cluster-major-upgrade.md).
-            default_transaction_read_only: "on"
-          enableAlterSystem: true
-        enableSuperuserAccess: true
-        inheritedMetadata:
-          annotations:
-            # threshold = free-space % below which autoresizer expands.
-            # 10% means "expand when 90% used" (the conventional knob).
-            resize.topolvm.io/threshold: "10%"
-            resize.topolvm.io/increase: "20%"
-            resize.topolvm.io/storage_limit: "100Gi"
-        storage:
-          # 35Gi = the live PVC size (grown by the autoresizer); never below it.
-          size: 35Gi
-          storageClass: proxmox-lvm-encrypted
-        resources:
-          requests:
-            cpu: "50m"
-            # Request lowered 3Gi->2560Mi 2026-07-26 (Burstable) to free N-1 scheduler
-            # headroom on node4 (ClusterCannotTolerateNonGpuNodeLoss). 2560Mi stayed above
-            # every member's 14d peak (~2.4Gi).
-            #
-            # 2026-09-02: shared_buffers went 1->2 GB, which is shared memory and
-            # therefore resident, moving expected steady state to ~2.6 GB. The request
-            # rises only to 2816Mi rather than back to 3Gi+ — enough to cover the new
-            # floor while keeping most of the headroom that 2026-07-26 bought, because
-            # node2/node3 sit at 2.2-2.7 GiB of free REQUESTS while their actual usage
-            # is ~40%. Limit 3Gi->4Gi leaves room above shared_buffers for backends,
-            # sorts and autovacuum.
-            memory: "2816Mi"
-          limits:
-            memory: "4Gi"
-      EOF
-    EOT
-  }
-}
+# The PG16 CNPG cluster was the rollback copy after the 2026-10-15 cutover to
+# pg-cluster-v18 and was hibernated from 2026-10-19. Viktor approved deleting it
+# on 2026-12-07: its volume held every database in plaintext as of October,
+# including the old Terraform state. A removed block with a destroy-time
+# `kubectl delete` took it out (commit "dbaas: delete the hibernated PG16
+# cluster pg-cluster"); CNPG removed its Services, Secrets and PVC, and the
+# Retained PV and its LV were deleted by hand
+# (docs/runbooks/pg-cluster-major-upgrade.md).
 
 #### POSTGRESQL 18 — pg-cluster-v18 (blue-green upgrade from pg-cluster, 2026-10-15)
 #
@@ -1804,7 +1598,8 @@ variable "pg_cluster_v18_image" {
 
 # Which CNPG cluster consumers reach: the postgresql / postgresql-lb Services select
 # its primary, and the pg_*_db provisioners create roles and databases on it.
-# Rollback to the PG16 cluster = set this back to "pg-cluster" (runbook).
+# Since the PG16 cluster pg-cluster was deleted (2026-12-07), its only value is
+# pg-cluster-v18; a future major upgrade adds the next cluster and flips this.
 variable "pg_active_cluster" {
   type    = string
   default = "pg-cluster-v18"
@@ -1934,17 +1729,10 @@ resource "null_resource" "pg_cluster_v18" {
   provisioner "local-exec" {
     command = <<-EOT
       set -e
-      # Superuser secret shared with pg-cluster: the new cluster keeps the postgres
-      # password every consumer already has (Vault's database engine, the backup
-      # CronJobs, pg-cluster-superuser readers). Copied once, without owner
-      # references, so it outlives pg-cluster when that is eventually deleted.
-      if ! kubectl --kubeconfig ${var.kube_config_path} -n dbaas get secret pg-superuser >/dev/null 2>&1; then
-        kubectl --kubeconfig ${var.kube_config_path} -n dbaas get secret pg-cluster-superuser -o json \
-          | jq '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/basic-auth",
-                 metadata: {name: "pg-superuser", namespace: "dbaas"},
-                 data: {username: .data.username, password: .data.password}}' \
-          | kubectl --kubeconfig ${var.kube_config_path} apply -f -
-      fi
+      # The superuser secret pg-superuser was copied on 2026-10-15, without owner
+      # references, from pg-cluster-superuser of the PG16 cluster, which was
+      # deleted on 2026-12-07 together with that secret. A rebuild from nothing
+      # creates pg-superuser (username postgres) before this apply.
       kubectl --kubeconfig ${var.kube_config_path} apply -f - <<'EOF'
       apiVersion: postgresql.cnpg.io/v1
       kind: Cluster
@@ -2003,13 +1791,14 @@ resource "null_resource" "pg_cluster_v18" {
             - postgresql.dbaas
             - postgresql.dbaas.svc
             - postgresql.dbaas.svc.cluster.local
-        # Parameters, preload libraries and resources match pg-cluster above; the
-        # reasoning for each value lives in that resource's comments.
+        # Parameters, preload libraries and resources were copied from the PG16
+        # pg-cluster. The reasoning for each value was in the comments of
+        # null_resource.pg_cluster, deleted 2026-12-07: read them with
+        # `git log -S 'resource "null_resource" "pg_cluster"' -- stacks/dbaas`
+        # and docs/agents/databases.md ("CNPG tuning").
         postgresql:
           # local.pg_cluster_v18_pg_hba: TLS-only terraform_state, then
-          # Cloud's rules. JSON is valid YAML here. pg-cluster (the PG16
-          # rollback copy) does not carry these rules: a rollback must add
-          # them there before Cloud's roles move with it.
+          # Cloud's rules. JSON is valid YAML here.
           pg_hba: ${jsonencode(local.pg_cluster_v18_pg_hba)}
           shared_preload_libraries:
             - pg_prewarm
@@ -2144,7 +1933,7 @@ resource "kubernetes_service" "postgresql_lb" {
 # Create terraform_state database for remote TF state backend (pg backend).
 # User password is managed by Vault Database Secrets Engine (static role rotation).
 resource "null_resource" "pg_terraform_state_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "terraform_state"
@@ -2169,7 +1958,7 @@ resource "null_resource" "pg_terraform_state_db" {
 # Create payslip_ingest database for the payslip-ingest webhook service.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-payslip-ingest`, 7d rotation).
 resource "null_resource" "pg_payslip_ingest_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "payslip_ingest"
@@ -2208,7 +1997,7 @@ resource "null_resource" "pg_payslip_ingest_db" {
 # and role existed all along, and the existence checks below make re-running
 # this a no-op beyond recording it in state.
 resource "null_resource" "pg_paperless_ngx_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "paperless_ngx"
@@ -2233,7 +2022,7 @@ resource "null_resource" "pg_paperless_ngx_db" {
 # Create job_hunter database for the job-hunter scraper service.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-job-hunter`, 7d rotation).
 resource "null_resource" "pg_job_hunter_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "job_hunter"
@@ -2260,7 +2049,7 @@ resource "null_resource" "pg_job_hunter_db" {
 # attempted once and a miss can be explained later.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-goodreads-sync`, 7d rotation).
 resource "null_resource" "pg_goodreads_sync_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "goodreads_sync"
@@ -2285,7 +2074,7 @@ resource "null_resource" "pg_goodreads_sync_db" {
 # Create lesson_harvester database for the lesson-harvester service.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-lesson-harvester`, 7d rotation).
 resource "null_resource" "pg_lesson_harvester_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "lesson_harvester"
@@ -2312,7 +2101,7 @@ resource "null_resource" "pg_lesson_harvester_db" {
 # (database_url); the database itself was never created, so v5 and v6
 # could not start (found 2026-10-13).
 resource "null_resource" "pg_resume_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "resume"
@@ -2337,7 +2126,7 @@ resource "null_resource" "pg_resume_db" {
 # `pg-tripit`, 7d rotation). Tables live in schema `tripit` (alembic creates
 # them on the app's first migrate).
 resource "null_resource" "pg_tripit_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "tripit"
@@ -2368,7 +2157,7 @@ resource "null_resource" "pg_tripit_db" {
 # unqualified tables alembic generates land in `nextcloud_todos` rather than
 # `public`.
 resource "null_resource" "pg_nextcloud_todos_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "nextcloud_todos"
@@ -2397,7 +2186,7 @@ resource "null_resource" "pg_nextcloud_todos_db" {
 # can chart net worth, contributions, and growth.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-wealthfolio-sync`, 7d rotation).
 resource "null_resource" "pg_wealthfolio_sync_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "wealthfolio_sync"
@@ -2426,7 +2215,7 @@ resource "null_resource" "pg_wealthfolio_sync_db" {
 # Role password is managed by Vault Database Secrets Engine
 # (static role `pg-instagram-poster`, 7d rotation).
 resource "null_resource" "pg_instagram_poster_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "instagram_poster"
@@ -2462,7 +2251,7 @@ resource "null_resource" "pg_instagram_poster_db" {
 # re-running this only records it in state. Applied before that rename, it
 # would create an empty tv database and role and the rename would then fail.
 resource "null_resource" "pg_tv_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "tv"
@@ -2493,7 +2282,7 @@ resource "null_resource" "pg_tv_db" {
 # No superuser, no CREATEDB, connection limit 3. The password is set by Vault
 # (static role `pg-verify-probe`, stacks/vault) and reaches the Job via ESO.
 resource "null_resource" "pg_verify_probe" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     username = "verify_probe"
@@ -2526,7 +2315,7 @@ resource "null_resource" "pg_verify_probe" {
 # connection limit 3. The password is set by Vault (static role
 # `pg-goldmane-edges-read`, stacks/vault) and reaches the pod via ESO.
 resource "null_resource" "pg_goldmane_edges_read" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     username = "goldmane_edges_read"
@@ -2677,7 +2466,12 @@ resource "kubernetes_deployment" "pgadmin" {
           env {
             name = "PGADMIN_DEFAULT_PASSWORD"
             # Changed at startup
-            value = var.pgadmin_password
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret["pgadmin"].manifest.spec.target.name
+                key  = "PGADMIN_DEFAULT_PASSWORD"
+              }
+            }
           }
           port {
             container_port = 80
@@ -2757,6 +2551,19 @@ module "ingress-pgadmin" {
 }
 
 
+# The terraform_state dump is piped through age to the offline recovery
+# recipient (state/age-recipient.txt; the identity is in Vaultwarden and the
+# emergency kit only), so no plaintext copy of the Tier-1 states lands on NFS,
+# sda or the Synology (ADR-0046). The states inside are OpenTofu-encrypted
+# too; this keeps a dump unreadable even with the transit key. age comes from
+# its release tarball, pinned like devvm_age_version in playbooks/devvm.yml:
+# the postgres image has no age, and Debian's is too old for age1pq recipients.
+locals {
+  state_dump_age_version   = "1.4.0"
+  state_dump_age_sha256    = "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+  state_dump_age_recipient = trimspace(file("${path.module}/../../../../state/age-recipient.txt"))
+}
+
 resource "kubernetes_cron_job_v1" "postgresql-backup" {
   metadata {
     name      = "postgresql-backup"
@@ -2793,14 +2600,38 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
         template {
           metadata {}
           spec {
+            init_container {
+              name  = "age"
+              image = "docker.io/library/alpine:3.25"
+              command = ["/bin/sh", "-c", <<-EOT
+                set -eu
+                wget -qO /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${local.state_dump_age_version}/age-v${local.state_dump_age_version}-linux-amd64.tar.gz"
+                echo "${local.state_dump_age_sha256}  /tmp/age.tgz" | sha256sum -c -
+                tar -xzf /tmp/age.tgz -C /tmp
+                cp /tmp/age/age /tools/age
+              EOT
+              ]
+              volume_mount {
+                name       = "tools"
+                mount_path = "/tools"
+              }
+            }
             container {
               name  = "postgresql-backup"
               image = "docker.io/library/postgres:18.7-trixie"
               env {
+                name  = "STATE_DUMP_AGE_RECIPIENT"
+                value = local.state_dump_age_recipient
+              }
+              env {
                 name = "PGPASSWORD"
+                # pg-superuser is the superuserSecret of pg-cluster-v18, which
+                # postgresql.dbaas serves. pg-cluster-superuser belongs to the
+                # old pg-cluster (deleted 2026-12-07) and stopped matching on 2026-12-06, so the
+                # 2026-12-07 night's dump failed on password authentication.
                 value_from {
                   secret_key_ref {
-                    name = "pg-cluster-superuser"
+                    name = "pg-superuser"
                     key  = "password"
                   }
                 }
@@ -2851,10 +2682,19 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     *) dir="/backup/per-db/$db" ;;
                   esac
                   mkdir -p "$dir"
-                  if pg_dump -Fc -h postgresql.dbaas -U postgres "$db" > "$dir/dump_$now.dump"; then
-                    ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$dir/dump_$now.dump") / 1024 )) KiB"
+                  # terraform_state goes through age (see the locals above the
+                  # CronJob): restore with age -d -i <offline identity>.
+                  out="$dir/dump_$now.dump"
+                  if [ "$db" = terraform_state ]; then
+                    out="$out.age"
+                    dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db" | /tools/age -r "$STATE_DUMP_AGE_RECIPIENT"; }
                   else
-                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$dir/dump_$now.dump"
+                    dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db"; }
+                  fi
+                  if dump > "$out"; then
+                    ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$out") / 1024 )) KiB"
+                  else
+                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out"
                   fi
                 done
                 # Rotate — 14 day retention. Top-level dump_*.sql.gz are the old
@@ -2863,7 +2703,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +14 -delete
                 find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +14 -delete
                 find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +14 -delete
-                find /backup/per-db -name "dump_*.dump" -type f -mtime +14 -delete
+                find /backup/per-db -name "dump_*.dump*" -type f -mtime +14 -delete
                 # Same 14 days for Cloud's nightly and on-demand dumps. A .part
                 # file is an on-demand dump whose Job died before it finished.
                 find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +14 -delete
@@ -2876,7 +2716,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 echo "databases: $total (ok: $ok, failed: $failed)"
                 echo "duration: $${_dur}s"
                 echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
-                _out_bytes=$(du -cb /backup/globals_$now.sql.gz /backup/per-db/*/dump_$now.dump /backup/cloud-per-db/*/dump_$now.dump 2>/dev/null | tail -1 | cut -f1)
+                _out_bytes=$(du -cb /backup/globals_$now.sql.gz /backup/per-db/*/dump_$now.dump /backup/per-db/*/dump_$now.dump.age /backup/cloud-per-db/*/dump_$now.dump 2>/dev/null | tail -1 | cut -f1)
                 # A failed database fails the job, and the success timestamp below
                 # is pushed only when every database dumped.
                 if [ "$failed" -gt 0 ] || [ "$total" -eq 0 ]; then
@@ -2898,6 +2738,15 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 name       = "postgresql-backup"
                 mount_path = "/backup"
               }
+              volume_mount {
+                name       = "tools"
+                mount_path = "/tools"
+                read_only  = true
+              }
+            }
+            volume {
+              name = "tools"
+              empty_dir {}
             }
             volume {
               name = "postgresql-backup"

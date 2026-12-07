@@ -17,11 +17,6 @@ resource "kubernetes_namespace" "jsoncrack" {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
 }
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.jsoncrack.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
 
 resource "kubernetes_deployment" "jsoncrack" {
   metadata {

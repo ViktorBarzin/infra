@@ -13,17 +13,45 @@ resource "kubernetes_config_map" "pgbouncer_config" {
 }
 
 # --- 2️⃣ Secret for user credentials ---
-resource "kubernetes_secret" "pgbouncer_auth" {
-  metadata {
-    name      = "pgbouncer-auth"
-    namespace = "authentik"
+resource "kubernetes_manifest" "pgbouncer_auth" {
+  field_manager {
+    force_conflicts = true
   }
-
-  data = {
-    "userlist.txt" = replace(file("${path.module}/userlist.txt"), "$${password}", var.postgres_password)
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "pgbouncer-auth"
+      namespace = "authentik"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "pgbouncer-auth"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          data = {
+            "userlist.txt" = replace(file("${path.module}/userlist.txt"), "$${password}", "{{ .authentik_postgres_password }}")
+          }
+        }
+      }
+      data = [
+        { secretKey = "authentik_postgres_password", remoteRef = { key = "platform", property = "authentik_postgres_password" } },
+      ]
+    }
   }
+}
 
-  type = "Opaque"
+removed {
+  from = kubernetes_secret.pgbouncer_auth
+  lifecycle {
+    destroy = false
+  }
 }
 
 # --- 3️⃣ Deployment ---
@@ -143,7 +171,7 @@ resource "kubernetes_deployment" "pgbouncer" {
         volume {
           name = "auth"
           secret {
-            secret_name = kubernetes_secret.pgbouncer_auth.metadata[0].name
+            secret_name = "pgbouncer-auth"
           }
         }
         dns_config {
@@ -155,7 +183,7 @@ resource "kubernetes_deployment" "pgbouncer" {
       }
     }
   }
-  depends_on = [kubernetes_secret.pgbouncer_auth]
+  depends_on = [kubernetes_manifest.pgbouncer_auth]
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
     ignore_changes = [

@@ -38,12 +38,6 @@ resource "kubernetes_namespace" "terminal" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.terminal.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Service + Endpoints to reverse-proxy to ttyd at 10.0.10.10:7681
 resource "kubernetes_service" "terminal" {
   metadata {

@@ -66,12 +66,6 @@ resource "kubernetes_manifest" "external_secret" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = local.namespace
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_persistent_volume_claim" "plotting-book-data" {
   metadata {
     name      = "plotting-book-data-proxmox"
@@ -207,7 +201,7 @@ resource "kubernetes_deployment" "plotting-book" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }
@@ -217,7 +211,7 @@ resource "kubernetes_deployment" "plotting-book" {
             name = "SENTRY_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "sentry_dsn"
                 optional = true
               }

@@ -233,12 +233,6 @@ resource "kubernetes_service" "trek" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.trek.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Authentik forward-auth gates the app — for the solo trial it keeps the
 # internet out; TREK's own login sits behind it. Proxied via Cloudflare.
 module "ingress" {
