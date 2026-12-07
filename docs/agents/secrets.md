@@ -80,6 +80,11 @@ An ephemeral source with a new `wo_version` writes a new value, and every client
 
 `stacks/eurooffice` was the first stack moved this way (2026-12-07): same hash before and after, and no pod restart.
 
+### A generated secret at a path that clients already read
+The module writes only under `generated/`. A path outside it that other stacks or Cloud read (`secret/redis/users`, `secret/garage`, `secret/cloud/garage`, `secret/garage-apps/<bucket>`) stays where it is. Its `vault_kv_secret_v2` changes in place to `data_json_wo`, `data_json_wo_version` and `disable_read = true`, fed by an `ephemeral "random_password"` or `ephemeral "random_bytes"`. The state then keeps `data_json` and `data` empty.
+- **Seed first.** The first apply feeds `data_json_wo` from the old `random_*` results with version 1, which writes the values Vault already has. The second apply switches to the ephemeral source and adds `removed { destroy = false }` for the old `random_*`; the version stays, so nothing is written. Example: `stacks/garage`.
+- **Keep the values Vault has.** When one path holds many independent keys, a write must not change the others. `stacks/redis` reads the path with `ephemeral "vault_kv_secret_v2"` and writes `try(current[key], random)`, so only a new key or a key listed for rotation gets a new value. Its version is a hash of the key list and the rotation entry, so adding a key writes without a manual bump. The ephemeral read fails while the path does not exist.
+
 ### Adopting an existing `kubernetes_secret` whose values are in Vault
 Use the same shadow method with an ExternalSecret that you write yourself. ESO overwrites a Secret when it adopts it. Reloader then restarts the workload if one key differs, so compare before you adopt:
 1. Add an ExternalSecret named `<name>-eso-check` that targets `<name>-eso-check`. Set `target.template.type` to the type of the current Secret, because the type of a Secret cannot change. Apply.

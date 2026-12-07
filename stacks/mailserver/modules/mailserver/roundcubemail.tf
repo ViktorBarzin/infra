@@ -1,7 +1,3 @@
-variable "roundcube_db_password" {
-  type      = string
-  sensitive = true
-}
 variable "mysql_host" { type = string }
 
 resource "kubernetes_config_map" "roundcubemail_config" {
@@ -44,20 +40,43 @@ resource "kubernetes_config_map" "roundcubemail_config" {
 # remember-me tokens (persistent_login.php:351,373). The docker entrypoint
 # otherwise generates one into config/config.inc.php under /var/www/html; this
 # Secret makes it declarative and survives a rebuilt tree (roundcubemail-docker
-# entrypoint, ROUNDCUBEMAIL_DES_KEY wins over the generated one). Replacing
-# this resource logs everyone out once.
-resource "random_password" "roundcube_des_key" {
-  length  = 24
-  special = false
+# entrypoint, ROUNDCUBEMAIL_DES_KEY wins over the generated one). A generated
+# secret in Vault that no state holds (ADR-0046); raising wo_version rotates
+# it and logs everyone out once.
+module "roundcube_des_key" {
+  source     = "../../../../modules/vault/generated_secret"
+  path       = "generated/mailserver/roundcube-des-key"
+  keys       = { des_key = { length = 24 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.mailserver.metadata[0].name
+    name      = "roundcube-des-key"
+  }
 }
 
-resource "kubernetes_secret" "roundcube_des_key" {
-  metadata {
-    name      = "roundcube-des-key"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
+# The database password, from Vault secret/platform.
+resource "kubernetes_manifest" "roundcube_db" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    des_key = random_password.roundcube_des_key.result
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "roundcubemail-db"
+      namespace = kubernetes_namespace.mailserver.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "roundcubemail-db"
+        creationPolicy = "Owner"
+      }
+      data = [
+        { secretKey = "password", remoteRef = { key = "platform", property = "mailserver_roundcubemail_db_password" } },
+      ]
+    }
   }
 }
 
@@ -218,15 +237,20 @@ resource "kubernetes_deployment" "roundcubemail" {
             value = "roundcubemail"
           }
           env {
-            name  = "ROUNDCUBEMAIL_DB_PASSWORD"
-            value = var.roundcube_db_password
+            name = "ROUNDCUBEMAIL_DB_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.roundcube_db.manifest.spec.target.name
+                key  = "password"
+              }
+            }
           }
           # Plugins
           env {
             name = "ROUNDCUBEMAIL_DES_KEY"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.roundcube_des_key.metadata[0].name
+                name = module.roundcube_des_key.secret_name
                 key  = "des_key"
               }
             }
