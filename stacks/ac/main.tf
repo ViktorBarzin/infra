@@ -50,17 +50,6 @@ resource "kubernetes_namespace" "ac" {
   }
 }
 
-# The wildcard tls-secret in this namespace is Kyverno's clone of
-# kyverno/tls-secret (sync-tls-secret). This stack copied it out of the
-# traefik namespace until ADR-0046, which put the key in this stack's state.
-# Forget the Secret without deleting it.
-removed {
-  from = kubernetes_secret.tls
-  lifecycle {
-    destroy = false
-  }
-}
-
 # --- acd-demux (browser WS → per-user relay → acd) : DevVM 10.0.10.10:7690 ---
 resource "kubernetes_service" "ac_demux" {
   metadata {
