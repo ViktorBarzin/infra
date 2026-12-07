@@ -3,14 +3,6 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
-# Vault read: bearer_tokens (JSON array, used directly in the Middleware CRD)
-# and paperless_api_token (synced to a K8s Secret by ESO and consumed by the
-# pod as an env var).
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "paperless-mcp"
-}
-
 resource "kubernetes_namespace" "paperless-mcp" {
   metadata {
     name = "paperless-mcp"
@@ -58,10 +50,55 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.paperless-mcp]
 }
 
+# The bearer tokens the Middleware below accepts, one Vault key of
+# secret/paperless-mcp per token. A Secret of its own, so a token change does
+# not restart the pod (Reloader watches paperless-mcp-secrets).
+resource "kubernetes_manifest" "bearer_external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "paperless-mcp-bearer"
+      namespace = "paperless-mcp"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "paperless-mcp-bearer"
+      }
+      data = [{
+        secretKey = "bearer_token_viktor_laptop"
+        remoteRef = {
+          key      = "paperless-mcp"
+          property = "bearer_token_viktor_laptop"
+        }
+      }]
+    }
+  }
+  # The Middleware reads the Secret, so the Secret must exist first.
+  wait {
+    condition {
+      type   = "Ready"
+      status = "True"
+    }
+  }
+  depends_on = [kubernetes_namespace.paperless-mcp]
+}
+
 # Gateway-level bearer auth. barryw/PaperlessMCP has no native auth; this
 # Middleware enforces Authorization: Bearer <token> at Traefik before any
-# request reaches the pod. Token list lives in Vault as a JSON array string;
-# rotation = update Vault then re-apply this stack.
+# request reaches the pod. Each token is a urn:k8s:secret reference to the
+# Secret above, which Traefik resolves in this namespace (ADR-0046: the stack
+# holds no token). To add a token, add a key to secret/paperless-mcp, a data
+# entry above and a URN below. An unresolved URN invalidates the Middleware,
+# so the ExternalSecret must have written the key first.
 resource "kubernetes_manifest" "bearer_middleware" {
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
@@ -78,13 +115,14 @@ resource "kubernetes_manifest" "bearer_middleware" {
           authenticationHeader   = false
           bearerHeader           = true
           bearerHeaderName       = "Authorization"
-          tokens                 = jsondecode(data.vault_kv_secret_v2.secrets.data["bearer_tokens"])
+          tokens                 = ["urn:k8s:secret:paperless-mcp-bearer:bearer_token_viktor_laptop"]
           removeHeadersOnSuccess = true
           authenticationErrorMsg = "Access Denied"
         }
       }
     }
   }
+  depends_on = [kubernetes_manifest.bearer_external_secret]
 }
 
 resource "kubernetes_deployment" "paperless-mcp" {

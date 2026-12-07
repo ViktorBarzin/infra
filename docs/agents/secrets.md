@@ -54,6 +54,7 @@ resource "kubernetes_manifest" "app_secrets" {
 - A config file that embeds a secret is an ESO-templated Secret mounted as a volume, with `{{ .key }}` where the value goes. Examples: `stacks/coturn` (`turnserver.conf`), `stacks/openclaw` (`openclaw.json`). To prove a `jsonencode` template before the switch, set the old ConfigMap to `replace(<template>, "{{ .<key> }}", <value>)`: a plan with no change to the ConfigMap shows that the template gives the same bytes.
 - Before you move an env `value =` to `value_from`, compare the hash of the env value in the live Deployment with the hash of the Secret key.
 - Moving a value from a `value =` env to `value_from` changes the pod template, so the pods restart once with the same value.
+- The plan for that move prints the old env value in clear text, because the provider does not mark an env `value` sensitive. Write the plan and apply output to a file, and remove the line before you read the file or share it.
 
 ### A value that the stack generates: `modules/vault/generated_secret`
 The module makes one ephemeral `random_password` per key. It writes the keys to `secret/<path>` with `data_json_wo` and `disable_read`, so neither a plan nor a state holds a value. The optional `external_secret` copies the path into a Secret:
@@ -117,6 +118,12 @@ module "k8s_users" {
 locals { k8s_users = jsondecode(module.k8s_users.value) }
 ```
 Use it only for a field that is not a Secret value: the state saves what it returns. The one exception is a Residual secret that the state holds in any case. `stacks/backup-mx` reads its cloud-init values this way, because OCI returns the instance's `user_data` on every read; it wraps each value in `sensitive()` so a plan does not print it. It needs `vault`, `jq` and a Vault login in the environment, as `scripts/tg` sets them. `stacks/vault`, `stacks/external-secrets`, `stacks/rbac` and `stacks/backup-mx` use it. Test: `bash tests/kv-field.test.sh`.
+
+### A secret in a Traefik plugin Middleware
+A plugin's configuration in a `Middleware` CRD can name a Secret key instead of the value: `urn:k8s:secret:<secret>:<key>`. Traefik reads the Secret from the Middleware's own namespace, also inside lists (Traefik 3.8, `loadSecretKeys`), and its API shows the URN, not the value. Example: `stacks/paperless-mcp`, where `tokens = ["urn:k8s:secret:paperless-mcp-bearer:bearer_token_viktor_laptop"]` reads an ExternalSecret.
+- An unresolved URN invalidates the whole Middleware, and every router that uses it fails. Give the ExternalSecret a `wait { condition { type = "Ready", status = "True" } }` block, and make the Middleware depend on it.
+- Put the keys in their own Secret, not in the one the pod reads, so a token change does not restart the pod through Reloader.
+- This works only for plugins. A built-in middleware, such as a `headers` value, has no URN form and stays a Residual secret.
 
 ### Homepage widget credentials
 A widget Ingress holds a placeholder, not the credential: `"gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_<NAME>}}"`. Homepage replaces the placeholder with its env var of that name when it reads the Ingress. The env vars come from the ExternalSecret `homepage-widget-secrets` in `stacks/homepage/main.tf` (`envFrom` in `values.yaml`), and Reloader restarts Homepage when one changes.
