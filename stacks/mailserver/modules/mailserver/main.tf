@@ -1,35 +1,11 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "mailserver_accounts" {}
-variable "postfix_account_aliases" {}
-variable "opendkim_key" {}
-variable "dkim_key_2026b" {} # RSA-3072 key for DKIM selector mail2026b
-variable "sasl_passwd" {}    # SMTP relay (Brevo) SASL credentials
 variable "nfs_server" { type = string }
 variable "redis_host" { type = string }
-# Build the virtual-alias map, dropping aliases where BOTH the source and
-# target are real mailboxes in var.mailserver_accounts (and are different).
-# Without this filter, docker-mailserver emits two passwd-file userdb lines
-# for the source address — its own mailbox home plus the alias target's home
-# — and Dovecot logs 'exists more than once' on every auth lookup. Aliases
-# that forward to external addresses (gmail etc.) or to self are safe.
 locals {
-  _account_set   = keys(var.mailserver_accounts)
-  _virtual_lines = split("\n", format("%s%s", var.postfix_account_aliases, file("${path.module}/extra/aliases.txt")))
-  # NOTE: the length guard must live in a ternary, not a leading `&&` operand.
-  # Terraform only short-circuits && / || from v1.6 — on the older terraform
-  # pinned in the infra-ci image, `split(" ", line)[1]` was still evaluated
-  # for blank/comment lines and failed the whole plan with "Invalid index"
-  # (first hit by CI pipeline #469, 2026-07-03). A conditional expression is
-  # lazy on every terraform version.
-  postfix_virtual = join("\n", [
-    for line in local._virtual_lines : line
-    if length(split(" ", line)) != 2 ? true : !(
-      contains(local._account_set, split(" ", line)[0]) &&
-      contains(local._account_set, split(" ", line)[1]) &&
-      split(" ", line)[0] != split(" ", line)[1]
-    )
-  ])
+  # Raise by one after changing secret/platform mailserver_accounts: ESO then
+  # renders postfix-accounts.cf again and Reloader restarts the mailserver.
+  mailserver_accounts_version = 1
 }
 
 resource "kubernetes_namespace" "mailserver" {
@@ -118,9 +94,7 @@ resource "kubernetes_config_map" "mailserver_config" {
 
   data = {
     # Actual mail settings
-    "postfix-accounts.cf" = join("\n", [for user, pass in var.mailserver_accounts : "${user}|${bcrypt(pass, 6)}"])
-    "postfix-main.cf"     = var.postfix_cf
-    "postfix-virtual.cf"  = local.postfix_virtual
+    "postfix-main.cf" = var.postfix_cf
 
     # backup-mx (ADR-0019): permit the Oracle relay's WireGuard tunnel IP
     # (10.3.2.10) past reject_unknown_client_hostname — a private tunnel IP has
@@ -141,10 +115,9 @@ resource "kubernetes_config_map" "mailserver_config" {
     # outages (2026-11-10).
     "me-at-viktorbarzin.me.dovecot.sieve" = file("${path.module}/extra/me-at-viktorbarzin.me.dovecot.sieve")
 
-    KeyTable      = "mail._domainkey.viktorbarzin.me viktorbarzin.me:mail:/etc/opendkim/keys/viktorbarzin.me-mail.key\n"
-    SigningTable  = "*@viktorbarzin.me mail._domainkey.viktorbarzin.me\n"
-    TrustedHosts  = "127.0.0.1\nlocalhost\n"
-    "sasl_passwd" = var.sasl_passwd
+    KeyTable     = "mail._domainkey.viktorbarzin.me viktorbarzin.me:mail:/etc/opendkim/keys/viktorbarzin.me-mail.key\n"
+    SigningTable = "*@viktorbarzin.me mail._domainkey.viktorbarzin.me\n"
+    TrustedHosts = "127.0.0.1\nlocalhost\n"
     # Rspamd DKIM signing configuration
     "dkim_signing.conf" = <<-EOF
     enabled = true;
@@ -286,28 +259,6 @@ resource "kubernetes_config_map" "mailserver_config" {
     #logtarget = /var/log/fail2ban.log
     logtarget = SYSOUT
     EOF
-  }
-  # bcrypt() generates a fresh salt on every evaluation, so the hash line
-  # differs each plan run. ignore_changes is the pragmatic workaround.
-  #
-  # INVARIANT (code-7ns, decision 2026-04-19): if a password in Vault
-  # (secret/platform.mailserver_accounts) is rotated, ignore_changes WILL
-  # mask that rotation — TF will not re-render the ConfigMap and the pod
-  # will keep accepting the old password until the ConfigMap is force-
-  # taintned (`terraform taint module.mailserver.kubernetes_config_map
-  # .postfix-accounts-cf`) or the resource is addressed explicitly on
-  # apply (`-replace=...`). Currently there is NO automatic Vault
-  # rotation for mailserver_accounts, so this is acceptable. If automatic
-  # rotation is ever added, replace this ignore_changes with either:
-  #   (a) deterministic hashing (bcrypt with a stable salt derived from
-  #       the user string — loses per-user salt uniqueness but keeps TF
-  #       convergent), or
-  #   (b) render postfix-accounts.cf from a K8s Secret synced by ESO
-  #       (CRD consumed by a dedicated volume mount; docker-mailserver
-  #       loads it at pod start).
-  lifecycle {
-    # DRIFT_WORKAROUND: postfix-accounts.cf password hashes non-deterministic; would flap on every apply. Reviewed 2026-04-18.
-    ignore_changes = [data["postfix-accounts.cf"]]
   }
 }
 
@@ -459,21 +410,154 @@ resource "kubernetes_manifest" "rspamd_redis" {
   }
 }
 
-resource "kubernetes_secret" "opendkim_key" {
-  metadata {
-    name      = "mailserver.opendkim.key"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-    labels = {
-      "app" = "mailserver"
-    }
+# Mail secrets from Vault secret/platform, rendered by ESO so that no state
+# holds them (ADR-0046).
+locals {
+  # postfix-virtual.cf: the aliases from Vault, then extra/aliases.txt,
+  # dropping an alias whose source and target are both real mailboxes (and
+  # different). Without this filter, docker-mailserver emits two passwd-file
+  # userdb lines for the source address, its own mailbox home plus the alias
+  # target's home, and Dovecot logs 'exists more than once' on every auth
+  # lookup. Aliases that forward to external addresses or to self are kept.
+  postfix_virtual_template = join("", [
+    "{{- $acc := .accounts | fromJson -}}",
+    "{{- $out := list -}}",
+    "{{- range $line := splitList \"\\n\" (printf \"%s%s\" (.aliases | fromJson) `${file("${path.module}/extra/aliases.txt")}`) -}}",
+    "{{- $p := splitList \" \" $line -}}",
+    "{{- $keep := true -}}",
+    "{{- if eq (len $p) 2 -}}{{- if and (hasKey $acc (index $p 0)) (hasKey $acc (index $p 1)) (ne (index $p 0) (index $p 1)) -}}{{- $keep = false -}}{{- end -}}{{- end -}}",
+    "{{- if $keep -}}{{- $out = append $out $line -}}{{- end -}}",
+    "{{- end -}}",
+    "{{- join \"\\n\" $out -}}",
+  ])
+  # postfix-accounts.cf: one user|bcrypt-hash line per mailbox, no newline at
+  # the end. bcrypt uses a new salt on every render, so this Secret's
+  # ExternalSecret renders only when it changes (refreshPolicy OnChange),
+  # for example when local.mailserver_accounts_version is raised.
+  postfix_accounts_template = join("", [
+    "{{- $out := list -}}",
+    "{{- range $user, $pass := (.accounts | fromJson) -}}{{- $out = append $out (printf \"%s|%s\" $user (bcrypt $pass)) -}}{{- end -}}",
+    "{{- join \"\\n\" $out -}}",
+  ])
+}
+
+# The DKIM private keys, mounted into OpenDKIM's and Rspamd's key paths.
+resource "kubernetes_manifest" "opendkim_key" {
+  field_manager {
+    force_conflicts = true
   }
-  type = "Opaque"
-  data = {
-    "viktorbarzin.me-mail.key"      = var.opendkim_key
-    "viktorbarzin.me-mail2026b.key" = var.dkim_key_2026b
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "mailserver.opendkim.key"
+      namespace = kubernetes_namespace.mailserver.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "mailserver.opendkim.key"
+        creationPolicy = "Owner"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          metadata      = { labels = { app = "mailserver" } }
+          data = {
+            "viktorbarzin.me-mail.key"      = "{{ .opendkim | fromJson }}"
+            "viktorbarzin.me-mail2026b.key" = "{{ .dkim_2026b }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "opendkim", remoteRef = { key = "platform", property = "mailserver_opendkim_key" } },
+        { secretKey = "dkim_2026b", remoteRef = { key = "platform", property = "mailserver_dkim_key_2026b" } },
+      ]
+    }
   }
 }
 
+# postfix-virtual.cf and the Brevo relay credentials (sasl_passwd). A change
+# in Vault reaches the Secret within the refresh interval, and Reloader
+# restarts the mailserver (subPath mounts do not see updates).
+resource "kubernetes_manifest" "postfix_secrets" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "mailserver-postfix"
+      namespace = kubernetes_namespace.mailserver.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "mailserver-postfix"
+        creationPolicy = "Owner"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          metadata = {
+            labels      = { app = "mailserver" }
+            annotations = { "reloader.stakater.com/match" = "true" }
+          }
+          data = {
+            "postfix-virtual.cf" = local.postfix_virtual_template
+            "sasl_passwd"        = "{{ .sasl | fromJson }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "accounts", remoteRef = { key = "platform", property = "mailserver_accounts" } },
+        { secretKey = "aliases", remoteRef = { key = "platform", property = "mailserver_aliases" } },
+        { secretKey = "sasl", remoteRef = { key = "platform", property = "mailserver_sasl_passwd" } },
+      ]
+    }
+  }
+}
+
+# postfix-accounts.cf. Reloader restarts the mailserver when it changes.
+resource "kubernetes_manifest" "postfix_accounts" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "mailserver-accounts"
+      namespace = kubernetes_namespace.mailserver.metadata[0].name
+      annotations = {
+        "force-sync" = tostring(local.mailserver_accounts_version)
+      }
+    }
+    spec = {
+      refreshPolicy  = "OnChange"
+      secretStoreRef = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "mailserver-accounts"
+        creationPolicy = "Owner"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          metadata = {
+            labels      = { app = "mailserver" }
+            annotations = { "reloader.stakater.com/match" = "true" }
+          }
+          data = {
+            "postfix-accounts.cf" = local.postfix_accounts_template
+          }
+        }
+      }
+      data = [
+        { secretKey = "accounts", remoteRef = { key = "platform", property = "mailserver_accounts" } },
+      ]
+    }
+  }
+}
 
 resource "kubernetes_persistent_volume_claim" "data_encrypted" {
   wait_until_bound = false
@@ -578,7 +662,7 @@ resource "kubernetes_deployment" "mailserver" {
             read_only  = true
           }
           volume_mount {
-            name       = "config"
+            name       = "accounts"
             mount_path = "/tmp/docker-mailserver/postfix-accounts.cf"
             sub_path   = "postfix-accounts.cf"
             read_only  = true
@@ -596,7 +680,7 @@ resource "kubernetes_deployment" "mailserver" {
             read_only  = true
           }
           volume_mount {
-            name       = "config"
+            name       = "postfix-secrets"
             mount_path = "/tmp/docker-mailserver/postfix-virtual.cf"
             sub_path   = "postfix-virtual.cf"
             read_only  = true
@@ -722,7 +806,7 @@ resource "kubernetes_deployment" "mailserver" {
             mount_path = "/var/run/dovecot"
           }
           volume_mount {
-            name       = "config"
+            name       = "postfix-secrets"
             mount_path = "/etc/postfix/sasl/passwd"
             sub_path   = "sasl_passwd"
             read_only  = true
@@ -867,7 +951,19 @@ resource "kubernetes_deployment" "mailserver" {
         volume {
           name = "opendkim-key"
           secret {
-            secret_name = "mailserver.opendkim.key"
+            secret_name = kubernetes_manifest.opendkim_key.manifest.spec.target.name
+          }
+        }
+        volume {
+          name = "accounts"
+          secret {
+            secret_name = kubernetes_manifest.postfix_accounts.manifest.spec.target.name
+          }
+        }
+        volume {
+          name = "postfix-secrets"
+          secret {
+            secret_name = kubernetes_manifest.postfix_secrets.manifest.spec.target.name
           }
         }
         # Not optional: a pod started before ESO has written it waits.

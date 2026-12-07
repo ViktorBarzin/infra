@@ -27,7 +27,8 @@
 #                    adds to the 3.3 of 4.0 TB already used there (87%).
 #                    Raise the limit only after checking both.
 #
-# Credentials (Vault, written here from random values; never printed):
+# Credentials (Vault, written here write-only from ephemeral random values,
+# so no plan or state holds them):
 #   secret/garage        rpc_secret, admin_token. The pod reads them through
 #                        ExternalSecret garage-secrets.
 #   secret/cloud/garage  admin_token (the same value), admin_url, s3_url, for
@@ -76,14 +77,20 @@ resource "kubernetes_namespace" "garage" {
 
 # ── Credentials ──
 
-# Garage wants the RPC secret as 32 bytes in hex. random_bytes, not
-# random_id: random_id's hex is not sensitive and would show in every plan
-# log, and this repo is public.
-resource "random_bytes" "rpc_secret" {
+# Generated secrets that no state holds (ADR-0046): ephemeral values written
+# to Vault through the write-only data_json_wo. Vault is written only when
+# garage_secrets_version changes; raise it by one to rotate rpc_secret and
+# admin_token together (docs/runbooks/garage.md, "Key rotation").
+locals {
+  garage_secrets_version = 1
+}
+
+# Garage wants the RPC secret as 32 bytes in hex.
+ephemeral "random_bytes" "rpc_secret" {
   length = 32
 }
 
-resource "random_password" "admin_token" {
+ephemeral "random_password" "admin_token" {
   length  = 48
   special = false
 }
@@ -91,20 +98,24 @@ resource "random_password" "admin_token" {
 resource "vault_kv_secret_v2" "garage" {
   mount = "secret"
   name  = "garage"
-  data_json = jsonencode({
-    rpc_secret  = random_bytes.rpc_secret.hex
-    admin_token = random_password.admin_token.result
+  data_json_wo = jsonencode({
+    rpc_secret  = ephemeral.random_bytes.rpc_secret.hex
+    admin_token = ephemeral.random_password.admin_token.result
   })
+  data_json_wo_version = local.garage_secrets_version
+  disable_read         = true
 }
 
 resource "vault_kv_secret_v2" "cloud_garage" {
   mount = "secret"
   name  = "cloud/garage"
-  data_json = jsonencode({
-    admin_token = random_password.admin_token.result
+  data_json_wo = jsonencode({
+    admin_token = ephemeral.random_password.admin_token.result
     admin_url   = local.admin_url
     s3_url      = local.s3_url
   })
+  data_json_wo_version = local.garage_secrets_version
+  disable_read         = true
 }
 
 resource "kubernetes_manifest" "external_secret" {
@@ -497,28 +508,32 @@ resource "kubernetes_network_policy_v1" "garage" {
 # docs/runbooks/garage.md: each GiB costs about 4 to 5 GiB across the host).
 # Removing an entry deletes its key and Vault entry, not the bucket.
 #
-# To rotate a key: scripts/tg apply -replace='random_bytes.app_key_id["<bucket>"]'
-# -replace='random_bytes.app_key_secret["<bucket>"]'. The Job imports the new
-# key and deletes the old one, and the app's ExternalSecret picks the new
-# values up within its refresh interval.
+# The key is a generated secret that no state holds (ADR-0046): ephemeral
+# random bytes, written to Vault write-only when the bucket's key_version
+# changes. To rotate a key, raise its key_version by one. The Job waits until
+# garage-app-keys holds the new version, imports the new key and deletes the
+# old one, and the app's ExternalSecret picks the new values up within its
+# refresh interval.
 locals {
   app_buckets = {
     # realestate-crawler web/ worker (bead wm-c4fg): listing photos and
     # floorplans (images/), LiDAR squares (lidar/), police.uk and Defra
     # answers, the ONSPD and OS Open Roads zips. 50 GiB is half of the data
     # volume's 100Gi limit, so Cloud Buckets keep the other half.
-    wrongmove = { namespace = "wrongmove", quota_gib = 50 }
+    wrongmove = { namespace = "wrongmove", quota_gib = 50, key_version = 1 }
   }
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }
+  # The key versions the Job must see in garage-app-keys before it runs.
+  app_keys_version = jsonencode({ for b, v in local.app_buckets : b => v.key_version })
 }
 
-resource "random_bytes" "app_key_id" {
+ephemeral "random_bytes" "app_key_id" {
   for_each = local.app_buckets
   length   = 12
 }
 
-resource "random_bytes" "app_key_secret" {
+ephemeral "random_bytes" "app_key_secret" {
   for_each = local.app_buckets
   length   = 32
 }
@@ -527,28 +542,52 @@ resource "vault_kv_secret_v2" "app_bucket" {
   for_each = local.app_buckets
   mount    = "secret"
   name     = "garage-apps/${each.key}"
-  data_json = jsonencode({
+  data_json_wo = jsonencode({
     S3_ENDPOINT          = local.s3_url
     S3_REGION            = "garage"
     S3_BUCKET            = each.key
-    S3_ACCESS_KEY_ID     = "GK${random_bytes.app_key_id[each.key].hex}"
-    S3_SECRET_ACCESS_KEY = random_bytes.app_key_secret[each.key].hex
+    S3_ACCESS_KEY_ID     = "GK${ephemeral.random_bytes.app_key_id[each.key].hex}"
+    S3_SECRET_ACCESS_KEY = ephemeral.random_bytes.app_key_secret[each.key].hex
   })
+  data_json_wo_version = each.value.key_version
+  disable_read         = true
 }
 
-# The same keys for the Job to import. Not in garage-secrets: a change there
-# restarts the server (Reloader), and an app key needs no restart.
-resource "kubernetes_secret" "app_bucket_keys" {
-  metadata {
-    name      = "garage-app-keys"
-    namespace = kubernetes_namespace.garage.metadata[0].name
+# The same keys for the Job to import, copied by ESO. Not in garage-secrets:
+# a change there restarts the server (Reloader), and an app key needs no
+# restart. APP_KEYS_VERSION tells the Job which key versions the Secret holds.
+resource "kubernetes_manifest" "app_bucket_keys" {
+  field_manager {
+    force_conflicts = true
   }
-  data = merge([
-    for b, name in local.app_bucket_env : {
-      "APP_KEY_ID_${name}"     = "GK${random_bytes.app_key_id[b].hex}"
-      "APP_KEY_SECRET_${name}" = random_bytes.app_key_secret[b].hex
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "garage-app-keys"
+      namespace = kubernetes_namespace.garage.metadata[0].name
     }
-  ]...)
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "garage-app-keys"
+        creationPolicy = "Owner"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          mergePolicy   = "Merge"
+          data          = { APP_KEYS_VERSION = local.app_keys_version }
+        }
+      }
+      data = flatten([
+        for b, name in local.app_bucket_env : [
+          { secretKey = "APP_KEY_ID_${name}", remoteRef = { key = vault_kv_secret_v2.app_bucket[b].name, property = "S3_ACCESS_KEY_ID" } },
+          { secretKey = "APP_KEY_SECRET_${name}", remoteRef = { key = vault_kv_secret_v2.app_bucket[b].name, property = "S3_SECRET_ACCESS_KEY" } },
+        ]
+      ])
+    }
+  }
 }
 
 resource "kubernetes_config_map" "app_buckets" {
@@ -586,6 +625,32 @@ resource "kubernetes_job_v1" "app_buckets" {
           run_as_group    = local.backup_uid
           run_as_non_root = true
         }
+        # ESO copies a new key into garage-app-keys a moment after the apply
+        # writes it to Vault. Wait until the Secret holds the key versions of
+        # this apply; the main container reads its env after this ends.
+        init_container {
+          name    = "wait-keys"
+          image   = local.python_image
+          command = ["/bin/sh", "-c", "until [ \"$(cat /keys/APP_KEYS_VERSION 2>/dev/null)\" = \"$WANT\" ]; do sleep 2; done"]
+          env {
+            name  = "WANT"
+            value = local.app_keys_version
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "16Mi"
+            }
+            limits = {
+              memory = "32Mi"
+            }
+          }
+          volume_mount {
+            name       = "keys"
+            mount_path = "/keys"
+            read_only  = true
+          }
+        }
         container {
           name    = "ensure"
           image   = local.python_image
@@ -609,7 +674,7 @@ resource "kubernetes_job_v1" "app_buckets" {
           }
           env_from {
             secret_ref {
-              name = kubernetes_secret.app_bucket_keys.metadata[0].name
+              name = kubernetes_manifest.app_bucket_keys.manifest.spec.target.name
             }
           }
           resources {
@@ -632,6 +697,12 @@ resource "kubernetes_job_v1" "app_buckets" {
             name = kubernetes_config_map.app_buckets.metadata[0].name
           }
         }
+        volume {
+          name = "keys"
+          secret {
+            secret_name = kubernetes_manifest.app_bucket_keys.manifest.spec.target.name
+          }
+        }
       }
     }
   }
@@ -641,7 +712,7 @@ resource "kubernetes_job_v1" "app_buckets" {
   }
   lifecycle {
     # Run again when the script, the quotas or a key changes.
-    replace_triggered_by = [kubernetes_config_map.app_buckets, kubernetes_secret.app_bucket_keys]
+    replace_triggered_by = [kubernetes_config_map.app_buckets, vault_kv_secret_v2.app_bucket]
     ignore_changes       = [spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
   }
   depends_on = [kubernetes_deployment.garage, kubernetes_network_policy_v1.garage]
@@ -842,5 +913,43 @@ resource "kubernetes_cron_job_v1" "backup" {
   }
   lifecycle {
     ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config] # KYVERNO_LIFECYCLE_V1
+  }
+}
+
+# ADR-0046: the generated values moved to ephemeral resources and write-only
+# Vault writes, and garage-app-keys to an ExternalSecret that adopted it.
+# Forget the old resources without deleting the live Secret.
+removed {
+  from = random_bytes.rpc_secret
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = random_password.admin_token
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = random_bytes.app_key_id
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = random_bytes.app_key_secret
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = kubernetes_secret.app_bucket_keys
+  lifecycle {
+    destroy = false
   }
 }

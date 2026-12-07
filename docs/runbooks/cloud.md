@@ -727,15 +727,15 @@ POSTs signed webhooks; the reconciler sends both. The full steps and live
 checks are in cloud `docs/build/b04-infra.md`. In order:
 
 1. Add `cloud@viktorbarzin.me` and `persona@viktorbarzin.me` to Vault
-   `secret/platform` `mailserver_accounts`, then
-   `scripts/tg apply mailserver -- -replace=module.mailserver.kubernetes_config_map.mailserver_config`.
-   A plain apply ignores new accounts (`ignore_changes` on the ConfigMap).
+   `secret/platform` `mailserver_accounts`, then raise
+   `local.mailserver_accounts_version` in
+   `stacks/mailserver/modules/mailserver/main.tf` by one and apply
+   `stacks/mailserver`. A plain apply does not pick up new accounts: ESO
+   renders `postfix-accounts.cf` only when its ExternalSecret changes.
    Each address also needs a self-alias in
    `stacks/mailserver/modules/mailserver/extra/aliases.txt`, or the
-   `@viktorbarzin.me` catch-all delivers its mail to `spam@`. Reloader does
-   not watch that ConfigMap, and the files are `subPath` mounts, so
-   `kubectl -n mailserver rollout restart deploy/mailserver` afterwards
-   (about a minute without mail; senders retry).
+   `@viktorbarzin.me` catch-all delivers its mail to `spam@`. Reloader
+   restarts the mailserver (about a minute without mail; senders retry).
 2. `vault kv patch secret/cloud/system smtp_password=<cloud@'s password>`.
 3. Apply `stacks/authentik`, which carries `smtp_password`
    (`cloud_system_carried_keys`); an apply from a branch without that key
@@ -747,7 +747,7 @@ checks are in cloud `docs/build/b04-infra.md`. In order:
 Without the password the reconciler logs "email is not set up" at start,
 and email deliveries stay pending and fail after 24 hours; webhooks still
 go out. To rotate: change the account's password in `mailserver_accounts`
-(step 1 with `-replace`), then steps 2 to 4; Reloader restarts the
+(step 1 with the version bump), then steps 2 to 4; Reloader restarts the
 reconciler.
 
 Debug a delivery: `kubectl -n cloud logs deploy/cloud-reconciler | grep
