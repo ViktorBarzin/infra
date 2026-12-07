@@ -109,6 +109,13 @@
     # terragrunt_linux_amd64 line of the release's SHA256SUMS and the
     # linux.amd64 line of sops's checksums.txt.
     devvm_terraform_version: "1.15.4-1"
+    # OpenTofu runs every stack since ADR-0046 (scripts/tg sets TG_TF_PATH=tofu);
+    # terraform stays installed until that ADR's Finish step, as the way back.
+    # Same pin as ci/Dockerfile and Cloud: a state written by a newer tofu
+    # cannot be read by an older one. The checksum is the linux_amd64.zip line
+    # of the release's SHA256SUMS.
+    devvm_tofu_version: "1.13.9"
+    devvm_tofu_sha256: bc44eb6b06446ba83bd4072114891987f590f66cca712737a7f1147c50c539ce
     devvm_vault_version: "2.0.1-1"
     devvm_terragrunt_version: "0.77.20"
     devvm_terragrunt_sha256: 4e75bfdf7ab07c089ec3fae9b18ba4f0e7fecd35d0e3109f9abab3f4b345c01f
@@ -1303,6 +1310,45 @@
         state: link
         force: true
       loop: [age, age-keygen]
+
+    # OpenTofu in the same layout as age: one folder per release under
+    # /usr/local/lib/tofu, with /usr/local/bin/tofu pointing at the pinned one,
+    # so a bump of devvm_tofu_version is applied by the next run.
+    - name: Create the OpenTofu release folder
+      tags: [tofu]
+      ansible.builtin.file:
+        path: "/usr/local/lib/tofu/{{ devvm_tofu_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+
+    - name: Download OpenTofu
+      tags: [tofu]
+      ansible.builtin.get_url:
+        url: "https://github.com/opentofu/opentofu/releases/download/v{{ devvm_tofu_version }}/tofu_{{ devvm_tofu_version }}_linux_amd64.zip"
+        dest: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu_linux_amd64.zip"
+        checksum: "sha256:{{ devvm_tofu_sha256 }}"
+        mode: "0644"
+      check_mode: false
+
+    - name: Unpack OpenTofu
+      tags: [tofu]
+      ansible.builtin.unarchive:
+        src: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu_linux_amd64.zip"
+        dest: "/usr/local/lib/tofu/{{ devvm_tofu_version }}"
+        remote_src: true
+        include: [tofu]
+        creates: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu"
+
+    - name: Point tofu at the pinned version
+      tags: [tofu]
+      ansible.builtin.file:
+        src: "/usr/local/lib/tofu/{{ devvm_tofu_version }}/tofu"
+        dest: /usr/local/bin/tofu
+        state: link
+        force: true
 
     - name: Install terragrunt
       when: "'terragrunt' in missing_tools"

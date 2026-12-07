@@ -17,9 +17,9 @@ func tfCommands() []Command {
 		{Path: []string{"tf", "validate"}, Tier: TierRead,
 			Summary: "terragrunt validate a stack", Run: tfPassthrough("validate")},
 		{Path: []string{"tf", "fmt"}, Tier: TierRead,
-			Summary: "terraform fmt a stack's files", Run: tfFmt},
+			Summary: "tofu fmt a stack's files", Run: tfFmt},
 		{Path: []string{"tf", "force-unlock"}, Tier: TierWrite,
-			Summary: "release a stuck terraform state lock (needs <stack> <lock-id>)", Run: tfForceUnlock},
+			Summary: "release a stuck state lock (needs <stack> <lock-id>)", Run: tfForceUnlock},
 		{Path: []string{"tf", "apply"}, Tier: TierWrite,
 			Summary: "terragrunt apply a stack — presence-coupled, out-of-band", Run: tfApply},
 	}
@@ -75,7 +75,7 @@ func tfFmt(args []string) error {
 	if err != nil {
 		return err
 	}
-	return runStreamingIn(stackDir, "terraform", "fmt", "-recursive", ".")
+	return runStreamingIn(stackDir, "tofu", "fmt", "-recursive", ".")
 }
 
 func tfForceUnlock(args []string) error {

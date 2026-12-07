@@ -1,8 +1,10 @@
 # Root Terragrunt configuration
 # Provides DRY provider, backend, and variable loading for all stacks.
 
-# Two-tier state backend:
-#   Tier 0 (bootstrap): local state, SOPS-encrypted in git — must exist before PG is reachable.
+# OpenTofu runs every stack (ADR-0046); scripts/tg points terragrunt at tofu.
+# Two-tier state backend, both encrypted by OpenTofu (generate "encryption" below):
+#   Tier 0 (bootstrap): local state, committed to git as
+#     state/stacks/<stack>/terraform.tfstate.tofu; must exist before PG is reachable.
 #   Tier 1 (everything else): PG backend on CNPG cluster, native pg_advisory_lock.
 locals {
   tier0_stacks = ["infra", "platform", "cnpg", "vault", "dbaas", "external-secrets"]
@@ -188,6 +190,70 @@ provider "cloudflare" {
   email   = "vbarzin@gmail.com"
 }
 EOF
+}
+
+# State and plan encryption (ADR-0046). OpenTofu encrypts each state and plan
+# file with AES-GCM before it writes it.
+#   Tier 1: a new data key per write from the Vault transit key tofu-state,
+#     through scripts/tofu-transit-key. The state keeps only the wrapped key, so
+#     reading a Tier-1 state needs Vault and a token with the transit grant.
+#   Tier 0: a key derived (pbkdf2) from the Tier-0 passphrase, so these six
+#     states open while Vault is down. The key_provider block is not here: it
+#     holds the passphrase, so scripts/tg passes it in TF_ENCRYPTION, which
+#     OpenTofu merges with this block. The passphrase lives in Vault at
+#     secret/tofu-state#tier0_passphrase, in Vaultwarden and in the emergency kit.
+# enforced = true: a state or plan that is not encrypted fails to load.
+generate "encryption" {
+  path      = "encryption.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = (local.is_tier0 ? <<EOF
+terraform {
+  encryption {
+    method "aes_gcm" "tier0" {
+      keys = key_provider.pbkdf2.tier0
+    }
+    method "unencrypted" "migrate" {}
+    state {
+      method = method.aes_gcm.tier0
+      fallback {
+        method = method.unencrypted.migrate
+      }
+    }
+    plan {
+      method = method.aes_gcm.tier0
+      fallback {
+        method = method.unencrypted.migrate
+      }
+    }
+  }
+}
+EOF
+    : <<EOF
+terraform {
+  encryption {
+    key_provider "external" "transit" {
+      command = ["${get_repo_root()}/scripts/tofu-transit-key", "tofu-state"]
+    }
+    method "aes_gcm" "transit" {
+      keys = key_provider.external.transit
+    }
+    method "unencrypted" "migrate" {}
+    state {
+      method = method.aes_gcm.transit
+      fallback {
+        method = method.unencrypted.migrate
+      }
+    }
+    plan {
+      method = method.aes_gcm.transit
+      fallback {
+        method = method.unencrypted.migrate
+      }
+    }
+  }
+}
+EOF
+  )
 }
 
 # Generate shared tiers locals for all stacks.

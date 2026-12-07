@@ -44,7 +44,18 @@ ANSI_DRIFT = (
 )
 
 
+# Since ADR-0046 terragrunt runs OpenTofu, and the prefix is "STDOUT tofu: ".
+TOFU_DRIFT = TERRAGRUNT_DRIFT.replace("STDOUT terraform: Terraform", "STDOUT tofu: OpenTofu").replace(
+    "STDOUT terraform: ", "STDOUT tofu: ")
+
+
 class TestParsePlan(unittest.TestCase):
+    def test_counts_and_resources_from_tofu_prefixed_output(self):
+        p = dr.parse_plan(TOFU_DRIFT)
+        self.assertEqual((p["add"], p["change"], p["destroy"]), (2, 1, 2))
+        self.assertIn(("~", "module.tls_secret.kubernetes_secret.tls_secret"), p["resources"])
+        self.assertEqual(len(p["resources"]), 4)
+
     def test_counts_from_terragrunt_prefixed_output(self):
         p = dr.parse_plan(TERRAGRUNT_DRIFT)
         self.assertEqual((p["add"], p["change"], p["destroy"]), (2, 1, 2))

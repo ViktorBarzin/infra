@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# scripts/tg — wrapper: decrypt state before, encrypt+commit after mutating ops
+# scripts/tg — wrapper around terragrunt + OpenTofu (ADR-0046): fetches the
+# Tier-1 state login, hands Tier-0 its state key, commits Tier-0 state after
+# mutating ops. OpenTofu encrypts every state itself (terragrunt.hcl, "encryption").
 # Usage: scripts/tg apply --non-interactive
 #        scripts/tg plan
 # Auth: `vault login -method=oidc` (token at ~/.vault-token)
@@ -7,6 +9,20 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SYNC="$REPO_ROOT/scripts/state-sync"
+
+# One Vault address for every caller below: the vault CLI, the Tier-0
+# passphrase read and scripts/tofu-transit-key, which OpenTofu runs for each
+# Tier-1 state. Same default as the vault provider in terragrunt.hcl.
+export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
+
+# OpenTofu, not Terraform. Named explicitly so a box without tofu fails here
+# instead of terragrunt quietly picking up a terraform binary, which cannot
+# read the encrypted states.
+export TG_TF_PATH="${TG_TF_PATH:-tofu}"
+command -v "$TG_TF_PATH" >/dev/null 2>&1 || {
+  echo "ERROR: $TG_TF_PATH not found on PATH. Install OpenTofu (playbooks/devvm.yml, ci/Dockerfile)." >&2
+  exit 1
+}
 
 # Enable provider cache (shared across stacks)
 export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$HOME/.terraform.d/plugin-cache}"
@@ -41,7 +57,6 @@ is_tier0() {
 LOCK_MAX_AGE=1800  # 30 minutes — stale lock threshold
 acquire_lock() {
   local stack="$1"
-  local vault_addr="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
   local lock_path="secret/data/locks/$stack"
   local holder="pid=$$,host=$(hostname -s),user=$(whoami)"
 
@@ -74,10 +89,25 @@ release_lock() {
 # ── Pre-flight: decrypt state (Tier 0) or fetch PG creds (Tier 1) ──
 if [ -n "$STACK_NAME" ]; then
   if is_tier0 "$STACK_NAME"; then
-    # Tier 0: SOPS-encrypted local state
-    if [ -f "$REPO_ROOT/state/stacks/$STACK_NAME/terraform.tfstate.enc" ]; then
-      "$SYNC" decrypt "$STACK_NAME"
+    # Tier 0: local state, encrypted by OpenTofu with a key derived from the
+    # Tier-0 passphrase. The key_provider block carries the passphrase, so it
+    # goes in TF_ENCRYPTION (merged with the generated encryption.tf) and is
+    # never written to disk. TOFU_TIER0_PASSPHRASE, when set, is used as is:
+    # that is the Vault-down path (emergency kit or Vaultwarden copy).
+    if [ -z "${TOFU_TIER0_PASSPHRASE:-}" ]; then
+      TOFU_TIER0_PASSPHRASE=$(vault kv get -field=tier0_passphrase secret/tofu-state) || {
+        echo "ERROR: cannot read secret/tofu-state#tier0_passphrase from Vault." >&2
+        echo "  With Vault down, export TOFU_TIER0_PASSPHRASE from the emergency kit." >&2
+        exit 1
+      }
     fi
+    TF_ENCRYPTION=$(jq -cn --arg p "$TOFU_TIER0_PASSPHRASE" \
+      '{key_provider: {pbkdf2: {tier0: {passphrase: $p}}}}')
+    export TF_ENCRYPTION
+    unset TOFU_TIER0_PASSPHRASE
+    # Puts the committed state (terraform.tfstate.tofu) where the local
+    # backend reads it.
+    "$SYNC" decrypt "$STACK_NAME"
   else
     # Tier 1: PG backend — fetch credentials from Vault
     if [ -z "${PG_CONN_STR:-}" ]; then
@@ -175,9 +205,17 @@ provider_pins() { # "<namespace/type> <version>" per annotated pin in the root
     "$REPO_ROOT/terragrunt.hcl"
 }
 lock_versions() { # "<namespace/type> <version>" per provider in a lockfile
-  awk '/^provider "registry\.terraform\.io\// { p = $2; gsub(/"|registry\.terraform\.io\//, "", p); next }
+  awk '/^provider "registry\.opentofu\.org\// { p = $2; gsub(/"|registry\.opentofu\.org\//, "", p); next }
        p != "" && /^ *version *=/ { match($0, /"[^"]+"/); print p, substr($0, RSTART + 1, RLENGTH - 2); p = "" }' "$1"
 }
+if $is_tf_op && [ -f .terraform.lock.hcl ] && grep -q '^provider "registry\.terraform\.io/' .terraform.lock.hcl; then
+  # A lockfile Terraform wrote names registry.terraform.io providers, which
+  # OpenTofu rejects ("Inconsistent dependency lock file"). Lockfiles are
+  # gitignored, so drop it and let init write one for registry.opentofu.org.
+  echo "[tg] lockfile was written by Terraform; re-initialising for OpenTofu" >&2
+  rm -f .terraform.lock.hcl
+  terragrunt init -upgrade -input=false >/dev/null || { echo "[tg] terragrunt init -upgrade failed" >&2; exit 1; }
+fi
 if $is_tf_op && [ -f .terraform.lock.hcl ]; then
   # awk, not join(1): the CI image has no coreutils join, and a missing
   # command here failed every Renovate rails rollback (pipeline 2349).
@@ -215,11 +253,12 @@ if $is_tf_op; then
 fi
 terragrunt "${tg_args[@]}"
 
-# After mutating operations: encrypt+commit (Tier 0) or no-op (Tier 1 — PG is authoritative)
+# After mutating operations: commit the encrypted state (Tier 0) or no-op
+# (Tier 1 — PG is authoritative)
 if $is_mutating && [ -n "$STACK_NAME" ] && is_tier0 "$STACK_NAME"; then
   "$SYNC" encrypt "$STACK_NAME"
   cd "$REPO_ROOT"
-  git add "state/stacks/$STACK_NAME/terraform.tfstate.enc"
+  git add "state/stacks/$STACK_NAME/terraform.tfstate.tofu"
   if ! git diff --cached --quiet; then
     git commit -m "state($STACK_NAME): update encrypted state"
   fi

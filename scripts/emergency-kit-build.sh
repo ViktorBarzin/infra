@@ -119,11 +119,12 @@ The full procedure is docs/runbooks/restore-full-cluster.md in the infra repo.
   infra-git-crypt.key.b64 is the same key in base64.
 - git-crypt/infra-git-crypt-old.key(.b64): the key before 2026-12-06. Use it
   only to read old history.
-- sops/age-offline-identity.txt: the offline SOPS age identity for the
-  Tier-0 Terraform states while they are SOPS files.
+- sops/age-offline-identity.txt: the offline SOPS age identity. It opens
+  the old SOPS files (state/stacks/<stack>/terraform.tfstate.enc), frozen
+  since the OpenTofu switch on 2026-12-07, and the age-encrypted dumps.
 - tofu/tier0-passphrase.txt: the OpenTofu passphrase (pbkdf2 key provider)
-  for the Tier-0 states once OpenTofu encrypts them (ADR-0046). Give it to
-  OpenTofu as the passphrase of the Tier-0 encryption block.
+  for the Tier-0 states (ADR-0046). scripts/tg reads it from the
+  TOFU_TIER0_PASSPHRASE environment variable when Vault is down.
 - vault/unseal-key.txt: the Vault unseal key (one Shamir share, threshold 1).
 - credentials/*.json: Vaultwarden logins for Proxmox root, OPNsense root,
   iDRAC, the breakglass SSH key, the Synology NAS and Cloudflare.
@@ -135,10 +136,10 @@ The full procedure is docs/runbooks/restore-full-cluster.md in the infra repo.
    (https://github.com/ViktorBarzin/infra) or any surviving clone.
 2. Unlock it: `git-crypt unlock /path/to/git-crypt/infra-git-crypt.key`.
    Check that `head -c 9 config.tfvars` does not print GITCRYPT.
-3. Put sops/age-offline-identity.txt at ~/.config/sops/age/keys.txt
-   (mode 600). Use sops 3.12.0 or later, which reads age1pq keys.
-   `scripts/state-sync decrypt <stack>` then opens the Tier-0 states
-   without Vault Transit.
+3. Install OpenTofu 1.13.9 (playbooks/devvm.yml, devvm_tofu_version) and
+   run `export TOFU_TIER0_PASSPHRASE="$(cat tofu/tier0-passphrase.txt)"`.
+   `scripts/tg plan|apply` in a Tier-0 stack then opens its state
+   (state/stacks/<stack>/terraform.tfstate.tofu) without Vault.
 4. Follow restore-full-cluster.md: Proxmox VMs, Kubernetes, storage, PVC data.
    The Proxmox, iDRAC, OPNsense and NAS logins are in credentials/.
 5. Deploy Vault, restore the raft snapshot and unseal with

@@ -15,15 +15,13 @@ Last updated: 2026-12-06
   emergency kit or Vaultwarden ("infra git-crypt key", base64):
   `base64 -d > key && git-crypt unlock key`. Phase 1 needs the plaintext
   `config.tfvars` before Vault exists, so Vault cannot be the source here.
-- A SOPS age key for the Tier-0 states, as `~/.config/sops/age/keys.txt`:
-  the offline key from the emergency kit or Vaultwarden ("sops age offline
-  recovery key"), or the automation key from a surviving devvm. Vault
-  Transit is down at this point. Use sops 3.12.0 or later, which reads
-  post-quantum `age1pq1` keys (`docs/runbooks/git-crypt-rekey.md`).
+- OpenTofu 1.13.9 (`devvm_tofu_version` in `playbooks/devvm.yml`) and the
+  Tier-0 state passphrase (ADR-0046): `tofu/tier0-passphrase.txt` in the
+  emergency kit or Vaultwarden ("homelab tofu Tier-0 state passphrase").
+  Vault is down at this point, so `export TOFU_TIER0_PASSPHRASE=...` and
+  `scripts/tg` uses it instead of reading Vault. Tier-1 states need Vault
+  (transit key `tofu-state`), which comes back before any Tier-1 stack.
 - Vault unseal key: `vault/unseal-key.txt` in the emergency kit (below)
-- Once OpenTofu encrypts the Tier-0 states (ADR-0046): their passphrase,
-  `tofu/tier0-passphrase.txt` in the emergency kit or Vaultwarden ("homelab
-  tofu Tier-0 state passphrase"). Vault is down at this point.
 
 ## Emergency kit
 
