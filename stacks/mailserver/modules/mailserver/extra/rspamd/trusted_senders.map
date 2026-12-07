@@ -1,0 +1,7 @@
+# Senders whose real mail scores high on content heuristics and landed in
+# Junk. rspamd's stock WHITELIST_DMARC rule reads this file: a listed domain
+# gets -7, but only when the mail passes DMARC for that domain, so a forged
+# From earns nothing. One registrable domain per line.
+meetkevin.com
+thefork.co.uk
+google.com

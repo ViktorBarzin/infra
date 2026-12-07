@@ -1,0 +1,36 @@
+# Brands that phishing mail names in the From display name ("Aws Web
+# Service", "Meta for Business"). One regex per line. A match alone scores
+# nothing: BRAND_DISPLAY_SPOOF fires only when the From domain is not in
+# brand_domains.map. UPS is case-sensitive so "pop-ups" does not match.
+/\bamazon\b/i
+/\baws\b/i
+/\bpaypal\b/i
+/\bapple\b/i
+/\bicloud\b/i
+/\bmicrosoft\b/i
+/\boutlook\b/i
+/\boffice ?365\b/i
+/\bgoogle\b/i
+/\bgmail\b/i
+/\bnetflix\b/i
+/\bfacebook\b/i
+/\binstagram\b/i
+/\bwhatsapp\b/i
+/\bmeta\b/i
+/\bdocusign\b/i
+/\bdropbox\b/i
+/\bdhl\b/i
+/\bdpd\b/i
+/\bUPS\b/
+/\bfedex\b/i
+/\broyal ?mail\b/i
+/\bevri\b/i
+/\bhmrc\b/i
+/\bdvla\b/i
+/\bgov\.uk\b/i
+/\brevolut\b/i
+/\bmonzo\b/i
+/\bhsbc\b/i
+/\bbarclays\b/i
+/\blloyds\b/i
+/\bwise\b/i

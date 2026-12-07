@@ -1,10 +1,10 @@
 # Mail Server Architecture
 
-Last updated: 2026-12-06 (rspamd signs with the RSA-3072 DKIM selector `mail2026b`; the selectors `mail` (RSA-2048) and `mail2026` (RSA-3072, used for a few hours on 2026-12-06) stay published until 2026-12-13. Previously 2026-11-10: OPNsense replaced pfSense as the edge firewall on the same addresses; HAProxy and the mail NAT moved with it. Previously 2026-04-19, code-yiu Phase 6: MetalLB LB retired; traffic enters via the firewall's HAProxy with PROXY v2)
+Last updated: 2026-12-07 (rspamd files brand-impersonation mail in Junk, trusts a DMARC-checked sender list, checks URIBL against links only and keeps E2E probes out of Bayes; the Proxmox host relays its mail through the submission port. Previously 2026-12-06: rspamd signs with the RSA-3072 DKIM selector `mail2026b`; the selectors `mail` (RSA-2048) and `mail2026` (RSA-3072, used for a few hours on 2026-12-06) stay published until 2026-12-13. Previously 2026-11-10: OPNsense replaced pfSense as the edge firewall on the same addresses; HAProxy and the mail NAT moved with it. Previously 2026-04-19, code-yiu Phase 6: MetalLB LB retired; traffic enters via the firewall's HAProxy with PROXY v2)
 
 ## Overview
 
-Self-hosted email for `viktorbarzin.me` using docker-mailserver 15.0.0 on Kubernetes. Inbound mail arrives directly via MX record to the home IP on port 25. Outbound mail relays through Brevo EU (`smtp-relay.brevo.com:587` — migrated from Mailgun on 2026-04-12; SPF record cut over on 2026-04-18). Roundcubemail provides webmail access. CrowdSec protects SMTP/IMAP from brute-force attacks using real client IPs: pfSense HAProxy injects the PROXY v2 header on each backend connection so the mailserver pod sees the true source IP despite kube-proxy SNAT. See [`runbooks/mailserver-opnsense-haproxy.md`](../runbooks/mailserver-opnsense-haproxy.md) for ops details.
+Self-hosted email for `viktorbarzin.me` using docker-mailserver 17.0.0 on Kubernetes. Inbound mail arrives directly via MX record to the home IP on port 25. Outbound mail relays through Brevo EU (`smtp-relay.brevo.com:587` — migrated from Mailgun on 2026-04-12; SPF record cut over on 2026-04-18). Roundcubemail provides webmail access. CrowdSec protects SMTP/IMAP from brute-force attacks using real client IPs: pfSense HAProxy injects the PROXY v2 header on each backend connection so the mailserver pod sees the true source IP despite kube-proxy SNAT. See [`runbooks/mailserver-opnsense-haproxy.md`](../runbooks/mailserver-opnsense-haproxy.md) for ops details.
 
 ## Architecture Diagram
 
@@ -33,7 +33,7 @@ flowchart TB
     SVC -->|kube-proxy routes| PODINT
 
     %% The pod — two listener sets, one process tree
-    subgraph POD["mailserver pod (docker-mailserver 15.0.0)"]
+    subgraph POD["mailserver pod (docker-mailserver 17.0.0)"]
         direction LR
         PODEXT[Alt ports<br/>2525 / 4465 / 5587 / 10993<br/><b>PROXY v2 REQUIRED</b><br/>smtpd_upstream_proxy_protocol=haproxy<br/>haproxy = yes]
         PODINT[Stock ports<br/>25 / 465 / 587 / 993<br/>PROXY-free]
@@ -105,7 +105,7 @@ sequenceDiagram
 
 | Component | Version | Location | Purpose |
 |-----------|---------|----------|---------|
-| docker-mailserver | 15.0.0 | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
+| docker-mailserver | 17.0.0 | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
 | Roundcubemail | 1.6.13-apache | `mailserver` namespace | Webmail UI (MySQL-backed) |
 | Rspamd | Built into docker-mailserver | — | Spam filtering, DKIM signing, DMARC verification |
 | OPNsense HAProxy | 3.2.26 (plugin os-haproxy 5.1) | OPNsense VM 100, `playbooks/files/opnsense/haproxy.yml` | TCP reverse proxy injecting PROXY v2 for external mail |
@@ -199,6 +199,10 @@ marks each processed message with the IMAP keyword `paperless`. Viktor's and
 Emo's Gmail are polled the same way. See
 [ADR-0029](../adr/0029-paperless-polls-mailboxes-directly.md).
 
+### Proxmox host mail
+
+The Proxmox host (192.168.1.127) sends notifications (the default matcher's `mail-to-root` sendmail target: vzdump reports, alerts) and cron mail through its local Postfix. Since 2026-12-07 that Postfix relays to `[mail.viktorbarzin.me]:587` with TLS (`smtp_tls_security_level = secure`) and the `info@viktorbarzin.me` login, so the mail arrives authenticated and rspamd does not score it. `sender_canonical_maps` rewrites every envelope sender to `info@`, because `SPOOF_PROTECTION` lets `info@` send only as itself. Before this, the host delivered straight to the MX as `pve.local`, failed SPF and DMARC for `info@viktorbarzin.me`, scored 12-13 and was filed in Junk. Managed by `playbooks/pve-host.yml` (tag `mail-relay`), which reads the password from Vault `secret/platform` → `mailserver_accounts` at run time. Rotating the `info@` password needs a re-run of that tag. Check: `pvesh create /cluster/notifications/targets/mail-to-root/test` on the host; the mail log shows `client=proxmox.viktorbarzin.lan[192.168.1.127], sasl_method=LOGIN, sasl_username=info@viktorbarzin.me` and the mail lands in me@'s INBOX.
+
 ### UPS email filter (me@)
 
 Since 2026-11-10 `me@viktorbarzin.me` has its own per-user sieve
@@ -260,6 +264,26 @@ docker-mailserver ships Fail2ban, but it is explicitly disabled here: `ENABLE_FA
 - DNS through an `unbound` sidecar (loopback `127.0.0.1:5335`, cluster DNS as fallback), set in `override.d/options.inc`. DNS blocklists (Spamhaus, URIBL, DNSWL, SURBL) refuse queries forwarded through public resolvers, and both CoreDNS and OPNsense forward to public resolvers (CoreDNS to 8.8.8.8/1.1.1.1, OPNsense's Unbound to Cloudflare over DNS-over-TLS). Before 2026-10-31 Spamhaus answered `127.255.255.254` and rspamd switched those lists off. Check: `rspamc stat` scans should show `RBL_*`/`URIBL_*` hits and no `*_BLOCKED*` symbols.
 - State in the shared Redis, db 5, as the ACL user `mailserver` (`override.d/redis.conf`, mounted from the `mailserver-rspamd-redis` Secret that ESO renders from `secret/redis/users`; `mailserver` is on the redis stack's client allowlist): Bayes, scan history, replies. Bayes autolearns from clear verdicts (`override.d/classifier-bayes.conf`) and from Junk moves, and starts scoring after 200 spam and 200 ham learns.
 - Greylisting, neural and reputation stay off (docker-mailserver defaults)
+- Mail scoring 6 or more (`add_header`) is filed in the recipient's `Junk` folder; 11 or more is rejected at SMTP. The local rules below are in `modules/mailserver/main.tf` (ConfigMap `mailserver.config`) and `extra/rspamd/`.
+
+#### Local rspamd rules
+
+| Rule | What it does | Files |
+|---|---|---|
+| `BRAND_DISPLAY_SPOOF` (+10) | The From display name names a brand (`brand_names.map`, e.g. "Aws Web Service", "Meta for Business") and the From domain is not one the brands send from (`brand_domains.map`). These mails pass SPF, DKIM and DMARC for their own throwaway domain and scored about -3 before the rule. `force_actions` caps a hit at `add_header`, so it always lands in Junk and is never rejected. | `multimap.conf`, `composites.conf`, `force_actions.conf` (override.d), `extra/rspamd/brand_*.map` |
+| Trusted senders (-7) | rspamd's stock `WHITELIST_DMARC` rule. A domain in `trusted_senders.map` earns -7 only when the mail passes DMARC for it, so a forged From earns nothing. It holds real senders that content heuristics pushed into Junk (`URL_OBFUSCATED_TEXT` and `URL_VERY_LONG` score 9 each). | `extra/rspamd/trusted_senders.map`, mounted at `/etc/rspamd/local.d/maps.d/dmarc_whitelist.inc.local` |
+| `URIBL_LINKS` | Replaces the stock `URIBL_MULTI`, minus its HELO, rDNS and envelope-sender checks. multi.uribl.com lists Brevo's sending hostname `sender-sib.com`, so every Brevo-sent mail, the E2E probes included, got `URIBL_BLACK` +7.5. Links, emails, DKIM and Reply-To domains in the mail are still checked. | `rbl.conf`, mounted at `/etc/rspamd/local.d/rbl.conf` |
+| `E2E_PROBE_NO_BAYES` | A settings rule that sets `no_stat` on mail to `smoke-test@`, so the E2E probe (72 a day) is never learned as ham. | `settings.conf` (override.d) |
+
+No maintained open-source rule set covers brand impersonation by display name (checked 2026-12-07): KAM.cf's brand rules also need a freemail sender or a SpamAssassin-only plugin, rspamd's `SPOOF_DISPLAY_NAME` needs an address inside the display name, and rspamd's own brand check is a paid Console feature.
+
+docker-mailserver copies only `/tmp/docker-mailserver/rspamd/override.d/*` into `/etc/rspamd/override.d`. A file in `override.d` replaces the whole section it names, and a file in `local.d` appends to lists, so a change to a stock rule is either a new rule plus `enabled = false` on the old one (as `URIBL_LINKS` does) or a file mounted straight into `/etc/rspamd/local.d`. Check a change with `rspamadm configtest` and `rspamadm configdump <module>` inside the container before applying.
+
+Operating the lists (apply the mailserver stack after an edit; Reloader restarts the pod):
+- Real brand mail in Junk with `BRAND_DISPLAY_SPOOF` in its `X-Spamd-Result`: add the sender's domain to `brand_domains.map`. Leave consumer mailbox domains such as gmail.com and outlook.com out: anyone can name a mailbox there "Microsoft Support".
+- A phish naming a brand not on the list: add the brand to `brand_names.map`.
+- A real sender that keeps landing in Junk and passes DMARC: add its registrable domain to `trusted_senders.map`.
+- Spam in the inbox: move it to Junk. That trains Bayes (`RSPAMD_LEARN=1`); Bayes scores only after 200 spam learns, and had 12 on 2026-12-07.
 - SRS **disabled** (2026-07-08, permanent): postsrsd 1.10 deterministically
   busy-loops on restart, 451-ing all mail; see Troubleshooting. Externally-
   forwarding aliases forward with the original envelope sender.
@@ -443,6 +467,11 @@ of the 1.10 spin still unpinned.
 2. Check job logs: `kubectl logs -n mailserver -l job-name --tail=20`
 3. Check Mailgun rate limit (HTTP 429 errors mean too many API calls)
 4. Check IMAP login: verify `spam@viktorbarzin.me` password in Vault (`secret/platform` → `mailserver_accounts`)
+
+### Spam in the inbox, or real mail in Junk
+1. Read the message's `X-Spamd-Result` header: the score and the symbols behind it.
+2. Real mail in Junk with `BRAND_DISPLAY_SPOOF`: add the domain to `extra/rspamd/brand_domains.map`. Real mail in Junk for other reasons, passing DMARC: add it to `extra/rspamd/trusted_senders.map`. See "Local rspamd rules" above.
+3. Rescan a stored copy with the live rules: `rspamc -i <client IP from the Received header> -r <recipient> <message file>`. Old mail rescans higher than it was delivered (`DATE_IN_PAST`, senders' rotated DKIM keys), so compare symbols, not totals.
 
 ### Spam/brute-force attacks
 1. Check CrowdSec decisions: `kubectl exec -n crowdsec deploy/crowdsec-lapi -- cscli decisions list`

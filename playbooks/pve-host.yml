@@ -29,6 +29,18 @@
     # VMIDs stacks/devvm may create (devvm-tf tasks below). 102 joins this list
     # only for the real replacement, after VM 102 is destroyed.
     pve_devvm_tf_vmids: "{{ range(9100, 9110) | list }}"
+    # Outgoing mail relay (tasks under "outgoing mail"). Lazy: Vault is read
+    # only when a task uses the password.
+    pve_mail_relay_password: "{{ (lookup('pipe', 'vault kv get -field=mailserver_accounts secret/platform') | from_json)['info@viktorbarzin.me'] }}"
+    pve_postfix_relay:
+      relayhost: "[mail.viktorbarzin.me]:587"
+      smtp_sasl_auth_enable: "yes"
+      smtp_sasl_password_maps: hash:/etc/postfix/sasl_passwd
+      smtp_sasl_security_options: noanonymous
+      smtp_tls_security_level: secure
+      smtp_tls_CAfile: /etc/ssl/certs/ca-certificates.crt
+      sender_canonical_maps: regexp:/etc/postfix/sender_canonical
+      sender_canonical_classes: envelope_sender
 
   tasks:
     # ---- per-VM disk I/O caps ------------------------------------------------
@@ -1093,7 +1105,63 @@
       when: (local_content.stdout.split(',') | sort) != (['vztmpl', 'backup', 'iso', 'import'] | sort)
       tags: storage-content
 
+    # ---- outgoing mail --------------------------------------------------------
+    # Proxmox notifications (the default matcher's sendmail target: vzdump
+    # reports, alerts) and cron mail leave through this host's Postfix.
+    # Delivered straight to our MX from pve.local, they carried From:
+    # info@viktorbarzin.me with no SPF or DKIM, scored 12-13 in rspamd and
+    # were filed in Junk. Relaying through the mailserver's submission port
+    # as info@ makes them authenticated mail, which rspamd does not score.
+    # The mailserver's SPOOF_PROTECTION lets info@ send only as info@, so
+    # every envelope sender is rewritten to it; header From is left alone.
+    # Bounces (null sender) are not rewritten. The password is read from
+    # Vault at run time and never stored in the repo.
+    - name: Install the Postfix SASL client modules
+      ansible.builtin.apt:
+        name: libsasl2-modules
+        state: present
+      tags: mail-relay
+
+    - name: Write the relay login
+      ansible.builtin.copy:
+        dest: /etc/postfix/sasl_passwd
+        content: "[mail.viktorbarzin.me]:587 info@viktorbarzin.me:{{ pve_mail_relay_password }}\n"
+        mode: "0600"
+        owner: root
+        group: root
+      no_log: true
+      notify: postmap sasl_passwd
+      tags: mail-relay
+
+    - name: Rewrite every envelope sender to info@
+      ansible.builtin.copy:
+        dest: /etc/postfix/sender_canonical
+        content: "/.+/ info@viktorbarzin.me\n"
+        mode: "0644"
+        owner: root
+        group: root
+      notify: reload postfix
+      tags: mail-relay
+
+    - name: Relay through the mailserver with TLS and the info@ login
+      ansible.builtin.lineinfile:
+        path: /etc/postfix/main.cf
+        regexp: "^{{ item.key }}\\s*="
+        line: "{{ item.key }} = {{ item.value }}"
+      loop: "{{ pve_postfix_relay | dict2items }}"
+      notify: reload postfix
+      tags: mail-relay
+
   handlers:
+    - name: postmap sasl_passwd
+      ansible.builtin.command: postmap /etc/postfix/sasl_passwd
+      notify: reload postfix
+
+    - name: reload postfix
+      ansible.builtin.systemd_service:
+        name: postfix
+        state: reloaded
+
     - name: restart journald
       ansible.builtin.systemd_service:
         name: systemd-journald

@@ -1,0 +1,32 @@
+# Domains the brands in brand_names.map really send from. Each line matches
+# the domain or any subdomain of it. Consumer mailbox domains (gmail.com,
+# outlook.com, icloud.com) are left out on purpose: anyone can register a
+# "Microsoft Support" mailbox there. A brand mail that lands in Junk means a
+# domain is missing here; add it and apply the mailserver stack.
+/(^|\.)amazon\.(com|co\.uk|de|fr|it|es|nl|pl|se|ie|ca|com\.au|co\.jp|com\.tr|com\.be)$/i
+/(^|\.)(primevideo|audible)\.(com|co\.uk)$/i
+/(^|\.)paypal\.(com|co\.uk|de|fr|it|es|nl)$/i
+/(^|\.)apple\.com$/i
+/(^|\.)(microsoft|microsoftonline|office|office365)\.com$/i
+/(^|\.)(google|youtube|withgoogle)\.com$/i
+/(^|\.)netflix\.com$/i
+/(^|\.)(facebook|facebookmail|meta|fb|metamail|metacareers|instagram|whatsapp|workplace)\.com$/i
+/(^|\.)docusign\.(com|net)$/i
+/(^|\.)(dropbox|dropboxmail)\.com$/i
+/(^|\.)dhl\.(com|de|co\.uk)$/i
+/(^|\.)dhlparcel\.co\.uk$/i
+/(^|\.)dpd\.(co\.uk|com|bg)$/i
+/(^|\.)(dpdlocal\.co\.uk|dpdgroup\.com)$/i
+/(^|\.)ups\.com$/i
+/(^|\.)fedex\.com$/i
+/(^|\.)royalmail\.(com|co\.uk)$/i
+/(^|\.)(evri\.com|myhermes\.co\.uk)$/i
+/(^|\.)gov\.uk$/i
+/(^|\.)revolut\.com$/i
+/(^|\.)monzo\.com$/i
+/(^|\.)hsbc\.(co\.uk|com|uk)$/i
+/(^|\.)barclays\.(co\.uk|com)$/i
+/(^|\.)barclaycard\.co\.uk$/i
+/(^|\.)(lloydsbank\.co\.uk|lloydsbank\.com|lloydsbankinggroup\.com)$/i
+/(^|\.)(wise|transferwise)\.com$/i
+/(^|\.)viktorbarzin\.me$/i

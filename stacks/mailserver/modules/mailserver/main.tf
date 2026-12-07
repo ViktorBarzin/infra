@@ -169,6 +169,12 @@ resource "kubernetes_config_map" "mailserver_config" {
             require_action = ["reject", "soft reject"];
             message = "capped to add_header: backup-MX drain is never rejected (ADR-0019)";
         }
+        BRAND_DISPLAY_SPOOF_TO_JUNK {
+            action = "add header";
+            expression = "BRAND_DISPLAY_SPOOF";
+            require_action = ["reject"];
+            message = "capped to add_header: brand impersonation goes to Junk, never rejected";
+        }
     }
     EOF
     # Rspamd DNS: blocklists (Spamhaus, URIBL, DNSWL, SURBL) refuse queries
@@ -199,6 +205,98 @@ resource "kubernetes_config_map" "mailserver_config" {
     # spam AND 200 ham learns (min_learns).
     "classifier-bayes.conf" = <<-EOF
     autolearn = true;
+    EOF
+    # Brand impersonation: the From display name names a brand ("Aws Web
+    # Service", "Meta for Business") but the From domain is not one that
+    # brand sends from. These mails authenticate for their own throwaway
+    # domain (SPF, DKIM and DMARC pass), so they scored about -2.8 and
+    # reached the inbox. No maintained open-source rule set covers this
+    # (KAM.cf's brand rules also need a freemail sender; rspamd's
+    # SPOOF_DISPLAY_NAME needs an address in the display name), so this is
+    # built from rspamd's own multimap and composites. The two lists are
+    # extra/rspamd/brand_*.map. Both symbols score 0; the composite scores.
+    "multimap.conf" = <<-EOF
+    BRAND_IN_FROM_NAME {
+      type = "header";
+      header = "From";
+      filter = "email:name";
+      regexp = true;
+      map = "/etc/rspamd/override.d/brand_names.map";
+      score = 0.0;
+      description = "From display name names a brand";
+    }
+    BRAND_OWN_DOMAIN {
+      type = "selector";
+      selector = "from('mime'):domain";
+      regexp = true;
+      map = "/etc/rspamd/override.d/brand_domains.map";
+      score = 0.0;
+      description = "From domain is one a listed brand sends from";
+    }
+    EOF
+    # +10 takes a fully authenticated mail (about -3) past add_header (6),
+    # so it is filed in Junk. force_actions.conf caps it there: a wrong hit
+    # is recoverable from Junk, a reject is not.
+    "composites.conf"   = <<-EOF
+    BRAND_DISPLAY_SPOOF {
+      expression = "BRAND_IN_FROM_NAME & !BRAND_OWN_DOMAIN";
+      score = 10.0;
+      policy = "leave";
+      description = "Display name names a brand, From domain is not the brand's";
+    }
+    EOF
+    "brand_names.map"   = file("${path.module}/extra/rspamd/brand_names.map")
+    "brand_domains.map" = file("${path.module}/extra/rspamd/brand_domains.map")
+    # Read by rspamd's stock WHITELIST_DMARC rule (-7 when DMARC passes for
+    # a listed domain). Mounted straight into /etc/rspamd/local.d/maps.d:
+    # docker-mailserver copies only override.d, and an override.d
+    # whitelist.conf would replace every stock whitelist rule.
+    "trusted_senders.map" = file("${path.module}/extra/rspamd/trusted_senders.map")
+    # The E2E mail monitor sends a probe to smoke-test@ every 20 minutes.
+    # no_stat keeps those probes out of Bayes: they were most of its 3,013
+    # ham learns by 2026-12-07, against 5 spam learns.
+    "settings.conf" = <<-EOF
+    E2E_PROBE_NO_BAYES {
+      priority = high;
+      rcpt = "smoke-test@viktorbarzin.me";
+      apply {
+        flags = ["no_stat"];
+      }
+    }
+    EOF
+    # URIBL lists domains seen in spam links. The stock URIBL_MULTI rule
+    # also checks the sending host's HELO, rDNS and envelope-sender domain,
+    # and multi.uribl.com lists Brevo's sending hostname (sender-sib.com):
+    # every mail sent through Brevo, the E2E probes included, got
+    # URIBL_BLACK +7.5 and went to Junk. URIBL_LINKS is URIBL_MULTI without
+    # those three checks. It is a new rule rather than an edit because
+    # local.d appends to the stock checks list and override.d replaces
+    # every RBL rule (both verified with rspamadm configdump, 2026-12-07).
+    # Mounted straight into /etc/rspamd/local.d for the same reason as
+    # trusted_senders.map.
+    "rbl.conf" = <<-EOF
+    rbls {
+      URIBL_MULTI {
+        enabled = false;
+      }
+      URIBL_LINKS {
+        rbl = "multi.uribl.com";
+        checks = ["emails", "dkim", "replyto", "urls", "content_urls"];
+        ignore_defaults = true;
+        exclude_users = false;
+        emails_domainonly = true;
+        selector {
+          from_mime = "from('mime'):domain";
+          mid = "header(Message-Id).regexp('@([^.]+.[^>]+)').last";
+        }
+        returnbits {
+          URIBL_BLOCKED = 1;
+          URIBL_BLACK = 2;
+          URIBL_GREY = 4;
+          URIBL_RED = 8;
+        }
+      }
+    }
     EOF
     # Recursive resolver for rspamd only (the pod's resolv.conf is
     # unchanged). It binds all interfaces so the kubelet's TCP liveness probe
@@ -784,6 +882,27 @@ resource "kubernetes_deployment" "mailserver" {
             name       = "config"
             mount_path = "/tmp/docker-mailserver/rspamd/override.d/classifier-bayes.conf"
             sub_path   = "classifier-bayes.conf"
+            read_only  = true
+          }
+          dynamic "volume_mount" {
+            for_each = ["multimap.conf", "composites.conf", "settings.conf", "brand_names.map", "brand_domains.map"]
+            content {
+              name       = "config"
+              mount_path = "/tmp/docker-mailserver/rspamd/override.d/${volume_mount.value}"
+              sub_path   = volume_mount.value
+              read_only  = true
+            }
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/etc/rspamd/local.d/rbl.conf"
+            sub_path   = "rbl.conf"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/etc/rspamd/local.d/maps.d/dmarc_whitelist.inc.local"
+            sub_path   = "trusted_senders.map"
             read_only  = true
           }
           volume_mount {
