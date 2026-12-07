@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="origin">
+<title>Set up Stremio the way we have it</title>
+<style>
+:root{--bg:#fff;--fg:#18181b;--muted:#6b7280;--card:#f8f8fa;--border:#e4e4e7;--primary:#2563eb;--primary-fg:#fff;--secondary:#eef0f3;--warn:#b45309;--good:#15803d;--bad:#b91c1c;--radius:10px;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0b0f;--fg:#e5e7eb;--muted:#9ca3af;--card:#16161c;--border:#2a2a33;--primary:#3b82f6;--secondary:#24242c;--warn:#f59e0b;--good:#4ade80;--bad:#f87171}}
+[hidden]{display:none!important}
+html{background:var(--bg)}
+body{max-width:760px;margin:0 auto;padding:20px 16px 60px;font-family:var(--sans);color:var(--fg);line-height:1.5;font-size:15px}
+h1{font-size:24px;margin:0 0 4px}
+h2{font-size:17px;margin:30px 0 10px;display:flex;gap:10px;align-items:center}
+.num{background:var(--primary);color:var(--primary-fg);border-radius:999px;width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;flex:none}
+.lead{color:var(--muted);margin:0}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin:10px 0}
+.card h3{margin:0 0 2px;font-size:16px}
+.host{font-family:var(--mono);font-size:12px;color:var(--muted);word-break:break-all}
+.wwl{display:grid;grid-template-columns:120px 1fr;gap:4px 12px;margin:10px 0}
+.wwl b{color:var(--muted);font-weight:600}
+details{margin-top:8px}
+summary{cursor:pointer;font-weight:600}
+table{border-collapse:collapse;width:100%;margin-top:8px;font-size:14px}
+td{border-top:1px solid var(--border);padding:6px 8px;vertical-align:top}
+td:first-child{width:150px;color:var(--muted)}
+.choice{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.opt{border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.warn{color:var(--warn);font-size:14px;margin-top:6px}
+.btn{display:inline-block;background:var(--primary);color:var(--primary-fg);border:0;border-radius:var(--radius);padding:10px 16px;font:inherit;font-weight:600;margin-top:10px;text-decoration:none;cursor:pointer}
+.btn.ghost{background:var(--secondary);color:var(--fg)}
+.btn:disabled{opacity:.5;cursor:default}
+.code{display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-top:12px}
+.code img{width:120px;height:120px;border-radius:6px;background:#fff}
+.big{font-family:var(--mono);font-size:34px;letter-spacing:.2em;font-weight:700}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px}
+ol,ul{margin:6px 0;padding-left:20px}
+li.kept{color:var(--muted)}
+.tag{font-size:11px;border-radius:4px;padding:1px 6px;background:var(--secondary);margin-left:4px;white-space:nowrap}
+.msg{margin:10px 0 0}
+.msg[data-tone=good]{color:var(--good)}
+.msg[data-tone=bad]{color:var(--bad)}
+.alert{border-left:3px solid var(--warn);padding:8px 12px;margin-top:10px;background:var(--secondary);border-radius:6px}
+.tip{border-bottom:1px dotted currentColor;cursor:pointer;position:relative;outline:none;-webkit-tap-highlight-color:transparent}
+.tip:hover::after,.tip:focus::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 6px);z-index:10;width:max-content;max-width:min(300px,80vw);background:var(--fg);color:var(--bg);font-size:13px;font-weight:400;line-height:1.45;padding:8px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);white-space:normal}
+.tip.flip:hover::after,.tip.flip:focus::after{left:auto;right:0}
+.hint{font-size:13px;color:var(--muted);margin:4px 0 0}
+@media (max-width:520px){
+  .choice,.cols,.wwl{grid-template-columns:1fr}
+  .wwl b{margin-top:6px}
+  .tip:hover::after,.tip:focus::after{position:fixed;left:12px;right:12px;bottom:12px;top:auto;width:auto;max-width:none;font-size:14px;padding:12px 14px}
+}
+</style>
+</head>
+<body>
+
+<h1>Set up Stremio the way we have it</h1>
+<p class="lead">Three steps, about five minutes. You need a free Stremio account. A debrid account is optional. Do this on a phone or a computer; your TV gets the same addons on its own.</p>
+
+<h2><span class="num">1</span>Find streams: AIOStreams</h2>
+<div class="card">
+  <h3><span class="tip" tabindex="0" data-tip="An open-source addon that bundles many search addons into one. It asks them all at once, removes copies of the same file, sorts and filters the results by our rules, and shows one list. Your settings stay on the AIOStreams server, locked by a password you choose.">AIOStreams</span> <span class="tag">streams</span></h3>
+  <div class="host">aiostreams.elfhosted.com, with our settings</div>
+  <div class="wwl">
+    <b>What it is</b><span>One addon that asks several torrent search sites at once and gives you one tidy list of the best versions of each film or episode.</span>
+    <b>Why you want it</b><span>Stremio on its own shows posters but has nothing to play. This addon fills the list of play buttons.</span>
+    <b>If you skip it</b><span>Films and series still show, but every Play list is empty.</span>
+  </div>
+  <div class="choice">
+    <div class="opt"><b>I have a <span class="tip" tabindex="0" data-tip="A paid service, a few euros a month, that fetches torrents to its own fast servers and streams the video to you. You never torrent from home, and popular titles start at once.">debrid account</span></b><br>Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link. Streams start in seconds from the debrid servers, and nothing downloads over your connection.</div>
+    <div class="opt"><b>No debrid, use torrents</b><br>Free. Press <b>Skip</b> when AIOStreams asks for a service. Plays by torrenting over your own connection, so it starts slower and needs people sharing the file.
+      <div class="warn">In many countries, torrenting from home can bring warning letters from your internet provider. A VPN avoids that.</div></div>
+  </div>
+  <details><summary>Settings we give you</summary>
+  <table>
+    <tr><td>Search sources</td><td><span class="tip" tabindex="0" data-tip="The most used torrent search addon for Stremio. We use it with The Pirate Bay, KickassTorrents, TorrentGalaxy, YTS, RARBG and 1337x.">Torrentio</span>, <span class="tip" tabindex="0" data-tip="A search addon that also checks which results your debrid service already holds, so those can play at once.">Comet</span>, <span class="tip" tabindex="0" data-tip="Searches a shared list of torrents that other debrid users have already found.">StremThru Torz</span>, <span class="tip" tabindex="0" data-tip="A search engine that collects results from many torrent sites.">Knaben</span></td></tr>
+    <tr><td>Result order</td><td>Debrid first, then ready-to-play, resolution, quality, release group rank, HDR, language, smaller file, more seeders</td></tr>
+    <tr><td>Resolution</td><td>1080p first, then 720p. 4K comes last. Files of unknown resolution are hidden.</td></tr>
+    <tr><td>Quality</td><td>BluRay REMUX, BluRay, WEB-DL, WEBRip and down. Cinema recordings (CAM, TS, TC) and screeners are hidden.</td></tr>
+    <tr><td>Video format</td><td>HDR and HDR10 preferred. AV1, 3D and HDR10+ are hidden, because many TVs and sticks play them badly.</td></tr>
+    <tr><td>With debrid</td><td>Only versions your debrid already holds, so every result plays at once.</td></tr>
+    <tr><td>List size</td><td>At most 15 results, 3 per resolution. Copies of the same file are merged into one.</td></tr>
+    <tr><td>Release groups</td><td>Ranked by the community list <span class="tip" tabindex="0" data-tip="A public list that rates release groups by how good and reliable their files usually are. AIOStreams downloads it and puts the better groups higher.">Vidhin05/Releases-Regex</span> (English)</td></tr>
+    <tr><td>Extra home rows</td><td><span class="tip" tabindex="0" data-tip="From the Streaming Catalogs addon inside AIOStreams: what each service offers now, so you can browse it like that service's own app. You play it through your streams, not a subscription.">Netflix, Disney+, Apple TV+, HBO Max and Prime Video</span>, films and series</td></tr>
+    <tr><td>Subtitles</td><td><span class="tip" tabindex="0" data-tip="A community version of OpenSubtitles with more subtitle sources and AI translations for titles that have no human ones.">OpenSubtitles V3+</span> in Bulgarian and English, AI translations included</td></tr>
+    <tr><td>Next episode</td><td>Plays the same resolution, quality and release group as the last one, and gets it ready in advance</td></tr>
+  </table></details>
+  <a class="btn" id="open-aio" target="_blank" rel="noopener">Open AIOStreams with our settings</a>
+  <p class="hint">AIOStreams opens in a new tab and warns that a template is being imported: that is our settings. Add your debrid key or press Skip, set a password you will remember, then press <b>Install</b>. Come back to this tab after.</p>
+</div>
+
+<h2><span class="num">2</span>Sign in to Stremio</h2>
+<div class="card">
+  <button class="btn" id="get-code">Get a sign-in code</button>
+  <div id="code-box" hidden>
+    <div class="code">
+      <img id="qr" alt="QR code for the sign-in link">
+      <div><div class="big" id="code"></div>
+        <a class="btn" id="approve" target="_blank">Approve on stremio.com</a>
+        <p class="hint">On a computer? Scan the code with your phone instead. This page waits for you.</p></div>
+    </div>
+  </div>
+  <p class="msg" id="signin-msg" hidden></p>
+  <details><summary>Why we never see your password</summary>
+  <ul>
+    <li>You sign in on stremio.com, not on this page.</li>
+    <li>Stremio warns: <i>A website at "stremio.viktorbarzin.me" is trying to access your Stremio account.</i> That is this page. Press Accept.</li>
+    <li>Stremio then gives this page a key for this one visit. The page keeps it in memory only and signs it out when you finish or leave.</li>
+    <li>Nothing goes to our server. The page talks to Stremio directly from your browser.</li>
+  </ul></details>
+</div>
+
+<h2><span class="num">3</span>Apply</h2>
+<div class="card">
+  <p class="lead" id="apply-wait">Sign in first. You see the change before anything happens.</p>
+  <div id="apply-box" hidden>
+    <div id="no-streams" class="alert" hidden>We could not find AIOStreams in your account. Do step 1 first, then press <b>Check again</b>. You can also apply without it and add it later.</div>
+    <div class="cols" id="lists" hidden>
+      <div><b>Your addons now</b><ol id="before" class="kept"></ol></div>
+      <div><b>After applying</b><ol id="after"></ol></div>
+    </div>
+    <div id="apply-actions">
+      <button class="btn" id="apply" disabled>Apply to my account</button>
+      <button class="btn ghost" id="recheck">Check again</button>
+      <button class="btn ghost" id="cancel">Cancel</button>
+    </div>
+    <p class="msg" id="apply-msg" hidden></p>
+    <p class="hint">Your other addons stay, after ours. Your library and watch history are not touched.</p>
+  </div>
+</div>
+
+<h2>What each addon does</h2>
+<p class="hint">Hover over or tap a dotted name to read more.</p>
+
+<div class="card">
+  <h3><span class="tip" tabindex="0" data-tip="The Movie Database (themoviedb.org) is a free film and TV database that its users build and correct. This addon reads it to fill in each title's page. ElfHosted, a community host, runs it.">The Movie Database</span> <span class="tag">details</span></h3>
+  <div class="host">tmdb.elfhosted.com</div>
+  <div class="wwl">
+    <b>What it is</b><span>Film and series details from The Movie Database: descriptions, cast, episode titles, artwork.</span>
+    <b>Why you want it</b><span>Fuller and more current details than Stremio's default, above all for episode lists of new series.</span>
+    <b>If you skip it</b><span>Stremio uses Cinemeta's details. Some episode names, descriptions and pictures are missing.</span>
+  </div>
+  <details><summary>Settings we give you</summary><table>
+    <tr><td>Language</td><td>English (en-US)</td></tr>
+    <tr><td>IDs</td><td>IMDb IDs, so every other addon finds the same title</td></tr>
+    <tr><td>Home rows</td><td>None. Details only</td></tr>
+    <tr><td>Search</td><td>Off. Cinemeta handles search</td></tr>
+  </table></details>
+</div>
+
+<div class="card">
+  <h3><span class="tip" tabindex="0" data-tip="Stremio's own metadata addon, made by the Stremio team and installed on every new account. Its rows and search use IMDb data.">Cinemeta</span> <span class="tag">home rows, search</span></h3>
+  <div class="host">v3-cinemeta.strem.io (Stremio's own)</div>
+  <div class="wwl">
+    <b>What it is</b><span>Stremio's official catalog: the Popular, New and Featured rows, plus search.</span>
+    <b>Why you want it</b><span>It fills the home screen and makes search work.</span>
+    <b>If you skip it</b><span>The home screen has only the streaming-service rows, and search finds nothing.</span>
+  </div>
+  <details><summary>Settings we give you</summary><p class="lead">None. The official addon, unchanged.</p></details>
+</div>
+
+<div class="card">
+  <h3><span class="tip" tabindex="0" data-tip="A community addon that searches five Bulgarian subtitle sites at once. It runs on a free hosting plan, so the first search after a quiet time can take a few seconds.">Bulgarian Subtitles</span> <span class="tag">subtitles</span></h3>
+  <div class="host">bulgarian-subs-addon.onrender.com</div>
+  <div class="wwl">
+    <b>What it is</b><span>Bulgarian subtitles from Subsunacs, subs.sab.bz, SubsLand, SubSource and EasternSpirit.</span>
+    <b>Why you want it</b><span>Many more Bulgarian subtitles than OpenSubtitles has, and they are usually better timed.</span>
+    <b>If you skip it</b><span>Bulgarian subtitles come only from OpenSubtitles, and many titles have none.</span>
+  </div>
+  <details><summary>Settings we give you</summary><p class="lead">None to set.</p></details>
+</div>
+
+<h2>Not included</h2>
+<div class="card">
+  <p class="lead" style="margin:0">Some of our addons run on our home server or use our own accounts, so they work only for us. Everything above works on its own.</p>
+</div>
+
+<script type="module" src="./app.mjs"></script>
+</body>
+</html>

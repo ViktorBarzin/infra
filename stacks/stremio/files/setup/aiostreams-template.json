@@ -1,0 +1,562 @@
+{
+  "metadata": {
+    "id": "viktorbarzin.friends",
+    "name": "Our Stremio streams",
+    "description": "The stream settings we use at home: several search sources, the best version first, 1080p before 4K, no cinema recordings. Add your own debrid account, or press **Skip** to use torrents.",
+    "author": "viktorbarzin",
+    "source": "external",
+    "version": "1.0.0",
+    "category": "Debrid",
+    "services": [
+      "realdebrid",
+      "alldebrid",
+      "premiumize",
+      "torbox",
+      "debridlink"
+    ],
+    "serviceRequired": false,
+    "setToSaveInstallMenu": true,
+    "sourceUrl": "https://stremio.viktorbarzin.me/setup/aiostreams-template.json",
+    "inputs": [
+      {
+        "id": "noDebrid",
+        "name": "No debrid account?",
+        "type": "alert",
+        "intent": "info",
+        "description": "Press **Skip** on the next screen. Streams then come from torrents over your own internet connection, so they start slower. In many countries, torrenting from home can bring warning letters from your internet provider. A VPN avoids that."
+      }
+    ]
+  },
+  "config": {
+    "presets": [
+      {
+        "type": "torrentio",
+        "instanceId": "085",
+        "enabled": true,
+        "options": {
+          "name": "Torrentio",
+          "timeout": 5000,
+          "resources": [
+            "stream",
+            "catalog",
+            "meta"
+          ],
+          "providers": [
+            "thepiratebay",
+            "kickasstorrents",
+            "torrentgalaxy",
+            "yts",
+            "rarbg",
+            "1337x"
+          ],
+          "services": "{{services}}",
+          "useMultipleInstances": false
+        }
+      },
+      {
+        "type": "comet",
+        "instanceId": "c7b",
+        "enabled": true,
+        "options": {
+          "name": "Comet",
+          "timeout": 10000,
+          "resources": [
+            "stream"
+          ],
+          "includeP2P": {
+            "__switch": "services",
+            "cases": {
+              "": true
+            },
+            "default": false
+          },
+          "removeTrash": true,
+          "services": "{{services}}",
+          "mediaTypes": [
+            "movie",
+            "series",
+            "anime"
+          ]
+        }
+      },
+      {
+        "type": "stremthruTorz",
+        "instanceId": "50e",
+        "enabled": true,
+        "options": {
+          "name": "StremThru Torz",
+          "timeout": 5000,
+          "resources": [
+            "stream"
+          ],
+          "mediaTypes": [
+            "movie",
+            "series"
+          ],
+          "services": "{{services}}",
+          "includeP2P": {
+            "__switch": "services",
+            "cases": {
+              "": true
+            },
+            "default": false
+          },
+          "useMultipleInstances": false
+        }
+      },
+      {
+        "type": "opensubtitles-v3-plus",
+        "instanceId": "e64",
+        "enabled": true,
+        "options": {
+          "name": "OpenSubtitles V3+",
+          "timeout": 7000,
+          "resources": [
+            "subtitles"
+          ],
+          "language": [
+            "bg",
+            "en"
+          ],
+          "sources": "all",
+          "includeAiTranslated": true,
+          "movieHashPlusAutoAdjustment": false
+        }
+      },
+      {
+        "type": "tmdb-addon",
+        "instanceId": "747",
+        "enabled": true,
+        "options": {
+          "name": "The Movie Database",
+          "timeout": 7000,
+          "resources": [
+            "catalog",
+            "meta"
+          ],
+          "Enable Adult Content": false,
+          "hideEpisodeThumbnails": false,
+          "provideImdbId": false,
+          "language": "en-US"
+        }
+      },
+      {
+        "type": "streaming-catalogs",
+        "instanceId": "89d",
+        "enabled": true,
+        "options": {
+          "name": "Streaming Catalogs",
+          "timeout": 7000,
+          "resources": [
+            "catalog"
+          ],
+          "catalogs": [
+            "nfx",
+            "hbm",
+            "dnp",
+            "amp",
+            "atp"
+          ]
+        }
+      },
+      {
+        "type": "knaben",
+        "instanceId": "100",
+        "enabled": true,
+        "options": {
+          "name": "Knaben",
+          "timeout": 5000,
+          "mediaTypes": [],
+          "useMultipleInstances": false
+        }
+      }
+    ],
+    "proxy": {
+      "enabled": false
+    },
+    "excludeUncached": {
+      "__switch": "services",
+      "cases": {
+        "": false
+      },
+      "default": true
+    },
+    "sortCriteria": {
+      "global": [
+        {
+          "key": "streamType",
+          "direction": "desc"
+        },
+        {
+          "key": "cached",
+          "direction": "desc"
+        },
+        {
+          "key": "library",
+          "direction": "desc"
+        },
+        {
+          "key": "resolution",
+          "direction": "desc"
+        },
+        {
+          "key": "quality",
+          "direction": "desc"
+        },
+        {
+          "key": "regexPatterns",
+          "direction": "desc"
+        },
+        {
+          "key": "visualTag",
+          "direction": "desc"
+        },
+        {
+          "key": "language",
+          "direction": "desc"
+        },
+        {
+          "key": "size",
+          "direction": "asc"
+        },
+        {
+          "key": "seeders",
+          "direction": "desc"
+        }
+      ]
+    },
+    "preferredStreamTypes": [
+      "debrid",
+      "usenet",
+      "p2p"
+    ],
+    "preferredResolutions": [
+      "1080p",
+      "720p",
+      "1440p",
+      "576p",
+      "480p",
+      "360p",
+      "240p",
+      "144p",
+      "2160p",
+      "Unknown"
+    ],
+    "excludedResolutions": [
+      "Unknown"
+    ],
+    "preferredQualities": [
+      "BluRay REMUX",
+      "BluRay",
+      "WEB-DL",
+      "WEBRip",
+      "HDRip",
+      "HC HD-Rip",
+      "DVDRip",
+      "HDTV",
+      "CAM",
+      "TS",
+      "TC",
+      "SCR",
+      "Unknown"
+    ],
+    "excludedQualities": [
+      "CAM",
+      "SCR",
+      "TS",
+      "TC"
+    ],
+    "preferredEncodes": [
+      "AVC",
+      "HEVC"
+    ],
+    "excludedEncodes": [
+      "AV1"
+    ],
+    "preferredVisualTags": [
+      "HDR",
+      "HDR10"
+    ],
+    "excludedVisualTags": [
+      "3D",
+      "HDR10+"
+    ],
+    "deduplicator": {
+      "enabled": true,
+      "multiGroupBehaviour": "aggressive",
+      "keys": [
+        "filename",
+        "infoHash"
+      ],
+      "cached": "single_result",
+      "uncached": "single_result",
+      "p2p": "single_result"
+    },
+    "resultLimits": {
+      "global": 15,
+      "resolution": 3,
+      "streamType": 3,
+      "mode": "conjunctive"
+    },
+    "formatter": {
+      "id": "custom",
+      "definitions": {
+        "custom": {
+          "name": "{stream.type::=p2p[\"🚨 P2P · VPN-ONLY 🚨 \"||\"\"]}{stream.proxied::istrue[\"🕵️ \"||\"\"]}{stream.private::istrue[\"🔑 \"||\"\"]}{service.shortName::exists[\"[{service.shortName}\"||\"\"]}{service.cached::istrue[\"⚡] \"||\"\"]}{service.cached::isfalse[\"⏳] \"||\"\"]}{addon.name}{stream.library::istrue[\" (Your Media)\"||\"\"]} {stream.resolution::exists[\"{stream.resolution}\"||\"\"]}{stream.seadexBest::istrue[\" (Best)\"||\"\"]}{stream.seadex::istrue::and::stream.seadexBest::isfalse[\" (SeaDex Alt.)\"||\"\"]}{stream.rseMatched::exists::and::stream.seadex::isfalse::and::stream.rseMatched::string::~T1::or::stream.rseMatched::string::~T2::or::stream.rseMatched::string::~T3::or::stream.rseMatched::string::~T4::or::stream.rseMatched::string::~T5::or::stream.rseMatched::string::~T6::or::stream.rseMatched::string::~T7::or::stream.rseMatched::string::~T8[\" ({stream.rseMatched::first})\"||\"\"]}{stream.regexMatched::exists::and::stream.rseMatched::exists::isfalse::and::stream.seadex::isfalse[\" ({stream.regexMatched})\"||\"\"]}",
+          "description": "{stream.type::=p2p[\"🚨 P2P — VPN ONLY 🚨 \"||\"\"]}{stream.quality::exists[\"🎥 {stream.quality} \"||\"\"]}{stream.encode::exists[\"🎞️ {stream.encode} \"||\"\"]}{stream.releaseGroup::exists[\"🏷️ {stream.releaseGroup} \"||\"\"]}{stream.network::exists[\"📡 {stream.network} \"||\"\"]}\n{stream.visualTags::exists[\"📺 {stream.visualTags::join(' | ')} \"||\"\"]}{stream.audioTags::exists[\"🎧 {stream.audioTags::join(' | ')} \"||\"\"]}{stream.audioChannels::exists[\"🔊 {stream.audioChannels::join(' | ')}\"||\"\"]}\n{stream.size::>0[\"📦 {stream.size::sbytes} \"||\"\"]}{stream.folderSize::>0[\"/ {stream.folderSize::sbytes} \"||\"\"]}{stream.bitrate::>0[\"({stream.bitrate::sbitrate})\"||\"\"]}{stream.duration::>0[\"⏱️ {stream.duration::time} \"||\"\"]}{stream.seeders::>0[\"👥 {stream.seeders} \"||\"\"]}{stream.age::exists[\"📅 {stream.age} \"||\"\"]}{stream.indexer::exists[\"🔍 {stream.indexer}\"||\"\"]}\n{stream.languages::exists[\"🌎 {stream.languages::join(' | ')}\"||\"\"]}{stream.subtitles::exists[\"📝 {stream.subtitles::join(' | ')}\"||\"\"]}\n{stream.filename::exists[\"📁\"||\"\"]} {stream.folderName::exists[\"{stream.folderName}/\"||\"\"]}{stream.filename::exists[\"{stream.filename}\"||\"\"]}\n{stream.message::exists[\"ℹ️ {stream.message}\"||\"\"]}"
+        }
+      }
+    },
+    "autoPlay": {
+      "attributes": [
+        "resolution",
+        "quality",
+        "releaseGroup"
+      ]
+    },
+    "precacheNextEpisode": true,
+    "failover": {
+      "enabled": true,
+      "contentTypes": [
+        "debrid"
+      ],
+      "maxAttempts": 5,
+      "position": "beforeLimiting",
+      "includeExternalFailover": true
+    },
+    "cacheAndPlay": {
+      "streamTypes": [
+        "usenet",
+        "torrent"
+      ]
+    },
+    "syncedRankedRegexUrls": [
+      "https://raw.githubusercontent.com/Vidhin05/Releases-Regex/main/English/regexes.json"
+    ],
+    "syncedRankedStreamExpressionUrls": [
+      "https://raw.githubusercontent.com/Vidhin05/Releases-Regex/main/English/expressions.json"
+    ],
+    "catalogModifications": [
+      {
+        "id": "89de3b0.nfx",
+        "type": "movie",
+        "name": "Netflix",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.nfx",
+        "type": "series",
+        "name": "Netflix",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.dnp",
+        "type": "movie",
+        "name": "Disney+",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.dnp",
+        "type": "series",
+        "name": "Disney+",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.atp",
+        "type": "movie",
+        "name": "Apple TV+",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.atp",
+        "type": "series",
+        "name": "Apple TV+",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.hbm",
+        "type": "movie",
+        "name": "HBO Max",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.hbm",
+        "type": "series",
+        "name": "HBO Max",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.amp",
+        "type": "movie",
+        "name": "Prime Video",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "89de3b0.amp",
+        "type": "series",
+        "name": "Prime Video",
+        "shuffle": false,
+        "enabled": true,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "Streaming Catalogs"
+      },
+      {
+        "id": "747e3b0.tmdb.top",
+        "type": "movie",
+        "name": "Popular",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.year",
+        "type": "movie",
+        "name": "Year",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.language",
+        "type": "movie",
+        "name": "Language",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.trending",
+        "type": "movie",
+        "name": "Trending",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.search",
+        "type": "movie",
+        "name": "Search",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": false,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.top",
+        "type": "series",
+        "name": "Popular",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.year",
+        "type": "series",
+        "name": "Year",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.language",
+        "type": "series",
+        "name": "Language",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.trending",
+        "type": "series",
+        "name": "Trending",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": true,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      },
+      {
+        "id": "747e3b0.tmdb.search",
+        "type": "series",
+        "name": "Search",
+        "shuffle": false,
+        "enabled": false,
+        "usePosterService": false,
+        "hideable": false,
+        "searchable": false,
+        "addonName": "The Movie Database"
+      }
+    ]
+  }
+}

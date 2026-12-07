@@ -1,0 +1,19 @@
+{
+  "streamHost": "https://aiostreams.elfhosted.com",
+  "templateUrl": "https://stremio.viktorbarzin.me/setup/aiostreams-template.json",
+  "addons": [
+    {
+      "key": "tmdb",
+      "transportUrl": "https://tmdb.elfhosted.com/%7B%22language%22%3A%22en-US%22%2C%22provideImdbId%22%3A%22true%22%2C%22returnImdbId%22%3A%22true%22%2C%22catalogs%22%3A%5B%5D%2C%22searchEnabled%22%3A%22false%22%7D/manifest.json"
+    },
+    {
+      "key": "cinemeta",
+      "transportUrl": "https://v3-cinemeta.strem.io/manifest.json"
+    },
+    { "key": "aiostreams", "slot": "streams" },
+    {
+      "key": "bulgarian-subs",
+      "transportUrl": "https://bulgarian-subs-addon.onrender.com/manifest.json"
+    }
+  ]
+}
