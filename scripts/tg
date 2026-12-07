@@ -33,9 +33,10 @@ SA_DIR="${TG_SERVICEACCOUNT_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
 if [ ! -e "$REPO_ROOT/config" ] && [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && [ -r "$SA_DIR/token" ]; then
   api_host="$KUBERNETES_SERVICE_HOST"
   [[ "$api_host" == *:* ]] && api_host="[$api_host]"  # IPv6 service address
-  (
-    umask 077
-    cat > "$REPO_ROOT/config" <<EOF
+  # Written to a temporary file and renamed: plans running side by side in
+  # the pod must never read a half-written config.
+  kube_tmp=$(mktemp "$REPO_ROOT/.config.XXXXXX")  # mode 600
+  cat > "$kube_tmp" <<EOF
 apiVersion: v1
 kind: Config
 clusters:
@@ -54,7 +55,7 @@ users:
     user:
       tokenFile: $SA_DIR/token
 EOF
-  )
+  mv -f "$kube_tmp" "$REPO_ROOT/config"
   echo "[tg] wrote $REPO_ROOT/config from the pod's service account" >&2
 fi
 
