@@ -2933,6 +2933,11 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 name       = "postgresql-backup"
                 mount_path = "/backup"
               }
+              volume_mount {
+                name       = "tools"
+                mount_path = "/tools"
+                read_only  = true
+              }
             }
             volume {
               name = "tools"
