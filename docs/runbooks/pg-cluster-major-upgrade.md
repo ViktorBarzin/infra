@@ -17,7 +17,7 @@ pod runs, and its PVC is kept.
 | The switch | `var.pg_active_cluster` in `stacks/dbaas/modules/dbaas/main.tf` |
 | What follows the switch | the `postgresql` and `postgresql-lb` (10.0.20.200) Services, the `pg_*_db` provisioners, the backup CronJobs (host `postgresql.dbaas`) |
 | `pg-cluster-rw` | CoreDNS (`stacks/technitium/modules/technitium/main.tf`, Corefile `.:53` block) answers `pg-cluster-rw.dbaas.svc.cluster.local` with the `postgresql` Service, so the roughly 40 consumers that have `pg-cluster-rw` in their DSNs follow the switch too |
-| Superuser password | both clusters use the same one; `pg-cluster-v18` reads it from the `pg-superuser` secret, a copy of `pg-cluster-superuser` without owner references |
+| Superuser password | `pg-cluster-v18` reads it from the `pg-superuser` secret, first copied from `pg-cluster-superuser` without owner references. The two no longer match (found 2026-12-07); every reader uses `pg-superuser` |
 | Image source | `claude-memory-mcp` repo, `deploy/infra/Dockerfile.pgvector`, built by its `pgvector-image.yml` GitHub Actions workflow (manual dispatch) |
 
 ```mermaid

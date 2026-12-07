@@ -2820,9 +2820,13 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
               }
               env {
                 name = "PGPASSWORD"
+                # pg-superuser is the superuserSecret of pg-cluster-v18, which
+                # postgresql.dbaas serves. pg-cluster-superuser belongs to the
+                # old pg-cluster and stopped matching on 2026-12-06, so the
+                # 2026-12-07 night's dump failed on password authentication.
                 value_from {
                   secret_key_ref {
-                    name = "pg-cluster-superuser"
+                    name = "pg-superuser"
                     key  = "password"
                   }
                 }

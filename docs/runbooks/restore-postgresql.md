@@ -6,7 +6,7 @@ Last updated: 2026-08-15
 - `kubectl` access to the cluster
 - CNPG operator running in the cluster
 - Backup dump available on NFS at `/mnt/main/postgresql-backup/`
-- PostgreSQL superuser password (from `pg-cluster-superuser` secret in `dbaas` namespace)
+- PostgreSQL superuser password (from the `pg-superuser` secret in the `dbaas` namespace, the superuser Secret of `pg-cluster-v18`)
 
 ## Backup Location
 - NFS: `/mnt/main/postgresql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz`
@@ -83,7 +83,7 @@ kubectl run pg-restore --rm -it --image=docker.io/library/postgres:16.15-trixie 
 
 ### 2. Get the superuser password
 ```bash
-kubectl get secret pg-cluster-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d
+kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d
 ```
 
 ### 3. Option A: Restore into existing CNPG cluster
@@ -92,7 +92,7 @@ kubectl get secret pg-cluster-superuser -n dbaas -o jsonpath='{.data.password}' 
 kubectl port-forward svc/pg-cluster-rw -n dbaas 5433:5432 &
 
 # Restore (decompress and pipe to psql — this will overwrite existing data)
-PGPASSWORD=$(kubectl get secret pg-cluster-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d) \
+PGPASSWORD=$(kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d) \
   zcat /path/to/dump_YYYY_MM_DD_HH_MM.sql.gz | psql -h 127.0.0.1 -p 5433 -U postgres
 ```
 
@@ -111,7 +111,7 @@ cd infra && scripts/tg apply -target=null_resource.pg_cluster stacks/dbaas
 kubectl wait --for=condition=Ready cluster/pg-cluster -n dbaas --timeout=300s
 
 # 5. Restore the dump
-PGPASSWORD=$(kubectl get secret pg-cluster-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d) \
+PGPASSWORD=$(kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d) \
   kubectl run pg-restore --rm -it --image=docker.io/library/postgres:16.15-trixie \
   --overrides='{"spec":{"volumes":[{"name":"backup","persistentVolumeClaim":{"claimName":"dbaas-postgresql-backup"}}],"containers":[{"name":"pg-restore","image":"docker.io/library/postgres:16.15-trixie","env":[{"name":"PGPASSWORD","value":"'$PGPASSWORD'"}],"volumeMounts":[{"name":"backup","mountPath":"/backup"}],"command":["/bin/sh","-c","zcat /backup/dump_YYYY_MM_DD_HH_MM.sql.gz | psql -h pg-cluster-rw.dbaas -U postgres"]}]}}' \
   -n dbaas
@@ -157,7 +157,7 @@ kubectl exec -n dbaas pg-cluster-1 -c postgres -- ls -lt /backup/per-db/<dbname>
 kubectl port-forward svc/pg-cluster-rw -n dbaas 5433:5432 &
 
 # Restore single database (drops and recreates objects in that DB only)
-PGPASSWORD=$(kubectl get secret pg-cluster-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d) \
+PGPASSWORD=$(kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d) \
   pg_restore -h 127.0.0.1 -p 5433 -U postgres -d <dbname> --clean --if-exists \
   /path/to/per-db/<dbname>/dump_YYYY_MM_DD_HH_MM.dump
 ```
@@ -264,7 +264,7 @@ ssh root@192.168.1.127
 ls -lt /mnt/backup/nfs-mirror/postgresql-backup/
 
 # 3. Mount sda backup on a pod
-PGPASSWORD=$(kubectl get secret pg-cluster-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d)
+PGPASSWORD=$(kubectl get secret pg-superuser -n dbaas -o jsonpath='{.data.password}' | base64 -d)
 
 kubectl run pg-restore --rm -it --image=docker.io/library/postgres:16.15-trixie \
   --overrides='{"spec":{"volumes":[{"name":"backup","hostPath":{"path":"/mnt/backup/nfs-mirror/postgresql-backup"}}],"containers":[{"name":"pg-restore","image":"docker.io/library/postgres:16.15-trixie","env":[{"name":"PGPASSWORD","value":"'$PGPASSWORD'"}],"volumeMounts":[{"name":"backup","mountPath":"/backup"}],"command":["/bin/sh","-c","zcat /backup/dump_YYYY_MM_DD_HH_MM.sql.gz | psql -h pg-cluster-rw.dbaas -U postgres"]}],"nodeName":"k8s-master"}}' \
