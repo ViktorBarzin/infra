@@ -56,6 +56,15 @@ for f in /backup/per-db/*/dump_<ts>.dump /backup/cloud-per-db/*/dump_<ts>.dump; 
 done
 ```
 
+`terraform_state` is the exception: its dump is `per-db/terraform_state/dump_<ts>.dump.age`, encrypted to the offline age recipient in `state/age-recipient.txt` (ADR-0046, since 2026-12-07). Decrypt it into the pipe; no plaintext touches disk:
+
+```bash
+age -d -i age/offline-identity.txt /backup/per-db/terraform_state/dump_<ts>.dump.age |
+  PGPASSWORD=... pg_restore --create -h 127.0.0.1 -p 5433 -U postgres -d postgres
+```
+
+The identity is in the emergency kit (`age/offline-identity.txt`) and in Vaultwarden ("sops age offline recovery key"). The states inside stay OpenTofu-encrypted, so a Tier-1 stack still needs Vault's transit key `tofu-state` to plan.
+
 The full-dump procedure below still applies to the older `dump_*.sql.gz` files,
 which age out of the 14-day retention by 2026-11-17.
 
@@ -131,7 +140,7 @@ kubectl rollout restart deployment -n linkwarden
 
 ## Restore Single Database (from per-db backup)
 
-Per-database backups use `pg_dump -Fc` (custom format) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
+Per-database backups use `pg_dump -Fc` (custom format) and are stored at `/mnt/main/postgresql-backup/per-db/<dbname>/`. `terraform_state` is stored age-encrypted (`dump_*.dump.age`); pipe it through `age -d -i <offline identity>` into `pg_restore` as in "Restore the whole cluster" above. To restore one stack's state, add `-n <stack>` to `pg_restore`. A Cloud Project database (`p_*`) is in `/mnt/main/postgresql-backup/cloud-per-db/<dbname>/`; for those, use [cloud.md](cloud.md), "Restore a Project database".
 
 ### 1. List available per-db backups
 ```bash

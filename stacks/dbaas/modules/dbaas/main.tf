@@ -2746,6 +2746,19 @@ module "ingress-pgadmin" {
 }
 
 
+# The terraform_state dump is piped through age to the offline recovery
+# recipient (state/age-recipient.txt; the identity is in Vaultwarden and the
+# emergency kit only), so no plaintext copy of the Tier-1 states lands on NFS,
+# sda or the Synology (ADR-0046). The states inside are OpenTofu-encrypted
+# too; this keeps a dump unreadable even with the transit key. age comes from
+# its release tarball, pinned like devvm_age_version in playbooks/devvm.yml:
+# the postgres image has no age, and Debian's is too old for age1pq recipients.
+locals {
+  state_dump_age_version   = "1.4.0"
+  state_dump_age_sha256    = "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd"
+  state_dump_age_recipient = trimspace(file("${path.module}/../../../../state/age-recipient.txt"))
+}
+
 resource "kubernetes_cron_job_v1" "postgresql-backup" {
   metadata {
     name      = "postgresql-backup"
@@ -2782,9 +2795,29 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
         template {
           metadata {}
           spec {
+            init_container {
+              name  = "age"
+              image = "docker.io/library/alpine:3.25"
+              command = ["/bin/sh", "-c", <<-EOT
+                set -eu
+                wget -qO /tmp/age.tgz "https://github.com/FiloSottile/age/releases/download/v${local.state_dump_age_version}/age-v${local.state_dump_age_version}-linux-amd64.tar.gz"
+                echo "${local.state_dump_age_sha256}  /tmp/age.tgz" | sha256sum -c -
+                tar -xzf /tmp/age.tgz -C /tmp
+                cp /tmp/age/age /tools/age
+              EOT
+              ]
+              volume_mount {
+                name       = "tools"
+                mount_path = "/tools"
+              }
+            }
             container {
               name  = "postgresql-backup"
               image = "docker.io/library/postgres:18.7-trixie"
+              env {
+                name  = "STATE_DUMP_AGE_RECIPIENT"
+                value = local.state_dump_age_recipient
+              }
               env {
                 name = "PGPASSWORD"
                 value_from {
@@ -2840,10 +2873,19 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     *) dir="/backup/per-db/$db" ;;
                   esac
                   mkdir -p "$dir"
-                  if pg_dump -Fc -h postgresql.dbaas -U postgres "$db" > "$dir/dump_$now.dump"; then
-                    ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$dir/dump_$now.dump") / 1024 )) KiB"
+                  # terraform_state goes through age (see the locals above the
+                  # CronJob): restore with age -d -i <offline identity>.
+                  out="$dir/dump_$now.dump"
+                  if [ "$db" = terraform_state ]; then
+                    out="$out.age"
+                    dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db" | /tools/age -r "$STATE_DUMP_AGE_RECIPIENT"; }
                   else
-                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$dir/dump_$now.dump"
+                    dump() { pg_dump -Fc -h postgresql.dbaas -U postgres "$db"; }
+                  fi
+                  if dump > "$out"; then
+                    ok=$((ok + 1)); echo "  $db OK $(( $(stat -c%s "$out") / 1024 )) KiB"
+                  else
+                    failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out"
                   fi
                 done
                 # Rotate — 14 day retention. Top-level dump_*.sql.gz are the old
@@ -2852,7 +2894,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +14 -delete
                 find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +14 -delete
                 find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +14 -delete
-                find /backup/per-db -name "dump_*.dump" -type f -mtime +14 -delete
+                find /backup/per-db -name "dump_*.dump*" -type f -mtime +14 -delete
                 # Same 14 days for Cloud's nightly and on-demand dumps. A .part
                 # file is an on-demand dump whose Job died before it finished.
                 find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +14 -delete
@@ -2865,7 +2907,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 echo "databases: $total (ok: $ok, failed: $failed)"
                 echo "duration: $${_dur}s"
                 echo "read:    $(( (_rb1 - _rb0) / 1048576 )) MiB"
-                _out_bytes=$(du -cb /backup/globals_$now.sql.gz /backup/per-db/*/dump_$now.dump /backup/cloud-per-db/*/dump_$now.dump 2>/dev/null | tail -1 | cut -f1)
+                _out_bytes=$(du -cb /backup/globals_$now.sql.gz /backup/per-db/*/dump_$now.dump /backup/per-db/*/dump_$now.dump.age /backup/cloud-per-db/*/dump_$now.dump 2>/dev/null | tail -1 | cut -f1)
                 # A failed database fails the job, and the success timestamp below
                 # is pushed only when every database dumped.
                 if [ "$failed" -gt 0 ] || [ "$total" -eq 0 ]; then
@@ -2887,6 +2929,10 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 name       = "postgresql-backup"
                 mount_path = "/backup"
               }
+            }
+            volume {
+              name = "tools"
+              empty_dir {}
             }
             volume {
               name = "postgresql-backup"
