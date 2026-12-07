@@ -1547,204 +1547,30 @@ module "ingress" {
 #   EOF
 # }
 
-#### POSTGRESQL — CloudNativePG Cluster
+#### POSTGRESQL 16 — pg-cluster, deleted 2026-12-07
 #
-# Migrated from single NFS-backed pod to CNPG on local-path storage.
-# CNPG Cluster is managed via kubectl apply (not kubernetes_manifest)
-# because the CNPG webhook mutates the spec on apply, causing
-# Terraform provider "inconsistent result" errors.
-#
-# Rollback: apply old deployment yaml, revert service selector to app=postgresql.
+# The PG16 CNPG cluster was the rollback copy after the 2026-10-15 cutover to
+# pg-cluster-v18 and was hibernated from 2026-10-19. Viktor approved deleting it
+# on 2026-12-07: its volume held every database in plaintext as of October,
+# including the old Terraform state. null_resource.pg_cluster only ran a
+# `kubectl apply`, so this block runs the matching `kubectl delete` when the
+# resource leaves state. CNPG then removes the Cluster's Services, Secrets and
+# its PVC pg-cluster-1 through owner references. The PV keeps its LV (storage
+# class reclaim policy Retain); the runbook docs/runbooks/pg-cluster-major-upgrade.md
+# records how that was removed.
+removed {
+  from = null_resource.pg_cluster
 
-# CNPG operand image for the shared pg-cluster. DEFAULT = the image the cluster
-# runs today (PostGIS, NO pgvector), so merging this variable is a NO-OP: the
-# rendered manifest stays byte-identical until an operator flips it to the
-# genuine-pgvector image (ghcr.io/viktorbarzin/cnpg-postgis-pgvector:16-pgvector0.8.0,
-# built from claude-memory-mcp deploy/infra/Dockerfile.pgvector) per
-# claude-memory-mcp docs/runbooks/hybrid-recall-promotion.md. MUST be a REAL
-# pgvector image — NOT pgvecto.rs/VectorChord (vectors.so), which lacks
-# CREATE EXTENSION vector / halfvec / hnsw and would leave the availability-gated
-# migration silently lexical-only. Changing this rolls a MULTI-TENANT cluster:
-# claim presence on db:pg-cluster + take a logical backup first (runbook Phase 2).
-variable "pg_cluster_image" {
-  type    = string
-  default = "ghcr.io/cloudnative-pg/postgis:16"
-}
-
-# Ensure the CNPG cluster manifest exists (idempotent kubectl apply)
-resource "null_resource" "pg_cluster" {
-  triggers = {
-    instances      = "1"
-    image          = var.pg_cluster_image
-    storage_size   = "35Gi"
-    storage_class  = "proxmox-lvm-encrypted"
-    memory_limit   = "4Gi"
-    memory_request = "2816Mi" # req < limit (Burstable); bumping this trigger forces the null_resource re-apply, 2026-07-26
-    pg_params      = "v8-shared2048-walcompZSTD-workmem16-max200-ckpt15m-wal4g-minwal1g-archoff-cdelay2500-prewarm-readonly"
-    affinity       = "required-hostname-v1"
-    hibernation    = "on"
+  lifecycle {
+    destroy = true
   }
 
   provisioner "local-exec" {
-    command = <<-EOT
-      kubectl --kubeconfig ${var.kube_config_path} apply -f - <<'EOF'
-      apiVersion: postgresql.cnpg.io/v1
-      kind: Cluster
-      metadata:
-        name: pg-cluster
-        namespace: dbaas
-        annotations:
-          # 2026-10-19: hibernated. CNPG deletes the pod and keeps PVC
-          # pg-cluster-1 (and the cluster's config), so the PG16 rollback copy
-          # costs no memory or CPU. The nightly PG18 pg_dumpall was
-          # restore-tested first (docs/runbooks/pg-cluster-major-upgrade.md).
-          # To bring it back, set this and the hibernation trigger above to
-          # "off" and apply dbaas: CNPG starts pg-cluster-1 on the same PVC,
-          # still read-only (default_transaction_read_only below).
-          cnpg.io/hibernation: "on"
-      spec:
-        # 3 instances (1 primary + 2 replicas) so a single-node drain (e.g.
-        # kured's weekly OS-reboot wave) still leaves a primary candidate
-        # immediately available for switchover. Previously 2; CNPG would
-        # still failover with 2 but only if the lone replica was caught up
-        # — during a long WAL backlog the failover would stall the drain.
-        # Bumped 2026-05-16 ahead of Monday's first post-fix kured cycle.
-        #
-        # 2026-10-15: 1 instance. pg-cluster is the PG16 rollback copy after the
-        # cutover to pg-cluster-v18 (PG18). Its replicas stream from the host
-        # pg-cluster-rw, which CoreDNS now answers with the active cluster's
-        # primary, so replicas here would try to follow the PG18 cluster.
-        # Rollback: docs/runbooks/pg-cluster-major-upgrade.md.
-        instances: 1
-        # Hard anti-affinity: force one PG instance per node. Default is
-        # `preferred` which let all 3 pods collapse onto k8s-node1 during
-        # the 2026-05-26 node4 outage — losing node1 would have killed the
-        # whole cluster (no quorum). With 3 instances + 4 worker nodes,
-        # `required` is safe under 1-node drain.
-        affinity:
-          enablePodAntiAffinity: true
-          podAntiAffinityType: required
-          topologyKey: kubernetes.io/hostname
-        imageName: ${var.pg_cluster_image}
-        postgresql:
-          # pg_prewarm's autoprewarm worker dumps the shared_buffers page list
-          # every autoprewarm_interval seconds and reloads it at startup, so a
-          # hot index stays hot across a restart instead of being re-read from
-          # the HDD one novel query at a time.
-          #
-          # Added for claude-memory (infra#86): recall embeds each query, and a
-          # NOVEL query walks HNSW index pages nothing had cached yet. Measured
-          # 2026-09-02 — only 339 of idx_memories_embedding_hnsw's 4,456 pages
-          # were resident, and a novel query read 199-491 blocks off sdc at
-          # ~8.9 ms each (1.25-2.48 s). After pg_prewarm loaded all 4,456 pages
-          # (35 MB, plus 18 MB of table, into a 1 GB shared_buffers) the same
-          # queries read 0 blocks and returned in 0.27-0.49 s.
-          #
-          # Idle time is NOT the variable — a repeated query read 0 blocks at
-          # 0 s, 30 s, 60 s and 120 s idle. Nothing evicts these pages once
-          # loaded; only a restart loses them, which is exactly what
-          # autoprewarm covers. Same pattern immich's own Postgres has run
-          # since its clip_index work (stacks/immich/main.tf).
-          #
-          # shared_preload_libraries is postmaster-level, so this triggers ONE
-          # rolling restart (unsupervised/restart, replicas first). Removing an
-          # entry later needs a full restart of every instance.
-          shared_preload_libraries:
-            - pg_prewarm
-          parameters:
-            search_path: '"$user", public'
-            # Both default to these values once the library is loaded; set
-            # explicitly so a future default change cannot silently drop the
-            # behaviour we depend on.
-            pg_prewarm.autoprewarm: "on"
-            pg_prewarm.autoprewarm_interval: "300"
-            # Cluster grew past the 100-conn default ceiling (~90/100 idle
-            # steady-state in May 2026; authentik+matrix alone hold ~55).
-            # Bumped to 200 with shared_buffers/effective_cache_size/memory
-            # scaled proportionally. work_mem stays at 16MB — that's per
-            # sort/hash op, not per connection, so 16MB * 200 isn't the
-            # worst case.
-            max_connections: "200"
-            # 1024MB -> 2048MB, 2026-09-02 (infra#86). The pool was fully
-            # subscribed and one tenant owned nearly all of it: dawarich held
-            # 127,029 of 131,072 buffers (992 MB) with ZERO free, against
-            # claude_memory's 2,290. dawarich's `points` table is 3.5 GB with
-            # 4.7 billion buffer hits at a 96.6% hit rate, so that is a real
-            # working set, not a runaway query.
-            #
-            # The effect on a smaller tenant is total: prewarming
-            # claude-memory's 4,456-page HNSW index left only 1,095 pages (24%)
-            # resident by the time pg_prewarm returned, and 0 within 60 s.
-            # Every novel query then re-read its graph path off sdc.
-            #
-            # NOTE this raises the odds rather than guaranteeing anything —
-            # dawarich's working set exceeds 2 GB too, so it can take the extra
-            # gigabyte as well. Re-measure residency before assuming it helped.
-            shared_buffers: "2048MB"
-            # Planner hint for shared_buffers + OS page cache, sized to the new
-            # 4Gi container limit.
-            effective_cache_size: "3072MB"
-            work_mem: "16MB"
-            wal_compression: "zstd"
-            random_page_cost: "4"
-            checkpoint_completion_target: "0.9"
-            # Write-reduction (2026-06-29, code-oflt): checkpoints were 100%
-            # timer-driven at the 5-min PG default, each firing a full-page-write
-            # burst + flush onto the contended sdc HDD. Stretch the timer to 15min
-            # and raise max/min_wal_size so size-triggered checkpoints stay rare and
-            # WAL segments get recycled (not churned). All three are reloadable
-            # (sighup) -> CNPG applies them without a restart. Bounded recovery-time
-            # tradeoff; completion_target 0.9 still smears each checkpoint's IO.
-            checkpoint_timeout: "15min"
-            max_wal_size: "4GB"
-            min_wal_size: "1GB"
-            # Write-reduction (2026-06-29, analysis #6922). archive_timeout=0 stops
-            # the forced 16MB WAL segment switch every 300s that ships NOWHERE:
-            # archive_mode is CNPG-managed-on but .spec.backup is empty (no
-            # ObjectStore, firstRecoverabilityPoint empty), so it was ~4.6 GB/day of
-            # pure-waste WAL on the contended sdc. Daily pg_dump cron remains the real
-            # backup (~24h RPO). commit_delay groups concurrent fsyncs to cut fsync
-            # IOPS -- SAFE for ALL DBs incl financial: data is still fsynced before
-            # COMMIT acks; it only adds <=2.5ms latency under concurrency. (wal_compression
-            # also moved pglz->zstd above: ~30-50% smaller full-page images.)
-            archive_timeout: "0"
-            commit_delay: "2500"
-            # 2026-10-15: read-only rollback copy since the PG18 cutover. Its data
-            # stays exactly as it was at the cutover. Rollback sets this to "off"
-            # (runbook docs/runbooks/pg-cluster-major-upgrade.md).
-            default_transaction_read_only: "on"
-          enableAlterSystem: true
-        enableSuperuserAccess: true
-        inheritedMetadata:
-          annotations:
-            # threshold = free-space % below which autoresizer expands.
-            # 10% means "expand when 90% used" (the conventional knob).
-            resize.topolvm.io/threshold: "10%"
-            resize.topolvm.io/increase: "20%"
-            resize.topolvm.io/storage_limit: "100Gi"
-        storage:
-          # 35Gi = the live PVC size (grown by the autoresizer); never below it.
-          size: 35Gi
-          storageClass: proxmox-lvm-encrypted
-        resources:
-          requests:
-            cpu: "50m"
-            # Request lowered 3Gi->2560Mi 2026-07-26 (Burstable) to free N-1 scheduler
-            # headroom on node4 (ClusterCannotTolerateNonGpuNodeLoss). 2560Mi stayed above
-            # every member's 14d peak (~2.4Gi).
-            #
-            # 2026-09-02: shared_buffers went 1->2 GB, which is shared memory and
-            # therefore resident, moving expected steady state to ~2.6 GB. The request
-            # rises only to 2816Mi rather than back to 3Gi+ — enough to cover the new
-            # floor while keeping most of the headroom that 2026-07-26 bought, because
-            # node2/node3 sit at 2.2-2.7 GiB of free REQUESTS while their actual usage
-            # is ~40%. Limit 3Gi->4Gi leaves room above shared_buffers for backends,
-            # sorts and autovacuum.
-            memory: "2816Mi"
-          limits:
-            memory: "4Gi"
-      EOF
-    EOT
+    when = destroy
+    # Destroy-time provisioners may reference only self, so the kubeconfig path
+    # is the one terragrunt passes as var.kube_config_path (<repo>/config),
+    # relative to the stack directory OpenTofu runs in.
+    command = "kubectl --kubeconfig ${path.root}/../../config -n dbaas delete clusters.postgresql.cnpg.io pg-cluster --ignore-not-found --wait=true --timeout=300s"
   }
 }
 
@@ -1788,7 +1614,8 @@ variable "pg_cluster_v18_image" {
 
 # Which CNPG cluster consumers reach: the postgresql / postgresql-lb Services select
 # its primary, and the pg_*_db provisioners create roles and databases on it.
-# Rollback to the PG16 cluster = set this back to "pg-cluster" (runbook).
+# Since the PG16 cluster pg-cluster was deleted (2026-12-07), its only value is
+# pg-cluster-v18; a future major upgrade adds the next cluster and flips this.
 variable "pg_active_cluster" {
   type    = string
   default = "pg-cluster-v18"
@@ -1918,17 +1745,10 @@ resource "null_resource" "pg_cluster_v18" {
   provisioner "local-exec" {
     command = <<-EOT
       set -e
-      # Superuser secret shared with pg-cluster: the new cluster keeps the postgres
-      # password every consumer already has (Vault's database engine, the backup
-      # CronJobs, pg-cluster-superuser readers). Copied once, without owner
-      # references, so it outlives pg-cluster when that is eventually deleted.
-      if ! kubectl --kubeconfig ${var.kube_config_path} -n dbaas get secret pg-superuser >/dev/null 2>&1; then
-        kubectl --kubeconfig ${var.kube_config_path} -n dbaas get secret pg-cluster-superuser -o json \
-          | jq '{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/basic-auth",
-                 metadata: {name: "pg-superuser", namespace: "dbaas"},
-                 data: {username: .data.username, password: .data.password}}' \
-          | kubectl --kubeconfig ${var.kube_config_path} apply -f -
-      fi
+      # The superuser secret pg-superuser was copied on 2026-10-15, without owner
+      # references, from pg-cluster-superuser of the PG16 cluster, which was
+      # deleted on 2026-12-07 together with that secret. A rebuild from nothing
+      # creates pg-superuser (username postgres) before this apply.
       kubectl --kubeconfig ${var.kube_config_path} apply -f - <<'EOF'
       apiVersion: postgresql.cnpg.io/v1
       kind: Cluster
@@ -1987,13 +1807,14 @@ resource "null_resource" "pg_cluster_v18" {
             - postgresql.dbaas
             - postgresql.dbaas.svc
             - postgresql.dbaas.svc.cluster.local
-        # Parameters, preload libraries and resources match pg-cluster above; the
-        # reasoning for each value lives in that resource's comments.
+        # Parameters, preload libraries and resources were copied from the PG16
+        # pg-cluster. The reasoning for each value was in the comments of
+        # null_resource.pg_cluster, deleted 2026-12-07: read them with
+        # `git log -S 'resource "null_resource" "pg_cluster"' -- stacks/dbaas`
+        # and docs/agents/databases.md ("CNPG tuning").
         postgresql:
           # local.pg_cluster_v18_pg_hba: TLS-only terraform_state, then
-          # Cloud's rules. JSON is valid YAML here. pg-cluster (the PG16
-          # rollback copy) does not carry these rules: a rollback must add
-          # them there before Cloud's roles move with it.
+          # Cloud's rules. JSON is valid YAML here.
           pg_hba: ${jsonencode(local.pg_cluster_v18_pg_hba)}
           shared_preload_libraries:
             - pg_prewarm
@@ -2128,7 +1949,7 @@ resource "kubernetes_service" "postgresql_lb" {
 # Create terraform_state database for remote TF state backend (pg backend).
 # User password is managed by Vault Database Secrets Engine (static role rotation).
 resource "null_resource" "pg_terraform_state_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "terraform_state"
@@ -2153,7 +1974,7 @@ resource "null_resource" "pg_terraform_state_db" {
 # Create payslip_ingest database for the payslip-ingest webhook service.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-payslip-ingest`, 7d rotation).
 resource "null_resource" "pg_payslip_ingest_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "payslip_ingest"
@@ -2192,7 +2013,7 @@ resource "null_resource" "pg_payslip_ingest_db" {
 # and role existed all along, and the existence checks below make re-running
 # this a no-op beyond recording it in state.
 resource "null_resource" "pg_paperless_ngx_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "paperless_ngx"
@@ -2217,7 +2038,7 @@ resource "null_resource" "pg_paperless_ngx_db" {
 # Create job_hunter database for the job-hunter scraper service.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-job-hunter`, 7d rotation).
 resource "null_resource" "pg_job_hunter_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "job_hunter"
@@ -2244,7 +2065,7 @@ resource "null_resource" "pg_job_hunter_db" {
 # attempted once and a miss can be explained later.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-goodreads-sync`, 7d rotation).
 resource "null_resource" "pg_goodreads_sync_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "goodreads_sync"
@@ -2269,7 +2090,7 @@ resource "null_resource" "pg_goodreads_sync_db" {
 # Create lesson_harvester database for the lesson-harvester service.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-lesson-harvester`, 7d rotation).
 resource "null_resource" "pg_lesson_harvester_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "lesson_harvester"
@@ -2296,7 +2117,7 @@ resource "null_resource" "pg_lesson_harvester_db" {
 # (database_url); the database itself was never created, so v5 and v6
 # could not start (found 2026-10-13).
 resource "null_resource" "pg_resume_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "resume"
@@ -2321,7 +2142,7 @@ resource "null_resource" "pg_resume_db" {
 # `pg-tripit`, 7d rotation). Tables live in schema `tripit` (alembic creates
 # them on the app's first migrate).
 resource "null_resource" "pg_tripit_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "tripit"
@@ -2352,7 +2173,7 @@ resource "null_resource" "pg_tripit_db" {
 # unqualified tables alembic generates land in `nextcloud_todos` rather than
 # `public`.
 resource "null_resource" "pg_nextcloud_todos_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "nextcloud_todos"
@@ -2381,7 +2202,7 @@ resource "null_resource" "pg_nextcloud_todos_db" {
 # can chart net worth, contributions, and growth.
 # Role password is managed by Vault Database Secrets Engine (static role `pg-wealthfolio-sync`, 7d rotation).
 resource "null_resource" "pg_wealthfolio_sync_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "wealthfolio_sync"
@@ -2410,7 +2231,7 @@ resource "null_resource" "pg_wealthfolio_sync_db" {
 # Role password is managed by Vault Database Secrets Engine
 # (static role `pg-instagram-poster`, 7d rotation).
 resource "null_resource" "pg_instagram_poster_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "instagram_poster"
@@ -2446,7 +2267,7 @@ resource "null_resource" "pg_instagram_poster_db" {
 # re-running this only records it in state. Applied before that rename, it
 # would create an empty tv database and role and the rename would then fail.
 resource "null_resource" "pg_tv_db" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name  = "tv"
@@ -2477,7 +2298,7 @@ resource "null_resource" "pg_tv_db" {
 # No superuser, no CREATEDB, connection limit 3. The password is set by Vault
 # (static role `pg-verify-probe`, stacks/vault) and reaches the Job via ESO.
 resource "null_resource" "pg_verify_probe" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     username = "verify_probe"
@@ -2510,7 +2331,7 @@ resource "null_resource" "pg_verify_probe" {
 # connection limit 3. The password is set by Vault (static role
 # `pg-goldmane-edges-read`, stacks/vault) and reaches the pod via ESO.
 resource "null_resource" "pg_goldmane_edges_read" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     username = "goldmane_edges_read"
@@ -2822,7 +2643,7 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                 name = "PGPASSWORD"
                 # pg-superuser is the superuserSecret of pg-cluster-v18, which
                 # postgresql.dbaas serves. pg-cluster-superuser belongs to the
-                # old pg-cluster and stopped matching on 2026-12-06, so the
+                # old pg-cluster (deleted 2026-12-07) and stopped matching on 2026-12-06, so the
                 # 2026-12-07 night's dump failed on password authentication.
                 value_from {
                   secret_key_ref {

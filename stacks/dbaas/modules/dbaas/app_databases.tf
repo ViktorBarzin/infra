@@ -109,7 +109,7 @@ locals {
 
 resource "null_resource" "pg_app_db" {
   for_each   = local.app_databases
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   # Exactly these two keys: a change here replaces the resource and re-runs
   # the script.

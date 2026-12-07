@@ -16,7 +16,7 @@ variable "pg_ha_london_password" {
 }
 
 resource "null_resource" "pg_ha_london" {
-  depends_on = [null_resource.pg_cluster]
+  depends_on = [null_resource.pg_cluster_v18]
 
   triggers = {
     db_name          = "ha_london"
