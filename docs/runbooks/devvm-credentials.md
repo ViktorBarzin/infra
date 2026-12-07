@@ -19,7 +19,7 @@ live set):
 
 | User | Files | What they are |
 |---|---|---|
-| wizard | 44 | SSH keys and config (two as refs to `secret/viktor` and `secret/opnsense`), both GPG keys with keyring, trust DB, agent config and revocation certificates, `.gitconfig`, `.git-credentials`, gh, gcloud, docker, the OCI CLI config and API key, the admin `.kube/config`, the zsh secrets file (mode 0600 since 2026-11-11; it was 0664), `~/.venvs/claude/secrets.env`, the lobby-local env file, chezmoi's config, the ADB key `~/.android/adbkey` with its `.pub`, the iOS rig's isideload signing key and anisette state under `~/.local/state/ios-rig/isideload/`, `~/.config/tripit/config.json`, and the SOPS age key (a ref to `secret/recovery/sops-age-automation#age_key` since 2026-12-06; before that `secret/viktor#sops_age_key_devvm`) |
+| wizard | 44 | SSH keys and config (two as refs to `secret/viktor` and `secret/opnsense`), both GPG keys with keyring, trust DB, agent config and revocation certificates, `.gitconfig`, `.git-credentials`, gh, gcloud, docker, the OCI CLI config and API key, the admin `.kube/config`, the zsh secrets file (mode 0600 since 2026-11-11; it was 0664), `~/.venvs/claude/secrets.env`, the lobby-local env file, chezmoi's config, the ADB key `~/.android/adbkey` with its `.pub`, the iOS rig's isideload signing key and anisette state under `~/.local/state/ios-rig/isideload/`, `~/.config/tripit/config.json`, and, until its retirement on 2026-12-07, the SOPS age key (a ref to `secret/recovery/sops-age-automation#age_key`) |
 | emo | 19 | SSH keys, config and authorized_keys, `.gitconfig`, `.git-credentials`, three service token files under `.config/`, the Bambu printer config beside its token, his own ADB key and `milka-adbkey`, each with its `.pub` |
 | ancamilea | 7 | SSH key and authorized_keys, `.gitconfig`, `.git-credentials`, gh |
 
@@ -32,8 +32,10 @@ Notes on single entries:
 - The isideload state is what Apple trusts after one 2FA code
   (`docs/runbooks/ios-test-rig.md`); without it the next signing asks for a
   code again.
-- The SOPS key is restored as the bare key line. The live file also has
-  `# created` and `# public key` comment lines, which sops does not need.
+- The SOPS key (`~/.config/sops/age/keys.txt`, a ref to
+  `secret/recovery/sops-age-automation#age_key`) is retired: SOPS left the
+  apply path on 2026-12-07 (ADR-0046 Finish). The live file is deleted, and
+  an admin removes the ref with `workstation-creds` and the Vault path.
 
 `.gitconfig` is stored because it is what says `credential.helper=store`:
 without it the restored `.git-credentials` is never read, a user's private

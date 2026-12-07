@@ -27,7 +27,7 @@ A single Stack's implementation factored into a nested `stacks/<name>/modules/<n
 _Avoid_: calling it a "Module" unqualified (it isn't reusable); "submodule".
 
 **State tier**:
-Terraform state-backend partition. **Tier 0** = bootstrap Stacks (`infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets`) on local SOPS-encrypted state. **Tier 1** = every other Stack, on PG-backed state.
+Terraform state-backend partition. **Tier 0** = bootstrap Stacks (`infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets`) on local state committed to git. OpenTofu encrypts both tiers (ADR-0046). **Tier 1** = every other Stack, on PG-backed state.
 _Avoid_: "phase", "bootstrap stack" — say Tier 0 explicitly.
 
 **Corpus**:

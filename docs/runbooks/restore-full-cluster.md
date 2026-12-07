@@ -1,6 +1,6 @@
 # Full Cluster Rebuild
 
-Last updated: 2026-12-06
+Last updated: 2026-12-07
 
 ## When to Use
 - Complete cluster failure (all VMs lost)
@@ -36,7 +36,7 @@ cluster. The emergency kit is an offline copy of them.
   The file is an age passphrase (scrypt) file, so no key pair is needed.
 - **Contents**: `RECOVERY.md` (the order of steps), the current infra
   git-crypt key as a raw file and as base64, the git-crypt key from before
-  2026-12-06, the SOPS offline age identity, the OpenTofu Tier-0 state
+  2026-12-06, the offline age identity (`age/offline-identity.txt`), the OpenTofu Tier-0 state
   passphrase, the Vault unseal key, the Vaultwarden logins for Proxmox
   root, OPNsense root, iDRAC, the breakglass SSH key, the Synology NAS and
   Cloudflare, and `MANIFEST.sha256`.
@@ -44,11 +44,11 @@ cluster. The emergency kit is an offline copy of them.
   `age -d homelab-emergency-kit.age > kit.tar && tar -xf kit.tar`, then read
   `homelab-emergency-kit/RECOVERY.md`. Delete the plaintext when you finish.
 - **Rebuild** the kit when one of these keys or logins changes (a git-crypt
-  or SOPS re-key, a new unseal key, a new Proxmox or OPNsense password):
+  re-key, a new offline age key, a new unseal key, a new Proxmox or OPNsense password):
   `scripts/emergency-kit-build.sh` from the devvm. It reads every value from
   Vault, Vaultwarden and the `vault-unseal-key` Secret, refuses a git-crypt
-  key that differs from the local clone and a SOPS identity that
-  `.sops.yaml` does not list, and uploads each copy under a temp name. It
+  key that differs from the local clone and an offline age identity whose
+  recipient is not `state/age-recipient.txt`, and uploads each copy under a temp name. It
   replaces a copy only after the uploaded file decrypts to the same
   checksums. It also refuses a Tier-0 passphrase whose Vaultwarden and
   Vault copies differ. It needs an admin Vault token, because only admins
@@ -57,6 +57,25 @@ cluster. The emergency kit is an offline copy of them.
   The Mac's address moves; set `EMERGENCY_KIT_MAC_HOST=viktorbarzin@<ip>`
   when `mbp-london.viktorbarzin.lan` does not answer. Tests:
   `bash scripts/emergency-kit-build.test.sh`.
+
+## Which key opens which state
+
+Every Stack state is encrypted (ADR-0046). Open them in this order:
+
+| What | Where | Key | Usable from |
+|---|---|---|---|
+| Tier-0 states: `infra`, `platform`, `cnpg`, `vault`, `dbaas`, `external-secrets` | git, `state/stacks/<stack>/terraform.tfstate.tofu` | pbkdf2 passphrase: `export TOFU_TIER0_PASSPHRASE="$(cat tofu/tier0-passphrase.txt)"` from the kit; `scripts/tg` reads `secret/tofu-state` instead once Vault is back | Phase 1, Vault not needed |
+| Tier-1 states: every other stack | Postgres `terraform_state`, one schema per stack | the Vault transit key `tofu-state` (each state holds its own wrapped data key) plus the login `database/static-creds/pg-terraform-state` | after Vault is unsealed with its raft snapshot (Phase 4) and Postgres is back (Phase 6) |
+| Nightly `terraform_state` dumps | `per-db/terraform_state/dump_*.dump.age` on the PVE host NFS, sda and the Synology | the offline age identity, `age/offline-identity.txt` in the kit | any time; the states inside still need the transit key ([restore-postgresql](restore-postgresql.md)) |
+| SOPS Tier-0 states from before 2026-12-07 | git history only (`terraform.tfstate.enc`, removed from the tree) | the same offline age identity, with `sops -d` (sops is no longer installed; fetch it) | any time |
+
+The transit key `tofu-state` exists only inside Vault's raft data. Without
+a Vault raft snapshot, no Tier-1 state opens, and each Tier-1 stack must be
+re-imported into a new state. Keep the raft backups (`vault-raft-backup`).
+
+Order: unlock the repo (git-crypt) → Tier-0 stacks with the passphrase →
+Vault raft snapshot restored and unsealed → Postgres, with `terraform_state`
+from its dump if the data directory is lost → Tier-1 stacks.
 
 ## Rebuild Order
 
@@ -86,8 +105,15 @@ sudo kubeadm init --config /etc/kubernetes/kubeadm-config.yaml
 ```
 
 ### Phase 3: Storage Layer
+
+`nfs-csi` and `proxmox-csi` are Tier-1 stacks: their states need Vault and
+Postgres, which come back only in Phases 4 and 6. With an etcd snapshot
+(step 5) the CSI objects come back with it; apply these two stacks after
+Phase 6 to confirm them. A rebuild without an etcd snapshot has no step in
+this runbook that deploys the CSI drivers before Vault.
+
 ```bash
-# 6. Deploy CSI drivers (NFS + Proxmox)
+# 6. After Phase 6: re-apply the CSI drivers (NFS + Proxmox)
 scripts/tg apply stacks/nfs-csi
 scripts/tg apply stacks/proxmox-csi
 

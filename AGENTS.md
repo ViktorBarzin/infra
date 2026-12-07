@@ -7,7 +7,7 @@
 
 ## Critical Rule: Terraform Only
 
-**ALL infrastructure changes MUST go through Terraform/Terragrunt.** Never use `kubectl apply/edit/patch/set`, `helm install/upgrade`, or any manual cluster mutation as the final state.
+**ALL infrastructure changes MUST go through Terraform code (HCL), applied with OpenTofu through Terragrunt.** Never use `kubectl apply/edit/patch/set`, `helm install/upgrade`, or any manual cluster mutation as the final state.
 
 - **No exceptions for "quick fixes"** — even one-line changes must be in `.tf` files and applied via `scripts/tg apply`
 - **Apply locally OR let CI do it — but ALWAYS commit.** You don't have to wait for CI: with apply access you MAY run the apply yourself (`scripts/tg apply <stack>` / `homelab tf apply <stack>`), but **only from a checkout whose git-crypt files are plaintext**: `head -c 9 config.tfvars` must not print `GITCRYPT`. The main checkout of an unlocked clone qualifies, and so does a `homelab work start` worktree of it made on or after 2026-11-27. Older worktrees and every checkout of a locked clone hold ciphertext, and an apply there reads garbage. **Every applied change MUST be committed and pushed to `master` the same session** — the repo is the source of truth, so applied-but-uncommitted HCL is drift that the next CI apply / daily drift-detection will try to revert. Order either way: apply locally then commit + push (CI's changed-stack apply then no-ops), or commit + push and let CI apply. Never apply an uncommitted edit; never leave a committed change unapplied.
@@ -48,7 +48,7 @@ Terminal Lobby's own files ship in its Debian package.
 - **"remember X"**: use the `homelab memory` CLI. The rule and the usage discipline live in your own AGENTS.md — not restated here, so the two cannot drift apart. Infra-specific addition: for knowledge that belongs to the repo rather than to a session, also update the relevant CLAUDE.md / `AGENTS.md`.
 - **New services need CI/CD** and **monitoring** (Prometheus/Uptime Kuma). CI per ADR-0002, see Architecture below.
 - **New service**: a new first-party TanStack Start app is one `modules/kubernetes/tanstack_app` call; steps in `docs/agents/new-app.md`.
-- **Adopting existing resources**: use HCL `import {}` blocks (TF 1.5+), not `terraform import` CLI. Commit stanza → plan-to-zero → apply → delete stanza. Canonical reason: reviewable in PR, plan-safe, idempotent, tier-agnostic. Full rules + per-provider ID formats in `docs/agents/terraform.md` → "Adopting Existing Resources".
+- **Adopting existing resources**: use HCL `import {}` blocks (TF 1.5+), not the `tofu import` CLI. Commit stanza → plan-to-zero → apply → delete stanza. Canonical reason: reviewable in PR, plan-safe, idempotent, tier-agnostic. Full rules + per-provider ID formats in `docs/agents/terraform.md` → "Adopting Existing Resources".
 - **Sealed Secrets**: User-managed secrets go in `sealed-*.yaml` files in the stack directory. Stacks pick them up via `kubernetes_manifest` + `fileset(path.module, "sealed-*.yaml")`. See `docs/agents/secrets.md` for full workflow.
 - **CRITICAL — Update docs with every change**: When modifying infrastructure (Terraform, Vault, networking, storage, CI/CD, monitoring), you MUST update all affected documentation in the same commit. Check and update: `docs/architecture/*.md`, `docs/runbooks/*.md`, `docs/agents/*.md`, `AGENTS.md`, `.claude/reference/service-catalog.md`. Stale docs cause incident response failures and onboarding confusion. If unsure which docs are affected, grep for the service/resource name across all doc files.
 - **Commit project work, not a diary**: docs in this repo describe the systems it runs: how they work, how to operate and recover them, and why they are built that way. Record a fact about a device or a session (a check on a given day, a firmware bump, what an outage turned out to be, what this session found) in the owner's own repo or `homelab memory`, and change an infra doc only when that fact changes how the system works or how to run it.
@@ -64,13 +64,13 @@ Do not import, recreate or "fix" them from Terraform: no stack may manage them, 
 
 ## Secrets Management — Vault KV
 - **Vault is the sole source of truth** for secrets.
-- **`secret/viktor`** — go-to path for ALL personal secrets (135 keys). Contains every API key, token, password, SSH key, and config from the old terraform.tfvars. Check here first: `vault kv get -field=KEY secret/viktor`.
+- **`secret/viktor`** — go-to path for ALL personal secrets (209 keys on 2026-12-07). Contains every API key, token, password, SSH key, and config from the old terraform.tfvars. Check here first: `vault kv get -field=KEY secret/viktor`.
 - **Auth**: `vault login -method=oidc` (Authentik SSO) → `~/.vault-token` → read by Vault TF provider.
 - **App DB passwords** are Vault static roles that rotate on Tuesday 10:00-10:45 UTC; the `db-rotation-watcher` CronJob force-syncs their `vault-database` ExternalSecrets within seconds, and ESO's 15m poll is the fallback. A new role takes a free slot: `docs/runbooks/db-credential-rotation.md`.
 
 ## Architecture
 Terragrunt-based homelab managing a Kubernetes cluster (6 nodes, v1.35) on Proxmox VMs.
-- **100+ stacks**, each in `stacks/<service>/` with its own Terraform state
+- **100+ stacks**, each in `stacks/<service>/` with its own OpenTofu-encrypted state
 - **Core platform**: `stacks/platform/` is now an empty shell — all modules have been extracted to independent stacks under `stacks/`
 - **Public domain**: `viktorbarzin.me` (Cloudflare) | **Internal**: `viktorbarzin.lan` (Technitium DNS)
 - **Onboarding portal**: `https://k8s-portal.viktorbarzin.me` — self-service kubectl setup + docs
@@ -120,7 +120,7 @@ Moved out of this file on 2026-09-22, verbatim (read the one your task touches):
 - `docs/agents/ci-cd.md` — CI/CD Architecture (GHA → ghcr, Woodpecker deploy)
 - `docs/agents/ingress.md` — `ingress_factory` auth and DNS tiers, Anubis, Sablier scale-to-zero
 - `docs/agents/kyverno-drift.md` — the `# KYVERNO_LIFECYCLE_V1` block every pod-owning resource needs, plus the MetalLB, Reloader and legacy template-annotation markers
-- `docs/agents/terraform.md` — two-tier state backend, adopting resources with `import {}`
+- `docs/agents/terraform.md` — two-tier state backend and its encryption, adopting resources with `import {}`
 - `docs/agents/secrets.md` — ESO, plan-time secrets, DB rotation, Sealed Secrets
 - `docs/agents/databases.md` — CNPG host and tuning, Redis endpoints
 - `docs/agents/resources.md` — resource requests and limits, tier LimitRanges

@@ -92,8 +92,7 @@ Your namespace has hard limits enforced by ResourceQuota:
 |------|--------|
 | `secret/<your-username>/*` | Full CRUD (your secrets) |
 | `kubernetes/creds/<namespace>-deployer` | Read (dynamic K8s deploy tokens) |
-| `transit/encrypt/sops-state-<namespace>` | Encrypt (state encryption) |
-| `transit/decrypt/sops-state-<namespace>` | Decrypt (state encryption) |
+| `transit/{encrypt,decrypt}/sops-state-<namespace>` | Encrypt and decrypt with your namespace key. No state uses it: since ADR-0046, OpenTofu encrypts every Stack state and only admins and CI apply |
 
 ## What NOT to Do
 
