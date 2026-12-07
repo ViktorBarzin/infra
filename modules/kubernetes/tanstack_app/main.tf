@@ -35,12 +35,16 @@ locals {
   auth_secrets_name = "${var.name}-auth"
   db_secret_name    = "${var.name}-db-creds"
 
+  # The two Authentik token Secrets, written by ExternalSecrets (secrets.tf).
+  approver_secret_name = "${var.name}-authentik-approver"
+  reader_secret_name   = "${var.name}-authentik-reader"
+
   # Secrets read through env_from, in this order.
   env_from_secrets = concat(
     length(var.app_secret_env) > 0 ? [local.app_secrets_name] : [],
     [local.auth_secrets_name],
-    local.request_mode ? [kubernetes_secret.authentik_approver[0].metadata[0].name] : [],
-    [kubernetes_secret.authentik_reader.metadata[0].name],
+    local.request_mode ? [local.approver_secret_name] : [],
+    [local.reader_secret_name],
   )
 
   group_env = var.emit_group_env ? concat(

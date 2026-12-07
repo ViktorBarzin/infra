@@ -16,8 +16,9 @@ Use the app slug as `<slug>` (a DNS label, e.g. `myapp`) and `<db>` for the
 same name with underscores.
 
 1. Seed Vault KV `secret/<slug>` by hand: `better_auth_secret` (random, 32+
-   bytes), `oidc_client_id` = `<slug>`, `oidc_client_secret` (random), plus
-   any app secrets the stack will map through `app_secret_env`.
+   bytes), `oidc_client_id` = `<slug>`, plus any app secrets the stack will
+   map through `app_secret_env`. No `oidc_client_secret`: Authentik generates
+   it and the module copies it to `secret/generated/<slug>/oidc`.
 2. Database: add `<db> = {}` to `local.app_databases` in
    `stacks/dbaas/modules/dbaas/app_databases.tf`. The next dbaas apply creates
    the role and database once. An app that needs PostGIS, which only a
