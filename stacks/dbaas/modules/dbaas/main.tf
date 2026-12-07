@@ -1,12 +1,16 @@
 # DB as a service. Installs MySQL operator
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "dbaas_root_password" {}
+# The secret inputs are ephemeral (ADR-0046): they reach only provisioners,
+# so the state holds none of them. A trigger cannot see a change to one; each
+# null_resource that uses one has a version trigger to bump instead.
+variable "dbaas_root_password" {
+  type      = string
+  ephemeral = true
+}
 variable "cluster_master_service" {
   default = "mysql"
 }
-variable "postgresql_root_password" {}
-variable "pgadmin_password" {}
 variable "prod" {
   default = false
   type    = bool
@@ -22,16 +26,16 @@ variable "kube_config_path" {
 # drop them.
 variable "mysql_forgejo_password" {
   type      = string
-  sensitive = true
+  ephemeral = true
 }
 variable "mysql_roundcubemail_password" {
   type      = string
-  sensitive = true
+  ephemeral = true
 }
 # FreshRSS keeps this one in data/config.php on its PVC.
 variable "mysql_freshrss_password" {
   type      = string
-  sensitive = true
+  ephemeral = true
 }
 
 resource "kubernetes_namespace" "dbaas" {
@@ -279,7 +283,7 @@ resource "kubernetes_stateful_set_v1" "mysql_standalone" {
             name = "MYSQL_ROOT_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.cluster-password.metadata[0].name
+                name = kubernetes_manifest.external_secret["cluster-secret"].manifest.spec.target.name
                 key  = "ROOT_PASSWORD"
               }
             }
@@ -504,7 +508,7 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
             name = "MYSQL_ROOT_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.cluster-password.metadata[0].name
+                name = kubernetes_manifest.external_secret["cluster-secret"].manifest.spec.target.name
                 key  = "ROOT_PASSWORD"
               }
             }
@@ -630,27 +634,33 @@ resource "kubernetes_service" "mysql_v26" {
 # silently break the apps.
 #
 # Pattern matches `null_resource.pg_terraform_state_db` below (local-exec into
-# the DB pod). We CREATE IF NOT EXISTS + ALTER USER on every apply so a
-# password rotation in Vault is re-synced on the next `scripts/tg apply`. The
-# `password_hash` trigger re-runs the provisioner when the Vault password
-# changes; the namespace/user triggers re-run if identifiers change.
+# the DB pod). The provisioner runs CREATE IF NOT EXISTS + ALTER USER. The
+# passwords are ephemeral, so no trigger sees a change in Vault: after
+# changing one, bump its password_version and apply, and the provisioner sets
+# the new password. The user/database triggers re-run if identifiers change.
 locals {
   mysql_static_users = {
     forgejo = {
-      database = "forgejo"
-      password = var.mysql_forgejo_password
+      database         = "forgejo"
+      password_version = 1
     }
     roundcubemail = {
-      database = "roundcubemail"
-      password = var.mysql_roundcubemail_password
+      database         = "roundcubemail"
+      password_version = 1
     }
     # The freshrss user was missing on mysql-standalone and therefore on
     # mysql-v26 too; FreshRSS feed refresh had failed with error 1045 since
     # 2026-07-07 while the freshrss schema and its data stayed intact.
     freshrss = {
-      database = "freshrss"
-      password = var.mysql_freshrss_password
+      database         = "freshrss"
+      password_version = 1
     }
+  }
+  # Ephemeral, so it cannot sit in the for_each map above.
+  mysql_static_passwords = {
+    forgejo       = var.mysql_forgejo_password
+    roundcubemail = var.mysql_roundcubemail_password
+    freshrss      = var.mysql_freshrss_password
   }
 }
 
@@ -660,18 +670,18 @@ resource "null_resource" "mysql_static_user" {
   depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
-    username      = each.key
-    database      = each.value.database
-    password_hash = sha256(each.value.password)
-    instance      = local.mysql_active
+    username         = each.key
+    database         = each.value.database
+    password_version = each.value.password_version
+    instance         = local.mysql_active
   }
 
   provisioner "local-exec" {
     command = <<EOT
 kubectl --kubeconfig ${var.kube_config_path} exec -i -n dbaas ${local.mysql_active}-0 -c mysql -- sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' <<'SQL'
 CREATE DATABASE IF NOT EXISTS `${each.value.database}`;
-CREATE USER IF NOT EXISTS '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${each.value.password}';
-ALTER USER '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${each.value.password}';
+CREATE USER IF NOT EXISTS '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
+ALTER USER '${each.key}'@'%' IDENTIFIED WITH caching_sha2_password BY '${local.mysql_static_passwords[each.key]}';
 GRANT ALL PRIVILEGES ON `${each.value.database}`.* TO '${each.key}'@'%';
 FLUSH PRIVILEGES;
 SQL
@@ -695,23 +705,28 @@ EOT
 # this narrower grant (checked on a scratch mysql:8.4.8 pod, 2026-10-10).
 #
 # The password is derived from the root password rather than generated, so the
-# stack needs no new provider and no new Vault key, and it changes whenever the
-# root password does. sha256 is one-way, so the exporter credential does not
-# reveal the root password. Bump the "v2" to rotate the exporter password on
-# its own (v1 was in classically encrypted SOPS state, rotated 2026-12-06).
+# stack needs no new provider and no new Vault key. sha256 is one-way, so the
+# exporter credential does not reveal the root password. The Secret
+# mysqld-exporter is an ExternalSecret that computes the same value
+# (external_secrets.tf). Bump mysql_exporter_version to rotate the exporter
+# password on its own (v1 was in classically encrypted SOPS state, rotated
+# 2026-12-06). The root password is ephemeral, so after changing it in Vault,
+# bump password_version below too.
 locals {
   mysql_exporter_user     = "exporter"
-  mysql_exporter_password = substr(sha256("mysqld-exporter/v2/${var.dbaas_root_password}"), 0, 32)
+  mysql_exporter_version  = "v2"
+  mysql_exporter_password = substr(sha256("mysqld-exporter/${local.mysql_exporter_version}/${var.dbaas_root_password}"), 0, 32)
 }
 
 resource "null_resource" "mysql_exporter_user" {
   depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
-    username      = local.mysql_exporter_user
-    password_hash = sha256(local.mysql_exporter_password)
-    instance      = local.mysql_active
-    grants        = "PROCESS,REPLICATION CLIENT;performance_schema.SELECT;max3"
+    username         = local.mysql_exporter_user
+    exporter_version = local.mysql_exporter_version
+    password_version = 1
+    instance         = local.mysql_active
+    grants           = "PROCESS,REPLICATION CLIENT;performance_schema.SELECT;max3"
   }
 
   provisioner "local-exec" {
@@ -751,17 +766,6 @@ GRANT ALL PRIVILEGES ON `verify_probe`.* TO 'verify_probe'@'%';
 FLUSH PRIVILEGES;
 SQL
 EOT
-  }
-}
-
-resource "kubernetes_secret" "mysqld_exporter" {
-  metadata {
-    name      = "mysqld-exporter"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-  }
-  type = "Opaque"
-  data = {
-    MYSQLD_EXPORTER_PASSWORD = local.mysql_exporter_password
   }
 }
 
@@ -813,7 +817,7 @@ resource "kubernetes_deployment" "mysqld_exporter" {
             name = "MYSQLD_EXPORTER_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.mysqld_exporter.metadata[0].name
+                name = kubernetes_manifest.external_secret["mysqld-exporter"].manifest.spec.target.name
                 key  = "MYSQLD_EXPORTER_PASSWORD"
               }
             }
@@ -1119,20 +1123,6 @@ resource "kubernetes_cron_job_v1" "mysql-backup" {
 #     }
 #   }
 # }
-
-resource "kubernetes_secret" "cluster-password" {
-  metadata {
-    name      = "cluster-secret"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
-  }
-  type = "Opaque"
-  data = {
-    "ROOT_PASSWORD" = var.dbaas_root_password
-  }
-}
 
 # resource "kubernetes_ingress_v1" "dbaas" {
 #   metadata {
@@ -2671,7 +2661,12 @@ resource "kubernetes_deployment" "pgadmin" {
           env {
             name = "PGADMIN_DEFAULT_PASSWORD"
             # Changed at startup
-            value = var.pgadmin_password
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret["pgadmin"].manifest.spec.target.name
+                key  = "PGADMIN_DEFAULT_PASSWORD"
+              }
+            }
           }
           port {
             container_port = 80

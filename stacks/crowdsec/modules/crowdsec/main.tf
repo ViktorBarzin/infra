@@ -1,17 +1,4 @@
 variable "tls_secret_name" {}
-variable "homepage_username" {}
-variable "homepage_password" {}
-variable "db_password" {}
-variable "enroll_key" {}
-variable "crowdsec_dash_api_key" {
-  type      = string
-  sensitive = true
-}
-variable "crowdsec_dash_machine_id" { type = string } # used for web dash
-variable "crowdsec_dash_machine_password" {
-  type      = string
-  sensitive = true
-}
 variable "tier" { type = string }
 variable "public_ip" {
   type        = string
@@ -21,20 +8,8 @@ variable "public_ip" {
     error_message = "public_ip must be one IPv4 address."
   }
 }
-variable "slack_webhook_url" { type = string }
 variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
-variable "firewall_bouncer_key" {
-  type        = string
-  sensitive   = true
-  description = "API key for the cs-firewall-bouncer DaemonSet (direct-host in-kernel enforcement). Seeded into LAPI via BOUNCER_KEY_firewall; the DaemonSet presents the same key to stream decisions."
-}
-variable "traefik_bouncer_key" {
-  type        = string
-  sensitive   = true
-  description = "API key for the in-process Traefik bouncer plugin (L7 enforcement on the websecure entrypoint, which is the only layer that sees the real client IP for Cloudflare-proxied hosts). Seeded into LAPI via BOUNCER_KEY_traefik; the crowdsec Middleware in stacks/traefik presents the same key to poll decisions."
-}
-
 resource "kubernetes_namespace" "crowdsec" {
   metadata {
     name = "crowdsec"
@@ -741,10 +716,13 @@ resource "helm_release" "crowdsec" {
   repository = "https://crowdsecurity.github.io/helm-charts"
   chart      = "crowdsec"
 
-  values        = [templatefile("${path.module}/values.yaml", { homepage_username = var.homepage_username, homepage_password = var.homepage_password, DB_PASSWORD = var.db_password, ENROLL_KEY = var.enroll_key, SLACK_WEBHOOK_URL = var.slack_webhook_url, mysql_host = var.mysql_host, postgresql_host = var.postgresql_host, FIREWALL_CROWDSEC_API_KEY = var.firewall_bouncer_key, TRAEFIK_CROWDSEC_API_KEY = var.traefik_bouncer_key, C2MIRROR_CROWDSEC_API_KEY = var.c2mirror_bouncer_key, whitelist_checksum = sha256(local.crowdsec_whitelist_yaml), home_log_only_checksum = sha256(join("", [local.crowdsec_home_log_only_s00_yaml, local.crowdsec_home_log_only_s01_yaml])) })]
+  values        = [templatefile("${path.module}/values.yaml", { mysql_host = var.mysql_host, postgresql_host = var.postgresql_host, whitelist_checksum = sha256(local.crowdsec_whitelist_yaml), home_log_only_checksum = sha256(join("", [local.crowdsec_home_log_only_s00_yaml, local.crowdsec_home_log_only_s01_yaml])) })]
   timeout       = 1200
   wait          = true
   wait_for_jobs = true
+
+  # The LAPI env reads the Secret crowdsec-lapi-env (secrets.tf).
+  depends_on = [kubernetes_manifest.external_secret]
 }
 
 # Keeps one of the two AppSec pods up through node drains. The chart has no
@@ -896,16 +874,31 @@ resource "kubernetes_deployment" "crowdsec-web" {
             value = "http://crowdsec-service.crowdsec.svc.cluster.local:8080/v1"
           }
           env {
-            name  = "CS_API_KEY"
-            value = var.crowdsec_dash_api_key
+            name = "CS_API_KEY"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret["crowdsec-web"].manifest.metadata.name
+                key  = "CS_API_KEY"
+              }
+            }
           }
           env {
-            name  = "CS_MACHINE_ID"
-            value = var.crowdsec_dash_machine_id
+            name = "CS_MACHINE_ID"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret["crowdsec-web"].manifest.metadata.name
+                key  = "CS_MACHINE_ID"
+              }
+            }
           }
           env {
-            name  = "CS_MACHINE_PASSWORD"
-            value = var.crowdsec_dash_machine_password
+            name = "CS_MACHINE_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret["crowdsec-web"].manifest.metadata.name
+                key  = "CS_MACHINE_PASSWORD"
+              }
+            }
           }
           port {
             name           = "http"

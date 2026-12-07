@@ -4,44 +4,6 @@ variable "tls_secret_name" {
 }
 variable "mysql_host" { type = string }
 
-# Proxmox API token (terraform-prov@pve: has VM.Audit and VM.GuestAgent.Audit)
-# for the VM details in the address inventory.
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
-}
-
-# Home Assistant long-lived tokens (Sofia and London), the same ones
-# `homelab ha token` reads, for the device registries in the address inventory.
-data "vault_kv_secret_v2" "openclaw" {
-  mount = "secret"
-  name  = "openclaw"
-}
-
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "platform"
-}
-
-locals {
-  technitium_password = data.vault_kv_secret_v2.secrets.data["technitium_password"]
-  technitium_username = try(data.vault_kv_secret_v2.secrets.data["technitium_username"], "admin")
-  # Optional Technitium PERMANENT API token. A session login is tied to the admin
-  # password, so rotating that password silently breaks every consumer of this
-  # API; a permanent token survives it. The key is absent from Vault today, so
-  # this is "" and phpipam-import falls back to the session login. Minting it
-  # is a one-time human step -- POST /api/user/createToken with user, pass and
-  # tokenName -- then `vault kv patch secret/platform technitium_api_token=...`,
-  # after which the next apply picks it up with no code change.
-  technitium_api_token = try(data.vault_kv_secret_v2.secrets.data["technitium_api_token"], "")
-  # Read-only use of the Headscale API (GET /api/v1/node) by phpipam-import.
-  # Minted 2026-10-13 with `headscale apikeys create --expiration 3650d`.
-  headscale_api_key = data.vault_kv_secret_v2.secrets.data["phpipam_headscale_api_key"]
-  pve_token_id      = data.vault_kv_secret_v2.viktor.data["proxmox_pm_api_token_id"]
-  pve_token_secret  = data.vault_kv_secret_v2.viktor.data["proxmox_pm_api_token_secret"]
-  ha_tokens         = jsondecode(data.vault_kv_secret_v2.openclaw.data["skill_secrets"])
-}
-
 resource "kubernetes_namespace" "phpipam" {
   metadata {
     name = "phpipam"
@@ -146,6 +108,61 @@ resource "kubernetes_manifest" "external_secret_admin" {
           property = "phpipam_admin_password"
         }
       }]
+    }
+  }
+  depends_on = [kubernetes_namespace.phpipam]
+}
+
+# Credentials of the phpipam-import CronJob (ADR-0046): ESO copies them from
+# Vault, so the stack holds only the key names. Each secretKey is the env var
+# name; the CronJob loads them with env_from.
+resource "kubernetes_manifest" "external_secret_import" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "phpipam-import-secrets"
+      namespace = "phpipam"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "phpipam-import-secrets"
+        template = {
+          engineVersion = "v2"
+          data = {
+            TECH_USER         = "{{ .technitium_username }}"
+            TECH_PASS         = "{{ .technitium_password }}"
+            TECH_API_TOKEN    = "{{ .technitium_api_token }}"
+            HEADSCALE_API_KEY = "{{ .phpipam_headscale_api_key }}"
+            PVE_TOKEN_ID      = "{{ .proxmox_pm_api_token_id }}"
+            PVE_TOKEN_SECRET  = "{{ .proxmox_pm_api_token_secret }}"
+            # Home Assistant long-lived tokens (Sofia and London), the same
+            # ones `homelab ha token` reads.
+            HA_SOFIA_TOKEN  = "{{ .skill_secrets | fromJson | dig \"home_assistant_sofia_token\" \"\" }}"
+            HA_LONDON_TOKEN = "{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "technitium_username", remoteRef = { key = "platform", property = "technitium_username" } },
+        { secretKey = "technitium_password", remoteRef = { key = "platform", property = "technitium_password" } },
+        # Permanent API token; it survives an admin password rotation.
+        { secretKey = "technitium_api_token", remoteRef = { key = "platform", property = "technitium_api_token" } },
+        # Read-only Headscale API key (GET /api/v1/node), minted 2026-10-13.
+        { secretKey = "phpipam_headscale_api_key", remoteRef = { key = "platform", property = "phpipam_headscale_api_key" } },
+        # terraform-prov@pve: VM.Audit and VM.GuestAgent.Audit.
+        { secretKey = "proxmox_pm_api_token_id", remoteRef = { key = "viktor", property = "proxmox_pm_api_token_id" } },
+        { secretKey = "proxmox_pm_api_token_secret", remoteRef = { key = "viktor", property = "proxmox_pm_api_token_secret" } },
+        { secretKey = "skill_secrets", remoteRef = { key = "openclaw", property = "skill_secrets" } },
+      ]
     }
   }
   depends_on = [kubernetes_namespace.phpipam]
@@ -450,6 +467,14 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
                 exec python3 /app/phpipam_import.py
               EOT
               ]
+              # TECH_USER, TECH_PASS, TECH_API_TOKEN, HA_SOFIA_TOKEN,
+              # HA_LONDON_TOKEN, PVE_TOKEN_ID, PVE_TOKEN_SECRET and
+              # HEADSCALE_API_KEY, from the phpipam-import-secrets ExternalSecret.
+              env_from {
+                secret_ref {
+                  name = "phpipam-import-secrets"
+                }
+              }
               env {
                 name  = "SOURCE_DIR"
                 value = "/tmp/sources"
@@ -457,18 +482,6 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
               env {
                 name  = "TECH_URL"
                 value = "http://technitium-web.technitium.svc.cluster.local:5380"
-              }
-              env {
-                name  = "TECH_USER"
-                value = local.technitium_username
-              }
-              env {
-                name  = "TECH_PASS"
-                value = local.technitium_password
-              }
-              env {
-                name  = "TECH_API_TOKEN"
-                value = local.technitium_api_token
               }
               env {
                 name  = "DEVICES_FILE"
@@ -481,16 +494,8 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
                 value = "https://ha-sofia.viktorbarzin.me"
               }
               env {
-                name  = "HA_SOFIA_TOKEN"
-                value = local.ha_tokens["home_assistant_sofia_token"]
-              }
-              env {
                 name  = "HA_LONDON_URL"
                 value = "https://ha-london.viktorbarzin.me"
-              }
-              env {
-                name  = "HA_LONDON_TOKEN"
-                value = local.ha_tokens["home_assistant_token"]
               }
               # The Proxmox host, the same target pve_exporter scrapes.
               env {
@@ -498,20 +503,8 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
                 value = "https://192.168.1.127:8006"
               }
               env {
-                name  = "PVE_TOKEN_ID"
-                value = local.pve_token_id
-              }
-              env {
-                name  = "PVE_TOKEN_SECRET"
-                value = local.pve_token_secret
-              }
-              env {
                 name  = "HEADSCALE_URL"
                 value = "http://headscale.headscale.svc.cluster.local:8080"
-              }
-              env {
-                name  = "HEADSCALE_API_KEY"
-                value = local.headscale_api_key
               }
               env {
                 name  = "DB_HOST"

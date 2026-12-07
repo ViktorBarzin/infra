@@ -2,9 +2,10 @@
 # (main.tf: FORGEJO__service__ENABLE_CAPTCHA + CAPTCHA_TYPE=cfturnstile).
 # Managed here so the sitekey/secret are IaC rather than a dashboard artifact.
 # The CF Global API Key (cloudflare_provider.tf) has account-wide access, so it
-# can manage Turnstile. The widget secret is sensitive and lands in TF state
-# (Tier-1 PG, encrypted at rest) — same trust level as the API key already in
-# state. Forgejo is non-proxied, but Turnstile is a client-side JS widget served
+# can manage Turnstile. Cloudflare returns the widget secret, so it lands in
+# the encrypted Tier-1 state. ADR-0046 lists it as a Residual secret, and the
+# forgejo-turnstile Secret below holds the same value. Forgejo is
+# non-proxied, but Turnstile is a client-side JS widget served
 # from challenges.cloudflare.com, so proxy status is irrelevant.
 data "cloudflare_accounts" "main" {}
 

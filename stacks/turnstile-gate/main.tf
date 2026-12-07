@@ -61,9 +61,28 @@ resource "cloudflare_turnstile_widget" "forgejo_gate" {
   mode       = "managed"
 }
 
-resource "random_password" "cookie_key" {
-  length  = 48
-  special = false
+# The pass-cookie signing key (ADR-0046): generated into Vault, never into
+# state. ESO copies it into the Secret turnstile-gate-cookie. Bump wo_version
+# to rotate it; every pass cookie then becomes invalid and visitors solve the
+# challenge again.
+module "cookie_key" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/turnstile-gate/cookie"
+  keys       = { "cookie-key" = { length = 48 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.gate.metadata[0].name
+    name      = "${local.name}-cookie"
+  }
+}
+
+# Moved to module.cookie_key on 2026-12-07 without a new value: the old
+# random_password seeded Vault first, so pass cookies stay valid.
+removed {
+  from = random_password.cookie_key
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "kubernetes_namespace" "gate" {
@@ -87,8 +106,9 @@ resource "kubernetes_secret" "gate" {
     namespace = kubernetes_namespace.gate.metadata[0].name
   }
   data = {
+    # Residual secret (ADR-0046): Cloudflare returns the widget secret, so
+    # it stays in this stack's encrypted state.
     "turnstile-secret" = cloudflare_turnstile_widget.forgejo_gate.secret
-    "cookie-key"       = random_password.cookie_key.result
   }
 }
 
@@ -152,7 +172,7 @@ resource "kubernetes_deployment" "gate" {
             name = "COOKIE_KEY"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.gate.metadata[0].name
+                name = module.cookie_key.secret_name
                 key  = "cookie-key"
               }
             }

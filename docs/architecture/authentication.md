@@ -416,7 +416,8 @@ Because OIDC SSO is blocked, the web dashboard at `k8s.viktorbarzin.me` uses a
    auto-authenticates. Namespace-owners → `dashboard-<user>` SA (admin on their
    namespace + read-only on the namespace list & nodes only (dashboard-nav-readonly,
    NOT cross-tenant resource reads); `stacks/rbac/modules/rbac/dashboard-sa.tf`),
-   auto-derived from `k8s_users`. Admins → the cluster-admin `kubernetes-dashboard`
+   auto-derived from `k8s_users` through the ConfigMap `k8s-portal/k8s-user-roles`
+   that `stacks/rbac` writes (email → user key, role, namespaces). Admins → the cluster-admin `kubernetes-dashboard`
    SA token (admin identities listed explicitly in `dashboard_injector.tf`, since
    their Authentik login email ≠ their `k8s_users` email).
    The injected token is the per-namespace security boundary; the map lives in a

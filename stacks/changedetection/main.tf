@@ -47,18 +47,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.changedetection]
 }
 
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "changedetection-secrets"
-    namespace = kubernetes_namespace.changedetection.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
-locals {
-  homepage_credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["homepage_credentials"])
-}
-
 # Datastore on NFS. Migrated off proxmox-lvm 2026-06-05 for LUN-cap relief —
 # changedetection uses a file-based JSON datastore (no embedded DB), NFS-safe.
 # See docs/plans/2026-06-05-block-storage-harden-nfs-design.md
@@ -226,7 +214,7 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "changedetectionio"
     "gethomepage.dev/widget.url"   = "http://changedetection.changedetection.svc.cluster.local"
-    "gethomepage.dev/widget.key"   = local.homepage_credentials["changedetection"]["api_key"]
+    "gethomepage.dev/widget.key"   = "{{HOMEPAGE_VAR_CHANGEDETECTION_KEY}}"
   }
 }
 

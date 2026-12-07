@@ -4,44 +4,6 @@ variable "tls_secret_name" {
 }
 variable "public_ip" { type = string }
 
-resource "kubernetes_manifest" "external_secret" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "coturn-secrets"
-      namespace = "coturn"
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef = {
-        name = "vault-kv"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "coturn-secrets"
-      }
-      dataFrom = [{
-        extract = {
-          key = "coturn"
-        }
-      }]
-    }
-  }
-  depends_on = [kubernetes_namespace.coturn]
-}
-
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "coturn-secrets"
-    namespace = kubernetes_namespace.coturn.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
 locals {
   turn_realm = "viktorbarzin.me"
   turn_port  = 3478
@@ -71,50 +33,78 @@ resource "kubernetes_namespace" "coturn" {
   }
 }
 
-resource "kubernetes_config_map" "coturn_config" {
-  metadata {
-    name      = "coturn-config"
-    namespace = kubernetes_namespace.coturn.metadata[0].name
+# coturn's configuration. ESO renders it into the Secret coturn-config with
+# the shared TURN secret (Vault secret/coturn turn_secret), so the secret
+# passes through no Terraform value.
+locals {
+  turnserver_conf = <<-EOF
+    # TURN server configuration
+    listening-port=${local.turn_port}
+    fingerprint
+    lt-cred-mech
+    use-auth-secret
+    static-auth-secret={{ .turn_secret }}
+    realm=${local.turn_realm}
+    server-name=turn.${local.turn_realm}
+
+    # Network — use 0.0.0.0, coturn auto-detects pod IP
+    listening-ip=0.0.0.0
+    external-ip=${var.public_ip}
+
+    # Media relay port range (narrow — 100 ports)
+    min-port=${local.min_port}
+    max-port=${local.max_port}
+
+    # Logging
+    verbose
+    no-stdout-log
+    syslog
+
+    # Security
+    no-multicast-peers
+    no-cli
+    no-tlsv1
+    no-tlsv1_1
+
+    # Performance
+    # 100 -> 200: a single neko session transiently opens up to ~9 relay
+    # allocations during ICE (backend RTP+RTCP + frontend + retries), settling
+    # to ~2-4; 200 gives comfortable headroom for the proxy browsers (infra#81).
+    total-quota=200
+    stale-nonce=600
+    max-bps=0
+  EOF
+}
+
+resource "kubernetes_manifest" "config" {
+  field_manager {
+    force_conflicts = true
   }
-
-  data = {
-    "turnserver.conf" = <<-EOF
-      # TURN server configuration
-      listening-port=${local.turn_port}
-      fingerprint
-      lt-cred-mech
-      use-auth-secret
-      static-auth-secret=${data.kubernetes_secret.eso_secrets.data["turn_secret"]}
-      realm=${local.turn_realm}
-      server-name=turn.${local.turn_realm}
-
-      # Network — use 0.0.0.0, coturn auto-detects pod IP
-      listening-ip=0.0.0.0
-      external-ip=${var.public_ip}
-
-      # Media relay port range (narrow — 100 ports)
-      min-port=${local.min_port}
-      max-port=${local.max_port}
-
-      # Logging
-      verbose
-      no-stdout-log
-      syslog
-
-      # Security
-      no-multicast-peers
-      no-cli
-      no-tlsv1
-      no-tlsv1_1
-
-      # Performance
-      # 100 -> 200: a single neko session transiently opens up to ~9 relay
-      # allocations during ICE (backend RTP+RTCP + frontend + retries), settling
-      # to ~2-4; 200 gives comfortable headroom for the proxy browsers (infra#81).
-      total-quota=200
-      stale-nonce=600
-      max-bps=0
-    EOF
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "coturn-config"
+      namespace = kubernetes_namespace.coturn.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "coturn-config"
+        template = {
+          engineVersion = "v2"
+          data          = { "turnserver.conf" = local.turnserver_conf }
+        }
+      }
+      data = [{
+        secretKey = "turn_secret"
+        remoteRef = { key = "coturn", property = "turn_secret" }
+      }]
+    }
   }
 }
 
@@ -193,8 +183,8 @@ resource "kubernetes_deployment" "coturn" {
 
         volume {
           name = "config"
-          config_map {
-            name = kubernetes_config_map.coturn_config.metadata[0].name
+          secret {
+            secret_name = kubernetes_manifest.config.manifest.spec.target.name
           }
         }
       }

@@ -264,7 +264,7 @@ resource "kubernetes_deployment" "nextcloud_todos" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }
@@ -274,7 +274,7 @@ resource "kubernetes_deployment" "nextcloud_todos" {
             name = "SENTRY_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "sentry_dsn"
                 optional = true
               }
@@ -388,15 +388,17 @@ module "ingress" {
 # URL (Nextcloud calls it from inside the cluster). Idempotent: GETs the
 # existing webhooks first and skips registration of any event already
 # targeting the svc URL (the OCS API has no upsert — a blind re-POST creates
-# duplicates). Re-runs whenever the bearer token or hook URL changes.
+# duplicates). Re-runs when the hook URL or webhook_version changes.
 #
 # Auth: admin app-password (Nextcloud admin) for the OCS call itself; the
 # registered webhook then carries `Authorization: Bearer <webhook token>`
 # (authMethod=header) so Nextcloud authenticates to THIS service on delivery.
-# Both values come from Vault — read here as a plan-time data source (this is
-# the one place the stack needs a raw Vault value: a local-exec provisioner
-# can't consume an ESO-created K8s Secret).
-data "vault_kv_secret_v2" "nextcloud_todos" {
+# Both values come from Vault through an ephemeral read, which a provisioner
+# may use and no state or plan holds (ADR-0046). So the trigger cannot hash
+# the bearer token: after a token rotation, bump webhook_version to register
+# again (the script skips an event that already targets the svc URL, so delete
+# the old webhook in Nextcloud first).
+ephemeral "vault_kv_secret_v2" "nextcloud_todos" {
   mount = "secret"
   name  = "nextcloud-todos"
 }
@@ -405,14 +407,14 @@ resource "null_resource" "register_webhooks" {
   depends_on = [module.ingress]
 
   triggers = {
-    hook_url     = "http://nextcloud-todos.nextcloud-todos.svc.cluster.local:8080/nextcloud/hook"
-    bearer_token = sha256(data.vault_kv_secret_v2.nextcloud_todos.data["webhook_bearer_token"])
+    hook_url        = "http://nextcloud-todos.nextcloud-todos.svc.cluster.local:8080/nextcloud/hook"
+    webhook_version = 1
   }
 
   provisioner "local-exec" {
     environment = {
-      NC_ADMIN_APP_PW      = data.vault_kv_secret_v2.nextcloud_todos.data["nextcloud_admin_app_password"]
-      WEBHOOK_BEARER_TOKEN = data.vault_kv_secret_v2.nextcloud_todos.data["webhook_bearer_token"]
+      NC_ADMIN_APP_PW      = ephemeral.vault_kv_secret_v2.nextcloud_todos.data["nextcloud_admin_app_password"]
+      WEBHOOK_BEARER_TOKEN = ephemeral.vault_kv_secret_v2.nextcloud_todos.data["webhook_bearer_token"]
     }
     command = <<-EOT
       set -eu
@@ -436,8 +438,10 @@ resource "null_resource" "register_webhooks" {
         # bash double-quotes then halve them to "\\").
         FULL_EVENT="OCP\\\\Calendar\\\\Events\\\\$${EV}"
         # Match on both the uri and the event short-name within the JSON blob
-        # — grep with fixed strings to avoid regex pitfalls.
-        if echo "$${EXISTING}" | grep -F "$${HOOK_URL}" | grep -qF "$${EV}"; then
+        # — grep with fixed strings to avoid regex pitfalls. Nextcloud's JSON
+        # writes each / in the uri as \/, so match that form too.
+        HOOK_URL_JSON=$(printf %s "$${HOOK_URL}" | sed 's#/#\\/#g')
+        if echo "$${EXISTING}" | grep -F -e "$${HOOK_URL}" -e "$${HOOK_URL_JSON}" | grep -qF "$${EV}"; then
           echo "webhook for $${EV} already registered -> skipping"
           continue
         fi

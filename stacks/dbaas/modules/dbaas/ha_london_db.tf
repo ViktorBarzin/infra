@@ -4,23 +4,24 @@
 #
 # A static role, not an app_databases entry: the Pi keeps its db_url in its
 # own secrets.yaml and cannot follow the Tuesday Vault rotation. The password
-# is Vault secret/viktor pg_ha_london_password. Changing it there re-runs this
-# provisioner, which sets the new password; then update the Pi's secrets.yaml.
+# is Vault secret/viktor pg_ha_london_password. It is ephemeral (ADR-0046), so
+# no trigger sees a change there: after changing it, bump password_version and
+# apply, which sets the new password; then update the Pi's secrets.yaml.
 # The Pi reaches Postgres through postgresql-lb (10.0.20.200:5432) with the
 # Flint's infra-ha role (scripts/london-flint/london-roles.sh).
 
 variable "pg_ha_london_password" {
   type      = string
-  sensitive = true
+  ephemeral = true
 }
 
 resource "null_resource" "pg_ha_london" {
   depends_on = [null_resource.pg_cluster]
 
   triggers = {
-    db_name       = "ha_london"
-    username      = "ha_london"
-    password_hash = sha256(var.pg_ha_london_password)
+    db_name          = "ha_london"
+    username         = "ha_london"
+    password_version = 1
     # Bump to re-run the script after changing it.
     script = "2"
   }

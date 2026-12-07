@@ -4,11 +4,6 @@ variable "tls_secret_name" {
 }
 variable "mysql_host" { type = string }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "url"
-}
-
 ## Setup
 ## Need to manually add
 ## user: shlink
@@ -63,11 +58,8 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.shlink]
 }
 
-# DB credentials from Vault database engine (rotated every 24h)
-# NOTE: The kubernetes_secret "mysql_config" still uses plan-time db_password
-# from KV. This ExternalSecret provides runtime-refreshed credentials. Once
-# the deployment is migrated to use env_from with this secret, the plan-time
-# kubernetes_secret can be removed.
+# DB credentials from Vault database engine (rotated every 24h). The shlink
+# pod reads them with env_from.
 resource "kubernetes_manifest" "db_external_secret" {
   field_manager {
     force_conflicts = true
@@ -106,17 +98,60 @@ resource "kubernetes_manifest" "db_external_secret" {
   depends_on = [kubernetes_namespace.shlink]
 }
 
-resource "kubernetes_secret" "mysql_config" {
-  metadata {
-    name      = "mysql-config"
-    namespace = kubernetes_namespace.shlink.metadata[0].name
-    annotations = {
-      "reloader.stakater.com/match" = "true"
+# mysql-config: the KV copy of the shlink MySQL login. The pod reads
+# url-db-creds (the rotated one) instead; this Secret is kept for anything
+# outside this stack that still reads it. ESO fills it from secret/url, so the
+# stack holds no password (ADR-0046).
+resource "kubernetes_manifest" "mysql_config_external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "mysql-config"
+      namespace = "url"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "mysql-config"
+        template = {
+          engineVersion = "v2"
+          type          = "Opaque"
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+          data = {
+            DB_USER     = "shlink"
+            DB_PASSWORD = "{{ .db_password }}"
+          }
+        }
+      }
+      data = [{
+        secretKey = "db_password"
+        remoteRef = {
+          key      = "url"
+          property = "db_password"
+        }
+      }]
     }
   }
-  data = {
-    "DB_USER"     = "shlink"
-    "DB_PASSWORD" = data.vault_kv_secret_v2.secrets.data["db_password"]
+  depends_on = [kubernetes_namespace.shlink]
+}
+
+# Adopted by the ExternalSecret above on 2026-12-07 with the same data hash.
+removed {
+  from = kubernetes_secret.mysql_config
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -346,30 +381,58 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "shlink"
     "gethomepage.dev/widget.url"   = "http://shlink.shlink.svc.cluster.local:8080"
-    "gethomepage.dev/widget.key"   = data.vault_kv_secret_v2.secrets.data["api_key"]
+    # A placeholder that Homepage fills from its HOMEPAGE_VAR_* env (ExternalSecret
+    # homepage-widget-secrets in stacks/homepage), so no state holds the key.
+    "gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_SHLINK_KEY}}"
   }
 }
 
 
 # Shlink web client
 
-resource "kubernetes_config_map" "shlink-web" {
-  metadata {
-    name      = "shlink-web-servers"
-    namespace = kubernetes_namespace.shlink.metadata[0].name
-
-    annotations = {
-      "reloader.stakater.com/match" = "true"
+# servers.json for the web client: it carries the shlink API key, so it is a
+# Secret that ESO renders from secret/url, not a ConfigMap (ADR-0046).
+resource "kubernetes_manifest" "shlink_web_servers" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "shlink-web-servers"
+      namespace = "url"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "shlink-web-servers"
+        template = {
+          engineVersion = "v2"
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+          data = {
+            "servers.json" = "[{\"apiKey\":{{ .api_key | toJson }},\"name\":\"Main\",\"url\":\"https://url.viktorbarzin.me\"}]"
+          }
+        }
+      }
+      data = [{
+        secretKey = "api_key"
+        remoteRef = {
+          key      = "url"
+          property = "api_key"
+        }
+      }]
     }
   }
-
-  data = {
-    "servers.json" = jsonencode([{
-      name   = "Main"
-      url    = "https://url.viktorbarzin.me"
-      apiKey = data.vault_kv_secret_v2.secrets.data["api_key"]
-    }])
-  }
+  depends_on = [kubernetes_namespace.shlink]
 }
 
 resource "kubernetes_deployment" "shlink-web" {
@@ -447,8 +510,8 @@ resource "kubernetes_deployment" "shlink-web" {
         }
         volume {
           name = "config"
-          config_map {
-            name = "shlink-web-servers"
+          secret {
+            secret_name = "shlink-web-servers"
           }
         }
       }

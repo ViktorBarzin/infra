@@ -16,17 +16,23 @@ variable "ssh_public_key" {
 }
 
 
+# Secrets are ephemeral reads, so the state holds none of them (ADR-0046).
+# They reach only provider config, provisioners and connection blocks.
+#
 # ssh_private_key here is this stack's own key (since 2026-12-06), authorised
 # only as PVE root from 192.168.1.2. It is not Viktor's Mac key: see
 # docs/architecture/security.md, "Viktor's Mac key and the infra stack's key".
-data "vault_kv_secret_v2" "secrets" {
+ephemeral "vault_kv_secret_v2" "infra" {
   mount = "secret"
   name  = "infra"
 }
 
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
+# secret/viktor holds a null value, and the vault 5.13 ephemeral
+# vault_kv_secret_v2 cannot open such a path ("cannot construct attr.Type from
+# <nil>"). vault_generic_secret on the data path can; its data_json is the
+# secret's data. The proxmox provider (terragrunt.hcl) reads it too.
+ephemeral "vault_generic_secret" "viktor" {
+  path = "secret/data/viktor"
 }
 
 # ---------------------------------------------------------------------------
@@ -44,11 +50,20 @@ locals {
 
   cloud_init_image_url = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
 
+  infra  = ephemeral.vault_kv_secret_v2.infra.data
+  viktor = jsondecode(ephemeral.vault_generic_secret.viktor.data_json)
+
   # Source of truth for the wizard user's SSH key on every cloud-init
   # generated VM. Lives in Vault so we never apply with an empty value
   # (which silently locked the wizard account on the node5 v1 boot —
   # 2026-05-26). Falls back to var.ssh_public_key for backward compat.
-  k8s_ssh_public_key = try(data.vault_kv_secret_v2.viktor.data["ssh_public_key"], var.ssh_public_key)
+  k8s_ssh_public_key = try(local.viktor["ssh_public_key"], var.ssh_public_key)
+
+  # Bump to upload the three cloud-init snippets again after a change to a
+  # value they take from Vault: vm_wizard_password, ssh_public_key,
+  # registry_user, registry_password or dockerhub_registry_password. The
+  # state holds no hash of those values, so it cannot see the change itself.
+  cloud_init_secrets_version = 1
 }
 
 # ---------------------------------------------------------------------------
@@ -60,16 +75,17 @@ module "k8s-node-template" {
   proxmox_host = var.proxmox_host
   proxmox_user = "root" # SSH user on Proxmox host
 
-  ssh_private_key = data.vault_kv_secret_v2.secrets.data["ssh_private_key"]
+  ssh_private_key = local.infra["ssh_private_key"]
   ssh_public_key  = local.k8s_ssh_public_key
 
   cloud_image_url = local.cloud_init_image_url
   image_path      = local.k8s_cloud_init_image_path
   template_id     = 2000
   template_name   = local.k8s_vm_template
-  user_passwd     = data.vault_kv_secret_v2.secrets.data["vm_wizard_password"]
+  user_passwd     = local.infra["vm_wizard_password"]
 
   is_k8s_template = true # provision cloud init file with k8s deps
+  secrets_version = local.cloud_init_secrets_version
   snippet_name    = local.k8s_cloud_init_snippet_name
   # containerd setup script now bundled in the module
   # (k8s-node-containerd-setup.sh); the deprecated variable is
@@ -90,17 +106,18 @@ module "non-k8s-node-template" {
   proxmox_host = var.proxmox_host
   proxmox_user = "root" # SSH user on Proxmox host
 
-  ssh_private_key = data.vault_kv_secret_v2.secrets.data["ssh_private_key"]
+  ssh_private_key = local.infra["ssh_private_key"]
   ssh_public_key  = var.ssh_public_key
 
   cloud_image_url = local.cloud_init_image_url
   image_path      = local.non_k8s_cloud_init_image_path
   template_id     = 1000
   template_name   = local.non_k8s_vm_template
-  user_passwd     = data.vault_kv_secret_v2.secrets.data["vm_wizard_password"]
+  user_passwd     = local.infra["vm_wizard_password"]
 
   is_k8s_template = false # provision cloud init file without k8s deps
   snippet_name    = local.non_k8s_cloud_init_snippet_name
+  secrets_version = local.cloud_init_secrets_version
 }
 
 # ---------------------------------------------------------------------------
@@ -113,7 +130,7 @@ module "docker-registry-template" {
   proxmox_host = var.proxmox_host
   proxmox_user = "root" # SSH user on Proxmox host
 
-  ssh_private_key = data.vault_kv_secret_v2.secrets.data["ssh_private_key"]
+  ssh_private_key = local.infra["ssh_private_key"]
   ssh_public_key  = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDHLhYDfyx237eJgOGVoJRECpUS95+7rEBS9vacsIxtx devvm"
 
   cloud_image_url = local.cloud_init_image_url
@@ -121,10 +138,23 @@ module "docker-registry-template" {
   template_id     = 1001
   template_name   = "docker-registry-template"
 
-  user_passwd = data.vault_kv_secret_v2.secrets.data["vm_wizard_password"]
+  user_passwd = local.infra["vm_wizard_password"]
 
   is_k8s_template = false # provision cloud init file without k8s deps
   snippet_name    = "docker-registry.yaml"
+  secrets_version = local.cloud_init_secrets_version
+
+  # Filled into provision_cmds at upload time, where a command names them as
+  # @@name@@. The state saves provision_cmds with the names only.
+  secret_values = {
+    registry_user     = local.viktor["registry_user"]
+    registry_password = local.viktor["registry_password"]
+    dockerhub_config_b64 = base64encode(
+      templatefile("../../modules/docker-registry/config.yaml", {
+        password = local.infra["dockerhub_registry_password"]
+      })
+    )
+  }
 
   # Setup registry config and start container
   provision_cmds = [
@@ -138,10 +168,7 @@ module "docker-registry-template" {
     # Create directory structure
     "mkdir -p /opt/registry/data/dockerhub /opt/registry/data/ghcr /opt/registry/data/quay /opt/registry/data/k8s /opt/registry/data/kyverno /opt/registry/data/private /opt/registry/tls",
     # Generate htpasswd file for private registry authentication
-    format("htpasswd -Bbn %s %s > /opt/registry/htpasswd",
-      data.vault_kv_secret_v2.viktor.data["registry_user"],
-      data.vault_kv_secret_v2.viktor.data["registry_password"]
-    ),
+    "htpasswd -Bbn @@registry_user@@ @@registry_password@@ > /opt/registry/htpasswd",
     # Write Docker Compose file
     format("echo %s | base64 -d > /opt/registry/docker-compose.yml",
       base64encode(file("${path.root}/../../modules/docker-registry/docker-compose.yml"))
@@ -156,13 +183,7 @@ module "docker-registry-template" {
     # after every renew-tls commit. /opt/registry/tls stays because
     # docker-compose.yml still mounts it.
     # Write Docker Hub registry config (with auth)
-    format("echo %s | base64 -d > /opt/registry/config-dockerhub.yml",
-      base64encode(
-        templatefile("../../modules/docker-registry/config.yaml", {
-          password = data.vault_kv_secret_v2.secrets.data["dockerhub_registry_password"]
-        })
-      )
-    ),
+    "echo @@dockerhub_config_b64@@ | base64 -d > /opt/registry/config-dockerhub.yml",
     # Write GHCR registry config
     format("echo %s | base64 -d > /opt/registry/config-ghcr.yml",
       base64encode(

@@ -17,6 +17,9 @@ service:
         port: 3000
 
 controller:
+  # Restart Homepage when a widget credential changes: it reads env only at start.
+  annotations:
+    secret.reloader.stakater.com/reload: homepage-widget-secrets
   strategy: RollingUpdate
   rollingUpdate:
     maxSurge: 25%
@@ -108,6 +111,12 @@ env:
   # minutes; without this entry v2.5.0 answers it with 400 and logs an error
   # (rails revert 2c06ea782, pipeline #2275).
   HOMEPAGE_ALLOWED_HOSTS: home.viktorbarzin.me,homepage.homepage.svc.cluster.local:3000
+
+# HOMEPAGE_VAR_* widget credentials from the ExternalSecret homepage-widget-secrets
+# (main.tf). Widget Ingress annotations reference them as {{HOMEPAGE_VAR_<NAME>}}.
+envFrom:
+  - secretRef:
+      name: homepage-widget-secrets
 
 persistence:
   logs:

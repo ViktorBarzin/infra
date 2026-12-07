@@ -13,17 +13,12 @@
 # decisions as a plain list; the stream API it uses leaves out simulated
 # decisions, so the list stays empty while the OPNsense agent is simulated.
 
-variable "c2mirror_bouncer_key" {
-  type        = string
-  sensitive   = true
-  description = "API key for the C2 blocklist mirror. Seeded into LAPI via BOUNCER_KEY_c2mirror (values.yaml); Vault secret/platform crowdsec_c2mirror_bouncer_key."
-}
-
 locals {
-  c2_mirror_yaml = yamlencode({
+  # ESO template (secrets.tf): ESO fills in lapi_key from Vault.
+  c2_mirror_yaml_template = yamlencode({
     config_version = "v1.0"
     crowdsec_config = {
-      lapi_key                     = var.c2mirror_bouncer_key
+      lapi_key                     = "{{ .lapi_key }}"
       lapi_url                     = "http://crowdsec-service.crowdsec.svc.cluster.local:8080/"
       update_frequency             = "10s"
       include_scenarios_containing = ["viktor/abusech-c2-destination"]
@@ -51,24 +46,6 @@ locals {
   })
 }
 
-resource "kubernetes_secret" "c2_mirror_config" {
-  metadata {
-    name      = "crowdsec-c2-mirror-config"
-    namespace = kubernetes_namespace.crowdsec.metadata[0].name
-    labels = {
-      "app.kubernetes.io/name" = "crowdsec-c2-mirror"
-      tier                     = var.tier
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
-  }
-  data = {
-    "crowdsec-blocklist-mirror.yaml" = local.c2_mirror_yaml
-  }
-  type = "Opaque"
-}
-
 resource "kubernetes_deployment" "c2_mirror" {
   metadata {
     name      = "crowdsec-c2-mirror"
@@ -92,7 +69,7 @@ resource "kubernetes_deployment" "c2_mirror" {
           tier                     = var.tier
         }
         annotations = {
-          "secret.reloader.stakater.com/reload" = kubernetes_secret.c2_mirror_config.metadata[0].name
+          "secret.reloader.stakater.com/reload" = kubernetes_manifest.external_secret["crowdsec-c2-mirror-config"].manifest.metadata.name
         }
       }
       spec {
@@ -129,7 +106,7 @@ resource "kubernetes_deployment" "c2_mirror" {
         volume {
           name = "config"
           secret {
-            secret_name = kubernetes_secret.c2_mirror_config.metadata[0].name
+            secret_name = kubernetes_manifest.external_secret["crowdsec-c2-mirror-config"].manifest.metadata.name
           }
         }
         dns_config {
