@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, and stack state and secrets; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, and stack state and secrets; add other areas as their terms settle.
 
 ## Language
 
@@ -201,6 +201,32 @@ _Avoid_: seen, finished, completed
 **Download**:
 A film or episode copied onto the London tablet for offline viewing. It is not a save.
 _Avoid_: save, offline copy
+
+### Sharing the Stremio setup
+
+**Shared account**:
+The household's Stremio account, used on the London devices. Its ordered addon list is the source of the **Public setup**.
+_Avoid_: main account, Viktor's account
+
+**Private addon**:
+An addon that runs on one of our hosts or carries one of our keys, such as a debrid or MDBList key. It is never part of the **Public setup**.
+_Avoid_: internal addon, personal addon
+
+**Public setup**:
+The ordered list of addons from the **Shared account** that a **Friend** can apply, with every **Private addon** left out and AIOStreams replaced by a **Stream template**.
+_Avoid_: config, shared config, our setup, profile
+
+**Stream template**:
+Our AIOStreams sorting and filters with every key and private indexer taken out. A **Friend** fills it with their own debrid key, or uses torrents without one.
+_Avoid_: AIOStreams config, preset
+
+**Friend**:
+A person outside the household who applies the **Public setup** to their own Stremio account.
+_Avoid_: user, guest, viewer
+
+**Apply**:
+To write the **Public setup** into a **Friend**'s account: our addons first in our order, then the addons they already had.
+_Avoid_: import, sync, install
 
 ### Stack state and secrets
 
