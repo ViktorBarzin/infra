@@ -106,8 +106,7 @@ Each user receives:
 
 1. **vault stack**:
    ```bash
-   cd stacks/vault
-   terragrunt apply
+   homelab tf apply vault
    ```
    - Creates namespaces
    - Creates Vault policy `namespace-owner-alice`
@@ -116,8 +115,7 @@ Each user receives:
 
 2. **platform stack**:
    ```bash
-   cd stacks/platform
-   terragrunt apply
+   homelab tf apply platform
    ```
    - Creates RBAC RoleBinding (namespace admin)
    - Creates RBAC ClusterRoleBinding (cluster read-only)
@@ -127,8 +125,7 @@ Each user receives:
 
 3. **woodpecker stack**:
    ```bash
-   cd stacks/woodpecker
-   terragrunt apply
+   homelab tf apply woodpecker
    ```
    - Grants Woodpecker admin access for user's Forgejo repos
 
@@ -422,8 +419,7 @@ module "bob" {
 
 **Fix**:
 ```bash
-cd stacks/vault
-terragrunt apply
+homelab tf apply vault
 ```
 
 ### User Can't Access Secrets in Vault
@@ -449,7 +445,7 @@ vault write identity/entity/name/alice policies=namespace-owner-alice
 **Fix**:
 ```bash
 # Rename Forgejo user to match Vault key
-# OR update k8s_users key to match Forgejo username, then terragrunt apply
+# OR update k8s_users key to match Forgejo username, then homelab tf apply vault, platform and woodpecker
 ```
 
 ### ResourceQuota: "Forbidden: exceeded quota"
@@ -475,8 +471,7 @@ kubectl describe quota -n alice-prod
 vault kv get secret/platform | jq -r '.data.data.k8s_users.alice.domains'
 
 # Apply platform stack
-cd stacks/platform
-terragrunt apply
+homelab tf apply platform
 
 # Verify in Cloudflare dashboard
 ```
@@ -509,8 +504,7 @@ kubectl describe certificaterequest -n alice-prod
 kubectl get clusterrolebinding | grep alice
 
 # Apply platform stack
-cd stacks/platform
-terragrunt apply
+homelab tf apply platform
 ```
 
 ### Factory Pattern: New User Not Created
@@ -529,8 +523,7 @@ module "charlie" {
 EOF
 
 # Apply
-cd stacks/actualbudget/factory
-terragrunt apply
+homelab tf apply actualbudget
 ```
 
 ## DevVM Workstation (Claude Code multi-user)

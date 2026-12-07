@@ -289,8 +289,8 @@ kubectl exec -n monitoring deploy/prometheus-server -- \
 1. `kubectl describe pod -n <ns> <pod> | grep -A 5 Limits`
 2. Edit `infra/modules/kubernetes/<service>/main.tf` and raise
    `resources.limits.memory`.
-3. `cd /home/wizard/code/infra && scripts/tg apply` (Tier 1) or
-   `terraform apply -target=module.<service>` as appropriate.
+3. `homelab tf apply <stack>`, or
+   `homelab tf apply <stack> -target=module.<service>` as appropriate.
 
 ### ImagePullBackOff remediation
 

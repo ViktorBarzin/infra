@@ -4,7 +4,7 @@ Moved verbatim from the repo's agent instruction files (`AGENTS.md`, `.claude/CL
 
 ## Adopting Existing Resources — Use `import {}` Blocks, Not the CLI
 
-When bringing a live cluster/Vault/Cloudflare resource under Terraform management, use an HCL `import {}` block (Terraform 1.5+). Do **NOT** use `terraform import` on the CLI for anything landing in this repo — the CLI path leaves no audit trail and makes multi-operator adoption fragile.
+When bringing a live cluster/Vault/Cloudflare resource under Terraform management, use an HCL `import {}` block (Terraform 1.5+). Do **NOT** use `tofu import` on the CLI for anything landing in this repo — the CLI path leaves no audit trail and makes multi-operator adoption fragile.
 
 **Canonical workflow:**
 

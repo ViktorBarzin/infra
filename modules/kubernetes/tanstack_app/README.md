@@ -42,7 +42,7 @@ flowchart LR
 | `authentik.tf` | OAuth2 provider and application, `module.signup` (`modules/authentik/app_signup`), admins and optional agents groups, policy bindings, the membership-reader service account and its token |
 
 `tests/tanstack_app.tftest.hcl` checks the rendering offline with every
-provider mocked (`terraform init -backend=false && terraform test` in this
+provider mocked (`tofu init -backend=false && tofu test` in this
 directory): the default env order tasks relies on, the env for non-default
 ports and open sign-up, pull secrets, volumes, the service account, and the
 admin precondition, and the rollout shape (Recreate by default; two pods

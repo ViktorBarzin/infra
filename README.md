@@ -48,13 +48,13 @@ Add a JSON entry to `secret/platform` → `k8s_users` key in [Vault](https://vau
 ```bash
 vault login -method=oidc
 
-cd stacks/vault && terragrunt apply --non-interactive
+homelab tf apply vault
 # Creates: namespace, Vault policy, identity entity, K8s deployer role
 
-cd ../platform && terragrunt apply --non-interactive
+homelab tf apply platform
 # Creates: RBAC bindings, ResourceQuota, TLS secret, DNS records
 
-cd ../woodpecker && terragrunt apply --non-interactive
+homelab tf apply woodpecker
 # Adds user to Woodpecker admin list
 ```
 
@@ -130,7 +130,7 @@ git commit -m "add myapp stack"
 git push -u origin feat/myapp
 ```
 
-After review and merge, an admin runs `cd stacks/myapp && terragrunt apply`.
+After review and merge, an admin runs `homelab tf apply myapp`.
 
 ### 5. Set Up CI/CD (Optional)
 

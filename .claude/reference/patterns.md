@@ -50,7 +50,7 @@ Key files: `modules/kubernetes/anubis_instance/`, `stacks/poison-fountain/`, `st
 - Root `terragrunt.hcl`: DRY providers, backend, variable loading, `generate "tiers"` block
 - Each stack: `stacks/<service>/main.tf`, state at `state/stacks/<service>/terraform.tfstate`
 - Platform modules: `stacks/platform/modules/<service>/`, shared: `modules/kubernetes/`
-- Syntax: `--non-interactive`, `terragrunt run --all -- <command>` (not `run-all`)
+- Run it through `scripts/tg` or `homelab tf`, never bare `terragrunt`. Syntax: `--non-interactive`, `run --all -- <command>` (not `run-all`)
 - Tiers auto-generated into `tiers.tf` — never add `locals { tiers = {} }` manually
 
 ## Factory Pattern (Multi-User Services)

@@ -2,7 +2,7 @@
 
 ## Overview
 
-Secrets management is centralized in HashiCorp Vault as the single source of truth for all API keys, tokens, passwords, SSH keys, and database credentials. External Secrets Operator (ESO) syncs secrets from Vault KV to Kubernetes Secrets. Vault's database engine handles automatic credential rotation for MySQL and PostgreSQL. CI/CD systems authenticate via Kubernetes service account tokens. Sealed Secrets provide user-managed encrypted secrets without Vault access. SOPS encrypts Terraform state files at rest.
+Secrets management is centralized in HashiCorp Vault as the single source of truth for all API keys, tokens, passwords, SSH keys, and database credentials. External Secrets Operator (ESO) syncs secrets from Vault KV to Kubernetes Secrets. Vault's database engine handles automatic credential rotation for MySQL and PostgreSQL. CI/CD systems authenticate via Kubernetes service account tokens. Sealed Secrets provide user-managed encrypted secrets without Vault access. OpenTofu encrypts every stack state at rest: Tier-1 with the Vault transit key `tofu-state`, Tier-0 with a passphrase (ADR-0046).
 
 ## Architecture Diagram
 
@@ -377,9 +377,9 @@ provider "vault" {
 ### Terraform plan fails with "secret not found"
 
 First-apply issue:
-1. Apply ExternalSecret first: `terraform apply -target=kubernetes_manifest.external_secret`
+1. Apply ExternalSecret first: `homelab tf apply <stack> -target=kubernetes_manifest.external_secret`
 2. Wait for ESO to create K8s Secret: `kubectl wait --for=condition=Ready externalsecret/my-secret`
-3. Apply rest of stack: `terraform apply`
+3. Apply rest of stack: `homelab tf apply <stack>`
 
 ### CI/CD cannot access Vault
 
