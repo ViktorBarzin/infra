@@ -23,6 +23,12 @@ resource "kubernetes_manifest" "external_secret" {
       }
       target = {
         name = "grampsweb-secrets"
+        template = {
+          engineVersion = "v2"
+          data = {
+            GRAMPSWEB_EMAIL_HOST_PASSWORD = "{{ .mailserver_accounts | fromJson | dig \"info@viktorbarzin.me\" \"\" }}"
+          }
+        }
       }
       dataFrom = [{
         extract = {
@@ -34,17 +40,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.grampsweb]
 }
 
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "grampsweb-secrets"
-    namespace = kubernetes_namespace.grampsweb.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
-locals {
-  mailserver_accounts = jsondecode(data.kubernetes_secret.eso_secrets.data["mailserver_accounts"])
-}
 variable "redis_host" { type = string }
 variable "mail_host" { type = string }
 
@@ -91,9 +86,24 @@ resource "kubernetes_persistent_volume_claim" "data_encrypted" {
   }
 }
 
-resource "random_password" "secret_key" {
-  length  = 64
-  special = false
+# Flask's secret key, generated into Vault secret/generated/grampsweb/secret-key
+# (ADR-0046). Rotating it (bump wo_version) signs every user out.
+module "secret_key" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/grampsweb/secret-key"
+  keys       = { GRAMPSWEB_SECRET_KEY = { length = 64 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.grampsweb.metadata[0].name
+    name      = "grampsweb-secret-key"
+  }
+}
+
+removed {
+  from = random_password.secret_key
+  lifecycle {
+    destroy = false
+  }
 }
 
 # The shared Redis ACL user grampsweb: only this namespace's own key of Vault
@@ -141,22 +151,22 @@ resource "kubernetes_manifest" "redis_external_secret" {
 }
 
 locals {
-  redis_env = [
-    "GRAMPSWEB_CELERY_CONFIG__broker_url",
-    "GRAMPSWEB_CELERY_CONFIG__result_backend",
-    "GRAMPSWEB_RATELIMIT_STORAGE_URI",
-  ]
+  # Environment variable => the Secret that holds it under the same key.
+  secret_env = {
+    GRAMPSWEB_CELERY_CONFIG__broker_url     = "grampsweb-redis"
+    GRAMPSWEB_CELERY_CONFIG__result_backend = "grampsweb-redis"
+    GRAMPSWEB_RATELIMIT_STORAGE_URI         = "grampsweb-redis"
+    GRAMPSWEB_SECRET_KEY                    = module.secret_key.secret_name
+    # info@'s mail password, picked out of Vault secret/grampsweb by ESO.
+    GRAMPSWEB_EMAIL_HOST_PASSWORD = kubernetes_manifest.external_secret.manifest.spec.target.name
+  }
   common_env = [
     {
       name  = "GRAMPSWEB_TREE"
       value = "Gramps Web"
     },
-    {
-      name  = "GRAMPSWEB_SECRET_KEY"
-      value = random_password.secret_key.result
-    },
-    # The Celery and rate-limit Redis URLs come from the grampsweb-redis
-    # Secret (redis_external_secret, redis_env below).
+    # The secret key, the mail password and the Celery and rate-limit Redis
+    # URLs come from Secrets (secret_env below).
     {
       name  = "GRAMPSWEB_BASE_URL"
       value = "https://family.viktorbarzin.me"
@@ -183,10 +193,6 @@ locals {
     {
       name  = "GRAMPSWEB_EMAIL_HOST_USER"
       value = "info@viktorbarzin.me"
-    },
-    {
-      name  = "GRAMPSWEB_EMAIL_HOST_PASSWORD"
-      value = local.mailserver_accounts["info@viktorbarzin.me"]
     },
     {
       name  = "GRAMPSWEB_EMAIL_USE_SSL"
@@ -257,13 +263,13 @@ resource "kubernetes_deployment" "grampsweb" {
             }
           }
           dynamic "env" {
-            for_each = local.redis_env
+            for_each = local.secret_env
             content {
-              name = env.value
+              name = env.key
               value_from {
                 secret_key_ref {
-                  name = "grampsweb-redis"
-                  key  = env.value
+                  name = env.value
+                  key  = env.key
                 }
               }
             }
@@ -334,13 +340,13 @@ resource "kubernetes_deployment" "grampsweb" {
             }
           }
           dynamic "env" {
-            for_each = local.redis_env
+            for_each = local.secret_env
             content {
-              name = env.value
+              name = env.key
               value_from {
                 secret_key_ref {
-                  name = "grampsweb-redis"
-                  key  = env.value
+                  name = env.value
+                  key  = env.key
                 }
               }
             }

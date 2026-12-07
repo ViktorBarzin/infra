@@ -903,6 +903,15 @@ resource "vault_policy" "ci" {
     path "secret/metadata/generated/*" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/plotting-book copies its telemetry write key and DSN here with
+    # data_json_wo (ADR-0046). plotting-book is a tenant namespace, so its
+    # ExternalSecret reads only secret/plotting-book and secret/plotting-book/*.
+    path "secret/data/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/authentik writes the passwords of Wrongmove's persona accounts
     # here (wrongmove-personas.tf). Same shape as redis/users above.
     path "secret/data/wrongmove-personas" {
@@ -1117,7 +1126,7 @@ resource "vault_policy" "ci_vault_admin" {
     path "transit/keys/sops-state-*" {
       capabilities = ["create", "read", "update", "delete"]
     }
-    # data.vault_kv_secret_v2.vault: OIDC client and DB root passwords this
+    # ephemeral.vault_kv_secret_v2.vault: OIDC client and DB root passwords this
     # stack configures Vault with.
     path "secret/data/vault" {
       capabilities = ["read"]
@@ -1594,13 +1603,23 @@ resource "vault_policy" "terraform_state" {
     }
     # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
     # writes ephemeral random values here with data_json_wo, so no state
-    # holds them. One module call owns one path below this prefix. This is
-    # the only KV write the policy grants; delete, so removing a call can
-    # destroy its secret instead of failing on 403.
+    # holds them. One module call owns one path below this prefix. This and
+    # plotting-book/telemetry below are the only KV writes the policy grants;
+    # delete, so removing a call can destroy its secret instead of failing on
+    # 403.
     path "secret/data/generated/*" {
       capabilities = ["create", "read", "update", "delete"]
     }
     path "secret/metadata/generated/*" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
+    # stacks/plotting-book copies its telemetry write key and DSN here with
+    # data_json_wo. plotting-book is a tenant namespace, so its ExternalSecret
+    # reads only secret/plotting-book and secret/plotting-book/*.
+    path "secret/data/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/plotting-book/telemetry" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
   EOT
@@ -2240,21 +2259,23 @@ resource "vault_kubernetes_secret_backend_role" "local_admin" {
 # All resources below are auto-generated from the k8s_users map in Vault KV.
 # Adding a new user requires only a JSON entry in secret/platform → k8s_users.
 
-# No depends_on on helm_release.vault: with it, any pending change to the
-# release (an image bump in its values, say) defers this read to apply time,
-# every for_each over local.user_namespaces becomes unknown, and the plan
-# fails with "Invalid for_each argument" (pipeline #2284, busybox 1.37 ->
-# 1.38). The provider
-# already needs a running Vault to plan this stack, so the read can happen at
-# plan time. A from-scratch bootstrap applies helm_release.vault first and
-# seeds secret/platform by hand anyway.
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
+# Only the k8s_users field of secret/platform, so the state holds no other
+# key of the path (ADR-0046). It drives for_each, which an ephemeral read
+# cannot. No depends_on on helm_release.vault: with it, any pending change to
+# the release (an image bump in its values, say) defers this read to apply
+# time, every for_each over local.user_namespaces becomes unknown, and the
+# plan fails with "Invalid for_each argument" (pipeline #2284, busybox 1.37 ->
+# 1.38). The provider already needs a running Vault to plan this stack, so the
+# read can happen at plan time. A from-scratch bootstrap applies
+# helm_release.vault first and seeds secret/platform by hand anyway.
+module "k8s_users" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "k8s_users"
 }
 
 locals {
-  k8s_users = jsondecode(data.vault_kv_secret_v2.platform.data["k8s_users"])
+  k8s_users = jsondecode(module.k8s_users.value)
 
   # Workstation roster is the source of truth for Claude credential isolation.
   # Each user's renewal agent receives a periodic Vault token carrying exactly

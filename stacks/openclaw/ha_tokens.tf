@@ -5,17 +5,50 @@
 # slack_webhook + uptime_kuma_password). openclaw's own deployment keeps reading
 # openclaw-secrets — this is purely an additive, least-privilege carve-out for
 # the CLI. See infra/cli/cmd_ha.go + docs/adr/0012.
-resource "kubernetes_secret" "ha_tokens" {
-  metadata {
-    name      = "ha-tokens"
-    namespace = kubernetes_namespace.openclaw.metadata[0].name
+resource "kubernetes_manifest" "ha_tokens_secret" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    # keys match the homelab `ha token --instance <sofia|london>` mapping
-    sofia  = local.skill_secrets["home_assistant_sofia_token"]
-    london = local.skill_secrets["home_assistant_token"]
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "ha-tokens"
+      namespace = kubernetes_namespace.openclaw.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "ha-tokens"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          # keys match the homelab `ha token --instance <sofia|london>` mapping
+          data = {
+            sofia  = "{{ .skill_secrets | fromJson | dig \"home_assistant_sofia_token\" \"\" }}"
+            london = "{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"
+          }
+        }
+      }
+      data = [{
+        secretKey = "skill_secrets"
+        remoteRef = { key = "openclaw", property = "skill_secrets" }
+      }]
+    }
   }
-  type = "Opaque"
+}
+
+# The tokens come from the skill_secrets JSON in Vault secret/openclaw. ESO
+# adopted the Secret that a kubernetes_secret used to write (ADR-0046).
+removed {
+  from = kubernetes_secret.ha_tokens
+  lifecycle {
+    destroy = false
+  }
 }
 
 # get on JUST the ha-tokens secret (resource_names pins it to this one object),
@@ -29,7 +62,7 @@ resource "kubernetes_role" "ha_tokens_reader" {
   rule {
     api_groups     = [""]
     resources      = ["secrets"]
-    resource_names = [kubernetes_secret.ha_tokens.metadata[0].name]
+    resource_names = [kubernetes_manifest.ha_tokens_secret.manifest.spec.target.name]
     verbs          = ["get"]
   }
 }

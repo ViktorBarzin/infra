@@ -18,8 +18,10 @@
 #     recovery copy, cannot read the recovery copy, and cannot delete the
 #     transit key;
 #   ci and terraform-state may write secret/generated/* (the
-#     generated_secret module), data and metadata; the other readers only
-#     read it, and terraform-state writes no other KV path;
+#     generated_secret module) and secret/plotting-book/telemetry (the
+#     plotting-book stack's copy for its tenant SecretStore), data and
+#     metadata; the other readers only read them, and terraform-state writes
+#     no other KV path;
 #   no reader is left out: the lists below match main.tf exactly, and no
 #     other policy names tofu-state.
 #
@@ -149,6 +151,19 @@ for p in $KV_READERS; do
 done
 nowrite "terraform-state still cannot write other KV paths" terraform-state secret/data/platform
 nowrite "terraform-state cannot write the generated prefix itself" terraform-state secret/data/generated
+
+# plotting-book is a tenant namespace: its ExternalSecret reads only
+# secret/plotting-book*, so the stack writes its telemetry copy there. The
+# two apply roles write that one path and not the tenant's own secrets.
+for p in $GEN_WRITERS; do
+  is "$p writes the plotting-book telemetry copy" "$p" secret/data/plotting-book/telemetry "create, delete, read, update"
+  is "$p writes the plotting-book telemetry metadata" "$p" secret/metadata/plotting-book/telemetry "create, delete, list, read, update"
+  nowrite "$p cannot write the plotting-book tenant secrets" "$p" secret/data/plotting-book
+  nowrite "$p cannot write other plotting-book paths" "$p" secret/data/plotting-book/other
+done
+for p in eso-reader openclaw-k8s; do
+  nowrite "$p cannot write the plotting-book telemetry copy" "$p" secret/data/plotting-book/telemetry
+done
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "PASS: recovery keys and the state login stay with admins, CI and the apply role"; else echo "FAIL: $FAILS check(s)"; exit 1; fi

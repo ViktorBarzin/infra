@@ -34,19 +34,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.owntracks]
 }
 
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "owntracks-secrets"
-    namespace = kubernetes_namespace.owntracks.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
-locals {
-  credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["credentials"])
-}
-
-
 resource "kubernetes_namespace" "owntracks" {
   metadata {
     name = "owntracks"
@@ -61,25 +48,49 @@ resource "kubernetes_namespace" "owntracks" {
   }
 }
 
-locals {
-  username = "owntracks"
-  htpasswd = join("\n", [for name, pass in local.credentials : "${name}:${bcrypt(pass, 10)}"])
+removed {
+  from = kubernetes_secret.basic_auth
+  lifecycle {
+    destroy = false
+  }
 }
 
-resource "kubernetes_secret" "basic_auth" {
-  metadata {
-    name      = "basic-auth-secret"
-    namespace = kubernetes_namespace.owntracks.metadata[0].name
+# The Traefik basic-auth file: one "user:bcrypt" line per entry of the JSON
+# map in Vault secret/owntracks#credentials. ESO renders it, so no password
+# or hash sits in the stack state. bcrypt salts each hash, so every render
+# differs; the long interval keeps the Secret from changing every hour.
+resource "kubernetes_manifest" "basic_auth_external_secret" {
+  field_manager {
+    force_conflicts = true
   }
-
-  data = {
-    auth = local.htpasswd
-  }
-
-  type = "Opaque"
-  lifecycle {
-    # DRIFT_WORKAROUND: htpasswd bcrypt hashes are non-deterministic per apply; would cause perpetual diff. Reviewed 2026-04-18.
-    ignore_changes = [data]
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "basic-auth-secret"
+      namespace = kubernetes_namespace.owntracks.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "24h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "basic-auth-secret"
+        template = {
+          engineVersion = "v2"
+          type          = "Opaque"
+          data = {
+            auth = "{{ $lines := list }}{{ range $user, $pass := .credentials | fromJson }}{{ $lines = append $lines (htpasswd $user $pass \"bcrypt\") }}{{ end }}{{ join \"\\n\" $lines }}"
+          }
+        }
+      }
+      data = [{
+        secretKey = "credentials"
+        remoteRef = { key = "owntracks", property = "credentials" }
+      }]
+    }
   }
 }
 
@@ -196,7 +207,6 @@ resource "kubernetes_deployment" "owntracks" {
   }
 }
 
-
 resource "kubernetes_service" "owntracks" {
   metadata {
     name      = "owntracks"
@@ -256,7 +266,7 @@ resource "kubernetes_manifest" "basic_auth_middleware" {
     }
     spec = {
       basicAuth = {
-        secret = kubernetes_secret.basic_auth.metadata[0].name
+        secret = kubernetes_manifest.basic_auth_external_secret.manifest.metadata.name
       }
     }
   }
