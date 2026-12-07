@@ -51,6 +51,11 @@ resource "kubernetes_deployment_v1" "wrongmove_embed" {
     selector {
       match_labels = local.wrongmove_embed_labels
     }
+    # A second copy during a rollout would hold its memory request twice
+    # and its 8Gi cache twice; the worker can wait a few minutes.
+    strategy {
+      type = "Recreate"
+    }
 
     template {
       metadata {
@@ -111,8 +116,11 @@ resource "kubernetes_deployment_v1" "wrongmove_embed" {
           # allows a container. CPU
           # covers the nightly images stage after the sweeps; Kyverno strips
           # CPU limits, and REQUEST_THREADS bounds the burst instead.
+          # Requests 1Gi, not 2Gi, until bead wm-epyw: Kyverno kept the
+          # tier-4-aux tier-quota (3Gi of requests) beside wrongmove-quota,
+          # and 2Gi here left no room for an app rollout's surge pod.
           resources {
-            requests = { cpu = "1", memory = "2Gi" }
+            requests = { cpu = "1", memory = "1Gi" }
             limits   = { memory = "4Gi" }
           }
 
