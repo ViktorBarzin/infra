@@ -426,8 +426,14 @@ resource "kubernetes_service_v1" "tv_ts" {
     name      = each.value.name
     namespace = local.tv_namespace
     labels    = local.ts_labels[each.key]
+    # Uptime Kuma checks /health on the two public Roles through this
+    # Service (stacks/uptime-kuma internal-monitor-sync); the [External] tv
+    # monitor checks the site, which the Python Edges still serve.
     annotations = contains(["gateway", "relay"], each.key) ? {
       "traefik.ingress.kubernetes.io/service.serverstransport" = "tv-tv-press@kubernetescrd"
+      "uptime.viktorbarzin.me/internal-monitor"                = "true"
+      "uptime.viktorbarzin.me/internal-monitor-name"           = each.value.name
+      "uptime.viktorbarzin.me/internal-monitor-path"           = "/health"
     } : {}
   }
   spec {
