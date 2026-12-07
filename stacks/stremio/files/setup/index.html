@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="origin">
-<title data-i18n="title">Set up Stremio the way we have it</title>
+<title data-i18n="title">Stremio setup guide</title>
 <style>
 :root{--bg:#fff;--fg:#18181b;--muted:#6b7280;--card:#f8f8fa;--border:#e4e4e7;--primary:#2563eb;--primary-fg:#fff;--secondary:#eef0f3;--warn:#b45309;--good:#15803d;--bad:#b91c1c;--radius:10px;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
@@ -67,7 +67,7 @@ li.kept{color:var(--muted)}
   <button type="button" data-lang="bg" aria-pressed="false" lang="bg">Български</button>
 </div>
 
-<h1 data-i18n="title">Set up Stremio the way we have it</h1>
+<h1 data-i18n="title">Stremio setup guide</h1>
 <p class="lead" data-i18n="lead">Three steps, about five minutes. You need a free Stremio account. Do this on a phone or a computer; your TV then gets the same addons by itself.</p>
 
 <h2><span class="num">1</span><span data-i18n="s1">Choose how videos play</span></h2>
@@ -86,10 +86,10 @@ li.kept{color:var(--muted)}
     </label>
   </div>
   <label class="check"><input type="checkbox" id="bg-audio"> <span data-i18n="bg-audio">Bulgarian audio first</span></label>
-  <p class="hint" data-i18n="bg-audio-hint">Versions dubbed in Bulgarian go to the top of the list, marked with 🇧🇬. Good for children's films. Paid finds many more dubs than Free. On each TV and phone, also set <b>Default audio track</b> to Bulgarian in Stremio's settings.</p>
+  <p class="hint" data-i18n="bg-audio-hint">Versions dubbed in Bulgarian go to the top of the list, marked with 🇧🇬. Paid finds many more dubs than Free. On each TV and phone, also set <b>Default audio track</b> to Bulgarian in Stremio's settings.</p>
 
   <div id="free-box">
-    <details><summary data-i18n="settings">Settings we give you</summary>
+    <details><summary data-i18n="settings">Settings included</summary>
     <table>
       <tr><td data-i18n="row-addon">Addon</td><td data-i18n="free-addon"><span class="tip" tabindex="0" data-tip="The most used free streams addon for Stremio. It searches torrent sites for each film or episode you open.">Torrentio</span></td></tr>
       <tr><td data-i18n="row-searches">Searches</td><td data-i18n="free-searches">The Pirate Bay, KickassTorrents, TorrentGalaxy, YTS, RARBG, 1337x and Knaben</td></tr>
@@ -100,9 +100,9 @@ li.kept{color:var(--muted)}
   </div>
 
   <div id="paid-box" hidden>
-    <a class="btn" id="open-aio" target="_blank" rel="noopener" data-i18n="open-aio">Open AIOStreams with our settings</a>
-    <p class="hint" data-i18n="paid-hint">It opens in a new tab and says a template is being imported: that is our settings, so say yes. Choose your service, paste its key, pick a password you will remember, and press <b>Install</b>. Then come back to this tab.</p>
-    <details><summary data-i18n="settings">Settings we give you</summary>
+    <a class="btn" id="open-aio" target="_blank" rel="noopener" data-i18n="open-aio">Open AIOStreams with these settings</a>
+    <p class="hint" data-i18n="paid-hint">It opens in a new tab and says a template is being imported: that is these settings, so confirm. Choose your service, paste its key, pick a password you will remember, and press <b>Install</b>. Then come back to this tab.</p>
+    <details><summary data-i18n="settings">Settings included</summary>
     <table>
       <tr><td data-i18n="row-addon">Addon</td><td data-i18n="paid-addon"><span class="tip" tabindex="0" data-tip="A free addon that asks several search addons at once, removes copies of the same file, and shows one sorted list. Your settings stay on its server, locked by the password you choose.">AIOStreams</span>, on aiostreams.elfhosted.com</td></tr>
       <tr><td data-i18n="row-searches">Searches</td><td data-i18n="paid-searches"><span class="tip" tabindex="0" data-tip="A search addon that also checks which results your service already holds, so those can play at once.">Comet</span>, <span class="tip" tabindex="0" data-tip="Searches a shared list of files that other people with a paid service have already found.">StremThru Torz</span> and <span class="tip" tabindex="0" data-tip="A search engine that collects results from many torrent sites.">Knaben</span></td></tr>
@@ -129,12 +129,12 @@ li.kept{color:var(--muted)}
     </div>
   </div>
   <p class="msg" id="signin-msg" hidden></p>
-  <details><summary data-i18n="why-pw">Why we never see your password</summary>
+  <details><summary data-i18n="why-pw">Why this page never sees your password</summary>
   <ul>
     <li data-i18n="why-1">You sign in on stremio.com, not on this page.</li>
     <li data-i18n="why-2">Stremio warns: <i>A website at "stremio.viktorbarzin.me" is trying to access your Stremio account.</i> That is this page. Press Accept.</li>
     <li data-i18n="why-3">Stremio then gives this page a key for this one visit. The page keeps it in memory only and signs it out when you finish or leave.</li>
-    <li data-i18n="why-4">Nothing goes to our server. The page talks to Stremio directly from your browser.</li>
+    <li data-i18n="why-4">Nothing goes through this site's server. The page talks to Stremio directly from your browser.</li>
   </ul></details>
 </div>
 
@@ -142,7 +142,7 @@ li.kept{color:var(--muted)}
 <div class="card">
   <p class="lead" id="apply-wait" data-i18n="apply-wait">Sign in first. You see the change before anything happens.</p>
   <div id="apply-box" hidden>
-    <div id="no-streams" class="alert" hidden data-i18n="no-streams">We could not find AIOStreams in your account. Finish step 1 first, then press <b>Check again</b>. Or choose <b>Free</b> in step 1.</div>
+    <div id="no-streams" class="alert" hidden data-i18n="no-streams">AIOStreams was not found in your account. Finish step 1 first, then press <b>Check again</b>. Or choose <b>Free</b> in step 1.</div>
     <div class="cols" id="lists" hidden>
       <div><b data-i18n="now">Your addons now</b><ol id="before" class="kept"></ol></div>
       <div><b data-i18n="after">After applying</b><ol id="after"></ol></div>
@@ -153,7 +153,7 @@ li.kept{color:var(--muted)}
       <button class="btn ghost" id="cancel" data-i18n="cancel">Cancel</button>
     </div>
     <p class="msg" id="apply-msg" hidden></p>
-    <p class="hint" data-i18n="apply-hint">Your other addons stay, after ours. Your library and watch history are not touched.</p>
+    <p class="hint" data-i18n="apply-hint">Your other addons stay, after these. Your library and watch history are not touched.</p>
   </div>
 </div>
 
@@ -168,7 +168,7 @@ li.kept{color:var(--muted)}
     <b data-i18n="wwl-why">Why you want it</b><span data-i18n="tmdb-why">Fuller and more current details than Stremio's default, above all for episode lists of new series.</span>
     <b data-i18n="wwl-skip">If you skip it</b><span data-i18n="tmdb-skip">Stremio uses Cinemeta's details. Some episode names, descriptions and pictures are missing.</span>
   </div>
-  <details><summary data-i18n="settings">Settings we give you</summary><table>
+  <details><summary data-i18n="settings">Settings included</summary><table>
     <tr><td data-i18n="row-lang">Language</td><td data-i18n="tmdb-lang">English (en-US)</td></tr>
     <tr><td data-i18n="row-ids">IDs</td><td data-i18n="tmdb-ids">IMDb IDs, so every other addon finds the same title</td></tr>
     <tr><td data-i18n="row-home">Home rows</td><td data-i18n="tmdb-home">None. Details only</td></tr>
@@ -184,7 +184,7 @@ li.kept{color:var(--muted)}
     <b data-i18n="wwl-why">Why you want it</b><span data-i18n="cin-why">It fills the home screen and makes search work.</span>
     <b data-i18n="wwl-skip">If you skip it</b><span data-i18n="cin-skip">The home screen has only the streaming-service rows, and search finds nothing.</span>
   </div>
-  <details><summary data-i18n="settings">Settings we give you</summary><p class="lead" data-i18n="cin-settings">None. The official addon, unchanged.</p></details>
+  <details><summary data-i18n="settings">Settings included</summary><p class="lead" data-i18n="cin-settings">None. The official addon, unchanged.</p></details>
 </div>
 
 <div class="card">
@@ -195,13 +195,9 @@ li.kept{color:var(--muted)}
     <b data-i18n="wwl-why">Why you want it</b><span data-i18n="bg-why">Many more Bulgarian subtitles than OpenSubtitles has, and they are usually better timed.</span>
     <b data-i18n="wwl-skip">If you skip it</b><span data-i18n="bg-skip">Bulgarian subtitles come only from OpenSubtitles, and many titles have none.</span>
   </div>
-  <details><summary data-i18n="settings">Settings we give you</summary><p class="lead" data-i18n="bg-settings">None to set.</p></details>
+  <details><summary data-i18n="settings">Settings included</summary><p class="lead" data-i18n="bg-settings">None to set.</p></details>
 </div>
 
-<h2 data-i18n="ni">Not included</h2>
-<div class="card">
-  <p class="lead" style="margin:0" data-i18n="ni-text">Some of our addons run on our home server or use our own accounts, so they work only for us. Everything above works on its own.</p>
-</div>
 
 <script type="module" src="./app.mjs"></script>
 </body>

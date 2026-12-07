@@ -1,11 +1,11 @@
 {
   "metadata": {
     "id": "viktorbarzin.friends",
-    "name": "Our Stremio streams",
-    "description": "The stream settings we use at home: several search sources, the best version first, 1080p before 4K, no cinema recordings. Add the key of your debrid service.",
+    "name": "Recommended Stremio streams",
+    "description": "Several search sources, the best version first, 1080p before 4K, no cinema recordings. Add the key of your debrid service.",
     "author": "viktorbarzin",
     "source": "external",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "category": "Debrid",
     "services": [
       "realdebrid",
