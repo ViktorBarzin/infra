@@ -186,6 +186,8 @@ resource "kubernetes_deployment" "wrongmove_worker" {
               { name = "OSRM_FOOT_URL", value = "http://osrm-foot.osm-routing.svc.cluster.local:5000" },
               { name = "OSRM_BICYCLE_URL", value = "http://osrm-bicycle.osm-routing.svc.cluster.local:5000" },
               { name = "OTP_URL", value = "http://otp.osm-routing.svc.cluster.local:8080" },
+              # Photo and text embeddings (wrongmove-embed.tf).
+              { name = "EMBED_URL", value = local.wrongmove_embed_url },
               # alerts.send runs here (wrongmove.tf, local.wrongmove_alert_env),
               # and the AI jobs (local.wrongmove_ai_env).
             ], local.wrongmove_alert_env, local.wrongmove_ai_env)

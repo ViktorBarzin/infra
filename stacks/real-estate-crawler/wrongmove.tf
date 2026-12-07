@@ -78,6 +78,9 @@ module "wrongmove" {
   name         = "wrongmove"
   display_name = "Wrongmove"
   tier         = local.tiers.aux
+  # The namespace carries its own ResourceQuota (wrongmove-embed.tf): the
+  # tier-4-aux one holds 3Gi of requests, too few beside wrongmove-embed.
+  namespace_labels = { "resource-governance/custom-quota" = "true" }
 
   image              = "ghcr.io/immovika/wrongmove"
   image_tag          = var.wrongmove_image_tag
