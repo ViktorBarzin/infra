@@ -336,28 +336,47 @@ resource "kubernetes_job" "models_dir_init" {
 
 # Pull secret for the PRIVATE ghcr.io/viktorbarzin/chatterbox-tts image (built
 # off-infra by tripit's build-chatterbox.yml GHA workflow — the Forgejo registry
-# copy is unpullable, corrupt layer blob). Mirrors stacks/tripit's ghcr secret.
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
-}
-
-resource "kubernetes_secret" "ghcr_credentials" {
-  metadata {
-    name      = "ghcr-credentials"
-    namespace = kubernetes_namespace.tts.metadata[0].name
+# copy is unpullable, corrupt layer blob). ESO renders it from Vault
+# secret/viktor github_pat, so the PAT stays out of state (ADR-0046).
+resource "kubernetes_manifest" "ghcr_credentials" {
+  field_manager {
+    force_conflicts = true
   }
-  type = "kubernetes.io/dockerconfigjson"
-  data = {
-    ".dockerconfigjson" = jsonencode({
-      auths = {
-        "ghcr.io" = {
-          username = "ViktorBarzin"
-          password = data.vault_kv_secret_v2.viktor.data["github_pat"]
-          auth     = base64encode("ViktorBarzin:${data.vault_kv_secret_v2.viktor.data["github_pat"]}")
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "ghcr-credentials"
+      namespace = kubernetes_namespace.tts.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "ghcr-credentials"
+        template = {
+          type = "kubernetes.io/dockerconfigjson"
+          data = {
+            ".dockerconfigjson" = "{\"auths\":{\"ghcr.io\":{\"auth\":\"{{ printf \"ViktorBarzin:%s\" .pat | b64enc }}\",\"password\":\"{{ .pat }}\",\"username\":\"ViktorBarzin\"}}}"
+          }
         }
       }
-    })
+      data = [{
+        secretKey = "pat"
+        remoteRef = { key = "viktor", property = "github_pat" }
+      }]
+    }
+  }
+}
+
+# ESO adopted the Secret that this stack used to write (ADR-0046).
+removed {
+  from = kubernetes_secret.ghcr_credentials
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -422,7 +441,7 @@ resource "kubernetes_deployment" "chatterbox" {
 
         image_pull_secrets { name = "registry-credentials" }
         image_pull_secrets {
-          name = kubernetes_secret.ghcr_credentials.metadata[0].name
+          name = kubernetes_manifest.ghcr_credentials.manifest.spec.target.name
         }
 
         # tripit's voice catalog sends bare stems ("Emily"); the server resolves

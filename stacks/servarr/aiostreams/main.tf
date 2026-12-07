@@ -1,6 +1,5 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "aiostreams_database_connection_string" { type = string }
 variable "nfs_server" { type = string }
 
 resource "kubernetes_namespace" "aiostreams" {
@@ -116,6 +115,33 @@ resource "kubernetes_manifest" "stremio_server_login" {
   depends_on = [kubernetes_namespace.aiostreams]
 }
 
+# AIOStreams' Postgres connection string, from Vault secret/servarr.
+resource "kubernetes_manifest" "db_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "aiostreams-db"
+      namespace = kubernetes_namespace.aiostreams.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = { name = "aiostreams-db" }
+      data = [
+        { secretKey = "DATABASE_URI", remoteRef = { key = "servarr", property = "aiostreams_database_connection_string" } },
+      ]
+    }
+  }
+  depends_on = [kubernetes_namespace.aiostreams]
+}
+
 resource "kubernetes_deployment" "aiostreams" {
   metadata {
     name      = "aiostreams"
@@ -219,8 +245,13 @@ resource "kubernetes_deployment" "aiostreams" {
             value = random_id.secret_key.hex
           }
           env {
-            name  = "DATABASE_URI"
-            value = var.aiostreams_database_connection_string
+            name = "DATABASE_URI"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.db_secret.manifest.spec.target.name
+                key  = "DATABASE_URI"
+              }
+            }
           }
           env {
             # Cache stream-response payloads for 1h. Default is -1 (disabled),
