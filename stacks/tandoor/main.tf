@@ -50,9 +50,24 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.tandoor]
 }
 
-resource "random_password" "secret_key" {
-  length  = 128
-  special = false
+# Django's SECRET_KEY, generated into Vault secret/generated/tandoor/secret-key
+# (ADR-0046). Rotating it (bump wo_version) signs every user out.
+module "secret_key" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/tandoor/secret-key"
+  keys       = { SECRET_KEY = { length = 128 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.tandoor.metadata[0].name
+    name      = "tandoor-secret-key"
+  }
+}
+
+removed {
+  from = random_password.secret_key
+  lifecycle {
+    destroy = false
+  }
 }
 
 # Media + staticfiles on NFS. Migrated off proxmox-lvm 2026-06-05 for LUN-cap
@@ -117,8 +132,13 @@ resource "kubernetes_deployment" "tandoor" {
             value = "2"
           }
           env {
-            name  = "SECRET_KEY"
-            value = base64encode(random_password.secret_key.result)
+            name = "SECRET_KEY"
+            value_from {
+              secret_key_ref {
+                name = module.secret_key.secret_name
+                key  = "SECRET_KEY"
+              }
+            }
           }
           env {
             name  = "DB_ENGINE"
