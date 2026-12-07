@@ -30,10 +30,12 @@ while [ $# -gt 0 ]; do
 done
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-SOPS_YAML=${EMERGENCY_KIT_SOPS_YAML:-$REPO/.sops.yaml}
+AGE_RECIPIENT_FILE=${EMERGENCY_KIT_AGE_RECIPIENT_FILE:-$REPO/state/age-recipient.txt}
 LOCAL_GITCRYPT_KEY=${EMERGENCY_KIT_LOCAL_GITCRYPT_KEY:-$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)/git-crypt/keys/default}
 PASSPHRASE_ITEM="homelab emergency kit passphrase"
-SOPS_OFFLINE_ITEM="sops age offline recovery key"
+# The Vaultwarden item keeps its old name: it was the SOPS offline key until
+# SOPS left the apply path (ADR-0046, 2026-12-07).
+OFFLINE_AGE_ITEM="sops age offline recovery key"
 TOFU_TIER0_ITEM="homelab tofu Tier-0 state passphrase"
 # The Mac's Wi-Fi address moves; its host key is the one known as 192.168.1.204.
 MAC_HOST=${EMERGENCY_KIT_MAC_HOST:-viktorbarzin@mbp-london.viktorbarzin.lan}
@@ -69,7 +71,7 @@ cleanup() {
 trap cleanup EXIT
 
 KIT=$WORK/homelab-emergency-kit
-mkdir -p "$KIT/git-crypt" "$KIT/sops" "$KIT/tofu" "$KIT/vault" "$KIT/credentials"
+mkdir -p "$KIT/git-crypt" "$KIT/age" "$KIT/tofu" "$KIT/vault" "$KIT/credentials"
 
 log "reading the git-crypt keys from Vault"
 vault kv get -field=git_crypt_key_b64 secret/recovery/infra-git-crypt >"$KIT/git-crypt/infra-git-crypt.key.b64"
@@ -83,11 +85,11 @@ else
   log "WARN: no local git-crypt key at $LOCAL_GITCRYPT_KEY to compare with"
 fi
 
-log "reading the SOPS offline identity from Vaultwarden"
-homelab vault get "$SOPS_OFFLINE_ITEM" --field password | tr -d '\n' >"$KIT/sops/age-offline-identity.txt"
-echo >>"$KIT/sops/age-offline-identity.txt"
-recipient=$(age-keygen -y "$KIT/sops/age-offline-identity.txt") || die "the SOPS offline item is not an age identity"
-grep -qF "$recipient" "$SOPS_YAML" || die "the SOPS offline identity's recipient is not in $SOPS_YAML"
+log "reading the offline age identity from Vaultwarden"
+homelab vault get "$OFFLINE_AGE_ITEM" --field password | tr -d '\n' >"$KIT/age/offline-identity.txt"
+echo >>"$KIT/age/offline-identity.txt"
+recipient=$(age-keygen -y "$KIT/age/offline-identity.txt") || die "the offline age item is not an age identity"
+grep -qxF "$recipient" "$AGE_RECIPIENT_FILE" || die "the offline age identity's recipient is not in $AGE_RECIPIENT_FILE"
 
 log "reading the OpenTofu Tier-0 state passphrase from Vaultwarden"
 homelab vault get "$TOFU_TIER0_ITEM" --field password | tr -d '\n' >"$KIT/tofu/tier0-passphrase.txt"
@@ -119,9 +121,10 @@ The full procedure is docs/runbooks/restore-full-cluster.md in the infra repo.
   infra-git-crypt.key.b64 is the same key in base64.
 - git-crypt/infra-git-crypt-old.key(.b64): the key before 2026-12-06. Use it
   only to read old history.
-- sops/age-offline-identity.txt: the offline SOPS age identity. It opens
-  the old SOPS files (state/stacks/<stack>/terraform.tfstate.enc), frozen
-  since the OpenTofu switch on 2026-12-07, and the age-encrypted dumps.
+- age/offline-identity.txt: the offline age identity (recipient in
+  state/age-recipient.txt). It opens the nightly terraform_state dumps
+  (per-db/terraform_state/dump_*.dump.age) and the SOPS Tier-0 state
+  files in git history (terraform.tfstate.enc, removed 2026-12-07).
 - tofu/tier0-passphrase.txt: the OpenTofu passphrase (pbkdf2 key provider)
   for the Tier-0 states (ADR-0046). scripts/tg reads it from the
   TOFU_TIER0_PASSPHRASE environment variable when Vault is down.
@@ -161,7 +164,7 @@ Homelab emergency kit
 =====================
 
 homelab-emergency-kit.age holds the keys to rebuild Viktor's homelab after a
-full cluster loss: the infra git-crypt key, the SOPS offline age key, the
+full cluster loss: the infra git-crypt key, the offline age key, the
 OpenTofu Tier-0 state passphrase, the Vault unseal key and the logins for
 Proxmox, OPNsense, iDRAC, the NAS and Cloudflare. This README holds no
 secrets.

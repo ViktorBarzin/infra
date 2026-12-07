@@ -16,13 +16,13 @@ bad() { echo "FAIL $1"; fails=$((fails + 1)); }
 STUBS=$WORK/bin
 mkdir -p "$STUBS" "$WORK/fake" "$WORK/mac-home/Documents" "$WORK/nas"
 
-# Fake keys. The SOPS identity is a real age key so its recipient can be
-# derived; the fake .sops.yaml lists that recipient.
+# Fake keys. The offline age identity is a real age key so its recipient can
+# be derived; the fake recipient file holds that recipient.
 head -c 148 /dev/urandom >"$WORK/fake/gitcrypt.key"
 head -c 148 /dev/urandom >"$WORK/fake/gitcrypt-old.key"
 age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY' >"$WORK/fake/sops.id"
 recipient=$(age-keygen -y "$WORK/fake/sops.id")
-printf 'creation_rules:\n  - age: >-\n      %s\n' "$recipient" >"$WORK/fake/sops.yaml"
+printf '%s\n' "$recipient" >"$WORK/fake/age-recipient.txt"
 printf 'unseal-key-fake' >"$WORK/fake/unseal"
 printf 'test-pass-phrase' >"$WORK/fake/passphrase"
 printf 'tofu-tier0-passphrase-fake-0123456789' >"$WORK/fake/tofu"
@@ -80,7 +80,7 @@ chmod +x "$STUBS"/*
 
 run() {
   PATH="$STUBS:$PATH" FAKE="$WORK/fake" FAKE_MAC_HOME="$WORK/mac-home" \
-    EMERGENCY_KIT_SOPS_YAML="$WORK/fake/sops.yaml" \
+    EMERGENCY_KIT_AGE_RECIPIENT_FILE="$WORK/fake/age-recipient.txt" \
     EMERGENCY_KIT_LOCAL_GITCRYPT_KEY="${LOCAL_KEY:-$WORK/fake/gitcrypt.key}" \
     EMERGENCY_KIT_NAS_DIR="$WORK/nas/emergency-kit" \
     EMERGENCY_KIT_MAC_HOST=mac EMERGENCY_KIT_NAS_HOST=nas \
@@ -104,17 +104,17 @@ K=$WORK/open1/homelab-emergency-kit
 cmp -s "$K/git-crypt/infra-git-crypt.key" "$WORK/fake/gitcrypt.key" && ok "current git-crypt key" || bad "current git-crypt key"
 cmp -s "$K/git-crypt/infra-git-crypt-old.key" "$WORK/fake/gitcrypt-old.key" && ok "old git-crypt key" || bad "old git-crypt key"
 [ "$(base64 -d "$K/git-crypt/infra-git-crypt.key.b64" | sha256sum)" = "$(sha256sum <"$WORK/fake/gitcrypt.key")" ] && ok "base64 git-crypt key" || bad "base64 git-crypt key"
-[ "$(age-keygen -y "$K/sops/age-offline-identity.txt")" = "$recipient" ] && ok "sops offline identity" || bad "sops offline identity"
+[ "$(age-keygen -y "$K/age/offline-identity.txt")" = "$recipient" ] && ok "offline age identity" || bad "offline age identity"
 cmp -s "$K/vault/unseal-key.txt" "$WORK/fake/unseal" && ok "vault unseal key" || bad "vault unseal key"
 cmp -s "$K/tofu/tier0-passphrase.txt" "$WORK/fake/tofu" && ok "OpenTofu Tier-0 passphrase" || bad "OpenTofu Tier-0 passphrase"
 ls "$K"/credentials/*.json >/dev/null 2>&1 && ok "credentials exported" || bad "credentials exported"
 [ -f "$K/RECOVERY.md" ] && (cd "$K" && sha256sum -c --quiet MANIFEST.sha256) && ok "manifest matches" || bad "manifest matches"
 ! grep -rq 'test-pass-phrase' "$OUT" "$WORK/log1" && ok "passphrase not in output or log" || bad "passphrase not in output or log"
 
-# 2. A SOPS identity that .sops.yaml does not list stops the build.
+# 2. An offline identity whose recipient is not state/age-recipient.txt stops the build.
 cp "$WORK/fake/sops.id" "$WORK/fake/sops.id.good"
 age-keygen 2>/dev/null | grep '^AGE-SECRET-KEY' >"$WORK/fake/sops.id"
-if run --out "$WORK/out2" --no-copy >"$WORK/log2" 2>&1; then bad "foreign sops identity refused"; else ok "foreign sops identity refused"; fi
+if run --out "$WORK/out2" --no-copy >"$WORK/log2" 2>&1; then bad "foreign offline identity refused"; else ok "foreign offline identity refused"; fi
 [ ! -e "$WORK/out2/homelab-emergency-kit.age" ] && ok "no kit written on refusal" || bad "no kit written on refusal"
 cp "$WORK/fake/sops.id.good" "$WORK/fake/sops.id"
 

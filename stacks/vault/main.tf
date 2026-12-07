@@ -938,6 +938,11 @@ resource "vault_policy" "ci" {
     path "database/creds/*" {
       capabilities = ["read"]
     }
+    # Rotate the state login on demand, after a suspected leak, instead of
+    # waiting for its Tuesday rotation (ADR-0046). Only this one role.
+    path "database/rotate-role/pg-terraform-state" {
+      capabilities = ["update"]
+    }
     # The breakglass SSH key stays out of CI's reach, as it was while the
     # role carried terraform-state (which denies it).
     path "secret/data/claude-breakglass/*" {
@@ -1009,16 +1014,8 @@ resource "vault_policy" "ci" {
     path "transit/decrypt/tofu-state" {
       capabilities = ["update"]
     }
-    # SOPS state encrypt/decrypt (per-stack Transit keys)
-    path "transit/encrypt/sops-state-*" {
-      capabilities = ["update"]
-    }
-    path "transit/decrypt/sops-state-*" {
-      capabilities = ["update"]
-    }
-    path "transit/keys/sops-state-*" {
-      capabilities = ["read"]
-    }
+    # The SOPS grants on sops-state-* went with SOPS (ADR-0046 Finish,
+    # 2026-12-07); the six Tier-0 sops-state-<stack> keys were deleted then.
   EOT
 }
 

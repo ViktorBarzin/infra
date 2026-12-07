@@ -22,6 +22,8 @@
 #     plotting-book stack's copy for its tenant SecretStore), data and
 #     metadata; the other readers only read them, and terraform-state writes
 #     no other KV path;
+#   only ci may rotate the state login, and ci no longer uses the SOPS
+#     transit keys (ADR-0046 Finish);
 #   no reader is left out: the lists below match main.tf exactly, and no
 #     other policy names tofu-state.
 #
@@ -112,6 +114,22 @@ for p in $DB_READERS; do
     is "$p cannot read the state login" "$p" database/static-creds/pg-terraform-state deny
   fi
   reads "$p still reads other static credentials" "$p" database/static-creds/pg-woodpecker
+done
+
+# Rotating the state login: ci only, and only that role (ADR-0046 Finish).
+for p in $DB_READERS; do
+  if [ "$p" = ci ]; then
+    is "ci may rotate the state login" ci database/rotate-role/pg-terraform-state update
+    is "ci may not rotate other static roles" ci database/rotate-role/pg-woodpecker deny
+  else
+    is "$p may not rotate the state login" "$p" database/rotate-role/pg-terraform-state deny
+  fi
+done
+
+# SOPS left the apply path (ADR-0046 Finish): CI no longer uses the Tier-0
+# sops-state-<stack> transit keys.
+for op in encrypt decrypt; do
+  is "ci may not use transit/$op/sops-state-vault" ci "transit/$op/sops-state-vault" deny
 done
 
 for p in $KV_READERS; do

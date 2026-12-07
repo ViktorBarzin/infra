@@ -88,40 +88,26 @@
     devvm_promtail_sha256: b70d5a5e259a64f6f9b6805bd42d725e50978bcd520fb46113a86cd8b418bbca
     # Latest, not pinned: a tool, and nothing reads what it writes.
     kubelogin_url: https://github.com/int128/kubelogin/releases/latest/download/kubelogin_linux_amd64.zip
-    # The toolchain behind scripts/tg and `homelab tf`, pinned at the versions
-    # installed system-wide on the live box (adopted 2026-11-11). They write
-    # shared state, so a rebuilt box must not quietly come up on newer ones:
-    # terraform refuses state written by a newer terraform, which would lock
-    # out CI (ci/Dockerfile, 1.15.4) after one local apply, and terragrunt's
-    # latest is a 1.x major nobody here has run. sops matches CI's
-    # (ci/Dockerfile), which decrypts the Tier-0 state this box encrypts.
-    # 3.12.0 or newer reads post-quantum age recipients (age1pq1...), which the
-    # post-quantum plan (docs/plans/2026-12-06-post-quantum-hardening.md) puts
-    # in .sops.yaml; an older sops cannot decrypt a file encrypted to one. One
-    # exception on the live box: wizard's login PATH puts a hand-built
-    # ~/go/bin/sops 3.12.1 ahead of /usr/local/bin, so wizard's local applies
-    # encrypt with 3.12.1. The home backup skips ~/go, so a rebuilt box runs
-    # this pin for everyone. The vault version is also
-    # what scripts/devvm-bootstrap installs before this play: it reads it from
+    # The toolchain behind scripts/tg and `homelab tf`. It writes shared state,
+    # so a rebuilt box must not quietly come up on newer versions: a state
+    # written by a newer tofu cannot be read by an older one, which would lock
+    # out CI (ci/Dockerfile) after one local apply, and terragrunt's latest is
+    # a 1.x major nobody here has run. OpenTofu runs every stack since ADR-0046
+    # (scripts/tg sets TG_TF_PATH=tofu); Terraform and SOPS left the box at
+    # that ADR's Finish step (2026-12-07), see the removal tasks below. Same
+    # tofu pin as ci/Dockerfile and Cloud. The vault version is also what
+    # scripts/devvm-bootstrap installs before this play: it reads it from
     # here, since apt refuses the downgrade a newer vault would need. Bump
-    # deliberately, with ci/Dockerfile. terraform and vault are apt versions
-    # from the HashiCorp source below; the checksums are the
-    # terragrunt_linux_amd64 line of the release's SHA256SUMS and the
-    # linux.amd64 line of sops's checksums.txt.
-    devvm_terraform_version: "1.15.4-1"
-    # OpenTofu runs every stack since ADR-0046 (scripts/tg sets TG_TF_PATH=tofu);
-    # terraform stays installed until that ADR's Finish step, as the way back.
-    # Same pin as ci/Dockerfile and Cloud: a state written by a newer tofu
-    # cannot be read by an older one. The checksum is the linux_amd64.zip line
-    # of the release's SHA256SUMS.
+    # deliberately, with ci/Dockerfile. vault is an apt version from the
+    # HashiCorp source below; the checksums are the linux_amd64.zip line of
+    # tofu's SHA256SUMS and the terragrunt_linux_amd64 line of terragrunt's.
     devvm_tofu_version: "1.13.9"
     devvm_tofu_sha256: bc44eb6b06446ba83bd4072114891987f590f66cca712737a7f1147c50c539ce
     devvm_vault_version: "2.0.1-1"
     devvm_terragrunt_version: "0.77.20"
     devvm_terragrunt_sha256: 4e75bfdf7ab07c089ec3fae9b18ba4f0e7fecd35d0e3109f9abab3f4b345c01f
-    devvm_sops_version: "3.13.3"
-    devvm_sops_sha256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
-    # age, for age-keygen when a SOPS operator makes a key. Ubuntu's package
+    # age, for age-keygen and for opening the age-encrypted terraform_state
+    # dumps (docs/runbooks/restore-postgresql.md). Ubuntu's package
     # is 1.1.1, which cannot make post-quantum keys; 1.3.0 added them and
     # 1.4.0 makes them by default (age-keygen -pq=false for a classic X25519
     # key). The checksum is the GitHub asset digest of
@@ -819,15 +805,14 @@
         path: /srv/nfs
         state: absent
 
-    # The HashiCorp repo is where terraform and vault on this box came from, and
+    # The HashiCorp repo is where vault (and terraform, until 2026-12-07) on this box came from, and
     # it existed only as hand-made files in /etc/apt until now, which is how its
     # keyring went stale unnoticed: HashiCorp rotated their package signing key
     # on 2026-09-09 and `apt-get update` has failed NO_PUBKEY FC9CA96ACA026560
     # ever since, taking every apt task in this playbook down with it.
     #
-    # `jammy`, not noble, because that is the suite the installed terraform and
-    # vault were resolved from and changing it here would quietly offer both an
-    # upgrade. Worth revisiting deliberately, not as a side effect of a key fix.
+    # `jammy`, not noble, because that is the suite the installed vault was
+    # resolved from and changing it here would quietly offer an upgrade. Worth revisiting deliberately, not as a side effect of a key fix.
     - name: Install the HashiCorp signing key
       ansible.builtin.get_url:
         url: https://apt.releases.hashicorp.com/gpg
@@ -936,10 +921,10 @@
         cache_valid_time: 3600
       tags: [packages]
 
-    # Docker (the containment for it is section 9), kubectl, and terraform and
-    # vault for scripts/tg, from the sources declared above. terraform and
-    # vault name exact versions (see devvm_terraform_version): an installed
-    # newer one fails this task on the downgrade instead of being kept.
+    # Docker (the containment for it is section 9), kubectl, and vault for
+    # scripts/tg, from the sources declared above. vault names an exact
+    # version (see devvm_vault_version): an installed newer one fails this
+    # task on the downgrade instead of being kept.
     - name: Install the packages from the third-party sources
       ansible.builtin.apt:
         name:
@@ -949,7 +934,6 @@
           - docker-buildx-plugin
           - docker-compose-plugin
           - kubectl
-          - "terraform={{ devvm_terraform_version }}"
           - "vault={{ devvm_vault_version }}"
         state: present
         # The install above refreshes the cache at most hourly, which on a
@@ -958,6 +942,14 @@
           {{ (devvm_docker_source.changed | default(false))
              or (devvm_kubernetes_source.changed | default(false))
              or (devvm_hashicorp_source.changed | default(false)) }}
+      tags: [packages]
+
+    # Terraform cannot read the OpenTofu-encrypted states (ADR-0046), so a
+    # terraform on PATH only invites a wrong command. Removed 2026-12-07.
+    - name: Remove terraform
+      ansible.builtin.apt:
+        name: terraform
+        state: absent
       tags: [packages]
 
     # A --check run does not write the PGDG source, so on a box without it
@@ -1253,18 +1245,15 @@
 
     # Pinned with checksums (see devvm_terragrunt_version). Only a missing
     # terragrunt is fetched: a bump replaces the file by hand or deletes it
-    # first. sops converges instead: get_url replaces a file whose checksum
-    # differs from the pin, so a bump of devvm_sops_version is applied by the
-    # next run.
-    - name: Install sops
+    # first.
+    #
+    # sops encrypted the Tier-0 states until ADR-0046 moved them to OpenTofu
+    # encryption; its Finish step (2026-12-07) took it off the box.
+    - name: Remove sops
       tags: [sops]
-      ansible.builtin.get_url:
-        url: "https://github.com/getsops/sops/releases/download/v{{ devvm_sops_version }}/sops-v{{ devvm_sops_version }}.linux.amd64"
-        dest: /usr/local/bin/sops
-        checksum: "sha256:{{ devvm_sops_sha256 }}"
-        owner: root
-        group: root
-        mode: "0755"
+      ansible.builtin.file:
+        path: /usr/local/bin/sops
+        state: absent
 
     # age in the same layout as helm: one folder per release under
     # /usr/local/lib/age, with /usr/local/bin/age and age-keygen pointing at

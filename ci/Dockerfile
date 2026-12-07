@@ -10,28 +10,14 @@ FROM alpine:3.20
 ARG TOFU_VERSION=1.13.9
 ARG TOFU_SHA256=bc44eb6b06446ba83bd4072114891987f590f66cca712737a7f1147c50c539ce
 ARG TERRAGRUNT_VERSION=0.99.4
-# sops 3.12.0+ reads post-quantum age recipients (age1pq1...); keep it in step
-# with devvm_sops_version in playbooks/devvm.yml. CI needs no age binary: sops
-# carries its own age code, and CI decrypts with Vault Transit.
-ARG SOPS_VERSION=3.13.3
-ARG SOPS_SHA256=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
 ARG KUBECTL_VERSION=1.34.0
 ARG VAULT_VERSION=1.18.1
 
 # Install system packages (single layer).
 # python3: required by scripts/check-ingress-auth-comments.py, invoked
 #   by scripts/tg before every plan/apply.
-# py3-yaml: required by scripts/state-sync, which reads the age recipients out
-#   of .sops.yaml. Alpine's python3 does NOT bundle PyYAML, and its absence was
-#   SILENT and destructive: the extraction ends in `2>/dev/null || echo ""`, so
-#   the import error was swallowed and AGE_RECIPIENTS became the empty string,
-#   and `sops -e --age ""` writes a state file with NO age recipient at all.
-#   Every Tier-0 state CI encrypted was therefore recoverable only through
-#   Vault Transit — and only at the in-cluster address CI itself records, so
-#   platform, cnpg, dbaas and external-secrets could not be decrypted from
-#   anywhere but inside the cluster whose recovery they exist to serve. Found
-#   and repaired 2026-09-16. state-sync now refuses to encrypt with an empty
-#   recipient list, so this can fail loudly rather than silently again.
+# py3-yaml: for scripts that read YAML. (Until 2026-12-07 scripts/state-sync
+#   read the SOPS age recipients with it; SOPS left the apply path then, ADR-0046.)
 RUN apk add --no-cache \
     bash curl git git-crypt jq openssh-client openssl python3 py3-yaml unzip \
     && rm -rf /var/cache/apk/*
@@ -52,13 +38,6 @@ RUN curl -fsSL "https://github.com/gruntwork-io/terragrunt/releases/download/v${
     -o /usr/local/bin/terragrunt \
     && chmod +x /usr/local/bin/terragrunt \
     && terragrunt --version
-
-# SOPS: reads the old Tier-0 state files until ADR-0046's Finish step removes them
-RUN curl -fsSL "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" \
-    -o /usr/local/bin/sops \
-    && echo "${SOPS_SHA256}  /usr/local/bin/sops" | sha256sum -c - \
-    && chmod +x /usr/local/bin/sops \
-    && sops --version --disable-version-check
 
 # kubectl
 RUN curl -fsSL "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \

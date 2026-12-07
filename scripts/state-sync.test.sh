@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/state-sync with OpenTofu-encrypted Tier-0 state (ADR-0046).
-# Hermetic: a copy of the script in a temp repo; no Vault, no sops, no tofu.
+# Hermetic: a copy of the script in a temp repo; no Vault, no tofu.
 # Run: bash scripts/state-sync.test.sh
 set -euo pipefail
 
@@ -13,7 +13,6 @@ setup() {
   T=$(mktemp -d)
   mkdir -p "$T/scripts" "$T/state/stacks/vault" "$T/state/stacks/notify"
   cp "$SRC" "$T/scripts/state-sync"
-  printf 'creation_rules: []\n' > "$T/.sops.yaml"
   D="$T/state/stacks/vault"
 }
 enc='{"serial":3,"lineage":"l","meta":{"key_provider.pbkdf2.tier0":"e30="},"encrypted_data":"AAAA","encryption_version":"v0"}'
@@ -54,6 +53,20 @@ setup
 : > "$D/terraform.tfstate"
 if "$T/scripts/state-sync" encrypt vault 2>/dev/null; then bad "encrypt refuses an empty state"
 else pass "encrypt refuses an empty state"; fi
+
+# decrypt never falls back to a SOPS file: SOPS left the apply path (ADR-0046)
+setup
+printf 'sops' > "$D/terraform.tfstate.enc"
+mkdir -p "$T/bin"; printf '#!/bin/sh\ntouch "%s/sops-called"\n' "$T" > "$T/bin/sops"; chmod +x "$T/bin/sops"
+if PATH="$T/bin:$PATH" "$T/scripts/state-sync" decrypt vault 2>/dev/null; then bad "decrypt refuses a stack with only a SOPS file"
+elif [ -e "$T/sops-called" ] || [ -e "$D/terraform.tfstate" ]; then bad "decrypt refuses a stack with only a SOPS file"
+else pass "decrypt refuses a stack with only a SOPS file"; fi
+
+# decrypt of a stack with no state yet is a no-op
+setup
+if "$T/scripts/state-sync" decrypt vault && [ ! -e "$D/terraform.tfstate" ]; then
+  pass "decrypt with no committed state does nothing"
+else bad "decrypt with no committed state does nothing"; fi
 
 # Tier-1 stacks are skipped
 setup
