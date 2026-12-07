@@ -70,8 +70,12 @@ resource "kubernetes_manifest" "external_secret" {
       target = {
         name = "woodpecker-secrets"
         # The server and agents set reloader.stakater.com/search, so a value
-        # changed in Vault restarts them once ESO syncs it.
+        # changed in Vault restarts them once ESO syncs it. engineVersion and
+        # mergePolicy are ESO's defaults, set here because the kubernetes
+        # provider fails the update when ESO fills them in.
         template = {
+          engineVersion = "v2"
+          mergePolicy   = "Replace"
           metadata = {
             annotations = {
               "reloader.stakater.com/match" = "true"
