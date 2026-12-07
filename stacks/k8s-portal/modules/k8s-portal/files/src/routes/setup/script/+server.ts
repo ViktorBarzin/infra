@@ -123,24 +123,28 @@ if command -v terragrunt &>/dev/null; then
     echo "[OK] terragrunt already installed"
 else
     echo "[..] Installing terragrunt..."
-    TG_VERSION=\$(curl -fsSL -o /dev/null -w "%{url_effective}" https://github.com/gruntwork-io/terragrunt/releases/latest | grep -o '[^/]*\$')
+    # Pinned to the infra CI version: terragrunt 1.x copies each stack into
+    # .terragrunt-cache, which breaks the stacks' ../../modules paths.
+    TG_VERSION="v0.99.4"
     curl -fsSLO "https://github.com/gruntwork-io/terragrunt/releases/download/\${TG_VERSION}/terragrunt_linux_amd64"
     chmod +x terragrunt_linux_amd64
     \$SUDO mv terragrunt_linux_amd64 "\$INSTALL_DIR/terragrunt"
     echo "[OK] terragrunt installed"
 fi
 
-# Install Terraform
-if command -v terraform &>/dev/null; then
-    echo "[OK] terraform already installed"
+# Install OpenTofu. Infra state is OpenTofu-encrypted (ADR-0046), so Terraform
+# cannot read it. Keep the version equal to infra ci/Dockerfile TOFU_VERSION:
+# a newer tofu writes state that the CI version cannot read.
+if command -v tofu &>/dev/null; then
+    echo "[OK] tofu already installed"
 else
-    echo "[..] Installing terraform..."
-    TF_VERSION="1.9.8"
-    curl -fsSLO "https://releases.hashicorp.com/terraform/\${TF_VERSION}/terraform_\${TF_VERSION}_linux_amd64.zip"
-    unzip -o "terraform_\${TF_VERSION}_linux_amd64.zip" terraform -d /tmp
-    \$SUDO mv /tmp/terraform "\$INSTALL_DIR/"
-    rm -f "terraform_\${TF_VERSION}_linux_amd64.zip"
-    echo "[OK] terraform installed"
+    echo "[..] Installing tofu..."
+    TOFU_VERSION="1.13.9"
+    curl -fsSLO "https://github.com/opentofu/opentofu/releases/download/v\${TOFU_VERSION}/tofu_\${TOFU_VERSION}_linux_amd64.zip"
+    unzip -o "tofu_\${TOFU_VERSION}_linux_amd64.zip" tofu -d /tmp
+    \$SUDO mv /tmp/tofu "\$INSTALL_DIR/"
+    rm -f "tofu_\${TOFU_VERSION}_linux_amd64.zip"
+    echo "[OK] tofu installed"
 fi
 
 # Write kubeconfig
@@ -221,17 +225,28 @@ if command -v terragrunt &>/dev/null; then
     echo "[OK] terragrunt already installed"
 else
     echo "[..] Installing terragrunt..."
-    brew install terragrunt
+    # Pinned to the infra CI version, not brew's latest 1.x (see the Linux note).
+    TG_VERSION="v0.99.4"
+    ARCH=\$(uname -m | sed 's/x86_64/amd64/')
+    curl -fsSL -o /tmp/terragrunt "https://github.com/gruntwork-io/terragrunt/releases/download/\${TG_VERSION}/terragrunt_darwin_\${ARCH}"
+    chmod +x /tmp/terragrunt
+    sudo mv /tmp/terragrunt /usr/local/bin/terragrunt
     echo "[OK] terragrunt installed"
 fi
 
-# Install Terraform
-if command -v terraform &>/dev/null; then
-    echo "[OK] terraform already installed"
+# Install OpenTofu, pinned like on Linux (brew would install a newer tofu,
+# whose state the CI version cannot read).
+if command -v tofu &>/dev/null; then
+    echo "[OK] tofu already installed"
 else
-    echo "[..] Installing terraform..."
-    brew install hashicorp/tap/terraform
-    echo "[OK] terraform installed"
+    echo "[..] Installing tofu..."
+    TOFU_VERSION="1.13.9"
+    ARCH=\$(uname -m | sed 's/x86_64/amd64/')
+    curl -fsSLO "https://github.com/opentofu/opentofu/releases/download/v\${TOFU_VERSION}/tofu_\${TOFU_VERSION}_darwin_\${ARCH}.zip"
+    unzip -o "tofu_\${TOFU_VERSION}_darwin_\${ARCH}.zip" tofu -d /tmp
+    sudo mv /tmp/tofu /usr/local/bin/
+    rm -f "tofu_\${TOFU_VERSION}_darwin_\${ARCH}.zip"
+    echo "[OK] tofu installed"
 fi
 
 # Write kubeconfig
