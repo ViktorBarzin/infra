@@ -28,6 +28,39 @@ terraform {
   }
 }
 
+# State encryption, as the root terragrunt.hcl generates for every Tier-1
+# stack (ADR-0046). This stack does not include the root, so it carries its
+# own copy; keep the two in step.
+generate "encryption" {
+  path      = "encryption.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = <<EOF
+terraform {
+  encryption {
+    key_provider "external" "transit" {
+      command = ["${get_repo_root()}/scripts/tofu-transit-key", "tofu-state"]
+    }
+    method "aes_gcm" "transit" {
+      keys = key_provider.external.transit
+    }
+    method "unencrypted" "migrate" {}
+    state {
+      method = method.aes_gcm.transit
+      fallback {
+        method = method.unencrypted.migrate
+      }
+    }
+    plan {
+      method = method.aes_gcm.transit
+      fallback {
+        method = method.unencrypted.migrate
+      }
+    }
+  }
+}
+EOF
+}
+
 generate "providers" {
   path      = "providers.tf"
   if_exists = "overwrite_terragrunt"
