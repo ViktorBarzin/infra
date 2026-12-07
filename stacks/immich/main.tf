@@ -2,14 +2,7 @@ variable "tls_secret_name" {
   type      = string
   sensitive = true
 }
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "immich"
-}
-
 locals {
-  homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
-
   # Immich owner ids. Used by the thumbnail reconciler, which has to route each
   # repair to its owner's API key: POST /api/assets/jobs checks asset.update per
   # asset and admin does not inherit that across users.
@@ -1625,7 +1618,8 @@ module "ingress-immich" {
     "gethomepage.dev/widget.url"     = "http://immich-server.immich.svc.cluster.local:2283"
     "gethomepage.dev/widget.version" = "2"
     "gethomepage.dev/pod-selector"   = ""
-    "gethomepage.dev/widget.key"     = local.homepage_credentials["immich"]["token"]
+    # Homepage fills this in from its env (homepage-widget-secrets, stacks/homepage).
+    "gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_IMMICH_TOKEN}}"
   }
 }
 
