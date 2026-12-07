@@ -2,6 +2,12 @@
 # all values - https://github.com/prometheus-community/helm-charts/blob/main/charts/prometheus/values.yaml
 alertmanager:
   replicaCount: 1
+  extraSecretMounts:
+    - name: alertmanager-secrets
+      mountPath: /etc/alertmanager-secrets
+      subPath: ""
+      secretName: alertmanager-secrets
+      readOnly: true
   persistentVolume:
     enabled: true
   persistence:
@@ -42,8 +48,10 @@ alertmanager:
       # smtp_smarthost: "smtp.viktorbarzin.me:587"
       smtp_smarthost: "mailserver.mailserver.svc.cluster.local:587"
       smtp_auth_username: "alertmanager@viktorbarzin.me"
-      # smtp_auth_password and slack_api_url come from set_sensitive in
-      # prometheus.tf, so Terraform redacts them in plan and apply output.
+      # The two credentials are files from the alertmanager-secrets
+      # ExternalSecret (secrets.tf), mounted through extraSecretMounts below.
+      smtp_auth_password_file: /etc/alertmanager-secrets/smtp_auth_password
+      slack_api_url_file: /etc/alertmanager-secrets/slack_api_url
       smtp_require_tls: true
     # templates:
     #   - "/etc/alertmanager/template/*.tmpl"
@@ -578,8 +586,9 @@ server:
       - name: prometheus-backup
         persistentVolumeClaim:
           claimName: monitoring-prometheus-backup-host
-      # infra#80: the HA scrape credential, mounted rather than inlined into
-      # the rendered ConfigMap (which every power-user can read).
+      # infra#80: the scrape credentials (HA token, tuya API key, dawarich
+      # basic auth), mounted rather than inlined into the rendered ConfigMap
+      # (which every power-user can read). Keys: secrets.tf.
       - name: haos-scrape-token
         secret:
           secretName: haos-scrape-token
@@ -10688,12 +10697,12 @@ extraScrapeConfigs: |
   #
   # Both endpoints are wrapped in Dawarich::MetricsBasicAuth. There was no
   # basic_auth on any job in this file before; the credentials come from Vault
-  # secret/dawarich through stacks/monitoring/main.tf, the same pair the pod
-  # gets from its ExternalSecret.
+  # secret/dawarich through the haos-scrape-token ExternalSecret (secrets.tf),
+  # the same pair the pod gets from its own ExternalSecret.
   - job_name: 'dawarich-sidekiq-metrics'
     basic_auth:
-      username: '@@DAWARICH_METRICS_USERNAME@@'
-      password: '@@DAWARICH_METRICS_PASSWORD@@'
+      username_file: /etc/secrets/haos/dawarich_metrics_username
+      password_file: /etc/secrets/haos/dawarich_metrics_password
     kubernetes_sd_configs:
     - role: pod
       namespaces:
@@ -10978,8 +10987,9 @@ extraScrapeConfigs: |
         - targets:
           - "tuya-bridge.tuya-bridge.svc.cluster.local:80"
     metrics_path: '/metrics/bfe98afa941d5a1e2def8s'
-    params:
-      api-key: ['@@TUYA_API_KEY@@']
+    http_headers:
+      X-API-KEY:
+        files: [/etc/secrets/haos/tuya_api_key]
     metric_relabel_configs:
       - source_labels: [ __name__ ]
         target_label: '__name__'
@@ -10994,8 +11004,9 @@ extraScrapeConfigs: |
         - targets:
           - "tuya-bridge.tuya-bridge.svc.cluster.local:80"
     metrics_path: '/metrics/bf62301ef04e38d881ugcu'
-    params:
-      api-key: ['@@TUYA_API_KEY@@']
+    http_headers:
+      X-API-KEY:
+        files: [/etc/secrets/haos/tuya_api_key]
     metric_relabel_configs:
       - source_labels: [ __name__ ]
         target_label: '__name__'
@@ -11010,8 +11021,9 @@ extraScrapeConfigs: |
         - targets:
           - "tuya-bridge.tuya-bridge.svc.cluster.local:80"
     metrics_path: '/metrics/bf1a684e80ae942e4dji6b'
-    params:
-      api-key: ['@@TUYA_API_KEY@@']
+    http_headers:
+      X-API-KEY:
+        files: [/etc/secrets/haos/tuya_api_key]
     metric_relabel_configs:
       - source_labels: [ __name__ ]
         target_label: '__name__'
@@ -11026,8 +11038,9 @@ extraScrapeConfigs: |
         - targets:
           - "tuya-bridge.tuya-bridge.svc.cluster.local:80"
     metrics_path: '/metrics/bf7efce9519bd508df431s'
-    params:
-      api-key: ['@@TUYA_API_KEY@@']
+    http_headers:
+      X-API-KEY:
+        files: [/etc/secrets/haos/tuya_api_key]
     metric_relabel_configs:
       - source_labels: [ __name__ ]
         target_label: '__name__'
@@ -11042,8 +11055,9 @@ extraScrapeConfigs: |
         - targets:
           - "tuya-bridge.tuya-bridge.svc.cluster.local:80"
     metrics_path: '/metrics/bf70e80159641f61a5lzho'
-    params:
-      api-key: ['@@TUYA_API_KEY@@']
+    http_headers:
+      X-API-KEY:
+        files: [/etc/secrets/haos/tuya_api_key]
     metric_relabel_configs:
       - source_labels: [ __name__ ]
         target_label: '__name__'
@@ -11058,8 +11072,9 @@ extraScrapeConfigs: |
         - targets:
           - "tuya-bridge.tuya-bridge.svc.cluster.local:80"
     metrics_path: '/metrics/bf9597a0064f0349d4b09x'
-    params:
-      api-key: ['@@TUYA_API_KEY@@']
+    http_headers:
+      X-API-KEY:
+        files: [/etc/secrets/haos/tuya_api_key]
     metric_relabel_configs:
       - source_labels: [ __name__ ]
         target_label: '__name__'
@@ -11074,8 +11089,9 @@ extraScrapeConfigs: |
         - targets:
           - "tuya-bridge.tuya-bridge.svc.cluster.local:80"
     metrics_path: '/metrics/bfe64da91577117e0annt5'
-    params:
-      api-key: ['@@TUYA_API_KEY@@']
+    http_headers:
+      X-API-KEY:
+        files: [/etc/secrets/haos/tuya_api_key]
     metric_relabel_configs:
       - source_labels: [ __name__ ]
         target_label: '__name__'

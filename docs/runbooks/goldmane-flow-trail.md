@@ -267,17 +267,25 @@ Rather than copy the Tigera CA **private key** into Terraform state to mint our
 own cert (a needless CA-key exposure; the `hashicorp/tls` provider also clashes
 with this repo's global generate-providers/lockfile pattern), the stack
 **REUSES the operator-minted, Tigera-CA-signed `whisker-backend-key-pair`
-Secret** (`calico-system`), copying its `tls.crt`/`tls.key` into the
-`goldmane-client-tls` Secret in the aggregator namespace. The CA *bundle* that
+Secret** (`calico-system`). An ExternalSecret copies its `tls.crt`/`tls.key`
+into the `goldmane-client-tls` Secret in the aggregator namespace, through the
+namespace SecretStore `calico-system` (ESO Kubernetes provider, ServiceAccount
+`whisker-key-pair-reader`, a Role in `calico-system` that may `get` only that
+one Secret). No Terraform state holds the key (ADR-0046). The CA *bundle* that
 verifies Goldmane's serving cert (`tigera-ca-bundle` ConfigMap, key
 `tigera-ca-bundle.crt`) is likewise copied, that one key only (a ConfigMap
 can't be cross-namespace-mounted). Copying the whole map drifted when calico
 3.33 added a `ca.crt` key to the source.
 
-> **GOTCHA — if the operator rotates `whisker-backend-key-pair`, re-apply
-> `stacks/goldmane-edge-aggregator`** to re-sync the copied cert. Symptom of a
+> **If the operator rotates `whisker-backend-key-pair`**, ESO copies the new
+> pair within the ExternalSecret's 1h refresh, and Reloader restarts the
+> aggregator (its `secret.reloader.stakater.com/reload` lists
+> `goldmane-client-tls`); no apply is needed. Symptom of a
 > stale copy: the `aggregate` pod logs TLS handshake / `Flows.Stream` failures
-> and no `last_seen` updates land in the `edge` table. Hardening follow-up
+> and no `last_seen` updates land in the `edge` table. Check
+> `kubectl -n goldmane-edge-aggregator get externalsecret goldmane-client-tls`
+> and force a sync with `kubectl annotate externalsecret goldmane-client-tls
+> force-sync=$(date +%s) --overwrite`. Hardening follow-up
 > (noted in the stack): mint an own-identity cert in-namespace if Whisker is ever
 > removed (which would delete the reused source Secret).
 
@@ -483,8 +491,9 @@ query aimed at a kube-dns *pod IP* (always works).
 **No new `last_seen` updates / `AggregatorDown` firing.** Check the `aggregate`
 pod logs (`kubectl logs -n goldmane-edge-aggregator deploy/goldmane-edge-aggregator`).
 Common causes, in order:
-1. **Stale mTLS cert** — the operator rotated `whisker-backend-key-pair`; re-apply
-   `stacks/goldmane-edge-aggregator` (see cert-reuse gotcha above). Symptom: TLS
+1. **Stale mTLS cert** — the operator rotated `whisker-backend-key-pair` and the
+   `goldmane-client-tls` ExternalSecret has not synced yet; force a sync (see the
+   cert-reuse note above). Symptom: TLS
    handshake / `Flows.Stream` errors.
 2. **Stale DB password** — the 7-day Vault rotation bounced the credential but
    the pod kept the old one. The Deployment carries

@@ -27,20 +27,9 @@ resource "kubernetes_config_map" "alert_digest_script" {
   }
 }
 
-# Reuses the same Slack incoming-webhook the Alertmanager receivers post with
-# (var.alertmanager_slack_api_url) — no new webhook, just a namespaced Secret so
-# the URL isn't a literal in the pod spec.
-resource "kubernetes_secret" "alert_digest" {
-  metadata {
-    name      = "alert-digest"
-    namespace = kubernetes_namespace.monitoring.metadata[0].name
-  }
-  type = "Opaque"
-  data = {
-    SLACK_WEBHOOK_URL = var.alertmanager_slack_api_url
-  }
-}
-
+# The Slack webhook comes from Secret alert-digest, which an ExternalSecret
+# fills from the webhook the Alertmanager receivers post with (secrets.tf), so
+# the URL is not a literal in the pod spec.
 resource "kubernetes_cron_job_v1" "alert_digest" {
   metadata {
     name      = "alert-digest"
@@ -89,7 +78,7 @@ resource "kubernetes_cron_job_v1" "alert_digest" {
                 name = "SLACK_WEBHOOK_URL"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.alert_digest.metadata[0].name
+                    name = kubernetes_manifest.external_secret["alert_digest"].manifest.spec.target.name
                     key  = "SLACK_WEBHOOK_URL"
                   }
                 }

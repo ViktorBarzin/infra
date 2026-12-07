@@ -52,6 +52,13 @@ podDisruptionBudget:
 persistence:
   enabled: false # using external mysql
   existingClaim: "grafana-pvc"
+# The admin login comes from Secret grafana-admin, which an ExternalSecret
+# fills from Vault secret/platform (secrets.tf), so the release holds no
+# password.
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
 ingress:
   enabled: true
   ingressClassName: "traefik"
@@ -67,6 +74,9 @@ ingress:
     gethomepage.dev/widget.type: "grafana"
     gethomepage.dev/widget.url: "http://grafana.monitoring.svc.cluster.local"
     gethomepage.dev/widget.username: "admin"
+    # Homepage fills the placeholder from its env (ADR-0046, homepage stack);
+    # the chart runs annotations through tpl, so the braces are escaped.
+    gethomepage.dev/widget.password: '{{ "{{HOMEPAGE_VAR_GRAFANA_PASSWORD}}" }}'
   tls:
     - secretName: "tls-secret"
       hosts:
