@@ -1074,7 +1074,8 @@ resource "kubectl_manifest" "middleware_crowdsec" {
     }
   })
 
-  depends_on = [helm_release.traefik]
+  # lapiKey names the Secret crowdsec-bouncer, which must exist first.
+  depends_on = [helm_release.traefik, kubernetes_manifest.external_secret]
 }
 
 # X-Robots-Tag header to discourage compliant AI crawlers

@@ -12,21 +12,21 @@ variable "public_ipv6" { type = string }
 variable "cloudflare_proxied_names" {}
 variable "cloudflare_non_proxied_names" {}
 
-# Public subdomains of namespace-owner tenants, from secret/platform ->
-# k8s_users. for_each needs a value that state can hold, and an ephemeral read
-# cannot give one, so this program reads the one field and returns only the
-# domain names (ADR-0046). It runs with the Vault token of scripts/tg.
-data "external" "tenant_domains" {
-  program = ["bash", "-c", <<-EOT
-    set -euo pipefail
-    vault kv get -field=k8s_users secret/platform |
-      jq -c '{domains: ([.[] | select(.role == "namespace-owner") | .domains // []] | add // [] | join(","))}'
-  EOT
-  ]
+# k8s_users is not a Secret value. kv_field reads that one field, so the state
+# holds it and not the rest of secret/platform (ADR-0046).
+module "k8s_users" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "k8s_users"
 }
 
 locals {
-  user_domains = compact(split(",", data.external.tenant_domains.result.domains))
+  k8s_users = jsondecode(module.k8s_users.value)
+
+  user_domains = flatten([
+    for name, user in local.k8s_users : lookup(user, "domains", [])
+    if user.role == "namespace-owner"
+  ])
 }
 
 module "cloudflared" {

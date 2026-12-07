@@ -28,6 +28,14 @@ resource "kubernetes_manifest" "external_secret" {
   field_manager {
     force_conflicts = true
   }
+  # The crowdsec Middleware and the Deployments read these Secrets: the apply
+  # waits until ESO has written them.
+  wait {
+    condition {
+      type   = "Ready"
+      status = "True"
+    }
+  }
   manifest = {
     apiVersion = "external-secrets.io/v1"
     kind       = "ExternalSecret"
