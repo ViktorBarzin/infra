@@ -52,7 +52,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "f6d8e6f9"
+  default = "0c8382ed"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -594,15 +594,15 @@ module "ingress_tv_contract" {
 # crowdsec, strip-client-identity and compress are entrypoint middlewares.
 # Cloudflare's cache rules (cloudflare-cache.tf) match the same paths as before.
 #
-# STILL ON PYTHON, at a higher priority (python_routes below), until the
-# TypeScript Relay has them:
-#   - Feed paths of the extracted sites (aceztrims, streamed, ppv) and F1
-#     Stream Feed paths (/feed/<sig>/f1/...): their Token renewal (F1Feeds)
-#     is not yet wired on the Relay;
+# STILL ON PYTHON, at a higher priority (python_routes below):
 #   - /replays/early/<race>/status, a Legacy JSON read the Relay does not
 #     serve (it is GetEarlyCopy on the Gateway);
-#   - /watch/... (Watch links), by not being listed here: the Relay's Watch
-#     link routes are still being built.
+#   - /watch/f1/... and any other /watch/ link that is not a Channel's, by
+#     not being listed here: an F1 stream is a Channel now, so the Relay
+#     serves only /watch/channel/.
+# The extracted sites' Feed paths (aceztrims, ppv, /feed/<sig>/f1/...) moved
+# to the Relay with its F1Feeds renewal, and /watch/channel/ with its Watch
+# links, both on image 0c8382ed (2026-12-07).
 locals {
   tv_host = "tv.viktorbarzin.me"
   tv_video_middlewares = [
@@ -624,9 +624,9 @@ locals {
     "Path(`/replays/cache/download`)",
     "PathPrefix(`/replays/early/`)",
     "PathPrefix(`/recordings/`)",
+    "PathPrefix(`/watch/channel/`)",
   ])
   python_routes = join(" || ", [
-    "PathRegexp(`^/feed/[^/]+/(f1|[^/]+/(aceztrims|streamed|ppv))/`)",
     "PathRegexp(`^/replays/early/[^/]+/status$`)",
   ])
 }
