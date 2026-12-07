@@ -236,12 +236,21 @@ resource "authentik_policy_expression" "app_signup_finish" {
 
 data "cloudflare_accounts" "main" {}
 
+# The key goes into data "http" request headers, which have no ephemeral form,
+# so the state keeps it (a Residual secret, ADR-0046). kv_field reads that one
+# field, not the rest of secret/platform.
+module "cloudflare_api_key" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "cloudflare_api_key"
+}
+
 locals {
   turnstile_widgets_api = "https://api.cloudflare.com/client/v4/accounts/${data.cloudflare_accounts.main.result[0].id}/challenges/widgets"
   turnstile_api_headers = {
     Accept       = "application/json"
     X-Auth-Email = "vbarzin@gmail.com"
-    X-Auth-Key   = data.vault_kv_secret_v2.platform.data["cloudflare_api_key"]
+    X-Auth-Key   = sensitive(module.cloudflare_api_key.value)
   }
   turnstile_widget_name = "site-gate"
 }

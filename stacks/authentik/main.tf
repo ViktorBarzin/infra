@@ -4,18 +4,20 @@
 
 variable "tls_secret_name" { type = string }
 
-# secret/platform is read once, in rights-groups.tf: k8s_users drives a
-# for_each there, so that read cannot be ephemeral, and these values come from
-# the same read (Residual secrets until k8s_users has its own path, ADR-0046).
-locals {
-  homepage_credentials = jsondecode(data.vault_kv_secret_v2.platform.data["homepage_credentials"])
+# pgbouncer's config file and env carry the database password in normal
+# arguments, so the state keeps that one field (a Residual secret until
+# pgbouncer reads it from a Secret, ADR-0046). kv_field reads it alone, not the
+# rest of secret/platform. The goauthentik and pgbouncer-auth Secrets come
+# from ExternalSecrets (modules/authentik).
+module "authentik_postgres_password" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "authentik_postgres_password"
 }
 
 module "authentik" {
   source            = "./modules/authentik"
   tier              = local.tiers.cluster
   tls_secret_name   = var.tls_secret_name
-  secret_key        = data.vault_kv_secret_v2.platform.data["authentik_secret_key"]
-  postgres_password = data.vault_kv_secret_v2.platform.data["authentik_postgres_password"]
-  homepage_token    = try(local.homepage_credentials["authentik"]["token"], "")
+  postgres_password = sensitive(module.authentik_postgres_password.value)
 }

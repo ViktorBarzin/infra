@@ -1,12 +1,9 @@
 variable "tls_secret_name" {}
-variable "secret_key" {}
-variable "postgres_password" {}
-variable "tier" { type = string }
-variable "homepage_token" {
+variable "postgres_password" {
   type      = string
-  default   = ""
   sensitive = true
 }
+variable "tier" { type = string }
 
 
 resource "kubernetes_namespace" "authentik" {
@@ -162,7 +159,9 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "authentik"
     "gethomepage.dev/widget.url"   = "http://goauthentik-server.authentik.svc.cluster.local"
-    "gethomepage.dev/widget.key"   = var.homepage_token
+    # Homepage fills this from its env (stacks/homepage, widget_vars), so
+    # the token is in no state (ADR-0046).
+    "gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_AUTHENTIK_TOKEN}}"
   }
 }
 
