@@ -31,17 +31,16 @@
 # The container is still named `tv`, so the logs land in Loki as tv/tv like
 # the Python ones. The Loki rule on "[library] ladder failed" counts both.
 #
-# BOTH STACKS RUN THEIR JOBS. Viktor accepted duplicate side effects and
-# downtime while both run (2026-12-07: "nobody is watching"): Slack
-# notices, Web Push, report filing, Media Jobs, Cloudflare warms, guide and
-# extraction fetches, and a second browser and upstream reader. The two
-# exceptions are the ones that dispatch the infra fixer agent:
-# WATCHER_ALERT_DRY_RUN is on and SOURCE_PROBE_FILE is unset on tv-control,
-# so a TypeScript Watcher or source probe posts and logs but files no
-# issue on viktor/infra. Shared state is shared on purpose: the TypeScript
-# Transcoder joins the session registry in Redis (tv:v1:tc:*), so a Python
-# Transcoder rolling may hand its sessions to it, and either Control or the
-# Python Worker adopts the other's Media Jobs (plan risk C7).
+# ONLY THESE ROLES RUN JOBS since the cut-over (2026-12-07, stage B). The
+# Python Worker, Watcher, Transcoder and Recorder run no pod (replicas 0 in
+# main.tf, watcher.tf and recorder.tf), and the two Python Edges are
+# serve-only (TV_SERVE_ONLY): they answer the Legacy API, the site and the
+# video paths still listed as Python in tv_video_routes, and run no job of
+# their own. tv-control files Watcher and source probe issues on
+# viktor/infra, as the Python Watcher and Worker did. Shared state is
+# shared on purpose: the Transcoders' session registry in Redis
+# (tv:v1:tc:*) let the last Python Transcoder hand its sessions over, and
+# Control adopts Python-started Media Jobs by label (plan risk C7).
 #
 # The Roles reach each other through their own Services (roles.md Q4):
 # every base URL that points at the `tv` Service on the Python side points
@@ -146,9 +145,10 @@ locals {
       { name = "STGLEDAI_MAX_OPEN_FEEDS_PER_EXIT", value = "16", secret = null, key = null, optional = null, field = null },
       { name = "STGLEDAI_MAX_MINTS_PER_HOUR_PER_EXIT", value = "80", secret = null, key = null, optional = null, field = null },
       { name = "WATCHER_ISSUE_REPO", value = "viktor/infra", secret = null, key = null, optional = null, field = null },
-      # Posts its alerts as [drill] and files no issue (see the top of this
-      # file). SOURCE_PROBE_FILE is left unset for the same reason.
-      { name = "WATCHER_ALERT_DRY_RUN", value = "1", secret = null, key = null, optional = null, field = null },
+      # Live since the cut-over (tv plan step 6, stage B, 2026-12-07): the Watcher files its
+      # issues on viktor/infra and the daily source probe files its own, as
+      # the Python Watcher and Worker did.
+      { name = "SOURCE_PROBE_FILE", value = "1", secret = null, key = null, optional = null, field = null },
       { name = "WATCHER_SLACK_WEBHOOK", value = null, secret = "tv-guard-secrets", key = "slack_webhook", optional = true, field = null },
       { name = "WATCHER_FORGEJO_TOKEN", value = null, secret = "tv-guard-secrets", key = "forgejo_token", optional = true, field = null },
     ], local.ts_app_env),
