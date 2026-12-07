@@ -211,9 +211,12 @@ pulls ghcr anonymously. For a private app, add its namespace to
 ## Prerequisites per app
 
 - Vault KV `secret/<name>` with `better_auth_secret`, `oidc_client_id`
-  (= `<name>`), `oidc_client_secret`, and any `app_secret_env` properties.
-  CI's Vault role can read but not write `secret/*`, so these are seeded by
-  hand.
+  (= `<name>`), and any `app_secret_env` properties. CI's Vault role can read
+  but not write `secret/*`, so these are seeded by hand. The OIDC client
+  secret is not seeded: Authentik generates it, and the module copies it to
+  `secret/generated/<name>/oidc` (rotate it in Authentik, then bump
+  `data_json_wo_version` in `authentik.tf`). An `oidc_client_secret` left in
+  `secret/<name>` by an older app is no longer read.
 - An `app_databases` entry in `stacks/dbaas/modules/dbaas/app_databases.tf`.
 - A `pg_app_roles` entry in `stacks/vault/app_db_roles.tf`.
 - Nothing for error reports: the module makes the GlitchTip projects and

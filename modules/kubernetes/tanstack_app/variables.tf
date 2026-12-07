@@ -298,7 +298,7 @@ variable "database" {
 variable "vault_kv_name" {
   type        = string
   default     = null
-  description = "Vault KV v2 secret under mount `secret` holding better_auth_secret, oidc_client_id, oidc_client_secret and any app_secret_env properties. null means var.name."
+  description = "Vault KV v2 secret under mount `secret` holding better_auth_secret, oidc_client_id and any app_secret_env properties. null means var.name. The OIDC client secret is not read from here: Authentik generates it (secret/generated/<name>/oidc)."
 }
 
 # --- Authentik -------------------------------------------------------------------

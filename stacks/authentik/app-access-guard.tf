@@ -67,7 +67,7 @@ locals {
   authentik_api = "https://authentik.viktorbarzin.me/api/v3"
   authentik_api_headers = {
     Accept        = "application/json"
-    Authorization = "Bearer ${data.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]}"
+    Authorization = "Bearer ${local.terraform_inputs["tf_api_token"]}"
   }
 
   # Authentik returns at most 100 results per page whatever page_size asks
