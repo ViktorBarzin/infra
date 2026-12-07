@@ -17,9 +17,31 @@ provider "authentik" {
   token = ephemeral.vault_kv_secret_v2.authentik_tf.data["tf_api_token"]
 }
 
-data "vault_kv_secret_v2" "glitchtip" {
-  mount = "secret"
-  name  = "glitchtip"
+# The OIDC client secret. Vault secret/generated/glitchtip/oidc holds it
+# (ADR-0046); the ExternalSecret glitchtip-oidc gives it to the oidc-app init
+# container and GlitchTip. Bump wo_version to rotate it: the module writes a
+# new value, then this stack sets it on the Authentik provider in the same
+# apply, and Reloader restarts GlitchTip.
+module "oidc_client_secret" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/glitchtip/oidc"
+  keys       = { client_secret = { length = 64, upper = false } }
+  wo_version = 1
+  external_secret = {
+    namespace   = kubernetes_namespace.glitchtip.metadata[0].name
+    name        = "glitchtip-oidc"
+    annotations = { "reloader.stakater.com/match" = "true" }
+  }
+}
+
+# The Authentik provider takes the secret only in a normal argument, so it is a
+# Residual secret: this read and the provider keep it in the encrypted state.
+# The path holds this one key. depends_on defers the read to the apply when
+# the module writes a new version.
+data "vault_kv_secret_v2" "oidc" {
+  mount      = "secret"
+  name       = module.oidc_client_secret.path
+  depends_on = [module.oidc_client_secret]
 }
 
 data "authentik_flow" "default_authorization_implicit_consent" {
@@ -54,7 +76,7 @@ resource "authentik_provider_oauth2" "glitchtip" {
   name          = "glitchtip"
   client_id     = local.oidc_client_id
   client_type   = "confidential"
-  client_secret = data.vault_kv_secret_v2.glitchtip.data["oidc_client_secret"]
+  client_secret = data.vault_kv_secret_v2.oidc.data["client_secret"]
 
   authorization_flow = data.authentik_flow.default_authorization_implicit_consent.id
   # default-provider-invalidation-flow, pinned as in stacks/tripit and

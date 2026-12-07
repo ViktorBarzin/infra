@@ -2,24 +2,13 @@
 # docs/runbooks/product-analytics.md). The service sends Product events to the
 # Event pipeline in rybbit and errors to GlitchTip, both over the cluster
 # network rather than the public Ingest path.
-
-data "vault_kv_secret_v2" "rybbit" {
-  mount = "secret"
-  name  = "rybbit"
-}
-
-data "vault_kv_secret_v2" "glitchtip" {
-  mount = "secret"
-  name  = "glitchtip"
-}
+#
+# An ExternalSecret writes the Secret from Vault (secret/rybbit write_keys and
+# secret/glitchtip), so no state holds the values (ADR-0046). Nothing here
+# reads the browser DSN, dsn_nextcloud-todos.
 
 locals {
-  # dsn_nextcloud-todos is the browser form,
-  # https://<key>@nextcloud-todos.viktorbarzin.me/_t/x/<project>. The server
-  # sends to its own project, nextcloud-todos-server, with a key that only the
-  # cluster holds (dsn_nextcloud-todos_server), so a server Error can be trusted
-  # to come from the server (infra plan 2026-12-03).
-  glitchtip_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_nextcloud-todos"]
+  telemetry_secret = "nextcloud-todos-telemetry"
 
   # The Person every event names: the Authentik hashed user id (User.uid) of
   # vbarzin@gmail.com, whose Nextcloud lists (user admin) this service watches.
@@ -27,13 +16,44 @@ locals {
   telemetry_person_id = "5e9a0647161c18dc66dbbb3d9a876eced545f27cca7a24e8cf54c11beaaf6480"
 }
 
-resource "kubernetes_secret" "telemetry" {
-  metadata {
-    name      = "nextcloud-todos-telemetry"
-    namespace = kubernetes_namespace.nextcloud_todos.metadata[0].name
+resource "kubernetes_manifest" "telemetry_external_secret" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    write_key  = jsondecode(data.vault_kv_secret_v2.rybbit.data["write_keys"])["nextcloud-todos"]
-    sentry_dsn = data.vault_kv_secret_v2.glitchtip.data["dsn_nextcloud-todos_server"]
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = local.telemetry_secret
+      namespace = kubernetes_namespace.nextcloud_todos.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = local.telemetry_secret
+        template = {
+          type = "Opaque"
+          data = {
+            write_key  = "{{ index (fromJson .write_keys) \"nextcloud-todos\" }}"
+            sentry_dsn = "{{ .dsn_server }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "write_keys", remoteRef = { key = "rybbit", property = "write_keys" } },
+        { secretKey = "dsn_server", remoteRef = { key = "glitchtip", property = "dsn_nextcloud-todos_server" } },
+      ]
+    }
+  }
+}
+
+removed {
+  from = kubernetes_secret.telemetry
+  lifecycle {
+    destroy = false
   }
 }
