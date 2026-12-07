@@ -4,15 +4,6 @@ variable "tls_secret_name" {
 }
 variable "postgresql_host" { type = string }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "linkwarden"
-}
-
-locals {
-  homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
-}
-
 
 resource "kubernetes_namespace" "linkwarden" {
   metadata {
@@ -101,10 +92,28 @@ resource "kubernetes_manifest" "db_external_secret" {
   depends_on = [kubernetes_namespace.linkwarden]
 }
 
-resource "random_string" "secret" {
-  length           = 32
-  special          = true
-  override_special = "/@£$"
+# NEXTAUTH_SECRET signs the session cookies. Generated into Vault
+# (secret/generated/linkwarden/nextauth) with a write-only argument, so no
+# state holds it; ESO copies it into the Secret linkwarden-nextauth. Bumping
+# wo_version signs everyone out.
+module "nextauth_secret" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/linkwarden/nextauth"
+  keys       = { NEXTAUTH_SECRET = { length = 48 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.linkwarden.metadata[0].name
+    name      = "linkwarden-nextauth"
+  }
+}
+
+# Migrated to module.nextauth_secret on 2026-12-07 without a new value: the
+# old random_string seeded Vault first.
+removed {
+  from = random_string.secret
+  lifecycle {
+    destroy = false
+  }
 }
 
 # Page archives (PDF / screenshot / readable JSON / single-file HTML).
@@ -154,27 +163,61 @@ resource "kubernetes_persistent_volume_claim" "archives" {
 # its app role; this brings linkwarden in line. Idempotent, and re-runs only
 # when the SQL changes (the Job name carries its hash). Same shape as
 # uptime-kuma's pg_probe_role Job.
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
-}
-
 locals {
   db_owner_sql = <<-SQL
     ALTER DATABASE linkwarden OWNER TO linkwarden;
   SQL
 }
 
-resource "kubernetes_secret" "db_owner" {
-  metadata {
-    name      = "linkwarden-db-owner"
-    namespace = kubernetes_namespace.linkwarden.metadata[0].name
+# The Job's Secret: the Postgres root password from secret/platform and the
+# SQL. ESO renders it, so the stack holds no password (ADR-0046).
+resource "kubernetes_manifest" "db_owner_external_secret" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    # In secret/platform, dbaas_postgresql_root_password is the Postgres one
-    # (dbaas_root_password there is MySQL's).
-    ROOT_PASSWORD = data.vault_kv_secret_v2.platform.data["dbaas_postgresql_root_password"]
-    "owner.sql"   = local.db_owner_sql
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "linkwarden-db-owner"
+      namespace = "linkwarden"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "linkwarden-db-owner"
+        template = {
+          engineVersion = "v2"
+          type          = "Opaque"
+          data = {
+            # In secret/platform, dbaas_postgresql_root_password is the
+            # Postgres one (dbaas_root_password there is MySQL's).
+            ROOT_PASSWORD = "{{ .root_password }}"
+            "owner.sql"   = local.db_owner_sql
+          }
+        }
+      }
+      data = [{
+        secretKey = "root_password"
+        remoteRef = {
+          key      = "platform"
+          property = "dbaas_postgresql_root_password"
+        }
+      }]
+    }
+  }
+  depends_on = [kubernetes_namespace.linkwarden]
+}
+
+# Adopted by the ExternalSecret above on 2026-12-07 with the same data hash.
+removed {
+  from = kubernetes_secret.db_owner
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -209,7 +252,7 @@ resource "kubernetes_job" "db_owner" {
             name = "PGPASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.db_owner.metadata[0].name
+                name = "linkwarden-db-owner"
                 key  = "ROOT_PASSWORD"
               }
             }
@@ -232,7 +275,7 @@ resource "kubernetes_job" "db_owner" {
         volume {
           name = "sql"
           secret {
-            secret_name = kubernetes_secret.db_owner.metadata[0].name
+            secret_name = "linkwarden-db-owner"
             items {
               key  = "owner.sql"
               path = "owner.sql"
@@ -249,6 +292,7 @@ resource "kubernetes_job" "db_owner" {
   timeouts {
     create = "2m"
   }
+  depends_on = [kubernetes_manifest.db_owner_external_secret]
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: Kyverno injects dns_config (ndots=2).
     ignore_changes = [spec[0].template[0].spec[0].dns_config]
@@ -330,8 +374,13 @@ resource "kubernetes_deployment" "linkwarden" {
             value = "/storage"
           }
           env {
-            name  = "NEXTAUTH_SECRET"
-            value = random_string.secret.result
+            name = "NEXTAUTH_SECRET"
+            value_from {
+              secret_key_ref {
+                name = module.nextauth_secret.secret_name
+                key  = "NEXTAUTH_SECRET"
+              }
+            }
           }
           env {
             name  = "NEXTAUTH_URL"
@@ -438,7 +487,9 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "linkwarden"
     "gethomepage.dev/widget.url"   = "http://linkwarden.linkwarden.svc.cluster.local"
-    "gethomepage.dev/widget.key"   = local.homepage_credentials["linkwarden"]["api_key"]
+    # A placeholder that Homepage fills from its HOMEPAGE_VAR_* env (ExternalSecret
+    # homepage-widget-secrets in stacks/homepage), so no state holds the key.
+    "gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_LINKWARDEN_KEY}}"
   }
 }
 

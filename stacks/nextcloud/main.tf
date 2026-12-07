@@ -23,15 +23,6 @@ variable "nextcloud_image_tag" {
   default = "35.0.3"
 }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "nextcloud"
-}
-
-locals {
-  homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
-}
-
 
 resource "kubernetes_namespace" "nextcloud" {
   metadata {
@@ -359,16 +350,18 @@ module "ingress" {
   ]
   skip_default_rate_limit = true
   extra_annotations = {
-    "gethomepage.dev/enabled"         = "true"
-    "gethomepage.dev/name"            = "Nextcloud"
-    "gethomepage.dev/description"     = "Cloud productivity suite"
-    "gethomepage.dev/icon"            = "nextcloud.png"
-    "gethomepage.dev/group"           = "Productivity"
-    "gethomepage.dev/pod-selector"    = ""
-    "gethomepage.dev/widget.type"     = "nextcloud"
-    "gethomepage.dev/widget.url"      = "https://nextcloud.viktorbarzin.me"
-    "gethomepage.dev/widget.username" = local.homepage_credentials["nextcloud"]["username"]
-    "gethomepage.dev/widget.password" = local.homepage_credentials["nextcloud"]["password"]
+    "gethomepage.dev/enabled"      = "true"
+    "gethomepage.dev/name"         = "Nextcloud"
+    "gethomepage.dev/description"  = "Cloud productivity suite"
+    "gethomepage.dev/icon"         = "nextcloud.png"
+    "gethomepage.dev/group"        = "Productivity"
+    "gethomepage.dev/pod-selector" = ""
+    "gethomepage.dev/widget.type"  = "nextcloud"
+    "gethomepage.dev/widget.url"   = "https://nextcloud.viktorbarzin.me"
+    # Placeholders that Homepage fills from its HOMEPAGE_VAR_* env (ExternalSecret
+    # homepage-widget-secrets in stacks/homepage), so no state holds them.
+    "gethomepage.dev/widget.username" = "{{HOMEPAGE_VAR_NEXTCLOUD_USERNAME}}"
+    "gethomepage.dev/widget.password" = "{{HOMEPAGE_VAR_NEXTCLOUD_PASSWORD}}"
   }
 }
 
