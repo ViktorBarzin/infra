@@ -14,7 +14,7 @@ Moved verbatim from the repo's agent instruction files (`AGENTS.md`, `.claude/CL
 - **K8s credentials**: Vault K8s secrets engine. Roles: `dashboard-admin`, `ci-deployer`, `openclaw`, `local-admin`. Use `vault write kubernetes/creds/ROLE kubernetes_namespace=NS`. Helper: `scripts/vault-kubeconfig`.
 - **CI/CD (GHA + Woodpecker)**: Docker builds run on **GitHub Actions** (free on public repos). Woodpecker is **deploy-only** — receives image tag via API POST, runs `kubectl set image`. Woodpecker authenticates via K8s SA JWT → Vault K8s auth. Sync CronJob pushes `secret/ci/global` → Woodpecker API every 6h. Shell scripts in HCL heredocs: escape `$` → `$$`, `%{}` → `%%{}`.
 - **Platform cannot depend on vault** (circular). Apply order: vault first, then platform. Platform has 48 vault refs, all in module inputs — no ESO migration possible.
-- **Complex types** (maps/lists like `homepage_credentials`, `k8s_users`) stored as JSON strings in KV, decoded with `jsondecode()` in consuming stack `locals` blocks.
+- **Complex types** (maps/lists like `homepage_credentials`, `k8s_users`) stored as JSON strings in KV, decoded with `fromJson` in an ESO template (example: `stacks/homepage`). A `jsondecode()` of a Vault read in stack `locals` puts the value in state.
 - **New stacks**: Add secret in Vault UI/CLI at `secret/<stack-name>`, add an ExternalSecret, and read it with `secret_key_ref` for env vars. A secret the stack generates uses `modules/vault/generated_secret`. Both patterns are in "Secrets in stacks" below. `data "kubernetes_secret"` and `data "vault_kv_secret_v2"` save the value in state (ADR-0046), so use them only for a Residual secret that has no reference form. A provider credential always comes from `ephemeral "vault_kv_secret_v2"` (`docs/agents/terraform.md`, "Provider credentials").
 - **A rotated password that a person or a client app uses updates its existing Vaultwarden item in the same step.** Search Vaultwarden by host, name and username, and update every item that holds the old value (`homelab vault put <name> --update`, or `bw edit item <id>` when several items share the name); create an item only when none exists. Machine-only secrets stay in Vault alone.
 - **Rotating the Woodpecker API token (`secret/ci/global` `woodpecker_api_token`)**: it is a JWT for Woodpecker user 1 (`ViktorBarzin`) signed with that user's `hash`, so changing the hash kills every older user-1 token at once. There is no grace period. Copies: Vault (the ESO targets in `claude-agent` and `webhook-handler` follow it within the 1h refresh) and the `WOODPECKER_TOKEN` GitHub Actions secret of **every GitHub repo that POSTs a deploy pipeline**. Enumerate those from Woodpecker's active repos (`GET /api/user/repos`), not from one GitHub owner: two live outside `ViktorBarzin`, `immovika/realestate-crawler` (Woodpecker repo 7, wrongmove) and `PassionProjectsAnca/Plotting-Your-Dream-Book` (repo 43, Anca). The 2026-12-06 rotation updated only the `ViktorBarzin/*` secrets, and wrongmove's deploys got 401 until these two were set (infra#263). Set each with the GitHub secrets API (repo public key, then a PyNaCl sealed box, then `PUT /repos/{owner}/{repo}/actions/secrets/WOODPECKER_TOKEN`; `github_pat` has admin on both orgs). Then check that every repo's secret `updated_at` is later than the rotation.
@@ -49,6 +49,9 @@ resource "kubernetes_manifest" "app_secrets" {
 ```
 - Do not read the value into Terraform. `data "vault_kv_secret_v2"` saves the whole path in state, and `data "kubernetes_secret"` saves the Secret's data.
 - A tenant namespace cannot use `vault-kv`. It uses its own SecretStore `vault-tenant` (see "Secrets Management — Vault KV" above).
+- A value inside a JSON property (for example one account of `mailserver_accounts`, or one user's entry of a `credentials` blob) is picked out by an ESO template, `{{ .mailserver_accounts | fromJson | dig "info@viktorbarzin.me" "" }}`, not by `jsondecode` in HCL. Examples: `stacks/affine`, `stacks/grampsweb`, the `actualbudget` and `freedify` factories.
+- A config file that embeds a secret is an ESO-templated Secret mounted as a volume, with `{{ .key }}` where the value goes. Example: `stacks/coturn` (`turnserver.conf`).
+- Moving a value from a `value =` env to `value_from` changes the pod template, so the pods restart once with the same value.
 
 ### A value that the stack generates: `modules/vault/generated_secret`
 The module makes one ephemeral `random_password` per key. It writes the keys to `secret/<path>` with `data_json_wo` and `disable_read`, so neither a plan nor a state holds a value. The optional `external_secret` copies the path into a Secret:
@@ -80,6 +83,8 @@ An ephemeral source with a new `wo_version` writes a new value, and every client
 
 `stacks/eurooffice` was the first stack moved this way (2026-12-07): same hash before and after, and no pod restart.
 
+A `random_id` moves the same way: seed the module with its `.hex` (`stacks/stremio`, the library token). The module writes that value, and a later rotation writes a `random_password` of the given length. When no Secret holds the value yet (an env `value =`), skip the shadow: set `adopt` to true at once, compare the new Secret's key with the env value by hash, and then switch the env to `secret_key_ref` (`stacks/tandoor`, `stacks/grampsweb`).
+
 ### Adopting an existing `kubernetes_secret` whose values are in Vault
 Use the same shadow method with an ExternalSecret that you write yourself. ESO overwrites a Secret when it adopts it. Reloader then restarts the workload if one key differs, so compare before you adopt:
 1. Add an ExternalSecret named `<name>-eso-check` that targets `<name>-eso-check`. Set `target.template.type` to the type of the current Secret, because the type of a Secret cannot change. Apply.
@@ -87,6 +92,11 @@ Use the same shadow method with an ExternalSecret that you write yourself. ESO o
 3. Rename the ExternalSecret and its target to `<name>`, and add `removed { from = kubernetes_secret.<x>  lifecycle { destroy = false } }`. Apply, then check the hash, the ownerReference and the pod UIDs.
 
 ESO adopts only a Secret that has no ownerReference. A Kyverno clone, a Helm-owned Secret or a Secret with `immutable` set needs another plan.
+
+### Homepage widget credentials
+A widget Ingress holds a placeholder, not the credential: `"gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_<NAME>}}"`. Homepage replaces the placeholder with its env var of that name when it reads the Ingress. The env vars come from the ExternalSecret `homepage-widget-secrets` in `stacks/homepage/main.tf` (`envFrom` in `values.yaml`), and Reloader restarts Homepage when one changes.
+- To add a widget credential, add a line to `local.widget_vars` (and a source to `local.widget_sources` for a new Vault path). Apply `homepage` first, then the widget stack.
+- The template JSON-escapes each value, because Homepage puts the value into the JSON text of the service before it parses it. A raw backslash breaks the parse, and the qBittorrent password has one.
 
 ## A secret never goes on a sudo command line
 On the devvm, sudo writes its whole command line to `/var/log/auth.log` and the journal, which promtail ships to Loki (`{job="devvm-journal"}`, 26 weeks). That includes `ENV=VAR=value` for every `sudo VAR=value` **and for every variable named in `sudo --preserve-env=VAR`** (checked 2026-11-11: both forms log the value; `sudo -E` does not, but it hands root your `HOME`). wizard's admin Vault token reached Loki in 8 sudo lines between 2026-11-08 and 2026-11-11, one of them a `sudo grep <token>` check. That token (accessor `8FkS6c...`) was revoked on 2026-11-11 at 14:27 UTC and replaced by a new periodic `token-devvm-wizard`; the logged lines now hold a dead token. Read the secret from its file inside the root command, so the logged line holds only the path:
