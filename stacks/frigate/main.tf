@@ -429,13 +429,41 @@ resource "kubernetes_manifest" "lan_role" {
 # frigate-london: ha-london only, for its Day timeline poll. London traffic
 # reaches Traefik as 10.3.2.6, which the router and the projector share, so
 # a password is the gate and the address check is a second fence.
-resource "kubernetes_secret" "london_users" {
-  metadata {
-    name      = "frigate-london-users"
-    namespace = kubernetes_namespace.frigate.metadata[0].name
+removed {
+  from = kubernetes_secret.london_users
+  lifecycle {
+    destroy = false
   }
-  data = {
-    users = data.vault_kv_secret_v2.frigate.data["ha_london_htpasswd"]
+}
+
+# The htpasswd line comes from Vault secret/frigate#ha_london_htpasswd through
+# ESO, so it does not sit in the stack state.
+resource "kubernetes_manifest" "london_users_external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "frigate-london-users"
+      namespace = kubernetes_namespace.frigate.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name     = "frigate-london-users"
+        template = { type = "Opaque" }
+      }
+      data = [{
+        secretKey = "users"
+        remoteRef = { key = "frigate", property = "ha_london_htpasswd" }
+      }]
+    }
   }
 }
 
@@ -465,7 +493,7 @@ resource "kubernetes_manifest" "london_auth" {
     }
     spec = {
       basicAuth = {
-        secret       = kubernetes_secret.london_users.metadata[0].name
+        secret       = kubernetes_manifest.london_users_external_secret.manifest.metadata.name
         removeHeader = true
       }
     }

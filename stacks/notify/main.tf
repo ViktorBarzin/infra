@@ -45,20 +45,33 @@ resource "kubernetes_namespace" "notify" {
 # apprise-api administrator. The adapter sends with it and Authentik's
 # webhook writes the config with it (stacks/authentik/notify.tf reads this
 # Secret). It guards sending and config writes only: the config holds no
-# secrets.
-resource "random_password" "apprise_admin" {
-  length  = 32
-  special = false
+# secrets. The password is generated into Vault secret/generated/notify/apprise-admin
+# (ADR-0046); bump wo_version to rotate it.
+module "apprise_admin" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/notify/apprise-admin"
+  keys       = { APPRISE_PASSWORD = { length = 32 } }
+  wo_version = 1
+  external_secret = {
+    namespace     = kubernetes_namespace.notify.metadata[0].name
+    name          = "apprise-admin"
+    template_data = { APPRISE_USER = "admin" }
+  }
 }
 
-resource "kubernetes_secret" "apprise_admin" {
-  metadata {
-    name      = "apprise-admin"
-    namespace = kubernetes_namespace.notify.metadata[0].name
+# The value moved to the module above; forget the old copies without deleting
+# the Secret, which the ExternalSecret now owns.
+removed {
+  from = random_password.apprise_admin
+  lifecycle {
+    destroy = false
   }
-  data = {
-    APPRISE_USER     = "admin"
-    APPRISE_PASSWORD = random_password.apprise_admin.result
+}
+
+removed {
+  from = kubernetes_secret.apprise_admin
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -189,7 +202,7 @@ resource "kubernetes_deployment" "apprise" {
           }
           env_from {
             secret_ref {
-              name = kubernetes_secret.apprise_admin.metadata[0].name
+              name = module.apprise_admin.secret_name
             }
           }
           env_from {
@@ -422,7 +435,7 @@ resource "kubernetes_deployment" "adapter" {
           }
           env_from {
             secret_ref {
-              name = kubernetes_secret.apprise_admin.metadata[0].name
+              name = module.apprise_admin.secret_name
             }
           }
           volume_mount {

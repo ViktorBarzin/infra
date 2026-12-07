@@ -47,18 +47,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.navidrome]
 }
 
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "navidrome-secrets"
-    namespace = kubernetes_namespace.navidrome.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
-locals {
-  homepage_credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["homepage_credentials"])
-}
-
 resource "kubernetes_persistent_volume_claim" "data_proxmox" {
   wait_until_bound = false
   metadata {
@@ -286,9 +274,9 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "navidrome"
     "gethomepage.dev/widget.url"   = "http://navidrome.navidrome.svc.cluster.local"
-    "gethomepage.dev/widget.user"  = local.homepage_credentials["navidrome"]["user"]
-    "gethomepage.dev/widget.token" = local.homepage_credentials["navidrome"]["token"]
-    "gethomepage.dev/widget.salt"  = local.homepage_credentials["navidrome"]["salt"]
+    "gethomepage.dev/widget.user"  = "{{HOMEPAGE_VAR_NAVIDROME_USER}}"
+    "gethomepage.dev/widget.token" = "{{HOMEPAGE_VAR_NAVIDROME_TOKEN}}"
+    "gethomepage.dev/widget.salt"  = "{{HOMEPAGE_VAR_NAVIDROME_SALT}}"
   }
 }
 

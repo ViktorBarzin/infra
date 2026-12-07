@@ -7,12 +7,6 @@ variable "client_certificate_secret_name" {
 }
 
 
-resource "random_password" "csrf_token" {
-  length           = 16
-  special          = true
-  override_special = "_%@"
-}
-
 # instructions on deploying:
 # https://kubernetes.io/docs/tasks/access-application-cluster/web-ui-dashboard/#accessing-the-dashboard-ui
 

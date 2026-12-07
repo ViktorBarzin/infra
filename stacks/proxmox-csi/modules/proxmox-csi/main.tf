@@ -24,6 +24,8 @@ resource "helm_release" "proxmox_csi" {
   chart      = "proxmox-csi-plugin"
   version    = "0.5.17"
 
+  depends_on = [kubernetes_manifest.external_secret_config]
+
   values = [yamlencode({
     # Two controller pods, so a node going down does not stop volume attaches.
     # The chart reads the top-level replicaCount; the controller.replicas key
@@ -33,15 +35,9 @@ resource "helm_release" "proxmox_csi" {
     # hostname spread (DoNotSchedule) puts the two pods on different nodes.
     replicaCount = 2
 
-    config = {
-      clusters = [{
-        url          = var.proxmox_url
-        insecure     = true
-        token_id     = var.proxmox_token_id
-        token_secret = var.proxmox_token_secret
-        region       = var.proxmox_cluster_name
-      }]
-    }
+    # The cluster config (API URL and token) is the Secret that the
+    # proxmox-csi-config ExternalSecret renders below (ADR-0046).
+    existingConfigSecret = "proxmox-csi-config"
 
     # StorageClass for block volumes on existing HDD thin pool.
     # `resize.topolvm.io/enabled=true` opts the SC into pvc-autoresizer:
@@ -348,6 +344,56 @@ resource "kubernetes_cluster_role_binding" "pve_snapshot_admin" {
     kind      = "ServiceAccount"
     name      = kubernetes_service_account.pve_snapshot_admin.metadata[0].name
     namespace = "kube-system"
+  }
+}
+
+# --- ExternalSecret for the plugin's cluster config (ADR-0046) ---
+# The controller reads /etc/proxmox/config.yaml. ESO renders it from Vault
+# secret/viktor, so the API token stays out of the Helm values and the state.
+# The template matches the chart's own toYaml rendering byte for byte, which
+# has no trailing newline, hence chomp().
+resource "kubernetes_manifest" "external_secret_config" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "proxmox-csi-config"
+      namespace = kubernetes_namespace.proxmox_csi.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        kind = "ClusterSecretStore"
+        name = "vault-kv"
+      }
+      target = {
+        name           = "proxmox-csi-config"
+        creationPolicy = "Owner"
+        template = {
+          engineVersion = "v2"
+          data = {
+            "config.yaml" = chomp(<<-EOT
+              clusters:
+              - insecure: true
+                region: ${var.proxmox_cluster_name}
+                token_id: {{ .token_id }}
+                token_secret: {{ .token_secret }}
+                url: ${var.proxmox_url}
+              features:
+                provider: default
+            EOT
+            )
+          }
+        }
+      }
+      data = [
+        { secretKey = "token_id", remoteRef = { key = "viktor", property = "proxmox_csi_token_id" } },
+        { secretKey = "token_secret", remoteRef = { key = "viktor", property = "proxmox_csi_token_secret" } },
+      ]
+    }
   }
 }
 

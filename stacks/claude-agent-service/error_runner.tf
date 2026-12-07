@@ -258,7 +258,7 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
         volume {
           name = "claude-credentials-secret"
           secret {
-            secret_name  = kubernetes_secret.claude_credentials.metadata[0].name
+            secret_name  = kubernetes_manifest.claude_credentials.manifest.spec.target.name
             default_mode = "0600"
           }
         }

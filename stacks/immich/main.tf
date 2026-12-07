@@ -2,14 +2,7 @@ variable "tls_secret_name" {
   type      = string
   sensitive = true
 }
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "immich"
-}
-
 locals {
-  homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
-
   # Immich owner ids. Used by the thumbnail reconciler, which has to route each
   # repair to its owner's API key: POST /api/assets/jobs checks asset.update per
   # asset and admin does not inherit that across users.
@@ -214,6 +207,49 @@ resource "kubernetes_manifest" "external_secret" {
         extract = {
           key = "immich"
         }
+      }]
+    }
+  }
+  depends_on = [kubernetes_namespace.immich]
+}
+
+# The frame and frame-sync API keys, one Secret each, filled by ESO from Vault
+# so no key sits in the stack state. The Secret names and keys are the ones
+# the CronJobs and frame-milka's init container read.
+locals {
+  frame_key_secrets = {
+    "frame-milka-key"   = { secret_key = "key", vault_key = "emo/immich_api_key_milka", property = "key" }
+    "frame-sync-emo"    = { secret_key = "immich_api_key", vault_key = "immich", property = "frame_api_key_emo" }
+    "frame-sync-milka"  = { secret_key = "immich_api_key", vault_key = "emo/immich_sync_key_milka", property = "key" }
+    "frame-sync-viktor" = { secret_key = "immich_api_key", vault_key = "immich", property = "frame_api_key" }
+  }
+}
+
+resource "kubernetes_manifest" "frame_key_external_secret" {
+  for_each = local.frame_key_secrets
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = each.key
+      namespace = "immich"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name     = each.key
+        template = { type = "Opaque" }
+      }
+      data = [{
+        secretKey = each.value.secret_key
+        remoteRef = { key = each.value.vault_key, property = each.value.property }
       }]
     }
   }
@@ -1582,7 +1618,8 @@ module "ingress-immich" {
     "gethomepage.dev/widget.url"     = "http://immich-server.immich.svc.cluster.local:2283"
     "gethomepage.dev/widget.version" = "2"
     "gethomepage.dev/pod-selector"   = ""
-    "gethomepage.dev/widget.key"     = local.homepage_credentials["immich"]["token"]
+    # Homepage fills this in from its env (homepage-widget-secrets, stacks/homepage).
+    "gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_IMMICH_TOKEN}}"
   }
 }
 
