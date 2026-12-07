@@ -14,6 +14,7 @@ resource "kubernetes_namespace" "readarr" {
   }
 }
 
+
 module "nfs_data_host" {
   source     = "../../../modules/kubernetes/nfs_volume"
   name       = "readarr-data-host"

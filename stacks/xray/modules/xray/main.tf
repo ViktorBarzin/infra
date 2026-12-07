@@ -12,6 +12,7 @@ variable "xray_reality_short_ids" { type = list(string) }
 # iOS - OneXRay - https://github.com/OneXray/OneXray
 # MacOS - V2BOX
 
+
 resource "kubernetes_namespace" "xray" {
   metadata {
     name = "xray"

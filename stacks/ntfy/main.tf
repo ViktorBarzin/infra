@@ -5,6 +5,7 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
 
+
 resource "kubernetes_namespace" "ntfy" {
   metadata {
     name = "ntfy"

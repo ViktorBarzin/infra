@@ -4,6 +4,7 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
+
 resource "kubernetes_namespace" "meshcentral" {
   metadata {
     name = "meshcentral"
@@ -258,6 +259,7 @@ resource "kubernetes_deployment" "meshcentral" {
     ]
   }
 }
+
 
 resource "kubernetes_service" "meshcentral" {
   metadata {

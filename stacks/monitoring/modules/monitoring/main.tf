@@ -87,6 +87,8 @@ resource "kubernetes_namespace" "monitoring" {
 #   values = [file("${path.module}/ups_snmp_values.yaml")]
 # }
 
+
+
 resource "kubernetes_cron_job_v1" "monitor_prom" {
   metadata {
     name = "monitor-prometheus"

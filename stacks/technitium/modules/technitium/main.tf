@@ -1019,6 +1019,7 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
   }
 }
 
+
 # ServiceAccount + RBAC for the ingress-dns-sync CronJob to list ingresses cluster-wide.
 resource "kubernetes_service_account" "ingress_dns_sync" {
   metadata {

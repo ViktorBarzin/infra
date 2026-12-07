@@ -37,6 +37,7 @@ resource "kubernetes_manifest" "external_secret" {
 
 variable "redis_host" { type = string }
 
+
 resource "kubernetes_namespace" "ytdlp" {
   metadata {
     name = "ytdlp"
@@ -276,6 +277,7 @@ module "ingress" {
 # ----------------------
 # yt-highlights service
 # ----------------------
+
 
 resource "kubernetes_deployment" "yt_highlights" {
   metadata {

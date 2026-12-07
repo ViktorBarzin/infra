@@ -44,6 +44,7 @@ locals {
   credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["credentials"])
 }
 
+
 # To create a new deployment:
 /**
   1. Create a subdirectory {name} under /srv/nfs/freedify on the Proxmox host (192.168.1.127)

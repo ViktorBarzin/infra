@@ -71,6 +71,7 @@ resource "kubernetes_secret" "wg_0_key" {
   type = "generic"
 }
 
+
 resource "kubernetes_deployment" "wireguard" {
   metadata {
     name      = "wireguard"
@@ -467,6 +468,7 @@ resource "kubernetes_service" "wireguard" {
     }
   }
 }
+
 
 resource "kubernetes_service" "wireguard_exporter" {
   metadata {

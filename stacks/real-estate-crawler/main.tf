@@ -251,6 +251,7 @@ locals {
   pinned_ui_image  = "viktorbarzin/immoweb:a22ff4cf"
 }
 
+
 resource "kubernetes_namespace" "realestate-crawler" {
   metadata {
     name = "realestate-crawler"

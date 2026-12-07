@@ -13,6 +13,7 @@ locals {
   homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
 }
 
+
 resource "kubernetes_namespace" "linkwarden" {
   metadata {
     name = "linkwarden"

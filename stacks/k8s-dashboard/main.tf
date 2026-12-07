@@ -6,6 +6,7 @@ variable "client_certificate_secret_name" {
   type = string
 }
 
+
 resource "random_password" "csrf_token" {
   length           = 16
   special          = true
@@ -81,6 +82,7 @@ resource "helm_release" "kubernetes-dashboard" {
 #   }
 #   type = "kubernetes.io/service-account-token"
 # }
+
 
 module "ingress" {
   source = "../../modules/kubernetes/ingress_factory"
@@ -262,6 +264,7 @@ resource "kubernetes_secret" "kubernetes-dashboard-viewonly-token" {
 # CI retrigger v5 2026-05-16T23:10:38Z
 
 # CI retrigger v6 2026-05-16T23:18:58Z
+
 
 # Sablier enrollment labels for the five Helm-owned dashboard Deployments
 # (ADR-0022, batch 4). The chart exposes no deployment-labels surface, so a

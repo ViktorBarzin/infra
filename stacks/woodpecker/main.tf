@@ -142,6 +142,7 @@ resource "kubernetes_secret" "git_crypt_key" {
   }
 }
 
+
 # Database init job - REMOVED: database and user already exist.
 # The job used -U root which doesn't work with CNPG (superuser is 'postgres').
 # Vault DB engine manages the woodpecker credentials via rotation.

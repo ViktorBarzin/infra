@@ -8,6 +8,7 @@ variable "homepage_token" {
   sensitive = true
 }
 
+
 resource "kubernetes_namespace" "authentik" {
   metadata {
     name = "authentik"
@@ -98,6 +99,7 @@ resource "helm_release" "authentik" {
   # with "function returned an inconsistent result" (pipeline #2812).
   values = [file("${path.module}/values.yaml")]
 }
+
 
 module "ingress" {
   source = "../../../../modules/kubernetes/ingress_factory"

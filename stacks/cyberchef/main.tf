@@ -3,6 +3,7 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+
 resource "kubernetes_namespace" "cyberchef" {
   metadata {
     name = "cyberchef"
@@ -103,6 +104,7 @@ resource "kubernetes_service" "cyberchef" {
     }
   }
 }
+
 
 # The per-site Anubis instance was folded into the shared one in
 # stacks/turnstile-gate on 2026-10-16; see docs/plans/2026-10-16-turnstile-sitewide-design.md.

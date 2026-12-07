@@ -4,6 +4,7 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
+
 resource "kubernetes_namespace" "tor-proxy" {
   metadata {
     name = "tor-proxy"

@@ -7,6 +7,7 @@ data "vault_kv_secret_v2" "secrets" {
   name  = "webhook-handler"
 }
 
+
 resource "kubernetes_namespace" "webhook-handler" {
   metadata {
     name = "webhook-handler"
@@ -49,6 +50,7 @@ resource "kubernetes_cluster_role_binding" "update_deployment_binding" {
     name      = "deployment-updater"
   }
 }
+
 
 resource "kubernetes_secret" "ssh-key" {
   metadata {

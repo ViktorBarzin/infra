@@ -299,6 +299,7 @@ resource "kubernetes_deployment" "dawarich" {
           #   value = "photon.dawarich"
           # }
 
+
           #   volume_mount {
           #     name       = "watched"
           #     mount_path = "/var/app/tmp/imports/watched"
@@ -526,6 +527,7 @@ resource "kubernetes_deployment" "dawarich" {
   }
 }
 
+
 # resource "kubernetes_deployment" "photon" {
 #   metadata {
 #     name      = "photon"
@@ -581,6 +583,8 @@ resource "kubernetes_deployment" "dawarich" {
 #     }
 #   }
 # }
+
+
 
 resource "kubernetes_service" "dawarich" {
   metadata {

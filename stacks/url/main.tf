@@ -350,6 +350,7 @@ module "ingress" {
   }
 }
 
+
 # Shlink web client
 
 resource "kubernetes_config_map" "shlink-web" {

@@ -253,6 +253,7 @@ resource "kubernetes_service" "nvidia-exporter" {
   }
 }
 
+
 module "ingress" {
   source = "../../../../modules/kubernetes/ingress_factory"
   # Auth disabled — HA Sofia REST sensors poll /metrics; the OIDC flow
@@ -306,6 +307,7 @@ module "ingress" {
 #     }
 #   }
 # }
+
 
 # resource "kubernetes_deployment" "gpu-container" {
 #   metadata {

@@ -48,6 +48,7 @@ locals {
 variable "redis_host" { type = string }
 variable "mail_host" { type = string }
 
+
 resource "kubernetes_namespace" "grampsweb" {
   metadata {
     name = "grampsweb"

@@ -1061,6 +1061,7 @@ resource "kubernetes_cron_job_v1" "mysql-backup" {
 #   }
 # }
 
+
 # resource "helm_release" "mysql" {
 #  namespace = kubernetes_namespace.dbaas.metadata[0].name
 #   create_namespace = false
@@ -1167,6 +1168,7 @@ resource "kubernetes_secret" "cluster-password" {
 #     }
 #   }
 # }
+
 
 # PHPMyAdmin instance
 # PHP2Shell (CVE-2026-109618, CVE-2026-109619) interim mitigation, 2026-10-21.
@@ -1319,6 +1321,7 @@ module "ingress" {
   }
 }
 
+
 # resource "kubectl_manifest" "mysql-cluster" {
 #   yaml_body  = <<-YAML
 #     apiVersion: mysql.presslabs.org/v1alpha1
@@ -1379,6 +1382,7 @@ module "ingress" {
 #   #   }
 #   # }
 # }
+
 
 # For some unknwown reason not all CRDs are installed. Add them manually
 # resource "kubectl_manifest" "mysql-user" {
@@ -2745,6 +2749,7 @@ module "ingress-pgadmin" {
     "gethomepage.dev/description" = "PostgreSQL admin UI"
   }
 }
+
 
 resource "kubernetes_cron_job_v1" "postgresql-backup" {
   metadata {

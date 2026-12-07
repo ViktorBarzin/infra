@@ -1,3 +1,4 @@
+
 variable "tls_secret_name" {}
 variable "tier" { type = string }
 variable "headscale_config" {}

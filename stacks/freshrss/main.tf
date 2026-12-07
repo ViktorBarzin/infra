@@ -86,6 +86,7 @@ module "nfs_extensions" {
   storage_class_name = "nfs-pve"
 }
 
+
 resource "kubernetes_deployment" "freshrss" {
   metadata {
     name      = "freshrss"

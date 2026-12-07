@@ -474,6 +474,7 @@ resource "kubernetes_secret" "opendkim_key" {
   }
 }
 
+
 resource "kubernetes_persistent_volume_claim" "data_encrypted" {
   wait_until_bound = false
   metadata {
@@ -849,6 +850,7 @@ resource "kubernetes_deployment" "mailserver" {
             period_seconds        = 30
           }
         }
+
 
         volume {
           name = "config"
@@ -1744,6 +1746,7 @@ resource "kubernetes_cron_job_v1" "roundcube-backup" {
     ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
+
 
 # =============================================================================
 # Spam mailbox targeted retention (code-oy4)

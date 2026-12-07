@@ -1831,6 +1831,7 @@ resource "kubernetes_pod_disruption_budget_v1" "tv_edge" {
   }
 }
 
+
 # The per-site Anubis instance was folded into the shared one in
 # stacks/turnstile-gate on 2026-10-16; see docs/plans/2026-10-16-turnstile-sitewide-design.md.
 

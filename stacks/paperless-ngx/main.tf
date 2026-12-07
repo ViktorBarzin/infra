@@ -16,6 +16,7 @@ locals {
   homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
 }
 
+
 resource "kubernetes_namespace" "paperless-ngx" {
   metadata {
     name = "paperless-ngx"
@@ -143,6 +144,7 @@ resource "kubernetes_manifest" "redis_external_secret" {
   depends_on = [kubernetes_namespace.paperless-ngx]
 }
 
+
 resource "kubernetes_persistent_volume_claim" "data_encrypted" {
   wait_until_bound = false
   metadata {
@@ -171,6 +173,7 @@ resource "kubernetes_persistent_volume_claim" "data_encrypted" {
     ignore_changes = [spec[0].resources[0].requests]
   }
 }
+
 
 resource "kubernetes_deployment" "paperless-ngx" {
   depends_on = [kubernetes_manifest.redis_external_secret]

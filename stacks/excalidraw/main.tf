@@ -4,6 +4,7 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
+
 resource "kubernetes_namespace" "excalidraw" {
   metadata {
     name = "excalidraw"
@@ -17,6 +18,7 @@ resource "kubernetes_namespace" "excalidraw" {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
 }
+
 
 module "nfs_data_host" {
   source             = "../../modules/kubernetes/nfs_volume"

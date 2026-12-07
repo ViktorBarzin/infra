@@ -630,6 +630,7 @@ resource "kubernetes_cron_job_v1" "vault_backup" {
   }
 }
 
+
 # --- Audit Log Rotation ---
 #
 # The file audit device appends to /vault/audit/vault-audit.log forever; Vault

@@ -465,6 +465,7 @@ ANUBIS_PROBE_HEADERS = '{"X-Forwarded-For": "203.0.113.10"}'
 SA_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"
 API_SERVER = f"https://{os.environ.get('KUBERNETES_SERVICE_HOST', 'kubernetes.default.svc.cluster.local')}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
 
+
 def load_from_api():
     """List ingresses via in-cluster API. Opt-OUT by default:
     every ingress whose host matches *.viktorbarzin.me gets a monitor,
@@ -521,11 +522,13 @@ def load_from_api():
         targets.append({"name": label, "url": url, "statuscodes": statuscodes, "anubis": is_anubis})
     return targets
 
+
 def load_from_configmap():
     """Legacy fallback: read the ConfigMap list."""
     with open(FALLBACK_FILE) as f:
         raw = json.load(f)
     return [{"name": t["name"], "url": t["url"], "statuscodes": STATUSCODES_LENIENT} for t in raw]
+
 
 try:
     targets = load_from_api()
@@ -1175,6 +1178,7 @@ API_SERVER = f"https://{os.environ.get('KUBERNETES_SERVICE_HOST', 'kubernetes.de
 with open("/config/targets.json") as f:
     targets = json.load(f)
 
+
 def discover_services():
     """List Services via the in-cluster API and turn every one annotated
     `uptime.viktorbarzin.me/internal-monitor=true` into an in-cluster HTTP
@@ -1236,6 +1240,7 @@ def discover_services():
             "max_retries": 2,
         })
     return found
+
 
 try:
     discovered = discover_services()

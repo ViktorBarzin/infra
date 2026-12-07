@@ -105,6 +105,7 @@ locals {
   clickhouse_db = "clickhouse"
 }
 
+
 resource "kubernetes_persistent_volume_claim" "clickhouse_data_proxmox" {
   wait_until_bound = false
   metadata {

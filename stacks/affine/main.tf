@@ -123,6 +123,7 @@ variable "redis_host" { type = string }
 variable "postgresql_host" { type = string }
 variable "mail_host" { type = string }
 
+
 resource "kubernetes_namespace" "affine" {
   metadata {
     name = "affine"

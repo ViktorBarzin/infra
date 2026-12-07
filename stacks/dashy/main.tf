@@ -3,6 +3,7 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
+
 resource "kubernetes_namespace" "dashy" {
   metadata {
     name = "dashy"

@@ -13,6 +13,7 @@ locals {
   skill_secrets = jsondecode(data.vault_kv_secret_v2.secrets.data["skill_secrets"])
 }
 
+
 resource "kubernetes_namespace" "openclaw" {
   metadata {
     name = "openclaw"

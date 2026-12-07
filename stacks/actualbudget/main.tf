@@ -46,6 +46,7 @@ locals {
   credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["credentials"])
 }
 
+
 # To create a new deployment:
 /**
   1. Create a subdirectory for {name} under /srv/nfs on the Proxmox host (192.168.1.127)
@@ -66,6 +67,7 @@ resource "kubernetes_namespace" "actualbudget" {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
 }
+
 
 # Versions: Renovate bumps the two pins below (ADR-0030); before 2026-10-10
 # Keel tracked them live with keel.sh/policy=minor. Each instance's server

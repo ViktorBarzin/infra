@@ -46,6 +46,7 @@ locals {
   credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["credentials"])
 }
 
+
 resource "kubernetes_namespace" "owntracks" {
   metadata {
     name = "owntracks"
@@ -194,6 +195,7 @@ resource "kubernetes_deployment" "owntracks" {
     ]
   }
 }
+
 
 resource "kubernetes_service" "owntracks" {
   metadata {
