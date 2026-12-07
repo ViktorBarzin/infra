@@ -16,7 +16,10 @@ remote_state {
     if_exists = "overwrite_terragrunt"
   }
   config = {
-    conn_str    = get_env("PG_CONN_STR", "")
+    # No conn_str: the pg backend reads PG_CONN_STR from the environment
+    # (scripts/tg sets it). A conn_str here would copy the state password into
+    # the generated backend.tf and .terraform/terraform.tfstate, and from there
+    # into the devvm home backups (ADR-0046).
     schema_name = "devvm"
   }
 }

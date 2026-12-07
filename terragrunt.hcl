@@ -21,7 +21,10 @@ remote_state {
   config = local.is_tier0 ? {
     path = "${get_repo_root()}/state/${path_relative_to_include()}/terraform.tfstate"
   } : {
-    conn_str    = get_env("PG_CONN_STR", "")
+    # No conn_str: the pg backend reads PG_CONN_STR from the environment
+    # (scripts/tg sets it). A conn_str here would copy the state password into
+    # the generated backend.tf and .terraform/terraform.tfstate, and from there
+    # into the devvm home backups (ADR-0046).
     schema_name = local.stack_name
   }
 }
