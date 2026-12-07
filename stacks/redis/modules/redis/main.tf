@@ -306,7 +306,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
             name = "REDIS_PROBE_PASSWORD"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.redis_infra_users.metadata[0].name
+                name     = kubernetes_manifest.redis_infra_users.manifest.spec.target.name
                 key      = "probe"
                 optional = true
               }
@@ -356,7 +356,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
             name = "REDIS_PASSWORD"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.redis_infra_users.metadata[0].name
+                name     = kubernetes_manifest.redis_infra_users.manifest.spec.target.name
                 key      = "exporter"
                 optional = true
               }
@@ -393,7 +393,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
         volume {
           name = "acl-seed"
           secret {
-            secret_name = kubernetes_secret.redis_acl_seed.metadata[0].name
+            secret_name = kubernetes_manifest.redis_acl_seed.manifest.spec.target.name
           }
         }
       }
@@ -514,7 +514,7 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
                 name = "REDISCLI_AUTH"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.redis_infra_users.metadata[0].name
+                    name = kubernetes_manifest.redis_infra_users.manifest.spec.target.name
                     key  = "backup"
                   }
                 }
