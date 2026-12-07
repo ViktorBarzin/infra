@@ -95,6 +95,14 @@ Use the same shadow method with an ExternalSecret that you write yourself. ESO o
 
 ESO adopts only a Secret that has no ownerReference. A Kyverno clone, a Helm-owned Secret or a Secret with `immutable` set needs another plan.
 
+### Env values, keys inside JSON, and config files
+- **Env value.** Replace `value = <secret>` with `value_from.secret_key_ref`. Before the switch, compare the hash of the env value in the live Deployment with the hash of the Secret key.
+- **A key inside a JSON value** (such as `skill_secrets` or `mailserver_accounts`). Add a template key to the ExternalSecret, with `engineVersion = "v2"` and `mergePolicy = "Merge"`: `"{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"`. Examples: `stacks/openclaw` (`openclaw-secrets`) and `stacks/resume`.
+- **A config file with secrets in it.** Keep the `jsonencode`, and put `"{{ .<key> }}"` where each value was. An ExternalSecret renders the file into a Secret, and the pod mounts the Secret in place of the ConfigMap. To prove the template first, set the old ConfigMap to `replace(<template>, "{{ .<key> }}", <value>)`: a plan with no change to the ConfigMap shows that the template gives the same bytes. Example: `openclaw.json` in `stacks/openclaw`.
+
+### A provider argument that has no write-only form
+`authentik_provider_oauth2.client_secret` needs a normal value. Generate it with `modules/vault/generated_secret` at a path that holds only that key, and read that path with `data "vault_kv_secret_v2"` and `depends_on = [module.<call>]`. The state then holds only the Residual secret, not the other keys of the app's path. The app's ExternalSecret reads the key from the generated path. To move an existing value, seed the module from the old data source in the first apply. Example: `stacks/bambuddy/authentik.tf`.
+
 ### Homepage widget credentials
 A widget Ingress holds a placeholder, not the credential: `"gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_<NAME>}}"`. Homepage replaces the placeholder with its env var of that name when it reads the Ingress. The env vars come from the ExternalSecret `homepage-widget-secrets` in `stacks/homepage/main.tf` (`envFrom` in `values.yaml`), and Reloader restarts Homepage when one changes.
 - To add a widget credential, add a line to `local.widget_vars` (and a source to `local.widget_sources` for a new Vault path). Apply `homepage` first, then the widget stack.
