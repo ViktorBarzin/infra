@@ -121,9 +121,9 @@ locals {
       { name = "ROLE", value = "relay", secret = null, key = null, optional = null, field = null },
       # Its own ring, apart from the Python Edges' (roles.md Q8).
       { name = "EDGE_PEERS_DNS", value = "tv-relay-peers.${local.tv_namespace}.svc.cluster.local", secret = null, key = null, optional = null, field = null },
-      # The upstream copy's cap at the code default (384), not the Edges'
-      # 768: this Relay serves no viewer, only its own preloads and reads.
-      { name = "UPSTREAM_COPY_MAX_MB", value = "384", secret = null, key = null, optional = null, field = null },
+      # The Edges' 768, not the code default (384): since the cut-over every
+      # viewer's video goes through the Relays, Server preloads included.
+      { name = "UPSTREAM_COPY_MAX_MB", value = "768", secret = null, key = null, optional = null, field = null },
       { name = "PRELOAD_EDGE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
       { name = "TRANSCODER_URL", value = local.ts_transcoder_url, secret = null, key = null, optional = null, field = null },
       { name = "TRANSCODE_SOURCE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
@@ -172,13 +172,14 @@ locals {
     ], local.ts_core_env),
   }
 
-  # Resources sized for a pod that serves no viewer, on the shared cluster.
   # Limits keep the Python ones' headroom where the work is the same
   # (Control runs the Worker's jobs, the Transcoder the same encoders and
-  # memory-backed scratch).
+  # memory-backed scratch). The Relay carries every viewer's video since the
+  # cut-over, so it is sized as the Edges were (main.tf): a 768 MiB copy plus
+  # about 1.1 GiB of process, which OOM-killed the Edges at 2Gi.
   ts_resources = {
     gateway    = { cpu = "50m", memory = "256Mi", limit = "1Gi" }
-    relay      = { cpu = "50m", memory = "384Mi", limit = "1536Mi" }
+    relay      = { cpu = "100m", memory = "1Gi", limit = "3Gi" }
     control    = { cpu = "50m", memory = "384Mi", limit = "1536Mi" }
     transcoder = { cpu = "100m", memory = "256Mi", limit = "2560Mi" }
     recorder   = { cpu = "50m", memory = "192Mi", limit = "512Mi" }
@@ -209,13 +210,16 @@ locals {
     recorder   = [{ volume = "data", path = "/data/recordings", sub_path = "recordings", read_only = false }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
   }
 
+  # Two Relays, as there were two Edges: one keeps serving while the other
+  # rolls, drains or is OOM-killed, and they share reads through the peer
+  # ring (tv-relay-peers).
   ts_roles = {
-    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false }
-    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false }
-    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false }
+    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
+    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2 }
+    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1 }
     # Recreate: a second pod would need a second gpumem seat.
-    transcoder = { name = "tv-transcoder-ts", account = null, strategy = "Recreate", gpu = true }
-    recorder   = { name = "tv-recorder-ts", account = null, strategy = "RollingUpdate", gpu = false }
+    transcoder = { name = "tv-transcoder-ts", account = null, strategy = "Recreate", gpu = true, replicas = 1 }
+    recorder   = { name = "tv-recorder-ts", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
   }
 }
 
@@ -235,7 +239,7 @@ resource "kubernetes_deployment_v1" "tv_ts" {
     }
   }
   spec {
-    replicas = 1
+    replicas = each.value.replicas
     strategy {
       type = each.value.strategy
       dynamic "rolling_update" {
@@ -411,20 +415,42 @@ resource "kubernetes_deployment_v1" "tv_ts" {
   }
 }
 
-# The in-cluster addresses the Roles call each other on. ClusterIP only; no
-# Ingress names any of them.
+# The in-cluster addresses the Roles call each other on. ClusterIP. The
+# public routes name tv-gateway (ingress_tv_contract) and tv-relay
+# (tv_video_routes); the Relay and Gateway carry the Python Service's 60 s
+# header timeout (main.tf, tv-press), since an Early copy's first playlist
+# waits up to 20 s and a ladder start up to the Transcoder's startup timeout.
 resource "kubernetes_service_v1" "tv_ts" {
   for_each = { for role, r in local.ts_roles : role => r if role != "recorder" }
   metadata {
     name      = each.value.name
     namespace = local.tv_namespace
     labels    = local.ts_labels[each.key]
+    annotations = contains(["gateway", "relay"], each.key) ? {
+      "traefik.ingress.kubernetes.io/service.serverstransport" = "tv-tv-press@kubernetescrd"
+    } : {}
   }
   spec {
     selector = local.ts_labels[each.key]
     port {
       port        = 80
       target_port = 8000
+    }
+  }
+  depends_on = [kubernetes_manifest.tv_press_transport]
+}
+
+# Keeps one Relay serving through a node drain, as tv-edge's budget does for
+# the Edges (main.tf).
+resource "kubernetes_pod_disruption_budget_v1" "tv_relay" {
+  metadata {
+    name      = "tv-relay"
+    namespace = local.tv_namespace
+  }
+  spec {
+    min_available = "1"
+    selector {
+      match_labels = local.ts_labels.relay
     }
   }
 }
@@ -544,4 +570,98 @@ module "ingress_tv_contract" {
     "traefik-x402@kubernetescrd",
     "traefik-f1-rate-limit@kubernetescrd",
   ]
+}
+
+# THE VIDEO PATH (tv plan step 6, stage B, 2026-12-07).
+#
+# Every frozen video URL the TypeScript Relay serves (port map roles.md 2.2)
+# goes to tv-relay; the site, the Legacy JSON API and everything else stays on
+# the Python Edges through the main ingress (main.tf). One IngressRoute,
+# because two of the carve-backs below need a regular expression, which an
+# Ingress path cannot hold. Its priorities sit above every Ingress on the
+# host (an Ingress router's priority is its rule's length, well under 1000).
+#
+# Middlewares as on the main ingress, minus the Turnstile gate and Anubis,
+# which already let every one of these paths through (stacks/turnstile-gate,
+# tv-app-paths): real-ip for X-Real-Ip and X-Client-Prefix, retry, error
+# pages, CSP, x402 and the video rate limiter keyed on X-Client-Prefix.
+# crowdsec, strip-client-identity and compress are entrypoint middlewares.
+# Cloudflare's cache rules (cloudflare-cache.tf) match the same paths as before.
+#
+# STILL ON PYTHON, at a higher priority (python_routes below), until the
+# TypeScript Relay has them:
+#   - Feed paths of the extracted sites (aceztrims, streamed, ppv) and F1
+#     Stream Feed paths (/feed/<sig>/f1/...): their Token renewal (F1Feeds)
+#     is not yet wired on the Relay;
+#   - /replays/early/<race>/status, a Legacy JSON read the Relay does not
+#     serve (it is GetEarlyCopy on the Gateway);
+#   - /watch/... (Watch links), by not being listed here: the Relay's Watch
+#     link routes are still being built.
+locals {
+  tv_host = "tv.viktorbarzin.me"
+  tv_video_middlewares = [
+    { name = "real-ip", namespace = "traefik" },
+    { name = "retry", namespace = "traefik" },
+    { name = "error-pages", namespace = "traefik" },
+    { name = "csp-headers", namespace = "traefik" },
+    { name = "x402", namespace = "traefik" },
+    { name = "f1-rate-limit", namespace = "traefik" },
+  ]
+  relay_routes = join(" || ", [
+    "Path(`/proxy`)",
+    "Path(`/relay`)",
+    "PathPrefix(`/feed/`)",
+    "PathPrefix(`/transcode/`)",
+    "PathPrefix(`/peer/`)",
+    "PathPrefix(`/replays/library/hls/`)",
+    "Path(`/replays/cache/stream`)",
+    "Path(`/replays/cache/download`)",
+    "PathPrefix(`/replays/early/`)",
+    "PathPrefix(`/recordings/`)",
+  ])
+  python_routes = join(" || ", [
+    "PathRegexp(`^/feed/[^/]+/(f1|[^/]+/(aceztrims|streamed|ppv))/`)",
+    "PathRegexp(`^/replays/early/[^/]+/status$`)",
+  ])
+}
+
+resource "kubernetes_manifest" "tv_video_routes" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "tv-video"
+      namespace = local.tv_namespace
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [
+        {
+          match       = "Host(`${local.tv_host}`) && (${local.python_routes})"
+          kind        = "Rule"
+          priority    = 10100
+          middlewares = local.tv_video_middlewares
+          services = [{
+            name             = kubernetes_service.tv.metadata[0].name
+            port             = 80
+            serversTransport = "tv-press"
+          }]
+        },
+        {
+          match       = "Host(`${local.tv_host}`) && (${local.relay_routes})"
+          kind        = "Rule"
+          priority    = 10000
+          middlewares = local.tv_video_middlewares
+          services = [{
+            name             = kubernetes_service_v1.tv_ts["relay"].metadata[0].name
+            port             = 80
+            serversTransport = "tv-press"
+          }]
+        },
+      ]
+      tls = {
+        secretName = var.tls_secret_name
+      }
+    }
+  }
 }
