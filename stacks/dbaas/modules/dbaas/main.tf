@@ -1547,32 +1547,16 @@ module "ingress" {
 #   EOF
 # }
 
-#### POSTGRESQL 16 — pg-cluster, deleted 2026-12-07
+#### POSTGRESQL 16: pg-cluster, deleted 2026-12-07
 #
 # The PG16 CNPG cluster was the rollback copy after the 2026-10-15 cutover to
 # pg-cluster-v18 and was hibernated from 2026-10-19. Viktor approved deleting it
 # on 2026-12-07: its volume held every database in plaintext as of October,
-# including the old Terraform state. null_resource.pg_cluster only ran a
-# `kubectl apply`, so this block runs the matching `kubectl delete` when the
-# resource leaves state. CNPG then removes the Cluster's Services, Secrets and
-# its PVC pg-cluster-1 through owner references. The PV keeps its LV (storage
-# class reclaim policy Retain); the runbook docs/runbooks/pg-cluster-major-upgrade.md
-# records how that was removed.
-removed {
-  from = null_resource.pg_cluster
-
-  lifecycle {
-    destroy = true
-  }
-
-  provisioner "local-exec" {
-    when = destroy
-    # Destroy-time provisioners may reference only self, so the kubeconfig path
-    # is the one terragrunt passes as var.kube_config_path (<repo>/config),
-    # relative to the stack directory OpenTofu runs in.
-    command = "kubectl --kubeconfig ${path.root}/../../config -n dbaas delete clusters.postgresql.cnpg.io pg-cluster --ignore-not-found --wait=true --timeout=300s"
-  }
-}
+# including the old Terraform state. A removed block with a destroy-time
+# `kubectl delete` took it out (commit "dbaas: delete the hibernated PG16
+# cluster pg-cluster"); CNPG removed its Services, Secrets and PVC, and the
+# Retained PV and its LV were deleted by hand
+# (docs/runbooks/pg-cluster-major-upgrade.md).
 
 #### POSTGRESQL 18 — pg-cluster-v18 (blue-green upgrade from pg-cluster, 2026-10-15)
 #

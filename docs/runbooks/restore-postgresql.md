@@ -146,9 +146,8 @@ Per-database backups use `pg_dump -Fc` (custom format) and are stored at `/mnt/m
 ```bash
 ls -lt /mnt/main/postgresql-backup/per-db/<dbname>/
 
-# Or via a pod:
-kubectl exec -n dbaas pg-cluster-1 -c postgres -- ls -lt /backup/per-db/<dbname>/ 2>/dev/null || \
-  echo "Mount a backup pod — see Option A below"
+# Or on the NFS host:
+ssh root@192.168.1.127 ls -lt /srv/nfs/postgresql-backup/per-db/<dbname>/
 ```
 
 ### 2. Restore a single database
