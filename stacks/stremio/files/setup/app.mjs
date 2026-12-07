@@ -2,6 +2,7 @@
 // (link.stremio.com, api.strem.io) and to the addons' own manifest URLs.
 // The sign-in key lives in this module's memory and is logged out at the end.
 import { planApply } from "./logic.mjs";
+import { BG, MSG, pickLang } from "./i18n.mjs";
 
 const API = "https://api.strem.io/api";
 const LINK = "https://link.stremio.com/api/v2";
@@ -13,6 +14,8 @@ let authKey = null;
 let setup = null;
 let plan = null;
 let loaded = null; // { theirs, ours } read once per sign-in
+let lang = "en";
+const EN = {}; // English as written in index.html, read once at start
 
 async function stremio(method, body) {
   const res = await fetch(`${API}/${method}`, {
@@ -52,11 +55,36 @@ function show(id, on = true) {
   $(id).hidden = !on;
 }
 
-function say(id, text, tone = "") {
+const t = (key, e = "") => MSG[lang][key].replace("{e}", e);
+
+/** Show message `key` in element `id`; an empty key hides it. The key is
+ *  kept on the element so a language switch can rewrite the message. */
+function say(id, key, tone = "", e = "") {
   const el = $(id);
-  el.textContent = text;
+  el.dataset.key = key;
+  el.dataset.e = e;
+  el.textContent = key ? t(key, e) : "";
   el.dataset.tone = tone;
-  el.hidden = !text;
+  el.hidden = !key;
+}
+
+function setLang(next) {
+  lang = next;
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.innerHTML = (lang === "bg" ? BG : EN)[el.dataset.i18n];
+  });
+  document.querySelectorAll("[data-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === lang)));
+  document.querySelectorAll(".msg").forEach((el) => {
+    if (el.dataset.key) el.textContent = t(el.dataset.key, el.dataset.e);
+  });
+  $("qr").alt = t("qrAlt");
+  if (loaded) renderPlan();
+  try {
+    localStorage.setItem("lang", lang);
+  } catch {
+    // Private browsing can refuse storage; the choice then lasts this visit.
+  }
 }
 
 // --- Step 2: sign in with a code -------------------------------------------
@@ -74,7 +102,7 @@ async function startSignIn() {
     show("code-box");
     pollCode(result.code, Date.now() + CODE_LIFETIME_MS);
   } catch (err) {
-    say("signin-msg", `Could not get a code: ${err.message}. Try again.`, "bad");
+    say("signin-msg", "codeFail", "bad", err.message);
     $("get-code").disabled = false;
   }
 }
@@ -88,7 +116,7 @@ async function pollCode(code, deadline) {
       if (json.result?.authKey) {
         authKey = json.result.authKey;
         show("code-box", false);
-        say("signin-msg", "Signed in. Nothing is changed until you press Apply.", "good");
+        say("signin-msg", "signedIn", "good");
         $("get-code").hidden = true;
         await loadPlan();
         return;
@@ -99,7 +127,7 @@ async function pollCode(code, deadline) {
     }
   }
   show("code-box", false);
-  say("signin-msg", "The code expired. Press the button for a new one.", "bad");
+  say("signin-msg", "codeExpired", "bad");
   $("get-code").disabled = false;
 }
 
@@ -115,7 +143,7 @@ function renderList(listId, rows) {
         li.className = kind;
         const tag = document.createElement("span");
         tag.className = "tag";
-        tag.textContent = { added: "new", ours: "updated", moved: "yours, moved up", kept: "yours, kept" }[kind];
+        tag.textContent = t(kind);
         li.append(" ", tag);
       }
       return li;
@@ -137,13 +165,12 @@ function renderPlan() {
   renderList("after", plan.rows);
   show("lists");
   show("no-streams", !plan.streamsFound);
-  $("apply").disabled = false;
 }
 
 async function loadPlan() {
   show("apply-box");
   show("apply-wait", false);
-  say("apply-msg", "Reading your addons...");
+  say("apply-msg", "reading");
   $("apply").disabled = true;
   try {
     const urls = [...setup.addons, setup.freeStreams].filter((a) => a.transportUrl).map((a) => a.transportUrl);
@@ -154,15 +181,16 @@ async function loadPlan() {
     loaded = { theirs, ours };
     renderPlan();
     say("apply-msg", "");
+    $("apply").disabled = false;
   } catch (err) {
-    say("apply-msg", `Could not read your addons: ${err.message}. Press Check again.`, "bad");
+    say("apply-msg", "readFail", "bad", err.message);
   }
 }
 
 async function apply() {
   $("apply").disabled = true;
   $("recheck").disabled = true;
-  say("apply-msg", "Applying...");
+  say("apply-msg", "applying");
   try {
     await stremio("addonCollectionSet", { type: "AddonCollectionSet", authKey, addons: plan.addons });
     await logout();
@@ -170,13 +198,9 @@ async function apply() {
     show("lists", false);
     show("no-streams", false);
     show("apply-actions", false);
-    say(
-      "apply-msg",
-      "Done. Open Stremio: the new addons show on all your devices within a minute. This page has signed out of your account.",
-      "good",
-    );
+    say("apply-msg", "done", "good");
   } catch (err) {
-    say("apply-msg", `Stremio refused the change: ${err.message}. Nothing was changed.`, "bad");
+    say("apply-msg", "refused", "bad", err.message);
     $("apply").disabled = false;
     $("recheck").disabled = false;
   }
@@ -189,25 +213,36 @@ async function cancel() {
   show("apply-wait");
   $("get-code").hidden = false;
   $("get-code").disabled = false;
-  say("signin-msg", "Cancelled. Nothing was changed, and this page has signed out of your account.");
+  say("signin-msg", "cancelled");
 }
 
 // --- Tooltips: hover on a computer, tap on a phone ----------------------------
 
+// Delegated, because a language switch replaces the tooltip elements.
 function wireTips() {
-  document.querySelectorAll(".tip").forEach((t) => {
-    const place = () => t.classList.toggle("flip", t.getBoundingClientRect().left + 310 > window.innerWidth);
-    t.addEventListener("mouseenter", place);
-    t.addEventListener("focus", place);
-    t.addEventListener("click", () => {
-      place();
-      t.focus();
-    });
-  });
+  const place = (e) => {
+    const t = e.target.closest?.(".tip");
+    if (t) t.classList.toggle("flip", t.getBoundingClientRect().left + 310 > window.innerWidth);
+    return t;
+  };
+  document.addEventListener("mouseover", place);
+  document.addEventListener("focusin", place);
+  document.addEventListener("click", (e) => place(e)?.focus());
 }
 
 async function main() {
   wireTips();
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    EN[el.dataset.i18n] ??= el.innerHTML;
+  });
+  let saved = null;
+  try {
+    saved = localStorage.getItem("lang");
+  } catch {
+    // No storage: fall back to the link and the browser language.
+  }
+  setLang(pickLang({ param: new URLSearchParams(location.search).get("lang"), saved, browser: navigator.languages ?? [] }));
+  document.querySelectorAll("[data-lang]").forEach((b) => b.addEventListener("click", () => setLang(b.dataset.lang)));
   setup = await (await fetch("./public-setup.json", { cache: "no-cache" })).json();
   const configure = new URL("/stremio/configure", setup.streamHost);
   configure.searchParams.set("template", setup.templateUrl);

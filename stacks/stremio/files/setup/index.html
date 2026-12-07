@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="origin">
-<title>Set up Stremio the way we have it</title>
+<title data-i18n="title">Set up Stremio the way we have it</title>
 <style>
 :root{--bg:#fff;--fg:#18181b;--muted:#6b7280;--card:#f8f8fa;--border:#e4e4e7;--primary:#2563eb;--primary-fg:#fff;--secondary:#eef0f3;--warn:#b45309;--good:#15803d;--bad:#b91c1c;--radius:10px;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,monospace}
@@ -49,6 +49,9 @@ li.kept{color:var(--muted)}
 .tip:hover::after,.tip:focus::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 6px);z-index:10;width:max-content;max-width:min(300px,80vw);background:var(--fg);color:var(--bg);font-size:13px;font-weight:400;line-height:1.45;padding:8px 10px;border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.25);white-space:normal}
 .tip.flip:hover::after,.tip.flip:focus::after{left:auto;right:0}
 .hint{font-size:13px;color:var(--muted);margin:4px 0 0}
+.lang{display:flex;justify-content:flex-end;gap:4px;margin-bottom:6px}
+.lang button{font:inherit;font-size:13px;background:none;border:1px solid var(--border);color:var(--muted);border-radius:999px;padding:3px 10px;cursor:pointer}
+.lang button[aria-pressed=true]{background:var(--secondary);color:var(--fg);border-color:var(--fg)}
 @media (max-width:520px){
   .choice,.cols,.wwl{grid-template-columns:1fr}
   .wwl b{margin-top:6px}
@@ -58,138 +61,143 @@ li.kept{color:var(--muted)}
 </head>
 <body>
 
-<h1>Set up Stremio the way we have it</h1>
-<p class="lead">Three steps, about five minutes. You need a free Stremio account. Do this on a phone or a computer; your TV then gets the same addons by itself.</p>
+<div class="lang" role="group" aria-label="Language">
+  <button type="button" data-lang="en" aria-pressed="true">English</button>
+  <button type="button" data-lang="bg" aria-pressed="false" lang="bg">Български</button>
+</div>
 
-<h2><span class="num">1</span>Choose how videos play</h2>
+<h1 data-i18n="title">Set up Stremio the way we have it</h1>
+<p class="lead" data-i18n="lead">Three steps, about five minutes. You need a free Stremio account. Do this on a phone or a computer; your TV then gets the same addons by itself.</p>
+
+<h2><span class="num">1</span><span data-i18n="s1">Choose how videos play</span></h2>
 <div class="card">
-  <p class="lead" style="margin:0">Stremio shows films and series, but has no videos of its own. A streams addon finds a video for each one. Pick one of these. You can change your mind later by doing this page again.</p>
+  <p class="lead" style="margin:0" data-i18n="s1-intro">Stremio shows films and series, but has no videos of its own. A streams addon finds a video for each one. Pick one of these. You can change your mind later by doing this page again.</p>
   <div class="choice">
-    <label class="opt"><input type="radio" name="mode" value="free" checked> <b>Free</b> <span class="tag">most people start here</span>
-      <p>Nothing to pay and nothing to sign up for. While you watch, the video comes in pieces from other people who have the same file. This is called <span class="tip" tabindex="0" data-tip="Your device downloads the film in small pieces from many other viewers at once, and shares the pieces it already has with them.">torrenting</span>.</p>
-      <p>Popular titles play well. Rare or old ones can be slow to start or not play.</p>
-      <div class="warn">In many countries your internet provider can send warning letters for torrenting. A VPN app hides it from them.</div>
-      <p class="hint">Nothing to do here. Step 3 adds it for you.</p>
+    <label class="opt"><input type="radio" name="mode" value="free" checked> <b data-i18n="free-name">Free</b> <span class="tag" data-i18n="free-tag">most people start here</span>
+      <p data-i18n="free-p1">Nothing to pay and nothing to sign up for. Videos play over torrents, straight to your device.</p>
+      <p data-i18n="free-p2">Popular titles play well. Rare or old ones can be slow to start or not play.</p>
+      <div class="warn" data-i18n="free-warn">In many countries your internet provider can send warning letters for torrenting. A VPN app hides it from them.</div>
+      <p class="hint" data-i18n="free-hint">Nothing to do here. Step 3 adds it for you.</p>
     </label>
-    <label class="opt"><input type="radio" name="mode" value="paid"> <b>Paid, faster</b> <span class="tag">a few euros a month</span>
-      <p>You pay a service that already keeps most films on its own fast computers, and it streams them to you, like Netflix does. Videos start in seconds, and nothing comes from other people, so you need no VPN.</p>
-      <p>These services are called <span class="tip" tabindex="0" data-tip="They download the torrent to their own servers and stream the video to you. Real-Debrid, AllDebrid, Premiumize, TorBox and Debrid-Link all work with this page.">debrid</span>. Real-Debrid is the most used. Sign up on its website first; you get a key, a long code, on your account page.</p>
+    <label class="opt"><input type="radio" name="mode" value="paid"> <b data-i18n="paid-name">Paid, faster</b> <span class="tag" data-i18n="paid-tag">a few euros a month</span>
+      <p data-i18n="paid-p1">You pay a service that already keeps most films on its own fast computers, and it streams them to you, like Netflix does. Videos start in seconds, and you do not torrent from home, so you need no VPN.</p>
+      <p data-i18n="paid-p2">These services are called <span class="tip" tabindex="0" data-tip="They download the torrent to their own servers and stream the video to you. Real-Debrid, AllDebrid, Premiumize, TorBox and Debrid-Link all work with this page.">debrid</span>. Real-Debrid is the most used. Sign up on its website first; you get a key, a long code, on your account page.</p>
     </label>
   </div>
 
   <div id="free-box">
-    <details><summary>Settings we give you</summary>
+    <details><summary data-i18n="settings">Settings we give you</summary>
     <table>
-      <tr><td>Addon</td><td><span class="tip" tabindex="0" data-tip="The most used free streams addon for Stremio. It searches torrent sites for each film or episode you open.">Torrentio</span></td></tr>
-      <tr><td>Searches</td><td>The Pirate Bay, KickassTorrents, TorrentGalaxy, YTS, RARBG, 1337x and Knaben</td></tr>
-      <tr><td>Order</td><td>Best picture first, then the version the most people share, so it starts faster</td></tr>
-      <tr><td>Hidden</td><td>4K (too big to play smoothly this way), 3D, cinema recordings, screeners and files of unknown quality</td></tr>
-      <tr><td>List size</td><td>3 versions for each picture quality</td></tr>
+      <tr><td data-i18n="row-addon">Addon</td><td data-i18n="free-addon"><span class="tip" tabindex="0" data-tip="The most used free streams addon for Stremio. It searches torrent sites for each film or episode you open.">Torrentio</span></td></tr>
+      <tr><td data-i18n="row-searches">Searches</td><td data-i18n="free-searches">The Pirate Bay, KickassTorrents, TorrentGalaxy, YTS, RARBG, 1337x and Knaben</td></tr>
+      <tr><td data-i18n="row-order">Order</td><td data-i18n="free-order">Best picture first, then the version the most people share, so it starts faster</td></tr>
+      <tr><td data-i18n="row-hidden">Hidden</td><td data-i18n="free-hidden">4K (too big to play smoothly this way), 3D, cinema recordings, screeners and files of unknown quality</td></tr>
+      <tr><td data-i18n="row-size">List size</td><td data-i18n="free-size">3 versions for each picture quality</td></tr>
     </table></details>
   </div>
 
   <div id="paid-box" hidden>
-    <a class="btn" id="open-aio" target="_blank" rel="noopener">Open AIOStreams with our settings</a>
-    <p class="hint">It opens in a new tab and says a template is being imported: that is our settings, so say yes. Choose your service, paste its key, pick a password you will remember, and press <b>Install</b>. Then come back to this tab.</p>
-    <details><summary>Settings we give you</summary>
+    <a class="btn" id="open-aio" target="_blank" rel="noopener" data-i18n="open-aio">Open AIOStreams with our settings</a>
+    <p class="hint" data-i18n="paid-hint">It opens in a new tab and says a template is being imported: that is our settings, so say yes. Choose your service, paste its key, pick a password you will remember, and press <b>Install</b>. Then come back to this tab.</p>
+    <details><summary data-i18n="settings">Settings we give you</summary>
     <table>
-      <tr><td>Addon</td><td><span class="tip" tabindex="0" data-tip="A free addon that asks several search addons at once, removes copies of the same file, and shows one sorted list. Your settings stay on its server, locked by the password you choose.">AIOStreams</span>, on aiostreams.elfhosted.com</td></tr>
-      <tr><td>Searches</td><td><span class="tip" tabindex="0" data-tip="A search addon that also checks which results your service already holds, so those can play at once.">Comet</span>, <span class="tip" tabindex="0" data-tip="Searches a shared list of files that other people with a paid service have already found.">StremThru Torz</span> and <span class="tip" tabindex="0" data-tip="A search engine that collects results from many torrent sites.">Knaben</span></td></tr>
-      <tr><td>Shows</td><td>Only versions your service already holds, so every result plays at once</td></tr>
-      <tr><td>Order</td><td>1080p first, then 720p, with 4K last. Best quality first, then better release groups, HDR, language and smaller files</td></tr>
-      <tr><td>Hidden</td><td>Cinema recordings, screeners, AV1, 3D, HDR10+ and files of unknown resolution, because many TVs and sticks play them badly</td></tr>
-      <tr><td>List size</td><td>At most 15 results, 3 per resolution. Copies of the same file are merged into one</td></tr>
-      <tr><td>Extra home rows</td><td><span class="tip" tabindex="0" data-tip="What each service offers now, so you can browse it like that service's own app. You play it through your streams, not a subscription.">Netflix, Disney+, Apple TV+, HBO Max and Prime Video</span>, films and series</td></tr>
-      <tr><td>Subtitles</td><td><span class="tip" tabindex="0" data-tip="A community version of OpenSubtitles with more sources and AI translations for titles that have no human ones.">OpenSubtitles V3+</span> in Bulgarian and English</td></tr>
-      <tr><td>Next episode</td><td>Plays the same quality as the last one, and gets it ready in advance</td></tr>
+      <tr><td data-i18n="row-addon">Addon</td><td data-i18n="paid-addon"><span class="tip" tabindex="0" data-tip="A free addon that asks several search addons at once, removes copies of the same file, and shows one sorted list. Your settings stay on its server, locked by the password you choose.">AIOStreams</span>, on aiostreams.elfhosted.com</td></tr>
+      <tr><td data-i18n="row-searches">Searches</td><td data-i18n="paid-searches"><span class="tip" tabindex="0" data-tip="A search addon that also checks which results your service already holds, so those can play at once.">Comet</span>, <span class="tip" tabindex="0" data-tip="Searches a shared list of files that other people with a paid service have already found.">StremThru Torz</span> and <span class="tip" tabindex="0" data-tip="A search engine that collects results from many torrent sites.">Knaben</span></td></tr>
+      <tr><td data-i18n="row-shows">Shows</td><td data-i18n="paid-shows">Only versions your service already holds, so every result plays at once</td></tr>
+      <tr><td data-i18n="row-order">Order</td><td data-i18n="paid-order">1080p first, then 720p, with 4K last. Best quality first, then better release groups, HDR, language and smaller files</td></tr>
+      <tr><td data-i18n="row-hidden">Hidden</td><td data-i18n="paid-hidden">Cinema recordings, screeners, AV1, 3D, HDR10+ and files of unknown resolution, because many TVs and sticks play them badly</td></tr>
+      <tr><td data-i18n="row-size">List size</td><td data-i18n="paid-size">At most 15 results, 3 per resolution. Copies of the same file are merged into one</td></tr>
+      <tr><td data-i18n="row-rows">Extra home rows</td><td data-i18n="paid-rows"><span class="tip" tabindex="0" data-tip="What each service offers now, so you can browse it like that service's own app. You play it through your streams, not a subscription.">Netflix, Disney+, Apple TV+, HBO Max and Prime Video</span>, films and series</td></tr>
+      <tr><td data-i18n="row-subs">Subtitles</td><td data-i18n="paid-subs"><span class="tip" tabindex="0" data-tip="A community version of OpenSubtitles with more sources and AI translations for titles that have no human ones.">OpenSubtitles V3+</span> in Bulgarian and English</td></tr>
+      <tr><td data-i18n="row-next">Next episode</td><td data-i18n="paid-next">Plays the same quality as the last one, and gets it ready in advance</td></tr>
     </table></details>
   </div>
 </div>
 
-<h2><span class="num">2</span>Sign in to Stremio</h2>
+<h2><span class="num">2</span><span data-i18n="s2">Sign in to Stremio</span></h2>
 <div class="card">
-  <button class="btn" id="get-code">Get a sign-in code</button>
+  <button class="btn" id="get-code" data-i18n="get-code">Get a sign-in code</button>
   <div id="code-box" hidden>
     <div class="code">
       <img id="qr" alt="QR code for the sign-in link">
       <div><div class="big" id="code"></div>
-        <a class="btn" id="approve" target="_blank">Approve on stremio.com</a>
-        <p class="hint">On a computer? Scan the code with your phone instead. This page waits for you.</p></div>
+        <a class="btn" id="approve" target="_blank" data-i18n="approve">Approve on stremio.com</a>
+        <p class="hint" data-i18n="code-hint">On a computer? Scan the code with your phone instead. This page waits for you.</p></div>
     </div>
   </div>
   <p class="msg" id="signin-msg" hidden></p>
-  <details><summary>Why we never see your password</summary>
+  <details><summary data-i18n="why-pw">Why we never see your password</summary>
   <ul>
-    <li>You sign in on stremio.com, not on this page.</li>
-    <li>Stremio warns: <i>A website at "stremio.viktorbarzin.me" is trying to access your Stremio account.</i> That is this page. Press Accept.</li>
-    <li>Stremio then gives this page a key for this one visit. The page keeps it in memory only and signs it out when you finish or leave.</li>
-    <li>Nothing goes to our server. The page talks to Stremio directly from your browser.</li>
+    <li data-i18n="why-1">You sign in on stremio.com, not on this page.</li>
+    <li data-i18n="why-2">Stremio warns: <i>A website at "stremio.viktorbarzin.me" is trying to access your Stremio account.</i> That is this page. Press Accept.</li>
+    <li data-i18n="why-3">Stremio then gives this page a key for this one visit. The page keeps it in memory only and signs it out when you finish or leave.</li>
+    <li data-i18n="why-4">Nothing goes to our server. The page talks to Stremio directly from your browser.</li>
   </ul></details>
 </div>
 
-<h2><span class="num">3</span>Apply</h2>
+<h2><span class="num">3</span><span data-i18n="s3">Apply</span></h2>
 <div class="card">
-  <p class="lead" id="apply-wait">Sign in first. You see the change before anything happens.</p>
+  <p class="lead" id="apply-wait" data-i18n="apply-wait">Sign in first. You see the change before anything happens.</p>
   <div id="apply-box" hidden>
-    <div id="no-streams" class="alert" hidden>We could not find AIOStreams in your account. Finish step 1 first, then press <b>Check again</b>. Or choose <b>Free</b> in step 1.</div>
+    <div id="no-streams" class="alert" hidden data-i18n="no-streams">We could not find AIOStreams in your account. Finish step 1 first, then press <b>Check again</b>. Or choose <b>Free</b> in step 1.</div>
     <div class="cols" id="lists" hidden>
-      <div><b>Your addons now</b><ol id="before" class="kept"></ol></div>
-      <div><b>After applying</b><ol id="after"></ol></div>
+      <div><b data-i18n="now">Your addons now</b><ol id="before" class="kept"></ol></div>
+      <div><b data-i18n="after">After applying</b><ol id="after"></ol></div>
     </div>
     <div id="apply-actions">
-      <button class="btn" id="apply" disabled>Apply to my account</button>
-      <button class="btn ghost" id="recheck">Check again</button>
-      <button class="btn ghost" id="cancel">Cancel</button>
+      <button class="btn" id="apply" disabled data-i18n="apply">Apply to my account</button>
+      <button class="btn ghost" id="recheck" data-i18n="recheck">Check again</button>
+      <button class="btn ghost" id="cancel" data-i18n="cancel">Cancel</button>
     </div>
     <p class="msg" id="apply-msg" hidden></p>
-    <p class="hint">Your other addons stay, after ours. Your library and watch history are not touched.</p>
+    <p class="hint" data-i18n="apply-hint">Your other addons stay, after ours. Your library and watch history are not touched.</p>
   </div>
 </div>
 
-<h2>What each addon does</h2>
-<p class="hint">Hover over or tap a dotted name to read more.</p>
+<h2 data-i18n="what-each">What each addon does</h2>
+<p class="hint" data-i18n="tap-hint">Hover over or tap a dotted name to read more.</p>
 
 <div class="card">
-  <h3><span class="tip" tabindex="0" data-tip="The Movie Database (themoviedb.org) is a free film and TV database that its users build and correct. This addon reads it to fill in each title's page. ElfHosted, a community host, runs it.">The Movie Database</span> <span class="tag">details</span></h3>
+  <h3><span data-i18n="tmdb-name"><span class="tip" tabindex="0" data-tip="The Movie Database (themoviedb.org) is a free film and TV database that its users build and correct. This addon reads it to fill in each title's page. ElfHosted, a community host, runs it.">The Movie Database</span></span> <span class="tag" data-i18n="tag-details">details</span></h3>
   <div class="host">tmdb.elfhosted.com</div>
   <div class="wwl">
-    <b>What it is</b><span>Film and series details from The Movie Database: descriptions, cast, episode titles, artwork.</span>
-    <b>Why you want it</b><span>Fuller and more current details than Stremio's default, above all for episode lists of new series.</span>
-    <b>If you skip it</b><span>Stremio uses Cinemeta's details. Some episode names, descriptions and pictures are missing.</span>
+    <b data-i18n="wwl-what">What it is</b><span data-i18n="tmdb-what">Film and series details from The Movie Database: descriptions, cast, episode titles, artwork.</span>
+    <b data-i18n="wwl-why">Why you want it</b><span data-i18n="tmdb-why">Fuller and more current details than Stremio's default, above all for episode lists of new series.</span>
+    <b data-i18n="wwl-skip">If you skip it</b><span data-i18n="tmdb-skip">Stremio uses Cinemeta's details. Some episode names, descriptions and pictures are missing.</span>
   </div>
-  <details><summary>Settings we give you</summary><table>
-    <tr><td>Language</td><td>English (en-US)</td></tr>
-    <tr><td>IDs</td><td>IMDb IDs, so every other addon finds the same title</td></tr>
-    <tr><td>Home rows</td><td>None. Details only</td></tr>
-    <tr><td>Search</td><td>Off. Cinemeta handles search</td></tr>
+  <details><summary data-i18n="settings">Settings we give you</summary><table>
+    <tr><td data-i18n="row-lang">Language</td><td data-i18n="tmdb-lang">English (en-US)</td></tr>
+    <tr><td data-i18n="row-ids">IDs</td><td data-i18n="tmdb-ids">IMDb IDs, so every other addon finds the same title</td></tr>
+    <tr><td data-i18n="row-home">Home rows</td><td data-i18n="tmdb-home">None. Details only</td></tr>
+    <tr><td data-i18n="row-search">Search</td><td data-i18n="tmdb-search">Off. Cinemeta handles search</td></tr>
   </table></details>
 </div>
 
 <div class="card">
-  <h3><span class="tip" tabindex="0" data-tip="Stremio's own metadata addon, made by the Stremio team and installed on every new account. Its rows and search use IMDb data.">Cinemeta</span> <span class="tag">home rows, search</span></h3>
-  <div class="host">v3-cinemeta.strem.io (Stremio's own)</div>
+  <h3><span data-i18n="cin-name"><span class="tip" tabindex="0" data-tip="Stremio's own metadata addon, made by the Stremio team and installed on every new account. Its rows and search use IMDb data.">Cinemeta</span></span> <span class="tag" data-i18n="tag-cin">home rows, search</span></h3>
+  <div class="host" data-i18n="cin-host">v3-cinemeta.strem.io (Stremio's own)</div>
   <div class="wwl">
-    <b>What it is</b><span>Stremio's official catalog: the Popular, New and Featured rows, plus search.</span>
-    <b>Why you want it</b><span>It fills the home screen and makes search work.</span>
-    <b>If you skip it</b><span>The home screen has only the streaming-service rows, and search finds nothing.</span>
+    <b data-i18n="wwl-what">What it is</b><span data-i18n="cin-what">Stremio's official catalog: the Popular, New and Featured rows, plus search.</span>
+    <b data-i18n="wwl-why">Why you want it</b><span data-i18n="cin-why">It fills the home screen and makes search work.</span>
+    <b data-i18n="wwl-skip">If you skip it</b><span data-i18n="cin-skip">The home screen has only the streaming-service rows, and search finds nothing.</span>
   </div>
-  <details><summary>Settings we give you</summary><p class="lead">None. The official addon, unchanged.</p></details>
+  <details><summary data-i18n="settings">Settings we give you</summary><p class="lead" data-i18n="cin-settings">None. The official addon, unchanged.</p></details>
 </div>
 
 <div class="card">
-  <h3><span class="tip" tabindex="0" data-tip="A community addon that searches five Bulgarian subtitle sites at once. It runs on a free hosting plan, so the first search after a quiet time can take a few seconds.">Bulgarian Subtitles</span> <span class="tag">subtitles</span></h3>
+  <h3><span data-i18n="bg-name"><span class="tip" tabindex="0" data-tip="A community addon that searches five Bulgarian subtitle sites at once. It runs on a free hosting plan, so the first search after a quiet time can take a few seconds.">Bulgarian Subtitles</span></span> <span class="tag" data-i18n="tag-subs">subtitles</span></h3>
   <div class="host">bulgarian-subs-addon.onrender.com</div>
   <div class="wwl">
-    <b>What it is</b><span>Bulgarian subtitles from Subsunacs, subs.sab.bz, SubsLand, SubSource and EasternSpirit.</span>
-    <b>Why you want it</b><span>Many more Bulgarian subtitles than OpenSubtitles has, and they are usually better timed.</span>
-    <b>If you skip it</b><span>Bulgarian subtitles come only from OpenSubtitles, and many titles have none.</span>
+    <b data-i18n="wwl-what">What it is</b><span data-i18n="bg-what">Bulgarian subtitles from Subsunacs, subs.sab.bz, SubsLand, SubSource and EasternSpirit.</span>
+    <b data-i18n="wwl-why">Why you want it</b><span data-i18n="bg-why">Many more Bulgarian subtitles than OpenSubtitles has, and they are usually better timed.</span>
+    <b data-i18n="wwl-skip">If you skip it</b><span data-i18n="bg-skip">Bulgarian subtitles come only from OpenSubtitles, and many titles have none.</span>
   </div>
-  <details><summary>Settings we give you</summary><p class="lead">None to set.</p></details>
+  <details><summary data-i18n="settings">Settings we give you</summary><p class="lead" data-i18n="bg-settings">None to set.</p></details>
 </div>
 
-<h2>Not included</h2>
+<h2 data-i18n="ni">Not included</h2>
 <div class="card">
-  <p class="lead" style="margin:0">Some of our addons run on our home server or use our own accounts, so they work only for us. Everything above works on its own.</p>
+  <p class="lead" style="margin:0" data-i18n="ni-text">Some of our addons run on our home server or use our own accounts, so they work only for us. Everything above works on its own.</p>
 </div>
 
 <script type="module" src="./app.mjs"></script>

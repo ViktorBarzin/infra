@@ -178,3 +178,22 @@ test("the check needs a safe free streams addon", () => {
   const keyed = { ...setup, freeStreams: { transportUrl: "https://torrentio.strem.fun/realdebrid=0123456789abcdef0123456789abcdef/manifest.json" } };
   assert.equal(checkPublicSetup(keyed).length, 1);
 });
+
+test("every text on the page has Bulgarian, and Bulgarian has nothing extra", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { BG, MSG } = await import("./i18n.mjs");
+  const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
+  const keys = new Set([...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]));
+  assert.deepEqual([...keys].sort(), Object.keys(BG).sort());
+  assert.deepEqual(Object.keys(MSG.bg).sort(), Object.keys(MSG.en).sort());
+  const tips = (s) => (s.match(/class="tip"/g) ?? []).length;
+  assert.equal(Object.values(BG).reduce((n, v) => n + tips(v), 0), tips(html), "a tooltip got lost");
+});
+
+test("language comes from the link, then the last choice, then the browser", async () => {
+  const { pickLang } = await import("./i18n.mjs");
+  assert.equal(pickLang({ param: "bg", saved: "en", browser: ["en-GB"] }), "bg");
+  assert.equal(pickLang({ param: "xx", saved: "en", browser: ["bg-BG"] }), "en");
+  assert.equal(pickLang({ browser: ["en-GB", "bg"] }), "bg");
+  assert.equal(pickLang({ browser: ["de-DE"] }), "en");
+});
