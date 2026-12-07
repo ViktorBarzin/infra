@@ -203,7 +203,7 @@ locals {
     gateway    = [{ volume = "data", path = "/data", sub_path = null, read_only = true }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
     relay      = [{ volume = "data", path = "/data", sub_path = null, read_only = true }, { volume = "replay-cache", path = "/replay-cache", sub_path = null, read_only = true }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
     control    = [{ volume = "data", path = "/data", sub_path = null, read_only = false }, { volume = "replay-cache", path = "/replay-cache", sub_path = null, read_only = false }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
-    transcoder = [{ volume = "transcode", path = "/transcode", sub_path = null, read_only = false }, { volume = "deinterlace", path = "/deinterlace", sub_path = null, read_only = false }]
+    transcoder = [{ volume = "transcode", path = "/transcode", sub_path = null, read_only = false }, { volume = "deinterlace", path = "/deinterlace", sub_path = null, read_only = false }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
     recorder   = [{ volume = "data", path = "/data/recordings", sub_path = "recordings", read_only = false }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
   }
 
