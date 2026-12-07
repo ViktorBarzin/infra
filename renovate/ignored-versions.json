@@ -12,6 +12,39 @@
       ],
       "matchNewValue": "v3.33.1",
       "enabled": false
+    },
+    {
+      "description": "rails revert 2026-12-07 pipeline #5114: stack rybbit failed after this bump: its terragrunt apply failed (commit 0edc5743)",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "clickhouse/clickhouse-server"
+      ],
+      "matchNewValue": "26.11.12.3",
+      "enabled": false
+    },
+    {
+      "description": "rails revert 2026-12-07 pipeline #5114: stack rybbit failed after this bump: its terragrunt apply failed (commit 0edc5743)",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "clickhouse/clickhouse-server"
+      ],
+      "matchNewValue": "26.11.12.3",
+      "enabled": false
+    },
+    {
+      "description": "rails revert 2026-12-07 pipeline #5114: stack rybbit failed after this bump: its terragrunt apply failed (commit 0edc5743)",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "clickhouse/clickhouse-server"
+      ],
+      "matchNewValue": "26.11.12.3",
+      "enabled": false
     }
   ]
 }
