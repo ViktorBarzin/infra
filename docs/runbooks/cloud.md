@@ -37,11 +37,13 @@ kubectl exec -it -n dbaas "$PRIMARY" -c postgres -- psql -U postgres -d cloud
 
 ## Seed the console's secrets
 
-`secret/cloud-console` holds `better_auth_secret`, `oidc_client_id` and
-`oidc_client_secret`. Not `secret/cloud`: that is the Project subtree. CI's
-Vault role cannot write `secret/*`, so an admin seeds it once, before the first
-apply (the plan reads `oidc_client_secret` for the Authentik provider). The
-values are generated in the command and go only to Vault. They reach `vault`
+`secret/cloud-console` holds `better_auth_secret` and `oidc_client_id`. Not
+`secret/cloud`: that is the Project subtree. CI's Vault role cannot write
+`secret/*`, so an admin seeds it once, before the first apply. The OIDC client
+secret is not seeded: Authentik generates it, and the tanstack_app module
+copies it to `secret/generated/cloud/oidc` (an older `oidc_client_secret` key
+in `secret/cloud-console` is no longer read). The values are generated in the
+command and go only to Vault. They reach `vault`
 on stdin, not as arguments: the devvm is shared, and any user can read a
 running process's arguments. `printf` is a shell builtin, so it starts no
 process that would show them:
@@ -49,8 +51,8 @@ process that would show them:
 ```sh
 vault login -method=oidc
 vault kv get secret/cloud-console >/dev/null 2>&1 && echo "already seeded" || \
-  printf '{"better_auth_secret":"%s","oidc_client_id":"cloud","oidc_client_secret":"%s"}' \
-    "$(openssl rand -base64 48)" "$(openssl rand -hex 32)" \
+  printf '{"better_auth_secret":"%s","oidc_client_id":"cloud"}' \
+    "$(openssl rand -base64 48)" \
   | vault kv put secret/cloud-console -
 ```
 
@@ -70,10 +72,11 @@ answer 404 until each owner runs `cloud webhook <project> <app>` again, and
 polling deploys meanwhile. One App's secret is rotated with `cloud webhook
 <project> <app> --rotate`.
 
-To rotate the client secret,
-`printf '{"oidc_client_secret":"%s"}' "$(openssl rand -hex 32)" | vault kv patch secret/cloud-console -`,
-then apply `cloud` (the Authentik provider takes the new secret) and wait for
-ESO's hourly refresh of `cloud-auth`, or force it with
+To rotate the client secret, regenerate it on the `cloud` provider in
+Authentik, bump `data_json_wo_version` of `vault_kv_secret_v2.oidc` in
+`modules/kubernetes/tanstack_app/authentik.tf` (it writes
+`secret/generated/cloud/oidc`), apply `cloud`, and wait for ESO's hourly
+refresh of `cloud-auth`, or force it with
 `kubectl -n cloud annotate externalsecret cloud-auth force-sync=$(date +%s) --overwrite`.
 Reloader restarts the console. Rotating `better_auth_secret` signs everyone
 out.

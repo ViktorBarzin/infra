@@ -215,8 +215,6 @@ lapi:
   pdb:
     enabled: true
     maxUnavailable: 1
-  extraSecrets:
-    dbPassword: "${DB_PASSWORD}"
   storeCAPICredentialsInSecret: true
   # Chart 0.22.0 changed this default to false. Keep the shared cscli
   # machine in the crowdsec-lapi-cscli-credentials secret (register hook job
@@ -242,11 +240,21 @@ lapi:
     # restore console reporting at app.crowdsec.net: generate a fresh
     # enroll key there (Settings → Engines → Enroll), put it in
     # var.enroll_key, restore the ENROLL_KEY/INSTANCE_NAME/TAGS env block.
+    # Secret values come from the Secret crowdsec-lapi-env, which an
+    # ExternalSecret fills from Vault secret/platform (secrets.tf, ADR-0046).
+    # config.yaml.local and notifications/slack.yaml name DB_PASSWORD and
+    # SLACK_WEBHOOK_URL as environment variables; CrowdSec expands them when
+    # it loads the files.
     - name: DB_PASSWORD
       valueFrom:
         secretKeyRef:
-          name: crowdsec-lapi-secrets
-          key: dbPassword
+          name: crowdsec-lapi-env
+          key: DB_PASSWORD
+    - name: SLACK_WEBHOOK_URL
+      valueFrom:
+        secretKeyRef:
+          name: crowdsec-lapi-env
+          key: SLACK_WEBHOOK_URL
     # Enforcement bouncers, registered at LAPI startup (idempotent across the 3
     # replicas / restarts):
     #   traefik  -> in-process Traefik plugin on the websecure entrypoint. This
@@ -262,67 +270,22 @@ lapi:
     # observed hours. Its stale LAPI rows were deleted with `cscli bouncers
     # delete` — it self-registered one row per CronJob pod IP and had leaked 443.
     - name: BOUNCER_KEY_traefik
-      value: "${TRAEFIK_CROWDSEC_API_KEY}"
+      valueFrom:
+        secretKeyRef:
+          name: crowdsec-lapi-env
+          key: BOUNCER_KEY_traefik
     - name: BOUNCER_KEY_firewall
-      value: "${FIREWALL_CROWDSEC_API_KEY}"
+      valueFrom:
+        secretKeyRef:
+          name: crowdsec-lapi-env
+          key: BOUNCER_KEY_firewall
     # c2mirror -> crowdsecurity/blocklist-mirror (c2_mirror.tf): serves only
     #             decisions of type c2-block to OPNsense's outbound C2 alias.
     - name: BOUNCER_KEY_c2mirror
-      value: "${C2MIRROR_CROWDSEC_API_KEY}"
-  dashboard:
-    enabled: true
-    env:
-    - name: MB_DB_TYPE
-      value: "postgres"
-    - name: MB_DB_DBNAME
-      value: crowdsec_metabase
-    - name: MB_DB_USER
-      value: "crowdsec"
-    - name: MB_DB_PASS
-      value: "${DB_PASSWORD}"
-    - name: MB_DB_HOST
-      value: "${postgresql_host}"
-    - name: MB_DB_PORT
-      value: "5432"
-
-    - name: MB_EMAIL_SMTP_USERNAME
-      value: "info@viktorbarzin.me"
-    - name: MB_EMAIL_FROM_ADDRESS
-      value: "info@viktorbarzin.me"
-    - name: MB_EMAIL_SMTP_HOST
-      value: "mailserver.mailserver.svc.cluster.local"
-    - name: MB_EMAIL_SMTP_PASSWORD
-      value: "" # Ignore for now as it's unclear what notifications we can get
-    - name: MB_EMAIL_SMTP_PORT
-      value: "587"
-    - name: MB_EMAIL_SMTP_SECURITY
-      value: "starttls"
-    ingress:
-      enabled: true
-      annotations:
-        nginx.ingress.kubernetes.io/backend-protocol: "HTTP"
-        #nginx.ingress.kubernetes.io/auth-url: "https://oauth2.viktorbarzin.me/oauth2/auth"
-        nginx.ingress.kubernetes.io/auth-url: "http://ak-outpost-authentik-embedded-outpost.authentik.svc.cluster.local:9000/outpost.goauthentik.io/auth/nginx"
-        # nginx.ingress.kubernetes.io/auth-signin: "https://oauth2.viktorbarzin.me/oauth2/start?rd=/redirect/$http_host$escaped_request_uri"
-        nginx.ingress.kubernetes.io/auth-signin: "https://authentik.viktorbarzin.me/outpost.goauthentik.io/start?rd=$scheme%3A%2F%2F$host$escaped_request_uri"
-        nginx.ingress.kubernetes.io/auth-response-headers: "Set-Cookie,X-authentik-username,X-authentik-groups,X-authentik-email,X-authentik-name,X-authentik-uid"
-        nginx.ingress.kubernetes.io/auth-snippet: "proxy_set_header X-Forwarded-Host $http_host;"
-        gethomepage.dev/enabled: "true"
-        gethomepage.dev/description: "Web Application Firewall"
-        gethomepage.dev/icon: "crowdsec.png"
-        gethomepage.dev/name: "CrowdSec"
-        gethomepage.dev/group: "Identity & Security"
-        gethomepage.dev/widget.type: "crowdsec"
-        gethomepage.dev/widget.url: "http://crowdsec-service.crowdsec.svc.cluster.local:8080"
-        gethomepage.dev/widget.username: "${homepage_username}"
-        gethomepage.dev/widget.password: "${homepage_password}"
-        gethomepage.dev/pod-selector: ""
-      ingressClassName: "nginx"
-      host: "crowdsec.viktorbarzin.me"
-      tls:
-        - hosts:
-            - crowdsec.viktorbarzin.me
-          secretName: "tls-secret"
+      valueFrom:
+        secretKeyRef:
+          name: crowdsec-lapi-env
+          key: BOUNCER_KEY_c2mirror
   metrics:
     enabled: true
   strategy:
@@ -612,7 +575,7 @@ config:
     db_config:
       type:     postgres
       user:     crowdsec
-      password: ${DB_PASSWORD}
+      password: $${DB_PASSWORD}
       db_name:  crowdsec
       host:     ${postgresql_host}
       port:     5432
@@ -664,4 +627,4 @@ config:
         *{{.Scenario}}* from {{.Source.Value}} ({{.Source.Cn}} {{.Source.AsName}}), simulated: {{.Simulated}}
         {{range .Decisions}}  - {{.Type}} for {{.Duration}} ({{.Scope}}: {{.Value}})
         {{end}}{{end}}
-      webhook: ${SLACK_WEBHOOK_URL}
+      webhook: $${SLACK_WEBHOOK_URL}

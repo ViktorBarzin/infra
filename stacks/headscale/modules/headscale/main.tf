@@ -1,25 +1,8 @@
 
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "headscale_config" {}
 variable "headscale_acl" {}
 variable "nfs_server" { type = string }
-variable "homepage_token" {
-  type      = string
-  default   = ""
-  sensitive = true
-}
-variable "ui_cookie_secret" {
-  type      = string
-  sensitive = true
-}
-variable "ui_api_key" {
-  type      = string
-  sensitive = true
-}
-variable "headscale_derp_map" {
-  type = string
-}
 
 resource "kubernetes_namespace" "headscale" {
   metadata {
@@ -164,21 +147,31 @@ resource "kubernetes_deployment" "headscale" {
             name       = "nfs-config"
           }
         }
+        # config.yaml and derp.yaml from the Secret, acl.yaml from the ConfigMap.
         volume {
           name = "config-volume"
-          config_map {
-            name = "headscale-config"
-            items {
-              key  = "config.yaml"
-              path = "config.yaml"
+          projected {
+            sources {
+              secret {
+                name = kubernetes_manifest.headscale_config.manifest.spec.target.name
+                items {
+                  key  = "config.yaml"
+                  path = "config.yaml"
+                }
+                items {
+                  key  = "derp.yaml"
+                  path = "derp.yaml"
+                }
+              }
             }
-            items {
-              key  = "acl.yaml"
-              path = "acl.yaml"
-            }
-            items {
-              key  = "derp.yaml"
-              path = "derp.yaml"
+            sources {
+              config_map {
+                name = kubernetes_config_map.headscale_acl.metadata[0].name
+                items {
+                  key  = "acl.yaml"
+                  path = "acl.yaml"
+                }
+              }
             }
           }
         }
@@ -227,13 +220,17 @@ resource "kubernetes_deployment" "headscale" {
             name  = "HEADSCALE_URL"
             value = "http://localhost:8080"
           }
-          env {
-            name  = "COOKIE_SECRET"
-            value = var.ui_cookie_secret
-          }
-          env {
-            name  = "ROOT_API_KEY"
-            value = var.ui_api_key
+          dynamic "env" {
+            for_each = toset(["COOKIE_SECRET", "ROOT_API_KEY"])
+            content {
+              name = env.value
+              value_from {
+                secret_key_ref {
+                  name = kubernetes_manifest.headscale_ui_secrets.manifest.spec.target.name
+                  key  = env.value
+                }
+              }
+            }
           }
         }
         dns_config {
@@ -417,9 +414,63 @@ resource "kubernetes_service" "headscale-server" {
   }
 }
 
-resource "kubernetes_config_map" "headscale-config" {
+# config.yaml holds the OIDC client secret, so ESO copies it and derp.yaml
+# from Vault (secret/platform) into a Secret. Their contents are not visible
+# here. One arrangement in them is easy to undo by accident:
+#
+#   The home DERP region (999) is declared BY HAND in derp.yaml, with
+#   automatically_add_embedded_derp_region set to false. DERP itself stays on
+#   443 through Traefik, but the region's stunport points at coturn (3478),
+#   not at headscale's own embedded STUN (3479). Measured 2026-08-30: the
+#   embedded STUN answers nothing on any path — the LB IP, the pod IP from
+#   two different nodes including its own, and the public IP via the WAN
+#   hairpin all time out — while coturn answers correctly and, because it
+#   sits on a dedicated LB IP with ETP=Local, reports the real client
+#   address instead of a cluster node IP.
+#
+# Turning the auto-add flag back on would silently replace the hand-written
+# region with one pointing back at 3479 and break NAT traversal again.
+resource "kubernetes_manifest" "headscale_config" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "headscale-config"
+      namespace = kubernetes_namespace.headscale.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "headscale-config"
+        creationPolicy = "Owner"
+        template = {
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
+      }
+      data = [
+        { secretKey = "config.yaml", remoteRef = { key = "platform", property = "headscale_config" } },
+        { secretKey = "derp.yaml", remoteRef = { key = "platform", property = "headscale_derp_map" } },
+      ]
+    }
+  }
+}
+
+# The ACL policy from acl.hujson (see the stack's main.tf). It holds no
+# secret, so it stays a ConfigMap.
+resource "kubernetes_config_map" "headscale_acl" {
   metadata {
-    name      = "headscale-config"
+    name      = "headscale-acl"
     namespace = kubernetes_namespace.headscale.metadata[0].name
 
     annotations = {
@@ -427,25 +478,45 @@ resource "kubernetes_config_map" "headscale-config" {
     }
   }
 
-  # All three come from Vault (secret/platform), so their contents are not
-  # visible here. One arrangement in them is easy to undo by accident:
-  #
-  #   The home DERP region (999) is declared BY HAND in derp.yaml, with
-  #   automatically_add_embedded_derp_region set to false. DERP itself stays on
-  #   443 through Traefik, but the region's stunport points at coturn (3478),
-  #   not at headscale's own embedded STUN (3479). Measured 2026-08-30: the
-  #   embedded STUN answers nothing on any path — the LB IP, the pod IP from
-  #   two different nodes including its own, and the public IP via the WAN
-  #   hairpin all time out — while coturn answers correctly and, because it
-  #   sits on a dedicated LB IP with ETP=Local, reports the real client
-  #   address instead of a cluster node IP.
-  #
-  # Turning the auto-add flag back on would silently replace the hand-written
-  # region with one pointing back at 3479 and break NAT traversal again.
   data = {
-    "config.yaml" = var.headscale_config
-    "acl.yaml"    = var.headscale_acl
-    "derp.yaml"   = var.headscale_derp_map
+    "acl.yaml" = var.headscale_acl
+  }
+}
+
+# The headscale-ui cookie secret and root API key.
+resource "kubernetes_manifest" "headscale_ui_secrets" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "headscale-ui"
+      namespace = kubernetes_namespace.headscale.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "headscale-ui"
+        creationPolicy = "Owner"
+        template = {
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
+      }
+      data = [
+        { secretKey = "COOKIE_SECRET", remoteRef = { key = "platform", property = "headscale_ui_cookie_secret" } },
+        { secretKey = "ROOT_API_KEY", remoteRef = { key = "platform", property = "headscale_ui_api_key" } },
+      ]
+    }
   }
 }
 

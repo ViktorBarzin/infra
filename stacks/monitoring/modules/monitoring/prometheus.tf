@@ -85,44 +85,22 @@ resource "helm_release" "prometheus" {
   # same cap for the same reason.
   max_history = 10
 
-  # The Vault-derived secrets are NOT passed into templatefile(). They come
-  # from data "vault_kv_secret_v2", which vault provider v5 marks deprecated,
-  # so each value carries sensitive + deprecation marks. Terraform 1.15 checks
-  # that templatefile() returns the same result at plan and apply, hashing the
-  # marks too, and that check failed intermittently with "function returned an
-  # inconsistent result" -- the monitoring apply broke from ~2026-11-02 (infra
-  # #172; grafana.tf hit the same on 2026-10-17). The template carries literal
-  # @@NAME@@ placeholders instead and replace() fills them after rendering;
-  # replace() is not consistency-checked. set_sensitive cannot be used for
-  # the tuya and dawarich values because they sit inside extraScrapeConfigs
-  # strings.
+  # No credential passes through these values (ADR-0046): the scrape jobs and
+  # Alertmanager read theirs from files of Secrets that ExternalSecrets fill
+  # (secrets.tf), so neither the release nor the state holds a value.
   values = [
-    replace(replace(replace(
-      templatefile("${path.module}/prometheus_chart_values.tpl", {
-        authentik_walloff_targets         = local.authentik_walloff_targets
-        authentik_walloff_options_targets = local.authentik_walloff_options_targets
-        pages_public_targets              = local.pages_public_targets
-      }),
-      "@@TUYA_API_KEY@@", var.tiny_tuya_service_secret),
-      "@@DAWARICH_METRICS_USERNAME@@", var.dawarich_metrics_username),
-    "@@DAWARICH_METRICS_PASSWORD@@", var.dawarich_metrics_password)
+    templatefile("${path.module}/prometheus_chart_values.tpl", {
+      authentik_walloff_targets         = local.authentik_walloff_targets
+      authentik_walloff_options_targets = local.authentik_walloff_options_targets
+      pages_public_targets              = local.pages_public_targets
+    })
   ]
 
-  # The helm provider prints the release's deployed values (the metadata
-  # attribute) in plain text in every plan that changes this release, and CI
-  # logs are public. It cloaks only set_sensitive paths there, so the
-  # Alertmanager SMTP password and Slack webhook go in here, not in values.
-  # A set_sensitive path must contain no escaped dot: the provider splits it
-  # on every "." when it cloaks, and an escaped key stays in plain text.
-  set_sensitive = [
-    { name = "alertmanager.config.global.smtp_auth_password", value = var.alertmanager_account_password, type = "string" },
-    { name = "alertmanager.config.global.slack_api_url", value = var.alertmanager_slack_api_url, type = "string" },
-  ]
-
-  # The haos scrape job now reads its credential from this Secret's mount, so
-  # the Secret has to exist before the pod is rescheduled onto the new values.
+  # The scrape jobs and Alertmanager read their credentials from these
+  # Secrets' mounts, so the Secrets have to exist first.
   depends_on = [
-    kubernetes_secret.haos_scrape_token,
+    kubernetes_manifest.external_secret["haos_scrape_token"],
+    kubernetes_manifest.external_secret["alertmanager_secrets"],
     kubernetes_cluster_role_binding.prometheus_server_nodes_proxy,
   ]
 }
@@ -246,7 +224,7 @@ module "prometheus-otlp-ingress" {
   }
 }
 
-# The Home Assistant scrape credential, kept OUT of the rendered Prometheus
+# The Home Assistant scrape credential is kept OUT of the rendered Prometheus
 # ConfigMap.
 #
 # It used to be interpolated straight into prometheus_chart_values.tpl as
@@ -255,15 +233,12 @@ module "prometheus-otlp-ingress" {
 # get/list/watch on configmaps cluster-wide and has no `secrets` rule at all,
 # so every power-user could read Viktor's full-access HA token — walking
 # straight through the least-privilege carve-out stacks/openclaw/ha_tokens.tf
-# exists to provide. Prometheus reads it from this Secret via
-# `bearer_token_file` instead (infra#80, 2026-09-02).
-resource "kubernetes_secret" "haos_scrape_token" {
-  metadata {
-    name      = "haos-scrape-token"
-    namespace = kubernetes_namespace.monitoring.metadata[0].name
+# exists to provide. Prometheus reads it from Secret haos-scrape-token via
+# `bearer_token_file` instead (infra#80, 2026-09-02). Since ADR-0046 an
+# ExternalSecret writes that Secret (secrets.tf).
+removed {
+  from = kubernetes_secret.haos_scrape_token
+  lifecycle {
+    destroy = false
   }
-  data = {
-    token = var.haos_api_token
-  }
-  type = "Opaque"
 }

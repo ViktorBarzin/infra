@@ -18,6 +18,104 @@ resource "kubernetes_namespace" "homepage" {
   }
 }
 
+# Widget credentials (ADR-0046). A widget stack writes
+# "{{HOMEPAGE_VAR_<NAME>}}" into its Ingress annotation, not the value, so its
+# state holds no credential. Homepage replaces the placeholder with the env var
+# of that name, which comes from this Secret (envFrom in values.yaml).
+locals {
+  # Vault reads. Each widget reads the Vault path that its stack read before.
+  # A homepage_credentials key holds a JSON object of widget credentials.
+  widget_sources = {
+    hc_platform        = { key = "platform", property = "homepage_credentials" }
+    hc_immich          = { key = "immich", property = "homepage_credentials" }
+    hc_linkwarden      = { key = "linkwarden", property = "homepage_credentials" }
+    hc_nextcloud       = { key = "nextcloud", property = "homepage_credentials" }
+    hc_paperless_ngx   = { key = "paperless-ngx", property = "homepage_credentials" }
+    hc_calibre         = { key = "calibre", property = "homepage_credentials" }
+    hc_audiobookshelf  = { key = "audiobookshelf", property = "homepage_credentials" }
+    hc_navidrome       = { key = "navidrome", property = "homepage_credentials" }
+    hc_freshrss        = { key = "freshrss", property = "homepage_credentials" }
+    hc_changedetection = { key = "changedetection", property = "homepage_credentials" }
+    hc_servarr         = { key = "servarr", property = "homepage_credentials" }
+    shlink_api_key     = { key = "url", property = "api_key" }
+    opnsense_key       = { key = "opnsense", property = "homepage_api_key" }
+    opnsense_secret    = { key = "opnsense", property = "homepage_api_secret" }
+    grafana_admin      = { key = "platform", property = "grafana_admin_password" }
+  }
+  # HOMEPAGE_VAR_<name> => [source, JSON keys inside the source]. The widget
+  # stack that uses each one is in the comment.
+  widget_vars = {
+    AUTHENTIK_TOKEN      = ["hc_platform", "authentik", "token"]                # authentik
+    TECHNITIUM_TOKEN     = ["hc_platform", "technitium", "token"]               # technitium
+    IMMICH_TOKEN         = ["hc_immich", "immich", "token"]                     # immich
+    LINKWARDEN_KEY       = ["hc_linkwarden", "linkwarden", "api_key"]           # linkwarden
+    NEXTCLOUD_USERNAME   = ["hc_nextcloud", "nextcloud", "username"]            # nextcloud
+    NEXTCLOUD_PASSWORD   = ["hc_nextcloud", "nextcloud", "password"]            # nextcloud
+    PAPERLESS_USERNAME   = ["hc_paperless_ngx", "paperless-ngx", "username"]    # paperless-ngx
+    PAPERLESS_PASSWORD   = ["hc_paperless_ngx", "paperless-ngx", "password"]    # paperless-ngx
+    CALIBRE_USERNAME     = ["hc_calibre", "calibre-web", "username"]            # ebooks
+    CALIBRE_PASSWORD     = ["hc_calibre", "calibre-web", "password"]            # ebooks
+    AUDIOBOOKSHELF_TOKEN = ["hc_audiobookshelf", "audiobookshelf", "token"]     # ebooks
+    NAVIDROME_USER       = ["hc_navidrome", "navidrome", "user"]                # navidrome
+    NAVIDROME_TOKEN      = ["hc_navidrome", "navidrome", "token"]               # navidrome
+    NAVIDROME_SALT       = ["hc_navidrome", "navidrome", "salt"]                # navidrome
+    FRESHRSS_USERNAME    = ["hc_freshrss", "freshrss", "username"]              # freshrss
+    FRESHRSS_PASSWORD    = ["hc_freshrss", "freshrss", "password"]              # freshrss
+    CHANGEDETECTION_KEY  = ["hc_changedetection", "changedetection", "api_key"] # changedetection
+    PROWLARR_KEY         = ["hc_servarr", "prowlarr", "api_key"]                # servarr
+    QBITTORRENT_USERNAME = ["hc_servarr", "qbittorrent", "username"]            # servarr
+    QBITTORRENT_PASSWORD = ["hc_servarr", "qbittorrent", "password"]            # servarr
+    SHLINK_KEY           = ["shlink_api_key"]                                   # url
+    OPNSENSE_KEY         = ["opnsense_key"]                                     # reverse-proxy
+    OPNSENSE_SECRET      = ["opnsense_secret"]                                  # reverse-proxy
+    GRAFANA_PASSWORD     = ["grafana_admin"]                                    # monitoring
+  }
+}
+
+resource "kubernetes_manifest" "widget_secrets" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "homepage-widget-secrets"
+      namespace = kubernetes_namespace.homepage.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "homepage-widget-secrets"
+        template = {
+          engineVersion = "v2"
+          # Homepage substitutes a placeholder inside the JSON text of the
+          # service, then parses it. So each value is JSON-escaped here
+          # (toJson, then strip the outer quotes): a backslash in a password
+          # would otherwise break the parse.
+          data = {
+            for name, ref in local.widget_vars : "HOMEPAGE_VAR_${name}" => (
+              length(ref) == 1
+              ? "{{ .${ref[0]} | toJson | trimPrefix \"\\\"\" | trimSuffix \"\\\"\" }}"
+              : "{{ index (.${ref[0]} | fromJson) ${join(" ", [for k in slice(ref, 1, length(ref)) : "\"${k}\""])} | toJson | trimPrefix \"\\\"\" | trimSuffix \"\\\"\" }}"
+            )
+          }
+        }
+      }
+      data = [
+        for name, src in local.widget_sources : {
+          secretKey = name
+          remoteRef = { key = src.key, property = src.property }
+        }
+      ]
+    }
+  }
+}
+
 resource "helm_release" "homepage" {
   namespace        = kubernetes_namespace.homepage.metadata[0].name
   create_namespace = false
@@ -32,6 +130,9 @@ resource "helm_release" "homepage" {
   version = "2.1.0"
 
   values = [file("${path.module}/values.yaml")]
+
+  # The pod reads homepage-widget-secrets through envFrom, so the Secret must exist first.
+  depends_on = [kubernetes_manifest.widget_secrets]
 }
 
 # --- Caching proxy: nginx in front of Homepage for stale-while-revalidate on /api/ ---

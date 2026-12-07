@@ -115,7 +115,8 @@ vault kv patch secret/ci/global \
 # Registry credential Secret (now reads forgejo_pull_token).
 cd infra/stacks/kyverno && scripts/tg apply
 
-# Monitoring probe + retention CronJob.
+# Monitoring probe + retention CronJob. The probe's ExternalSecret reads
+# forgejo_pull_token from secret/viktor; it stays unsynced until the key exists.
 cd infra/stacks/monitoring && scripts/tg apply
 cd infra/stacks/forgejo && scripts/tg apply
 

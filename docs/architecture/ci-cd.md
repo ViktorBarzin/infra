@@ -115,10 +115,10 @@ kyverno stack's `sync-ghcr-credentials` ClusterPolicy to an explicit
 `secret/viktor/ghcr_pull_token` (a dedicated classic PAT scoped to
 `read:packages`, UI-minted 2026-06-15 — no longer the admin `github_pat` alias.
 GitHub has no token-mint API, so rotation is manual: re-mint the classic
-`read:packages` PAT → `vault kv patch secret/viktor ghcr_pull_token=…` →
-targeted apply `module.kyverno.kubernetes_secret.ghcr_credentials` (reads Vault;
-avoids the git-crypt `tls-secret-sync` landmine on a locked clone), which
-Kyverno then re-syncs to the allowlisted namespaces).
+`read:packages` PAT → `vault kv patch secret/viktor ghcr_pull_token=…`. The
+ExternalSecret `kyverno/ghcr-credentials` renders the source Secret, picks the
+change up within its 1h refresh with no apply (ADR-0046), and Kyverno then
+re-syncs it to the allowlisted namespaces).
 
 ### Migrated apps (issues #13–#27)
 
@@ -177,7 +177,7 @@ unchanged. Flow:
  └─────────────────────────────────────────────────────────────┘
    guards / supporting:
      • Kyverno require-trusted-registries [Enforce] → ghcr.io/* ALLOWED   (admission)
-     • ghcr-credentials ⇐ Kyverno generate-clone ⇐ Vault secret/viktor/ghcr_pull_token
+     • ghcr-credentials ⇐ Kyverno generate-clone ⇐ ESO ⇐ Vault secret/viktor/ghcr_pull_token
 
  ═══════════════ Serving path (unchanged) ══════════════════════════════════
    Browser ─▶ plotting-book.viktorbarzin.me  (non-proxied DNS → Traefik .203)

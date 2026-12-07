@@ -286,15 +286,15 @@ Removing a user from the group revokes VPN access on next re-authentication (eve
 
 | Stack | Path | Resources |
 |-------|------|-----------|
-| Headscale | `stacks/headscale/` | Deployment, Service, Ingress, ConfigMap |
+| Headscale | `stacks/headscale/` | Deployment, Service, Ingress, ExternalSecrets `headscale-config` and `headscale-ui`, ConfigMap `headscale-acl` |
 | AdGuard | `stacks/adguard/` | Deployment, Service, PVC |
 | Technitium | `stacks/technitium/` | Deployment, Service, PVC |
-| WireGuard roaming server | `stacks/wireguard/` | Deployment (wg0 + wg-peer-sync + exporter), LoadBalancer `10.0.20.207:51820/udp`, ExternalSecret for portal peers |
+| WireGuard roaming server | `stacks/wireguard/` | Deployment (wg0 + wg-peer-sync + exporter), LoadBalancer `10.0.20.207:51820/udp`, ExternalSecrets `wg0-conf`, `wg0-key` and `vpn-portal-wg-peers` |
 | OPNsense (Sofia) | `stacks/opnsense/` (VM only) | WireGuard hub and Tailscale node in `playbooks/files/opnsense/wireguard.yml` and `tailscale.yml`, applied by `playbooks/opnsense.yml` |
 
 ### Headscale Configuration
 
-**ConfigMap**: `stacks/headscale/main.tf`
+**Config**: Vault `secret/platform` fields `headscale_config` (`config.yaml`) and `headscale_derp_map` (`derp.yaml`). The ExternalSecret `headscale-config` copies them into a Secret, and the pod mounts it with the ConfigMap `headscale-acl` (from `stacks/headscale/acl.hujson`) at `/etc/headscale`. The UI's `COOKIE_SECRET` and `ROOT_API_KEY` come from `headscale_ui_cookie_secret` and `headscale_ui_api_key` through the ExternalSecret `headscale-ui`. Edit a value in Vault; ESO syncs it within an hour (refresh 1h) and Reloader restarts the pod. The config, without values:
 ```yaml
 server_url: https://headscale.viktorbarzin.me
 listen_addr: 0.0.0.0:8080
@@ -493,8 +493,11 @@ Roaming devices (phones, laptops) connect to `vpn.viktorbarzin.me:51820`, the
 OPNsense hub on `:51821`. The pod's `wg0` is `10.3.0.1/16`.
 
 - **Static peers**: `wg0.conf` is Vault `secret/platform` field
-  `wireguard_wg_0_conf`, plus `extra/clients.conf` in the stack (empty).
-  wg-quick reads each peer once, at pod start.
+  `wireguard_wg_0_conf`, plus `extra/clients.conf` in the stack (empty). The
+  ExternalSecret `wg0-conf` renders it into a Secret with
+  `setup-firewall.sh` (`wireguard_firewall_sh`), and `wg0-key` holds the
+  interface key (`wireguard_wg_0_key`). wg-quick reads each peer once, at pod
+  start.
 - **Portal peers**: [vpn-portal](https://vpn.viktorbarzin.me) stores each
   device in `secret/vpn-portal` field `wg_peers`, allocated from
   `10.3.5.0/24`. The ExternalSecret `vpn-portal-wg-peers` renders them to
@@ -524,8 +527,10 @@ curve25519 is broken later (post-quantum hardening plan, 2026-12-06).
   `wireguard_wg_0_conf`. The server and the client must change at the same
   time, because a PSK on one side only stops the handshake. Steps: put the
   PSK in the client's tunnel under `[Peer]` as `PresharedKey = <psk>`, add
-  the same line to the peer in `wireguard_wg_0_conf`, then run
-  `homelab tf apply wireguard`. A prepared PSK waits in `secret/platform`
+  the same line to the peer in `wireguard_wg_0_conf`. ESO copies the change
+  into `wg0-conf` within an hour; to copy it at once, run
+  `kubectl -n wireguard annotate externalsecret wg0-conf force-sync=$(date +%s) --overwrite`.
+  Reloader then restarts the pod. A prepared PSK waits in `secret/platform`
   field `wireguard_wg_0_psk_<peer>` until its owner can update the client.
 - **Logs**: the exporter runs without `-v`. Its verbose mode logs the raw
   `wg show all dump`, which holds the interface private key and every PSK.

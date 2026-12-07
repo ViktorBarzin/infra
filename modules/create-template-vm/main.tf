@@ -8,7 +8,13 @@ variable "template_id" {
 }
 variable "template_name" { type = string }
 variable "snippet_name" { type = string }
-variable "user_passwd" { type = string } # hashed pw
+# The secret inputs are ephemeral (ADR-0046): they reach only the provisioners
+# and the SSH connection, so the state holds none of them. A change to one is
+# invisible to the triggers; bump secrets_version to upload the snippet again.
+variable "user_passwd" { # hashed pw
+  type      = string
+  ephemeral = true
+}
 variable "k8s_join_command" {
   type    = string
   default = ""
@@ -20,16 +26,38 @@ variable "containerd_config_update_command" {
 }
 variable "is_k8s_template" { type = bool }
 variable "ssh_private_key" {
-  type    = string
-  default = ""
+  type      = string
+  default   = ""
+  ephemeral = true
 }
 variable "ssh_public_key" {
-  type    = string
-  default = ""
+  type      = string
+  default   = ""
+  ephemeral = true
 }
 variable "provision_cmds" {
-  type    = list(string)
-  default = []
+  type        = list(string)
+  default     = []
+  description = "Commands run on first boot. A command names a secret as @@name@@; the upload fills in secret_values[name]. The state saves the commands with the names only."
+}
+variable "secret_values" {
+  type      = map(string)
+  default   = {}
+  ephemeral = true
+}
+variable "secrets_version" {
+  type        = number
+  default     = 1
+  description = "Bump to upload the snippet again after a secret input changes."
+}
+
+locals {
+  # Every odd part of "a @@x@@ b" split on @@ is a secret name.
+  provision_cmds_filled = [
+    for cmd in var.provision_cmds : join("", [
+      for i, part in split("@@", cmd) : i % 2 == 1 ? var.secret_values[part] : part
+    ])
+  ]
 }
 
 # SSH connection to Proxmox
@@ -82,7 +110,7 @@ resource "null_resource" "upload_cloud_init" {
       is_k8s_template           = var.is_k8s_template,
       authorized_ssh_key        = var.ssh_public_key,
       passwd                    = var.user_passwd,
-      provision_cmds            = var.provision_cmds,
+      provision_cmds            = local.provision_cmds_filled,
       k8s_join_command          = var.k8s_join_command,
       k8s_node_setup_script_b64 = var.is_k8s_template ? base64encode(file("${path.module}/k8s-node-containerd-setup.sh")) : ""
       }
@@ -95,8 +123,7 @@ resource "null_resource" "upload_cloud_init" {
     setup_script_hash = var.is_k8s_template ? filesha256("${path.module}/k8s-node-containerd-setup.sh") : ""
     provision_cmds    = join(", ", var.provision_cmds)
     is_k8s_template   = var.is_k8s_template,
-    passwd            = var.user_passwd,
     k8s_join_command  = var.k8s_join_command,
-    ssh_public_key    = var.ssh_public_key,
+    secrets_version   = var.secrets_version,
   }
 }

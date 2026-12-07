@@ -4,15 +4,6 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "openclaw"
-}
-
-locals {
-  skill_secrets = jsondecode(data.vault_kv_secret_v2.secrets.data["skill_secrets"])
-}
-
 
 resource "kubernetes_namespace" "openclaw" {
   metadata {
@@ -48,6 +39,17 @@ resource "kubernetes_manifest" "external_secret" {
       }
       target = {
         name = "openclaw-secrets"
+        # Merge keeps every key of secret/openclaw and adds the skill secrets
+        # that the openclaw container reads as env, out of the skill_secrets JSON.
+        template = {
+          engineVersion = "v2"
+          mergePolicy   = "Merge"
+          data = {
+            home_assistant_token       = "{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"
+            home_assistant_sofia_token = "{{ .skill_secrets | fromJson | dig \"home_assistant_sofia_token\" \"\" }}"
+            uptime_kuma_password       = "{{ .skill_secrets | fromJson | dig \"uptime_kuma_password\" \"\" }}"
+          }
+        }
       }
       dataFrom = [{
         extract = {
@@ -72,202 +74,286 @@ resource "kubernetes_service_account" "openclaw" {
 # was removed outright (enforced-identity plan, step 6). Waking openclaw needs
 # a scoped Role for what it then does.
 
-resource "kubernetes_secret" "ssh_key" {
-  metadata {
-    name      = "ssh-key"
-    namespace = kubernetes_namespace.openclaw.metadata[0].name
-  }
-  data = {
-    "id_rsa" = data.vault_kv_secret_v2.secrets.data["ssh_key"]
-  }
-  type = "generic"
-}
-
 # The git-crypt-key ConfigMap that stood here was removed on 2026-11-15: no
 # pod mounted it, and as a ConfigMap every read-only role in the cluster could
 # read the infra repo's key.
 
-resource "kubernetes_config_map" "openclaw_config" {
-  metadata {
-    name      = "openclaw-config"
-    namespace = kubernetes_namespace.openclaw.metadata[0].name
+# openclaw.json, written as an ESO template (engine v2): each secret is a
+# {{ .<key> }} reference to a key of Vault secret/openclaw. The ExternalSecret
+# openclaw-config renders it into the Secret openclaw-config, so no state
+# holds the keys (ADR-0046).
+locals {
+  openclaw_json_template = jsonencode({
+    gateway = {
+      mode           = "local"
+      bind           = "lan"
+      trustedProxies = ["10.0.0.0/8"]
+      controlUi = {
+        dangerouslyDisableDeviceAuth             = true
+        dangerouslyAllowHostHeaderOriginFallback = true
+      }
+    }
+    agents = {
+      defaults = {
+        contextTokens     = 1000000
+        bootstrapMaxChars = 30000
+        workspace         = "/workspace"
+        sandbox = {
+          mode = "off"
+        }
+        model = {
+          # 2026-05-22: switched primary to nim/meta/llama-3.1-70b-instruct.
+          # Verified end-to-end with tool calls (sub-second responses,
+          # proper tool_calls in API response). Auth audit on this date:
+          #   - openai-codex OAuth: EXPIRED (ancaelena98@gmail.com,
+          #     ChatGPT Plus). Re-auth requires interactive TTY:
+          #       kubectl -n openclaw exec -it $(kubectl -n openclaw \
+          #         get pods -l app=openclaw -o jsonpath='{.items[0].metadata.name}') \
+          #         -c openclaw -- node /app/openclaw.mjs models auth \
+          #         login --provider openai-codex
+          #   - secret/openclaw → openai_api_key (sk-svcacct…):
+          #     insufficient_quota (billing exhausted)
+          #   - openrouter_api_key: "Key limit exceeded"
+          #   - llama_api_key: region-blocked
+          #   - anthropic_api_key: sk-ant-oat-… (OAuth refresh token,
+          #     NOT a real x-api-key — won't auth)
+          #   - nvidia_api_key: WORKS. nim/meta/llama-3.1-70b-instruct
+          #     and nim/meta/llama-4-maverick-17b-128e-instruct both
+          #     tool-call reliably.
+          # Keep codex as a fallback so it auto-promotes once
+          # re-authed; modelrelay last because it routes to a
+          # small model that hallucinates instead of tool-calling.
+          primary   = "nim/meta/llama-3.1-70b-instruct"
+          fallbacks = ["nim/meta/llama-4-maverick-17b-128e-instruct", "openai-codex/gpt-5.4-mini", "modelrelay/auto-fastest"]
+        }
+        models = {
+          "modelrelay/auto-fastest"                                = {}
+          "nim/deepseek-ai/deepseek-v3.2"                          = {}
+          "nim/qwen/qwen3.5-397b-a17b"                             = {}
+          "nim/mistralai/mistral-large-3-675b-instruct-2512"       = {}
+          "nim/qwen/qwen3-coder-480b-a35b-instruct"                = {}
+          "nim/nvidia/llama-3.1-nemotron-ultra-253b-v1"            = {}
+          "nim/z-ai/glm5"                                          = {}
+          "nim/meta/llama-3.1-70b-instruct"                        = {}
+          "nim/meta/llama-4-maverick-17b-128e-instruct"            = {}
+          "llama-as-openai/Llama-4-Maverick-17B-128E-Instruct-FP8" = {}
+          "llama-as-openai/Llama-4-Scout-17B-16E-Instruct-FP8"     = {}
+          "openrouter/stepfun/step-3.5-flash:free"                 = {}
+          "openrouter/arcee-ai/trinity-large-preview:free"         = {}
+          "openai-codex/gpt-5.4-mini"                              = {}
+          "openai-codex/gpt-5.5"                                   = {}
+        }
+      }
+    }
+    tools = {
+      profile = "full"
+      deny    = []
+      elevated = {
+        enabled = true
+      }
+      exec = {
+        host        = "gateway"
+        security    = "full"
+        ask         = "off"
+        pathPrepend = ["/tools", "/workspace"]
+      }
+      web = {
+        search = {
+          enabled    = true
+          provider   = "brave"
+          apiKey     = "{{ .brave_api_key }}"
+          maxResults = 5
+        }
+        fetch = {
+          enabled        = true
+          maxChars       = 50000
+          timeoutSeconds = 30
+        }
+      }
+    }
+    plugins = {
+      allow = ["memory-core", "recruiter-api"]
+      slots = { memory = "memory-core" }
+      load = {
+        # /app/extensions is the legacy bundled-plugins path; OpenClaw
+        # already loads bundled plugins natively (doctor warning).
+        paths = ["/home/node/.openclaw/extensions"]
+      }
+    }
+    # Note: mcp.servers is configured via `openclaw mcp set` in the main
+    # container startup command (see below) rather than in this ConfigMap.
+    # OpenClaw's `doctor --fix` (which runs on every pod start) strips
+    # bulk-loaded mcp blocks from openclaw.json, but preserves CLI-set
+    # entries. The CLI is the canonical writer.
+    commands = {
+      native       = true
+      nativeSkills = true
+    }
+    channels = {
+      telegram = {
+        enabled     = true
+        botToken    = "{{ .telegram_bot_token }}"
+        dmPolicy    = "allowlist"
+        allowFrom   = ["tg:8281953845"]
+        groupPolicy = "allowlist"
+        streamMode  = "partial"
+      }
+    }
+    models = {
+      mode = "merge"
+      providers = {
+        modelrelay = {
+          baseUrl = "http://127.0.0.1:7352/v1"
+          api     = "openai-completions"
+          apiKey  = "modelrelay"
+          models = [
+            { id = "auto-fastest", name = "Auto (Fastest)", reasoning = false, input = ["text"], contextWindow = 200000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+          ]
+        }
+        nim = {
+          baseUrl = "https://integrate.api.nvidia.com/v1"
+          api     = "openai-completions"
+          apiKey  = "{{ .nvidia_api_key }}"
+          models = [
+            { id = "deepseek-ai/deepseek-v3.2", name = "DeepSeek V3.2", reasoning = false, input = ["text"], contextWindow = 164000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "qwen/qwen3.5-397b-a17b", name = "Qwen 3.5", reasoning = true, input = ["text"], contextWindow = 262000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "mistralai/mistral-large-3-675b-instruct-2512", name = "Mistral Large 3", reasoning = false, input = ["text"], contextWindow = 262000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "qwen/qwen3-coder-480b-a35b-instruct", name = "Qwen 3 Coder", reasoning = false, input = ["text"], contextWindow = 262000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "nvidia/llama-3.1-nemotron-ultra-253b-v1", name = "Nemotron Ultra 253B", reasoning = true, input = ["text"], contextWindow = 128000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "z-ai/glm5", name = "GLM-5", reasoning = false, input = ["text"], contextWindow = 128000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "meta/llama-3.1-70b-instruct", name = "Llama 3.1 70B Instruct", reasoning = false, input = ["text"], contextWindow = 128000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "meta/llama-4-maverick-17b-128e-instruct", name = "Llama 4 Maverick (NIM)", reasoning = false, input = ["text"], contextWindow = 1000000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+          ]
+        }
+        openrouter = {
+          baseUrl = "https://openrouter.ai/api/v1"
+          api     = "openai-completions"
+          apiKey  = "{{ .openrouter_api_key }}"
+          models = [
+            { id = "stepfun/step-3.5-flash:free", name = "Step 3.5 Flash", reasoning = true, input = ["text"], contextWindow = 256000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "arcee-ai/trinity-large-preview:free", name = "Trinity Large", reasoning = false, input = ["text"], contextWindow = 131000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+          ]
+        }
+        llama-as-openai = {
+          baseUrl = "https://api.llama.com/compat/v1"
+          apiKey  = "{{ .llama_api_key }}"
+          api     = "openai-completions"
+          models = [
+            { id = "Llama-4-Maverick-17B-128E-Instruct-FP8", name = "Llama 4 Maverick", reasoning = false, input = ["text"], contextWindow = 200000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+            { id = "Llama-4-Scout-17B-16E-Instruct-FP8", name = "Llama 4 Scout", reasoning = false, input = ["text"], contextWindow = 200000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
+          ]
+        }
+      }
+    }
+    wizard = {
+      lastRunAt      = "2026-03-01T15:11:54.176Z"
+      lastRunVersion = "2026.2.9"
+      lastRunCommand = "configure"
+      lastRunMode    = "local"
+    }
+  })
+}
+
+resource "kubernetes_manifest" "openclaw_config_secret" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    "openclaw.json" = jsonencode({
-      gateway = {
-        mode           = "local"
-        bind           = "lan"
-        trustedProxies = ["10.0.0.0/8"]
-        controlUi = {
-          dangerouslyDisableDeviceAuth             = true
-          dangerouslyAllowHostHeaderOriginFallback = true
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "openclaw-config"
+      namespace = kubernetes_namespace.openclaw.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "openclaw-config"
+        template = {
+          engineVersion = "v2"
+          data          = { "openclaw.json" = local.openclaw_json_template }
         }
       }
-      agents = {
-        defaults = {
-          contextTokens     = 1000000
-          bootstrapMaxChars = 30000
-          workspace         = "/workspace"
-          sandbox = {
-            mode = "off"
-          }
-          model = {
-            # 2026-05-22: switched primary to nim/meta/llama-3.1-70b-instruct.
-            # Verified end-to-end with tool calls (sub-second responses,
-            # proper tool_calls in API response). Auth audit on this date:
-            #   - openai-codex OAuth: EXPIRED (ancaelena98@gmail.com,
-            #     ChatGPT Plus). Re-auth requires interactive TTY:
-            #       kubectl -n openclaw exec -it $(kubectl -n openclaw \
-            #         get pods -l app=openclaw -o jsonpath='{.items[0].metadata.name}') \
-            #         -c openclaw -- node /app/openclaw.mjs models auth \
-            #         login --provider openai-codex
-            #   - secret/openclaw → openai_api_key (sk-svcacct…):
-            #     insufficient_quota (billing exhausted)
-            #   - openrouter_api_key: "Key limit exceeded"
-            #   - llama_api_key: region-blocked
-            #   - anthropic_api_key: sk-ant-oat-… (OAuth refresh token,
-            #     NOT a real x-api-key — won't auth)
-            #   - nvidia_api_key: WORKS. nim/meta/llama-3.1-70b-instruct
-            #     and nim/meta/llama-4-maverick-17b-128e-instruct both
-            #     tool-call reliably.
-            # Keep codex as a fallback so it auto-promotes once
-            # re-authed; modelrelay last because it routes to a
-            # small model that hallucinates instead of tool-calling.
-            primary   = "nim/meta/llama-3.1-70b-instruct"
-            fallbacks = ["nim/meta/llama-4-maverick-17b-128e-instruct", "openai-codex/gpt-5.4-mini", "modelrelay/auto-fastest"]
-          }
-          models = {
-            "modelrelay/auto-fastest"                                = {}
-            "nim/deepseek-ai/deepseek-v3.2"                          = {}
-            "nim/qwen/qwen3.5-397b-a17b"                             = {}
-            "nim/mistralai/mistral-large-3-675b-instruct-2512"       = {}
-            "nim/qwen/qwen3-coder-480b-a35b-instruct"                = {}
-            "nim/nvidia/llama-3.1-nemotron-ultra-253b-v1"            = {}
-            "nim/z-ai/glm5"                                          = {}
-            "nim/meta/llama-3.1-70b-instruct"                        = {}
-            "nim/meta/llama-4-maverick-17b-128e-instruct"            = {}
-            "llama-as-openai/Llama-4-Maverick-17B-128E-Instruct-FP8" = {}
-            "llama-as-openai/Llama-4-Scout-17B-16E-Instruct-FP8"     = {}
-            "openrouter/stepfun/step-3.5-flash:free"                 = {}
-            "openrouter/arcee-ai/trinity-large-preview:free"         = {}
-            "openai-codex/gpt-5.4-mini"                              = {}
-            "openai-codex/gpt-5.5"                                   = {}
-          }
-        }
-      }
-      tools = {
-        profile = "full"
-        deny    = []
-        elevated = {
-          enabled = true
-        }
-        exec = {
-          host        = "gateway"
-          security    = "full"
-          ask         = "off"
-          pathPrepend = ["/tools", "/workspace"]
-        }
-        web = {
-          search = {
-            enabled    = true
-            provider   = "brave"
-            apiKey     = data.vault_kv_secret_v2.secrets.data["brave_api_key"]
-            maxResults = 5
-          }
-          fetch = {
-            enabled        = true
-            maxChars       = 50000
-            timeoutSeconds = 30
-          }
-        }
-      }
-      plugins = {
-        allow = ["memory-core", "recruiter-api"]
-        slots = { memory = "memory-core" }
-        load = {
-          # /app/extensions is the legacy bundled-plugins path; OpenClaw
-          # already loads bundled plugins natively (doctor warning).
-          paths = ["/home/node/.openclaw/extensions"]
-        }
-      }
-      # Note: mcp.servers is configured via `openclaw mcp set` in the main
-      # container startup command (see below) rather than in this ConfigMap.
-      # OpenClaw's `doctor --fix` (which runs on every pod start) strips
-      # bulk-loaded mcp blocks from openclaw.json, but preserves CLI-set
-      # entries. The CLI is the canonical writer.
-      commands = {
-        native       = true
-        nativeSkills = true
-      }
-      channels = {
-        telegram = {
-          enabled     = true
-          botToken    = data.vault_kv_secret_v2.secrets.data["telegram_bot_token"]
-          dmPolicy    = "allowlist"
-          allowFrom   = ["tg:8281953845"]
-          groupPolicy = "allowlist"
-          streamMode  = "partial"
-        }
-      }
-      models = {
-        mode = "merge"
-        providers = {
-          modelrelay = {
-            baseUrl = "http://127.0.0.1:7352/v1"
-            api     = "openai-completions"
-            apiKey  = "modelrelay"
-            models = [
-              { id = "auto-fastest", name = "Auto (Fastest)", reasoning = false, input = ["text"], contextWindow = 200000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-            ]
-          }
-          nim = {
-            baseUrl = "https://integrate.api.nvidia.com/v1"
-            api     = "openai-completions"
-            apiKey  = data.vault_kv_secret_v2.secrets.data["nvidia_api_key"]
-            models = [
-              { id = "deepseek-ai/deepseek-v3.2", name = "DeepSeek V3.2", reasoning = false, input = ["text"], contextWindow = 164000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "qwen/qwen3.5-397b-a17b", name = "Qwen 3.5", reasoning = true, input = ["text"], contextWindow = 262000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "mistralai/mistral-large-3-675b-instruct-2512", name = "Mistral Large 3", reasoning = false, input = ["text"], contextWindow = 262000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "qwen/qwen3-coder-480b-a35b-instruct", name = "Qwen 3 Coder", reasoning = false, input = ["text"], contextWindow = 262000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "nvidia/llama-3.1-nemotron-ultra-253b-v1", name = "Nemotron Ultra 253B", reasoning = true, input = ["text"], contextWindow = 128000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "z-ai/glm5", name = "GLM-5", reasoning = false, input = ["text"], contextWindow = 128000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "meta/llama-3.1-70b-instruct", name = "Llama 3.1 70B Instruct", reasoning = false, input = ["text"], contextWindow = 128000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "meta/llama-4-maverick-17b-128e-instruct", name = "Llama 4 Maverick (NIM)", reasoning = false, input = ["text"], contextWindow = 1000000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-            ]
-          }
-          openrouter = {
-            baseUrl = "https://openrouter.ai/api/v1"
-            api     = "openai-completions"
-            apiKey  = data.vault_kv_secret_v2.secrets.data["openrouter_api_key"]
-            models = [
-              { id = "stepfun/step-3.5-flash:free", name = "Step 3.5 Flash", reasoning = true, input = ["text"], contextWindow = 256000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "arcee-ai/trinity-large-preview:free", name = "Trinity Large", reasoning = false, input = ["text"], contextWindow = 131000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-            ]
-          }
-          llama-as-openai = {
-            baseUrl = "https://api.llama.com/compat/v1"
-            apiKey  = data.vault_kv_secret_v2.secrets.data["llama_api_key"]
-            api     = "openai-completions"
-            models = [
-              { id = "Llama-4-Maverick-17B-128E-Instruct-FP8", name = "Llama 4 Maverick", reasoning = false, input = ["text"], contextWindow = 200000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-              { id = "Llama-4-Scout-17B-16E-Instruct-FP8", name = "Llama 4 Scout", reasoning = false, input = ["text"], contextWindow = 200000, maxTokens = 16384, cost = { input = 0, output = 0, cacheRead = 0, cacheWrite = 0 } },
-            ]
-          }
-        }
-      }
-      wizard = {
-        lastRunAt      = "2026-03-01T15:11:54.176Z"
-        lastRunVersion = "2026.2.9"
-        lastRunCommand = "configure"
-        lastRunMode    = "local"
-      }
-    })
+      dataFrom = [{ extract = { key = "openclaw" } }]
+    }
   }
 }
 
-resource "random_password" "gateway_token" {
-  length  = 32
-  special = false
+# The deploy key that openclaw uses to reach the devvm, from Vault
+# secret/openclaw ssh_key. The Secret type "generic" predates this
+# ExternalSecret and a Secret's type cannot change, so the template keeps it.
+resource "kubernetes_manifest" "ssh_key_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "ssh-key"
+      namespace = kubernetes_namespace.openclaw.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "ssh-key"
+        template = {
+          type          = "generic"
+          engineVersion = "v2"
+          mergePolicy   = "Merge"
+        }
+      }
+      data = [{
+        secretKey = "id_rsa"
+        remoteRef = { key = "openclaw", property = "ssh_key" }
+      }]
+    }
+  }
+}
+
+# OPENCLAW_GATEWAY_TOKEN, generated by the stack (ADR-0046). Vault holds it at
+# secret/generated/openclaw/gateway; ESO copies it into openclaw-gateway.
+module "gateway_token" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/openclaw/gateway"
+  keys       = { gateway_token = { length = 32 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.openclaw.metadata[0].name
+    name      = "openclaw-gateway"
+  }
+}
+
+# Moved to module.gateway_token, module.openlobster_graphql_token and
+# ExternalSecrets on 2026-12-07 without a new value: the old random_passwords
+# seeded Vault first, and ESO adopted the ssh-key Secret (ADR-0046).
+removed {
+  from = random_password.gateway_token
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = random_password.openlobster_graphql_token
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = kubernetes_secret.ssh_key
+  lifecycle {
+    destroy = false
+  }
 }
 
 # Prometheus exporter script — read by the openclaw-exporter sidecar.
@@ -441,7 +527,7 @@ resource "kubernetes_deployment" "openclaw" {
           }
         }
 
-        # Init 1: copy openclaw.json from ConfigMap into writable NFS home
+        # Init 1: copy openclaw.json from the openclaw-config Secret into writable NFS home
         init_container {
           name    = "copy-config"
           image   = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
@@ -1209,8 +1295,13 @@ resource "kubernetes_deployment" "openclaw" {
             value = "--max-old-space-size=1536"
           }
           env {
-            name  = "OPENCLAW_GATEWAY_TOKEN"
-            value = random_password.gateway_token.result
+            name = "OPENCLAW_GATEWAY_TOKEN"
+            value_from {
+              secret_key_ref {
+                name = module.gateway_token.secret_name
+                key  = "gateway_token"
+              }
+            }
           }
           env {
             name = "PATH"
@@ -1247,27 +1338,47 @@ resource "kubernetes_deployment" "openclaw" {
             value = "https://ha-london.viktorbarzin.me"
           }
           env {
-            name  = "HOME_ASSISTANT_TOKEN"
-            value = local.skill_secrets["home_assistant_token"]
+            name = "HOME_ASSISTANT_TOKEN"
+            value_from {
+              secret_key_ref {
+                name = "openclaw-secrets"
+                key  = "home_assistant_token"
+              }
+            }
           }
           env {
             name  = "HOME_ASSISTANT_SOFIA_URL"
             value = "https://ha-sofia.viktorbarzin.me"
           }
           env {
-            name  = "HOME_ASSISTANT_SOFIA_TOKEN"
-            value = local.skill_secrets["home_assistant_sofia_token"]
+            name = "HOME_ASSISTANT_SOFIA_TOKEN"
+            value_from {
+              secret_key_ref {
+                name = "openclaw-secrets"
+                key  = "home_assistant_sofia_token"
+              }
+            }
           }
           # MCP URL for ha-mcp add-on on ha-sofia (secret-path auth).
           # Consumed in the startup command by `openclaw mcp set ha ...`.
           env {
-            name  = "HA_SOFIA_MCP_URL"
-            value = data.vault_kv_secret_v2.secrets.data["ha_sofia_mcp_url"]
+            name = "HA_SOFIA_MCP_URL"
+            value_from {
+              secret_key_ref {
+                name = "openclaw-secrets"
+                key  = "ha_sofia_mcp_url"
+              }
+            }
           }
           # Skill secrets - Uptime Kuma
           env {
-            name  = "UPTIME_KUMA_PASSWORD"
-            value = local.skill_secrets["uptime_kuma_password"]
+            name = "UPTIME_KUMA_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "openclaw-secrets"
+                key  = "uptime_kuma_password"
+              }
+            }
           }
           # Memory API
           env {
@@ -1508,14 +1619,14 @@ resource "kubernetes_deployment" "openclaw" {
         volume {
           name = "ssh-key"
           secret {
-            secret_name  = kubernetes_secret.ssh_key.metadata[0].name
+            secret_name  = kubernetes_manifest.ssh_key_secret.manifest.spec.target.name
             default_mode = "0600"
           }
         }
         volume {
           name = "openclaw-config"
-          config_map {
-            name = kubernetes_config_map.openclaw_config.metadata[0].name
+          secret {
+            secret_name = kubernetes_manifest.openclaw_config_secret.manifest.spec.target.name
           }
         }
         volume {
@@ -1606,9 +1717,18 @@ resource "kubernetes_persistent_volume_claim" "openlobster_data_proxmox" {
   }
 }
 
-resource "random_password" "openlobster_graphql_token" {
-  length  = 32
-  special = false
+# OPENLOBSTER_GRAPHQL_AUTH_TOKEN, generated by the stack (ADR-0046). Vault
+# holds it at secret/generated/openclaw/openlobster-graphql; ESO copies it
+# into openlobster-graphql.
+module "openlobster_graphql_token" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/openclaw/openlobster-graphql"
+  keys       = { graphql_token = { length = 32 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.openclaw.metadata[0].name
+    name      = "openlobster-graphql"
+  }
 }
 
 resource "kubernetes_deployment" "openlobster" {
@@ -1658,8 +1778,13 @@ resource "kubernetes_deployment" "openlobster" {
             container_port = 8080
           }
           env {
-            name  = "OPENLOBSTER_GRAPHQL_AUTH_TOKEN"
-            value = random_password.openlobster_graphql_token.result
+            name = "OPENLOBSTER_GRAPHQL_AUTH_TOKEN"
+            value_from {
+              secret_key_ref {
+                name = module.openlobster_graphql_token.secret_name
+                key  = "graphql_token"
+              }
+            }
           }
           env {
             name = "OPENLOBSTER_PROVIDERS_ANTHROPIC_API_KEY"

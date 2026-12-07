@@ -23,7 +23,7 @@ flowchart LR
 | Slicer | The `bambu-studio-api` container runs the Bambu Studio CLI behind an HTTP API on port 3001. The Slice button in the library sends the model and the profiles to it and gets a `.gcode.3mf` back |
 | Database | `bambuddy` on the shared CNPG cluster (`stacks/dbaas` `app_databases`). Password from the Vault static role `pg-bambuddy`, rotated Tuesdays at 10:25 UTC. Pool of 3 plus 4 overflow connections |
 | Files | NFS `/srv/nfs/bambuddy` at `/app/data`: library files, the print archive, plate-detection references. The nightly NFS mirror and offsite sync carry it |
-| Secrets | Vault `secret/bambuddy`: `jwt_secret_key`, `mfa_encryption_key`, `oidc_client_secret`, and `admin_password` for the local `admin` account. Vault `secret/bambuddy-agent`: `api_key` of the local `agent` account |
+| Secrets | Vault `secret/bambuddy`: `jwt_secret_key`, `mfa_encryption_key`, and `admin_password` for the local `admin` account. Vault `secret/generated/bambuddy/oidc`: `client_secret`, which the stack generates (bump `wo_version` in `authentik.tf` to rotate it). The ExternalSecret `bambuddy-secrets` copies these four keys into the pod. Vault `secret/bambuddy-agent`: `api_key` of the local `agent` account |
 | Ingress | `auth = "app"`, proxied. Bambuddy's own login gates the UI and the API. Its own per-client rate limit (50 average, 300 burst, after real-ip): the default 10/50 limiter answered 429 to the login page's first load |
 
 ## Sign-in and access

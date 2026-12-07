@@ -113,8 +113,13 @@ resource "kubernetes_deployment" "technitium_secondary" {
           image = "technitium/dns-server:15.6.2"
           name  = "technitium"
           env {
-            name  = "DNS_SERVER_ADMIN_PASSWORD"
-            value = var.technitium_password
+            name = "DNS_SERVER_ADMIN_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                key  = "TECH_PASS"
+              }
+            }
           }
           env {
             name  = "DNS_SERVER_ENABLE_BLOCKING"
@@ -277,8 +282,13 @@ resource "kubernetes_deployment" "technitium_tertiary" {
           image = "technitium/dns-server:15.6.2"
           name  = "technitium"
           env {
-            name  = "DNS_SERVER_ADMIN_PASSWORD"
-            value = var.technitium_password
+            name = "DNS_SERVER_ADMIN_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                key  = "TECH_PASS"
+              }
+            }
           }
           env {
             name  = "DNS_SERVER_ENABLE_BLOCKING"
@@ -635,12 +645,22 @@ resource "kubernetes_cron_job_v1" "technitium_zone_sync" {
               SCRIPT
               ]
               env {
-                name  = "TECH_USER"
-                value = var.technitium_username
+                name = "TECH_USER"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_USER"
+                  }
+                }
               }
               env {
-                name  = "TECH_PASS"
-                value = var.technitium_password
+                name = "TECH_PASS"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_PASS"
+                  }
+                }
               }
               env {
                 # Service ClusterIP — Terraform tracks it on every apply, and the

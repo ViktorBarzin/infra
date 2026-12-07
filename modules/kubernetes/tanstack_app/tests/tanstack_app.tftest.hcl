@@ -1,17 +1,35 @@
-# terraform test, offline (every provider mocked). From this directory:
-#   terraform init -backend=false && terraform test
+# tofu test, offline (every provider mocked). From this directory:
+#   tofu init -backend=false && tofu test
 # Checks what the module renders for the inputs a new app is most likely to
 # change, and that the default rendering (the one tasks relies on) holds.
 mock_provider "kubernetes" {}
 mock_provider "authentik" {
-  mock_resource "authentik_application" { defaults = { slug = "demo-one" } }
+  mock_resource "authentik_provider_oauth2" { defaults = { id = "1" } }
 }
-mock_provider "vault" {
-  mock_data "vault_kv_secret_v2" { defaults = { data = { oidc_client_secret = "s", tf_api_token = "t" } } }
+mock_provider "vault" {}
+# Fixed ids: OpenTofu's mock gives a data source a new random id each time it
+# is read, so the property_mappings assertions compare against fixed ones.
+override_data {
+  target = data.authentik_property_mapping_provider_scope.openid
+  values = { id = "scope-openid" }
 }
-# modules/authentik/api_token reads the token key over HTTP.
-mock_provider "http" {
-  mock_data "http" { defaults = { status_code = 200, response_body = "{\"key\":\"k\"}" } }
+override_data {
+  target = data.authentik_property_mapping_provider_scope.profile
+  values = { id = "scope-profile" }
+}
+override_data {
+  target = data.authentik_property_mapping_provider_scope.email
+  values = { id = "scope-email" }
+}
+# tofu test cannot mock an ephemeral resource, so the token modules, which
+# read the Authentik admin token ephemerally, are replaced by their outputs.
+override_module {
+  target  = module.membership_reader_token
+  outputs = { vault_path = "generated/authentik/tokens/svc-demo-one-reader", vault_field = "key", key_version = "v1", identifier = "svc-demo-one-reader" }
+}
+override_module {
+  target  = module.signup.module.approver_token
+  outputs = { vault_path = "generated/authentik/tokens/svc-demo-one-approver", vault_field = "key", key_version = "v1", identifier = "svc-demo-one-approver" }
 }
 mock_provider "cloudflare" {}
 mock_provider "kubectl" {}

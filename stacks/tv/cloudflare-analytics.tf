@@ -13,9 +13,11 @@
 # listing /user/tokens/permission_groups with the Global key, which returned
 # "Analytics Read" (id below) with scope com.cloudflare.api.account.zone.
 #
-# It goes straight into a Secret in the tv namespace, the way members.tf
-# handles the tokens it mints, so there is nothing for Vault or an
-# ExternalSecret to add. Rotate by tainting cloudflare_api_token.tv_analytics.
+# Cloudflare returns the token value once, at creation, so the state keeps it
+# (a Residual secret, ADR-0046). The stack writes it to Vault
+# secret/generated/tv/cloudflare-analytics, and ESO copies it into the tv
+# namespace. Rotate by tainting cloudflare_api_token.tv_analytics and bumping
+# data_json_wo_version below.
 
 locals {
   # Source of truth for the zone id is config.tfvars (cloudflare_zone_id), as
@@ -37,12 +39,51 @@ resource "cloudflare_api_token" "tv_analytics" {
   }]
 }
 
-resource "kubernetes_secret_v1" "tv_cloudflare_analytics" {
-  metadata {
-    name      = "tv-cloudflare-analytics"
-    namespace = kubernetes_namespace.tv.metadata[0].name
+resource "vault_kv_secret_v2" "tv_cloudflare_analytics" {
+  mount                = "secret"
+  name                 = "generated/tv/cloudflare-analytics"
+  data_json_wo         = jsonencode({ token = cloudflare_api_token.tv_analytics.value })
+  data_json_wo_version = 1
+  disable_read         = true
+}
+
+resource "kubernetes_manifest" "tv_cloudflare_analytics" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    token = cloudflare_api_token.tv_analytics.value
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "tv-cloudflare-analytics"
+      namespace = kubernetes_namespace.tv.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "tv-cloudflare-analytics"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          data = {
+            token = "{{ .token }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "token", remoteRef = { key = vault_kv_secret_v2.tv_cloudflare_analytics.name, property = "token" } },
+      ]
+    }
+  }
+}
+
+removed {
+  from = kubernetes_secret_v1.tv_cloudflare_analytics
+  lifecycle {
+    destroy = false
   }
 }

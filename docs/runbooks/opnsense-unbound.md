@@ -291,7 +291,7 @@ below are edits to that file (the `KEYS` list and `dynamic_update_zones`),
 followed by a run of the job, rather than API calls.
 
 1. Generate a new base64 32-byte secret: `openssl rand -base64 32` (any base64-encoded blob of reasonable length works; HMAC-SHA256 truncates/pads internally).
-2. Write it to Vault: `vault kv patch secret/viktor kea_ddns_tsig_secret=<new-secret>`.
+2. Write it to Vault: `vault kv patch secret/viktor kea_ddns_tsig_secret=<new-secret>`. The ExternalSecret `technitium-dynamic-updates` copies it into the namespace within an hour.
 3. Add the new key under a **new name** (e.g., `kea-ddns-v2`) on all 3 instances. Do NOT remove `kea-ddns` while a client still uses it; you'd orphan in-flight updates.
 4. Point the DDNS client at the new key. While the firewall sends no updates (above) there is nothing to change here.
 5. Update each affected zone's `updateSecurityPolicies` to use the new key name.
