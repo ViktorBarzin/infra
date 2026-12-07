@@ -42,6 +42,7 @@ scripts/tg apply -target=kubernetes_config_map.coredns
 | `rollout status` times out on one deployment | Pod stuck `Pending` (node pressure / anti-affinity with other dns-server pods) or `ImagePullBackOff` | `kubectl describe pod` for events. If anti-affinity is blocking, confirm 3 nodes are Ready. |
 | API check fails on a pod but readiness probe passes | Technitium process hung but port 53 still accepting TCP (liveness probe is `tcp_socket` on :53) | `kubectl delete pod <name>` — deployment will recreate it. |
 | Zone count differs between instances | `technitium-zone-sync` CronJob is failing or AXFR is blocked | `kubectl logs -n technitium -l job-name=<latest-zone-sync-job>`. Check `TechnitiumZoneSyncFailed` alert. |
+| Apply fails `Provider produced inconsistent final plan` on `technitium_readiness_gate` `.triggers["<x>_digest"]`; every other resource applied | The provider fills defaults into the changed container after the update (seen 2026-12-07 when an `env` value became `value_from`), so the digest differs from the one planned | Apply again. The second plan creates only the gate, which then runs its checks. |
 | Gate passes but external clients still cannot resolve | Gate only checks in-pod API and intra-cluster zone parity — external path (LoadBalancer → Technitium pod) is not tested | Run the LAN-client drill in `docs/architecture/dns.md` troubleshooting section. |
 
 ## What the gate does NOT check

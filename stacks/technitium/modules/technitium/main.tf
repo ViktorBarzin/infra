@@ -1,22 +1,7 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "homepage_token" {}
 variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
-variable "technitium_username" { type = string }
-variable "technitium_password" {
-  type      = string
-  sensitive = true
-}
-# CNPG root credential. NOTE the key name: in `secret/platform`,
-# `dbaas_root_password` is the MySQL root password and only
-# `dbaas_postgresql_root_password` authenticates to Postgres (as user `root`,
-# not `postgres`). Other stacks read a `dbaas_root_password` that IS the PG one
-# because they read their own Vault path — don't copy the name across paths.
-variable "dbaas_postgresql_root_password" {
-  type      = string
-  sensitive = true
-}
 
 resource "kubernetes_namespace" "technitium" {
   metadata {
@@ -471,7 +456,9 @@ module "ingress" {
     "gethomepage.dev/name"        = "Technitium"
     "gethomepage.dev/widget.type" = "technitium"
     "gethomepage.dev/widget.url"  = "http://technitium-web.technitium.svc.cluster.local:5380"
-    "gethomepage.dev/widget.key"  = var.homepage_token
+    # Homepage fills the token from its env (stacks/homepage,
+    # homepage-widget-secrets), so this state holds no credential.
+    "gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_TECHNITIUM_TOKEN}}"
 
     "gethomepage.dev/widget.range"  = "LastWeek"
     "gethomepage.dev/widget.fields" = "[\"totalQueries\", \"totalCached\", \"totalBlocked\", \"totalRecursive\"]"
@@ -520,13 +507,22 @@ resource "kubernetes_job" "pg_db_init" {
               memory = "128Mi"
             }
           }
+          env {
+            name = "PGPASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.pg_root.manifest.spec.target.name
+                key  = "PGPASSWORD"
+              }
+            }
+          }
           command = [
             "sh", "-c",
             <<-EOT
               set -e
               # -d postgres: psql defaults the database name to the username, and
               # the root user has no root-named database, so be explicit.
-              export PGPASSWORD='${var.dbaas_postgresql_root_password}'
+              # PGPASSWORD comes from the Secret technitium-pg-root.
               psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='technitium'" | grep -q 1 || \
                 psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE DATABASE technitium OWNER technitium"
               psql -h ${var.postgresql_host} -U root -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE technitium TO technitium"
@@ -547,6 +543,43 @@ resource "kubernetes_job" "pg_db_init" {
     ignore_changes = [
       spec[0].template[0].spec[0].dns_config,
     ]
+  }
+}
+
+# The CNPG root credential for pg_db_init. NOTE the key name: in
+# `secret/platform`, `dbaas_root_password` is the MySQL root password and only
+# `dbaas_postgresql_root_password` authenticates to Postgres (as user `root`,
+# not `postgres`). Other stacks read a `dbaas_root_password` that IS the PG one
+# because they read their own Vault path — don't copy the name across paths.
+resource "kubernetes_manifest" "pg_root" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "technitium-pg-root"
+      namespace = kubernetes_namespace.technitium.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "technitium-pg-root"
+        creationPolicy = "Owner"
+      }
+      data = [{
+        secretKey = "PGPASSWORD"
+        remoteRef = {
+          key      = "platform"
+          property = "dbaas_postgresql_root_password"
+        }
+      }]
+    }
   }
 }
 
@@ -773,12 +806,22 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 }
               }
               env {
-                name  = "TECH_USER"
-                value = var.technitium_username
+                name = "TECH_USER"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_USER"
+                  }
+                }
               }
               env {
-                name  = "TECH_PASS"
-                value = var.technitium_password
+                name = "TECH_PASS"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_PASS"
+                  }
+                }
               }
               command = ["/bin/sh", "-c", <<-EOT
                 set -e
@@ -914,12 +957,22 @@ resource "kubernetes_cron_job_v1" "technitium_split_horizon_sync" {
                 }
               }
               env {
-                name  = "TECH_USER"
-                value = var.technitium_username
+                name = "TECH_USER"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_USER"
+                  }
+                }
               }
               env {
-                name  = "TECH_PASS"
-                value = var.technitium_password
+                name = "TECH_PASS"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_PASS"
+                  }
+                }
               }
               command = ["/bin/sh", "-c", <<-EOT
                 set -e
@@ -985,12 +1038,22 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
                 }
               }
               env {
-                name  = "TECH_USER"
-                value = var.technitium_username
+                name = "TECH_USER"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_USER"
+                  }
+                }
               }
               env {
-                name  = "TECH_PASS"
-                value = var.technitium_password
+                name = "TECH_PASS"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_PASS"
+                  }
+                }
               }
               command = ["/bin/sh", "-c", <<-EOT
                 set -e
@@ -1105,12 +1168,22 @@ resource "kubernetes_cron_job_v1" "technitium_ingress_dns_sync" {
                 }
               }
               env {
-                name  = "TECH_USER"
-                value = var.technitium_username
+                name = "TECH_USER"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_USER"
+                  }
+                }
               }
               env {
-                name  = "TECH_PASS"
-                value = var.technitium_password
+                name = "TECH_PASS"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.technitium_api.manifest.spec.target.name
+                    key  = "TECH_PASS"
+                  }
+                }
               }
               command = ["/bin/sh", "-c", <<-EOT
                 set -e
