@@ -168,3 +168,28 @@ def test_tier0_key_reaches_tofu_only_through_env(tmp_path):
     assert json.loads(enc) == {"key_provider": {"pbkdf2": {"tier0": {"passphrase": secret}}}}
     assert "TOFU_TIER0_PASSPHRASE=" in env, "the raw passphrase var is unset before tofu runs"
     assert not any(secret in a for a in args), "the passphrase never goes on the command line"
+
+
+def _old_backend(repo, stack, bindir):
+    """A .terraform dir from before 2026-12-07, whose pg backend config held conn_str."""
+    (stack / ".terraform").mkdir()
+    (stack / ".terraform" / "terraform.tfstate").write_text(
+        '{"backend": {"type": "pg", "config": {"conn_str": "postgres://u:p@h/db", "schema_name": "faketest"}}}\n')
+
+
+def test_old_conn_str_backend_is_reinitialised_once(tmp_path):
+    # ADR-0046: the backend config no longer carries conn_str (the pg backend
+    # reads PG_CONN_STR), so a .terraform from before would fail every plan
+    # with "Backend configuration changed". tg re-inits it with -reconfigure.
+    args = _run(tmp_path, "plan", before=_old_backend)
+    assert "-reconfigure" in args, "an old conn_str backend config must be re-initialised"
+    assert args.index("init") < args.index("plan")
+
+
+def test_current_backend_is_not_reinitialised(tmp_path):
+    def current(repo, stack, bindir):
+        (stack / ".terraform").mkdir()
+        (stack / ".terraform" / "terraform.tfstate").write_text(
+            '{"backend": {"type": "pg", "config": {"conn_str": null, "schema_name": "faketest"}}}\n')
+    args = _run(tmp_path, "plan", before=current)
+    assert "-reconfigure" not in args

@@ -208,6 +208,14 @@ lock_versions() { # "<namespace/type> <version>" per provider in a lockfile
   awk '/^provider "registry\.opentofu\.org\// { p = $2; gsub(/"|registry\.opentofu\.org\//, "", p); next }
        p != "" && /^ *version *=/ { match($0, /"[^"]+"/); print p, substr($0, RSTART + 1, RLENGTH - 2); p = "" }' "$1"
 }
+# Until 2026-12-07 the pg backend config carried conn_str, with the state
+# password in it. It no longer does (the backend reads PG_CONN_STR), so a
+# .terraform initialised before then fails with "Backend configuration
+# changed". Re-initialise it once; -reconfigure moves no state.
+if $is_tf_op && [ -f .terraform/terraform.tfstate ] && grep -q '"conn_str": *"postgres' .terraform/terraform.tfstate; then
+  echo "[tg] backend config predates ADR-0046's conn_str removal; running init -reconfigure" >&2
+  terragrunt init -reconfigure -input=false >/dev/null || { echo "[tg] terragrunt init -reconfigure failed" >&2; exit 1; }
+fi
 if $is_tf_op && [ -f .terraform.lock.hcl ] && grep -q '^provider "registry\.terraform\.io/' .terraform.lock.hcl; then
   # A lockfile Terraform wrote names registry.terraform.io providers, which
   # OpenTofu rejects ("Inconsistent dependency lock file"). Lockfiles are
