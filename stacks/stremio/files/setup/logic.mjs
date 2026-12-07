@@ -9,21 +9,24 @@ export function findStreamAddon(theirs, streamHost) {
   return copies.length ? copies[copies.length - 1] : null;
 }
 
-/** Order for Apply: the Public setup first, in its order, with the friend's
- *  AIOStreams in the streams slot; then every addon the friend already had
- *  that the Public setup does not replace. */
-export function planApply({ setup, ours, theirs }) {
+/** Order for Apply: the Public setup first, in its order, then every addon
+ *  the friend already had that the Public setup does not replace. The
+ *  streams slot holds the friend's AIOStreams in "paid" mode, and our free
+ *  Torrentio in "free" mode. */
+export function planApply({ setup, ours, theirs, mode = "paid" }) {
   const byUrl = new Map(ours.map((a) => [a.transportUrl, a]));
   const theirsById = new Map(theirs.map((a) => [a.manifest.id, a]));
-  const streams = findStreamAddon(theirs, setup.streamHost);
+  const free = mode === "free";
+  const streams = free ? null : findStreamAddon(theirs, setup.streamHost);
 
   const head = [];
   for (const entry of setup.addons) {
-    if (entry.slot === "streams") {
+    if (entry.slot === "streams" && !free) {
       if (streams) head.push(streams);
       continue;
     }
-    const addon = byUrl.get(entry.transportUrl);
+    const url = entry.slot === "streams" ? setup.freeStreams.transportUrl : entry.transportUrl;
+    const addon = byUrl.get(url);
     if (!addon) continue;
     const existing = theirsById.get(addon.manifest.id);
     head.push(existing ? { ...addon, flags: existing.flags } : addon);
@@ -32,7 +35,7 @@ export function planApply({ setup, ours, theirs }) {
   const headIds = new Set(head.map((a) => a.manifest.id));
   const streamPrefix = `${setup.streamHost}/`;
   const tail = theirs.filter(
-    (a) => !headIds.has(a.manifest.id) && !a.transportUrl.startsWith(streamPrefix),
+    (a) => !headIds.has(a.manifest.id) && (free || !a.transportUrl.startsWith(streamPrefix)),
   );
 
   const rows = [
@@ -43,7 +46,8 @@ export function planApply({ setup, ours, theirs }) {
     ...tail.map((a) => ({ name: a.manifest.name, kind: "kept" })),
   ];
 
-  return { addons: [...head, ...tail], rows, streamsFound: streams !== null };
+  const streamsFound = free ? byUrl.has(setup.freeStreams.transportUrl) : streams !== null;
+  return { addons: [...head, ...tail], rows, streamsFound };
 }
 
 const PRIVATE_HOST = /(^|\.)viktorbarzin\.(me|lan)$|^127\.|^localhost$/;
@@ -51,12 +55,15 @@ const PRIVATE_HOST = /(^|\.)viktorbarzin\.(me|lan)$|^127\.|^localhost$/;
 const TOKEN = /[A-Za-z0-9]{24,}/;
 
 /** Problems that must stop a publish: a key in a URL, a private host, or a
- *  missing streams slot. An empty list means the Public setup is safe. */
+ *  missing streams slot or free streams addon. An empty list means the
+ *  Public setup is safe. */
 export function checkPublicSetup(publicSetup) {
   const problems = [];
   const slots = publicSetup.addons.filter((a) => a.slot === "streams").length;
   if (slots !== 1) problems.push(`expected one streams slot, found ${slots}`);
-  for (const entry of publicSetup.addons) {
+  if (!publicSetup.freeStreams) problems.push("no free streams addon");
+  const entries = [...publicSetup.addons, ...(publicSetup.freeStreams ? [publicSetup.freeStreams] : [])];
+  for (const entry of entries) {
     if (entry.slot) continue;
     const url = new URL(entry.transportUrl);
     if (url.protocol !== "https:") problems.push(`not https: ${url.host}`);

@@ -11,8 +11,10 @@ const d = (id, url, extra = {}) => ({
 });
 
 const AIO = "https://aiostreams.elfhosted.com";
+const FREE = "https://torrentio.strem.fun/providers=yts|limit=3/manifest.json";
 const setup = {
   streamHost: AIO,
+  freeStreams: { transportUrl: FREE },
   addons: [
     { transportUrl: "https://tmdb.example/manifest.json" },
     { transportUrl: "https://v3-cinemeta.strem.io/manifest.json" },
@@ -24,6 +26,7 @@ const ours = [
   d("tmdb-addon", "https://tmdb.example/manifest.json"),
   d("com.linvo.cinemeta", "https://v3-cinemeta.strem.io/manifest.json"),
   d("bg.subs", "https://subs.example/manifest.json"),
+  d("com.stremio.torrentio.addon", FREE),
 ];
 
 test("finds the friend's AIOStreams on the public instance, newest copy wins", () => {
@@ -135,6 +138,7 @@ test("the AIOStreams template carries no keys, private indexers or our proxy", a
 test("the check catches a keyed URL and a private host", () => {
   const bad = {
     streamHost: AIO,
+    freeStreams: { transportUrl: "https://torrentio.strem.fun/manifest.json" },
     addons: [
       { transportUrl: "https://x.baby-beamup.club/list/0123456789abcdef0123456789abcdef/manifest.json" },
       { transportUrl: "https://stremio-library.viktorbarzin.me/manifest.json" },
@@ -142,4 +146,35 @@ test("the check catches a keyed URL and a private host", () => {
     ],
   };
   assert.equal(checkPublicSetup(bad).length, 2);
+});
+
+test("free mode puts Torrentio in the streams slot and keeps the friend's AIOStreams", () => {
+  const theirs = [d("aiostreams", `${AIO}/stremio/u/manifest.json`)];
+  const plan = planApply({ setup, ours, theirs, mode: "free" });
+  assert.deepEqual(
+    plan.addons.map((a) => a.manifest.id),
+    ["tmdb-addon", "com.linvo.cinemeta", "com.stremio.torrentio.addon", "bg.subs", "aiostreams"],
+  );
+  assert.equal(plan.streamsFound, true);
+});
+
+test("free mode replaces the friend's own Torrentio with ours", () => {
+  const theirs = [d("com.stremio.torrentio.addon", "https://torrentio.strem.fun/manifest.json")];
+  const plan = planApply({ setup, ours, theirs, mode: "free" });
+  const torrentio = plan.addons.filter((a) => a.manifest.id === "com.stremio.torrentio.addon");
+  assert.deepEqual(torrentio.map((a) => a.transportUrl), [FREE]);
+  assert.deepEqual(plan.rows.find((r) => r.name === "com.stremio.torrentio.addon").kind, "ours");
+});
+
+test("paid mode leaves our Torrentio out", () => {
+  const plan = planApply({ setup, ours, theirs: [], mode: "paid" });
+  assert.ok(!plan.addons.some((a) => a.transportUrl === FREE));
+});
+
+test("the check needs a safe free streams addon", () => {
+  const { freeStreams, ...withoutFree } = setup;
+  assert.ok(freeStreams);
+  assert.equal(checkPublicSetup(withoutFree).length, 1);
+  const keyed = { ...setup, freeStreams: { transportUrl: "https://torrentio.strem.fun/realdebrid=0123456789abcdef0123456789abcdef/manifest.json" } };
+  assert.equal(checkPublicSetup(keyed).length, 1);
 });

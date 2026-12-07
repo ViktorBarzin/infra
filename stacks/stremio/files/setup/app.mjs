@@ -12,6 +12,7 @@ const $ = (id) => document.getElementById(id);
 let authKey = null;
 let setup = null;
 let plan = null;
+let loaded = null; // { theirs, ours } read once per sign-in
 
 async function stremio(method, body) {
   const res = await fetch(`${API}/${method}`, {
@@ -122,23 +123,37 @@ function renderList(listId, rows) {
   );
 }
 
+const mode = () => document.querySelector('input[name="mode"]:checked').value;
+
+function showMode() {
+  show("free-box", mode() === "free");
+  show("paid-box", mode() === "paid");
+  if (loaded) renderPlan();
+}
+
+function renderPlan() {
+  plan = planApply({ setup, ...loaded, mode: mode() });
+  renderList("before", loaded.theirs.map((a) => ({ name: a.manifest.name })));
+  renderList("after", plan.rows);
+  show("lists");
+  show("no-streams", !plan.streamsFound);
+  $("apply").disabled = false;
+}
+
 async function loadPlan() {
   show("apply-box");
   show("apply-wait", false);
   say("apply-msg", "Reading your addons...");
   $("apply").disabled = true;
   try {
+    const urls = [...setup.addons, setup.freeStreams].filter((a) => a.transportUrl).map((a) => a.transportUrl);
     const [{ addons: theirs }, ours] = await Promise.all([
       stremio("addonCollectionGet", { type: "AddonCollectionGet", authKey, update: true }),
-      Promise.all(setup.addons.filter((a) => a.transportUrl).map((a) => fetchManifest(a.transportUrl))),
+      Promise.all(urls.map(fetchManifest)),
     ]);
-    plan = planApply({ setup, ours, theirs });
-    renderList("before", theirs.map((a) => ({ name: a.manifest.name })));
-    renderList("after", plan.rows);
-    show("lists");
-    show("no-streams", !plan.streamsFound);
+    loaded = { theirs, ours };
+    renderPlan();
     say("apply-msg", "");
-    $("apply").disabled = false;
   } catch (err) {
     say("apply-msg", `Could not read your addons: ${err.message}. Press Check again.`, "bad");
   }
@@ -151,6 +166,7 @@ async function apply() {
   try {
     await stremio("addonCollectionSet", { type: "AddonCollectionSet", authKey, addons: plan.addons });
     await logout();
+    loaded = null;
     show("lists", false);
     show("no-streams", false);
     show("apply-actions", false);
@@ -168,6 +184,7 @@ async function apply() {
 
 async function cancel() {
   await logout();
+  loaded = null;
   show("apply-box", false);
   show("apply-wait");
   $("get-code").hidden = false;
@@ -199,6 +216,8 @@ async function main() {
   $("apply").addEventListener("click", apply);
   $("recheck").addEventListener("click", loadPlan);
   $("cancel").addEventListener("click", cancel);
+  document.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener("change", showMode));
+  showMode();
   window.addEventListener("pagehide", logout);
 }
 

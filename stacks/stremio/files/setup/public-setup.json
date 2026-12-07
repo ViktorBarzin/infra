@@ -1,6 +1,10 @@
 {
   "streamHost": "https://aiostreams.elfhosted.com",
   "templateUrl": "https://stremio.viktorbarzin.me/setup/aiostreams-template.json",
+  "freeStreams": {
+    "key": "torrentio",
+    "transportUrl": "https://torrentio.strem.fun/providers=thepiratebay,kickasstorrents,torrentgalaxy,yts,rarbg,1337x,knaben|sort=quality|qualityfilter=4k,threed,scr,cam,unknown|limit=3/manifest.json"
+  },
   "addons": [
     {
       "key": "tmdb",
@@ -10,7 +14,10 @@
       "key": "cinemeta",
       "transportUrl": "https://v3-cinemeta.strem.io/manifest.json"
     },
-    { "key": "aiostreams", "slot": "streams" },
+    {
+      "key": "aiostreams",
+      "slot": "streams"
+    },
     {
       "key": "bulgarian-subs",
       "transportUrl": "https://bulgarian-subs-addon.onrender.com/manifest.json"

@@ -213,11 +213,11 @@ An addon that runs on one of our hosts or carries one of our keys, such as a deb
 _Avoid_: internal addon, personal addon
 
 **Public setup**:
-The ordered list of addons from the **Shared account** that a **Friend** can apply, with every **Private addon** left out and AIOStreams replaced by a **Stream template**.
+The ordered list of addons from the **Shared account** that a **Friend** can apply, with every **Private addon** left out. Its streams place holds the **Friend**'s own AIOStreams, made from the **Stream template**, when they pay for a debrid service, and a free Torrentio otherwise.
 _Avoid_: config, shared config, our setup, profile
 
 **Stream template**:
-Our AIOStreams sorting and filters with every key and private indexer taken out. A **Friend** fills it with their own debrid key, or uses torrents without one.
+Our AIOStreams sorting and filters with every key and private indexer taken out. A **Friend** fills it with their own debrid key. It is the paid choice: the public AIOStreams instance serves no torrents.
 _Avoid_: AIOStreams config, preset
 
 **Friend**:

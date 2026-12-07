@@ -27,7 +27,9 @@ table{border-collapse:collapse;width:100%;margin-top:8px;font-size:14px}
 td{border-top:1px solid var(--border);padding:6px 8px;vertical-align:top}
 td:first-child{width:150px;color:var(--muted)}
 .choice{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
-.opt{border:1px solid var(--border);border-radius:var(--radius);padding:12px}
+.opt{border:1px solid var(--border);border-radius:var(--radius);padding:12px;cursor:pointer;display:block}
+.opt p{margin:8px 0 0}
+.opt:has(input:checked){border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
 .warn{color:var(--warn);font-size:14px;margin-top:6px}
 .btn{display:inline-block;background:var(--primary);color:var(--primary-fg);border:0;border-radius:var(--radius);padding:10px 16px;font:inherit;font-weight:600;margin-top:10px;text-decoration:none;cursor:pointer}
 .btn.ghost{background:var(--secondary);color:var(--fg)}
@@ -57,38 +59,51 @@ li.kept{color:var(--muted)}
 <body>
 
 <h1>Set up Stremio the way we have it</h1>
-<p class="lead">Three steps, about five minutes. You need a free Stremio account. A debrid account is optional. Do this on a phone or a computer; your TV gets the same addons on its own.</p>
+<p class="lead">Three steps, about five minutes. You need a free Stremio account. Do this on a phone or a computer; your TV then gets the same addons by itself.</p>
 
-<h2><span class="num">1</span>Find streams: AIOStreams</h2>
+<h2><span class="num">1</span>Choose how videos play</h2>
 <div class="card">
-  <h3><span class="tip" tabindex="0" data-tip="An open-source addon that bundles many search addons into one. It asks them all at once, removes copies of the same file, sorts and filters the results by our rules, and shows one list. Your settings stay on the AIOStreams server, locked by a password you choose.">AIOStreams</span> <span class="tag">streams</span></h3>
-  <div class="host">aiostreams.elfhosted.com, with our settings</div>
-  <div class="wwl">
-    <b>What it is</b><span>One addon that asks several torrent search sites at once and gives you one tidy list of the best versions of each film or episode.</span>
-    <b>Why you want it</b><span>Stremio on its own shows posters but has nothing to play. This addon fills the list of play buttons.</span>
-    <b>If you skip it</b><span>Films and series still show, but every Play list is empty.</span>
-  </div>
+  <p class="lead" style="margin:0">Stremio shows films and series, but has no videos of its own. A streams addon finds a video for each one. Pick one of these. You can change your mind later by doing this page again.</p>
   <div class="choice">
-    <div class="opt"><b>I have a <span class="tip" tabindex="0" data-tip="A paid service, a few euros a month, that fetches torrents to its own fast servers and streams the video to you. You never torrent from home, and popular titles start at once.">debrid account</span></b><br>Real-Debrid, AllDebrid, Premiumize, TorBox or Debrid-Link. Streams start in seconds from the debrid servers, and nothing downloads over your connection.</div>
-    <div class="opt"><b>No debrid, use torrents</b><br>Free. Press <b>Skip</b> when AIOStreams asks for a service. Plays by torrenting over your own connection, so it starts slower and needs people sharing the file.
-      <div class="warn">In many countries, torrenting from home can bring warning letters from your internet provider. A VPN avoids that.</div></div>
+    <label class="opt"><input type="radio" name="mode" value="free" checked> <b>Free</b> <span class="tag">most people start here</span>
+      <p>Nothing to pay and nothing to sign up for. While you watch, the video comes in pieces from other people who have the same file. This is called <span class="tip" tabindex="0" data-tip="Your device downloads the film in small pieces from many other viewers at once, and shares the pieces it already has with them.">torrenting</span>.</p>
+      <p>Popular titles play well. Rare or old ones can be slow to start or not play.</p>
+      <div class="warn">In many countries your internet provider can send warning letters for torrenting. A VPN app hides it from them.</div>
+      <p class="hint">Nothing to do here. Step 3 adds it for you.</p>
+    </label>
+    <label class="opt"><input type="radio" name="mode" value="paid"> <b>Paid, faster</b> <span class="tag">a few euros a month</span>
+      <p>You pay a service that already keeps most films on its own fast computers, and it streams them to you, like Netflix does. Videos start in seconds, and nothing comes from other people, so you need no VPN.</p>
+      <p>These services are called <span class="tip" tabindex="0" data-tip="They download the torrent to their own servers and stream the video to you. Real-Debrid, AllDebrid, Premiumize, TorBox and Debrid-Link all work with this page.">debrid</span>. Real-Debrid is the most used. Sign up on its website first; you get a key, a long code, on your account page.</p>
+    </label>
   </div>
-  <details><summary>Settings we give you</summary>
-  <table>
-    <tr><td>Search sources</td><td><span class="tip" tabindex="0" data-tip="The most used torrent search addon for Stremio. We use it with The Pirate Bay, KickassTorrents, TorrentGalaxy, YTS, RARBG and 1337x.">Torrentio</span>, <span class="tip" tabindex="0" data-tip="A search addon that also checks which results your debrid service already holds, so those can play at once.">Comet</span>, <span class="tip" tabindex="0" data-tip="Searches a shared list of torrents that other debrid users have already found.">StremThru Torz</span>, <span class="tip" tabindex="0" data-tip="A search engine that collects results from many torrent sites.">Knaben</span></td></tr>
-    <tr><td>Result order</td><td>Debrid first, then ready-to-play, resolution, quality, release group rank, HDR, language, smaller file, more seeders</td></tr>
-    <tr><td>Resolution</td><td>1080p first, then 720p. 4K comes last. Files of unknown resolution are hidden.</td></tr>
-    <tr><td>Quality</td><td>BluRay REMUX, BluRay, WEB-DL, WEBRip and down. Cinema recordings (CAM, TS, TC) and screeners are hidden.</td></tr>
-    <tr><td>Video format</td><td>HDR and HDR10 preferred. AV1, 3D and HDR10+ are hidden, because many TVs and sticks play them badly.</td></tr>
-    <tr><td>With debrid</td><td>Only versions your debrid already holds, so every result plays at once.</td></tr>
-    <tr><td>List size</td><td>At most 15 results, 3 per resolution. Copies of the same file are merged into one.</td></tr>
-    <tr><td>Release groups</td><td>Ranked by the community list <span class="tip" tabindex="0" data-tip="A public list that rates release groups by how good and reliable their files usually are. AIOStreams downloads it and puts the better groups higher.">Vidhin05/Releases-Regex</span> (English)</td></tr>
-    <tr><td>Extra home rows</td><td><span class="tip" tabindex="0" data-tip="From the Streaming Catalogs addon inside AIOStreams: what each service offers now, so you can browse it like that service's own app. You play it through your streams, not a subscription.">Netflix, Disney+, Apple TV+, HBO Max and Prime Video</span>, films and series</td></tr>
-    <tr><td>Subtitles</td><td><span class="tip" tabindex="0" data-tip="A community version of OpenSubtitles with more subtitle sources and AI translations for titles that have no human ones.">OpenSubtitles V3+</span> in Bulgarian and English, AI translations included</td></tr>
-    <tr><td>Next episode</td><td>Plays the same resolution, quality and release group as the last one, and gets it ready in advance</td></tr>
-  </table></details>
-  <a class="btn" id="open-aio" target="_blank" rel="noopener">Open AIOStreams with our settings</a>
-  <p class="hint">AIOStreams opens in a new tab and warns that a template is being imported: that is our settings. Add your debrid key or press Skip, set a password you will remember, then press <b>Install</b>. Come back to this tab after.</p>
+
+  <div id="free-box">
+    <details><summary>Settings we give you</summary>
+    <table>
+      <tr><td>Addon</td><td><span class="tip" tabindex="0" data-tip="The most used free streams addon for Stremio. It searches torrent sites for each film or episode you open.">Torrentio</span></td></tr>
+      <tr><td>Searches</td><td>The Pirate Bay, KickassTorrents, TorrentGalaxy, YTS, RARBG, 1337x and Knaben</td></tr>
+      <tr><td>Order</td><td>Best picture first, then the version the most people share, so it starts faster</td></tr>
+      <tr><td>Hidden</td><td>4K (too big to play smoothly this way), 3D, cinema recordings, screeners and files of unknown quality</td></tr>
+      <tr><td>List size</td><td>3 versions for each picture quality</td></tr>
+    </table></details>
+  </div>
+
+  <div id="paid-box" hidden>
+    <a class="btn" id="open-aio" target="_blank" rel="noopener">Open AIOStreams with our settings</a>
+    <p class="hint">It opens in a new tab and says a template is being imported: that is our settings, so say yes. Choose your service, paste its key, pick a password you will remember, and press <b>Install</b>. Then come back to this tab.</p>
+    <details><summary>Settings we give you</summary>
+    <table>
+      <tr><td>Addon</td><td><span class="tip" tabindex="0" data-tip="A free addon that asks several search addons at once, removes copies of the same file, and shows one sorted list. Your settings stay on its server, locked by the password you choose.">AIOStreams</span>, on aiostreams.elfhosted.com</td></tr>
+      <tr><td>Searches</td><td><span class="tip" tabindex="0" data-tip="A search addon that also checks which results your service already holds, so those can play at once.">Comet</span>, <span class="tip" tabindex="0" data-tip="Searches a shared list of files that other people with a paid service have already found.">StremThru Torz</span> and <span class="tip" tabindex="0" data-tip="A search engine that collects results from many torrent sites.">Knaben</span></td></tr>
+      <tr><td>Shows</td><td>Only versions your service already holds, so every result plays at once</td></tr>
+      <tr><td>Order</td><td>1080p first, then 720p, with 4K last. Best quality first, then better release groups, HDR, language and smaller files</td></tr>
+      <tr><td>Hidden</td><td>Cinema recordings, screeners, AV1, 3D, HDR10+ and files of unknown resolution, because many TVs and sticks play them badly</td></tr>
+      <tr><td>List size</td><td>At most 15 results, 3 per resolution. Copies of the same file are merged into one</td></tr>
+      <tr><td>Extra home rows</td><td><span class="tip" tabindex="0" data-tip="What each service offers now, so you can browse it like that service's own app. You play it through your streams, not a subscription.">Netflix, Disney+, Apple TV+, HBO Max and Prime Video</span>, films and series</td></tr>
+      <tr><td>Subtitles</td><td><span class="tip" tabindex="0" data-tip="A community version of OpenSubtitles with more sources and AI translations for titles that have no human ones.">OpenSubtitles V3+</span> in Bulgarian and English</td></tr>
+      <tr><td>Next episode</td><td>Plays the same quality as the last one, and gets it ready in advance</td></tr>
+    </table></details>
+  </div>
 </div>
 
 <h2><span class="num">2</span>Sign in to Stremio</h2>
@@ -116,7 +131,7 @@ li.kept{color:var(--muted)}
 <div class="card">
   <p class="lead" id="apply-wait">Sign in first. You see the change before anything happens.</p>
   <div id="apply-box" hidden>
-    <div id="no-streams" class="alert" hidden>We could not find AIOStreams in your account. Do step 1 first, then press <b>Check again</b>. You can also apply without it and add it later.</div>
+    <div id="no-streams" class="alert" hidden>We could not find AIOStreams in your account. Finish step 1 first, then press <b>Check again</b>. Or choose <b>Free</b> in step 1.</div>
     <div class="cols" id="lists" hidden>
       <div><b>Your addons now</b><ol id="before" class="kept"></ol></div>
       <div><b>After applying</b><ol id="after"></ol></div>
