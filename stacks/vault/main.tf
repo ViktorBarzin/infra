@@ -856,6 +856,16 @@ resource "vault_policy" "ci" {
     path "secret/metadata/glitchtip" {
       capabilities = ["create", "read", "update", "list"]
     }
+    # .woodpecker/renew-tls.yml writes the renewed *.viktorbarzin.me
+    # certificate and key here (keys fullchain and privkey). The ExternalSecret
+    # tls-secret in the kyverno namespace reads it, and Kyverno clones that
+    # Secret into every namespace. No stack state holds the key (ADR-0046).
+    path "secret/data/tls" {
+      capabilities = ["create", "read", "update"]
+    }
+    path "secret/metadata/tls" {
+      capabilities = ["create", "read", "update", "list"]
+    }
     # stacks/redis writes the shared Redis's ACL user passwords here
     # (modules/redis/acl.tf, B40). Data and metadata, for the same reason
     # as the two paths above, and delete, so reverting that change can

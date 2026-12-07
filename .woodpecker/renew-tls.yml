@@ -116,32 +116,63 @@ steps:
   - name: update-tls-source-secret
     image: alpine
     commands:
-      - "apk update && apk add curl"
+      # Two commands, not `apk update && apk add`: under set -e a failed
+      # `apk update` skipped the add silently and the step ran without its
+      # tools (renew-tls run #7087).
+      - "apk add --no-cache curl jq"
       - "curl -LO https://dl.k8s.io/release/v1.31.0/bin/linux/amd64/kubectl && chmod +x kubectl && mv kubectl /usr/local/bin/"
+      # Vault secret/tls is the source of the certificate in the cluster
+      # (ADR-0046). The ExternalSecret kyverno/tls-secret reads it
+      # (stacks/kyverno/modules/kyverno/tls-secret-sync.tf), and the Kyverno
+      # policy sync-tls-secret clones that Secret into every namespace. No
+      # Terraform state holds the key any more. The ci policy may write only
+      # this one KV path (stacks/vault/main.tf). Never print the PEMs.
+      - |
+        SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+        VAULT_ADDR=http://vault-active.vault.svc.cluster.local:8200
+        VAULT_TOKEN=$(curl -s -X POST "$VAULT_ADDR/v1/auth/kubernetes/login" \
+          -d "{\"role\":\"ci\",\"jwt\":\"$SA_TOKEN\"}" | jq -r .auth.client_token)
+        if [ -z "$VAULT_TOKEN" ] || [ "$VAULT_TOKEN" = "null" ]; then
+          echo "ERROR: Vault kubernetes login failed; the renewed cert is NOT in Vault"
+          exit 1
+        fi
+        jq -n --rawfile c secrets/fullchain.pem --rawfile k secrets/privkey.pem \
+          '{data: {fullchain: $c, privkey: $k}}' \
+          | curl -sf -X POST -H "X-Vault-Token: $VAULT_TOKEN" --data @- \
+              "$VAULT_ADDR/v1/secret/data/tls" > /dev/null
+        echo "Wrote the renewed certificate to Vault secret/tls"
+        # ESO polls hourly; force a sync now and wait for the clone source.
+        kubectl -n kyverno annotate externalsecret tls-secret \
+          "force-sync=$(date +%s)" --overwrite
+        WANT=$(sha256sum < secrets/fullchain.pem | cut -d' ' -f1)
+        for i in $(seq 1 30); do
+          HAVE=$(kubectl -n kyverno get secret tls-secret -o jsonpath='{.data.tls\.crt}' | base64 -d | sha256sum | cut -d' ' -f1)
+          [ "$HAVE" = "$WANT" ] && break
+          sleep 5
+        done
+        if [ "$HAVE" != "$WANT" ]; then
+          echo "ERROR: kyverno/tls-secret did not pick up the renewed cert from Vault within 150s"
+          exit 1
+        fi
+        echo "kyverno/tls-secret holds the renewed cert"
       # `|| true` used to swallow every per-namespace failure, and stderr went to
       # /dev/null, so a partial rollout looked identical to a clean one. On
       # 2026-08-14 that hid a 89/61 split: 89 namespaces held the August cert
       # while 61 were still on July's, with nothing reported. Count the failures
       # and fail the step, so a partial rollout is visible.
       #
-      # Note the ORDER matters. kyverno/tls-secret is the clone source for the
-      # sync-tls-secret ClusterPolicy, which runs `synchronize: true` and so
-      # actively reverts every downstream copy to match it. Update the source
-      # FIRST; the per-namespace loop is then belt-and-braces rather than a race
-      # against Kyverno. The source is also Terraform-owned
-      # (stacks/kyverno/modules/kyverno/tls-secret-sync.tf), so it only stays
-      # current because the cert is committed to the canonical repo above.
+      # Kyverno's sync-tls-secret runs `synchronize: true`, but it has not
+      # reliably updated existing clones when the source changed, so this loop
+      # still writes every namespace's copy. It skips kyverno, whose copy the
+      # ExternalSecret above owns.
       - |
         SECRET_YAML=$(kubectl create secret tls tls-secret \
           --cert=secrets/fullchain.pem --key=secrets/privkey.pem \
           --namespace=placeholder --dry-run=client -o yaml)
 
-        echo "$SECRET_YAML" | sed "s/namespace: placeholder/namespace: kyverno/" | kubectl apply -f -
-        echo "--- updated the kyverno clone source; Kyverno will re-sync its clones ---"
-
         FAILED=""
         TOTAL=0
-        for ns in $(kubectl get ns -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep -v '^kube-'); do
+        for ns in $(kubectl get ns -o jsonpath='{.items[*].metadata.name}' | tr ' ' '\n' | grep -v '^kube-' | grep -vx kyverno); do
           TOTAL=$((TOTAL + 1))
           if ! echo "$SECRET_YAML" | sed "s/namespace: placeholder/namespace: $ns/" | kubectl apply -f - >/dev/null; then
             echo "FAILED to update tls-secret in namespace: $ns"

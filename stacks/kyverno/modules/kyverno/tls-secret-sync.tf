@@ -4,26 +4,58 @@
 # =============================================================================
 # Source wildcard cert (*.viktorbarzin.me) in kyverno namespace, cloned by
 # ClusterPolicy into every NS except kube-* and Cloud Project namespaces
-# (generate-conditions.tf). Renewal pipeline updates this source secret,
-# Kyverno propagates to all namespaces within seconds.
+# (generate-conditions.tf).
+#
+# The source Secret comes from Vault secret/tls (keys fullchain and privkey),
+# which .woodpecker/renew-tls.yml writes after each renewal. Before ADR-0046
+# this stack file()d secrets/privkey.pem into a kubernetes_secret, so the key
+# sat in its state. CreateOrMerge sets no ownerReference: deleting this
+# ExternalSecret keeps the Secret, so Kyverno's clones never lose their source.
 
-resource "kubernetes_secret" "tls_secret" {
-  metadata {
-    name      = "tls-secret"
-    namespace = kubernetes_namespace.kyverno.metadata[0].name
+resource "kubernetes_manifest" "tls_secret" {
+  field_manager {
+    force_conflicts = true
   }
-  type = "kubernetes.io/tls"
-  data = {
-    "tls.crt" = file("${path.root}/secrets/fullchain.pem")
-    "tls.key" = file("${path.root}/secrets/privkey.pem")
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "tls-secret"
+      namespace = kubernetes_namespace.kyverno.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "tls-secret"
+        creationPolicy = "CreateOrMerge"
+        template = {
+          type = "kubernetes.io/tls"
+        }
+      }
+      data = [
+        {
+          secretKey = "tls.crt"
+          remoteRef = { key = "tls", property = "fullchain" }
+        },
+        {
+          secretKey = "tls.key"
+          remoteRef = { key = "tls", property = "privkey" }
+        },
+      ]
+    }
   }
+}
+
+# The Secret was a kubernetes_secret here until ADR-0046. Forget it without
+# deleting it; the ExternalSecret above now writes its data.
+removed {
+  from = kubernetes_secret.tls_secret
   lifecycle {
-    # KYVERNO_LIFECYCLE_V1: the sync-tls-secret policy stamps
-    # generate.kyverno.io/clone-source onto its own source Secret (with a null
-    # value), so Terraform planned to strip it on every run and this stack never
-    # went clean. Same treatment the shared setup_tls_secret module already
-    # applies downstream. Added 2026-08-14.
-    ignore_changes = [metadata[0].labels]
+    destroy = false
   }
 }
 
@@ -38,7 +70,7 @@ resource "kubectl_manifest" "sync_tls_secret" {
 
   depends_on = [
     helm_release.kyverno,
-    kubernetes_secret.tls_secret,
+    kubernetes_manifest.tls_secret,
     kubernetes_cluster_role_binding.kyverno_admission_secret_manager,
     kubernetes_cluster_role_binding.kyverno_background_secret_manager,
   ]
