@@ -217,7 +217,7 @@ The ordered list of addons from the **Shared account** that a **Friend** can app
 _Avoid_: config, shared config, our setup, profile
 
 **Stream template**:
-Our AIOStreams sorting and filters with every key and private indexer taken out. A **Friend** fills it with their own debrid key. It is the paid choice: the public AIOStreams instance serves no torrents.
+Our AIOStreams sorting and filters with every key and private indexer taken out. A **Friend** fills it with their own debrid key. It is the paid choice: the public AIOStreams instance serves no torrents. A Bulgarian copy puts Bulgarian audio first.
 _Avoid_: AIOStreams config, preset
 
 **Friend**:

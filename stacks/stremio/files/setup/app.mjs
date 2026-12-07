@@ -153,14 +153,19 @@ function renderList(listId, rows) {
 
 const mode = () => document.querySelector('input[name="mode"]:checked').value;
 
+const bulgarian = () => $("bg-audio").checked;
+
 function showMode() {
   show("free-box", mode() === "free");
   show("paid-box", mode() === "paid");
+  const configure = new URL("/stremio/configure", setup.streamHost);
+  configure.searchParams.set("template", bulgarian() ? setup.bulgarianTemplateUrl : setup.templateUrl);
+  $("open-aio").href = configure.href;
   if (loaded) renderPlan();
 }
 
 function renderPlan() {
-  plan = planApply({ setup, ...loaded, mode: mode() });
+  plan = planApply({ setup, ...loaded, mode: mode(), bulgarian: bulgarian() });
   renderList("before", loaded.theirs.map((a) => ({ name: a.manifest.name })));
   renderList("after", plan.rows);
   show("lists");
@@ -173,7 +178,11 @@ async function loadPlan() {
   say("apply-msg", "reading");
   $("apply").disabled = true;
   try {
-    const urls = [...setup.addons, setup.freeStreams].filter((a) => a.transportUrl).map((a) => a.transportUrl);
+    const urls = [
+      ...setup.addons.filter((a) => a.transportUrl).map((a) => a.transportUrl),
+      setup.freeStreams.transportUrl,
+      setup.freeStreams.bulgarianUrl,
+    ];
     const [{ addons: theirs }, ours] = await Promise.all([
       stremio("addonCollectionGet", { type: "AddonCollectionGet", authKey, update: true }),
       Promise.all(urls.map(fetchManifest)),
@@ -244,14 +253,12 @@ async function main() {
   setLang(pickLang({ param: new URLSearchParams(location.search).get("lang"), saved, browser: navigator.languages ?? [] }));
   document.querySelectorAll("[data-lang]").forEach((b) => b.addEventListener("click", () => setLang(b.dataset.lang)));
   setup = await (await fetch("./public-setup.json", { cache: "no-cache" })).json();
-  const configure = new URL("/stremio/configure", setup.streamHost);
-  configure.searchParams.set("template", setup.templateUrl);
-  $("open-aio").href = configure.href;
   $("get-code").addEventListener("click", startSignIn);
   $("apply").addEventListener("click", apply);
   $("recheck").addEventListener("click", loadPlan);
   $("cancel").addEventListener("click", cancel);
   document.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener("change", showMode));
+  $("bg-audio").addEventListener("change", showMode);
   showMode();
   window.addEventListener("pagehide", logout);
 }

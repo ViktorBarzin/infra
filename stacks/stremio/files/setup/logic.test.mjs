@@ -12,9 +12,10 @@ const d = (id, url, extra = {}) => ({
 
 const AIO = "https://aiostreams.elfhosted.com";
 const FREE = "https://torrentio.strem.fun/providers=yts|limit=3/manifest.json";
+const FREE_BG = "https://torrentio.strem.fun/providers=yts|limit=3|language=bulgarian/manifest.json";
 const setup = {
   streamHost: AIO,
-  freeStreams: { transportUrl: FREE },
+  freeStreams: { transportUrl: FREE, bulgarianUrl: FREE_BG },
   addons: [
     { transportUrl: "https://tmdb.example/manifest.json" },
     { transportUrl: "https://v3-cinemeta.strem.io/manifest.json" },
@@ -27,6 +28,7 @@ const ours = [
   d("com.linvo.cinemeta", "https://v3-cinemeta.strem.io/manifest.json"),
   d("bg.subs", "https://subs.example/manifest.json"),
   d("com.stremio.torrentio.addon", FREE),
+  d("com.stremio.torrentio.addon", FREE_BG),
 ];
 
 test("finds the friend's AIOStreams on the public instance, newest copy wins", () => {
@@ -122,23 +124,38 @@ test("the committed public setup carries no keys or private hosts", async () => 
   assert.deepEqual(checkPublicSetup(publicSetup), []);
 });
 
-test("the AIOStreams template carries no keys, private indexers or our proxy", async () => {
+for (const file of ["aiostreams-template.json", "aiostreams-template-bg.json"]) {
+  test(`${file} carries no keys, private indexers or our proxy`, async () => {
+    const { readFile } = await import("node:fs/promises");
+    const raw = await readFile(new URL(`./${file}`, import.meta.url), "utf8");
+    const template = JSON.parse(raw);
+    const withoutSource = raw.replace(template.metadata.sourceUrl, "");
+    assert.doesNotMatch(withoutSource, /viktorbarzin\.(me|lan)|localhost|127\.0\.0\.1/);
+    assert.doesNotMatch(raw, /[0-9a-f]{32}/i, "a 32-hex string is an API key");
+    assert.doesNotMatch(raw, /prowlarr|zamunda|credentials|password/i);
+    assert.equal(template.config.proxy.enabled, false);
+    assert.equal(template.config.variants, undefined);
+    assert.equal(template.metadata.serviceRequired, true, "the public instance has no torrents, so a service is needed");
+  });
+}
+
+test("the Bulgarian template is the base one with Bulgarian audio first", async () => {
   const { readFile } = await import("node:fs/promises");
-  const raw = await readFile(new URL("./aiostreams-template.json", import.meta.url), "utf8");
-  const template = JSON.parse(raw);
-  const withoutSource = raw.replace(template.metadata.sourceUrl, "");
-  assert.doesNotMatch(withoutSource, /viktorbarzin\.(me|lan)|localhost|127\.0\.0\.1/);
-  assert.doesNotMatch(raw, /[0-9a-f]{32}/i, "a 32-hex string is an API key");
-  assert.doesNotMatch(raw, /prowlarr|credentials|password/i);
-  assert.equal(template.config.proxy.enabled, false);
-  assert.equal(template.config.variants, undefined);
-  assert.equal(template.metadata.serviceRequired, false, "friends without debrid can skip");
+  const { bulgarianTemplate } = await import("./bulgarian-template.mjs");
+  const read = async (f) => JSON.parse(await readFile(new URL(`./${f}`, import.meta.url), "utf8"));
+  const base = await read("aiostreams-template.json");
+  const bg = await read("aiostreams-template-bg.json");
+  assert.deepEqual(bg, bulgarianTemplate(base), "regenerate: node stacks/stremio/files/setup/bulgarian-template.mjs");
+  assert.deepEqual(bg.config.preferredLanguages, ["Bulgarian"]);
+  assert.equal(bg.config.sortCriteria.global[0].key, "language");
+  assert.match(bg.config.formatter.definitions.custom.name, /^\{stream\.languages::~Bulgarian/);
+  assert.equal(bg.metadata.sourceUrl, base.metadata.sourceUrl.replace(".json", "-bg.json"));
 });
 
 test("the check catches a keyed URL and a private host", () => {
   const bad = {
     streamHost: AIO,
-    freeStreams: { transportUrl: "https://torrentio.strem.fun/manifest.json" },
+    freeStreams: { transportUrl: FREE, bulgarianUrl: FREE_BG },
     addons: [
       { transportUrl: "https://x.baby-beamup.club/list/0123456789abcdef0123456789abcdef/manifest.json" },
       { transportUrl: "https://stremio-library.viktorbarzin.me/manifest.json" },
@@ -175,7 +192,7 @@ test("the check needs a safe free streams addon", () => {
   const { freeStreams, ...withoutFree } = setup;
   assert.ok(freeStreams);
   assert.equal(checkPublicSetup(withoutFree).length, 1);
-  const keyed = { ...setup, freeStreams: { transportUrl: "https://torrentio.strem.fun/realdebrid=0123456789abcdef0123456789abcdef/manifest.json" } };
+  const keyed = { ...setup, freeStreams: { transportUrl: "https://torrentio.strem.fun/realdebrid=0123456789abcdef0123456789abcdef/manifest.json", bulgarianUrl: FREE_BG } };
   assert.equal(checkPublicSetup(keyed).length, 1);
 });
 
@@ -196,4 +213,16 @@ test("language comes from the link, then the last choice, then the browser", asy
   assert.equal(pickLang({ param: "xx", saved: "en", browser: ["bg-BG"] }), "en");
   assert.equal(pickLang({ browser: ["en-GB", "bg"] }), "bg");
   assert.equal(pickLang({ browser: ["de-DE"] }), "en");
+});
+
+test("free mode with Bulgarian audio first uses the Bulgarian Torrentio", () => {
+  const plan = planApply({ setup, ours, theirs: [], mode: "free", bulgarian: true });
+  const urls = plan.addons.map((a) => a.transportUrl);
+  assert.ok(urls.includes(FREE_BG));
+  assert.ok(!urls.includes(FREE));
+});
+
+test("the check covers the Bulgarian Torrentio too", () => {
+  const keyed = { ...setup, freeStreams: { transportUrl: FREE, bulgarianUrl: "https://x.viktorbarzin.me/manifest.json" } };
+  assert.equal(checkPublicSetup(keyed).length, 1);
 });

@@ -12,11 +12,12 @@ export function findStreamAddon(theirs, streamHost) {
 /** Order for Apply: the Public setup first, in its order, then every addon
  *  the friend already had that the Public setup does not replace. The
  *  streams slot holds the friend's AIOStreams in "paid" mode, and our free
- *  Torrentio in "free" mode. */
-export function planApply({ setup, ours, theirs, mode = "paid" }) {
+ *  Torrentio in "free" mode, its Bulgarian-first copy when `bulgarian`. */
+export function planApply({ setup, ours, theirs, mode = "paid", bulgarian = false }) {
   const byUrl = new Map(ours.map((a) => [a.transportUrl, a]));
   const theirsById = new Map(theirs.map((a) => [a.manifest.id, a]));
   const free = mode === "free";
+  const freeUrl = bulgarian ? setup.freeStreams.bulgarianUrl : setup.freeStreams.transportUrl;
   const streams = free ? null : findStreamAddon(theirs, setup.streamHost);
 
   const head = [];
@@ -25,7 +26,7 @@ export function planApply({ setup, ours, theirs, mode = "paid" }) {
       if (streams) head.push(streams);
       continue;
     }
-    const url = entry.slot === "streams" ? setup.freeStreams.transportUrl : entry.transportUrl;
+    const url = entry.slot === "streams" ? freeUrl : entry.transportUrl;
     const addon = byUrl.get(url);
     if (!addon) continue;
     const existing = theirsById.get(addon.manifest.id);
@@ -46,7 +47,7 @@ export function planApply({ setup, ours, theirs, mode = "paid" }) {
     ...tail.map((a) => ({ name: a.manifest.name, kind: "kept" })),
   ];
 
-  const streamsFound = free ? byUrl.has(setup.freeStreams.transportUrl) : streams !== null;
+  const streamsFound = free ? byUrl.has(freeUrl) : streams !== null;
   return { addons: [...head, ...tail], rows, streamsFound };
 }
 
@@ -62,10 +63,14 @@ export function checkPublicSetup(publicSetup) {
   const slots = publicSetup.addons.filter((a) => a.slot === "streams").length;
   if (slots !== 1) problems.push(`expected one streams slot, found ${slots}`);
   if (!publicSetup.freeStreams) problems.push("no free streams addon");
-  const entries = [...publicSetup.addons, ...(publicSetup.freeStreams ? [publicSetup.freeStreams] : [])];
-  for (const entry of entries) {
-    if (entry.slot) continue;
-    const url = new URL(entry.transportUrl);
+  const free = publicSetup.freeStreams;
+  if (free && !free.bulgarianUrl) problems.push("no Bulgarian free streams addon");
+  const urls = [
+    ...publicSetup.addons.filter((a) => !a.slot).map((a) => a.transportUrl),
+    ...(free ? [free.transportUrl, free.bulgarianUrl] : []),
+  ].filter(Boolean);
+  for (const raw of urls) {
+    const url = new URL(raw);
     if (url.protocol !== "https:") problems.push(`not https: ${url.host}`);
     if (PRIVATE_HOST.test(url.hostname)) problems.push(`private host: ${url.hostname}`);
     if (TOKEN.test(decodeURIComponent(url.pathname + url.search))) {

@@ -2,10 +2,10 @@
   "metadata": {
     "id": "viktorbarzin.friends",
     "name": "Our Stremio streams",
-    "description": "The stream settings we use at home: several search sources, the best version first, 1080p before 4K, no cinema recordings. Add your own debrid account, or press **Skip** to use torrents.",
+    "description": "The stream settings we use at home: several search sources, the best version first, 1080p before 4K, no cinema recordings. Add the key of your debrid service.",
     "author": "viktorbarzin",
     "source": "external",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "category": "Debrid",
     "services": [
       "realdebrid",
@@ -14,18 +14,9 @@
       "torbox",
       "debridlink"
     ],
-    "serviceRequired": false,
+    "serviceRequired": true,
     "setToSaveInstallMenu": true,
-    "sourceUrl": "https://stremio.viktorbarzin.me/setup/aiostreams-template.json",
-    "inputs": [
-      {
-        "id": "noDebrid",
-        "name": "No debrid account?",
-        "type": "alert",
-        "intent": "info",
-        "description": "Press **Skip** on the next screen. Streams then come from torrents over your own internet connection, so they start slower. In many countries, torrenting from home can bring warning letters from your internet provider. A VPN avoids that."
-      }
-    ]
+    "sourceUrl": "https://stremio.viktorbarzin.me/setup/aiostreams-template.json"
   },
   "config": {
     "presets": [

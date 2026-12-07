@@ -1,9 +1,11 @@
 {
   "streamHost": "https://aiostreams.elfhosted.com",
   "templateUrl": "https://stremio.viktorbarzin.me/setup/aiostreams-template.json",
+  "bulgarianTemplateUrl": "https://stremio.viktorbarzin.me/setup/aiostreams-template-bg.json",
   "freeStreams": {
     "key": "torrentio",
-    "transportUrl": "https://torrentio.strem.fun/providers=thepiratebay,kickasstorrents,torrentgalaxy,yts,rarbg,1337x,knaben|sort=quality|qualityfilter=4k,threed,scr,cam,unknown|limit=3/manifest.json"
+    "transportUrl": "https://torrentio.strem.fun/providers=thepiratebay,kickasstorrents,torrentgalaxy,yts,rarbg,1337x,knaben|sort=quality|qualityfilter=4k,threed,scr,cam,unknown|limit=3/manifest.json",
+    "bulgarianUrl": "https://torrentio.strem.fun/providers=thepiratebay,kickasstorrents,torrentgalaxy,yts,rarbg,1337x,knaben|sort=quality|qualityfilter=4k,threed,scr,cam,unknown|limit=3|language=bulgarian/manifest.json"
   },
   "addons": [
     {
