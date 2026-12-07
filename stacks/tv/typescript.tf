@@ -1,0 +1,502 @@
+# The TypeScript Roles, dark (tv repo docs/design/2026-12-05-port-map/plan.md,
+# unit X3; Viktor approved it on 2026-12-07).
+#
+# Five Deployments beside the Python ones, one replica each, from the image
+# the tv repo's server/Dockerfile builds (ghcr.io/viktorbarzin/tv-server):
+#
+#   tv-gateway        website, API contract, sign-in, notices
+#   tv-relay          the video path: /proxy, /relay, Feed paths, peer reads
+#   tv-control        the jobs: extraction, Watcher, replays, Media Jobs
+#   tv-transcoder-ts  live ladders on the GPU
+#   tv-recorder-ts    recordings under /data/recordings
+#
+# NO ROUTE. No Ingress, no Traefik route and no `tv` Service reaches these
+# pods: every Service here selects app=tv-ts, and the public `tv` Service,
+# tv-edge-peers, tv-transcoder, tv-worker and the tv-edge PDB all select
+# app=tv. The cut-over (plan step 6) moves the routes.
+#
+# WHY app=tv-ts AND NOT app=tv. Three things select on app=tv and must not
+# see these pods:
+#   - the tv repo's .woodpecker/deploy.yml rolls every Deployment labelled
+#     app=tv to the Python image it just built;
+#   - Prometheus job `tv` (stacks/monitoring) scrapes pods labelled app=tv,
+#     and nine tv alert rules (TvPlaybackFailing, DlhdTicketsFailing,
+#     TvPreloadOverBudget and others) sum tv_* series with no job or role
+#     filter, so a TypeScript pod's series would add to, or mask, the
+#     Python ones. These pods are not scraped; read their /metrics inside
+#     the cluster. Scraping them needs job="tv" on those rules first.
+#   - the Python Services above.
+# The container is still named `tv`, so the logs land in Loki as tv/tv like
+# the Python ones. The Loki rule on "[library] ladder failed" counts both.
+#
+# BOTH STACKS RUN THEIR JOBS. Viktor accepted duplicate side effects and
+# downtime while both run (2026-12-07: "nobody is watching"): Slack
+# notices, Web Push, report filing, Media Jobs, Cloudflare warms, guide and
+# extraction fetches, and a second browser and upstream reader. The two
+# exceptions are the ones that dispatch the infra fixer agent:
+# WATCHER_ALERT_DRY_RUN is on and SOURCE_PROBE_FILE is unset on tv-control,
+# so a TypeScript Watcher or source probe posts and logs but files no
+# issue on viktor/infra. Shared state is shared on purpose: the TypeScript
+# Transcoder joins the session registry in Redis (tv:v1:tc:*), so a Python
+# Transcoder rolling may hand its sessions to it, and either Control or the
+# Python Worker adopts the other's Media Jobs (plan risk C7).
+#
+# The Roles reach each other through their own Services (roles.md Q4):
+# every base URL that points at the `tv` Service on the Python side points
+# at tv-relay here, and the Relays find each other through tv-relay-peers
+# (roles.md Q8), apart from the Python Edges' ring.
+#
+# Terraform owns the image tag (ts_image_tag), unlike the Python
+# Deployments, whose tag the tv deploy pipeline sets.
+
+variable "ts_image_tag" {
+  type    = string
+  default = "ffa83b0e"
+  validation {
+    condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
+    error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
+  }
+}
+
+locals {
+  ts_image = "ghcr.io/viktorbarzin/tv-server:${var.ts_image_tag}"
+
+  ts_labels = {
+    gateway    = { app = "tv-ts", role = "gateway" }
+    relay      = { app = "tv-ts", role = "relay" }
+    control    = { app = "tv-ts", role = "control" }
+    transcoder = { app = "tv-ts", role = "transcoder" }
+    recorder   = { app = "tv-ts", role = "recorder" }
+  }
+
+  ts_gateway_url    = "http://tv-gateway.${local.tv_namespace}.svc.cluster.local"
+  ts_relay_url      = "http://tv-relay.${local.tv_namespace}.svc.cluster.local"
+  ts_control_url    = "http://tv-control.${local.tv_namespace}.svc.cluster.local"
+  ts_transcoder_url = "http://tv-transcoder-ts.${local.tv_namespace}.svc.cluster.local"
+
+  # One shape for every env entry, so the lists below concatenate and one
+  # dynamic block writes them: a literal `value`, a Secret key, or a pod
+  # field. Kept as ORDERED LISTS, as tv_env_values in main.tf.
+  ts_pod_env = [
+    { name = "POD_IP", value = null, secret = null, key = null, optional = null, field = "status.podIP" },
+    { name = "POD_NAME", value = null, secret = null, key = null, optional = null, field = "metadata.name" },
+  ]
+  # What every Role needs: Redis, Postgres, the pinned keys and the
+  # ingress proof (set on every Role; see the Edge in main.tf).
+  ts_core_env = [
+    { name = "SHARE_REGISTRY_REDIS_URL", value = null, secret = "tv-redis", key = "SHARE_REGISTRY_REDIS_URL", optional = false, field = null },
+    { name = "CHANNELS_REDIS_URL", value = null, secret = "tv-redis", key = "CHANNELS_REDIS_URL", optional = false, field = null },
+    { name = "ADMIN_SESSION_KEY", value = null, secret = "tv-secrets", key = "admin_session_key", optional = false, field = null },
+    { name = "URL_SIGNING_KEY", value = null, secret = "tv-secrets", key = "url_signing_key", optional = false, field = null },
+    { name = "FEED_ID_KEY", value = null, secret = "tv-secrets", key = "feed_id_key", optional = false, field = null },
+    { name = "PLAYBACK_REPORT_KEY", value = null, secret = "tv-secrets", key = "playback_report_key", optional = false, field = null },
+    { name = "INGRESS_PROOF_SECRET", value = null, secret = kubernetes_secret.ingress_proof.metadata[0].name, key = "proof", optional = false, field = null },
+    { name = "VIEWING_DATABASE_URL", value = "postgresql://tv@${var.postgresql_host}:5432/tv", secret = null, key = null, optional = null, field = null },
+    { name = "VIEWING_DATABASE_PASSWORD_FILE", value = "/secrets/viewing-db/password", secret = null, key = null, optional = null, field = null },
+    { name = "TV_SLACK_WEBHOOK", value = null, secret = "tv-guard-secrets", key = "slack_webhook", optional = true, field = null },
+  ]
+  # The Edge and Worker's shared env (main.tf), for the three Roles that
+  # split their work. A Role reads only the variables its config table
+  # (server/packages/core/src/config.ts) gives it, so the rest are inert.
+  ts_app_env = concat(
+    [for e in local.tv_env_values : { name = e.name, value = e.value, secret = null, key = null, optional = null, field = null }],
+    [for e in local.tv_env_secrets : { name = e.name, value = null, secret = e.secret, key = e.key, optional = e.optional, field = null }],
+  )
+
+  ts_env = {
+    gateway = concat(local.ts_pod_env, [
+      { name = "ROLE", value = "gateway", secret = null, key = null, optional = null, field = null },
+      { name = "CONTROL_URL", value = local.ts_control_url, secret = null, key = null, optional = null, field = null },
+      # Recording ladders (PlayRecording) start on the TypeScript Transcoder
+      # and read their source through the Relay.
+      { name = "TRANSCODER_URL", value = local.ts_transcoder_url, secret = null, key = null, optional = null, field = null },
+      { name = "TRANSCODE_SOURCE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+      { name = "SHARE_THUMBNAIL_DIR", value = "/tmp/share-thumbs", secret = null, key = null, optional = null, field = null },
+      { name = "RECORDINGS_CAP_GB", value = "150", secret = null, key = null, optional = null, field = null },
+      { name = "SENTRY_BROWSER_DSN", value = null, secret = "tv-browser-telemetry", key = "dsn", optional = true, field = null },
+    ], local.ts_app_env),
+    relay = concat(local.ts_pod_env, [
+      { name = "ROLE", value = "relay", secret = null, key = null, optional = null, field = null },
+      # Its own ring, apart from the Python Edges' (roles.md Q8).
+      { name = "EDGE_PEERS_DNS", value = "tv-relay-peers.${local.tv_namespace}.svc.cluster.local", secret = null, key = null, optional = null, field = null },
+      # The upstream copy's cap at the code default (384), not the Edges'
+      # 768: this Relay serves no viewer, only its own preloads and reads.
+      { name = "UPSTREAM_COPY_MAX_MB", value = "384", secret = null, key = null, optional = null, field = null },
+      { name = "PRELOAD_EDGE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+      { name = "TRANSCODER_URL", value = local.ts_transcoder_url, secret = null, key = null, optional = null, field = null },
+      { name = "TRANSCODE_SOURCE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+      { name = "CONTROL_URL", value = local.ts_control_url, secret = null, key = null, optional = null, field = null },
+      { name = "RECORDINGS_DIR", value = "/data/recordings", secret = null, key = null, optional = null, field = null },
+    ], local.ts_app_env),
+    control = concat(local.ts_pod_env, [
+      { name = "ROLE", value = "control", secret = null, key = null, optional = null, field = null },
+      # The browser verifier plays through the Relay's /proxy (roles.md Q4).
+      { name = "PLAYBACK_VERIFY_PROXY_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+      # A Control that does not hold the lease forwards to the holder; this is
+      # the Service the Gateway and Relay call (plan D2).
+      { name = "CONTROL_URL", value = local.ts_control_url, secret = null, key = null, optional = null, field = null },
+      # Replay ladders and Early copies as card Jobs, as on the Worker.
+      { name = "TV_GPU_JOBS", value = "1", secret = null, key = null, optional = null, field = null },
+      # The Watcher, as watcher.tf, reading through the Relay.
+      { name = "WATCHER_EDGE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+      { name = "WATCHER_FULL_SLOTS", value = "10", secret = null, key = null, optional = null, field = null },
+      { name = "WATCHER_DOWNLOAD_BUDGET_MBPS", value = "45", secret = null, key = null, optional = null, field = null },
+      { name = "STGLEDAI_MAX_OPEN_FEEDS_PER_EXIT", value = "16", secret = null, key = null, optional = null, field = null },
+      { name = "STGLEDAI_MAX_MINTS_PER_HOUR_PER_EXIT", value = "80", secret = null, key = null, optional = null, field = null },
+      { name = "WATCHER_ISSUE_REPO", value = "viktor/infra", secret = null, key = null, optional = null, field = null },
+      # Posts its alerts as [drill] and files no issue (see the top of this
+      # file). SOURCE_PROBE_FILE is left unset for the same reason.
+      { name = "WATCHER_ALERT_DRY_RUN", value = "1", secret = null, key = null, optional = null, field = null },
+      { name = "WATCHER_SLACK_WEBHOOK", value = null, secret = "tv-guard-secrets", key = "slack_webhook", optional = true, field = null },
+      { name = "WATCHER_FORGEJO_TOKEN", value = null, secret = "tv-guard-secrets", key = "forgejo_token", optional = true, field = null },
+    ], local.ts_app_env),
+    transcoder = concat(local.ts_pod_env, [
+      { name = "ROLE", value = "transcoder", secret = null, key = null, optional = null, field = null },
+      { name = "TRANSCODE_DIR", value = "/transcode", secret = null, key = null, optional = null, field = null },
+      # The same caps as the Python Transcoder: admission counts the shared
+      # session sets in Redis, so both pods must agree on the limits.
+      { name = "TRANSCODE_MAX_SESSIONS", value = "2", secret = null, key = null, optional = null, field = null },
+      { name = "TRANSCODE_LIVE_HDR", value = "1", secret = null, key = null, optional = null, field = null },
+      { name = "CHANNEL_DEINTERLACE_MAX_SESSIONS", value = "4", secret = null, key = null, optional = null, field = null },
+      { name = "CHANNEL_DEINTERLACE_DIR", value = "/deinterlace", secret = null, key = null, optional = null, field = null },
+      { name = "WARM_ENCODER_PROXY_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+    ], local.ts_core_env),
+    recorder = concat(local.ts_pod_env, [
+      { name = "ROLE", value = "recorder", secret = null, key = null, optional = null, field = null },
+      { name = "RECORDER_EDGE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
+      { name = "GATEWAY_URL", value = local.ts_gateway_url, secret = null, key = null, optional = null, field = null },
+      { name = "RECORDINGS_DIR", value = "/data/recordings", secret = null, key = null, optional = null, field = null },
+      { name = "RECORDINGS_CAP_GB", value = "150", secret = null, key = null, optional = null, field = null },
+    ], local.ts_core_env),
+  }
+
+  # Resources sized for a pod that serves no viewer, on the shared cluster.
+  # Limits keep the Python ones' headroom where the work is the same
+  # (Control runs the Worker's jobs, the Transcoder the same encoders and
+  # memory-backed scratch).
+  ts_resources = {
+    gateway    = { cpu = "50m", memory = "256Mi", limit = "1Gi" }
+    relay      = { cpu = "50m", memory = "384Mi", limit = "1536Mi" }
+    control    = { cpu = "50m", memory = "384Mi", limit = "1536Mi" }
+    transcoder = { cpu = "100m", memory = "256Mi", limit = "2560Mi" }
+    recorder   = { cpu = "50m", memory = "192Mi", limit = "512Mi" }
+  }
+
+  # Bun stops in 45 s (STOP_SECONDS, server/packages/core/src/role.ts), then
+  # finishes its flushes. Each grace period is the preStop plus that plus a
+  # margin: 10 + 45 + 15 on the Gateway and Relay, 5 + 45 + 15 on Control,
+  # 20 + 45 + 10 on the Recorder, and on the Transcoder the handover's 75 s
+  # deadline plus its 5 s connect allowance, then 45 + 10.
+  ts_stop = {
+    gateway    = { grace = 70, pre_stop = ["/bin/sh", "-c", "kill -USR1 1; sleep 10"] }
+    relay      = { grace = 70, pre_stop = ["/bin/sh", "-c", "kill -USR1 1; sleep 10"] }
+    control    = { grace = 65, pre_stop = ["/bin/sh", "-c", "kill -USR1 1; sleep 5"] }
+    transcoder = { grace = 135, pre_stop = ["bun", "roles/transcoder/src/handover-cli.ts", "--deadline", "75"] }
+    # As the Python Recorder: the old pod keeps recording until the new one
+    # has caught up; both write the same segments and the index keeps one.
+    recorder = { grace = 75, pre_stop = ["sleep", "20"] }
+  }
+
+  # /data and the replay cache per Role. Only Control writes them (it
+  # replaces the Worker), and only the Recorder writes recordings/.
+  ts_mounts = {
+    gateway    = [{ volume = "data", path = "/data", sub_path = null, read_only = true }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
+    relay      = [{ volume = "data", path = "/data", sub_path = null, read_only = true }, { volume = "replay-cache", path = "/replay-cache", sub_path = null, read_only = true }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
+    control    = [{ volume = "data", path = "/data", sub_path = null, read_only = false }, { volume = "replay-cache", path = "/replay-cache", sub_path = null, read_only = false }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
+    transcoder = [{ volume = "transcode", path = "/transcode", sub_path = null, read_only = false }, { volume = "deinterlace", path = "/deinterlace", sub_path = null, read_only = false }]
+    recorder   = [{ volume = "data", path = "/data/recordings", sub_path = "recordings", read_only = false }, { volume = "viewing-db", path = "/secrets/viewing-db", sub_path = null, read_only = true }]
+  }
+
+  ts_roles = {
+    gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false }
+    relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false }
+    control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false }
+    # Recreate: a second pod would need a second gpumem seat.
+    transcoder = { name = "tv-transcoder-ts", account = null, strategy = "Recreate", gpu = true }
+    recorder   = { name = "tv-recorder-ts", account = null, strategy = "RollingUpdate", gpu = false }
+  }
+}
+
+resource "kubernetes_deployment_v1" "tv_ts" {
+  for_each = local.ts_roles
+  depends_on = [
+    kubernetes_manifest.redis_external_secret,
+    kubernetes_service_account_v1.tv_relay,
+    kubernetes_service_account_v1.tv_control,
+  ]
+  metadata {
+    name      = each.value.name
+    namespace = local.tv_namespace
+    labels    = merge(local.ts_labels[each.key], { tier = local.tiers.aux })
+    annotations = {
+      "reloader.stakater.com/auto" = "true"
+    }
+  }
+  spec {
+    replicas = 1
+    strategy {
+      type = each.value.strategy
+      dynamic "rolling_update" {
+        for_each = each.value.strategy == "RollingUpdate" ? [1] : []
+        content {
+          max_surge       = "1"
+          max_unavailable = "0"
+        }
+      }
+    }
+    selector {
+      match_labels = local.ts_labels[each.key]
+    }
+    template {
+      metadata {
+        labels = local.ts_labels[each.key]
+      }
+      spec {
+        termination_grace_period_seconds = local.ts_stop[each.key].grace
+        service_account_name             = each.value.account
+        automount_service_account_token  = each.value.account != null
+        # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. No
+        # android-emulator-yields-to label and no gpu-workload-first class:
+        # this pod never sleeps the emulator, and a Python Transcoder surge
+        # pod outranks it.
+        dynamic "toleration" {
+          for_each = each.value.gpu ? [1] : []
+          content {
+            key      = "nvidia.com/gpu"
+            operator = "Equal"
+            value    = "true"
+            effect   = "NoSchedule"
+          }
+        }
+        container {
+          name    = "tv"
+          image   = local.ts_image
+          command = ["bun", "roles/${each.key}/src/main.ts"]
+          port {
+            container_port = 8000
+          }
+          resources {
+            requests = {
+              cpu    = local.ts_resources[each.key].cpu
+              memory = local.ts_resources[each.key].memory
+            }
+            # One GPU slice and a 1000 gpumem seat, not the Python
+            # Transcoder's 2400: node1 had 2,700 free on 2026-12-07, and
+            # 1000 leaves room for a Python Transcoder surge pod (2400) once
+            # the emulator (800) sleeps. Enough for the sessions a dark pod
+            # gets; the seat only reserves (see main.tf).
+            limits = merge(
+              { memory = local.ts_resources[each.key].limit },
+              each.value.gpu ? { "nvidia.com/gpu" = "1", "viktorbarzin.me/gpumem" = "1000" } : {},
+            )
+          }
+          # Ready per Role (server/packages/core/src/readiness.ts). No route
+          # reads it; it tells a rollout the pod came up. No liveness probe,
+          # as on the Python Roles.
+          readiness_probe {
+            http_get {
+              path = "/health/ready"
+              port = 8000
+            }
+            initial_delay_seconds = 5
+            period_seconds        = 5
+            timeout_seconds       = 3
+            failure_threshold     = 24
+          }
+          lifecycle {
+            pre_stop {
+              exec {
+                command = local.ts_stop[each.key].pre_stop
+              }
+            }
+          }
+          dynamic "env" {
+            for_each = local.ts_env[each.key]
+            content {
+              name  = env.value.name
+              value = env.value.value
+              dynamic "value_from" {
+                for_each = env.value.value == null ? [env.value] : []
+                content {
+                  dynamic "secret_key_ref" {
+                    for_each = value_from.value.secret != null ? [value_from.value] : []
+                    content {
+                      name     = secret_key_ref.value.secret
+                      key      = secret_key_ref.value.key
+                      optional = secret_key_ref.value.optional
+                    }
+                  }
+                  dynamic "field_ref" {
+                    for_each = value_from.value.field != null ? [value_from.value] : []
+                    content {
+                      field_path = field_ref.value.field
+                    }
+                  }
+                }
+              }
+            }
+          }
+          dynamic "volume_mount" {
+            for_each = local.ts_mounts[each.key]
+            content {
+              name       = volume_mount.value.volume
+              mount_path = volume_mount.value.path
+              sub_path   = volume_mount.value.sub_path
+              read_only  = volume_mount.value.read_only
+            }
+          }
+        }
+        dynamic "volume" {
+          for_each = contains([for m in local.ts_mounts[each.key] : m.volume], "data") ? [1] : []
+          content {
+            name = "data"
+            persistent_volume_claim {
+              claim_name = module.nfs_data.claim_name
+              read_only  = each.key == "gateway" || each.key == "relay"
+            }
+          }
+        }
+        dynamic "volume" {
+          for_each = contains([for m in local.ts_mounts[each.key] : m.volume], "replay-cache") ? [1] : []
+          content {
+            name = "replay-cache"
+            persistent_volume_claim {
+              claim_name = module.nfs_replay_cache.claim_name
+            }
+          }
+        }
+        # optional, as on the Python Roles: a missing file records nothing.
+        dynamic "volume" {
+          for_each = contains([for m in local.ts_mounts[each.key] : m.volume], "viewing-db") ? [1] : []
+          content {
+            name = "viewing-db"
+            secret {
+              secret_name = "tv-viewing-db"
+              optional    = true
+            }
+          }
+        }
+        # The Transcoder's encoder scratch, memory-backed as on the Python
+        # one (main.tf) and counted against its limit.
+        dynamic "volume" {
+          for_each = each.value.gpu ? [{ name = "transcode", size = "256Mi" }, { name = "deinterlace", size = "512Mi" }] : []
+          content {
+            name = volume.value.name
+            empty_dir {
+              medium     = "Memory"
+              size_limit = volume.value.size
+            }
+          }
+        }
+        image_pull_secrets {
+          name = "registry-credentials"
+        }
+        image_pull_secrets {
+          name = "ghcr-credentials"
+        }
+      }
+    }
+  }
+  timeouts {
+    create = "15m"
+    update = "15m"
+  }
+  lifecycle {
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
+      spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
+    ]
+  }
+}
+
+# The in-cluster addresses the Roles call each other on. ClusterIP only; no
+# Ingress names any of them.
+resource "kubernetes_service_v1" "tv_ts" {
+  for_each = { for role, r in local.ts_roles : role => r if role != "recorder" }
+  metadata {
+    name      = each.value.name
+    namespace = local.tv_namespace
+    labels    = local.ts_labels[each.key]
+  }
+  spec {
+    selector = local.ts_labels[each.key]
+    port {
+      port        = 80
+      target_port = 8000
+    }
+  }
+}
+
+# The Ready Relays, for the Relays themselves (roles.md Q8): a ring of their
+# own, because the Python Edges' rendezvous hash and peer proofs are not
+# shared with the TypeScript ones. Same shape as tv-edge-peers in main.tf.
+resource "kubernetes_service_v1" "tv_relay_peers" {
+  metadata {
+    name      = "tv-relay-peers"
+    namespace = local.tv_namespace
+    labels    = local.ts_labels.relay
+  }
+  spec {
+    cluster_ip = "None"
+    selector   = local.ts_labels.relay
+    port {
+      name        = "http"
+      port        = 8000
+      target_port = 8000
+    }
+  }
+}
+
+# The Relay lists tv-relay-peers' EndpointSlices, through the Edges' read-only
+# Role (main.tf).
+resource "kubernetes_service_account_v1" "tv_relay" {
+  metadata {
+    name      = "tv-relay"
+    namespace = local.tv_namespace
+  }
+  automount_service_account_token = true
+}
+
+resource "kubernetes_role_binding_v1" "tv_relay_peers_reader" {
+  metadata {
+    name      = "tv-relay-peers-reader"
+    namespace = local.tv_namespace
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role_v1.tv_edge_peers_reader.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account_v1.tv_relay.metadata[0].name
+    namespace = local.tv_namespace
+  }
+}
+
+# Control starts and adopts Media Jobs, through the Worker's Role (main.tf):
+# Jobs in this namespace and a read of its own pod.
+resource "kubernetes_service_account_v1" "tv_control" {
+  metadata {
+    name      = "tv-control"
+    namespace = local.tv_namespace
+  }
+  automount_service_account_token = true
+}
+
+resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
+  metadata {
+    name      = "tv-control-media-jobs"
+    namespace = local.tv_namespace
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role_v1.tv_worker_media_jobs.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account_v1.tv_control.metadata[0].name
+    namespace = local.tv_namespace
+  }
+}

@@ -66,6 +66,9 @@ resource "kubernetes_namespace" "tv" {
 # +1.5Gi, about 16.2Gi), so limits.memory is 20Gi. Requests are unchanged.
 # The Edges went to 3Gi on 2026-12-02 (three at the peak: +3Gi, about
 # 19.2Gi, still under 20Gi; requests at the peak about 4.6Gi of 6Gi).
+# The dark TypeScript Roles (typescript.tf, 2026-12-07) add about 1.4Gi of
+# requests and 7Gi of limits, so the peak comes to about 6Gi of requests and
+# 26Gi of limits: requests.memory 8Gi and limits.memory 32Gi.
 resource "kubernetes_resource_quota_v1" "tv" {
   metadata {
     name      = "tv-quota"
@@ -74,8 +77,8 @@ resource "kubernetes_resource_quota_v1" "tv" {
   spec {
     hard = {
       "requests.cpu"    = "2"
-      "requests.memory" = "6Gi"
-      "limits.memory"   = "20Gi"
+      "requests.memory" = "8Gi"
+      "limits.memory"   = "32Gi"
       pods              = "20"
     }
   }
