@@ -88,6 +88,13 @@ Use the same shadow method with an ExternalSecret that you write yourself. ESO o
 
 ESO adopts only a Secret that has no ownerReference. A Kyverno clone, a Helm-owned Secret or a Secret with `immutable` set needs another plan.
 
+A config file that embeds a secret (for example a bouncer YAML with `api_key:`) becomes an ESO template: put `{{ .key }}` in the file text and pass it as `template.data`. During the shadow step, keep the old `kubernetes_secret` on `replace(<template>, "{{ .key }}", <old value>)`. The plan then shows no change to the old Secret, which proves that the template renders the same text. `stacks/crowdsec` (`secrets.tf`) moved its two bouncer configs this way.
+
+### Secrets in places other than a Secret
+- **A Traefik plugin Middleware** takes `urn:k8s:secret:<secret>:<key>` as a value. Traefik reads that key from a Secret in the namespace of the Middleware. A missing Secret or key makes the whole Middleware invalid, and with it every router that uses it, so create the ExternalSecret in an earlier apply. `stacks/traefik` gives the crowdsec bouncer plugin its `lapiKey` this way (Secret `crowdsec-bouncer`).
+- **CrowdSec** expands environment variables, written `${VAR}`, in `config.yaml.local` and in notification files when it loads them. Give LAPI the value as a `secretKeyRef` env, and escape the dollar sign in the `templatefile()` values (`$$`). `stacks/crowdsec` does this with the Secret `crowdsec-lapi-env`.
+- **A plan or apply log shows the old values of `helm_release.metadata.values` and of `kubectl_manifest.yaml_body_parsed` in clear text**, even when the old value was marked sensitive. Apply such a change locally, keep the log in a mode-700 directory, and delete it after the apply. CI then sees no change and does not print the values.
+
 ## A secret never goes on a sudo command line
 On the devvm, sudo writes its whole command line to `/var/log/auth.log` and the journal, which promtail ships to Loki (`{job="devvm-journal"}`, 26 weeks). That includes `ENV=VAR=value` for every `sudo VAR=value` **and for every variable named in `sudo --preserve-env=VAR`** (checked 2026-11-11: both forms log the value; `sudo -E` does not, but it hands root your `HOME`). wizard's admin Vault token reached Loki in 8 sudo lines between 2026-11-08 and 2026-11-11, one of them a `sudo grep <token>` check. That token (accessor `8FkS6c...`) was revoked on 2026-11-11 at 14:27 UTC and replaced by a new periodic `token-devvm-wizard`; the logged lines now hold a dead token. Read the secret from its file inside the root command, so the logged line holds only the path:
 ```sh

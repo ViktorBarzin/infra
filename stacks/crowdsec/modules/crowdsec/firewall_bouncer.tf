@@ -50,13 +50,14 @@ locals {
   #   - `deny_action` values are uppercase DROP / REJECT.
   #   - `log_mode: stdout` sends logs to the container's stdout (default is `file`).
   #   - api_url carries a trailing slash (matches the reference default).
-  firewall_bouncer_yaml = <<-YAML
+  # ESO template (secrets.tf): ESO fills in api_key from Vault.
+  firewall_bouncer_yaml_template = <<-YAML
     mode: nftables
     update_frequency: 10s
     log_mode: stdout
     log_level: info
     api_url: http://crowdsec-service.crowdsec.svc.cluster.local:8080/
-    api_key: ${var.firewall_bouncer_key}
+    api_key: {{ .api_key }}
     insecure_skip_verify: false
     disable_ipv6: false
     deny_action: DROP
@@ -78,26 +79,6 @@ locals {
       - input
       - forward
   YAML
-}
-
-resource "kubernetes_secret" "firewall_bouncer_config" {
-  metadata {
-    name      = "crowdsec-firewall-bouncer-config"
-    namespace = kubernetes_namespace.crowdsec.metadata[0].name
-    labels = {
-      "app.kubernetes.io/name" = "crowdsec-firewall-bouncer"
-      tier                     = var.tier
-    }
-    annotations = {
-      # Rotate the pods if the API key / config ever changes (the binary reads
-      # the config only at startup).
-      "reloader.stakater.com/match" = "true"
-    }
-  }
-  data = {
-    "crowdsec-firewall-bouncer.yaml" = local.firewall_bouncer_yaml
-  }
-  type = "Opaque"
 }
 
 resource "kubernetes_daemon_set_v1" "firewall_bouncer" {
@@ -123,7 +104,7 @@ resource "kubernetes_daemon_set_v1" "firewall_bouncer" {
         }
         annotations = {
           # Bounce pods when the config Secret changes (api_key rotation etc.).
-          "secret.reloader.stakater.com/reload" = kubernetes_secret.firewall_bouncer_config.metadata[0].name
+          "secret.reloader.stakater.com/reload" = kubernetes_manifest.external_secret["crowdsec-firewall-bouncer-config"].manifest.metadata.name
         }
       }
       spec {
@@ -248,7 +229,7 @@ resource "kubernetes_daemon_set_v1" "firewall_bouncer" {
         volume {
           name = "config"
           secret {
-            secret_name = kubernetes_secret.firewall_bouncer_config.metadata[0].name
+            secret_name = kubernetes_manifest.external_secret["crowdsec-firewall-bouncer-config"].manifest.metadata.name
           }
         }
       }

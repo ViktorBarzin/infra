@@ -982,7 +982,10 @@ resource "kubectl_manifest" "middleware_crowdsec" {
       plugin = {
         crowdsec = {
           lapiUrl = "http://crowdsec-service.crowdsec.svc.cluster.local:8080"
-          lapiKey = var.crowdsec_bouncer_key
+          # Traefik reads the key from the Secret crowdsec-bouncer (secrets.tf)
+          # in this namespace. A missing Secret or key invalidates the
+          # Middleware, and every router that uses it.
+          lapiKey = "urn:k8s:secret:crowdsec-bouncer:lapiKey"
           # Fresh enough that an unban is felt immediately (the whole point of
           # moving off the edge). With CAPI included the snapshot is ~16k
           # decisions (2.1 MB measured) per poll per pod, all single IPs, so it
