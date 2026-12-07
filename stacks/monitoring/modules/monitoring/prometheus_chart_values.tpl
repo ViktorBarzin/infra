@@ -9488,7 +9488,7 @@ serverFiles:
       # `up{job="tv"} == 0` is already covered by ScrapeTargetDown (30m,
       # warning) — no rule here duplicates it.
       #
-      # WHY role=~"worker|" ON THE EXTRACTION GAUGES. Since ADR-0029 (tv
+      # WHY role=~"worker|control|" ON THE EXTRACTION GAUGES. Since ADR-0029 (tv
       # repo) the app runs as Edges, a Transcoder and a Worker, and only the
       # Worker extracts. A gauge registered in a process that never sets it
       # exports 0, so an Edge could report tv_f1_streams_served 0 beside the
@@ -9549,8 +9549,8 @@ serverFiles:
               description: "Every dlhd Ticket redeem in the last 6 hours failed (tv_dlhd_tickets_total{result=\"failed\"} rose, {result=\"redeemed\"} did not). The redeem loads thedaddy.li/watch.php?id=<n> on a chrome-fleet pool worker, passes Turnstile and reads the ticket off the player's playlist-token request. Check `homelab logs query '{namespace=\"tv\"} |= \"dlhd\"' --since 6h`, then re-learn the site with the tv repo's docs/architecture/relearning-a-site.md (worked example: docs/investigation-2026-11-30-dlhd-tickets.md)."
           - alert: F1AllSourcesDry
             expr: |
-              (sum(tv_f1_streams_served{role=~"worker|"}) or on() vector(0)) == 0
-              and on() tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|"} > 0
+              (sum(tv_f1_streams_served{role=~"worker|control|"}) or on() vector(0)) == 0
+              and on() tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"} > 0
             # 12h is Viktor's choice, asked directly on 2026-09-06 when offered
             # 20m / 2h / 12h. It still catches the failure that prompted all of
             # this: during the 2026-08-26..09-05 outage 156 consecutive runs
@@ -9587,7 +9587,7 @@ serverFiles:
           # extraction timestamp is a single unlabelled gauge that is always
           # exposed, so its absence means the exposition itself is gone.
           - alert: F1MetricsMissing
-            expr: absent(tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|"})
+            expr: absent(tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"})
             for: 30m
             labels:
               severity: warning
@@ -9619,8 +9619,8 @@ serverFiles:
             # gauge reads 0 until the first extraction completes after a pod
             # restart, so without it every deploy fires this instantly.
             expr: |
-              (time() - tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|"}) > 25200
-              and tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|"} > 0
+              (time() - tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"}) > 25200
+              and tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"} > 0
             for: 15m
             labels:
               severity: warning
@@ -9678,8 +9678,8 @@ serverFiles:
             # of A, so with the operands the other way round $value renders the
             # raw unix timestamp and the Slack line reads "dry for 56.7 years".
             expr: |
-              (time() - tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|"}) > 21600
-              and tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|"} > 0
+              (time() - tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|control|"}) > 21600
+              and tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|control|"} > 0
             for: 30m
             labels:
               severity: info
@@ -9708,7 +9708,7 @@ serverFiles:
           # dead, so without this a source dying on a Tuesday is seen by
           # nobody.
           - alert: F1SourceExtractionErroring
-            expr: tv_f1_source_last_extraction_ok{role=~"worker|"} == 0
+            expr: tv_f1_source_last_extraction_ok{role=~"worker|control|"} == 0
             for: 2h
             labels:
               severity: info
@@ -9754,8 +9754,8 @@ serverFiles:
           # so single-cycle failures are expected and must not page.
           - alert: F1ExtractionNotResolving
             expr: |
-              tv_f1_extraction_matched{role=~"worker|"} > 0
-              and on(source) tv_f1_streams_cached{role=~"worker|"} == 0
+              tv_f1_extraction_matched{role=~"worker|control|"} > 0
+              and on(source) tv_f1_streams_cached{role=~"worker|control|"} == 0
             for: 2h
             labels:
               severity: warning
@@ -9791,8 +9791,8 @@ serverFiles:
           # no series rather than 0.
           - alert: F1ZeroSupply
             expr: |
-              sum(tv_f1_streams_cached{role=~"worker|"}) > 0
-              and on() (sum(tv_f1_streams_served{role=~"worker|"}) or on() vector(0)) == 0
+              sum(tv_f1_streams_cached{role=~"worker|control|"}) > 0
+              and on() (sum(tv_f1_streams_served{role=~"worker|control|"}) or on() vector(0)) == 0
             for: 30m
             labels:
               severity: warning
@@ -9820,8 +9820,8 @@ serverFiles:
           # close that window.
           - alert: TvSourceProbeStale
             expr: |
-              (time() - tv_source_probe_last_run_timestamp_seconds{role=~"worker|"}) > 129600
-              and tv_source_probe_last_run_timestamp_seconds{role=~"worker|"} > 0
+              (time() - tv_source_probe_last_run_timestamp_seconds{role=~"worker|control|"}) > 129600
+              and tv_source_probe_last_run_timestamp_seconds{role=~"worker|control|"} > 0
             for: 1h
             labels:
               severity: warning
@@ -9991,7 +9991,7 @@ serverFiles:
           # max so the 30m rate of a window that just ended does not fire.
           - alert: TvWatcherDownloadOverBudget
             expr: |
-              sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-watcher-.*"}[30m])) * 8 / 1e6
+              sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-watcher-.*|tv-control-.*"}[30m])) * 8 / 1e6
               > on() 1.2 * (max(max_over_time(tv_watcher_download_budget_mbps[30m])) or on() vector(45))
             for: 30m
             labels:
@@ -10067,7 +10067,7 @@ serverFiles:
             # site stays up on its other sources, and F1AllSourcesDry covers
             # the case where none are left.
             expr: |
-              sum(rate(traefik_service_requests_total{service="tv-tv-80@kubernetes",code=~"50[24]"}[5m])) > 0.3
+              sum(rate(traefik_service_requests_total{service=~"tv-tv-80@kubernetes|tv-tv-video-.*@kubernetescrd",code=~"50[24]"}[5m])) > 0.3
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 15m
             labels:
@@ -10111,8 +10111,8 @@ serverFiles:
           # sawtooth a conversion writing and a ladder building produce.
           - alert: F1LibraryFilling
             expr: |
-              (tv_f1_library_used_bytes{role=~"worker|"} / tv_f1_library_cap_bytes{role=~"worker|"}) > 0.70
-              and tv_f1_library_cap_bytes{role=~"worker|"} > 0
+              (tv_f1_library_used_bytes{role=~"worker|control|"} / tv_f1_library_cap_bytes{role=~"worker|control|"}) > 0.70
+              and tv_f1_library_cap_bytes{role=~"worker|control|"} > 0
             for: 6h
             labels:
               severity: warning
@@ -11240,7 +11240,7 @@ extraScrapeConfigs: |
   #
   # Labels: `role` from the pod's `role` label (edge, transcoder, worker; empty
   # on the single pre-ADR-0029 Deployment), and `pod` and `instance` from the
-  # pod name. The alert rules read Worker-owned gauges with role=~"worker|",
+  # pod name. The alert rules read Worker-owned gauges with role=~"worker|control|",
   # which matches the Worker and the unlabelled monolith, so this job and those
   # rules work on either side of the cutover. `app=tv` matches the app
   # pods only: the data-copy Job and the TV publish pod carry other `app`
@@ -11253,6 +11253,14 @@ extraScrapeConfigs: |
   # Namespace tv with label app=tv since the f1-stream -> tv rename (plan
   # 2026-11-01-tv-rebrand in the tv repo). The f1-stream namespace is no
   # longer scraped.
+  #
+  # And app=tv-ts since the cut-over to the TypeScript Roles (2026-12-07,
+  # stacks/tv/typescript.tf): gateway, relay, control, transcoder and
+  # recorder, under the same job and the same metric names. Control runs the
+  # Worker's and Watcher's jobs, so the rules that read Worker gauges match
+  # role=~"worker|control|"; the Python Worker runs no pod since then. The
+  # rules that sum tv_* with no role filter add Python Edge and TypeScript
+  # series of different events, which is the total they mean.
   - job_name: 'tv'
     scrape_interval: 1m
     metrics_path: '/metrics'
@@ -11262,7 +11270,7 @@ extraScrapeConfigs: |
           names: ['tv']
         selectors:
           - role: pod
-            label: 'app=tv'
+            label: 'app in (tv,tv-ts)'
     relabel_configs:
       - source_labels: [__meta_kubernetes_pod_container_port_number]
         regex: '8000'
