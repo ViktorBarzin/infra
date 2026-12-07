@@ -267,7 +267,9 @@ resource "kubernetes_resource_quota" "user_namespace_quota" {
   depends_on = [kubernetes_role_binding.namespace_owner_group]
 }
 
-# ConfigMap with user-role mapping for the self-service portal
+# ConfigMap with user-role mapping for the self-service portal. The
+# k8s-dashboard stack reads it too, to map an owner's email to the
+# dashboard-<user>-token Secret below, so it does not read secret/platform.
 resource "kubernetes_config_map" "user_roles" {
   metadata {
     name      = "k8s-user-roles"
@@ -277,6 +279,7 @@ resource "kubernetes_config_map" "user_roles" {
   data = {
     "users.json" = jsonencode({
       for name, user in var.k8s_users : user.email => {
+        user       = name
         role       = user.role
         namespaces = user.namespaces
       }

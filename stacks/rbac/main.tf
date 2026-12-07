@@ -66,8 +66,9 @@ data "vault_kv_secret_v2" "secrets" {
 # CI credentials for the infra pipeline. Same secret the Woodpecker
 # devvm_ssh_key is mirrored from; the `ci` Vault policy grants read on
 # secret/data/*, so a Woodpecker apply resolves this with the token it already
-# mints via the kubernetes auth backend.
-data "vault_kv_secret_v2" "ci_infra" {
+# mints via the kubernetes auth backend. Ephemeral (ADR-0046): the key reaches
+# only the provisioners' connection blocks, and no state holds the path.
+ephemeral "vault_kv_secret_v2" "ci_infra" {
   mount = "secret"
   name  = "ci/infra"
 }
@@ -76,12 +77,11 @@ locals {
   k8s_users = jsondecode(data.vault_kv_secret_v2.secrets.data["k8s_users"])
 
   # An explicit var wins, so a workstation apply can still use another identity.
-  # `try` keeps a keyless apply working (empty string) if the Vault key is ever
-  # missing, which is what provisioner-ssh-check.tf's count guard reads.
+  # `try` gives an empty string if the Vault key is ever missing.
   provisioner_ssh_key = (
     var.ssh_private_key != ""
     ? var.ssh_private_key
-    : try(data.vault_kv_secret_v2.ci_infra.data["rbac_provisioner_ssh_key"], "")
+    : try(ephemeral.vault_kv_secret_v2.ci_infra.data["rbac_provisioner_ssh_key"], "")
   )
 }
 

@@ -12,14 +12,18 @@
 # Bump `check` to re-run it. The pipeline log line to look for is
 # "rbac provisioner SSH ok: wizard@k8s-master".
 #
-# The count guard keeps a keyless apply behaving as it always has. With no key
-# (var.ssh_private_key unset AND the Vault key absent) the resource is not
-# created, so an apply that could not have reached the node does not fail
-# pretending it tried.
+# It has no count guard on the key: the key is ephemeral (ADR-0046), and an
+# ephemeral value cannot set count. The provisioner runs only when the resource
+# is created or `check` changes, so an apply without a key and without a bump
+# does nothing here.
+
+# The count guard kept the address [0]; this keeps the existing instance.
+moved {
+  from = null_resource.provisioner_ssh_check[0]
+  to   = null_resource.provisioner_ssh_check
+}
 
 resource "null_resource" "provisioner_ssh_check" {
-  count = var.ssh_private_key != "" ? 1 : 0
-
   connection {
     type        = "ssh"
     user        = "wizard"

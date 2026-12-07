@@ -20,14 +20,39 @@ locals {
   ghost_reconcile_ns = "proxmox-csi"
 }
 
-resource "kubernetes_secret" "ghost_reconcile_pve" {
-  metadata {
-    name      = "csi-ghost-reconcile-pve"
-    namespace = local.ghost_reconcile_ns
+# The PVE API token, copied from Vault by ESO (ADR-0046). The ExternalSecret
+# adopted the Secret that the stack wrote until 2026-12-07.
+removed {
+  from = kubernetes_secret.ghost_reconcile_pve
+  lifecycle {
+    destroy = false
   }
-  data = {
-    token_id     = data.vault_kv_secret_v2.secrets.data["proxmox_csi_token_id"]
-    token_secret = data.vault_kv_secret_v2.secrets.data["proxmox_csi_token_secret"]
+}
+
+resource "kubernetes_manifest" "ghost_reconcile_pve" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "csi-ghost-reconcile-pve"
+      namespace = local.ghost_reconcile_ns
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { kind = "ClusterSecretStore", name = "vault-kv" }
+      target = {
+        name           = "csi-ghost-reconcile-pve"
+        creationPolicy = "Owner"
+        template       = { type = "Opaque" }
+      }
+      data = [
+        { secretKey = "token_id", remoteRef = { key = "viktor", property = "proxmox_csi_token_id" } },
+        { secretKey = "token_secret", remoteRef = { key = "viktor", property = "proxmox_csi_token_secret" } },
+      ]
+    }
   }
   depends_on = [module.proxmox-csi]
 }
@@ -199,7 +224,7 @@ resource "kubernetes_cron_job_v1" "ghost_reconcile" {
                 name = "PVE_TOKEN_ID"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.ghost_reconcile_pve.metadata[0].name
+                    name = kubernetes_manifest.ghost_reconcile_pve.manifest.spec.target.name
                     key  = "token_id"
                   }
                 }
@@ -208,7 +233,7 @@ resource "kubernetes_cron_job_v1" "ghost_reconcile" {
                 name = "PVE_TOKEN_SECRET"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.ghost_reconcile_pve.metadata[0].name
+                    name = kubernetes_manifest.ghost_reconcile_pve.manifest.spec.target.name
                     key  = "token_secret"
                   }
                 }
