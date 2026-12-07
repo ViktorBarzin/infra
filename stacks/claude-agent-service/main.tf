@@ -1,8 +1,3 @@
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "claude-agent-service"
-}
-
 locals {
   namespace = "claude-agent"
   # Phase 3 cutover 2026-05-07 — see infra/docs/plans/2026-05-07-forgejo-registry-consolidation-plan.md.
@@ -200,16 +195,49 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.claude_agent]
 }
 
-# Claude OAuth credentials (for claude -p)
-resource "kubernetes_secret" "claude_credentials" {
-  metadata {
-    name      = "claude-credentials"
-    namespace = kubernetes_namespace.claude_agent.metadata[0].name
+# Claude OAuth credentials (for claude -p). ESO copies them from Vault
+# secret/claude-agent-service claude_credentials_json, so the stack state holds
+# no value (ADR-0046).
+resource "kubernetes_manifest" "claude_credentials" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    ".credentials.json" = data.vault_kv_secret_v2.secrets.data["claude_credentials_json"]
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "claude-credentials"
+      namespace = local.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name     = "claude-credentials"
+        template = { type = "Opaque" }
+      }
+      data = [{
+        secretKey = ".credentials.json"
+        remoteRef = {
+          key      = "claude-agent-service"
+          property = "claude_credentials_json"
+        }
+      }]
+    }
   }
-  type = "Opaque"
+  depends_on = [kubernetes_namespace.claude_agent]
+}
+
+# The Secret that the stack wrote before 2026-12-07. ESO adopted it with the
+# same data; this forgets it without deleting it.
+removed {
+  from = kubernetes_secret.claude_credentials
+  lifecycle {
+    destroy = false
+  }
 }
 
 # git-crypt key for repo decryption. A Secret since 2026-11-15: as a
@@ -908,7 +936,7 @@ resource "kubernetes_deployment" "claude_agent" {
         volume {
           name = "claude-credentials-secret"
           secret {
-            secret_name  = kubernetes_secret.claude_credentials.metadata[0].name
+            secret_name  = kubernetes_manifest.claude_credentials.manifest.spec.target.name
             default_mode = "0600"
           }
         }

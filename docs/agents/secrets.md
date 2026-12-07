@@ -49,6 +49,9 @@ resource "kubernetes_manifest" "app_secrets" {
 ```
 - Do not read the value into Terraform. `data "vault_kv_secret_v2"` saves the whole path in state, and `data "kubernetes_secret"` saves the Secret's data.
 - A tenant namespace cannot use `vault-kv`. It uses its own SecretStore `vault-tenant` (see "Secrets Management — Vault KV" above).
+- A value inside a JSON property (for example one account of `mailserver_accounts`, or one user's entry of a `credentials` blob) is picked out by an ESO template, `{{ .mailserver_accounts | fromJson | dig "info@viktorbarzin.me" "" }}`, not by `jsondecode` in HCL. Examples: `stacks/affine`, `stacks/grampsweb`, the `actualbudget` and `freedify` factories.
+- A config file that embeds a secret is an ESO-templated Secret mounted as a volume, with `{{ .key }}` where the value goes. Example: `stacks/coturn` (`turnserver.conf`).
+- Moving a value from a `value =` env to `value_from` changes the pod template, so the pods restart once with the same value.
 
 ### A value that the stack generates: `modules/vault/generated_secret`
 The module makes one ephemeral `random_password` per key. It writes the keys to `secret/<path>` with `data_json_wo` and `disable_read`, so neither a plan nor a state holds a value. The optional `external_secret` copies the path into a Secret:
@@ -80,6 +83,8 @@ An ephemeral source with a new `wo_version` writes a new value, and every client
 4. **Check.** The Secret's data hash is the hash from before, its ownerReference is the ExternalSecret, the consumer pods have the same UIDs, `scripts/tg state list` has no `random_password`, and `homelab tf plan` shows no changes.
 
 `stacks/eurooffice` was the first stack moved this way (2026-12-07): same hash before and after, and no pod restart. A `random_string`, or a value from a whole-path read, is seeded the same way; when no Secret holds it yet (an env `value`, as rybbit's `BETTER_AUTH_SECRET` was), compare the hash of the new Secret's key with the hash of the old value, then point the env at the Secret. That changes the pod spec, so the pods restart once.
+
+A `random_id` moves the same way: seed the module with its `.hex` (`stacks/stremio`, the library token). The module writes that value, and a later rotation writes a `random_password` of the given length. When no Secret holds the value yet (an env `value =`), skip the shadow: set `adopt` to true at once, compare the new Secret's key with the env value by hash, and then switch the env to `secret_key_ref` (`stacks/tandoor`, `stacks/grampsweb`).
 
 ### Adopting an existing `kubernetes_secret` whose values are in Vault
 Use the same shadow method with an ExternalSecret that you write yourself. ESO overwrites a Secret when it adopts it. Reloader then restarts the workload if one key differs, so compare before you adopt:

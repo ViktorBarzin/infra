@@ -17,29 +17,6 @@ variable "protected" {
   type    = bool
   default = false
 }
-variable "listenbrainz_token" {
-  type      = string
-  default   = null
-  sensitive = true
-}
-variable "genius_token" {
-  type      = string
-  default   = null
-  sensitive = true
-}
-variable "dab_visitor_id" {
-  type    = string
-  default = null
-}
-variable "dab_session" {
-  type    = string
-  default = null
-}
-variable "gemini_api_key" {
-  type      = string
-  default   = null
-  sensitive = true
-}
 variable "memory_limit" {
   type    = string
   default = "384Mi"
@@ -56,20 +33,6 @@ variable "extra_annotations" {
   type    = map(string)
   default = {}
 }
-variable "navidrome_scan_url" {
-  type      = string
-  default   = ""
-  sensitive = true
-}
-variable "ha_sofia_url" {
-  type    = string
-  default = ""
-}
-variable "ha_sofia_token" {
-  type      = string
-  default   = ""
-  sensitive = true
-}
 variable "nfs_music_server" {
   type    = string
   default = "192.168.1.127"
@@ -79,6 +42,60 @@ variable "nfs_music_path" {
   default = "/srv/nfs/freedify-music"
 }
 
+
+# This instance's environment: its own entry of the shared credentials blob
+# plus the shared Navidrome and Home Assistant values (Vault secret/freedify),
+# rendered by ESO so no value passes through Terraform. A key the instance has
+# no credential for renders as an empty string, which the app reads as unset.
+resource "kubernetes_manifest" "env" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "music-${var.name}-env"
+      namespace = "freedify"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "music-${var.name}-env"
+        template = {
+          engineVersion = "v2"
+          data = merge(
+            { for env, key in local.credential_env : env => "{{ .credentials | fromJson | dig \"${var.name}\" \"${key}\" \"\" }}" },
+            {
+              NAVIDROME_SCAN_URL = "{{ .navidrome_scan_url }}"
+              HA_SOFIA_URL       = "{{ .ha_sofia_url }}"
+              HA_SOFIA_TOKEN     = "{{ .ha_sofia_token }}"
+            },
+          )
+        }
+      }
+      data = [for k in ["credentials", "navidrome_scan_url", "ha_sofia_url", "ha_sofia_token"] : {
+        secretKey = k
+        remoteRef = { key = "freedify", property = k }
+      }]
+    }
+  }
+}
+
+locals {
+  # Environment variable => key of this instance's entry in the credentials blob.
+  credential_env = {
+    LISTENBRAINZ_TOKEN  = "listenbrainz_token"
+    GENIUS_ACCESS_TOKEN = "genius_token"
+    DAB_SESSION         = "dab_session"
+    DAB_VISITOR_ID      = "dab_visitor_id"
+    GEMINI_API_KEY      = "gemini_api_key"
+  }
+}
 
 resource "kubernetes_deployment" "freedify" {
   metadata {
@@ -121,25 +138,11 @@ resource "kubernetes_deployment" "freedify" {
           port {
             container_port = 8000
           }
-          env {
-            name  = "LISTENBRAINZ_TOKEN"
-            value = var.listenbrainz_token
-          }
-          env {
-            name  = "GENIUS_ACCESS_TOKEN"
-            value = var.genius_token
-          }
-          env {
-            name  = "DAB_SESSION"
-            value = var.dab_session
-          }
-          env {
-            name  = "DAB_VISITOR_ID"
-            value = var.dab_visitor_id
-          }
-          env {
-            name  = "GEMINI_API_KEY"
-            value = var.gemini_api_key
+          # Tokens, API keys and the Navidrome and Home Assistant values.
+          env_from {
+            secret_ref {
+              name = kubernetes_manifest.env.manifest.spec.target.name
+            }
           }
           env {
             name  = "MUSIC_LIBRARY_PATH"
@@ -148,18 +151,6 @@ resource "kubernetes_deployment" "freedify" {
           env {
             name  = "AUTO_SAVE_TO_LIBRARY"
             value = "true"
-          }
-          env {
-            name  = "NAVIDROME_SCAN_URL"
-            value = var.navidrome_scan_url
-          }
-          env {
-            name  = "HA_SOFIA_URL"
-            value = var.ha_sofia_url
-          }
-          env {
-            name  = "HA_SOFIA_TOKEN"
-            value = var.ha_sofia_token
           }
           volume_mount {
             name       = "music-library"
