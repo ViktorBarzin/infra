@@ -212,18 +212,13 @@ terraform {
     method "aes_gcm" "tier0" {
       keys = key_provider.pbkdf2.tier0
     }
-    method "unencrypted" "migrate" {}
     state {
-      method = method.aes_gcm.tier0
-      fallback {
-        method = method.unencrypted.migrate
-      }
+      method   = method.aes_gcm.tier0
+      enforced = true
     }
     plan {
-      method = method.aes_gcm.tier0
-      fallback {
-        method = method.unencrypted.migrate
-      }
+      method   = method.aes_gcm.tier0
+      enforced = true
     }
   }
 }
@@ -237,18 +232,13 @@ terraform {
     method "aes_gcm" "transit" {
       keys = key_provider.external.transit
     }
-    method "unencrypted" "migrate" {}
     state {
-      method = method.aes_gcm.transit
-      fallback {
-        method = method.unencrypted.migrate
-      }
+      method   = method.aes_gcm.transit
+      enforced = true
     }
     plan {
-      method = method.aes_gcm.transit
-      fallback {
-        method = method.unencrypted.migrate
-      }
+      method   = method.aes_gcm.transit
+      enforced = true
     }
   }
 }

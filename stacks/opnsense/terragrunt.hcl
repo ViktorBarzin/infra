@@ -43,18 +43,13 @@ terraform {
     method "aes_gcm" "transit" {
       keys = key_provider.external.transit
     }
-    method "unencrypted" "migrate" {}
     state {
-      method = method.aes_gcm.transit
-      fallback {
-        method = method.unencrypted.migrate
-      }
+      method   = method.aes_gcm.transit
+      enforced = true
     }
     plan {
-      method = method.aes_gcm.transit
-      fallback {
-        method = method.unencrypted.migrate
-      }
+      method   = method.aes_gcm.transit
+      enforced = true
     }
   }
 }

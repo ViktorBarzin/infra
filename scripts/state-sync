@@ -101,10 +101,10 @@ decrypt_state() {
     return 0
   fi
 
-  # Migration only (ADR-0046 step 4): a stack with no OpenTofu state yet still
-  # has its SOPS file. Decrypting it gives the plaintext that tofu's
-  # "unencrypted" fallback reads once; the next write encrypts it. Finish
-  # removes this path together with the SOPS files.
+  # Every Tier-0 stack has had a .tofu file since 2026-12-07. This SOPS path
+  # was the one-time migration (ADR-0046 step 4); with encryption enforced,
+  # tofu now refuses the plaintext it produces. Finish removes it together
+  # with the SOPS files.
   [ -f "$src" ] || return 0
 
   local age_key="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
