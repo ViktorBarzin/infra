@@ -46,18 +46,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.immich]
 }
 
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "freshrss-secrets"
-    namespace = kubernetes_namespace.immich.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
-locals {
-  homepage_credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["homepage_credentials"])
-}
-
 # FreshRSS data dir: config.php files, favicons, cache, tokens and logs. The
 # feeds and articles live in the shared MySQL, so nothing here is an embedded
 # DB and NFS is safe. Moved off the block PVC freshrss-data-proxmox on
@@ -218,8 +206,8 @@ module "ingress" {
     "gethomepage.dev/pod-selector"    = ""
     "gethomepage.dev/widget.type"     = "freshrss"
     "gethomepage.dev/widget.url"      = "http://freshrss.freshrss.svc.cluster.local"
-    "gethomepage.dev/widget.username" = local.homepage_credentials["freshrss"]["username"]
-    "gethomepage.dev/widget.password" = local.homepage_credentials["freshrss"]["password"]
+    "gethomepage.dev/widget.username" = "{{HOMEPAGE_VAR_FRESHRSS_USERNAME}}"
+    "gethomepage.dev/widget.password" = "{{HOMEPAGE_VAR_FRESHRSS_PASSWORD}}"
   }
 }
 

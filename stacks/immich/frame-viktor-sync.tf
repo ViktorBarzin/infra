@@ -20,13 +20,10 @@ locals {
   frame_viktor_excluded_album = "87e490a6-1d9a-4529-a45c-aa202116bb15" # "Frame: hidden (other people only)"
 }
 
-resource "kubernetes_secret" "frame_sync_viktor" {
-  metadata {
-    name      = "frame-sync-viktor"
-    namespace = kubernetes_namespace.immich.metadata[0].name
-  }
-  data = {
-    immich_api_key = data.vault_kv_secret_v2.secrets.data["frame_api_key"]
+removed {
+  from = kubernetes_secret.frame_sync_viktor
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -76,7 +73,7 @@ resource "kubernetes_cron_job_v1" "frame-sync-viktor" {
                 name = "IMMICH_API_KEY"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.frame_sync_viktor.metadata[0].name
+                    name = kubernetes_manifest.frame_key_external_secret["frame-sync-viktor"].manifest.metadata.name
                     key  = "immich_api_key"
                   }
                 }

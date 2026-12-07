@@ -230,36 +230,6 @@ resource "kubernetes_manifest" "servarr_external_secret" {
   depends_on = [kubernetes_namespace.ebooks]
 }
 
-# Data sources to read ExternalSecret-created secrets
-data "kubernetes_secret" "calibre_secrets" {
-  metadata {
-    name      = "calibre-secrets"
-    namespace = kubernetes_namespace.ebooks.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.calibre_external_secret]
-}
-
-data "kubernetes_secret" "audiobookshelf_secrets" {
-  metadata {
-    name      = "audiobookshelf-secrets"
-    namespace = kubernetes_namespace.ebooks.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.audiobookshelf_external_secret]
-}
-
-data "kubernetes_secret" "servarr_secrets" {
-  metadata {
-    name      = "servarr-secrets"
-    namespace = kubernetes_namespace.ebooks.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.servarr_external_secret]
-}
-
-locals {
-  calibre_homepage_credentials        = jsondecode(data.kubernetes_secret.calibre_secrets.data["homepage_credentials"])
-  audiobookshelf_homepage_credentials = jsondecode(data.kubernetes_secret.audiobookshelf_secrets.data["homepage_credentials"])
-}
-
 # NFS Volumes - Calibre (prefixed with ebooks- to avoid PV name clash with old stacks)
 module "nfs_calibre_library_host" {
   source             = "../../modules/kubernetes/nfs_volume"
@@ -610,8 +580,8 @@ module "calibre_ingress" {
     "gethomepage.dev/name"            = "Calibre"
     "gethomepage.dev/widget.type"     = "calibreweb"
     "gethomepage.dev/widget.url"      = "http://calibre.ebooks.svc.cluster.local"
-    "gethomepage.dev/widget.username" = local.calibre_homepage_credentials["calibre-web"]["username"]
-    "gethomepage.dev/widget.password" = local.calibre_homepage_credentials["calibre-web"]["password"]
+    "gethomepage.dev/widget.username" = "{{HOMEPAGE_VAR_CALIBRE_USERNAME}}"
+    "gethomepage.dev/widget.password" = "{{HOMEPAGE_VAR_CALIBRE_PASSWORD}}"
     "gethomepage.dev/pod-selector"    = ""
   }
 }
@@ -909,7 +879,7 @@ module "audiobookshelf_ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "audiobookshelf"
     "gethomepage.dev/widget.url"   = "http://audiobookshelf.ebooks.svc.cluster.local"
-    "gethomepage.dev/widget.key"   = local.audiobookshelf_homepage_credentials["audiobookshelf"]["token"]
+    "gethomepage.dev/widget.key"   = "{{HOMEPAGE_VAR_AUDIOBOOKSHELF_TOKEN}}"
   }
 }
 

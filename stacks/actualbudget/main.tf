@@ -34,18 +34,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.actualbudget]
 }
 
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "actualbudget-secrets"
-    namespace = kubernetes_namespace.actualbudget.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
-locals {
-  credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["credentials"])
-}
-
 
 # To create a new deployment:
 /**
@@ -97,19 +85,17 @@ locals {
 
 # https://budget-viktor.viktorbarzin.me/
 module "viktor" {
-  source                     = "./factory"
-  name                       = "viktor"
-  tag                        = local.actual_server_tag
-  http_api_tag               = local.actual_http_api_tag
-  tls_secret_name            = var.tls_secret_name
-  nfs_server                 = var.nfs_server
-  depends_on                 = [kubernetes_namespace.actualbudget]
-  tier                       = local.tiers.edge
-  enable_http_api            = true
-  enable_bank_sync           = true
-  storage_size               = "4Gi"
-  budget_encryption_password = lookup(local.credentials["viktor"], "password", null)
-  sync_id                    = lookup(local.credentials["viktor"], "sync_id", null)
+  source           = "./factory"
+  name             = "viktor"
+  tag              = local.actual_server_tag
+  http_api_tag     = local.actual_http_api_tag
+  tls_secret_name  = var.tls_secret_name
+  nfs_server       = var.nfs_server
+  depends_on       = [kubernetes_namespace.actualbudget]
+  tier             = local.tiers.edge
+  enable_http_api  = true
+  enable_bank_sync = true
+  storage_size     = "4Gi"
   homepage_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Budget Viktor"
@@ -122,18 +108,16 @@ module "viktor" {
 
 # https://budget-anca.viktorbarzin.me/
 module "anca" {
-  source                     = "./factory"
-  name                       = "anca"
-  tag                        = local.actual_server_tag
-  http_api_tag               = local.actual_http_api_tag
-  tls_secret_name            = var.tls_secret_name
-  nfs_server                 = var.nfs_server
-  depends_on                 = [kubernetes_namespace.actualbudget]
-  tier                       = local.tiers.edge
-  enable_http_api            = true
-  enable_bank_sync           = true
-  budget_encryption_password = lookup(local.credentials["anca"], "password", null)
-  sync_id                    = lookup(local.credentials["anca"], "sync_id", null)
+  source           = "./factory"
+  name             = "anca"
+  tag              = local.actual_server_tag
+  http_api_tag     = local.actual_http_api_tag
+  tls_secret_name  = var.tls_secret_name
+  nfs_server       = var.nfs_server
+  depends_on       = [kubernetes_namespace.actualbudget]
+  tier             = local.tiers.edge
+  enable_http_api  = true
+  enable_bank_sync = true
   homepage_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Budget Anca"
@@ -150,18 +134,16 @@ module "anca" {
 # The empty accounts list (vs. anca/viktor) was causing the daily bank-sync
 # CronJob to fail and trigger BankSyncStale.
 module "emo" {
-  source                     = "./factory"
-  name                       = "emo"
-  tag                        = local.actual_server_tag
-  http_api_tag               = local.actual_http_api_tag
-  tls_secret_name            = var.tls_secret_name
-  nfs_server                 = var.nfs_server
-  depends_on                 = [kubernetes_namespace.actualbudget]
-  tier                       = local.tiers.edge
-  enabled                    = false
-  enable_http_api            = false
-  enable_bank_sync           = false
-  budget_encryption_password = lookup(local.credentials["emo"], "password", null)
-  sync_id                    = lookup(local.credentials["emo"], "sync_id", null)
-  homepage_annotations       = {}
+  source               = "./factory"
+  name                 = "emo"
+  tag                  = local.actual_server_tag
+  http_api_tag         = local.actual_http_api_tag
+  tls_secret_name      = var.tls_secret_name
+  nfs_server           = var.nfs_server
+  depends_on           = [kubernetes_namespace.actualbudget]
+  tier                 = local.tiers.edge
+  enabled              = false
+  enable_http_api      = false
+  enable_bank_sync     = false
+  homepage_annotations = {}
 }
