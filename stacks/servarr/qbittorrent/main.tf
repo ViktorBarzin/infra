@@ -1,10 +1,6 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
 variable "nfs_server" { type = string }
-variable "homepage_credentials" {
-  type      = map(any)
-  sensitive = true
-}
 
 
 # qBittorrent config: qBittorrent.conf, categories, RSS state and BT_backup
@@ -533,8 +529,8 @@ module "ingress" {
     "gethomepage.dev/pod-selector"    = ""
     "gethomepage.dev/widget.type"     = "qbittorrent"
     "gethomepage.dev/widget.url"      = "http://qbittorrent.servarr.svc.cluster.local"
-    "gethomepage.dev/widget.username" = var.homepage_credentials["qbittorrent"]["username"]
-    "gethomepage.dev/widget.password" = var.homepage_credentials["qbittorrent"]["password"]
+    "gethomepage.dev/widget.username" = "{{HOMEPAGE_VAR_QBITTORRENT_USERNAME}}"
+    "gethomepage.dev/widget.password" = "{{HOMEPAGE_VAR_QBITTORRENT_PASSWORD}}"
   }
 }
 
