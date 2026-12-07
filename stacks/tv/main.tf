@@ -555,11 +555,11 @@ locals {
     { name = "URL_SIGNING_KEY", secret = "tv-secrets", key = "url_signing_key", optional = false },
     { name = "FEED_ID_KEY", secret = "tv-secrets", key = "feed_id_key", optional = false },
     { name = "PLAYBACK_REPORT_KEY", secret = "tv-secrets", key = "playback_report_key", optional = false },
-    { name = "OIDC_CLIENT_SECRET", secret = kubernetes_secret.tv_members.metadata[0].name, key = "oidc_client_secret", optional = false },
-    { name = "AUTHENTIK_API_TOKEN", secret = kubernetes_secret.tv_members.metadata[0].name, key = "authentik_api_token", optional = false },
+    { name = "OIDC_CLIENT_SECRET", secret = "tv-members", key = "oidc_client_secret", optional = false },
+    { name = "AUTHENTIK_API_TOKEN", secret = "tv-members", key = "authentik_api_token", optional = false },
     # Can add users to TV Users, and add and remove them on TV Trial, and
     # nothing else (members.tf, ADR-0042, tv ADR 2026-11-02-new-households-start-on-a-trial).
-    { name = "AUTHENTIK_APPROVER_TOKEN", secret = kubernetes_secret.tv_members.metadata[0].name, key = "authentik_approver_token", optional = true },
+    { name = "AUTHENTIK_APPROVER_TOKEN", secret = "tv-members", key = "authentik_approver_token", optional = true },
     { name = "DISCORD_TOKEN", secret = "tv-secrets", key = "discord_user_token", optional = false },
     # The startup session notice (a pod restarting mid-session) posts to the
     # same #alerts webhook tv-guard-secrets carries in this namespace
@@ -598,11 +598,11 @@ locals {
     { name = "REPORTS_SMTP_PASSWORD", secret = "tv-secrets", key = "reports_smtp_password", optional = true },
     # The Cloudflare cache profile (cloudflare-analytics.tf). Read on the
     # Edge holding the scheduler lease; without it the job does nothing.
-    { name = "CF_ANALYTICS_TOKEN", secret = kubernetes_secret_v1.tv_cloudflare_analytics.metadata[0].name, key = "token", optional = true },
+    { name = "CF_ANALYTICS_TOKEN", secret = "tv-cloudflare-analytics", key = "token", optional = true },
     # The Write key and GlitchTip DSN (telemetry.tf). optional=true so an
     # image without telemetry, or the Secret not yet written, changes nothing.
-    { name = "TELEMETRY_WRITE_KEY", secret = kubernetes_secret.tv_telemetry.metadata[0].name, key = "write_key", optional = true },
-    { name = "SENTRY_DSN", secret = kubernetes_secret.tv_telemetry.metadata[0].name, key = "sentry_dsn", optional = true },
+    { name = "TELEMETRY_WRITE_KEY", secret = "tv-telemetry", key = "write_key", optional = true },
+    { name = "SENTRY_DSN", secret = "tv-telemetry", key = "sentry_dsn", optional = true },
   ]
 
   tv_namespace = kubernetes_namespace.tv.metadata[0].name
@@ -873,7 +873,7 @@ resource "kubernetes_deployment_v1" "tv_edge" {
             name = "SENTRY_BROWSER_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.tv_browser_telemetry.metadata[0].name
+                name     = "tv-browser-telemetry"
                 key      = "dsn"
                 optional = true
               }

@@ -19,14 +19,35 @@
 # Pushes technitium_blocking_sync_status / _last_run to the Pushgateway; alerts
 # TechnitiumBlockingSyncFailed / Stale (monitoring stack).
 
-resource "kubernetes_secret_v1" "technitium_api" {
-  metadata {
-    name      = "technitium-api"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
+# The Technitium admin login, from Vault (secret/platform technitium_username
+# and technitium_password). Every CronJob here and the replicas'
+# DNS_SERVER_ADMIN_PASSWORD read it.
+resource "kubernetes_manifest" "technitium_api" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    TECH_USER = var.technitium_username
-    TECH_PASS = var.technitium_password
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "technitium-api"
+      namespace = kubernetes_namespace.technitium.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "technitium-api"
+        creationPolicy = "Owner"
+      }
+      data = [
+        { secretKey = "TECH_USER", remoteRef = { key = "platform", property = "technitium_username" } },
+        { secretKey = "TECH_PASS", remoteRef = { key = "platform", property = "technitium_password" } },
+      ]
+    }
   }
 }
 
@@ -59,7 +80,7 @@ resource "kubernetes_cron_job_v1" "technitium_blocking_sync" {
                   name = env.value
                   value_from {
                     secret_key_ref {
-                      name = kubernetes_secret_v1.technitium_api.metadata[0].name
+                      name = kubernetes_manifest.technitium_api.manifest.spec.target.name
                       key  = env.value
                     }
                   }

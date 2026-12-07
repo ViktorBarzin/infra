@@ -1,40 +1,9 @@
 variable "tls_secret_name" {}
-variable "alertmanager_account_password" {}
 variable "idrac_host" {
   default = "192.168.1.4"
 }
 variable "idrac_username" {
   default = "root"
-}
-variable "idrac_password" {
-  default   = "calvin"
-  sensitive = true
-}
-variable "alertmanager_slack_api_url" {}
-variable "tiny_tuya_service_secret" {
-  type      = string
-  sensitive = true
-}
-variable "haos_api_token" {
-  type      = string
-  sensitive = true
-}
-variable "dawarich_metrics_username" {
-  type        = string
-  sensitive   = true
-  description = "Basic-auth user for Dawarich's Sidekiq /metrics exporter (Vault secret/dawarich)."
-}
-variable "dawarich_metrics_password" {
-  type      = string
-  sensitive = true
-}
-variable "pve_password" {
-  type      = string
-  sensitive = true
-}
-variable "grafana_admin_password" {
-  type      = string
-  sensitive = true
 }
 variable "kube_config_path" {
   type      = string
@@ -45,19 +14,6 @@ variable "mysql_host" { type = string }
 variable "postgresql_host" {
   type        = string
   description = "CNPG primary. The Goldmane edge-trail Grafana datasource (goldmane_edges_datasource.tf) reads the goldmane_edges database here."
-}
-variable "registry_user" {
-  type      = string
-  sensitive = true
-}
-variable "registry_password" {
-  type      = string
-  sensitive = true
-}
-variable "forgejo_pull_token" {
-  type        = string
-  sensitive   = true
-  description = "PAT for the cluster-puller user, used by the Forgejo registry integrity probe."
 }
 
 resource "kubernetes_namespace" "monitoring" {
@@ -147,18 +103,8 @@ resource "kubernetes_cron_job_v1" "monitor_prom" {
 # walk catalog + manifests). Reaches Forgejo via the in-cluster service so we
 # don't hairpin out through Traefik for every probe run.
 # -----------------------------------------------------------------------------
-resource "kubernetes_secret" "forgejo_probe_credentials" {
-  metadata {
-    name      = "forgejo-probe-credentials"
-    namespace = kubernetes_namespace.monitoring.metadata[0].name
-  }
-  type = "Opaque"
-  data = {
-    REG_USER = "cluster-puller"
-    REG_PASS = var.forgejo_pull_token
-  }
-}
-
+# REG_USER/REG_PASS come from Secret forgejo-probe-credentials, which an
+# ExternalSecret fills (secrets.tf).
 resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
   metadata {
     name      = "forgejo-integrity-probe"
@@ -186,7 +132,7 @@ resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
                 name = "REG_USER"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.forgejo_probe_credentials.metadata[0].name
+                    name = kubernetes_manifest.external_secret["forgejo_probe_credentials"].manifest.spec.target.name
                     key  = "REG_USER"
                   }
                 }
@@ -195,7 +141,7 @@ resource "kubernetes_cron_job_v1" "forgejo_integrity_probe" {
                 name = "REG_PASS"
                 value_from {
                   secret_key_ref {
-                    name = kubernetes_secret.forgejo_probe_credentials.metadata[0].name
+                    name = kubernetes_manifest.external_secret["forgejo_probe_credentials"].manifest.spec.target.name
                     key  = "REG_PASS"
                   }
                 }

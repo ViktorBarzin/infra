@@ -1,21 +1,6 @@
 
-resource "kubernetes_secret" "pve_exporter_config" {
-  metadata {
-    name      = "pve-exporter-config"
-    namespace = kubernetes_namespace.monitoring.metadata[0].name
-  }
-
-  data = {
-    "pve.yml" = <<-EOF
-      default:
-          user: "root@pam"
-          password: ${var.pve_password}
-          verify_ssl: false
-          timeout: 30
-    EOF
-  }
-}
-
+# pve.yml comes from Secret pve-exporter-config, which an ExternalSecret
+# renders from Vault (secrets.tf).
 resource "kubernetes_deployment" "pve_exporter" {
   metadata {
     name      = "proxmox-exporter"
@@ -78,7 +63,7 @@ resource "kubernetes_deployment" "pve_exporter" {
         volume {
           name = "config-volume"
           secret {
-            secret_name = kubernetes_secret.pve_exporter_config.metadata[0].name
+            secret_name = kubernetes_manifest.external_secret["pve_exporter_config"].manifest.spec.target.name
             items {
               key  = "pve.yml"
               path = "pve.yml" # This results in /etc/prometheus/pve.yml

@@ -6,28 +6,40 @@
 # mint a fresh headscale preauth key (single-use) into Vault
 # secret/viktor.backup_mx_headscale_preauth, then taint the instance and apply.
 
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
-}
-
-# Shared Alertmanager Slack webhook (same key the monitoring stack reads) —
-# gatus's edge sentinels page the same #alerts channel as everything else
-# instead of growing a second notification path (ADR-0020).
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
-}
-
-# The WireGuard preshared key for the drain tunnel lives next to the hub's
-# other keys in secret/opnsense, where playbooks/opnsense.yml reads it too.
-data "vault_kv_secret_v2" "opnsense" {
-  mount = "secret"
-  name  = "opnsense"
+# The fields this stack needs, one by one, so the state holds only them and
+# not the other keys of secret/viktor, secret/platform and secret/opnsense
+# (ADR-0046). The cloud-init values are Residual secrets: they go into the
+# instance's user_data, which OCI returns on every read, so the state holds
+# them in any case. They are needed only when mx2 is created (metadata is in
+# ignore_changes), but a normal argument cannot take an ephemeral value.
+# sensitive() keeps them out of plan output.
+module "vault_field" {
+  source = "../../modules/vault/kv_field"
+  for_each = {
+    tenancy_ocid         = { path = "viktor", field = "oci_tenancy_ocid" }
+    ssh_public_key       = { path = "viktor", field = "backup_mx_ssh_public_key" }
+    headscale_preauth    = { path = "viktor", field = "backup_mx_headscale_preauth" }
+    wg_private_key       = { path = "viktor", field = "backup_mx_wg_private_key" }
+    oci_xray_uuid        = { path = "viktor", field = "oci_xray_uuid" }
+    oci_xray_ss_password = { path = "viktor", field = "oci_xray_ss_password" }
+    oci_reality_privkey  = { path = "viktor", field = "oci_reality_privkey" }
+    oci_reality_shortid  = { path = "viktor", field = "oci_reality_shortid" }
+    dnstt_privkey        = { path = "viktor", field = "dnstt_server_privkey" }
+    # The WireGuard preshared key for the drain tunnel lives next to the hub's
+    # other keys in secret/opnsense, where playbooks/opnsense.yml reads it too.
+    wg_preshared_key = { path = "opnsense", field = "wg_psk_backup_mx" }
+    # Shared Alertmanager Slack webhook (same key the monitoring stack reads):
+    # gatus's edge sentinels page the same #alerts channel as everything else
+    # instead of growing a second notification path (ADR-0020).
+    alertmanager_slack_api_url = { path = "platform", field = "alertmanager_slack_api_url" }
+  }
+  path  = each.value.path
+  field = each.value.field
 }
 
 locals {
-  tenancy_ocid = data.vault_kv_secret_v2.viktor.data["oci_tenancy_ocid"]
+  vault        = { for k, m in module.vault_field : k => sensitive(m.value) }
+  tenancy_ocid = local.vault.tenancy_ocid
   mx_hostname  = "mx2.viktorbarzin.me"
   # 10.99/24 collides with nothing at home (10.0.x VLANs, 10.10/16 pods,
   # 10.96/12 services, 100.64/10 tailnet).
@@ -231,26 +243,23 @@ resource "oci_core_instance" "mx2" {
   }
 
   metadata = {
-    ssh_authorized_keys = data.vault_kv_secret_v2.viktor.data["backup_mx_ssh_public_key"]
+    ssh_authorized_keys = local.vault.ssh_public_key
     user_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
-      ssh_public_key    = data.vault_kv_secret_v2.viktor.data["backup_mx_ssh_public_key"]
-      headscale_preauth = data.vault_kv_secret_v2.viktor.data["backup_mx_headscale_preauth"]
-      homelab_wan_ip    = var.public_ip
-      wg_private_key    = data.vault_kv_secret_v2.viktor.data["backup_mx_wg_private_key"]
-      wg_preshared_key  = data.vault_kv_secret_v2.opnsense.data["wg_psk_backup_mx"]
-      # try(): if the key is ever absent, gatus renders display-only (the
-      # template guards every alerting block on non-empty) instead of
-      # breaking the plan or the VM.
-      alertmanager_slack_api_url = try(data.vault_kv_secret_v2.platform.data["alertmanager_slack_api_url"], "")
+      ssh_public_key             = local.vault.ssh_public_key
+      headscale_preauth          = local.vault.headscale_preauth
+      homelab_wan_ip             = var.public_ip
+      wg_private_key             = local.vault.wg_private_key
+      wg_preshared_key           = local.vault.wg_preshared_key
+      alertmanager_slack_api_url = local.vault.alertmanager_slack_api_url
       # VPN OCI PoP-2 (vpn.viktorbarzin.me config portal, 2026-07-13): secrets
       # for the xray REALITY/Shadowsocks + dnstt provisioning in the setup
       # script below. Same UUID/SS password as the portal identity so one client
       # config works across the home and OCI PoPs.
-      oci_xray_uuid        = data.vault_kv_secret_v2.viktor.data["oci_xray_uuid"]
-      oci_xray_ss_password = data.vault_kv_secret_v2.viktor.data["oci_xray_ss_password"]
-      oci_reality_privkey  = data.vault_kv_secret_v2.viktor.data["oci_reality_privkey"]
-      oci_reality_shortid  = data.vault_kv_secret_v2.viktor.data["oci_reality_shortid"]
-      dnstt_privkey        = data.vault_kv_secret_v2.viktor.data["dnstt_server_privkey"]
+      oci_xray_uuid        = local.vault.oci_xray_uuid
+      oci_xray_ss_password = local.vault.oci_xray_ss_password
+      oci_reality_privkey  = local.vault.oci_reality_privkey
+      oci_reality_shortid  = local.vault.oci_reality_shortid
+      dnstt_privkey        = local.vault.dnstt_privkey
     }))
   }
 

@@ -3,17 +3,6 @@ variable "tier" { type = string }
 variable "nfs_server" { type = string }
 variable "cloudflare_proxied_names" { type = list(string) }
 
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
-}
-
-# CNPG superuser password, used only by the pg-cluster probe role bootstrap Job.
-data "vault_kv_secret_v2" "platform" {
-  mount = "secret"
-  name  = "platform"
-}
-
 locals {
   # Services that don't respond to standard HTTP health checks
   non_http_services = toset(["xray-vless", "xray-ws", "xray-grpc"])
@@ -636,8 +625,13 @@ PYEOF
               EOT
               ]
               env {
-                name  = "UPTIME_KUMA_PASSWORD"
-                value = data.vault_kv_secret_v2.viktor.data["uptime_kuma_admin_password"]
+                name = "UPTIME_KUMA_PASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = kubernetes_manifest.admin_password.manifest.spec.target.name
+                    key  = "UPTIME_KUMA_PASSWORD"
+                  }
+                }
               }
               volume_mount {
                 name       = "config"
@@ -879,19 +873,12 @@ locals {
 # A login with no privileges beyond CONNECT on the `postgres` database and a
 # connection limit of 3: enough for Kuma's `SELECT 1`, nothing else. The role
 # lives here rather than in the dbaas stack so the password never has to cross
-# stacks: this stack generates it, creates the role, and hands it to the sync.
-# The Job name carries a hash of the password and the SQL, so a change to either is a
-# new Job (Jobs are immutable and an unchanged one never re-runs); to rotate,
-# taint random_password.pg_probe.
-resource "random_password" "pg_probe" {
-  length  = 32
-  special = false
-}
-
+# stacks: this stack generates it (module.pg_probe in secrets.tf), creates the
+# role, and hands it to the sync. The Job name carries a hash of the password
+# version and the SQL, so a change to either is a new Job (Jobs are immutable
+# and an unchanged one never re-runs); to rotate, bump local.pg_probe_version
+# in secrets.tf.
 locals {
-  internal_monitor_generated_credentials = {
-    pg_probe = random_password.pg_probe.result
-  }
   pg_probe_role_sql = <<-SQL
     \set probe uptime_kuma_probe
     SELECT format('%s ROLE %I WITH LOGIN PASSWORD %L CONNECTION LIMIT 3 NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION',
@@ -904,21 +891,9 @@ locals {
   SQL
 }
 
-resource "kubernetes_secret" "pg_probe_role" {
-  metadata {
-    name      = "pg-probe-role"
-    namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
-  }
-  data = {
-    PROBE_PASSWORD = random_password.pg_probe.result
-    ROOT_PASSWORD  = data.vault_kv_secret_v2.platform.data["dbaas_postgresql_root_password"]
-    "role.sql"     = local.pg_probe_role_sql
-  }
-}
-
 resource "kubernetes_job" "pg_probe_role" {
   metadata {
-    name      = "pg-probe-role-${substr(sha256("${random_password.pg_probe.result}${local.pg_probe_role_sql}"), 0, 8)}"
+    name      = "pg-probe-role-${substr(sha256("v${local.pg_probe_version}${local.pg_probe_role_sql}"), 0, 8)}"
     namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
   }
   spec {
@@ -951,7 +926,7 @@ resource "kubernetes_job" "pg_probe_role" {
             name = "PGPASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.pg_probe_role.metadata[0].name
+                name = kubernetes_manifest.external_secret["pg_probe_role"].manifest.spec.target.name
                 key  = "ROOT_PASSWORD"
               }
             }
@@ -960,7 +935,7 @@ resource "kubernetes_job" "pg_probe_role" {
             name = "PROBE_PASSWORD"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.pg_probe_role.metadata[0].name
+                name = kubernetes_manifest.external_secret["pg_probe_role"].manifest.spec.target.name
                 key  = "PROBE_PASSWORD"
               }
             }
@@ -983,7 +958,7 @@ resource "kubernetes_job" "pg_probe_role" {
         volume {
           name = "sql"
           secret {
-            secret_name = kubernetes_secret.pg_probe_role.metadata[0].name
+            secret_name = kubernetes_manifest.external_secret["pg_probe_role"].manifest.spec.target.name
             items {
               key  = "role.sql"
               path = "role.sql"
@@ -1039,28 +1014,6 @@ resource "kubernetes_cluster_role_binding_v1" "internal_monitor_sync" {
     name      = kubernetes_service_account_v1.internal_monitor_sync.metadata[0].name
     namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
   }
-}
-
-resource "kubernetes_secret" "internal_monitor_sync" {
-  metadata {
-    name      = "internal-monitor-sync"
-    namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
-  }
-  data = merge(
-    { UPTIME_KUMA_PASSWORD = data.vault_kv_secret_v2.viktor.data["uptime_kuma_admin_password"] },
-    {
-      for m in local.internal_monitors :
-      "DB_PASSWORD_${upper(replace(m.name, "/[^A-Za-z0-9]/", "_"))}" =>
-      data.vault_kv_secret_v2.viktor.data[m.database_password_vault_key]
-      if m.database_password_vault_key != null
-    },
-    {
-      for m in local.internal_monitors :
-      "DB_PASSWORD_${upper(replace(m.name, "/[^A-Za-z0-9]/", "_"))}" =>
-      local.internal_monitor_generated_credentials[m.generated_credential]
-      if try(m.generated_credential, null) != null
-    },
-  )
 }
 
 # The "Redis" monitor's password: the shared Redis ACL user uptime-kuma, its
@@ -1355,7 +1308,7 @@ PYEOF
               ]
               env_from {
                 secret_ref {
-                  name = kubernetes_secret.internal_monitor_sync.metadata[0].name
+                  name = kubernetes_manifest.external_secret["internal_monitor_sync"].manifest.spec.target.name
                 }
               }
               env {

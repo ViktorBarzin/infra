@@ -15,7 +15,7 @@ Authentik User model_updated --> Notification Rule --webhook--> apprise-api /add
 - `stacks/notify/files`: `adapter.py` (webhook and delivery), `subs.py` (choices, the Authentik and rules-API clients), `slack.py` (Slack posts), `page.py` (the settings page), `preview.py` (test notifications). Tests: `test_*.py`; run `python3 -m unittest` in that folder.
 - `stacks/notify/ingress.tf`: the page's ingress. Forward auth admits Home Server Admins and Home Users. The ingress adds `X-Notify-Ingress-Proof`; the page refuses requests without it.
 - `stacks/notify/main.tf`: the Slack bot token (ExternalSecret `notify-slack`, from `secret/viktor` `slack_bot_token`), the state volume `notify-adapter-state` (proxmox-lvm-encrypted), and `SLACK_LIVE`.
-- `stacks/authentik/notify.tf`: the service account `notify-settings` (global `view_user` and `change_user`; token in the Secret `notify-authentik-token`) and the push of Phone and Email Channels to Apprise. Renderer: `files/notify_render.py`.
+- `stacks/authentik/notify.tf`: the service account `notify-settings` (global `view_user` and `change_user`; token in Vault `secret/generated/authentik/tokens/notify-settings`, copied by the ExternalSecret `notify-authentik-token`) and the push of Phone and Email Channels to Apprise. Renderer: `files/notify_render.py`.
 - Alertmanager (`stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`): receivers `notify-pipe`, `notify-pipe-noresolve` (event lane) and `slack-fallback`. The child routes only set timings: security 10s/1m/1h, event no resolved, Trivy 30m/24h, `UPSOnBatteryEmail` every 10m, critical re-ping every 6h, info 5m/30m.
 
 ## What a person chooses

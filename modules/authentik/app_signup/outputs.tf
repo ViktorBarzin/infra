@@ -12,10 +12,18 @@ output "approver_username" {
   value       = one(authentik_user.approver[*].username)
 }
 
-output "approver_token" {
-  description = "Request mode: API token of the approver. Put it in a Secret in the app's namespace, as stacks/f1-stream/members.tf does. Null in open mode."
-  value       = one(module.approver_token[*].key)
-  sensitive   = true
+output "approver_token_vault_path" {
+  description = "Request mode: where Vault holds the approver's API token (path under the secret/ mount, field approver_token_vault_field). Copy it into the app's namespace with an ExternalSecret, as stacks/tv/members.tf does. Null in open mode."
+  value       = one(module.approver_token[*].vault_path)
+}
+
+output "approver_token_vault_field" {
+  value = one(module.approver_token[*].vault_field)
+}
+
+output "approver_token_version" {
+  description = "Request mode: changes when a new approver token is written to Vault; for the ExternalSecret's force-sync annotation. Null in open mode."
+  value       = one(module.approver_token[*].key_version)
 }
 
 output "existing_account_policy_id" {

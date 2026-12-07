@@ -40,6 +40,7 @@ locals {
     shlink_api_key     = { key = "url", property = "api_key" }
     opnsense_key       = { key = "opnsense", property = "homepage_api_key" }
     opnsense_secret    = { key = "opnsense", property = "homepage_api_secret" }
+    grafana_admin      = { key = "platform", property = "grafana_admin_password" }
   }
   # HOMEPAGE_VAR_<name> => [source, JSON keys inside the source]. The widget
   # stack that uses each one is in the comment.
@@ -67,6 +68,7 @@ locals {
     SHLINK_KEY           = ["shlink_api_key"]                                   # url
     OPNSENSE_KEY         = ["opnsense_key"]                                     # reverse-proxy
     OPNSENSE_SECRET      = ["opnsense_secret"]                                  # reverse-proxy
+    GRAFANA_PASSWORD     = ["grafana_admin"]                                    # monitoring
   }
 }
 

@@ -4,11 +4,6 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
-data "vault_kv_secret_v2" "viktor" {
-  mount = "secret"
-  name  = "viktor"
-}
-
 locals {
   index_html = file("${path.module}/index.html")
 }
@@ -74,7 +69,9 @@ resource "kubernetes_cluster_role_binding_v1" "ingress_reader" {
 # Disabled because per-invocation `apk add git` + `pip install uptime-kuma-api`
 # was hammering the Proxmox sdc thin pool (~3.2 MB/s of the ~8 MB/s sustained
 # host-side, ~804 GB written over 18 h). Re-enable with a custom image that
-# bakes git + uptime-kuma-api so cold-install is gone.
+# bakes git + uptime-kuma-api so cold-install is gone. Its two env values read
+# Vault secret/viktor whole, which ADR-0046 removed; give them an
+# ExternalSecret and secret_key_ref when you re-enable it.
 # =============================================================================
 # resource "kubernetes_cron_job_v1" "status_page_pusher" {
 #   metadata {

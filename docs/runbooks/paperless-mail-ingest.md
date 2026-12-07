@@ -166,10 +166,10 @@ The map lives in **two places by design** — keep them in sync:
   `GET /api/mail_accounts/` with the admin token
   (k8s secret `paperless-ngx-secrets`, field `api_token`).
 - **Account/mailbox provisioning:** adding/rotating anything in
-  `mailserver_accounts` requires the ConfigMap replace workaround —
-  `scripts/tg apply mailserver -- -replace=module.mailserver.kubernetes_config_map.mailserver_config`
-  — because `postfix-accounts.cf` is under `ignore_changes`
-  (non-deterministic bcrypt; see the module comment).
+  `mailserver_accounts` needs `local.mailserver_accounts_version` raised by
+  one in `stacks/mailserver/modules/mailserver/main.tf`, then an apply: ESO
+  renders `postfix-accounts.cf` only when its ExternalSecret changes
+  (bcrypt uses a new salt on every render), and Reloader restarts the pod.
 
 ## Design notes / caveats
 
@@ -219,5 +219,5 @@ Manual forward:
    (paperless admin UI or API).
 2. Revert the infra commit (aliases.txt entry, sieve file, CM key + mount).
 3. Remove `docs@viktorbarzin.me` from Vault `mailserver_accounts`, then apply
-   with the `-replace` workaround above. Mail to docs@ then falls back to the
+   with the version bump above. Mail to docs@ then falls back to the
    catch-all (spam@) like any unknown address.

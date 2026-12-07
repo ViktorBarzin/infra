@@ -298,7 +298,7 @@ resource "kubernetes_deployment" "wrongmove_worker" {
     ]
   }
 
-  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry, kubernetes_manifest.wrongmove_bucket]
+  depends_on = [module.wrongmove, kubernetes_manifest.wrongmove_telemetry, kubernetes_manifest.wrongmove_bucket]
 }
 
 # The worker's Bucket: bucket `wrongmove` on Garage, which stacks/garage
@@ -481,7 +481,7 @@ resource "kubernetes_cron_job_v1" "wrongmove_scrape" {
     ]
   }
 
-  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry]
+  depends_on = [module.wrongmove, kubernetes_manifest.wrongmove_telemetry]
 }
 
 # OpenRent, from its own image: its AWS WAF challenge needs a browser, and
@@ -594,7 +594,7 @@ resource "kubernetes_cron_job_v1" "wrongmove_scrape_openrent" {
     ]
   }
 
-  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry]
+  depends_on = [module.wrongmove, kubernetes_manifest.wrongmove_telemetry]
 }
 
 # --- Cutover copy -----------------------------------------------------------
@@ -812,5 +812,5 @@ resource "kubernetes_cron_job_v1" "wrongmove_legacy" {
     ]
   }
 
-  depends_on = [module.wrongmove, kubernetes_secret.wrongmove_web_telemetry, kubernetes_manifest.wrongmove_legacy_mysql]
+  depends_on = [module.wrongmove, kubernetes_manifest.wrongmove_telemetry, kubernetes_manifest.wrongmove_legacy_mysql]
 }

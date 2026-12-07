@@ -1,6 +1,4 @@
 # Contents for cloudflare account
-variable "cloudflare_api_key" {}
-variable "cloudflare_email" {}
 variable "cloudflare_proxied_names" { type = list(string) }
 variable "cloudflare_non_proxied_names" { type = list(string) }
 variable "cloudflare_zone_id" {
@@ -32,10 +30,8 @@ terraform {
     }
   }
 }
-provider "cloudflare" {
-  api_key = var.cloudflare_api_key # I gave up on getting the permissions on the token...
-  email   = var.cloudflare_email
-}
+# The cloudflare provider comes from the root terragrunt.hcl (ephemeral read
+# of secret/platform), so no key reaches this stack's state.
 
 
 locals {

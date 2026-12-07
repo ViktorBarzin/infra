@@ -20,11 +20,6 @@
 # The full TSIG key list is built here: settings/set replaces the whole list,
 # so a read-modify-write that misparsed the live list could drop kea-ddns.
 
-variable "kea_ddns_tsig_secret" {
-  type      = string
-  sensitive = true
-}
-
 # 32 random bytes, base64: the shared secret external-dns signs with.
 resource "random_id" "external_dns_tsig" {
   byte_length = 32
@@ -52,17 +47,35 @@ locals {
   ])
 }
 
-resource "kubernetes_secret_v1" "dynamic_updates" {
-  metadata {
-    name      = "technitium-dynamic-updates"
-    namespace = kubernetes_namespace.technitium.metadata[0].name
+# The admin login and the Kea key, from Vault. The two external-dns keys are
+# read from their own Secrets (external_dns.tf).
+resource "kubernetes_manifest" "dynamic_updates" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    TECH_USER       = var.technitium_username
-    TECH_PASS       = var.technitium_password
-    KEA_TSIG        = var.kea_ddns_tsig_secret
-    EDNS_TSIG       = random_id.external_dns_tsig.b64_std
-    EDNS_CLOUD_TSIG = random_id.external_dns_cloud_tsig.b64_std
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "technitium-dynamic-updates"
+      namespace = kubernetes_namespace.technitium.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "technitium-dynamic-updates"
+        creationPolicy = "Owner"
+      }
+      data = [
+        { secretKey = "TECH_USER", remoteRef = { key = "platform", property = "technitium_username" } },
+        { secretKey = "TECH_PASS", remoteRef = { key = "platform", property = "technitium_password" } },
+        { secretKey = "KEA_TSIG", remoteRef = { key = "viktor", property = "kea_ddns_tsig_secret" } },
+      ]
+    }
   }
 }
 
@@ -97,13 +110,19 @@ resource "kubernetes_cron_job_v1" "technitium_dynamic_updates" {
                 }
               }
               dynamic "env" {
-                for_each = toset(["TECH_USER", "TECH_PASS", "KEA_TSIG", "EDNS_TSIG", "EDNS_CLOUD_TSIG"])
+                for_each = {
+                  TECH_USER       = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "TECH_USER"]
+                  TECH_PASS       = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "TECH_PASS"]
+                  KEA_TSIG        = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "KEA_TSIG"]
+                  EDNS_TSIG       = [kubernetes_secret_v1.external_dns_tsig.metadata[0].name, "secret"]
+                  EDNS_CLOUD_TSIG = [kubernetes_secret_v1.external_dns_cloud_tsig.metadata[0].name, "secret"]
+                }
                 content {
-                  name = env.value
+                  name = env.key
                   value_from {
                     secret_key_ref {
-                      name = kubernetes_secret_v1.dynamic_updates.metadata[0].name
-                      key  = env.value
+                      name = env.value[0]
+                      key  = env.value[1]
                     }
                   }
                 }

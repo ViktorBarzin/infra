@@ -1,12 +1,10 @@
 # Module to run some infra-specific things like updating the public ip
-variable "git_user" {}
-variable "git_token" {}
-variable "technitium_username" {}
-variable "technitium_password" {}
 variable "nfs_server" { type = string }
 
 
-# DISABLED WHILST USING CLOUDFLARE NS
+# DISABLED WHILST USING CLOUDFLARE NS. Its four credentials were module
+# variables read from Vault secret/platform; ADR-0046 removed them. To revive
+# it, read them through an ExternalSecret and secret_key_ref, not a variable.
 # resource "kubernetes_cron_job_v1" "update-public-ip" {
 #   metadata {
 #     name      = "update-public-ip"

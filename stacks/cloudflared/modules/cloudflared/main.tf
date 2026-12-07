@@ -1,7 +1,6 @@
 # Contents for cloudflare tunnel
 
 variable "tls_secret_name" {}
-variable "cloudflare_tunnel_token" {}
 resource "kubernetes_namespace" "cloudflared" {
   metadata {
     name = "cloudflared"
@@ -15,6 +14,32 @@ resource "kubernetes_namespace" "cloudflared" {
   }
 }
 variable "tier" { type = string }
+
+# The tunnel token comes from Vault secret/platform through ESO (ADR-0046).
+resource "kubernetes_manifest" "tunnel_token" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "cloudflared-tunnel"
+      namespace = kubernetes_namespace.cloudflared.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef  = { name = "vault-kv", kind = "ClusterSecretStore" }
+      target = {
+        name           = "cloudflared-tunnel"
+        creationPolicy = "Owner"
+        # Reloader rolls the tunnel when the token changes.
+        template = { type = "Opaque", metadata = { annotations = { "reloader.stakater.com/match" = "true" } } }
+      }
+      data = [{ secretKey = "TUNNEL_TOKEN", remoteRef = { key = "platform", property = "cloudflare_tunnel_token" } }]
+    }
+  }
+}
 
 resource "kubernetes_deployment" "cloudflared" {
   metadata {
@@ -65,8 +90,13 @@ resource "kubernetes_deployment" "cloudflared" {
           # Image updates are handled by pod rollouts, not in-place binaries.
           command = ["cloudflared", "tunnel", "--no-autoupdate", "run"]
           env {
-            name  = "TUNNEL_TOKEN"
-            value = var.cloudflare_tunnel_token
+            name = "TUNNEL_TOKEN"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.tunnel_token.manifest.metadata.name
+                key  = "TUNNEL_TOKEN"
+              }
+            }
           }
 
           port {

@@ -1,54 +1,7 @@
 
-resource "kubernetes_config_map" "redfish-config" {
-  metadata {
-    name      = "redfish-exporter-config"
-    namespace = kubernetes_namespace.monitoring.metadata[0].name
-
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
-  }
-  data = {
-    "config.yml" = <<-EOF
-      address: 0.0.0.0
-      port: 9610
-      hosts:
-        ${var.idrac_host}:
-          username: ${var.idrac_username}
-          password: ${var.idrac_password}
-        default:
-          username: root
-          password: calvin
-      metrics:
-        # SNMP (snmp-idrac job, dell_idrac module) is the FAST primary source
-        # for dynamic + health metrics since 2026-06-05. This Redfish exporter
-        # is the slow remnant (10m Prometheus scrape) serving only what SNMP
-        # cannot: indicator LED, NIC link-speed Mbps, SSD life %, machine/BIOS
-        # info, per-DIMM / per-NIC inventory, PSU input-watts/capacity.
-        # NOTE: HA Sofia's sensor.r730_fan_speed reads idrac_sensors_fan_speed
-        # from THIS exporter directly, so `sensors` MUST stay enabled.
-        # events (SEL empty on this box), processors (cpu count via SNMP),
-        # manager, extra -> left disabled (default false) to trim the walk.
-        # v3.0.0 (2026-11-10) nests each group as <group>: {enabled: ...};
-        # the flat 2.x form makes 3.x exit at start (rails revert 2026-11-07).
-        all:
-          enabled: false
-        system:
-          enabled: true
-        sensors:
-          enabled: true
-        power:
-          enabled: true
-        storage:
-          enabled: true
-        network:
-          enabled: true
-        memory:
-          enabled: true
-    EOF
-  }
-}
-
+# config.yml comes from Secret redfish-exporter-config, which an
+# ExternalSecret renders from local.redfish_config_template (secrets.tf). It
+# was a ConfigMap, which put the iDRAC password in the state.
 resource "kubernetes_deployment" "idrac-redfish" {
   metadata {
     name      = "idrac-redfish-exporter"
@@ -104,8 +57,8 @@ resource "kubernetes_deployment" "idrac-redfish" {
         }
         volume {
           name = "redfish-exporter-config"
-          config_map {
-            name = "redfish-exporter-config"
+          secret {
+            secret_name = kubernetes_manifest.external_secret["redfish_exporter_config"].manifest.spec.target.name
           }
         }
         dns_config {
@@ -173,4 +126,46 @@ module "idrac-redfish-exporter-ingress" {
     "gethomepage.dev/description" = "iDRAC Redfish metrics exporter"
     "gethomepage.dev/icon"        = "dell.png"
   }
+}
+
+# The exporter config with the iDRAC password as an ESO template field. The
+# redfish-exporter-config ExternalSecret (secrets.tf) renders it.
+locals {
+  redfish_config_template = <<-EOF
+    address: 0.0.0.0
+    port: 9610
+    hosts:
+      ${var.idrac_host}:
+        username: ${var.idrac_username}
+        password: {{ .idrac_password }}
+      default:
+        username: root
+        password: calvin
+    metrics:
+      # SNMP (snmp-idrac job, dell_idrac module) is the FAST primary source
+      # for dynamic + health metrics since 2026-06-05. This Redfish exporter
+      # is the slow remnant (10m Prometheus scrape) serving only what SNMP
+      # cannot: indicator LED, NIC link-speed Mbps, SSD life %, machine/BIOS
+      # info, per-DIMM / per-NIC inventory, PSU input-watts/capacity.
+      # NOTE: HA Sofia's sensor.r730_fan_speed reads idrac_sensors_fan_speed
+      # from THIS exporter directly, so `sensors` MUST stay enabled.
+      # events (SEL empty on this box), processors (cpu count via SNMP),
+      # manager, extra -> left disabled (default false) to trim the walk.
+      # v3.0.0 (2026-11-10) nests each group as <group>: {enabled: ...};
+      # the flat 2.x form makes 3.x exit at start (rails revert 2026-11-07).
+      all:
+        enabled: false
+      system:
+        enabled: true
+      sensors:
+        enabled: true
+      power:
+        enabled: true
+      storage:
+        enabled: true
+      network:
+        enabled: true
+      memory:
+        enabled: true
+  EOF
 }

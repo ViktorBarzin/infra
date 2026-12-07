@@ -1,12 +1,9 @@
 variable "tls_secret_name" {}
-variable "secret_key" {}
-variable "postgres_password" {}
-variable "tier" { type = string }
-variable "homepage_token" {
+variable "postgres_password" {
   type      = string
-  default   = ""
   sensitive = true
 }
+variable "tier" { type = string }
 
 
 resource "kubernetes_namespace" "authentik" {
@@ -43,35 +40,67 @@ resource "kubernetes_resource_quota" "authentik" {
 
 # The env Secret the chart reads through authentik.existingSecret (values.yaml).
 # Chart 2025.10.3 created it and its helm keep policy left it behind; adopted
-# into Terraform on 2026-12-06 so the secret key and the database password come
-# from Vault secret/platform instead of a hand-kept copy. Server and worker
-# read it only at start, so delete their pods after a change here.
-resource "kubernetes_secret" "goauthentik" {
-  metadata {
-    name      = "goauthentik"
-    namespace = kubernetes_namespace.authentik.metadata[0].name
+# into Terraform on 2026-12-06, and since 2026-12-07 written by ESO from Vault
+# secret/platform, so no state holds it (ADR-0046). Server and worker read it
+# only at start, so delete their pods after a change here.
+resource "kubernetes_manifest" "goauthentik" {
+  field_manager {
+    force_conflicts = true
   }
-  data = {
-    AUTHENTIK_EMAIL__PORT                       = "587"
-    AUTHENTIK_EMAIL__TIMEOUT                    = "30"
-    AUTHENTIK_EMAIL__USE_SSL                    = "false"
-    AUTHENTIK_EMAIL__USE_TLS                    = "false"
-    AUTHENTIK_ENABLED                           = "true"
-    AUTHENTIK_ERROR_REPORTING__ENABLED          = "false"
-    AUTHENTIK_ERROR_REPORTING__ENVIRONMENT      = "k8s"
-    AUTHENTIK_ERROR_REPORTING__SEND_PII         = "false"
-    AUTHENTIK_EVENTS__CONTEXT_PROCESSORS__ASN   = "/geoip/GeoLite2-ASN.mmdb"
-    AUTHENTIK_EVENTS__CONTEXT_PROCESSORS__GEOIP = "/geoip/GeoLite2-City.mmdb"
-    AUTHENTIK_LOG_LEVEL                         = "warning"
-    AUTHENTIK_OUTPOSTS__CONTAINER_IMAGE_BASE    = "ghcr.io/goauthentik/%(type)s:%(version)s"
-    AUTHENTIK_POSTGRESQL__HOST                  = "pgbouncer.authentik"
-    AUTHENTIK_POSTGRESQL__NAME                  = "authentik"
-    AUTHENTIK_POSTGRESQL__PASSWORD              = var.postgres_password
-    AUTHENTIK_POSTGRESQL__PORT                  = "6432"
-    AUTHENTIK_POSTGRESQL__USER                  = "authentik"
-    AUTHENTIK_REDIS__HOST                       = "redis-master.redis.svc.cluster.local"
-    AUTHENTIK_SECRET_KEY                        = var.secret_key
-    AUTHENTIK_WEB__PATH                         = "/"
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "goauthentik"
+      namespace = kubernetes_namespace.authentik.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "goauthentik"
+        template = {
+          type          = "Opaque"
+          engineVersion = "v2"
+          data = {
+            AUTHENTIK_EMAIL__PORT                       = "587"
+            AUTHENTIK_EMAIL__TIMEOUT                    = "30"
+            AUTHENTIK_EMAIL__USE_SSL                    = "false"
+            AUTHENTIK_EMAIL__USE_TLS                    = "false"
+            AUTHENTIK_ENABLED                           = "true"
+            AUTHENTIK_ERROR_REPORTING__ENABLED          = "false"
+            AUTHENTIK_ERROR_REPORTING__ENVIRONMENT      = "k8s"
+            AUTHENTIK_ERROR_REPORTING__SEND_PII         = "false"
+            AUTHENTIK_EVENTS__CONTEXT_PROCESSORS__ASN   = "/geoip/GeoLite2-ASN.mmdb"
+            AUTHENTIK_EVENTS__CONTEXT_PROCESSORS__GEOIP = "/geoip/GeoLite2-City.mmdb"
+            AUTHENTIK_LOG_LEVEL                         = "warning"
+            AUTHENTIK_OUTPOSTS__CONTAINER_IMAGE_BASE    = "ghcr.io/goauthentik/%(type)s:%(version)s"
+            AUTHENTIK_POSTGRESQL__HOST                  = "pgbouncer.authentik"
+            AUTHENTIK_POSTGRESQL__NAME                  = "authentik"
+            AUTHENTIK_POSTGRESQL__PASSWORD              = "{{ .authentik_postgres_password }}"
+            AUTHENTIK_POSTGRESQL__PORT                  = "6432"
+            AUTHENTIK_POSTGRESQL__USER                  = "authentik"
+            AUTHENTIK_REDIS__HOST                       = "redis-master.redis.svc.cluster.local"
+            AUTHENTIK_SECRET_KEY                        = "{{ .authentik_secret_key }}"
+            AUTHENTIK_WEB__PATH                         = "/"
+          }
+        }
+      }
+      data = [
+        { secretKey = "authentik_postgres_password", remoteRef = { key = "platform", property = "authentik_postgres_password" } },
+        { secretKey = "authentik_secret_key", remoteRef = { key = "platform", property = "authentik_secret_key" } },
+      ]
+    }
+  }
+}
+
+removed {
+  from = kubernetes_secret.goauthentik
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -130,7 +159,9 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
     "gethomepage.dev/widget.type"  = "authentik"
     "gethomepage.dev/widget.url"   = "http://goauthentik-server.authentik.svc.cluster.local"
-    "gethomepage.dev/widget.key"   = var.homepage_token
+    # Homepage fills this from its env (stacks/homepage, widget_vars), so
+    # the token is in no state (ADR-0046).
+    "gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_AUTHENTIK_TOKEN}}"
   }
 }
 

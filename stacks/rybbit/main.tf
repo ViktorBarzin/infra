@@ -13,11 +13,6 @@ variable "rybbit_signup_open" {
   default = false
 }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "rybbit"
-}
-
 resource "kubernetes_namespace" "rybbit" {
   metadata {
     name = "rybbit"
@@ -96,9 +91,26 @@ resource "kubernetes_manifest" "redis_external_secret" {
   depends_on = [kubernetes_namespace.rybbit]
 }
 
-resource "random_string" "random" {
-  length = 32
-  lower  = true
+# Better Auth's signing secret (BETTER_AUTH_SECRET). Vault holds it, so no
+# state does (ADR-0046); rotating it signs every user out. The value came from
+# the stack's old random_string, through the module's seed.
+module "better_auth_secret" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/rybbit/better-auth"
+  keys       = { BETTER_AUTH_SECRET = { length = 32 } }
+  wo_version = 1
+  external_secret = {
+    namespace   = kubernetes_namespace.rybbit.metadata[0].name
+    name        = "rybbit-better-auth"
+    annotations = { "reloader.stakater.com/match" = "true" }
+  }
+}
+
+removed {
+  from = random_string.random
+  lifecycle {
+    destroy = false
+  }
 }
 
 locals {
@@ -392,15 +404,26 @@ resource "kubernetes_cron_job_v1" "clickhouse_truncate_logs" {
             container {
               name  = "truncate"
               image = "curlimages/curl:8.23.0"
+              env {
+                name = "CLICKHOUSE_PASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "rybbit-secrets"
+                    key  = "clickhouse_password"
+                  }
+                }
+              }
+              # The password goes in a header from the env, so neither the
+              # Job spec nor the state holds it (ADR-0046).
               command = [
                 "sh", "-c",
                 join(" && ", [
-                  "curl -s 'http://clickhouse.rybbit.svc.cluster.local:8123/?user=default&password=${data.vault_kv_secret_v2.secrets.data["clickhouse_password"]}' -d 'TRUNCATE TABLE IF EXISTS system.metric_log'",
-                  "curl -s 'http://clickhouse.rybbit.svc.cluster.local:8123/?user=default&password=${data.vault_kv_secret_v2.secrets.data["clickhouse_password"]}' -d 'TRUNCATE TABLE IF EXISTS system.trace_log'",
-                  "curl -s 'http://clickhouse.rybbit.svc.cluster.local:8123/?user=default&password=${data.vault_kv_secret_v2.secrets.data["clickhouse_password"]}' -d 'TRUNCATE TABLE IF EXISTS system.text_log'",
-                  "curl -s 'http://clickhouse.rybbit.svc.cluster.local:8123/?user=default&password=${data.vault_kv_secret_v2.secrets.data["clickhouse_password"]}' -d 'TRUNCATE TABLE IF EXISTS system.asynchronous_metric_log'",
-                  "curl -s 'http://clickhouse.rybbit.svc.cluster.local:8123/?user=default&password=${data.vault_kv_secret_v2.secrets.data["clickhouse_password"]}' -d 'TRUNCATE TABLE IF EXISTS system.query_log'",
-                  "curl -s 'http://clickhouse.rybbit.svc.cluster.local:8123/?user=default&password=${data.vault_kv_secret_v2.secrets.data["clickhouse_password"]}' -d 'TRUNCATE TABLE IF EXISTS system.part_log'",
+                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.metric_log'",
+                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.trace_log'",
+                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.text_log'",
+                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.asynchronous_metric_log'",
+                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.query_log'",
+                  "curl -s -H 'X-ClickHouse-User: default' -H \"X-ClickHouse-Key: $CLICKHOUSE_PASSWORD\" 'http://clickhouse.rybbit.svc.cluster.local:8123/' -d 'TRUNCATE TABLE IF EXISTS system.part_log'",
                   "echo 'System logs truncated'"
                 ])
               ]
@@ -858,8 +881,13 @@ resource "kubernetes_deployment" "rybbit" {
             }
           }
           env {
-            name  = "BETTER_AUTH_SECRET"
-            value = random_string.random.result
+            name = "BETTER_AUTH_SECRET"
+            value_from {
+              secret_key_ref {
+                name = module.better_auth_secret.secret_name
+                key  = "BETTER_AUTH_SECRET"
+              }
+            }
           }
           env {
             name  = "AUTH_ENABLED"
