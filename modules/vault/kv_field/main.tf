@@ -8,7 +8,9 @@
 #
 # Use it only for a field that is not a Secret value: the state saves what it
 # returns. A Secret value goes through an ExternalSecret or an ephemeral read
-# (docs/agents/secrets.md, "Secrets in stacks").
+# (docs/agents/secrets.md, "Secrets in stacks"). The one exception is a
+# Residual secret that the state holds anyway (stacks/backup-mx: cloud-init
+# values that OCI returns in the instance's user_data); wrap it in sensitive().
 
 terraform {
   required_providers {

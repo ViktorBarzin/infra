@@ -116,7 +116,7 @@ module "k8s_users" {
 }
 locals { k8s_users = jsondecode(module.k8s_users.value) }
 ```
-Use it only for a field that is not a Secret value: the state saves what it returns. It needs `vault`, `jq` and a Vault login in the environment, as `scripts/tg` sets them. `stacks/vault` and `stacks/external-secrets` use it. Test: `bash tests/kv-field.test.sh`.
+Use it only for a field that is not a Secret value: the state saves what it returns. The one exception is a Residual secret that the state holds in any case. `stacks/backup-mx` reads its cloud-init values this way, because OCI returns the instance's `user_data` on every read; it wraps each value in `sensitive()` so a plan does not print it. It needs `vault`, `jq` and a Vault login in the environment, as `scripts/tg` sets them. `stacks/vault`, `stacks/external-secrets`, `stacks/rbac` and `stacks/backup-mx` use it. Test: `bash tests/kv-field.test.sh`.
 
 ### Homepage widget credentials
 A widget Ingress holds a placeholder, not the credential: `"gethomepage.dev/widget.key" = "{{HOMEPAGE_VAR_<NAME>}}"`. Homepage replaces the placeholder with its env var of that name when it reads the Ingress. The env vars come from the ExternalSecret `homepage-widget-secrets` in `stacks/homepage/main.tf` (`envFrom` in `values.yaml`), and Reloader restarts Homepage when one changes.

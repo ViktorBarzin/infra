@@ -58,9 +58,12 @@ variable "ssh_private_key" {
   DESC
 }
 
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "platform"
+# k8s_users drives for_each, so it cannot come from an ephemeral read. This
+# reads only that field of secret/platform into the state (ADR-0046).
+module "k8s_users" {
+  source = "../../modules/vault/kv_field"
+  path   = "platform"
+  field  = "k8s_users"
 }
 
 # CI credentials for the infra pipeline. Same secret the Woodpecker
@@ -74,7 +77,7 @@ ephemeral "vault_kv_secret_v2" "ci_infra" {
 }
 
 locals {
-  k8s_users = jsondecode(data.vault_kv_secret_v2.secrets.data["k8s_users"])
+  k8s_users = jsondecode(module.k8s_users.value)
 
   # An explicit var wins, so a workstation apply can still use another identity.
   # `try` gives an empty string if the Vault key is ever missing.
