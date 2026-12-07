@@ -8,7 +8,7 @@ The pipeline from [ADR-0041](../adr/0041-product-analytics-on-rybbit-behind-vect
 |---|---|---|
 | Rybbit backend and dashboard | `rybbit/rybbit`, `rybbit/rybbit-client`, dashboard at `rybbit.viktorbarzin.me` behind Authentik | `stacks/rybbit/main.tf` |
 | ClickHouse (Rybbit events, replays, Raw events) | `rybbit/clickhouse` | `stacks/rybbit/main.tf` |
-| Replay TTL and `events_raw` schema | CronJob `rybbit/clickhouse-schema` every 6 h, plus a one-shot Job per script change | `stacks/rybbit/clickhouse_schema.tf` |
+| Replay TTL and `events_raw` schema | CronJob `rybbit/clickhouse-schema` every 6 h, plus a one-shot Job per script or image change (the apply does not wait for it) | `stacks/rybbit/clickhouse_schema.tf` |
 | Event pipeline (Vector 0.61) | `rybbit/event-pipeline`, Service port 80, metrics on 9598 | `stacks/rybbit/event_pipeline.tf`, `stacks/rybbit/files/vector.yaml` |
 | Ingest path `/_t/` on every host | IngressRoute `rybbit/ingest-path`, priority 10000 | `stacks/rybbit/ingest_path.tf` |
 | GlitchTip | `glitchtip/glitchtip`, dashboard at `glitchtip.viktorbarzin.me` | `stacks/glitchtip` ([architecture](../architecture/glitchtip.md)) |

@@ -139,10 +139,18 @@ resource "kubernetes_cron_job_v1" "clickhouse_schema" {
 }
 
 # One run at apply time, so a change takes effect without waiting for the
-# schedule. The name carries the script hash: a new script means a new Job.
+# schedule. The name hashes the script AND the image: a new script or a
+# ClickHouse bump (or its rollback) means a Job with a new name, never a
+# delete and re-create under the same name.
+#
+# The apply does not wait for the Job. It waits on ClickHouse restarting
+# (minutes, on a bump), and a Woodpecker pipeline cancelled by the next push
+# during that wait left the Job in the cluster but out of the state, so every
+# later apply failed with "already exists" (infra#269). The CronJob above
+# enforces the schema regardless; a failed run shows up as a failed Job.
 resource "kubernetes_job" "clickhouse_schema" {
   metadata {
-    name      = "clickhouse-schema-${substr(sha1(local.clickhouse_schema_script), 0, 8)}"
+    name      = "clickhouse-schema-${substr(sha1("${local.clickhouse_schema_script}\n${local.clickhouse_schema_pod.image}"), 0, 8)}"
     namespace = kubernetes_namespace.rybbit.metadata[0].name
   }
   spec {
@@ -192,10 +200,7 @@ resource "kubernetes_job" "clickhouse_schema" {
       }
     }
   }
-  wait_for_completion = true
-  timeouts {
-    create = "10m"
-  }
+  wait_for_completion = false
   lifecycle {
     ignore_changes = [
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
