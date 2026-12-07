@@ -46,7 +46,7 @@ Vault `secret/rybbit`, extracted into the `rybbit-secrets` Secret:
 | `rybbit_org_id` | The `Viktor` organization |
 | `write_keys` | JSON, app name to Write key, e.g. `{"tv": "..."}` |
 
-Vault `secret/glitchtip` holds `secret_key`, `oidc_client_secret`, and one `dsn_<app>` per project. A DSN has the form `https://<key>@<app host>/_t/x/<project id>`.
+Vault `secret/glitchtip` holds `secret_key` and one `dsn_<app>` per project. A DSN has the form `https://<key>@<app host>/_t/x/<project id>`.
 
 Vector reads its secrets from files (`/etc/vector/secrets`, the mounted `rybbit-secrets`) through its `directory` secret backend. Vector 0.61 does not expand environment variables in its config unless it is started with `--dangerously-allow-env-var-interpolation`, and it sends an unexpanded reference as literal text. On 2026-11-09 that made ClickHouse answer 401, and made Rybbit treat the pipeline as keyless and drop its events as bots while still answering 200.
 
@@ -77,7 +77,7 @@ Vector reads its secrets from files (`/etc/vector/secrets`, the mounted `rybbit-
    The module's `errors.tf` runs the same get-or-create.
 
 4. Wire the app with the shared telemetry library (design, "Client libraries").
-5. Give the pod the key and DSN. Most stacks write a `<app>-telemetry` Secret in a `telemetry.tf` (`stacks/offline-reader`). An app on `modules/kubernetes/tanstack_app` passes the Write key through the module's `secret_env`, with `TELEMETRY_HOST` and `TELEMETRY_ENVIRONMENT` in `extra_env` (`stacks/tasks/telemetry.tf`); the module itself gives it `SENTRY_DSN` and the public `SENTRY_BROWSER_DSN`. A Python backend with its own web frontend takes the same `SENTRY_BROWSER_DSN` and hands it to the browser with the Write key: health, offline-reader and priority-pass in their `/api/me` answer, tv in the HTML shell (`stacks/tv/telemetry.tf`, a Secret read by the Edge only). The server keeps its own `dsn_<app>_server`.
+5. Give the pod the key and DSN. Most stacks write a `<app>-telemetry` Secret with an ExternalSecret in a `telemetry.tf`, which picks the app's key out of `write_keys` with an ESO template, so no state holds it (`stacks/tripit`). An app on `modules/kubernetes/tanstack_app` passes the Write key through the module's `secret_env`, with `TELEMETRY_HOST` and `TELEMETRY_ENVIRONMENT` in `extra_env` (`stacks/tasks/telemetry.tf`); the module itself gives it `SENTRY_DSN` and the public `SENTRY_BROWSER_DSN`. A Python backend with its own web frontend takes the same `SENTRY_BROWSER_DSN` and hands it to the browser with the Write key: health, offline-reader and priority-pass in their `/api/me` answer, tv in the HTML shell (`stacks/tv/telemetry.tf`, a Secret read by the Edge only). The server keeps its own `dsn_<app>_server`.
 
 ### An app outside the cluster
 
