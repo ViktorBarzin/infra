@@ -159,6 +159,23 @@ resource "cloudflare_ruleset" "tv_cache" {
       }
     },
 
+    # 1c. BYPASS the API contract (typescript.tf, ingress_tv_contract).
+    #     Connect calls are POSTs, which Cloudflare never caches, but a
+    #     NO_SIDE_EFFECTS call may be a GET with the message in the query, and
+    #     an answer differs per caller. No later rule matches these paths; this
+    #     one says so explicitly.
+    {
+      ref         = "tv_bypass_api_contract"
+      description = "Never cache API contract calls (/tv.v1.<Service>/<Method>)"
+      expression  = "(http.host eq \"tv.viktorbarzin.me\" and starts_with(http.request.uri.path, \"/tv.v1.\"))"
+      action      = "set_cache_settings"
+      enabled     = true
+
+      action_parameters = {
+        cache = false
+      }
+    },
+
     # 2. VOD ladder playlists: immutable, so cache them properly. This sits AHEAD
     #    of the second-level manifest rule because cache rules are first-match and
     #    a ladder playlist ends in .m3u8 like every other one, so without this it

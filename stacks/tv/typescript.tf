@@ -10,10 +10,12 @@
 #   tv-transcoder-ts  live ladders on the GPU
 #   tv-recorder-ts    recordings under /data/recordings
 #
-# NO ROUTE. No Ingress, no Traefik route and no `tv` Service reaches these
-# pods: every Service here selects app=tv-ts, and the public `tv` Service,
-# tv-edge-peers, tv-transcoder, tv-worker and the tv-edge PDB all select
-# app=tv. The cut-over (plan step 6) moves the routes.
+# ROUTES. Since the cut-over (plan step 6, 2026-12-07) the API contract's
+# prefix /tv.v1. reaches tv-gateway through ingress_tv_contract at the end
+# of this file. Every other public path still reaches the Python Edges
+# through the `tv` Service. The Services here select app=tv-ts, and the
+# public `tv` Service, tv-edge-peers, tv-transcoder, tv-worker and the
+# tv-edge PDB all select app=tv.
 #
 # WHY app=tv-ts AND NOT app=tv. Three things select on app=tv and must not
 # see these pods:
@@ -499,4 +501,47 @@ resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
     name      = kubernetes_service_account_v1.tv_control.metadata[0].name
     namespace = local.tv_namespace
   }
+}
+
+# THE API CONTRACT'S FRONT DOOR (tv plan step 6, stage A, 2026-12-07).
+#
+# Connect calls are POSTs (and, for NO_SIDE_EFFECTS calls, optional GETs) to
+# /tv.v1.<Service>/<Method>. This carve-out sends that prefix to the Gateway;
+# every other path on the host still reaches the Python Edges. Traefik turns
+# an ImplementationSpecific path into PathPrefix, so "/tv.v1." matches every
+# service, and the longer prefix wins over the main ingress's "/".
+#
+# The same front door as the main ingress (main.tf) minus the Turnstile gate
+# and Anubis, like /pair: the TV app and connect-es cannot solve a challenge,
+# and the gate already lets every non-GET through, so only a Connect GET would
+# have met it. real-ip first, for X-Real-Ip (viewing intake) and
+# X-Client-Prefix (the video rate limiter keys on it), the ingress proof, and
+# x402 as on the main ingress. No error pages: a Connect error is a JSON body
+# on a 4xx or 5xx, and the error-pages middleware would replace the 5xx ones
+# with HTML. tv.internal.v1 is not routed: those calls stay in the cluster.
+# Cloudflare caches none of it (cloudflare-cache.tf, rule 1c).
+module "ingress_tv_contract" {
+  for_each     = local.app_hosts
+  source       = "../../modules/kubernetes/ingress_factory"
+  host         = each.key
+  name         = "${each.key}-contract"
+  ingress_path = ["/tv.v1."]
+  namespace    = kubernetes_namespace.tv.metadata[0].name
+  service_name = kubernetes_service_v1.tv_ts["gateway"].metadata[0].name
+  port         = 80
+
+  dns_type         = "none"
+  homepage_enabled = false
+  tls_secret_name  = var.tls_secret_name
+  anti_ai_scraping = false
+  # auth = "app": the Gateway checks the session cookie or TV bearer on each call
+  auth                    = "app"
+  skip_error_pages        = true
+  skip_default_rate_limit = true
+  extra_middlewares = [
+    "traefik-real-ip@kubernetescrd",
+    "tv-ingress-proof@kubernetescrd",
+    "traefik-x402@kubernetescrd",
+    "traefik-f1-rate-limit@kubernetescrd",
+  ]
 }
