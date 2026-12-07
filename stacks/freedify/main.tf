@@ -2,48 +2,6 @@ variable "tls_secret_name" {
   type      = string
   sensitive = true
 }
-resource "kubernetes_manifest" "external_secret" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "freedify-secrets"
-      namespace = "freedify"
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef = {
-        name = "vault-kv"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "freedify-secrets"
-      }
-      dataFrom = [{
-        extract = {
-          key = "freedify"
-        }
-      }]
-    }
-  }
-  depends_on = [kubernetes_namespace.freedify]
-}
-
-data "kubernetes_secret" "eso_secrets" {
-  metadata {
-    name      = "freedify-secrets"
-    namespace = kubernetes_namespace.freedify.metadata[0].name
-  }
-  depends_on = [kubernetes_manifest.external_secret]
-}
-
-locals {
-  credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["credentials"])
-}
-
 
 # To create a new deployment:
 /**
@@ -68,22 +26,14 @@ resource "kubernetes_namespace" "freedify" {
 
 # https://music-viktor.viktorbarzin.me/
 module "viktor" {
-  source             = "./factory"
-  name               = "viktor"
-  tag                = "latest"
-  replicas           = 0 # idle, see factory/main.tf
-  tls_secret_name    = var.tls_secret_name
-  depends_on         = [kubernetes_namespace.freedify]
-  tier               = local.tiers.aux
-  protected          = true
-  listenbrainz_token = lookup(local.credentials["viktor"], "listenbrainz_token", null)
-  genius_token       = lookup(local.credentials["viktor"], "genius_token", null)
-  dab_session        = lookup(local.credentials["viktor"], "dab_session", null)
-  dab_visitor_id     = lookup(local.credentials["viktor"], "dab_visitor_id", null)
-  gemini_api_key     = lookup(local.credentials["viktor"], "gemini_api_key", null)
-  navidrome_scan_url = data.kubernetes_secret.eso_secrets.data["navidrome_scan_url"]
-  ha_sofia_url       = lookup(data.kubernetes_secret.eso_secrets.data, "ha_sofia_url", "")
-  ha_sofia_token     = lookup(data.kubernetes_secret.eso_secrets.data, "ha_sofia_token", "")
+  source          = "./factory"
+  name            = "viktor"
+  tag             = "latest"
+  replicas        = 0 # idle, see factory/main.tf
+  tls_secret_name = var.tls_secret_name
+  depends_on      = [kubernetes_namespace.freedify]
+  tier            = local.tiers.aux
+  protected       = true
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Freedify (Viktor)"
@@ -96,19 +46,14 @@ module "viktor" {
 
 # https://music-emo.viktorbarzin.me/
 module "emo" {
-  source             = "./factory"
-  name               = "emo"
-  tag                = "latest"
-  replicas           = 0 # idle, see factory/main.tf
-  tls_secret_name    = var.tls_secret_name
-  depends_on         = [kubernetes_namespace.freedify]
-  tier               = local.tiers.aux
-  protected          = true
-  genius_token       = lookup(local.credentials["emo"], "genius_token", null)
-  gemini_api_key     = lookup(local.credentials["emo"], "gemini_api_key", null)
-  navidrome_scan_url = data.kubernetes_secret.eso_secrets.data["navidrome_scan_url"]
-  ha_sofia_url       = lookup(data.kubernetes_secret.eso_secrets.data, "ha_sofia_url", "")
-  ha_sofia_token     = lookup(data.kubernetes_secret.eso_secrets.data, "ha_sofia_token", "")
+  source          = "./factory"
+  name            = "emo"
+  tag             = "latest"
+  replicas        = 0 # idle, see factory/main.tf
+  tls_secret_name = var.tls_secret_name
+  depends_on      = [kubernetes_namespace.freedify]
+  tier            = local.tiers.aux
+  protected       = true
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Freedify (Emo)"

@@ -54,7 +54,7 @@ resource "kubernetes_deployment" "interview-prep-app" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }
