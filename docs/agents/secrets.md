@@ -88,6 +88,14 @@ Use the same shadow method with an ExternalSecret that you write yourself. ESO o
 
 ESO adopts only a Secret that has no ownerReference. A Kyverno clone, a Helm-owned Secret or a Secret with `immutable` set needs another plan.
 
+### Env values, keys inside JSON, and config files
+- **Env value.** Replace `value = <secret>` with `value_from.secret_key_ref`. Before the switch, compare the hash of the env value in the live Deployment with the hash of the Secret key.
+- **A key inside a JSON value** (such as `skill_secrets` or `mailserver_accounts`). Add a template key to the ExternalSecret, with `engineVersion = "v2"` and `mergePolicy = "Merge"`: `"{{ .skill_secrets | fromJson | dig \"home_assistant_token\" \"\" }}"`. Examples: `stacks/openclaw` (`openclaw-secrets`) and `stacks/resume`.
+- **A config file with secrets in it.** Keep the `jsonencode`, and put `"{{ .<key> }}"` where each value was. An ExternalSecret renders the file into a Secret, and the pod mounts the Secret in place of the ConfigMap. To prove the template first, set the old ConfigMap to `replace(<template>, "{{ .<key> }}", <value>)`: a plan with no change to the ConfigMap shows that the template gives the same bytes. Example: `openclaw.json` in `stacks/openclaw`.
+
+### A provider argument that has no write-only form
+`authentik_provider_oauth2.client_secret` needs a normal value. Generate it with `modules/vault/generated_secret` at a path that holds only that key, and read that path with `data "vault_kv_secret_v2"` and `depends_on = [module.<call>]`. The state then holds only the Residual secret, not the other keys of the app's path. The app's ExternalSecret reads the key from the generated path. To move an existing value, seed the module from the old data source in the first apply. Example: `stacks/bambuddy/authentik.tf`.
+
 ## A secret never goes on a sudo command line
 On the devvm, sudo writes its whole command line to `/var/log/auth.log` and the journal, which promtail ships to Loki (`{job="devvm-journal"}`, 26 weeks). That includes `ENV=VAR=value` for every `sudo VAR=value` **and for every variable named in `sudo --preserve-env=VAR`** (checked 2026-11-11: both forms log the value; `sudo -E` does not, but it hands root your `HOME`). wizard's admin Vault token reached Loki in 8 sudo lines between 2026-11-08 and 2026-11-11, one of them a `sudo grep <token>` check. That token (accessor `8FkS6c...`) was revoked on 2026-11-11 at 14:27 UTC and replaced by a new periodic `token-devvm-wizard`; the logged lines now hold a dead token. Read the secret from its file inside the root command, so the logged line holds only the path:
 ```sh

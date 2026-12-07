@@ -1,6 +1,5 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "smtp_password" {}
 variable "mail_host" { type = string }
 variable "nfs_server" { type = string }
 
@@ -15,6 +14,37 @@ resource "kubernetes_namespace" "vaultwarden" {
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
+  }
+}
+
+# SMTP password from Vault secret/platform vaultwarden_smtp_password. ESO
+# copies it into the Secret vaultwarden-secrets, so no state holds the value
+# (ADR-0046).
+resource "kubernetes_manifest" "external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "vaultwarden-secrets"
+      namespace = kubernetes_namespace.vaultwarden.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "vaultwarden-secrets"
+      }
+      data = [{
+        secretKey = "smtp_password"
+        remoteRef = { key = "platform", property = "vaultwarden_smtp_password" }
+      }]
+    }
   }
 }
 
@@ -120,8 +150,13 @@ resource "kubernetes_deployment" "vaultwarden" {
             value = "vaultwarden@viktorbarzin.me"
           }
           env {
-            name  = "SMTP_PASSWORD"
-            value = var.smtp_password
+            name = "SMTP_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret.manifest.spec.target.name
+                key  = "smtp_password"
+              }
+            }
           }
 
           port {
