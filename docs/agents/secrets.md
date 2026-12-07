@@ -99,6 +99,13 @@ ESO adopts only a Secret that has no ownerReference. A Kyverno clone, a Helm-own
 
 `stacks/dbaas` (Tier 0) adopted `cluster-secret` and `mysqld-exporter` this way on 2026-12-07 (`modules/dbaas/external_secrets.tf`). A value derived from a Vault key becomes an ESO template: `mysqld-exporter` computes `sha256` of the root password with sprig (`sha256sum`, `trunc`), with `mergePolicy: Replace` so the fetched root password stays out of the Secret. The shadow compare proved the template gives the same bytes as the HCL `sha256()`.
 
+A config file that embeds a secret (for example a bouncer YAML with `api_key:`) becomes an ESO template: put `{{ .key }}` in the file text and pass it as `template.data`. During the shadow step, keep the old `kubernetes_secret` on `replace(<template>, "{{ .key }}", <old value>)`. The plan then shows no change to the old Secret, which proves that the template renders the same text. `stacks/crowdsec` (`secrets.tf`) moved its two bouncer configs this way.
+
+**A plan or apply log shows the old values of `helm_release.metadata.values` and of `kubectl_manifest.yaml_body_parsed` in clear text**, also when the old value was sensitive. Apply such a change locally, keep the log in a mode-700 directory, and delete it after the apply. CI then plans no change and prints no value.
+
+### CrowdSec: environment variables in its config files
+CrowdSec expands environment variables, written `${VAR}`, in `config.yaml.local` and in notification files when it loads them. Give LAPI the value as a `secretKeyRef` env, and double the dollar sign in the `templatefile()` values. `stacks/crowdsec` does this for `DB_PASSWORD` and `SLACK_WEBHOOK_URL`, from the Secret `crowdsec-lapi-env`.
+
 ### A secret that only a provisioner or a provider needs: an ephemeral read
 Read the path with `ephemeral "vault_kv_secret_v2"` and pass the value to the provider block, the provisioner command, or the `connection` block. A module input that carries it is a variable with `ephemeral = true`. An ephemeral value cannot go into `triggers` or `for_each`, so:
 - Put a version number in `triggers` instead of a hash of the value, and increment it after you change the value in Vault. Examples: `password_version` on the MySQL static users and `pg_ha_london` (`stacks/dbaas`), `cloud_init_secrets_version` on the cloud-init snippets (`stacks/infra`).
@@ -117,10 +124,10 @@ module "k8s_users" {
 }
 locals { k8s_users = jsondecode(module.k8s_users.value) }
 ```
-Use it only for a field that is not a Secret value: the state saves what it returns. The one exception is a Residual secret that the state holds in any case. `stacks/backup-mx` reads its cloud-init values this way, because OCI returns the instance's `user_data` on every read; it wraps each value in `sensitive()` so a plan does not print it. It needs `vault`, `jq` and a Vault login in the environment, as `scripts/tg` sets them. `stacks/vault`, `stacks/external-secrets`, `stacks/rbac` and `stacks/backup-mx` use it. Test: `bash tests/kv-field.test.sh`.
+Use it only for a field that is not a Secret value: the state saves what it returns. The one exception is a Residual secret that the state holds in any case. `stacks/backup-mx` reads its cloud-init values this way, because OCI returns the instance's `user_data` on every read; it wraps each value in `sensitive()` so a plan does not print it. It needs `vault`, `jq` and a Vault login in the environment, as `scripts/tg` sets them. `stacks/vault`, `stacks/external-secrets`, `stacks/rbac`, `stacks/backup-mx` and `stacks/cloudflared` use it. Test: `bash tests/kv-field.test.sh`.
 
 ### A secret in a Traefik plugin Middleware
-A plugin's configuration in a `Middleware` CRD can name a Secret key instead of the value: `urn:k8s:secret:<secret>:<key>`. Traefik reads the Secret from the Middleware's own namespace, also inside lists (Traefik 3.8, `loadSecretKeys`), and its API shows the URN, not the value. Example: `stacks/paperless-mcp`, where `tokens = ["urn:k8s:secret:paperless-mcp-bearer:bearer_token_viktor_laptop"]` reads an ExternalSecret.
+A plugin's configuration in a `Middleware` CRD can name a Secret key instead of the value: `urn:k8s:secret:<secret>:<key>`. Traefik reads the Secret from the Middleware's own namespace, also inside lists (Traefik 3.8, `loadSecretKeys`), and its API shows the URN, not the value. Example: `stacks/paperless-mcp`, where `tokens = ["urn:k8s:secret:paperless-mcp-bearer:bearer_token_viktor_laptop"]` reads an ExternalSecret. `stacks/traefik` gives the crowdsec bouncer plugin its `lapiKey` from the Secret `crowdsec-bouncer` the same way.
 - An unresolved URN invalidates the whole Middleware, and every router that uses it fails. Give the ExternalSecret a `wait { condition { type = "Ready", status = "True" } }` block, and make the Middleware depend on it.
 - Put the keys in their own Secret, not in the one the pod reads, so a token change does not restart the pod through Reloader.
 - This works only for plugins. A built-in middleware, such as a `headers` value, has no URN form and stays a Residual secret.

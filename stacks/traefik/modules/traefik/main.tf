@@ -1,27 +1,5 @@
 variable "tier" { type = string }
 variable "tls_secret_name" {}
-variable "auth_fallback_htpasswd" {
-  type        = string
-  description = "htpasswd-format string for emergency basicAuth fallback when Authentik is down"
-  sensitive   = true
-}
-variable "crowdsec_bouncer_key" {
-  type        = string
-  sensitive   = true
-  description = "LAPI bouncer API key for the in-process crowdsec-bouncer plugin. Registered at LAPI startup by stacks/crowdsec via BOUNCER_KEY_traefik; both sides read Vault secret/platform -> traefik_bouncer_key."
-}
-variable "x402_wallet_address" {
-  type        = string
-  default     = ""
-  description = "EVM wallet (Base mainnet, 0x…) that receives USDC from x402 payments. Empty = DRY_RUN, gateway always returns 200 to forwardAuth so traffic is unaffected."
-}
-variable "x402_notify_webhook_url" {
-  type        = string
-  default     = ""
-  description = "Slack-compatible incoming-webhook URL the gateway POSTs to on every successful payment. Empty = no notifications."
-  sensitive   = true
-}
-
 resource "kubernetes_namespace" "traefik" {
   metadata {
     name = "traefik"
@@ -953,7 +931,7 @@ resource "kubernetes_service" "bot_block_proxy" {
 # access. One deployment serves all hosts; each consumer ingress just adds
 # `traefik-x402@kubernetescrd` to its middleware chain.
 #
-# DRY_RUN until `var.x402_wallet_address` is set. While dry-run, every
+# DRY_RUN until WALLET_ADDRESS (secret/viktor x402_wallet_address) is set. While dry-run, every
 # auth call returns 200 (allow) so traffic is unaffected.
 resource "kubernetes_deployment" "x402_gateway" {
   metadata {
@@ -1014,8 +992,13 @@ resource "kubernetes_deployment" "x402_gateway" {
             value = ":9090"
           }
           env {
-            name  = "WALLET_ADDRESS"
-            value = var.x402_wallet_address
+            name = "WALLET_ADDRESS"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret["x402-gateway"].manifest.metadata.name
+                key  = "WALLET_ADDRESS"
+              }
+            }
           }
           env {
             name  = "PRICE_LABEL"
@@ -1037,8 +1020,13 @@ resource "kubernetes_deployment" "x402_gateway" {
           # Reuses the existing Alertmanager channel — payment events appear
           # alongside infra alerts. Reads from secret/viktor.alertmanager_slack_api_url.
           env {
-            name  = "NOTIFY_WEBHOOK_URL"
-            value = var.x402_notify_webhook_url
+            name = "NOTIFY_WEBHOOK_URL"
+            value_from {
+              secret_key_ref {
+                name = kubernetes_manifest.external_secret["x402-gateway"].manifest.metadata.name
+                key  = "NOTIFY_WEBHOOK_URL"
+              }
+            }
           }
           # Local sources are never asked to pay. Our own browsing and our own
           # automation present exactly the UAs BOT_UA_REGEX charges for
@@ -1157,17 +1145,6 @@ resource "kubernetes_pod_disruption_budget_v1" "x402_gateway" {
 
 # Resilience proxy for Authentik ForwardAuth
 # Falls back to basicAuth when Authentik is unreachable
-resource "kubernetes_secret" "auth_proxy_htpasswd" {
-  metadata {
-    name      = "auth-proxy-htpasswd"
-    namespace = kubernetes_namespace.traefik.metadata[0].name
-  }
-
-  data = {
-    "htpasswd" = var.auth_fallback_htpasswd
-  }
-}
-
 resource "kubernetes_config_map" "auth_proxy_config" {
   metadata {
     name      = "auth-proxy-config"
@@ -1383,6 +1360,12 @@ resource "kubernetes_deployment" "auth_proxy" {
     labels = {
       app = "auth-proxy"
     }
+    annotations = {
+      # The emergency-fallback htpasswd is a subPath secret mount, which does
+      # NOT auto-update on change: Reloader rolls the pods when it rotates so
+      # a regenerated emergency password actually takes effect.
+      "secret.reloader.stakater.com/reload" = "auth-proxy-htpasswd"
+    }
   }
 
   spec {
@@ -1408,10 +1391,6 @@ resource "kubernetes_deployment" "auth_proxy" {
           # nginx only reads its config at startup — roll the pods whenever
           # the ConfigMap content changes.
           "checksum/auth-proxy-config" = sha1(kubernetes_config_map.auth_proxy_config.data["default.conf"])
-          # The emergency-fallback htpasswd is a subPath secret mount, which
-          # does NOT auto-update on change — roll the pods when it rotates so a
-          # regenerated emergency password actually takes effect.
-          "checksum/auth-proxy-htpasswd" = sha1(var.auth_fallback_htpasswd)
         }
       }
       spec {
@@ -1487,7 +1466,7 @@ resource "kubernetes_deployment" "auth_proxy" {
         volume {
           name = "htpasswd"
           secret {
-            secret_name = kubernetes_secret.auth_proxy_htpasswd.metadata[0].name
+            secret_name = kubernetes_manifest.external_secret["auth-proxy-htpasswd"].manifest.metadata.name
           }
         }
         volume {
