@@ -1,8 +1,5 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "wg_0_conf" {}
-variable "firewall_sh" {}
-variable "wg_0_key" {}
 
 resource "kubernetes_namespace" "wireguard" {
   metadata {
@@ -16,59 +13,118 @@ resource "kubernetes_namespace" "wireguard" {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
 }
-resource "kubernetes_config_map" "wg_0_conf" {
-  metadata {
-    name      = "wg0-conf"
-    namespace = kubernetes_namespace.wireguard.metadata[0].name
 
-    labels = {
-      app = "wireguard"
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
+# The interface config and the firewall script carry the private key and the
+# peer preshared keys, so ESO copies them from Vault into a Secret.
+#
+# wg0.conf and setup-firewall.sh both come from Vault (secret/platform), so
+# their contents are invisible here. Two constraints live in that blob and are
+# easy to undo by accident:
+#
+#   MTU  — wg0 must stay at or below 1390. Calico runs VXLAN CrossSubnet, so
+#          the pod eth0 is 1450, and WireGuard adds 60 bytes of its own. At
+#          the old value of 1500 a full-size packet became 1560 on a 1450
+#          link, so handshakes and pings worked while bulk transfers stalled.
+#   MSS  — setup-firewall.sh clamps TCP MSS to the path MTU for the same
+#          reason, covering clients that pick their own oversized MTU.
+#   Keepalive — every peer carries PersistentKeepalive = 25. Roaming peers
+#          sit behind carrier NAT that rebinds its mapping within a couple
+#          of minutes of silence, after which replies land on a dead port.
+#          This narrows that window; it does not close it, because the
+#          server can only refresh a mapping that still exists. Clients
+#          behind NAT still want their own keepalive.
+#
+# Peer AllowedIPs must also stay unique. Two peers claiming one address is
+# accepted silently and the last one loaded wins, which strands the other.
+resource "kubernetes_manifest" "wg_0_conf" {
+  field_manager {
+    force_conflicts = true
   }
-
-  # wg0.conf and setup-firewall.sh both come from Vault (secret/platform), so
-  # their contents are invisible here. Two constraints live in that blob and are
-  # easy to undo by accident:
-  #
-  #   MTU  — wg0 must stay at or below 1390. Calico runs VXLAN CrossSubnet, so
-  #          the pod eth0 is 1450, and WireGuard adds 60 bytes of its own. At
-  #          the old value of 1500 a full-size packet became 1560 on a 1450
-  #          link, so handshakes and pings worked while bulk transfers stalled.
-  #   MSS  — setup-firewall.sh clamps TCP MSS to the path MTU for the same
-  #          reason, covering clients that pick their own oversized MTU.
-  #   Keepalive — every peer carries PersistentKeepalive = 25. Roaming peers
-  #          sit behind carrier NAT that rebinds its mapping within a couple
-  #          of minutes of silence, after which replies land on a dead port.
-  #          This narrows that window; it does not close it, because the
-  #          server can only refresh a mapping that still exists. Clients
-  #          behind NAT still want their own keepalive.
-  #
-  # Peer AllowedIPs must also stay unique. Two peers claiming one address is
-  # accepted silently and the last one loaded wins, which strands the other.
-  data = {
-    "setup-firewall.sh" = var.firewall_sh
-    "wg0.conf"          = format("%s%s", var.wg_0_conf, file("${path.module}/extra/clients.conf"))
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "wg0-conf"
+      namespace = kubernetes_namespace.wireguard.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "wg0-conf"
+        creationPolicy = "Owner"
+        template = {
+          engineVersion = "v2"
+          metadata = {
+            labels = {
+              app = "wireguard"
+            }
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+          data = {
+            "setup-firewall.sh" = "{{ .firewall_sh }}"
+            # extra/clients.conf holds static peers kept in git (empty today).
+            "wg0.conf" = "{{ .wg0_conf }}${file("${path.module}/extra/clients.conf")}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "wg0_conf", remoteRef = { key = "platform", property = "wireguard_wg_0_conf" } },
+        { secretKey = "firewall_sh", remoteRef = { key = "platform", property = "wireguard_firewall_sh" } },
+      ]
+    }
   }
 }
 
-resource "kubernetes_secret" "wg_0_key" {
-  metadata {
-    name      = "wg0-key"
-    namespace = kubernetes_namespace.wireguard.metadata[0].name
-
-    annotations = {
-      "reloader.stakater.com/match" = "true"
+# The interface private key, from Vault (secret/platform wireguard_wg_0_key).
+# If the private key changes, the public key in wg-ui-config must be updated
+# by hand.
+resource "kubernetes_manifest" "wg_0_key" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "wg0-key"
+      namespace = kubernetes_namespace.wireguard.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "wg0-key"
+        creationPolicy = "Owner"
+        template = {
+          # The type of a Secret cannot change, and the Secret that
+          # Terraform created has the type "generic".
+          type          = "generic"
+          engineVersion = "v2"
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+          data = {
+            "wg0.key"      = "{{ .key }}"
+            "wg-ui-config" = "{\"PrivateKey\": \"{{ .key }}\",\"PublicKey\": \"3OeDa6Z3Z6vPVxn/WKJujYL7DoDYPPpI5W+2glUYLHU=\",\"Users\": {}}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "key", remoteRef = { key = "platform", property = "wireguard_wg_0_key" } },
+      ]
     }
   }
-  data = {
-    "wg0.key" = var.wg_0_key
-    # If thep rivate key changes the pub key must be updated manually
-    "wg-ui-config" = format("{\"PrivateKey\": \"%s\",\"PublicKey\": \"%s\",\"Users\": {}}", var.wg_0_key, "3OeDa6Z3Z6vPVxn/WKJujYL7DoDYPPpI5W+2glUYLHU=")
-  }
-  type = "generic"
 }
 
 
@@ -333,13 +389,13 @@ resource "kubernetes_deployment" "wireguard" {
         volume {
           name = "wg0-key"
           secret {
-            secret_name = "wg0-key"
+            secret_name = kubernetes_manifest.wg_0_key.manifest.spec.target.name
           }
         }
         volume {
           name = "wg0-conf"
-          config_map {
-            name = "wg0-conf"
+          secret {
+            secret_name = kubernetes_manifest.wg_0_conf.manifest.spec.target.name
           }
         }
         volume {

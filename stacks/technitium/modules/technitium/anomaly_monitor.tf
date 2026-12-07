@@ -42,7 +42,7 @@ resource "kubernetes_cron_job_v1" "dns_anomaly_monitor" {
                   name = env.value
                   value_from {
                     secret_key_ref {
-                      name = kubernetes_secret_v1.technitium_api.metadata[0].name
+                      name = kubernetes_manifest.technitium_api.manifest.spec.target.name
                       key  = env.value
                     }
                   }

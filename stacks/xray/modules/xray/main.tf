@@ -1,11 +1,5 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
-variable "xray_reality_clients" { type = list(map(string)) }
-variable "xray_reality_private_key" {
-  type      = string
-  sensitive = true
-}
-variable "xray_reality_short_ids" { type = list(string) }
 
 # Github repo - https://github.com/teddysun/across/blob/master/docker/xray/README.md
 # Clients:
@@ -26,25 +20,54 @@ resource "kubernetes_namespace" "xray" {
   }
 }
 
-resource "kubernetes_config_map" "xray_config" {
-  metadata {
-    name      = "xray-config"
-    namespace = kubernetes_namespace.xray.metadata[0].name
-
-    labels = {
-      app = "xray"
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
+# config.json carries the Reality private key and the client ids, so ESO
+# renders it from Vault (secret/platform xray_reality_*) into a Secret. The
+# values are stored as compact JSON, which the template inserts as they are.
+resource "kubernetes_manifest" "xray_config" {
+  field_manager {
+    force_conflicts = true
   }
-
-  data = {
-    "config.json" = templatefile("${path.module}/xray_config.json.tpl", {
-      clients             = jsonencode(var.xray_reality_clients)
-      reality_private_key = var.xray_reality_private_key
-      reality_short_ids   = jsonencode(var.xray_reality_short_ids)
-    })
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "xray-config"
+      namespace = kubernetes_namespace.xray.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name           = "xray-config"
+        creationPolicy = "Owner"
+        template = {
+          engineVersion = "v2"
+          metadata = {
+            labels = {
+              app = "xray"
+            }
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+          data = {
+            "config.json" = templatefile("${path.module}/xray_config.json.tpl", {
+              clients             = "{{ .clients }}"
+              reality_private_key = "{{ .private_key }}"
+              reality_short_ids   = "{{ .short_ids }}"
+            })
+          }
+        }
+      }
+      data = [
+        { secretKey = "clients", remoteRef = { key = "platform", property = "xray_reality_clients" } },
+        { secretKey = "private_key", remoteRef = { key = "platform", property = "xray_reality_private_key" } },
+        { secretKey = "short_ids", remoteRef = { key = "platform", property = "xray_reality_short_ids" } },
+      ]
+    }
   }
 }
 
@@ -129,8 +152,8 @@ resource "kubernetes_deployment" "xray" {
         }
         volume {
           name = "config"
-          config_map {
-            name = "xray-config"
+          secret {
+            secret_name = kubernetes_manifest.xray_config.manifest.spec.target.name
           }
         }
         dns_config {
