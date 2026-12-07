@@ -22,31 +22,40 @@
 # frame-milka-sync.tf keeps filled with chat clutter.
 #
 # Albums other people share with her are added on top, as a second account
-# (frame-milka-shared-albums.tf). Settings.yml below is a template: an init
+# (frame-milka-shared-albums.tf). The Settings.yml below is a template: an init
 # container replaces its "# shared-albums-account" line with that account and
 # writes the result into the frame's config directory, and a nightly restart
 # picks up albums shared or unshared since.
 
-data "vault_kv_secret_v2" "emo_immich_frame_milka" {
-  mount = "secret"
-  name  = "emo/immich_api_key_milka"
-}
-
-resource "kubernetes_config_map" "frame_config_milka" {
-  metadata {
-    name      = "config-milka"
-    namespace = "immich"
-
-    labels = {
-      app = "frame-config-milka"
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
+# Settings.yml holds two API keys, so ESO renders it from Vault into a Secret
+# instead of a ConfigMap, and the keys stay out of the stack state.
+resource "kubernetes_manifest" "frame_config_milka_secret" {
+  field_manager {
+    force_conflicts = true
   }
-
-  data = {
-    "Settings.yml" = <<-EOF
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "config-milka"
+      namespace = "immich"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "config-milka"
+        template = {
+          engineVersion = "v2"
+          type          = "Opaque"
+          metadata = {
+            annotations = { "reloader.stakater.com/match" = "true" }
+          }
+          data = {
+            "Settings.yml" = <<-EOF
     General:
         Layout: single
         Interval: 45
@@ -58,7 +67,7 @@ resource "kubernetes_config_map" "frame_config_milka" {
         # date-fns renders "eee, MMM d" as "нед, авг 23" under bg — Bulgarian
         # words in English order. Day before month is the natural order here.
         ClockDateFormat: "eee, d MMM"
-        WeatherApiKey: ${data.vault_kv_secret_v2.secrets.data["frame_weather_api_key"]}
+        WeatherApiKey: {{ .frame_weather_api_key }}
         UnitSystem: metric
         WeatherLatLong: "43.6833,23.4667"
         # Milka reads Bulgarian. This is a locale code, not a UI translation:
@@ -85,7 +94,7 @@ resource "kubernetes_config_map" "frame_config_milka" {
         RefreshAlbumPeopleInterval: 1
     Accounts:
         - ImmichServerUrl: https://immich.viktorbarzin.me
-          ApiKey: ${data.vault_kv_secret_v2.emo_immich_frame_milka.data["key"]}
+          ApiKey: {{ .frame_api_key }}
           # 1825 days covers essentially the whole library; it spans 2012-2026
           # but is overwhelmingly 2024-2026.
           ImagesFromDays: 1825
@@ -100,9 +109,16 @@ resource "kubernetes_config_map" "frame_config_milka" {
         # as the last line, at the list-item indent of Accounts.
         # shared-albums-account
     EOF
+          }
+        }
+      }
+      data = [
+        { secretKey = "frame_weather_api_key", remoteRef = { key = "immich", property = "frame_weather_api_key" } },
+        { secretKey = "frame_api_key", remoteRef = { key = "emo/immich_api_key_milka", property = "key" } },
+      ]
+    }
   }
 }
-
 
 resource "kubernetes_deployment" "immich-frame-milka" {
   metadata {
@@ -165,12 +181,12 @@ resource "kubernetes_deployment" "immich-frame-milka" {
           }
           # From v1.0.38 ImmichFrame keeps its settings in a SQLite DB
           # (immichframe.db) in /app/Config and imports Settings.yml into it
-          # only when the DB is empty. A read-only ConfigMap mount there
+          # only when the DB is empty. A read-only mount there
           # crash-looped v1.0.39.0 ("Cannot open the settings database in
           # '/app/Config'"). The directory is now a writable emptyDir, and the
           # render-settings init container writes Settings.yml into it. Every
           # new pod starts with an empty DB and re-imports the file, so the
-          # ConfigMap stays the source of truth (reloader restarts the pod when
+          # Secret stays the source of truth (reloader restarts the pod when
           # it changes) and nothing set in the /admin UI survives a restart.
           # Having imported a config, the admin UI stays disabled because
           # IMMICHFRAME_ADMIN_PASSWORD is unset.
@@ -198,7 +214,7 @@ resource "kubernetes_deployment" "immich-frame-milka" {
             name = "IMMICH_API_KEY"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.frame_milka_key.metadata[0].name
+                name = kubernetes_manifest.frame_key_external_secret["frame-milka-key"].manifest.metadata.name
                 key  = "key"
               }
             }
@@ -246,8 +262,8 @@ resource "kubernetes_deployment" "immich-frame-milka" {
         }
         volume {
           name = "config"
-          config_map {
-            name = "config-milka"
+          secret {
+            secret_name = kubernetes_manifest.frame_config_milka_secret.manifest.metadata.name
           }
         }
       }
@@ -263,7 +279,6 @@ resource "kubernetes_deployment" "immich-frame-milka" {
     ]
   }
 }
-
 
 resource "kubernetes_service" "immich-frame-milka" {
   metadata {

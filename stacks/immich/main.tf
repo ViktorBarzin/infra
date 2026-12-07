@@ -220,6 +220,49 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.immich]
 }
 
+# The frame and frame-sync API keys, one Secret each, filled by ESO from Vault
+# so no key sits in the stack state. The Secret names and keys are the ones
+# the CronJobs and frame-milka's init container read.
+locals {
+  frame_key_secrets = {
+    "frame-milka-key"   = { secret_key = "key", vault_key = "emo/immich_api_key_milka", property = "key" }
+    "frame-sync-emo"    = { secret_key = "immich_api_key", vault_key = "immich", property = "frame_api_key_emo" }
+    "frame-sync-milka"  = { secret_key = "immich_api_key", vault_key = "emo/immich_sync_key_milka", property = "key" }
+    "frame-sync-viktor" = { secret_key = "immich_api_key", vault_key = "immich", property = "frame_api_key" }
+  }
+}
+
+resource "kubernetes_manifest" "frame_key_external_secret" {
+  for_each = local.frame_key_secrets
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = each.key
+      namespace = "immich"
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name     = each.key
+        template = { type = "Opaque" }
+      }
+      data = [{
+        secretKey = each.value.secret_key
+        remoteRef = { key = each.value.vault_key, property = each.value.property }
+      }]
+    }
+  }
+  depends_on = [kubernetes_namespace.immich]
+}
+
 # The shared Redis ACL user immich: only this namespace's own key of Vault
 # secret/redis/users (docs/runbooks/redis-acl.md). Read by immich-worker and
 # immich-api as REDIS_PASSWORD (BullMQ queues in db 0, unchanged) and by the
