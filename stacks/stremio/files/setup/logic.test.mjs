@@ -1,4 +1,4 @@
-// Run: node --test stacks/stremio/files/setup/
+// Run: node --test stacks/stremio/files/setup/logic.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { findStreamAddon, planApply, checkPublicSetup } from "./logic.mjs";
