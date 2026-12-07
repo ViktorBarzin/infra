@@ -92,6 +92,10 @@ ESO syncs secrets from Vault to Kubernetes using two ClusterSecretStores:
 
 ESO creates/updates K8s Secrets automatically when Vault values change. Applications consume these secrets via environment variables or volume mounts.
 
+### Generated secrets
+
+A secret that a stack generates lives in Vault, not in state (ADR-0046). `modules/vault/generated_secret` makes an ephemeral `random_password` per key and writes the keys to `secret/generated/<path>` with `data_json_wo` and `disable_read`. Its optional ExternalSecret copies the path into a Secret. Incrementing `wo_version` writes new values; the same version writes nothing. The `ci` and `terraform-state` policies may write `secret/{data,metadata}/generated/*` and no other new KV path. A stack that already had a `random_password` moves to the module in two applies: the first writes the current value (`seed`) and renders a shadow Secret to compare, the second adopts the Secret and forgets the old resources. Recipe: `docs/agents/secrets.md`, "Secrets in stacks".
+
 ### Plan-Time Secret Access Pattern
 
 **Recommended pattern** (no Vault dependency at plan time):
@@ -216,6 +220,7 @@ Required because Vault KV only supports string values at leaf nodes.
 
 - **Main secrets**: `secret/viktor` (135+ keys)
 - **CI/CD secrets**: `secret/ci/global`
+- **Generated secrets**: `secret/generated/<app>/<name>`, one path per `modules/vault/generated_secret` call
 - **Database engine**: `database/creds/ROLE` (dynamic)
 - **Kubernetes engine**: `kubernetes/creds/ROLE` (dynamic)
 

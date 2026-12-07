@@ -893,6 +893,16 @@ resource "vault_policy" "ci" {
     path "secret/metadata/garage-apps/*" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
+    # writes ephemeral random values here with data_json_wo, so no state
+    # holds them. One module call owns one path below this prefix. Delete,
+    # so removing a call can destroy its secret instead of failing on 403.
+    path "secret/data/generated/*" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/generated/*" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/authentik writes the passwords of Wrongmove's persona accounts
     # here (wrongmove-personas.tf). Same shape as redis/users above.
     path "secret/data/wrongmove-personas" {
@@ -1481,7 +1491,8 @@ resource "vault_policy" "terraform_state" {
   # credential. Every agent that runs on this pod inherits it. Vault's own
   # admin/root secrets are under secret/data/vault — now explicitly DENIED
   # below (2026-06-04, Viktor's choice) so they stay out of the pod's reach.
-  # No write/delete on secret/ or database/.
+  # No write/delete on secret/ or database/, except secret/generated/*
+  # (2026-12-07, ADR-0046), where generated secrets live.
   policy = <<-EOT
     path "database/static-creds/*" {
       capabilities = ["read"]
@@ -1580,6 +1591,17 @@ resource "vault_policy" "terraform_state" {
     }
     path "transit/decrypt/tofu-state" {
       capabilities = ["update"]
+    }
+    # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
+    # writes ephemeral random values here with data_json_wo, so no state
+    # holds them. One module call owns one path below this prefix. This is
+    # the only KV write the policy grants; delete, so removing a call can
+    # destroy its secret instead of failing on 403.
+    path "secret/data/generated/*" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/generated/*" {
+      capabilities = ["create", "read", "update", "delete", "list"]
     }
   EOT
 }

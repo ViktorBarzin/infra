@@ -17,6 +17,9 @@
 #   the CI apply token (ci + ci-vault-admin) can write the passphrase and its
 #     recovery copy, cannot read the recovery copy, and cannot delete the
 #     transit key;
+#   ci and terraform-state may write secret/generated/* (the
+#     generated_secret module), data and metadata; the other readers only
+#     read it, and terraform-state writes no other KV path;
 #   no reader is left out: the lists below match main.tf exactly, and no
 #     other policy names tofu-state.
 #
@@ -89,6 +92,7 @@ caps() {
   vault token capabilities "$(vault token create "${args[@]}" -field=token)" "$2"
 }
 is() { local got; got="$(caps "$2" "$3")"; [ "$got" = "$4" ] && ok "$1" || bad "$1 (got: $got)"; }
+nowrite() { local got; got="$(caps "$2" "$3")"; [[ ",$(tr -d ' ' <<<"$got")," != *,create,* && ",$(tr -d ' ' <<<"$got")," != *,update,* && ",$(tr -d ' ' <<<"$got")," != *,delete,* ]] && ok "$1" || bad "$1 (got: $got)"; }
 reads() { local got; got="$(caps "$2" "$3")"; [[ ",$(tr -d ' ' <<<"$got")," == *,read,* ]] && ok "$1" || bad "$1 (got: $got)"; }
 
 for p in $KV_READERS; do
@@ -129,6 +133,22 @@ is "the CI apply token writes the recovery copy but cannot read it" "$CI" secret
 is "the CI apply token still cannot read other recovery keys" "$CI" secret/data/recovery/infra-git-crypt deny
 is "the CI apply token manages the transit key but cannot delete it" "$CI" transit/keys/tofu-state "create, read, update"
 is "the CI apply token cannot read the Cloud state key" "$CI" secret/data/cloud/state-key deny
+
+# Generated secrets (modules/vault/generated_secret): the two apply roles
+# write secret/generated/*, data and metadata, and write nothing else new;
+# the readers that do not apply only read it.
+GEN_WRITERS="ci terraform-state"
+for p in $KV_READERS; do
+  if [[ " $GEN_WRITERS " == *" $p "* ]]; then
+    is "$p writes generated secrets" "$p" secret/data/generated/demo/app "create, delete, read, update"
+    is "$p writes generated secret metadata" "$p" secret/metadata/generated/demo/app "create, delete, list, read, update"
+  else
+    reads "$p reads generated secrets" "$p" secret/data/generated/demo/app
+    nowrite "$p cannot write generated secrets" "$p" secret/data/generated/demo/app
+  fi
+done
+nowrite "terraform-state still cannot write other KV paths" terraform-state secret/data/platform
+nowrite "terraform-state cannot write the generated prefix itself" terraform-state secret/data/generated
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "PASS: recovery keys and the state login stay with admins, CI and the apply role"; else echo "FAIL: $FAILS check(s)"; exit 1; fi

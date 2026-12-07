@@ -40,19 +40,35 @@ resource "kubernetes_namespace" "eurooffice" {
 
 # Shared secret between the Document Server and the Nextcloud connector. Every
 # request in either direction carries a JWT signed with it, and it is the only
-# gate on the public ingress below.
-resource "random_password" "jwt_secret" {
-  length  = 48
-  special = false
+# gate on the public ingress below. Generated into Vault
+# (secret/generated/eurooffice/jwt) with a write-only argument, so no state
+# holds it; ESO copies it into the Secret eurooffice-jwt. Nextcloud holds a
+# copy set with occ (see above): after bumping wo_version, set the new value
+# there too.
+module "jwt_secret" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/eurooffice/jwt"
+  keys       = { jwt_secret = { length = 48 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.eurooffice.metadata[0].name
+    name      = "eurooffice-jwt"
+  }
 }
 
-resource "kubernetes_secret" "jwt" {
-  metadata {
-    name      = "eurooffice-jwt"
-    namespace = kubernetes_namespace.eurooffice.metadata[0].name
+# Migrated to module.jwt_secret on 2026-12-07 without a new value: the old
+# random_password seeded Vault first. ESO adopted the Secret.
+removed {
+  from = random_password.jwt_secret
+  lifecycle {
+    destroy = false
   }
-  data = {
-    jwt_secret = random_password.jwt_secret.result
+}
+
+removed {
+  from = kubernetes_secret.jwt
+  lifecycle {
+    destroy = false
   }
 }
 
@@ -110,7 +126,7 @@ resource "kubernetes_deployment" "eurooffice" {
             name = "JWT_SECRET"
             value_from {
               secret_key_ref {
-                name = kubernetes_secret.jwt.metadata[0].name
+                name = module.jwt_secret.secret_name
                 key  = "jwt_secret"
               }
             }
