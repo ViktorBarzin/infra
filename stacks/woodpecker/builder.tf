@@ -13,6 +13,10 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
   metadata {
     name      = "woodpecker-agent-builder"
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
+    # Restart on a new agent_secret in woodpecker-secrets, like the chart agents.
+    annotations = {
+      "reloader.stakater.com/search" = "true"
+    }
     labels = {
       "app.kubernetes.io/name"     = "agent-builder"
       "app.kubernetes.io/instance" = "woodpecker"
@@ -49,8 +53,13 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             value = "woodpecker-server:9000"
           }
           env {
-            name  = "WOODPECKER_AGENT_SECRET"
-            value = data.vault_kv_secret_v2.secrets.data["agent_secret"]
+            name = "WOODPECKER_AGENT_SECRET"
+            value_from {
+              secret_key_ref {
+                name = "woodpecker-secrets"
+                key  = "agent_secret"
+              }
+            }
           }
           env {
             name  = "WOODPECKER_BACKEND"
