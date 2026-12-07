@@ -576,7 +576,7 @@ resource "kubernetes_deployment" "tripit" {
           # TELEMETRY_WRITE_KEY, SENTRY_DSN and SENTRY_BROWSER_DSN (telemetry.tf).
           env_from {
             secret_ref {
-              name     = kubernetes_secret.tripit_telemetry.metadata[0].name
+              name     = local.telemetry_secret
               optional = true
             }
           }
@@ -713,7 +713,7 @@ resource "kubernetes_deployment" "mail_listener" {
           # TELEMETRY_WRITE_KEY, SENTRY_DSN and SENTRY_BROWSER_DSN (telemetry.tf).
           env_from {
             secret_ref {
-              name     = kubernetes_secret.tripit_telemetry.metadata[0].name
+              name     = local.telemetry_secret
               optional = true
             }
           }
@@ -1022,7 +1022,7 @@ resource "kubernetes_cron_job_v1" "tripit_worker" {
               # TELEMETRY_WRITE_KEY, SENTRY_DSN and SENTRY_BROWSER_DSN (telemetry.tf).
               env_from {
                 secret_ref {
-                  name     = kubernetes_secret.tripit_telemetry.metadata[0].name
+                  name     = local.telemetry_secret
                   optional = true
                 }
               }
