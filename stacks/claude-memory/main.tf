@@ -3,16 +3,6 @@ variable "tls_secret_name" {
   sensitive = true
 }
 variable "postgresql_host" { type = string }
-variable "claude_memory_db_password" {
-  type      = string
-  sensitive = true
-  default   = "" # falls back to Vault `secret/claude-memory.db_password` below
-}
-
-data "vault_kv_secret_v2" "secrets" {
-  mount = "secret"
-  name  = "claude-memory"
-}
 
 resource "kubernetes_namespace" "claude-memory" {
   metadata {
@@ -98,6 +88,7 @@ resource "kubernetes_manifest" "db_external_secret" {
 
 # Database init job
 resource "kubernetes_job" "db_init" {
+  depends_on = [kubernetes_manifest.external_secret]
   metadata {
     name      = "claude-memory-db-init"
     namespace = kubernetes_namespace.claude-memory.metadata[0].name
@@ -113,13 +104,18 @@ resource "kubernetes_job" "db_init" {
             "sh", "-c",
             <<-EOT
               set -e
+              # The passwords come from the env below (Secret
+              # claude-memory-secrets, which ESO copies from Vault
+              # secret/claude-memory), so neither the Job spec nor the stack
+              # state holds them (ADR-0046).
               # -d postgres: psql defaults database name to username; root user
               # doesn't have a root-named database, so be explicit.
-              PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_roles WHERE rolname='claude_memory'" | grep -q 1 || \
-                PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE ROLE claude_memory WITH LOGIN PASSWORD '${coalesce(var.claude_memory_db_password, data.vault_kv_secret_v2.secrets.data["db_password"])}'"
-              PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='claude_memory'" | grep -q 1 || \
-                PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE DATABASE claude_memory OWNER claude_memory"
-              PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE claude_memory TO claude_memory"
+              export PGPASSWORD="$DBAAS_ROOT_PASSWORD"
+              psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_roles WHERE rolname='claude_memory'" | grep -q 1 || \
+                psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE ROLE claude_memory WITH LOGIN PASSWORD '$CLAUDE_MEMORY_DB_PASSWORD'"
+              psql -h ${var.postgresql_host} -U root -d postgres -tc "SELECT 1 FROM pg_database WHERE datname='claude_memory'" | grep -q 1 || \
+                psql -h ${var.postgresql_host} -U root -d postgres -c "CREATE DATABASE claude_memory OWNER claude_memory"
+              psql -h ${var.postgresql_host} -U root -d postgres -c "GRANT ALL PRIVILEGES ON DATABASE claude_memory TO claude_memory"
               # pg_prewarm, for warming the HNSW index by hand (infra#86). The
               # autoprewarm background worker that keeps it warm across restarts
               # needs only shared_preload_libraries (set on the CNPG cluster in
@@ -127,10 +123,28 @@ resource "kubernetes_job" "db_init" {
               # provides the pg_prewarm() function a person or a script calls,
               # e.g. after a restore, or to re-warm pages added since the last
               # buffer dump. Needs superuser, hence -U root.
-              PGPASSWORD='${data.vault_kv_secret_v2.secrets.data["dbaas_root_password"]}' psql -h ${var.postgresql_host} -U root -d claude_memory -c "CREATE EXTENSION IF NOT EXISTS pg_prewarm"
+              psql -h ${var.postgresql_host} -U root -d claude_memory -c "CREATE EXTENSION IF NOT EXISTS pg_prewarm"
               echo "Database init complete"
             EOT
           ]
+          env {
+            name = "DBAAS_ROOT_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "claude-memory-secrets"
+                key  = "dbaas_root_password"
+              }
+            }
+          }
+          env {
+            name = "CLAUDE_MEMORY_DB_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "claude-memory-secrets"
+                key  = "db_password"
+              }
+            }
+          }
         }
         restart_policy = "Never"
       }
