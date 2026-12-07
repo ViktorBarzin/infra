@@ -1846,6 +1846,25 @@ serverFiles:
               severity: info
             annotations:
               summary: "{{ $labels.node }} 15-minute load is {{ $value | humanizePercentage }} of its CPU threads (threshold: 60%)"
+          # Host swap-out. Until 2026-12-06 THP defrag=defer+madvise let huge-page
+          # faults on QEMU's madvised guest RAM run direct reclaim, which swapped
+          # guest pages to zram and then the sdc spindle: about 10.6 GiB a day,
+          # load 50-75, IO pressure 30-37%. defrag=never (playbooks/pve-host.yml,
+          # tag thp) took page-out to zero. In the 7 days before, the 10m rate
+          # sat above 200 pages/s (about 0.8 MiB/s) 1.7% of the time, and the
+          # night after the change its peak was 0.001. So this fires on real
+          # page-out only. Swap-in alone stays quiet: it is old pages coming
+          # back, not new pressure. Causes to check: THP defrag reverted, a VM
+          # resized past the RAM KSM can cover, KSM stopped.
+          - alert: ProxmoxHostSwapping
+            expr: rate(node_vmstat_pswpout{instance="pve-node-r730"}[10m]) > 200
+            for: 10m
+            keep_firing_for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "The Proxmox host is swapping out {{ $value | printf \"%.0f\" }} pages/s (threshold: 200). Normal is 0."
+              description: "Check cat /sys/kernel/mm/transparent_hugepage/defrag on the host (must be [never]), grep -E 'compact_stall|allocstall' /proc/vmstat, and KSM in /sys/kernel/mm/ksm/pages_sharing. Runbook: docs/runbooks/proxmox-host.md, THP row."
           # Proxmox host patching (Viktor, 2026-10-21). Debian security updates
           # install themselves; Proxmox packages and kernels wait for a monthly
           # supervised run (playbooks/pve-host.yml --tags pve-upgrade), and the
