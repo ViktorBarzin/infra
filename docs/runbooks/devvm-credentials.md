@@ -34,8 +34,8 @@ Notes on single entries:
   code again.
 - The SOPS key (`~/.config/sops/age/keys.txt`, a ref to
   `secret/recovery/sops-age-automation#age_key`) is retired: SOPS left the
-  apply path on 2026-12-07 (ADR-0046 Finish). The live file is deleted, and
-  an admin removes the ref with `workstation-creds` and the Vault path.
+  apply path on 2026-12-07 (ADR-0046 Finish). The live file, its stored
+  ref and the Vault path are deleted, so a restore no longer brings it back.
 
 `.gitconfig` is stored because it is what says `credential.helper=store`:
 without it the restored `.git-credentials` is never read, a user's private
