@@ -193,3 +193,52 @@ def test_current_backend_is_not_reinitialised(tmp_path):
             '{"backend": {"type": "pg", "config": {"conn_str": null, "schema_name": "faketest"}}}\n')
     args = _run(tmp_path, "plan", before=current)
     assert "-reconfigure" not in args
+
+
+def _service_account(tmp_path):
+    """A fake projected service-account dir, as a pod has it."""
+    sa = tmp_path / "sa"
+    sa.mkdir()
+    (sa / "token").write_text("sa-token-value-0123456789")
+    (sa / "ca.crt").write_text("fake-ca\n")
+    return sa
+
+
+def test_pod_without_kubeconfig_gets_one_from_its_service_account(tmp_path):
+    # The claude-agent-service pod has no <repo>/config, and terragrunt.hcl
+    # points every kubernetes/helm provider at it. tg writes one that reads
+    # the pod's own token and CA, so the file holds no secret.
+    sa = _service_account(tmp_path)
+    _run(tmp_path, "plan", env_extra={
+        "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443",
+        "TG_SERVICEACCOUNT_DIR": str(sa)})
+    config = tmp_path / "repo" / "config"
+    assert config.exists(), "tg must write <repo>/config inside a pod"
+    assert config.stat().st_mode & 0o777 == 0o600
+    text = config.read_text()
+    assert "server: https://10.96.0.1:443" in text
+    assert f"tokenFile: {sa}/token" in text
+    assert f"certificate-authority: {sa}/ca.crt" in text
+    assert "sa-token-value" not in text, "the token stays in its own file"
+
+
+def test_existing_kubeconfig_is_left_alone(tmp_path):
+    sa = _service_account(tmp_path)
+    def own_config(repo, stack, bindir):
+        (repo / "config").write_text("mine\n")
+    _run(tmp_path, "plan", before=own_config, env_extra={
+        "KUBERNETES_SERVICE_HOST": "10.96.0.1", "KUBERNETES_SERVICE_PORT": "443",
+        "TG_SERVICEACCOUNT_DIR": str(sa)})
+    assert (tmp_path / "repo" / "config").read_text() == "mine\n"
+
+
+def test_no_kubeconfig_is_written_outside_a_pod(tmp_path):
+    sa = _service_account(tmp_path)
+    env = {"TG_SERVICEACCOUNT_DIR": str(sa)}
+    saved = os.environ.pop("KUBERNETES_SERVICE_HOST", None)
+    try:
+        _run(tmp_path, "plan", env_extra=env)
+    finally:
+        if saved is not None:
+            os.environ["KUBERNETES_SERVICE_HOST"] = saved
+    assert not (tmp_path / "repo" / "config").exists()

@@ -24,6 +24,40 @@ command -v "$TG_TF_PATH" >/dev/null 2>&1 || {
   exit 1
 }
 
+# Kubeconfig for a run inside a pod. terragrunt.hcl points every kubernetes
+# and helm provider at <repo>/config. The devvm and CI write that file
+# themselves; the claude-agent-service pod has none, so build one from the
+# pod's service account. It names the token and CA files instead of copying
+# them: the file holds no secret, and kubelet's token rotation reaches tofu.
+SA_DIR="${TG_SERVICEACCOUNT_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
+if [ ! -e "$REPO_ROOT/config" ] && [ -n "${KUBERNETES_SERVICE_HOST:-}" ] && [ -r "$SA_DIR/token" ]; then
+  api_host="$KUBERNETES_SERVICE_HOST"
+  [[ "$api_host" == *:* ]] && api_host="[$api_host]"  # IPv6 service address
+  (
+    umask 077
+    cat > "$REPO_ROOT/config" <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+  - name: in-cluster
+    cluster:
+      server: https://$api_host:${KUBERNETES_SERVICE_PORT:-443}
+      certificate-authority: $SA_DIR/ca.crt
+contexts:
+  - name: in-cluster
+    context:
+      cluster: in-cluster
+      user: service-account
+current-context: in-cluster
+users:
+  - name: service-account
+    user:
+      tokenFile: $SA_DIR/token
+EOF
+  )
+  echo "[tg] wrote $REPO_ROOT/config from the pod's service account" >&2
+fi
+
 # Enable provider cache (shared across stacks)
 export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$HOME/.terraform.d/plugin-cache}"
 export TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1

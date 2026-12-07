@@ -380,6 +380,48 @@ resource "kubernetes_cluster_role_binding" "claude_agent_exec" {
   }
 }
 
+# -----------------------------------------------------------------------------
+# claude-agent-plan-read — read access for `scripts/tg plan` from the pod
+# -----------------------------------------------------------------------------
+# A plan refreshes every object a stack manages: CRDs, clusterroles,
+# persistentvolumes, resourcequotas, and custom resources of any group
+# (traefik middlewares, kyverno policies, CNPG clusters). The two roles above
+# cover only the core, apps, batch, networking and rbac basics, so plans from
+# the pod failed with "forbidden". Stacks add CRDs over time, so the rule is a
+# wildcard read and not a list that falls behind. It adds no write, and
+# secrets read is already granted by claude-agent-exec. Only the main pod's SA
+# gets it: claude-agent-restricted and claude-agent-error-runner stay without
+# RBAC. Viktor approved this read access on 2026-12-07.
+resource "kubernetes_cluster_role" "claude_agent_plan_read" {
+  metadata {
+    name = "claude-agent-plan-read"
+  }
+
+  rule {
+    verbs      = ["get", "list", "watch"]
+    api_groups = ["*"]
+    resources  = ["*"]
+  }
+}
+
+resource "kubernetes_cluster_role_binding" "claude_agent_plan_read" {
+  metadata {
+    name = "claude-agent-plan-read"
+  }
+
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.claude_agent.metadata[0].name
+    namespace = kubernetes_namespace.claude_agent.metadata[0].name
+  }
+
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = kubernetes_cluster_role.claude_agent_plan_read.metadata[0].name
+  }
+}
+
 # --- Storage ---
 #
 # The `workspace` volume in the deployment is intentionally emptyDir — agent
