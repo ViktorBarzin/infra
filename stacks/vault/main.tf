@@ -903,6 +903,15 @@ resource "vault_policy" "ci" {
     path "secret/metadata/generated/*" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/plotting-book copies its telemetry write key and DSN here with
+    # data_json_wo (ADR-0046). plotting-book is a tenant namespace, so its
+    # ExternalSecret reads only secret/plotting-book and secret/plotting-book/*.
+    path "secret/data/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/authentik writes the passwords of Wrongmove's persona accounts
     # here (wrongmove-personas.tf). Same shape as redis/users above.
     path "secret/data/wrongmove-personas" {
@@ -1594,13 +1603,23 @@ resource "vault_policy" "terraform_state" {
     }
     # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
     # writes ephemeral random values here with data_json_wo, so no state
-    # holds them. One module call owns one path below this prefix. This is
-    # the only KV write the policy grants; delete, so removing a call can
-    # destroy its secret instead of failing on 403.
+    # holds them. One module call owns one path below this prefix. This and
+    # plotting-book/telemetry below are the only KV writes the policy grants;
+    # delete, so removing a call can destroy its secret instead of failing on
+    # 403.
     path "secret/data/generated/*" {
       capabilities = ["create", "read", "update", "delete"]
     }
     path "secret/metadata/generated/*" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
+    # stacks/plotting-book copies its telemetry write key and DSN here with
+    # data_json_wo. plotting-book is a tenant namespace, so its ExternalSecret
+    # reads only secret/plotting-book and secret/plotting-book/*.
+    path "secret/data/plotting-book/telemetry" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/plotting-book/telemetry" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
   EOT

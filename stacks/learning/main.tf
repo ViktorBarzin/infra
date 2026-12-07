@@ -161,7 +161,7 @@ resource "kubernetes_deployment" "learning" {
             name = "TELEMETRY_WRITE_KEY"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "write_key"
                 optional = true
               }
@@ -171,7 +171,7 @@ resource "kubernetes_deployment" "learning" {
             name = "SENTRY_DSN"
             value_from {
               secret_key_ref {
-                name     = kubernetes_secret.telemetry.metadata[0].name
+                name     = local.telemetry_secret
                 key      = "sentry_dsn"
                 optional = true
               }
