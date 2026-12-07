@@ -149,11 +149,14 @@ resource "kubernetes_deployment_v1" "wrongmove_embed" {
 
         # The models come from Hugging Face on each start (immich-app's
         # repository, 1.5 GB). A pod restarts rarely, and a node volume would
-        # pin it to one node.
+        # pin it to one node. Before it answers, immich also writes each
+        # encoder's ONNX Runtime optimised copy beside it (cpu/x86_64/batch1/):
+        # 1.47 GB for the textual and about 1 GB for the visual. With 3Gi the
+        # kubelet evicted the first pods at 3.8 GB on 2026-12-07.
         volume {
           name = "cache"
           empty_dir {
-            size_limit = "3Gi"
+            size_limit = "8Gi"
           }
         }
       }
