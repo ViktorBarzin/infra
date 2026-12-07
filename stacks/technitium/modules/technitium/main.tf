@@ -35,12 +35,6 @@ resource "kubernetes_namespace" "technitium" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.technitium.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Traefik Service ClusterIP for the CoreDNS viktorbarzin.me block below.
 # Pods cannot use the Traefik LB IP (.203, externalTrafficPolicy=Local — only
 # nodes with a local Traefik endpoint answer), so in-cluster answers must
@@ -1024,7 +1018,6 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
     }
   }
 }
-
 
 # ServiceAccount + RBAC for the ingress-dns-sync CronJob to list ingresses cluster-wide.
 resource "kubernetes_service_account" "ingress_dns_sync" {

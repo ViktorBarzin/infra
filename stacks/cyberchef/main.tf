@@ -3,7 +3,6 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
-
 resource "kubernetes_namespace" "cyberchef" {
   metadata {
     name = "cyberchef"
@@ -15,12 +14,6 @@ resource "kubernetes_namespace" "cyberchef" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.cyberchef.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 resource "kubernetes_deployment" "cyberchef" {
@@ -110,7 +103,6 @@ resource "kubernetes_service" "cyberchef" {
     }
   }
 }
-
 
 # The per-site Anubis instance was folded into the shared one in
 # stacks/turnstile-gate on 2026-10-16; see docs/plans/2026-10-16-turnstile-sitewide-design.md.

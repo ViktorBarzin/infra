@@ -16,12 +16,6 @@ resource "kubernetes_namespace" "cloudflared" {
 }
 variable "tier" { type = string }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.cloudflared.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "cloudflared" {
   metadata {
     name      = "cloudflared"

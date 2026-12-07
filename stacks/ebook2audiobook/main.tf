@@ -4,13 +4,6 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.ebook2audiobook.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_namespace" "ebook2audiobook" {
   metadata {
     name = "ebook2audiobook"
@@ -24,7 +17,6 @@ resource "kubernetes_namespace" "ebook2audiobook" {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
 }
-
 
 module "nfs_data_host" {
   source             = "../../modules/kubernetes/nfs_volume"
@@ -149,7 +141,6 @@ resource "kubernetes_deployment" "ebook2audiobook" {
   }
 }
 
-
 resource "kubernetes_service" "ebook2audiobook" {
   metadata {
     name      = "ebook2audiobook"
@@ -271,7 +262,6 @@ resource "kubernetes_service" "ebook2audiobook" {
 #   }
 # }
 
-
 module "ingress" {
   source          = "../../modules/kubernetes/ingress_factory"
   dns_type        = "non-proxied"
@@ -289,7 +279,6 @@ module "ingress" {
     "gethomepage.dev/pod-selector" = ""
   }
 }
-
 
 resource "kubernetes_deployment" "audiblez" {
   metadata {
@@ -374,7 +363,6 @@ resource "kubernetes_deployment" "audiblez" {
     ]
   }
 }
-
 
 # Audiblez Web UI
 resource "kubernetes_deployment" "audiblez-web" {

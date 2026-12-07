@@ -4,7 +4,6 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
-
 resource "kubernetes_namespace" "meshcentral" {
   metadata {
     name = "meshcentral"
@@ -17,12 +16,6 @@ resource "kubernetes_namespace" "meshcentral" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.meshcentral.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 # Vault secret/meshcentral: session_key, MeshCentral's settings.sessionKey,
@@ -265,7 +258,6 @@ resource "kubernetes_deployment" "meshcentral" {
     ]
   }
 }
-
 
 resource "kubernetes_service" "meshcentral" {
   metadata {

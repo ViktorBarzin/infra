@@ -32,13 +32,6 @@ locals {
   homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
 }
 
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.nextcloud.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_namespace" "nextcloud" {
   metadata {
     name = "nextcloud"
@@ -402,7 +395,6 @@ resource "kubernetes_manifest" "wellknown_dav_redirect" {
     }
   }
 }
-
 
 # Hook script: sync DB password from env var into config.php on every pod start.
 # Closes the Vault rotation gap: Vault rotates MySQL password → ESO syncs to K8s Secret →

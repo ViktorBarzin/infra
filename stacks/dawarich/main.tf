@@ -116,12 +116,6 @@ resource "kubernetes_config_map" "session_lifetime" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.dawarich.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "dawarich" {
   depends_on = [kubernetes_manifest.redis_external_secret]
   metadata {
@@ -304,7 +298,6 @@ resource "kubernetes_deployment" "dawarich" {
           #   name  = "PHOTON_API_HOST"
           #   value = "photon.dawarich"
           # }
-
 
           #   volume_mount {
           #     name       = "watched"
@@ -533,7 +526,6 @@ resource "kubernetes_deployment" "dawarich" {
   }
 }
 
-
 # resource "kubernetes_deployment" "photon" {
 #   metadata {
 #     name      = "photon"
@@ -589,8 +581,6 @@ resource "kubernetes_deployment" "dawarich" {
 #     }
 #   }
 # }
-
-
 
 resource "kubernetes_service" "dawarich" {
   metadata {

@@ -75,11 +75,6 @@ resource "kubernetes_namespace" "monitoring" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.monitoring.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
 # Terraform get angry with the 30k values file :/ use ansible until solved
 # resource "helm_release" "ups_prometheus_snmp_exporter" {
 #  namespace = kubernetes_namespace.monitoring.metadata[0].name
@@ -91,8 +86,6 @@ module "tls_secret" {
 
 #   values = [file("${path.module}/ups_snmp_values.yaml")]
 # }
-
-
 
 resource "kubernetes_cron_job_v1" "monitor_prom" {
   metadata {

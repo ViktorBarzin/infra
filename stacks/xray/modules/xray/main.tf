@@ -12,13 +12,6 @@ variable "xray_reality_short_ids" { type = list(string) }
 # iOS - OneXRay - https://github.com/OneXray/OneXray
 # MacOS - V2BOX
 
-
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.xray.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_namespace" "xray" {
   metadata {
     name = "xray"

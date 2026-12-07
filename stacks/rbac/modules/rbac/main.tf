@@ -284,14 +284,3 @@ resource "kubernetes_config_map" "user_roles" {
   }
 }
 
-# TLS secret in each user namespace (so they can create HTTPS ingresses)
-module "user_namespace_tls" {
-  for_each = nonsensitive(toset(flatten([
-    for name, user in var.k8s_users : user.namespaces
-    if user.role == "namespace-owner"
-  ])))
-
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = each.value
-  tls_secret_name = var.tls_secret_name
-}

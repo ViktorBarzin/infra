@@ -32,13 +32,6 @@ resource "kubernetes_namespace" "reverse-proxy" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = "reverse-proxy"
-  tls_secret_name = var.tls_secret_name
-  depends_on      = [kubernetes_namespace.reverse-proxy]
-}
-
 # https://opnsense.viktorbarzin.me/ — the OPNsense edge firewall (ADR-0038),
 # on the address it took over from pfSense at the 2026-11-10 cutover (which
 # also retired pfsense.viktorbarzin.me). Public behind

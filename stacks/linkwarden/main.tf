@@ -13,7 +13,6 @@ locals {
   homepage_credentials = jsondecode(data.vault_kv_secret_v2.secrets.data["homepage_credentials"])
 }
 
-
 resource "kubernetes_namespace" "linkwarden" {
   metadata {
     name = "linkwarden"
@@ -99,12 +98,6 @@ resource "kubernetes_manifest" "db_external_secret" {
     }
   }
   depends_on = [kubernetes_namespace.linkwarden]
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.linkwarden.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 resource "random_string" "secret" {

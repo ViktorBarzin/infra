@@ -50,12 +50,6 @@ resource "kubernetes_namespace" "agentmd" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.agentmd.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Service + Endpoints per user, to agentmd@<user> on the DevVM.
 resource "kubernetes_service" "agentmd" {
   for_each = local.users

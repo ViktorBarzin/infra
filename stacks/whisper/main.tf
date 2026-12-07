@@ -4,7 +4,6 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
-
 resource "kubernetes_namespace" "whisper" {
   metadata {
     name = "whisper"
@@ -16,12 +15,6 @@ resource "kubernetes_namespace" "whisper" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.whisper.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 module "nfs_data_host" {

@@ -195,7 +195,7 @@ Kyverno policies automatically inject namespace labels, LimitRange, ResourceQuot
 Each service lives in `stacks/<service>/` with its own Terragrunt configuration. Common patterns:
 - Most Stacks are **flat** — resources declared directly in the Stack's `.tf` files
 - Larger/older Stacks factor their implementation into a **stack-local module** at `stacks/<service>/modules/<service>/`
-- Shared, reused logic lives in **factory modules** under `modules/kubernetes/` — `ingress_factory`, `nfs_volume`, `anubis_instance`, `setup_tls_secret`
+- Shared, reused logic lives in **factory modules** under `modules/kubernetes/` — `ingress_factory`, `nfs_volume`, `anubis_instance`
 - Shared dependencies via `dependency` blocks in terragrunt.hcl
 
 ### Vault Paths

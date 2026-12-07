@@ -81,12 +81,6 @@ resource "kubernetes_namespace" "gate" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.gate.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_secret" "gate" {
   metadata {
     name      = local.name

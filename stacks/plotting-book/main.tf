@@ -66,12 +66,6 @@ resource "kubernetes_manifest" "external_secret" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = local.namespace
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_persistent_volume_claim" "plotting-book-data" {
   metadata {
     name      = "plotting-book-data-proxmox"

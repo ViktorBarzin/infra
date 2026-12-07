@@ -18,12 +18,6 @@ resource "kubernetes_namespace" "hackmd" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.hackmd.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Image uploads on NFS. Migrated off proxmox-lvm-encrypted 2026-06-05 for
 # LUN-cap relief — codimd is MySQL-backed; this PVC holds only pasted image
 # uploads (low-sensitivity), so dropping LUKS-at-rest for NFS is accepted.

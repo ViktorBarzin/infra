@@ -260,12 +260,6 @@ locals {
   audiobookshelf_homepage_credentials = jsondecode(data.kubernetes_secret.audiobookshelf_secrets.data["homepage_credentials"])
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.ebooks.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # NFS Volumes - Calibre (prefixed with ebooks- to avoid PV name clash with old stacks)
 module "nfs_calibre_library_host" {
   source             = "../../modules/kubernetes/nfs_volume"

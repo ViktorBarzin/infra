@@ -3,7 +3,6 @@ variable "tls_secret_name" {
   sensitive = true
 }
 
-
 resource "kubernetes_namespace" "city-guesser" {
   metadata {
     name = "city-guesser"
@@ -16,12 +15,6 @@ resource "kubernetes_namespace" "city-guesser" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "city-guesser"
-  tls_secret_name = var.tls_secret_name
 }
 
 resource "kubernetes_deployment" "city-guesser" {

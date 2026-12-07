@@ -38,12 +38,6 @@ resource "kubernetes_namespace" "eurooffice" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.eurooffice.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Shared secret between the Document Server and the Nextcloud connector. Every
 # request in either direction carries a JWT signed with it, and it is the only
 # gate on the public ingress below.

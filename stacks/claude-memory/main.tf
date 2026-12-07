@@ -96,12 +96,6 @@ resource "kubernetes_manifest" "db_external_secret" {
   depends_on = [kubernetes_namespace.claude-memory]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.claude-memory.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Database init job
 resource "kubernetes_job" "db_init" {
   metadata {

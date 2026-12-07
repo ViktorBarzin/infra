@@ -19,12 +19,6 @@ resource "kubernetes_namespace" "vault" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.vault.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 locals {
   # One pin for the server, the auto-unseal sidecar and the raft-backup
   # CronJob, so the three cannot drift apart. Chart 0.34.1 defaults
@@ -635,7 +629,6 @@ resource "kubernetes_cron_job_v1" "vault_backup" {
     ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
-
 
 # --- Audit Log Rotation ---
 #

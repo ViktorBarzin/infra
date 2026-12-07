@@ -42,12 +42,6 @@ resource "kubernetes_namespace" "immich_rate" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.immich_rate.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "immich_rate" {
   metadata {
     name      = "immich-rate"

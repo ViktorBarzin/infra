@@ -59,12 +59,6 @@ resource "kubernetes_namespace" "learn" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.learn.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # SSH deploy key for git-sync: Vault secret/learn → Secret learn-git-creds
 resource "kubernetes_manifest" "git_creds_external_secret" {
   field_manager {
@@ -679,7 +673,6 @@ resource "kubernetes_service" "learn" {
   }
 }
 
-
 # pages.viktorbarzin.me — per-user private page spaces + a shared area (the
 # viktor/pages repo; the tree was plans/ until 2026-07-26 and lived in the
 # monorepo until 2026-11-03; rendered + pushed by publish-page / pages-publish).
@@ -735,7 +728,6 @@ module "ingress_plans" {
     "gethomepage.dev/enabled" = "false"
   }
 }
-
 
 # === pages.viktorbarzin.me/prep/ — the public, editable prep page ===
 #
@@ -1043,7 +1035,6 @@ module "ingress_prep_api" {
     "gethomepage.dev/enabled" = "false"
   }
 }
-
 
 # === pages rich content (2026-11-12, ADR-0042) ===
 # docs/plans/2026-11-12-pages-rich-content-design.md. Three public carve-outs

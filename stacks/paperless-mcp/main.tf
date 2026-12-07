@@ -58,12 +58,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.paperless-mcp]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.paperless-mcp.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Gateway-level bearer auth. barryw/PaperlessMCP has no native auth; this
 # Middleware enforces Authorization: Bearer <token> at Traefik before any
 # request reaches the pod. Token list lives in Vault as a JSON array string;

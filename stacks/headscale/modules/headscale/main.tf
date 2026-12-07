@@ -1,4 +1,3 @@
-
 variable "tls_secret_name" {}
 variable "tier" { type = string }
 variable "headscale_config" {}
@@ -32,12 +31,6 @@ resource "kubernetes_namespace" "headscale" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.headscale.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 module "nfs_data_host" {

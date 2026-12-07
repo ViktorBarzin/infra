@@ -50,15 +50,6 @@ resource "kubernetes_manifest" "tls_secret" {
   }
 }
 
-# The Secret was a kubernetes_secret here until ADR-0046. Forget it without
-# deleting it; the ExternalSecret above now writes its data.
-removed {
-  from = kubernetes_secret.tls_secret
-  lifecycle {
-    destroy = false
-  }
-}
-
 resource "kubectl_manifest" "sync_tls_secret" {
   yaml_body = templatefile("${path.module}/policies/generate-clone-secret.yaml", { name = "sync-tls-secret", secret = "tls-secret", condition = local.generate_skip_system_namespaces })
 

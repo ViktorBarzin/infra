@@ -251,7 +251,6 @@ locals {
   pinned_ui_image  = "viktorbarzin/immoweb:a22ff4cf"
 }
 
-
 resource "kubernetes_namespace" "realestate-crawler" {
   metadata {
     name = "realestate-crawler"
@@ -264,12 +263,6 @@ resource "kubernetes_namespace" "realestate-crawler" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.realestate-crawler.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 module "nfs_data_host" {

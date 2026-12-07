@@ -37,7 +37,6 @@ resource "kubernetes_manifest" "external_secret" {
 
 variable "redis_host" { type = string }
 
-
 resource "kubernetes_namespace" "ytdlp" {
   metadata {
     name = "ytdlp"
@@ -50,12 +49,6 @@ resource "kubernetes_namespace" "ytdlp" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.ytdlp.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 # Both volumes below moved nfs-truenas -> nfs-pve as part of the class rename
@@ -283,7 +276,6 @@ module "ingress" {
 # ----------------------
 # yt-highlights service
 # ----------------------
-
 
 resource "kubernetes_deployment" "yt_highlights" {
   metadata {

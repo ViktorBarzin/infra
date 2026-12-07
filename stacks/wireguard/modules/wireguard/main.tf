@@ -4,12 +4,6 @@ variable "wg_0_conf" {}
 variable "firewall_sh" {}
 variable "wg_0_key" {}
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.wireguard.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_namespace" "wireguard" {
   metadata {
     name = "wireguard"
@@ -76,7 +70,6 @@ resource "kubernetes_secret" "wg_0_key" {
   }
   type = "generic"
 }
-
 
 resource "kubernetes_deployment" "wireguard" {
   metadata {
@@ -474,7 +467,6 @@ resource "kubernetes_service" "wireguard" {
     }
   }
 }
-
 
 resource "kubernetes_service" "wireguard_exporter" {
   metadata {

@@ -4,7 +4,6 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
-
 resource "kubernetes_namespace" "matrix" {
   metadata {
     name = "matrix"
@@ -51,12 +50,6 @@ resource "kubernetes_manifest" "secrets_external_secret" {
     }
   }
   depends_on = [kubernetes_namespace.matrix]
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.matrix.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 # RocksDB lives here. proxmox-lvm-encrypted (local SSD, LUKS2) suits the

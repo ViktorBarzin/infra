@@ -4,7 +4,6 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 
-
 resource "kubernetes_namespace" "tor-proxy" {
   metadata {
     name = "tor-proxy"
@@ -17,12 +16,6 @@ resource "kubernetes_namespace" "tor-proxy" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "tor-proxy"
-  tls_secret_name = var.tls_secret_name
 }
 
 # resource "kubernetes_config_map" "tor_config" {

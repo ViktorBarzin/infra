@@ -71,12 +71,6 @@ resource "kubernetes_namespace" "coturn" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.coturn.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_config_map" "coturn_config" {
   metadata {
     name      = "coturn-config"

@@ -44,7 +44,6 @@ locals {
   credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["credentials"])
 }
 
-
 # To create a new deployment:
 /**
   1. Create a subdirectory {name} under /srv/nfs/freedify on the Proxmox host (192.168.1.127)
@@ -64,12 +63,6 @@ resource "kubernetes_namespace" "freedify" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.freedify.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 # https://music-viktor.viktorbarzin.me/

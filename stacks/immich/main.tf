@@ -17,7 +17,6 @@ locals {
   immich_owner_anca   = "c10358bf-1412-4358-94f6-e5950f259912"
 }
 
-
 variable "immich_version" {
   type = string
   # Terraform owns the Immich version; Renovate proposes bumps from the
@@ -29,13 +28,6 @@ variable "immich_version" {
 }
 variable "proxmox_host" { type = string }
 variable "redis_host" { type = string }
-
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.immich.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
 
 # NFS volumes on Proxmox host (migrated from TrueNAS 2026-04-13)
 #
@@ -1004,7 +996,6 @@ resource "kubernetes_deployment" "immich-postgres" {
   }
 }
 
-
 resource "kubernetes_service" "immich-postgresql" {
   metadata {
     name      = "immich-postgresql"
@@ -1023,7 +1014,6 @@ resource "kubernetes_service" "immich-postgresql" {
     }
   }
 }
-
 
 # If you're having issuewith typesens container exiting prematurely, increase liveliness check
 # resource "helm_release" "immich" {
@@ -1592,7 +1582,6 @@ module "ingress-immich" {
   }
 }
 
-
 resource "kubernetes_cron_job_v1" "postgresql-backup" {
   metadata {
     name      = "postgresql-backup"
@@ -1807,7 +1796,6 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
 #     }
 #   }
 # }
-
 
 # resource "kubernetes_service" "powertools" {
 #   metadata {

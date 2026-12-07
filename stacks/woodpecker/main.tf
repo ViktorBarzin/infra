@@ -47,12 +47,6 @@ resource "kubernetes_resource_quota" "woodpecker" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.woodpecker.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
     force_conflicts = true
@@ -147,7 +141,6 @@ resource "kubernetes_secret" "git_crypt_key" {
     "key" = filebase64("${path.root}/../../.git/git-crypt/keys/default")
   }
 }
-
 
 # Database init job - REMOVED: database and user already exist.
 # The job used -U root which doesn't work with CNPG (superuser is 'postgres').

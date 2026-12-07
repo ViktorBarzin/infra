@@ -151,12 +151,6 @@ resource "kubernetes_manifest" "external_secret_admin" {
   depends_on = [kubernetes_namespace.phpipam]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.phpipam.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # PHP2Shell (CVE-2026-109618, CVE-2026-109619) interim mitigation, 2026-10-21.
 # Turns off the exploit paths the PHP advisory confirmed. It is not the
 # fix: that is an image on PHP 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 or later, and

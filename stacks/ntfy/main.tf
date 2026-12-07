@@ -5,7 +5,6 @@ variable "tls_secret_name" {
 variable "nfs_server" { type = string }
 variable "postgresql_host" { type = string }
 
-
 resource "kubernetes_namespace" "ntfy" {
   metadata {
     name = "ntfy"
@@ -17,12 +16,6 @@ resource "kubernetes_namespace" "ntfy" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.ntfy.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 # Database credentials from the Vault static role pg-ntfy (stacks/vault

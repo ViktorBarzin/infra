@@ -18,12 +18,6 @@ resource "kubernetes_namespace" "health" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.health.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_persistent_volume_claim" "uploads_encrypted" {
   wait_until_bound = false
   metadata {

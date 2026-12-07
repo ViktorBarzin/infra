@@ -28,12 +28,6 @@ resource "kubernetes_namespace" "priority-pass" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "priority-pass"
-  tls_secret_name = var.tls_secret_name
-}
-
 # Uploads on NFS. Migrated off proxmox-lvm-encrypted 2026-06-05 (Phase 1) —
 # boarding-pass images, no embedded DB; drops LUKS-at-rest (low-sensitivity, accepted).
 # See docs/plans/2026-06-05-block-storage-harden-nfs-design.md

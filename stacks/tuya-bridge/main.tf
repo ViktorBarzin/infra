@@ -42,12 +42,6 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.tuya-bridge]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.tuya-bridge.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "tuya-bridge" {
   metadata {
     name      = "tuya-bridge"

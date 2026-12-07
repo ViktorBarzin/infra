@@ -106,12 +106,6 @@ resource "kubernetes_manifest" "db_external_secret" {
   depends_on = [kubernetes_namespace.shlink]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.shlink.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_secret" "mysql_config" {
   metadata {
     name      = "mysql-config"
@@ -355,7 +349,6 @@ module "ingress" {
     "gethomepage.dev/widget.key"   = data.vault_kv_secret_v2.secrets.data["api_key"]
   }
 }
-
 
 # Shlink web client
 

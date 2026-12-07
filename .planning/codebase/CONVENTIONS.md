@@ -159,7 +159,7 @@ Bash:
 **Module Organization:**
 - Single responsibility per module directory
 - Each module typically contains: `main.tf` (resources) and optional `variables.tf` for input variables
-- Shared Kubernetes utility modules in `modules/kubernetes/`: `ingress_factory/`, `setup_tls_secret/`
+- Shared Kubernetes utility modules in `modules/kubernetes/`: `ingress_factory/`, `nfs_volume/`
 - Platform services grouped in `stacks/platform/modules/<service>/`
 
 ## Special Patterns

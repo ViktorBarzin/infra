@@ -47,7 +47,6 @@ locals {
   homepage_credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["homepage_credentials"])
 }
 
-
 resource "kubernetes_namespace" "servarr" {
   metadata {
     name = "servarr"
@@ -60,13 +59,6 @@ resource "kubernetes_namespace" "servarr" {
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
 }
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.servarr.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 
 # module "readarr" {
 #   source          = "./readarr"

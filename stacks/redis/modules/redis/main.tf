@@ -15,12 +15,6 @@ resource "kubernetes_namespace" "redis" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.redis.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 #### Redis — SINGLE standalone instance (reverted from 3-node Sentinel HA 2026-05-30)
 #
 # History: a 3-node StatefulSet + Sentinel + HAProxy (the "redis-v2" rework of

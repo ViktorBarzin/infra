@@ -14,13 +14,6 @@ resource "kubernetes_namespace" "readarr" {
   }
 }
 
-
-module "tls_secret" {
-  source          = "../../../modules/kubernetes/setup_tls_secret"
-  namespace       = "readarr"
-  tls_secret_name = var.tls_secret_name
-}
-
 module "nfs_data_host" {
   source     = "../../../modules/kubernetes/nfs_volume"
   name       = "readarr-data-host"

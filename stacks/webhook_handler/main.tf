@@ -7,7 +7,6 @@ data "vault_kv_secret_v2" "secrets" {
   name  = "webhook-handler"
 }
 
-
 resource "kubernetes_namespace" "webhook-handler" {
   metadata {
     name = "webhook-handler"
@@ -19,12 +18,6 @@ resource "kubernetes_namespace" "webhook-handler" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.webhook-handler.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 resource "kubernetes_cluster_role" "deployment_updater" {
@@ -56,7 +49,6 @@ resource "kubernetes_cluster_role_binding" "update_deployment_binding" {
     name      = "deployment-updater"
   }
 }
-
 
 resource "kubernetes_secret" "ssh-key" {
   metadata {

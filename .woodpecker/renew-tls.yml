@@ -30,7 +30,7 @@ steps:
         from_secret: CLOUDFLARE_ZONE_ID
     commands:
       - "apk update && apk add certbot curl jq"
-      - "./modules/kubernetes/setup_tls_secret/renew2.sh"
+      - "./scripts/renew-tls.sh"
 
   - name: commit-certs
     image: alpine

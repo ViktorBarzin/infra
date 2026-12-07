@@ -58,12 +58,6 @@ locals {
   homepage_credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["homepage_credentials"])
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = "freshrss"
-  tls_secret_name = var.tls_secret_name
-}
-
 # FreshRSS data dir: config.php files, favicons, cache, tokens and logs. The
 # feeds and articles live in the shared MySQL, so nothing here is an embedded
 # DB and NFS is safe. Moved off the block PVC freshrss-data-proxmox on
@@ -91,7 +85,6 @@ module "nfs_extensions" {
   storage            = "1Gi"
   storage_class_name = "nfs-pve"
 }
-
 
 resource "kubernetes_deployment" "freshrss" {
   metadata {

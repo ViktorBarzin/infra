@@ -59,12 +59,6 @@ locals {
   homepage_credentials = jsondecode(data.kubernetes_secret.eso_secrets.data["homepage_credentials"])
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.changedetection.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Datastore on NFS. Migrated off proxmox-lvm 2026-06-05 for LUN-cap relief —
 # changedetection uses a file-based JSON datastore (no embedded DB), NFS-safe.
 # See docs/plans/2026-06-05-block-storage-harden-nfs-design.md

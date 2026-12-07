@@ -8,20 +8,6 @@ variable "homepage_token" {
   sensitive = true
 }
 
-
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.authentik.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
-# The embedded outpost auto-creates an ingress expecting this secret name
-module "tls_secret_outpost" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.authentik.metadata[0].name
-  tls_secret_name = "authentik-outpost-tls"
-}
-
 resource "kubernetes_namespace" "authentik" {
   metadata {
     name = "authentik"
@@ -112,7 +98,6 @@ resource "helm_release" "authentik" {
   # with "function returned an inconsistent result" (pipeline #2812).
   values = [file("${path.module}/values.yaml")]
 }
-
 
 module "ingress" {
   source = "../../../../modules/kubernetes/ingress_factory"

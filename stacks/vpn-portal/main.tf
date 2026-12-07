@@ -34,12 +34,6 @@ resource "kubernetes_service_account" "vpn_portal" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.vpn_portal.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_deployment" "vpn_portal" {
   metadata {
     name      = "vpn-portal"

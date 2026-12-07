@@ -55,12 +55,6 @@ resource "random_password" "secret_key" {
   special = false
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.tandoor.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Media + staticfiles on NFS. Migrated off proxmox-lvm 2026-06-05 for LUN-cap
 # relief — tandoor is PostgreSQL-backed with no embedded DB, so NFS is safe.
 # See docs/plans/2026-06-05-block-storage-harden-nfs-design.md

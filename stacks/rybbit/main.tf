@@ -96,12 +96,6 @@ resource "kubernetes_manifest" "redis_external_secret" {
   depends_on = [kubernetes_namespace.rybbit]
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.rybbit.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "random_string" "random" {
   length = 32
   lower  = true
@@ -110,7 +104,6 @@ resource "random_string" "random" {
 locals {
   clickhouse_db = "clickhouse"
 }
-
 
 resource "kubernetes_persistent_volume_claim" "clickhouse_data_proxmox" {
   wait_until_bound = false

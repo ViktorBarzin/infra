@@ -123,7 +123,6 @@ variable "redis_host" { type = string }
 variable "postgresql_host" { type = string }
 variable "mail_host" { type = string }
 
-
 resource "kubernetes_namespace" "affine" {
   metadata {
     name = "affine"
@@ -135,12 +134,6 @@ resource "kubernetes_namespace" "affine" {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
   }
-}
-
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.affine.metadata[0].name
-  tls_secret_name = var.tls_secret_name
 }
 
 locals {

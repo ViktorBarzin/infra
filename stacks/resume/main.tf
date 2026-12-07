@@ -29,12 +29,6 @@ resource "kubernetes_namespace" "resume" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.resume.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
     force_conflicts = true

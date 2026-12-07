@@ -1,12 +1,6 @@
 variable "tls_secret_name" {}
 variable "tier" { type = string }
 
-module "tls_secret" {
-  source          = "../../../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.nvidia.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 resource "kubernetes_namespace" "nvidia" {
   metadata {
     name = "nvidia"
@@ -259,7 +253,6 @@ resource "kubernetes_service" "nvidia-exporter" {
   }
 }
 
-
 module "ingress" {
   source = "../../../../modules/kubernetes/ingress_factory"
   # Auth disabled — HA Sofia REST sensors poll /metrics; the OIDC flow
@@ -313,7 +306,6 @@ module "ingress" {
 #     }
 #   }
 # }
-
 
 # resource "kubernetes_deployment" "gpu-container" {
 #   metadata {

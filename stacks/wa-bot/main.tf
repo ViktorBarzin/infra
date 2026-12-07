@@ -33,12 +33,6 @@ resource "kubernetes_namespace" "wa_bot" {
   }
 }
 
-module "tls_secret" {
-  source          = "../../modules/kubernetes/setup_tls_secret"
-  namespace       = kubernetes_namespace.wa_bot.metadata[0].name
-  tls_secret_name = var.tls_secret_name
-}
-
 # Everything the pod needs, synced from Vault. Values are never in Terraform
 # state: the Deployment reads them from this Secret by key.
 #   secret/wa-bot             Meta app secret, system-user token, verify token,
