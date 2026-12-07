@@ -46,7 +46,9 @@ resource "kubernetes_deployment_v1" "tv_watcher" {
     }
   }
   spec {
-    replicas = 1
+    # No pod since the cut-over (tv plan step 6, stage B, 2026-12-07): TypeScript Control
+    # (typescript.tf, tv-control) runs the Watcher.
+    replicas = 0
     strategy {
       type = "Recreate"
     }

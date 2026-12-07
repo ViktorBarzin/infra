@@ -16,7 +16,7 @@
 # on every path. Traefik picks the longer /setup prefix over the main ingress's /.
 locals {
   setup_files = {
-    for f in ["index.html", "app.mjs", "logic.mjs", "public-setup.json", "aiostreams-template.json"] :
+    for f in ["index.html", "app.mjs", "logic.mjs", "i18n.mjs", "public-setup.json", "aiostreams-template.json"] :
     f => file("${path.module}/files/setup/${f}")
   }
 }

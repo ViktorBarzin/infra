@@ -40,7 +40,9 @@ resource "kubernetes_deployment_v1" "tv_recorder" {
     }
   }
   spec {
-    replicas = 1
+    # No pod since the cut-over (tv plan step 6, stage B, 2026-12-07): the TypeScript Recorder
+    # (typescript.tf, tv-recorder-ts) writes the recordings.
+    replicas = 0
     strategy {
       type = "RollingUpdate"
       rolling_update {

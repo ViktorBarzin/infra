@@ -795,24 +795,38 @@ resource "kubernetes_deployment_v1" "tv_edge" {
             name  = "UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN"
             value = "45"
           }
+          # The Legacy API's last Python release since the cut-over (tv plan step 6, stage B, 2026-12-07)
+          # (tv/roles.py, TV_SERVE_ONLY): the Edges keep every route but run
+          # only the read syncs and their own delivery flush, and never take
+          # the Edge lease. The TypeScript Roles (typescript.tf) run the jobs.
+          env {
+            name  = "TV_SERVE_ONLY"
+            value = "1"
+          }
           # Replay mutations, Early-copy playlists and the other routes that
-          # start work or write /data are forwarded here.
+          # start work or write /data are forwarded here. Since the cut-over
+          # the Python Worker runs no pod, so tv-worker has no endpoints and
+          # the Edge answers those Legacy routes 503 with Retry-After
+          # (tv/worker_forward.py). TypeScript Control serves the same work as
+          # contract calls only (tv roles.md Q3).
           env {
             name  = "WORKER_URL"
             value = local.tv_worker_url
           }
-          # Where an Edge asks for a live quality ladder. Reads of a running
+          # Where an Edge asks for a live quality ladder: the TypeScript
+          # Transcoder since the cut-over (same /internal/transcode/* routes
+          # and the same session registry in Redis). Reads of a running
           # session go to the owning Transcoder's pod IP from Redis.
           env {
             name  = "TRANSCODER_URL"
-            value = local.tv_transcoder_url
+            value = local.ts_transcoder_url
           }
           # The base the Transcoder's ffmpeg reads the source through: the
-          # in-cluster Edge Service rather than Cloudflare and Anubis, so a
-          # read cut by an Edge drain reconnects to the other Edge.
+          # in-cluster Relay Service, which serves the video path since the
+          # cut-over, rather than Cloudflare and Anubis.
           env {
             name  = "TRANSCODE_SOURCE_BASE"
-            value = local.tv_edge_url
+            value = local.ts_relay_url
           }
           # Share-link thumbnails are a regenerable cache, so each Edge keeps
           # its own outside the read-only /data.
@@ -965,7 +979,11 @@ resource "kubernetes_deployment_v1" "tv_transcoder" {
     }
   }
   spec {
-    replicas = 1
+    # No pod since the cut-over (tv plan step 6, stage B, 2026-12-07): the TypeScript Transcoder
+    # (typescript.tf, tv-transcoder-ts) runs every session. Scaling this to 0
+    # ran its preStop handover, which hands live sessions to the other
+    # Transcoder in the shared registry (tv roles.md Q6).
+    replicas = 0
     # The surge pod takes a second 2400 gpumem seat for the length of a
     # handover, which needs the Android emulator asleep. The deploy pipeline
     # sleeps it first; for a roll from Reloader or Terraform, the emulator's
@@ -1292,7 +1310,10 @@ resource "kubernetes_deployment_v1" "tv_worker" {
     }
   }
   spec {
-    replicas = 1
+    # No pod since the cut-over (tv plan step 6, stage B, 2026-12-07): TypeScript Control
+    # (typescript.tf, tv-control) runs every job the Worker ran and adopts
+    # its Media Jobs by label (tv roles.md Q6). See WORKER_URL on the Edge.
+    replicas = 0
     # Recreate, so the old Worker has stopped before the new one starts: no
     # two schedulers, no two writers of /data, and no second Worker gpumem seat,
     # which node1 does not have. Viewers keep playing from the Edges while it
