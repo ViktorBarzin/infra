@@ -18,7 +18,7 @@ Kubernetes (v0.2): `homelab k8s status|get|logs|describe|debug|pf|rollout-status
 
 ## Releasing tv by hand (v0.32, 2026-10-30)
 
-`homelab deploy tv` builds tv's landed master in a fresh clone on the devvm and puts it live as its GitHub Actions workflows would: the server image to ghcr plus the Woodpecker deploy, and the TV app to ghcr plus the publish pipeline. It skips what is already live or already built, refuses a TV versionCode that is not above the live one, and runs one release at a time. `--check` prints the plan and builds nothing. The credential is Vault `secret/ci/tv-release`, readable by admins and emo (infra#153). Details: `cli/README.md`.
+`homelab deploy tv` builds tv's landed master in a fresh clone on the devvm and puts its TV app live as its GitHub Actions workflow would: the APK to ghcr plus the publish pipeline. The Python server it also released was retired on 2026-12-08; the TypeScript server is released by setting `ts_image_tag` in `stacks/tv/typescript.tf` and `homelab tf apply tv`. It skips what is already live or already built, refuses a TV versionCode that is not above the live one, and runs one release at a time. `--check` prints the plan and builds nothing. The credential is Vault `secret/ci/tv-release`, readable by admins and emo (infra#153). Details: `cli/README.md`.
 
 ## Claude session store (v0.34, 2026-11-08)
 

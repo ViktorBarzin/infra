@@ -393,7 +393,8 @@ recovery**.
   `kubectl -n tv rollout status deploy/<name>`.
 - If no new image has rolled out 30 minutes after the push, the build or the
   release did not run (tv's `AGENTS.md`, "Releasing by hand"). Comment that the
-  fix is on master and needs `homelab deploy tv --server` from the devvm, add
+  fix is on master and needs a server release (`ts_image_tag` in infra
+  `stacks/tv/typescript.tf`, then `homelab tf apply tv`), add
   `needs-human`, and leave the issue open.
 - A Channel: the Watcher calls it up at the next Quick check that passes, one
   every 5 minutes (every 30 for bg-gledai and gledaitv Feeds). Wait up to 15
@@ -459,7 +460,7 @@ not. **The outcome is yours to post**, exactly once, at the end of your run:
 | thin, no source found | `source <slug>: thin, found no other site carrying it. viktor/infra#<N> open, needs-human.` |
 | dormant site plays, switched on | `source-site <site>: answers again and plays; switched on in <sha>. viktor/infra#<N> closed.` |
 | dormant site does not play | `source-site <site>: answers again but does not play (<stage>). Left off. viktor/infra#<N> closed.` |
-| shipped, release did not run | `source <slug-or-site>: fix on master (<sha>), not released yet; needs homelab deploy tv --server. viktor/infra#<N> open.` |
+| shipped, release did not run | `source <slug-or-site>: fix on master (<sha>), not released yet; needs ts_image_tag set and homelab tf apply tv. viktor/infra#<N> open.` |
 
 ```bash
 cat > /tmp/slack.txt <<'MSG'

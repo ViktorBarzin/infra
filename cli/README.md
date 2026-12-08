@@ -513,9 +513,9 @@ Design: `docs/plans/2026-10-08-homelab-map-verb-design.md`, ADR-0028.
 
 ### v0.32 verb — releasing tv by hand
 
-`homelab deploy tv [--check] [--server] [--tv] [--sha SHA] [--local]` builds a
-landed tv commit on the devvm and puts it live the way
-`.github/workflows/build.yml` and `android.yml` would, for when GitHub Actions
+`homelab deploy tv [--check] [--tv] [--sha SHA] [--local]` builds a
+landed tv commit's TV app on the devvm and puts it live the way
+`.github/workflows/android.yml` would, for when GitHub Actions
 cannot build (infra#152) and so emo can release without Viktor (infra#153).
 The app was called f1-stream until v0.33 (the 2026-11-01 rename);
 `homelab deploy f1-stream` now says to run `homelab deploy tv`.
@@ -524,14 +524,10 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   and checks out master's tip, or `--sha` (which must be on master, because
   the TV versionCode is master's commit count). It never builds from
   someone's checkout or worktree.
-- Server image: skipped when `/api/version` already reports the commit, or
-  when nothing outside the workflow's `paths-ignore` changed since it. When
-  ghcr already has `:<sha8>` it is deployed without a rebuild. Otherwise
-  `docker buildx build` with the same build args and `previous` context as
-  `build.yml`, pushed as `:<sha8>` (plus `:latest` at master's tip). Then the
-  Woodpecker repo 10 deploy (`IMAGE_TAG`, `IMAGE_NAME`), waiting for the
-  pipeline, the `tv-edge` rollout and `/api/version`. A deploy whose
-  `order` step fails (the GitHub mirror is behind) is started again.
+- Server: not released here since 2026-12-08, when the Python server was
+  retired. `--server` says so. The TypeScript server runs the tag
+  `ts_image_tag` names in `stacks/tv/typescript.tf`: set it, land it,
+  `homelab tf apply tv`, then `homelab deploy wait tv/tv-gateway --sha <tag>`.
 - TV app: versionCode `30000 + commit count`, versionName `<last tag>+<count>`
   (`scripts/ci-version.sh`). Skipped when `/api/app/latest` already offers
   the code or nothing under the app's paths changed since the live code's
@@ -554,7 +550,7 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   oras to `tv-android:<code>` (and `-mapping`), published with
   `PIPELINE=publish-tv`, and confirmed by `/api/app/latest` and the sha256 of
   `/api/app/tv.apk`. `/api/app/latest` is read several times each round,
-  because each read lands on one Edge pod and each pod lists the release
+  because each read lands on one server pod and each pod lists the release
   directory over NFS on its own: on 2026-10-31 one pod kept offering 31521
   for over 15 minutes after 31529 was published. The live code is the
   highest any read reports, and a publish is confirmed only when every read

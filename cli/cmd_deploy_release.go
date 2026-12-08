@@ -20,9 +20,11 @@ import (
 )
 
 // `homelab deploy <app>` builds an app's landed master (or --sha) on the devvm
-// and puts it live the way its GitHub Actions workflows would: the server
-// image to ghcr plus the Woodpecker deploy, the TV app to ghcr plus the
-// publish pipeline. It exists so anyone who can land a change can also get it
+// and puts it live the way its GitHub Actions workflows would: the TV app to
+// ghcr plus the publish pipeline. The server half, the Python image and its
+// Woodpecker deploy, went with the Python server on 2026-12-08; the
+// TypeScript server is released through Terraform (ts_image_tag in
+// stacks/tv/typescript.tf). It exists so anyone who can land a change can also get it
 // live while Actions cannot build (billing, infra#152), with one credential
 // in Vault that every permitted account reads (infra#153).
 //
@@ -72,20 +74,23 @@ func leaveStartingDir() error {
 	return nil
 }
 
-const deployReleaseHelp = `homelab deploy <app> [--server] [--tv] [--sha SHA] [--local] [--check]
+const deployReleaseHelp = `homelab deploy <app> [--tv] [--sha SHA] [--local] [--check]
 
-Build an app's landed master on this box and put it live, the way its GitHub
-Actions workflows would. Apps: tv.
+Build an app's landed TV app on this box and put it live, the way its GitHub
+Actions workflow would. Apps: tv.
 
   --check    work out and print what would happen; build and push nothing
-  --server   only the server image (ghcr :<sha8>, then the Woodpecker deploy)
-  --tv       only the TV app (ghcr tv-android:<versionCode>, then publish-tv)
+  --tv       build the TV app even when no path it is built from changed
   --sha SHA  a commit on master other than its tip
   --local    build the TV app on this box even when GitHub could build it
 
-Without --server or --tv each half runs only when a path it is built from
-changed since what is live (the workflows' own path filters). Whatever is
-already live, or already built on ghcr, is skipped.
+Without --tv the TV app is built only when a path it is built from changed
+since what is live (the workflow's own path filter). Whatever is already
+live, or already built on ghcr, is skipped.
+
+The server is not released here. The Python server was retired on
+2026-12-08; the TypeScript server runs the tag ts_image_tag names in infra
+stacks/tv/typescript.tf, released with homelab tf apply tv.
 
 The TV app builds on GitHub's runners first: the command asks the infra
 router ci-route to start the app's workflow there, and waits for it to
@@ -148,13 +153,10 @@ type releaseRun struct {
 	sha8      string
 	version   releaseVersion
 
-	liveServer string
-	liveTV     int
-	liveTVSHA  string
+	liveTV    int
+	liveTVSHA string
 
-	server, tv releaseDecision
-	serverOn   bool
-	tvOn       bool
+	tv releaseDecision
 
 	mu       sync.Mutex
 	cleanups []func()
@@ -214,7 +216,7 @@ func (r *releaseRun) run() error {
 		r.say("--check: nothing built or pushed")
 		return nil
 	}
-	if !r.server.Action.runs() && !r.tv.Action.runs() {
+	if !r.tv.Action.runs() {
 		r.say("nothing to release")
 		return nil
 	}
@@ -224,15 +226,8 @@ func (r *releaseRun) run() error {
 	if err := r.dockerLogin(); err != nil {
 		return err
 	}
-	if r.server.Action.runs() {
-		if err := r.releaseServer(); err != nil {
-			return fmt.Errorf("server: %w", err)
-		}
-	}
-	if r.tv.Action.runs() {
-		if err := r.releaseTV(); err != nil {
-			return fmt.Errorf("TV app: %w", err)
-		}
+	if err := r.releaseTV(); err != nil {
+		return fmt.Errorf("TV app: %w", err)
 	}
 	r.say("done")
 	return nil
@@ -327,14 +322,6 @@ func (r *releaseRun) getJSON(path string, v interface{}) error {
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-func (r *releaseRun) liveVersion() (string, error) {
-	var v struct {
-		Commit string `json:"commit"`
-	}
-	err := r.getJSON("/api/version", &v)
-	return v.Commit, err
-}
-
 func (r *releaseRun) liveTVLatest() (int, string, error) {
 	answers, err := r.tvAnswers(4)
 	if len(answers) == 0 {
@@ -344,7 +331,7 @@ func (r *releaseRun) liveTVLatest() (int, string, error) {
 	return best.Code, best.SHA, nil
 }
 
-// tvAnswers reads /api/app/latest n times, to reach every Edge pod.
+// tvAnswers reads /api/app/latest n times, to reach every Gateway pod.
 func (r *releaseRun) tvAnswers(n int) ([]tvAnswer, error) {
 	var out []tvAnswer
 	var lastErr error
@@ -362,27 +349,6 @@ func (r *releaseRun) tvAnswers(n int) ([]tvAnswer, error) {
 	return out, lastErr
 }
 
-// relation places commit relative to the target, both on master.
-func (r *releaseRun) relation(commit string) (liveRelation, string) {
-	if commit == "" {
-		return liveUnknown, ""
-	}
-	full, err := r.git("rev-parse", "--verify", "--quiet", commit+"^{commit}")
-	if err != nil {
-		return liveUnknown, ""
-	}
-	if full == r.target {
-		return liveSame, full
-	}
-	if _, err := r.git("merge-base", "--is-ancestor", full, r.target); err == nil {
-		return liveOlder, full
-	}
-	if _, err := r.git("merge-base", "--is-ancestor", r.target, full); err == nil {
-		return liveNewer, full
-	}
-	return liveUnknown, full
-}
-
 func (r *releaseRun) changedSince(from string) ([]string, error) {
 	out, err := r.git("diff", "--name-only", from, r.target)
 	if err != nil {
@@ -395,81 +361,45 @@ func (r *releaseRun) changedSince(from string) ([]string, error) {
 }
 
 func (r *releaseRun) plan() error {
-	r.serverOn = r.opts.auto() || r.opts.Server
-	r.tvOn = r.opts.auto() || r.opts.TV
 	tipNote := "master's tip"
 	if r.target != r.masterTip {
 		tipNote = "on master, tip is " + r.masterTip[:8]
 	}
 	r.say("%s %s (%s): versionCode %d, versionName %s", r.spec.App, r.sha8, tipNote, r.version.Code, r.version.Name)
 
-	r.server = releaseDecision{actionNotAsked, "--tv only"}
-	if r.serverOn {
-		live, err := r.liveVersion()
+	code, sum, err := r.liveTVLatest()
+	none := code == 0 && isNotFound(err)
+	f := tvFacts{Auto: r.opts.auto(), Code: r.version.Code, LiveCode: code, NonePublished: none,
+		LiveUnknown: !none && (err != nil || code == 0)}
+	r.liveTV, r.liveTVSHA = code, sum
+	if !f.LiveUnknown && !f.NonePublished && f.Code > code {
+		bases, err := r.commitsForTVCode(code)
 		if err != nil {
-			r.say("could not read %s/api/version (%v); treating the live commit as unknown", r.spec.Site, err)
+			r.say("could not find the commit TV build %d came from (%v); treating it as unknown", code, err)
 		}
-		r.liveServer = live
-		rel, full := r.relation(live)
-		f := serverFacts{Auto: r.opts.auto(), Live: rel, LiveCommit: live}
-		if rel == liveOlder {
-			paths, err := r.changedSince(full)
-			if err != nil {
+		if len(bases) > 0 {
+			if f.Changed, err = tvChangedSinceAny(bases, r.changedSince, r.spec.changesApp); err != nil {
 				return err
 			}
-			f.Changed, _ = r.spec.classify(paths)
+			f.ChangeKnown, f.LiveCommits = true, bases
+			if len(bases) > 1 {
+				r.say("TV build %d could have come from any of %s (same commit count); comparing against all of them", code, shortSHAs(bases))
+			}
 		}
-		if f.Live != liveSame && f.Live != liveNewer {
-			_, ok, err := r.reg.manifest(r.spec.Image, r.sha8)
-			if err != nil {
-				return err
-			}
-			f.OnRegistry = ok
+		_, ok, err := r.reg.manifest(r.spec.TVRepo, strconv.Itoa(r.version.Code))
+		if err != nil {
+			return err
 		}
-		r.server = decideServer(f)
+		f.OnRegistry = ok
 	}
-	r.say("server image %s:%s: %s (%s)", r.spec.Image, r.sha8, r.server.Action, r.server.Reason)
-	if r.server.Action.runs() {
-		r.noteEmulatorClaims()
-	}
-
-	r.tv = releaseDecision{actionNotAsked, "--server only"}
-	if r.tvOn {
-		code, sum, err := r.liveTVLatest()
-		none := code == 0 && isNotFound(err)
-		f := tvFacts{Auto: r.opts.auto(), Code: r.version.Code, LiveCode: code, NonePublished: none,
-			LiveUnknown: !none && (err != nil || code == 0)}
-		r.liveTV, r.liveTVSHA = code, sum
-		if !f.LiveUnknown && !f.NonePublished && f.Code > code {
-			bases, err := r.commitsForTVCode(code)
-			if err != nil {
-				r.say("could not find the commit TV build %d came from (%v); treating it as unknown", code, err)
-			}
-			if len(bases) > 0 {
-				isApp := func(paths []string) bool { _, tv := r.spec.classify(paths); return tv }
-				if f.Changed, err = tvChangedSinceAny(bases, r.changedSince, isApp); err != nil {
-					return err
-				}
-				f.ChangeKnown, f.LiveCommits = true, bases
-				if len(bases) > 1 {
-					r.say("TV build %d could have come from any of %s (same commit count); comparing against all of them", code, shortSHAs(bases))
-				}
-			}
-			_, ok, err := r.reg.manifest(r.spec.TVRepo, strconv.Itoa(r.version.Code))
-			if err != nil {
-				return err
-			}
-			f.OnRegistry = ok
-		}
-		r.tv = decideTV(f)
-	}
+	r.tv = decideTV(f)
 	r.say("TV app %s:%d: %s (%s)", r.spec.TVRepo, r.version.Code, r.tv.Action, r.tv.Reason)
 	if r.tv.Action == actionBuild {
 		place, why := tvBuildPlace(r.opts, r.target, r.masterTip)
 		r.say("TV app builds on %s (%s)", place, why)
 	}
 
-	if r.server.Action == actionRefuse || r.tv.Action == actionRefuse {
+	if r.tv.Action == actionRefuse {
 		return fmt.Errorf("refused; nothing was built or pushed")
 	}
 	return nil
@@ -566,91 +496,22 @@ func (r *releaseRun) stream(dir string, env []string, name string, args ...strin
 	return cmd.Run()
 }
 
-func (r *releaseRun) releaseServer() error {
-	if r.server.Action == actionBuild {
-		args := []string{"buildx", "build", "--platform", "linux/amd64", "--provenance=false", "--push",
-			"--build-arg", "GIT_COMMIT=" + r.sha8,
-			"--build-arg", "APP_BUILD=" + strconv.Itoa(r.version.Code),
-			"--build-arg", "APP_VERSION=" + r.version.Image,
-			"-t", r.spec.Image + ":" + r.sha8}
-		// :latest rides master's tip only, as in build.yml.
-		if r.target == r.masterTip {
-			args = append(args, "-t", r.spec.Image+":latest")
-		}
-		// The web chunks of earlier releases ride along from :latest (ADR-0029).
-		if _, ok, err := r.reg.manifest(r.spec.Image, "latest"); err == nil && ok {
-			args = append(args, "--build-context", "previous=docker-image://"+r.spec.Image+":latest")
-		} else {
-			r.say("no %s:latest to carry web chunks from", r.spec.Image)
-		}
-		args = append(args, r.src)
-		r.say("building %s:%s", r.spec.Image, r.sha8)
-		if err := r.stream(r.src, []string{"DOCKER_CONFIG=" + r.dockerCfg}, "docker", args...); err != nil {
-			return fmt.Errorf("docker buildx build: %w", err)
-		}
-	}
-	vars := map[string]string{"IMAGE_TAG": r.sha8, "IMAGE_NAME": r.spec.Image}
-	if err := r.runPipeline(vars, 40*time.Minute, true); err != nil {
+// runPipeline starts a manual pipeline and waits for it.
+func (r *releaseRun) runPipeline(vars map[string]string, timeout time.Duration) error {
+	n, err := r.wp.startManualPipeline(r.spec.WoodpeckerRepo, vars)
+	if err != nil {
 		return err
 	}
-	return r.confirmServer()
-}
-
-// runPipeline starts a manual pipeline and waits for it. A deploy whose order
-// step failed most likely ran before the GitHub mirror had the commit (the
-// step refuses a commit it cannot place on master), so it is started again.
-func (r *releaseRun) runPipeline(vars map[string]string, timeout time.Duration, retryOrder bool) error {
-	for attempt := 1; ; attempt++ {
-		n, err := r.wp.startManualPipeline(r.spec.WoodpeckerRepo, vars)
-		if err != nil {
-			return err
-		}
-		r.say("started Woodpecker repo %d pipeline %d (%v)", r.spec.WoodpeckerRepo, n, vars)
-		p, err := r.wp.waitPipeline(r.spec.WoodpeckerRepo, n, timeout, r.out)
-		if err != nil {
-			return err
-		}
-		if p.Status == "success" {
-			return nil
-		}
-		failed := p.failedSteps()
-		if retryOrder && attempt < 6 && len(failed) == 1 && failed[0] == "order" {
-			r.say("the deploy could not place %s on master yet (the GitHub mirror may be behind); starting it again in 30s", r.sha8)
-			time.Sleep(30 * time.Second)
-			continue
-		}
-		return fmt.Errorf("Woodpecker repo %d pipeline %d ended %s (failed steps: %v); see https://ci.viktorbarzin.me/repos/%d/pipeline/%d",
-			r.spec.WoodpeckerRepo, n, p.Status, failed, r.spec.WoodpeckerRepo, n)
+	r.say("started Woodpecker repo %d pipeline %d (%v)", r.spec.WoodpeckerRepo, n, vars)
+	p, err := r.wp.waitPipeline(r.spec.WoodpeckerRepo, n, timeout, r.out)
+	if err != nil {
+		return err
 	}
-}
-
-func (r *releaseRun) confirmServer() error {
-	img, _ := kubectlCapture(r.spec.Namespace, "get", "deploy", r.spec.EdgeDeployment,
-		"-o", "jsonpath={.spec.template.spec.containers[*].image}")
-	if strings.Contains(img, ":"+r.sha8) {
-		if err := waitDeployImage(r.spec.Namespace, r.spec.EdgeDeployment, r.sha8, 10*time.Minute); err != nil {
-			return err
-		}
+	if p.Status == "success" {
+		return nil
 	}
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
-		live, err := r.liveVersion()
-		if err == nil {
-			rel, _ := r.relation(live)
-			switch rel {
-			case liveSame:
-				r.say("%s/api/version reports commit %s", r.spec.Site, live)
-				return nil
-			case liveNewer:
-				r.say("superseded: %s/api/version reports %s, which already contains %s", r.spec.Site, live, r.sha8)
-				return nil
-			}
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the deploy finished but %s/api/version still reports %q, not %s", r.spec.Site, live, r.sha8)
-		}
-		time.Sleep(5 * time.Second)
-	}
+	return fmt.Errorf("Woodpecker repo %d pipeline %d ended %s (failed steps: %v); see https://ci.viktorbarzin.me/repos/%d/pipeline/%d",
+		r.spec.WoodpeckerRepo, n, p.Status, p.failedSteps(), r.spec.WoodpeckerRepo, n)
 }
 
 func (r *releaseRun) releaseTV() error {
@@ -684,7 +545,7 @@ func (r *releaseRun) releaseTV() error {
 		}
 		expect = m.layerDigest("app-release.apk")
 	}
-	if err := r.runPipeline(map[string]string{"PIPELINE": "publish-tv", "TV_VERSION": tag}, 20*time.Minute, false); err != nil {
+	if err := r.runPipeline(map[string]string{"PIPELINE": "publish-tv", "TV_VERSION": tag}, 20*time.Minute); err != nil {
 		return err
 	}
 	return r.confirmTV(code, expect)
@@ -851,23 +712,4 @@ func (r *releaseRun) downloadSHA256(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-// noteEmulatorClaims says who would be cut off: the deploy pipeline puts the
-// shared Android emulator to sleep while the Transcoder rolls
-// (.woodpecker/deploy.yml), and on 2026-10-30 a release did that to an agent
-// that held the emulator's claim.
-func (r *releaseRun) noteEmulatorClaims() {
-	bin, err := exec.LookPath("presence")
-	if err != nil {
-		return
-	}
-	for _, label := range []string{"infra:android-emulator", "service:android-emulator"} {
-		out, err := exec.Command(bin, "peek", label).Output()
-		if err != nil || !strings.Contains(string(out), "active claims") {
-			continue
-		}
-		r.say("note: the server deploy puts the shared Android emulator to sleep while the Transcoder rolls, and %s is claimed:\n%s",
-			label, strings.TrimSpace(string(out)))
-	}
 }

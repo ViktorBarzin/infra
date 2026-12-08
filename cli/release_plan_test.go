@@ -32,62 +32,37 @@ func TestReleaseTVVersionMatchesCIVersionScript(t *testing.T) {
 	}
 }
 
-func TestReleaseClassifyPathsFollowsTheWorkflowFilters(t *testing.T) {
+func TestReleaseChangesAppFollowsTheWorkflowFilter(t *testing.T) {
 	spec := tvRelease()
 	cases := []struct {
-		paths      []string
-		wantServer bool
-		wantTV     bool
+		paths []string
+		want  bool
 	}{
-		{[]string{"docs/adr/2026-10-30-x.md"}, false, false},
-		{[]string{"README.md", "docs/design/x.png"}, false, false},
-		{[]string{"android/app/src/main/java/A.kt"}, false, true},
-		{[]string{"android/README.md"}, false, false},
-		{[]string{".woodpecker/publish-tv.yml"}, false, true},
-		{[]string{".github/workflows/android.yml"}, false, true},
-		{[]string{"tracker/server.js", ".github/workflows/tracker.yml"}, false, false},
-		// The TypeScript port and the API contract are not in the image.
-		{[]string{"server/packages/core/src/x.ts"}, false, false},
-		{[]string{"contract/proto/tv/v1/release.proto", "server/bun.lock"}, false, false},
-		{[]string{"server/roles/gateway/src/main.ts", "tv/main.py"}, true, false},
-		{[]string{"frontend/src/routes/+page.svelte"}, true, false},
-		{[]string{"backend/main.py"}, true, false},
-		// Not in build.yml's ignore list, so it rebuilds the image too.
-		{[]string{"scripts/ci-version.sh"}, true, true},
-		// A directory nobody listed still deploys (build.yml excludes by list).
-		{[]string{"newdir/thing.txt"}, true, false},
-		{[]string{"docs/x.md", "android/app/build.gradle.kts", "backend/x.py"}, true, true},
-		{nil, false, false},
+		{[]string{"docs/adr/2026-10-30-x.md"}, false},
+		{[]string{"android/app/src/main/java/A.kt"}, true},
+		{[]string{"android/README.md"}, false},
+		{[]string{".woodpecker/publish-tv.yml"}, true},
+		{[]string{".github/workflows/android.yml"}, true},
+		{[]string{"scripts/ci-version.sh"}, true},
+		{[]string{"server/roles/gateway/src/main.ts", "web/src/main.tsx"}, false},
+		{[]string{"docs/x.md", "android/app/build.gradle.kts"}, true},
+		{nil, false},
 	}
 	for _, c := range cases {
-		s, tv := spec.classify(c.paths)
-		if s != c.wantServer || tv != c.wantTV {
-			t.Errorf("classify(%v) = server %v tv %v, want server %v tv %v", c.paths, s, tv, c.wantServer, c.wantTV)
+		if got := spec.changesApp(c.paths); got != c.want {
+			t.Errorf("changesApp(%v) = %v, want %v", c.paths, got, c.want)
 		}
 	}
 }
 
-func TestReleaseServerDecision(t *testing.T) {
-	cases := []struct {
-		name string
-		in   serverFacts
-		want releaseAction
-	}{
-		{"already live", serverFacts{Auto: true, Live: liveSame, Changed: true}, actionSkipLive},
-		{"already live, asked for", serverFacts{Live: liveSame, Changed: true}, actionSkipLive},
-		{"older than live, asked for", serverFacts{Live: liveNewer, Changed: true}, actionRefuse},
-		{"older than live, auto", serverFacts{Auto: true, Live: liveNewer, Changed: true}, actionSkipNewer},
-		{"auto, nothing for the image changed", serverFacts{Auto: true, Live: liveOlder, Changed: false}, actionSkipUnchanged},
-		{"asked for although unchanged", serverFacts{Live: liveOlder, Changed: false}, actionBuild},
-		{"auto, changed, not built", serverFacts{Auto: true, Live: liveOlder, Changed: true}, actionBuild},
-		{"auto, changed, CI built it", serverFacts{Auto: true, Live: liveOlder, Changed: true, OnRegistry: true}, actionPublishOnly},
-		{"live commit unknown", serverFacts{Auto: true, Live: liveUnknown}, actionBuild},
-		{"live commit unknown, image there", serverFacts{Auto: true, Live: liveUnknown, OnRegistry: true}, actionPublishOnly},
-	}
-	for _, c := range cases {
-		if got := decideServer(c.in); got.Action != c.want {
-			t.Errorf("%s: decideServer(%+v) = %v (%s), want %v", c.name, c.in, got.Action, got.Reason, c.want)
-		}
+// The Python server image was retired on 2026-12-08 (tv plan
+// 2026-12-05-schema-first-typescript-rewrite, step 7). The TypeScript server
+// is released through Terraform, so --server says where to go instead of
+// building an image nothing runs.
+func TestReleaseServerFlagPointsAtTheTypeScriptRelease(t *testing.T) {
+	_, err := parseReleaseArgs([]string{"tv", "--server"})
+	if err == nil || !strings.Contains(err.Error(), "ts_image_tag") || !strings.Contains(err.Error(), "homelab tf apply tv") {
+		t.Errorf("deploy tv --server should point at ts_image_tag and homelab tf apply tv, got %v", err)
 	}
 }
 
@@ -276,11 +251,11 @@ func TestReleaseOutputMetadataVersionCode(t *testing.T) {
 
 func TestReleaseParseArgs(t *testing.T) {
 	o, err := parseReleaseArgs([]string{"tv", "--tv", "--sha", "abc1234", "--check"})
-	if err != nil || o.App != "tv" || !o.TV || o.Server || o.SHA != "abc1234" || !o.Check {
+	if err != nil || o.App != "tv" || !o.TV || o.SHA != "abc1234" || !o.Check {
 		t.Errorf("parseReleaseArgs = %+v %v", o, err)
 	}
-	o, err = parseReleaseArgs([]string{"--server", "tv"})
-	if err != nil || o.App != "tv" || !o.Server {
+	o, err = parseReleaseArgs([]string{"--tv", "tv"})
+	if err != nil || o.App != "tv" || !o.TV {
 		t.Errorf("flag before app: %+v %v", o, err)
 	}
 	if _, err := parseReleaseArgs([]string{"tv", "--bogus"}); err == nil {
@@ -350,19 +325,17 @@ func TestReleaseSpecUsesTheTVNames(t *testing.T) {
 		App:            "tv",
 		GitURL:         "https://forgejo.viktorbarzin.me/viktor/tv.git",
 		LocalClone:     "code/tv",
-		Image:          "ghcr.io/viktorbarzin/tv",
 		TVRepo:         "ghcr.io/viktorbarzin/tv-android",
 		GitHubRepo:     "tv",
 		TVWorkflow:     "android.yml",
 		WoodpeckerRepo: 10,
 		Site:           "https://tv.viktorbarzin.me",
 		Namespace:      "tv",
-		EdgeDeployment: "tv-edge",
 		VaultPath:      "secret/ci/tv-release",
 		TVPackage:      "me.viktorbarzin.tv",
 	}
 	got := spec
-	got.Signer, got.VersionFloor, got.ServerIgnore, got.TVPaths = "", 0, nil, nil
+	got.Signer, got.VersionFloor, got.TVPaths = "", 0, nil
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("tv spec = %+v\nwant %+v", got, want)
 	}

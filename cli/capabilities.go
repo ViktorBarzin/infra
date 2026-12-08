@@ -229,9 +229,9 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent:  "get a landed tv change live (server image or TV app) when CI has not",
-			Use:     "homelab deploy tv [--check] [--server] [--tv] [--sha SHA]",
-			Instead: "scripts/deploy-server-image.sh / scripts/publish-tv.sh, or filing an issue and waiting for someone with access",
+			Intent:  "get a landed tv change live (TV app, or the TypeScript server) when CI has not",
+			Use:     "homelab deploy tv [--check] [--tv] [--sha SHA]  (TV app)",
+			Instead: "scripts/publish-tv.sh, or filing an issue and waiting for someone with access",
 			Synonyms: []string{"release", "publish", "deploy", "go live", "live", "tv app", "apk",
 				"tv", "f1-stream", "f1", "television", "github actions", "rollout", "by hand"},
 			Detail: []string{
@@ -239,6 +239,10 @@ func capabilities() []capability {
 				"Skips what is already live or already on ghcr; refuses a TV versionCode",
 				"        not above the one televisions are offered. --check builds nothing.",
 				"Credential: Vault secret/ci/tv-release (wizard, emo).",
+				"Server: the Python server was retired 2026-12-08. The TypeScript server",
+				"        runs ts_image_tag in infra stacks/tv/typescript.tf: set it to the",
+				"        commit, land, homelab tf apply tv, then",
+				"        homelab deploy wait tv/tv-gateway --sha <tag>.",
 			},
 		},
 		{

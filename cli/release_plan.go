@@ -14,28 +14,28 @@ import (
 // releaseSpec describes one app `homelab deploy <app>` can build and put live
 // from the devvm, doing by hand what the app's GitHub Actions workflows do.
 // Only tv exists today; the fields say what a second app would need.
+//
+// It releases the TV app only. The tv server half (the Python image and the
+// Woodpecker deploy) was removed when the Python server was retired on
+// 2026-12-08; the TypeScript server's image tag is ts_image_tag in
+// stacks/tv/typescript.tf, released with `homelab tf apply tv`.
 type releaseSpec struct {
 	App            string
 	GitURL         string
 	LocalClone     string // under $HOME; used only to speed up the clone
-	Image          string // server image, tagged :<sha8> (and :latest at master's tip)
 	TVRepo         string // TV app artifact, tagged :<versionCode>
 	GitHubRepo     string // the GitHub mirror, under ViktorBarzin
 	TVWorkflow     string // its workflow that builds and publishes the TV app
 	WoodpeckerRepo int    // the GitHub mirror's Woodpecker repo the deploys run on
-	Site           string // public base URL answering /api/version and /api/app/latest
+	Site           string // public base URL answering /api/app/latest
 	Namespace      string
-	EdgeDeployment string // the Deployment whose image says the rollout reached viewers
 	VaultPath      string // ghcr_username, ghcr_token, woodpecker_token
 	Signer         string // SHA-256 of the key every television accepts updates from
 	VersionFloor   int
 	TVPackage      string // the TV app's applicationId, sent as ?package= on the update endpoints
-	// The tv repo's path filters, copied from .woodpecker/build.yml: the
-	// build.yml step's exclude list and the android.yml step's include list.
-	// The image is chosen by EXCLUSION, so a directory nobody listed still
-	// deploys.
-	ServerIgnore []string
-	TVPaths      []string
+	// The tv repo's path filter, copied from the android.yml step of
+	// .woodpecker/build.yml.
+	TVPaths []string
 }
 
 func tvRelease() releaseSpec {
@@ -43,21 +43,16 @@ func tvRelease() releaseSpec {
 		App:            "tv",
 		GitURL:         "https://forgejo.viktorbarzin.me/viktor/tv.git",
 		LocalClone:     "code/tv",
-		Image:          "ghcr.io/viktorbarzin/tv",
 		TVRepo:         "ghcr.io/viktorbarzin/tv-android",
 		GitHubRepo:     "tv",
 		TVWorkflow:     "android.yml",
 		WoodpeckerRepo: 10,
 		Site:           "https://tv.viktorbarzin.me",
 		Namespace:      "tv",
-		EdgeDeployment: "tv-edge",
 		VaultPath:      "secret/ci/tv-release",
 		Signer:         "7638449ed0971a8b1b634b3eff4d762b3f12aa203536dd62dba16b8495f036f7",
 		VersionFloor:   30000,
 		TVPackage:      "me.viktorbarzin.tv",
-		ServerIgnore: []string{"docs/**", "**.md", "android/**", ".woodpecker/publish-tv.yml",
-			".github/workflows/android.yml", "tracker/**", ".github/workflows/tracker.yml",
-			"server/**", "contract/**"},
 		TVPaths: []string{"android/**", ".woodpecker/publish-tv.yml", ".github/workflows/android.yml",
 			"scripts/ci-version.sh"},
 	}
@@ -114,25 +109,22 @@ func matchesAny(patterns []string, path string) bool {
 	return false
 }
 
-// classify says which halves a set of changed paths needs, the way GitHub's
-// path filters on build.yml and android.yml decide which workflows run.
-func (s releaseSpec) classify(paths []string) (server, tv bool) {
+// changesApp says whether a set of changed paths needs a new TV build, the
+// way GitHub's path filter on android.yml decides whether the workflow runs.
+func (s releaseSpec) changesApp(paths []string) bool {
 	for _, p := range paths {
-		if !matchesAny(s.ServerIgnore, p) {
-			server = true
-		}
 		if matchesAny(s.TVPaths, p) && !strings.HasSuffix(p, ".md") {
-			tv = true
+			return true
 		}
 	}
-	return server, tv
+	return false
 }
 
 // releaseVersion is what scripts/ci-version.sh computes for a commit.
 type releaseVersion struct {
-	Code  int    // TV versionCode, and APP_BUILD in the image
+	Code  int    // TV versionCode
 	Name  string // TV versionName
-	Image string // APP_VERSION in the image
+	Image string // the svu version scripts/ci-version.sh also writes
 }
 
 // releaseVersionFor mirrors scripts/ci-version.sh: the code is floor + the
@@ -172,44 +164,6 @@ func (a releaseAction) runs() bool { return a == actionBuild || a == actionPubli
 type releaseDecision struct {
 	Action releaseAction
 	Reason string
-}
-
-// liveRelation places the live commit relative to the commit being released.
-type liveRelation int
-
-const (
-	liveUnknown liveRelation = iota // not answered, or not in master's history
-	liveSame
-	liveOlder // live is an ancestor of the target
-	liveNewer // the target is an ancestor of live
-)
-
-type serverFacts struct {
-	Auto       bool // neither --server nor --tv: decide from the changed paths
-	Live       liveRelation
-	LiveCommit string
-	Changed    bool // a server path changed between live and the target
-	OnRegistry bool // ghcr already has :<sha8>
-}
-
-func decideServer(f serverFacts) releaseDecision {
-	switch f.Live {
-	case liveSame:
-		return releaseDecision{actionSkipLive, "the site already runs " + f.LiveCommit}
-	case liveNewer:
-		if f.Auto {
-			return releaseDecision{actionSkipNewer, "the site runs " + f.LiveCommit + ", which is newer"}
-		}
-		return releaseDecision{actionRefuse, "the site runs " + f.LiveCommit + ", which already contains this commit; deploying it would roll back"}
-	case liveOlder:
-		if f.Auto && !f.Changed {
-			return releaseDecision{actionSkipUnchanged, "nothing that goes into the image changed since " + f.LiveCommit}
-		}
-	}
-	if f.OnRegistry {
-		return releaseDecision{actionPublishOnly, "the image is already on ghcr; deploying it"}
-	}
-	return releaseDecision{actionBuild, "building the image"}
 }
 
 type tvFacts struct {
@@ -379,17 +333,20 @@ func parseOutputMetadata(b []byte) (int, string, error) {
 }
 
 type releaseOpts struct {
-	App    string
-	Server bool
-	TV     bool
-	SHA    string
-	Check  bool
-	Local  bool // build the TV app on the devvm, not on GitHub
+	App   string
+	TV    bool // asked for the TV app: build it even when no app path changed
+	SHA   string
+	Check bool
+	Local bool // build the TV app on the devvm, not on GitHub
 }
 
-func (o releaseOpts) auto() bool { return !o.Server && !o.TV }
+func (o releaseOpts) auto() bool { return !o.TV }
 
-const releaseUsage = "usage: homelab deploy <app> [--server] [--tv] [--sha SHA] [--local] [--check]   (apps: tv)"
+const releaseUsage = "usage: homelab deploy <app> [--tv] [--sha SHA] [--local] [--check]   (apps: tv)"
+
+// serverRetired answers --server, which built and deployed the Python image
+// until the Python server was retired on 2026-12-08.
+const serverRetired = "--server is gone: the Python server was retired on 2026-12-08, and the TypeScript server is released by setting ts_image_tag in infra stacks/tv/typescript.tf to the commit, landing that, and running `homelab tf apply tv`"
 
 func parseReleaseArgs(args []string) (releaseOpts, error) {
 	var o releaseOpts
@@ -410,7 +367,7 @@ func parseReleaseArgs(args []string) (releaseOpts, error) {
 	}
 	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.BoolVar(&o.Server, "server", false, "")
+	server := fs.Bool("server", false, "")
 	fs.BoolVar(&o.TV, "tv", false, "")
 	fs.StringVar(&o.SHA, "sha", "", "")
 	fs.BoolVar(&o.Check, "check", false, "")
@@ -420,6 +377,9 @@ func parseReleaseArgs(args []string) (releaseOpts, error) {
 	}
 	if fs.NArg() > 0 {
 		return o, fmt.Errorf("unexpected %q\n%s", fs.Arg(0), releaseUsage)
+	}
+	if *server {
+		return o, fmt.Errorf("%s", serverRetired)
 	}
 	if o.App == "" {
 		return o, fmt.Errorf("%s", releaseUsage)
@@ -433,8 +393,8 @@ func parseReleaseArgs(args []string) (releaseOpts, error) {
 	return o, nil
 }
 
-// tvAnswer is one read of /api/app/latest. Each read lands on one Edge pod,
-// and the pods read the release directory over NFS independently: on
+// tvAnswer is one read of /api/app/latest. Each read lands on one Gateway
+// pod, and the pods read the release directory over NFS independently: on
 // 2026-10-31 one pod's listing stayed on 31521 for over 15 minutes after
 // 31529 was published, so one read says nothing about the other pods.
 type tvAnswer struct {
@@ -482,7 +442,7 @@ func judgeTVAnswers(answers []tvAnswer, code int, expect string) (tvConfirm, str
 		}
 	}
 	if stale > 0 {
-		return tvPending, fmt.Sprintf("%d of %d answers from /api/app/latest still offer %d (an Edge pod may be reading a stale release listing)",
+		return tvPending, fmt.Sprintf("%d of %d answers from /api/app/latest still offer %d (a pod may be reading a stale release listing)",
 			stale, len(answers), staleCode)
 	}
 	if newer > 0 {

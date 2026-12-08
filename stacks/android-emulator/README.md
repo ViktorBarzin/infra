@@ -106,9 +106,9 @@ uninstall your test app when done, and presence-claim
 `homelab how "android emulator"` prints. Claims under different labels do not
 conflict, and some notes before 2026-10-31 used `infra:android-emulator`, so
 until those have aged out, `presence peek` both before driving it.
-`homelab deploy tv` already checks both before it puts the emulator to
-sleep, and since 2026-11-02 so do the automatic tv deploy and the gate's yield
-watcher, which wait up to 20 min and 8 min for such a claim (see above).
+Since 2026-11-02 the automatic tv deploy and the gate's yield
+watcher check both before they put the emulator to sleep, and wait up to
+20 min and 8 min for such a claim (see above).
 
 ## How it works
 
