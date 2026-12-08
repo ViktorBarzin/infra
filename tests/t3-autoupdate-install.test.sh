@@ -61,7 +61,9 @@ here="\$(dirname "\$(readlink -f "\$0")")"
 case "\$1" in
   --version) echo "t3 v\$(cat "\$here/VERSION")" ;;
   auth) echo '{"credential":"cred123"}' ;;
-  serve) port=""; while [ \$# -gt 0 ]; do [ "\$1" = --port ] && port="\$2"; shift; done
+  serve) port=""; base=""
+         while [ \$# -gt 0 ]; do [ "\$1" = --port ] && port="\$2"; [ "\$1" = --base-dir ] && base="\$2"; shift; done
+         [ -n "\${FAKE_SEEN:-}" ] && ls "\$base/userdata" >"\$FAKE_SEEN"
          python3 -I "$TMP/fake-server.py" "\$port" &
          wait ;;
 esac
@@ -171,6 +173,17 @@ FAKE_MODE=migerr SMOKE_READY_TIMEOUT=120 notok health_check "$(version_entry 0.6
 ok    test $(( $(date +%s) - start )) -lt 20
 ok    no_orphan
 grep -q 'migerr=1 wait=migration-error' "$TMP/calls"; eq "$?" 0 "migration error is named in the log line"
+
+# --- the seed lands under the name its schema belongs to ---
+# 0.1.15 treats any state.sqlite as a V1 database to import, so a V2 seed under
+# that name failed the 2026-12-08 gate ("Could not copy the V1 database").
+sqlite3 "$TMP/seed-v2.sqlite" 'CREATE TABLE orchestration_v2_projection_threads(x)'
+sqlite3 "$TMP/seed-v1.sqlite" 'CREATE TABLE projection_threads(x)'
+FAKE_SEEN="$TMP/seen" SMOKE_READY_TIMEOUT=60 ok health_check "$(version_entry 0.6.0)" "$TMP/seed-v2.sqlite"
+eq    "$(cat "$TMP/seen")" "statev2.sqlite" "a V2 seed is copied to statev2.sqlite"
+FAKE_SEEN="$TMP/seen" SMOKE_READY_TIMEOUT=60 ok health_check "$(version_entry 0.6.0)" "$TMP/seed-v1.sqlite"
+eq    "$(cat "$TMP/seen")" "state.sqlite" "a V1 seed is copied to state.sqlite"
+ok    no_orphan
 
 # --- session cookie under either name: t3_session (0.0.x) or t3_session_<hash> (0.1.0) ---
 FAKE_COOKIE=t3_session_f8ce9cd41c1b SMOKE_READY_TIMEOUT=60 ok health_check "$(version_entry 0.6.0)"

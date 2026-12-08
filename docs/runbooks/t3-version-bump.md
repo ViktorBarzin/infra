@@ -41,8 +41,10 @@ between builds; the gate is what makes auto-tracking safe.
    2026-10-19 this was `npm i -g`, which rewrote the files under every running
    serve and made them answer 404 for the whole install (2026-09-28). The
    candidate is then gated from its own prefix: a throwaway serve SEEDED WITH A
-   COPY of wizard's real populated `state.sqlite` (scratch on `/var/tmp`, not the
-   2 GB tmpfs `/tmp`) exercises the forward MIGRATION (the 2026-06-09 failure
+   COPY of wizard's real populated database (scratch on `/var/tmp`, not the
+   2 GB tmpfs `/tmp`), placed as `statev2.sqlite` when the copy has V2 tables and
+   as `state.sqlite` otherwise (0.1.15 imports any `state.sqlite` as V1, so a V2
+   seed under that name failed the 2026-12-08 gate), exercises the forward MIGRATION (the 2026-06-09 failure
    class) + the real mint→exchange→session-cookie pairing handshake (`t3_session` up to 0.0.x, `t3_session_<12 hex>` from 0.1.0; t3-dispatch and the gate accept both since 2026-10-20). The gate waits
    up to `T3_SMOKE_READY_TIMEOUT` (default 1200s) for the serve to answer, since a
    first start on a multi-GB DB can run a long import, and stops early if the

@@ -223,9 +223,17 @@ stop_group() {
 # the real mint -> credential-exchange -> t3_session pairing handshake with the
 # dispatch's endpoint fallback, and sniff the serve log for a migration failure.
 health_check() {
-  local t3bin="$1" seed="${2:-}" dir logf pid live=0 pair=0 migerr=0 cred ep hdr code seeded=fresh deadline why=timeout
+  local t3bin="$1" seed="${2:-}" name dir logf pid live=0 pair=0 migerr=0 cred ep hdr code seeded=fresh deadline why=timeout
   dir="$(mktemp -d -p "$TMPROOT")"; mkdir -p "$dir/userdata"; logf="$dir/serve.log"
-  if [ -n "$seed" ] && [ -f "$seed" ]; then cp "$seed" "$dir/userdata/state.sqlite"; seeded=populated; fi
+  # A seed goes under the name its schema belongs to. Backups follow state_db,
+  # so since 0.1.0 they are V2 databases, and 0.1.15 imports any state.sqlite
+  # it finds as V1: a V2 seed under that name failed the 2026-12-08 gate with
+  # "Could not copy the V1 database ... attempt to write a readonly database".
+  if [ -n "$seed" ] && [ -f "$seed" ]; then
+    name=state.sqlite
+    sqlite3 "file:$seed?mode=ro" "SELECT 1 FROM sqlite_master WHERE name LIKE 'orchestration\_v2\_%' ESCAPE '\\' LIMIT 1" 2>/dev/null | grep -qx 1 && name=statev2.sqlite
+    cp "$seed" "$dir/userdata/$name"; seeded="populated $name"
+  fi
   # --host 0.0.0.0 MUST match how t3-serve@.service binds in production, and is
   # not merely cosmetic: resolveSessionCookieName() (apps/server/src/auth/utils.ts)
   # returns the plain `t3_session` ONLY for a remote-reachable host, and
