@@ -10,8 +10,11 @@
 #   tv-gateway        website, API contract, sign-in, notices
 #   tv-relay          the video path: /proxy, /relay, Feed paths, peer reads
 #   tv-control        the jobs: extraction, Watcher, replays, Media Jobs
-#   tv-transcoder-ts  live ladders on the GPU
-#   tv-recorder-ts    recordings under /data/recordings
+#   tv-transcoder     live ladders on the GPU
+#   tv-recorder       recordings under /data/recordings
+#
+# The last two were tv-transcoder-ts and tv-recorder-ts until 2026-12-08,
+# while the Python Roles held the plain names.
 #
 # ROUTES. The API contract's prefix /tv.v1. reaches tv-gateway through
 # ingress_tv_contract, the video path reaches tv-relay through
@@ -61,10 +64,13 @@ locals {
     recorder   = { app = "tv-ts", role = "recorder" }
   }
 
-  ts_gateway_url    = "http://tv-gateway.${local.tv_namespace}.svc.cluster.local"
-  ts_relay_url      = "http://tv-relay.${local.tv_namespace}.svc.cluster.local"
-  ts_control_url    = "http://tv-control.${local.tv_namespace}.svc.cluster.local"
-  ts_transcoder_url = "http://tv-transcoder-ts.${local.tv_namespace}.svc.cluster.local"
+  ts_gateway_url = "http://tv-gateway.${local.tv_namespace}.svc.cluster.local"
+  ts_relay_url   = "http://tv-relay.${local.tv_namespace}.svc.cluster.local"
+  ts_control_url = "http://tv-control.${local.tv_namespace}.svc.cluster.local"
+  # From the Service resource, not a string: a rename of the Service then
+  # rolls the Gateway and Relays onto the new name before the old Service
+  # is destroyed (create_before_destroy below).
+  ts_transcoder_url = "http://${kubernetes_service_v1.tv_ts["transcoder"].metadata[0].name}.${local.tv_namespace}.svc.cluster.local"
 
   # One shape for every env entry, so the lists below concatenate and one
   # dynamic block writes them: a literal `value`, a Secret key, or a pod
@@ -216,8 +222,20 @@ locals {
     # to the new one (tv server/roles/transcoder/src/handover.ts), so a
     # viewer sees one splice. The surge pod holds a second gpumem seat for
     # the length of the roll.
-    transcoder = { name = "tv-transcoder-ts", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1 }
-    recorder   = { name = "tv-recorder-ts", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
+    transcoder = { name = "tv-transcoder", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1 }
+    recorder   = { name = "tv-recorder", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
+  }
+
+  # The selector of each Deployment. The two renamed on 2026-12-08 add their
+  # own name, so during the rename the new Deployment and the old one never
+  # select the same pods. The other three keep app and role: a selector
+  # cannot change in place, and a new one would replace the Deployment.
+  ts_selectors = {
+    for role, r in local.ts_roles : role => (
+      contains(["transcoder", "recorder"], role)
+      ? merge(local.ts_labels[role], { deployment = r.name })
+      : local.ts_labels[role]
+    )
   }
 }
 
@@ -249,14 +267,14 @@ resource "kubernetes_deployment_v1" "tv_ts" {
       }
     }
     selector {
-      match_labels = local.ts_labels[each.key]
+      match_labels = local.ts_selectors[each.key]
     }
     template {
       metadata {
         # android-emulator-yields-to=gpu-seat: the emulator's gate
         # (stacks/android-emulator/gate.py, yield_loop) sleeps the emulator
         # when this pod waits Pending for its gpumem seat.
-        labels = merge(local.ts_labels[each.key], each.value.gpu ? { "android-emulator-yields-to" = "gpu-seat" } : {})
+        labels = merge(local.ts_selectors[each.key], each.value.gpu ? { "android-emulator-yields-to" = "gpu-seat" } : {})
       }
       spec {
         termination_grace_period_seconds = local.ts_stop[each.key].grace
@@ -416,7 +434,11 @@ resource "kubernetes_deployment_v1" "tv_ts" {
     create = "15m"
     update = "15m"
   }
+  # A rename replaces a Deployment. The new one is up and ready before the
+  # old one goes, so the old Transcoder hands its ladders to the new one
+  # and the two Recorders overlap as on any roll.
   lifecycle {
+    create_before_destroy = true
     ignore_changes = [
       spec[0].template[0].spec[0].dns_config,                                                  # KYVERNO_LIFECYCLE_V1
       spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
@@ -453,6 +475,12 @@ resource "kubernetes_service_v1" "tv_ts" {
     }
   }
   depends_on = [kubernetes_manifest.tv_press_transport]
+  # The Roles keep reaching each other through a rename: the new Service
+  # exists before the Gateway and Relays switch to it, and the old one goes
+  # after they have.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 # Keeps one Relay serving through a node drain, as tv-edge's budget does for
@@ -490,8 +518,8 @@ resource "kubernetes_service_v1" "tv_relay_peers" {
   }
 }
 
-# The Relay lists tv-relay-peers' EndpointSlices, through the Edges' read-only
-# Role (main.tf).
+# The Relay lists tv-relay-peers' EndpointSlices, through the read-only Role
+# tv-relay-peers-reader (main.tf).
 resource "kubernetes_service_account_v1" "tv_relay" {
   metadata {
     name      = "tv-relay"
@@ -500,25 +528,32 @@ resource "kubernetes_service_account_v1" "tv_relay" {
   automount_service_account_token = true
 }
 
+# A binding's role_ref cannot change, so pointing at the renamed Role
+# replaces the binding; a new name lets the new binding exist before the
+# old one goes (2026-12-08; it was tv-relay-peers-reader).
 resource "kubernetes_role_binding_v1" "tv_relay_peers_reader" {
   metadata {
-    name      = "tv-relay-peers-reader"
+    name      = "tv-relay-peers"
     namespace = local.tv_namespace
   }
   role_ref {
     api_group = "rbac.authorization.k8s.io"
     kind      = "Role"
-    name      = kubernetes_role_v1.tv_edge_peers_reader.metadata[0].name
+    name      = kubernetes_role_v1.tv_relay_peers_reader.metadata[0].name
   }
   subject {
     kind      = "ServiceAccount"
     name      = kubernetes_service_account_v1.tv_relay.metadata[0].name
     namespace = local.tv_namespace
   }
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
-# Control starts and adopts Media Jobs, through the Worker's Role (main.tf):
-# Jobs in this namespace and a read of its own pod.
+# Control starts and adopts Media Jobs, through the Role
+# tv-control-media-jobs (main.tf): Jobs in this namespace and a read of its
+# own pod.
 resource "kubernetes_service_account_v1" "tv_control" {
   metadata {
     name      = "tv-control"
@@ -527,20 +562,25 @@ resource "kubernetes_service_account_v1" "tv_control" {
   automount_service_account_token = true
 }
 
+# A new name for the same reason as tv-relay-peers above (it was
+# tv-control-media-jobs).
 resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
   metadata {
-    name      = "tv-control-media-jobs"
+    name      = "tv-control-jobs"
     namespace = local.tv_namespace
   }
   role_ref {
     api_group = "rbac.authorization.k8s.io"
     kind      = "Role"
-    name      = kubernetes_role_v1.tv_worker_media_jobs.metadata[0].name
+    name      = kubernetes_role_v1.tv_control_media_jobs.metadata[0].name
   }
   subject {
     kind      = "ServiceAccount"
     name      = kubernetes_service_account_v1.tv_control.metadata[0].name
     namespace = local.tv_namespace
+  }
+  lifecycle {
+    create_before_destroy = true
   }
 }
 

@@ -31,7 +31,7 @@ const gpuNodesJSON = `{"items":[
 
 const gpuPodsJSON = `{"items":[
  {"metadata":{"namespace":"immich","name":"ml"},"spec":{"nodeName":"k8s-node1","containers":[{"resources":{"limits":{"viktorbarzin.me/gpumem":"2500"}}}]},"status":{"phase":"Running"}},
- {"metadata":{"namespace":"tv","name":"tv-transcoder-ts-a"},"spec":{"nodeName":"k8s-node1","containers":[{"resources":{"limits":{"viktorbarzin.me/gpumem":"1k"}}},{"resources":{}}]},"status":{"phase":"Running"}},
+ {"metadata":{"namespace":"tv","name":"tv-transcoder-a"},"spec":{"nodeName":"k8s-node1","containers":[{"resources":{"limits":{"viktorbarzin.me/gpumem":"1k"}}},{"resources":{}}]},"status":{"phase":"Running"}},
  {"metadata":{"namespace":"tv","name":"done-job"},"spec":{"nodeName":"k8s-node1","containers":[{"resources":{"limits":{"viktorbarzin.me/gpumem":"2k"}}}]},"status":{"phase":"Succeeded"}},
  {"metadata":{"namespace":"tv","name":"pending"},"spec":{"containers":[{"resources":{"limits":{"viktorbarzin.me/gpumem":"2k"}}}]},"status":{"phase":"Pending"}},
  {"metadata":{"namespace":"web","name":"cpu-only"},"spec":{"nodeName":"k8s-node2","containers":[{"resources":{}}]},"status":{"phase":"Running"}}
@@ -75,18 +75,18 @@ func TestGPUPreflightRefusesWhenNoNodeHasTheSeatFree(t *testing.T) {
 		{"no seat to find", 0, map[string]int{}, false},
 	}
 	for _, c := range cases {
-		d := decideGPUSeat("tv-transcoder-ts", c.seat, c.free)
+		d := decideGPUSeat("tv-transcoder", c.seat, c.free)
 		if (d.Action == actionRefuse) != c.refuse {
 			t.Errorf("%s: decideGPUSeat = %v (%s); refuse want %v", c.name, d.Action, d.Reason, c.refuse)
 		}
-		if c.refuse && !strings.Contains(d.Reason, "tv-transcoder-ts") {
+		if c.refuse && !strings.Contains(d.Reason, "tv-transcoder") {
 			t.Errorf("%s: the refusal does not name the Deployment: %s", c.name, d.Reason)
 		}
 	}
 }
 
 func TestImageReadStopsAtOnceWhenTheDeploymentIsGone(t *testing.T) {
-	notFound := &exec.ExitError{Stderr: []byte(`Error from server (NotFound): deployments.apps "tv-transcoder-ts" not found`)}
+	notFound := &exec.ExitError{Stderr: []byte(`Error from server (NotFound): deployments.apps "tv-transcoder" not found`)}
 	if _, err := judgeImageRead("", notFound, "abcd1234"); err == nil {
 		t.Errorf("a NotFound read kept waiting")
 	}

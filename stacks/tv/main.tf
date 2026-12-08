@@ -548,11 +548,12 @@ resource "kubernetes_manifest" "tv_press_transport" {
 }
 
 # Read access to EndpointSlices, which the Relays use to find each other
-# (tv-relay-peers, typescript.tf). The name is the Python Edges', kept so the
-# Role is not recreated.
-resource "kubernetes_role_v1" "tv_edge_peers_reader" {
+# (tv-relay-peers, typescript.tf). Named for the Python Edges
+# (tv-edge-peers-reader) until 2026-12-08; create_before_destroy keeps a
+# Role bound through the rename.
+resource "kubernetes_role_v1" "tv_relay_peers_reader" {
   metadata {
-    name      = "tv-edge-peers-reader"
+    name      = "tv-relay-peers-reader"
     namespace = local.tv_namespace
   }
   rule {
@@ -560,15 +561,26 @@ resource "kubernetes_role_v1" "tv_edge_peers_reader" {
     resources  = ["endpointslices"]
     verbs      = ["get", "list", "watch"]
   }
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+moved {
+  from = kubernetes_role_v1.tv_edge_peers_reader
+  to   = kubernetes_role_v1.tv_relay_peers_reader
 }
 
 # Media Jobs: Control starts and adopts Jobs in this namespace and reads its
-# own pod (typescript.tf, tv-control-media-jobs). The name is the Python
-# Worker's, kept so the Role is not recreated.
-resource "kubernetes_role_v1" "tv_worker_media_jobs" {
+# own pod (typescript.tf, binding tv-control-jobs). Named for the Python
+# Worker (tv-worker-media-jobs) until 2026-12-08.
+resource "kubernetes_role_v1" "tv_control_media_jobs" {
   metadata {
-    name      = "tv-worker-media-jobs"
+    name      = "tv-control-media-jobs"
     namespace = local.tv_namespace
+  }
+  lifecycle {
+    create_before_destroy = true
   }
   rule {
     api_groups = ["batch"]
@@ -580,6 +592,11 @@ resource "kubernetes_role_v1" "tv_worker_media_jobs" {
     resources  = ["pods"]
     verbs      = ["get"]
   }
+}
+
+moved {
+  from = kubernetes_role_v1.tv_worker_media_jobs
+  to   = kubernetes_role_v1.tv_control_media_jobs
 }
 
 

@@ -10084,7 +10084,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv Recorder has been down for 5 minutes"
-              description: "No tv-recorder pod has answered a scrape for 5 minutes, so Recordings are not being written. Check `kubectl -n tv get pods -l role=recorder` and its logs; the Deployment is tv-recorder-ts in stacks/tv/typescript.tf. Recordings that ran through the outage show their gap in the Recordings list."
+              description: "No tv-recorder pod has answered a scrape for 5 minutes, so Recordings are not being written. Check `kubectl -n tv get pods -l role=recorder` and its logs; the Deployment is tv-recorder in stacks/tv/typescript.tf. Recordings that ran through the outage show their gap in the Recordings list."
           - alert: TvRelayUpstreamFailing
             # Added 2026-09-11, when AnubisChallengeStoreErrors was narrowed to
             # 500 and stopped reporting these. /relay and /proxy fetch segments

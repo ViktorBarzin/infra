@@ -107,7 +107,7 @@ resource "kubernetes_role_binding" "deploy_yield" {
 # emulator holds, and puts the emulator to sleep when it finds one (gate.py,
 # yield_loop). The pods it watches carry the label
 # android-emulator-yields-to=gpu-seat; today that is the tv Transcoder
-# (tv-transcoder-ts), whose surge pod needs a second 1600 gpumem on
+# (tv-transcoder), whose surge pod needs a second 1600 gpumem on
 # k8s-node1 while a release rolls it (stacks/tv/typescript.tf). A pod that
 # still waits after YIELD_LIMIT_SECONDS stops holding the emulator asleep.
 # Reloader and Terraform roll the Transcoder too, and only this watcher
