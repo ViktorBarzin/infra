@@ -51,8 +51,12 @@ func waitDeployImage(ns, deploy, sha string, timeout time.Duration) error {
 		fmt.Fprintf(os.Stderr, "homelab: waiting for %s/%s image to match %s...\n", ns, deploy, sha)
 		matched := false
 		for time.Now().Before(deadline) {
-			img, _ := kubectlCapture(ns, "get", "deploy", deploy, "-o", "jsonpath={.spec.template.spec.containers[*].image}")
-			if strings.Contains(img, sha) {
+			img, err := kubectlCapture(ns, "get", "deploy", deploy, "-o", "jsonpath={.spec.template.spec.containers[*].image}")
+			ok, gone := judgeImageRead(img, err, sha)
+			if gone != nil {
+				return fmt.Errorf("%s/%s: %w", ns, deploy, gone)
+			}
+			if ok {
 				matched = true
 				break
 			}

@@ -212,8 +212,11 @@ locals {
     gateway = { name = "tv-gateway", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
     relay   = { name = "tv-relay", account = "tv-relay", strategy = "RollingUpdate", gpu = false, replicas = 2 }
     control = { name = "tv-control", account = "tv-control", strategy = "RollingUpdate", gpu = false, replicas = 1 }
-    # Recreate: a second pod would need a second gpumem seat.
-    transcoder = { name = "tv-transcoder-ts", account = null, strategy = "Recreate", gpu = true, replicas = 1 }
+    # RollingUpdate, new pod first: the old pod's preStop hands each ladder
+    # to the new one (tv server/roles/transcoder/src/handover.ts), so a
+    # viewer sees one splice. The surge pod holds a second gpumem seat for
+    # the length of the roll.
+    transcoder = { name = "tv-transcoder-ts", account = null, strategy = "RollingUpdate", gpu = true, replicas = 1 }
     recorder   = { name = "tv-recorder-ts", account = null, strategy = "RollingUpdate", gpu = false, replicas = 1 }
   }
 }
@@ -250,15 +253,23 @@ resource "kubernetes_deployment_v1" "tv_ts" {
     }
     template {
       metadata {
-        labels = local.ts_labels[each.key]
+        # android-emulator-yields-to=gpu-seat: the emulator's gate
+        # (stacks/android-emulator/gate.py, yield_loop) sleeps the emulator
+        # when this pod waits Pending for its gpumem seat.
+        labels = merge(local.ts_labels[each.key], each.value.gpu ? { "android-emulator-yields-to" = "gpu-seat" } : {})
       }
       spec {
         termination_grace_period_seconds = local.ts_stop[each.key].grace
         service_account_name             = each.value.account
         automount_service_account_token  = each.value.account != null
-        # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. No
-        # android-emulator-yields-to label and no gpu-workload-first class:
-        # this pod never sleeps the emulator.
+        # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. Kyverno gives
+        # this pod the gpu-workload class (1,200,000). The emulator
+        # (800,000) is the only GPU tenant below it, so a surge pod that
+        # finds node1 short of gpumem preempts the emulator at once; the
+        # gate's yield then keeps it asleep until the seat is free.
+        # `homelab deploy tv --server` refuses a release when node1 has less
+        # free gpumem than the seat, so only a roll from Reloader or a
+        # Terraform change can get there.
         dynamic "toleration" {
           for_each = each.value.gpu ? [1] : []
           content {
@@ -282,13 +293,16 @@ resource "kubernetes_deployment_v1" "tv_ts" {
               cpu    = local.ts_resources[each.key].cpu
               memory = local.ts_resources[each.key].memory
             }
-            # One GPU slice and a 1000 gpumem seat, not the Python
-            # Transcoder's 2400: node1 had 2,700 free on 2026-12-07. The
-            # seat only reserves; the Transcoder is Recreate, so it never
-            # needs two.
+            # One GPU slice and a 1600 gpumem seat (MiB of VRAM). One
+            # 540p/360p ladder measured 295 MiB on 2026-12-08, the same as
+            # on the Python Transcoder, whose pod peaked at 1,542 MiB in 30
+            # days under the same session caps. The nvidia watchdog
+            # restarts the tenant most over its seat while a pod waits
+            # Pending on gpumem, and a surge pod is one, so the seat covers
+            # the peak. A roll holds two seats for a minute or two.
             limits = merge(
               { memory = local.ts_resources[each.key].limit },
-              each.value.gpu ? { "nvidia.com/gpu" = "1", "viktorbarzin.me/gpumem" = "1000" } : {},
+              each.value.gpu ? { "nvidia.com/gpu" = "1", "viktorbarzin.me/gpumem" = "1600" } : {},
             )
           }
           # Ready per Role (server/packages/core/src/readiness.ts). No route

@@ -344,6 +344,7 @@ func TestReleaseSpecUsesTheTVNames(t *testing.T) {
 		Namespace:      "tv",
 		VaultPath:      "secret/ci/tv-release",
 		TVPackage:      "me.viktorbarzin.tv",
+		GPUDeployment:  "tv-transcoder-ts",
 	}
 	got := spec
 	got.Signer, got.VersionFloor, got.TVPaths = "", 0, nil

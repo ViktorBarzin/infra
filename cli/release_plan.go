@@ -40,9 +40,12 @@ type releaseSpec struct {
 	// The path filter of the server-image.yml step of .woodpecker/build.yml.
 	ServerPaths       []string
 	ServerDeployments []string // the Deployments in Namespace that run ServerImage
-	InfraURL          string   // infra, when the caller has no clone of their own
-	InfraLocalClones  []string // under $HOME; the first one's remote is used to push
-	InfraTagFile      string   // holds variable "ts_image_tag"
+	// The one of them that holds a gpumem seat and rolls new pod first, so a
+	// release needs a second seat free (release_gpu.go).
+	GPUDeployment    string
+	InfraURL         string   // infra, when the caller has no clone of their own
+	InfraLocalClones []string // under $HOME; the first one's remote is used to push
+	InfraTagFile     string   // holds variable "ts_image_tag"
 }
 
 func tvRelease() releaseSpec {
@@ -66,6 +69,7 @@ func tvRelease() releaseSpec {
 		ServerPaths: []string{"server/**", "contract/**", "web/**", ".github/workflows/server-image.yml"},
 		ServerDeployments: []string{"tv-gateway", "tv-relay", "tv-control", "tv-transcoder-ts",
 			"tv-recorder-ts"},
+		GPUDeployment:    "tv-transcoder-ts",
 		InfraURL:         "git@git.viktorbarzin.me:viktor/infra.git",
 		InfraLocalClones: []string{"code/infra", "code"},
 		InfraTagFile:     "stacks/tv/typescript.tf",
