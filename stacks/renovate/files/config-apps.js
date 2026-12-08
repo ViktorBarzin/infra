@@ -84,9 +84,12 @@ module.exports = {
 
   // Run limit for this job: every git push counts (a branch push is 1, the
   // fast-forward of master another 1), and the counter is process-wide across
-  // all repos. 6 is about three landed bumps per run, four runs a day. Each
-  // landed bump starts that app's build and deploy.
-  prCommitsPerRunLimit: 6,
+  // all repos. A pull request costs 1 (its branch push). 10 since 2026-12-08
+  // (6 before): with 40 repos, a repo's first run is a pin commit (2) plus a
+  // pull request per base image minor or major (1 each), and 6 let only two
+  // repos through a run. Four runs a day. Each landed bump starts that app's
+  // build and deploy.
+  prCommitsPerRunLimit: 10,
 
   onboarding: false,
   requireConfig: 'optional', // the policy below applies without a repo file
@@ -180,7 +183,8 @@ module.exports = {
       matchManagers: ['dockerfile'],
       pinDigests: true,
       commitBody:
-        "Why: upstream published {{depName}} {{#if newValue}}{{newValue}}{{/if}}{{#if newDigestShort}} (digest {{newDigestShort}}){{/if}} ({{updateType}}). The renovate-apps job moves Dockerfile bases so the image rebuilds on the fixed base (Viktor, 2026-12-08); the app build runs afterwards.",
+        'Why: Renovate moves Dockerfile base images, digest-pinned, so the image rebuilds on the newest base with its distro package fixes (Viktor, 2026-12-08). The app build runs afterwards.\n\n{{#each upgrades}}- {{depName}}:{{currentValue}}{{#if currentDigestShort}}@{{currentDigestShort}}{{/if}} -> {{newValue}}{{#if newDigestShort}}@{{newDigestShort}}{{/if}} ({{updateType}}) in {{packageFile}}\n{{/each}}',
+
     },
     {
       description:
