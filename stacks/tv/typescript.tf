@@ -810,11 +810,21 @@ resource "kubernetes_manifest" "tv_site_routes" {
 # household televisions on builds before 32863 check /api/app/latest at
 # every launch, so this answer has to keep working until each has updated.
 #
+# Stage 2, gateway_sign_in: sign-in, sign-up, the OIDC callback, sign-out
+# and the /join/ access-request pages (server/roles/gateway/src/accounts/),
+# all together, since a start on one side and a callback on the other could
+# lose the state cookie. /admin/login moves with them through its own
+# carve-out in main.tf, which keeps forward-auth and the ingress proof. The
+# Gateway sets the same tv_* cookies under the same ADMIN_SESSION_KEY as
+# Python, and keeps reading the pre-rebrand f1_* names (cookie-rename.ts),
+# so a session made on either side works on both.
+#
 # The middlewares are the main ingress's, as on tv-site, so a request meets
 # the same Turnstile gate and Anubis rules as before (the gate's
 # tv-app-paths rule passes these paths).
 locals {
   gateway_app_release = true
+  gateway_sign_in     = true
 
   gateway_plain_paths = concat(
     local.gateway_app_release ? [
@@ -822,6 +832,14 @@ locals {
       "Path(`/api/app/tv.apk`)",
       "Path(`/app`)",
       "Path(`/api/schedule`)",
+    ] : [],
+    local.gateway_sign_in ? [
+      "Path(`/login`)",
+      "Path(`/signup`)",
+      "Path(`/signup/go`)",
+      "Path(`/auth/callback`)",
+      "Path(`/logout`)",
+      "PathPrefix(`/join/`)",
     ] : [],
   )
 }
