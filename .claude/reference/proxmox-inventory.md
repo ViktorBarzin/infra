@@ -91,7 +91,8 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 
 | VMID | Name | Status | CPUs | RAM | Network | Disk | Notes |
 |------|------|--------|------|-----|---------|------|-------|
-| 101 | pfsense | running | 8 | 4GB | vmbr0, vmbr1:vlan10, vmbr1:vlan20 | 32G | Gateway/firewall |
+| 100 | opnsense | running | 8 | 8GB | vmbr0, vmbr1:vlan10, vmbr1:vlan20, vmbr0:vlan30 | 32G | Gateway/firewall (replaced pfsense) |
+| 101 | pfsense | stopped | - | 4GB | - | 32G | Former gateway, kept stopped |
 | 102 | devvm | running | 32 | 32GB | vmbr1:vlan10 | 328G | Development VM + t3code Workstation host. Sizes re-read from `qm config 102` on 2026-11-11; disk grown 228G -> 328G live on 2026-12-05 (`qm resize 102 scsi0 +100G`, then in the guest `growpart /dev/sda 3`, `pvresize /dev/sda3`, `lvextend -r -l +100%FREE ubuntu-vg/ubuntu-lv`, no reboot); the same shape is the default of `modules/proxmox-devvm`, which builds drill copies (`docs/runbooks/devvm-drill.md`). 14G swap (8G /swapfile + 6G /swapfile2, grown 2026-06-10; swappiness=10). Capacity budget: ~4-5G RAM/active user, max ~3-4 concurrent active Claude sessions. NOT Terraform-managed. Disk controller: `virtio-scsi-single` + `scsi0 iothread=1,aio=threads` staged 2026-06-11 after the QEMU I/O stall (was `scsihw: lsi`, the only VM on the legacy path — see `docs/post-mortems/2026-06-11-devvm-qemu-io-stall.md`); applies at next cold stop→start. |
 | 103 | home-assistant | running | 8 | 8GB | vmbr0 | 64G | HA Sofia, disk `ssd:vm-103-disk-0` (Samsung 850 EVO, no RAID) since 2026-11-11, net0(vlan10) disabled, SSH: vbarzin@192.168.1.8 |
 | 105 | pbs | stopped | 16 | 8GB | vmbr1:vlan10 | 32G | Proxmox Backup (unused) |
