@@ -101,29 +101,6 @@
   commitBody: "Why: upstream released {{depName}} {{newValue}} ({{updateType}}). Renovate lands third-party version bumps per ADR-0030; the Woodpecker rails gate, snapshot, apply, verify and revert this commit.\n{{#each upgrades}}- {{depName}} {{currentValue}} -> {{newValue}} in {{packageFile}}\n{{#each logJSON.versions}}  {{version}}{{#if releaseNotes.url}}: {{releaseNotes.url}}{{/if}}\n{{/each}}{{/each}}\n{{#each upgrades}}Renovate-Dep: {{datasource}} {{packageName}} {{#if newValue}}{{newValue}}{{else}}{{newDigest}}{{/if}}\n{{/each}}",
 
   // ---- Managers ----
-  // FROM lines of first-party Dockerfiles (Viktor, 2026-12-08, which lifted
-  // the 2026-11-10 rule that automation leaves first-party images alone).
-  // Only Dockerfiles that a .github/workflows/build-*.yml builds on a push to
-  // their path: a bump there rebuilds the image. Left out: ci/Dockerfile (the
-  // infra-ci image; a broken one would break the rails that revert it, the
-  // same reason .woodpecker/** is ignored) and the Dockerfiles nothing builds
-  // (ha-addons/airplay_spotify, scripts/r730-fan-control, the monitoring and
-  // nvidia module Dockerfiles, stacks/ytdlp/yt-highlights).
-  dockerfile: {
-    managerFilePatterns: [
-      "/^images/[^/]+/Dockerfile$/",
-      "/^cli/Dockerfile$/",
-      "/^ha-addons/(led_strip|journal_upload)/Dockerfile$/",
-      "/^stacks/android-emulator/docker/Dockerfile$/",
-      "/^stacks/chrome-service/files/chrome/Dockerfile$/",
-      "/^stacks/excalidraw/project/Dockerfile$/",
-      "/^stacks/k8s-portal/modules/k8s-portal/files/Dockerfile$/",
-      "/^stacks/pages-publish/Dockerfile$/",
-      "/^stacks/proxy/files/kasmvnc/Dockerfile$/",
-      "/^stacks/valia-sites/sync-image/Dockerfile$/",
-    ],
-  },
-
   "helm-values": {
     // default is only values.yaml; ours are also named chart_values.yaml,
     // grafana_chart_values.yaml, ... Template (.tpl) values files are left to
@@ -238,6 +215,39 @@
     },
 
     // ---- First-party Dockerfiles (Viktor, 2026-12-08) ----
+    // FROM lines of the Dockerfiles that a .github/workflows/build-*.yml
+    // builds on a push to their path: a bump there rebuilds the image. The
+    // scope is these two rules, not dockerfile.managerFilePatterns: a
+    // manager's managerFilePatterns add to its defaults, and with only that
+    // set, the first run (2026-12-08) offered bumps for every Dockerfile in
+    // the repo. Left out: ci/Dockerfile (the infra-ci image; a broken one
+    // would break the rails that revert it, the same reason .woodpecker/** is
+    // ignored) and the Dockerfiles nothing builds (ha-addons/airplay_spotify,
+    // scripts/r730-fan-control, the monitoring and nvidia module Dockerfiles,
+    // stacks/ytdlp/yt-highlights).
+    {
+      description: "The dockerfile manager finds every Dockerfile; off unless the next rule lists it",
+      matchManagers: ["dockerfile"],
+      enabled: false,
+    },
+    {
+      description: "Dockerfiles a GitHub workflow builds on a push to their path",
+      matchManagers: ["dockerfile"],
+      matchFileNames: [
+        "images/*/Dockerfile",
+        "cli/Dockerfile",
+        "ha-addons/led_strip/Dockerfile",
+        "ha-addons/journal_upload/Dockerfile",
+        "stacks/android-emulator/docker/Dockerfile",
+        "stacks/chrome-service/files/chrome/Dockerfile",
+        "stacks/excalidraw/project/Dockerfile",
+        "stacks/k8s-portal/modules/k8s-portal/files/Dockerfile",
+        "stacks/pages-publish/Dockerfile",
+        "stacks/proxy/files/kasmvnc/Dockerfile",
+        "stacks/valia-sites/sync-image/Dockerfile",
+      ],
+      enabled: true,
+    },
     {
       description: "Dockerfile FROM lines carry a digest. An upstream that republishes the same tag with its distro's package fixes (python:3.12-slim, node:22-alpine) then arrives as a digest bump, which rebuilds our image on the fixed base; a tag alone never changes, so the fix would wait for our next code change. The first run pins every FROM line in one commit (images: pin ...); after that each digest bump is its own commit per directory",
       matchManagers: ["dockerfile"],
@@ -251,9 +261,13 @@
       commitMessageExtra: "{{currentValue}} digest -> {{newDigestShort}}",
     },
     {
-      description: "The first digest pin of every infra Dockerfile lands as one commit, not one per directory: 15 Dockerfiles at one bump an hour would hold the third-party queue for most of a day",
+      description: "The first digest pin of every infra Dockerfile lands as one commit, not one per directory, and first: 15 Dockerfiles at one bump an hour would hold the third-party queue for most of a day",
       matchManagers: ["dockerfile"],
       matchUpdateTypes: ["pinDigest"],
+      // Ahead of the CVE-ordered queue (cve-priority.js gives at most the CVE
+      // count, and the Saturday majors rule 2000): the pins land before the
+      // minor and major pull requests of the same Dockerfiles take a run each.
+      prPriority: 3000,
       additionalBranchPrefix: "",
       commitMessagePrefix: "images:",
       commitMessageAction: "pin",
