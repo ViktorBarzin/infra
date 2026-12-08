@@ -9626,7 +9626,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv /metrics has returned nothing for 30m — every F1 stream alert is now blind"
-              description: "Prometheus has no tv_f1_extraction_last_run_timestamp_seconds series at all, so F1AllSourcesDry, F1ExtractionStalled, F1SourceStale, F1SourceExtractionErroring and F1ExtractionNotResolving are all evaluating nothing. The series is read from the Worker only (role=~\"worker|\"), so either the tv Worker pod is down (ScrapeTargetDown says so too) or /metrics moved. Confirm with `homelab k8s status tv` and a direct `curl tv-worker.tv.svc.cluster.local/metrics` from in-cluster."
+              description: "Prometheus has no tv_f1_extraction_last_run_timestamp_seconds series at all, so F1AllSourcesDry, F1ExtractionStalled, F1SourceStale, F1SourceExtractionErroring and F1ExtractionNotResolving are all evaluating nothing. The series is read from tv-control only (role=\"control\"), so either the tv-control pod is down (ScrapeTargetDown says so too) or /metrics moved. Confirm with `homelab k8s status tv` and a direct read of http://tv-control.tv.svc.cluster.local/metrics from in-cluster."
           # The extraction loop itself stopping. Distinct from every source
           # failing: the sources look frozen at their last values rather than
           # empty, so nothing above notices while the site quietly serves
@@ -9659,7 +9659,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv has not run an extraction in {{ $value | humanizeDuration }} (>2 missed idle cycles)"
-              description: "The APScheduler stream_extraction job (3h idle, 15 min pre-session and live, per CHECK_INTERVALS in tv/f1/session_clock.py) has not completed a run in over seven hours, so every stream the site is serving is stale and no new ones are being found. This is the scheduler, not the upstreams — check the tv Worker's logs (`kubectl -n tv logs deploy/tv-worker`) for an exception that killed the job, and whether the pod restarted into a bad state."
+              description: "The stream_extraction job on tv-control (3h idle, 15 min pre-session and live, server/roles/control/src/extraction/runner.ts in the tv repo) has not completed a run in over seven hours, so every stream the site is serving is stale and no new ones are being found. This is the scheduler, not the upstreams — check tv-control's logs (`kubectl -n tv logs deploy/tv-control`) for an exception that killed the job, and whether the pod restarted into a bad state."
           # Per-source staleness, scoped to aceztrims ON PURPOSE.
           #
           # 6h, kept, with its arithmetic corrected on 2026-09-18.
@@ -9747,7 +9747,7 @@ serverFiles:
               severity: info
             annotations:
               summary: "tv extractor for {{ $labels.source }} has been raising for 2h"
-              description: "This source's last four extraction attempts ended in an exception rather than returning a (possibly empty) list, so the site has lost it entirely. Unlike an empty result, this is wrong in any season — pitsport returning nothing between race weekends is normal, pitsport throwing is not. That is the exact 2026-09-05 failure: pitsport moved to /v1/live-now and 404'd the paths the extractor still asked for. Read the traceback in the tv Worker's logs (`kubectl -n tv logs deploy/tv-worker`) before assuming the upstream is down."
+              description: "This source's last four extraction attempts ended in an exception rather than returning a (possibly empty) list, so the site has lost it entirely. Unlike an empty result, this is wrong in any season — pitsport returning nothing between race weekends is normal, pitsport throwing is not. That is the exact 2026-09-05 failure: pitsport moved to /v1/live-now and 404'd the paths the extractor still asked for. Read the error in tv-control's logs (`kubectl -n tv logs deploy/tv-control`) before assuming the upstream is down."
           # The gap the three rules above leave: a source that finds F1,
           # recognises it, and still ends the run with nothing. Every rule so
           # far reads the END of the funnel — served, cached, or an exception —
@@ -9860,7 +9860,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv daily source probe has not run for {{ $value | humanizeDuration }}"
-              description: "The Worker's source_probe job (daily at 06:00 UTC, tv/source_probe.py) has not completed a run in over 36 hours, so a dormant F1 site that starts answering again would not be noticed and nothing dispatches source-fixer for it. Check the Worker's log for the job with `homelab logs query '{namespace=\"tv\"} |= \"source_probe\"' --since 48h`, and the last run the admin route recorded: GET https://tv.viktorbarzin.me/api/admin/sources/probe as an admin. POST /api/admin/sources/probe?dry=1 runs it now without filing."
+              description: "tv-control's source_probe job (daily at 06:00 UTC, server/roles/control/src/sources/probe.ts in the tv repo) has not completed a run in over 36 hours, so a dormant F1 site that starts answering again would not be noticed and nothing dispatches source-fixer for it. Check tv-control's log for the job with `homelab logs query '{namespace=\"tv\"} |= \"source_probe\"' --since 48h`, and the last run it recorded: the contract call SourceService.GetSourceProbe as an admin. SourceService.RunSourceProbe with dry set runs it now without filing."
           # F1 Live on air with no Feed at all. Added 2026-11 with F1 Live
           # (tv plan 2026-11-01-f1-channels-build). F1 Live is the Channel
           # whose Feeds are the per-session streams (streamed, ppv); it is
@@ -10031,7 +10031,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv Watcher is downloading {{ $value | printf \"%.0f\" }} Mbit/s, over its budget"
-              description: "The Watcher's received traffic has stayed above 1.2 times its download budget (tv_watcher_download_budget_mbps, WATCHER_DOWNLOAD_BUDGET_MBPS in stacks/tv/watcher.tf) for 30 minutes. Compare with its own estimate, tv_watcher_download_mbps, and the watch counts, tv_watcher_watches by mode. An estimate well under the measured rate means the per-watch costing in tv/watcher/plan.py misses some traffic; an estimate near the budget with the measured rate far above means a watch is reading more than one Feed's worth. The budget is in tv ADR-0044, Build decisions, Download budget."
+              description: "The Watcher's received traffic has stayed above 1.2 times its download budget (tv_watcher_download_budget_mbps, WATCHER_DOWNLOAD_BUDGET_MBPS in stacks/tv/typescript.tf) for 30 minutes. Compare with its own estimate, tv_watcher_download_mbps, and the watch counts, tv_watcher_watches by mode. An estimate well under the measured rate means the per-watch costing in the tv repo's server/roles/control/src/watcher/plan.ts misses some traffic; an estimate near the budget with the measured rate far above means a watch is reading more than one Feed's worth. The budget is in tv ADR-0044, Build decisions, Download budget."
           - alert: TvCloudflareProfileStale
             # Added 2026-11-09 with the Cloudflare cache profile (tv/cf_cache.py,
             # job cf_cache_profile, one Edge every 5 minutes; tv ADR
@@ -10046,7 +10046,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv Cloudflare cache profile has not updated for 30 minutes"
-              description: "The cf_cache_profile job on a tv Edge has failed its Cloudflare analytics query (tv_cf_scrape_ok 0) or its newest window is over 30 minutes old. Check the Edge logs for cf_cache, and that Secret tv-cloudflare-analytics (stacks/tv/cloudflare-analytics.tf) still holds a token Cloudflare accepts. The free plan allows 300 analytics queries per 5 minutes."
+              description: "The cf_cache_profile job on tv-control has failed its Cloudflare analytics query (tv_cf_scrape_ok 0) or its newest window is over 30 minutes old. Check tv-control's logs for cf_cache, and that Secret tv-cloudflare-analytics (stacks/tv/cloudflare-analytics.tf) still holds a token Cloudflare accepts. The free plan allows 300 analytics queries per 5 minutes."
           - alert: TvPreloadOverBudget
             # Added 2026-11-09 with Server preload (tv ADR
             # 2026-11-09-presses-open-from-a-server-preload): 40 Mbit/s of the
@@ -10151,7 +10151,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv replay library is {{ $value | humanizePercentage }} full — new sessions will be refused soon"
-              description: "The converted-replay library is past 70% of REPLAY_LIBRARY_CAP_GB. Two things free space on their own: expiry deletes every session raced more than 14 days ago (hourly Worker job replay_expire, REPLAY_LIBRARY_EXPIRE_AFTER_DAYS, tv ADR 2026-11-08), and eviction deletes sessions untouched for 7 days when an arrival needs room. So this firing means the sessions raced in the last two weeks alone are near the cap, or expiry has stopped (look for '[library] expired' in the tv-worker log). One session measures 17.8-21.2 GB (its mp4 plus its four-rung ladder) and a race weekend is five of them, so 70% is roughly two sessions of warning. Three things to check, cheapest first: `homelab k8s exec tv-worker -n tv -- du -sh /data/replays-mp4` for what is actually held; whether the shared /srv/nfs pool has room, since 41 namespaces share it and PVFillingUp covers the volume itself; and whether the duplication is worth reclaiming — the v0 rung is a stream copy of the mp4 it was built from, measured at a 1.029 byte ratio, so about 41% of the library is the same video stored twice."
+              description: "The converted-replay library is past 70% of REPLAY_LIBRARY_CAP_GB. Two things free space on their own: expiry deletes every session raced more than 14 days ago (hourly tv-control job replay_expire, REPLAY_LIBRARY_EXPIRE_AFTER_DAYS, tv ADR 2026-11-08), and eviction deletes sessions untouched for 7 days when an arrival needs room. So this firing means the sessions raced in the last two weeks alone are near the cap, or expiry has stopped (look for '[library] expired' in the tv-control log). One session measures 17.8-21.2 GB (its mp4 plus its four-rung ladder) and a race weekend is five of them, so 70% is roughly two sessions of warning. Three things to check, cheapest first: `homelab k8s exec tv-control -n tv -- du -sh /data/replays-mp4` for what is actually held; whether the shared /srv/nfs pool has room, since 41 namespaces share it and PVFillingUp covers the volume itself; and whether the duplication is worth reclaiming — the v0 rung is a stream copy of the mp4 it was built from, measured at a 1.029 byte ratio, so about 41% of the library is the same video stored twice."
 
 extraScrapeConfigs: |
   # Alertmanager self-metrics. The bundled Alertmanager Service carries no
