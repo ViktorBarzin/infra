@@ -632,7 +632,8 @@ resource "kubernetes_deployment_v1" "tv_edge" {
     }
   }
   spec {
-    replicas = 2
+    # 0 since Python was turned off (typescript.tf, python_edge).
+    replicas = local.python_edge ? 2 : 0
     # A new Edge must be Ready, and stay Ready for 10s, before an old one is
     # taken out; with max_unavailable 0 two Edges serve throughout a rollout.
     min_ready_seconds = 10
@@ -1940,7 +1941,9 @@ module "ingress" {
   name      = each.key
   # Straight to the backend since the 2026-10-16 fold: the strict Turnstile gate
   # and the shared Anubis (stacks/turnstile-gate) do the bot check.
-  service_name     = kubernetes_service.tv.metadata[0].name
+  # The TypeScript Gateway since Python was turned off (typescript.tf,
+  # python_edge): it gets every path no other route names.
+  service_name     = local.python_edge ? kubernetes_service.tv.metadata[0].name : kubernetes_service_v1.tv_ts["gateway"].metadata[0].name
   port             = 80
   turnstile_strict = true
   # real-ip is auto-attached by ingress_factory because the gate is on. It sets

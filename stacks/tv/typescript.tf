@@ -16,8 +16,9 @@
 # website (web/, React) reaches tv-gateway through tv_site_routes, and the
 # update check, sign-in, /admin/login, /pair and the reports webhook through
 # tv_gateway_plain_routes and the carve-outs (end of this file). Every other
-# public path, the Legacy API above all, still reaches the Python Edges
-# through the main ingress and the `tv` Service. The Services here select app=tv-ts, and the
+# public path, the Legacy API above all, reaches the main ingress, which
+# sends it to tv-gateway while python_edge is false (below) and to the Python
+# Edges through the `tv` Service while it is true. The Services here select app=tv-ts, and the
 # public `tv` Service, tv-edge-peers, tv-transcoder, tv-worker and the
 # tv-edge PDB all select app=tv.
 #
@@ -559,10 +560,10 @@ resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
 # with HTML. tv.internal.v1 is not routed: those calls stay in the cluster.
 # Cloudflare caches none of it (cloudflare-cache.tf, rule 1c).
 module "ingress_tv_contract" {
-  for_each     = local.app_hosts
-  source       = "../../modules/kubernetes/ingress_factory"
-  host         = each.key
-  name         = "${each.key}-contract"
+  for_each = local.app_hosts
+  source   = "../../modules/kubernetes/ingress_factory"
+  host     = each.key
+  name     = "${each.key}-contract"
   # ViewingService and ReportService sit under /api/viewers and /api/reports
   # on the Gateway (tv contract.md choice 4), so their cookies arrive. The
   # longer prefix wins over the main ingress's "/", and the Legacy beats
@@ -651,7 +652,7 @@ resource "kubernetes_manifest" "tv_video_routes" {
     }
     spec = {
       entryPoints = ["websecure"]
-      routes = [
+      routes = concat(local.python_edge ? [
         {
           match       = "Host(`${local.tv_host}`) && (${local.python_routes})"
           kind        = "Rule"
@@ -663,6 +664,7 @@ resource "kubernetes_manifest" "tv_video_routes" {
             serversTransport = "tv-press"
           }]
         },
+        ] : [], [
         {
           match       = "Host(`${local.tv_host}`) && (${local.relay_routes})"
           kind        = "Rule"
@@ -674,7 +676,7 @@ resource "kubernetes_manifest" "tv_video_routes" {
             serversTransport = "tv-press"
           }]
         },
-      ]
+      ])
       tls = {
         secretName = var.tls_secret_name
       }
@@ -795,6 +797,20 @@ resource "kubernetes_manifest" "tv_site_routes" {
       }
     }
   }
+}
+
+# PYTHON OFF (2026-12-08). Viktor retired the Python server once the
+# household televisions could update through the Gateway. With python_edge
+# false, tv-edge runs no pod, the main ingress (main.tf) sends every path no
+# other route names to tv-gateway instead of the `tv` Service, and the
+# /replays/early/<race>/status carve-back above goes, so the Relay answers it.
+# A Legacy API call then gets the Gateway's answer (its web shell or a 404).
+#
+# ROLLBACK: set python_edge = true and apply. tv-edge starts two pods of the
+# last Python image the deploy pipeline set, and the fall-through returns to
+# them.
+locals {
+  python_edge = false
 }
 
 # THE PLAIN ROUTES THE GATEWAY TOOK OVER FROM PYTHON (2026-12-08). Viktor
