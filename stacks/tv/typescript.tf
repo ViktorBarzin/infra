@@ -819,12 +819,18 @@ resource "kubernetes_manifest" "tv_site_routes" {
 # Python, and keeps reading the pre-rebrand f1_* names (cookie-rename.ts),
 # so a session made on either side works on both.
 #
+# Stage 3, gateway_pair: /pair, the phone page that approves a television's
+# code, through its own carve-out in tv-pairing.tf (no Turnstile or Anubis).
+# The Gateway's PairingService serves the TV app's side of pairing since
+# the cut-over.
+#
 # The middlewares are the main ingress's, as on tv-site, so a request meets
 # the same Turnstile gate and Anubis rules as before (the gate's
 # tv-app-paths rule passes these paths).
 locals {
   gateway_app_release = true
   gateway_sign_in     = true
+  gateway_pair        = true
 
   gateway_plain_paths = concat(
     local.gateway_app_release ? [
