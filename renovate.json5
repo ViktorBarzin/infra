@@ -19,9 +19,10 @@
   ],
 
   // Only the pins Renovate owns per the design: helm_release charts, image
-  // pins in .tf, Helm values files, and the annotated pins. Keeps Renovate out
-  // of the go.mod / package.json / Dockerfile files that live under stacks/.
-  enabledManagers: ["terraform", "helm-values", "custom.regex"],
+  // pins in .tf, Helm values files, the annotated pins, and (since 2026-12-08)
+  // the FROM lines of the Dockerfiles our GitHub workflows build. Keeps
+  // Renovate out of the go.mod / package.json files that live under stacks/.
+  enabledManagers: ["terraform", "helm-values", "custom.regex", "dockerfile"],
 
   ignorePaths: [
     "**/secrets/**", // git-crypt ciphertext
@@ -70,6 +71,7 @@
   // six hops). Stateful components still step one major at a time; see the
   // "Step majors one at a time" packageRules below.
   // Docker/Helm lookups only: never pin digests we did not pin ourselves.
+  // Dockerfile FROM lines are the exception (packageRules below).
   pinDigests: false,
 
   // One branch, and so one commit, per (stack, dependency). Without this,
@@ -99,6 +101,29 @@
   commitBody: "Why: upstream released {{depName}} {{newValue}} ({{updateType}}). Renovate lands third-party version bumps per ADR-0030; the Woodpecker rails gate, snapshot, apply, verify and revert this commit.\n{{#each upgrades}}- {{depName}} {{currentValue}} -> {{newValue}} in {{packageFile}}\n{{#each logJSON.versions}}  {{version}}{{#if releaseNotes.url}}: {{releaseNotes.url}}{{/if}}\n{{/each}}{{/each}}\n{{#each upgrades}}Renovate-Dep: {{datasource}} {{packageName}} {{#if newValue}}{{newValue}}{{else}}{{newDigest}}{{/if}}\n{{/each}}",
 
   // ---- Managers ----
+  // FROM lines of first-party Dockerfiles (Viktor, 2026-12-08, which lifted
+  // the 2026-11-10 rule that automation leaves first-party images alone).
+  // Only Dockerfiles that a .github/workflows/build-*.yml builds on a push to
+  // their path: a bump there rebuilds the image. Left out: ci/Dockerfile (the
+  // infra-ci image; a broken one would break the rails that revert it, the
+  // same reason .woodpecker/** is ignored) and the Dockerfiles nothing builds
+  // (ha-addons/airplay_spotify, scripts/r730-fan-control, the monitoring and
+  // nvidia module Dockerfiles, stacks/ytdlp/yt-highlights).
+  dockerfile: {
+    managerFilePatterns: [
+      "/^images/[^/]+/Dockerfile$/",
+      "/^cli/Dockerfile$/",
+      "/^ha-addons/(led_strip|journal_upload)/Dockerfile$/",
+      "/^stacks/android-emulator/docker/Dockerfile$/",
+      "/^stacks/chrome-service/files/chrome/Dockerfile$/",
+      "/^stacks/excalidraw/project/Dockerfile$/",
+      "/^stacks/k8s-portal/modules/k8s-portal/files/Dockerfile$/",
+      "/^stacks/pages-publish/Dockerfile$/",
+      "/^stacks/proxy/files/kasmvnc/Dockerfile$/",
+      "/^stacks/valia-sites/sync-image/Dockerfile$/",
+    ],
+  },
+
   "helm-values": {
     // default is only values.yaml; ours are also named chart_values.yaml,
     // grafana_chart_values.yaml, ... Template (.tpl) values files are left to
@@ -200,7 +225,7 @@
       enabled: false,
     },
     {
-      description: "Our own images: built and deployed by their own CI",
+      description: "Our own images: built and deployed by their own CI. Their Dockerfile FROM lines are bumped (rules below); the deployed tags of our images are not",
       matchDatasources: ["docker"],
       matchPackageNames: [
         "viktorbarzin/**",
@@ -210,6 +235,35 @@
         "10.0.20.10:*/**",
       ],
       enabled: false,
+    },
+
+    // ---- First-party Dockerfiles (Viktor, 2026-12-08) ----
+    {
+      description: "Dockerfile FROM lines carry a digest. An upstream that republishes the same tag with its distro's package fixes (python:3.12-slim, node:22-alpine) then arrives as a digest bump, which rebuilds our image on the fixed base; a tag alone never changes, so the fix would wait for our next code change. The first run pins every FROM line in one commit (images: pin ...); after that each digest bump is its own commit per directory",
+      matchManagers: ["dockerfile"],
+      pinDigests: true,
+      commitBody: "Why: upstream published {{depName}} {{#if newValue}}{{newValue}}{{/if}}{{#if newDigestShort}} (digest {{newDigestShort}}){{/if}} ({{updateType}}). Renovate moves first-party Dockerfile bases so the image rebuilds on the fixed base (Viktor, 2026-12-08); the push starts the image's GitHub build. The Woodpecker rails apply and verify any stack this commit touches.\n{{#each upgrades}}- {{depName}} {{currentValue}}{{#if currentDigestShort}}@{{currentDigestShort}}{{/if}} -> {{newValue}}{{#if newDigestShort}}@{{newDigestShort}}{{/if}} in {{packageFile}}\n{{/each}}\n{{#each upgrades}}Renovate-Dep: {{datasource}} {{packageName}} {{#if newDigest}}{{newDigest}}{{else}}{{newValue}}{{/if}}\n{{/each}}",
+    },
+    {
+      description: "Digest bump subject: '<dir>: bump python 3.12-slim digest -> <short>'. The trailer above names the digest, not the tag. A Dockerfile bump changes nothing live, so a rails revert of one means a check outside the bump failed; the ignore entry the rails then write (matchNewValue = the digest) matches no update and the digest is offered again, while one naming the tag would block every later digest of it",
+      matchManagers: ["dockerfile"],
+      matchUpdateTypes: ["digest"],
+      commitMessageExtra: "{{currentValue}} digest -> {{newDigestShort}}",
+    },
+    {
+      description: "The first digest pin of every infra Dockerfile lands as one commit, not one per directory: 15 Dockerfiles at one bump an hour would hold the third-party queue for most of a day",
+      matchManagers: ["dockerfile"],
+      matchUpdateTypes: ["pinDigest"],
+      additionalBranchPrefix: "",
+      commitMessagePrefix: "images:",
+      commitMessageAction: "pin",
+      group: { commitMessageTopic: "Dockerfile base images to their digests", commitMessageExtra: "" },
+    },
+    {
+      description: "Dockerfile base minors and majors (python 3.12 -> 3.14, node 22 -> 24) open a pull request for Viktor instead of landing: a new runtime can break the build or the app, and nothing verifies an image build. Digest and patch bumps land on master like every other bump",
+      matchManagers: ["dockerfile"],
+      matchUpdateTypes: ["minor", "major"],
+      automerge: false,
     },
 
     // ---- Versioning fixes ----

@@ -209,6 +209,12 @@ image (`local.neko_image`) rather than from a Dockerfile we control, so a neko
 bump also moves Chrome. That is one more reason the pin is a deliberate,
 reviewed bump: since the Keel to Renovate cutover (2026-10-10, batch B07) Renovate
 proposes neko and Playwright bumps as commits that the CI rails apply and verify.
+Since 2026-12-08 Renovate also pins the FROM line of `files/chrome/Dockerfile`
+by digest and lands its digest and patch bumps; a Playwright minor or major
+there is a pull request. A landed bump rebuilds the image but rolls nothing:
+the pool and the broker's workers move only with a commit that sets the new
+build's SHA in `pool.tf` and `files/broker/worker_pod.json` (which
+`stacks/chrome-emo` reads too).
 
 Callers do not have to sit on 1.48: `chesscom-streak` pins `playwright==1.58.0`
 and was verified live against this Chrome/149 browser on 2026-08-08. Because a

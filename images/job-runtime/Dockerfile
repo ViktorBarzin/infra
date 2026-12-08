@@ -2,7 +2,8 @@
 # pods stop running `apk add` / `pip install` on every start. Each install
 # wrote 14-60 MB to the node's container layer on sdc, and the 11 CronJobs
 # that did it ran about 1,500 times a day (measured 2026-10-15).
-# Pins change deliberately; Renovate does not scan Dockerfiles here.
+# Renovate moves the FROM line (digest and patch bumps land; minors and
+# majors open a pull request); other pins change deliberately.
 FROM python:3.15-alpine3.24
 
 # postgresql-client: net-worth-to-ha (wealthfolio) reads the wealthfolio_sync DB

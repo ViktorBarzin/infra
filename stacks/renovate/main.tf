@@ -2,9 +2,10 @@
 # every 2 hours (skipped while an infra pipeline runs).
 #
 # A second CronJob, renovate-apps (bottom of this file), updates first-party app
-# repos on the default app stack (app-kit docs/adr/0001-default-app-stack.md,
-# "Delivery"): its own config (files/config-apps.js), repo list, run limit and
-# cache. It shares the renovate-bot account, the renovate-env Secret and the
+# repos: bun.lock dependencies on the default app stack (app-kit
+# docs/adr/0001-default-app-stack.md, "Delivery") and, since 2026-12-08, the
+# Dockerfile FROM lines of every first-party image repo. Its own config
+# (files/config-apps.js), repo list, run limit and cache. It shares the renovate-bot account, the renovate-env Secret and the
 # wrapper script with the infra job, and changes nothing about that job.
 #
 # Software-currency design (docs/plans/2026-10-09-software-currency-design.md,
@@ -48,8 +49,8 @@ variable "apps_suspended" {
 
 variable "apps_schedule" {
   type = string
-  # Every 6 hours, 30 minutes after the infra job (its runs end within 25
-  # minutes, active_deadline_seconds), so the two never run at once.
+  # Every 6 hours, at :47, 30 minutes after the hourly infra job starts. The
+  # two can overlap; both fit the namespace's 3Gi request quota.
   default = "47 */6 * * *"
 }
 
@@ -355,7 +356,8 @@ resource "kubernetes_cron_job_v1" "renovate" {
 }
 
 # ---------------------------------------------------------------------------
-# renovate-apps: app repos (ADR-0001 Delivery row, 2026-10-16).
+# renovate-apps: app repos (ADR-0001 Delivery row, 2026-10-16) and, since
+# 2026-12-08, the Dockerfile FROM lines of every first-party image repo.
 # Repo list, landing policy, 3-day npm wait and the TanStack Start/Router hold
 # live in files/config-apps.js. Same image pin as the infra job, so Renovate's
 # weekly self-bump moves both.
@@ -419,8 +421,10 @@ resource "kubernetes_cron_job_v1" "renovate_apps" {
         labels = { app = "renovate-apps" }
       }
       spec {
-        backoff_limit              = 0
-        active_deadline_seconds    = 1500
+        backoff_limit = 0
+        # 50 minutes: 40 repos since 2026-12-08 (6 before). A run with 6 took
+        # 2-3 minutes; a repo's first run clones it and looks up every pin.
+        active_deadline_seconds    = 3000
         ttl_seconds_after_finished = 86400
         template {
           metadata {

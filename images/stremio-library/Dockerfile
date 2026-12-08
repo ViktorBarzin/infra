@@ -2,7 +2,8 @@
 # (stacks/stremio/files, mounted from a ConfigMap at /app). The addon itself
 # is standard-library Python; the image adds ffmpeg and ffsubsync, which time
 # English subtitles to the sound of the playing file (subtitles.py).
-# Pins change deliberately; Renovate does not scan Dockerfiles here.
+# Renovate moves the FROM line (digest and patch bumps land; minors and
+# majors open a pull request); other pins change deliberately.
 FROM python:3.14.5-slim-trixie
 
 # A static ffmpeg (about 80 MB) in place of Debian's, which brings 650 MB of

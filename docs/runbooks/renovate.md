@@ -1,6 +1,6 @@
 # Renovate
 
-Renovate keeps third-party versions in this repo current: `helm_release` chart versions, image pins in `.tf` files, Helm values files, and pins annotated with a `# renovate:` comment. It runs as a CronJob in the `renovate` namespace (`stacks/renovate`), pushes one bump per run straight to `master` as the `renovate-bot` Forgejo account, and the Woodpecker pipeline applies it.
+Renovate keeps third-party versions in this repo current: `helm_release` chart versions, image pins in `.tf` files, Helm values files, pins annotated with a `# renovate:` comment, and (since 2026-12-08) the FROM lines of the first-party Dockerfiles this repo builds. It runs as a CronJob in the `renovate` namespace (`stacks/renovate`), pushes one bump per run straight to `master` as the `renovate-bot` Forgejo account, and the Woodpecker pipeline applies it.
 
 Design: `docs/plans/2026-10-09-software-currency-design.md` ("Phase 3"). Decision: ADR-0030.
 
@@ -135,7 +135,9 @@ A verify that fails for a reason outside the bump still reverts it, and the igno
 
 gpu-operator chart bumps go through the rails. The driver DaemonSet is OnDelete with auto-upgrade off, so a chart bump alone leaves the old driver pod running and the ClusterPolicy notReady. `null_resource.roll_driver_on_chart_bump` in `stacks/nvidia/modules/nvidia/main.tf` therefore deletes any driver pod whose `helm.sh/chart` label differs from the DaemonSet template, in the same apply, and waits for the replacement to be Ready before the verify runs. Each chart bump costs about 4-10 minutes without GPU. Until infra#200 added that step, the restart was manual, and v26.7.2 and v26.7.3 were both reverted for it. A driver *version* change stays a supervised step (the driver is `HELD:`). Since chart v26.7.3 the default dcgm-exporter (4.7.0-4.9.0) renames its metrics with unit suffixes, so `dcgmExporter.version` in `stacks/nvidia/modules/nvidia/values.yaml` is pinned to 4.6.1-4.8.4 until the alerts, dashboards, `verify.sh` and the HA Sofia GPU sensors move to the new names.
 
-Not managed by Renovate at all: `modules/docker-registry/**` (synced to the registry VM by its own pipeline, outside the rails), `.woodpecker/**` (CI images), our own images (`viktorbarzin/*`, `ghcr.io/viktorbarzin/*`, `forgejo.viktorbarzin.me/*`), and `:latest` or untagged refs.
+Not managed by Renovate at all: `modules/docker-registry/**` (synced to the registry VM by its own pipeline, outside the rails), `.woodpecker/**` and `ci/Dockerfile` (CI images), the deployed tags of our own images (`viktorbarzin/*`, `ghcr.io/viktorbarzin/*`, `forgejo.viktorbarzin.me/*`), and `:latest` or untagged refs in `.tf`.
+
+First-party Dockerfiles (since 2026-12-08, Viktor; `docs/architecture/automated-upgrades.md`, "First-party Dockerfiles"): the `dockerfile` manager reads only the Dockerfiles listed in `dockerfile.managerFilePatterns`, the ones a `.github/workflows/build-*.yml` builds on a push to their path. Their FROM lines carry a digest (`pinDigests` for this manager only). The first run pinned all of them in one commit, `images: pin Dockerfile base images to their digests`; later digest bumps are one commit per directory, `<dir>: bump <image> <tag> digest -> <short>`. Digest and patch bumps land like any other; minors and majors open a pull request for Viktor. A commit under `images/`, `cli/` or `ha-addons/` maps to no stack, so the rails log "the commits change no Terragrunt stack" and the GitHub build is the only check. The `Renovate-Dep` trailer of a Dockerfile bump names the new digest, so an ignore entry the rails write for one matches no update and never blocks the tag. A new infra Dockerfile with a build workflow needs a line in `managerFilePatterns`. `chrome-service-browser` rolls only when a second commit moves its SHA in `stacks/chrome-service/pool.tf` and `files/broker/worker_pod.json`.
 
 Shared-module image pins live in the callers, not in the module default: the anubis tag is pinned in each of its eight stacks, so Renovate bumps one stack per commit. A pin left inside `modules/**` lands in a Tuesday 00:00-03:59 window, and the rails verify every stack that uses the module.
 
@@ -143,24 +145,24 @@ Terraform providers are exact pins in root `terragrunt.hcl`, one `# renovate:` a
 
 ## App repos (renovate-apps)
 
-A second CronJob, `renovate/renovate-apps`, updates first-party app repos on the default app stack (app-kit `docs/adr/0001-default-app-stack.md`, "Delivery"). It shares the `renovate-bot` account, the `renovate-env` Secret, the image pin and `run-renovate.sh` with the infra job. Everything else is its own, and the infra job's config, schedule and behaviour are unchanged.
+A second CronJob, `renovate/renovate-apps`, updates first-party app repos: `bun.lock` dependencies on the default app stack (app-kit `docs/adr/0001-default-app-stack.md`, "Delivery") and, since 2026-12-08, the Dockerfile FROM lines of every Forgejo repo whose image runs in the cluster. It shares the `renovate-bot` account, the `renovate-env` Secret, the image pin and `run-renovate.sh` with the infra job. Everything else is its own, and the infra job's config, schedule and behaviour are unchanged.
 
 | What | Where |
 |---|---|
 | Global config, which holds the whole policy (app repos need no `renovate.json`) | `stacks/renovate/files/config-apps.js`, ConfigMap `renovate/renovate-apps` |
-| Repo list | `repositories` in that file: `viktor/tasks` (base branch `master`) since 2026-10-16, `viktor/alexa-assistant`, `viktor/trip-reel` and `viktor/cloud` since 2026-11-14, and `viktor/wealth` since 2026-11-24 |
+| Repo list | `repositories` in that file, 40 repos, processed in order: the five that carried CVE-2026-111497 on 2026-12-08 (trading, broker-sync, job-hunter, stremio-nvenc, insta2spotify), the six app-stack repos (`viktor/tasks` since 2026-10-16; alexa-assistant, datenight, trip-reel and cloud since 2026-11-14; wealth since 2026-11-24), every other image repo (2026-12-08), and chesscom-streak and tv last |
 | Schedule and kill switch | `variable "apps_schedule"` (`47 */6 * * *`, 30 minutes after the infra job) and `variable "apps_suspended"` in `stacks/renovate/main.tf` |
 | Cache (repo clones, lookups, the OSV database, the Bun binary) | PVC `renovate/renovate-apps-cache`, 5Gi with autoresize to 20Gi, no backup |
 | Metrics | Pushgateway `job="renovate"`, `instance="apps"`; no alert reads it yet |
 
 Policy, from ADR-0001:
 
-- The Bun manager runs on a `package.json` with a sibling `bun.lock`. The `dockerfile` and `github-actions` managers are on only for the Bun runtime pins (below); a packageRule disables everything else they find. Other ecosystems in an app repo are left alone, such as the legacy npm frontend and Python backend in `viktor/tasks` before its cutover.
+- The Bun manager runs on a `package.json` with a sibling `bun.lock`. The `github-actions` manager is on only for the Bun runtime pin (below); a packageRule disables everything else it finds. The `dockerfile` manager reads every FROM line (since 2026-12-08) with `pinDigests`: a repo's first run pins them all in one `Pin Dependencies` commit, and later digest and patch bumps land. Minors and majors of a base image open a pull request for Viktor, because nothing verifies or reverts an app deploy. `oven/bun` stays in the Bun runtime group and lands with it. Other ecosystems in an app repo are left alone, such as the legacy npm frontend and Python backend in `viktor/tasks` before its cutover.
 - Bun comes from `binarySource: "install"`: containerbase installs the version the app pins in `"packageManager": "bun@x.y.z"` into the cache PVC. The 2.6 GB `-full` image would carry whatever Bun its tag ships, not the app's pin.
 - npm releases wait 3 days (`minimumReleaseAge`), except `@viktorbarzin/*`. This matches the app's `bunfig.toml` `install.minimumReleaseAge`.
 - `@viktorbarzin/*` versions are looked up on Forgejo's npm registry (`https://forgejo.viktorbarzin.me/api/packages/viktor/npm/`), where the apps install them from since 2026-11-12 (app-kit ADR-0003). npmjs.org only carries a mirror.
 - Updates land straight on master (`automergeType: branch`, `ignoreTests: true`), majors included. A failed `bun.lock` update blocks the automerge and leaves the branch with an artifact error. Each landed commit starts the app's normal build and deploy.
-- Nothing waits for review (Viktor, 2026-10-18). Until then TanStack Start and Router and the Bun pin were pull requests for a person, and `viktor/tasks` PR #8 was one of them.
+- Nothing else waits for review (Viktor, 2026-10-18). Until then TanStack Start and Router and the Bun pin were pull requests for a person, and `viktor/tasks` PR #8 was one of them.
 - `@tanstack/*start*` and `@tanstack/*router*` are pinned to exact versions and grouped into one branch, `renovate/tanstack-start-router`, which lands like any other. Start ships breaking changes in minor and patch releases; the app's CI runs lint, typecheck, unit and e2e tests before its deploy job, so a breaking bump stops there and the running version stays up. A red build on master after a TanStack bump is the signal to fix or revert it.
 - The Bun runtime moves as one commit, `renovate/bun-runtime`: the `packageManager` / `engines` pin, the `oven/bun` tags in the Dockerfile and `bun-version` for `oven-sh/setup-bun` in the GitHub workflow. The whole group waits 3 days so a Docker tag cannot land ahead of its npm release. The devvm playbook's Bun pin is not in the app repo and still moves by hand.
 - `osvVulnerabilityAlerts: true`. Security updates skip Renovate's 3-day wait, but the app's own `bunfig.toml` wait still applies to `bun install`. A fix younger than 3 days therefore fails the lock update and does not land. ADR-0001 takes urgent fixes through a `minimumReleaseAgeExcludes` entry and a manual bump.
@@ -169,8 +171,12 @@ Policy, from ADR-0001:
 
 Adding an app repo:
 
-1. On Forgejo, add `renovate-bot` as a write collaborator, and enable pull requests with fast-forward-only merges allowed. Renovate aborts a repo without push access (`REPOSITORY_ACCESS_FORBIDDEN`) or with pull requests disabled (`REPOSITORY_BLOCKED`). These settings are made through the Forgejo API outside Terraform, the same way as for `viktor/infra`.
+Every new image repo is added, for its Dockerfile, whether or not it is on the app stack.
+
+1. On Forgejo, add `renovate-bot` as a write collaborator (`PUT /api/v1/repos/viktor/<repo>/collaborators/renovate-bot` with `{"permission":"write"}`; read access is not enough), and enable pull requests with fast-forward-only merges allowed. Renovate aborts a repo without push access (`REPOSITORY_ACCESS_FORBIDDEN`) or with pull requests disabled (`REPOSITORY_BLOCKED`). These settings are made through the Forgejo API outside Terraform, the same way as for `viktor/infra`.
 2. Add the repo to `repositories` in `config-apps.js`, with `baseBranchPatterns` if Forgejo's default branch is not the one that builds.
+
+A run with 40 repos can take longer than the 6-repo runs did; the Job's `active_deadline_seconds` is 3000.
 
 Run by hand: `kubectl -n renovate create job renovate-apps-manual --from=cronjob/renovate-apps`, then `kubectl -n renovate logs -f job/renovate-apps-manual`. For a dry run, use the infra recipe above with `cronjob/renovate-apps`. A healthy run logs `Repository started` and `Repository finished` for each repo, with no `WARN` or `ERROR` lines.
 
