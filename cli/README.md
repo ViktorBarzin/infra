@@ -513,10 +513,12 @@ Design: `docs/plans/2026-10-08-homelab-map-verb-design.md`, ADR-0028.
 
 ### v0.32 verb — releasing tv by hand
 
-`homelab deploy tv [--check] [--tv] [--sha SHA] [--local]` builds a
-landed tv commit's TV app on the devvm and puts it live the way
-`.github/workflows/android.yml` would, for when GitHub Actions
-cannot build (infra#152) and so emo can release without Viktor (infra#153).
+`homelab deploy tv [--check] [--server] [--tv] [--sha SHA] [--local]` puts
+a landed tv commit live: the TypeScript server, and the TV app the way
+`.github/workflows/android.yml` would, also when GitHub Actions
+cannot build (infra#152), and so emo can release without Viktor (infra#153).
+`--server` or `--tv` releases one half; with neither, both, each only when
+a path it is built from changed.
 The app was called f1-stream until v0.33 (the 2026-11-01 rename);
 `homelab deploy f1-stream` now says to run `homelab deploy tv`.
 
@@ -524,10 +526,24 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   and checks out master's tip, or `--sha` (which must be on master, because
   the TV versionCode is master's commit count). It never builds from
   someone's checkout or worktree.
-- Server: not released here since 2026-12-08, when the Python server was
-  retired. `--server` says so. The TypeScript server runs the tag
-  `ts_image_tag` names in `stacks/tv/typescript.tf`: set it, land it,
-  `homelab tf apply tv`, then `homelab deploy wait tv/tv-gateway --sha <tag>`.
+- Server (since 2026-12-08, `release_server.go`): the five TypeScript
+  Deployments run `ghcr.io/viktorbarzin/tv-server:<ts_image_tag>`, the tag
+  `stacks/tv/typescript.tf` names. tv's `server-image.yml` builds an image
+  for a push that changes `server/`, `contract/`, `web/` or the workflow
+  (not `.md`), and deploys nothing. The plan reads `ts_image_tag` from a
+  shallow, blob-less clone of infra master. Nothing to do when no such path
+  differs between that tag and the target; refused when the tag is not on
+  tv's master, or with `--sha` older than it (a release never goes back:
+  revert on tv master instead). Otherwise the target's build is every
+  commit after the tag with the same server files, and the newest of them
+  with an image on ghcr is released; with none yet it waits up to 30
+  minutes for `server-image.yml`. The release lands one commit on infra
+  master that moves only `ts_image_tag` (plumbing, no checkout, so no
+  git-crypt file is touched), pushed with the caller's own infra remote,
+  taking turns with `homelab work land` on the land lock and retrying when
+  master moves. It stops without pushing when someone else moved the tag
+  since the plan. Infra CI applies `stacks/tv`, and the command waits up to
+  30 minutes for each Deployment's image to match and its rollout to finish.
 - TV app: versionCode `30000 + commit count`, versionName `<last tag>+<count>`
   (`scripts/ci-version.sh`). Skipped when `/api/app/latest` already offers
   the code or nothing under the app's paths changed since the live code's

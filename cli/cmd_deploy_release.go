@@ -19,14 +19,13 @@ import (
 	"time"
 )
 
-// `homelab deploy <app>` builds an app's landed master (or --sha) on the devvm
-// and puts it live the way its GitHub Actions workflows would: the TV app to
-// ghcr plus the publish pipeline. The server half, the Python image and its
-// Woodpecker deploy, went with the Python server on 2026-12-08; the
-// TypeScript server is released through Terraform (ts_image_tag in
-// stacks/tv/typescript.tf). It exists so anyone who can land a change can also get it
-// live while Actions cannot build (billing, infra#152), with one credential
-// in Vault that every permitted account reads (infra#153).
+// `homelab deploy <app>` puts an app's landed master (or --sha) live: the TV
+// app the way its GitHub Actions workflow would (to ghcr plus the publish
+// pipeline), and the TypeScript server by moving ts_image_tag in infra
+// stacks/tv/typescript.tf to its image (release_server.go). It exists so
+// anyone who can land a change can also get it live, also while Actions
+// cannot build (billing, infra#152), with one credential in Vault that every
+// permitted account reads (infra#153).
 //
 // It always builds from a fresh clone in a temporary directory, never from
 // anyone's checkout or worktree, so the commit count (the TV versionCode) is
@@ -74,23 +73,29 @@ func leaveStartingDir() error {
 	return nil
 }
 
-const deployReleaseHelp = `homelab deploy <app> [--tv] [--sha SHA] [--local] [--check]
+const deployReleaseHelp = `homelab deploy <app> [--server] [--tv] [--sha SHA] [--local] [--check]
 
-Build an app's landed TV app on this box and put it live, the way its GitHub
-Actions workflow would. Apps: tv.
+Put an app's landed master live: the TypeScript server and the TV app.
+Apps: tv.
 
-  --check    work out and print what would happen; build and push nothing
-  --tv       build the TV app even when no path it is built from changed
+  --check    work out and print what would happen; build, push and land nothing
+  --server   release only the TypeScript server
+  --tv       release only the TV app, and build it even when no path it is
+             built from changed
   --sha SHA  a commit on master other than its tip
   --local    build the TV app on this box even when GitHub could build it
 
-Without --tv the TV app is built only when a path it is built from changed
-since what is live (the workflow's own path filter). Whatever is already
-live, or already built on ghcr, is skipped.
+Each half is released only when a path it is built from changed since what
+is live (the workflows' own path filters). Whatever is already live, or
+already built on ghcr, is skipped.
 
-The server is not released here. The Python server was retired on
-2026-12-08; the TypeScript server runs the tag ts_image_tag names in infra
-stacks/tv/typescript.tf, released with homelab tf apply tv.
+The server: GitHub builds ghcr.io/viktorbarzin/tv-server:<sha8> on a push
+that changes server/, contract/ or web/, and the Deployments run the tag
+ts_image_tag names in infra stacks/tv/typescript.tf. The command waits for
+the image of the target's server files, lands a commit on infra master
+that moves ts_image_tag to it, and waits until infra CI has applied it and
+every TypeScript Deployment is ready on the new tag. It never moves the
+tag back to an older commit; undo a release by reverting on tv master.
 
 The TV app builds on GitHub's runners first: the command asks the infra
 router ci-route to start the app's workflow there, and waits for it to
@@ -156,7 +161,13 @@ type releaseRun struct {
 	liveTV    int
 	liveTVSHA string
 
-	tv releaseDecision
+	tv     releaseDecision
+	server releaseDecision
+
+	infra       *infraRepo
+	serverLive  string   // ts_image_tag on infra master at plan time
+	serverImage string   // the tag being released
+	serverBuild []string // commits with the target's server files, newest first
 
 	mu       sync.Mutex
 	cleanups []func()
@@ -216,18 +227,25 @@ func (r *releaseRun) run() error {
 		r.say("--check: nothing built or pushed")
 		return nil
 	}
-	if !r.tv.Action.runs() {
+	if !r.tv.Action.runs() && !r.server.Action.runs() {
 		r.say("nothing to release")
 		return nil
 	}
 	if err := r.claimPresence(); err != nil {
 		return err
 	}
-	if err := r.dockerLogin(); err != nil {
-		return err
+	if r.server.Action.runs() {
+		if err := r.releaseServer(); err != nil {
+			return fmt.Errorf("server: %w", err)
+		}
 	}
-	if err := r.releaseTV(); err != nil {
-		return fmt.Errorf("TV app: %w", err)
+	if r.tv.Action.runs() {
+		if err := r.dockerLogin(); err != nil {
+			return err
+		}
+		if err := r.releaseTV(); err != nil {
+			return fmt.Errorf("TV app: %w", err)
+		}
 	}
 	r.say("done")
 	return nil
@@ -367,6 +385,25 @@ func (r *releaseRun) plan() error {
 	}
 	r.say("%s %s (%s): versionCode %d, versionName %s", r.spec.App, r.sha8, tipNote, r.version.Code, r.version.Name)
 
+	r.server = releaseDecision{actionNotAsked, "--tv"}
+	if r.opts.wantsServer() {
+		if err := r.planServer(); err != nil {
+			return fmt.Errorf("server: %w", err)
+		}
+	}
+	r.tv = releaseDecision{actionNotAsked, "--server"}
+	if r.opts.wantsTV() {
+		if err := r.planTV(); err != nil {
+			return err
+		}
+	}
+	if r.server.Action == actionRefuse || r.tv.Action == actionRefuse {
+		return fmt.Errorf("refused; nothing was built, pushed or landed")
+	}
+	return nil
+}
+
+func (r *releaseRun) planTV() error {
 	code, sum, err := r.liveTVLatest()
 	none := code == 0 && isNotFound(err)
 	f := tvFacts{Auto: r.opts.auto(), Code: r.version.Code, LiveCode: code, NonePublished: none,
@@ -397,10 +434,6 @@ func (r *releaseRun) plan() error {
 	if r.tv.Action == actionBuild {
 		place, why := tvBuildPlace(r.opts, r.target, r.masterTip)
 		r.say("TV app builds on %s (%s)", place, why)
-	}
-
-	if r.tv.Action == actionRefuse {
-		return fmt.Errorf("refused; nothing was built or pushed")
 	}
 	return nil
 }
@@ -457,7 +490,7 @@ func (r *releaseRun) claimPresence() error {
 		}
 	}
 	out, _ := exec.Command(bin, "claim", label, "--ttl", "5400",
-		"--purpose", fmt.Sprintf("homelab deploy %s %s: build and put live by hand", r.spec.App, r.sha8)).CombinedOutput()
+		"--purpose", fmt.Sprintf("homelab deploy %s %s: put it live", r.spec.App, r.sha8)).CombinedOutput()
 	if strings.Contains(string(out), "ALSO CLAIMED BY") {
 		if !held {
 			_ = exec.Command(bin, "release", label).Run()

@@ -143,8 +143,8 @@ dispatched on one, comment that and stop.
   A red run is yours to fix forward in this run.
 - The server is not deployed by that build. The TypeScript Roles run the tag
   `ts_image_tag` names in infra `stacks/tv/typescript.tf`; releasing is
-  setting it to the first 8 characters of the sha, landing that, and
-  `homelab tf apply tv`. If this pod cannot do that, comment that the fix is
+  `homelab deploy tv --server`, which waits for the image, lands the tag
+  move and waits for the rollout. If this pod cannot do that, comment that the fix is
   on master and needs that release, add `needs-human`, and leave the issue
   open. Once released, poll
   `kubectl -n tv get deploy tv-gateway -o jsonpath='{.spec.template.spec.containers[0].image}'`

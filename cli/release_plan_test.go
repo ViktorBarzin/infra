@@ -55,14 +55,25 @@ func TestReleaseChangesAppFollowsTheWorkflowFilter(t *testing.T) {
 	}
 }
 
-// The Python server image was retired on 2026-12-08 (tv plan
-// 2026-12-05-schema-first-typescript-rewrite, step 7). The TypeScript server
-// is released through Terraform, so --server says where to go instead of
-// building an image nothing runs.
-func TestReleaseServerFlagPointsAtTheTypeScriptRelease(t *testing.T) {
-	_, err := parseReleaseArgs([]string{"tv", "--server"})
-	if err == nil || !strings.Contains(err.Error(), "ts_image_tag") || !strings.Contains(err.Error(), "homelab tf apply tv") {
-		t.Errorf("deploy tv --server should point at ts_image_tag and homelab tf apply tv, got %v", err)
+// --server and --tv pick one half; with neither, both halves are planned.
+func TestReleaseServerAndTVFlagsPickTheHalves(t *testing.T) {
+	cases := []struct {
+		args       []string
+		server, tv bool
+	}{
+		{[]string{"tv"}, true, true},
+		{[]string{"tv", "--server"}, true, false},
+		{[]string{"tv", "--tv"}, false, true},
+		{[]string{"tv", "--server", "--tv"}, true, true},
+	}
+	for _, c := range cases {
+		o, err := parseReleaseArgs(c.args)
+		if err != nil {
+			t.Fatalf("%v: %v", c.args, err)
+		}
+		if o.wantsServer() != c.server || o.wantsTV() != c.tv {
+			t.Errorf("%v: server %v tv %v, want %v %v", c.args, o.wantsServer(), o.wantsTV(), c.server, c.tv)
+		}
 	}
 }
 
@@ -270,12 +281,12 @@ func TestReleaseParseArgs(t *testing.T) {
 }
 
 func TestReleaseActionNamesCoverEveryAction(t *testing.T) {
-	for a := actionBuild; a <= actionNotAsked; a++ {
+	for a := actionBuild; a <= actionAwaitImage; a++ {
 		if a.String() == "" {
 			t.Errorf("action %d has no name", a)
 		}
 	}
-	if actionNotAsked.runs() || !actionPublishOnly.runs() {
+	if actionNotAsked.runs() || !actionPublishOnly.runs() || !actionRelease.runs() || !actionAwaitImage.runs() {
 		t.Errorf("runs() is wrong")
 	}
 }
@@ -336,6 +347,8 @@ func TestReleaseSpecUsesTheTVNames(t *testing.T) {
 	}
 	got := spec
 	got.Signer, got.VersionFloor, got.TVPaths = "", 0, nil
+	got.ServerImage, got.ServerPaths, got.ServerDeployments = "", nil, nil
+	got.InfraURL, got.InfraLocalClones, got.InfraTagFile = "", nil, ""
 	if fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
 		t.Errorf("tv spec = %+v\nwant %+v", got, want)
 	}

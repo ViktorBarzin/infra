@@ -15,10 +15,9 @@ import (
 // from the devvm, doing by hand what the app's GitHub Actions workflows do.
 // Only tv exists today; the fields say what a second app would need.
 //
-// It releases the TV app only. The tv server half (the Python image and the
-// Woodpecker deploy) was removed when the Python server was retired on
-// 2026-12-08; the TypeScript server's image tag is ts_image_tag in
-// stacks/tv/typescript.tf, released with `homelab tf apply tv`.
+// It releases the TV app and the TypeScript server (release_server.go). The
+// Python server half was removed when the Python server was retired on
+// 2026-12-08.
 type releaseSpec struct {
 	App            string
 	GitURL         string
@@ -36,6 +35,14 @@ type releaseSpec struct {
 	// The tv repo's path filter, copied from the android.yml step of
 	// .woodpecker/build.yml.
 	TVPaths []string
+
+	ServerImage string // the TypeScript server image, tagged :<sha8>
+	// The path filter of the server-image.yml step of .woodpecker/build.yml.
+	ServerPaths       []string
+	ServerDeployments []string // the Deployments in Namespace that run ServerImage
+	InfraURL          string   // infra, when the caller has no clone of their own
+	InfraLocalClones  []string // under $HOME; the first one's remote is used to push
+	InfraTagFile      string   // holds variable "ts_image_tag"
 }
 
 func tvRelease() releaseSpec {
@@ -55,6 +62,13 @@ func tvRelease() releaseSpec {
 		TVPackage:      "me.viktorbarzin.tv",
 		TVPaths: []string{"android/**", ".woodpecker/publish-tv.yml", ".github/workflows/android.yml",
 			"scripts/ci-version.sh"},
+		ServerImage: "ghcr.io/viktorbarzin/tv-server",
+		ServerPaths: []string{"server/**", "contract/**", "web/**", ".github/workflows/server-image.yml"},
+		ServerDeployments: []string{"tv-gateway", "tv-relay", "tv-control", "tv-transcoder-ts",
+			"tv-recorder-ts"},
+		InfraURL:         "git@git.viktorbarzin.me:viktor/infra.git",
+		InfraLocalClones: []string{"code/infra", "code"},
+		InfraTagFile:     "stacks/tv/typescript.tf",
 	}
 }
 
@@ -152,14 +166,19 @@ const (
 	actionSkipNewer
 	actionRefuse
 	actionNotAsked
+	actionRelease
+	actionAwaitImage
 )
 
 func (a releaseAction) String() string {
 	return [...]string{"build and publish", "publish the existing build", "already live",
-		"nothing changed", "live is newer", "refused", "not asked for"}[a]
+		"nothing changed", "live is newer", "refused", "not asked for", "release",
+		"wait for the image, then release"}[a]
 }
 
-func (a releaseAction) runs() bool { return a == actionBuild || a == actionPublishOnly }
+func (a releaseAction) runs() bool {
+	return a == actionBuild || a == actionPublishOnly || a == actionRelease || a == actionAwaitImage
+}
 
 type releaseDecision struct {
 	Action releaseAction
@@ -333,20 +352,21 @@ func parseOutputMetadata(b []byte) (int, string, error) {
 }
 
 type releaseOpts struct {
-	App   string
-	TV    bool // asked for the TV app: build it even when no app path changed
-	SHA   string
-	Check bool
-	Local bool // build the TV app on the devvm, not on GitHub
+	App    string
+	Server bool // asked for the TypeScript server only
+	TV     bool // asked for the TV app: build it even when no app path changed
+	SHA    string
+	Check  bool
+	Local  bool // build the TV app on the devvm, not on GitHub
 }
 
 func (o releaseOpts) auto() bool { return !o.TV }
 
-const releaseUsage = "usage: homelab deploy <app> [--tv] [--sha SHA] [--local] [--check]   (apps: tv)"
+// wantsServer and wantsTV: with neither --server nor --tv, both halves.
+func (o releaseOpts) wantsServer() bool { return o.Server || !o.TV }
+func (o releaseOpts) wantsTV() bool     { return o.TV || !o.Server }
 
-// serverRetired answers --server, which built and deployed the Python image
-// until the Python server was retired on 2026-12-08.
-const serverRetired = "--server is gone: the Python server was retired on 2026-12-08, and the TypeScript server is released by setting ts_image_tag in infra stacks/tv/typescript.tf to the commit, landing that, and running `homelab tf apply tv`"
+const releaseUsage = "usage: homelab deploy <app> [--server] [--tv] [--sha SHA] [--local] [--check]   (apps: tv)"
 
 func parseReleaseArgs(args []string) (releaseOpts, error) {
 	var o releaseOpts
@@ -367,7 +387,7 @@ func parseReleaseArgs(args []string) (releaseOpts, error) {
 	}
 	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	server := fs.Bool("server", false, "")
+	fs.BoolVar(&o.Server, "server", false, "")
 	fs.BoolVar(&o.TV, "tv", false, "")
 	fs.StringVar(&o.SHA, "sha", "", "")
 	fs.BoolVar(&o.Check, "check", false, "")
@@ -377,9 +397,6 @@ func parseReleaseArgs(args []string) (releaseOpts, error) {
 	}
 	if fs.NArg() > 0 {
 		return o, fmt.Errorf("unexpected %q\n%s", fs.Arg(0), releaseUsage)
-	}
-	if *server {
-		return o, fmt.Errorf("%s", serverRetired)
 	}
 	if o.App == "" {
 		return o, fmt.Errorf("%s", releaseUsage)
