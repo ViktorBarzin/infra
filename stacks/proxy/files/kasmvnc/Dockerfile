@@ -6,7 +6,7 @@
 # and H.264/WebCodecs video good for FullHD — all over the existing Traefik/WSS
 # ingress. Serves HTTP on CUSTOM_PORT for reverse-proxy use; PASSWORD unset =
 # no KasmVNC auth (the unguessable /s/<token> ingress is the gate). infra#81.
-FROM lscr.io/linuxserver/baseimage-kasmvnc:ubuntujammy
+FROM lscr.io/linuxserver/baseimage-kasmvnc:ubuntujammy@sha256:e12ec13bc247cb1fb79f4c265bb65e5a1356f0acc65a7fef6521bc58141dbd51
 
 # Real Google Chrome (the jammy `chromium` apt package is a snap stub that fails
 # headless). Non-snap, headless-capable, matches the old chrome-service image.

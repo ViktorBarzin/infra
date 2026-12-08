@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 #
 # wine-app: a generic Wine + noVNC desktop for running one Windows GUI app per
 # pod. The image carries no application software and is published publicly as
@@ -8,7 +8,7 @@
 #
 #   docker buildx build -t ghcr.io/viktorbarzin/wine-app:<tag> .
 
-FROM debian:bookworm-slim AS wine
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS wine
 ENV DEBIAN_FRONTEND=noninteractive
 
 # WineHQ stable, pinned. 11.0 is the version the iVMS spike proved (2026-10-17).

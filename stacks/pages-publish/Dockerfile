@@ -2,7 +2,7 @@
 # Forgejo viktor/pages. Needs git + an ssh client for the deploy-key
 # clone/commit/push; needs the `markdown` lib because it shells out to that
 # repo's tools/render.py.
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # apt-get upgrade pulls trixie-security fixes (libexpat1 and others) that the
 # base image has not picked up yet.
