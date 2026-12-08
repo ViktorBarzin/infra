@@ -209,6 +209,14 @@ removed {
 # Sets hard ceiling on total namespace resource consumption.
 # Namespaces with label resource-governance/custom-quota=true are excluded.
 #
+# That exclusion is a match condition, not part of the object selector. A
+# webhook's object selector passes an UPDATE when the old OR the new namespace
+# matches, so the update that adds the label still matched through the old
+# namespace: Kyverno kept tier-quota until its hourly resync deleted it, and
+# both quotas applied meanwhile (wrongmove, 2026-12-07, bead wm-epyw). A match
+# condition reads only the new namespace, so the labelling update itself makes
+# Kyverno delete the generated tier-quota.
+#
 # IMPORTANT: LimitRange (Layer 2) must exist before ResourceQuota takes effect,
 # because ResourceQuota requires all pods to have resource requests set.
 
@@ -232,9 +240,9 @@ resource "kubectl_manifest" "generate_resourcequota" {
     object_name = "tier-quota"
     selector = jsonencode([
       { key = "tier", operator = "In", values = [each.key] },
-      { key = "resource-governance/custom-quota", operator = "NotIn", values = ["true"] },
     ])
-    condition = "true"
+    # Double quotes only: the template puts the condition in a single-quoted YAML string.
+    condition = "!(has(object.metadata.labels) && \"resource-governance/custom-quota\" in object.metadata.labels && object.metadata.labels[\"resource-governance/custom-quota\"] == \"true\")"
     spec = jsonencode({
       hard = {
         "limits.memory"   = each.value.limits_memory
