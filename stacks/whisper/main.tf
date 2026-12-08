@@ -67,7 +67,7 @@ resource "kubernetes_deployment" "whisper" {
 
         container {
           name  = "whisper"
-          image = "rhasspy/wyoming-whisper:3.10.1"
+          image = "rhasspy/wyoming-whisper:3.11.1"
           args  = ["--model", "small-int8", "--language", "en", "--beam-size", "1"]
 
           port {
