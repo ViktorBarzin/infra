@@ -115,6 +115,10 @@ locals {
       { name = "SHARE_THUMBNAIL_DIR", value = "/tmp/share-thumbs", secret = null, key = null, optional = null, field = null },
       { name = "RECORDINGS_CAP_GB", value = "150", secret = null, key = null, optional = null, field = null },
       { name = "SENTRY_BROWSER_DSN", value = null, secret = "tv-browser-telemetry", key = "dsn", optional = true, field = null },
+      # /admin/login checks the proof tv-ingress-proof stamps (ingress-proof.tf),
+      # as the Python Edge does. Without it the Gateway trusts any caller that
+      # reaches its Service with X-authentik-* headers.
+      { name = "INGRESS_PROOF_SECRET", value = null, secret = kubernetes_secret.ingress_proof.metadata[0].name, key = "proof", optional = false, field = null },
     ], local.ts_app_env),
     relay = concat(local.ts_pod_env, [
       { name = "ROLE", value = "relay", secret = null, key = null, optional = null, field = null },
@@ -778,6 +782,63 @@ resource "kubernetes_manifest" "tv_site_routes" {
       entryPoints = ["websecure"]
       routes = [{
         match       = "Host(`${local.tv_host}`) && (${local.site_pages} || ${local.site_assets})"
+        kind        = "Rule"
+        priority    = 10200
+        middlewares = local.tv_site_middlewares
+        services = [{
+          name             = kubernetes_service_v1.tv_ts["gateway"].metadata[0].name
+          port             = 80
+          serversTransport = "tv-press"
+        }]
+      }]
+      tls = {
+        secretName = var.tls_secret_name
+      }
+    }
+  }
+}
+
+# THE PLAIN ROUTES THE GATEWAY TOOK OVER FROM PYTHON (2026-12-08). Viktor
+# asked to move every path still on the Python Edges to the TypeScript
+# server, in stages, fixing forward. Each stage has a flag here; set it to
+# false and apply to send its paths back to the main ingress (main.tf) and
+# so to the Python Edges.
+#
+# Stage 1, gateway_app_release: the TV app's update check and download, the
+# short Install address and the F1 calendar route outside players read
+# (tv server/roles/gateway/src/app-release/service.ts, f1/calendar.ts). The
+# household televisions on builds before 32863 check /api/app/latest at
+# every launch, so this answer has to keep working until each has updated.
+#
+# The middlewares are the main ingress's, as on tv-site, so a request meets
+# the same Turnstile gate and Anubis rules as before (the gate's
+# tv-app-paths rule passes these paths).
+locals {
+  gateway_app_release = true
+
+  gateway_plain_paths = concat(
+    local.gateway_app_release ? [
+      "Path(`/api/app/latest`)",
+      "Path(`/api/app/tv.apk`)",
+      "Path(`/app`)",
+      "Path(`/api/schedule`)",
+    ] : [],
+  )
+}
+
+resource "kubernetes_manifest" "tv_gateway_plain_routes" {
+  count = length(local.gateway_plain_paths) > 0 ? 1 : 0
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "tv-gateway-plain"
+      namespace = local.tv_namespace
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [{
+        match       = "Host(`${local.tv_host}`) && (${join(" || ", local.gateway_plain_paths)})"
         kind        = "Rule"
         priority    = 10200
         middlewares = local.tv_site_middlewares
