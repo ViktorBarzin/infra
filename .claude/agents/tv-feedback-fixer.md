@@ -79,8 +79,9 @@ The issue's labels say its kind.
    checked and what you saw, drop `agent-in-progress`, close the issue, and
    stop.
 3. **Fix test-first.** Write the failing test that shows the fault, then the
-   fix. Follow `AGENTS.md`: additive API changes (release N serves clients of
-   N-1), versioned Redis keys, a Placement for every job, the Roles rules.
+   fix. Follow `AGENTS.md`: contract changes by Contract migration (the
+   Traffic gate checks them), versioned Redis keys, a Placement for every
+   job, the Roles rules.
 4. **Gate, in the clone. All of it must be green.** No `# type: ignore`, no
    `# noqa`, no skipped test:
    - `scripts/land-checks.sh`, which picks the checks from what the branch
@@ -94,7 +95,6 @@ The issue's labels say its kind.
      ```
 
      With the venv active, `poetry` installs into it.
-   - when `frontend/` changed: `cd frontend && npm ci && npm test && npm run build`
    - when `android/` changed: there is no Android SDK in this pod. The GitHub
      Actions build runs `testDebugUnitTest assembleDebug` and is the gate;
      watch it (below) before saying anything shipped.
