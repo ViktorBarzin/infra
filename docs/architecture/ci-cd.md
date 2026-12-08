@@ -627,6 +627,17 @@ container has 4 GiB, so `homelab deploy tv --tv` asks for it this way and
 builds on the devvm when ci-route says no (tv ADR
 2026-11-29-tv-builds-on-github-first).
 
+After a hosted dispatch, ci-route watches the run for up to 180 s and says
+what it saw in the `route` log: `GitHub lists the dispatched run <id>: <url>`,
+then `a GitHub runner took run <id>; the build has started`. If neither line
+appears, it says one of two things instead. `the dispatch succeeded, but
+GitHub has not listed the run` means GitHub's run list lags the dispatch
+(seconds to a minute), not that the build failed to start. `no runner took run
+<id>` means the run sits queued. A failed poll is printed and retried. The
+pipeline fails only when the dispatch itself fails, so check this log before
+dispatching again by hand: an ad-hoc `jq '.workflow_runs[]'` on a run list that
+is not there yet errors with `Cannot iterate over null` (infra#275).
+
 `ci/route/migrate.py <repo>` moves a repo to this flow, and new repos are born
 with it: app-kit's template (and so viktor/app-template) has no push trigger and
 ships `.woodpecker/build.yml`, and `scripts/offinfra-onboard` runs the codemod and

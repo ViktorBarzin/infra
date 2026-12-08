@@ -3,6 +3,8 @@
 Run: python3 -m unittest discover -s ci/route
 """
 
+import contextlib
+import io
 import json
 import pathlib
 import unittest
@@ -225,6 +227,50 @@ class WatchForRefusal(unittest.TestCase):
         self.assertFalse(refused)
         self.assertTrue(seen)
         self.assertTrue(all(p.startswith("/repos/immovika/realestate-crawler/") for p in seen), seen)
+
+
+    def watch(self, gh, repo="tv"):
+        out = io.StringIO()
+        with mock.patch.object(ci_route.time, "sleep"), contextlib.redirect_stdout(out):
+            refused = ci_route.watch_for_refusal(gh, repo, "server-image.yml", "2026-12-08T18:01:00Z")
+        return refused, out.getvalue()
+
+    def test_says_which_run_it_found_and_that_it_started(self):
+        run = {"id": 42, "created_at": "2026-12-08T18:01:02Z", "html_url": "https://github.com/ViktorBarzin/tv/actions/runs/42"}
+        refused, log = self.watch(FakeGitHub(runs=[run], jobs={42: load("jobs-ok.json")}))
+        self.assertFalse(refused)
+        self.assertIn("GitHub lists the dispatched run 42: https://github.com/ViktorBarzin/tv/actions/runs/42", log)
+        self.assertIn("a GitHub runner took run 42; the build has started", log)
+
+    def test_a_run_not_listed_yet_is_said_plainly_not_an_error(self):
+        # GitHub's run list lags the dispatch (infra#275); a null list must not crash.
+        clock = iter(range(0, 10_000, 10))
+        gh = FakeGitHub()
+        get = gh.get
+        gh.get = lambda path: {"workflow_runs": None} if "/runs?" in path else get(path)
+        with mock.patch.object(ci_route.time, "time", lambda: next(clock)):
+            refused, log = self.watch(gh)
+        self.assertFalse(refused)
+        self.assertIn("the dispatch succeeded, but GitHub has not listed the run", log)
+        self.assertIn("gh run list -R ViktorBarzin/tv --workflow server-image.yml", log)
+
+    def test_a_failed_poll_is_retried_not_raised(self):
+        run = {"id": 7, "created_at": "2026-12-08T18:01:05Z"}
+        gh = FakeGitHub(runs=[run], jobs={7: load("jobs-ok.json")})
+        get, calls = gh.get, []
+
+        def flaky(path):
+            calls.append(path)
+            if len(calls) == 1:
+                raise ci_route.urllib.error.URLError("timed out")
+            return get(path)
+
+        gh.get = flaky
+        refused, log = self.watch(gh)
+        self.assertFalse(refused)
+        self.assertIn("could not read the run list this time", log)
+        self.assertIn("https://github.com/ViktorBarzin/tv/actions/runs/7", log)
+        self.assertIn("the build has started", log)
 
 
 class Request(unittest.TestCase):

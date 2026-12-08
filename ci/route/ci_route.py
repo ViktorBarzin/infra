@@ -82,9 +82,14 @@ class GitHub:
         return self._call("POST", path, body)
 
 
+def full_name(repo):
+    """owner/name of a repo given as a bare name or as owner/name."""
+    return repo if "/" in repo else f"{OWNER}/{repo}"
+
+
 def repo_path(repo):
     """The API path of a repo given as a bare name or as owner/name."""
-    return f"/repos/{repo}" if "/" in repo else f"/repos/{OWNER}/{repo}"
+    return f"/repos/{full_name(repo)}"
 
 
 def weighted(item):
@@ -133,20 +138,42 @@ def dispatch(gh, repo, workflow, ref, runner):
 
 
 def watch_for_refusal(gh, repo, workflow, since):
-    """Wait for the dispatched run to start; True if GitHub refused it."""
+    """Wait for the dispatched run to start; True if GitHub refused it.
+
+    Says in the log what it saw: the run it found, or that GitHub has not
+    listed it yet (the run list lags the dispatch by seconds to a minute).
+    The dispatch has already succeeded here, so a failed poll is reported
+    and retried, never raised: it must not read as "the build did not start".
+    """
     deadline = time.time() + WATCH_SECONDS
+    listed = None
     while time.time() < deadline:
         time.sleep(10)
-        runs = gh.get(f"{repo_path(repo)}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=5")
-        fresh = [r for r in runs["workflow_runs"] if r["created_at"] >= since]
-        if not fresh:
-            continue
-        jobs = gh.get(f"{repo_path(repo)}/actions/runs/{fresh[0]['id']}/jobs")["jobs"]
-        if refused(jobs, lambda job_id: gh.get(f"{repo_path(repo)}/check-runs/{job_id}/annotations")):
-            return True
-        if any(j.get("runner_name") or j.get("steps") for j in jobs):
-            return False
-    print(f"ci-route: no runner took {workflow} within {WATCH_SECONDS}s; leaving it queued on GitHub")
+        try:
+            runs = gh.get(f"{repo_path(repo)}/actions/workflows/{workflow}/runs?event=workflow_dispatch&per_page=5")
+            fresh = [r for r in (runs or {}).get("workflow_runs") or [] if r.get("created_at", "") >= since]
+            if not fresh:
+                continue
+            run = fresh[0]
+            if listed is None:
+                listed = run
+                url = run.get("html_url") or f"https://github.com/{full_name(repo)}/actions/runs/{run['id']}"
+                print(f"ci-route: GitHub lists the dispatched run {run['id']}: {url}")
+            jobs = (gh.get(f"{repo_path(repo)}/actions/runs/{run['id']}/jobs") or {}).get("jobs") or []
+            if refused(jobs, lambda job_id: gh.get(f"{repo_path(repo)}/check-runs/{job_id}/annotations") or []):
+                return True
+            if any(j.get("runner_name") or j.get("steps") for j in jobs):
+                print(f"ci-route: a GitHub runner took run {run['id']}; the build has started")
+                return False
+        except (OSError, ValueError, KeyError, TypeError) as e:  # URLError, HTTPError, timeouts, bad JSON
+            print(f"ci-route: could not read the run list this time ({e}); the dispatch itself succeeded, retrying")
+    if listed is None:
+        print(
+            f"ci-route: the dispatch succeeded, but GitHub has not listed the run within {WATCH_SECONDS}s; "
+            f"it normally appears soon (gh run list -R {full_name(repo)} --workflow {workflow})"
+        )
+    else:
+        print(f"ci-route: no runner took run {listed['id']} within {WATCH_SECONDS}s; leaving it queued on GitHub")
     return False
 
 
@@ -209,7 +236,10 @@ def route(gh, repo, workflow, ref, minutes_used, watch, start_runner, force=None
         since = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         dispatch(gh, repo, workflow, ref, "ubuntu-latest")
         print(f"ci-route: {repo} {workflow} on {ref} -> GitHub runners")
-        if force == "hosted" or not watch(gh, repo, workflow, since):
+        if force == "hosted":
+            print("ci-route: --force-hosted, so the run is not watched")
+            return "hosted"
+        if not watch(gh, repo, workflow, since):
             return "hosted"
         if hosted_only:
             print("ci-route: GitHub refused the job for billing; it builds only on GitHub, so nothing else is dispatched")
