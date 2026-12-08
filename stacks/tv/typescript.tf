@@ -13,9 +13,11 @@
 # ROUTES. Since the cut-over (plan step 6, 2026-12-07) the API contract's
 # prefix /tv.v1. reaches tv-gateway through ingress_tv_contract, and the
 # video path reaches tv-relay through tv_video_routes. Since 2026-12-08 the
-# website (web/, React) reaches tv-gateway through tv_site_routes. Every
-# other public path, the Legacy API above all, still reaches the Python
-# Edges through the main ingress and the `tv` Service. The Services here select app=tv-ts, and the
+# website (web/, React) reaches tv-gateway through tv_site_routes, and the
+# update check, sign-in, /admin/login, /pair and the reports webhook through
+# tv_gateway_plain_routes and the carve-outs (end of this file). Every other
+# public path, the Legacy API above all, still reaches the Python Edges
+# through the main ingress and the `tv` Service. The Services here select app=tv-ts, and the
 # public `tv` Service, tv-edge-peers, tv-transcoder, tv-worker and the
 # tv-edge PDB all select app=tv.
 #
@@ -691,12 +693,9 @@ resource "kubernetes_manifest" "tv_video_routes" {
 # Only the site's own paths are listed: a path left off falls through to
 # Python, so a page missed here shows the old site, and no Legacy route an
 # old TV build or an old tab calls can move by mistake. ON PYTHON, by not
-# being listed: /api/... (the Legacy API), /pair, /app, /watch/f1/...,
-# /replays/<JSON routes>, /handoff/, and sign-in (/login, /logout, /signup,
-# /join/, /auth/callback, /admin/login). Sign-in stays on Python because it
-# works there today and its cookies are the ones the Gateway reads (one
-# ADMIN_SESSION_KEY); a start on one side and a callback on the other would
-# lose the state cookie, so the paths move together or not at all.
+# being listed: /api/... (the Legacy API), /watch/f1/..., /replays/<JSON
+# routes> and /handoff/. Sign-in, /pair, /app and the update check moved to
+# the Gateway on 2026-12-08 (tv_gateway_plain_routes, below).
 #
 # OPEN SVELTEKIT TABS. SvelteKit's files are under /_app/immutable/<dir>/
 # (assets, chunks, entry, nodes, workers) and /_app/env.js; web/'s Vite build
@@ -824,6 +823,10 @@ resource "kubernetes_manifest" "tv_site_routes" {
 # The Gateway's PairingService serves the TV app's side of pairing since
 # the cut-over.
 #
+# Stage 4, gateway_webhook: the tv repo's Forgejo webhook for user reports
+# (server/roles/gateway/src/reports/webhook.ts), signed over its raw body.
+# No call reached it through Traefik in the 7 days to 2026-12-08.
+#
 # The middlewares are the main ingress's, as on tv-site, so a request meets
 # the same Turnstile gate and Anubis rules as before (the gate's
 # tv-app-paths rule passes these paths).
@@ -831,6 +834,7 @@ locals {
   gateway_app_release = true
   gateway_sign_in     = true
   gateway_pair        = true
+  gateway_webhook     = true
 
   gateway_plain_paths = concat(
     local.gateway_app_release ? [
@@ -846,6 +850,9 @@ locals {
       "Path(`/auth/callback`)",
       "Path(`/logout`)",
       "PathPrefix(`/join/`)",
+    ] : [],
+    local.gateway_webhook ? [
+      "Path(`/api/reports/hooks/forgejo`)",
     ] : [],
   )
 }
