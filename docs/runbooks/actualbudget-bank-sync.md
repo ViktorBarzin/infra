@@ -132,6 +132,41 @@ with `{"transactionIds": [...]}`. Do the cleanup **after** the rules are fixed;
 a keep-rule that is not account-aware will leave the surviving copy outside the
 sync target and restart the loop.
 
+## Failure mode: Monzo pots copy the main account (2026-10-14)
+
+**Symptom.** `BankSyncDuplicateImports` on `bank-sync-anca`. Every duplicated
+`financial_id` sits in the Monzo main account and in each linked Monzo pot, so
+the excess is the main account's 89-day window times the number of pots.
+
+**Mechanism.** Monzo exposes each pot as its own GoCardless account. Until
+about 2026-10-14 a pot's transactions endpoint returned nothing. Since then it
+returns the Monzo main account's transactions, and Actual's dedupe is scoped to
+the account being synced, so each pot gets its own copy every night. No Actual
+rule or double link is involved.
+
+**Fix in place.** The pots are unlinked, and the factory variable
+`bank_sync_skip_accounts` (set on `module "anca"` in
+`stacks/actualbudget/main.tf`) lists their Actual account ids. The CronJob logs
+`SKIP account=<name>` for each and never calls `/banksync` on them, so a
+re-link in the web UI, which keeps the account id, cannot restart the copying.
+A pot linked into a brand-new Actual account is not covered: add its id to the
+list. A pot's balance in Actual is then kept by hand.
+
+**Unlinking without touching GoCardless.** The web UI's "Unlink account", and
+the API's internal `account-unlink`, call the server's `/remove-account` when
+no other account shares the bank link, which deletes the requisition at
+GoCardless. To clear only the budget side, `PATCH
+/v1/budgets/{syncId}/accounts/{id}` with `{"account": {"account_id": null,
+"bank": null, "balance_current": null, "balance_available": null,
+"balance_limit": null, "account_sync_source": null, "bank_sync_status": null}}`.
+
+**Cleanup.** Delete the pot rows whose `imported_id` also exists in the main
+account with `DELETE /v1/budgets/{syncId}/transactions/batch`, keeping each
+pot's own rows. The http-api deletes one row at a time: 848 rows took about 7
+minutes at one full CPU. Node's `fetch` gives up after 5 minutes while the
+server carries on, so use a client without a timeout and read the result back
+rather than retrying the call.
+
 ## Failure mode: the encryption header makes every request slow
 
 `actual-http-api` branches on the mere presence of the

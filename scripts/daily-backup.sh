@@ -371,13 +371,24 @@ else
             # "hf" new hard link, "cL" new symlink); files it hard-linked
             # from --link-dest are not listed. Only those go to the offsite
             # manifest. -H keeps hard links inside a volume as links.
-            timeout 1800 rsync -aH --delete \
-                ${PREV:+--link-dest="${PREV}/${ns_pvc}/"} \
-                --out-format='%i %n' \
-                "${PVC_MOUNT}/" "${dst}/" > "${RSYNC_OUT}" || rsync_rc=$?
-            # Listed even after a timeout or partial run: what was written is on sda.
-            sed -n -E 's/^(>f|hf|cL)[^ ]* //p' "${RSYNC_OUT}" | \
-                sed "s|^|pvc-data/${WEEK}/${ns_pvc}/|" >> "${CHANGED_LIST}"
+            # A timed-out copy is retried once. The second rsync skips what the
+            # first one wrote, so it finishes a slow night instead of starting
+            # over (2026-12-08: nextcloud-data-encrypted, normally 3-4 min, hit
+            # the 30 min limit once on a contended disk).
+            for rsync_attempt in 1 2; do
+                rsync_rc=0
+                timeout 1800 rsync -aH --delete \
+                    ${PREV:+--link-dest="${PREV}/${ns_pvc}/"} \
+                    --out-format='%i %n' \
+                    "${PVC_MOUNT}/" "${dst}/" > "${RSYNC_OUT}" || rsync_rc=$?
+                # Listed even after a timeout or partial run: what was written is on sda.
+                sed -n -E 's/^(>f|hf|cL)[^ ]* //p' "${RSYNC_OUT}" | \
+                    sed "s|^|pvc-data/${WEEK}/${ns_pvc}/|" >> "${CHANGED_LIST}"
+                if [ "$rsync_rc" -ne 124 ] || [ "$rsync_attempt" -eq 2 ]; then
+                    break
+                fi
+                log "  rsync timed out for ${ns_pvc} after 30 min — retrying once"
+            done
             if [ "$rsync_rc" -eq 0 ]; then
                 PVC_COUNT=$((PVC_COUNT + 1))
             elif [ "$rsync_rc" -eq 23 ] && [ -n "${LUKS_NAME}" ]; then
@@ -389,7 +400,7 @@ else
                 # `timeout` exit 124 = wall-clock killed the rsync. Track
                 # separately so the next run still produces a metric and
                 # doesn't pretend nothing happened.
-                warn "rsync timed out for ${ns_pvc} after 30 min — moving on"
+                warn "rsync timed out twice for ${ns_pvc} (30 min each) — moving on"
                 PVC_FAIL=$((PVC_FAIL + 1))
             else
                 warn "rsync failed for ${ns_pvc} (rc=$rsync_rc)"

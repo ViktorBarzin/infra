@@ -1831,21 +1831,22 @@ serverFiles:
               severity: info
             annotations:
               summary: "sdc read {{ $value | printf \"%.0f\" }} GB in 24h (threshold 700 GB; 30d baseline was 606, expected lower now the nightly full image is weekly)"
-          # 15-minute load above 60% of the host's CPU threads (Viktor,
-          # 2026-10-19). Until then this read the 1-minute load against 50%,
+          # 15-minute load above 80% of the host's CPU threads (Viktor,
+          # 2026-12-08; 60% from 2026-10-19, which normal agent work crossed
+          # daily). Until 2026-10-19 this read the 1-minute load against 50%,
           # which oscillated across the line (10 fire/clear cycles in 7 days,
           # 2026-08-10). load15 is
           # already smoothed, so a shorter keep_firing_for is enough to keep
           # one busy stretch as one episode. The inner count by (node, cpu)
           # collapses duplicate series left by a node-exporter relabel.
           - alert: HighSystemLoad
-            expr: max by (node) (node_load15{instance="pve-node-r730"}) / count by (node) (count by (node, cpu) (node_cpu_seconds_total{instance="pve-node-r730", mode="idle"})) > 0.6
+            expr: max by (node) (node_load15{instance="pve-node-r730"}) / count by (node) (count by (node, cpu) (node_cpu_seconds_total{instance="pve-node-r730", mode="idle"})) > 0.8
             for: 30m
             keep_firing_for: 1h
             labels:
               severity: info
             annotations:
-              summary: "{{ $labels.node }} 15-minute load is {{ $value | humanizePercentage }} of its CPU threads (threshold: 60%)"
+              summary: "{{ $labels.node }} 15-minute load is {{ $value | humanizePercentage }} of its CPU threads (threshold: 80%)"
           # Host swap-out. Until 2026-12-06 THP defrag=defer+madvise let huge-page
           # faults on QEMU's madvised guest RAM run direct reclaim, which swapped
           # guest pages to zram and then the sdc spindle: about 10.6 GiB a day,
@@ -3142,22 +3143,20 @@ serverFiles:
           # ("Server power: 322W"). Not in kured's alertFilterRegexp, so the
           # rename does not change reboot gating.
           #
-          # keep_firing_for: the R730's "System Board Pwr Consumption" sits right
-          # on this threshold -- it reported 308-322W against a 300W line, and
-          # memory records the server's steady draw as ~294W -- so it crossed and
-          # cleared repeatedly. THRESHOLD LEFT ALONE deliberately: at 300W this
-          # fires on the server simply being powered on, so the number wants
-          # revisiting against what "high" should mean for this machine, which is
-          # a judgement call rather than something to guess here.
+          # Threshold (Viktor, 2026-12-08): the hourly average above 320W. The
+          # R730's "System Board Pwr Consumption" reads about 294W in normal use,
+          # agent work included, so the old instant reading above 300W fired on
+          # an ordinary day. The 1h average smooths the 308-322W spikes that
+          # made it cross and clear; keep_firing_for holds one episode together.
           - alert: ServerHighPowerUsage
-            expr: r730_idrac_amperageProbeReading{amperageProbeLocationName="System Board Pwr Consumption"} > 300
-            for: 60m
+            expr: avg_over_time(r730_idrac_amperageProbeReading{amperageProbeLocationName="System Board Pwr Consumption"}[1h]) > 320
+            for: 15m
             keep_firing_for: 2h
             labels:
               severity: info
               subsystem: r730
             annotations:
-              summary: "Server power: {{ $value | printf \"%.0f\" }}W (threshold: 300W)"
+              summary: "Server power: {{ $value | printf \"%.0f\" }}W averaged over 1h (threshold: 320W)"
           - alert: UsingInverterEnergyForTooLong
             expr: automatic_transfer_switch_power_mode > 0 and on() ups_upsEstimatedChargeRemaining < 80
             for: 1h
@@ -3830,23 +3829,60 @@ serverFiles:
           # in waves, that phantom total oscillated and the alert flapped every ~15-30min
           # for days. It also drove real remediation of an unreal problem — prometheus's
           # request was shaved 4Gi->3Gi on 2026-07-26 chasing this same false signal.
+          #
+          # WHAT MUST MOVE, AND WHERE IT CAN GO (fixed 2026-12-08). The numerator
+          # leaves out DaemonSet pods: a DaemonSet pod stops with its node and is
+          # not rescheduled, so it needs no room elsewhere (2,814 MiB per worker
+          # on 2026-12-08). The free space leaves out the lost node's own free
+          # memory, which goes down with it. Until then the rule compared the
+          # busiest worker's full requests with the free memory of every pool
+          # node, the lost one included. The two errors pull in opposite
+          # directions, so the old rule was wrong by free(N) - DaemonSets(N),
+          # either way. On 2026-12-08 k8s-node3 had 24,150 MiB of movable
+          # requests against 24.8 GiB free on the other nodes, and the old rule
+          # fired on it.
+          # Per node N the rule asks movable(N) > free(pool) - free(N), written as
+          # movable(N) + free(N) - free(pool) > 0. The value is the shortfall in
+          # bytes. Cordoned, NotReady and opportunistic nodes drop out of the
+          # numerator through the `+ on(node)` join with the pool's free memory.
+          # kube_pod_info{created_by_kind} marks DaemonSet pods; kube_pod_owner
+          # has no series on this Prometheus.
           - alert: ClusterCannotTolerateNonGpuNodeLoss
             expr: |
               max(
                 (
-                  sum by (node) (
-                    kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
-                    * on(namespace,pod) group_left() max by (namespace,pod) (
-                        kube_pod_status_phase{phase=~"Running|Pending"} == 1
-                      )
+                  (
+                    sum by (node) (
+                      kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+                      * on(namespace,pod) group_left() max by (namespace,pod) (
+                          kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                        )
+                      unless on(namespace,pod) kube_pod_info{created_by_kind="DaemonSet"}
+                    )
+                    * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
                   )
-                  * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
+                  unless on(node) (kube_node_status_capacity{resource="nvidia_com_gpu"} > 0)
                 )
-                unless on(node) (kube_node_spec_unschedulable == 1)
-                unless on(node) (kube_node_status_capacity{resource="nvidia_com_gpu"} > 0)
-                unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+                + on(node)
+                (
+                  (
+                    clamp_min(
+                      kube_node_status_allocatable{resource="memory",unit="byte",node!~"k8s-master.*"}
+                      - on(node) group_left() sum by (node) (
+                          kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+                          * on(namespace,pod) group_left() max by (namespace,pod) (
+                              kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                            )
+                        ),
+                      0
+                    )
+                    * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
+                  )
+                  unless on(node) (kube_node_spec_unschedulable == 1)
+                  unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+                )
               )
-              >
+              -
               sum(
                 (
                   clamp_min(
@@ -3864,6 +3900,7 @@ serverFiles:
                 unless on(node) (kube_node_spec_unschedulable == 1)
                 unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
               )
+              > 0
             for: 15m
             # keep_firing_for: headroom sits close to the line, so ordinary pod
             # churn (a CronJob pod arriving or finishing) tips the comparison back
@@ -3876,11 +3913,11 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "Cluster cannot tolerate losing any non-GPU worker — memory requests won't fit on the rest"
+              summary: "Cluster cannot tolerate losing any non-GPU worker — memory requests won't fit on the rest (short by {{ $value | humanize1024 }}B)"
               description: |
-                The most-loaded non-GPU worker has more memory requests pinned to it
-                than the rest of the eligible worker pool (incl. the GPU node, whose taint is soft)
-                currently has free. If that node went down, some of its pods would
+                One non-GPU worker holds more non-DaemonSet memory requests than
+                the other eligible nodes (incl. the GPU node, whose taint is soft)
+                currently have free. If that node went down, some of its pods would
                 not reschedule and would stay Pending.
                 Remediation: right-size the top memory reservers with `krr` (trim
                 over-provisioned requests — e.g. claude-agent, stirling-pdf, traefik,
