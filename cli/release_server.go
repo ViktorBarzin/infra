@@ -395,6 +395,17 @@ func (r *releaseRun) planServer() error {
 		}
 	}
 	r.server = decideServer(f)
+	if r.server.Action.runs() && r.spec.GPUDeployment != "" {
+		seat, err := gpuPreflight(r.spec.Namespace, r.spec.GPUDeployment)
+		switch {
+		case err != nil:
+			r.say("server: could not check the GPU seat (%v); going on, and a short node leaves %s's surge pod Pending", err, r.spec.GPUDeployment)
+		case seat.Action == actionRefuse:
+			r.server = seat
+		default:
+			r.say("server: %s", seat.Reason)
+		}
+	}
 	r.say("server %s:%s: %s (%s)", r.spec.ServerImage, live, r.server.Action, r.server.Reason)
 	if r.server.Action == actionAwaitImage && len(r.serverBuild) > 0 {
 		r.say("server: waits for server-image.yml to push any of %s", shortSHAs(r.serverBuild))

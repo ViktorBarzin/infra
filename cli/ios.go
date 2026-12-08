@@ -168,27 +168,29 @@ func iosDeviceFacts(raw string) (string, error) {
 		r.Device.BootState, r.Connection.PairingState, r.Device.DeveloperMode, r.Device.DDI, r.Device.OSVersion), nil
 }
 
-// iosPasscodeRequired reads `devicectl device info lockState --json-output`.
-// Unparseable output counts as unlocked, so a devicectl hiccup does not
-// report a lock that is not there; the WDA checks catch a real one.
-func iosPasscodeRequired(raw string) bool {
+// iosLockState reads `devicectl device info lockState --json-output`. known
+// is false when the output carries no passcodeRequired answer (devicectl
+// failed, or could not reach the phone). That case used to read as
+// "unlocked", which put doctor's phone-unlocked check in direct contradiction
+// with the Wi-Fi path's "the phone is locked" on infra#276.
+func iosLockState(raw string) (locked, known bool) {
 	var d struct {
 		Result struct {
-			PasscodeRequired bool `json:"passcodeRequired"`
+			PasscodeRequired *bool `json:"passcodeRequired"`
 		} `json:"result"`
 	}
-	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &d) != nil {
-		return false
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &d) != nil || d.Result.PasscodeRequired == nil {
+		return false, false
 	}
-	return d.Result.PasscodeRequired
+	return *d.Result.PasscodeRequired, true
 }
 
-// phoneLocked matters more than it sounds. A locked phone can be screenshotted
-// and nothing else: opening an app fails, WebDriverAgent's listener stops
-// answering, and it cannot unlock a device that has a passcode.
-func (c iosConfig) phoneLocked() bool {
+// phoneLockState matters more than it sounds. A locked phone can be
+// screenshotted and nothing else: opening an app fails, WebDriverAgent's
+// listener stops answering, and it cannot unlock a device that has a passcode.
+func (c iosConfig) phoneLockState() (locked, known bool) {
 	out, _ := c.onMac(c.devicectlJSON("device info lockState"))
-	return iosPasscodeRequired(out)
+	return iosLockState(out)
 }
 
 func httpOK(url string, timeout time.Duration) bool {

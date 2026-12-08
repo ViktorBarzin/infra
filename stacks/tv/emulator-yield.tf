@@ -1,8 +1,8 @@
 # Lets the shared Android emulator's gate see this namespace's GPU-seat pods
-# (stacks/android-emulator/gate.py, yield_loop). The Transcoder and the Worker
-# carry android-emulator-yields-to=gpu-seat; when one waits Pending on
-# Insufficient viktorbarzin.me/gpumem the gate puts the emulator to sleep so
-# the pod gets the 800 gpumem the emulator holds.
+# (stacks/android-emulator/gate.py, yield_loop). The Transcoder carries
+# android-emulator-yields-to=gpu-seat (typescript.tf); when its surge pod
+# waits Pending on Insufficient viktorbarzin.me/gpumem the gate puts the
+# emulator to sleep so the pod gets the 800 gpumem the emulator holds.
 #
 # This Role lives here, not in stacks/android-emulator, because it is created
 # in this stack's namespace (f1-stream plan 2026-11-01-tv-rebrand, review

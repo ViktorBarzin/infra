@@ -2343,6 +2343,47 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
           ]
+        },
+        {
+          # The London projector (Anker Nebula Mars 3 Air). Its kernel logs both
+          # fans every ~100 s, and stacks/projector-logcat ships its logcat here.
+          # Found 2026-12-08: after some power-ons the CPU fan reads 0 rpm while
+          # asked for 1,900-3,800 rpm. The case air then climbs 37 -> 49 C, the
+          # LEDs 52 -> 76 C, the light-engine fan maxes out at 6,840 rpm, the
+          # projector shows "optical temperature too high" and shuts down
+          # (2026-12-06 18:05, 2026-12-07 22:15, 2026-12-08 19:09 UTC). The driver
+          # sends the same PWM start in good and bad starts, so it is the fan.
+          # tv repo docs/design/device-facts.md, "Heat and the fans".
+          #
+          # Replayed 2026-12-06..08: the stall line appears only in those three
+          # episodes; about 20 normal starts and 10 sleep/wake cycles never read
+          # 0. These rules need the bridge to resume rather than replay its
+          # buffer (logcat.sh, OVERLAP_S): before that, a reconnect re-sent old
+          # lines with a new Loki time and the stall rule fired on 2026-12-08
+          # 21:55 with no stall.
+          name = "London projector"
+          rules = [
+            {
+              alert  = "ProjectorCpuFanStalled"
+              expr   = "sum(count_over_time({namespace=\"projector-logcat\"} |~ `cpufan: temp=.*cur speed=0\\(target=[1-9]` [5m])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "The London projector's CPU fan is not spinning"
+                description = "Its kernel logged the CPU fan at 0 rpm while asked to spin. On the three past stalls it showed 'optical temperature too high' and shut down about 5 minutes later. Turn it off and let it cool, then clean the fan intake. Lines: {namespace=\"projector-logcat\"} |~ \"cpufan: temp=|dlpfan: temp=\"."
+              }
+            },
+            {
+              alert  = "ProjectorOpticalOverTemperature"
+              expr   = "sum(count_over_time({namespace=\"projector-logcat\"} |= `check_temperature_and_warning: HIGH_TEMPERATURE` [5m])) > 0"
+              for    = "0m"
+              labels = { severity = "critical" }
+              annotations = {
+                summary     = "The London projector's light engine is over temperature"
+                description = "Its DLP fan driver logged HIGH_TEMPERATURE. The projector shows 'optical temperature too high' and shuts itself down soon after. Check ProjectorCpuFanStalled and the readings: {namespace=\"projector-logcat\"} |~ \"AMB_TEMP=|HIGH_TEMPERATURE\"."
+              }
+            },
+          ]
         }
       ]
     })

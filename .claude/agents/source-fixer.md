@@ -40,12 +40,13 @@ The sites are of two kinds, and you handle both:
 
 Since 2026-12-08 the tv server is TypeScript on Bun (repo folder `server/`,
 image `ghcr.io/viktorbarzin/tv-server`). The Python server (`tv/`) is
-retired: its Deployments `tv-edge`, `tv-worker`, `tv-watcher`,
-`tv-transcoder` and `tv-recorder` are gone, and there is no Python in the
-pods. What runs in namespace `tv` now: `tv-gateway` (the API contract and
-the website), `tv-relay` (2 pods: `/proxy`, `/relay`, `/feed/...`),
-`tv-control` (extraction, the source probe, the Watcher, every job),
-`tv-transcoder-ts` and `tv-recorder-ts`. The Legacy JSON routes
+retired: its Deployments `tv-edge`, `tv-worker` and `tv-watcher` are gone,
+and there is no Python in the pods. What runs in namespace `tv` now:
+`tv-gateway` (the API contract and the website), `tv-relay` (2 pods:
+`/proxy`, `/relay`, `/feed/...`), `tv-control` (extraction, the source
+probe, the Watcher, every job), `tv-transcoder` and `tv-recorder` (the
+TypeScript ones; they were `tv-transcoder-ts` and `tv-recorder-ts` until
+the Python Deployments of those names went). The Legacy JSON routes
 (`/api/channels/...`) are gone too: a request to one gets the website's
 HTML. Clients call the **API contract**, `POST /tv.v1.<Service>/<Method>`
 with a JSON body.
@@ -472,8 +473,8 @@ Deployments run the tag that `ts_image_tag` in infra
    characters> --timeout 30m` (Control runs extraction and the Watcher), and
    the same for `tv/tv-gateway`, which answers presses. The new tag rolls
    all five Deployments and releases every server change landed since the
-   last tag, not only yours; `tv-transcoder-ts` rolls with strategy
-   Recreate, so ladder viewers stall for a moment.
+   last tag, not only yours; `tv-transcoder` rolls new pod first and
+   hands each live ladder to the new pod.
 5. Release the claim: `presence release service:tv`.
 
 - If the image build fails, the infra push is refused, or no new image has

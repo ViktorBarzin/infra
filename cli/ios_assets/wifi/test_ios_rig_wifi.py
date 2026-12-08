@@ -115,6 +115,8 @@ def test_resolve_phone_falls_back_to_the_pinned_address():
 def test_connect_failure_reason_names_a_locked_phone():
     assert "phone is locked" in connect_failure_reason("The device has not been unlocked recently")
     assert connect_failure_reason("timed out") == "timed out"
+    # The passcode must stay on (it holds the RemotePairing record).
+    assert "no passcode is set" not in connect_failure_reason("The device has not been unlocked recently")
 
 
 def test_only_connection_errors_mean_try_another_port():
@@ -293,3 +295,32 @@ def test_a_cancelled_scan_still_starts_the_cooldown(tmp_path, monkeypatch):
 
     asyncio.run(run())
     assert (tmp_path / "last-scan").exists()
+
+
+def test_open_gives_the_phone_more_than_one_second_to_answer(tmp_path, monkeypatch):
+    """pymobiledevice3's 1 s TCP connect bound timed out against a dozing
+    London phone and buried its "not been unlocked recently" (infra#276)."""
+    import asyncio
+
+    pytest.importorskip("pymobiledevice3")
+    from pymobiledevice3.remote import tunnel_service as ts
+    from pymobiledevice3.remote import userspace_tunnel as ut
+
+    import ios_rig_wifi
+
+    rig = _rig(tmp_path)
+    monkeypatch.setattr(rig, "_phone_ip", lambda: "192.0.2.1")
+    monkeypatch.setattr(ts, "TIMEOUT", 1)
+    monkeypatch.setattr(ut, "_create_no_root_tunnel_provider", ut._create_no_root_tunnel_provider)
+
+    class LockedPhone:
+        def __init__(self, **_k):
+            pass
+
+        async def aopen(self):
+            raise RuntimeError("The device has not been unlocked recently")
+
+    monkeypatch.setattr(ut, "UserspaceRsdTunnel", LockedPhone)
+    with pytest.raises(ios_rig_wifi.PhoneUnavailable, match="phone is locked"):
+        asyncio.run(rig._open())
+    assert ts.TIMEOUT >= ios_rig_wifi.PHONE_TCP_CONNECT_TIMEOUT

@@ -543,18 +543,22 @@ func TestIosDeviceFactsFromDevicectlJSON(t *testing.T) {
 	}
 }
 
-func TestIosPasscodeRequiredFromDevicectlJSON(t *testing.T) {
+func TestIosLockStateFromDevicectlJSON(t *testing.T) {
 	cases := []struct {
-		raw  string
-		want bool
+		raw           string
+		locked, known bool
 	}{
-		{`{"result":{"passcodeRequired":false,"unlockedSinceBoot":true}}`, false},
-		{`{"result":{"passcodeRequired":true,"unlockedSinceBoot":true}}`, true},
-		{`not json`, false},
+		{`{"result":{"passcodeRequired":false,"unlockedSinceBoot":true}}`, false, true},
+		{`{"result":{"passcodeRequired":true,"unlockedSinceBoot":true}}`, true, true},
+		// devicectl failing must not read as "unlocked" (infra#276).
+		{`not json`, false, false},
+		{``, false, false},
+		{`{"error":{"code":1}}`, false, false},
 	}
 	for _, tc := range cases {
-		if got := iosPasscodeRequired(tc.raw); got != tc.want {
-			t.Errorf("iosPasscodeRequired(%q) = %v, want %v", tc.raw, got, tc.want)
+		locked, known := iosLockState(tc.raw)
+		if locked != tc.locked || known != tc.known {
+			t.Errorf("iosLockState(%q) = %v, %v, want %v, %v", tc.raw, locked, known, tc.locked, tc.known)
 		}
 	}
 }

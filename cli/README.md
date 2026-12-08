@@ -544,6 +544,13 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   master moves. It stops without pushing when someone else moved the tag
   since the plan. Infra CI applies `stacks/tv`, and the command waits up to
   30 minutes for each Deployment's image to match and its rollout to finish.
+  It stops at once when a Deployment it waits for does not exist.
+- GPU seat (since 2026-12-08, `release_gpu.go`): the Transcoder rolls new
+  pod first, so a roll holds two of its gpumem seats. Before it lands the
+  tag, the plan reads the Transcoder's seat and each GPU node's free gpumem
+  (allocatable minus the seats of the pods bound there) and refuses when no
+  node has one seat free. When it cannot read the cluster it says so and
+  goes on.
 - TV app: versionCode `30000 + commit count`, versionName `<last tag>+<count>`
   (`scripts/ci-version.sh`). Skipped when `/api/app/latest` already offers
   the code or nothing under the app's paths changed since the live code's
