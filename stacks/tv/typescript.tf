@@ -11,9 +11,11 @@
 #   tv-recorder-ts    recordings under /data/recordings
 #
 # ROUTES. Since the cut-over (plan step 6, 2026-12-07) the API contract's
-# prefix /tv.v1. reaches tv-gateway through ingress_tv_contract at the end
-# of this file. Every other public path still reaches the Python Edges
-# through the `tv` Service. The Services here select app=tv-ts, and the
+# prefix /tv.v1. reaches tv-gateway through ingress_tv_contract, and the
+# video path reaches tv-relay through tv_video_routes. Since 2026-12-08 the
+# website (web/, React) reaches tv-gateway through tv_site_routes. Every
+# other public path, the Legacy API above all, still reaches the Python
+# Edges through the main ingress and the `tv` Service. The Services here select app=tv-ts, and the
 # public `tv` Service, tv-edge-peers, tv-transcoder, tv-worker and the
 # tv-edge PDB all select app=tv.
 #
@@ -52,7 +54,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "0c8382ed"
+  default = "5b6176fa"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -557,7 +559,11 @@ module "ingress_tv_contract" {
   source       = "../../modules/kubernetes/ingress_factory"
   host         = each.key
   name         = "${each.key}-contract"
-  ingress_path = ["/tv.v1."]
+  # ViewingService and ReportService sit under /api/viewers and /api/reports
+  # on the Gateway (tv contract.md choice 4), so their cookies arrive. The
+  # longer prefix wins over the main ingress's "/", and the Legacy beats
+  # and reports under those paths stay on Python.
+  ingress_path = ["/tv.v1.", "/api/viewers/tv.v1.", "/api/reports/tv.v1."]
   namespace    = kubernetes_namespace.tv.metadata[0].name
   service_name = kubernetes_service_v1.tv_ts["gateway"].metadata[0].name
   port         = 80
@@ -665,6 +671,120 @@ resource "kubernetes_manifest" "tv_video_routes" {
           }]
         },
       ]
+      tls = {
+        secretName = var.tls_secret_name
+      }
+    }
+  }
+}
+
+# THE WEBSITE (2026-12-08). Viktor switched tv.viktorbarzin.me from the
+# SvelteKit site (tv frontend/, on the Python Edges) to the React site (tv
+# web/, on the Gateway), fixing forward after the switch.
+#
+# ROLLBACK: set site_on_gateway = false and apply. The IngressRoute goes, and
+# every path below falls back to the main ingress (main.tf), so the Python
+# Edges serve the SvelteKit site again. Nothing else changes.
+#
+# Only the site's own paths are listed: a path left off falls through to
+# Python, so a page missed here shows the old site, and no Legacy route an
+# old TV build or an old tab calls can move by mistake. ON PYTHON, by not
+# being listed: /api/... (the Legacy API), /pair, /app, /watch/f1/...,
+# /replays/<JSON routes>, /handoff/, and sign-in (/login, /logout, /signup,
+# /join/, /auth/callback, /admin/login). Sign-in stays on Python because it
+# works there today and its cookies are the ones the Gateway reads (one
+# ADMIN_SESSION_KEY); a start on one side and a callback on the other would
+# lose the state cookie, so the paths move together or not at all.
+#
+# OPEN SVELTEKIT TABS. SvelteKit's files are under /_app/immutable/<dir>/
+# (assets, chunks, entry, nodes, workers) and /_app/env.js; web/'s Vite build
+# puts its hashed files straight in /_app/immutable/. So only a file with no
+# folder goes to the Gateway, and an old tab's chunk still reaches the Python
+# image, which carries the last five SvelteKit builds. /_app/version.json is
+# the Gateway's. That ends with the Python Edges.
+#
+# Priority 10200 sits above tv_video_routes (10000), because a page load of
+# /recordings/ must reach the Gateway while /recordings/<signed path> stays
+# on the Relay. The middlewares are the main ingress's, in its order,
+# Turnstile gate and Anubis included (the gate's tv-app-paths rule passes
+# the same assets as before).
+locals {
+  site_on_gateway = true
+
+  tv_site_middlewares = [
+    { name = "real-ip", namespace = "traefik" },
+    { name = "strip", namespace = "turnstile-gate" },
+    { name = "retry", namespace = "traefik" },
+    { name = "error-pages", namespace = "traefik" },
+    { name = "csp-headers", namespace = "traefik" },
+    { name = "auth", namespace = "turnstile-gate" },
+    { name = "anubis", namespace = "turnstile-gate" },
+    { name = "x402", namespace = "traefik" },
+    { name = "f1-rate-limit", namespace = "traefik" },
+  ]
+  # The pages of web/src/routes, with and without their trailing slash.
+  site_pages = join(" || ", [
+    "Path(`/`)",
+    "Path(`/f1`)",
+    "Path(`/f1/`)",
+    "Path(`/guide`)",
+    "Path(`/guide/`)",
+    "Path(`/recordings`)",
+    "Path(`/recordings/`)",
+    "Path(`/replays`)",
+    "Path(`/replays/`)",
+    "Path(`/watch`)",
+    "Path(`/watch/`)",
+    "Path(`/account`)",
+    "Path(`/account/`)",
+    "Path(`/install`)",
+    "Path(`/install/`)",
+    "Path(`/report`)",
+    "PathPrefix(`/report/`)",
+    "Path(`/channels`)",
+    "PathPrefix(`/channels/`)",
+    "PathPrefix(`/admin/viewing`)",
+    "PathPrefix(`/admin/channels`)",
+    "PathPrefix(`/s/`)",
+    "PathPrefix(`/p/`)",
+  ])
+  # The web build's own files (web/vite.config.ts; publicDir is tv
+  # frontend/static).
+  site_assets = join(" || ", [
+    "Path(`/_app/version.json`)",
+    "PathRegexp(`^/_app/immutable/[^/]+$`)",
+    "Path(`/sw.js`)",
+    "Path(`/manifest.webmanifest`)",
+    "Path(`/favicon.ico`)",
+    "Path(`/apple-touch-icon.png`)",
+    "Path(`/robots.txt`)",
+    "PathPrefix(`/icons/`)",
+    "PathPrefix(`/logos/`)",
+  ])
+}
+
+resource "kubernetes_manifest" "tv_site_routes" {
+  count = local.site_on_gateway ? 1 : 0
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "tv-site"
+      namespace = local.tv_namespace
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [{
+        match       = "Host(`${local.tv_host}`) && (${local.site_pages} || ${local.site_assets})"
+        kind        = "Rule"
+        priority    = 10200
+        middlewares = local.tv_site_middlewares
+        services = [{
+          name             = kubernetes_service_v1.tv_ts["gateway"].metadata[0].name
+          port             = 80
+          serversTransport = "tv-press"
+        }]
+      }]
       tls = {
         secretName = var.tls_secret_name
       }
