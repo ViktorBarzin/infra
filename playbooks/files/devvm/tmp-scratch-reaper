@@ -1,0 +1,54 @@
+#!/bin/bash
+# Managed by playbooks/devvm.yml. Local edits are overwritten.
+#
+# Removes test scratch directories that tests leave at the top level of /tmp.
+#
+# /tmp is an 8G tmpfs (tmp.mount). On 2026-12-08 it reached 8.0G of 8.0G with
+# about 199,000 top-level entries, nearly all of them dirs that the tv server
+# tests make with mkdtempSync(join(tmpdir(), "<prefix>")) and never remove.
+# Every tv land then failed: pytest hit ENOSPC, and docker exec could not
+# write its runc file, so the land checks' Postgres and Redis never came up
+# (infra#270). tmp.conf ages /tmp at 10 days and counts access time, so
+# nothing cleared them in time.
+#
+# This is not a tmpfiles.d rule. An `e /tmp/<prefix>*` rule ages only what is
+# inside each matched dir and leaves the emptied dir behind until the next
+# boot, because tmp.conf skips any path that has its own rule. At ~100,000 dirs
+# a day those leftovers would use up the tmpfs inodes. This script removes
+# the dir itself.
+#
+# Age is the dir's mtime. A test run takes minutes, so a scratch dir untouched
+# for TMP_SCRATCH_REAPER_MIN_AGE_MIN minutes (default 6h) belongs to no live
+# run. Only the top level of /tmp is searched, only for the prefixes below, and
+# the search stays on the /tmp filesystem.
+set -euo pipefail
+
+min_age="${TMP_SCRATCH_REAPER_MIN_AGE_MIN:-360}"
+
+# Prefixes from the 2026-12-08 census, with where the tv repo makes each one.
+prefixes=(
+  wanted-          # server/roles/control/src/replays/wanted-store.test.ts
+  tv-library-      # server/roles/control/src/f1/library/testing.ts
+  tv-app-          # server/roles/gateway/src/app-release/testing.ts
+  tv-kube-         # server/packages/core/src/kube.test.ts
+  tv-calendar-
+  tv-build-info-
+  c5-cache-        # server/roles/control/src/replays/cache.test.ts
+  c5-wanted-
+  c5-autofetch-    # server/roles/control/src/replays/autofetch.test.ts
+  c5-direct-
+  stream-cache-
+  checks-
+)
+
+args=()
+for p in "${prefixes[@]}"; do
+  [ ${#args[@]} -gt 0 ] && args+=(-o)
+  args+=(-name "${p}*")
+done
+
+before=$(find /tmp -mindepth 1 -maxdepth 1 | wc -l)
+find /tmp -xdev -mindepth 1 -maxdepth 1 \( "${args[@]}" \) -mmin "+${min_age}" \
+  -exec rm -rf --one-file-system -- {} +
+after=$(find /tmp -mindepth 1 -maxdepth 1 | wc -l)
+echo "tmp-scratch-reaper: /tmp top-level entries ${before} -> ${after}"

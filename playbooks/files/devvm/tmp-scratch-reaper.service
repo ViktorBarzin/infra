@@ -1,0 +1,16 @@
+[Unit]
+Description=Remove stale test scratch dirs from the /tmp tmpfs
+Documentation=file:/usr/local/bin/tmp-scratch-reaper
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tmp-scratch-reaper
+# Runs as root because the dirs belong to several users. It must see the real
+# /tmp, so no PrivateTmp. Everything else is read-only.
+User=root
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/tmp
+Nice=15
+IOSchedulingClass=idle

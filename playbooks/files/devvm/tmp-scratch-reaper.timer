@@ -1,0 +1,12 @@
+[Unit]
+Description=Hourly sweep of stale test scratch dirs under /tmp
+
+[Timer]
+# Hourly, the same cadence as the tmpfiles sweep (tmpfiles-clean-hourly.conf).
+# With the default 6h age, a leaked dir lives at most about 7h.
+OnBootSec=10min
+OnUnitActiveSec=1h
+Unit=tmp-scratch-reaper.service
+
+[Install]
+WantedBy=timers.target

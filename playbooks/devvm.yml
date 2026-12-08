@@ -2178,6 +2178,40 @@
         owner: root
         group: root
 
+    # Test scratch dirs (mkdtempSync in the tv server tests and others) that
+    # are never removed. About 199,000 of them filled /tmp to 8.0G of 8.0G on
+    # 2026-12-08 and broke every tv land (infra#270). The script says why
+    # this is a script and not a tmpfiles.d rule.
+    - name: Install the /tmp test scratch reaper
+      ansible.builtin.copy:
+        src: files/devvm/tmp-scratch-reaper
+        dest: /usr/local/bin/tmp-scratch-reaper
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Install the /tmp test scratch reaper units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - tmp-scratch-reaper.service
+        - tmp-scratch-reaper.timer
+      notify: reload systemd
+
+    # Skipped under --check for the same reason as the playwright reaper: the
+    # unit does not exist yet on a box this has never been applied to.
+    - name: Enable the /tmp test scratch reaper timer
+      ansible.builtin.systemd_service:
+        name: tmp-scratch-reaper.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
     - name: Sweep tmpfiles hourly rather than daily
       ansible.builtin.copy:
         src: files/devvm/tmpfiles-clean-hourly.conf
