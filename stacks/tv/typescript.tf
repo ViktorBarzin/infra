@@ -54,7 +54,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "5b6176fa"
+  default = "a9c2b2d8"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -747,6 +747,10 @@ locals {
     "PathPrefix(`/admin/channels`)",
     "PathPrefix(`/s/`)",
     "PathPrefix(`/p/`)",
+    # The watch party's socket: web/ sends binary protobuf frames, which only
+    # the Gateway reads (Python reads JSON text frames). A SvelteKit tab still
+    # open from before the switch loses its party here until it reloads.
+    "Path(`/api/party/ws`)",
   ])
   # The web build's own files (web/vite.config.ts; publicDir is tv
   # frontend/static).
