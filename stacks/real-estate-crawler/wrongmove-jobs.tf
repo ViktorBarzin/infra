@@ -188,6 +188,9 @@ resource "kubernetes_deployment" "wrongmove_worker" {
               { name = "OTP_URL", value = "http://otp.osm-routing.svc.cluster.local:8080" },
               # Photo and text embeddings (wrongmove-embed.tf).
               { name = "EMBED_URL", value = local.wrongmove_embed_url },
+              # Floorplan text for the rapidocr stage and its backfill
+              # (wrongmove-floorplan-ocr.tf).
+              { name = "RAPIDOCR_URL", value = local.wrongmove_floorplan_ocr_url },
               # alerts.send runs here (wrongmove.tf, local.wrongmove_alert_env),
               # and the AI jobs (local.wrongmove_ai_env).
             ], local.wrongmove_alert_env, local.wrongmove_ai_env)

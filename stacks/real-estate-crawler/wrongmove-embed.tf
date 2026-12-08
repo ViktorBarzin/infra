@@ -227,7 +227,11 @@ resource "kubernetes_network_policy_v1" "wrongmove_embed" {
 # wrongmove-embed: 2 app pods and the worker, 150m and 1Gi, and one more app
 # pod (50m, 256Mi) during a rollout. wrongmove-embed adds 1 CPU and 2Gi, so
 # 3Gi would refuse the rollout's surge pod. 5Gi leaves room for a scrape
-# CronJob pod and keeps the steady 3Gi at 60%.
+# CronJob pod and kept the steady 3Gi at 60%. wrongmove-floorplan-ocr
+# (wrongmove-floorplan-ocr.tf) adds 1 CPU and 1229Mi: steady 2150m and
+# 4301Mi (84%), and 4621Mi with the surge pod and a scrape CronJob (64Mi).
+# The OpenRent CronJob (512Mi) still fits beside the surge pod, at 5069Mi;
+# anything larger needs more quota.
 resource "kubernetes_resource_quota_v1" "wrongmove" {
   metadata {
     name      = "wrongmove-quota"
