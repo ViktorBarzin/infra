@@ -1,14 +1,17 @@
-# tv: a new or changed user tells the tv Worker to send the admins' access
+# tv: a new or changed user tells tv-control to send the admins' access
 # requests list again (tv ADR 2026-11-30-pages-update-from-change-notices).
+# This went to tv-worker until 2026-12-08, when the Python server was
+# retired; tv-control serves the route since
+# (tv server/roles/control/src/internal-routes.ts).
 #
 # Sign-ups happen in Authentik, not in tv, and an email sign-up becomes active
-# only on a later save, so the rule fires on created and updated users. The
-# Worker only takes it as a signal: it reads Authentik itself, at most once a
-# second, so a burst of saves costs one read.
+# only on a later save, so the rule fires on created and updated users.
+# Control only takes it as a signal: it reads Authentik itself, at most once
+# a second, so a burst of saves costs one read.
 
 locals {
-  # The Worker's token for this one route (tv/internal_auth.py
-  # `hashed_token`), made in terraform-inputs.tf.
+  # The token scoped to this one route, made in terraform-inputs.tf. Control
+  # accepts it beside the app's own X-TV-Internal token.
   tv_access_changed_token = local.terraform_inputs["tv_access_changed_token"]
 }
 
@@ -25,7 +28,7 @@ resource "authentik_property_mapping_notification" "tv_access_changed_body" {
 resource "authentik_event_transport" "tv_access_changed" {
   name                    = "tv-access-changed"
   mode                    = "webhook"
-  webhook_url             = "http://tv-worker.tv.svc.cluster.local/internal/access/changed"
+  webhook_url             = "http://tv-control.tv.svc.cluster.local/internal/access/changed"
   webhook_mapping_body    = authentik_property_mapping_notification.tv_access_changed_body.id
   webhook_mapping_headers = authentik_property_mapping_notification.tv_access_changed_headers.id
   # One webhook per event, not one per member of the destination group.
