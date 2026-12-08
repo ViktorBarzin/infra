@@ -36,9 +36,9 @@ module "ingress_tv_pairing" {
   name         = "${each.key}-pairing"
   ingress_path = ["/pair"]
   namespace    = kubernetes_namespace.tv.metadata[0].name
-  # The TypeScript Gateway since 2026-12-08 (typescript.tf, gateway_pair;
-  # tv server/roles/gateway/src/pairing/pair-page.ts).
-  service_name = local.gateway_pair ? kubernetes_service_v1.tv_ts["gateway"].metadata[0].name : kubernetes_service.tv.metadata[0].name
+  # The TypeScript Gateway since 2026-12-08
+  # (tv server/roles/gateway/src/pairing/pair-page.ts).
+  service_name = kubernetes_service_v1.tv_ts["gateway"].metadata[0].name
   port         = 80
 
   # The public ingress owns the DNS record and the uptime monitor for this host;

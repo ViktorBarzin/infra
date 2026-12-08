@@ -6579,7 +6579,7 @@ serverFiles:
               severity: critical
             annotations:
               summary: "tv is stalled: MEDIAN request {{ $value | printf \"%.2f\" }}s for 30m (threshold: 2s)"
-              description: "Half of all requests to tv are taking over two seconds, sustained for half an hour. This is deliberately the median and not the p95: p95 for this service is dominated by 6 MB replay chunks and crosses 3s during any healthy race, which is why tv is excluded from IngressTTFBCritical. A slow median means the app itself is not answering. The known cause of this shape is a blocking call on the asyncio event loop — an NFS tree walk over /data/replays-mp4 has done it before — so check whether a conversion or ladder build is running and whether /replays/events is slow in isolation: `kubectl -n tv exec deploy/tv-edge -- python -c \"import time,urllib.request; t=time.time(); urllib.request.urlopen('http://localhost:8000/replays/events').read(); print(time.time()-t)\"` (conversions and ladder builds run on `deploy/tv-worker` after it). Compare tv's byte rate against the 32 Mbit/s uplink before assuming congestion; during the 2026-08-27 instance tv was serving 0.081 Mbit/s."
+              description: "Half of all requests to tv are taking over two seconds, sustained for half an hour. This is deliberately the median and not the p95: p95 for this service is dominated by 6 MB replay chunks and crosses 3s during any healthy race, which is why tv is excluded from IngressTTFBCritical. A slow median means the app itself is not answering. The known cause of this shape is a blocking call on the asyncio event loop — an NFS tree walk over /data/replays-mp4 has done it before — so check whether a conversion or ladder build is running and whether /replays/events is slow in isolation: `homelab logs query '{namespace=\"tv\"}' --since 30m` and the Gateway and Relay pods' CPU (conversions and ladder builds run as Media Jobs from `deploy/tv-control`). Compare tv's byte rate against the 32 Mbit/s uplink before assuming congestion; during the 2026-08-27 instance tv was serving 0.081 Mbit/s."
           - alert: IngressErrorRate5xxHigh
             # Rolling upgrades / pod migrations cause brief 5xx spikes that
             # clear within 1-2 min. Only persistent 5xx indicates a real
@@ -9488,15 +9488,11 @@ serverFiles:
       # `up{job="tv"} == 0` is already covered by ScrapeTargetDown (30m,
       # warning) — no rule here duplicates it.
       #
-      # WHY role=~"worker|control|" ON THE EXTRACTION GAUGES. Since ADR-0029 (tv
-      # repo) the app runs as Edges, a Transcoder and a Worker, and only the
-      # Worker extracts. A gauge registered in a process that never sets it
-      # exports 0, so an Edge could report tv_f1_streams_served 0 beside the
-      # Worker's real value, which would hide absent() and skew sum(). The
-      # empty alternative matches the single pre-ADR-0029 pod, which carries no
-      # `role` label, so the rules read the same before and after the cutover.
-      # The app also registers these families only on the Worker; the filter
-      # covers the case where that is missed. The playback counters
+      # WHY role="control" ON THE EXTRACTION GAUGES. Only tv-control (the
+      # TypeScript Role that took the Python Worker's and Watcher's jobs)
+      # extracts. Until 2026-12-08 these read role=~"worker|control|" to
+      # cover the Python Worker and the pre-ADR-0029 monolith; the Python
+      # server was deleted that day. The playback counters
       # (TvPlaybackFailing and below) are summed across every pod on purpose.
       - name: F1 Stream Sources
         rules:
@@ -9549,8 +9545,8 @@ serverFiles:
               description: "Every dlhd Ticket redeem in the last 6 hours failed (tv_dlhd_tickets_total{result=\"failed\"} rose, {result=\"redeemed\"} did not). The redeem loads thedaddy.li/watch.php?id=<n> on a chrome-fleet pool worker, passes Turnstile and reads the ticket off the player's playlist-token request. Check `homelab logs query '{namespace=\"tv\"} |= \"dlhd\"' --since 6h`, then re-learn the site with the tv repo's docs/architecture/relearning-a-site.md (worked example: docs/investigation-2026-11-30-dlhd-tickets.md)."
           - alert: F1AllSourcesDry
             expr: |
-              (sum(tv_f1_streams_served{role=~"worker|control|"}) or on() vector(0)) == 0
-              and on() tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"} > 0
+              (sum(tv_f1_streams_served{role="control"}) or on() vector(0)) == 0
+              and on() tv_f1_extraction_last_run_timestamp_seconds{role="control"} > 0
             # 12h is Viktor's choice, asked directly on 2026-09-06 when offered
             # 20m / 2h / 12h. It still catches the failure that prompted all of
             # this: during the 2026-08-26..09-05 outage 156 consecutive runs
@@ -9587,7 +9583,7 @@ serverFiles:
           # extraction timestamp is a single unlabelled gauge that is always
           # exposed, so its absence means the exposition itself is gone.
           - alert: F1MetricsMissing
-            expr: absent(tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"})
+            expr: absent(tv_f1_extraction_last_run_timestamp_seconds{role="control"})
             for: 30m
             labels:
               severity: warning
@@ -9619,8 +9615,8 @@ serverFiles:
             # gauge reads 0 until the first extraction completes after a pod
             # restart, so without it every deploy fires this instantly.
             expr: |
-              (time() - tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"}) > 25200
-              and tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"} > 0
+              (time() - tv_f1_extraction_last_run_timestamp_seconds{role="control"}) > 25200
+              and tv_f1_extraction_last_run_timestamp_seconds{role="control"} > 0
             for: 15m
             labels:
               severity: warning
@@ -9678,8 +9674,8 @@ serverFiles:
             # of A, so with the operands the other way round $value renders the
             # raw unix timestamp and the Slack line reads "dry for 56.7 years".
             expr: |
-              (time() - tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|control|"}) > 21600
-              and tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|control|"} > 0
+              (time() - tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role="control"}) > 21600
+              and tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role="control"} > 0
             for: 30m
             labels:
               severity: info
@@ -9708,7 +9704,7 @@ serverFiles:
           # dead, so without this a source dying on a Tuesday is seen by
           # nobody.
           - alert: F1SourceExtractionErroring
-            expr: tv_f1_source_last_extraction_ok{role=~"worker|control|"} == 0
+            expr: tv_f1_source_last_extraction_ok{role="control"} == 0
             for: 2h
             labels:
               severity: info
@@ -9754,8 +9750,8 @@ serverFiles:
           # so single-cycle failures are expected and must not page.
           - alert: F1ExtractionNotResolving
             expr: |
-              tv_f1_extraction_matched{role=~"worker|control|"} > 0
-              and on(source) tv_f1_streams_cached{role=~"worker|control|"} == 0
+              tv_f1_extraction_matched{role="control"} > 0
+              and on(source) tv_f1_streams_cached{role="control"} == 0
             for: 2h
             labels:
               severity: warning
@@ -9791,8 +9787,8 @@ serverFiles:
           # no series rather than 0.
           - alert: F1ZeroSupply
             expr: |
-              sum(tv_f1_streams_cached{role=~"worker|control|"}) > 0
-              and on() (sum(tv_f1_streams_served{role=~"worker|control|"}) or on() vector(0)) == 0
+              sum(tv_f1_streams_cached{role="control"}) > 0
+              and on() (sum(tv_f1_streams_served{role="control"}) or on() vector(0)) == 0
             for: 30m
             labels:
               severity: warning
@@ -9820,8 +9816,8 @@ serverFiles:
           # close that window.
           - alert: TvSourceProbeStale
             expr: |
-              (time() - tv_source_probe_last_run_timestamp_seconds{role=~"worker|control|"}) > 129600
-              and tv_source_probe_last_run_timestamp_seconds{role=~"worker|control|"} > 0
+              (time() - tv_source_probe_last_run_timestamp_seconds{role="control"}) > 129600
+              and tv_source_probe_last_run_timestamp_seconds{role="control"} > 0
             for: 1h
             labels:
               severity: warning
@@ -9991,7 +9987,7 @@ serverFiles:
           # max so the 30m rate of a window that just ended does not fire.
           - alert: TvWatcherDownloadOverBudget
             expr: |
-              sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-watcher-.*|tv-control-.*"}[30m])) * 8 / 1e6
+              sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-control-.*"}[30m])) * 8 / 1e6
               > on() 1.2 * (max(max_over_time(tv_watcher_download_budget_mbps[30m])) or on() vector(45))
             for: 30m
             labels:
@@ -10051,7 +10047,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv Recorder has been down for 5 minutes"
-              description: "No tv-recorder pod has answered a scrape for 5 minutes, so Recordings are not being written. Check `kubectl -n tv get pods -l role=recorder` and its logs; the Deployment is stacks/tv/recorder.tf. Recordings that ran through the outage show their gap in the Recordings list."
+              description: "No tv-recorder pod has answered a scrape for 5 minutes, so Recordings are not being written. Check `kubectl -n tv get pods -l role=recorder` and its logs; the Deployment is tv-recorder-ts in stacks/tv/typescript.tf. Recordings that ran through the outage show their gap in the Recordings list."
           - alert: TvRelayUpstreamFailing
             # Added 2026-09-11, when AnubisChallengeStoreErrors was narrowed to
             # 500 and stopped reporting these. /relay and /proxy fetch segments
@@ -10111,8 +10107,8 @@ serverFiles:
           # sawtooth a conversion writing and a ladder building produce.
           - alert: F1LibraryFilling
             expr: |
-              (tv_f1_library_used_bytes{role=~"worker|control|"} / tv_f1_library_cap_bytes{role=~"worker|control|"}) > 0.70
-              and tv_f1_library_cap_bytes{role=~"worker|control|"} > 0
+              (tv_f1_library_used_bytes{role="control"} / tv_f1_library_cap_bytes{role="control"}) > 0.70
+              and tv_f1_library_cap_bytes{role="control"} > 0
             for: 6h
             labels:
               severity: warning
@@ -11238,29 +11234,20 @@ extraScrapeConfigs: |
   # :8000 directly, inside the cluster, so Anubis (which fronts only the
   # Ingress) never sees this scrape and /metrics stays off the public host.
   #
-  # Labels: `role` from the pod's `role` label (edge, transcoder, worker; empty
-  # on the single pre-ADR-0029 Deployment), and `pod` and `instance` from the
-  # pod name. The alert rules read Worker-owned gauges with role=~"worker|control|",
-  # which matches the Worker and the unlabelled monolith, so this job and those
-  # rules work on either side of the cutover. `app=tv` matches the app
-  # pods only: the data-copy Job and the TV publish pod carry other `app`
-  # values.
+  # Labels: `role` from the pod's `role` label (gateway, relay, control,
+  # transcoder, recorder), and `pod` and `instance` from the pod name.
+  # `app=tv-ts` matches the TypeScript Roles (stacks/tv/typescript.tf) only:
+  # the data-copy Job and the TV publish pod carry other `app` values. The
+  # alert rules read the extraction gauges with role="control".
   #
   # 1m rather than the extraction cadence: the gauges are cheap (a handful of
   # series per pod) and a fast scrape keeps `up` meaningful and the alert
   # clocks honest without adding data the extraction loop does not produce.
   #
-  # Namespace tv with label app=tv since the f1-stream -> tv rename (plan
-  # 2026-11-01-tv-rebrand in the tv repo). The f1-stream namespace is no
-  # longer scraped.
-  #
-  # And app=tv-ts since the cut-over to the TypeScript Roles (2026-12-07,
-  # stacks/tv/typescript.tf): gateway, relay, control, transcoder and
-  # recorder, under the same job and the same metric names. Control runs the
-  # Worker's and Watcher's jobs, so the rules that read Worker gauges match
-  # role=~"worker|control|"; the Python Worker runs no pod since then. The
-  # rules that sum tv_* with no role filter add Python Edge and TypeScript
-  # series of different events, which is the total they mean.
+  # History: namespace tv since the f1-stream -> tv rename (plan
+  # 2026-11-01-tv-rebrand in the tv repo); app=tv (the Python server) and
+  # app=tv-ts from the cut-over on 2026-12-07 until the Python server was
+  # deleted on 2026-12-08.
   - job_name: 'tv'
     scrape_interval: 1m
     metrics_path: '/metrics'
@@ -11270,7 +11257,7 @@ extraScrapeConfigs: |
           names: ['tv']
         selectors:
           - role: pod
-            label: 'app in (tv,tv-ts)'
+            label: 'app=tv-ts'
     relabel_configs:
       - source_labels: [__meta_kubernetes_pod_container_port_number]
         regex: '8000'
