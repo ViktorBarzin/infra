@@ -37,8 +37,9 @@
 # The Roles reach each other through their own Services (roles.md Q4), and
 # the Relays find each other through tv-relay-peers (roles.md Q8).
 #
-# Terraform owns the image tag (ts_image_tag). Release a TypeScript change
-# by setting it to the commit, landing, and `homelab tf apply tv`.
+# Terraform owns the image tag (ts_image_tag). `homelab deploy tv` releases
+# a TypeScript change: it waits for the commit's image, lands the new tag
+# here, and waits for CI's apply to roll the five Deployments.
 
 variable "ts_image_tag" {
   type    = string
@@ -268,9 +269,11 @@ resource "kubernetes_deployment_v1" "tv_ts" {
           }
         }
         container {
-          name    = "tv"
-          image   = local.ts_image
-          command = ["bun", "roles/${each.key}/src/main.ts"]
+          name  = "tv"
+          image = local.ts_image
+          # No command: the image's own (server/Dockerfile) applies tv's
+          # schema.sql to the database first, then execs the Role that ROLE
+          # names. A failed schema step stops the container before it serves.
           port {
             container_port = 8000
           }
