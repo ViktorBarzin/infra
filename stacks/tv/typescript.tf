@@ -19,17 +19,15 @@
 # public `tv` Service, tv-edge-peers, tv-transcoder, tv-worker and the
 # tv-edge PDB all select app=tv.
 #
-# WHY app=tv-ts AND NOT app=tv. Three things select on app=tv and must not
+# WHY app=tv-ts AND NOT app=tv. Two things select on app=tv and must not
 # see these pods:
 #   - the tv repo's .woodpecker/deploy.yml rolls every Deployment labelled
 #     app=tv to the Python image it just built;
-#   - Prometheus job `tv` (stacks/monitoring) scrapes pods labelled app=tv,
-#     and nine tv alert rules (TvPlaybackFailing, DlhdTicketsFailing,
-#     TvPreloadOverBudget and others) sum tv_* series with no job or role
-#     filter, so a TypeScript pod's series would add to, or mask, the
-#     Python ones. These pods are not scraped; read their /metrics inside
-#     the cluster. Scraping them needs job="tv" on those rules first.
 #   - the Python Services above.
+# Prometheus job `tv` (stacks/monitoring) scrapes both app=tv and app=tv-ts
+# since the cut-over, labelled by role. The Gateway's
+# tv_client_build_last_request_timestamp_seconds is what the tv repo's
+# Traffic gate reads.
 # The container is still named `tv`, so the logs land in Loki as tv/tv like
 # the Python ones. The Loki rule on "[library] ladder failed" counts both.
 #
@@ -54,7 +52,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "a9c2b2d8"
+  default = "c5674be2"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
