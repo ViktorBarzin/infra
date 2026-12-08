@@ -8,7 +8,7 @@
 # workflows also call node, npm, jq, gh, python3, unzip, zip, rsync and zstd,
 # which ubuntu-latest has preinstalled. Without npm, the template's package
 # check reports every @viktorbarzin package as unpublished (seen 2026-11-26).
-FROM ghcr.io/actions/actions-runner:2.338.2
+FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 
 USER root
 RUN apt-get update \

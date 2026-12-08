@@ -22,7 +22,7 @@
 # undici, ip-address and brace-expansion copies with HIGH CVEs. /root/.npm goes
 # with it; the base leaves an npm cache and debug log there that hold an
 # expired Azure SAS URL, which Trivy reports as an exposed secret.
-FROM mcr.microsoft.com/playwright:v1.64.0-noble
+FROM mcr.microsoft.com/playwright:v1.64.0-noble@sha256:06a9939e57531807f8d5fd76ce44b53165ffb7d7501d87ab10e285c20b1e971f
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends wget gnupg ca-certificates \

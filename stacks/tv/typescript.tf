@@ -1,8 +1,11 @@
-# The TypeScript Roles, dark (tv repo docs/design/2026-12-05-port-map/plan.md,
-# unit X3; Viktor approved it on 2026-12-07).
+# The TypeScript Roles (tv repo docs/design/2026-12-05-port-map/plan.md,
+# unit X3; Viktor approved it on 2026-12-07). Since 2026-12-08 they are the
+# whole app: the Python server (tv-edge, tv-worker, tv-watcher,
+# tv-transcoder, tv-recorder) was turned off and then deleted from main.tf,
+# watcher.tf and recorder.tf; git history holds them.
 #
-# Five Deployments beside the Python ones, one replica each, from the image
-# the tv repo's server/Dockerfile builds (ghcr.io/viktorbarzin/tv-server):
+# Five Deployments from the image the tv repo's server/Dockerfile builds
+# (ghcr.io/viktorbarzin/tv-server):
 #
 #   tv-gateway        website, API contract, sign-in, notices
 #   tv-relay          the video path: /proxy, /relay, Feed paths, peer reads
@@ -10,52 +13,36 @@
 #   tv-transcoder-ts  live ladders on the GPU
 #   tv-recorder-ts    recordings under /data/recordings
 #
-# ROUTES. Since the cut-over (plan step 6, 2026-12-07) the API contract's
-# prefix /tv.v1. reaches tv-gateway through ingress_tv_contract, and the
-# video path reaches tv-relay through tv_video_routes. Since 2026-12-08 the
-# website (web/, React) reaches tv-gateway through tv_site_routes, and the
-# update check, sign-in, /admin/login, /pair and the reports webhook through
-# tv_gateway_plain_routes and the carve-outs (end of this file). Every other
-# public path, the Legacy API above all, reaches the main ingress, which
-# sends it to tv-gateway while python_edge is false (below) and to the Python
-# Edges through the `tv` Service while it is true. The Services here select app=tv-ts, and the
-# public `tv` Service, tv-edge-peers, tv-transcoder, tv-worker and the
-# tv-edge PDB all select app=tv.
+# ROUTES. The API contract's prefix /tv.v1. reaches tv-gateway through
+# ingress_tv_contract, the video path reaches tv-relay through
+# tv_video_routes, and the website through tv_site_routes. The update
+# check, sign-in, /admin/login, /pair and the reports webhook reach
+# tv-gateway through tv_gateway_plain_routes and the carve-outs (end of this
+# file, main.tf, tv-pairing.tf). Every other public path, the retired Legacy
+# API included, reaches the main ingress (main.tf), whose backend is also
+# tv-gateway.
 #
-# WHY app=tv-ts AND NOT app=tv. Two things select on app=tv and must not
-# see these pods:
-#   - the tv repo's .woodpecker/deploy.yml rolls every Deployment labelled
-#     app=tv to the Python image it just built;
-#   - the Python Services above.
-# Prometheus job `tv` (stacks/monitoring) scrapes both app=tv and app=tv-ts
-# since the cut-over, labelled by role. The Gateway's
+# LABELS. These pods carry app=tv-ts, not app=tv: the Python deploy
+# pipeline rolled every Deployment labelled app=tv, and the Python Services
+# selected app=tv. Both are gone, and the label stays so nothing is
+# recreated. Prometheus job `tv` (stacks/monitoring) scrapes app=tv-ts,
+# labelled by role. The Gateway's
 # tv_client_build_last_request_timestamp_seconds is what the tv repo's
-# Traffic gate reads.
-# The container is still named `tv`, so the logs land in Loki as tv/tv like
-# the Python ones. The Loki rule on "[library] ladder failed" counts both.
+# Traffic gate reads. The container is named `tv`, so the logs land in Loki
+# as tv/tv.
 #
-# ONLY THESE ROLES RUN JOBS since the cut-over (2026-12-07, stage B). The
-# Python Worker, Watcher, Transcoder and Recorder run no pod (replicas 0 in
-# main.tf, watcher.tf and recorder.tf), and the two Python Edges are
-# serve-only (TV_SERVE_ONLY): they answer the Legacy API, the site and the
-# video paths still listed as Python in tv_video_routes, and run no job of
-# their own. tv-control files Watcher and source probe issues on
-# viktor/infra, as the Python Watcher and Worker did. Shared state is
-# shared on purpose: the Transcoders' session registry in Redis
-# (tv:v1:tc:*) let the last Python Transcoder hand its sessions over, and
-# Control adopts Python-started Media Jobs by label (plan risk C7).
+# Shared state in Redis and Postgres keeps the keys and tables the Python
+# server wrote; nothing was moved or deleted when it went.
 #
-# The Roles reach each other through their own Services (roles.md Q4):
-# every base URL that points at the `tv` Service on the Python side points
-# at tv-relay here, and the Relays find each other through tv-relay-peers
-# (roles.md Q8), apart from the Python Edges' ring.
+# The Roles reach each other through their own Services (roles.md Q4), and
+# the Relays find each other through tv-relay-peers (roles.md Q8).
 #
-# Terraform owns the image tag (ts_image_tag), unlike the Python
-# Deployments, whose tag the tv deploy pipeline sets.
+# Terraform owns the image tag (ts_image_tag). Release a TypeScript change
+# by setting it to the commit, landing, and `homelab tf apply tv`.
 
 variable "ts_image_tag" {
   type    = string
-  default = "c5674be2"
+  default = "30bdc65c"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -125,7 +112,7 @@ locals {
     ], local.ts_app_env),
     relay = concat(local.ts_pod_env, [
       { name = "ROLE", value = "relay", secret = null, key = null, optional = null, field = null },
-      # Its own ring, apart from the Python Edges' (roles.md Q8).
+      # The Relays' ring (roles.md Q8).
       { name = "EDGE_PEERS_DNS", value = "tv-relay-peers.${local.tv_namespace}.svc.cluster.local", secret = null, key = null, optional = null, field = null },
       # The Edges' 768, not the code default (384): since the cut-over every
       # viewer's video goes through the Relays, Server preloads included.
@@ -270,8 +257,7 @@ resource "kubernetes_deployment_v1" "tv_ts" {
         automount_service_account_token  = each.value.account != null
         # k8s-node1 carries nvidia.com/gpu=true:NoSchedule. No
         # android-emulator-yields-to label and no gpu-workload-first class:
-        # this pod never sleeps the emulator, and a Python Transcoder surge
-        # pod outranks it.
+        # this pod never sleeps the emulator.
         dynamic "toleration" {
           for_each = each.value.gpu ? [1] : []
           content {
@@ -294,10 +280,9 @@ resource "kubernetes_deployment_v1" "tv_ts" {
               memory = local.ts_resources[each.key].memory
             }
             # One GPU slice and a 1000 gpumem seat, not the Python
-            # Transcoder's 2400: node1 had 2,700 free on 2026-12-07, and
-            # 1000 leaves room for a Python Transcoder surge pod (2400) once
-            # the emulator (800) sleeps. Enough for the sessions a dark pod
-            # gets; the seat only reserves (see main.tf).
+            # Transcoder's 2400: node1 had 2,700 free on 2026-12-07. The
+            # seat only reserves; the Transcoder is Recreate, so it never
+            # needs two.
             limits = merge(
               { memory = local.ts_resources[each.key].limit },
               each.value.gpu ? { "nvidia.com/gpu" = "1", "viktorbarzin.me/gpumem" = "1000" } : {},
@@ -424,8 +409,8 @@ resource "kubernetes_deployment_v1" "tv_ts" {
 
 # The in-cluster addresses the Roles call each other on. ClusterIP. The
 # public routes name tv-gateway (ingress_tv_contract) and tv-relay
-# (tv_video_routes); the Relay and Gateway carry the Python Service's 60 s
-# header timeout (main.tf, tv-press), since an Early copy's first playlist
+# (tv_video_routes); the Relay and Gateway carry the 60 s header timeout
+# (main.tf, tv-press), since an Early copy's first playlist
 # waits up to 20 s and a ladder start up to the Transcoder's startup timeout.
 resource "kubernetes_service_v1" "tv_ts" {
   for_each = { for role, r in local.ts_roles : role => r if role != "recorder" }
@@ -435,7 +420,7 @@ resource "kubernetes_service_v1" "tv_ts" {
     labels    = local.ts_labels[each.key]
     # Uptime Kuma checks /health on the two public Roles through this
     # Service (stacks/uptime-kuma internal-monitor-sync); the [External] tv
-    # monitor checks the site, which the Python Edges still serve.
+    # monitor checks the site, which the Gateway serves.
     annotations = contains(["gateway", "relay"], each.key) ? {
       "traefik.ingress.kubernetes.io/service.serverstransport" = "tv-tv-press@kubernetescrd"
       "uptime.viktorbarzin.me/internal-monitor"                = "true"
@@ -468,9 +453,9 @@ resource "kubernetes_pod_disruption_budget_v1" "tv_relay" {
   }
 }
 
-# The Ready Relays, for the Relays themselves (roles.md Q8): a ring of their
-# own, because the Python Edges' rendezvous hash and peer proofs are not
-# shared with the TypeScript ones. Same shape as tv-edge-peers in main.tf.
+# The Ready Relays, for the Relays themselves (roles.md Q8): each Relay
+# hashes an upstream URL over this ring to find the one Relay that fetches
+# it.
 resource "kubernetes_service_v1" "tv_relay_peers" {
   metadata {
     name      = "tv-relay-peers"
@@ -545,8 +530,8 @@ resource "kubernetes_role_binding_v1" "tv_control_media_jobs" {
 # THE API CONTRACT'S FRONT DOOR (tv plan step 6, stage A, 2026-12-07).
 #
 # Connect calls are POSTs (and, for NO_SIDE_EFFECTS calls, optional GETs) to
-# /tv.v1.<Service>/<Method>. This carve-out sends that prefix to the Gateway;
-# every other path on the host still reaches the Python Edges. Traefik turns
+# /tv.v1.<Service>/<Method>. This carve-out sends that prefix to the Gateway
+# with the middlewares below. Traefik turns
 # an ImplementationSpecific path into PathPrefix, so "/tv.v1." matches every
 # service, and the longer prefix wins over the main ingress's "/".
 #
@@ -566,8 +551,7 @@ module "ingress_tv_contract" {
   name     = "${each.key}-contract"
   # ViewingService and ReportService sit under /api/viewers and /api/reports
   # on the Gateway (tv contract.md choice 4), so their cookies arrive. The
-  # longer prefix wins over the main ingress's "/", and the Legacy beats
-  # and reports under those paths stay on Python.
+  # longer prefix wins over the main ingress's "/".
   ingress_path = ["/tv.v1.", "/api/viewers/tv.v1.", "/api/reports/tv.v1."]
   namespace    = kubernetes_namespace.tv.metadata[0].name
   service_name = kubernetes_service_v1.tv_ts["gateway"].metadata[0].name
@@ -592,10 +576,8 @@ module "ingress_tv_contract" {
 # THE VIDEO PATH (tv plan step 6, stage B, 2026-12-07).
 #
 # Every frozen video URL the TypeScript Relay serves (port map roles.md 2.2)
-# goes to tv-relay; the site, the Legacy JSON API and everything else stays on
-# the Python Edges through the main ingress (main.tf). One IngressRoute,
-# because two of the carve-backs below need a regular expression, which an
-# Ingress path cannot hold. Its priorities sit above every Ingress on the
+# goes to tv-relay; everything else goes to the Gateway. An IngressRoute,
+# because a priority above the Ingresses is needed. Its priorities sit above every Ingress on the
 # host (an Ingress router's priority is its rule's length, well under 1000).
 #
 # Middlewares as on the main ingress, minus the Turnstile gate and Anubis,
@@ -605,15 +587,11 @@ module "ingress_tv_contract" {
 # crowdsec, strip-client-identity and compress are entrypoint middlewares.
 # Cloudflare's cache rules (cloudflare-cache.tf) match the same paths as before.
 #
-# STILL ON PYTHON, at a higher priority (python_routes below):
-#   - /replays/early/<race>/status, a Legacy JSON read the Relay does not
-#     serve (it is GetEarlyCopy on the Gateway);
-#   - /watch/f1/... and any other /watch/ link that is not a Channel's, by
-#     not being listed here: an F1 stream is a Channel now, so the Relay
-#     serves only /watch/channel/.
 # The extracted sites' Feed paths (aceztrims, ppv, /feed/<sig>/f1/...) moved
 # to the Relay with its F1Feeds renewal, and /watch/channel/ with its Watch
-# links, both on image 0c8382ed (2026-12-07).
+# links, both on image 0c8382ed (2026-12-07). /replays/early/<race>/status,
+# a Legacy JSON read, stayed on Python until 2026-12-08; the Relay answers
+# it now (GetEarlyCopy on the Gateway replaces it).
 locals {
   tv_host = "tv.viktorbarzin.me"
   tv_video_middlewares = [
@@ -637,9 +615,6 @@ locals {
     "PathPrefix(`/recordings/`)",
     "PathPrefix(`/watch/channel/`)",
   ])
-  python_routes = join(" || ", [
-    "PathRegexp(`^/replays/early/[^/]+/status$`)",
-  ])
 }
 
 resource "kubernetes_manifest" "tv_video_routes" {
@@ -652,19 +627,7 @@ resource "kubernetes_manifest" "tv_video_routes" {
     }
     spec = {
       entryPoints = ["websecure"]
-      routes = concat(local.python_edge ? [
-        {
-          match       = "Host(`${local.tv_host}`) && (${local.python_routes})"
-          kind        = "Rule"
-          priority    = 10100
-          middlewares = local.tv_video_middlewares
-          services = [{
-            name             = kubernetes_service.tv.metadata[0].name
-            port             = 80
-            serversTransport = "tv-press"
-          }]
-        },
-        ] : [], [
+      routes = [
         {
           match       = "Host(`${local.tv_host}`) && (${local.relay_routes})"
           kind        = "Rule"
@@ -676,7 +639,7 @@ resource "kubernetes_manifest" "tv_video_routes" {
             serversTransport = "tv-press"
           }]
         },
-      ])
+      ]
       tls = {
         secretName = var.tls_secret_name
       }
@@ -688,32 +651,18 @@ resource "kubernetes_manifest" "tv_video_routes" {
 # SvelteKit site (tv frontend/, on the Python Edges) to the React site (tv
 # web/, on the Gateway), fixing forward after the switch.
 #
-# ROLLBACK: set site_on_gateway = false and apply. The IngressRoute goes, and
-# every path below falls back to the main ingress (main.tf), so the Python
-# Edges serve the SvelteKit site again. Nothing else changes.
+# Only the site's own paths are listed; any other path reaches the Gateway
+# through the main ingress (main.tf) with the same middlewares. This route
+# exists for its priority: 10200 sits above tv_video_routes (10000), because
+# a page load of /recordings/ must reach the Gateway while
+# /recordings/<signed path> stays on the Relay. web/'s Vite build puts its
+# hashed files straight in /_app/immutable/, so a file with no folder is
+# listed here.
 #
-# Only the site's own paths are listed: a path left off falls through to
-# Python, so a page missed here shows the old site, and no Legacy route an
-# old TV build or an old tab calls can move by mistake. ON PYTHON, by not
-# being listed: /api/... (the Legacy API), /watch/f1/..., /replays/<JSON
-# routes> and /handoff/. Sign-in, /pair, /app and the update check moved to
-# the Gateway on 2026-12-08 (tv_gateway_plain_routes, below).
-#
-# OPEN SVELTEKIT TABS. SvelteKit's files are under /_app/immutable/<dir>/
-# (assets, chunks, entry, nodes, workers) and /_app/env.js; web/'s Vite build
-# puts its hashed files straight in /_app/immutable/. So only a file with no
-# folder goes to the Gateway, and an old tab's chunk still reaches the Python
-# image, which carries the last five SvelteKit builds. /_app/version.json is
-# the Gateway's. That ends with the Python Edges.
-#
-# Priority 10200 sits above tv_video_routes (10000), because a page load of
-# /recordings/ must reach the Gateway while /recordings/<signed path> stays
-# on the Relay. The middlewares are the main ingress's, in its order,
+# The middlewares are the main ingress's, in its order,
 # Turnstile gate and Anubis included (the gate's tv-app-paths rule passes
 # the same assets as before).
 locals {
-  site_on_gateway = true
-
   tv_site_middlewares = [
     { name = "real-ip", namespace = "traefik" },
     { name = "strip", namespace = "turnstile-gate" },
@@ -751,8 +700,7 @@ locals {
     "PathPrefix(`/s/`)",
     "PathPrefix(`/p/`)",
     # The watch party's socket: web/ sends binary protobuf frames, which only
-    # the Gateway reads (Python reads JSON text frames). A SvelteKit tab still
-    # open from before the switch loses its party here until it reloads.
+    # the Gateway reads.
     "Path(`/api/party/ws`)",
   ])
   # The web build's own files (web/vite.config.ts; publicDir is tv
@@ -770,8 +718,12 @@ locals {
   ])
 }
 
+moved {
+  from = kubernetes_manifest.tv_site_routes[0]
+  to   = kubernetes_manifest.tv_site_routes
+}
+
 resource "kubernetes_manifest" "tv_site_routes" {
-  count = local.site_on_gateway ? 1 : 0
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
     kind       = "IngressRoute"
@@ -799,82 +751,36 @@ resource "kubernetes_manifest" "tv_site_routes" {
   }
 }
 
-# PYTHON OFF (2026-12-08). Viktor retired the Python server once the
-# household televisions could update through the Gateway. With python_edge
-# false, tv-edge runs no pod, the main ingress (main.tf) sends every path no
-# other route names to tv-gateway instead of the `tv` Service, and the
-# /replays/early/<race>/status carve-back above goes, so the Relay answers it.
-# A Legacy API call then gets the Gateway's answer (its web shell or a 404).
-#
-# ROLLBACK: set python_edge = true and apply. tv-edge starts two pods of the
-# last Python image the deploy pipeline set, and the fall-through returns to
-# them.
+# THE PLAIN ROUTES THE GATEWAY TOOK OVER FROM PYTHON (2026-12-08): the TV
+# app's update check and download, the short Install address, the F1
+# calendar route outside players read, sign-in, sign-up, the OIDC callback,
+# sign-out, the /join/ access-request pages, and the tv repo's Forgejo
+# webhook for user reports. /admin/login and /pair have carve-outs of their
+# own (main.tf, tv-pairing.tf). The main ingress sends these paths to the
+# Gateway too, with the same middlewares, so this route only pins them
+# there at a known priority.
 locals {
-  python_edge = false
+  gateway_plain_paths = [
+    "Path(`/api/app/latest`)",
+    "Path(`/api/app/tv.apk`)",
+    "Path(`/app`)",
+    "Path(`/api/schedule`)",
+    "Path(`/login`)",
+    "Path(`/signup`)",
+    "Path(`/signup/go`)",
+    "Path(`/auth/callback`)",
+    "Path(`/logout`)",
+    "PathPrefix(`/join/`)",
+    "Path(`/api/reports/hooks/forgejo`)",
+  ]
 }
 
-# THE PLAIN ROUTES THE GATEWAY TOOK OVER FROM PYTHON (2026-12-08). Viktor
-# asked to move every path still on the Python Edges to the TypeScript
-# server, in stages, fixing forward. Each stage has a flag here; set it to
-# false and apply to send its paths back to the main ingress (main.tf) and
-# so to the Python Edges.
-#
-# Stage 1, gateway_app_release: the TV app's update check and download, the
-# short Install address and the F1 calendar route outside players read
-# (tv server/roles/gateway/src/app-release/service.ts, f1/calendar.ts). The
-# household televisions on builds before 32863 check /api/app/latest at
-# every launch, so this answer has to keep working until each has updated.
-#
-# Stage 2, gateway_sign_in: sign-in, sign-up, the OIDC callback, sign-out
-# and the /join/ access-request pages (server/roles/gateway/src/accounts/),
-# all together, since a start on one side and a callback on the other could
-# lose the state cookie. /admin/login moves with them through its own
-# carve-out in main.tf, which keeps forward-auth and the ingress proof. The
-# Gateway sets the same tv_* cookies under the same ADMIN_SESSION_KEY as
-# Python, and keeps reading the pre-rebrand f1_* names (cookie-rename.ts),
-# so a session made on either side works on both.
-#
-# Stage 3, gateway_pair: /pair, the phone page that approves a television's
-# code, through its own carve-out in tv-pairing.tf (no Turnstile or Anubis).
-# The Gateway's PairingService serves the TV app's side of pairing since
-# the cut-over.
-#
-# Stage 4, gateway_webhook: the tv repo's Forgejo webhook for user reports
-# (server/roles/gateway/src/reports/webhook.ts), signed over its raw body.
-# No call reached it through Traefik in the 7 days to 2026-12-08.
-#
-# The middlewares are the main ingress's, as on tv-site, so a request meets
-# the same Turnstile gate and Anubis rules as before (the gate's
-# tv-app-paths rule passes these paths).
-locals {
-  gateway_app_release = true
-  gateway_sign_in     = true
-  gateway_pair        = true
-  gateway_webhook     = true
-
-  gateway_plain_paths = concat(
-    local.gateway_app_release ? [
-      "Path(`/api/app/latest`)",
-      "Path(`/api/app/tv.apk`)",
-      "Path(`/app`)",
-      "Path(`/api/schedule`)",
-    ] : [],
-    local.gateway_sign_in ? [
-      "Path(`/login`)",
-      "Path(`/signup`)",
-      "Path(`/signup/go`)",
-      "Path(`/auth/callback`)",
-      "Path(`/logout`)",
-      "PathPrefix(`/join/`)",
-    ] : [],
-    local.gateway_webhook ? [
-      "Path(`/api/reports/hooks/forgejo`)",
-    ] : [],
-  )
+moved {
+  from = kubernetes_manifest.tv_gateway_plain_routes[0]
+  to   = kubernetes_manifest.tv_gateway_plain_routes
 }
 
 resource "kubernetes_manifest" "tv_gateway_plain_routes" {
-  count = length(local.gateway_plain_paths) > 0 ? 1 : 0
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
     kind       = "IngressRoute"

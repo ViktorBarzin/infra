@@ -1831,21 +1831,22 @@ serverFiles:
               severity: info
             annotations:
               summary: "sdc read {{ $value | printf \"%.0f\" }} GB in 24h (threshold 700 GB; 30d baseline was 606, expected lower now the nightly full image is weekly)"
-          # 15-minute load above 60% of the host's CPU threads (Viktor,
-          # 2026-10-19). Until then this read the 1-minute load against 50%,
+          # 15-minute load above 80% of the host's CPU threads (Viktor,
+          # 2026-12-08; 60% from 2026-10-19, which normal agent work crossed
+          # daily). Until 2026-10-19 this read the 1-minute load against 50%,
           # which oscillated across the line (10 fire/clear cycles in 7 days,
           # 2026-08-10). load15 is
           # already smoothed, so a shorter keep_firing_for is enough to keep
           # one busy stretch as one episode. The inner count by (node, cpu)
           # collapses duplicate series left by a node-exporter relabel.
           - alert: HighSystemLoad
-            expr: max by (node) (node_load15{instance="pve-node-r730"}) / count by (node) (count by (node, cpu) (node_cpu_seconds_total{instance="pve-node-r730", mode="idle"})) > 0.6
+            expr: max by (node) (node_load15{instance="pve-node-r730"}) / count by (node) (count by (node, cpu) (node_cpu_seconds_total{instance="pve-node-r730", mode="idle"})) > 0.8
             for: 30m
             keep_firing_for: 1h
             labels:
               severity: info
             annotations:
-              summary: "{{ $labels.node }} 15-minute load is {{ $value | humanizePercentage }} of its CPU threads (threshold: 60%)"
+              summary: "{{ $labels.node }} 15-minute load is {{ $value | humanizePercentage }} of its CPU threads (threshold: 80%)"
           # Host swap-out. Until 2026-12-06 THP defrag=defer+madvise let huge-page
           # faults on QEMU's madvised guest RAM run direct reclaim, which swapped
           # guest pages to zram and then the sdc spindle: about 10.6 GiB a day,
@@ -3142,22 +3143,20 @@ serverFiles:
           # ("Server power: 322W"). Not in kured's alertFilterRegexp, so the
           # rename does not change reboot gating.
           #
-          # keep_firing_for: the R730's "System Board Pwr Consumption" sits right
-          # on this threshold -- it reported 308-322W against a 300W line, and
-          # memory records the server's steady draw as ~294W -- so it crossed and
-          # cleared repeatedly. THRESHOLD LEFT ALONE deliberately: at 300W this
-          # fires on the server simply being powered on, so the number wants
-          # revisiting against what "high" should mean for this machine, which is
-          # a judgement call rather than something to guess here.
+          # Threshold (Viktor, 2026-12-08): the hourly average above 320W. The
+          # R730's "System Board Pwr Consumption" reads about 294W in normal use,
+          # agent work included, so the old instant reading above 300W fired on
+          # an ordinary day. The 1h average smooths the 308-322W spikes that
+          # made it cross and clear; keep_firing_for holds one episode together.
           - alert: ServerHighPowerUsage
-            expr: r730_idrac_amperageProbeReading{amperageProbeLocationName="System Board Pwr Consumption"} > 300
-            for: 60m
+            expr: avg_over_time(r730_idrac_amperageProbeReading{amperageProbeLocationName="System Board Pwr Consumption"}[1h]) > 320
+            for: 15m
             keep_firing_for: 2h
             labels:
               severity: info
               subsystem: r730
             annotations:
-              summary: "Server power: {{ $value | printf \"%.0f\" }}W (threshold: 300W)"
+              summary: "Server power: {{ $value | printf \"%.0f\" }}W averaged over 1h (threshold: 320W)"
           - alert: UsingInverterEnergyForTooLong
             expr: automatic_transfer_switch_power_mode > 0 and on() ups_upsEstimatedChargeRemaining < 80
             for: 1h
@@ -3830,23 +3829,60 @@ serverFiles:
           # in waves, that phantom total oscillated and the alert flapped every ~15-30min
           # for days. It also drove real remediation of an unreal problem — prometheus's
           # request was shaved 4Gi->3Gi on 2026-07-26 chasing this same false signal.
+          #
+          # WHAT MUST MOVE, AND WHERE IT CAN GO (fixed 2026-12-08). The numerator
+          # leaves out DaemonSet pods: a DaemonSet pod stops with its node and is
+          # not rescheduled, so it needs no room elsewhere (2,814 MiB per worker
+          # on 2026-12-08). The free space leaves out the lost node's own free
+          # memory, which goes down with it. Until then the rule compared the
+          # busiest worker's full requests with the free memory of every pool
+          # node, the lost one included. The two errors pull in opposite
+          # directions, so the old rule was wrong by free(N) - DaemonSets(N),
+          # either way. On 2026-12-08 k8s-node3 had 24,150 MiB of movable
+          # requests against 24.8 GiB free on the other nodes, and the old rule
+          # fired on it.
+          # Per node N the rule asks movable(N) > free(pool) - free(N), written as
+          # movable(N) + free(N) - free(pool) > 0. The value is the shortfall in
+          # bytes. Cordoned, NotReady and opportunistic nodes drop out of the
+          # numerator through the `+ on(node)` join with the pool's free memory.
+          # kube_pod_info{created_by_kind} marks DaemonSet pods; kube_pod_owner
+          # has no series on this Prometheus.
           - alert: ClusterCannotTolerateNonGpuNodeLoss
             expr: |
               max(
                 (
-                  sum by (node) (
-                    kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
-                    * on(namespace,pod) group_left() max by (namespace,pod) (
-                        kube_pod_status_phase{phase=~"Running|Pending"} == 1
-                      )
+                  (
+                    sum by (node) (
+                      kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+                      * on(namespace,pod) group_left() max by (namespace,pod) (
+                          kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                        )
+                      unless on(namespace,pod) kube_pod_info{created_by_kind="DaemonSet"}
+                    )
+                    * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
                   )
-                  * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
+                  unless on(node) (kube_node_status_capacity{resource="nvidia_com_gpu"} > 0)
                 )
-                unless on(node) (kube_node_spec_unschedulable == 1)
-                unless on(node) (kube_node_status_capacity{resource="nvidia_com_gpu"} > 0)
-                unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+                + on(node)
+                (
+                  (
+                    clamp_min(
+                      kube_node_status_allocatable{resource="memory",unit="byte",node!~"k8s-master.*"}
+                      - on(node) group_left() sum by (node) (
+                          kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
+                          * on(namespace,pod) group_left() max by (namespace,pod) (
+                              kube_pod_status_phase{phase=~"Running|Pending"} == 1
+                            )
+                        ),
+                      0
+                    )
+                    * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
+                  )
+                  unless on(node) (kube_node_spec_unschedulable == 1)
+                  unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+                )
               )
-              >
+              -
               sum(
                 (
                   clamp_min(
@@ -3864,6 +3900,7 @@ serverFiles:
                 unless on(node) (kube_node_spec_unschedulable == 1)
                 unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
               )
+              > 0
             for: 15m
             # keep_firing_for: headroom sits close to the line, so ordinary pod
             # churn (a CronJob pod arriving or finishing) tips the comparison back
@@ -3876,11 +3913,11 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "Cluster cannot tolerate losing any non-GPU worker — memory requests won't fit on the rest"
+              summary: "Cluster cannot tolerate losing any non-GPU worker — memory requests won't fit on the rest (short by {{ $value | humanize1024 }}B)"
               description: |
-                The most-loaded non-GPU worker has more memory requests pinned to it
-                than the rest of the eligible worker pool (incl. the GPU node, whose taint is soft)
-                currently has free. If that node went down, some of its pods would
+                One non-GPU worker holds more non-DaemonSet memory requests than
+                the other eligible nodes (incl. the GPU node, whose taint is soft)
+                currently have free. If that node went down, some of its pods would
                 not reschedule and would stay Pending.
                 Remediation: right-size the top memory reservers with `krr` (trim
                 over-provisioned requests — e.g. claude-agent, stirling-pdf, traefik,
@@ -6579,7 +6616,7 @@ serverFiles:
               severity: critical
             annotations:
               summary: "tv is stalled: MEDIAN request {{ $value | printf \"%.2f\" }}s for 30m (threshold: 2s)"
-              description: "Half of all requests to tv are taking over two seconds, sustained for half an hour. This is deliberately the median and not the p95: p95 for this service is dominated by 6 MB replay chunks and crosses 3s during any healthy race, which is why tv is excluded from IngressTTFBCritical. A slow median means the app itself is not answering. The known cause of this shape is a blocking call on the asyncio event loop — an NFS tree walk over /data/replays-mp4 has done it before — so check whether a conversion or ladder build is running and whether /replays/events is slow in isolation: `kubectl -n tv exec deploy/tv-edge -- python -c \"import time,urllib.request; t=time.time(); urllib.request.urlopen('http://localhost:8000/replays/events').read(); print(time.time()-t)\"` (conversions and ladder builds run on `deploy/tv-worker` after it). Compare tv's byte rate against the 32 Mbit/s uplink before assuming congestion; during the 2026-08-27 instance tv was serving 0.081 Mbit/s."
+              description: "Half of all requests to tv are taking over two seconds, sustained for half an hour. This is deliberately the median and not the p95: p95 for this service is dominated by 6 MB replay chunks and crosses 3s during any healthy race, which is why tv is excluded from IngressTTFBCritical. A slow median means the app itself is not answering. The known cause of this shape is a blocking call on the asyncio event loop — an NFS tree walk over /data/replays-mp4 has done it before — so check whether a conversion or ladder build is running and whether /replays/events is slow in isolation: `homelab logs query '{namespace=\"tv\"}' --since 30m` and the Gateway and Relay pods' CPU (conversions and ladder builds run as Media Jobs from `deploy/tv-control`). Compare tv's byte rate against the 32 Mbit/s uplink before assuming congestion; during the 2026-08-27 instance tv was serving 0.081 Mbit/s."
           - alert: IngressErrorRate5xxHigh
             # Rolling upgrades / pod migrations cause brief 5xx spikes that
             # clear within 1-2 min. Only persistent 5xx indicates a real
@@ -9488,15 +9525,11 @@ serverFiles:
       # `up{job="tv"} == 0` is already covered by ScrapeTargetDown (30m,
       # warning) — no rule here duplicates it.
       #
-      # WHY role=~"worker|control|" ON THE EXTRACTION GAUGES. Since ADR-0029 (tv
-      # repo) the app runs as Edges, a Transcoder and a Worker, and only the
-      # Worker extracts. A gauge registered in a process that never sets it
-      # exports 0, so an Edge could report tv_f1_streams_served 0 beside the
-      # Worker's real value, which would hide absent() and skew sum(). The
-      # empty alternative matches the single pre-ADR-0029 pod, which carries no
-      # `role` label, so the rules read the same before and after the cutover.
-      # The app also registers these families only on the Worker; the filter
-      # covers the case where that is missed. The playback counters
+      # WHY role="control" ON THE EXTRACTION GAUGES. Only tv-control (the
+      # TypeScript Role that took the Python Worker's and Watcher's jobs)
+      # extracts. Until 2026-12-08 these read role=~"worker|control|" to
+      # cover the Python Worker and the pre-ADR-0029 monolith; the Python
+      # server was deleted that day. The playback counters
       # (TvPlaybackFailing and below) are summed across every pod on purpose.
       - name: F1 Stream Sources
         rules:
@@ -9549,8 +9582,8 @@ serverFiles:
               description: "Every dlhd Ticket redeem in the last 6 hours failed (tv_dlhd_tickets_total{result=\"failed\"} rose, {result=\"redeemed\"} did not). The redeem loads thedaddy.li/watch.php?id=<n> on a chrome-fleet pool worker, passes Turnstile and reads the ticket off the player's playlist-token request. Check `homelab logs query '{namespace=\"tv\"} |= \"dlhd\"' --since 6h`, then re-learn the site with the tv repo's docs/architecture/relearning-a-site.md (worked example: docs/investigation-2026-11-30-dlhd-tickets.md)."
           - alert: F1AllSourcesDry
             expr: |
-              (sum(tv_f1_streams_served{role=~"worker|control|"}) or on() vector(0)) == 0
-              and on() tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"} > 0
+              (sum(tv_f1_streams_served{role="control"}) or on() vector(0)) == 0
+              and on() tv_f1_extraction_last_run_timestamp_seconds{role="control"} > 0
             # 12h is Viktor's choice, asked directly on 2026-09-06 when offered
             # 20m / 2h / 12h. It still catches the failure that prompted all of
             # this: during the 2026-08-26..09-05 outage 156 consecutive runs
@@ -9587,13 +9620,13 @@ serverFiles:
           # extraction timestamp is a single unlabelled gauge that is always
           # exposed, so its absence means the exposition itself is gone.
           - alert: F1MetricsMissing
-            expr: absent(tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"})
+            expr: absent(tv_f1_extraction_last_run_timestamp_seconds{role="control"})
             for: 30m
             labels:
               severity: warning
             annotations:
               summary: "tv /metrics has returned nothing for 30m — every F1 stream alert is now blind"
-              description: "Prometheus has no tv_f1_extraction_last_run_timestamp_seconds series at all, so F1AllSourcesDry, F1ExtractionStalled, F1SourceStale, F1SourceExtractionErroring and F1ExtractionNotResolving are all evaluating nothing. The series is read from the Worker only (role=~\"worker|\"), so either the tv Worker pod is down (ScrapeTargetDown says so too) or /metrics moved. Confirm with `homelab k8s status tv` and a direct `curl tv-worker.tv.svc.cluster.local/metrics` from in-cluster."
+              description: "Prometheus has no tv_f1_extraction_last_run_timestamp_seconds series at all, so F1AllSourcesDry, F1ExtractionStalled, F1SourceStale, F1SourceExtractionErroring and F1ExtractionNotResolving are all evaluating nothing. The series is read from tv-control only (role=\"control\"), so either the tv-control pod is down (ScrapeTargetDown says so too) or /metrics moved. Confirm with `homelab k8s status tv` and a direct read of http://tv-control.tv.svc.cluster.local/metrics from in-cluster."
           # The extraction loop itself stopping. Distinct from every source
           # failing: the sources look frozen at their last values rather than
           # empty, so nothing above notices while the site quietly serves
@@ -9619,14 +9652,14 @@ serverFiles:
             # gauge reads 0 until the first extraction completes after a pod
             # restart, so without it every deploy fires this instantly.
             expr: |
-              (time() - tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"}) > 25200
-              and tv_f1_extraction_last_run_timestamp_seconds{role=~"worker|control|"} > 0
+              (time() - tv_f1_extraction_last_run_timestamp_seconds{role="control"}) > 25200
+              and tv_f1_extraction_last_run_timestamp_seconds{role="control"} > 0
             for: 15m
             labels:
               severity: warning
             annotations:
               summary: "tv has not run an extraction in {{ $value | humanizeDuration }} (>2 missed idle cycles)"
-              description: "The APScheduler stream_extraction job (3h idle, 15 min pre-session and live, per CHECK_INTERVALS in tv/f1/session_clock.py) has not completed a run in over seven hours, so every stream the site is serving is stale and no new ones are being found. This is the scheduler, not the upstreams — check the tv Worker's logs (`kubectl -n tv logs deploy/tv-worker`) for an exception that killed the job, and whether the pod restarted into a bad state."
+              description: "The stream_extraction job on tv-control (3h idle, 15 min pre-session and live, server/roles/control/src/extraction/runner.ts in the tv repo) has not completed a run in over seven hours, so every stream the site is serving is stale and no new ones are being found. This is the scheduler, not the upstreams — check tv-control's logs (`kubectl -n tv logs deploy/tv-control`) for an exception that killed the job, and whether the pod restarted into a bad state."
           # Per-source staleness, scoped to aceztrims ON PURPOSE.
           #
           # 6h, kept, with its arithmetic corrected on 2026-09-18.
@@ -9678,8 +9711,8 @@ serverFiles:
             # of A, so with the operands the other way round $value renders the
             # raw unix timestamp and the Slack line reads "dry for 56.7 years".
             expr: |
-              (time() - tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|control|"}) > 21600
-              and tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role=~"worker|control|"} > 0
+              (time() - tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role="control"}) > 21600
+              and tv_f1_source_last_success_timestamp_seconds{source=~"aceztrims",role="control"} > 0
             for: 30m
             labels:
               severity: info
@@ -9708,13 +9741,13 @@ serverFiles:
           # dead, so without this a source dying on a Tuesday is seen by
           # nobody.
           - alert: F1SourceExtractionErroring
-            expr: tv_f1_source_last_extraction_ok{role=~"worker|control|"} == 0
+            expr: tv_f1_source_last_extraction_ok{role="control"} == 0
             for: 2h
             labels:
               severity: info
             annotations:
               summary: "tv extractor for {{ $labels.source }} has been raising for 2h"
-              description: "This source's last four extraction attempts ended in an exception rather than returning a (possibly empty) list, so the site has lost it entirely. Unlike an empty result, this is wrong in any season — pitsport returning nothing between race weekends is normal, pitsport throwing is not. That is the exact 2026-09-05 failure: pitsport moved to /v1/live-now and 404'd the paths the extractor still asked for. Read the traceback in the tv Worker's logs (`kubectl -n tv logs deploy/tv-worker`) before assuming the upstream is down."
+              description: "This source's last four extraction attempts ended in an exception rather than returning a (possibly empty) list, so the site has lost it entirely. Unlike an empty result, this is wrong in any season — pitsport returning nothing between race weekends is normal, pitsport throwing is not. That is the exact 2026-09-05 failure: pitsport moved to /v1/live-now and 404'd the paths the extractor still asked for. Read the error in tv-control's logs (`kubectl -n tv logs deploy/tv-control`) before assuming the upstream is down."
           # The gap the three rules above leave: a source that finds F1,
           # recognises it, and still ends the run with nothing. Every rule so
           # far reads the END of the funnel — served, cached, or an exception —
@@ -9754,8 +9787,8 @@ serverFiles:
           # so single-cycle failures are expected and must not page.
           - alert: F1ExtractionNotResolving
             expr: |
-              tv_f1_extraction_matched{role=~"worker|control|"} > 0
-              and on(source) tv_f1_streams_cached{role=~"worker|control|"} == 0
+              tv_f1_extraction_matched{role="control"} > 0
+              and on(source) tv_f1_streams_cached{role="control"} == 0
             for: 2h
             labels:
               severity: warning
@@ -9791,8 +9824,8 @@ serverFiles:
           # no series rather than 0.
           - alert: F1ZeroSupply
             expr: |
-              sum(tv_f1_streams_cached{role=~"worker|control|"}) > 0
-              and on() (sum(tv_f1_streams_served{role=~"worker|control|"}) or on() vector(0)) == 0
+              sum(tv_f1_streams_cached{role="control"}) > 0
+              and on() (sum(tv_f1_streams_served{role="control"}) or on() vector(0)) == 0
             for: 30m
             labels:
               severity: warning
@@ -9820,14 +9853,14 @@ serverFiles:
           # close that window.
           - alert: TvSourceProbeStale
             expr: |
-              (time() - tv_source_probe_last_run_timestamp_seconds{role=~"worker|control|"}) > 129600
-              and tv_source_probe_last_run_timestamp_seconds{role=~"worker|control|"} > 0
+              (time() - tv_source_probe_last_run_timestamp_seconds{role="control"}) > 129600
+              and tv_source_probe_last_run_timestamp_seconds{role="control"} > 0
             for: 1h
             labels:
               severity: warning
             annotations:
               summary: "tv daily source probe has not run for {{ $value | humanizeDuration }}"
-              description: "The Worker's source_probe job (daily at 06:00 UTC, tv/source_probe.py) has not completed a run in over 36 hours, so a dormant F1 site that starts answering again would not be noticed and nothing dispatches source-fixer for it. Check the Worker's log for the job with `homelab logs query '{namespace=\"tv\"} |= \"source_probe\"' --since 48h`, and the last run the admin route recorded: GET https://tv.viktorbarzin.me/api/admin/sources/probe as an admin. POST /api/admin/sources/probe?dry=1 runs it now without filing."
+              description: "tv-control's source_probe job (daily at 06:00 UTC, server/roles/control/src/sources/probe.ts in the tv repo) has not completed a run in over 36 hours, so a dormant F1 site that starts answering again would not be noticed and nothing dispatches source-fixer for it. Check tv-control's log for the job with `homelab logs query '{namespace=\"tv\"} |= \"source_probe\"' --since 48h`, and the last run it recorded: the contract call SourceService.GetSourceProbe as an admin. SourceService.RunSourceProbe with dry set runs it now without filing."
           # F1 Live on air with no Feed at all. Added 2026-11 with F1 Live
           # (tv plan 2026-11-01-f1-channels-build). F1 Live is the Channel
           # whose Feeds are the per-session streams (streamed, ppv); it is
@@ -9991,14 +10024,14 @@ serverFiles:
           # max so the 30m rate of a window that just ended does not fire.
           - alert: TvWatcherDownloadOverBudget
             expr: |
-              sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-watcher-.*|tv-control-.*"}[30m])) * 8 / 1e6
+              sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-control-.*"}[30m])) * 8 / 1e6
               > on() 1.2 * (max(max_over_time(tv_watcher_download_budget_mbps[30m])) or on() vector(45))
             for: 30m
             labels:
               severity: warning
             annotations:
               summary: "tv Watcher is downloading {{ $value | printf \"%.0f\" }} Mbit/s, over its budget"
-              description: "The Watcher's received traffic has stayed above 1.2 times its download budget (tv_watcher_download_budget_mbps, WATCHER_DOWNLOAD_BUDGET_MBPS in stacks/tv/watcher.tf) for 30 minutes. Compare with its own estimate, tv_watcher_download_mbps, and the watch counts, tv_watcher_watches by mode. An estimate well under the measured rate means the per-watch costing in tv/watcher/plan.py misses some traffic; an estimate near the budget with the measured rate far above means a watch is reading more than one Feed's worth. The budget is in tv ADR-0044, Build decisions, Download budget."
+              description: "The Watcher's received traffic has stayed above 1.2 times its download budget (tv_watcher_download_budget_mbps, WATCHER_DOWNLOAD_BUDGET_MBPS in stacks/tv/typescript.tf) for 30 minutes. Compare with its own estimate, tv_watcher_download_mbps, and the watch counts, tv_watcher_watches by mode. An estimate well under the measured rate means the per-watch costing in the tv repo's server/roles/control/src/watcher/plan.ts misses some traffic; an estimate near the budget with the measured rate far above means a watch is reading more than one Feed's worth. The budget is in tv ADR-0044, Build decisions, Download budget."
           - alert: TvCloudflareProfileStale
             # Added 2026-11-09 with the Cloudflare cache profile (tv/cf_cache.py,
             # job cf_cache_profile, one Edge every 5 minutes; tv ADR
@@ -10013,7 +10046,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv Cloudflare cache profile has not updated for 30 minutes"
-              description: "The cf_cache_profile job on a tv Edge has failed its Cloudflare analytics query (tv_cf_scrape_ok 0) or its newest window is over 30 minutes old. Check the Edge logs for cf_cache, and that Secret tv-cloudflare-analytics (stacks/tv/cloudflare-analytics.tf) still holds a token Cloudflare accepts. The free plan allows 300 analytics queries per 5 minutes."
+              description: "The cf_cache_profile job on tv-control has failed its Cloudflare analytics query (tv_cf_scrape_ok 0) or its newest window is over 30 minutes old. Check tv-control's logs for cf_cache, and that Secret tv-cloudflare-analytics (stacks/tv/cloudflare-analytics.tf) still holds a token Cloudflare accepts. The free plan allows 300 analytics queries per 5 minutes."
           - alert: TvPreloadOverBudget
             # Added 2026-11-09 with Server preload (tv ADR
             # 2026-11-09-presses-open-from-a-server-preload): 40 Mbit/s of the
@@ -10051,7 +10084,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "tv Recorder has been down for 5 minutes"
-              description: "No tv-recorder pod has answered a scrape for 5 minutes, so Recordings are not being written. Check `kubectl -n tv get pods -l role=recorder` and its logs; the Deployment is stacks/tv/recorder.tf. Recordings that ran through the outage show their gap in the Recordings list."
+              description: "No tv-recorder pod has answered a scrape for 5 minutes, so Recordings are not being written. Check `kubectl -n tv get pods -l role=recorder` and its logs; the Deployment is tv-recorder-ts in stacks/tv/typescript.tf. Recordings that ran through the outage show their gap in the Recordings list."
           - alert: TvRelayUpstreamFailing
             # Added 2026-09-11, when AnubisChallengeStoreErrors was narrowed to
             # 500 and stopped reporting these. /relay and /proxy fetch segments
@@ -10111,14 +10144,14 @@ serverFiles:
           # sawtooth a conversion writing and a ladder building produce.
           - alert: F1LibraryFilling
             expr: |
-              (tv_f1_library_used_bytes{role=~"worker|control|"} / tv_f1_library_cap_bytes{role=~"worker|control|"}) > 0.70
-              and tv_f1_library_cap_bytes{role=~"worker|control|"} > 0
+              (tv_f1_library_used_bytes{role="control"} / tv_f1_library_cap_bytes{role="control"}) > 0.70
+              and tv_f1_library_cap_bytes{role="control"} > 0
             for: 6h
             labels:
               severity: warning
             annotations:
               summary: "tv replay library is {{ $value | humanizePercentage }} full — new sessions will be refused soon"
-              description: "The converted-replay library is past 70% of REPLAY_LIBRARY_CAP_GB. Two things free space on their own: expiry deletes every session raced more than 14 days ago (hourly Worker job replay_expire, REPLAY_LIBRARY_EXPIRE_AFTER_DAYS, tv ADR 2026-11-08), and eviction deletes sessions untouched for 7 days when an arrival needs room. So this firing means the sessions raced in the last two weeks alone are near the cap, or expiry has stopped (look for '[library] expired' in the tv-worker log). One session measures 17.8-21.2 GB (its mp4 plus its four-rung ladder) and a race weekend is five of them, so 70% is roughly two sessions of warning. Three things to check, cheapest first: `homelab k8s exec tv-worker -n tv -- du -sh /data/replays-mp4` for what is actually held; whether the shared /srv/nfs pool has room, since 41 namespaces share it and PVFillingUp covers the volume itself; and whether the duplication is worth reclaiming — the v0 rung is a stream copy of the mp4 it was built from, measured at a 1.029 byte ratio, so about 41% of the library is the same video stored twice."
+              description: "The converted-replay library is past 70% of REPLAY_LIBRARY_CAP_GB. Two things free space on their own: expiry deletes every session raced more than 14 days ago (hourly tv-control job replay_expire, REPLAY_LIBRARY_EXPIRE_AFTER_DAYS, tv ADR 2026-11-08), and eviction deletes sessions untouched for 7 days when an arrival needs room. So this firing means the sessions raced in the last two weeks alone are near the cap, or expiry has stopped (look for '[library] expired' in the tv-control log). One session measures 17.8-21.2 GB (its mp4 plus its four-rung ladder) and a race weekend is five of them, so 70% is roughly two sessions of warning. Three things to check, cheapest first: `homelab k8s exec tv-control -n tv -- du -sh /data/replays-mp4` for what is actually held; whether the shared /srv/nfs pool has room, since 41 namespaces share it and PVFillingUp covers the volume itself; and whether the duplication is worth reclaiming — the v0 rung is a stream copy of the mp4 it was built from, measured at a 1.029 byte ratio, so about 41% of the library is the same video stored twice."
 
 extraScrapeConfigs: |
   # Alertmanager self-metrics. The bundled Alertmanager Service carries no
@@ -11238,29 +11271,20 @@ extraScrapeConfigs: |
   # :8000 directly, inside the cluster, so Anubis (which fronts only the
   # Ingress) never sees this scrape and /metrics stays off the public host.
   #
-  # Labels: `role` from the pod's `role` label (edge, transcoder, worker; empty
-  # on the single pre-ADR-0029 Deployment), and `pod` and `instance` from the
-  # pod name. The alert rules read Worker-owned gauges with role=~"worker|control|",
-  # which matches the Worker and the unlabelled monolith, so this job and those
-  # rules work on either side of the cutover. `app=tv` matches the app
-  # pods only: the data-copy Job and the TV publish pod carry other `app`
-  # values.
+  # Labels: `role` from the pod's `role` label (gateway, relay, control,
+  # transcoder, recorder), and `pod` and `instance` from the pod name.
+  # `app=tv-ts` matches the TypeScript Roles (stacks/tv/typescript.tf) only:
+  # the data-copy Job and the TV publish pod carry other `app` values. The
+  # alert rules read the extraction gauges with role="control".
   #
   # 1m rather than the extraction cadence: the gauges are cheap (a handful of
   # series per pod) and a fast scrape keeps `up` meaningful and the alert
   # clocks honest without adding data the extraction loop does not produce.
   #
-  # Namespace tv with label app=tv since the f1-stream -> tv rename (plan
-  # 2026-11-01-tv-rebrand in the tv repo). The f1-stream namespace is no
-  # longer scraped.
-  #
-  # And app=tv-ts since the cut-over to the TypeScript Roles (2026-12-07,
-  # stacks/tv/typescript.tf): gateway, relay, control, transcoder and
-  # recorder, under the same job and the same metric names. Control runs the
-  # Worker's and Watcher's jobs, so the rules that read Worker gauges match
-  # role=~"worker|control|"; the Python Worker runs no pod since then. The
-  # rules that sum tv_* with no role filter add Python Edge and TypeScript
-  # series of different events, which is the total they mean.
+  # History: namespace tv since the f1-stream -> tv rename (plan
+  # 2026-11-01-tv-rebrand in the tv repo); app=tv (the Python server) and
+  # app=tv-ts from the cut-over on 2026-12-07 until the Python server was
+  # deleted on 2026-12-08.
   - job_name: 'tv'
     scrape_interval: 1m
     metrics_path: '/metrics'
@@ -11270,7 +11294,7 @@ extraScrapeConfigs: |
           names: ['tv']
         selectors:
           - role: pod
-            label: 'app in (tv,tv-ts)'
+            label: 'app=tv-ts'
     relabel_configs:
       - source_labels: [__meta_kubernetes_pod_container_port_number]
         regex: '8000'

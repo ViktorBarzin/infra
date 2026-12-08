@@ -3,7 +3,7 @@
 # writes it to journal files in /var/log/journal/remote/, one file set per
 # sending host, and the alloy-journal pod's Alloy reads them into Loki.
 # Built on GHA (.github/workflows/build-journal-remote.yml), tag = VERSION.
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 RUN apt-get update \
  && apt-get install -y --no-install-recommends systemd-journal-remote \
  && rm -rf /var/lib/apt/lists/*

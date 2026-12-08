@@ -22,33 +22,60 @@
 module.exports = {
   platform: 'forgejo',
   endpoint: 'https://forgejo.viktorbarzin.me/api/v1/',
+  // Every Forgejo repo whose image runs in the cluster (40 on 2026-12-08).
+  // Renovate works through them in this order, and prCommitsPerRunLimit is
+  // shared, so the repos at the top land first. Each needs renovate-bot as a
+  // write collaborator and pull requests enabled (see the header).
+  // baseBranchPatterns: the branch the GitHub build follows. Forgejo's
+  // default branch is the stale `main` for viktor/tasks; viktor/priority-pass
+  // builds from `main`.
   repositories: [
-    {
-      repository: 'viktor/tasks',
-      // Forgejo's default branch for this repo is the stale `main`; the
-      // GitHub Actions build and deploy follow `master`.
-      baseBranchPatterns: ['master'],
-    },
-    {
-      repository: 'viktor/alexa-assistant',
-      baseBranchPatterns: ['master'],
-    },
-    {
-      repository: 'viktor/datenight',
-      baseBranchPatterns: ['master'],
-    },
-    {
-      repository: 'viktor/trip-reel',
-      baseBranchPatterns: ['master'],
-    },
-    {
-      repository: 'viktor/cloud',
-      baseBranchPatterns: ['master'],
-    },
-    {
-      repository: 'viktor/wealth',
-      baseBranchPatterns: ['master'],
-    },
+    // First: the images that carried the Brotli KEV CVE-2026-111497 when
+    // Dockerfile FROM lines were added (2026-12-08).
+    { repository: 'viktor/trading', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/broker-sync', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/job-hunter', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/stremio-nvenc', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/insta2spotify', baseBranchPatterns: ['master'] },
+    // The app-stack repos this job served before 2026-12-08 (bun.lock too).
+    { repository: 'viktor/tasks', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/alexa-assistant', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/datenight', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/trip-reel', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/cloud', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/wealth', baseBranchPatterns: ['master'] },
+    // Every other first-party image repo, added 2026-12-08 for its Dockerfile.
+    { repository: 'viktor/beadboard', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/book-search', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/browser-bridge', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/claude-agent-service', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/claude-memory-mcp', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/crowdsec_web', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/goldmane-edge-aggregator', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/health', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/immich-memories', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/immich-rate', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/infra-map', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/interview-prep-app', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/kms-website', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/learning', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/lesson-harvester', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/nextcloud-todos', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/offline-reader', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/payslip-ingest', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/priority-pass', baseBranchPatterns: ['main'] },
+    { repository: 'viktor/tripit', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/tuya_bridge', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/vpn-portal', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/wa-bot', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/webhook-handler', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/Website', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/wifi', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/x402-gateway', baseBranchPatterns: ['master'] },
+    // Last: repos with long-running work in progress on 2026-12-08, so their
+    // first Renovate commit comes after the rest.
+    { repository: 'viktor/chesscom-streak', baseBranchPatterns: ['master'] },
+    { repository: 'viktor/tv', baseBranchPatterns: ['master'] },
   ],
   autodiscover: false,
 
@@ -57,9 +84,12 @@ module.exports = {
 
   // Run limit for this job: every git push counts (a branch push is 1, the
   // fast-forward of master another 1), and the counter is process-wide across
-  // all repos. 6 is about three landed bumps per run, four runs a day. Each
-  // landed bump starts that app's build and deploy.
-  prCommitsPerRunLimit: 6,
+  // all repos. A pull request costs 1 (its branch push). 10 since 2026-12-08
+  // (6 before): with 40 repos, a repo's first run is a pin commit (2) plus a
+  // pull request per base image minor or major (1 each), and 6 let only two
+  // repos through a run. Four runs a day. Each landed bump starts that app's
+  // build and deploy.
+  prCommitsPerRunLimit: 10,
 
   onboarding: false,
   requireConfig: 'optional', // the policy below applies without a repo file
@@ -88,12 +118,14 @@ module.exports = {
 
   // The Bun manager: package.json files with a sibling bun.lock. A legacy npm
   // or Python build in the same repo is left alone, since each master push
-  // deploys it. dockerfile and github-actions are on only for the Bun runtime
-  // pins (the packageRules below disable everything else they find).
+  // deploys it. dockerfile: every FROM line (since 2026-12-08, Viktor).
+  // github-actions: only the Bun runtime pin (a packageRule below disables the
+  // rest).
   enabledManagers: ['bun', 'dockerfile', 'github-actions'],
 
   // Landing: straight to master, no PR and no review, like viktor/infra
-  // (Viktor's call, ADR-0001; no exceptions since 2026-10-18). ignoreTests: these repos report no commit statuses to Forgejo,
+  // (Viktor's call, ADR-0001; no exceptions from 2026-10-18 until 2026-12-08,
+  // when Dockerfile base minors and majors became pull requests, below). ignoreTests: these repos report no commit statuses to Forgejo,
   // so Renovate would otherwise wait forever. A failed bun.lock update still
   // blocks the automerge (artifact errors are checked before ignoreTests).
   automerge: true,
@@ -140,10 +172,27 @@ module.exports = {
     },
     {
       description:
-        'The dockerfile and github-actions managers are on for the Bun runtime only. Other base images and actions in an app repo are left alone',
-      matchManagers: ['dockerfile', 'github-actions'],
+        'The github-actions manager is on for the Bun runtime only. Other actions in an app repo are left alone',
+      matchManagers: ['github-actions'],
       matchPackageNames: ['!bun', '!oven/bun'],
       enabled: false,
+    },
+    {
+      description:
+        "Dockerfile FROM lines carry a digest (Viktor, 2026-12-08, which lifted the 2026-11-10 rule that automation leaves first-party images alone). An upstream that republishes the same tag with its distro's package fixes then arrives as a digest bump, and the push rebuilds the image on the fixed base. The first run pins every FROM line of a repo in one commit (Renovate's Pin Dependencies group; oven/bun stays in the Bun runtime group)",
+      matchManagers: ['dockerfile'],
+      pinDigests: true,
+      commitBody:
+        'Why: Renovate moves Dockerfile base images, digest-pinned, so the image rebuilds on the newest base with its distro package fixes (Viktor, 2026-12-08). The app build runs afterwards.\n\n{{#each upgrades}}- {{depName}}:{{currentValue}}{{#if currentDigestShort}}@{{currentDigestShort}}{{/if}} -> {{newValue}}{{#if newDigestShort}}@{{newDigestShort}}{{/if}} ({{updateType}}) in {{packageFile}}\n{{/each}}',
+
+    },
+    {
+      description:
+        'Dockerfile base minors and majors (python 3.12 -> 3.14, node 22 -> 24) open a pull request for Viktor instead of landing: these repos have no post-deploy verify or revert, and a new runtime can break the app while its build passes. Digest and patch bumps land. Not oven/bun: the Bun runtime group lands whole (above), and one PR-only member would hold the group',
+      matchManagers: ['dockerfile'],
+      matchPackageNames: ['!oven/bun'],
+      matchUpdateTypes: ['minor', 'major'],
+      automerge: false,
     },
   ],
 

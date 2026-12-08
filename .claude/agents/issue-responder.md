@@ -232,8 +232,9 @@ You still own the issue. Your part:
    - a Channel: `tv_watcher_channel_up{channel="<slug>"}` in Prometheus reads 1
      when it is up again (a Feed passed a check in its freshness window:
      10 minutes, 35 for bg-gledai and gledaitv);
-   - F1 Live: `curl -s https://tv.viktorbarzin.me/api/channels/f1-live/feeds`
-     lists Feeds again;
+   - F1 Live: `curl -s -X POST https://tv.viktorbarzin.me/tv.v1.ChannelService/ListFeeds
+     -H 'Content-Type: application/json' -d '{"slug":"f1-live"}'` lists Feeds
+     again (`count` above 0);
    - a probe issue: there is no fault to recover from; skip to step 2;
    - an `f1-source` issue: run the repro command in its body. On one also
      labelled `intermittent`, a repro that succeeds proves nothing; route it.
@@ -282,8 +283,8 @@ it is not an outage. It differs from the down route in four places:
 
 1. **Skip the recovery check.** `tv_watcher_channel_up` reads 1 for a thin
    Channel, so it says nothing about whether the issue still holds. Read
-   `tv_watcher_channel_thin{channel="<slug>"}` and the card's `clean_feeds`
-   and `thin` for the Channel instead, and note them in a comment. Do not close
+   `tv_watcher_channel_thin{channel="<slug>"}` and
+   `tv_watcher_channel_clean_feeds{channel="<slug>"}` for the Channel instead, and note them in a comment. Do not close
    the issue and do not relabel it `change` because the Channel is up.
 2. **No incident.** Do not add `incident` or a sev label; comment
    `**Routing.** Thin Channel, handing to source-fixer.`
