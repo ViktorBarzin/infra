@@ -34,7 +34,7 @@ resource "kubernetes_cron_job_v1" "backup" {
             restart_policy = "OnFailure"
             container {
               name  = "backup"
-              image = "alpine:3.24"
+              image = "alpine:3.25"
               command = ["/bin/sh", "-c", <<-EOT
                 set -eu
                 apk add --no-cache rsync >/dev/null
