@@ -166,7 +166,7 @@ Policy, from ADR-0001:
 - `@tanstack/*start*` and `@tanstack/*router*` are pinned to exact versions and grouped into one branch, `renovate/tanstack-start-router`, which lands like any other. Start ships breaking changes in minor and patch releases; the app's CI runs lint, typecheck, unit and e2e tests before its deploy job, so a breaking bump stops there and the running version stays up. A red build on master after a TanStack bump is the signal to fix or revert it.
 - The Bun runtime moves as one commit, `renovate/bun-runtime`: the `packageManager` / `engines` pin, the `oven/bun` tags in the Dockerfile and `bun-version` for `oven-sh/setup-bun` in the GitHub workflow. The whole group waits 3 days so a Docker tag cannot land ahead of its npm release. The devvm playbook's Bun pin is not in the app repo and still moves by hand.
 - `osvVulnerabilityAlerts: true`. Security updates skip Renovate's 3-day wait, but the app's own `bunfig.toml` wait still applies to `bun install`. A fix younger than 3 days therefore fails the lock update and does not land. ADR-0001 takes urgent fixes through a `minimumReleaseAgeExcludes` entry and a manual bump.
-- Run limit: `prCommitsPerRunLimit: 6` across all app repos (each landed bump is 2 pushes).
+- Run limit: `prCommitsPerRunLimit: 10` across all app repos (6 until 2026-12-08). Each landed bump is 2 pushes and each pull request 1.
 - The wrapper's infra-only checks are off for this job: there is no `WOODPECKER_REPO_ID`, so no infra pipeline guard, and `RAILS_HOLD_COOLDOWN=0`. The etcd calm gate still applies.
 
 Adding an app repo:
