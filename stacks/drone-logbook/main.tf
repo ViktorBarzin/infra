@@ -132,7 +132,7 @@ resource "kubernetes_deployment" "drone_logbook" {
       spec {
         container {
           name  = "drone-logbook"
-          image = "ghcr.io/arpanghosh8453/open-dronelog:3.4.0"
+          image = "ghcr.io/arpanghosh8453/open-dronelog:4.0.0"
           env {
             name  = "RUST_LOG"
             value = "info"
