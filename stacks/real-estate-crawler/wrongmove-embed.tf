@@ -116,11 +116,8 @@ resource "kubernetes_deployment_v1" "wrongmove_embed" {
           # allows a container. CPU
           # covers the nightly images stage after the sweeps; Kyverno strips
           # CPU limits, and REQUEST_THREADS bounds the burst instead.
-          # Requests 1Gi, not 2Gi, until bead wm-epyw: Kyverno kept the
-          # tier-4-aux tier-quota (3Gi of requests) beside wrongmove-quota,
-          # and 2Gi here left no room for an app rollout's surge pod.
           resources {
-            requests = { cpu = "1", memory = "1Gi" }
+            requests = { cpu = "1", memory = "2Gi" }
             limits   = { memory = "4Gi" }
           }
 
