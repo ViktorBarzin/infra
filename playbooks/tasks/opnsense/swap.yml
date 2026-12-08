@@ -1,7 +1,9 @@
-# Swap (swap.php): OPNsense's built-in 2 GB swap file, so a Suricata rule reload
+# Swap (swap.php): OPNsense's swap file at 4 GB, so a Suricata rule reload
 # (about 1 GB extra for a moment) cannot exhaust the 8 GB VM. With it, reloads and
 # restarts need no quiet hour (Viktor, 2026-11-11: resilience over time-of-day
-# rules). Alerts OPNsenseMemoryLow and OPNsenseSwapHeavy watch it.
+# rules). The stock 2 GB was full by 2026-12-05, hence 4 GB. A resize moves at the
+# Proxmox disk's pace and took about 30 minutes on 2026-12-08, so run it in a shell
+# with no time limit. Alerts OPNsenseMemoryLow and OPNsenseSwapHeavy watch it.
 - name: Swap file
   ansible.builtin.script:
     cmd: "swap.php {{ 'check' if ansible_check_mode else 'apply' }}"
