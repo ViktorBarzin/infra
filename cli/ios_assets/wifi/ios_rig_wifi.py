@@ -50,6 +50,13 @@ DEFAULT_PAIRING_PORT = 49152
 # mount hang rather than fail, so this is the bound on that wait.
 CONNECT_TIMEOUT = 150
 SCAN_RANGE = (49152, 65535)
+# Seconds pymobiledevice3 may take to open the TCP connection to the phone.
+# Its own bound is 1 s (tunnel_service.TIMEOUT), which is less than enough
+# from Sofia to a London phone (ping RTT 50-100 ms) that dozes while locked:
+# on 2026-12-08 (infra#276) about one connect in three missed it, and the
+# service then reported "no RemotePairing answer ... TimeoutError" instead of
+# the phone's own "not been unlocked recently". At 5 s, 6 of 6 got through.
+PHONE_TCP_CONNECT_TIMEOUT = 5
 WDA_PORT = 8100
 # WebDriverAgent signed on the devvm (see resign_wda). isideload appends the
 # team id to the bundle id it signs, so this is Appium's prebuilt runner id
@@ -233,7 +240,8 @@ def launch_failure_reason(bundle_id: str, message: str) -> str:
 
 
 LOCKED_HINT = (
-    "the phone is locked, so iOS refuses developer services: unlock it (no passcode is set) "
+    "the phone is locked, so iOS refuses developer services: someone in London has to unlock it "
+    "with its passcode (keep the passcode on: removing it deletes the RemotePairing record), "
     "and keep Settings > Display & Brightness > Auto-Lock on Never"
 )
 
@@ -374,8 +382,11 @@ class Rig:
     # -- tunnel
 
     async def _open(self) -> Any:
+        from pymobiledevice3.remote import tunnel_service as ts
         from pymobiledevice3.remote import userspace_tunnel as ut
         from pymobiledevice3.remote.tunnel_service import create_core_device_tunnel_service_using_remotepairing
+
+        ts.TIMEOUT = max(ts.TIMEOUT, PHONE_TCP_CONNECT_TIMEOUT)
 
         ip = self._phone_ip()
         cached = self._read_state("pairing-port")

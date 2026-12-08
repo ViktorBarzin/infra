@@ -371,7 +371,17 @@ draws about 1.1 W (`SystemLoad` in `PowerTelemetryData` of the
 
 **After the phone restarts or locks**, a person in London has to:
 
-1. Unlock the phone. Until then the service logs `DeviceLocked`.
+1. Unlock the phone with its passcode. Until then the service logs
+   `DeviceLocked` or `the phone is locked` (iOS answers the tunnel request
+   with "The device has not been unlocked recently"). A locked phone also
+   dozes its Wi-Fi, so connecting to it can take more than a second.
+   pymobiledevice3's own bound is 1 s and the service raises it to
+   `PHONE_TCP_CONNECT_TIMEOUT` (5 s). Without that, a locked phone was
+   reported as `no RemotePairing answer ... 49152: TimeoutError` (infra#276).
+   Doctor's `phone-unlocked` reads the lock state through devicectl on the
+   Mac. When devicectl cannot read it (for example with `ddi-services`
+   unavailable) the check says `unknown`. It does not say `unlocked`, so
+   believe `phone-wifi`.
 2. Type the passcode if the phone shows "Enable UI Automation" for XCTest.
    See "WebDriverAgent fails with 'Timed out while enabling automation mode'".
 

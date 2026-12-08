@@ -220,9 +220,15 @@ func iosDoctor(args []string) error {
 		add(1, "pairing-lockdown", "unavailable (Stolen Device Protection); costs device logs, not control")
 	}
 
-	if c.phoneLocked() {
+	switch locked, known := c.phoneLockState(); {
+	case !known:
+		// Not "unlocked": devicectl could not answer, which is what a locked
+		// phone that also has ddi-services unavailable looks like (infra#276).
+		add(1, "phone-unlocked", "unknown: devicectl on the Mac could not read the lock state. "+
+			"If phone-wifi says the phone is locked, believe it")
+	case locked:
 		add(2, "phone-unlocked", "LOCKED; WebDriverAgent cannot drive or unlock it. Set Auto-Lock to Never")
-	} else {
+	default:
 		add(0, "phone-unlocked", "unlocked")
 	}
 
