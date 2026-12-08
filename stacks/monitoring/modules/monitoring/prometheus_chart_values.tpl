@@ -10013,8 +10013,13 @@ serverFiles:
           # budget it measured about 51 Mbit/s around the clock and 86-90 after
           # restarts. The Watcher now holds its full watches to
           # WATCHER_DOWNLOAD_BUDGET_MBPS by its own measured rates and exports
-          # that budget, so this compares what the pod actually receives (all
-          # traffic, playlists and database included) with 1.2 times it.
+          # that budget, so this compares what the Watcher's reads actually
+          # receive with 1.2 times it.
+          # Since 2026-12-08 the left side is tv_watcher_received_bytes_total,
+          # the body bytes the Watcher's reads receive (home and UK exit), not
+          # tv-control's container receive counter, which also carries
+          # extraction, scrapes and database traffic (tv plan
+          # 2026-12-08-finish-the-rewrite).
           # `or on() vector(45)` keeps the rule working if the gauge is missing;
           # keep it equal to WATCHER_DOWNLOAD_BUDGET_MBPS in watcher.tf.
           # The 30m rate and 30m hold leave out the minutes after a restart,
@@ -10024,14 +10029,14 @@ serverFiles:
           # max so the 30m rate of a window that just ended does not fire.
           - alert: TvWatcherDownloadOverBudget
             expr: |
-              sum(rate(container_network_receive_bytes_total{namespace="tv",pod=~"tv-control-.*"}[30m])) * 8 / 1e6
+              sum(rate(tv_watcher_received_bytes_total[30m])) * 8 / 1e6
               > on() 1.2 * (max(max_over_time(tv_watcher_download_budget_mbps[30m])) or on() vector(45))
             for: 30m
             labels:
               severity: warning
             annotations:
               summary: "tv Watcher is downloading {{ $value | printf \"%.0f\" }} Mbit/s, over its budget"
-              description: "The Watcher's received traffic has stayed above 1.2 times its download budget (tv_watcher_download_budget_mbps, WATCHER_DOWNLOAD_BUDGET_MBPS in stacks/tv/typescript.tf) for 30 minutes. Compare with its own estimate, tv_watcher_download_mbps, and the watch counts, tv_watcher_watches by mode. An estimate well under the measured rate means the per-watch costing in the tv repo's server/roles/control/src/watcher/plan.ts misses some traffic; an estimate near the budget with the measured rate far above means a watch is reading more than one Feed's worth. The budget is in tv ADR-0044, Build decisions, Download budget."
+              description: "The Watcher's reads (tv_watcher_received_bytes_total) have received more than 1.2 times its download budget (tv_watcher_download_budget_mbps, WATCHER_DOWNLOAD_BUDGET_MBPS in stacks/tv/typescript.tf) for 30 minutes. Compare with its own estimate, tv_watcher_download_mbps, and the watch counts, tv_watcher_watches by mode. An estimate well under the measured rate means the per-watch costing in the tv repo's server/roles/control/src/watcher/plan.ts misses some traffic; an estimate near the budget with the measured rate far above means a watch is reading more than one Feed's worth. The budget is in tv ADR-0044, Build decisions, Download budget."
           - alert: TvCloudflareProfileStale
             # Added 2026-11-09 with the Cloudflare cache profile (tv/cf_cache.py,
             # job cf_cache_profile, one Edge every 5 minutes; tv ADR
@@ -10071,6 +10076,24 @@ serverFiles:
             annotations:
               summary: "tv Cloudflare warming is uploading {{ $value | printf \"%.0f\" }} Mbit/s, over its cap"
               description: "tv_preload_cf_warm_upload_mbps has stayed above 1.2 times tv_preload_cf_warm_cap_mbps for 30 minutes. Warming sends each preloaded segment through the Cloudflare tunnel once; check tv_preload_cf_warms_total and tv_preload_feeds for a Feed being warmed more than once."
+          - alert: TvTranscoderOnCpu
+            # Added 2026-12-08 (tv plan 2026-12-08-finish-the-rewrite). The
+            # Transcoder chooses its ladder encoder at start-up and exports it
+            # as tv_transcode_encoder. x264 means ffmpeg saw no usable GPU, so
+            # live ladders encode on the CPU and fall behind realtime. On
+            # 2026-12-08 a Bun.file().exists() check on the NVIDIA device
+            # nodes (fixed in tv 43c383c5, released at 29cc7536) sent every
+            # ladder to the CPU with no alert. tv_capacity_gpu_utilisation is
+            # not a proxy: an idle card reads 0 too. 5 minutes is past a
+            # pod's start-up.
+            expr: |
+              max(tv_transcode_encoder{encoder="x264"}) > 0
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "tv Transcoder is encoding ladders on the CPU"
+              description: "A tv-transcoder pod chose libx264 at start-up, so live ladders encode on the CPU and fall behind. Find the pod with `max by (pod) (tv_transcode_encoder{encoder=\"x264\"})`. Its log says why: `homelab logs query '{namespace=\"tv\"} |= \"no GPU visible\"' --since 1h`. Check that the pod sees /dev/nvidia0 and /dev/nvidiactl (`kubectl -n tv get pods -l role=transcoder`, then `kubectl -n tv exec <pod> -- ls -l /dev/nvidia*`), that it holds its GPU resource in stacks/tv/typescript.tf, and that `ffmpeg -hide_banner -encoders` there lists h264_nvenc. On 2026-12-08 the device check itself was wrong (Bun.file().exists() on a device node, fixed in tv 43c383c5). TRANSCODE_ENCODER=x264 set on purpose also fires this."
           - alert: TvRecorderDown
             # Added 2026-11-08 with the Recorder (tv docs/design/2026-11-08-recordings.md).
             # The Recorder archives every Channel a Recording asks for; while it is
