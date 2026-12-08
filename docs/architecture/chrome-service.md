@@ -216,11 +216,15 @@ the pool and the broker's workers move only with a commit that sets the new
 build's SHA in `pool.tf` and `files/broker/worker_pod.json` (which
 `stacks/chrome-emo` reads too).
 
-Callers do not have to sit on 1.48: `chesscom-streak` pins `playwright==1.58.0`
-and was verified live against this Chrome/149 browser on 2026-08-08. Because a
+Callers do not have to sit on 1.48, but a client far older than the browser
+can break. On Chrome/155 (2026-12-06) `playwright==1.58.0` crashed on connect:
+its driver asserts on the `service_worker` targets of Chrome's built-in
+extensions, which are always present. `chesscom-streak` now pins
+`playwright==1.65.3`, the version of this stack's Playwright images. Because a
 `connect_over_cdp` caller never launches a browser itself, it also needs no
-browser download — that caller runs on a plain `python:3.12-slim` with
-`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` rather than the Playwright base image.
+browser download. That caller runs on a plain `python:3.12-slim` with
+`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` rather than the Playwright base image;
+Playwright 1.65's bundled node needs `libatomic1` installed on that base.
 
 ## Storage
 
