@@ -266,7 +266,7 @@ resource "kubernetes_cron_job_v1" "redis_acl_sync" {
             restart_policy       = "Never"
             container {
               name    = "sync"
-              image   = "docker.io/library/python:3.15.2-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd"
+              image   = "docker.io/library/python:3.15.2-alpine@sha256:730e98cd3e2b865e159a374ae3297bb811cee716e94bb027865e53ea805b4614"
               command = ["python3", "/config/acl_sync.py"]
               env {
                 name  = "REDIS_HOST"
