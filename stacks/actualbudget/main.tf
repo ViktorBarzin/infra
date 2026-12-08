@@ -118,6 +118,17 @@ module "anca" {
   tier             = local.tiers.edge
   enable_http_api  = true
   enable_bank_sync = true
+  # Her 7 Monzo pots. GoCardless returns the Monzo main account's
+  # transactions for each pot, so syncing one duplicates the main ledger.
+  bank_sync_skip_accounts = [
+    "d96735be-f4d5-4475-8929-9cf3d4bf5fee",
+    "969a81a5-b719-4bdd-86b6-c548658651e0",
+    "a7881979-5de5-44a0-95f6-3a3c1aadcbfd",
+    "1a887732-2a78-4722-b994-e88d446c6aeb",
+    "a00ec012-8f00-4667-93b7-27ff6f4a108b",
+    "fedf1380-a7c5-490f-b087-3288ca9befe7",
+    "8bcce880-4dc4-4e3c-8fdf-e7fa75b0ec5c",
+  ]
   homepage_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Budget Anca"

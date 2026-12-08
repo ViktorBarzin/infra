@@ -31,6 +31,15 @@ variable "enable_bank_sync" {
   default     = false
   description = "Deploy the daily bank-sync CronJob. Requires enable_http_api=true."
 }
+# Actual account ids the bank-sync CronJob never syncs, even when they are
+# linked. Since 2026-10-14 GoCardless answers each linked Monzo pot with the
+# Monzo main account's transactions, so syncing a pot copies the main ledger
+# into it every night. Re-linking a pot in the web UI keeps its account id,
+# so this list still holds after a re-link.
+variable "bank_sync_skip_accounts" {
+  type    = list(string)
+  default = []
+}
 variable "nfs_server" { type = string }
 variable "homepage_annotations" {
   type    = map(string)
@@ -358,6 +367,7 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
               PGROOT="http://prometheus-prometheus-pushgateway.monitoring:9091"
               PG="$PGROOT/metrics/job/bank-sync-$USER_NAME"
               API="http://budget-http-api-$USER_NAME"
+              SKIP=' ${join(" ", var.bank_sync_skip_accounts)} '
 
               # NOTE: we deliberately do NOT send `budget-encryption-password`.
               # Neither budget file is end-to-end encrypted (encrypt_keyid is null
@@ -409,6 +419,12 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
                 ID=$(echo "$ACCT" | jq -r '.id')
                 NAME=$(echo "$ACCT" | jq -r '.name')
                 LABEL=$(echo "$NAME" | sed -E 's/[^a-zA-Z0-9]+/_/g')
+
+                # BEGIN bank_sync_skip_accounts
+                case "$SKIP" in
+                  *" $ID "*) echo "SKIP account=$NAME (bank_sync_skip_accounts)"; continue ;;
+                esac
+                # END bank_sync_skip_accounts
 
                 HTTP_CODE=$(curl -s --max-time 300 -o /tmp/r.txt -w '%%{http_code}' \
                   -X POST "$API/v1/budgets/$SYNC_ID/accounts/$ID/banksync" \
