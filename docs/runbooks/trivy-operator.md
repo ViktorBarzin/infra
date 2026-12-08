@@ -71,6 +71,17 @@ kubectl -n <ns> get exposedsecretreports -o json | jq '.items[].report.secrets[]
 
 Reports of other workloads pick up the change at their next scan (72h TTL at the latest).
 
+Two places where the same file shows up under a second path:
+
+- **Compiled Python.** An image built with `UV_COMPILE_BYTECODE=1` (reels-worker) also ships `__pycache__/<module>.cpython-3xx.pyc`, which holds the same string as the `.py`. An entry for `shahid.py` does not cover `__pycache__/shahid.cpython-314.pyc`; list both paths.
+- **pnpm store.** Trivy skips `node_modules`, but a pnpm image keeps a second copy of each package file in `/root/.local/share/pnpm/store/v11/files/<xx>/<sha512>`, named by the SHA-512 of its content. To find the package, fetch the layer that holds the store and run `find usr/src/app -samefile <store path>` on the unpacked tree (the store files are hard links into `node_modules/.pnpm/<pkg>@<version>/`), or compare `sha512sum` of the file from the npm tarball. List the exact store path: it stays the same while the file is unchanged.
+
+## Suppress a CVE that does not apply
+
+Vulnerability suppressions go in a Rego ignore policy, scoped to one namespace with the operator key `trivy.ignorePolicy.<namespace>` (in `stacks/trivy-operator/main.tf` as `"ignorePolicy.<namespace>"` under `trivy`). The operator mounts it at `/etc/trivy/policy.rego` (`TRIVY_IGNORE_POLICY`) only in scan Jobs for that namespace. Trivy evaluates it in Rego v0 syntax; `input` is one finding (`VulnerabilityID`, `PkgName`, `InstalledVersion`). Pin the CVE, package and installed version together, so a different build reports again. A ConfigMap key cannot hold `*`, so the per-workload form `trivy.ignorePolicy.<ns>.<workload>` needs the exact workload name, which for a Deployment is the ReplicaSet name with its hash.
+
+Use it only after the Debian (or other distro) security tracker shows the installed version as fixed. The known case is a **mixed-Debian image**: `frigate:*-tensorrt` installs Debian 12 (bookworm) packages, but Trivy reads its OS as Debian 13 and compares `+deb12uN` versions with trixie's fixed versions, so fixed packages are reported as vulnerable. Check the report's `.report.os` against the `+debNN` suffix of the installed versions.
+
 ## Completed one-shot Jobs stay scanned
 
 Standalone Jobs (db-init, migrations, one-off exports) keep their reports for as long as the Job object exists, and the operator rescans them at every 72h TTL, even after they completed. Operator v0.35.0 skips only CronJob-owned Jobs; there is no setting for completed ones. Deleting the report does not help: the operator sees the missing report and scans the Job again at the next free scan slot (seen on 2026-10-19: a deleted report for the completed `broker-sync/imap-retry` Job came back 16 minutes later). Most of these Jobs are Terraform `kubernetes_job` resources, and adding `ttl_seconds_after_finished` to one would let Kubernetes delete it, after which the next apply recreates it and runs the job again. So they are left in place; the reports go when the Job object is deleted.

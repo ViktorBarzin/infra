@@ -199,9 +199,30 @@ resource "helm_release" "trivy_operator" {
             statement = "Public Azurite emulator key (devstoreaccount1) in the Azure Storage SDK bundled with Nextcloud."
           },
           {
-            id        = "aws-access-key-id"
-            paths     = ["/**/yt_dlp/extractor/shahid.py"]
+            id = "aws-access-key-id"
+            # The .pyc is the compiled copy uv writes when an image sets
+            # UV_COMPILE_BYTECODE=1 (reels-worker); it holds the same key.
+            paths = [
+              "/**/yt_dlp/extractor/shahid.py",
+              "/**/yt_dlp/extractor/__pycache__/shahid.*.pyc",
+            ]
             statement = "Public AWS key ID embedded by the yt-dlp Shahid extractor."
+          },
+          {
+            id = "private-key"
+            # pnpm store copies of happy-dom 21.0.4's
+            # src/fetch/certificate/FetchHTTPSCertificate.ts and
+            # lib/fetch/certificate/FetchHTTPSCertificate.js, byte-identical to
+            # the npm tarball (checked 2026-12-08). The store names a file by
+            # the SHA-512 of its content, so these exact paths survive image
+            # bumps while the file is unchanged, and a changed file alerts
+            # again for review. Trivy skips node_modules, so only the store
+            # copies are reported.
+            paths = [
+              "/root/.local/share/pnpm/store/v11/files/1c/4b4cba4b152166979ba0a80bfaa5021af1a3370a2ca808a62191ed025abadc3bdbfba25bb10cb0475acb9196155b0884b90afcb8c520d429e8d43ea6302815",
+              "/root/.local/share/pnpm/store/v11/files/a2/5328449d734287715498f1abf179a21980aec52e9021c85b837a0f70b75b0d20dfeb08e871878dee929f91995fdda07ba25365d4452d6addbc01d448541b9b",
+            ]
+            statement = "Public self-signed key that happy-dom ships for its own HTTPS fetches, in the pnpm store of the immich-cli image (camera-import)."
           },
           {
             id        = "azure-sas-token"
@@ -210,6 +231,31 @@ resource "helm_release" "trivy_operator" {
           },
         ]
       }
+
+      # Vulnerability ignore policy for the frigate namespace only (operator
+      # key trivy.ignorePolicy.<namespace>; Rego v0, input is one finding).
+      # The frigate tensorrt image installs Debian 12 (bookworm) packages, but
+      # Trivy reads its OS as Debian 13 and compares them with trixie's fixed
+      # versions. The Debian security tracker lists each of these bookworm
+      # versions as fixed (checked 2026-12-08): freetype DSA-5880-1 fixed in
+      # 2.12.1+dfsg-5+deb12u4, nghttp2 DSA-5570-1 in 1.52.0-1+deb12u1, brotli
+      # DLA-4855-1 in 1.0.9-2+deb12u1. Each entry pins the CVE, package and
+      # installed version, so an older or newer build is reported again.
+      "ignorePolicy.frigate" = <<-EOT
+        package trivy
+
+        default ignore = false
+
+        fixed_in_bookworm := {
+          ["CVE-2025-27363", "libfreetype6", "2.12.1+dfsg-5+deb12u4"],
+          ["CVE-2023-44487", "libnghttp2-14", "1.52.0-1+deb12u3"],
+          ["CVE-2026-111497", "libbrotli1", "1.0.9-2+deb12u1"],
+        }
+
+        ignore {
+          fixed_in_bookworm[[input.VulnerabilityID, input.PkgName, input.InstalledVersion]]
+        }
+      EOT
 
       # trivy-server cache on emptyDir: the DB and layer cache rebuild on their
       # own after a restart, and a PVC would add a Proxmox LUN or pin the pod
