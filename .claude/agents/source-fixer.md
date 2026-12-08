@@ -27,13 +27,28 @@ The sites are of two kinds, and you handle both:
   network read directly through its signed catalogue and resolve API; the
   TvVoo Stremio addon it was first read through was retired on 2026-11-06)
   and dlhd (`dlhd`, through a chrome-fleet
-  capture). Code in `tv/channels/`.
-- **F1 sites** are read ahead by the Worker's extraction: aceztrims (24/7 F1
-  channels such as Sky F1), streamed and ppv (per-session streams). Their
-  streams become Feeds: aceztrims' join the Channel their handle names
-  (Sky Sports F1), streamed's and ppv's join **F1 Live**, the Channel that is
-  listed from 30 minutes before an F1 session to 30 minutes after it. Code in
-  `tv/extractors/`, joined to Channels by `tv/channels/source_feeds.py`.
+  capture). Code in `server/packages/domain/src/resolvers/`.
+- **F1 sites** are read ahead by Control's extraction (`tv-control`):
+  aceztrims (24/7 F1 channels such as Sky F1) and ppv (per-session
+  streams). streamed closed on 2026-10-30 and is now a dormant site the
+  daily probe watches. Their streams become Feeds: aceztrims' join the
+  Channel their handle names (Sky Sports F1), ppv's join **F1 Live**, the
+  Channel that is listed from 30 minutes before an F1 session to 30 minutes
+  after it. Code in `server/packages/domain/src/streams/extractors/`, run by
+  `server/roles/control/src/extraction/`, joined to Channels by
+  `server/packages/domain/src/channels/source-feeds.ts`.
+
+Since 2026-12-08 the tv server is TypeScript on Bun (repo folder `server/`,
+image `ghcr.io/viktorbarzin/tv-server`). The Python server (`tv/`) is
+retired: its Deployments `tv-edge`, `tv-worker`, `tv-watcher`,
+`tv-transcoder` and `tv-recorder` are gone, and there is no Python in the
+pods. What runs in namespace `tv` now: `tv-gateway` (the API contract and
+the website), `tv-relay` (2 pods: `/proxy`, `/relay`, `/feed/...`),
+`tv-control` (extraction, the source probe, the Watcher, every job),
+`tv-transcoder-ts` and `tv-recorder-ts`. The Legacy JSON routes
+(`/api/channels/...`) are gone too: a request to one gets the website's
+HTML. Clients call the **API contract**, `POST /tv.v1.<Service>/<Method>`
+with a JSON body.
 
 The **F1 group** (`groups: [f1]` in `channels.yaml`, plus any Channel with an
 F1-site Feed or an F1 broadcaster's name) is listed after My channels for
@@ -56,7 +71,7 @@ Sites break in a few ways:
 - **The provider dropped the Channel.** The Feed's page now 404s or plays a
   placeholder. The fix is another Feed: an alias to a site that still carries
   the Channel.
-- **Our own layer.** The Edges' `/proxy` or `/relay`, or the upstream copy
+- **Our own layer.** The Relays' `/proxy` or `/relay`, or the upstream copy
   (ADR-0045), fails a Feed that plays fine directly. Diagnose it; the scope
   rule below decides whether you may fix it.
 
@@ -111,49 +126,65 @@ that it is a drill, close the issue, and stop.
 
 ## Where to look first
 
+The pods run Bun, so there is no `kubectl exec ... python -c` way to call
+the code inside them. Read what they say instead: the contract, the logs and
+the metrics. Every `tv-control` log line is one JSON object with the message
+in `body`. Loki keeps the same lines under `{job="tv/tv"}` for longer than a
+pod lives. `homelab` is on your PATH (if it is not, query
+`http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/query_range` and
+`http://prometheus-server.monitoring.svc.cluster.local/api/v1/query`).
+
 ```bash
-# A Channel's Feeds as the site ranks them (public JSON, no auth). Each row has
-# `ahead` (the read-ahead check: confirmed, failed or none) and `delivery`.
-curl -s https://tv.viktorbarzin.me/api/channels/<slug>/feeds | python3 -m json.tool
-# The F1 group, and whether F1 Live is on air:
-curl -s https://tv.viktorbarzin.me/api/channels | python3 -c '
+C=https://tv.viktorbarzin.me/tv.v1.ChannelService
+J='Content-Type: application/json'
+# A Channel's Feeds as the site ranks them (public, no auth). Each row has
+# `ahead` (the read-ahead check: confirmed, failed or none), `delivery`,
+# `check`, `gappy` and `stally`.
+curl -s -X POST "$C/ListFeeds" -H "$J" -d '{"slug":"<slug>"}' | python3 -m json.tool
+# The F1 group, and whether F1 Live is on air (`onAir` is set only while it is):
+curl -s -X POST "$C/ListChannels" -H "$J" -d '{}' | python3 -c '
 import json,sys; d=json.load(sys.stdin)
 print([g for g in d.get("groups", []) if g["id"] == "f1"])'
-curl -s https://tv.viktorbarzin.me/api/channels/f1-live | python3 -m json.tool
-# The Watcher's log for this Channel:
-kubectl -n tv logs deploy/tv-watcher --since=1h | grep '<slug>'
-# A Channel-site Feed's resolve, the way production does it:
-kubectl -n tv exec deploy/tv-watcher -- python -c "
-import asyncio; from tv.channels.resolvers import resolve_plain
-r = asyncio.run(resolve_plain('<site>', '<site_slug>')); print(r.url, r.quality)"
-# The Watcher's card for the Channel: Feeds, Reputation, score, last failure, what a press opens.
-kubectl -n tv exec deploy/tv-watcher -- python -c "
-import asyncio, json; from tv import shared_redis
-card = json.loads(asyncio.run(shared_redis.client().get('tv:v1:watcher:card')))
-print(json.dumps(card['channels']['<slug>'], indent=1))"
-# Is the Channel up? (1 = a Feed passed a check in the last 10 minutes, 35 for stgledai)
-kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- \
-  wget -qO- 'http://localhost:9090/api/v1/query?query=tv_watcher_channel_up{channel="<slug>"}'
-# An F1 extractor, run the way the Worker runs it:
-kubectl -n tv exec deploy/tv-worker -- python -c "
-import asyncio; from tv.extractors.<mod> import <Cls>
-s = asyncio.run(<Cls>().extract()); print(len(s)); [print(x.url) for x in s[:5]]"
-# Extraction runs and their tracebacks:
-kubectl -n tv logs deploy/tv-worker --since=3h | grep -i -E 'extraction|<site>'
-# The daily probe's last verdicts (one hash per site: in_shape, at, issue):
-kubectl -n tv exec deploy/tv-worker -- python -c "
-import asyncio; from tv import shared_redis
-async def main():
-    r = shared_redis.client()
-    async for k in r.scan_iter('tv:v1:source-probe*'):
-        print(k, await r.hgetall(k) if await r.type(k) in (b'hash', 'hash') else await r.get(k))
-asyncio.run(main())"
+curl -s -X POST "$C/GetChannel" -H "$J" -d '{"slug":"f1-live"}' | python3 -m json.tool
+# The Watcher's log for this Channel (lines start `[watcher]`):
+kubectl -n tv logs deploy/tv-control --since=1h | grep '<slug>' | python3 -c '
+import json,sys
+for l in sys.stdin: d=json.loads(l); print(d["timestamp"], d["body"])'
+# Is the Channel up? (1 = a Feed passed a check in the last 10 minutes, 35 for
+# stgledai.) Its clean and ready Feed counts, and whether it is thin:
+homelab metrics query 'tv_watcher_channel_up{channel="<slug>"}'
+homelab metrics query '{__name__=~"tv_watcher_channel_(clean_feeds|ready_feeds|thin)", channel="<slug>"}'
+# Extraction runs and their errors:
+kubectl -n tv logs deploy/tv-control --since=3h | grep -i -E 'extraction|<site>'
+homelab logs query '{job="tv/tv"} |= "Extraction run complete"' --since 24h
+# The daily probe's last verdicts (06:00 UTC; one line per site, in_shape and
+# detail), and the gauge per site:
+homelab logs query '{job="tv/tv"} |= "[probe]"' --since 25h
+homelab metrics query 'tv_source_probe_ok'
 ```
 
 A Feed key is `<site>/<site_slug>`; the site names the resolver family in
-`tv/channels/resolvers.py` (`RESOLVERS`). F1-site Feeds resolve through the
-`extracted` family (`tv/channels/extracted.py`), which hands back the URL the
-extraction cache holds.
+`server/packages/domain/src/resolvers/resolvers.ts` (`RESOLVERS`). F1-site
+Feeds resolve through the `extracted` family
+(`server/packages/domain/src/resolvers/extracted.ts`), which hands back the
+URL the extraction cache holds.
+
+To resolve one Feed the way production does, from production's address,
+press it through the contract as a viewer would. A press counts as a
+viewer's attempt on the Feed, so press each Feed once, not in a loop:
+
+```bash
+curl -s -X POST https://tv.viktorbarzin.me/tv.v1.ChannelService/PressFeed \
+  -H 'Content-Type: application/json' \
+  -d '{"slug":"<slug>","feed":"<site>/<site_slug>","client":"CLIENT_KIND_WEB"}' | python3 -m json.tool
+```
+
+The answer is `playable` (its `url`, `feedPath`, `servingHost`) or
+`notAvailable` (its `reason`, `lastReason` and `why`). The Watcher's full
+card for a Channel and the probe's stored verdicts sit in Redis and behind
+admin-only calls (`ChannelHealthService/GetChannelHealth`,
+`SourceService/GetSourceProbe`); this pod has no admin sign-in, so use the
+rows, logs and metrics above.
 
 ## The repo
 
@@ -170,47 +201,64 @@ extraction cache holds.
   Then clone with a CLEAN url:
   `git clone https://forgejo.viktorbarzin.me/viktor/tv.git /tmp/tv`
 - Work on a branch: `git -C /tmp/tv checkout -b source-fix/<slug-or-site>-<utc-ish-label>`.
-- The Channel layer, `tv/channels/`:
-  - `resolvers.py`: one resolver per site family, the HTTP clients they go out
-    on (direct, London, insecure), and the per-site registry `RESOLVERS`.
-  - `tvvoo.py` (TvVoo listing and resolve), `dlhd.py` (dlhd listing and
-    capture), `extracted.py` (F1-site Feeds), `browser.py` and `capture.py`
-    (the browser capture for sites that need one).
-  - `channels.yaml`: the curated catalogue, with each Channel's aliases (site
-    to site slug), `extra_feeds`, `country` and `groups`. Adding an alias to a
-    site that still carries the Channel is often the whole fix.
-  - `catalogue.py` and `discovery.py`: how aliases are read and discovered.
-- The F1 extraction layer, `tv/extractors/`:
-  - `<source>.py`, one module per site, with its upstream constants
-    (`aceztrims.py` → `BASE_URL` + `F1_PAGES`) and `source_health(client)`,
-    the shape check the daily probe calls.
-  - `resolvers.py`: turns an embed page into a playlist URL. A
+- All the server code is under `server/`, a Bun workspace. Below,
+  `domain/` means `server/packages/domain/` and `control/` means
+  `server/roles/control/`.
+- The Channel layer, `domain/src/resolvers/`:
+  - `resolvers.ts`: one resolver per site family, the clients they go out
+    on (`PlainClients`: direct, London, insecure), and the per-site registry
+    `RESOLVERS`.
+  - `tvvoo.ts` (TvVoo listing and resolve), `dlhd.ts` and `dlhd-tickets.ts`
+    (dlhd listing, Tickets and capture), `extracted.ts` (F1-site Feeds),
+    `browser.ts` and `capture.ts` (the browser capture for sites that need
+    one).
+  - `domain/data/channels/channels.yaml`: the curated catalogue, with each
+    Channel's aliases (site to site slug), `extra_feeds`, `country` and
+    `groups`. Adding an alias to a site that still carries the Channel is
+    often the whole fix.
+  - `domain/src/channels/catalogue.ts`, and `discovery.ts` and
+    `discover.ts` here: how aliases are read and discovered.
+- The F1 extraction layer, `domain/src/streams/extractors/`:
+  - `<source>.ts`, one module per live site (`aceztrims.ts`, `ppv.ts`), with
+    its upstream constants (`aceztrims.ts` → `ACEZTRIMS_BASE_URL` +
+    `ACEZTRIMS_F1_PAGES`) and its `sourceHealth`, the shape check the daily
+    probe calls.
+  - `resolvers.ts`: turns an embed page into a playlist URL. A
     de-obfuscation change lands here.
-  - `__init__.py`: `create_registry()` registers the live extractors;
-    `DORMANT` lists the switched-off ones the daily probe checks.
-- Tests: `tests/test_channel_resolvers.py`, `tests/test_channel_sources_resolve.py`,
-  `tests/test_channel_catalogue*.py`, `tests/test_channels_yaml_content.py`,
-  `tests/test_tvvoo_*.py`, `tests/test_dlhd_*.py`, `tests/test_<source>.py`,
-  `tests/test_resolvers.py`, `tests/test_dormant_source_health.py`, with
-  `MockTransport` fixtures keyed on `{host}{path}`. A host or path change
-  breaks them until the fixtures are updated; that is part of the fix.
+  - `control/src/extraction/control.ts` registers the live extractors
+    (`registry.register(...)`). `control/src/sources/dormant.ts` holds the
+    switched-off sites the daily probe checks: only their `sourceHealth` is
+    ported, not their `extract()`.
+- Tests sit next to the code as `*.test.ts`: in `domain/src/resolvers/`
+  (`resolvers.test.ts`, `sources.test.ts`, `tvvoo-*.test.ts`,
+  `dlhd*.test.ts`, `extracted.test.ts`), `domain/src/channels/catalogue*.test.ts`
+  (which also reads `channels.yaml`), `domain/src/streams/extractors/`
+  (`<source>.test.ts`, `resolvers.test.ts`) and
+  `control/src/sources/dormant.test.ts`. Their fakes answer per URL:
+  `FakeClient` in `domain/src/resolvers/testing.ts`, `fakePages` in
+  `domain/src/testing/pages.ts`, and recorded pages in
+  `domain/src/resolvers/testdata/`. A host or path change breaks them until
+  the fakes are updated; that is part of the fix.
 - Read `CONTEXT.md` (Channel, Feed, F1 group, F1 Live, Rehearsal, Watcher,
   Reputation, Tier 1, Upstream reader, Exit limit), ADR-0044, ADR-0045,
   ADR-0046 and ADR 2026-11-01-f1-live-streams-are-channels under `docs/adr/`.
-  Two commits are worth studying as templates for an F1 site: subject `fix:
-  revive live streams — pitsport host .live→.st, aceztrims path /f11→/1f` (a
-  constant) and `d69ac26` (a hex-XOR decoder for the videocdn embed host).
+  Two commits are worth studying as templates for an F1 site, though both
+  changed the retired Python code: `95e361e1` (`fix: revive live streams`,
+  pitsport host .live→.st and aceztrims path /f11→/1f, a constant) and
+  `d69ac26e` (a hex-XOR decoder for the videocdn embed host).
 
 ## A Channel is down
 
 1. **Reproduce.** For each Feed in the issue, resolve it the way production
-   does (the exec above) and fetch the master and one media playlist. Note
-   which step fails and with what status and body. For an F1-site Feed, run
-   its extractor and look at what it returns.
-2. **Confirm it is still down.** Read `tv_watcher_channel_up` and the
-   Watcher's card for the Channel. If the Channel is up again, change nothing:
-   comment with what you checked and what you saw, close the issue, and stop. A
-   confident "this recovered on its own, here is the evidence" is a good
+   does (`PressFeed` above) and fetch the master and one media playlist. To
+   see the step that fails, follow the resolver's hops in
+   `domain/src/resolvers/resolvers.ts` with curl from this pod. Note which
+   step fails and with what status and body. For an F1-site Feed, read the
+   extraction runs in Control's log and what they found.
+2. **Confirm it is still down.** Read `tv_watcher_channel_up`, the
+   Watcher's log for the Channel and its Feed rows. If the Channel is up
+   again, change nothing: comment with what you checked and what you saw,
+   close the issue, and stop. A confident "this recovered on its own, here is the evidence" is a good
    outcome.
 3. **Diagnose per Feed**, cheapest fix first. When every Feed of one Site
    fails at the same step, the Site changed its flow: follow the tv repo's
@@ -231,8 +279,8 @@ extraction cache holds.
    - a dropped Channel: look for it on the other sites the catalogue knows
      (`channels.yaml`, discovery, TvVoo's catalogues, dlhd's list), and add
      the alias that plays.
-4. **Fix it in the source layer**, updating the docstring with what changed
-   and when, and the `MockTransport` fixtures to match.
+4. **Fix it in the source layer**, updating the module comment with what
+   changed and when, and the test fakes to match.
 5. **Gate on the tests and prove it from this pod** (see "Tests and proof").
 
 ## F1 Live has no Feed
@@ -242,21 +290,22 @@ Live nothing. Viewers sit down at the session start, so time matters more here
 than anywhere else: a repair that lands after the session is still worth
 shipping, but say in the issue what the session lost.
 
-1. Run the streamed and ppv extractors from the Worker (exec above) and read
-   the last extraction runs in the Worker's log. Three stages can each end
-   with nothing, and they need different fixes:
+1. Read the last extraction runs in Control's log (`grep -i -E
+   'extraction|\[ppv\]|non-English'`). Three stages can each end with
+   nothing, and they need different fixes:
    - the upstream listed no F1 event (it may genuinely have none yet, an hour
      before an FP1; say so and keep watching rather than changing code);
    - it listed events and **F1 detection** or **English-only** rejected them
      (an upstream renamed a field, as streamed did on 2026-09-13 when its
      `language` went from "English - Sky Sports F1" to "English");
    - events passed and the resolve produced no playlist.
-2. Check `curl -s https://tv.viktorbarzin.me/api/channels/f1-live` for
-   `on_air` and `/api/channels/f1-live/feeds` for Feeds after each change; the
+2. Check `GetChannel` for `f1-live` for `onAir` and `ListFeeds` for its
+   Feeds after each change (the calls above); the
    F1 group's 24/7 Channels (Sky Sports F1) are the fallback viewers have
    meanwhile.
 3. Fix, test and ship as below. The recovery check is F1 Live listing at least
-   one Feed that plays (fetch its `feed_path` master and one segment).
+   one Feed that plays (press it with `PressFeed` and fetch its `feedPath`
+   master and one segment).
 
 ## A thin Channel
 
@@ -271,10 +320,11 @@ adding the other of the two adds no source.
 Your goal is different from an outage: **add at least one more source that
 plays without frame gaps**, so the Channel has 2 clean Feeds.
 
-1. Skip "Confirm it is still down": a thin Channel is up. Read the card instead
-   (`clean_feeds`, and each Feed's `clean`, `drops_frames`,
-   `full_gap_share_24h`, `frame_gaps_15m`, `frame_gap_s_15m` and
-   `ready_rank`).
+1. Skip "Confirm it is still down": a thin Channel is up. Read
+   `tv_watcher_channel_clean_feeds`, `tv_watcher_channel_ready_feeds` and
+   `tv_watcher_channel_thin` for the Channel instead, the Feed table in the
+   issue body, and each Feed's `gappy`, `stally`, `delivery`, `check` and
+   `servingHost` in `ListFeeds`.
 2. Look for the Channel on every site the catalogue and discovery know that
    does not carry it yet as a Feed (TvVoo and dlhd carry many foreign
    Channels), and add the alias that plays. Probe the candidate's playlist from
@@ -291,15 +341,17 @@ plays without frame gaps**, so the Channel has 2 clean Feeds.
    before and all 5 were dead. Fixing the site (viktor/tv 142ffd88) brought
    the Channel back to 2 clean Feeds.
 4. Gate on the tests and ship as below. After the rollout, confirm the new Feed
-   is on the card and being watched. It needs about 15 minutes of clean
+   is in `ListFeeds` and that the Watcher's log names it. It needs about 15 minutes of clean
    watching to count; you do not have to wait for that.
 5. **Leave the issue open.** The Watcher closes a thin issue itself once the
    Channel has had 2 clean Feeds at every minute for an hour, or once it is
-   taken off Tier 1. Comment with what you added and what the card showed.
+   taken off Tier 1. Comment with what you added and what the metrics and
+   the Feed rows showed.
    Revert only if your change broke a Feed that played before.
 6. If no other site carries the Channel, comment with the sites you checked,
    add `needs-human` and stop. If Viktor accepts it as single-source, the
-   fix is `single_source: true` on its entry in `tv/channels/channels.yaml`:
+   fix is `single_source: true` on its entry in
+   `server/packages/domain/data/channels/channels.yaml`:
    the Watcher then stops judging it thin and closes the issue, and still
    files a down issue if it stops playing (viktor/infra#162,
    antenaplay-f1).
@@ -309,29 +361,36 @@ separate down issue; work that one as a down issue and leave the thin one open.
 
 ## A dormant site answers again
 
-The daily source probe (Worker job `source_probe`, 06:00 UTC) calls
-`source_health` on every extractor in `DORMANT` and files
+The daily source probe (Control job `source_probe`, 06:00 UTC,
+`control/src/sources/probe.ts`) calls `sourceHealth` on every site in
+`control/src/sources/dormant.ts` and files
 `<site> answers again [source-site: <site>]` when one turns from not in shape
 to in shape. "In shape" only means the upstream answers in the shape the
 extractor reads (the table is in section 3.7 of the build plan). It does not
 mean the site plays. Your job is to find out, and to **switch the site on only
 if it plays**.
 
-1. Read the probe's verdict for the site (the Redis exec above, or as an admin
-   `GET /api/admin/sources/probe`).
-2. In your clone, run the dormant extractor for real from this pod:
-   `poetry run python -c "import asyncio; from tv.extractors.<mod> import <Cls>; s = asyncio.run(<Cls>().extract()); print(len(s)); [print(x.url) for x in s]"`.
-   Between race weekends an F1 site may list nothing F1; a listing of any live
-   event that resolves to a playlist is enough evidence that the chain works.
+1. Read the probe's verdict for the site (its `[probe] <site>` log line and
+   `tv_source_probe_ok{site="<site>"}`, above).
+2. A dormant site has no extractor in the TypeScript server: only its
+   `sourceHealth` was ported. Its last extractor is the retired Python one,
+   `git -C /tmp/tv show 4a6282c6^:tv/extractors/<mod>.py`. Follow that
+   chain by hand from this pod with curl: the listing, an event, its embed,
+   the playlist. Between race weekends an F1 site may list nothing F1; a
+   listing of any live event that resolves to a playlist is enough evidence
+   that the chain works.
 3. Resolve what it returns to an m3u8, fetch the master, a media playlist and
    one segment, and `ffprobe` the segment. A playlist that answers but whose
    segments fail, or that plays a placeholder, is not playing.
-4. **If it plays:** register it. Move it from `DORMANT` to `create_registry()`
-   in `tv/extractors/__init__.py`, add or update its tests with fixtures
-   recorded from what you just fetched, and ship as below. Its streams then
-   become Feeds of Channels by the same join as aceztrims, streamed and ppv.
-   After the rollout, confirm its Feeds appear (`/api/channels/<slug>/feeds`,
-   or F1 Live's during a session) and that one plays.
+4. **If it plays:** port and register it. Write its extractor as
+   `domain/src/streams/extractors/<site>.ts` on the pattern of
+   `aceztrims.ts` and `ppv.ts`, register it in
+   `control/src/extraction/control.ts`, and take it out of
+   `dormantProbers()` in `control/src/sources/dormant.ts`. Add its tests
+   with fakes recorded from what you just fetched, and ship as below. Its
+   streams then become Feeds of Channels by the same join as aceztrims and
+   ppv. After the rollout, confirm its Feeds appear (`ListFeeds` for the
+   Channel, or F1 Live's during a session) and that one plays.
 5. **If it does not play:** change nothing in the registry. Comment with the
    commands and their output, say at which stage it stopped, and close the
    issue. The probe files again for this site no sooner than 7 days after the
@@ -343,8 +402,8 @@ if it plays**.
 
 The playback guard filed `[f1-source: <key>]` issues until it was retired in
 2026-11; nothing files them now. Work an open one as "A Channel is down" for
-the Channels that site feeds (streamed and ppv feed F1 Live, aceztrims feeds
-Sky Sports F1), starting from the extractor named in the marker. The body
+the Channels that site feeds (ppv feeds F1 Live, aceztrims feeds Sky
+Sports F1; streamed is dormant), starting from the extractor named in the marker. The body
 names the stage that failed (`extract`, `resolve`, `play`) and a repro
 command; run it first. An issue also labelled `intermittent` lists flaps from a
 race weekend, so a healthy repro proves nothing there: compare failing and
@@ -355,20 +414,25 @@ the evidence and close it.
 
 ## Tests and proof
 
-**Gate on the tests — MANDATORY, never skip.** In the clone:
-`poetry install --no-interaction --no-root --with dev` then
-`poetry run ruff check . && poetry run mypy && poetry run pytest -q`.
-If `poetry` or python 3.13 are missing, install poetry (`pip install --user
-poetry`) or run the suite in the tv image via `kubectl run`. **Do NOT proceed
-unless ruff, mypy and the full pytest suite are green.** No `# type: ignore`,
-no `# noqa`, no skipped test: a suppression that buys a green run is a failed
-fix.
+**Gate on the tests: MANDATORY, never skip.** In the clone, run
+`scripts/land-checks.sh`. It picks the checks from what the branch changes
+against master (`scripts/land-checks.sh --plan` lists them). For a change
+under `server/` that is the contract's `bun run generate`, then
+`cd server && bun install --frozen-lockfile && bun run check` (tsc, biome
+and `bun test`, on a fake Redis it starts through poetry). After one run of
+it, a single test file runs with `cd server && bun test <file>`. If `bun`
+or `poetry` is missing in this pod, install bun 1.4.3 (the version
+`server/package.json` pins) and poetry 2.1.3 in a venv. **Do NOT proceed
+unless `scripts/land-checks.sh` passes.** No `@ts-ignore`, no
+`biome-ignore`, no skipped test: a suppression that buys a green run is a
+failed fix.
 
-**Prove it from this pod before you push**: run the fixed resolver or
-extractor against the live site from the clone and fetch the playlist it
-returns. For an extractor, confirm at least one returned stream carries an
-`.m3u8` URL that answers `#EXTM3U`, since a non-zero count was exactly the
-signal that read green through the ten-day outage in 2026-08.
+**Prove it from this pod before you push**: fetch, with curl from this pod,
+each URL your fixed resolver or extractor now fetches, in order, and the
+playlist it ends at. For an extractor, confirm at least one stream it would
+return carries an `.m3u8` URL that answers `#EXTM3U`, since a non-zero
+count was exactly the signal that read green through the ten-day outage in
+2026-08.
 
 ## Shipping
 
@@ -385,32 +449,54 @@ a tv sha there leaves the run waiting on a pipeline that does not exist.
 Then: merge latest master, `git push origin HEAD:master`, and **verify
 recovery**.
 
-- Watch the GitHub Actions build (`Build and Push` on the `viktorbarzin/tv`
-  mirror) and the Woodpecker deploy (about 5 to 8 minutes). The deploy rolls
-  `tv-worker`, `-transcoder`, `-edge`, then `tv-watcher`. Poll the image tag,
-  `kubectl -n tv get deploy tv-watcher -o jsonpath='{..image}'` (or
-  `tv-worker` for an extractor change), and
-  `kubectl -n tv rollout status deploy/<name>`.
-- If no new image has rolled out 30 minutes after the push, the build or the
-  release did not run (tv's `AGENTS.md`, "Releasing by hand"). Comment that the
-  fix is on master and needs a server release (`ts_image_tag` in infra
-  `stacks/tv/typescript.tf`, then `homelab tf apply tv`), add
-  `needs-human`, and leave the issue open.
+A push to tv master deploys nothing by itself. It builds the image
+`ghcr.io/viktorbarzin/tv-server:<first 8 characters of the sha>`, and the
+Deployments run the tag that `ts_image_tag` in infra
+`stacks/tv/typescript.tf` names. Release it (tv's `AGENTS.md`, section 5,
+"The server and the website"):
+
+1. Wait for the `Server image` workflow (`.github/workflows/server-image.yml`)
+   on the GitHub mirror `ViktorBarzin/tv` to finish green for your sha,
+   about 3 minutes after the push
+   (`GET https://api.github.com/repos/ViktorBarzin/tv/actions/runs?head_sha=<sha>`,
+   token `$GITHUB_TOKEN`).
+2. Claim the release: `presence claim service:tv --purpose "source fix
+   viktor/infra#<N>"`. If another session holds it, wait for it to finish.
+3. Clone `viktor/infra` (the same clean url form as tv), set the default of
+   `variable "ts_image_tag"` in `stacks/tv/typescript.tf` to the 8
+   characters, commit it with a subject that names the tv sha and a body
+   that says which source fix it releases (`ref #<N>`), and push it to infra
+   master. CI applies it. This one line is the only infra change you may
+   make.
+4. Wait for the roll: `homelab deploy wait tv/tv-control --sha <8
+   characters> --timeout 30m` (Control runs extraction and the Watcher), and
+   the same for `tv/tv-gateway`, which answers presses. The new tag rolls
+   all five Deployments and releases every server change landed since the
+   last tag, not only yours; `tv-transcoder-ts` rolls with strategy
+   Recreate, so ladder viewers stall for a moment.
+5. Release the claim: `presence release service:tv`.
+
+- If the image build fails, the infra push is refused, or no new image has
+  rolled out 30 minutes after the infra push, comment that the fix is on tv
+  master and needs a server release (`ts_image_tag` in infra
+  `stacks/tv/typescript.tf`, then `homelab tf apply tv`), add `needs-human`,
+  and leave the issue open.
 - A Channel: the Watcher calls it up at the next Quick check that passes, one
   every 5 minutes (every 30 for bg-gledai and gledaitv Feeds). Wait up to 15
   minutes after the rollout (40 for a stgledai-only Channel), reading
   `tv_watcher_channel_up{channel="<slug>"}` and the Watcher's log. Up =
   recovered. A Channel the Watcher does not watch (not Tier 1, not in the F1
   group): press it the way a viewer does,
-  `curl -s -XPOST https://tv.viktorbarzin.me/api/channels/<slug>/resolve -H 'Content-Type: application/json' -d '{}'`,
-  and fetch the `feed_path` master and a segment.
+  `curl -s -X POST https://tv.viktorbarzin.me/tv.v1.ChannelService/Press -H 'Content-Type: application/json' -d '{"slug":"<slug>","client":"CLIENT_KIND_WEB"}'`,
+  and fetch the `playable.feedPath` master and a segment.
 - An F1 site: the extraction runs every 3 h between sessions and every 15 min
-  before and during one; read the Worker's log for the next run and the
-  Channel's `/feeds` for the site's Feeds.
+  before and during one; read Control's log for the next run and
+  `ListFeeds` for the site's Feeds.
 
 **If it did NOT recover** within 15 minutes of the rollout (or after the next
-extraction run, for an F1 site): `git revert` your commit, push master to
-restore the prior state, comment on the issue with your diagnosis and what you
+extraction run, for an F1 site): `git revert` your commit, push tv master,
+release the revert the same way (steps 1 to 5 above) to restore the prior
+state, comment on the issue with your diagnosis and what you
 reverted, and leave the issue OPEN. Never leave a broken master, and never
 leave a revert unexplained.
 
@@ -481,19 +567,29 @@ Slack is the notification.
 
 **You may edit** the source layer and the tests and fixtures that cover it:
 
-- `tv/channels/resolvers.py`, `browser.py`, `capture.py`, `tvvoo.py`,
-  `dlhd.py`, `extracted.py`, `channels.yaml`, `catalogue.py`, `discovery.py`;
-- everything under `tv/extractors/`, including `resolvers.py` and the
-  registry and `DORMANT` in `__init__.py`.
+- everything under `server/packages/domain/src/resolvers/` (`resolvers.ts`,
+  `browser.ts`, `capture.ts`, `tvvoo.ts`, `dlhd.ts`, `dlhd-tickets.ts`,
+  `extracted.ts`, `discovery.ts`, `discover.ts`),
+  `server/packages/domain/data/channels/channels.yaml` and
+  `server/packages/domain/src/channels/catalogue.ts`;
+- everything under `server/packages/domain/src/streams/extractors/`,
+  including `resolvers.ts`; the extractor registrations in
+  `server/roles/control/src/extraction/control.ts`; and the dormant list in
+  `server/roles/control/src/sources/dormant.ts`;
+- in the infra repo, only the `ts_image_tag` line of
+  `stacks/tv/typescript.tf`, to release your fix (see "Shipping").
 
 That is wide on purpose: of the three real F1 breaks in 2026 only one was a
 constant, and the other two needed new decoding logic.
 
-**You may not change anything else**: not the Watcher (`tv/watcher/`), not
-the press orchestration, ranking and the join (`tv/channels/service.py`,
-`reliability.py`, `source_feeds.py`), not the F1 calendar or F1 Live's on-air
-rule (`tv/f1/`), not `/proxy`, `/relay` or the upstream copy, not the
-frontend, the TV app or the infra repo. If the real fix lives there, that is a
+**You may not change anything else**: not the Watcher
+(`server/roles/control/src/watcher/`,
+`server/packages/domain/src/watcher-shared/`), not the press orchestration,
+ranking and the join (`server/packages/domain/src/channels/service/`,
+`reliability.ts`, `source-feeds.ts`), not the F1 calendar or F1 Live's on-air
+rule (`server/packages/domain/src/calendar/`), not `/proxy`, `/relay` or the
+upstream copy (`server/roles/relay/`, `server/packages/domain/src/upstream/`),
+not the website (`web/`), the TV app or any other part of the infra repo. If the real fix lives there, that is a
 finding to report with `needs-human`, not a boundary to cross.
 
 Further limits:
@@ -503,7 +599,7 @@ Further limits:
   confidence, leave master untouched, comment with what you tried and where you
   stopped, and add `needs-human`.
 - **Never touch the family TV** (the Sofia BRAVIA) or its adb address.
-- **Never start a rehearsal** (`/api/admin/f1-live/rehearsal`): it puts F1
+- **Never start a rehearsal** (`F1LiveService/StartRehearsal`): it puts F1
   Live on air for admins and changes what the Watcher watches.
 - **No new monetary cost.** No paid sources (tplay, Neterra), APIs or trials.
 - **No secrets in commits, comments or logs.** Reference `$FORGEJO_TOKEN`, never

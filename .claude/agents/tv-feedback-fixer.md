@@ -83,7 +83,8 @@ The issue's labels say its kind.
    N-1), versioned Redis keys, a Placement for every job, the Roles rules.
 4. **Gate, in the clone. All of it must be green.** No `# type: ignore`, no
    `# noqa`, no skipped test:
-   - `poetry install --no-interaction --no-root && poetry run ruff check . && poetry run mypy && poetry run pytest -q`
+   - `scripts/land-checks.sh`, which picks the checks from what the branch
+     changes against master (`scripts/land-checks.sh --plan` lists them)
    - The pod has Python 3.12 (tv accepts 3.12 and 3.13; CI uses 3.13)
      and no poetry. Make a venv for the clone first:
 
