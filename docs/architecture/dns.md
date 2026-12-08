@@ -1,6 +1,6 @@
 # DNS Architecture
 
-Last updated: 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
+Last updated: 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
 
 ## Overview
 
@@ -640,6 +640,15 @@ Run by hand inside the cluster with `DRY_RUN=1` (prints the post and the metrics
 5. Bypass NodeLocal DNSCache (test CoreDNS directly): `kubectl exec -it <pod> -- dig @<kube-dns-upstream-ClusterIP> idrac.viktorbarzin.lan` (`kubectl get svc -n kube-system kube-dns-upstream`)
 6. Check CoreDNS logs: `kubectl logs -n kube-system -l k8s-app=kube-dns`
 7. Verify ClusterIP service: `kubectl get svc -n technitium technitium-dns-internal`
+
+### A New Pod Fails Its First Lookup
+
+A short job that fails with `Could not resolve host`, `Temporary failure in name resolution` or ClickHouse `DNS_ERROR` in its first seconds, and then succeeds on its next run, is most often a pod whose network was not programmed yet, not a DNS fault. Check two things:
+
+1. The node cache saw no failure: `coredns_dns_responses_total{k8s_app="node-local-dns", rcode="SERVFAIL"}` did not rise on the pod's node at that minute.
+2. Felix programmed the pod after the failure: in Loki, `{namespace="calico-system"} |= "<pod name>"` shows `Reporting combined status` with `status="up"` later than the error line.
+
+Since 2026-12-08 the Calico CNI holds a new pod's containers until Felix has programmed the pod, for at most 30 s ([networking.md](networking.md), "New pods wait until Calico has programmed their network"). A failure of this kind now means that Felix took longer than 30 s. The CNI log on the node then has `Unblocking pod creation`.
 
 ### LAN Clients Can't Resolve
 

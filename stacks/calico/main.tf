@@ -277,7 +277,8 @@ resource "kubectl_manifest" "whisker" {
 # Dual-stack pod addressing (docs/plans/2026-11-02-cluster-dual-stack.md, phase 3).
 # The Installation CR stays operator-owned (Helm installation.enabled=false,
 # bead code-3ad); this applies over the existing object and carries only the
-# pool list and the IPv6 autodetection, the same way the APIServer CR below is
+# pool list, the IPv6 autodetection and the pod-start wait for Felix
+# (linuxPolicySetupTimeoutSeconds), the same way the APIServer CR below is
 # adopted for one field. The ipPools list is atomic and the operator deletes
 # owned pools missing from it, so the IPv4 entry is the live one copied in full,
 # defaulted fields included, and the IPv6 entry spells out the same defaults so
@@ -324,6 +325,16 @@ resource "kubectl_manifest" "installation_dual_stack" {
           },
         ]
         nodeAddressAutodetectionV6 = { cidrs = ["2001:470:5a7f:20::/64"] }
+        # The Calico CNI holds a new pod's containers until Felix has programmed
+        # the pod's interface (its endpoint status file appears), for at most
+        # this many seconds, then starts them anyway. Without the wait the
+        # containers start first, and when many CronJob pods start together at
+        # :00 or :30, Felix takes up to 20 s to program each one (iptables
+        # applies of 1-3 s queue up). The pod's first packets, nearly always
+        # its DNS lookup, are dropped and short jobs fail with "Could not
+        # resolve host" (netsec CronJobs, 2026-12-08). Measured over 24 h:
+        # 5,833 new pods, p50 0.5 s, p99 6.3 s, max 19.8 s.
+        linuxPolicySetupTimeoutSeconds = 30
       }
     }
   })

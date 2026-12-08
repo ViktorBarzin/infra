@@ -1,6 +1,6 @@
 # Networking Architecture
 
-Last updated: 2026-11-10 (OPNsense replaced pfSense as the edge firewall)
+Last updated: 2026-12-08 (new pods wait up to 30 s for Calico to program their network). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall)
 
 ## Overview
 
@@ -636,6 +636,12 @@ From the bastion, clients `ProxyJump` to devvm (10.0.10.10), OPNsense (10.0.20.1
 Since Calico 3.33 (2026-10-12) tigera-operator places every pod in `calico-system` behind its own `calico-system` policy tier (order 100, end-of-tier Deny, plus a `calico-system.default-deny` policy). The operator's allow rules admit the kube-controllers metrics port 9094 only from Tigera's own Prometheus namespace, so `stacks/calico` adds `calico-system.allow-prometheus-kube-controllers-metrics` in the same tier for our Prometheus server in `monitoring`. Any other new traffic into `calico-system` needs an allow in that tier too: a Kubernetes NetworkPolicy sits in the later `default` tier and is never reached. Edits to the operator's own policies are reverted on reconcile.
 
 Calico 3.32 removed AdminNetworkPolicy and BaselineAdminNetworkPolicy (`policy.networking.k8s.io/v1alpha1`) enforcement. The CRDs are still served and the objects still apply cleanly, but they match no traffic. Cluster-scoped admin policy must be a `ClusterNetworkPolicy` (`v1alpha2`, `spec.tier: Admin` or `Baseline`; ports go under `protocols[].tcp.destinationPort`, and the allow action is `Accept`). Found in infra#123, where the devvm Lobby-port ANPs had silently stopped working.
+
+### New pods wait until Calico has programmed their network
+
+Felix, the Calico agent on each node, programs a new pod's interface (its iptables chains and its route) after the CNI plugin has created it. Until Felix finishes, the node drops the pod's packets. The CNI plugin waits for Felix's endpoint status file before it lets the containers start, for at most 30 seconds (`linuxPolicySetupTimeoutSeconds = 30` on the `Installation`, `stacks/calico`; `policy_setup_timeout_seconds` in each node's CNI config). After 30 seconds the plugin logs `Error waiting for endpoint to become ready. Unblocking pod creation...` and starts the containers anyway.
+
+The wait is set because Felix is slow when many CronJob pods start together at :00 and :30. Each iptables apply then takes 1 to 3 seconds and the updates queue. On 2026-12-08, over 24 hours, 5,833 new pods took 0.5 s at the median, 6.3 s at p99 and 19.8 s at most to be programmed, and 68 of the 95 pods that took over 5 s started at :00. Before the wait, a pod's first packet, nearly always a DNS lookup, could leave before its interface was programmed: the netsec CronJobs failed with `Could not resolve host` while NodeLocal DNSCache and CoreDNS answered every query they received.
 
 ### terminal-api (Terminal Lobby machine API)
 
