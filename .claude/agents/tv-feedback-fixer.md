@@ -74,7 +74,7 @@ The issue's labels say its kind.
    PromQL again (`homelab` is not in this pod; use
    `http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/query_range` and
    `http://prometheus-server.monitoring.svc.cluster.local/api/v1/query_range`),
-   and hit the site through `http://tv.tv.svc.cluster.local`.
+   and hit the site through `http://tv-gateway.tv.svc.cluster.local`.
 2. **If it no longer happens,** do not change anything. Comment what you
    checked and what you saw, drop `agent-in-progress`, close the issue, and
    stop.
@@ -136,14 +136,19 @@ dispatched on one, comment that and stop.
 ## Watching the build and the deploy
 
 - GitHub Actions on the mirror `ViktorBarzin/tv` (token `$GITHUB_TOKEN`):
-  find the `build.yml` run for your sha and wait for it to finish
+  when `server/`, `contract/` or `web/` changed, find the `server-image.yml`
+  run for your sha and wait for it to finish
   (`GET https://api.github.com/repos/ViktorBarzin/tv/actions/runs?head_sha=<sha>`).
   A red run is yours to fix forward in this run.
-- Then the deploy: three Deployments in namespace `tv`
-  (`tv-worker`, then `tv-transcoder`, then `tv-edge`) take
-  the image tagged with the first 8 characters of the sha. Poll
-  `kubectl -n tv get deploy tv-edge -o jsonpath='{.spec.template.spec.containers[0].image}'`
-  and `kubectl -n tv rollout status deploy/tv-edge`.
+- The server is not deployed by that build. The TypeScript Roles run the tag
+  `ts_image_tag` names in infra `stacks/tv/typescript.tf`; releasing is
+  setting it to the first 8 characters of the sha, landing that, and
+  `homelab tf apply tv`. If this pod cannot do that, comment that the fix is
+  on master and needs that release, add `needs-human`, and leave the issue
+  open. Once released, poll
+  `kubectl -n tv get deploy tv-gateway -o jsonpath='{.spec.template.spec.containers[0].image}'`
+  and `kubectl -n tv rollout status deploy/tv-gateway` (and the Role your
+  change touched).
 - When `android/` changed, the `publish-tv` pipeline publishes the APK after the
   build. The TV app updates itself from it.
 
@@ -155,7 +160,7 @@ minutes with a comment saying where it stopped.
 Run the issue's "check that proves the fix" through the interface a viewer
 uses, as far as this pod can:
 
-- the API and server-rendered behaviour through `http://tv.tv.svc.cluster.local`;
+- the API and server-rendered behaviour through `http://tv-gateway.tv.svc.cluster.local`;
 - the site in a real browser through the in-cluster Playwright pool (the
   `chrome-service` Service; the bearer token is in Vault
   `secret/chrome-service`), when the check is about a page.
