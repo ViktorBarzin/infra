@@ -1244,7 +1244,6 @@ resource "vault_token_auth_backend_role" "devvm_bootstrap" {
   orphan                  = true
   renewable               = false
   token_type              = "service"
-  token_ttl               = 14400 # 4h
   token_explicit_max_ttl  = 14400
   token_no_default_policy = false
 

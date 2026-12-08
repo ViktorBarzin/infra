@@ -319,6 +319,7 @@ resource "kubernetes_deployment" "hub" {
   lifecycle {
     ignore_changes = [
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      metadata[0].labels["tier"],             # stamped by Kyverno sync-tier-label-from-namespace
     ]
   }
   depends_on = [kubernetes_manifest.external_secret]
