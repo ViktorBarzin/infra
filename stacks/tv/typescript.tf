@@ -824,6 +824,10 @@ resource "kubernetes_manifest" "tv_site_routes" {
 # The Gateway's PairingService serves the TV app's side of pairing since
 # the cut-over.
 #
+# Stage 4, gateway_webhook: the tv repo's Forgejo webhook for user reports
+# (server/roles/gateway/src/reports/webhook.ts), signed over its raw body.
+# No call reached it through Traefik in the 7 days to 2026-12-08.
+#
 # The middlewares are the main ingress's, as on tv-site, so a request meets
 # the same Turnstile gate and Anubis rules as before (the gate's
 # tv-app-paths rule passes these paths).
@@ -831,6 +835,7 @@ locals {
   gateway_app_release = true
   gateway_sign_in     = true
   gateway_pair        = true
+  gateway_webhook     = true
 
   gateway_plain_paths = concat(
     local.gateway_app_release ? [
@@ -846,6 +851,9 @@ locals {
       "Path(`/auth/callback`)",
       "Path(`/logout`)",
       "PathPrefix(`/join/`)",
+    ] : [],
+    local.gateway_webhook ? [
+      "Path(`/api/reports/hooks/forgejo`)",
     ] : [],
   )
 }
