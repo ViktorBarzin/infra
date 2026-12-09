@@ -18,13 +18,13 @@
 #
 # The worker image is pinned here, not set by CI: the app repo's Woodpecker
 # deploy may change only namespace ha-fleet. To roll a new worker, set
-# local.worker_image_tag to the 8-character commit of a build that pushed
-# ghcr.io/viktorbarzin/ha-fleet-manager-worker:<tag>, and apply. The image
-# carries the `homelab` binary built from infra master at build time, so a
-# change to cli/fleet*.go needs a new worker build and a bump here too.
+# local.worker_image_tag to the tag of a build that pushed
+# ghcr.io/viktorbarzin/ha-fleet-manager-worker:<app sha>-<infra sha>, and
+# apply. The image carries the `homelab` binary built from that infra commit,
+# so a change to cli/fleet*.go needs a new worker build and a bump here too.
 
 locals {
-  worker_image_tag = "3e0c0bd8"
+  worker_image_tag = "5e8480f8-919971f9"
   worker_image     = "ghcr.io/viktorbarzin/ha-fleet-manager-worker:${local.worker_image_tag}"
   ops_namespace    = kubernetes_namespace.ops.metadata[0].name
   worker_labels    = { app = "ha-fleet-worker" }
