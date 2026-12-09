@@ -46,7 +46,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "b20da3f4"
+  default = "22faf9a4"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
