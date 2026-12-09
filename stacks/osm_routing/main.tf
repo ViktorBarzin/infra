@@ -658,12 +658,14 @@ resource "kubernetes_cron_job_v1" "osrm_refresh" {
 # deployment so it loads the new graph. Measured first on the devvm:
 # realestate-crawler docs/research/2026-11-29-otp-london-graph.md.
 #
-# Inputs, both without an account:
+# Inputs, all without an account:
 # - BODS London GTFS (DfT, Open Government Licence v3): buses, all 11 tube
 #   lines, DLR, Tramlink, cable car, river boats. Overground, Elizabeth line and
 #   National Rail are not in it (they need a National Rail Data Portal
 #   registration; tracked as bead wm-ffau).
 # - Geofabrik Greater London extract (ODbL), for the walk legs.
+# - TfL station topology (Open Government Licence), for the cross-platform
+#   interchanges BODS does not describe (files/gtfs_interchanges.py).
 #
 # The full feed (19M stop times) does not build in 5 GiB of heap, and the
 # tier-defaults LimitRange caps a container at 4Gi. files/gtfs_weekday_filter.py
@@ -743,29 +745,42 @@ locals {
     }
     fetch https://data.bus-data.dft.gov.uk/timetable/download/gtfs-file/london/ bods-london-gtfs.zip
     fetch https://download.geofabrik.de/europe/united-kingdom/england/greater-london-latest.osm.pbf greater-london-latest.osm.pbf
+    # TfL's station topology, 190 KB: which platforms are cross-platform
+    # interchanges (files/gtfs_interchanges.py). It changes a few times a year,
+    # so a failed download keeps last week's copy; fetch runs in a subshell so
+    # its exit ends only this download.
+    (fetch https://api.tfl.gov.uk/stationdata/tfl-stationdata-detailed.zip tfl-stationdata.zip) ||
+      echo "TfL station data download failed; building with the copy from an earlier run"
     ls -la
   EOT
 
   # OTP finds its inputs by name in the build directory: a .zip with "gtfs" in
-  # its name, a .osm.pbf, and build-config.json.
+  # its name, a .osm.pbf, and build-config.json. The weekday feed's name has no
+  # "gtfs" and it is removed once the interchanges are added, so OTP reads one
+  # feed.
   otp_filter_script = <<-EOT
     set -eu
     rm -rf /data/build
     mkdir -p /data/build
-    python3 /scripts/gtfs_weekday_filter.py /data/inputs/bods-london-gtfs.zip /data/build/london-gtfs.zip --weekday tuesday
+    python3 /scripts/gtfs_weekday_filter.py /data/inputs/bods-london-gtfs.zip /data/build/weekday.zip --weekday tuesday
+    python3 /scripts/gtfs_interchanges.py /data/build/weekday.zip /data/inputs/tfl-stationdata.zip /data/build/london-gtfs.zip
+    rm /data/build/weekday.zip
     cp /data/inputs/greater-london-latest.osm.pbf /data/build/
-    cp /scripts/build-config.json /data/build/
+    cp /scripts/build-config.json /scripts/otp-config.json /data/build/
     ls -la /data/build
   EOT
 
   # build/ is mounted at /var/opentripplanner, where the image's entrypoint
   # reads and writes. The graph is copied to graph.obj.new beside the served
   # one and renamed over it, so the deployment never sees a half-written file.
+  # otp-config.json goes beside it: the serving pod reads it at start, and the
+  # restart below starts it after both are in place.
   otp_build_script = <<-EOT
     set -eu
     /docker-entrypoint.sh --build --save
     test -s /var/opentripplanner/graph.obj
     mkdir -p "/data/${local.otp_version}"
+    cp /var/opentripplanner/otp-config.json "/data/${local.otp_version}/otp-config.json"
     cp /var/opentripplanner/graph.obj "/data/${local.otp_version}/graph.obj.new"
     mv "/data/${local.otp_version}/graph.obj.new" "/data/${local.otp_version}/graph.obj"
     ls -la "/data/${local.otp_version}"
@@ -776,6 +791,15 @@ locals {
     transitServiceStart = "-P1W"
     transitServiceEnd   = "P4W"
   })
+
+  # The cross-platform transfers that files/gtfs_interchanges.py adds carry a
+  # minimum transfer time, which OTP by default reads as a lower bound on its
+  # OSM walk between the platforms. This makes it the transfer's time instead,
+  # so a change across the platform takes OTP's 2 min transferSlack. No other
+  # transfer in the feed has a minimum time.
+  otp_config = jsonencode({
+    otpFeatures = { MinimumTransferTimeIsDefinitive = true }
+  })
 }
 
 resource "kubernetes_config_map" "otp_refresh" {
@@ -784,9 +808,12 @@ resource "kubernetes_config_map" "otp_refresh" {
     namespace = kubernetes_namespace.osm-routing.metadata[0].name
   }
   data = {
-    # Logic and tests: files/gtfs_weekday_filter{,_test}.py.
+    # Logic and tests: files/gtfs_weekday_filter{,_test}.py and
+    # files/gtfs_interchanges{,_test}.py.
     "gtfs_weekday_filter.py" = file("${path.module}/files/gtfs_weekday_filter.py")
+    "gtfs_interchanges.py"   = file("${path.module}/files/gtfs_interchanges.py")
     "build-config.json"      = local.otp_build_config
+    "otp-config.json"        = local.otp_config
   }
 }
 
@@ -903,7 +930,8 @@ resource "kubernetes_cron_job_v1" "otp_refresh" {
                 mount_path = "/scripts"
                 read_only  = true
               }
-              # Streams stop_times; 34 MB RSS on the devvm, 80 s.
+              # Streams stop_times; 34 MB RSS on the devvm, 80 s. Adding the
+              # interchanges copies the feed again: 24 MB RSS, 18 s.
               resources {
                 requests = {
                   cpu    = "200m"
