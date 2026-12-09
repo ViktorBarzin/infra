@@ -42,6 +42,9 @@ resource "vault_kubernetes_auth_backend_role" "ha_fleet_web" {
 # stacks/ha-fleet is a Tier-1 stack, so scripts/tg takes no secret/locks/*
 # lock for it, and its terragrunt.hcl drops the root's Global API key
 # provider, so the role needs no secret/platform.
+# Metadata needs create and update too: the Vault provider writes a secret's
+# metadata (delete_all_versions) whenever stacks/ha-fleet updates it, so a
+# Rotation or a Move of an existing Site fails with 403 without them.
 resource "vault_policy" "ha_fleet_ops" {
   name   = "ha-fleet-ops"
   policy = <<-EOT
@@ -49,13 +52,13 @@ resource "vault_policy" "ha_fleet_ops" {
       capabilities = ["create", "read", "update", "delete"]
     }
     path "secret/metadata/ha-fleet/*" {
-      capabilities = ["read", "list", "delete"]
+      capabilities = ["create", "read", "update", "list", "delete"]
     }
     path "secret/data/ha-fleet-login/*" {
       capabilities = ["create", "read", "update", "delete"]
     }
     path "secret/metadata/ha-fleet-login/*" {
-      capabilities = ["read", "list", "delete"]
+      capabilities = ["create", "read", "update", "list", "delete"]
     }
     path "secret/data/ci/global" {
       capabilities = ["read"]
