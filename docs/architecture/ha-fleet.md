@@ -23,7 +23,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 | path | contents |
 |---|---|
 | `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone. Private: a site is a client's home |
-| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: hostname, tunnel token, deploy key, HA admin password and TOTP |
+| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: hostname, tunnel token, deploy key, HA admin password and TOTP; removing the site purges every version |
 | `secret/ha-fleet/_installer` | the Installer's login and TOTP, the same on every site |
 | `secret/ha-fleet/_boot` | the boot server's admin token, bundle key and Slack webhook |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |

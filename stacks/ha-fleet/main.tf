@@ -195,6 +195,9 @@ resource "vault_kv_secret_v2" "site" {
   for_each = local.sites
   mount    = "secret"
   name     = "ha-fleet/${each.key}"
+  # Removing a site purges every version: a soft delete keeps the old
+  # passwords recoverable with `vault kv undelete`.
+  delete_all_versions = true
   data_json = jsonencode({
     hostname           = local.hosts[each.key]
     url                = "https://${local.hosts[each.key]}"
