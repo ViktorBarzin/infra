@@ -29,7 +29,7 @@ provider "proxmoxbpg" {
 
 locals {
   # The stick image built by usb/build-usb.py in ha-fleet/fleet.
-  usb_sha256 = "2b9729492ea133882925270a41984c47bb041cb8207c4d581d00b9652c21be08"
+  usb_sha256 = "cbad7c996d2185e334ac8695d260fbb49306e67b6d939f0f7f13d1b8a9df5e13"
   usb_file   = "ha-fleet-usb-${substr(local.usb_sha256, 0, 12)}.img"
 
   boxes = {
@@ -44,7 +44,7 @@ resource "proxmox_download_file" "usb" {
   datastore_id       = "local"
   content_type       = "iso"
   file_name          = local.usb_file
-  url                = "https://forgejo.viktorbarzin.me/ha-fleet/fleet/raw/commit/665d06afa0/usb/ha-fleet-usb.img"
+  url                = "https://forgejo.viktorbarzin.me/ha-fleet/fleet/raw/commit/0a9687f34d/usb/ha-fleet-usb.img"
   checksum           = local.usb_sha256
   checksum_algorithm = "sha256"
   overwrite          = false
@@ -120,19 +120,14 @@ resource "proxmox_virtual_environment_vm" "box" {
   # connections from the box time out at random. Behind the NAT the box
   # reaches the services from the Proxmox host's own stack, and nothing on
   # the LAN reaches the box, as at a client site. ssh_port on the host's
-  # loopback forwards to the box's SSH for debugging. The disabled block
-  # removes the provider's own vmbr0 port.
-  network_device {
-    bridge  = "vmbr0"
-    model   = "e1000e"
-    enabled = false
-  }
+  # loopback forwards to the box's SSH for debugging. The VM has no
+  # network_device: Proxmox's own port would sit on vmbr0.
 
   kvm_arguments = join(" ", concat(
     ["-netdev user,id=fleetlan,hostfwd=tcp:127.0.0.1:${each.value.ssh_port}-:22",
       "-device e1000e,netdev=fleetlan,mac=${each.value.mac}",
       "-device qemu-xhci,id=fleetxhci",
-      "-chardev null,id=rs485",
+      "-chardev ringbuf,id=rs485",
     "-device usb-serial,bus=fleetxhci.0,chardev=rs485"],
     each.value.usb_plugged ? [
       "-drive file=/var/lib/vz/template/iso/${local.usb_file},if=none,id=fleetusb,format=raw,readonly=on",
