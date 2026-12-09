@@ -58,8 +58,8 @@ func TestTVBuildEnvBlanksAnInheritedDSNWhenVaultHasNone(t *testing.T) {
 }
 
 func TestCrashReportNoteNeverPrintsTheKey(t *testing.T) {
-	note, ok := crashReportNote("secret/ci/tv-release", releaseCreds{AndroidSentryDSN: "https://secretkey@tv.example/_t/x/74"})
-	if !ok || strings.Contains(note, "secretkey") {
+	note, ok := crashReportNote("secret/ci/tv-release", releaseCreds{AndroidSentryDSN: "https://secretkey@tv.example/_t/x/74", AndroidWriteKey: "secretwk"})
+	if !ok || strings.Contains(note, "secretkey") || strings.Contains(note, "secretwk") {
 		t.Errorf("note = %q (ok %v), want a present note without the key", note, ok)
 	}
 	if !strings.Contains(note, "project 74") || !strings.Contains(note, "android_sentry_dsn") {
@@ -71,5 +71,36 @@ func TestCrashReportNoteWarnsWhenTheDSNIsMissing(t *testing.T) {
 	note, ok := crashReportNote("secret/ci/tv-release", releaseCreds{})
 	if ok || !strings.Contains(note, "no android_sentry_dsn") {
 		t.Errorf("note = %q (ok %v), want a warning", note, ok)
+	}
+}
+
+// A TV build starts crash reports only with a Write key as well
+// (ProductEvents.config returns nothing without one), so the release passes
+// both, as android.yml does.
+
+func TestReleaseCredsReadTheAndroidWriteKey(t *testing.T) {
+	c, err := parseReleaseCreds("secret/ci/tv-release",
+		[]byte(strings.Replace(credsJSON, "%s", `,"android_telemetry_write_key":"wk"`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AndroidWriteKey != "wk" {
+		t.Errorf("AndroidWriteKey = %q", c.AndroidWriteKey)
+	}
+}
+
+func TestTVBuildEnvPassesTheWriteKeyByNameAndBlanksAnInheritedOne(t *testing.T) {
+	if env := tvBuildEnv(releaseCreds{AndroidWriteKey: "wk"}); !contains(env, "TELEMETRY_WRITE_KEY=wk") {
+		t.Errorf("env = %v, want TELEMETRY_WRITE_KEY set", env)
+	}
+	if env := tvBuildEnv(releaseCreds{}); !contains(env, "TELEMETRY_WRITE_KEY=") {
+		t.Errorf("env = %v, want TELEMETRY_WRITE_KEY blanked", env)
+	}
+}
+
+func TestCrashReportNoteWarnsWhenTheWriteKeyIsMissing(t *testing.T) {
+	note, ok := crashReportNote("secret/ci/tv-release", releaseCreds{AndroidSentryDSN: "https://k@tv.example/_t/x/74"})
+	if ok || !strings.Contains(note, "no android_telemetry_write_key") || strings.Contains(note, "https://k@") {
+		t.Errorf("note = %q (ok %v), want a warning naming the missing Write key", note, ok)
 	}
 }

@@ -107,8 +107,10 @@ time on the devvm (` + defaultReleaseLock + `).
 
 Credentials come from Vault secret/ci/tv-release; tokens go to docker
 and Woodpecker on stdin or in headers, never on a command line. Its
-android_sentry_dsn (GlitchTip project tv-android) goes to a TV build made
-here by environment; without it the build goes ahead and reports no crashes.`
+android_sentry_dsn (GlitchTip project tv-android) and
+android_telemetry_write_key go to a TV build made here by environment; the
+app starts crash reports only with both. Without them the build goes ahead
+and reports no crashes.`
 
 type releaseCreds struct {
 	GHCRUser, GHCRToken, WoodpeckerToken string
@@ -116,6 +118,11 @@ type releaseCreds struct {
 	// key android_sentry_dsn. Optional: without it a devvm build reports no
 	// crashes, which is a warning, not a refusal.
 	AndroidSentryDSN string
+	// AndroidWriteKey is the TV app's product-events Write key (Vault
+	// secret/rybbit write_keys "tv"), key android_telemetry_write_key. The
+	// app starts crash reports only with a Write key, so the DSN alone does
+	// nothing. Optional, as the DSN is.
+	AndroidWriteKey string
 }
 
 func readReleaseCreds(path string) (releaseCreds, error) {
@@ -146,7 +153,8 @@ func parseReleaseCreds(path string, out []byte) (releaseCreds, error) {
 		return releaseCreds{}, fmt.Errorf("Vault %s: unreadable answer", path)
 	}
 	d := v.Data.Data
-	c := releaseCreds{d["ghcr_username"], d["ghcr_token"], d["woodpecker_token"], strings.TrimSpace(d["android_sentry_dsn"])}
+	c := releaseCreds{d["ghcr_username"], d["ghcr_token"], d["woodpecker_token"],
+		strings.TrimSpace(d["android_sentry_dsn"]), strings.TrimSpace(d["android_telemetry_write_key"])}
 	if c.GHCRUser == "" || c.GHCRToken == "" || c.WoodpeckerToken == "" {
 		return c, fmt.Errorf("Vault %s lacks one of ghcr_username, ghcr_token, woodpecker_token", path)
 	}
@@ -154,12 +162,13 @@ func parseReleaseCreds(path string, out []byte) (releaseCreds, error) {
 }
 
 // tvBuildEnv is the environment android/scripts/build-apk.sh gets on top of
-// ours. The script passes SENTRY_DSN into its container by name, so the DSN
-// stays out of every command line, as android.yml does with its secret.
-// SENTRY_DSN is always set, blank without a DSN, so one left in the caller's
-// shell for some other project never reaches the APK.
+// ours. The script passes SENTRY_DSN and TELEMETRY_WRITE_KEY into its
+// container by name, so neither is on any command line, as android.yml does
+// with its secrets. Both are always set, blank when Vault has none, so a value
+// left in the caller's shell for some other project never reaches the APK.
 func tvBuildEnv(c releaseCreds) []string {
-	return []string{"BUILD_APK_LOCKED=", "BUILD_LOCK=", "SENTRY_DSN=" + c.AndroidSentryDSN}
+	return []string{"BUILD_APK_LOCKED=", "BUILD_LOCK=",
+		"SENTRY_DSN=" + c.AndroidSentryDSN, "TELEMETRY_WRITE_KEY=" + c.AndroidWriteKey}
 }
 
 // crashReportNote says whether a devvm TV build reports crashes, naming the
@@ -167,6 +176,9 @@ func tvBuildEnv(c releaseCreds) []string {
 func crashReportNote(path string, c releaseCreds) (string, bool) {
 	if c.AndroidSentryDSN == "" {
 		return fmt.Sprintf("warning: Vault %s has no android_sentry_dsn; a TV build made here reports no crashes", path), false
+	}
+	if c.AndroidWriteKey == "" {
+		return fmt.Sprintf("warning: Vault %s has no android_telemetry_write_key; a TV build made here starts no crash reports", path), false
 	}
 	project := "unknown"
 	if i := strings.LastIndex(strings.TrimRight(c.AndroidSentryDSN, "/"), "/"); i >= 0 {
