@@ -1,0 +1,66 @@
+# ha-fleet
+
+Home Assistant boxes (Dell Wyse 5070) at client sites. Clients and the
+Installer reach each box at its own hostname through Cloudflare. Admins reach
+it over the tailnet. A box installs and configures itself from one allow-list
+entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
+(`docs/plans/2026-12-08-ha-fleet-design.md`).
+
+## Parts
+
+| part | where | what it holds |
+|---|---|---|
+| boot server | Cloud App `fleet-boot` (repo `viktor/fleet-boot`), https://fleet-boot.viktorbarzin.me | allow-list, install script, one-time bundle claim, enrollment notices to Slack #alerts |
+| fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
+| per-site resources | `stacks/ha-fleet` | Cloudflare Tunnel and hostname, private repo `ha-fleet/site-<slug>` and its deploy key, HA admin login, shared Installer login, the login-flow rate limit |
+| tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
+| operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes |
+| provisioner | `homelab fleet add/list/remove` (`cli/`) | the only writer of the site list |
+| test box | `stacks/ha-fleet-sim` | a Proxmox VM that plays a Wyse 5070 |
+
+## Vault
+
+| path | contents |
+|---|---|
+| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone. Private: a site is a client's home |
+| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: hostname, tunnel token, deploy key, HA admin password and TOTP |
+| `secret/ha-fleet/_installer` | the Installer's login and TOTP, the same on every site |
+| `secret/ha-fleet/_boot` | the boot server's admin token, bundle key and Slack webhook |
+| `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
+| `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
+| `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
+| `secret/ha-fleet/_sim` | the Proxmox root password for `stacks/ha-fleet-sim` (PVE refuses `args` from tokens) |
+
+## Enrollment
+
+1. `homelab fleet add <slug> <service-tag> --profile <profile>` writes the site, applies `stacks/ha-fleet`, mints a single-use `tag:fleet` key, builds the bundle and allow-lists the tag for 30 days.
+2. The box boots the USB stick once (F12). Signed iPXE (Secure Boot stays on) sends its serial to the boot server.
+3. The boot server answers the Ubuntu 24.04 netboot kernel, signed by Canonical and loaded through the distro shim, with an autoinstall data source of its own.
+4. The install claims the bundle once and binds the box's own secret. A second claim is refused and reported. The install also puts iPXE first in the boot order on the internal disk.
+5. `fleet-pull` applies the signed playbook and reports `ready` or `failed`.
+
+After the claim the boot server answers "boot the local disk", so the box
+never reinstalls by accident. Re-arming the entry reinstalls it.
+
+## Constraints found in testing
+
+- The Secure Boot iPXE build has native NIC drivers only (Realtek, Intel e1000/e1000e, a few others). It has no virtio and no SNP fallback, so a VM needs an e1000e NIC.
+- iPXE prints `Verification failed: Security Policy Violation` for the kernel before it falls back to the shim. That is expected.
+- The installer downloads the 4 GB live ISO into RAM: a box needs 8 GB. Casper keeps it in the initramfs root, a tmpfs capped at half the RAM, so the kernel line carries `root=/dev/ram0` to make that root a ramfs. The netboot kernel and the ISO come from the same point release.
+- Subiquity re-applies the network and checks for a default route before DHCP is back, then installs offline from the ISO. The ISO has no `ansible-core`, so `install.sh` installs the box packages from the archive in late-commands, not through autoinstall `packages`.
+- The CI `ci` Vault role reads `secret/ha-fleet/*` but cannot write it. Sites change only through `homelab fleet`, which applies `stacks/ha-fleet` locally; a CI apply of an unchanged site list is a no-op.
+
+## Testing with a simulated box
+
+`stacks/ha-fleet-sim` makes VM 310 with an SMBIOS serial as the service tag,
+the USB image as a USB stick (`bootindex=0` plays the F12 pick) and QEMU's
+FTDI `usb-serial` as the RS485 adapter. Set `usb_plugged = false` to pull the
+stick out. Remove the VM by deleting it from `local.boxes`.
+
+The VM's LAN port is QEMU user-mode NAT, not `vmbr0`. On `vmbr0` the home DNS
+answers `viktorbarzin.me` names with the in-cluster ingress, and the reply
+path skips the home router, so connections from the box time out at random.
+Behind the NAT the box reaches the services through the Proxmox host, and
+nothing on the LAN reaches the box, as at a client site. For debugging,
+`ssh -J root@192.168.1.127 -p 2310 fleet@127.0.0.1` reaches the box's SSH
+once the playbook has installed the admin keys.
