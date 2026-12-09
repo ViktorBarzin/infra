@@ -17,6 +17,9 @@ import (
 const (
 	fleetMoveWait = 3 * time.Minute
 	fleetMovePoll = 10 * time.Second
+	// Cloudflare's edge routes a new hostname a minute or two after its DNS
+	// record exists; until then the zone's wildcard answers.
+	fleetServeWait = 5 * time.Minute
 )
 
 // fleetReach is how a tunnel change reaches one box: over SSH when it is
@@ -372,8 +375,28 @@ func (e fleetEnv) switchFleetBox(creds fleetCreds, slug string, site fleetSite, 
 		if err := e.waitFleetConnected(target, newID); err != nil {
 			return nil, err
 		}
+		// The old tunnel goes only once clients can use the new hostname.
+		if err := e.waitFleetServing(siteData["hostname"]); err != nil {
+			return nil, err
+		}
 	}
 	return old, nil
+}
+
+// waitFleetServing polls the public hostname until it answers through
+// Cloudflare's edge.
+func (e fleetEnv) waitFleetServing(host string) error {
+	deadline := e.now().Add(fleetServeWait)
+	for {
+		err := e.serving(host)
+		if err == nil {
+			return nil
+		}
+		if !e.now().Before(deadline) {
+			return fmt.Errorf("%s does not serve after %s: %w", host, fleetServeWait, err)
+		}
+		e.sleep(fleetMovePoll)
+	}
 }
 
 // waitFleetConnected polls Cloudflare until the tunnel has a connection.
