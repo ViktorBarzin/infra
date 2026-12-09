@@ -17,6 +17,8 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes |
 | provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel, connection, remove | writes the site list and the connection slots; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
+| fleet manager web app | `stacks/ha-fleet-manager` (`main.tf`), namespace `ha-fleet`, https://ha-fleet.viktorbarzin.me; code Forgejo `viktor/ha-fleet-manager` | the Fleet admins' page: Site status, logins, History; writes one Request row per button. No Kubernetes rights, no Vault write |
+| fleet manager worker | `stacks/ha-fleet-manager` (`worker.tf`), namespace `ha-fleet-ops`, tailnet node `ha-fleet-ops` (`tag:fleet-ops`) | runs `homelab fleet` for one Request at a time and polls every box for status; the only writer of the site list besides an admin at the devvm |
 | test box | `stacks/ha-fleet-sim` | a Proxmox VM that plays a Wyse 5070 |
 
 ## Vault
@@ -28,10 +30,12 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the token `stacks/cloudflared` makes for the `viktorbarzin.me` connection |
 | `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<slot>` and `tunnel_id_<slot>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the two logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
-| `secret/ha-fleet/_boot` | the boot server's admin token, bundle key and Slack webhook |
+| `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
+| `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status` or `tunnel` |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
 | `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
 | `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
+| `secret/ha-fleet-manager` | the fleet manager web app's Better Auth secret and OAuth client id; outside the fleet prefix, which the worker role reads and writes |
 | `secret/ha-fleet-sim` | the Proxmox root password for `stacks/ha-fleet-sim` (PVE refuses `args` from tokens); outside the fleet prefix on purpose |
 
 ## Cloudflare connections
@@ -53,6 +57,57 @@ writes a new secret to the same tunnel (`tunnel_secret` updates in place) and
 reads the new token after the change. A move appends an element in the other
 slot and drops the old element after the box switches. The plan fails when
 two tunnels get the same hostname, or a tunnel names a slot without a domain.
+
+## Fleet manager
+
+Fleet admins (Authentik group HA Fleet Admins) use the web app at
+https://ha-fleet.viktorbarzin.me. Each button writes one Request to the
+app's `ha_fleet` database. The worker claims one Request at a time, checks it
+again with the CLI's patterns, and runs one `homelab fleet` command. Enroll
+runs `homelab fleet add ... --no-vaultwarden`; Show logins reads
+`secret/ha-fleet-login/<slug>` with no Request. Every 10 minutes the worker
+runs `homelab fleet status --json` into the app's `site_status` table and
+posts to Slack #alerts only when a Site's result, Release, online state or HA
+version changed.
+
+| | web app | worker |
+|---|---|---|
+| namespace | `ha-fleet` | `ha-fleet-ops` |
+| Vault role | `ha-fleet-web`: read `secret/ha-fleet-login/*` | `ha-fleet-ops`: read and write `secret/ha-fleet/*` and `secret/ha-fleet-login/*`, read `secret/ci/global`, the Tier-1 state login and the `tofu-state` transit key (`stacks/vault/ha_fleet.tf`) |
+| Kubernetes rights | none (the token is for the Vault login) | its own tailscale state Secret `ha-fleet-ops-tailscale` |
+| image | `ghcr.io/viktorbarzin/ha-fleet-manager`, set by the repo's Woodpecker deploy | `ghcr.io/viktorbarzin/ha-fleet-manager-worker`, pinned in `worker.tf` |
+
+The worker pod has three parts:
+
+- The `infra-checkout` init container clones infra from Forgejo into an
+  emptyDir and unlocks it with the git-crypt key (Secret `git-crypt-key`,
+  built from the applying checkout's key file, as in
+  `stacks/claude-agent-service`). Before each Request the worker runs
+  `git fetch origin master` and `git reset --hard origin/master` there, so an
+  apply never runs stale code. A failed fetch fails the Request and runs
+  nothing.
+- The `worker` container logs in to Vault (Kubernetes auth, role
+  `ha-fleet-ops`) once per CLI run, hands the token to the CLI as
+  `VAULT_TOKEN` and revokes it after. `homelab tf apply ha-fleet` claims
+  `stack:ha-fleet` on the presence board (`PRESENCE_DSN` names the beads
+  Dolt server), writes its kubeconfig from the pod's service account and
+  keeps providers in `/workspace/plugin-cache`. SSH to a box uses the key
+  from `secret/ha-fleet/_ops` and `FLEET_SSH_PROXY=tailscale nc %h %p`.
+- The `tailscale` container runs a userspace `tailscaled` with its state in
+  the Secret `ha-fleet-ops-tailscale`. On its first start, or when Headscale
+  no longer knows the node, it mints one single-use `tag:fleet-ops` key with
+  the provisioner's Headscale API key, as `playbooks/devvm.yml` does for the
+  devvm.
+
+To roll a new worker, set `local.worker_image_tag` in
+`stacks/ha-fleet-manager/worker.tf` to the 8-character commit of a build of
+the app repo, and apply. The image carries the `homelab` binary built from
+infra master at build time, so a change to `cli/fleet*.go` needs a new
+worker build (push to the app repo, or run its `build.yml`) and that bump.
+Apply `stacks/ha-fleet-manager` from a checkout whose `.git` is a directory
+(the main checkout or CI): in a worktree the git-crypt key file is not at
+`.git/git-crypt/keys/default`. `HAFleetWorkerDown` fires when the worker has
+had no available replica for 15 minutes.
 
 ## Enrollment
 
