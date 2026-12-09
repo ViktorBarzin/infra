@@ -639,6 +639,20 @@ claude-sessions ClickHouse. Viktor only: the verbs read
 and the `netsec_reader` account is read-only with the same limits as the
 claude-sessions reader. Design: `docs/architecture/network-security-monitoring.md`.
 
+### v0.52 verbs — fleet (the ha-fleet Home Assistant boxes)
+
+The provisioner of the ha-fleet (`docs/architecture/ha-fleet.md`): the only
+writer of the site list `secret/ha-fleet/_sites`. Uses your own Vault token.
+`add` and `remove` run the apply from the infra checkout you are in, or
+`~/code/infra`, and refuse a checkout without `stacks/ha-fleet` or with
+git-crypt ciphertext.
+
+| Command | Tier | What it does |
+|---|---|---|
+| `fleet add <slug> <service-tag> --profile <profile> [--location TEXT] [--timezone Europe/Sofia] [--expires-days 30]` | write | checks the slug, the service tag (upper-cased) and that `profiles/<profile>.yml` in `ha-fleet/fleet` answers 200; adds the site to `_sites` with a check-and-set write; runs `homelab tf apply ha-fleet --non-interactive`; mints a single-use `tag:fleet` Headscale key that expires with the entry; PUTs the bundle to `fleet-boot.viktorbarzin.me`; stores the site's admin login in your Vaultwarden (`vault put <hostname> --from-kv ... --totp-from-kv ...`, `--update` when the item exists) and reads the username back. Prints the URL, service tag, expiry and the Installer's instructions. Safe to rerun: the same slug and service tag re-arms the box, and omitted flags keep the stored location and time zone. A service tag on another slug, or a slug on another service tag, is refused. |
+| `fleet list [--json]` | read | one row per site: slug, service tag, profile, URL, boot server state (`allowed`, `allowed (expired)`, `claimed`, `ready`, `failed`, `no entry`) and Headscale node (`online`, `offline`, `no node`). A boot entry no site owns shows as its own row. No secret, no location. |
+| `fleet remove <slug> [--yes]` | write | deletes the boot server entry and the site's Headscale nodes (`fleet-<slug>` with `tag:fleet`), removes the site from `_sites`, and applies `ha-fleet`, which destroys the tunnel, DNS name, site repo and `secret/ha-fleet/<slug>`. Asks for the slug on a terminal, else needs `--yes`. Prints what it removed. The Vaultwarden item stays, because `homelab vault` has no delete verb. Safe to rerun: it applies again while the site secret exists. |
+
 ## Build / install
 
 Built from source to `/usr/local/bin/homelab` by the hourly devvm provisioner

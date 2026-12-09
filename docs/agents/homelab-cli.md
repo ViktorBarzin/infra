@@ -42,3 +42,7 @@ Kubernetes (v0.2): `homelab k8s status|get|logs|describe|debug|pf|rollout-status
 ## 3D prints in Bambuddy (v0.48, 2026-11-22)
 
 `homelab print publish --project "<name>" <file|dir>...` puts a designed part into Bambuddy (`bambuddy.viktorbarzin.me`): the project, a library folder of the same name, and the files (model, design source, `README.md`, renders). A file with the same name replaces the earlier revision. People slice and print it in the web app; the agent key cannot start a print. `homelab print projects` lists the projects. Details: `docs/architecture/bambuddy.md`.
+
+## The ha-fleet provisioner (v0.52, 2026-12-09)
+
+`homelab fleet add <slug> <service-tag> --profile <profile>` allow-lists one Home Assistant box for a client: it adds the site to `secret/ha-fleet/_sites`, applies `stacks/ha-fleet`, mints a single-use `tag:fleet` Headscale key, puts the bundle on the boot server and the site's admin login in your Vaultwarden. Rerun it to re-arm the same box. `homelab fleet list` shows each site's boot server state and Headscale node. `homelab fleet remove <slug> --yes` deletes the boot entry and the nodes, removes the site and applies the stack, which destroys its tunnel, DNS name, repo and secrets. Details: `cli/README.md`, `docs/architecture/ha-fleet.md`.

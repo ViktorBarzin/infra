@@ -46,6 +46,21 @@ type capability struct {
 func capabilities() []capability {
 	return []capability{
 		{
+			// 2026-12-09: the ha-fleet provisioning steps (site list, apply,
+			// Headscale key, boot entry, Vaultwarden) are one verb.
+			Intent:  "allow-list, provision, list or decommission a Home Assistant box for a client (ha-fleet, Dell Wyse)",
+			Use:     "homelab fleet add <slug> <service-tag> --profile <profile> | fleet list | fleet remove <slug> --yes",
+			Instead: "editing secret/ha-fleet/_sites by hand, curl to the fleet-boot admin API, or minting a Headscale key yourself",
+			Synonyms: []string{"ha-fleet", "fleet", "wyse", "dell", "service tag", "serial", "client box",
+				"home assistant box", "provision", "allow-list", "allowlist", "arm",
+				"usb stick", "ipxe", "boot server", "fleet-boot", "installer", "decommission"},
+			Detail: []string{
+				"add is safe to rerun; on an existing slug with the same service tag it re-arms the box.",
+				"remove destroys the site's tunnel, DNS name, site repo and secrets; the Vaultwarden item stays.",
+				"Docs: docs/architecture/ha-fleet.md; help: homelab fleet.",
+			},
+		},
+		{
 			// Viktor, 2026-12-05: the kitchen camera is how an agent sees the
 			// London living room; it may turn it, and should reframe it when
 			// Frigate sees people badly.
