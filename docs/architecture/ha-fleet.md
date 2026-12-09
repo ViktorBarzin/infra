@@ -62,7 +62,14 @@ never reinstalls by accident. Re-arming the entry reinstalls it.
 `stacks/ha-fleet-sim` makes VM 310 with an SMBIOS serial as the service tag,
 the USB image as a USB stick (`bootindex=0` plays the F12 pick) and QEMU's
 FTDI `usb-serial` as the RS485 adapter, on a `ringbuf` backend: QEMU attaches the device to the guest only once its backend is open, and `null` never is. Set `usb_plugged = false` to pull the
-stick out. Remove the VM by deleting it from `local.boxes`.
+stick out. Remove the VM by deleting it from `local.boxes`; between test runs `sim1` stays there commented out.
+
+A test run from an empty disk:
+
+1. `homelab fleet add sim1 SIM5070 --profile sim-qemu --location "Proxmox test VM 310"` arms the site.
+2. Uncomment `sim1` and run `homelab tf apply ha-fleet-sim`. For a later run on an existing VM, `homelab tf apply ha-fleet-sim '-replace=proxmox_virtual_environment_vm.box["sim1"]'` gives it a new disk.
+3. Watch the boot server events for `SIM5070`: `installer-served`, `claimed`, `local-boot`, then `ready`. On 2026-12-09 that took 35 minutes.
+4. To finish, power the VM off (`qm shutdown 310`), run `homelab fleet remove sim1 --yes`, comment `sim1` out again and apply.
 
 The VM's LAN port is QEMU user-mode NAT, not `vmbr0`. On `vmbr0` the home DNS
 answers `viktorbarzin.me` names with the in-cluster ingress, and the reply
