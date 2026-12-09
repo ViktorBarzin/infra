@@ -149,3 +149,18 @@ homelab tf apply notify
 homelab tf apply monitoring
 homelab tf apply authentik
 ```
+
+## Amendment 2026-12-09: critical alerts can file issues
+
+Viktor approved an issue Channel for Prometheus alerts on 2026-12-09. A critical alert can file a Forgejo issue on viktor/infra labelled `broken`, and that label dispatches the issue-responder fixer.
+
+- **Opt-in per alertname.** An admin turns on **Issue** for one critical alert on the settings page. The switch is global, not a Subscription. Every alert starts off.
+- **One open issue per alertname.** The title ends with `[alert: <alertname>]`. While it is open, a firing adds at most one comment every 6 hours. A resolve adds one comment and leaves the issue open.
+- **After a close,** nothing is filed for that alert for 6 hours.
+- **Cap.** At most 5 new issues an hour across all alerts. The adapter logs each skipped one.
+- **Public body.** The body holds the alert's labels and annotations. It drops values with an email address or a public IP, and labels that name a person or a secret.
+- **Dry run.** `GET /issues/dry-run/<alert>` and `POST /issues/dry-run` show admins the issue an alert would file. They do not call Forgejo.
+- **Token.** error-bot's token, Vault `secret/error-bridge` key `forgejo_token`. The fixer ignores issues from its own account, infra-agent.
+- **State.** The switches and the filer's record are on the adapter's state volume. viktor/infra has no `alert` label, so issues carry `broken` only.
+
+Code: `stacks/notify/files/issues.py`.

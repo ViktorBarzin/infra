@@ -46,7 +46,7 @@
 
 variable "ts_image_tag" {
   type    = string
-  default = "ee08211b"
+  default = "04a7f07a"
   validation {
     condition     = can(regex("^[0-9a-f]{8,40}$", var.ts_image_tag))
     error_message = "ts_image_tag must be a tv commit whose tv-server image is on ghcr (8 to 40 hex characters)."
@@ -92,6 +92,13 @@ locals {
     { name = "VIEWING_DATABASE_URL", value = "postgresql://tv@${var.postgresql_host}:5432/tv", secret = null, key = null, optional = null, field = null },
     { name = "VIEWING_DATABASE_PASSWORD_FILE", value = "/secrets/viewing-db/password", secret = null, key = null, optional = null, field = null },
     { name = "TV_SLACK_WEBHOOK", value = null, secret = "tv-guard-secrets", key = "slack_webhook", optional = true, field = null },
+  ]
+  # GlitchTip reporting for the two Roles that take only ts_core_env, as the
+  # other three get it from ts_app_env (main.tf). Without the environment the
+  # events read as "dev" and the error bridge leaves them out.
+  ts_telemetry_env = [
+    { name = "TELEMETRY_ENVIRONMENT", value = "production", secret = null, key = null, optional = null, field = null },
+    { name = "SENTRY_DSN", value = null, secret = "tv-telemetry", key = "sentry_dsn", optional = true, field = null },
   ]
   # The Edge and Worker's shared env (main.tf), for the three Roles that
   # split their work. A Role reads only the variables its config table
@@ -163,14 +170,14 @@ locals {
       { name = "CHANNEL_DEINTERLACE_MAX_SESSIONS", value = "4", secret = null, key = null, optional = null, field = null },
       { name = "CHANNEL_DEINTERLACE_DIR", value = "/deinterlace", secret = null, key = null, optional = null, field = null },
       { name = "WARM_ENCODER_PROXY_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
-    ], local.ts_core_env),
+    ], local.ts_core_env, local.ts_telemetry_env),
     recorder = concat(local.ts_pod_env, [
       { name = "ROLE", value = "recorder", secret = null, key = null, optional = null, field = null },
       { name = "RECORDER_EDGE_BASE", value = local.ts_relay_url, secret = null, key = null, optional = null, field = null },
       { name = "GATEWAY_URL", value = local.ts_gateway_url, secret = null, key = null, optional = null, field = null },
       { name = "RECORDINGS_DIR", value = "/data/recordings", secret = null, key = null, optional = null, field = null },
       { name = "RECORDINGS_CAP_GB", value = "150", secret = null, key = null, optional = null, field = null },
-    ], local.ts_core_env),
+    ], local.ts_core_env, local.ts_telemetry_env),
   }
 
   # Limits keep the Python ones' headroom where the work is the same

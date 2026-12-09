@@ -28,7 +28,7 @@ type releaseSpec struct {
 	WoodpeckerRepo int    // the GitHub mirror's Woodpecker repo the deploys run on
 	Site           string // public base URL answering /api/app/latest
 	Namespace      string
-	VaultPath      string // ghcr_username, ghcr_token, woodpecker_token
+	VaultPath      string // ghcr_username, ghcr_token, woodpecker_token; optional android_sentry_dsn
 	Signer         string // SHA-256 of the key every television accepts updates from
 	VersionFloor   int
 	TVPackage      string // the TV app's applicationId, sent as ?package= on the update endpoints

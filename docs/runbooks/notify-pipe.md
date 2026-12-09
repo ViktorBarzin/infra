@@ -12,7 +12,7 @@ person --> notify.viktorbarzin.me (adapter :8081) --PATCH as notify-settings--> 
 Authentik User model_updated --> Notification Rule --webhook--> apprise-api /add/notify (Phone and Email only)
 ```
 
-- `stacks/notify/files`: `adapter.py` (webhook and delivery), `subs.py` (choices, the Authentik and rules-API clients), `slack.py` (Slack posts), `page.py` (the settings page), `preview.py` (test notifications). Tests: `test_*.py`; run `python3 -m unittest` in that folder.
+- `stacks/notify/files`: `adapter.py` (webhook and delivery), `subs.py` (choices, the Authentik and rules-API clients), `slack.py` (Slack posts), `page.py` (the settings page), `preview.py` (test notifications), `issues.py` (Forgejo issues for critical alerts an admin turned on, since 2026-12-09). Tests: `test_*.py`; run `python3 -m unittest` in that folder.
 - `stacks/notify/ingress.tf`: the page's ingress. Forward auth admits Home Server Admins and Home Users. The ingress adds `X-Notify-Ingress-Proof`; the page refuses requests without it.
 - `stacks/notify/main.tf`: the Slack bot token (ExternalSecret `notify-slack`, from `secret/viktor` `slack_bot_token`), the state volume `notify-adapter-state` (proxmox-lvm-encrypted), and `SLACK_LIVE`.
 - `stacks/authentik/notify.tf`: the service account `notify-settings` (global `view_user` and `change_user`; token in Vault `secret/generated/authentik/tokens/notify-settings`, copied by the ExternalSecret `notify-authentik-token`) and the push of Phone and Email Channels to Apprise. Renderer: `files/notify_render.py`.
@@ -34,6 +34,14 @@ Each person's `attributes.notify` holds their Channels (`push_instance`, `push_s
 - When Authentik does not answer, routing uses the last read of everyone's settings: in memory, else `/state/subscribers.json` (mode 0600). The gauge `notify_snapshot_in_use` is 1 while it does.
 - A critical or security alert that reaches nobody posts one line to `#alerts`, once per alertname (`/state/unrouted.json`).
 - `NotifyPipeDown`, `NotifyDeliveryFailing`, `NodeDown`, `NFSServerUnresponsive`, `AuthentikDown` and `PowerOutage` also post straight to #alerts through `slack-fallback`, so they appear twice while the pipe works.
+
+## Issues for critical alerts
+
+- An admin turns on **Issue** for a critical alert on its row (or at `/a/<alertname>`). While on, a firing files a `broken` issue on viktor/infra, which dispatches the fixer. Every alert starts off. The switches are in `/state/issue-switches.json`, and the filer's record (filing times, comment times) in `/state/issue-ledger.json`.
+- The rules: one open issue per alertname, found by `[alert: <alertname>]` at the end of the title; at most one comment per 6 h while it fires; one comment on resolve, the issue stays open; nothing within 6 h of a close; at most 5 new issues an hour across all alerts.
+- See the issue an alert would file, without Forgejo: open `https://notify.viktorbarzin.me/issues/dry-run/<alertname>` as an admin. `POST /issues/dry-run` takes an Alertmanager payload as JSON from the page's origin.
+- Logs: `kubectl -n notify logs deploy/notify-adapter | grep -E "issue|switch"`. Metrics: `notify_issues_total{result=...}` and `notify_issue_alerts`. A `failed` result fires `NotifyDeliveryFailing`.
+- Token: error-bot's, ExternalSecret `notify-forgejo` from `secret/error-bridge` `forgejo_token`. A 401 or 403 in the logs means that token changed or lost its grant (`stacks/forgejo-acl`).
 
 ## Add an alert rule
 

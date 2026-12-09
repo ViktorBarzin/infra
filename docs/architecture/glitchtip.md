@@ -42,10 +42,12 @@ Each app that reports from its server has two projects (plan `docs/plans/2026-12
 
 | Project | Who sends | Key |
 |---|---|---|
-| `<app>` | browsers and the TV app, through the Ingest path | public: it ships in every page and APK, Vault `secret/glitchtip` `dsn_<app>` |
+| `<app>` | browsers, through the Ingest path | public: it ships in every page, Vault `secret/glitchtip` `dsn_<app>` |
 | `<app>-server` | the app's server, in-cluster | secret: only the cluster holds it, Vault `secret/glitchtip` `dsn_<app>_server` |
 
 Anyone can read a browser key and send any event with it, so an Error in `<app>` may be forged. An Error in `<app>-server` came from the server, and only those start a fix without Viktor. Server projects exist for tv, tripit, health, tasks, vpn-portal, priority-pass, offline-reader, nextcloud-todos, reels, cloud and alexa-assistant (ids 21 to 31), made on 2026-12-03 from the Django shell. Errors from before that date stay in `<app>`.
+
+The TV app has a third project, `tv-android` (id 74, made on 2026-12-09 from the Django shell). Its key is public too, since it ships in every APK, through the Ingest path on `tv.viktorbarzin.me`. The DSN is in Vault `secret/glitchtip` `dsn_tv_android` and `secret/ci/tv-release` `android_sentry_dsn`. GitHub's build takes it from the Actions secret `SENTRY_DSN` on the tv mirror, and `homelab deploy tv` passes it to a devvm build, with the Write key from `secret/ci/tv-release` `android_telemetry_write_key` (a copy of `secret/rybbit` `write_keys.tv`), since the app starts crash reports only with a Write key. Because the key is public, the error bridge files its Errors as `error-web` + `needs-approval` on viktor/tv, as for a web project (changed 2026-12-09), so the fixer waits for Viktor's `approved` label. TV app Errors from before 2026-12-09 stay in `tv`.
 
 Apps on `modules/kubernetes/tanstack_app` get both projects with no manual step (plan `docs/plans/2026-12-05-zero-setup-error-reports.md`). On the stack's first apply, `errors.tf` in the module runs `kubectl exec` into this Deployment once, gets or creates `<app>` and `<app>-server` in org `viktor` with the Django shell, and writes `dsn_<app>` and `dsn_<app>_server` to Vault `secret/glitchtip`. CI's Vault policy can write that one path. The ExternalSecret `<app>-errors` gives the pod `SENTRY_DSN` and `SENTRY_BROWSER_DSN`. Plans never call GlitchTip, so a GlitchTip outage blocks only the first apply of a new app. wrongmove keeps its own wiring (`error_reports = false`). wifi's host is an nginx on its own IP, not Traefik, so `stacks/wifi` forwards `/_t/x/api/<id>/(envelope|store|minidump)/` to GlitchTip itself.
 

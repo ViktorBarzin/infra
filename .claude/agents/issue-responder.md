@@ -126,6 +126,7 @@ curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
 | `paused` | A human brake. If you see it, stop and say you stopped. |
 | `needs-human` | Escalated. |
 | `channel-source` | A source of the tv app needs repair. Filed automatically by the tv Watcher (a Tier 1 or F1-group Channel whose every Feed failed 3 Quick-check rounds in a row, about 10 minutes; F1 Live with no Feed 30 minutes before a session; or a thin Channel, title `thin:`) and by tv's daily source probe (a switched-off site answers again, title marker `[source-site: <site>]`). **You do not fix these yourself** — see "Routing: `channel-source`" in Step 4. |
+| `viewer-stalls` | A household viewer of the tv app stalls while the sources are clean. Filed automatically by tv's viewer-stall check (20+ minutes played in an hour, 2%+ stalled or 10+ stalls an hour, Watcher clean on the same Feeds), title marker `[viewer-stalls: <id>]`. **You do not fix these yourself** — see "Routing: `viewer-stalls`" in Step 4. |
 | `f1-source` | No longer filed: the tv source guard that filed it was retired in 2026-11. An issue that still carries it routes like `channel-source`. |
 | `incident`, `sev1`/`sev2`/`sev3`, `postmortem-required` | You apply these during triage. |
 
@@ -299,6 +300,29 @@ it is not an outage. It differs from the down route in four places:
 A Channel that goes down while its thin issue is open gets a separate down
 issue, which takes the down route above.
 
+### Routing: `viewer-stalls`
+
+An issue labelled `broken` **and** `viewer-stalls` is a playback fault of the
+tv app: a television or a browser in the household stalls while the tv
+Watcher reads the same Feeds cleanly. tv's Control files it, one open issue
+per viewer, with `[viewer-stalls: <id>]` in the title and one line to
+`#alerts`. While it is open the check comments fresh numbers at most every
+6 hours; it never closes the issue itself.
+
+**Hand it to `playback-fixer`.** The fix lives in `viktor/tv`, out of your
+repo scope, and the playback playbook lives in that agent. Your part:
+
+1. **Read the thread** (Step 1). Do not try to prove the stall yourself: the
+   viewer may have stopped watching, which is not a recovery.
+2. **Classify** (Step 3): one viewer is SEV3; two or more viewers with open
+   `viewer-stalls` issues at once is SEV2.
+3. **Spawn the `playback-fixer` agent** with the Agent tool, passing the
+   issue number, the marker from the title, the body's tables and SQL, and
+   any earlier attempt in the thread with what it concluded.
+4. **Relay its result** as a comment, and leave the issue open unless it
+   closed it. Leave `agent-in-progress` for the service to release when your
+   run ends.
+
 ### Repo scope
 
 `infra` only. If the root cause is in an application repo (`tuya_bridge`,
@@ -307,7 +331,8 @@ and where, then escalate. Do not clone and push to another repo.
 
 The exception is the `channel-source` route above, and it does not bend this
 rule: `source-fixer` is the agent that holds `viktor/tv` write access, so the
-push happens there, not here.
+push happens there, not here. The `viewer-stalls` route works the same way
+through `playback-fixer`.
 
 ### Out of cluster
 

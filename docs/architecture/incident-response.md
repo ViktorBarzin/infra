@@ -175,6 +175,7 @@ flowchart LR
     subgraph "Forgejo (viktor/infra)"
         A0["tv daily source probe<br/>(dormant site answers again)"] --> A
         W0["tv Watcher<br/>(Tier 1 or F1 Channel down 10 min,<br/>F1 Live with no Feed at T-30,<br/>or thin 24 h)"] --> A
+        N0["notify adapter<br/>(a critical alert an admin<br/>turned Issue on for)"] --> A
         A["Issue labelled<br/>'broken'"] --> B[Webhook fires]
     end
 
@@ -190,6 +191,8 @@ flowchart LR
         I --> L[Post-Mortem Pipeline]
         H -->|"also labelled<br/>'channel-source'<br/>(or the retired 'f1-source')"| R[source-fixer agent]
         R --> S["push viktor/tv<br/>watch deploy, verify,<br/>close the issue"]
+        H -->|"also labelled<br/>'viewer-stalls'"| P[playback-fixer agent]
+        P --> Q["push viktor/tv<br/>release, check the<br/>stall rate falls"]
     end
 
     subgraph "Post-Mortem Pipeline"
@@ -216,6 +219,9 @@ flowchart LR
 | tv Watcher | `stacks/tv/watcher.tf` | `ROLE=watcher` pod (tv ADR-0044). Watches every Feed of the Tier 1 TV Channels through the Edges: the hand-picked ones, the curated F1-group Channels all the time, and F1 Live from 60 minutes before an F1 session to 30 minutes after it (a calendar gate, tv plan 2026-11-01-f1-channels-build). When one has had no smooth Feed for 10 minutes it posts one line to `#alerts` and files `broken` + `channel-source`, one open issue per Channel (`[channel-source: <slug>]`); F1 Live with no Feed 30 minutes before a session gets the same. When one has had fewer than 2 clean Feeds for 24 hours (thin) it files a `thin:` issue on the same labels with no Slack line, asking for more sources. Health card at `https://tv.viktorbarzin.me/admin/channels` |
 | tv daily source probe | `stacks/tv/main.tf` (Worker env) | Worker job `source_probe`, 06:00 UTC. Asks each switched-off extractor's upstream whether it answers in the shape the extractor reads, and files `broken` + `channel-source` titled `<site> answers again [source-site: <site>]` when one starts to; one open issue per site, none again within 7 days of a close. Replaced, with the Watcher's calendar gate, the hourly tv source guard CronJob (retired 2026-11) |
 | Source Fixer | `.claude/agents/source-fixer.md` | Repairs a tv source from a `channel-source` issue (or a still-open `f1-source` one): a Channel's Feeds, an extractor, a resolver or catalogue aliases. For a probe issue it runs a real extraction of the site and switches it on only if it plays. Ships to `viktor/tv`, verifies recovery, closes the issue or reverts. Replaced `channel-source-fixer` and `f1-source-fixer` in 2026-11 |
+| notify adapter issues | `stacks/notify/files/issues.py` | Since 2026-12-09. A firing Prometheus or Loki alert with `severity="critical"` files `broken`, as error-bot, when an admin turned **Issue** on for its alertname at `https://notify.viktorbarzin.me` (every alert starts off). One open issue per alertname (`[alert: <alertname>]`); while it is open, at most one comment per 6 h; a resolve comments and leaves it open; none again within 6 h of a close; at most 5 new issues an hour across all alerts. Admins see the issue an alert would file at `/issues/dry-run/<alert>`, which calls no Forgejo |
+| tv viewer-stall check | tv `server/roles/control/src/viewer-stalls/` | Control job, every 5 minutes. Files a `broken` + `viewer-stalls` issue when a household viewer played 20+ minutes in an hour and stalled 2%+ of it or 10+ times an hour while the Watcher read the same Feeds cleanly (tv ADR 2026-12-09-viewer-stalls-file-a-broken-issue) |
+| Playback Fixer | `.claude/agents/playback-fixer.md` | Repairs tv playback from a `viewer-stalls` issue: finds whether the sources, the server, the line or a client change caused it, fixes it in `viktor/tv`, releases it and checks the stall rate falls |
 | TV Feedback Fixer | `.claude/agents/tv-feedback-fixer.md` | Works a User report issue on `viktor/tv` once Viktor adds `approved` (tv ADR-0047): fixes a problem or plans and builds an idea, pushes to master, watches the deploy, re-checks live, closes or asks on the issue with `needs-human`. A reply comment from `viktor` starts the next run |
 | Post-Mortem Orchestrator | `.claude/agents/post-mortem.md` | 4-stage investigation pipeline |
 | SEV Triage | `.claude/agents/sev-triage.md` | Fast cluster scan + severity classification |
@@ -278,6 +284,7 @@ The automated agent follows strict rules:
 | `postmortem-required` | SEV1/SEV2 — the post-mortem pipeline owes a writeup |
 | `needs-human` | Escalated — handed back to a human |
 | `channel-source` | A tv source needs repair: a Tier 1 or F1-group Channel has had no smooth Feed for 10 minutes, F1 Live has no Feed 30 minutes before a session, a Channel has been thin (fewer than 2 clean Feeds for 24 hours), or a switched-off site answers again (`[source-site: <site>]`) — **routes the issue to `source-fixer`** |
+| `viewer-stalls` | A household tv viewer stalls while the sources are clean. Filed by tv's viewer-stall check; **routes to `playback-fixer`** |
 | `f1-source` | No longer filed (the tv source guard that filed it was retired in 2026-11). A still-open issue carrying it **routes to `source-fixer`** like `channel-source` |
 
 #### Recreating a label
@@ -286,7 +293,7 @@ These labels are live objects on `viktor/infra`, created by hand. Nothing in
 this repo declares them, so a repo restored from a backup that predates one, or
 a label someone deletes, comes back only by being recreated. Current ids on
 `viktor/infra`: `broken` 12, `change` 13, `agent-in-progress` 14, `paused` 15,
-`needs-human` 16, `f1-source` 22, `channel-source` 39. Ids are assigned by Forgejo and are not worth
+`needs-human` 16, `f1-source` 22, `channel-source` 39, `viewer-stalls` 54. Ids are assigned by Forgejo and are not worth
 matching — every consumer resolves by name.
 
 Idempotent recreate, for `channel-source` or any other name in the table:

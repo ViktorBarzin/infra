@@ -106,10 +106,23 @@ not above the one televisions are offered is refused. One release runs at a
 time on the devvm (` + defaultReleaseLock + `).
 
 Credentials come from Vault secret/ci/tv-release; tokens go to docker
-and Woodpecker on stdin or in headers, never on a command line.`
+and Woodpecker on stdin or in headers, never on a command line. Its
+android_sentry_dsn (GlitchTip project tv-android) and
+android_telemetry_write_key go to a TV build made here by environment; the
+app starts crash reports only with both. Without them the build goes ahead
+and reports no crashes.`
 
 type releaseCreds struct {
 	GHCRUser, GHCRToken, WoodpeckerToken string
+	// AndroidSentryDSN is the TV app's GlitchTip DSN (project tv-android),
+	// key android_sentry_dsn. Optional: without it a devvm build reports no
+	// crashes, which is a warning, not a refusal.
+	AndroidSentryDSN string
+	// AndroidWriteKey is the TV app's product-events Write key (Vault
+	// secret/rybbit write_keys "tv"), key android_telemetry_write_key. The
+	// app starts crash reports only with a Write key, so the DSN alone does
+	// nothing. Optional, as the DSN is.
+	AndroidWriteKey string
 }
 
 func readReleaseCreds(path string) (releaseCreds, error) {
@@ -126,6 +139,11 @@ func readReleaseCreds(path string) (releaseCreds, error) {
 			"Each account that may release is granted read on that path in infra stacks/vault/main.tf.\n"+
 			"If yours is not, file an infra issue (the file-issue skill) asking for it", path, msg)
 	}
+	return parseReleaseCreds(path, out)
+}
+
+// parseReleaseCreds reads `vault kv get -format=json` output.
+func parseReleaseCreds(path string, out []byte) (releaseCreds, error) {
 	var v struct {
 		Data struct {
 			Data map[string]string `json:"data"`
@@ -134,11 +152,39 @@ func readReleaseCreds(path string) (releaseCreds, error) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		return releaseCreds{}, fmt.Errorf("Vault %s: unreadable answer", path)
 	}
-	c := releaseCreds{v.Data.Data["ghcr_username"], v.Data.Data["ghcr_token"], v.Data.Data["woodpecker_token"]}
+	d := v.Data.Data
+	c := releaseCreds{d["ghcr_username"], d["ghcr_token"], d["woodpecker_token"],
+		strings.TrimSpace(d["android_sentry_dsn"]), strings.TrimSpace(d["android_telemetry_write_key"])}
 	if c.GHCRUser == "" || c.GHCRToken == "" || c.WoodpeckerToken == "" {
 		return c, fmt.Errorf("Vault %s lacks one of ghcr_username, ghcr_token, woodpecker_token", path)
 	}
 	return c, nil
+}
+
+// tvBuildEnv is the environment android/scripts/build-apk.sh gets on top of
+// ours. The script passes SENTRY_DSN and TELEMETRY_WRITE_KEY into its
+// container by name, so neither is on any command line, as android.yml does
+// with its secrets. Both are always set, blank when Vault has none, so a value
+// left in the caller's shell for some other project never reaches the APK.
+func tvBuildEnv(c releaseCreds) []string {
+	return []string{"BUILD_APK_LOCKED=", "BUILD_LOCK=",
+		"SENTRY_DSN=" + c.AndroidSentryDSN, "TELEMETRY_WRITE_KEY=" + c.AndroidWriteKey}
+}
+
+// crashReportNote says whether a devvm TV build reports crashes, naming the
+// GlitchTip project id but never the key. ok is false when the DSN is missing.
+func crashReportNote(path string, c releaseCreds) (string, bool) {
+	if c.AndroidSentryDSN == "" {
+		return fmt.Sprintf("warning: Vault %s has no android_sentry_dsn; a TV build made here reports no crashes", path), false
+	}
+	if c.AndroidWriteKey == "" {
+		return fmt.Sprintf("warning: Vault %s has no android_telemetry_write_key; a TV build made here starts no crash reports", path), false
+	}
+	project := "unknown"
+	if i := strings.LastIndex(strings.TrimRight(c.AndroidSentryDSN, "/"), "/"); i >= 0 {
+		project = strings.TrimRight(c.AndroidSentryDSN, "/")[i+1:]
+	}
+	return fmt.Sprintf("TV builds made here report crashes to GlitchTip project %s (Vault %s android_sentry_dsn)", project, path), true
 }
 
 type releaseRun struct {
@@ -435,6 +481,8 @@ func (r *releaseRun) planTV() error {
 		place, why := tvBuildPlace(r.opts, r.target, r.masterTip)
 		r.say("TV app builds on %s (%s)", place, why)
 	}
+	note, _ := crashReportNote(r.spec.VaultPath, r.creds)
+	r.say("%s", note)
 	return nil
 }
 
@@ -593,8 +641,7 @@ func (r *releaseRun) apkOut() string {
 func (r *releaseRun) buildTV() (string, error) {
 	code := r.version.Code
 	r.say("building TV app versionCode %d (%s)", code, r.version.Name)
-	env := []string{"BUILD_APK_LOCKED=", "BUILD_LOCK="}
-	if err := r.stream(r.src, env, "android/scripts/build-apk.sh", "testDebugUnitTest", "assembleRelease",
+	if err := r.stream(r.src, tvBuildEnv(r.creds), "android/scripts/build-apk.sh", "testDebugUnitTest", "assembleRelease",
 		"-PtvVersionName="+r.version.Name, "-PtvVersionCode="+strconv.Itoa(code)); err != nil {
 		return "", fmt.Errorf("android/scripts/build-apk.sh: %w", err)
 	}

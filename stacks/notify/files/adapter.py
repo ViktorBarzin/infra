@@ -11,6 +11,12 @@ Each person picks their Subscriptions on the settings page (page.py), which
 this process also serves. Designs: docs/plans/2026-11-17-notify-pipe-
 design.md and docs/plans/2026-11-20-notify-one-flow-design.md.
 
+Since 2026-12-09 a critical alert can also file a Forgejo issue on
+viktor/infra labelled `broken`, which dispatches the fixer (issues.py). An
+admin turns that on per alertname on the settings page; every alert starts
+off. The issue step runs after the reply, so it never makes Alertmanager
+retry.
+
 Retries: a send that may work later (Slack rate limit, Apprise or Authentik
 down) answers 503, and Alertmanager sends the group again. Channels that
 already got this exact notification are skipped on the retry.
@@ -30,7 +36,11 @@ Environment:
   SLACK_LIVE          "true" to post to Slack; otherwise only log what it would post
   STATE_DIR           local volume for the subscriber snapshot and the unrouted list
   UNROUTED_CHANNEL    where "fired and reached nobody" goes (default #alerts)
-  ADMIN_GROUP         Authentik group allowed to target a Slack channel
+  ADMIN_GROUP         Authentik group allowed to target a Slack channel, and
+                      to turn issues on for an alert
+  FORGEJO_API         Forgejo's API base, e.g. https://forgejo.viktorbarzin.me/api/v1
+  ISSUE_REPO          the repo alert issues go to (viktor/infra)
+  FORGEJO_TOKEN_FILE  file holding the issue filer's token (error-bot's)
   PORT, PAGE_PORT     listen ports (default 8080 webhook, 8081 page)
 """
 
@@ -46,6 +56,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import issues
 import slack
 import subs
 from subs import Unavailable
@@ -208,7 +219,7 @@ def count_delivery(channel: str, result: str):
         DELIVERIES[(channel, result)] = DELIVERIES.get((channel, result), 0) + 1
 
 
-def render_metrics(stale=False) -> str:
+def render_metrics(stale=False, filer=None) -> str:
     lines = [
         "# HELP notify_notifications_total Alert groups handled, by result.",
         "# TYPE notify_notifications_total counter",
@@ -228,6 +239,8 @@ def render_metrics(stale=False) -> str:
         "# TYPE notify_snapshot_in_use gauge",
         "notify_snapshot_in_use %d" % (1 if stale else 0),
     ]
+    if filer is not None:
+        lines += filer.metrics()
     return "\n".join(lines) + "\n"
 
 
@@ -247,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, b"ok")
         elif self.path == "/metrics":
             stale = bool(getattr(self.server.directory, "stale", False))
-            self.reply(200, render_metrics(stale).encode(), "text/plain; version=0.0.4")
+            self.reply(200, render_metrics(stale, self.server.filer).encode(), "text/plain; version=0.0.4")
         else:
             self.reply(404)
 
@@ -273,6 +286,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, b"adapter error")
         count(result)
         self.reply(code, result.encode())
+        self.file_issue(srv, payload)
+
+    @staticmethod
+    def file_issue(srv, payload):
+        if srv.filer is None:
+            return
+        try:
+            srv.filer.handle(payload)
+        except Exception:  # the issue step must never break delivery
+            log.exception("issue step crashed")
 
     def deliver(self, srv, payload, notification, labels, common):
         name = labels.get("alertname") or common.get("alertname", "")
@@ -343,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(address, apprise, directory, rules, page_url, slack_client=None, slack_live=False,
-                unrouted=None, unrouted_channel="#alerts") -> ThreadingHTTPServer:
+                unrouted=None, unrouted_channel="#alerts", filer=None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(address, Handler)
     server.apprise = apprise
     server.directory = directory
@@ -354,6 +377,7 @@ def make_server(address, apprise, directory, rules, page_url, slack_client=None,
     server.delivered = Delivered()
     server.unrouted = unrouted or Once()
     server.unrouted_channel = unrouted_channel
+    server.filer = filer
     return server
 
 
@@ -384,15 +408,22 @@ def main():
     port = int(os.environ.get("PORT", "8080"))
     page_port = int(os.environ.get("PAGE_PORT", "8081"))
     prom = preview.Prometheus(os.environ["PROMETHEUS_URL"])
+    filer = issues.Filer(
+        issues.Forgejo(os.environ.get("FORGEJO_API", "https://forgejo.viktorbarzin.me/api/v1"),
+                       os.environ.get("ISSUE_REPO", "viktor/infra"), os.environ.get("FORGEJO_TOKEN_FILE", "")),
+        issues.Switches(os.path.join(state, "issue-switches.json") if state else None),
+        issues.Ledger(os.path.join(state, "issue-ledger.json") if state else None),
+    )
     ui = page.make_server(
         ("0.0.0.0", page_port), directory, rules, os.environ["INGRESS_PROOF_FILE"], page_url, apprise, prom,
-        slack_client=slack_client, admin_group=os.environ.get("ADMIN_GROUP", "Home Server Admins"),
+        slack_client=slack_client, admin_group=os.environ.get("ADMIN_GROUP", "Home Server Admins"), filer=filer,
     )
     threading.Thread(target=ui.serve_forever, daemon=True).start()
-    log.info("webhook on :%d, settings page on :%d, slack %s", port, page_port, "live" if slack_live else "shadow")
+    log.info("webhook on :%d, settings page on :%d, slack %s, issues on for %d alerts", port, page_port,
+             "live" if slack_live else "shadow", len(filer.switches.names()))
     make_server(
         ("0.0.0.0", port), apprise, directory, rules, page_url, slack_client, slack_live,
-        unrouted, os.environ.get("UNROUTED_CHANNEL", "#alerts"),
+        unrouted, os.environ.get("UNROUTED_CHANNEL", "#alerts"), filer,
     ).serve_forever()
 
 
