@@ -568,7 +568,10 @@ The app was called f1-stream until v0.33 (the 2026-11-01 rename);
   When ci-route dispatches nothing (minutes at the gate, a billing refusal),
   or with `--sha` (not master's tip) or `--local`, it builds on the devvm:
   `android/scripts/build-apk.sh testDebugUnitTest assembleRelease` (which
-  takes the shared APK build lock), then checked for the shared signer,
+  takes the shared APK build lock), with `SENTRY_DSN` set from
+  `android_sentry_dsn` in Vault `secret/ci/tv-release` (GlitchTip project
+  `tv-android`, as android.yml sets it from its secret; a missing key is a
+  warning and the build reports no crashes), then checked for the shared signer,
   `baseline.prof`, the versionCode and a non-debuggable build, pushed with
   oras to `tv-android:<code>` (and `-mapping`), published with
   `PIPELINE=publish-tv`, and confirmed by `/api/app/latest` and the sha256 of
