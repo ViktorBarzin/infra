@@ -220,8 +220,10 @@ func TestFleetTunnelMoveKeepsTheOldTunnelWhenTheBoxDoesNotConnect(t *testing.T) 
 	if !strings.Contains(w.stdout.String(), "no connection on the new tunnel") {
 		t.Errorf("output:\n%s", w.stdout)
 	}
-	if w.sleeps < 18 || w.sleeps > 19 {
-		t.Errorf("polled %d times; want about 3 minutes of 10 s polls", w.sleeps)
+	// Two polls confirm the new hostname is routed, then about 3 minutes of
+	// 10 s polls wait for the connection.
+	if w.sleeps < 20 || w.sleeps > 21 {
+		t.Errorf("polled %d times; want 2 for routing and about 3 minutes of 10 s polls", w.sleeps)
 	}
 	if got := w.kv.sites(t)["a1"].Tunnels; !reflect.DeepEqual(got, []fleetTunnel{{Slot: "a", Gen: 1}, {Slot: "b", Gen: 1}}) {
 		t.Errorf("tunnels = %v, want both while the box has not switched", got)
@@ -319,20 +321,38 @@ func TestFleetTunnelMoveSwitchesTheBoxOnlyOnceTheNewHostnameIsRouted(t *testing.
 	seedConnections(w, true)
 	box := runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
 	// The zone's wildcard answers 404 three times, then the edge knows the
-	// tunnel (530, no connector yet), then the box serves.
+	// tunnel (530, no connector yet), then the box serves. Routed takes three
+	// answers in a row (530, 200, 200), and so does serving (200 three times).
 	w.public["fleetb-a1.next.example.test"] = []int{404, 404, 404, 530, 200}
 
 	if err := fleetTunnelMove(w.env, "a1", false, "next.example.test"); err != nil {
 		t.Fatalf("move: %v\nstderr:\n%s", err, w.stderr)
 	}
-	if n := len(w.served); n != 5 {
-		t.Errorf("checked the new hostname %d times, want 5", n)
+	if n := len(w.served); n != 9 {
+		t.Errorf("checked the new hostname %d times, want 9", n)
 	}
 	if !reflect.DeepEqual(box.tokens, []string{"SECRET-tunnel-a1-b-g1"}) {
 		t.Errorf("tokens pushed = %v", box.tokens)
 	}
 	if applies(w.hl.calls) != 2 {
 		t.Errorf("want two applies, got %q", w.hl.calls)
+	}
+}
+
+func TestFleetTunnelMoveLeavesTheBoxAloneWhileTheEdgeStillFlaps(t *testing.T) {
+	w := newFleetWorld(t)
+	seedConnections(w, true)
+	box := runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
+	// One edge node knows the tunnel (530) before the rest; the next request
+	// lands on one that still answers with the wildcard.
+	w.public["fleetb-a1.next.example.test"] = []int{404, 530, 404}
+
+	err := fleetTunnelMove(w.env, "a1", false, "next.example.test")
+	if err == nil || !strings.Contains(err.Error(), "did not move") {
+		t.Fatalf("want a failed move, got %v", err)
+	}
+	if len(box.tokens) != 0 {
+		t.Errorf("switched the box on one routed answer: %v", box.tokens)
 	}
 }
 

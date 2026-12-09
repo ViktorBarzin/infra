@@ -21,6 +21,9 @@ const (
 	// Cloudflare's edge routes a new hostname a minute or two after its DNS
 	// record exists; until then the zone's wildcard answers.
 	fleetServeWait = 5 * time.Minute
+	// The edge learns a new route one node at a time, so one good answer can
+	// be followed by the wildcard again. Trust only this many in a row.
+	fleetPublicStreak = 3
 )
 
 // fleetReach is how a tunnel change reaches one box: over SSH when it is
@@ -390,15 +393,21 @@ func (e fleetEnv) switchFleetBox(creds fleetCreds, slug string, site fleetSite, 
 	return old, nil
 }
 
-// waitFleetPublic polls the public hostname until its answer passes ok.
-// Before then, a hostname whose DNS record is new gets the zone's wildcard
-// (404); a routed tunnel with no connector gets Cloudflare's 530.
+// waitFleetPublic polls the public hostname until fleetPublicStreak answers
+// in a row pass ok. Before then, a hostname whose DNS record is new gets the
+// zone's wildcard (404); a routed tunnel with no connector gets Cloudflare's 530.
 func (e fleetEnv) waitFleetPublic(host, failure string, ok func(code int) bool) error {
 	deadline := e.now().Add(fleetServeWait)
+	streak := 0
 	for {
 		code, err := e.public(host)
 		if err == nil && ok(code) {
-			return nil
+			streak++
+			if streak == fleetPublicStreak {
+				return nil
+			}
+		} else {
+			streak = 0
 		}
 		if !e.now().Before(deadline) {
 			if err != nil {
