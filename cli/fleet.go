@@ -14,6 +14,9 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	// The fleet verbs check time zones with time.LoadLocation; the worker
+	// image has no /usr/share/zoneinfo, so the binary carries the database.
+	_ "time/tzdata"
 )
 
 // The ha-fleet verbs: allow-list, list and retire the Home Assistant boxes at
