@@ -314,20 +314,49 @@ func TestParseFleetMoveArgs(t *testing.T) {
 	}
 }
 
-func TestFleetTunnelMoveWaitsUntilTheNewHostnameServes(t *testing.T) {
+func TestFleetTunnelMoveSwitchesTheBoxOnlyOnceTheNewHostnameIsRouted(t *testing.T) {
 	w := newFleetWorld(t)
 	seedConnections(w, true)
-	runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
-	w.notServing["fleetb-a1.next.example.test"] = 3
+	box := runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
+	// The zone's wildcard answers 404 three times, then the edge knows the
+	// tunnel (530, no connector yet), then the box serves.
+	w.public["fleetb-a1.next.example.test"] = []int{404, 404, 404, 530, 200}
 
 	if err := fleetTunnelMove(w.env, "a1", false, "next.example.test"); err != nil {
 		t.Fatalf("move: %v\nstderr:\n%s", err, w.stderr)
 	}
-	if n := len(w.served); n != 4 {
-		t.Errorf("checked the new hostname %d times, want 4 (3 not yet, then serving)", n)
+	if n := len(w.served); n != 5 {
+		t.Errorf("checked the new hostname %d times, want 5", n)
+	}
+	if !reflect.DeepEqual(box.tokens, []string{"SECRET-tunnel-a1-b-g1"}) {
+		t.Errorf("tokens pushed = %v", box.tokens)
 	}
 	if applies(w.hl.calls) != 2 {
 		t.Errorf("want two applies, got %q", w.hl.calls)
+	}
+}
+
+func TestFleetTunnelMoveLeavesTheBoxAloneWhileTheNewHostnameIsNotRouted(t *testing.T) {
+	w := newFleetWorld(t)
+	seedConnections(w, true)
+	box := runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
+	w.public["fleetb-a1.next.example.test"] = []int{404}
+
+	err := fleetTunnelMove(w.env, "a1", false, "next.example.test")
+	if err == nil || !strings.Contains(err.Error(), "did not move") {
+		t.Fatalf("want a failed move, got %v", err)
+	}
+	if !strings.Contains(w.stdout.String(), "fleetb-a1.next.example.test is not routed") {
+		t.Errorf("output:\n%s", w.stdout)
+	}
+	if len(box.tokens) != 0 {
+		t.Errorf("switched the box before the new hostname was routed: %v", box.tokens)
+	}
+	if got := w.kv.sites(t)["a1"].Tunnels; !reflect.DeepEqual(got, []fleetTunnel{{Slot: "a", Gen: 1}, {Slot: "b", Gen: 1}}) {
+		t.Errorf("tunnels = %v, want both", got)
+	}
+	if applies(w.hl.calls) != 1 || len(w.apis.cfDeletes) != 0 {
+		t.Errorf("removed the old tunnel: calls %q, deletes %v", w.hl.calls, w.apis.cfDeletes)
 	}
 }
 
@@ -335,7 +364,7 @@ func TestFleetTunnelMoveKeepsTheOldTunnelWhenTheNewHostnameNeverServes(t *testin
 	w := newFleetWorld(t)
 	seedConnections(w, true)
 	runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
-	w.notServing["fleetb-a1.next.example.test"] = -1
+	w.public["fleetb-a1.next.example.test"] = []int{530}
 
 	err := fleetTunnelMove(w.env, "a1", false, "next.example.test")
 	if err == nil || !strings.Contains(err.Error(), "did not move") {
@@ -343,9 +372,6 @@ func TestFleetTunnelMoveKeepsTheOldTunnelWhenTheNewHostnameNeverServes(t *testin
 	}
 	if !strings.Contains(w.stdout.String(), "fleetb-a1.next.example.test does not serve") {
 		t.Errorf("output:\n%s", w.stdout)
-	}
-	if got := w.kv.sites(t)["a1"].Tunnels; !reflect.DeepEqual(got, []fleetTunnel{{Slot: "a", Gen: 1}, {Slot: "b", Gen: 1}}) {
-		t.Errorf("tunnels = %v, want both while the new hostname does not serve", got)
 	}
 	if applies(w.hl.calls) != 1 || len(w.apis.cfDeletes) != 0 {
 		t.Errorf("removed the old tunnel before the new hostname served: calls %q, deletes %v", w.hl.calls, w.apis.cfDeletes)

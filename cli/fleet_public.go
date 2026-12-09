@@ -29,15 +29,15 @@ type fleetPublicCheck struct {
 	roots *x509.CertPool // nil: the system roots
 }
 
-func realFleetServing(host string) error {
-	return fleetPublicCheck{doh: fleetPublicDoH, port: "443"}.serving(host)
+func realFleetPublic(host string) (int, error) {
+	return fleetPublicCheck{doh: fleetPublicDoH, port: "443"}.status(host)
 }
 
-// serving answers nil when https://host/manifest.json answers 200.
-func (c fleetPublicCheck) serving(host string) error {
+// status answers the status code of https://host/manifest.json.
+func (c fleetPublicCheck) status(host string) (int, error) {
 	ip, err := c.resolve(host)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	client := &http.Client{
@@ -51,18 +51,15 @@ func (c fleetPublicCheck) serving(host string) error {
 	}
 	req, err := http.NewRequest(http.MethodGet, "https://"+host+"/manifest.json", nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	req.Header.Set("User-Agent", fleetPublicUA)
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("%s via %s: %w", host, ip, err)
+		return 0, fmt.Errorf("%s via %s: %w", host, ip, err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s via %s answered %d", host, ip, resp.StatusCode)
-	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // resolve returns the first public A record of host.

@@ -37,27 +37,26 @@ func fakeFleetEdge(t *testing.T, status int, wantUA *string) fleetPublicCheck {
 func TestFleetPublicCheckServesThroughTheResolvedEdge(t *testing.T) {
 	var ua string
 	c := fakeFleetEdge(t, http.StatusOK, &ua)
-	if err := c.serving("example.com"); err != nil {
-		t.Fatalf("serving: %v", err)
+	if code, err := c.status("example.com"); err != nil || code != http.StatusOK {
+		t.Fatalf("status: %d, %v", code, err)
 	}
 	if ua != fleetPublicUA {
 		t.Errorf("user agent %q, want %q", ua, fleetPublicUA)
 	}
 }
 
-func TestFleetPublicCheckReportsAnEdgeError(t *testing.T) {
+func TestFleetPublicCheckReportsTheEdgeStatus(t *testing.T) {
 	var ua string
-	c := fakeFleetEdge(t, http.StatusNotFound, &ua)
-	err := c.serving("example.com")
-	if err == nil || !strings.Contains(err.Error(), "answered 404") {
-		t.Fatalf("want a 404 error, got %v", err)
+	c := fakeFleetEdge(t, 530, &ua)
+	if code, err := c.status("example.com"); err != nil || code != 530 {
+		t.Fatalf("want 530, got %d, %v", code, err)
 	}
 }
 
 func TestFleetPublicCheckReportsAMissingRecord(t *testing.T) {
 	var ua string
 	c := fakeFleetEdge(t, http.StatusOK, &ua)
-	err := c.serving("missing.example.com")
+	_, err := c.status("missing.example.com")
 	if err == nil || !strings.Contains(err.Error(), "no public A record") {
 		t.Fatalf("want no record, got %v", err)
 	}

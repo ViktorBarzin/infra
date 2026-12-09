@@ -488,10 +488,10 @@ type fleetWorld struct {
 	mu     sync.Mutex
 	clock  time.Time
 	sleeps int
-	// notServing counts down the public checks of a hostname that answer
-	// "not yet"; -1 means the hostname never serves.
-	notServing map[string]int
-	served     []string
+	// public lists the status codes successive public checks of a hostname
+	// answer; the last one repeats. A hostname not listed answers 200.
+	public map[string][]int
+	served []string
 }
 
 // tunnelTokens maps every tunnel token in Vault to its tunnel id, as
@@ -521,7 +521,7 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	kv.set(fleetVaultPrefix+"_admins", map[string]string{"ssh_keys": "ssh-ed25519 AAAA1 one\n\n  ssh-ed25519 AAAA2 two  \n"})
 	hl := &fakeHomelab{t: t, kv: kv, vwItems: map[string]string{}}
 	ssh := &fakeSSH{boxes: map[string]*fakeBox{}, apis: apis, tunnelOf: map[string]string{}}
-	w := &fleetWorld{kv: kv, apis: apis, hl: hl, ssh: ssh, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, clock: fleetTestNow, notServing: map[string]int{}}
+	w := &fleetWorld{kv: kv, apis: apis, hl: hl, ssh: ssh, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, clock: fleetTestNow, public: map[string][]int{}}
 	hl.afterApply = w.learnTokens
 	w.env = fleetEnv{
 		kv:         kv,
@@ -531,18 +531,19 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 		cfURL:      apis.srv.URL + "/cf",
 		homelab:    hl.run,
 		ssh:        ssh.run,
-		serving: func(host string) error {
+		public: func(host string) (int, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.served = append(w.served, host)
-			switch n := w.notServing[host]; {
-			case n < 0:
-				return fmt.Errorf("%s answered 404", host)
-			case n > 0:
-				w.notServing[host] = n - 1
-				return fmt.Errorf("%s answered 404", host)
+			codes := w.public[host]
+			if len(codes) == 0 {
+				return 200, nil
 			}
-			return nil
+			code := codes[0]
+			if len(codes) > 1 {
+				w.public[host] = codes[1:]
+			}
+			return code, nil
 		},
 		now: func() time.Time {
 			w.mu.Lock()

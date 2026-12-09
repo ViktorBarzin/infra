@@ -123,13 +123,13 @@ type fleetEnv struct {
 	cfURL      string
 	homelab    func(capture bool, args ...string) (string, error)
 	ssh        fleetSSH
-	// serving reports nil once https://<host>/ answers 200 through
+	// public answers the status code of https://<host>/manifest.json through
 	// Cloudflare's edge, as a client sees it.
-	serving func(host string) error
-	now     func() time.Time
-	sleep   func(time.Duration)
-	stdout  io.Writer
-	stderr  io.Writer
+	public func(host string) (int, error)
+	now    func() time.Time
+	sleep  func(time.Duration)
+	stdout io.Writer
+	stderr io.Writer
 }
 
 func (e fleetEnv) logf(format string, a ...any) {

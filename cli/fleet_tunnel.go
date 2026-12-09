@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -369,31 +370,41 @@ func (e fleetEnv) switchFleetBox(creds fleetCreds, slug string, site fleetSite, 
 		}
 	}
 	if r.host != "" {
+		// The box runs one connector, so switching it takes the old hostname
+		// down. Switch only once Cloudflare's edge routes the new hostname to
+		// its tunnel, and remove the old tunnel only once the new one serves.
+		host := siteData["hostname"]
+		if err := e.waitFleetPublic(host, "is not routed", func(code int) bool { return code != http.StatusNotFound }); err != nil {
+			return nil, err
+		}
 		if err := e.pushFleetToken(r.host, token); err != nil {
 			return nil, err
 		}
 		if err := e.waitFleetConnected(target, newID); err != nil {
 			return nil, err
 		}
-		// The old tunnel goes only once clients can use the new hostname.
-		if err := e.waitFleetServing(siteData["hostname"]); err != nil {
+		if err := e.waitFleetPublic(host, "does not serve", func(code int) bool { return code == http.StatusOK }); err != nil {
 			return nil, err
 		}
 	}
 	return old, nil
 }
 
-// waitFleetServing polls the public hostname until it answers through
-// Cloudflare's edge.
-func (e fleetEnv) waitFleetServing(host string) error {
+// waitFleetPublic polls the public hostname until its answer passes ok.
+// Before then, a hostname whose DNS record is new gets the zone's wildcard
+// (404); a routed tunnel with no connector gets Cloudflare's 530.
+func (e fleetEnv) waitFleetPublic(host, failure string, ok func(code int) bool) error {
 	deadline := e.now().Add(fleetServeWait)
 	for {
-		err := e.serving(host)
-		if err == nil {
+		code, err := e.public(host)
+		if err == nil && ok(code) {
 			return nil
 		}
 		if !e.now().Before(deadline) {
-			return fmt.Errorf("%s does not serve after %s: %w", host, fleetServeWait, err)
+			if err != nil {
+				return fmt.Errorf("%s %s after %s: %w", host, failure, fleetServeWait, err)
+			}
+			return fmt.Errorf("%s %s after %s: it answers %d", host, failure, fleetServeWait, code)
 		}
 		e.sleep(fleetMovePoll)
 	}

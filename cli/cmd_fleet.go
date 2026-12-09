@@ -150,7 +150,7 @@ func fleetRealEnv(infraRoot string) fleetEnv {
 		cfURL:      fleetCloudflareAPI,
 		homelab:    selfHomelab(infraRoot, os.Stderr),
 		ssh:        realFleetSSH,
-		serving:    realFleetServing,
+		public:     realFleetPublic,
 		now:        time.Now,
 		sleep:      time.Sleep,
 		stdout:     os.Stdout,
