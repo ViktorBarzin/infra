@@ -73,7 +73,7 @@ version changed.
 | | web app | worker |
 |---|---|---|
 | namespace | `ha-fleet` | `ha-fleet-ops` |
-| Vault role | `ha-fleet-web`: read `secret/ha-fleet-login/*` | `ha-fleet-ops`: read and write `secret/ha-fleet/*` and `secret/ha-fleet-login/*`, read `secret/ci/global`, the Tier-1 state login and the `tofu-state` transit key (`stacks/vault/ha_fleet.tf`) |
+| Vault role | `ha-fleet-web`: read `secret/ha-fleet-login/*` | `ha-fleet-ops`: read and write `secret/ha-fleet/*` and `secret/ha-fleet-login/*`, the Tier-1 state login and the `tofu-state` transit key (`stacks/vault/ha_fleet.tf`) |
 | Kubernetes rights | none (the token is for the Vault login) | its own tailscale state Secret `ha-fleet-ops-tailscale` |
 | image | `ghcr.io/viktorbarzin/ha-fleet-manager`, set by the repo's Woodpecker deploy | `ghcr.io/viktorbarzin/ha-fleet-manager-worker`, pinned in `worker.tf` |
 
@@ -91,7 +91,10 @@ The worker pod has three parts:
   `VAULT_TOKEN` and revokes it after. `homelab tf apply ha-fleet` claims
   `stack:ha-fleet` on the presence board (`PRESENCE_DSN` names the beads
   Dolt server), writes its kubeconfig from the pod's service account and
-  keeps providers in `/workspace/plugin-cache`. SSH to a box uses the key
+  keeps providers in `/workspace/plugin-cache`. The stack's Forgejo
+  provider signs in as `ha-fleet-bot`, a restricted account that is an
+  Owner of the `ha-fleet` org only (`stacks/forgejo-acl`); its token is
+  `secret/ha-fleet/_forgejo`. SSH to a box uses the key
   from `secret/ha-fleet/_ops` and `FLEET_SSH_PROXY=tailscale nc %h %p`.
 - The `tailscale` container runs a userspace `tailscaled` with its state in
   the Secret `ha-fleet-ops-tailscale`. On its first start, or when Headscale

@@ -47,14 +47,16 @@ module "connection_field" {
   field    = each.value.field
 }
 
-ephemeral "vault_kv_secret_v2" "ci_global" {
+# ha-fleet-bot, an Owner of the ha-fleet org and of nothing else
+# (stacks/forgejo-acl).
+ephemeral "vault_kv_secret_v2" "forgejo" {
   mount = "secret"
-  name  = "ci/global"
+  name  = "ha-fleet/_forgejo"
 }
 
 provider "forgejo" {
   host      = "https://forgejo.viktorbarzin.me"
-  api_token = ephemeral.vault_kv_secret_v2.ci_global.data["forgejo_repo_token"]
+  api_token = ephemeral.vault_kv_secret_v2.forgejo.data["forgejo_token"]
 }
 
 # The site list is private but not a Secret value: kv_field keeps only it.

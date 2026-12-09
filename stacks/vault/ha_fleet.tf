@@ -30,11 +30,9 @@ resource "vault_kubernetes_auth_backend_role" "ha_fleet_web" {
 # what that needs, and no more:
 #   - secret/ha-fleet/* read and write: the site list (_sites), the connection
 #     slots (_cloudflare/a, /b), the keys the CLI reads (_boot, _provisioner,
-#     _admins, _ops), and the per-site secrets the stack writes and, on a
+#     _admins, _ops), the stack's Forgejo token (_forgejo, ha-fleet-bot), and the per-site secrets the stack writes and, on a
 #     removal, purges (delete_all_versions, so metadata delete too).
 #   - secret/ha-fleet-login/* the same: the stack writes the web app's copy.
-#   - secret/ci/global read: the stack's Forgejo provider token
-#     (forgejo_repo_token) until the stack gets a Forgejo bot of its own.
 #   - database/static-creds/pg-terraform-state: scripts/tg's login to the
 #     Tier-1 state backend.
 #   - transit datakey and decrypt on tofu-state: scripts/tofu-transit-key, the
@@ -59,9 +57,6 @@ resource "vault_policy" "ha_fleet_ops" {
     }
     path "secret/metadata/ha-fleet-login/*" {
       capabilities = ["create", "read", "update", "list", "delete"]
-    }
-    path "secret/data/ci/global" {
-      capabilities = ["read"]
     }
     path "database/static-creds/pg-terraform-state" {
       capabilities = ["read"]
