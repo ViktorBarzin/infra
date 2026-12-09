@@ -64,7 +64,7 @@ the USB image as a USB stick (`bootindex=0` plays the F12 pick) and QEMU's
 FTDI `usb-serial` as the RS485 adapter, on a `ringbuf` backend: QEMU attaches the device to the guest only once its backend is open, and `null` never is. Set `usb_plugged = false` to pull the
 stick out. Remove the VM by deleting it from `local.boxes`; between test runs `sim1` stays there commented out.
 
-Behind the NAT the box uses the Proxmox host's resolver, which answers `fleet-boot.viktorbarzin.me` with Traefik's internal address 10.0.20.203. So the sim tests iPXE's HTTPS boot, the install and the claim against Traefik's certificate, not Cloudflare's edge. A real box at a client site is the first to boot through the edge.
+Behind the NAT the box uses the Proxmox host's resolver, which answers `fleet-boot.viktorbarzin.me` with Traefik's internal address 10.0.20.203, so a plain run tests the boot against Traefik's certificate. To boot through Cloudflare's edge as a client site does, start the VM, stop it at once (`qm stop 310`), and run the command from `qm showcmd 310 --pretty 0` inside `unshare -m` with a bind-mounted `/etc/resolv.conf` that names public resolvers. QEMU's NAT forwards the guest's DNS to the resolver in that file. On 2026-12-09 that run went through the edge end to end: the iPXE 2.0.0 Secure Boot build accepted Cloudflare's certificate, and Traefik logged the `/ipxe`, `/nocloud`, `/api/claim` and `/api/report` requests from the `cloudflared` pods. Forgejo is a DNS-only name, so its pulls reached our WAN address through the router's NAT reflection.
 
 A test run from an empty disk:
 
