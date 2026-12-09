@@ -250,6 +250,9 @@ type fakeHomelab struct {
 	calls    [][]string
 	vwItems  map[string]string // item name -> username
 	applyErr error
+	// partial makes a failing apply destroy the site's secrets first, as a
+	// real apply does when Cloudflare refuses to delete a connected tunnel.
+	partial bool
 }
 
 func (h *fakeHomelab) run(capture bool, args ...string) (string, error) {
@@ -257,6 +260,9 @@ func (h *fakeHomelab) run(capture bool, args ...string) (string, error) {
 	switch {
 	case len(args) >= 3 && args[0] == "tf" && args[1] == "apply":
 		if h.applyErr != nil {
+			if h.partial {
+				h.kv.fakeApply(h.t)
+			}
 			return "", h.applyErr
 		}
 		h.kv.fakeApply(h.t)
@@ -694,16 +700,16 @@ func TestFleetRemoveTearsDownTheSite(t *testing.T) {
 	}
 	assertNoSecrets(t, out, w.stderr.String())
 
-	// A second remove finds nothing and applies nothing.
+	// A second remove deletes nothing more; its apply is a no-op.
 	w.hl.calls = nil
 	w.stdout.Reset()
 	if err := fleetRemove(w.env, "a1"); err != nil {
 		t.Fatalf("second remove: %v", err)
 	}
-	if len(w.hl.calls) != 0 {
+	if len(w.hl.calls) != 1 || w.hl.calls[0][0] != "tf" {
 		t.Errorf("second remove ran %q", w.hl.calls)
 	}
-	if !strings.Contains(w.stdout.String(), "nothing") {
+	if strings.Contains(w.stdout.String(), "deleted") {
 		t.Errorf("second remove output:\n%s", w.stdout)
 	}
 }
@@ -729,6 +735,33 @@ func TestFleetRemoveFinishesAfterAFailedApply(t *testing.T) {
 	}
 	if _, ok := w.kv.data[fleetVaultPrefix+"a1"]; ok {
 		t.Error("the site secret survived the rerun")
+	}
+}
+
+func TestFleetRemoveFinishesAfterAnApplyThatDestroyedTheSecret(t *testing.T) {
+	w := newFleetWorld(t)
+	if err := fleetAdd(w.env, addOpts("a1", "ABC1234", "wyse-5070")); err != nil {
+		t.Fatal(err)
+	}
+	// The box is still online: the apply destroys the secrets, then
+	// Cloudflare refuses to delete the connected tunnel.
+	w.hl.applyErr, w.hl.partial = errors.New("exit status 1"), true
+	if err := fleetRemove(w.env, "a1"); err == nil {
+		t.Fatal("a failed apply did not fail the remove")
+	}
+	w.hl.applyErr, w.hl.partial = nil, false
+	w.hl.calls = nil
+	if err := fleetRemove(w.env, "a1"); err != nil {
+		t.Fatalf("rerun: %v", err)
+	}
+	applied := false
+	for _, c := range w.hl.calls {
+		if len(c) >= 2 && c[0] == "tf" && c[1] == "apply" {
+			applied = true
+		}
+	}
+	if !applied {
+		t.Errorf("rerun did not apply: %q", w.hl.calls)
 	}
 }
 

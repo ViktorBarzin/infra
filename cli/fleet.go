@@ -713,9 +713,8 @@ func fleetRemove(e fleetEnv, slug string) error {
 	}
 
 	// Read the site's secret before the apply destroys it: it names the
-	// Vaultwarden item, and its presence says whether an apply is still due.
+	// Vaultwarden item.
 	siteData, _, err := e.kv.Get(fleetVaultPrefix + slug)
-	secretLeft := err == nil
 	if err != nil && !errors.Is(err, errFleetNotFound) {
 		return fmt.Errorf("reading %s%s: %w", fleetVaultPrefix, slug, err)
 	}
@@ -728,18 +727,14 @@ func fleetRemove(e fleetEnv, slug string) error {
 		done = append(done, "site list entry "+slug+" removed")
 	}
 
-	if listed || secretLeft {
-		e.logf("applying stack %s, which destroys the tunnel, DNS name, site repo and secrets of %s", fleetStack, slug)
-		if _, err := e.homelab(false, "tf", "apply", fleetStack, "--non-interactive"); err != nil {
-			return fmt.Errorf("homelab tf apply %s failed; fix it and run the same fleet remove again: %w", fleetStack, err)
-		}
-		done = append(done, "stack "+fleetStack+" applied: tunnel, DNS name, site repo ha-fleet/site-"+slug+" and "+fleetVaultPrefix+slug+" destroyed")
+	// Always apply: a failed apply can destroy the secrets and leave the
+	// tunnel, so nothing outside the stack's state says whether one is due.
+	// The apply is a no-op when the site is already gone.
+	e.logf("applying stack %s, which destroys the tunnel, DNS name, site repo and secrets of %s", fleetStack, slug)
+	if _, err := e.homelab(false, "tf", "apply", fleetStack, "--non-interactive"); err != nil {
+		return fmt.Errorf("homelab tf apply %s failed; Cloudflare refuses to delete the tunnel of a box that is still online, so power the box off, wait a few minutes and run the same fleet remove again: %w", fleetStack, err)
 	}
-
-	if len(done) == 0 {
-		fmt.Fprintf(e.stdout, "site %s: nothing to remove\n", slug)
-		return nil
-	}
+	done = append(done, "stack "+fleetStack+" applied: no tunnel, DNS name, site repo ha-fleet/site-"+slug+" or "+fleetVaultPrefix+slug+" left")
 	fmt.Fprintf(e.stdout, "removed site %s:\n", slug)
 	for _, d := range done {
 		fmt.Fprintf(e.stdout, "  %s\n", d)

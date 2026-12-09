@@ -57,7 +57,8 @@ func fleetHelp() string {
       ha-fleet, which destroys its tunnel, DNS name, site repo (with the box's
       configuration exports) and secrets. Asks you to type the slug, or pass
       --yes. The Vaultwarden item stays: homelab vault has no delete verb.
-      Safe to rerun after a failure.
+      Power the box off first: Cloudflare refuses to delete the tunnel of a
+      box that is still online. Safe to rerun after a failure.
 
 Slug: ^[a-z0-9][a-z0-9-]{1,30}$, a neutral code, never the client's name.
 Service tag: 5 to 20 letters and digits, upper-cased for you.
