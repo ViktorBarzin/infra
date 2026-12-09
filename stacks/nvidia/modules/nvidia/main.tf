@@ -678,7 +678,7 @@ resource "kubernetes_daemonset" "gpu_pod_exporter" {
 
         container {
           name  = "exporter"
-          image = "library/python:3.15.2-slim"
+          image = "library/python:3.15.3-slim"
 
           command = ["/bin/bash", "-c"]
           args = [
