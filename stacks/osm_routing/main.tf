@@ -705,14 +705,15 @@ locals {
     set -eu
     mkdir -p /data/inputs
     cd /data/inputs
-    # Retry only a network error or a 5xx, up to 6 attempts 10 minutes apart.
-    # A 401, 403 or 429 stops the job at once, and so does any other status
-    # that is not a success. Geofabrik blocks addresses that download
-    # repeatedly, so a refusal must not be retried. The Job itself does not
-    # retry (backoff_limit = 0).
+    # Retry only a network error or a 5xx, 10 minutes apart, up to the third
+    # argument's attempts (default 6). A 401, 403 or 429 stops the job at
+    # once, and so does any other status that is not a success. Geofabrik
+    # blocks addresses that download repeatedly, so a refusal must not be
+    # retried. The Job itself does not retry (backoff_limit = 0).
     fetch() {
       url=$1
       file=$2
+      attempts=$${3:-6}
       n=1
       while :; do
         rm -f "$file.tmp"
@@ -737,7 +738,7 @@ locals {
             ;;
         esac
         rm -f "$file.tmp"
-        if [ "$n" -ge 6 ]; then echo "download of $url failed $n times, last: $reason; giving up"; exit 1; fi
+        if [ "$n" -ge "$attempts" ]; then echo "download of $url failed $n times, last: $reason; giving up"; exit 1; fi
         echo "download attempt $n of $url failed: $reason; retrying in 10 minutes"
         n=$((n + 1))
         sleep 600
@@ -747,10 +748,17 @@ locals {
     fetch https://download.geofabrik.de/europe/united-kingdom/england/greater-london-latest.osm.pbf greater-london-latest.osm.pbf
     # TfL's station topology, 190 KB: which platforms are cross-platform
     # interchanges (files/gtfs_interchanges.py). It changes a few times a year,
-    # so a failed download keeps last week's copy; fetch runs in a subshell so
-    # its exit ends only this download.
-    (fetch https://api.tfl.gov.uk/stationdata/tfl-stationdata-detailed.zip tfl-stationdata.zip) ||
-      echo "TfL station data download failed; building with the copy from an earlier run"
+    # so a failed download keeps last week's copy. It gets 2 attempts, so a
+    # TfL outage holds the build back 10 minutes at most. fetch runs in a
+    # subshell so its exit ends only this download. With no earlier copy the
+    # filter step fails and the served graph stays as it is.
+    if ! (fetch https://api.tfl.gov.uk/stationdata/tfl-stationdata-detailed.zip tfl-stationdata.zip 2); then
+      if [ -f tfl-stationdata.zip ]; then
+        echo "TfL station data download failed; building with the copy from an earlier run"
+      else
+        echo "TfL station data download failed and no earlier copy exists; the filter step will fail and the served graph stays"
+      fi
+    fi
     ls -la
   EOT
 
