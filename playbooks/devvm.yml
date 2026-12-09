@@ -4138,6 +4138,11 @@
               # list starts to drop. Read it with:
               #   journalctl -k --grep devvm-egress-nonadmin
               meta skuid >= 1000 meta skuid != { "wizard", "breakglass" } ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } jump nonadmin_egress
+
+              # The tailnet carries one job here: tag:fleet-ops reaching the
+              # ha-fleet boxes (the tailscale tasks below). Only root and the
+              # fleet Admins' accounts send to it.
+              oifname "tailscale0" meta skuid != { "root", "wizard", "emo" } drop
             }
 
             # What a non-admin account may reach on private addresses, from
@@ -4173,6 +4178,8 @@
             # so [::]:<port> is docker-proxy, a local socket on the input path.
             chain forward {
               type filter hook forward priority -10; policy accept;
+              # Nothing is forwarded to the tailnet (see the output chain).
+              oifname "tailscale0" drop
               iifname "docker0" accept
               iifname "br-*" accept
               ct status dnat oifname "docker0" drop
@@ -4280,37 +4287,108 @@
     # 1056, started by hand, declared in no repository) was a separate daemon,
     # never this playbook's. It was retired on 2026-11-11 (node devvm-emo
     # logged out, its user unit disabled, its state moved to
-    # ~/.cache/retired-2026-11-11/), and since then nothing on the box runs
-    # /usr/sbin/tailscaled: the system tailscaled is disabled too. The
-    # disposable-devvm plan's unused-package pass (same day) removed the
-    # package and its apt source: every `tailscale` call in the session store
-    # since then ran on another host over ssh (OPNsense, mx2), and the devvm is
-    # not a tailnet node. Making it one is a deliberate change, not a leftover.
-    - name: Remove tailscale and its apt source
+    # ~/.cache/retired-2026-11-11/).
+    #
+    # Since 2026-12-08 the box is a tailnet node again, on purpose and for one
+    # job: it is tag:fleet-ops, the operations host that reaches the ha-fleet
+    # boxes on SSH and Home Assistant (docs/plans/2026-12-08-ha-fleet-design.md,
+    # Headscale ACL in stacks/headscale/acl.hujson). The kernel tailscaled runs
+    # with --shields-up (nothing on the tailnet can open a connection to this
+    # box), --accept-dns=false and --accept-routes=false (the box keeps its own
+    # resolver and LAN routes) and --netfilter-mode=off (tailscaled leaves this
+    # box's nftables alone). The output chain in devvm_lobby above lets only
+    # root and the fleet Admins' accounts send to the tailnet.
+    - name: Join the tailnet as tag:fleet-ops
+      tags: [packages]
       block:
-        - name: Stop and disable the system tailscaled
+        - name: Install the Tailscale signing key
+          ansible.builtin.get_url:
+            url: https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg
+            dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+            checksum: sha256:3e03dacf222698c60b8e2f990b809ca1b3e104de127767864284e6c228f1fb39
+            mode: "0644"
+
+        - name: Declare the Tailscale apt source
+          register: devvm_tailscale_source
+          ansible.builtin.copy:
+            dest: /etc/apt/sources.list.d/tailscale.list
+            mode: "0644"
+            content: |
+              # Managed by playbooks/devvm.yml. Local edits are overwritten.
+              deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] https://pkgs.tailscale.com/stable/ubuntu noble main
+
+        # Under --check the source above is not written, so apt cannot see
+        # the package yet.
+        - name: Install tailscale
+          ansible.builtin.apt:
+            name: tailscale
+            state: present
+            update_cache: "{{ devvm_tailscale_source.changed }}"
+          ignore_errors: "{{ ansible_check_mode }}"
+
+        - name: Run tailscaled without touching the firewall
+          ansible.builtin.copy:
+            dest: /etc/default/tailscaled
+            mode: "0644"
+            content: |
+              # Managed by playbooks/devvm.yml. Local edits are overwritten.
+              PORT="41641"
+              FLAGS=""
+          notify: restart tailscaled
+
+        - name: Start tailscaled
           ansible.builtin.systemd_service:
             name: tailscaled
-            state: stopped
-            enabled: false
+            enabled: true
+            state: started
+          ignore_errors: "{{ ansible_check_mode }}"
+
+        - name: Read the node's login state
+          ansible.builtin.command: tailscale status --json
+          register: devvm_tailscale_status
+          changed_when: false
           failed_when: false
+          check_mode: false
 
-        # tailscale-archive-keyring came in with it and owns the .gpg below.
-        - name: Remove the tailscale package
-          ansible.builtin.apt:
-            name: [tailscale, tailscale-archive-keyring]
-            state: absent
-            purge: true
-            update_cache: false
+        # A rebuilt box mints its own single-use key, tagged so the node has
+        # no user and no key expiry. The API key is the ha-fleet
+        # provisioner's (Vault secret/ha-fleet/_provisioner).
+        - name: Mint a single-use tag:fleet-ops key
+          when: >-
+            not ansible_check_mode and (devvm_tailscale_status.rc != 0 or
+            (devvm_tailscale_status.stdout | from_json).BackendState != 'Running')
+          block:
+            - name: Read the Headscale API key
+              ansible.builtin.command: vault kv get -field=headscale_api_key secret/ha-fleet/_provisioner
+              delegate_to: localhost
+              become: false
+              register: devvm_headscale_api_key
+              changed_when: false
+              check_mode: false
+              no_log: true
 
-        - name: Remove the Tailscale apt source and keyrings
-          ansible.builtin.file:
-            path: "{{ item }}"
-            state: absent
-          loop:
-            - /etc/apt/sources.list.d/tailscale.list
-            - /usr/share/keyrings/tailscale-archive-keyring.asc
-            - /usr/share/keyrings/tailscale-archive-keyring.gpg
+            - name: Create the key
+              ansible.builtin.uri:
+                url: https://headscale.viktorbarzin.me/api/v1/preauthkey
+                method: POST
+                headers:
+                  Authorization: "Bearer {{ devvm_headscale_api_key.stdout | trim }}"
+                body_format: json
+                body:
+                  reusable: false
+                  ephemeral: false
+                  expiration: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(now(utc=true).timestamp() + 3600) }}"
+                  aclTags: ["tag:fleet-ops"]
+              register: devvm_fleet_ops_key
+              no_log: true
+
+            - name: Log in
+              ansible.builtin.command: >-
+                tailscale up --login-server=https://headscale.viktorbarzin.me
+                --authkey={{ devvm_fleet_ops_key.json.preAuthKey.key }}
+                --hostname=devvm-fleet-ops --shields-up --accept-dns=false
+                --accept-routes=false --netfilter-mode=off
+              no_log: true
 
     # The retirement. Guarded on the unit file so a fresh machine, which never
     # had the unit, skips the stop rather than failing on a unit systemd has
@@ -4811,6 +4889,11 @@
       when: not ansible_check_mode
 
   handlers:
+    - name: restart tailscaled
+      ansible.builtin.systemd_service:
+        name: tailscaled
+        state: restarted
+
     # A restart drops open t3 WebSockets for a second; clients reconnect on
     # their own. Sessions live in each t3-serve@ instance, not here.
     # daemon_reload here, not via the reload systemd handler: that handler is
