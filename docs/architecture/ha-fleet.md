@@ -64,6 +64,8 @@ the USB image as a USB stick (`bootindex=0` plays the F12 pick) and QEMU's
 FTDI `usb-serial` as the RS485 adapter, on a `ringbuf` backend: QEMU attaches the device to the guest only once its backend is open, and `null` never is. Set `usb_plugged = false` to pull the
 stick out. Remove the VM by deleting it from `local.boxes`; between test runs `sim1` stays there commented out.
 
+Behind the NAT the box uses the Proxmox host's resolver, which answers `fleet-boot.viktorbarzin.me` with Traefik's internal address 10.0.20.203. So the sim tests iPXE's HTTPS boot, the install and the claim against Traefik's certificate, not Cloudflare's edge. A real box at a client site is the first to boot through the edge.
+
 A test run from an empty disk:
 
 1. `homelab fleet add sim1 SIM5070 --profile sim-qemu --location "Proxmox test VM 310"` arms the site.
