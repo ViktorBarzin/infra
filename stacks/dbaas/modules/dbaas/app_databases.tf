@@ -41,6 +41,11 @@ locals {
     # Budgets and the change history. Project databases are not in this map;
     # Cloud's reconciler creates them as cloud_provisioner (cloud_postgres.tf).
     cloud = {}
+    # HA fleet manager (TanStack Start web app + worker, Forgejo
+    # viktor/ha-fleet-manager, stacks/ha-fleet-manager): Requests, the last
+    # status per Site and the Show logins record. The web app's `migrate` init
+    # container runs the Drizzle migrations; the worker writes the same tables.
+    ha_fleet = {}
     # GlitchTip error tracker (stacks/glitchtip, ADR-0041). Migrations run
     # from the deployment's `migrate` init container.
     glitchtip = {}

@@ -4103,6 +4103,22 @@ serverFiles:
             annotations:
               summary: "goldmane-edges-digest CronJob failing — new edges captured but not posted to #alerts"
               description: "The daily edge digest Job {{ $labels.job_name }} failed. Edges may still be landing in the goldmane_edges DB but no one is being notified of new namespace-pairs. `kubectl -n goldmane-edge-aggregator logs job/{{ $labels.job_name }}`."
+      # HA fleet manager (stacks/ha-fleet-manager). The web app has its
+      # external Uptime Kuma monitor from the ingress; the worker has no
+      # ingress, and while it is down Requests stay queued and no Box status
+      # is polled, so its health comes from kube-state.
+      - name: HA fleet manager
+        rules:
+          - alert: HAFleetWorkerDown
+            expr: |
+              (kube_deployment_status_replicas_available{namespace="ha-fleet-ops",deployment="ha-fleet-worker"} or on() vector(0)) < 1
+              and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "HA fleet manager worker has no available replica: Requests stay queued and Box status is not polled"
+              description: "The worker in namespace ha-fleet-ops runs every Request the fleet manager web app writes and polls the Boxes every 10 minutes. `kubectl -n ha-fleet-ops describe deploy ha-fleet-worker`; logs of the infra-checkout init container, the worker and the tailscale container. docs/architecture/ha-fleet.md."
       # Scale-to-zero (ADR-0022): enrolled services' Uptime Kuma monitors are
       # SHALLOW by design (Sablier's ignoreUserAgent answers probes 200 while
       # the app sleeps), so the one deep failure mode — a wake that never

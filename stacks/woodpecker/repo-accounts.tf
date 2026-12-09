@@ -84,6 +84,7 @@ locals {
     "164" = "tuya-bridge"              # viktor/tuya_bridge
     "165" = "tripit"                   # viktor/tripit
     "614" = "immich-rate"              # ViktorBarzin/immich-rate
+    "615" = "ha-fleet"                 # ViktorBarzin/ha-fleet-manager (the web app; its worker image is pinned in stacks/ha-fleet-manager)
   }
   ci_deploy_namespaces = toset(values(local.ci_deploy_repos))
 
