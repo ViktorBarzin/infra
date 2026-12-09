@@ -1,13 +1,14 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,9 +18,11 @@ import (
 
 // The ha-fleet verbs: allow-list, list and retire the Home Assistant boxes at
 // client sites (docs/architecture/ha-fleet.md). A site is one entry in the
-// Vault map secret/ha-fleet/_sites; stacks/ha-fleet turns each entry into a
-// tunnel, a DNS name, a site repo and the site's logins, and the boot server
-// (fleet-boot.viktorbarzin.me) hands the box its sealed bundle once.
+// Vault map secret/ha-fleet/_sites; stacks/ha-fleet turns each entry into
+// tunnels, DNS names, a site repo and the site's logins, and the boot server
+// (fleet-boot.viktorbarzin.me) hands the box its sealed bundle once. The
+// other verbs live in fleet_ops.go (run, status), fleet_tunnel.go (rotate,
+// move) and fleet_connection.go (the Cloudflare connections).
 //
 // Every step converges, so a run that failed half way is finished by running
 // the same command again: the site-list edit is a no-op when the entry is
@@ -34,6 +37,8 @@ const (
 	fleetTag             = "tag:fleet"
 	fleetDefaultTimezone = "Europe/Sofia"
 	fleetDefaultExpiry   = 30
+	// The web app reads a site's two logins under this prefix only.
+	fleetLoginPrefix = "secret/ha-fleet-login/"
 	// The boot server keeps a location of at most 500 characters.
 	fleetMaxLocation = 500
 )
@@ -51,10 +56,42 @@ var (
 // fleetSite is one value of the _sites map. The field names are what
 // stacks/ha-fleet and the boot server read.
 type fleetSite struct {
-	Serial   string `json:"serial"`
-	Profile  string `json:"profile"`
-	Location string `json:"location"`
-	Timezone string `json:"timezone"`
+	Serial   string        `json:"serial"`
+	Profile  string        `json:"profile"`
+	Location string        `json:"location"`
+	Timezone string        `json:"timezone"`
+	Tunnels  []fleetTunnel `json:"tunnels,omitempty"`
+}
+
+// fleetTunnel is one Cloudflare tunnel of a site: the connection slot it
+// lives in and the generation of its secret. A new generation is the same
+// tunnel with a new secret.
+type fleetTunnel struct {
+	Slot string `json:"slot"`
+	Gen  int    `json:"gen"`
+}
+
+// tunnels is the site's tunnel list; an absent list is one tunnel in slot a.
+// The last element is the live one: the public DNS name points at it.
+func (s fleetSite) tunnels() []fleetTunnel {
+	if len(s.Tunnels) == 0 {
+		return []fleetTunnel{{Slot: "a", Gen: 1}}
+	}
+	return slices.Clone(s.Tunnels)
+}
+
+func (s fleetSite) live() fleetTunnel {
+	t := s.tunnels()
+	return t[len(t)-1]
+}
+
+func (s fleetSite) usesSlot(slot string) bool {
+	return slices.ContainsFunc(s.tunnels(), func(t fleetTunnel) bool { return t.Slot == slot })
+}
+
+func (s fleetSite) equal(o fleetSite) bool {
+	return s.Serial == o.Serial && s.Profile == o.Profile && s.Location == o.Location &&
+		s.Timezone == o.Timezone && slices.Equal(s.tunnels(), o.tunnels())
 }
 
 // fleetKV is the slice of Vault KV-v2 the fleet verbs use. Get returns
@@ -62,19 +99,29 @@ type fleetSite struct {
 // write must name (0 when the path never existed).
 type fleetKV interface {
 	Get(path string) (data map[string]string, version int, err error)
-	PutCAS(path, key, value string, cas int) error
+	// PutCAS replaces the whole secret at path with data.
+	PutCAS(path string, data map[string]string, cas int) error
 }
+
+// fleetSSH runs `sudo -n /usr/local/sbin/fleet-ops <verb>` on the box at
+// host (a tailnet address) with stdin, and returns its stdout.
+type fleetSSH func(ctx context.Context, host, verb, stdin string) (string, error)
 
 // fleetEnv is everything the verbs touch, injected so the tests run against
 // fakes. homelab runs a sub-verb of this same binary; capture returns its
-// stdout, otherwise its stdout goes to stderr with its progress.
+// stdout, otherwise its stdout goes to stderr with its progress. The verbs
+// that work on several boxes at once write to stdout and stderr only from
+// the calling goroutine.
 type fleetEnv struct {
 	kv         fleetKV
 	client     *http.Client
 	bootURL    string
 	profileURL string
+	cfURL      string
 	homelab    func(capture bool, args ...string) (string, error)
+	ssh        fleetSSH
 	now        func() time.Time
+	sleep      func(time.Duration)
 	stdout     io.Writer
 	stderr     io.Writer
 }
@@ -86,14 +133,15 @@ func (e fleetEnv) logf(format string, a ...any) {
 // ---- arguments ----------------------------------------------------------------
 
 type fleetAddOpts struct {
-	Slug        string
-	Serial      string
-	Profile     string
-	Location    string
-	HasLocation bool
-	Timezone    string
-	HasTimezone bool
-	ExpiresDays int
+	Slug          string
+	Serial        string
+	Profile       string
+	Location      string
+	HasLocation   bool
+	Timezone      string
+	HasTimezone   bool
+	ExpiresDays   int
+	NoVaultwarden bool
 }
 
 func validateFleetSlug(slug string) error {
@@ -133,6 +181,13 @@ func parseFleetAddArgs(args []string) (fleetAddOpts, error) {
 			continue
 		}
 		name, value, hasValue := flagToken(a)
+		if name == "no-vaultwarden" {
+			if hasValue {
+				return o, fmt.Errorf("--no-vaultwarden takes no value")
+			}
+			o.NoVaultwarden = true
+			continue
+		}
 		if !hasValue {
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				return o, fmt.Errorf("--%s needs a value", name)
@@ -158,7 +213,7 @@ func parseFleetAddArgs(args []string) (fleetAddOpts, error) {
 		}
 	}
 	if len(pos) != 2 {
-		return o, fmt.Errorf("usage: homelab fleet add <slug> <service-tag> --profile <profile> [--location TEXT] [--timezone TZ] [--expires-days N]")
+		return o, fmt.Errorf("usage: homelab fleet add <slug> <service-tag> --profile <profile> [--location TEXT] [--timezone TZ] [--expires-days N] [--no-vaultwarden]")
 	}
 	o.Slug = pos[0]
 	if err := validateFleetSlug(o.Slug); err != nil {
@@ -242,9 +297,9 @@ func writeFleetSites(kv fleetKV, sites map[string]fleetSite, ver int) error {
 	if err != nil {
 		return err
 	}
-	if err := kv.PutCAS(fleetSitesPath, "sites", string(raw), ver); err != nil {
+	if err := kv.PutCAS(fleetSitesPath, map[string]string{"sites": string(raw)}, ver); err != nil {
 		if strings.Contains(err.Error(), "check-and-set") {
-			return fmt.Errorf("the site list changed while this ran (another fleet add or remove?); nothing was applied, run the same command again: %w", err)
+			return fmt.Errorf("the site list changed while this ran (another fleet command, or the fleet manager?); run the same command again: %w", err)
 		}
 		return fmt.Errorf("writing %s: %w", fleetSitesPath, err)
 	}
@@ -266,7 +321,7 @@ func upsertFleetSite(sites map[string]fleetSite, o fleetAddOpts) (fleetSite, boo
 		return fleetSite{}, false, fmt.Errorf("site %q is the box with service tag %s; to move it to %s run `homelab fleet remove %s` first",
 			o.Slug, cur.Serial, o.Serial, o.Slug)
 	}
-	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone}
+	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Tunnels: cur.Tunnels}
 	if o.HasLocation || !exists {
 		next.Location = o.Location
 	}
@@ -277,7 +332,7 @@ func upsertFleetSite(sites map[string]fleetSite, o fleetAddOpts) (fleetSite, boo
 		next.Timezone = fleetDefaultTimezone
 	}
 	sites[o.Slug] = next
-	return next, !exists || next != cur, nil
+	return next, !exists || !next.equal(cur), nil
 }
 
 // ---- the bundle ----------------------------------------------------------------------
@@ -305,9 +360,9 @@ type fleetBundle struct {
 	AdminSSHKeys     []string   `json:"admin_ssh_keys"`
 }
 
-// buildFleetBundle maps the Vault secrets onto the bundle. A missing key is
-// an error that names the key, never a value.
-func buildFleetBundle(slug, profile, timezone string, site, installer map[string]string, adminKeys, authkey string) (fleetBundle, error) {
+// buildFleetBundle maps the site's Vault secret onto the bundle. A missing
+// key is an error that names the key, never a value.
+func buildFleetBundle(slug, profile, timezone string, site map[string]string, adminKeys, authkey string) (fleetBundle, error) {
 	var missing []string
 	need := func(m map[string]string, where, key string) string {
 		v := m[key]
@@ -317,7 +372,6 @@ func buildFleetBundle(slug, profile, timezone string, site, installer map[string
 		return v
 	}
 	sitePath := fleetVaultPrefix + slug
-	instPath := fleetVaultPrefix + "_installer"
 	b := fleetBundle{
 		Slug:             slug,
 		Profile:          profile,
@@ -333,9 +387,9 @@ func buildFleetBundle(slug, profile, timezone string, site, installer map[string
 			TOTP:     need(site, sitePath, "ha_admin_totp"),
 		},
 		Installer: fleetLogin{
-			Username: need(installer, instPath, "username"),
-			Password: need(installer, instPath, "password"),
-			TOTP:     need(installer, instPath, "totp_secret"),
+			Username: need(site, sitePath, "installer_username"),
+			Password: need(site, sitePath, "installer_password"),
+			TOTP:     need(site, sitePath, "installer_totp"),
 		},
 	}
 	for _, line := range strings.Split(adminKeys, "\n") {
@@ -355,177 +409,6 @@ func buildFleetBundle(slug, profile, timezone string, site, installer map[string
 	return b, nil
 }
 
-// ---- HTTP --------------------------------------------------------------------------
-
-// fleetHTTP sends one request with a bearer token and decodes a JSON answer
-// into out. It returns the status; a status outside 2xx is an error unless
-// the caller lists it in ok.
-func fleetHTTP(c *http.Client, method, url, token string, body, out any, ok ...int) (int, error) {
-	var rd io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return 0, err
-		}
-		rd = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequest(method, url, rd)
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("User-Agent", homelabUserAgent())
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("%s %s: %w", method, url, err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	for _, s := range ok {
-		if resp.StatusCode == s {
-			return resp.StatusCode, nil
-		}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		msg := strings.TrimSpace(string(raw))
-		if len(msg) > 200 {
-			msg = msg[:200] + "..."
-		}
-		return resp.StatusCode, fmt.Errorf("%s %s: HTTP %d %s", method, url, resp.StatusCode, msg)
-	}
-	if out != nil {
-		if err := json.Unmarshal(raw, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("%s %s: unreadable answer: %w", method, url, err)
-		}
-	}
-	return resp.StatusCode, nil
-}
-
-func (e fleetEnv) checkProfile(profile string) error {
-	url := e.profileURL + profile + ".yml"
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", homelabUserAgent())
-	resp, err := e.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("checking profile %q: %w", profile, err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("profile %q: %s answered HTTP %d (profiles live in ha-fleet/fleet under profiles/)", profile, url, resp.StatusCode)
-	}
-	return nil
-}
-
-// fleetCreds are the two API tokens, read from Vault before anything is written.
-type fleetCreds struct {
-	bootToken    string
-	headscaleAPI string // base URL ending in /api/v1
-	headscaleKey string
-}
-
-func readFleetCreds(kv fleetKV) (fleetCreds, error) {
-	boot, _, err := kv.Get(fleetVaultPrefix + "_boot")
-	if err != nil {
-		return fleetCreds{}, fmt.Errorf("reading %s_boot: %w", fleetVaultPrefix, err)
-	}
-	prov, _, err := kv.Get(fleetVaultPrefix + "_provisioner")
-	if err != nil {
-		return fleetCreds{}, fmt.Errorf("reading %s_provisioner: %w", fleetVaultPrefix, err)
-	}
-	c := fleetCreds{
-		bootToken:    boot["FLEET_ADMIN_TOKEN"],
-		headscaleAPI: strings.TrimRight(prov["headscale_url"], "/") + "/api/v1",
-		headscaleKey: prov["headscale_api_key"],
-	}
-	if c.bootToken == "" || c.headscaleKey == "" || prov["headscale_url"] == "" {
-		return fleetCreds{}, fmt.Errorf("%s_boot#FLEET_ADMIN_TOKEN, _provisioner#headscale_url or _provisioner#headscale_api_key is empty", fleetVaultPrefix)
-	}
-	return c, nil
-}
-
-// fleetEntry is one boot server entry as the admin list returns it. The
-// location is in the answer too and is deliberately not decoded.
-type fleetEntry struct {
-	Serial    string `json:"serial"`
-	Slug      string `json:"slug"`
-	Profile   string `json:"profile"`
-	State     string `json:"state"`
-	ExpiresAt string `json:"expires_at"`
-}
-
-func (e fleetEnv) bootEntries(c fleetCreds) ([]fleetEntry, error) {
-	var out struct {
-		Entries []fleetEntry `json:"entries"`
-	}
-	_, err := fleetHTTP(e.client, http.MethodGet, e.bootURL+"/api/admin/entries", c.bootToken, nil, &out)
-	return out.Entries, err
-}
-
-// headscaleID reads a node id written as a string or a number.
-type headscaleID string
-
-func (h *headscaleID) UnmarshalJSON(b []byte) error {
-	*h = headscaleID(strings.Trim(string(b), `"`))
-	return nil
-}
-
-type headscaleNode struct {
-	ID        headscaleID `json:"id"`
-	Name      string      `json:"name"`
-	GivenName string      `json:"givenName"`
-	Online    bool        `json:"online"`
-	Tags      []string    `json:"tags"`
-}
-
-func (e fleetEnv) headscaleNodes(c fleetCreds) ([]headscaleNode, error) {
-	var out struct {
-		Nodes []headscaleNode `json:"nodes"`
-	}
-	_, err := fleetHTTP(e.client, http.MethodGet, c.headscaleAPI+"/node", c.headscaleKey, nil, &out)
-	return out.Nodes, err
-}
-
-// siteNodes are the nodes of one site: the box joins as fleet-<slug> with
-// tag:fleet (fleet repo, roles/tailscale). A reinstall can get a suffixed
-// given name, so the raw host name counts too.
-func siteNodes(nodes []headscaleNode, slug string) []headscaleNode {
-	host := "fleet-" + slug
-	var out []headscaleNode
-	for _, n := range nodes {
-		if (n.Name == host || n.GivenName == host) && contains(n.Tags, fleetTag) {
-			out = append(out, n)
-		}
-	}
-	return out
-}
-
-func (e fleetEnv) mintAuthkey(c fleetCreds, expires time.Time) (string, error) {
-	var out struct {
-		PreAuthKey struct {
-			Key string `json:"key"`
-		} `json:"preAuthKey"`
-	}
-	body := map[string]any{
-		"reusable":   false,
-		"ephemeral":  false,
-		"expiration": expires.UTC().Format(time.RFC3339),
-		"aclTags":    []string{fleetTag},
-	}
-	if _, err := fleetHTTP(e.client, http.MethodPost, c.headscaleAPI+"/preauthkey", c.headscaleKey, body, &out); err != nil {
-		return "", fmt.Errorf("minting the Headscale key: %w", err)
-	}
-	if out.PreAuthKey.Key == "" {
-		return "", fmt.Errorf("Headscale answered without a key")
-	}
-	return out.PreAuthKey.Key, nil
-}
-
 // ---- fleet add -----------------------------------------------------------------------
 
 func fleetAdd(e fleetEnv, o fleetAddOpts) error {
@@ -537,15 +420,25 @@ func fleetAdd(e fleetEnv, o fleetAddOpts) error {
 	if err != nil {
 		return err
 	}
+	slots, err := readFleetSlots(e.kv)
+	if err != nil {
+		return err
+	}
 
-	// 2. The site list, with a check-and-set write.
+	// 2. The site list, with a check-and-set write. A new site gets its
+	// tunnel in the current connection.
 	sites, ver, err := readFleetSites(e.kv)
 	if err != nil {
 		return err
 	}
+	_, existed := sites[o.Slug]
 	site, changed, err := upsertFleetSite(sites, o)
 	if err != nil {
 		return err
+	}
+	if cur, ok := slots.current(); ok && !existed {
+		site.Tunnels = []fleetTunnel{{Slot: cur.Slot, Gen: 1}}
+		sites[o.Slug] = site
 	}
 	if changed {
 		if err := writeFleetSites(e.kv, sites, ver); err != nil {
@@ -557,68 +450,102 @@ func fleetAdd(e fleetEnv, o fleetAddOpts) error {
 	}
 
 	// 3. The stack makes the tunnel, DNS name, site repo and logins.
-	e.logf("applying stack %s", fleetStack)
-	if _, err := e.homelab(false, "tf", "apply", fleetStack, "--non-interactive"); err != nil {
-		return fmt.Errorf("homelab tf apply %s failed; fix it and run the same fleet add again: %w", fleetStack, err)
-	}
-
-	// 4. The site's secrets and a single-use Headscale key.
-	sitePath := fleetVaultPrefix + o.Slug
-	siteData, _, err := e.kv.Get(sitePath)
-	if err != nil {
-		return fmt.Errorf("reading %s after the apply: %w", sitePath, err)
-	}
-	installer, _, err := e.kv.Get(fleetVaultPrefix + "_installer")
-	if err != nil {
-		return fmt.Errorf("reading %s_installer: %w", fleetVaultPrefix, err)
-	}
-	admins, _, err := e.kv.Get(fleetVaultPrefix + "_admins")
-	if err != nil {
-		return fmt.Errorf("reading %s_admins: %w", fleetVaultPrefix, err)
-	}
-	expires := e.now().Add(time.Duration(o.ExpiresDays) * 24 * time.Hour)
-	authkey, err := e.mintAuthkey(creds, expires)
-	if err != nil {
+	if err := e.applyFleet("fix it and run the same fleet add again"); err != nil {
 		return err
 	}
 
-	// 5. The bundle.
-	bundle, err := buildFleetBundle(o.Slug, o.Profile, site.Timezone, siteData, installer, admins["ssh_keys"], authkey)
+	// 4. A single-use Headscale key, the bundle, and the boot server entry.
+	armed, siteData, err := e.armFleetSite(creds, o.Slug, site, o.ExpiresDays)
 	if err != nil {
 		return err
-	}
-
-	// 6. Arm the box.
-	var armed struct {
-		State     string `json:"state"`
-		ExpiresAt string `json:"expires_at"`
-	}
-	body := map[string]any{
-		"slug":            o.Slug,
-		"location":        site.Location,
-		"profile":         o.Profile,
-		"bundle":          bundle,
-		"expires_in_days": o.ExpiresDays,
-	}
-	if _, err := fleetHTTP(e.client, http.MethodPut, e.bootURL+"/api/admin/entries/"+o.Serial, creds.bootToken, body, &armed); err != nil {
-		return fmt.Errorf("arming the box on the boot server: %w", err)
 	}
 	e.logf("boot server: %s %s until %s", o.Serial, armed.State, armed.ExpiresAt)
 
-	// 7. The site's admin login goes to Vaultwarden.
+	// 5. The site's admin login goes to Vaultwarden, unless the caller keeps
+	// it in the fleet manager only.
 	host, user := siteData["hostname"], siteData["ha_admin_username"]
-	if err := fleetVaultwarden(e, o.Slug, host, user); err != nil {
-		return fmt.Errorf("the box is armed, but the admin login did not reach Vaultwarden: %w; run the same fleet add again to finish (it re-arms the box)", err)
+	login := "Vault " + fleetLoginPrefix + o.Slug + " (the fleet manager shows it)"
+	if !o.NoVaultwarden {
+		if err := fleetVaultwarden(e, o.Slug, host, user); err != nil {
+			return fmt.Errorf("the box is armed, but the admin login did not reach Vaultwarden: %w; run the same fleet add again to finish (it re-arms the box)", err)
+		}
+		login = "Vaultwarden item " + host
 	}
 
-	// 8. What the Admin and the Installer need.
+	// 6. What the Admin and the Installer need.
 	fmt.Fprintf(e.stdout, "site %s is armed\n", o.Slug)
 	fmt.Fprintf(e.stdout, "  url          %s\n", "https://"+host)
 	fmt.Fprintf(e.stdout, "  service tag  %s\n", o.Serial)
 	fmt.Fprintf(e.stdout, "  expires      %s (the box must boot the USB stick before then)\n", armed.ExpiresAt)
-	fmt.Fprintf(e.stdout, "  admin login  Vaultwarden item %s, user %s\n", host, user)
+	fmt.Fprintf(e.stdout, "  admin login  %s, user %s\n", login, user)
 	fmt.Fprintln(e.stdout, "Installer: plug in power, Ethernet and the USB stick; press F12 once and pick the USB stick.")
 	return nil
+}
+
+// applyFleet runs `homelab tf apply ha-fleet`; hint says what to do when it fails.
+func (e fleetEnv) applyFleet(hint string) error {
+	e.logf("applying stack %s", fleetStack)
+	if _, err := e.homelab(false, "tf", "apply", fleetStack, "--non-interactive"); err != nil {
+		return fmt.Errorf("homelab tf apply %s failed; %s: %w", fleetStack, hint, err)
+	}
+	return nil
+}
+
+type fleetArmed struct {
+	State     string `json:"state"`
+	ExpiresAt string `json:"expires_at"`
+}
+
+// armFleetSite builds the bundle from the site's secrets and a new
+// single-use Headscale key, and puts it on the boot server. It returns the
+// site secret it read. It writes nothing to stdout or stderr, so the verbs
+// that work on several boxes can run it in parallel.
+func (e fleetEnv) armFleetSite(creds fleetCreds, slug string, site fleetSite, days int) (fleetArmed, map[string]string, error) {
+	sitePath := fleetVaultPrefix + slug
+	siteData, _, err := e.kv.Get(sitePath)
+	if err != nil {
+		return fleetArmed{}, nil, fmt.Errorf("reading %s after the apply: %w", sitePath, err)
+	}
+	admins, _, err := e.kv.Get(fleetVaultPrefix + "_admins")
+	if err != nil {
+		return fleetArmed{}, nil, fmt.Errorf("reading %s_admins: %w", fleetVaultPrefix, err)
+	}
+	authkey, err := e.mintAuthkey(creds, e.now().Add(time.Duration(days)*24*time.Hour))
+	if err != nil {
+		return fleetArmed{}, nil, err
+	}
+	bundle, err := buildFleetBundle(slug, site.Profile, site.Timezone, siteData, admins["ssh_keys"], authkey)
+	if err != nil {
+		return fleetArmed{}, nil, err
+	}
+	var armed fleetArmed
+	body := map[string]any{
+		"slug":            slug,
+		"location":        site.Location,
+		"profile":         site.Profile,
+		"bundle":          bundle,
+		"expires_in_days": days,
+	}
+	if _, err := fleetHTTP(e.client, http.MethodPut, e.bootURL+"/api/admin/entries/"+site.Serial, creds.bootToken, body, &armed); err != nil {
+		return fleetArmed{}, nil, fmt.Errorf("arming the box on the boot server: %w", err)
+	}
+	return armed, siteData, nil
+}
+
+// rearmFleetSite puts a new bundle on the boot server for a box that is
+// armed and has not claimed the old one, keeping the rest of its window.
+func (e fleetEnv) rearmFleetSite(creds fleetCreds, slug string, site fleetSite, entry fleetEntry) error {
+	exp, err := time.Parse(time.RFC3339, entry.ExpiresAt)
+	if err != nil {
+		return fmt.Errorf("boot server entry %s has an unreadable expiry %q", entry.Serial, entry.ExpiresAt)
+	}
+	left := exp.Sub(e.now())
+	if left <= 0 {
+		return fmt.Errorf("the boot server entry of %s expired on %s; re-arm it with homelab fleet add", slug, entry.ExpiresAt)
+	}
+	days := min(int((left+24*time.Hour-1)/(24*time.Hour)), 365)
+	_, _, err = e.armFleetSite(creds, slug, site, days)
+	return err
 }
 
 // fleetVaultwarden creates or updates the site's admin login in the
@@ -674,6 +601,18 @@ func fleetRemove(e fleetEnv, slug string) error {
 	}
 	site, listed := sites[slug]
 
+	// A box that is still on the VPN keeps its tunnel connected, and
+	// Cloudflare refuses to delete a connected tunnel: stop before any write.
+	nodes, err := e.headscaleNodes(creds)
+	if err != nil {
+		return fmt.Errorf("listing Headscale nodes: %w", err)
+	}
+	for _, n := range siteNodes(nodes, slug) {
+		if n.Online {
+			return fmt.Errorf("site %s is online on the VPN (node %s); power the box off, wait until homelab fleet status shows it offline, and run the same fleet remove again", slug, n.GivenName)
+		}
+	}
+
 	var done []string
 
 	// The boot entry first, so the box cannot claim a bundle while the rest goes.
@@ -701,10 +640,6 @@ func fleetRemove(e fleetEnv, slug string) error {
 	}
 
 	// Its Headscale nodes.
-	nodes, err := e.headscaleNodes(creds)
-	if err != nil {
-		return fmt.Errorf("listing Headscale nodes: %w", err)
-	}
 	for _, n := range siteNodes(nodes, slug) {
 		if _, err := fleetHTTP(e.client, http.MethodDelete, creds.headscaleAPI+"/node/"+string(n.ID), creds.headscaleKey, nil, nil, http.StatusNotFound); err != nil {
 			return fmt.Errorf("deleting Headscale node %s: %w", n.ID, err)
@@ -730,7 +665,7 @@ func fleetRemove(e fleetEnv, slug string) error {
 	// Always apply: a failed apply can destroy the secrets and leave the
 	// tunnel, so nothing outside the stack's state says whether one is due.
 	// The apply is a no-op when the site is already gone.
-	e.logf("applying stack %s, which destroys the tunnel, DNS name, site repo and secrets of %s", fleetStack, slug)
+	e.logf("applying stack %s, which destroys the tunnels, DNS names, site repo and secrets of %s", fleetStack, slug)
 	if _, err := e.homelab(false, "tf", "apply", fleetStack, "--non-interactive"); err != nil {
 		return fmt.Errorf("homelab tf apply %s failed; Cloudflare refuses to delete the tunnel of a box that is still online, so power the box off, wait a few minutes and run the same fleet remove again: %w", fleetStack, err)
 	}
@@ -743,7 +678,7 @@ func fleetRemove(e fleetEnv, slug string) error {
 	if host == "" {
 		host = "fleet-" + slug + ".viktorbarzin.me"
 	}
-	fmt.Fprintf(e.stdout, "  Vaultwarden item %s kept: homelab vault has no delete verb, so delete it in the Vaultwarden app\n", host)
+	fmt.Fprintf(e.stdout, "  a Vaultwarden item %s, if fleet add made one, is kept: homelab vault has no delete verb, so delete it in the Vaultwarden app\n", host)
 	return nil
 }
 
@@ -867,60 +802,4 @@ func fleetList(e fleetEnv, asJSON bool) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Slug, r.Serial, r.Profile, r.URL, r.Boot, r.Node)
 	}
 	return tw.Flush()
-}
-
-// ---- the real Vault adapter -------------------------------------------------------------
-
-// parseFleetKV reads a `vault kv get -format=json` envelope into string
-// values (a non-string value keeps its JSON text) and the version. A deleted
-// latest version reads as absent.
-func parseFleetKV(out string) (map[string]string, int, error) {
-	var env struct {
-		Data struct {
-			Data     map[string]json.RawMessage `json:"data"`
-			Metadata struct {
-				Version int `json:"version"`
-			} `json:"metadata"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal([]byte(out), &env); err != nil {
-		return nil, 0, fmt.Errorf("parse vault kv json: %w", err)
-	}
-	ver := env.Data.Metadata.Version
-	if env.Data.Data == nil {
-		return nil, ver, errFleetNotFound
-	}
-	data := map[string]string{}
-	for k, raw := range env.Data.Data {
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
-			data[k] = s
-		} else {
-			data[k] = string(raw)
-		}
-	}
-	return data, ver, nil
-}
-
-// vaultCLIKV is fleetKV over the `vault` CLI on the caller's own token.
-// Values travel on stdin, never in argv.
-type vaultCLIKV struct {
-	run      cmdRunner
-	runStdin cmdRunnerStdin
-}
-
-func (v vaultCLIKV) Get(path string) (map[string]string, int, error) {
-	out, err := v.run("vault", []string{"kv", "get", "-format=json", path}, nil)
-	if err != nil {
-		if strings.Contains(err.Error(), "No value found") {
-			return nil, 0, errFleetNotFound
-		}
-		return nil, 0, err
-	}
-	return parseFleetKV(out)
-}
-
-func (v vaultCLIKV) PutCAS(path, key, value string, cas int) error {
-	_, err := v.runStdin("vault", []string{"kv", "put", "-cas=" + strconv.Itoa(cas), path, key + "=-"}, nil, value)
-	return err
 }

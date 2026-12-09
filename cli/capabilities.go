@@ -49,14 +49,15 @@ func capabilities() []capability {
 			// 2026-12-09: the ha-fleet provisioning steps (site list, apply,
 			// Headscale key, boot entry, Vaultwarden) are one verb.
 			Intent:  "allow-list, provision, list or decommission a Home Assistant box for a client (ha-fleet, Dell Wyse)",
-			Use:     "homelab fleet add <slug> <service-tag> --profile <profile> | fleet list | fleet remove <slug> --yes",
+			Use:     "homelab fleet add <slug> <service-tag> --profile <profile> | fleet list | fleet status --json | fleet run <slug>|--all | fleet tunnel rotate|move | fleet connection list|save|promote | fleet remove <slug> --yes",
 			Instead: "editing secret/ha-fleet/_sites by hand, curl to the fleet-boot admin API, or minting a Headscale key yourself",
 			Synonyms: []string{"ha-fleet", "fleet", "wyse", "dell", "service tag", "serial", "client box",
 				"home assistant box", "provision", "allow-list", "allowlist", "arm",
 				"usb stick", "ipxe", "boot server", "fleet-boot", "installer", "decommission"},
 			Detail: []string{
 				"add is safe to rerun; on an existing slug with the same service tag it re-arms the box.",
-				"remove destroys the site's tunnel, DNS name, site repo and secrets; the Vaultwarden item stays.",
+				"remove destroys the site's tunnel, DNS name, site repo and secrets; the Vaultwarden item stays. It refuses while the box is online.",
+				"status, run and tunnel reach the boxes over SSH (fleet-ops); the fleet manager worker runs these same verbs.",
 				"Docs: docs/architecture/ha-fleet.md; help: homelab fleet.",
 			},
 		},

@@ -639,19 +639,37 @@ claude-sessions ClickHouse. Viktor only: the verbs read
 and the `netsec_reader` account is read-only with the same limits as the
 claude-sessions reader. Design: `docs/architecture/network-security-monitoring.md`.
 
-### v0.52 verbs — fleet (the ha-fleet Home Assistant boxes)
+### v0.52–v0.53 verbs — fleet (the ha-fleet Home Assistant boxes)
 
-The provisioner of the ha-fleet (`docs/architecture/ha-fleet.md`): the only
-writer of the site list `secret/ha-fleet/_sites`. Uses your own Vault token.
-`add` and `remove` run the apply from the infra checkout you are in, or
+The provisioner of the ha-fleet (`docs/architecture/ha-fleet.md`). It writes
+the site list `secret/ha-fleet/_sites` and the Cloudflare connection slots
+`secret/ha-fleet/_cloudflare/{a,b}`, always with check-and-set writes, because
+an admin and the fleet manager worker (which runs this CLI) both write them.
+Uses your own Vault token. The verbs that apply (`add`, `remove`, `tunnel`,
+`connection promote`) run it from the infra checkout you are in, or
 `~/code/infra`, and refuse a checkout without `stacks/ha-fleet` or with
-git-crypt ciphertext.
+git-crypt ciphertext. Every verb is non-interactive except `remove` without
+`--yes` on a terminal, and exits non-zero with a one-line reason.
+
+A site's `tunnels` list in `_sites` (absent means `[{"slot":"a","gen":1}]`)
+names the slot and secret generation of each of its tunnels; the last is the
+live one. SSH to a box is `ssh fleet@<tailnet IP from Headscale> 'sudo -n
+/usr/local/sbin/fleet-ops run|status|tunnel'` with `BatchMode`, the key in
+`FLEET_SSH_KEY` and the ProxyCommand in `FLEET_SSH_PROXY` when set, and host
+keys learnt (`accept-new`) into `~/.config/homelab/fleet_known_hosts`.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `fleet add <slug> <service-tag> --profile <profile> [--location TEXT] [--timezone Europe/Sofia] [--expires-days 30]` | write | checks the slug, the service tag (upper-cased) and that `profiles/<profile>.yml` in `ha-fleet/fleet` answers 200; adds the site to `_sites` with a check-and-set write; runs `homelab tf apply ha-fleet --non-interactive`; mints a single-use `tag:fleet` Headscale key that expires with the entry; PUTs the bundle to `fleet-boot.viktorbarzin.me`; stores the site's admin login in your Vaultwarden (`vault put <hostname> --from-kv ... --totp-from-kv ...`, `--update` when the item exists) and reads the username back. Prints the URL, service tag, expiry and the Installer's instructions. Safe to rerun: the same slug and service tag re-arms the box, and omitted flags keep the stored location and time zone. A service tag on another slug, or a slug on another service tag, is refused. |
+| `fleet add <slug> <service-tag> --profile <profile> [--location TEXT] [--timezone Europe/Sofia] [--expires-days 30] [--no-vaultwarden]` | write | checks the slug, the service tag (upper-cased) and that `profiles/<profile>.yml` in `ha-fleet/fleet` answers 200; adds the site to `_sites` with a check-and-set write, its tunnel in the current connection; runs `homelab tf apply ha-fleet --non-interactive`; mints a single-use `tag:fleet` Headscale key that expires with the entry; PUTs the bundle (with the site's own Installer login, `installer_*` in `secret/ha-fleet/<slug>`) to `fleet-boot.viktorbarzin.me`; stores the site's admin login in your Vaultwarden (`vault put <hostname> --from-kv ... --totp-from-kv ...`, `--update` when the item exists) and reads the username back, unless `--no-vaultwarden` (the fleet manager shows the login from `secret/ha-fleet-login/<slug>`). Prints the URL, service tag, expiry and the Installer's instructions. Safe to rerun: the same slug and service tag re-arms the box, and omitted flags keep the stored location and time zone. A service tag on another slug, or a slug on another service tag, is refused. |
 | `fleet list [--json]` | read | one row per site: slug, service tag, profile, URL, boot server state (`allowed`, `allowed (expired)`, `claimed`, `ready`, `failed`, `no entry`) and Headscale node (`online`, `offline`, `no node`). A boot entry no site owns shows as its own row. No secret, no location. |
-| `fleet remove <slug> [--yes]` | write | deletes the boot server entry and the site's Headscale nodes (`fleet-<slug>` with `tag:fleet`), removes the site from `_sites`, and applies `ha-fleet`, which destroys the tunnel, DNS name, site repo and `secret/ha-fleet/<slug>`. Asks for the slug on a terminal, else needs `--yes`. Prints what it removed. The Vaultwarden item stays, because `homelab vault` has no delete verb. Safe to rerun: it applies again while the site secret exists. |
+| `fleet status [--json]` | read | one object per site: `slug`, `serial`, `hostname`, `connection` (domain), `online` and `last_seen` from Headscale, `run` (what `fleet-ops status` prints: `result`, `rc`, `finished_at`, `release`, `ha_version`, each field checked) and `error`. Asks the online boxes over SSH, 8 at a time, 20 s each; an offline or silent box has `run: null` and an `error`. Fails only when Vault or Headscale does. |
+| `fleet run <slug>\|--all` | write | `fleet-ops run` over SSH: starts `fleet-pull` now. `--all` skips offline boxes; any online box that does not start fails the verb. |
+| `fleet tunnel rotate <slug>` | write | new secret for the site's live tunnel: checks the box is reachable (online, or armed with an unclaimed bundle) before any write, lists the tunnel's connectors, bumps the live element's `gen` in `_sites`, applies `ha-fleet`, reads `tunnel_token`, hands it to the box on stdin of `fleet-ops tunnel`, then deletes the connectors listed before the switch (`DELETE /accounts/{acct}/cfd_tunnel/{id}/connections?client_id=`). An armed box gets a rebuilt bundle, keeping the rest of its window. A failure after the apply says to rerun. |
+| `fleet tunnel move <slug>\|--all <domain>` | write | moves sites to the next connection named by its domain: appends `{"slot":"<next>","gen":1}` and applies; hands each box `tunnel_token_<slot>` and polls Cloudflare until the new tunnel has a connection (3 minutes at most); then keeps only the new element, deletes the old tunnels' connections and applies, which removes them. A box that fails keeps both tunnels and the verb fails; rerun to finish. `--all` moves every reachable site with one apply on each side. |
+| `fleet connection list [--json]` | read | the slots: `slot`, `state` (`current`, `next`, `empty`), `domain`, `host_prefix`, `account_id`, `zone_id`. Never the token. |
+| `fleet connection save --domain D --host-prefix P --account-id A --zone-id Z` | write | API token on stdin. Checks with the new token that zone Z is in account A and holds D, and that its `http_ratelimit` entrypoint is absent or ours (`ha-fleet login rate limit`). Writes the non-current slot as `next`; refuses one a site's tunnels still use, or the current domain and prefix again. With no slot records it writes `a` as `current` and `b` as `empty` (a copy of a's account, zone and token). |
+| `fleet connection promote` | write | once no site uses the current slot: empties it (keeping a copy of the next slot's account, zone and token), makes the next one current, applies `ha-fleet`. A promote that stopped half way leaves no current slot; rerun it. |
+| `fleet remove <slug> [--yes]` | write | refused while a Headscale node of the site is online. Deletes the boot server entry and the site's Headscale nodes (`fleet-<slug>` with `tag:fleet`), removes the site from `_sites`, and applies `ha-fleet`, which destroys the tunnel, DNS name, site repo and `secret/ha-fleet/<slug>`. Asks for the slug on a terminal, else needs `--yes`. Prints what it removed. The Vaultwarden item stays, because `homelab vault` has no delete verb. Safe to rerun: it applies again while the site secret exists. |
 
 ## Build / install
 

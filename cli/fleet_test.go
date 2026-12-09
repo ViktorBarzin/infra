@@ -4,348 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
-
-// ---- fakes ------------------------------------------------------------------
-
-// fleetFakeKV is an in-memory KV-v2 store with versions and check-and-set, the two
-// behaviours `fleet add` and `fleet remove` rely on.
-type fleetFakeKV struct {
-	data    map[string]map[string]string
-	version map[string]int
-	puts    []string // paths written, in order
-	// beforePut runs inside PutCAS before the version check, so a test can
-	// simulate another writer landing between our read and our write.
-	beforePut func(path string)
-}
-
-func newFleetFakeKV() *fleetFakeKV {
-	return &fleetFakeKV{data: map[string]map[string]string{}, version: map[string]int{}}
-}
-
-func (k *fleetFakeKV) set(path string, d map[string]string) {
-	k.data[path] = d
-	k.version[path]++
-}
-
-func (k *fleetFakeKV) Get(path string) (map[string]string, int, error) {
-	d, ok := k.data[path]
-	if !ok {
-		return nil, k.version[path], errFleetNotFound
-	}
-	out := map[string]string{}
-	for kk, v := range d {
-		out[kk] = v
-	}
-	return out, k.version[path], nil
-}
-
-func (k *fleetFakeKV) PutCAS(path, key, value string, cas int) error {
-	if k.beforePut != nil {
-		k.beforePut(path)
-	}
-	if k.version[path] != cas {
-		return errors.New("check-and-set parameter did not match the current version")
-	}
-	k.puts = append(k.puts, path)
-	k.set(path, map[string]string{key: value})
-	return nil
-}
-
-func (k *fleetFakeKV) sites(t *testing.T) map[string]fleetSite {
-	t.Helper()
-	s, err := parseFleetSites(k.data[fleetSitesPath]["sites"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-// fakeApply is what `homelab tf apply ha-fleet` does to Vault: one
-// secret/ha-fleet/<slug> per listed site, and none for the others.
-func (k *fleetFakeKV) fakeApply(t *testing.T) {
-	t.Helper()
-	sites := k.sites(t)
-	for p := range k.data {
-		slug, ok := strings.CutPrefix(p, fleetVaultPrefix)
-		if !ok || strings.HasPrefix(slug, "_") {
-			continue
-		}
-		if _, keep := sites[slug]; !keep {
-			delete(k.data, p)
-		}
-	}
-	for slug := range sites {
-		if _, ok := k.data[fleetVaultPrefix+slug]; ok {
-			continue
-		}
-		host := "fleet-" + slug + ".example.test"
-		k.set(fleetVaultPrefix+slug, map[string]string{
-			"hostname":           host,
-			"url":                "https://" + host,
-			"ha_admin_username":  "fleet-admin",
-			"ha_admin_password":  "SECRET-hapw-" + slug,
-			"ha_admin_totp":      "SECRET-hatotp-" + slug,
-			"tunnel_id":          "tid-" + slug,
-			"tunnel_token":       "SECRET-tunnel-" + slug,
-			"site_repo_ssh":      "ssh://git@git.example.test/ha-fleet/site-" + slug + ".git",
-			"deploy_key_private": "SECRET-deploykey-" + slug,
-		})
-	}
-}
-
-// fakeNode is one Headscale node as GET /api/v1/node returns it.
-type fakeNode struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	GivenName string   `json:"givenName"`
-	Online    bool     `json:"online"`
-	Tags      []string `json:"tags"`
-}
-
-// fakeFleetAPIs serves the boot server, Headscale and the profile files.
-type fakeFleetAPIs struct {
-	mu       sync.Mutex
-	entries  map[string]map[string]any // serial -> listed entry
-	puts     []map[string]any          // PUT bodies, in order
-	deletes  []string                  // serials DELETEd
-	keyReqs  []map[string]any          // POST /preauthkey bodies
-	nodes    []fakeNode
-	nodeDels []string
-	profiles map[string]bool
-	srv      *httptest.Server
-}
-
-const (
-	fakeBootToken = "SECRET-boot-token"
-	fakeHSKey     = "SECRET-hs-key"
-)
-
-func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
-	f := &fakeFleetAPIs{
-		entries:  map[string]map[string]any{},
-		profiles: map[string]bool{"wyse-5070": true, "sim-qemu": true},
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/profiles/", func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/profiles/"), ".yml")
-		if !f.profiles[name] {
-			http.NotFound(w, r)
-			return
-		}
-		fmt.Fprintln(w, "name: "+name)
-	})
-	mux.HandleFunc("/boot/api/admin/entries", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeBootToken {
-			w.WriteHeader(401)
-			return
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		var list []map[string]any
-		for _, e := range f.entries {
-			list = append(list, e)
-		}
-		sort.Slice(list, func(i, j int) bool { return list[i]["serial"].(string) < list[j]["serial"].(string) })
-		_ = json.NewEncoder(w).Encode(map[string]any{"entries": list})
-	})
-	mux.HandleFunc("/boot/api/admin/entries/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeBootToken {
-			w.WriteHeader(401)
-			return
-		}
-		serial := strings.TrimPrefix(r.URL.Path, "/boot/api/admin/entries/")
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		switch r.Method {
-		case http.MethodPut:
-			var body map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				w.WriteHeader(400)
-				return
-			}
-			f.puts = append(f.puts, body)
-			f.entries[serial] = map[string]any{
-				"serial": serial, "slug": body["slug"], "location": body["location"],
-				"profile": body["profile"], "state": "allowed", "has_bundle": true,
-				"expires_at": "2027-01-08T00:00:00.000Z",
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"serial": serial, "slug": body["slug"], "state": "allowed",
-				"expires_at": "2027-01-08T00:00:00.000Z",
-			})
-		case http.MethodDelete:
-			f.deletes = append(f.deletes, serial)
-			if _, ok := f.entries[serial]; !ok {
-				w.WriteHeader(404)
-				fmt.Fprint(w, `{"error":"not found"}`)
-				return
-			}
-			delete(f.entries, serial)
-			fmt.Fprintf(w, `{"serial":%q,"removed":true}`, serial)
-		default:
-			w.WriteHeader(405)
-		}
-	})
-	mux.HandleFunc("/hs/api/v1/preauthkey", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeHSKey || r.Method != http.MethodPost {
-			w.WriteHeader(401)
-			return
-		}
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		f.mu.Lock()
-		f.keyReqs = append(f.keyReqs, body)
-		n := len(f.keyReqs)
-		f.mu.Unlock()
-		fmt.Fprintf(w, `{"preAuthKey":{"key":"SECRET-authkey-%d","aclTags":["tag:fleet"]}}`, n)
-	})
-	mux.HandleFunc("/hs/api/v1/node", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeHSKey {
-			w.WriteHeader(401)
-			return
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"nodes": f.nodes})
-	})
-	mux.HandleFunc("/hs/api/v1/node/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeHSKey || r.Method != http.MethodDelete {
-			w.WriteHeader(401)
-			return
-		}
-		id := strings.TrimPrefix(r.URL.Path, "/hs/api/v1/node/")
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.nodeDels = append(f.nodeDels, id)
-		var keep []fakeNode
-		for _, n := range f.nodes {
-			if n.ID != id {
-				keep = append(keep, n)
-			}
-		}
-		f.nodes = keep
-		fmt.Fprint(w, `{}`)
-	})
-	f.srv = httptest.NewServer(mux)
-	t.Cleanup(f.srv.Close)
-	return f
-}
-
-// fakeHomelab stands in for the sub-verbs `fleet` runs: tf apply, and the
-// Vaultwarden list, put and get.
-type fakeHomelab struct {
-	t        *testing.T
-	kv       *fleetFakeKV
-	calls    [][]string
-	vwItems  map[string]string // item name -> username
-	applyErr error
-	// partial makes a failing apply destroy the site's secrets first, as a
-	// real apply does when Cloudflare refuses to delete a connected tunnel.
-	partial bool
-}
-
-func (h *fakeHomelab) run(capture bool, args ...string) (string, error) {
-	h.calls = append(h.calls, args)
-	switch {
-	case len(args) >= 3 && args[0] == "tf" && args[1] == "apply":
-		if h.applyErr != nil {
-			if h.partial {
-				h.kv.fakeApply(h.t)
-			}
-			return "", h.applyErr
-		}
-		h.kv.fakeApply(h.t)
-		return "", nil
-	case len(args) >= 2 && args[0] == "vault" && args[1] == "list":
-		var names []string
-		for n := range h.vwItems {
-			if strings.Contains(n, args[len(args)-1]) {
-				// The real verb prints "<name> (<item id>)".
-				names = append(names, n+" (2e2d4eda-607a-4eaa-b88a-f982f538e673)")
-			}
-		}
-		sort.Strings(names)
-		return strings.Join(names, "\n"), nil
-	case len(args) >= 3 && args[0] == "vault" && args[1] == "put":
-		name := args[2]
-		_, exists := h.vwItems[name]
-		if exists && !containsArg(args, "--update") {
-			return "", errors.New("an item named " + name + " already exists")
-		}
-		for i, a := range args {
-			if a == "--username" {
-				h.vwItems[name] = args[i+1]
-			}
-		}
-		return "", nil
-	case len(args) >= 3 && args[0] == "vault" && args[1] == "get":
-		u, ok := h.vwItems[args[2]]
-		if !ok {
-			return "", errors.New("no item")
-		}
-		return u, nil
-	}
-	return "", fmt.Errorf("unexpected homelab call %v", args)
-}
-
-// fleetWorld is one test's fakes wired into a fleetEnv.
-type fleetWorld struct {
-	kv     *fleetFakeKV
-	apis   *fakeFleetAPIs
-	hl     *fakeHomelab
-	env    fleetEnv
-	stdout *bytes.Buffer
-	stderr *bytes.Buffer
-}
-
-var fleetTestNow = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
-
-func newFleetWorld(t *testing.T) *fleetWorld {
-	kv := newFleetFakeKV()
-	apis := newFakeFleetAPIs(t)
-	kv.set(fleetVaultPrefix+"_boot", map[string]string{"FLEET_ADMIN_TOKEN": fakeBootToken, "BUNDLE_KEY": "SECRET-bundle-key"})
-	kv.set(fleetVaultPrefix+"_provisioner", map[string]string{"headscale_api_key": fakeHSKey, "headscale_url": apis.srv.URL + "/hs"})
-	kv.set(fleetVaultPrefix+"_installer", map[string]string{"username": "installer", "password": "SECRET-instpw", "totp_secret": "SECRET-insttotp"})
-	kv.set(fleetVaultPrefix+"_admins", map[string]string{"ssh_keys": "ssh-ed25519 AAAA1 one\n\n  ssh-ed25519 AAAA2 two  \n"})
-	hl := &fakeHomelab{t: t, kv: kv, vwItems: map[string]string{}}
-	w := &fleetWorld{kv: kv, apis: apis, hl: hl, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
-	w.env = fleetEnv{
-		kv:         kv,
-		client:     apis.srv.Client(),
-		bootURL:    apis.srv.URL + "/boot",
-		profileURL: apis.srv.URL + "/profiles/",
-		homelab:    hl.run,
-		now:        func() time.Time { return fleetTestNow },
-		stdout:     w.stdout,
-		stderr:     w.stderr,
-	}
-	return w
-}
-
-func addOpts(slug, serial, profile string) fleetAddOpts {
-	return fleetAddOpts{Slug: slug, Serial: serial, Profile: profile, Timezone: fleetDefaultTimezone, ExpiresDays: 30}
-}
-
-// assertNoSecrets fails when any fake secret value reached the output.
-func assertNoSecrets(t *testing.T, outputs ...string) {
-	t.Helper()
-	for _, o := range outputs {
-		if strings.Contains(o, "SECRET-") {
-			t.Errorf("a secret value reached the output:\n%s", o)
-		}
-	}
-}
 
 // ---- argument parsing and validation ----------------------------------------
 
@@ -433,7 +97,7 @@ func TestUpsertFleetSite(t *testing.T) {
 		t.Fatalf("new site: changed=%v err=%v", changed, err)
 	}
 	want := fleetSite{Serial: "ABCDE12", Profile: "wyse-5070", Location: "somewhere", Timezone: "Europe/Sofia"}
-	if got != want || sites["new1"] != want {
+	if !got.equal(want) || !sites["new1"].equal(want) {
 		t.Errorf("new site = %+v, map has %+v, want %+v", got, sites["new1"], want)
 	}
 }
@@ -444,10 +108,10 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 	site := map[string]string{
 		"hostname": "fleet-a1.example.test", "url": "https://fleet-a1.example.test",
 		"ha_admin_username": "fleet-admin", "ha_admin_password": "hapw", "ha_admin_totp": "hatotp",
+		"installer_username": "installer", "installer_password": "ipw", "installer_totp": "itotp",
 		"tunnel_id": "tid", "tunnel_token": "ttok", "site_repo_ssh": "ssh://repo", "deploy_key_private": "dkey",
 	}
-	inst := map[string]string{"username": "installer", "password": "ipw", "totp_secret": "itotp"}
-	b, err := buildFleetBundle("a1", "wyse-5070", "Europe/Sofia", site, inst, "k1\n\n k2 \n", "authkey")
+	b, err := buildFleetBundle("a1", "wyse-5070", "Europe/Sofia", site, "k1\n\n k2 \n", "authkey")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,8 +138,8 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 
 func TestBuildFleetBundleNamesAMissingKeyNotItsValue(t *testing.T) {
 	site := map[string]string{"hostname": "h", "ha_admin_password": "SECRET-x"}
-	_, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, map[string]string{}, "k", "ak")
-	if err == nil || !strings.Contains(err.Error(), "tunnel_token") {
+	_, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, "k", "ak")
+	if err == nil || !strings.Contains(err.Error(), "tunnel_token") || !strings.Contains(err.Error(), "secret/ha-fleet/a1#installer_totp") {
 		t.Fatalf("want an error naming a missing key, got %v", err)
 	}
 	assertNoSecrets(t, err.Error())
@@ -485,9 +149,9 @@ func TestBuildFleetBundleRefusesNoAdminKeys(t *testing.T) {
 	site := map[string]string{
 		"hostname": "h", "ha_admin_username": "u", "ha_admin_password": "p", "ha_admin_totp": "t",
 		"tunnel_token": "tt", "site_repo_ssh": "r", "deploy_key_private": "d",
+		"installer_username": "i", "installer_password": "p", "installer_totp": "t",
 	}
-	inst := map[string]string{"username": "i", "password": "p", "totp_secret": "t"}
-	if _, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, inst, " \n", "ak"); err == nil {
+	if _, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, " \n", "ak"); err == nil {
 		t.Fatal("a bundle with no admin SSH key was built")
 	}
 }
@@ -503,7 +167,7 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 	}
 
 	// The site list holds the site.
-	if got := w.kv.sites(t)["a1"]; got != (fleetSite{Serial: "ABC1234", Profile: "wyse-5070", Location: "Client room", Timezone: "Europe/Sofia"}) {
+	if got := w.kv.sites(t)["a1"]; !got.equal(fleetSite{Serial: "ABC1234", Profile: "wyse-5070", Location: "Client room", Timezone: "Europe/Sofia"}) {
 		t.Errorf("site list entry = %+v", got)
 	}
 
@@ -527,8 +191,11 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 		t.Errorf("boot PUT fields = %v", put)
 	}
 	bundle := put["bundle"].(map[string]any)
+	if inst := bundle["installer"].(map[string]any); inst["password"] != "SECRET-instpw-a1" || inst["totp"] != "SECRET-insttotp-a1" {
+		t.Errorf("bundle installer login = %v, want the site's own", inst)
+	}
 	if bundle["headscale_authkey"] != "SECRET-authkey-1" || bundle["deploy_key"] != "SECRET-deploykey-a1" ||
-		bundle["tunnel_token"] != "SECRET-tunnel-a1" || bundle["hostname"] != "fleet-a1.example.test" {
+		bundle["tunnel_token"] != "SECRET-tunnel-a1-a-g1" || bundle["hostname"] != "fleet-a1.example.test" {
 		t.Errorf("bundle = %v", bundle)
 	}
 	if _, ok := w.apis.entries["ABC1234"]; !ok {
@@ -660,11 +327,11 @@ func TestFleetRemoveTearsDownTheSite(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.apis.nodes = []fakeNode{
-		{ID: "11", Name: "fleet-a1", GivenName: "fleet-a1", Online: true, Tags: []string{"tag:fleet"}},
-		{ID: "12", Name: "fleet-a1", GivenName: "fleet-a1-x7", Tags: []string{"tag:fleet"}},  // a reinstall
-		{ID: "13", Name: "fleet-a1", GivenName: "fleet-a1", Tags: nil},                       // untagged: not ours
-		{ID: "14", Name: "fleet-a1-b", GivenName: "fleet-a1-b", Tags: []string{"tag:fleet"}}, // another slug
-		{ID: "15", Name: "fleet-b2", GivenName: "fleet-b2", Tags: []string{"tag:fleet"}},
+		{ID: "11", Name: "fleet-a1", GivenName: "fleet-a1", Tags: []string{"tag:fleet"}},
+		{ID: "12", Name: "fleet-a1", GivenName: "fleet-a1-x7", Tags: []string{"tag:fleet"}},            // a reinstall
+		{ID: "13", Name: "fleet-a1", GivenName: "fleet-a1", Tags: nil},                                 // untagged: not ours
+		{ID: "14", Name: "fleet-a1-b", GivenName: "fleet-a1-b", Tags: []string{"tag:fleet"}},           // another slug
+		{ID: "15", Name: "fleet-b2", GivenName: "fleet-b2", Online: true, Tags: []string{"tag:fleet"}}, // b2 may be online
 	}
 	w.hl.calls = nil
 	w.stdout.Reset()
@@ -870,7 +537,9 @@ func TestFleetHelpDoesNothing(t *testing.T) {
 	}
 	var b bytes.Buffer
 	_, _ = io.WriteString(&b, fleetHelp())
-	for _, s := range []string{"fleet add", "fleet list", "fleet remove", "--profile", "--expires-days", "--yes"} {
+	for _, s := range []string{"fleet add", "fleet list", "fleet remove", "--profile", "--expires-days", "--yes",
+		"--no-vaultwarden", "fleet status", "fleet run", "fleet tunnel rotate", "fleet tunnel move",
+		"fleet connection list", "fleet connection save", "fleet connection promote", "FLEET_SSH_KEY", "FLEET_SSH_PROXY"} {
 		if !strings.Contains(b.String(), s) {
 			t.Errorf("help lacks %q", s)
 		}

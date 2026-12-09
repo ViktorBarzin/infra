@@ -15,7 +15,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 | per-site resources | `stacks/ha-fleet` | Cloudflare Tunnel and hostname, private repo `ha-fleet/site-<slug>` and its deploy key, HA admin login, shared Installer login, the login-flow rate limit |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes |
-| provisioner | `homelab fleet add/list/remove` (`cli/`) | the only writer of the site list |
+| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel, connection, remove | writes the site list and the connection slots; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
 | test box | `stacks/ha-fleet-sim` | a Proxmox VM that plays a Wyse 5070 |
 
 ## Vault
@@ -55,7 +55,7 @@ never reinstalls by accident. Re-arming the entry reinstalls it.
 - Cloudflare's browser integrity check answers Python's default `urllib` user agent with `403 error code: 1010`. `ha-bootstrap` talks to Home Assistant directly, so only test tools that call the public URL meet it.
 - The playbook runs with `force_handlers`: a run that fails in `ha_bootstrap` still reloads nginx, so the admin proxy listens on 8123 before the next run.
 - `homelab fleet remove` needs the box powered off: Cloudflare refuses to delete the tunnel of a box that is still connected.
-- The CI `ci` Vault role reads `secret/ha-fleet/*` but cannot write it. Sites change only through `homelab fleet`, which applies `stacks/ha-fleet` locally; a CI apply of an unchanged site list is a no-op.
+- The CI `ci` Vault role reads `secret/ha-fleet/*` but cannot write it. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and the slot records, so a write that races another fails and is rerun.
 
 ## Testing with a simulated box
 
