@@ -43,6 +43,8 @@ reference form exists.
 | tripit | `authentik_provider_oauth2.tripit_app` | public PKCE client, but Authentik still returns a computed `client_secret` | same as the first row |
 | rbac | `authentik_provider_oauth2` (kubernetes, kubernetes_agent) | same | same as the first row |
 | tv | `cloudflare_api_token.tv_analytics` | Cloudflare returns the token value | none: the token exists only as this resource |
+| cloudflared | `cloudflare_api_token.ha_fleet` | same; the token of the ha-fleet stack's first Cloudflare connection | same |
+| ha-fleet | `random_bytes.tunnel_secret`, `data.cloudflare_zero_trust_tunnel_cloudflared_token.site`, `cloudflare_zero_trust_tunnel_cloudflared.site`, `tls_private_key.deploy` | each tunnel's secret and token, and the box's deploy key, which the site secret carries | none while the box gets them from the site secret |
 | turnstile-gate | `cloudflare_turnstile_widget.forgejo_gate`, `kubernetes_secret.gate` | Cloudflare returns the widget secret; the Secret holds only that key | none while the widget is in Terraform |
 | turnstile-lab | `cloudflare_turnstile_widget.lab`, `kubernetes_secret.lab` | same | same |
 | forgejo | `cloudflare_turnstile_widget.forgejo_signup`, `kubernetes_secret.forgejo_turnstile` | same | same |
@@ -69,6 +71,7 @@ reference form exists.
 | wealthfolio | `random_string.random` | same | same |
 | speedtest | `random_id.secret_key` | `random_id` has no ephemeral form | same |
 | monitoring | `module.monitoring.helm_release.prometheus` (`metrics_path` of 7 tuya jobs) | not a stored secret: the tuya-bridge `SERVICE_API_KEY` equals a device id that is public in `prometheus_chart_values.tpl` | rotate `secret/tuya-bridge#service_secret` to a random value |
+| ha-fleet | `random_password.admin`, `admin_totp`, `installer`, `installer_totp`, `vault_kv_secret_v2.site`, `vault_kv_secret_v2.login` | the stack rewrites `secret/ha-fleet/<slug>` and `secret/ha-fleet-login/<slug>` whenever a tunnel changes (rotate, move), and an ephemeral password would get a new value on each rewrite while the box keeps the old one | the box's logins written once to their own path, and the two secrets copying them with an ephemeral read |
 | dbaas | `module.dbaas.module.ingress-pgadmin.kubectl_manifest.sablier` | the kubectl provider marks every `yaml_body` sensitive; the Middleware holds no secret | none needed |
 
 ## Values that Kubernetes or an app writes
@@ -118,6 +121,10 @@ stacks/forgejo-acl:data.vault_kv_secret_v2.claude_agent_service
 stacks/forgejo:kubernetes_secret.forgejo_turnstile
 stacks/frigate:data.vault_kv_secret_v2.frigate
 stacks/glitchtip:data.vault_kv_secret_v2.oidc
+stacks/ha-fleet:random_password.admin
+stacks/ha-fleet:random_password.admin_totp
+stacks/ha-fleet:random_password.installer
+stacks/ha-fleet:random_password.installer_totp
 stacks/health:kubernetes_secret_v1.whoop_cycle_to_ha_session
 stacks/homebox:data.vault_kv_secret_v2.homebox
 stacks/k8s-dashboard:data.vault_kv_secret_v2.k8s_dashboard

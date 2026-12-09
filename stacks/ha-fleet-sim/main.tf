@@ -10,13 +10,14 @@
 #
 # kvm_arguments needs a root@pam password session (PVE refuses "args" from
 # API tokens), so this stack signs in as root. The password is a copy of
-# secret/viktor pve_password in secret/ha-fleet/_sim, because the ephemeral
-# read cannot decode secret/viktor's non-string fields. Remove a VM by
-# deleting it from local.boxes.
+# secret/viktor pve_password in secret/ha-fleet-sim, because the ephemeral
+# read cannot decode secret/viktor's non-string fields. It stays outside
+# secret/ha-fleet/, so no fleet role that reads that prefix reads Proxmox
+# root. Remove a VM by deleting it from local.boxes.
 
 ephemeral "vault_kv_secret_v2" "sim" {
   mount = "secret"
-  name  = "ha-fleet/_sim"
+  name  = "ha-fleet-sim"
 }
 
 provider "proxmoxbpg" {
