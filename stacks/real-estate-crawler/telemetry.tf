@@ -23,15 +23,6 @@ locals {
       namespace = kubernetes_namespace.realestate-crawler.metadata[0].name
       data      = local.wrongmove_telemetry_template
     }
-    # The new app (wrongmove.tf), in its own namespace: a pod reads a Secret
-    # only from its own namespace. The browser sends through the Ingest path
-    # on the app's host, so it gets dsn_wrongmove itself.
-    web = {
-      namespace = module.wrongmove.namespace
-      data = merge(local.wrongmove_telemetry_template, {
-        sentry_browser_dsn = "{{ .dsn_wrongmove }}"
-      })
-    }
   }
 }
 
@@ -79,13 +70,4 @@ removed {
   lifecycle {
     destroy = false
   }
-}
-
-locals {
-  wrongmove_telemetry_secret = "wrongmove-telemetry"
-  wrongmove_telemetry_secret_env = [
-    { name = "TELEMETRY_WRITE_KEY", secret = local.wrongmove_telemetry_secret, key = "write_key" },
-    { name = "SENTRY_DSN", secret = local.wrongmove_telemetry_secret, key = "sentry_dsn" },
-    { name = "SENTRY_BROWSER_DSN", secret = local.wrongmove_telemetry_secret, key = "sentry_browser_dsn" },
-  ]
 }
