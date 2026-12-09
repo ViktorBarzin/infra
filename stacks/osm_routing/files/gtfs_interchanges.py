@@ -1,25 +1,29 @@
 #!/usr/bin/env python3
-"""Add TfL's cross-platform interchanges to a GTFS feed as transfers.
+"""Add transfers between TfL's same-level platforms to a GTFS feed.
 
 The BODS London feed has no transfers.txt or pathways.txt, so OTP walks from
 one platform of a station to another over OpenStreetMap's paths, stairs and
-lifts. At a cross-platform interchange that walk comes out at several minutes,
-so OTP plans a change elsewhere: Finsbury Park to Bank by the Victoria line
-changed at King's Cross with a 367 s walk, where TfL's Journey Planner changes
-across the platform at Euston (realestate-crawler bead wm-2bhk).
+lifts. Between two platforms on one level that walk comes out at several
+minutes, so OTP plans a change elsewhere: Finsbury Park to Bank by the Victoria
+line changed at King's Cross with a 367 s walk, where TfL's Journey Planner
+changes across the platform at Euston (realestate-crawler bead wm-2bhk).
 
 TfL's station topology (api.tfl.gov.uk/stationdata/tfl-stationdata-detailed.zip,
-Open Government Licence) lists a same-level path between the two platforms of
-each such interchange, and gives each tube and DLR platform the NaPTAN code that
-BODS uses as its stop_id. This writes a transfers.txt row each way for each such
-pair whose two stops the feed has: transfer_type 2 with min_transfer_time
-CROSS_PLATFORM_SECONDS. OTP adds its transferSlack to that, and takes it as the
+Open Government Licence) lists the same-level paths between the platforms of a
+station, and gives each tube and DLR platform the NaPTAN code that BODS uses as
+its stop_id. A same-level path joins a cross-platform interchange between two
+lines, and also two platforms of one line: the 2 directions of the Victoria line
+at Green Park, or the 2 Northern line branches at Euston. In the file of
+December 2026, 40 of the 102 pairs with a code at both ends join two lines and
+62 join two platforms of one line. This writes a transfers.txt row each way for
+each such pair whose two stops the feed has: transfer_type 2 with
+min_transfer_time CROSS_PLATFORM_SECONDS. OTP adds its transferSlack to that, and takes it as the
 transfer's time only when the OTP feature MinimumTransferTimeIsDefinitive is on
 (otherwise a minimum time can only make a transfer longer).
 
 usage: gtfs_interchanges.py FEED.zip STATIONDATA.zip OUT.zip
 
-OUT.zip appears only when at least one interchange was found.
+OUT.zip appears only when at least one same-level pair was found.
 """
 import csv
 import io
@@ -42,7 +46,10 @@ def _dicts(z: zipfile.ZipFile, name: str) -> Iterator[dict[str, str]]:
 
 
 def cross_platform_pairs(stationdata: zipfile.ZipFile) -> set[tuple[str, str]]:
-    """(from, to) NaPTAN codes of two platforms of one station on one level."""
+    """(from, to) NaPTAN codes of two platforms of one station on one level.
+
+    The two platforms may serve two lines or one line.
+    """
     platforms = {
         row["UniqueId"]: (row["StationUniqueId"], row["PlatformNaptanCode"])
         for row in _dicts(stationdata, "Platforms.csv")
@@ -64,7 +71,7 @@ def _platform_stops(feed: zipfile.ZipFile) -> set[str]:
 
 
 def add_interchanges(src: Path, stationdata: Path, dst: Path) -> int:
-    """Write to dst the feed at src with its cross-platform transfers added.
+    """Write to dst the feed at src with its same-level transfers added.
 
     A transfer the feed already has between the same two stops is kept as it
     is. Returns the number of rows added.
@@ -88,10 +95,12 @@ def add_interchanges(src: Path, stationdata: Path, dst: Path) -> int:
         with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
             for name in zin.namelist():
                 if name != TRANSFERS:
-                    # Streamed: stop_times.txt alone is hundreds of MB.
-                    with zin.open(name) as fin, zout.open(name, "w") as fout:
+                    # Streamed: stop_times.txt alone is hundreds of MB. A
+                    # streamed member gets ZIP64 sizes, so one past 2 GiB
+                    # still writes.
+                    with zin.open(name) as fin, zout.open(name, "w", force_zip64=True) as fout:
                         shutil.copyfileobj(fin, fout, 1 << 20)
-            with zout.open(TRANSFERS, "w") as raw:
+            with zout.open(TRANSFERS, "w", force_zip64=True) as raw:
                 out = io.TextIOWrapper(raw, encoding="utf-8", newline="")
                 writer = csv.DictWriter(out, fieldnames=header, restval="", lineterminator="\n")
                 writer.writeheader()
@@ -110,12 +119,12 @@ def main(argv: list[str]) -> int:
     try:
         added = add_interchanges(src, stationdata, tmp)
         if added == 0:
-            print(f"no cross-platform interchange of {stationdata} matches a stop of {src}; refusing to write", file=sys.stderr)
+            print(f"no same-level platform pair of {stationdata} matches a stop of {src}; refusing to write", file=sys.stderr)
             return 1
         os.replace(tmp, dst)
     finally:
         tmp.unlink(missing_ok=True)
-    print(f"{TRANSFERS}: added {added} cross-platform transfers in {dst}", flush=True)
+    print(f"{TRANSFERS}: added {added} same-level transfers in {dst}", flush=True)
     return 0
 
 

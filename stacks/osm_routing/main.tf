@@ -664,8 +664,10 @@ resource "kubernetes_cron_job_v1" "osrm_refresh" {
 #   National Rail are not in it (they need a National Rail Data Portal
 #   registration; tracked as bead wm-ffau).
 # - Geofabrik Greater London extract (ODbL), for the walk legs.
-# - TfL station topology (Open Government Licence), for the cross-platform
-#   interchanges BODS does not describe (files/gtfs_interchanges.py).
+# - TfL station topology (Open Government Licence), for the transfers between
+#   platforms on one level that BODS does not describe: cross-platform
+#   interchanges between lines, and the 2 directions or branches of one line
+#   (files/gtfs_interchanges.py).
 #
 # The full feed (19M stop times) does not build in 5 GiB of heap, and the
 # tier-defaults LimitRange caps a container at 4Gi. files/gtfs_weekday_filter.py
@@ -709,7 +711,9 @@ locals {
     # argument's attempts (default 6). A 401, 403 or 429 stops the job at
     # once, and so does any other status that is not a success. Geofabrik
     # blocks addresses that download repeatedly, so a refusal must not be
-    # retried. The Job itself does not retry (backoff_limit = 0).
+    # retried. The Job itself does not retry (backoff_limit = 0). End each
+    # failure with an explicit exit: the TfL download below runs fetch as the
+    # condition of an if, where the shell ignores set -e.
     fetch() {
       url=$1
       file=$2
@@ -746,8 +750,8 @@ locals {
     }
     fetch https://data.bus-data.dft.gov.uk/timetable/download/gtfs-file/london/ bods-london-gtfs.zip
     fetch https://download.geofabrik.de/europe/united-kingdom/england/greater-london-latest.osm.pbf greater-london-latest.osm.pbf
-    # TfL's station topology, 190 KB: which platforms are cross-platform
-    # interchanges (files/gtfs_interchanges.py). It changes a few times a year,
+    # TfL's station topology, 190 KB: which platforms of a station are on one
+    # level (files/gtfs_interchanges.py). It changes a few times a year,
     # so a failed download keeps last week's copy. It gets 2 attempts, so a
     # TfL outage holds the build back 10 minutes at most. fetch runs in a
     # subshell so its exit ends only this download. With no earlier copy the
@@ -800,7 +804,7 @@ locals {
     transitServiceEnd   = "P4W"
   })
 
-  # The cross-platform transfers that files/gtfs_interchanges.py adds carry a
+  # The same-level transfers that files/gtfs_interchanges.py adds carry a
   # minimum transfer time, which OTP by default reads as a lower bound on its
   # OSM walk between the platforms. This makes it the transfer's time instead,
   # so a change across the platform takes OTP's 2 min transferSlack. No other
