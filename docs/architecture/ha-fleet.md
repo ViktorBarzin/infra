@@ -48,13 +48,16 @@ never reinstalls by accident. Re-arming the entry reinstalls it.
 - iPXE prints `Verification failed: Security Policy Violation` for the kernel before it falls back to the shim. That is expected.
 - The installer downloads the 4 GB live ISO into RAM: a box needs 8 GB. Casper keeps it in the initramfs root, a tmpfs capped at half the RAM, so the kernel line carries `root=/dev/ram0` to make that root a ramfs. The netboot kernel and the ISO come from the same point release.
 - Subiquity re-applies the network and checks for a default route before DHCP is back, then installs offline from the ISO. The ISO has no `ansible-core`, so `install.sh` installs the box packages from the archive in late-commands, not through autoinstall `packages`.
+- iPXE hands over to the local disk with `exit 1`. UEFI firmware stops at the first boot entry that returns success and shows its boot menu; a failure makes it take the next entry. `fleet-bootorder` keeps that entry Ubuntu: the order is iPXE, Ubuntu, then the rest.
+- Home Assistant 2026.12 listens on port 80 and answers 8123 with a redirect. The tunnel origin, the admin proxy upstream and `ha-bootstrap` use port 80; admins still reach the box on 8123. `ha-bootstrap` follows no redirects, so a future port move fails with a clear error.
+- `homelab fleet remove` needs the box powered off: Cloudflare refuses to delete the tunnel of a box that is still connected.
 - The CI `ci` Vault role reads `secret/ha-fleet/*` but cannot write it. Sites change only through `homelab fleet`, which applies `stacks/ha-fleet` locally; a CI apply of an unchanged site list is a no-op.
 
 ## Testing with a simulated box
 
 `stacks/ha-fleet-sim` makes VM 310 with an SMBIOS serial as the service tag,
 the USB image as a USB stick (`bootindex=0` plays the F12 pick) and QEMU's
-FTDI `usb-serial` as the RS485 adapter. Set `usb_plugged = false` to pull the
+FTDI `usb-serial` as the RS485 adapter, on a `ringbuf` backend: QEMU attaches the device to the guest only once its backend is open, and `null` never is. Set `usb_plugged = false` to pull the
 stick out. Remove the VM by deleting it from `local.boxes`.
 
 The VM's LAN port is QEMU user-mode NAT, not `vmbr0`. On `vmbr0` the home DNS
