@@ -350,8 +350,8 @@ resource "kubernetes_deployment" "worker" {
         # (secret/ha-fleet/_provisioner), as playbooks/devvm.yml does for the
         # devvm. The key never reaches git or a Terraform state.
         container {
-          name    = "tailscale"
-          image   = local.worker_image
+          name  = "tailscale"
+          image = local.worker_image
           command = ["/bin/sh", "-c", <<-EOT
             set -eu
             mkdir -p /run/tailscale/state
