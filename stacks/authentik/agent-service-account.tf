@@ -131,9 +131,8 @@ resource "authentik_rbac_role" "agent_impersonation" {
 #
 # Members: Viktor, whose agents test apps as him; emo, whose Cloud sign-ins
 # and apps Viktor's agents set up and test as him (added 2026-11-16); the
-# guest account; the Cloud e2e persona (e2e-persona.tf) and Wrongmove's 21
-# persona accounts (wrongmove-personas.tf), which are resources in this stack
-# and so join by reference, not by the lookup below.
+# guest account; and the Cloud e2e persona (e2e-persona.tf), which is a
+# resource in this stack and so joins by reference, not by the lookup below.
 # Only Viktor-tier credentials read svc-agent's login (Vault
 # secret/authentik-agent).
 locals {
@@ -150,7 +149,6 @@ resource "authentik_group" "agent_impersonatable" {
   users = concat(
     [for u in data.authentik_user.agent_impersonatable : u.id],
     [authentik_user.persona.id],
-    [for u in authentik_user.wrongmove_persona : u.id],
   )
 }
 
