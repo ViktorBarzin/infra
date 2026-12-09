@@ -266,7 +266,7 @@ function passes(row){
   return true;
 }
 function apply(){
-  var toks=state.q.trim().toLowerCase().split(/\s+/).filter(Boolean), active=toks.length>0||state.f!=='all', shown=0;
+  var toks=state.q.trim().toLowerCase().split(/\\s+/).filter(Boolean), active=toks.length>0||state.f!=='all', shown=0;
   document.querySelectorAll('.group').forEach(function(g){
     var best=0;
     g.querySelectorAll('.row').forEach(function(r){
