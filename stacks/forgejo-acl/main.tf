@@ -153,3 +153,20 @@ import {
   to = forgejo_repository_webhook.fixer["tv"]
   id = "viktor/tv/41"
 }
+
+# stacks/ha-fleet applies as ha-fleet-bot, so the fleet's worker holds no
+# token that reaches beyond the ha-fleet org (docs/architecture/ha-fleet.md).
+# The account is restricted and was made with the in-pod CLI (docs/runbooks/
+# cloud.md, "Forgejo bot accounts"); its one token is Vault secret/ha-fleet/
+# _forgejo forgejo_token, scopes write:organization (the org and its repos),
+# write:repository (deploy keys) and read:user. As an Owner it can create and
+# delete the org's site repos, which a Site's enrollment and removal need.
+data "forgejo_team" "ha_fleet_owners" {
+  name         = "Owners"
+  organization = "ha-fleet"
+}
+
+resource "forgejo_team_member" "ha_fleet_bot" {
+  team_id = data.forgejo_team.ha_fleet_owners.id
+  user    = "ha-fleet-bot"
+}
