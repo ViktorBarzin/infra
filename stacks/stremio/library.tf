@@ -446,7 +446,7 @@ resource "kubernetes_cron_job_v1" "library_backup" {
             }
             container {
               name  = "backup"
-              image = "docker.io/library/python:3.15.2-alpine"
+              image = "docker.io/library/python:3.15.3-alpine"
               # sqlite3's online backup, so a save written meanwhile is safe;
               # 30 days kept.
               command = ["python3", "-c", <<-EOT
