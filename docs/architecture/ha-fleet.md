@@ -12,7 +12,8 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 |---|---|---|
 | boot server | Cloud App `fleet-boot` (repo `viktor/fleet-boot`), https://fleet-boot.viktorbarzin.me | allow-list, install script, one-time bundle claim, enrollment notices to Slack #alerts |
 | fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
-| per-site resources | `stacks/ha-fleet` | Cloudflare Tunnel and hostname, private repo `ha-fleet/site-<slug>` and its deploy key, HA admin login, shared Installer login, the login-flow rate limit |
+| per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, private repo `ha-fleet/site-<slug>` and its deploy key, the site's HA admin login and Installer login, one login-flow rate limit per zone |
+| Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the scoped token of the first connection: Tunnel Write on the account; DNS Write, Zone WAF Write and Zone Read on `viktorbarzin.me` |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes |
 | provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel, connection, remove | writes the site list and the connection slots; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
@@ -22,14 +23,36 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 
 | path | contents |
 |---|---|
-| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone. Private: a site is a client's home |
-| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: hostname, tunnel token, deploy key, HA admin password and TOTP; removing the site purges every version |
-| `secret/ha-fleet/_installer` | the Installer's login and TOTP, the same on every site |
+| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `tunnels` (`[{slot, gen}]`, absent means `[{"slot":"a","gen":1}]`). Private: a site is a client's home |
+| `secret/ha-fleet/_cloudflare/a`, `/b` | a Cloudflare connection each: `state` (`current`, `next` or `empty`), `domain`, `host_prefix`, `account_id`, `zone_id`, `api_token`. An empty slot carries a copy of the current slot's ids and token. Written by `homelab fleet connection save` |
+| `secret/ha-fleet/_cf_seed` | key `api_token`: the token `stacks/cloudflared` makes for the `viktorbarzin.me` connection |
+| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<slot>` and `tunnel_id_<slot>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
+| `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the two logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
 | `secret/ha-fleet/_boot` | the boot server's admin token, bundle key and Slack webhook |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
 | `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
 | `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
-| `secret/ha-fleet/_sim` | the Proxmox root password for `stacks/ha-fleet-sim` (PVE refuses `args` from tokens) |
+| `secret/ha-fleet-sim` | the Proxmox root password for `stacks/ha-fleet-sim` (PVE refuses `args` from tokens); outside the fleet prefix on purpose |
+
+## Cloudflare connections
+
+A connection is one Cloudflare account and zone. `stacks/ha-fleet` reads two
+slots, `a` and `b`, and runs one Cloudflare provider instance per slot with
+that slot's API token. It does not use the Global API key: its
+`terragrunt.hcl` replaces the root's generated `cloudflare_provider.tf`.
+
+| object | key | made in |
+|---|---|---|
+| tunnel `ha-fleet-<slug>-<slot>` | `<slot>/<slug>` | the slot's account |
+| CNAME `<host_prefix><slug>.<domain>` and tunnel config | `<slot>/<slug>` | the slot's zone |
+| login rate-limit ruleset | zone ID | each zone with a fleet host, over the hosts of both slots |
+
+The last element of a site's `tunnels` list is the live one: the site's
+`hostname` follows it. A rotation bumps that element's `gen`. The stack then
+writes a new secret to the same tunnel (`tunnel_secret` updates in place) and
+reads the new token after the change. A move appends an element in the other
+slot and drops the old element after the box switches. The plan fails when
+two tunnels get the same hostname, or a tunnel names a slot without a domain.
 
 ## Enrollment
 
@@ -55,7 +78,7 @@ never reinstalls by accident. Re-arming the entry reinstalls it.
 - Cloudflare's browser integrity check answers Python's default `urllib` user agent with `403 error code: 1010`. `ha-bootstrap` talks to Home Assistant directly, so only test tools that call the public URL meet it.
 - The playbook runs with `force_handlers`: a run that fails in `ha_bootstrap` still reloads nginx, so the admin proxy listens on 8123 before the next run.
 - `homelab fleet remove` needs the box powered off: Cloudflare refuses to delete the tunnel of a box that is still connected.
-- The CI `ci` Vault role reads `secret/ha-fleet/*` but cannot write it. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and the slot records, so a write that races another fails and is rerun.
+- The CI `ci` Vault role reads `secret/ha-fleet/*` and `secret/ha-fleet-login/*` but cannot write them. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and the slot records, so a write that races another fails and is rerun.
 
 ## Testing with a simulated box
 
