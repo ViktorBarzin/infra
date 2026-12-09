@@ -62,9 +62,9 @@ module "app" {
 
   # Request mode with nobody to approve: the app has no sign-up, and a new
   # account waits forever. Fleet admins are the members of HA Fleet Admins,
-  # which this list sets; every server function checks that group.
-  initial_user_pks = [data.authentik_user.viktor.id]
-  admin_user_pks   = [data.authentik_user.viktor.id]
+  # which local.fleet_admin_pks sets (Viktor plus secret/ha-fleet/_app_admins); every server function checks that group.
+  initial_user_pks = local.fleet_admin_pks
+  admin_user_pks   = local.fleet_admin_pks
 
   ingress = {
     # Reachable from the internet through Cloudflare; the app's own Authentik
