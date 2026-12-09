@@ -6835,15 +6835,19 @@ serverFiles:
             # notify service, an expired HA token, SMTP refused, a Slack error)
             # or a send kept failing. The second half catches Alertmanager's
             # own failed posts to the adapter, which never reach its counter.
+            # The third half is the issue Channel (stacks/notify/files/
+            # issues.py): a critical alert an admin turned on could not file
+            # or comment on its Forgejo issue (token, label or Forgejo down).
             # Runbook: docs/runbooks/notify-pipe.md.
             expr: |
               sum(increase(notify_notifications_total{result="failed"}[30m])) > 0
               or sum(increase(alertmanager_notifications_failed_total{integration="webhook"}[30m])) > 0
+              or sum(increase(notify_issues_total{result="failed"}[30m])) > 0
             for: 1m
             labels:
               severity: warning
             annotations:
-              summary: "The notify pipe failed to deliver a Notification in the last 30m: check `kubectl -n notify logs deploy/notify-adapter` and docs/runbooks/notify-pipe.md"
+              summary: "The notify pipe failed to deliver a Notification or file an alert issue in the last 30m: check `kubectl -n notify logs deploy/notify-adapter` and docs/runbooks/notify-pipe.md"
           - alert: ClickHouseDown
             # ClickHouse (rybbit analytics event store) exposes its built-in
             # Prometheus endpoint since 2026-10-10. `or on() vector(0)` makes a

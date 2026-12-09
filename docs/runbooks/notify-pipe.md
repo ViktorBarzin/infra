@@ -40,7 +40,7 @@ Each person's `attributes.notify` holds their Channels (`push_instance`, `push_s
 - An admin turns on **Issue** for a critical alert on its row (or at `/a/<alertname>`). While on, a firing files a `broken` issue on viktor/infra, which dispatches the fixer. Every alert starts off. The switches are in `/state/issue-switches.json`, and the filer's record (filing times, comment times) in `/state/issue-ledger.json`.
 - The rules: one open issue per alertname, found by `[alert: <alertname>]` at the end of the title; at most one comment per 6 h while it fires; one comment on resolve, the issue stays open; nothing within 6 h of a close; at most 5 new issues an hour across all alerts.
 - See the issue an alert would file, without Forgejo: open `https://notify.viktorbarzin.me/issues/dry-run/<alertname>` as an admin. `POST /issues/dry-run` takes an Alertmanager payload as JSON from the page's origin.
-- Logs: `kubectl -n notify logs deploy/notify-adapter | grep -E "issue|switch"`. Metrics: `notify_issues_total{result=...}` and `notify_issue_alerts`.
+- Logs: `kubectl -n notify logs deploy/notify-adapter | grep -E "issue|switch"`. Metrics: `notify_issues_total{result=...}` and `notify_issue_alerts`. A `failed` result fires `NotifyDeliveryFailing`.
 - Token: error-bot's, ExternalSecret `notify-forgejo` from `secret/error-bridge` `forgejo_token`. A 401 or 403 in the logs means that token changed or lost its grant (`stacks/forgejo-acl`).
 
 ## Add an alert rule
