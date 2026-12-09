@@ -265,7 +265,8 @@ func (h *fakeHomelab) run(capture bool, args ...string) (string, error) {
 		var names []string
 		for n := range h.vwItems {
 			if strings.Contains(n, args[len(args)-1]) {
-				names = append(names, n)
+				// The real verb prints "<name> (<item id>)".
+				names = append(names, n+" (2e2d4eda-607a-4eaa-b88a-f982f538e673)")
 			}
 		}
 		sort.Strings(names)

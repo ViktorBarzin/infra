@@ -628,7 +628,13 @@ func fleetVaultwarden(e fleetEnv, slug, host, user string) error {
 	if err != nil {
 		return fmt.Errorf("homelab vault list: %w", err)
 	}
-	exists := contains(strings.Split(names, "\n"), host)
+	// Each line is "<name> (<item id>)".
+	exists := false
+	for _, line := range strings.Split(names, "\n") {
+		if name, _, _ := strings.Cut(line, " ("); strings.TrimSpace(name) == host {
+			exists = true
+		}
+	}
 	sitePath := fleetVaultPrefix + slug
 	args := []string{"vault", "put", host,
 		"--from-kv", sitePath + "#ha_admin_password",
