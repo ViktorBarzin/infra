@@ -43,7 +43,8 @@ locals {
 
   # Home Assistant runs in a VM on the box's host-only network; cloudflared
   # on the host reaches it there (fleet repo, roles/haos).
-  ha_origin = "http://192.168.100.10:8123"
+  # Home Assistant 2026.12 and later listen on port 80; 8123 only redirects.
+  ha_origin = "http://192.168.100.10"
 }
 
 # ---- the fleet ---------------------------------------------------------------
@@ -77,7 +78,9 @@ resource "random_password" "installer" {
   special = false
 }
 
-resource "random_string" "installer_totp" {
+# random_password, not random_string: a random_string's id is its value,
+# and plans and applies print ids, CI logs included.
+resource "random_password" "installer_totp" {
   length           = 32
   upper            = true
   lower            = false
@@ -92,7 +95,7 @@ resource "vault_kv_secret_v2" "installer" {
   data_json = jsonencode({
     username    = "installer"
     password    = random_password.installer.result
-    totp_secret = random_string.installer_totp.result
+    totp_secret = random_password.installer_totp.result
   })
 }
 
@@ -178,7 +181,7 @@ resource "random_password" "admin" {
   special  = false
 }
 
-resource "random_string" "admin_totp" {
+resource "random_password" "admin_totp" {
   for_each         = local.sites
   length           = 32
   upper            = true
@@ -197,7 +200,7 @@ resource "vault_kv_secret_v2" "site" {
     url                = "https://${local.hosts[each.key]}"
     ha_admin_username  = "fleet-admin"
     ha_admin_password  = random_password.admin[each.key].result
-    ha_admin_totp      = random_string.admin_totp[each.key].result
+    ha_admin_totp      = random_password.admin_totp[each.key].result
     tunnel_id          = cloudflare_zero_trust_tunnel_cloudflared.site[each.key].id
     tunnel_token       = data.cloudflare_zero_trust_tunnel_cloudflared_token.site[each.key].token
     site_repo_ssh      = "ssh://git@git.viktorbarzin.me/ha-fleet/site-${each.key}.git"
