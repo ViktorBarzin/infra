@@ -312,7 +312,7 @@ resource "kubernetes_deployment" "aiostreams" {
           # Standard library only, so nothing is installed at start.
           # Tests: cd files && python3 -m unittest test_rd_blocked_names
           name    = "rd-blocked-names"
-          image   = "docker.io/library/python:3.15.2-alpine"
+          image   = "docker.io/library/python:3.15.3-alpine"
           command = ["python3", "-u", "/scripts/rd_blocked_names.py"]
           port {
             container_port = 8081
@@ -356,7 +356,7 @@ resource "kubernetes_deployment" "aiostreams" {
           # Standard library only, so nothing is installed at start.
           # Tests: cd files && python3 -m unittest test_download_row
           name    = "download-row"
-          image   = "docker.io/library/python:3.15.2-alpine"
+          image   = "docker.io/library/python:3.15.3-alpine"
           command = ["python3", "-u", "/scripts/download_row.py"]
           port {
             container_port = 8082
@@ -430,7 +430,7 @@ resource "kubernetes_deployment" "aiostreams" {
           # the London ISP objects to BitTorrent). Standard library only.
           # Tests: cd files && python3 -m unittest test_p2p_row
           name    = "p2p-row"
-          image   = "docker.io/library/python:3.15.2-alpine"
+          image   = "docker.io/library/python:3.15.3-alpine"
           command = ["python3", "-u", "/scripts/p2p_row.py"]
           port {
             container_port = 8083
@@ -811,7 +811,7 @@ resource "kubernetes_cron_job_v1" "torrent_row_guard" {
             restart_policy = "Never"
             container {
               name    = "guard"
-              image   = "docker.io/library/python:3.15.2-alpine"
+              image   = "docker.io/library/python:3.15.3-alpine"
               command = ["python3", "-u", "/scripts/torrent_row_guard.py"]
               env {
                 name = "STREMIO_AUTH_KEY"
