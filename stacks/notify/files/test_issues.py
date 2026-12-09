@@ -302,6 +302,17 @@ class RenderTest(unittest.TestCase):
         self.assertIn("lan=192.168.1.20", text)
         self.assertEqual(issue["title"], "DiskOnFire is firing [alert: DiskOnFire]")
 
+    def test_a_long_summary_titles_with_its_first_sentence(self):
+        a = alert()
+        a["annotations"]["summary"] = ("CVE-1 is on the known-exploited list and runs in 5 namespaces. "
+                                       "Run `kubectl get vulnerabilityreports -A` to list them.")
+        self.assertEqual(issues.render(payload(alerts=[a]))["title"],
+                         "CVE-1 is on the known-exploited list and runs in 5 namespaces. [alert: DiskOnFire]")
+        a["annotations"]["summary"] = "word " * 60
+        title = issues.render(payload(alerts=[a]))["title"]
+        self.assertLessEqual(len(title), 125 + len(" [alert: DiskOnFire]"))
+        self.assertTrue(title.endswith("word… [alert: DiskOnFire]"))
+
     def test_mentions_cannot_ping_anyone(self):
         a = alert()
         a["annotations"]["description"] = "ping @viktor now"

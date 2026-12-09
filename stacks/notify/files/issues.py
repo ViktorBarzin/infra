@@ -84,6 +84,15 @@ def _text(value: str, limit: int = 2000) -> str:
     return value.replace("@", "@​").replace("```", "'''")[:limit]
 
 
+def _title(summary: str, limit: int = 120) -> str:
+    """A summary's first sentence, cut at a word to at most `limit` characters."""
+    text = " ".join(summary.split())
+    first = re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0]
+    if len(first) > limit:
+        first = first[:limit].rsplit(" ", 1)[0] + "\u2026"
+    return _text(first, limit + 1)
+
+
 def clean(mapping: dict) -> dict:
     return {
         k: v for k, v in sorted((mapping or {}).items())
@@ -127,9 +136,7 @@ def render(payload: dict) -> dict:
     first = alerts[0]
     labels = clean(first.get("labels"))
     annotations = clean(first.get("annotations"))
-    summary = annotations.get("summary", "").strip().splitlines()
-    title = summary[0] if summary else "%s is firing" % name
-    title = "%s %s" % (_text(title, 180), marker(name))
+    title = "%s %s" % (_title(annotations.get("summary", "")) or "%s is firing" % name, marker(name))
     lines = [
         "Prometheus alert **%s** is firing with severity **%s**. The notify adapter filed this issue "
         "because issues are turned on for this alert at https://notify.viktorbarzin.me/a/%s."
