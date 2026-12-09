@@ -696,7 +696,7 @@ locals {
 
   # Pinned by digest like the kubectl image, so a rebuilt tag cannot change
   # what the filter does between weekly runs without a commit here.
-  otp_filter_image  = "docker.io/library/python:3.15-alpine@sha256:5958ff510401d845cd39ae2c4a56503425026b4a9b344d86df5454918adbee79"
+  otp_filter_image  = "docker.io/library/python:3.15-alpine@sha256:054632d15e82d6f4a4e032f48dae000b34c13c813c2b21aae99ec9238301b709"
   otp_restart_image = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
 
   otp_download_script = <<-EOT
