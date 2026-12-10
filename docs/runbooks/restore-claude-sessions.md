@@ -50,6 +50,9 @@ Tested on 2026-11-08 against a full plus an incremental: the restored counts mat
        files[r['file']] = {"inode": st.st_ino, "size": -1, "mtime_ns": st.st_mtime_ns, "offset": int(r['next'])}
    json.dump({"files": files}, open('/var/lib/claude-sessions-ingest/state.json', 'w'))
    PY
+   # The journal holds offsets from the old state; a new state.json without
+   # journal_gen would replay journal 0 over the rebuilt offsets.
+   rm -f /var/lib/claude-sessions-ingest/state.json.journal.*
    ```
 
    Side files (`claude.files`) are replaced by path, so re-sending them is harmless; they are absent from the rebuilt state and get sent again. The same holds for `claude.home_files` and `claude.home_lines`: both are `ReplacingMergeTree` keyed by path (and offset), so their files are sent again in full and the duplicates merge away. A re-sent `.jsonl` home file gets a new generation, and restore reads only the newest one.

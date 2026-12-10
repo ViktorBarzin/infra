@@ -214,6 +214,26 @@ resource "helm_release" "tigera_operator" {
       }
     }
   })]
+
+  # Leader election: renew the operator-lock Lease every 15s, not every 2s.
+  # With client-go's defaults (lease 15s, renew deadline 10s, retry 2s) the
+  # operator rewrote its Lease 0.5 times a second, one of the five 2s leases
+  # that made up most of etcd's ~7.5 writes/s on 2026-12-10. The values are the
+  # ones stacks/rbac/modules/rbac/leader-election-tuning.tf gives the
+  # controller-manager and scheduler (60 > 45 > 15 * 1.2), and the 45s renew
+  # deadline also rides out an etcd fsync stall that used to cost the lease.
+  # Cost: after an operator crash the new pod waits up to 60s for the lease;
+  # the data plane (calico-node) does not depend on the operator being up.
+  # The chart has no value for extra operator args, so a post-renderer appends
+  # them; it fails the apply if the chart's args block ever changes shape.
+  postrender = {
+    binary_path = "${path.module}/files/operator-args-postrender.sh"
+    args = [
+      "-leader-election-lease-duration=60s",
+      "-leader-election-renew-deadline=45s",
+      "-leader-election-retry-period=15s",
+    ]
+  }
 }
 
 # ---------------------------------------------------------------------------

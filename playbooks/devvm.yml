@@ -3661,6 +3661,68 @@
         group: root
         mode: "0755"
 
+    # The directory is a 16M tmpfs since 2026-12-10. Its writers replace
+    # their files every 30 s to 15 min, which wrote ~2.8 GB a day to the
+    # devvm disk (cgroup_io.prom alone is ~1 MB every 30 s). After a reboot
+    # each writer recreates its file on its next run: within 30 s for
+    # cgroup_io.prom and 15 min for the ingest. No alert reads a missing
+    # file as a failure inside that time; ClaudeSessionsIngestStale waits
+    # 30 min on absent(). The mount is ordered before local-fs.target, so
+    # every writer starts after it.
+    - name: Keep the textfile metrics in RAM
+      tags: [textfile-tmpfs]
+      block:
+        - name: Install the textfile tmpfs unit
+          ansible.builtin.copy:
+            src: files/devvm/var-lib-node_exporter-textfile.mount
+            dest: /etc/systemd/system/var-lib-node_exporter-textfile.mount
+            mode: "0644"
+            owner: root
+            group: root
+          register: devvm_textfile_mount_unit
+
+        - name: Read what the textfile directory is mounted on
+          ansible.builtin.command: findmnt -n -o FSTYPE --mountpoint /var/lib/node_exporter/textfile
+          register: devvm_textfile_fstype
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        # First mount on a running box: the files move into the tmpfs, so
+        # no series goes missing until its writer runs again, and nothing
+        # is left hidden on the disk under the mount.
+        - name: Move the textfile metrics into the tmpfs
+          ansible.builtin.shell: |
+            set -eu
+            d=/var/lib/node_exporter/textfile
+            carry=$(mktemp -d /run/textfile-carry.XXXXXX)
+            find "$d" -mindepth 1 -maxdepth 1 -name '*.prom' -exec mv -t "$carry" {} +
+            find "$d" -mindepth 1 -maxdepth 1 -delete
+            systemctl daemon-reload
+            systemctl start var-lib-node_exporter-textfile.mount
+            find "$carry" -mindepth 1 -maxdepth 1 -exec mv -t "$d" {} +
+            rmdir "$carry"
+          when: devvm_textfile_fstype.stdout != 'tmpfs' and not ansible_check_mode
+
+        # Long-running writers set up their ReadWritePaths view of the
+        # directory when they started, which may still be the disk copy.
+        - name: Restart the long-running textfile writers onto the tmpfs
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            state: restarted
+          loop:
+            - devvm-io-guard.service
+            - tl-session-watch.service
+          when: devvm_textfile_fstype.stdout != 'tmpfs' and not ansible_check_mode
+
+        - name: Mount the textfile tmpfs at boot
+          ansible.builtin.systemd_service:
+            name: var-lib-node_exporter-textfile.mount
+            enabled: true
+            state: started
+            daemon_reload: "{{ devvm_textfile_mount_unit is changed }}"
+          when: not ansible_check_mode
+
     - name: Point node_exporter at the textfile directory
       ansible.builtin.copy:
         dest: /etc/default/prometheus-node-exporter

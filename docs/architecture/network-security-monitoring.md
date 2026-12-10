@@ -43,7 +43,7 @@ flowchart TD
 | `tetragon` | one process start or outbound connect | 365 days | phase 4b |
 | `haproxy` | one connection to a mail port (25, 465, 587, 993) through HAProxy on OPNsense | 365 days | phase 7 |
 | `technitium` | one Sofia DNS lookup answered by Technitium (home LAN, VLAN 10 and 20, pods via CoreDNS), with blocked or not | 365 days | CronJob `netsec-technitium` from Postgres `technitium.dns_logs` (phase 7) |
-| `*_hourly` (11 tables) | one row per hour and key: `flows_hourly`, `eve_{alert,dns,tls,http,ssh}_hourly`, `haproxy_hourly`, `proxy_hourly`, `dns_queries_hourly`, `tetragon_hourly`, `technitium_hourly` | forever | materialized views on the raw tables (phase 7) |
+| `*_hourly` (11 tables, plus 3 `london_*_hourly`) | one row per hour and key: `flows_hourly`, `eve_{alert,dns,tls,http,ssh}_hourly`, `haproxy_hourly`, `proxy_hourly`, `dns_queries_hourly`, `tetragon_hourly`, `technitium_hourly` | forever | materialized views on the raw tables (phase 7) |
 
 Addresses are `IPv6` columns; IPv4 is stored mapped (`::ffff:10.0.20.101`).
 Tables are partitioned by day, so TTL drops whole parts.
@@ -70,6 +70,10 @@ each raw table fills its rollup on insert; the views count rows from
 NetFlow records arrive up to about 5 minutes after their `ts`), and older rows
 were backfilled once with the same SELECT, so nothing is counted twice.
 Checked after the backfill: every rollup's counters equal the raw table's.
+Rollups are partitioned by day (`toYYYYMMDD(hour)`), like the raw tables.
+Until 2026-12-10 they were partitioned by month, and ClickHouse merged each
+new part into the month's main part, so it rewrote the whole month about once
+a minute (`tetragon_hourly`: about 10 GB a day written for a 5 MB month).
 Every view needs `DEFINER = default SQL SECURITY DEFINER`: `netsec_writer`
 holds INSERT only, and a view running with its rights makes each raw insert
 fail after the raw rows are written. That ran for 21 minutes on 2026-11-11
@@ -112,7 +116,12 @@ and unit tests in `stacks/netsec/files/vector.yaml`. Sources:
   Vectors. Each sets `netsec_kind`; `flow` routes to `netsec.flows`.
 
 Sinks are memory-buffered (a disk buffer stalled on 0.61.0 in rybbit,
-2026-11-09). A NetworkPolicy admits only OPNsense on 5140, the goflow2 pod on
+2026-11-09) and flush once a minute (`batch.timeout_secs: 60`). Each flush is
+one part in a raw table and one in its rollup, and ClickHouse merges small
+parts again soon after, so the flush interval sets most of the PVC's writes:
+at 10 s it wrote 75-95 GB a day for under 1 GB inserted. Rows therefore reach
+ClickHouse up to a minute late, and a Vector crash loses up to a minute held
+in memory; a normal shutdown flushes first. A NetworkPolicy admits only OPNsense on 5140, the goflow2 pod on
 6000 and the monitoring namespace on 9598 (metrics).
 
 **goflow2.** `stacks/monitoring/modules/monitoring/goflow2.tf`. goflow2 writes

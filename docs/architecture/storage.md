@@ -357,7 +357,7 @@ Options researched on 2026-10-19:
 | D. Two new SSDs as a RAID1 virtual disk in the free bays, then A | control plane 1-3 min | needs a purchase; 3 of 8 LFF bays were free and the PERC creates virtual disks online (bays 6 and 7 hold the SAS pair since 2026-11-03, so 1 is free now) |
 | E. Thick LV for etcd on `sdc` | 1-3 min | no gain: `sdc` itself is slow in the bad windows |
 
-Viktor chose to keep etcd on `sdc` and to make the clients more tolerant instead: kube-controller-manager, kube-scheduler, the CNPG operator, proxmox-csi, kyverno and the gpu-operator run 45 s leader-election renew deadlines (see `docs/agents/known-issues.md`), and the `pg-cluster-v18` liveness probe and isolation check were loosened (see `databases.md`). The weekly fstrim on k8s-master, which stalled etcd for 5-12 minutes every Sunday, is off (`docs/agents/nodes.md`). Reducing load on `sdc` remains the lever: large image pulls, Trivy scans of large images, bulk restores and containers thrashing their page cache at a memory limit all show up as etcd latency.
+Viktor chose to keep etcd on `sdc` and to make the clients more tolerant instead: kube-controller-manager, kube-scheduler, the CNPG operator, proxmox-csi, kyverno, the gpu-operator and the tigera-operator run 45 s leader-election renew deadlines (see `docs/agents/known-issues.md`), and the `pg-cluster-v18` liveness probe and isolation check were loosened (see `databases.md`). The weekly fstrim on k8s-master, which stalled etcd for 5-12 minutes every Sunday, is off (`docs/agents/nodes.md`). Reducing load on `sdc` remains the lever: large image pulls, Trivy scans of large images, bulk restores and containers thrashing their page cache at a memory limit all show up as etcd latency.
 
 ### Why Soft Mount for NFS?
 
