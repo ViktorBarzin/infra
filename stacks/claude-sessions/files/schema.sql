@@ -438,6 +438,13 @@ SETTINGS ttl_only_drop_parts = 1;
 -- merges add up the counters. Rows for one key can sit in several parts until
 -- a merge: always aggregate with sum() and GROUP BY, never read n directly.
 --
+-- Partitioned by day, not month. ClickHouse merges a small part into the
+-- partition's main part after almost every insert, so a month partition got
+-- rewritten whole about once a minute (tetragon_hourly: ~10 GB/day written for
+-- a 5 MB month). A day partition bounds each rewrite to that day's rows.
+-- Moved live on 2026-12-10: new table, EXCHANGE TABLES (the views follow the
+-- table name), then INSERT SELECT of the old rows.
+--
 -- Each materialized view fills its table on insert into the raw table. The
 -- views count only rows with ts >= 2026-11-11 12:05:00 UTC, the moment they
 -- went live; older rows were backfilled once with the same SELECT and
@@ -468,7 +475,7 @@ CREATE TABLE IF NOT EXISTS netsec.flows_hourly
     packets UInt64
 )
 ENGINE = SummingMergeTree((flows, bytes, packets))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, src_ip, dst_ip, port, proto);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.flows_hourly_mv TO netsec.flows_hourly
@@ -495,7 +502,7 @@ CREATE TABLE IF NOT EXISTS netsec.eve_alert_hourly
     n            UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, signature_id, src_ip, dest_ip, dest_port, proto, signature, category, severity);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.eve_alert_hourly_mv TO netsec.eve_alert_hourly
@@ -520,7 +527,7 @@ CREATE TABLE IF NOT EXISTS netsec.eve_dns_hourly
     n         UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, client_ip, rrname, server_ip, rrtype, rcode);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.eve_dns_hourly_mv TO netsec.eve_dns_hourly
@@ -546,7 +553,7 @@ CREATE TABLE IF NOT EXISTS netsec.eve_tls_hourly
     n         UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, src_ip, sni, dest_ip, dest_port, ja4, version);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.eve_tls_hourly_mv TO netsec.eve_tls_hourly
@@ -571,7 +578,7 @@ CREATE TABLE IF NOT EXISTS netsec.eve_http_hourly
     n          UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, src_ip, hostname, dest_ip, dest_port, user_agent);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.eve_http_hourly_mv TO netsec.eve_http_hourly
@@ -595,7 +602,7 @@ CREATE TABLE IF NOT EXISTS netsec.eve_ssh_hourly
     n               UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, src_ip, dest_ip, dest_port, client_software, server_software);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.eve_ssh_hourly_mv TO netsec.eve_ssh_hourly
@@ -621,7 +628,7 @@ CREATE TABLE IF NOT EXISTS netsec.haproxy_hourly
     bytes_out     UInt64
 )
 ENGINE = SummingMergeTree((connections, bytes_in, bytes_out))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, client_ip, frontend_port, termination);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.haproxy_hourly_mv TO netsec.haproxy_hourly
@@ -644,7 +651,7 @@ CREATE TABLE IF NOT EXISTS netsec.proxy_hourly
     bytes     UInt64
 )
 ENGINE = SummingMergeTree((requests, bytes))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, client_ip, host, bump_mode);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.proxy_hourly_mv TO netsec.proxy_hourly
@@ -666,7 +673,7 @@ CREATE TABLE IF NOT EXISTS netsec.dns_queries_hourly
     n         UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, client_ip, qname, qtype, rcode);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.dns_queries_hourly_mv TO netsec.dns_queries_hourly
@@ -691,7 +698,7 @@ CREATE TABLE IF NOT EXISTS netsec.tetragon_hourly
     n          UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, event_type, namespace, binary, dst_ip, dst_port, node);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.tetragon_hourly_mv TO netsec.tetragon_hourly
@@ -744,7 +751,7 @@ CREATE TABLE IF NOT EXISTS netsec.technitium_hourly
     n         UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, client_ip, qname, qtype, rcode, response, instance);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.technitium_hourly_mv TO netsec.technitium_hourly
@@ -861,7 +868,7 @@ CREATE TABLE IF NOT EXISTS netsec.london_apps_hourly
     packets  UInt64
 )
 ENGINE = SummingMergeTree((upload, download, packets))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, mac, app);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.london_apps_hourly_mv TO netsec.london_apps_hourly
@@ -884,7 +891,7 @@ CREATE TABLE IF NOT EXISTS netsec.london_flows_hourly
     n          UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, mac, app, server, proto, other_port);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.london_flows_hourly_mv TO netsec.london_flows_hourly
@@ -905,7 +912,7 @@ CREATE TABLE IF NOT EXISTS netsec.london_dns_hourly
     n         UInt64
 )
 ENGINE = SummingMergeTree((n))
-PARTITION BY toYYYYMM(hour)
+PARTITION BY toYYYYMMDD(hour)
 ORDER BY (hour, client_ip, name, qtype);
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.london_dns_hourly_mv TO netsec.london_dns_hourly
