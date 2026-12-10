@@ -1013,7 +1013,7 @@ module "ingress" {
 # Grey-cloud name for the same app, carrying the built-in proxy's video.
 # Real-Debrid allows one public IP at a time; Viktor's config proxies its RD
 # streams through here so London playback reaches RD from the Sofia IP, the
-# same IP emo's TV uses (emo installs the /v/sofia variant, which plays
+# same IP emo's TV uses (emo installs /v/sofia,bg-rows; sofia plays
 # direct). Proxy URLs carry SECRET_KEY-encrypted credentials checked on every
 # request. CrowdSec covers the origin in nftables, as for stremio.
 module "ingress_direct" {
