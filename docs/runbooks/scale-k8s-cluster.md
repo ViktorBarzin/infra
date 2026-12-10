@@ -39,7 +39,7 @@ Add a worker when **any** of these is true for ≥7 days:
 | Trigger | Threshold | How to observe |
 |---------|-----------|----------------|
 | PVC slots, cluster | attached block volumes > 80% of `20 × (workers − 1)`, alert `BlockVolumeHeadroomLow` (since 2026-11-09; the per-node cap is 20 and the scheduler enforces it, so a full node is not itself a trigger) | `kubectl get volumeattachment -o json \| jq -r '.items[].spec.nodeName' \| sort \| uniq -c` |
-| Cluster memory requests | `> 90%`, or alert `ClusterCannotTolerateNonGpuNodeLoss` (a non-GPU worker's non-DaemonSet requests do not fit in the free memory of the other nodes) | `kubectl describe nodes \| grep -A4 "Allocated resources"` or Goldilocks dashboard |
+| Cluster memory requests | `> 90%`, or alert `ClusterCannotTolerateNonGpuNodeLoss` (a non-GPU worker's protected requests, meaning not DaemonSet and not tier-4-aux or unclassed, do not fit on the other nodes even after every tier-4-aux pod there is preempted) | `kubectl describe nodes \| grep -A4 "Allocated resources"` or Goldilocks dashboard |
 | Planned PVC additions | ≥3 net-new block PVCs in next sprint AND current max VA ≥ 22 | Project-tracker / beads |
 | LUN-cap incident | Even one `no free lun found` event, or alert `NodeBlockVolumesOverCap` | `kubectl get events -A --field-selector reason=FailedAttachVolume` |
 | Sustained pod-eviction churn | Eviction count > 20/day for ≥3 days | `kubectl get events -A --field-selector reason=Evicted` |
