@@ -1158,13 +1158,19 @@ resource "kubernetes_cron_job_v1" "technitium_ingress_dns_sync" {
             container {
               name  = "sync"
               image = "bitnami/kubectl:latest"
+              # 64Mi was too small: `kubectl get ingress -A` alone reaches
+              # ~60 MiB anon + ~35 MiB file RSS listing every Ingress, and the
+              # memcg OOM-killed kubectl and the sh/grep/sort pipeline around
+              # it (KernelOOMKiller on k8s-node1, 2026-12-10 11:00 and once
+              # earlier that week; the container restarted and the job then
+              # passed). 192Mi leaves headroom as the Ingress count grows.
               resources {
                 requests = {
                   cpu    = "10m"
-                  memory = "32Mi"
+                  memory = "64Mi"
                 }
                 limits = {
-                  memory = "64Mi"
+                  memory = "192Mi"
                 }
               }
               env {
