@@ -65,7 +65,9 @@ resource "kubernetes_resource_quota" "nvidia_quota" {
 # (applied by gpu-feature-discovery once the operator is up).
 resource "null_resource" "gpu_node_config" {
   provisioner "local-exec" {
-    command = <<-EOT
+    # bash, because /bin/sh is dash on the devvm and rejects `-o pipefail`.
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOT
       set -euo pipefail
       for node in $(kubectl get nodes -l feature.node.kubernetes.io/pci-10de.present=true -o jsonpath='{.items[*].metadata.name}'); do
         # Remove both effects; `kubectl taint` keys on key+effect. Idempotent.
