@@ -89,7 +89,10 @@ zone.read`. Private means only members of our account can sign in with it,
 and since April 2026 Cloudflare lets such a member pick any account they
 belong to at consent. The app is never made public: Cloudflare cannot make a
 public client private again. The client never shares a password, and nothing
-is registered in their account.
+is registered in their account. The CI Vault role cannot write
+`secret/ha-fleet/*`, so an apply that changes `_cloudflare_app` or `_cf_seed`
+(a new client, or a bumped `data_json_wo_version`) runs from an admin's
+checkout with `homelab tf apply cloudflared`; CI then plans no change.
 
 The minted token is the only lasting credential. It does not depend on the
 OAuth app: a token minted this way kept working after its app was deleted
