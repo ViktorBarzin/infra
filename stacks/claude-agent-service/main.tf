@@ -21,11 +21,15 @@ locals {
   image_node_selector = merge([for l in kubernetes_labels.image_nodes : l.labels]...)
 }
 
-# Labels only this one key; the nodes' other labels are left alone.
+# Labels only this one key; the nodes' other labels are left alone. The field
+# manager must be unique to this resource: kubernetes_labels is a server-side
+# apply, and under the default manager ("Terraform") each apply drops every
+# node label another stack set with that same default (proxy's gateway label).
 resource "kubernetes_labels" "image_nodes" {
-  for_each    = toset(local.image_nodes)
-  api_version = "v1"
-  kind        = "Node"
+  for_each      = toset(local.image_nodes)
+  api_version   = "v1"
+  kind          = "Node"
+  field_manager = "tf-claude-agent-image-nodes"
   metadata {
     name = each.value
   }
