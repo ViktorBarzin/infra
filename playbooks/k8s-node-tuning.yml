@@ -90,7 +90,8 @@
 #
 # Tags: `sysctl` (the original play), `kubelet`, `containerd`, `pigz`,
 # `patching` / `cloudinit` (unattended-upgrades and cloud-init), `io-sampler`,
-# and `logging` / `dhcp` (journald, rsyslog and the dhclient cron line).
+# `logging` / `dhcp` (journald, rsyslog and the dhclient cron line), and
+# `fsck` (the hourly fsck cron line).
 #
 # WHY: the sysctl half
 # --------------------
@@ -1716,7 +1717,17 @@
 # SIGKILL, never `dhclient -r`: /sbin/dhclient-script flushes the ens18
 # address on RELEASE and STOP, and networkd holds that same address.
 #
-# Tags: `logging`, `dhcp`.
+# The same four nodes carried a second legacy /etc/crontab line that ran at
+# minute 5 of every hour: `for d in $(fdisk -l | grep Disk ...); do yes | fsck
+# $d; done`. It listed every block device, including mounted Proxmox CSI
+# volumes and their LUKS mappings, and piped `yes` into fsck on each. Two
+# more lines at the same minute ran the same loop with `echo $d`, a dry run
+# of it. Nothing declared them and nothing needs them: systemd-fsck checks
+# the root filesystem at boot. Running fsck against a mounted filesystem
+# risks corrupting it, so every line built on that `fdisk -l` loop goes
+# (2026-12-10).
+#
+# Tags: `logging`, `dhcp`, `fsck`.
 - name: Kubernetes node logging and DHCP
   hosts: "{{ k8s_nodes_target | default('k8s_nodes') }}"
   gather_facts: false
@@ -1798,3 +1809,10 @@
         regexp: 'pidof dhclient \|\| dhclient'
         state: absent
       tags: dhcp
+
+    - name: No cron job runs fsck on every disk
+      ansible.builtin.lineinfile:
+        path: /etc/crontab
+        regexp: 'fdisk -l \| grep Disk'
+        state: absent
+      tags: fsck
