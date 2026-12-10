@@ -46,7 +46,7 @@ resource "kubernetes_deployment" "worker_warm" {
         }
         container {
           name    = "chrome"
-          image   = "ghcr.io/viktorbarzin/chrome-service-browser:8e4b704b636446a68550d295bc1f31e0bd8eae37"
+          image   = "ghcr.io/viktorbarzin/chrome-service-browser:07f7ed1e36e9f36bb140bca4f588bfc0a422d2bc"
           command = ["bash", "/scripts/worker_entrypoint.sh"]
           env {
             name  = "DISPLAY"
