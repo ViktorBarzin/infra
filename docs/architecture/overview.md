@@ -140,7 +140,7 @@ The Kubernetes cluster consists of 6 nodes:
 - **k8s-node1 (201)**: 16c/48GB GPU node with Tesla T4 passthrough, tainted for GPU workloads only
 - **k8s-node2-5 (202-205)**: 8c/32GB workers running general-purpose workloads (k8s-node6/206 was removed 2026-07-18 — see the power-outage post-mortem)
 
-GPU passthrough on node1 uses PCIe device 0000:06:00.0. The NVIDIA GPU Operator's gpu-feature-discovery auto-labels whichever node carries the card with `nvidia.com/gpu.present=true`; `null_resource.gpu_node_config` taints the same set of nodes with `nvidia.com/gpu=true:PreferNoSchedule`. No hostname is hardcoded — moving the card to a different node requires no Terraform edits.
+GPU passthrough on node1 uses PCIe device 0000:06:00.0. The NVIDIA GPU Operator's gpu-feature-discovery auto-labels whichever node carries the card with `nvidia.com/gpu.present=true`; `null_resource.gpu_node_config` keeps the same set of nodes untainted (since 2026-12-10), so node1 also takes ordinary pods. No hostname is hardcoded — moving the card to a different node requires no Terraform edits.
 
 ### Service Organization
 

@@ -9869,15 +9869,23 @@ serverFiles:
           # reported. The `or on() vector(0)` on the served side is the same
           # defence F1AllSourcesDry carries: sum() over an empty vector returns
           # no series rather than 0.
+          #
+          # GATED on the calendar since 2026-12-10 (Viktor): a stream nobody
+          # will watch soon does not matter, so the rule speaks only when a
+          # session is at most 30h away, running, or just ended (phases
+          # weekend, pre_session, live, post_session). In idle and off_season
+          # it stays quiet whatever the verifier says. max() for the same
+          # reason TvPlaybackFailing uses it: one series per phase.
           - alert: F1ZeroSupply
             expr: |
               sum(tv_f1_streams_cached{role="control"}) > 0
               and on() (sum(tv_f1_streams_served{role="control"}) or on() vector(0)) == 0
+              and on() (max(tv_f1_schedule_phase{phase=~"weekend|pre_session|live|post_session"}) == 1)
             for: 30m
             labels:
               severity: warning
             annotations:
-              summary: "tv has {{ $value }} stream(s) cached and is serving none of them"
+              summary: "tv has {{ $value }} stream(s) cached and is serving none of them, with an F1 session near"
               description: "Extraction found streams and verification rejected all of them, so the site lists nothing while the pipeline reports itself healthy. This is the stage past F1ExtractionNotResolving: the cache has entries and tv_f1_streams_served is 0 across every source. Check what the verifier is rejecting with `homelab logs query '{namespace=\"tv\"} |= \"candidate(s) rejected\"' --since 1h`, which names the HTTP status per candidate. A whole-site rejection usually means the upstreams rotated a token format or an origin started refusing our egress, not that six independent streams died at once."
           # The daily source probe stopping. Added 2026-11 with the probe (tv
           # plan 2026-11-01-f1-channels-build, decision 9). Once a day at

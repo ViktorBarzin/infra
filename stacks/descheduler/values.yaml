@@ -224,8 +224,11 @@ deschedulerPolicy:
     # docs/plans/2026-09-06-memory-headroom.md deferred this switch as its
     # own decision because of those evictions; Viktor took it 2026-09-23.
     #
-    # The tainted nodes (k8s-node1 nvidia.com/gpu, k8s-master control-plane)
-    # sit well under 70% and are classified as destinations, but nodeFit keeps
+    # k8s-node1 has no taint since 2026-12-10 and is an ordinary destination.
+    # Before that its nvidia.com/gpu PreferNoSchedule taint made nodeFit skip
+    # every candidate, and node2-5 sat at 92-97% after a node1 reboot.
+    # The tainted master (control-plane) and, before that date, node1
+    # sat well under 70% and are classified as destinations, but nodeFit keeps
     # them from mattering: when they were the only destinations left, runs
     # from 17:00 to 21:00 on 2026-09-23 evicted nothing, rather than shuffling
     # pods between full nodes as an earlier version of this comment predicted.

@@ -18,7 +18,7 @@ graph TB
     subgraph Proxmox["Proxmox VE"]
         direction TB
         MASTER["VM 200: k8s-master<br/>8c / 16GB<br/>10.0.20.100"]
-        NODE1["VM 201: k8s-node1<br/>16c / 48GB<br/>GPU Passthrough<br/>nvidia.com/gpu=true:PreferNoSchedule"]
+        NODE1["VM 201: k8s-node1<br/>16c / 48GB<br/>GPU Passthrough<br/>no taint"]
         NODE2["VM 202: k8s-node2<br/>8c / 32GB"]
         NODE3["VM 203: k8s-node3<br/>8c / 32GB"]
         NODE4["VM 204: k8s-node4<br/>8c / 32GB"]
@@ -73,7 +73,7 @@ graph TB
 | VM | VMID | vCPUs | RAM | Network | Role | Taints |
 |----|------|-------|-----|---------|------|--------|
 | k8s-master | 200 | 8 | 16GB | vmbr1:vlan20 (10.0.20.100) | Control Plane | `node-role.kubernetes.io/control-plane:NoSchedule` |
-| k8s-node1 | 201 | 16 | 48GB | vmbr1:vlan20 | GPU Worker | `nvidia.com/gpu=true:PreferNoSchedule` (applied dynamically to whichever node carries the GPU) |
+| k8s-node1 | 201 | 16 | 48GB | vmbr1:vlan20 | GPU Worker | none since 2026-12-10 (`null_resource.gpu_node_config` removes any `nvidia.com/gpu` taint from the GPU node) |
 | k8s-node2 | 202 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
 | k8s-node3 | 203 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
 | k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
@@ -167,7 +167,7 @@ graph TB
 | PCIe Address | 0000:06:00.0 |
 | Assigned VM | VMID 201 (k8s-node1) — physical location only, no Terraform pin |
 | Node Label | `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD) |
-| Node Taint | `nvidia.com/gpu=true:PreferNoSchedule` (applied by `null_resource.gpu_node_config` to every NFD-tagged GPU node) |
+| Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. GPU pods win their place by priority (gpu-workload, gpu-workload-first) |
 | Driver | NVIDIA GPU Operator, chart v26.7.2 (since 2026-10-13), driver 595.91.07 (`-ubuntu24.04` image, open kernel module compiled against 6.8.0-117, since 2026-10-15) |
 | Resource Name | `nvidia.com/gpu` |
 
@@ -366,7 +366,7 @@ resources {
 ### GPU Resource Management
 
 **Node Selection**: GPU pods must:
-1. Tolerate `nvidia.com/gpu=true:PreferNoSchedule` taint
+1. Tolerate `nvidia.com/gpu` (harmless with no taint; kept so a re-added taint does not strand them)
 2. Select `nvidia.com/gpu.present=true` label (auto-applied by gpu-feature-discovery wherever the card is)
 3. Request `nvidia.com/gpu: 1` resource
 
@@ -390,9 +390,8 @@ spec:
 **Portability**: No Terraform code references a specific hostname for
 GPU scheduling. If the GPU card is physically moved to a different
 node, gpu-feature-discovery moves the `nvidia.com/gpu.present=true`
-label with it, and `null_resource.gpu_node_config` re-applies the
-`nvidia.com/gpu=true:PreferNoSchedule` taint to the new host on the
-next apply (discovery keyed on
+label with it, and `null_resource.gpu_node_config` removes any
+`nvidia.com/gpu` taint from the new host on the next apply (discovery keyed on
 `feature.node.kubernetes.io/pci-10de.present=true`).
 
 **GPU Workloads** (time-sliced — node advertises `Tesla-T4-SHARED`,
