@@ -506,6 +506,23 @@ func capabilities() []capability {
 			},
 		},
 		{
+			Intent:  "find a fact about Viktor's own life (home address, flat, tenancy, letting agent, council tax) or a personal document (tenancy agreement, payslip, bill, contract, letter)",
+			Use:     "homelab memory recall \"<topic>\", then Paperless-ngx REST at https://pdf.viktorbarzin.me/api (token: Vault secret/paperless-ngx)",
+			Instead: "asking Viktor for a fact he has already given, or concluding it is unknown after one failed recall",
+			Synonyms: []string{"address", "home", "flat", "apartment", "postcode", "live", "rent",
+				"tenancy", "lease", "landlord", "letting", "agent", "council", "tax", "payslip",
+				"bill", "bills", "contract", "agreement", "document", "documents", "paperwork",
+				"paperless", "scan", "scanned", "letter", "receipt"},
+			Detail: []string{
+				"Memory first: personal facts are stored there. A 503 from the memory API is an outage,",
+				"        not an empty answer: retry, and fall through to Paperless before you ask Viktor.",
+				"Paperless: GET /api/documents/?query=<words> (full text; tags are unreliable),",
+				"        then GET /api/documents/<id>/ and read its 'content' field (OCR text).",
+				"Sharing: before a personal detail goes into an outgoing message, check memory for",
+				"        how much of it Viktor wants shared.",
+			},
+		},
+		{
 			Intent:  "add things I own to the home inventory from photos, or find whether I have something and where I put it",
 			Use:     "Homebox REST API at https://homebox.viktorbarzin.me/api/v1 (Bearer key: Vault secret/homebox-agent api_key)",
 			Instead: "a notes file, a spreadsheet or memory entries listing belongings",

@@ -52,6 +52,10 @@ func TestCapabilitiesCoverTheMeasuredMisses(t *testing.T) {
 		{"do I have a spare hdmi cable", []string{"homebox"}},
 		{"where did I put the camping stove", []string{"homebox"}},
 		{"catalogue the things in this box", []string{"homebox"}},
+		{"what is my home address", []string{"memory recall", "paperless"}},
+		{"find my tenancy agreement", []string{"memory recall", "paperless"}},
+		{"which flat do I rent and who is the letting agent", []string{"memory recall", "paperless"}},
+		{"look up my payslip or council tax bill", []string{"paperless", "secret/paperless-ngx"}},
 	}
 	for _, c := range cases {
 		hits := matchCapabilities(capabilities(), c.task)
