@@ -308,6 +308,13 @@ from start to finish, so it also counts:
 - **Work that is long by nature.** `loki` (log queries), `tv` (replay
   chunks; `TvIngressStalled` is its latency signal) and the error-pages
   service, whose latency is other upstreams' timeouts, are excluded.
+- **Payload transfer on a low-traffic proxy.** `reverse-proxy-ha-london`
+  (since 2026-12-10, joining `ha-sofia`): it serves a few requests a minute, so
+  one cold load of the HA app (~60 chunks and images fetched at once from a
+  Raspberry Pi 3 on Wi-Fi through the London tunnel, 1.6-2.6s each) decides the
+  30m p95. Over 30 days its p95 sat above 3s about an hour a day while the
+  median p50 in those samples was 0.14s. `IngressUpstreamDown`,
+  `LondonTunnelDown` and `LondonInternetDrop` still cover it.
 
 Backtested over 14 days, the warning went from 46 episodes to 16 and the
 critical from 22 to 6. What remains is on services with genuinely slow requests:
