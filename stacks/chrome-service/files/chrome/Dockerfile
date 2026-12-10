@@ -15,7 +15,11 @@
 # The base tag does not have to match callers' `playwright==X.Y.Z`: workers run
 # google-chrome-stable (latest at build time), never the bundled Chromium, so the
 # base only supplies Xvfb, python3, system libs and fonts. Keep it on the newest
-# tag so its Ubuntu packages stay patched (Trivy CVEs).
+# tag so its Ubuntu packages stay patched (Trivy CVEs). The base is rebuilt
+# only when Playwright releases, so the build also runs `apt-get upgrade`:
+# Ubuntu security fixes that land between Playwright releases (libbrotli1 for
+# CVE-2026-111497, a CISA known-exploited CVE, in 2026-12) reach the image on
+# the next rebuild instead of waiting for a new base tag.
 #
 # npm is removed: nothing in the worker runs it (worker_entrypoint.sh starts
 # Chrome and the python CDP bridge), and the npm the base bundles carries tar,
@@ -25,6 +29,7 @@
 FROM mcr.microsoft.com/playwright:v1.64.0-noble@sha256:06a9939e57531807f8d5fd76ce44b53165ffb7d7501d87ab10e285c20b1e971f
 
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends wget gnupg ca-certificates \
  && wget -qO- https://dl.google.com/linux/linux_signing_key.pub \
       | gpg --dearmor -o /usr/share/keyrings/google-chrome.gpg \
