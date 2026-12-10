@@ -3874,6 +3874,22 @@ serverFiles:
           # numerator through the `+ on(node)` join with the pool's free memory.
           # kube_pod_info{created_by_kind} marks DaemonSet pods; kube_pod_owner
           # has no series on this Prometheus.
+          #
+          # PREEMPTION IS THE LOAD-SHEDDING STEP (2026-12-10). tier-4-aux pods and
+          # pods with no priority class rank below every other tier, so when a
+          # worker dies the scheduler preempts them to place the lost node's
+          # tier-3-edge and higher pods. So the rule now asks the question that
+          # matters: would the PROTECTED pods (any class but tier-4-aux or none)
+          # fit, once every low pod on the rest of the pool is evicted? The
+          # numerator leaves out the lost node's low pods; they go Pending until
+          # capacity returns. room(N) counts a node's low non-DaemonSet requests
+          # as free. Viktor accepted that low pods stop on a node loss after
+          # node1 shrank 48->40 GB on 2026-12-10. On that day the old rule read
+          # 4.45 GiB short, and this one 36.9 GiB of spare room.
+          # Limits: tier-3-edge pods with preemptionPolicy Never (renovate,
+          # wrongmove-worker) are counted as protected but cannot preempt; and
+          # preemption cannot free proxmox-csi volume slots, which
+          # BlockVolumeHeadroomLow guards on its own.
           - alert: ClusterCannotTolerateNonGpuNodeLoss
             expr: |
               max(
@@ -3885,6 +3901,7 @@ serverFiles:
                           kube_pod_status_phase{phase=~"Running|Pending"} == 1
                         )
                       unless on(namespace,pod) kube_pod_info{created_by_kind="DaemonSet"}
+                      unless on(namespace,pod) kube_pod_info{priority_class=~"|tier-4-aux"}
                     )
                     * on(node) (kube_node_status_condition{condition="Ready",status="true"} == 1)
                   )
@@ -3900,6 +3917,7 @@ serverFiles:
                           * on(namespace,pod) group_left() max by (namespace,pod) (
                               kube_pod_status_phase{phase=~"Running|Pending"} == 1
                             )
+                          unless on(namespace,pod) kube_pod_info{priority_class=~"|tier-4-aux",created_by_kind!="DaemonSet"}
                         ),
                       0
                     )
@@ -3919,6 +3937,7 @@ serverFiles:
                         * on(namespace,pod) group_left() max by (namespace,pod) (
                             kube_pod_status_phase{phase=~"Running|Pending"} == 1
                           )
+                        unless on(namespace,pod) kube_pod_info{priority_class=~"|tier-4-aux",created_by_kind!="DaemonSet"}
                       ),
                     0
                   )
@@ -3940,12 +3959,13 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "Cluster cannot tolerate losing any non-GPU worker — memory requests won't fit on the rest (short by {{ $value | humanize1024 }}B)"
+              summary: "Cluster cannot tolerate losing any non-GPU worker — protected memory requests won't fit on the rest even after preempting tier-4-aux (short by {{ $value | humanize1024 }}B)"
               description: |
-                One non-GPU worker holds more non-DaemonSet memory requests than
-                the other eligible nodes (incl. the GPU node, whose taint is soft)
-                currently have free. If that node went down, some of its pods would
-                not reschedule and would stay Pending.
+                One non-GPU worker holds more protected memory requests (not
+                DaemonSet, not tier-4-aux or unclassed) than the other eligible
+                nodes (incl. the GPU node, whose taint is soft) would have free
+                after preempting every tier-4-aux pod. If that node went down,
+                some tier-3-edge or higher pods would stay Pending.
                 Remediation: right-size the top memory reservers with `krr` (trim
                 over-provisioned requests — e.g. claude-agent, stirling-pdf, traefik,
                 authentik-worker), or add/return a worker node.
