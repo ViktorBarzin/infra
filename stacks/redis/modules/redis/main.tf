@@ -104,7 +104,15 @@ resource "kubernetes_config_map" "redis_v2_conf" {
       appendfsync everysec
       no-appendfsync-on-rewrite no
       auto-aof-rewrite-percentage 200
-      auto-aof-rewrite-min-size 128mb
+      # 1gb (was 128mb), 2026-12-10. A rewrite writes the whole dataset again
+      # as a new base file (~43 MB). With 128mb it fired every time the AOF
+      # reached 3x the base, 64 times a day, ~2.7 GB/day for no gain. The tv
+      # app sends ~98% of the AOF bytes (HSET + PEXPIREAT on tv:chan:f:*,
+      # XADD on tv:v1:channels:writes), ~6 GB/day. At 1gb a rewrite comes
+      # every few hours. Cost: the AOF grows to ~1 GB on the 5Gi PVC, and a
+      # restart replays up to ~1 GB of commands (seconds; the probes accept
+      # the LOADING reply). Dynamic: CONFIG SET applies it without a restart.
+      auto-aof-rewrite-min-size 1gb
       aof-load-truncated yes
       aof-use-rdb-preamble yes
       # Allow loading an AOF with up to 1KB of garbage at the tail (post-2026-05-26
