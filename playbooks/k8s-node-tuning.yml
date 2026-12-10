@@ -91,7 +91,8 @@
 # Tags: `sysctl` (the original play), `kubelet`, `containerd`, `pigz`,
 # `patching` / `cloudinit` (unattended-upgrades and cloud-init), `io-sampler`,
 # `logging` / `dhcp` (journald, rsyslog and the dhclient cron line), and
-# `fsck` (the hourly fsck cron line).
+# `fsck` (the hourly fsck cron line), and `dns` (the systemd-resolved cron
+# line).
 #
 # WHY: the sysctl half
 # --------------------
@@ -1727,7 +1728,15 @@
 # risks corrupting it, so every line built on that `fdisk -l` loop goes
 # (2026-12-10).
 #
-# Tags: `logging`, `dhcp`, `fsck`.
+# A third legacy line, `0 * * * * root systemctl start systemd-resolved`, ran
+# hourly on the same four nodes. It does nothing systemd does not already do:
+# resolved is enabled on every node, /etc/resolv.conf points at its stub
+# (127.0.0.53), and the packaged unit carries Restart=always. In the 30 days
+# to 2026-12-10 the only stops Loki holds are on node4 and node5, which never
+# had the line, each followed by a start within seconds (package upgrades and
+# reboots). The line goes; systemd keeps resolved running.
+#
+# Tags: `logging`, `dhcp`, `fsck`, `dns`.
 - name: Kubernetes node logging and DHCP
   hosts: "{{ k8s_nodes_target | default('k8s_nodes') }}"
   gather_facts: false
@@ -1816,3 +1825,10 @@
         regexp: 'fdisk -l \| grep Disk'
         state: absent
       tags: fsck
+
+    - name: No cron job starts systemd-resolved
+      ansible.builtin.lineinfile:
+        path: /etc/crontab
+        regexp: 'systemctl start systemd-resolved'
+        state: absent
+      tags: dns
