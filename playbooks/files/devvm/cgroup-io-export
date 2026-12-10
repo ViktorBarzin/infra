@@ -23,6 +23,17 @@ that went backwards as a recreated cgroup (charge the whole current value).
 A timer unit therefore accumulates under its own name across runs rather than
 resetting to zero and vanishing into its parent.
 
+Why the state is a snapshot plus a journal
+------------------------------------------
+Rewriting the whole state file every 30 s wrote 1.1 MB a run, ~3.2 GB a day
+to the devvm disk (measured 2026-12-10), while a run changes the counters of
+only the few cgroups that did IO. So state.json is a snapshot, and each run
+appends just the entries that changed to state.json.journal.<gen>, one JSON
+record per run. Past JOURNAL_COMPACT_BYTES the journal is folded into a new
+snapshot under the next generation. The state stays on disk rather than in
+/run: losing it would restart every accumulated total from zero, and the
+departed buckets would lose their history.
+
 What it still cannot see: a cgroup that is created and destroyed entirely
 between two samples. Catching those needs a cgroup-release hook, which is a
 different mechanism and is not worth its complexity here.
@@ -35,6 +46,8 @@ Stdlib only, no runtime pip: this runs every 30 s and a package install on a
 hot path is the anti-pattern that broke the status-page pusher.
 """
 
+import copy
+import glob
 import json
 import os
 import pwd
@@ -61,6 +74,15 @@ MIN_BYTES = 16 * 1024 * 1024
 # bounding cardinality to the live set plus one bucket per parent.
 RETAIN_DEAD_SECONDS = 6 * 3600
 DEPARTED = "(departed)"
+
+# The journal size past which the next run writes a fresh snapshot instead.
+# A run appends a few KB, so this folds a few times a day.
+JOURNAL_COMPACT_BYTES = 4 << 20
+
+# last: each live cgroup's io.stat as of the previous run.
+# total: the accumulated counters per path, live, departed or bucket.
+# gone_since: when a departed path was first missed, for the fold clock.
+SECTIONS = ("last", "total", "gone_since")
 
 FIELDS = (("rbytes", "read_bytes"), ("wbytes", "written_bytes"),
           ("rios", "read_ios"), ("wios", "write_ios"))
@@ -156,12 +178,100 @@ def escape(value):
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "")
 
 
-def load_state():
+def empty_state():
+    return {section: {} for section in SECTIONS}
+
+
+def journal_path(path, gen):
+    return f"{path}.journal.{gen}"
+
+
+def load_state(path):
+    """Return (state, journal generation): the snapshot plus its journal."""
     try:
-        with open(STATE_PATH) as fh:
-            return json.load(fh)
+        with open(path) as fh:
+            snap = json.load(fh)
     except (OSError, ValueError):
-        return {}
+        snap = {}
+    state = empty_state()
+    for section in SECTIONS:
+        state[section] = snap.get(section, {})
+    if "gone_since" not in snap and "seen_at" in snap:
+        # A snapshot from before the journal kept a time for every path. For
+        # a departed one that time is when it was last seen, which is what
+        # its fold clock needs.
+        state["gone_since"] = {rel: t for rel, t in snap["seen_at"].items()
+                               if rel not in state["last"]}
+    gen = snap.get("journal_gen", 0)
+    try:
+        with open(journal_path(path, gen)) as fh:
+            lines = fh.read().split("\n")
+    except OSError:
+        lines = []
+    for line in lines:
+        # A run killed mid-append leaves part of a record. Each append starts
+        # on a fresh line, so that part sits alone on its line and is skipped.
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        for section in SECTIONS:
+            for key, value in record.get(section, {}).items():
+                if value is None:
+                    state[section].pop(key, None)
+                else:
+                    state[section][key] = value
+    return state, gen
+
+
+def changes(on_disk, state):
+    """The entries of state that differ from on_disk; None marks a removal."""
+    out = {}
+    for section in SECTIONS:
+        old, new = on_disk[section], state[section]
+        diff = {k: v for k, v in new.items() if old.get(k) != v}
+        diff.update({k: None for k in old if k not in new})
+        if diff:
+            out[section] = diff
+    return out
+
+
+def save_snapshot(path, state, gen):
+    """Write the whole state under a new journal generation, then remove the
+    journals it replaces. A crash between the two leaves an old journal that
+    load_state ignores, because the snapshot names the new generation."""
+    snap = dict(state, journal_gen=gen)
+    write_atomic(path, json.dumps(snap, separators=(",", ":")))
+    for old in glob.glob(f"{path}.journal.*"):
+        if old != journal_path(path, gen):
+            try:
+                os.unlink(old)
+            except OSError:
+                pass
+    return gen
+
+
+def persist(path, on_disk, state, gen):
+    """Record what changed since on_disk, the state as loaded. Nothing
+    changed: nothing is written. Returns the journal generation in use."""
+    diff = changes(on_disk, state)
+    if not diff:
+        return gen
+    if not os.path.exists(path):
+        return save_snapshot(path, state, gen + 1)
+    line = "\n" + json.dumps(diff, separators=(",", ":"))
+    jp = journal_path(path, gen)
+    try:
+        size = os.path.getsize(jp)
+    except OSError:
+        size = 0
+    if size + len(line) > JOURNAL_COMPACT_BYTES:
+        return save_snapshot(path, state, gen + 1)
+    with open(jp, "a") as fh:
+        fh.write(line)
+    return gen
 
 
 def write_atomic(path, text):
@@ -183,17 +293,19 @@ def write_atomic(path, text):
         raise
 
 
-def fold_departed(total, seen, seen_at, now):
+def fold_departed(total, seen, gone_since, now):
     """Move long-gone cgroups into a per-parent bucket and drop their paths."""
+    for rel in seen:
+        gone_since.pop(rel, None)
     for rel in [r for r in total if r not in seen]:
         if rel.endswith("/" + DEPARTED) or rel == DEPARTED:
             continue
-        if rel not in seen_at:
+        if rel not in gone_since:
             # First run that has missed it, so start its clock now rather
             # than folding a cgroup that may only have blinked.
-            seen_at[rel] = now
+            gone_since[rel] = now
             continue
-        if now - seen_at[rel] <= RETAIN_DEAD_SECONDS:
+        if now - gone_since[rel] <= RETAIN_DEAD_SECONDS:
             continue
         parent = rel.rsplit("/", 1)[0] if "/" in rel else "/"
         bucket = f"{parent}/{DEPARTED}" if parent != "/" else DEPARTED
@@ -201,15 +313,16 @@ def fold_departed(total, seen, seen_at, now):
         for key, _name in FIELDS:
             dst[key] = dst.get(key, 0) + total[rel].get(key, 0)
         del total[rel]
-        seen_at.pop(rel, None)
+        gone_since.pop(rel, None)
 
 
 def main():
     devs = backing_devices(root_device())
-    state = load_state()
-    last = state.get("last", {})
-    total = state.get("total", {})
-    seen_at = state.get("seen_at", {})
+    state, gen = load_state(STATE_PATH)
+    on_disk = copy.deepcopy(state)
+    last = state["last"]
+    total = state["total"]
+    gone_since = state["gone_since"]
 
     seen = {}
     for dirpath, _dirnames, filenames in os.walk(CGROUP_ROOT):
@@ -234,14 +347,11 @@ def main():
             delta = cur - was if cur >= was else cur
             acc[key] = acc.get(key, 0) + delta
 
-    now = time.time()
-    for rel in seen:
-        seen_at[rel] = now
-    fold_departed(total, seen, seen_at, now)
+    fold_departed(total, seen, gone_since, time.time())
 
-    state = {"last": seen, "total": total, "seen_at": seen_at}
+    state = {"last": seen, "total": total, "gone_since": gone_since}
     os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-    write_atomic(STATE_PATH, json.dumps(state))
+    persist(STATE_PATH, on_disk, state, gen)
 
     out = []
     for key, name in FIELDS:

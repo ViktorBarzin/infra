@@ -2862,6 +2862,29 @@
         - workstation/playwright/playwright-snapshot-refresh@.timer
       notify: reload systemd
 
+    # A drop-in rather than an edit to scripts/t3-serve@.service, so the trace
+    # setting is one file with its own reason. Only a daemon-reload: the
+    # running instances pick it up at their next natural start.
+    - name: Keep T3's trace file to warnings
+      tags: [t3-trace]
+      block:
+        - name: Create the t3-serve@ drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/system/t3-serve@.service.d
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the t3-serve@ trace level drop-in
+          ansible.builtin.copy:
+            src: files/devvm/t3-serve-trace-level.conf
+            dest: /etc/systemd/system/t3-serve@.service.d/50-trace-level.conf
+            mode: "0644"
+            owner: root
+            group: root
+          notify: reload systemd
+
     # The templates (t3-serve@, claude-auth-sync@, playwright-*@) are enabled
     # per user by the provisioner, not here. tmux-persist-restore runs once at
     # boot, so it is enabled and never started from here.
