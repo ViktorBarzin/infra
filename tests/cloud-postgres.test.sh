@@ -278,11 +278,11 @@ l="$(limits 2>&1)"; [ "$l" = "1 26" ] && ok "limits audit counts a role above 20
 as cloud_provisioner postgres -c "ALTER ROLE p_wide CONNECTION LIMIT 20" >/dev/null
 l="$(limits 2>&1)"; [ "$l" = "0 25" ] && ok "limits audit accepts 20, the largest Size" || bad "limits audit after p_wide 20: $l"
 for r in p_more1 p_more2 p_more3 p_more4; do
-  as cloud_provisioner postgres -c "CREATE ROLE $r LOGIN CONNECTION LIMIT 14 IN ROLE cloud_projects" >/dev/null
+  as cloud_provisioner postgres -c "CREATE ROLE $r LOGIN CONNECTION LIMIT 11 IN ROLE cloud_projects" >/dev/null
 done
-l="$(limits 2>&1)"; [ "$l" = "0 81" ] && ok "limits audit sum passes the ceiling of 80 (81)" || bad "limits audit sum: $l"
+l="$(limits 2>&1)"; [ "$l" = "0 69" ] && ok "limits audit sum passes the ceiling of 68 (69)" || bad "limits audit sum: $l"
 sup -c "CREATE ROLE outsider LOGIN CONNECTION LIMIT -1" >/dev/null
-l="$(limits 2>&1)"; [ "$l" = "0 81" ] && ok "limits audit ignores a role cloud_provisioner does not administer" || bad "limits audit with outsider: $l"
+l="$(limits 2>&1)"; [ "$l" = "0 69" ] && ok "limits audit ignores a role cloud_provisioner does not administer" || bad "limits audit with outsider: $l"
 
 # --- nothing else changed ----------------------------------------------------
 expect_ok "an existing app role still reaches its database" as tasks tasks -c 'select 1'

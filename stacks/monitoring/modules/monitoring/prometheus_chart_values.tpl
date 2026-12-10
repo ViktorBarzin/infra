@@ -5486,15 +5486,15 @@ serverFiles:
               summary: "PostgreSQL {{ $labels.cnpg_cluster }}: {{ $value }} Cloud role(s) with CONNECTION LIMIT -1 or above 20. List them on the primary: WITH RECURSIVE a AS (SELECT roleid FROM pg_auth_members WHERE member='cloud_provisioner'::regrole AND admin_option UNION SELECT m.roleid FROM pg_auth_members m JOIN a ON a.roleid=m.member WHERE m.admin_option) SELECT rolname, rolconnlimit FROM a JOIN pg_roles r ON r.oid=a.roleid WHERE rolcanlogin AND (rolconnlimit < 0 OR rolconnlimit > 20); set a limit (ALTER ROLE ... CONNECTION LIMIT 4) and rotate pg-cloud-provisioner in Vault if Cloud did not make it."
           - alert: CloudProjectConnectionsOverCeiling
             # The CONNECTION LIMITs of Cloud's roles add up to more than the
-            # Cloud-wide ceiling of 80 (POSTGRES_CONNECTION_CEILING in the
+            # Cloud-wide ceiling of 68 (POSTGRES_CONNECTION_CEILING in the
             # cloud repo; change both together). Postgres cannot enforce a sum,
             # so the reconciler does and this checks it.
-            expr: max by (cnpg_cluster) (cnpg_cloud_provisioner_role_limits_connlimit_sum) > 80
+            expr: max by (cnpg_cluster) (cnpg_cloud_provisioner_role_limits_connlimit_sum) > 68
             for: 5m
             labels:
               severity: critical
             annotations:
-              summary: "PostgreSQL {{ $labels.cnpg_cluster }}: Cloud's roles may hold {{ $value }} connections, above the ceiling of 80. Either the reconciler let a Plan through it should have refused, or its provisioner credential is in someone else's hands. List them: SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname ~ '^p_' ORDER BY rolconnlimit DESC;"
+              summary: "PostgreSQL {{ $labels.cnpg_cluster }}: Cloud's roles may hold {{ $value }} connections, above the ceiling of 68. Either the reconciler let a Plan through it should have refused, or its provisioner credential is in someone else's hands. List them: SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname ~ '^p_' ORDER BY rolconnlimit DESC;"
       - name: Cluster
         rules:
           - alert: NodeDown

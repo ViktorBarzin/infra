@@ -108,7 +108,7 @@ locals {
   # The audit behind alerts CloudProjectRoleUnlimited and
   # CloudProjectConnectionsOverCeiling (stacks/monitoring), M2 contract point
   # 9. Postgres cannot cap the sum of CONNECTION LIMITs across roles, so the
-  # Cloud-wide ceiling of 80 lives in the reconciler; this detects when it
+  # Cloud-wide ceiling of 68 lives in the reconciler; this detects when it
   # does not hold. Over the LOGIN roles cloud_provisioner administers
   # (directly or through a role it administers, cloud_projects excluded):
   #   unlimited       how many have CONNECTION LIMIT -1 (none) or above 20, the
