@@ -4253,6 +4253,36 @@
     # publish. secret/devvm-authorized-keys -> wizard, one key per line.
     # A service that needs back in gets its own line with a forced command, the
     # way woodpecker-terminal-lobby already does, not a bare key.
+    #
+    # The alert fixer's escalation key is one of them (docs/architecture/
+    # alert-fixer.md). claude-agent-service SSHes in with it when the fixer is
+    # stuck, and the forced command t3-escalate opens one T3 thread for
+    # Viktor. Its public half is its own property,
+    # secret/devvm-authorized-keys wizard-alert-fixer-escalate (the private
+    # half is secret/claude-agent-service alert_fixer_ssh_key), and the
+    # restriction is written here, so the line in Vault cannot loosen it. It
+    # joins the exclusive set below rather than a task of its own, which
+    # `exclusive` would remove on every run. These three tasks carry the
+    # alert-fixer tag so `--tags alert-fixer` lands the key too.
+    - name: Install the alert fixer's escalation command
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/t3-escalate"
+        dest: /usr/local/bin/t3-escalate
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [alert-fixer]
+
+    - name: Read the alert fixer's escalation key
+      ansible.builtin.command: vault kv get -field=wizard-alert-fixer-escalate secret/devvm-authorized-keys
+      delegate_to: localhost
+      become: false
+      register: alert_fixer_escalate_key
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: [alert-fixer]
+
     - name: Read the admin's approved keys
       ansible.builtin.command: vault kv get -field={{ devvm_admin_user }} secret/devvm-authorized-keys
       delegate_to: localhost
@@ -4261,13 +4291,17 @@
       changed_when: false
       check_mode: false
       no_log: true
+      tags: [alert-fixer]
 
     - name: Declare the admin's authorised keys
       ansible.posix.authorized_key:
         user: "{{ devvm_admin_user }}"
-        key: "{{ devvm_admin_keys.stdout }}"
+        key: |-
+          {{ devvm_admin_keys.stdout }}
+          command="/usr/local/bin/t3-escalate",restrict {{ alert_fixer_escalate_key.stdout | trim }}
         exclusive: true
       no_log: true
+      tags: [alert-fixer]
 
     # ---- 15) agent-api ------------------------------------------------------
     # agent-api is Terminal Lobby's machine-facing interface. Callers reach it
