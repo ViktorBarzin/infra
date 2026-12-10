@@ -89,8 +89,8 @@ awk '
 ' "$TPL" >"$TMP/cloud.rules.yml"
 grep -q '^- name: Cloud$' "$TMP/cloud.rules.yml" || { echo "FAIL: no \"- name: Cloud\" rule group in $TPL"; exit 1; }
 # The keep regex of the kubernetes-service-endpoints job: the one that admits
-# first-party app prefixes (tripit_.+).
-grep -m1 -oP "^\s*regex: '\K[^']*tripit_\.\+[^']*(?=')" "$TPL" >"$TMP/keep.regex" \
+# first-party app prefixes (tripit_.+), and the source_labels line above it.
+grep -m1 -B1 -P "^\s*regex: '[^']*tripit_\.\+" "$TPL" >"$TMP/keep.rule" \
   || { echo "FAIL: cannot find the kubernetes-service-endpoints keep regex in $TPL"; exit 1; }
 
 FAILS=0
@@ -250,12 +250,21 @@ for n in ("VAULT_TOKEN", "VAULT_TOKEN_FILE"):
 
 # 4. Every cloud_ metric the alerts read is kept at scrape time.
 rules = (d / "cloud.rules.yml").read_text()
-keep = re.compile((d / "keep.regex").read_text().strip())
+# Prometheus joins the source_labels' values with ";" and matches the whole
+# string. With [__name__, namespace] the keep sees "<name>;<namespace>", and
+# Cloud's series come from namespace cloud.
+rule = (d / "keep.rule").read_text()
+src_labels = re.search(r'source_labels:\s*\[([^\]]*)\]', rule)
+keep_regex = re.search(r"regex: '([^']*)'", rule)
+keep = re.compile(keep_regex.group(1))
+labels = [l.strip() for l in src_labels.group(1).split(",")] if src_labels else []
+if labels not in (["__name__"], ["__name__", "namespace"]):
+    bad.append(f"the keep reads source_labels {labels}; this check knows [__name__] and [__name__, namespace]")
 metrics = set(re.findall(r'\b(cloud_[a-z_]+)\b', "\n".join(l for l in rules.splitlines() if "expr:" in l)))
 if not metrics:
     bad.append("the Cloud alert group reads no cloud_ metric")
 for m in sorted(metrics):
-    if not keep.fullmatch(m):
+    if not keep.fullmatch(m if labels == ["__name__"] else f"{m};cloud"):
         bad.append(f"metric {m} is dropped by the kubernetes-service-endpoints keep regex")
 
 for b in bad:
