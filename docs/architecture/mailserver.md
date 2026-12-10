@@ -203,13 +203,17 @@ Emo's Gmail are polled the same way. See
 
 The Proxmox host (192.168.1.127) sends notifications (the default matcher's `mail-to-root` sendmail target: vzdump reports, alerts) and cron mail through its local Postfix. Since 2026-12-07 that Postfix relays to `[mail.viktorbarzin.me]:587` with TLS (`smtp_tls_security_level = secure`) and the `info@viktorbarzin.me` login, so the mail arrives authenticated and rspamd does not score it. `sender_canonical_maps` rewrites every envelope sender to `info@`, because `SPOOF_PROTECTION` lets `info@` send only as itself. Before this, the host delivered straight to the MX as `pve.local`, failed SPF and DMARC for `info@viktorbarzin.me`, scored 12-13 and was filed in Junk. Managed by `playbooks/pve-host.yml` (tag `mail-relay`), which reads the password from Vault `secret/platform` → `mailserver_accounts` at run time. Rotating the `info@` password needs a re-run of that tag. Check: `pvesh create /cluster/notifications/targets/mail-to-root/test` on the host; the mail log shows `client=proxmox.viktorbarzin.lan[192.168.1.127], sasl_method=LOGIN, sasl_username=info@viktorbarzin.me` and the mail lands in me@'s INBOX.
 
-### UPS email filter (me@)
+### Mail filters (me@)
 
 Since 2026-11-10 `me@viktorbarzin.me` has its own per-user sieve
 (`extra/me-at-viktorbarzin.me.dovecot.sieve`, same ConfigMap-plus-`sub_path`
 mount as docs@). It files the Synology NAS_Barzini's "The UPS device connected
 to NAS_Barzini ..." emails straight into `Archive`, marked read, so a UPS
-transfer of a few seconds does not notify. Real outages arrive from
+transfer of a few seconds does not notify. Since 2026-12-10 it also files
+Renovate's Forgejo mail into `Archive` as read: anything sent by
+`renovate-bot` (PRs, comments, dashboard issues on every repo) and the
+"Renovate rails reverted" issue threads, about 9 a day. A mail whose body
+@-mentions `viktor` still reaches the INBOX. Real outages arrive from
 Alertmanager's `UPSOnBatteryEmail` through the notify pipe, at the email
 address its subscriber set on notify.viktorbarzin.me, after 1 minute on
 battery, then every 10 minutes. Emil's copy of the NAS mail goes to his Gmail
