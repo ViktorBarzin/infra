@@ -94,10 +94,13 @@ The issue's labels say its kind.
      pip install "poetry==2.1.3"
      ```
 
-     With the venv active, `poetry` installs into it.
-   - when `android/` changed: there is no Android SDK in this pod. The GitHub
-     Actions build runs `testDebugUnitTest assembleDebug` and is the gate;
-     watch it (below) before saying anything shipped.
+     With the venv active, `poetry` installs into it. If `bun` is missing,
+     install bun 1.4.3, the version `server/package.json` pins.
+   - when `scripts/land-checks.sh --plan` lists the android group: this pod
+     has no docker, so that group cannot run here, and no other gate runs
+     the TV app's tests. GitHub's `android.yml` builds `assembleRelease`
+     only. Do not push. Comment on the issue what you would change and in
+     which files, add `needs-human`, drop `agent-in-progress`, and stop.
 
 ### `idea`
 
