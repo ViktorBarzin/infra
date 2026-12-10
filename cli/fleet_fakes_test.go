@@ -160,6 +160,21 @@ type fakeCFZone struct {
 	name, account, ruleset string
 }
 
+// fakeMint is one account token Cloudflare made.
+type fakeMint struct {
+	account, value string
+	body           map[string]any
+}
+
+// fakeOAuth is Cloudflare's OAuth server for one registered app and one
+// pending sign-in: the code it handed out and what it expects back.
+type fakeOAuth struct {
+	clientID, secret, code, verifier, redirect string
+	access                                     string   // the access token a good swap returns
+	swaps                                      int      // POST /token calls
+	revoked                                    []string // tokens POSTed to /revoke
+}
+
 // fakeFleetAPIs serves the boot server, Headscale, Cloudflare and the
 // profile files.
 type fakeFleetAPIs struct {
@@ -170,14 +185,18 @@ type fakeFleetAPIs struct {
 	connectors map[string][]string // tunnel id -> connector ids, each with one connection
 	cfDeletes  []string            // "<tunnel id>" or "<tunnel id>?client_id=<id>"
 	cfCalls    int
-	entries    map[string]map[string]any // serial -> listed entry
-	puts       []map[string]any          // PUT bodies, in order
-	deletes    []string                  // serials DELETEd
-	keyReqs    []map[string]any          // POST /preauthkey bodies
-	nodes      []fakeNode
-	nodeDels   []string
-	profiles   map[string]bool
-	srv        *httptest.Server
+	// zonesOf limits GET /zones for a token to these zone ids; absent means every zone.
+	zonesOf  map[string][]string
+	minted   []fakeMint // POST /accounts/<id>/tokens, in order
+	oauth    fakeOAuth
+	entries  map[string]map[string]any // serial -> listed entry
+	puts     []map[string]any          // PUT bodies, in order
+	deletes  []string                  // serials DELETEd
+	keyReqs  []map[string]any          // POST /preauthkey bodies
+	nodes    []fakeNode
+	nodeDels []string
+	profiles map[string]bool
+	srv      *httptest.Server
 }
 
 const (
@@ -192,8 +211,38 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 		cfTokens:   map[string]bool{},
 		cfZones:    map[string]fakeCFZone{},
 		connectors: map[string][]string{},
+		zonesOf:    map[string][]string{},
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth/token", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.oauth.swaps++
+		id, secret, _ := r.BasicAuth()
+		_ = r.ParseForm()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method != http.MethodPost || id != f.oauth.clientID || secret != f.oauth.secret:
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"error":"invalid_client","error_description":"Client authentication failed"}`)
+		case r.PostForm.Get("grant_type") != "authorization_code" || r.PostForm.Get("code") != f.oauth.code ||
+			r.PostForm.Get("code_verifier") != f.oauth.verifier || r.PostForm.Get("redirect_uri") != f.oauth.redirect:
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":"invalid_grant","error_description":"The authorization code is invalid or expired"}`)
+		default:
+			f.oauth.code = "" // single use
+			f.cfTokens[f.oauth.access] = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": f.oauth.access, "token_type": "bearer", "expires_in": 3600,
+				"scope": r.PostForm.Get("scope")})
+		}
+	})
+	mux.HandleFunc("/oauth/revoke", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_ = r.ParseForm()
+		f.oauth.revoked = append(f.oauth.revoked, r.PostForm.Get("token"))
+		delete(f.cfTokens, r.PostForm.Get("token"))
+	})
 	mux.HandleFunc("/cf/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -203,8 +252,33 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 			fmt.Fprint(w, `{"success":false,"errors":[{"code":9109,"message":"Unauthorized"}]}`)
 			return
 		}
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/cf/"), "/")
 		switch {
+		case len(parts) == 1 && parts[0] == "zones" && r.Method == http.MethodGet:
+			ids, limited := f.zonesOf[token]
+			if !limited {
+				for id := range f.cfZones {
+					ids = append(ids, id)
+				}
+				sort.Strings(ids)
+			}
+			list := []map[string]any{}
+			for _, id := range ids {
+				z := f.cfZones[id]
+				list = append(list, map[string]any{"id": id, "name": z.name, "account": map[string]any{"id": z.account, "name": "x"}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": list})
+		case len(parts) == 3 && parts[0] == "accounts" && parts[2] == "tokens" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			value := fmt.Sprintf("SECRET-minted-%d-0123456789abcdef", len(f.minted)+1)
+			f.minted = append(f.minted, fakeMint{account: parts[1], value: value, body: body})
+			f.cfTokens[value] = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true,
+				"result": map[string]any{"id": fmt.Sprintf("tok%d", len(f.minted)), "name": body["name"], "value": value}})
+		case len(parts) == 4 && parts[0] == "accounts" && parts[2] == "tokens" && parts[3] == "verify" && r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "tok", "status": "active"}})
 		case len(parts) == 2 && parts[0] == "zones" && r.Method == http.MethodGet:
 			z, ok := f.cfZones[parts[1]]
 			if !ok {
@@ -529,6 +603,7 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 		bootURL:    apis.srv.URL + "/boot",
 		profileURL: apis.srv.URL + "/profiles/",
 		cfURL:      apis.srv.URL + "/cf",
+		cfOAuthURL: apis.srv.URL + "/oauth",
 		homelab:    hl.run,
 		ssh:        ssh.run,
 		public: func(host string) (int, error) {

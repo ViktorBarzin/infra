@@ -121,6 +121,7 @@ type fleetEnv struct {
 	bootURL    string
 	profileURL string
 	cfURL      string
+	cfOAuthURL string // Cloudflare's OAuth server, for Connect
 	homelab    func(capture bool, args ...string) (string, error)
 	ssh        fleetSSH
 	// public answers the status code of https://<host>/manifest.json through

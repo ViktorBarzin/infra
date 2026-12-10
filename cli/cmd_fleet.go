@@ -39,7 +39,7 @@ func fleetCommands() []Command {
 			Summary: "move sites to the next Cloudflare connection: fleet tunnel move <slug>|--all <domain>",
 			Run:     fleetTunnelMoveCmd},
 		{Path: []string{"fleet", "connection"}, Tier: TierRead,
-			Summary: "the Cloudflare connections (slots a, b): fleet connection list|save|promote",
+			Summary: "the Cloudflare connections (slots a, b): fleet connection list|save|promote|app|connect",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "connection", "list"}, Tier: TierRead,
 			Summary: "the Cloudflare connection slots, never the token [--json]",
@@ -50,6 +50,18 @@ func fleetCommands() []Command {
 		{Path: []string{"fleet", "connection", "promote"}, Tier: TierWrite,
 			Summary: "make the next connection current once no site uses the current one",
 			Run:     fleetConnectionPromoteCmd},
+		{Path: []string{"fleet", "connection", "app"}, Tier: TierRead,
+			Summary: "the OAuth app the fleet manager's Cloudflare sign-in uses: fleet connection app save|show",
+			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
+		{Path: []string{"fleet", "connection", "app", "save"}, Tier: TierWrite,
+			Summary: "save the Cloudflare OAuth app's id and secret (secret on stdin): --client-id ID",
+			Run:     fleetConnectionAppSaveCmd},
+		{Path: []string{"fleet", "connection", "app", "show"}, Tier: TierRead,
+			Summary: "the saved Cloudflare OAuth app's client id, never its secret [--json]",
+			Run:     fleetConnectionAppShowCmd},
+		{Path: []string{"fleet", "connection", "connect"}, Tier: TierWrite,
+			Summary: "finish a Cloudflare sign-in (code on stdin): mint a permanent token, save it as a connection, move every site, promote",
+			Run:     fleetConnectionConnectCmd},
 		{Path: []string{"fleet", "remove"}, Tier: TierWrite,
 			Summary: "retire a site (refused while it is online): boot entry, Headscale nodes, site list, apply (destroys tunnels, DNS, repo, secrets)",
 			Run:     fleetRemoveCmd},
@@ -121,6 +133,22 @@ func fleetHelp() string {
       Once no site uses the current connection, the next one becomes current
       and the old slot empty; applies ha-fleet.
 
+  homelab fleet connection app save --client-id ID < secret
+  homelab fleet connection app show [--json]
+      The OAuth app registered (private) in the Cloudflare account to
+      connect, kept in secret/ha-fleet/_cloudflare_app. Show prints the
+      client id only.
+
+  homelab fleet connection connect --redirect-uri URL --host-prefix P [--domain D]
+      < {"code": ..., "code_verifier": ...}
+      Run by the fleet manager after a Cloudflare sign-in. Swaps the code for
+      a session, finds the account's domain (--domain when it has several),
+      checks it as save does, mints a permanent account token (Tunnel edit on
+      the account; DNS edit, Zone WAF edit and Zone read on that zone) and
+      ends the session. Then: the same zone and prefix as the current
+      connection gets the new token; otherwise the token is saved as a
+      connection, every site moves to it and it is promoted.
+
   homelab fleet remove <slug> [--yes]
       Refused while the box is online on the VPN. Deletes the boot server
       entry and the site's Headscale nodes (fleet-<slug>, tag:fleet), removes
@@ -148,6 +176,7 @@ func fleetRealEnv(infraRoot string) fleetEnv {
 		bootURL:    "https://fleet-boot.viktorbarzin.me",
 		profileURL: "https://forgejo.viktorbarzin.me/ha-fleet/fleet/raw/branch/main/profiles/",
 		cfURL:      fleetCloudflareAPI,
+		cfOAuthURL: fleetCFOAuthURL,
 		homelab:    selfHomelab(infraRoot, os.Stderr),
 		ssh:        realFleetSSH,
 		public:     realFleetPublic,
@@ -373,6 +402,67 @@ func fleetConnectionSaveCmd(args []string) error {
 		return err
 	}
 	return fleetConnectionSave(fleetRealEnv(""), o)
+}
+
+func fleetConnectionAppSaveCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	id, err := parseFleetAppSaveArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprint(os.Stderr, "OAuth client secret (one line): ")
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+	if err != nil {
+		return fmt.Errorf("reading the client secret from stdin: %w", err)
+	}
+	secret, err := checkFleetAppSecret(string(raw))
+	if err != nil {
+		return err
+	}
+	return fleetConnectionAppSave(fleetRealEnv(""), id, secret)
+}
+
+func fleetConnectionAppShowCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	asJSON, err := fleetJSONFlag("connection app show", args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	return fleetConnectionAppShow(fleetRealEnv(""), asJSON)
+}
+
+func fleetConnectionConnectCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	o, err := parseFleetConnectArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 8192))
+	if err != nil {
+		return fmt.Errorf("reading the sign-in code from stdin: %w", err)
+	}
+	if err := readFleetConnectStdin(string(raw), &o); err != nil {
+		return err
+	}
+	e, err := fleetApplyEnv()
+	if err != nil {
+		return err
+	}
+	return fleetConnect(e, o)
 }
 
 func fleetConnectionPromoteCmd(args []string) error {
