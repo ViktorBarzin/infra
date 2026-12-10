@@ -707,7 +707,32 @@ PYEOF
 #
 # Managed monitors (name -> desired spec) are defined in local.internal_monitors
 # below. Add new internal-service monitors there.
+#
+# Interval floor (files/interval_floor.py, 2026-12-10): after its own targets,
+# each run moves every other active monitor that checks more often than 600 s
+# to 600 s, so a monitor made in the UI does not keep the UI default. Paused
+# monitors, push monitors, the [External]/[Internal] monitors and the static
+# list below are left alone, and so are the names in local.fast_monitor_names.
 # =============================================================================
+
+locals {
+  # Hand-made monitors that are deliberately faster than the 600 s floor. To
+  # keep one fast, set its interval in the Uptime Kuma UI and add its exact
+  # monitor name here (names, not ids: ids change if the monitor is
+  # recreated). A renamed monitor drops off this list; the sync then logs a
+  # WARN for the old name and raises the monitor to 600 s on its next run.
+  fast_monitor_names = [
+    "Mail SMTP (port 25 external)",            # 60 s: inbound mail from the internet
+    "Mailserver HAProxy SMTP (pfSense :25)",   # 120 s
+    "Mailserver HAProxy IMAPS (pfSense :993)", # 120 s
+    "IDRAC Redfish Exporter",                  # 120 s
+    "SNMP Exporter",                           # 120 s
+    "Proxmox Exporter",                        # 120 s
+    "Tuya-Bridge",                             # 120 s
+    "Novelapp (Gheorghe's App)",               # 120 s: Gheorghe's cold starts
+    "Book Search Deep Health",                 # 120 s
+  ]
+}
 
 locals {
   internal_monitors = [
@@ -1063,6 +1088,8 @@ resource "kubernetes_config_map_v1" "internal_monitor_targets" {
     namespace = kubernetes_namespace.uptime-kuma.metadata[0].name
   }
   data = {
+    "interval_floor.py"  = file("${path.module}/files/interval_floor.py")
+    "fast_monitors.json" = jsonencode(local.fast_monitor_names)
     "targets.json" = jsonencode([
       for m in local.internal_monitors : {
         name                       = m.name
@@ -1309,8 +1336,22 @@ if discovery_ok:
             deleted += 1
             time.sleep(0.3)
 
+# Interval floor for every other monitor (files/interval_floor.py). A fresh
+# list, not `existing`: that dict is keyed by name and would hide a second
+# monitor with the same name.
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, "/config")
+from interval_floor import apply_interval_floor
+with open("/config/fast_monitors.json") as f:
+    fast_names = set(json.load(f))
+raised = apply_interval_floor(
+    api, api.get_monitors(), keep_names=fast_names,
+    owned_names={t["name"] for t in targets},
+)
+
 api.disconnect()
-print(f"Internal monitor sync complete ({len(targets)} target(s), {deleted} deleted)")
+print(f"Internal monitor sync complete ({len(targets)} target(s), {deleted} deleted, {raised} raised to the interval floor)")
 PYEOF
               EOT
               ]

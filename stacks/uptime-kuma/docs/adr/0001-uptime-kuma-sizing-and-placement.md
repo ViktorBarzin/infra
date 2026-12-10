@@ -42,12 +42,15 @@ and annotation-discovered `[Internal]` monitors moved from 300 s to 600 s, and
 the syncs converge existing monitors to that interval. The static
 `local.internal_monitors` list keeps its own intervals (60 s for most entries).
 
-The hand-made monitors (made in the UI, no sync owns them) that checked every
-300 s also moved to 600 s the same day, through the Uptime Kuma API. Hand-made
-monitors that someone set faster than 300 s keep their intervals: the three
-ha-sofia probes and PVE NFS at 30 s, and a few exporter, mail and app checks at
-60 s or 120 s. Push monitors keep their expected push period. A new hand-made
-monitor takes the UI default, so set 600 s on it unless it needs faster checks.
+The hand-made monitors (made in the UI, no sync owns them) moved to 600 s the
+same day: 77 at 300 s, then the three ha-sofia probes and PVE NFS at 30 s.
+`internal-monitor-sync` now applies a 600 s floor to them
+(`files/interval_floor.py`): each run raises every active, non-push monitor
+below 600 s to 600 s. It skips paused monitors, the monitors the syncs own,
+and the names in `local.fast_monitor_names`. That allowlist holds the monitors
+kept faster on purpose: Mail SMTP at 60 s and eight mail, exporter and app
+checks at 120 s. To keep a new monitor fast, add its exact name there.
+Monitors above 600 s and push monitors keep their intervals.
 
 ## Consequences
 - All three decisions are **cheap to reverse**; revisit if measured load on
