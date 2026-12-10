@@ -24,16 +24,12 @@ resource "kubernetes_namespace" "crowdsec" {
   }
 }
 
-resource "kubernetes_config_map" "crowdsec_custom_scenarios" {
-  metadata {
-    name      = "crowdsec-custom-scenarios"
-    namespace = kubernetes_namespace.crowdsec.metadata[0].name
-    labels = {
-      "app.kubernetes.io/name" = "crowdsec"
-    }
-  }
-
-  data = {
+# Held in a local, as the whitelist below is, so helm_release can hash it into
+# the agent pod template. Each scenario is a subPath mount (values.yaml
+# extraVolumeMounts), which never hot-updates, so before 2026-12-10 an edit
+# here changed the ConfigMap and nothing else until the agents restarted.
+locals {
+  crowdsec_custom_scenarios = {
     "http-403-abuse.yaml" = <<-YAML
       type: leaky
       name: crowdsecurity/http-403-abuse
@@ -272,11 +268,27 @@ resource "kubernetes_config_map" "crowdsec_custom_scenarios" {
         label: "Distributed crawl from one registered prefix"
         remediation: true
     YAML
+    # The Wrongmove app's own 429s on /api do not count (Viktor's decision,
+    # 2026-12-10, realestate-crawler bead wm-cyaq). The app limits each address
+    # itself (10 searches a minute per pod, api-rate-limit.server.ts) and
+    # answers 429 with Retry-After. On 2026-12-02 six of those in 1.3 s banned
+    # the UK VPN exit for 4h, and the ban answers 403 on every homelab host,
+    # not only Wrongmove. A client that retries a refused stream, or several
+    # people behind one office or CGNAT address, lost every site that way.
+    #
+    # Scoped to the 429s the app answered (OriginStatus 429). A 429 from a
+    # Traefik rate-limit middleware never reaches the backend (OriginStatus 0)
+    # and still counts, so a real flood is still banned. Every other host and
+    # every other Wrongmove path still counts too. The exclusion is in this
+    # filter, not in a parser whitelist, so the same lines still feed
+    # http-crawl-non_statics and the other scenarios. The router name is the
+    # one in the live access log
+    # (wrongmove-wrongmove-wrongmove-viktorbarzin-me@kubernetes).
     "http-429-abuse.yaml" : <<-YAML
       type: leaky
       name: crowdsecurity/http-429-abuse
       description: "Detect IPs repeatedly triggering rate-limit (HTTP 429)"
-      filter: "evt.Meta.log_type == 'http_access-log' && evt.Parsed.status == '429'"
+      filter: "evt.Meta.log_type == 'http_access-log' && evt.Parsed.status == '429' && !(evt.Parsed.traefik_router_name startsWith 'wrongmove-wrongmove-wrongmove-viktorbarzin-me' && evt.Parsed.request startsWith '/api/' && int(evt.Unmarshaled.traefik?.OriginStatus ?? 0) == 429)"
       groupby: "evt.Meta.source_ip"
       leakspeed: "10s"
       capacity: 5
@@ -287,6 +299,18 @@ resource "kubernetes_config_map" "crowdsec_custom_scenarios" {
         remediation: true
       YAML
   }
+}
+
+resource "kubernetes_config_map" "crowdsec_custom_scenarios" {
+  metadata {
+    name      = "crowdsec-custom-scenarios"
+    namespace = kubernetes_namespace.crowdsec.metadata[0].name
+    labels = {
+      "app.kubernetes.io/name" = "crowdsec"
+    }
+  }
+
+  data = local.crowdsec_custom_scenarios
 }
 
 # Whitelist for trusted IPs that should never be blocked. Held in a local
@@ -716,13 +740,15 @@ resource "helm_release" "crowdsec" {
   repository = "https://crowdsecurity.github.io/helm-charts"
   chart      = "crowdsec"
 
-  values        = [templatefile("${path.module}/values.yaml", { mysql_host = var.mysql_host, postgresql_host = var.postgresql_host, whitelist_checksum = sha256(local.crowdsec_whitelist_yaml), home_log_only_checksum = sha256(join("", [local.crowdsec_home_log_only_s00_yaml, local.crowdsec_home_log_only_s01_yaml])) })]
+  values        = [templatefile("${path.module}/values.yaml", { mysql_host = var.mysql_host, postgresql_host = var.postgresql_host, whitelist_checksum = sha256(local.crowdsec_whitelist_yaml), home_log_only_checksum = sha256(join("", [local.crowdsec_home_log_only_s00_yaml, local.crowdsec_home_log_only_s01_yaml])), custom_scenarios_checksum = sha256(jsonencode(local.crowdsec_custom_scenarios)) })]
   timeout       = 1200
   wait          = true
   wait_for_jobs = true
 
-  # The LAPI env reads the Secret crowdsec-lapi-env (secrets.tf).
-  depends_on = [kubernetes_manifest.external_secret]
+  # The LAPI env reads the Secret crowdsec-lapi-env (secrets.tf). The agents
+  # roll when the custom scenarios change (checksum above), and must mount the
+  # updated ConfigMap when they do.
+  depends_on = [kubernetes_manifest.external_secret, kubernetes_config_map.crowdsec_custom_scenarios]
 }
 
 # Keeps one of the two AppSec pods up through node drains. The chart has no
