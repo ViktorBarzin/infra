@@ -116,6 +116,20 @@ resource "kubernetes_config_map" "mysql_standalone_cnf" {
       #   into emergency flushing.
       innodb_io_capacity=2000
       innodb_io_capacity_max=4000
+      # 1 (was the default 100), 2026-12-10, to cut disk writes. In any
+      # second with no user activity the page cleaner flushes
+      # io_capacity * idle_flush_pct / 100 dirty pages. At 100 that is 2000
+      # pages/s, so the few hundred dirty pages were written out almost as
+      # soon as they changed and repeat updates to hot pages (Uptime Kuma's
+      # heartbeat and stat tables) were never combined into one write. The
+      # InnoDB flush counters showed idle flushing was 74% of page writes,
+      # and still drained the pool at 10. At 1 (20 pages/s) dirty pages
+      # build up to a few thousand and the active-path adaptive flushing
+      # takes over. Measured: Innodb_data_written 38 -> 12 GB/day and the
+      # host LV 40 -> 14 GB/day (same 15 min a day apart), and
+      # Innodb_buffer_pool_wait_free stayed 0. io_capacity stays 2000 for the
+      # reason above. Dynamic (SET GLOBAL), no restart.
+      innodb_idle_flush_pct=1
       innodb_redo_log_capacity=1073741824
       innodb_buffer_pool_size=2147483648
       # DETECT_ONLY: stop writing full page content to the doublewrite buffer
