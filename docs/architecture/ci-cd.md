@@ -220,10 +220,10 @@ The image carries the OpenTofu providers in its plugin cache
 (`TF_PLUGIN_CACHE_DIR=/tmp/terraform-plugin-cache`): the build reads the
 `required_providers` block that the root `terragrunt.hcl` generates into every
 stack, adds the unpinned `random`, `null` and `external`, and runs
-`tofu init` once. An apply then links those providers from the image, and its
-init log reads `Installed <provider> (unauthenticated)` followed by `Using ...
-from the shared cache directory`; a provider downloaded at apply time reads
-`(signed ...)` instead. The build context is the repo root, narrowed by
+`tofu init` once. An apply then links those providers from the image: its
+`tofu init` prints `Installed <provider> (unauthenticated)` and `Using ... from
+the shared cache directory`, while a download prints `(signed, key ID ...)` or
+`Signature validation was skipped`. The build context is the repo root, narrowed by
 `ci/Dockerfile.dockerignore` to `terragrunt.hcl` and `ci/route/ci_route.py`,
 and `build-infra-ci.yml` also runs on a `terragrunt.hcl` change, so a Renovate
 provider bump ships a new image. Until that image is out, applies download the
