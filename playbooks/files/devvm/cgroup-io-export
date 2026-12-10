@@ -64,14 +64,15 @@ OUT_PATH = "/var/lib/node_exporter/textfile/cgroup_io.prom"
 MIN_BYTES = 16 * 1024 * 1024
 
 # How long a departed cgroup keeps its own series before its totals are folded
-# into a "<parent>/(departed)" bucket and its path is dropped.
+# into a "<ancestor>/(departed)" bucket and its path is dropped. The ancestor
+# is the nearest one still tracked, normally the parent.
 #
 # Without this the series count grows without bound, which it did: measured
 # 2026-09-15 after 26 hours, 131 known paths against 77 live, and the 76 dead
 # ones were docker.slice/docker-<64 hex>.scope, a fresh path per container
 # instance. That is roughly 60 new paths a day forever. Folding keeps the
 # accounting complete, which was the whole point of accumulating, while
-# bounding cardinality to the live set plus one bucket per parent.
+# bounding cardinality to the live set plus one bucket per tracked parent.
 RETAIN_DEAD_SECONDS = 6 * 3600
 DEPARTED = "(departed)"
 
@@ -293,22 +294,51 @@ def write_atomic(path, text):
         raise
 
 
+def parent_of(rel):
+    return rel.rsplit("/", 1)[0] if "/" in rel else "/"
+
+
+def bucket_above(rel, total, seen):
+    """The departed bucket of rel's nearest ancestor that is still tracked:
+    live, or gone but inside its retention window. A parent that has already
+    folded away is skipped, so nothing lands under a path that no longer
+    exists."""
+    anc = parent_of(rel)
+    while anc != "/" and anc not in seen and anc not in total:
+        anc = parent_of(anc)
+    return f"{anc}/{DEPARTED}" if anc != "/" else DEPARTED
+
+
 def fold_departed(total, seen, gone_since, now):
-    """Move long-gone cgroups into a per-parent bucket and drop their paths."""
+    """Move long-gone cgroups into the bucket of the nearest tracked ancestor
+    and drop their paths.
+
+    A bucket is kept while the cgroup it belongs to is tracked. Once that
+    cgroup has folded away too, the bucket moves up the same way. Before
+    2026-12-10 a bucket never moved, so containers that ran their own cgroup
+    trees (kind, kubelet) left buckets under paths gone for weeks: 3,798 of
+    3,999 tracked paths on the devvm that day."""
     for rel in seen:
         gone_since.pop(rel, None)
     for rel in [r for r in total if r not in seen]:
-        if rel.endswith("/" + DEPARTED) or rel == DEPARTED:
+        if rel not in total:
             continue
-        if rel not in gone_since:
-            # First run that has missed it, so start its clock now rather
-            # than folding a cgroup that may only have blinked.
-            gone_since[rel] = now
+        if rel == DEPARTED:
             continue
-        if now - gone_since[rel] <= RETAIN_DEAD_SECONDS:
-            continue
-        parent = rel.rsplit("/", 1)[0] if "/" in rel else "/"
-        bucket = f"{parent}/{DEPARTED}" if parent != "/" else DEPARTED
+        if rel.endswith("/" + DEPARTED):
+            owner = parent_of(rel)
+            if owner in seen or owner in total:
+                continue
+            bucket = bucket_above(owner, total, seen)
+        else:
+            if rel not in gone_since:
+                # First run that has missed it, so start its clock now
+                # rather than folding a cgroup that may only have blinked.
+                gone_since[rel] = now
+                continue
+            if now - gone_since[rel] <= RETAIN_DEAD_SECONDS:
+                continue
+            bucket = bucket_above(rel, total, seen)
         dst = total.setdefault(bucket, {})
         for key, _name in FIELDS:
             dst[key] = dst.get(key, 0) + total[rel].get(key, 0)

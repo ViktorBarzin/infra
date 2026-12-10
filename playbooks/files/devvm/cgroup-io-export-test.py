@@ -47,7 +47,7 @@ def check_fold(m):
     alive = "user.slice/user-1000.slice"
 
     total = {gone: counters(10, 20, 1, 2), alive: counters(1, 1, 1, 1)}
-    seen = {alive: {}}
+    seen = {alive: {}, "docker.slice": {}}
     gone_since = {}
 
     m.fold_departed(total, seen, gone_since, 100.0)
@@ -88,10 +88,77 @@ def check_fold(m):
     total[blink] = counters(1, 1, 1, 1)
     m.fold_departed(total, seen, gone_since, 2e9)
     assert blink in gone_since
-    m.fold_departed(total, {alive: {}, blink: {}}, gone_since, 2e9 + 30)
+    m.fold_departed(total, dict(seen, **{blink: {}}), gone_since, 2e9 + 30)
     assert blink not in gone_since, "a cgroup that comes back stops its clock"
 
     assert gone_since == {}, "gone_since holds pending folds and nothing else"
+
+
+def summed(total):
+    return {key: sum(acc.get(key, 0) for acc in total.values())
+            for key in ("rbytes", "wbytes", "rios", "wios")}
+
+
+def check_nested_fold(m):
+    """A container that ran its own cgroup tree (kind, kubelet) leaves
+    buckets under paths that are themselves gone. Measured on the devvm
+    2026-12-10: 3,798 of 3,999 tracked paths were such buckets, kept for ever
+    because a bucket never folded. They must end in the bucket of the
+    nearest ancestor still tracked, with every byte kept."""
+    retain = m.RETAIN_DEAD_SECONDS
+    scope = "docker.slice/docker-" + "c" * 64 + ".scope"
+    pods = scope + "/kubelet.slice/kubelet-kubepods.slice"
+    live = {"docker.slice": {}, "user.slice": {}}
+
+    # The state the old code left behind: the scope and everything under it
+    # long gone, buckets stranded at several depths.
+    total = {
+        "docker.slice": counters(100, 100, 100, 100),
+        "docker.slice/(departed)": counters(1, 2, 3, 4),
+        pods + "/(departed)": counters(10, 20, 30, 40),
+        pods + "/kubelet-kubepods-burstable.slice/(departed)":
+            counters(5, 6, 7, 8),
+        "user.slice": counters(1, 1, 1, 1),
+    }
+    before = summed(total)
+    gone_since = {}
+    m.fold_departed(total, live, gone_since, 1000.0)
+    assert summed(total) == before, "folding moves bytes, never drops them"
+    assert sorted(total) == ["docker.slice", "docker.slice/(departed)",
+                             "user.slice"], \
+        f"stranded buckets fold in one run: {sorted(total)}"
+    assert total["docker.slice/(departed)"] == counters(16, 28, 40, 52)
+    assert total["docker.slice"] == counters(100, 100, 100, 100), \
+        "a live cgroup's own counter is untouched"
+    assert gone_since == {}, "a bucket has no fold clock"
+
+    # A dead child of a dead but still retained parent goes to the parent's
+    # bucket, keeping the attribution while the parent is still shown. Once
+    # the parent folds, that bucket follows it up on the next run.
+    child = scope + "/init.scope"
+    total[scope] = counters(7, 7, 7, 7)
+    total[child] = counters(3, 3, 3, 3)
+    before = summed(total)
+    m.fold_departed(total, live, gone_since, 2000.0)
+    m.fold_departed(total, live, gone_since, 2000.0 + retain + 1)
+    assert summed(total) == before
+    assert scope not in total and child not in total
+    m.fold_departed(total, live, gone_since, 2000.0 + retain + 31)
+    assert summed(total) == before
+    assert sorted(total) == ["docker.slice", "docker.slice/(departed)",
+                             "user.slice"], sorted(total)
+    assert total["docker.slice/(departed)"] == counters(26, 38, 50, 62)
+
+    # A bucket whose owner is gone but still retained waits for it, so a
+    # user's service that comes back inside the window keeps its bucket.
+    svc = "user.slice/user-1000.slice/user@1000.service"
+    total[svc] = counters(1, 1, 1, 1)
+    total[svc + "/(departed)"] = counters(2, 2, 2, 2)
+    m.fold_departed(total, live, gone_since, 9000.0)
+    assert svc + "/(departed)" in total, "the owner is still retained"
+    m.fold_departed(total, dict(live, **{svc: {}}), gone_since, 9030.0)
+    assert svc + "/(departed)" in total
+    assert svc not in gone_since
 
 
 def check_journal(m, d):
@@ -237,6 +304,7 @@ def check_main(m, d):
 def main():
     m = load()
     check_fold(m)
+    check_nested_fold(m)
     with tempfile.TemporaryDirectory() as d:
         check_journal(m, d)
         check_old_format(m, d)
