@@ -627,7 +627,7 @@ connections. Group `Terminal Lobby` in `loki.tf`; runbook
 
 | Alert | Expr (abridged) | For | Severity |
 |---|---|---|---|
-| `TerminalUpgradesCollapsed` | `(sum(count_over_time({job="devvm-journal",unit="ttyd.service"} \|= "WS   /ws" [24h])) or vector(0)) < 50` | 2h | warning |
+| `TerminalUpgradesCollapsed` | `(sum(count_over_time({job="devvm-journal",unit="ttyd.service"} \|= "WS   /ws" [24h])) or vector(0)) < 5` | 2h | warning |
 
 Added 2026-08-28, after terminal mode failed to connect from any touch device
 for three days (25–28 Aug) while the collapse sat visible in this stream the
@@ -642,6 +642,14 @@ on the two dead days, stays quiet on the healthy baseline, and leaves roughly
 4x headroom for a genuinely quiet day. A 24h window rather than an hourly rate
 because terminals are driven by a person and an hourly threshold would
 false-fire every night.
+
+**Re-measured 2026-12-10, threshold `< 50` → `< 5`.** Since the per-user T3
+hosts went live (2026-11-01) most work left the ttyd terminal, and attaches
+fell from a mean of ~230/day in October to ~75/day in November and December
+(quietest healthy day 10, on 29 Nov). `< 50` fired on healthy days with ttyd up
+and no client boot exceptions. `< 5` still fires on a total outage and on
+26 Aug (1), with 2x headroom under the quietest healthy day; it no longer
+catches 27 Aug (11), and a day with no terminal use at all can fire it.
 
 **It catches dead, not degraded.** 25 Aug sat at 57 because desktop was still
 connecting normally, so the alert would have fired on 26 Aug — two days earlier

@@ -11,8 +11,10 @@ ttyd writes one journal line per **successful** WebSocket upgrade:
 ```
 
 That is a terminal that actually attached — not a page load, not a TCP
-connection. The rule counts those lines over 24h and fires below 50, against a
-healthy baseline of roughly 227–259/day.
+connection. The rule counts those lines over 24h and fires below 5, against a
+healthy baseline of roughly 75/day (Nov–Dec 2026; quietest healthy day 10).
+It was `< 50` against an August baseline of 227–259/day until 2026-12-10, when
+use moved to the per-user T3 hosts and healthy days started reading below 50.
 
 The window is 24h rather than an hourly rate because terminals are driven by a
 person: an hourly threshold would false-fire every night. The trade-off is that
@@ -109,13 +111,14 @@ homelab logs query 'sum(count_over_time(
 ```
 
 The 1h window responds immediately; the alert's own 24h window lags, so it can
-still read below 50 for several hours after a genuine fix while the dead period
+still read below 5 for several hours after a genuine fix while the dead period
 ages out. Confirm the hourly rate has recovered rather than waiting on the
 alert to clear.
 
 ## What this does not catch
 
-A partial regression. On 25 Aug 2026 the count was 57 — touch was completely
+A partial regression, and since the 2026-12-10 re-measure not even a mostly
+dead day: 27 Aug 2026 (11) would no longer fire. On 25 Aug 2026 the count was 57 — touch was completely
 broken, desktop was fine, and the total stayed above the threshold. The alert
 would have fired on 26 Aug, two days before the fault was actually found, but
 not on the first day it existed.

@@ -1935,6 +1935,20 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # dead days, stays quiet on the healthy baseline, and leaves ~4x
               # headroom for a genuinely quiet day.
               #
+              # RE-MEASURED 2026-12-10 -> `< 5`. The August baseline no longer
+              # holds: since the per-user T3 hosts went live (2026-11-01) most
+              # work moved off the ttyd terminal, and attaches fell with it.
+              # Same expr at 13:00Z each day: 11-26 Oct 178-585 (Oct mean
+              # ~230); November 16-274, mean ~75; 1-10 Dec 28-186, mean ~74.
+              # Lowest healthy day in the 60 days Loki keeps: 10 (29 Nov),
+              # then 16, 20, 24. `< 50` held on 13 healthy days in that time and
+              # fired on 2026-12-10 (45, ttyd up, every upgrade matched by a
+              # started process, zero TLDIAG boot exceptions in 72h). `< 5`
+              # still fires on a total outage (0) and on 26 Aug (1), and leaves
+              # 2x headroom under the quietest healthy day. The cost: 27 Aug
+              # (11) would not fire, and a day nobody opens a terminal (a
+              # holiday) can, at warning severity.
+              #
               # 24h window, NOT an hourly rate: terminals are driven by a person,
               # so an hourly threshold false-fires every night. A 24h window
               # spans a full usage cycle.
@@ -1965,15 +1979,16 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # same way), which reads as "terminals are dead" — correct enough
               # at warning severity, since both need someone to look.
               alert  = "TerminalUpgradesCollapsed"
-              expr   = "(sum(count_over_time({job=\"devvm-journal\", unit=\"ttyd.service\"} |= \"WS   /ws\" [24h])) or vector(0)) < 50"
+              expr   = "(sum(count_over_time({job=\"devvm-journal\", unit=\"ttyd.service\"} |= \"WS   /ws\" [24h])) or vector(0)) < 5"
               for    = "2h"
               labels = { severity = "warning" }
               annotations = {
-                summary     = "Terminal upgrades have collapsed ({{ $value }} in 24h, baseline ~250)"
+                summary     = "Terminal upgrades have collapsed ({{ $value }} in 24h, baseline ~75)"
                 description = <<-EOT
                   Almost nobody's terminal is attaching. ttyd logs one line per
                   successful WebSocket upgrade and that count has fallen to
-                  {{ $value }} over 24h, against a ~227-259/day healthy baseline.
+                  {{ $value }} over 24h, against a ~75/day healthy baseline (quietest
+                  healthy day 10, Nov-Dec 2026).
                   Check ttyd FIRST, because the two branches need different fixes
                   and the interesting one looks like nothing is wrong:
                   `systemctl status ttyd` on the devvm. If ttyd is DOWN it is an
