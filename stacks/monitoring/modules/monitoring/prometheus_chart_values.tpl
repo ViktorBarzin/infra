@@ -153,7 +153,7 @@ alertmanager:
       - source_matchers:
           - alertname = NodeMaintenanceInProgress
         target_matchers:
-          - alertname =~ "NodeDown|NodeNotReady|NodeConditionBad|CalicoNodeNotReady|RecentNodeReboot|TraefikDown|AuthentikDown|AuthentikRootRouter5xxHigh|ForwardAuthFallbackActive|MailServerDown|DaemonSetMissingPods|DeploymentReplicasMismatch|StatefulSetReplicasMismatch|PodCrashLooping|ContainerOOMKilled|KernelOOMKiller|ScrapeTargetDown|HighMemoryUsage|HighSystemLoad|HighPowerUsage|ServerHighPowerUsage|KubeletRunningContainersDrop|GPUVRAMLow|MysqlStandaloneDown|PostgreSQLDown|RedisDown|CloudflaredDown|HeadscaleDown|HeadscaleReplicasMismatch|ClusterCannotTolerateNonGpuNodeLoss|PodStuckPending|PVCStuckPending|NodeExporterDown|NodeLowFreeMemory|NodeMemoryRequestsHigh|KubeletImagePullErrors|PodsStuckContainerCreating|TechnitiumZoneCountMismatch|TechnitiumDNSDown|EmailRoundtripFailing|TailscaleSubnetRouterDown|TailscaleLanUnreachableViaTailnet"
+          - alertname =~ "NodeDown|NodeNotReady|NodeConditionBad|CalicoNodeNotReady|RecentNodeReboot|TraefikDown|AuthentikDown|AuthentikRootRouter5xxHigh|ForwardAuthFallbackActive|MailServerDown|DaemonSetMissingPods|DeploymentReplicasMismatch|StatefulSetReplicasMismatch|PodCrashLooping|ContainerOOMKilled|KernelOOMKiller|ScrapeTargetDown|HighMemoryUsage|HighSystemLoad|HighPowerUsage|ServerHighPowerUsage|KubeletRunningContainersDrop|GPUVRAMLow|MysqlStandaloneDown|PostgreSQLDown|RedisDown|CloudflaredDown|HeadscaleDown|HeadscaleReplicasMismatch|ClusterCannotTolerateNonGpuNodeLoss|PodStuckPending|PVCStuckPending|NodeExporterDown|NodeLowFreeMemory|WorkerPoolMemoryRequestsHigh|KubeletImagePullErrors|PodsStuckContainerCreating|TechnitiumZoneCountMismatch|TechnitiumDNSDown|EmailRoundtripFailing|TailscaleSubnetRouterDown|TailscaleLanUnreachableViaTailnet"
       # NFS down causes mass pod failures and NFS-dependent service outages
       - source_matchers:
           - alertname = NFSServerUnresponsive
@@ -4038,17 +4038,19 @@ serverFiles:
                 Remediation: right-size the top memory reservers with `krr` (trim
                 over-provisioned requests — e.g. claude-agent, stirling-pdf, traefik,
                 authentik-worker), or add/return a worker node.
-          # NodeMemoryRequestsHigh — defined 2026-09-06.
+          # WorkerPoolMemoryRequestsHigh: was NodeMemoryRequestsHigh (per node,
+          # defined 2026-09-06), changed to the worker pool on 2026-12-10 by
+          # Viktor's decision (alert-fixer escalation bf80d8e1cafc, option c).
           #
-          # WHY IT DID NOT EXIST BEFORE. Nothing in this file watched per-node
-          # memory REQUESTS against allocatable, which is the number that decides
-          # whether a pod can be placed. The nearest neighbours answer different
-          # questions: ClusterCannotTolerateNonGpuNodeLoss is an N-1 question about
-          # the pool, NodeLowFreeMemory watches actual free bytes, and
-          # KubeQuotaAlmostFull is per-namespace. So the four untainted workers sat
-          # between 95% and 99% of requests for weeks with nothing saying so, and
-          # the condition surfaced only indirectly — a Recreate roll leaving a pod
-          # Pending for 10 minutes, and the repowise incident of 2026-09-03.
+          # WHY THE POOL AND NOT EACH NODE. On 2026-12-10 node1 shrank 48 -> 40
+          # GiB to stop the Proxmox host swapping, and it lost its GPU taint. The
+          # host has no RAM to give back, so the pool now runs at ~87% of memory
+          # requests with every node within ~3.5 points of 90%. The descheduler
+          # (stacks/descheduler, 85/90 lines) keeps nodes balanced, so any churn
+          # (a kured reboot, a roll) tipped one node over 90% for an hour and the
+          # per-node alert kept returning with nothing to act on. Actual use was
+          # 45-71% per node. The pool number answers the question that needs a
+          # human: is the cluster running out of room to place pods at all.
           #
           # THE PHASE FILTER IS LOAD-BEARING, not decoration. kube-state-metrics
           # keeps publishing kube_pod_container_resource_requests for Succeeded and
@@ -4057,20 +4059,15 @@ serverFiles:
           # 2026-09-06 `kubectl describe` overstates cluster-wide requests by
           # 4.5 GiB for the same reason. Any future request-sum alert needs this.
           #
-          # THRESHOLD, calibrated 2026-09-06 rather than guessed. Phase-filtered
-          # request utilisation, live and 7-day maximum:
-          #     node2  90.8% now / 95.8% 7d max
-          #     node3  87.3% now / 98.6% 7d max
-          #     node4  77.0% now / 95.4% 7d max
-          #     node5  92.6% now / 99.0% 7d max
-          #     node1  51.2% now / 59.4% 7d max   (GPU-tainted)
-          #     master  6.4% now /  6.4% 7d max   (control-plane tainted)
-          # 90% is where a 31.2 GiB node has under ~3 GiB of request headroom,
-          # which is smaller than several single pods here (repowise alone requests
-          # 4,672Mi), so past this line a routine roll can strand its own
-          # replacement. Note a 30-day subquery on this expression returns EMPTY
-          # rather than erroring — it is too expensive — so 7d is the longest
-          # window these figures can honestly claim.
+          # POOL = every node except the control plane (excluded by name, as in
+          # ClusterCannotTolerateNonGpuNodeLoss) and Opportunistic workers (ADR-0045:
+          # offline for days by design, so they are not capacity to count on).
+          # node1 is in: since 2026-12-10 it has no taint and takes ordinary pods.
+          #
+          # THRESHOLD 90%, measured 2026-12-10: pool 87.1% now, 88.1% 7-day max,
+          # 78.3% 7-day min. Over the ~165 GiB pool, 90% leaves ~16 GiB of request
+          # headroom, about three of the largest single pods spread over five
+          # nodes. Past it, rolls and reboots start leaving pods Pending.
           #
           # WHY WARNING AND NOT CRITICAL. Under the alert-on-change routing at the
           # top of this file a warning notifies once and then stays quiet, which
@@ -4083,49 +4080,44 @@ serverFiles:
           # container's own limit and none were node-level. Alerting on limit
           # overcommit would report a condition that has never caused an outage,
           # while ContainerOOMKilled already reports the kills that do happen.
-          - alert: NodeMemoryRequestsHigh
+          - alert: WorkerPoolMemoryRequestsHigh
             expr: |
-              100 * (
-                sum by (node) (
-                  kube_pod_container_resource_requests{resource="memory",unit="byte"}
+              100 * sum(
+                (
+                  kube_pod_container_resource_requests{resource="memory",unit="byte",node!~"k8s-master.*"}
                   * on(namespace,pod) group_left() max by (namespace,pod) (
                       kube_pod_status_phase{phase=~"Running|Pending"} == 1
                     )
                 )
-                / on(node) group_left() kube_node_status_allocatable{resource="memory",unit="byte"}
+                unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+              )
+              / sum(
+                kube_node_status_allocatable{resource="memory",unit="byte",node!~"k8s-master.*"}
+                unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
               ) > 90
             for: 30m
-            # Pod churn tips this back and forth across the line, so fold an
-            # episode into one alert rather than a fire/resolve pair per CronJob.
-            #
-            # 1h, not the 6h this started with (changed 2026-09-23, Viktor wanted
-            # it to clear sooner). Replaying this exact rule over 7 days of
-            # 5-minute samples, node2-node5: 6h gave 14 notification episodes,
-            # 1h gives 16, 30m 17, 15m 18, none 20. The gaps below 90 between two
-            # stretches above it have a median of 338 minutes, so most of what
-            # 6h folded were real recoveries, and it held the alert up for six
-            # hours after each one. 1h also matches the descheduler, which runs
-            # hourly at :55 with a 90% target of its own: a node it pulls just
-            # under the line and that creeps back within the hour stays one
-            # episode.
+            # Folds churn around the line into one episode, as the per-node rule
+            # did (1h since 2026-09-23, Viktor wanted it to clear sooner).
             keep_firing_for: 1h
             labels:
               severity: warning
             annotations:
-              summary: "{{ $labels.node }} memory requests at {{ $value | printf \"%.1f\" }}% of allocatable"
+              summary: "Worker pool memory requests at {{ $value | printf \"%.1f\" }}% of allocatable"
               description: |
-                Phase-filtered memory requests on {{ $labels.node }} are
-                {{ $value | printf "%.1f" }}% of allocatable. Past ~90% a 31.2 GiB
-                node has under 3 GiB of request headroom, which is less than a
-                single large pod, so a Deployment roll can leave its own
-                replacement Pending (maxSurge defaults to 1, so the new pod must
-                schedule alongside the old one).
-                This is about SCHEDULING, not memory exhaustion — actual usage on
-                these nodes runs near 47%, and MemoryPressure has never fired.
+                Phase-filtered memory requests across the worker pool (every
+                node but the control plane and Opportunistic workers) are
+                {{ $value | printf "%.1f" }}% of allocatable. Past 90% the pool
+                has under ~16 GiB of request headroom, so rolls and kured
+                reboots start leaving pods Pending.
+                Single nodes near 90% are expected: the descheduler balances
+                them between 85% and 90% (stacks/descheduler).
+                This is about SCHEDULING, not memory exhaustion: actual usage
+                runs near 50%.
                 Remediation: trim over-provisioned requests with `krr`, park an
-                unused service, or add capacity. Do not read `kubectl describe`
-                percentages for this — they count finished CronJob pods and
-                overstate by ~4.5 GiB cluster-wide.
+                unused service, move one to tier-4-aux, or add capacity (the
+                Proxmox host has no spare RAM since 2026-12-10). Do not read
+                `kubectl describe` percentages for this: they count finished
+                CronJob pods and overstate by ~4.5 GiB cluster-wide.
           # NodeLowFreeMemory — defined 2026-09-06. The name was already in two
           # inhibit_rules target lists (NodeDown and NodeMaintenanceInProgress,
           # see alertmanager.config above) but no rule ever produced it, so both

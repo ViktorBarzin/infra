@@ -214,9 +214,10 @@ deschedulerPolicy:
     #
     # Memory only, because memory requests are what fills these nodes; CPU
     # requests are small since CPU limits were removed cluster-wide. Under
-    # 85% (70% until 2026-12-10, then briefly 80%) makes a node a destination, over 90% a source. 90 matches
-    # NodeMemoryRequestsHigh, which fires above 90% of allocatable, so this
-    # holds nodes just under the line that alert draws.
+    # 85% (70% until 2026-12-10, then briefly 80%) makes a node a destination, over 90% a source. 90 was the
+    # line of the per-node NodeMemoryRequestsHigh alert. Since 2026-12-10 that
+    # alert is WorkerPoolMemoryRequestsHigh and watches the pool at 90%, so
+    # single nodes between 85% and 90% are expected and do not alert.
     #
     # Guard rails: pods with PVCs never move (ignorePvcPods), dbaas is
     # excluded, PDBs are honoured by the eviction API, nodeFit refuses a pod
