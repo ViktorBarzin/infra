@@ -8088,6 +8088,34 @@ serverFiles:
               severity: warning
             annotations:
               summary: "No trivy_image_vulnerabilities series for 2h: the Trivy Operator in trivy-system is down or its metrics are no longer scraped (keep allowlist in prometheus_chart_values.tpl)"
+      - name: GitGuardian
+        # Metrics pushed every 15 minutes by the gitguardian CronJob
+        # (gitguardian.tf). GitGuardian scans Viktor's GitHub repos for
+        # committed secrets. The alert fixer works each open incident: it
+        # ignores a false positive or resolves a revoked secret through the
+        # GitGuardian API, and asks Viktor about a live one. Playbook section
+        # "GitGuardian incidents" in .claude/agents/alert-fixer.md.
+        rules:
+          - alert: GitGuardianIncidentOpen
+            # One instance per open incident (status TRIGGERED or ASSIGNED).
+            # It clears at the next poll after the incident is resolved or
+            # ignored in GitGuardian.
+            expr: gitguardian_incident_open > 0
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "GitGuardian incident {{ $labels.incident_id }} ({{ $labels.detector }}, validity {{ $labels.validity }}) is open. https://dashboard.gitguardian.com, API token in Vault secret/gitguardian api_token; runbook docs/runbooks/gitguardian.md"
+          - alert: GitGuardianPollStale
+            # The gitguardian CronJob has not pushed for an hour, so new
+            # incidents raise no alert. A 401 or 403 means the token in Vault
+            # secret/gitguardian expired or lost a scope.
+            expr: (time() - gitguardian_last_success_timestamp_seconds) > 3600 or absent(gitguardian_last_success_timestamp_seconds)
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "GitGuardian incidents have not refreshed for an hour. kubectl -n monitoring logs job/<latest gitguardian job>; runbook docs/runbooks/gitguardian.md"
       - name: Image Ownership
         # Metrics pushed by the image-flipflop-detect CronJob (image_flipflop.tf,
         # every 6h). It finds Deployments whose image is being rewritten in a

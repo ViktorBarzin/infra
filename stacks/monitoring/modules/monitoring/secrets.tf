@@ -71,6 +71,14 @@ locals {
       }
       template_data = { admin-user = "admin" }
     }
+    # GitGuardian personal access token of the gitguardian CronJob
+    # (gitguardian.tf): incidents:read and incidents:write.
+    gitguardian = {
+      name = "gitguardian"
+      data = {
+        GITGUARDIAN_TOKEN = { key = "gitguardian", property = "api_token" }
+      }
+    }
     # Alertmanager's credential files (alertmanager.extraSecretMounts).
     alertmanager_secrets = {
       name = "alertmanager-secrets"
