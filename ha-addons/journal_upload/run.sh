@@ -9,6 +9,8 @@
 # logs of a network outage survive the Wi-Fi watchdog's reboot.
 # Stopping the add-on stops the upload, removes the drop-ins and puts the
 # journal back on the card.
+# At start it also switches off the kernel's MGLRU thrashing guard
+# (lru_gen/min_ttl_ms, see README "Memory": it killed add-ons with swap free).
 set -eu
 . /app/lib.sh
 
@@ -28,6 +30,7 @@ JOURNALD_DROPIN=$JOURNALD_DIR/50-homelab.conf
 # journald removes this flag when it writes to RAM and sets it on a flush.
 FLUSHED=/run/systemd/journal/flushed
 RAM_JOURNAL=48M
+MIN_TTL=/sys/kernel/mm/lru_gen/min_ttl_ms
 
 host() { nsenter -t 1 -m -- "$@"; }
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
@@ -106,6 +109,14 @@ cleanup() {
   exit 0
 }
 trap cleanup TERM INT
+
+# /sys is read-only in the add-on; the host's mount namespace has it writable.
+# The value is lost at reboot, so it is set at every start.
+if host sh -c "[ -w '$MIN_TTL' ] && echo 0 > '$MIN_TTL'"; then
+  log "lru_gen min_ttl_ms set to $(host cat "$MIN_TTL")"
+else
+  log "could not set lru_gen min_ttl_ms; it stays $(host cat "$MIN_TTL" 2>/dev/null || echo unknown)"
+fi
 
 # With no cursor yet (first install, or a stale one dropped), start from the first entry of the
 # current boot rather than the whole 500 MB journal.

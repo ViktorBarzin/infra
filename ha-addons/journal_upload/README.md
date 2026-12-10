@@ -119,3 +119,14 @@ homelab ha ssh --instance london -- 'sudo docker run --rm --privileged --pid=hos
 ```
 
 Tests for the drop-in rendering: `sh test_lib.sh`.
+
+## Memory
+
+Since 1.4.0 the add-on writes 0 to `/sys/kernel/mm/lru_gen/min_ttl_ms` at
+every start; the log line is `lru_gen min_ttl_ms set to 0`. The HAOS kernel
+boots with 4 ms. With that value and HAOS's `vm.swappiness` of 1, kswapd
+could not free memory fast enough and called the out-of-memory killer while
+2.3 of 3 GB swap was free (`HostOutOfMemoryKill`, about 30 kills from
+2026-11-19 to 2026-12-10, mostly the LED strip add-on). With 0 the kernel
+swaps through zswap before it kills anything. Swap that leaves zswap goes to
+the SD card: compare `pswpout` and `zswpwb` in `/proc/vmstat` over a day.

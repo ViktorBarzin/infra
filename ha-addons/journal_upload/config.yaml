@@ -1,10 +1,11 @@
 name: Journal upload
-version: "1.3.0"
+version: "1.4.0"
 slug: journal_upload
 description: >-
   Streams this host's journal (kernel, Home Assistant, Supervisor and every
   add-on) to the homelab Loki with the host's own systemd-journal-upload, and
-  keeps the local journal in RAM to spare the SD card.
+  keeps the local journal in RAM to spare the SD card. Also switches off
+  the kernel's MGLRU thrashing guard, which killed add-ons with swap free.
 image: ghcr.io/viktorbarzin/ha-addon-journal-upload
 url: https://forgejo.viktorbarzin.me/viktor/infra/src/branch/master/ha-addons/journal_upload
 arch:
