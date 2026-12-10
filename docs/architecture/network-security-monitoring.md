@@ -303,7 +303,7 @@ flowchart TD
 ```mermaid
 flowchart TD
   K["kernel, every node<br/>exec + tcp_connect"] --> T["tetragon agent<br/>export file, filtered"]
-  T --> E["export-stdout sidecar"]
+  T --> E["/run/tetragon-export/tetragon.log<br/>tmpfs on the node"]
   E --> AL["Alloy on the node"]
   AL -->|OTLP/HTTP :4318| V["netsec Vector"]
   V --> CH[("netsec.tetragon")]
@@ -329,10 +329,15 @@ flowchart TD
 - **Field and secret hygiene**: pod labels and annotations are excluded from
   the export; arguments matching `--password`, `--token`, `--secret` and
   similar are redacted by Tetragon before export.
-- **Path**: the export file (20 MB, 3 backups) is printed by the chart's
-  `export-stdout` sidecar; Alloy tails that container a second time
-  (`loki.process.netsec_tetragon`), sends it to `netsec-vector:4318` and the
-  pod-log pipeline drops it from Loki. Vector (`tetragon` transform) writes
+- **Path**: the export file is on a tmpfs, `/run/tetragon-export/tetragon.log`
+  on each node (`exportDirectory`; 20 MB, 1 backup, so at most 40 MB of RAM,
+  charged to the agent container). Alloy mounts the same hostPath and tails
+  the live file (`loki.source.file.netsec_tetragon_export`, not the rotated
+  ones, which would be read again from the start) and sends it to
+  `netsec-vector:4318`; it never goes to Loki. Until 2026-12-10 the file was on
+  the node root disk and the chart's `export-stdout` sidecar printed it into
+  the pod log as well, ~22 GB/day of node disk writes for the two copies.
+  Events Alloy has not sent yet are lost on a node reboot or crash. Vector (`tetragon` transform) writes
   `netsec.tetragon` (ts, node, event_type, namespace, pod, container, binary,
   arguments, parent_binary, dst_ip, dst_port, payload), 30 days. The sink drops
   rather than blocks when full.

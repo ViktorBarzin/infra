@@ -239,6 +239,29 @@ alloy:
         forward_to = [otelcol.receiver.loki.netsec.receiver]
       }
 
+      // Tetragon's JSON export file itself, on a tmpfs hostPath
+      // (/run/tetragon-export, set in stacks/tetragon). Only the live
+      // tetragon.log is tailed: Tetragon rotates by renaming it, so a glob
+      // would read every rotated file again from the start. No stage.cri: the
+      // file holds bare JSON lines. Events not yet shipped are lost on a node
+      // reboot (accepted 2026-12-10, it keeps ~22 GB/day off the node disks).
+      local.file_match "netsec_tetragon_export" {
+        path_targets = [{
+          __path__ = "/run/tetragon-export/tetragon.log",
+          job      = "netsec-tetragon",
+        }]
+        sync_period = "60s"
+      }
+
+      loki.source.file "netsec_tetragon_export" {
+        targets    = local.file_match.netsec_tetragon_export.targets
+        forward_to = [otelcol.receiver.loki.netsec.receiver]
+        file_watch {
+          min_poll_frequency = "250ms"
+          max_poll_frequency = "5s"
+        }
+      }
+
       otelcol.receiver.loki "netsec" {
         output {
           logs = [otelcol.exporter.otlphttp.netsec.input]
@@ -512,6 +535,11 @@ alloy:
       # Read positions — see alloy.storagePath above.
       - name: alloy-data
         mountPath: /var/lib/alloy
+      # Tetragon's export file (tmpfs on the node), read by
+      # loki.source.file.netsec_tetragon_export.
+      - name: tetragon-export
+        mountPath: /run/tetragon-export
+        readOnly: true
 
 controller:
   # Bump maxUnavailable above the chart default (1) so a 5-node DS finishes its
@@ -540,6 +568,12 @@ controller:
       - name: alloy-data
         hostPath:
           path: /var/lib/alloy
+          type: DirectoryOrCreate
+      # Same path as exportDirectory in stacks/tetragon/main.tf. /run is a
+      # tmpfs on every node.
+      - name: tetragon-export
+        hostPath:
+          path: /run/tetragon-export
           type: DirectoryOrCreate
 
   # Schedule on control-plane node too so we can tail /var/log/kubernetes/audit.log
