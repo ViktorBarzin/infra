@@ -542,7 +542,7 @@ on the Projects page. Then the reconciler purges it with the old destroy
 The Budget rule for a held Project (the parity lead's decision,
 2026-11-17, so the test suites' create and delete churn fits a Budget):
 it counts 0 Projects, 0 CPU and 0 memory, and only its Postgres storage.
-Its Postgres leaves the shared 80-connection ceiling too. Its restore
+Its Postgres leaves the shared 68-connection ceiling too. Its restore
 plans again and is refused when the Budget or the ceiling no longer fits.
 Its App names stay held and count in the owner's 20 held names
 (`HELD_APP_NAMES_MAX`, with the names released in the last 30 days). A

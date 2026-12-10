@@ -17,13 +17,14 @@ image:
     tag: "1.35.4"
 
 agent:
-  # The whitelist is a subPath mount, which never hot-updates, so a whitelist
-  # edit did nothing until someone restarted the agents by hand. Hashing its
-  # content into the pod template makes Terraform roll the agents whenever the
-  # whitelist changes.
+  # The whitelist and the custom scenarios are subPath mounts, which never
+  # hot-update, so an edit did nothing until someone restarted the agents by
+  # hand. Hashing their content into the pod template makes Terraform roll the
+  # agents whenever one of them changes.
   podAnnotations:
     checksum/whitelist: "${whitelist_checksum}"
     checksum/home-log-only: "${home_log_only_checksum}"
+    checksum/custom-scenarios: "${custom_scenarios_checksum}"
   # reboot-self-heal Phase 2: tolerate the GPU taint so the log-parsing agent
   # keeps a pod on k8s-node1 when nvidia.com/gpu flips to NoSchedule.
   tolerations:

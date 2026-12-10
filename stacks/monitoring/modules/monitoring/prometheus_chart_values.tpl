@@ -3555,8 +3555,19 @@ serverFiles:
               severity: critical
             annotations:
               summary: "PV {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }}: {{ $value | printf \"%.0f\" }}% used — pvc-autoresizer didn't expand in time (storage_limit reached, expansion failing, or no autoresizer annotations)"
+          # The `used > 50%` floor (added 2026-12-10): a 6h predict_linear
+          # reads the rising half of any sawtooth volume as a trend. Redis
+          # rewrites its AOF only at 1gb (43 MB base, ~240 MB/h climb, 5Gi
+          # PVC), so every climb projected to ~6.6 GB and fired at 9% used;
+          # it can never pass ~1.1 GB. Measured over 26 weeks to 2026-12-10:
+          # the rule fired on 20 PVCs, and only 2 ever filled (vault
+          # audit-vault-1, technitium primary config). Both fired at >= 98%
+          # used. Every firing below 50% (redis 9%, garage-data 14%, rybbit
+          # clickhouse 17%, the dbaas pg/mysql PVCs 31-45%, ...) was a WAL,
+          # merge or AOF sawtooth that never got past 90%. Above 50%, a
+          # volume that really fills within 24h still leaves >= 12h warning.
           - alert: PVPredictedFull
-            expr: predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24) > kubelet_volume_stats_capacity_bytes and kubelet_volume_stats_capacity_bytes < 1099511627776
+            expr: predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24) > kubelet_volume_stats_capacity_bytes and kubelet_volume_stats_capacity_bytes < 1099511627776 and kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.5
             for: 1h
             labels:
               severity: warning
@@ -5486,15 +5497,15 @@ serverFiles:
               summary: "PostgreSQL {{ $labels.cnpg_cluster }}: {{ $value }} Cloud role(s) with CONNECTION LIMIT -1 or above 20. List them on the primary: WITH RECURSIVE a AS (SELECT roleid FROM pg_auth_members WHERE member='cloud_provisioner'::regrole AND admin_option UNION SELECT m.roleid FROM pg_auth_members m JOIN a ON a.roleid=m.member WHERE m.admin_option) SELECT rolname, rolconnlimit FROM a JOIN pg_roles r ON r.oid=a.roleid WHERE rolcanlogin AND (rolconnlimit < 0 OR rolconnlimit > 20); set a limit (ALTER ROLE ... CONNECTION LIMIT 4) and rotate pg-cloud-provisioner in Vault if Cloud did not make it."
           - alert: CloudProjectConnectionsOverCeiling
             # The CONNECTION LIMITs of Cloud's roles add up to more than the
-            # Cloud-wide ceiling of 80 (POSTGRES_CONNECTION_CEILING in the
+            # Cloud-wide ceiling of 68 (POSTGRES_CONNECTION_CEILING in the
             # cloud repo; change both together). Postgres cannot enforce a sum,
             # so the reconciler does and this checks it.
-            expr: max by (cnpg_cluster) (cnpg_cloud_provisioner_role_limits_connlimit_sum) > 80
+            expr: max by (cnpg_cluster) (cnpg_cloud_provisioner_role_limits_connlimit_sum) > 68
             for: 5m
             labels:
               severity: critical
             annotations:
-              summary: "PostgreSQL {{ $labels.cnpg_cluster }}: Cloud's roles may hold {{ $value }} connections, above the ceiling of 80. Either the reconciler let a Plan through it should have refused, or its provisioner credential is in someone else's hands. List them: SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname ~ '^p_' ORDER BY rolconnlimit DESC;"
+              summary: "PostgreSQL {{ $labels.cnpg_cluster }}: Cloud's roles may hold {{ $value }} connections, above the ceiling of 68. Either the reconciler let a Plan through it should have refused, or its provisioner credential is in someone else's hands. List them: SELECT rolname, rolconnlimit FROM pg_roles WHERE rolname ~ '^p_' ORDER BY rolconnlimit DESC;"
       - name: Cluster
         rules:
           - alert: NodeDown

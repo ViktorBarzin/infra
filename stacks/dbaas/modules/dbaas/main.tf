@@ -1649,10 +1649,10 @@ variable "pg_cluster_v18_instances" {
 # CloudProvisionerForeignRole (stacks/monitoring) pages above 0.
 #
 # cloud_provisioner_role_limits (Cloud, 2026-11-13): over the LOGIN roles Cloud's
-# provisioner administers, how many have no CONNECTION LIMIT or one above 8, and
+# provisioner administers, how many have no CONNECTION LIMIT or one above 20, and
 # the sum of their limits (local.cloud_role_limits_audit_sql). Alerts
 # CloudProjectRoleUnlimited (above 0) and CloudProjectConnectionsOverCeiling
-# (sum above 20) page.
+# (sum above 68) page.
 #
 # ha_london_recorder (2026-11-28): seconds since ha-london's recorder wrote its
 # newest state row, read in database ha_london (ha_london_db.tf). Alert
@@ -1693,7 +1693,7 @@ resource "kubernetes_config_map" "pg_custom_queries" {
               description: "LOGIN roles that Cloud's cloud_provisioner administers with CONNECTION LIMIT -1 or above 20. Should be 0."
           - connlimit_sum:
               usage: "GAUGE"
-              description: "Sum of the CONNECTION LIMITs of the LOGIN roles Cloud's cloud_provisioner administers. Cloud keeps it at or under 80."
+              description: "Sum of the CONNECTION LIMITs of the LOGIN roles Cloud's cloud_provisioner administers. Cloud keeps it at or under 68."
       ha_london_recorder:
         query: "SELECT COALESCE(EXTRACT(EPOCH FROM now()) - MAX(last_updated_ts), 0) AS age_seconds FROM states"
         primary: true
