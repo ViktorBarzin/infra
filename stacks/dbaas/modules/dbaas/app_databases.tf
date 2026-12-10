@@ -95,6 +95,30 @@ locals {
     wrongmove = { extensions = ["postgis"], connection_limit = 31 }
   }
 
+  # Per-database parameter defaults: ALTER DATABASE <db> SET <parameter> =
+  # '<value>' (null_resource.pg_database_setting below), keyed
+  # "<db>/<parameter>". Any database on the cluster, not only the entries
+  # above. A setting reaches new sessions only: an app's pooled connections
+  # keep the old value until they reconnect. A session can still override it
+  # with SET. Removing an entry leaves the setting in place; set the value to
+  # the server default first, or RESET it by hand.
+  pg_database_settings = {
+    # synchronous_commit off, 2026-12-10 (Viktor approved). These four
+    # databases hold data that is regenerated or low value (scraped listings,
+    # DNS query logs, anime catalogue reloads, error events). Each synchronous
+    # commit rewrites the current partial WAL page, so WAL written to disk
+    # was 2.6-3.3x the WAL generated, and these databases made ~71% of the
+    # cluster's WAL (wrongmove 49%, technitium 11%, aiostreams 8%, glitchtip
+    # 2.5%). Off lets the WAL writer batch them, every wal_writer_delay
+    # (200 ms). Cost: a Postgres or node crash loses up to ~0.6 s of commits
+    # these apps were already told succeeded. No corruption, and replication
+    # and switchovers are unaffected.
+    "wrongmove/synchronous_commit"  = "off"
+    "technitium/synchronous_commit" = "off"
+    "aiostreams/synchronous_commit" = "off"
+    "glitchtip/synchronous_commit"  = "off"
+  }
+
   # The entries that set a connection_limit, keyed by database.
   app_db_connection_limits = {
     for db, cfg in local.app_databases : db => {
@@ -202,6 +226,36 @@ resource "null_resource" "pg_app_db_connection_limit" {
       PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
       kubectl --kubeconfig ${var.kube_config_path} exec -n dbaas $PRIMARY -c postgres -- \
         psql -U postgres -v ON_ERROR_STOP=1 -c "ALTER ROLE ${each.value.role} CONNECTION LIMIT ${each.value.connection_limit}"
+    EOT
+  }
+}
+
+# Per-database parameter defaults from local.pg_database_settings. A separate
+# resource per (database, parameter), so changing one value re-runs only its
+# ALTER DATABASE. ALTER DATABASE ... SET restarts nothing and needs no reload.
+resource "null_resource" "pg_database_setting" {
+  for_each   = local.pg_database_settings
+  depends_on = [null_resource.pg_app_db]
+
+  triggers = {
+    database  = split("/", each.key)[0]
+    parameter = split("/", each.key)[1]
+    value     = each.value
+  }
+
+  lifecycle {
+    # Database, parameter and value go unquoted or single-quoted into SQL.
+    precondition {
+      condition     = can(regex("^[a-z][a-z0-9_]*/[a-z][a-z0-9_.]*$", each.key)) && can(regex("^[A-Za-z0-9_.]+$", each.value))
+      error_message = "pg_database_settings keys are \"<database>/<parameter>\" in lowercase Postgres identifiers, and values are letters, digits, dots and underscores."
+    }
+  }
+
+  provisioner "local-exec" {
+    command = <<-EOT
+      PRIMARY=$(kubectl --kubeconfig ${var.kube_config_path} get cluster -n dbaas ${var.pg_active_cluster} -o jsonpath='{.status.currentPrimary}')
+      kubectl --kubeconfig ${var.kube_config_path} exec -n dbaas $PRIMARY -c postgres -- \
+        psql -U postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE ${self.triggers.database} SET ${self.triggers.parameter} = '${self.triggers.value}'"
     EOT
   }
 }

@@ -1731,7 +1731,8 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "5Gi"
     memory_request = "3328Mi"
-    pg_params      = "v4-max-connections-350"
+    pg_params      = "v5-checkpoint-60min-prewarm-3600"
+    primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
     monitoring     = "custom-queries-v1"
     probes         = "isolation-check-relaxed-v1"
@@ -1819,7 +1820,12 @@ resource "null_resource" "pg_cluster_v18" {
           parameters:
             search_path: '"$user", public'
             pg_prewarm.autoprewarm: "on"
-            pg_prewarm.autoprewarm_interval: "300"
+            # 3600 (was 300), 2026-12-10. Each dump rewrites autoprewarm.blocks
+            # (7.3 MB) on both instances: 4.2 GB/day at 300 s, 0.35 GB/day at
+            # 3600 s. Cost: after a crash the list Postgres prewarms from is up
+            # to an hour old instead of five minutes. A clean shutdown still
+            # writes a fresh one. Reload only (sighup).
+            pg_prewarm.autoprewarm_interval: "3600"
             # 200 -> 300, 2026-11-16 (Cloud backlog B15, decision V1: Project
             # databases stay on this cluster with raised limits). The 7-day
             # peak of client backends on the primary was 163 (30-day 163, 7-day p95
@@ -1847,7 +1853,15 @@ resource "null_resource" "pg_cluster_v18" {
             # the primary's write IOPS (~33 pages/s); a hot page is now rewritten
             # half as often. Crash recovery replays up to ~30 min of WAL (~30 MB
             # at the measured ~17 KB/s), i.e. seconds.
-            checkpoint_timeout: "30min"
+            # 60min since 2026-12-10 (Viktor asked to cut disk writes): fewer
+            # full-page images (39% of WAL bytes) and fewer rewrites of hot
+            # pages, on the primary and on the replica's restartpoints.
+            # max_wal_size stays 4GB: a checkpoint is forced after about
+            # 4GB / (1 + 0.9) = 2.1 GB of WAL, and the busiest hour of the 7
+            # days before the change made 1.62 GB (p95 0.88 GB), so
+            # checkpoints stay timed. Crash recovery replays up to ~2 GB of
+            # WAL. Reload only (sighup).
+            checkpoint_timeout: "60min"
             max_wal_size: "4GB"
             min_wal_size: "1GB"
             # 2GB (was the 512MB default): more WAL kept for a replica that falls
@@ -1857,6 +1871,23 @@ resource "null_resource" "pg_cluster_v18" {
             archive_timeout: "0"
             commit_delay: "2500"
           enableAlterSystem: true
+        # Primary lease timings, 2026-12-10 (defaults 15/10/2). The primary
+        # renews the dbaas/pg-cluster-v18 Lease every retryPeriodSeconds, an
+        # etcd write each time: 0.5/s at 2 s, 0.1/s at 10 s. etcd shares the
+        # saturated sdc HDD. renewDeadlineSeconds 40 also lets the primary
+        # ride out an apiserver stall of up to 40 s before it gives up the
+        # lease (same reasoning as stacks/rbac leader-election-tuning.tf).
+        # Cost: after an abrupt primary loss a replica waits up to 60 s (was
+        # 15 s) before it may promote, which matches the ~60 s self-fencing
+        # of livenessProbeTimeout above; a planned switchover waits up to
+        # 10 s (was 2 s) for the released lease. The webhook enforces
+        # 60 > 40 > 10 * 1.2. The primary reads these when it acquires the
+        # lease, so they take effect at its next restart or switchover; CNPG
+        # 1.30.2 does not roll pods for this change.
+        primaryLease:
+          leaseDurationSeconds: 60
+          renewDeadlineSeconds: 40
+          retryPeriodSeconds: 10
         inheritedMetadata:
           annotations:
             resize.topolvm.io/threshold: "10%"
