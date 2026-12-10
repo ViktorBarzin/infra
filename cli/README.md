@@ -131,7 +131,12 @@ see `docs/adr/0008`.
 Watch what you trigger, without hand-rolling Woodpecker/kubectl polling. `ci`
 talks to the Woodpecker API (token from `WOODPECKER_TOKEN` or Vault
 `secret/ci/global`) via the internal Traefik LB, resolving the repo from the cwd
-remote, with retries that ride Woodpecker's intermittent empty responses.
+remote, with retries that ride Woodpecker's intermittent empty/5xx responses.
+A 4xx is never retried. A cwd remote (or `--repo`) under the Forgejo owner
+`viktor` that Woodpecker does not know (404) falls back to the GitHub-mirror
+registration `ViktorBarzin/<name>`, the only one repos building on GitHub
+Actions have (e.g. tv = Woodpecker repo 10), and says which name it used. A
+name neither knows fails at once with both names it tried (infra#285).
 
 | Command | Tier | What it does |
 |---|---|---|

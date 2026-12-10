@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,7 @@ type wpClient struct {
 	base  string
 	token string
 	http  *http.Client
+	retry time.Duration // pause between transient retries; 0 = 2s
 }
 
 // wpToken reads WOODPECKER_TOKEN, else the canonical Vault path.
@@ -64,13 +66,37 @@ func newWPClientFor(tok string) (*wpClient, error) {
 	return &wpClient{base: "https://" + wpHost, token: tok, http: &http.Client{Timeout: 20 * time.Second, Transport: tr}}, nil
 }
 
-// getJSON GETs path into v, retrying the transient empty/5xx responses the
-// Woodpecker API intermittently returns under load.
+// wpHTTPError is a definitive (4xx) answer from Woodpecker. It is returned at
+// once, never retried: a 404 on /api/repos/lookup means "no repo by that name",
+// and retrying it (once logged as "empty/5xx, retrying") hid that for
+// infra#285, where the CLI asked for viktor/tv and Woodpecker only knows
+// ViktorBarzin/tv.
+type wpHTTPError struct {
+	Path   string
+	Status int
+	Body   string
+}
+
+func (e *wpHTTPError) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("woodpecker GET %s -> %d", e.Path, e.Status)
+	}
+	return fmt.Sprintf("woodpecker GET %s -> %d: %s", e.Path, e.Status, e.Body)
+}
+
+func isWPNotFound(err error) bool {
+	var he *wpHTTPError
+	return errors.As(err, &he) && he.Status == http.StatusNotFound
+}
+
+// getJSON GETs path into v, retrying only the transient failures the Woodpecker
+// API intermittently gives under load: transport errors, 5xx, and an empty body
+// on a 2xx. Any 4xx is definitive and returns at once as a *wpHTTPError.
 func (c *wpClient) getJSON(path string, v interface{}) error {
 	var lastErr error
 	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 {
-			time.Sleep(2 * time.Second)
+			time.Sleep(c.retryDelay())
 		}
 		req, _ := http.NewRequest("GET", c.base+path, nil)
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -81,16 +107,28 @@ func (c *wpClient) getJSON(path string, v interface{}) error {
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode >= 500 || len(strings.TrimSpace(string(body))) == 0 {
-			lastErr = fmt.Errorf("woodpecker GET %s -> %d (empty/5xx, retrying)", path, resp.StatusCode)
+		trimmed := strings.TrimSpace(string(body))
+		if resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("woodpecker GET %s -> %d (5xx, retried %d times)", path, resp.StatusCode, attempt+1)
 			continue
 		}
 		if resp.StatusCode >= 300 {
-			return fmt.Errorf("woodpecker GET %s -> %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+			return &wpHTTPError{Path: path, Status: resp.StatusCode, Body: trimmed}
+		}
+		if trimmed == "" {
+			lastErr = fmt.Errorf("woodpecker GET %s -> %d with an empty body (retried %d times)", path, resp.StatusCode, attempt+1)
+			continue
 		}
 		return json.Unmarshal(body, v)
 	}
 	return lastErr
+}
+
+func (c *wpClient) retryDelay() time.Duration {
+	if c.retry > 0 {
+		return c.retry
+	}
+	return 2 * time.Second
 }
 
 type wpPipeline struct {
@@ -151,6 +189,12 @@ func pickPipeline(ps []wpPipeline, commit string) (wpPipeline, error) {
 	return wpPipeline{}, fmt.Errorf("no pipeline for commit %s in the last %d", commit[:min(8, len(commit))], len(ps))
 }
 
+// githubMirrorOwner is the GitHub account every Forgejo viktor/* repo is
+// push-mirrored to. Repos whose builds run on GitHub Actions (ADR-0002) are
+// registered in Woodpecker on the GitHub forge under this owner only, so the
+// Forgejo name a clone's origin gives (viktor/tv) has no Woodpecker repo.
+const githubMirrorOwner = "ViktorBarzin"
+
 // repoID resolves the numeric Woodpecker repo id. repoFlag, when non-empty,
 // names a repo other than the cwd one.
 func (c *wpClient) repoID(repoFlag ...string) (int, error) {
@@ -164,16 +208,43 @@ func (c *wpClient) repoID(repoFlag ...string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	var r struct {
-		ID int `json:"id"`
-	}
-	if err := c.getJSON("/api/repos/lookup/"+owner+"/"+repo, &r); err != nil {
+	id, used, err := c.lookupRepo(owner, repo)
+	if err != nil {
 		return 0, err
 	}
-	if r.ID == 0 {
-		return 0, fmt.Errorf("repo %s/%s not registered in woodpecker", owner, repo)
+	if used != owner+"/"+repo {
+		fmt.Fprintf(os.Stderr, "homelab: Woodpecker has no %s/%s; using its GitHub-mirror registration %s (repo %d)\n", owner, repo, used, id)
 	}
-	return r.ID, nil
+	return id, nil
+}
+
+// lookupRepo finds owner/repo in Woodpecker, falling back from a Forgejo
+// viktor/<name> to the GitHub mirror ViktorBarzin/<name> when the first is not
+// registered. It returns the id and the full name that answered. A name
+// neither registration knows fails at once, naming every lookup it tried.
+func (c *wpClient) lookupRepo(owner, repo string) (int, string, error) {
+	candidates := []string{owner + "/" + repo}
+	if strings.EqualFold(owner, defaultRepoOwner) {
+		candidates = append(candidates, githubMirrorOwner+"/"+repo)
+	}
+	for _, full := range candidates {
+		var r struct {
+			ID int `json:"id"`
+		}
+		err := c.getJSON("/api/repos/lookup/"+full, &r)
+		if isWPNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return 0, "", err
+		}
+		if r.ID == 0 {
+			continue
+		}
+		return r.ID, full, nil
+	}
+	return 0, "", fmt.Errorf("woodpecker has no repo %s (lookup -> 404); pass --repo <owner/name> if it is registered under another name, or the repo may build only on GitHub Actions (gh run list --repo %s/%s)",
+		strings.Join(candidates, " or "), githubMirrorOwner, repo)
 }
 
 // repoOwnerName derives <owner>/<repo> from the cwd git remote.
