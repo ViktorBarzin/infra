@@ -214,7 +214,7 @@ done
 # t3-backup-state writes each daily snapshot gzipped in the same run since
 # 2026-12-05, so nothing here compresses them any more (this job used to read
 # each 5-6 GB copy back from disk to gzip it). Pre-bump copies from
-# t3-safe-restart.sh stay uncompressed until retention removes them.
+# t3-safe-restart.sh stay uncompressed; that script keeps the newest 2.
 # SQLite rollback journals left behind by an interrupted copy are litter.
 step "t3 state backups"
 find /var/backups/t3-state -name '*-journal' -size -1k -delete 2>/dev/null
