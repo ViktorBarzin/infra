@@ -33,6 +33,15 @@ resource "cloudflare_oauth_client" "ha_fleet" {
     "zone-waf.write",
     "zone.read",
   ]
+
+  # 5.30.0 plans visibility and oauth_client_id as null on create, Cloudflare
+  # fills both in, and the first apply failed with "Provider produced
+  # inconsistent result after apply" and tainted the client. It was untainted
+  # by hand: the secret exists only in this state, and a replace (which a
+  # changed oauth_client_id forces) would make a new one.
+  lifecycle {
+    ignore_changes = [visibility, oauth_client_id]
+  }
 }
 
 resource "vault_kv_secret_v2" "ha_fleet_cloudflare_app" {
