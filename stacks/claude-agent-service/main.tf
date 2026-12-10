@@ -911,15 +911,15 @@ resource "kubernetes_deployment" "claude_agent" {
           }
           env {
             name  = "ALERT_FIXER_PROMETHEUS_URL"
-            value = "http://prometheus-server.monitoring.svc"
+            value = "http://prometheus-server.monitoring.svc.cluster.local"
           }
           env {
             name  = "ALERT_FIXER_LOKI_URL"
-            value = "http://loki.monitoring.svc:3100"
+            value = "http://loki.monitoring.svc.cluster.local:3100"
           }
           env {
             name  = "ALERT_FIXER_ALERTMANAGER_URL"
-            value = "http://prometheus-alertmanager.monitoring.svc:9093"
+            value = "http://prometheus-alertmanager.monitoring.svc.cluster.local:9093"
           }
           env {
             name  = "ALERT_FIXER_SSH_KEY"
