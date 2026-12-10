@@ -83,8 +83,12 @@ connects it from the fleet manager's Connections page, signing in once:
    prefix as the current connection gets the new token in place. Any other
    zone is saved as a connection; every site moves to it and it is promoted.
 
-The minted token is the only lasting credential. The client can revoke it in
-their dashboard (Account API Tokens); connecting again mints a new one.
+The minted token is the only lasting credential. It does not depend on the
+OAuth app: a token minted this way kept working after its app was deleted
+(live test on our account, 2026-12-10). The client can revoke it in their
+dashboard (Account API Tokens); connecting again mints a new one. A
+connection or app changed with the CLI shows on the Connections page within
+one status poll (10 minutes), as the worker re-reads both on every poll.
 
 ## Fleet manager
 

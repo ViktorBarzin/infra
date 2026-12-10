@@ -57,53 +57,47 @@ resource "kubernetes_resource_quota" "nvidia_quota" {
   }
 }
 
-# Apply GPU taint dynamically based on NFD-discovered GPU nodes. The
-# NFD label `feature.node.kubernetes.io/pci-10de.present=true` is
-# auto-applied on any node with an NVIDIA PCI device (vendor 0x10de),
-# so the taint follows the card if it moves between nodes. Workload
-# nodeSelectors key off `nvidia.com/gpu.present=true` (applied by
-# gpu-feature-discovery once the operator is up).
+# Keep the GPU node UNTAINTED, so it is a normal worker for the scheduler
+# and the descheduler (Viktor, 2026-12-10). The node list comes from the NFD
+# label `feature.node.kubernetes.io/pci-10de.present=true`, auto-applied on
+# any node with an NVIDIA PCI device (vendor 0x10de), so this follows the card
+# if it moves. Workload nodeSelectors key off `nvidia.com/gpu.present=true`
+# (applied by gpu-feature-discovery once the operator is up).
 resource "null_resource" "gpu_node_config" {
   provisioner "local-exec" {
-    command = <<-EOT
+    # bash, because /bin/sh is dash on the devvm and rejects `-o pipefail`.
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOT
       set -euo pipefail
       for node in $(kubectl get nodes -l feature.node.kubernetes.io/pci-10de.present=true -o jsonpath='{.items[*].metadata.name}'); do
-        # `kubectl taint --overwrite` keys on key+EFFECT, so setting
-        # PreferNoSchedule does NOT replace an existing nvidia.com/gpu:NoSchedule
-        # taint; the two would coexist and the hard one would still win. Remove
-        # any NoSchedule first, then set PreferNoSchedule. Both idempotent.
+        # Remove both effects; `kubectl taint` keys on key+effect. Idempotent.
         kubectl taint nodes "$node" nvidia.com/gpu:NoSchedule- 2>/dev/null || true
-        kubectl taint nodes "$node" nvidia.com/gpu=true:PreferNoSchedule --overwrite
+        kubectl taint nodes "$node" nvidia.com/gpu:PreferNoSchedule- 2>/dev/null || true
       done
     EOT
   }
 
-  # Soft taint, so the GPU node can take overflow during a drain (2026-11-02).
+  # History:
+  # - until 2026-07-19 PreferNoSchedule; then NoSchedule (code-j3tx) after the
+  #   2026-07-18 power-outage reboot let non-GPU pods fill node1 and left
+  #   frigate and llama-swap Pending for ~3h.
+  # - 2026-11-02 back to PreferNoSchedule, because the hard taint took node1's
+  #   ~25 GiB of free requests away from drains: the 2026-11-01 k8s upgrade
+  #   left ~100 pods Pending.
+  # - 2026-12-10 no taint. PreferNoSchedule still kept node1 out of balancing:
+  #   after kured rebooted node1, ~15 GiB of non-GPU pods moved to node2-5
+  #   (92-97% memory requests) and stayed there. The scheduler used node1 only
+  #   when the rest was full, and the descheduler's nodeFit skipped every pod
+  #   because none tolerated the taint.
   #
-  # History: the taint was PreferNoSchedule until 2026-07-19, then NoSchedule
-  # (code-j3tx), because after the 2026-07-18 power-outage reboot non-GPU pods
-  # filled node1's memory requests and left frigate and llama-swap Pending for
-  # ~3h. The hard taint fixed that, but it also took node1's ~25 GiB of free
-  # requests out of the pool a drain can use. The four untainted workers have
-  # less free than one of them holds, so the 2026-11-01 k8s upgrade left ~100
-  # pods Pending and 51 deployments down while each worker drained.
-  #
-  # What now protects the GPU tenants instead: every GPU pod runs at
-  # priorityClass gpu-workload (1,200,000, PreemptLowerPriority), so if
-  # overflow pods fill node1 a Pending GPU pod preempts the lowest-priority
-  # ones. The tv Transcoder runs one above it, at gpu-workload-first
-  # (1,300,000, since 2026-11-30). PreferNoSchedule also keeps non-GPU pods off node1
-  # whenever another node fits them, so in normal operation it stays GPU-only.
-  # Overflow pods that land on node1 during a drain stay there until their next
-  # restart; nothing moves them back.
-  #
-  # DaemonSets tolerate the taint already (the 8 non-tolerating system
-  # DaemonSets gained an nvidia.com/gpu toleration in July), and a NoSchedule
-  # toleration does not match a PreferNoSchedule taint, which only affects
-  # scoring, so GPU tenants (pinned by nodeSelector) are unaffected.
+  # What protects the GPU tenants: every GPU pod runs at priorityClass
+  # gpu-workload (1,200,000, PreemptLowerPriority), and the tv Transcoder at
+  # gpu-workload-first (1,300,000). When non-GPU pods fill node1, a Pending GPU
+  # pod preempts the lowest-priority ones. GPU tenants are pinned by
+  # nodeSelector, so their placement does not depend on the taint.
   triggers = {
     namespace    = kubernetes_namespace.nvidia.metadata[0].name
-    command_hash = "dynamic-taint-v4-prefernoschedule-remove-hard"
+    command_hash = "dynamic-taint-v5-untainted"
   }
 }
 
