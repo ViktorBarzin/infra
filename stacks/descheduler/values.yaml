@@ -214,7 +214,7 @@ deschedulerPolicy:
     #
     # Memory only, because memory requests are what fills these nodes; CPU
     # requests are small since CPU limits were removed cluster-wide. Under
-    # 70% makes a node a destination, over 90% a source. 90 matches
+    # 80% (70% until 2026-12-10) makes a node a destination, over 90% a source. 90 matches
     # NodeMemoryRequestsHigh, which fires above 90% of allocatable, so this
     # holds nodes just under the line that alert draws.
     #
@@ -280,8 +280,12 @@ deschedulerPolicy:
                 - "monitoring"
                 - "authentik"
                 - "wireguard" # evicting it drops every VPN tunnel and resets peer state
+            # 80 since 2026-12-10 (was 70, Viktor): the pool runs fuller
+            # now (~85% of memory requests overall), node1 shrank to 40 GiB
+            # and sat at 72%, so no node was a destination and node3/node5
+            # stayed at 94-99%.
             thresholds:
-              memory: 70
+              memory: 80
             targetThresholds:
               memory: 90
       plugins:
