@@ -88,8 +88,9 @@
 #   ansible-playbook -i playbooks/inventory.ini playbooks/k8s-node-tuning.yml \
 #     --tags kubelet,containerd,pigz --limit 10.0.20.104 --check --diff
 #
-# Tags: `sysctl` (the original play), `kubelet`, `containerd`, `pigz`, and
-# `patching` / `cloudinit` (unattended-upgrades and cloud-init, the last play).
+# Tags: `sysctl` (the original play), `kubelet`, `containerd`, `pigz`,
+# `patching` / `cloudinit` (unattended-upgrades and cloud-init), `io-sampler`,
+# and `logging` / `dhcp` (journald, rsyslog and the dhclient cron line).
 #
 # WHY: the sysctl half
 # --------------------
@@ -1679,3 +1680,121 @@
         daemon_reload: "{{ sampler_units.changed }}"
       when: not (ansible_check_mode and sampler_units.changed)
       tags: io-sampler
+
+# ---------------------------------------------------------------------------
+# Node logging and DHCP: what writes to the root disk, and who owns the lease
+# ---------------------------------------------------------------------------
+# WHY (2026-12-10). The root disks of all six nodes sit on the Proxmox HDD
+# pair, which is IOPS-bound, so small steady appends cost more than their
+# bytes suggest.
+#
+# journald keeps the journal in RAM (Storage=volatile, RuntimeMaxUse=200M).
+# Until this play, that drop-in was set only by the template's cloud-init
+# (modules/create-template-vm/cloud_init.yaml) and by a one-off `qm guest exec`
+# on 2026-06-30. node4 and node5 were not built from the template, so a rebuild
+# would put their journal back on disk, and the hourly drift check could not
+# see it. The content is byte for byte what all six nodes and
+# playbooks/physical-node.yml carry. The journal still ships to Loki through
+# Alloy; a hard crash loses only what Alloy had not yet sent.
+#
+# rsyslog copied the whole journal into /var/log/syslog, kern.log and friends:
+# 0.5-0.6 GB/day across the six nodes, mostly containerd and kubelet lines.
+# A drop-in that sorts before 50-default.conf now keeps auth.log (about 1 MB a
+# day per node, the only on-disk record of SSH and sudo) and discards
+# everything else. Package files stay untouched, so apt upgrades rsyslog
+# without a conffile prompt. Cost: info-level messages from units Alloy does
+# not keep (the node-journal job drops info, notice and debug lines) survive
+# only in the RAM journal, so a reboot loses them. physical-node.yml goes
+# further and removes rsyslog from the physical node.
+#
+# DHCP belongs to systemd-networkd on every node (`networkctl status` shows
+# "DHCPv4 via 10.0.20.1"). master and node1-3 also carried a legacy
+# /etc/crontab line, `pidof dhclient || dhclient`, which started an ISC
+# dhclient at midnight with no interface argument. That client then sent
+# DHCPDISCOVER on every cali* pod interface for weeks and logged a failure
+# for each, 90% of node3's syslog. The line goes. Kill a running stray with
+# SIGKILL, never `dhclient -r`: /sbin/dhclient-script flushes the ens18
+# address on RELEASE and STOP, and networkd holds that same address.
+#
+# Tags: `logging`, `dhcp`.
+- name: Kubernetes node logging and DHCP
+  hosts: "{{ k8s_nodes_target | default('k8s_nodes') }}"
+  gather_facts: false
+
+  handlers:
+    - name: Restart journald
+      ansible.builtin.systemd_service:
+        name: systemd-journald
+        state: restarted
+
+    - name: Restart rsyslog
+      ansible.builtin.systemd_service:
+        name: rsyslog
+        state: restarted
+
+  tasks:
+    - name: journald drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/journald.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      tags: logging
+
+    # 90- so it sorts after the older disk-wear.conf on master and node1-3,
+    # whose SystemMaxUse applies only to a journal on disk.
+    - name: journald keeps logs in memory
+      ansible.builtin.copy:
+        dest: /etc/systemd/journald.conf.d/90-oflt-volatile.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Journal]
+          Storage=volatile
+          RuntimeMaxUse=200M
+          Compress=yes
+      notify: Restart journald
+      tags: logging
+
+    - name: Is rsyslog installed
+      ansible.builtin.stat:
+        path: /usr/sbin/rsyslogd
+      register: rsyslogd_bin
+      tags: logging
+
+    # rsyslog reads /etc/rsyslog.d/*.conf in name order, so 10- runs before
+    # 20-ufw.conf, 21-cloudinit.conf and 50-default.conf, and `stop` ends
+    # processing for every message after auth.log has its copy.
+    - name: rsyslog keeps auth.log and writes nothing else
+      ansible.builtin.copy:
+        dest: /etc/rsyslog.d/10-k8s-node-auth-only.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (tag logging). Edits here are overwritten.
+          # The journal (RAM, shipped to Loki) holds everything; only auth.log stays on disk.
+          auth,authpriv.*    /var/log/auth.log
+          *.*                stop
+      when: rsyslogd_bin.stat.exists
+      register: rsyslog_dropin
+      notify: Restart rsyslog
+      tags: logging
+
+    # Not `validate:` on the copy: rsyslogd's AppArmor profile denies it the
+    # ansible temp file, so validation fails whatever the content. Checking
+    # the whole config here still stops the play before the restart handler.
+    - name: rsyslog accepts the whole configuration
+      ansible.builtin.command: rsyslogd -N1
+      changed_when: false
+      when: rsyslogd_bin.stat.exists and rsyslog_dropin.changed and not ansible_check_mode
+      tags: logging
+
+    - name: No cron job starts dhclient
+      ansible.builtin.lineinfile:
+        path: /etc/crontab
+        regexp: 'pidof dhclient \|\| dhclient'
+        state: absent
+      tags: dhcp
