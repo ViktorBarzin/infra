@@ -138,6 +138,8 @@ steps:
 
 ## Amendment 2026-12-09: critical alerts can file issues
 
+**Retired 2026-12-10.** The alert fixer replaced this issue Channel (`docs/plans/2026-12-10-alert-fixer-design.md`, `docs/architecture/alert-fixer.md`). `issues.py`, its token and its dry run are gone; the page's Issue switch became an Agent switch.
+
 Viktor approved an issue Channel for Prometheus alerts on 2026-12-09. A critical alert can file a Forgejo issue on viktor/infra labelled `broken`, and that label dispatches the issue-responder fixer.
 
 - **Opt-in per alertname.** An admin turns on **Issue** for one critical alert on the settings page. The switch is global, not a Subscription. Every alert starts off.

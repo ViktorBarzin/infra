@@ -12,12 +12,8 @@ Authentik then pushes their Phone and Email to apprise-api by itself
   POST /save        the rows that changed; the rest stay as they were
   POST /test        send the signed-in person a test of one alert, on the
                     Channels its row has selected (preview.py)
-  POST /issues/switch         admins: turn Forgejo issues on or off for one
-                              critical alert, for everyone (issues.py)
-  GET  /issues/dry-run/<alert>  admins: the issue that alert would file now,
-                              built like a Test; calls no Forgejo
-  POST /issues/dry-run        admins: the same for a posted Alertmanager
-                              payload (JSON)
+  POST /agent/switch  admins: switch the alert fixer's agent on or off for
+                      one warning or critical alert, for everyone (agent.py)
 
 Who is asking comes from X-authentik-username (and X-authentik-groups), set
 by Traefik's forward auth. The listener is reachable inside the cluster too,
@@ -28,7 +24,8 @@ own origin.
 Each row carries a hidden field with its choice ("inherit" or "push,slack")
 and another with the value the page showed. The page's script sends only the
 rows that changed, and the save refuses a row that someone changed since the
-page was loaded (subs.Conflict).
+page was loaded (subs.Conflict). The Agent switch works the same way: it
+posts the state the page showed, and a stale one gets 409.
 """
 
 import hmac
@@ -42,6 +39,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import adapter
+import agent
 import preview
 import slack
 import subs
@@ -78,10 +76,10 @@ def chips(kind, key, value, stored=False, extra="") -> str:
     return "".join(out)
 
 
-def issue_switch(name, on) -> str:
-    return ('<button type="button" class="isw%s" data-alert="%s" aria-pressed="%s" '
-            'title="Admins: file a broken issue on viktor/infra when this alert fires, which starts the fixer">'
-            'Issue: %s</button>' % (" on" if on else "", esc(name), "true" if on else "false", "on" if on else "off"))
+def agent_switch(name, on) -> str:
+    return ('<button type="button" class="asw%s" data-alert="%s" aria-pressed="%s" '
+            'title="Admins: when this alert fires, the alert fixer gives it to an agent">'
+            'Agent: %s</button>' % ("" if on else " off", esc(name), "true" if on else "false", "on" if on else "off"))
 
 
 def test_button(name) -> str:
@@ -127,8 +125,8 @@ input[type=text],input[type=email],select{font:inherit;padding:6px 8px;border:1p
 .row,.field{flex-wrap:wrap}.row>div:first-child,.field>div:first-child{flex:1 1 220px;min-width:0}
 button.test{font:inherit;background:transparent;color:var(--accent);border:1px solid var(--line);border-radius:7px;padding:3px 10px;font-size:13px;cursor:pointer}
 button.test:disabled{opacity:.5;cursor:default}
-button.isw{font:inherit;background:transparent;color:var(--muted);border:1px dashed var(--line);border-radius:7px;padding:3px 10px;font-size:13px;cursor:pointer}
-button.isw.on{color:var(--bad);border:1px solid var(--bad)}
+button.asw{font:inherit;background:transparent;color:var(--accent);border:1px solid var(--line);border-radius:7px;padding:3px 10px;font-size:13px;cursor:pointer}
+button.asw.off{color:var(--muted);border:1px dashed var(--line)}
 .tst{font-size:12px;color:var(--muted);margin-top:2px}.tst.bad{color:var(--bad)}
 .ghead{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 0 4px;flex-wrap:wrap}
 .ghead b{font-size:15px}
@@ -201,15 +199,15 @@ document.addEventListener('click',function(e){
     var g=c.closest('.group'); if(c.dataset.kind==='g'&&g) paintGroup(g); else paint(c);
     return;
   }
-  var sw=e.target.closest('button.isw');
+  var sw=e.target.closest('button.asw');
   if(sw){
-    var on=sw.getAttribute('aria-pressed')!=='true', st0=rowOf(sw).querySelector('.tst');
+    var was=sw.getAttribute('aria-pressed')==='true', st0=rowOf(sw).querySelector('.tst');
     sw.disabled=true;
-    fetch('/issues/switch',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},
-      body:new URLSearchParams({alert:sw.dataset.alert,on:on?'1':'0'})})
+    fetch('/agent/switch',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({alert:sw.dataset.alert,on:was?'0':'1',was:was?'1':'0'})})
     .then(function(r){return r.json();})
     .then(function(j){
-      if(j.ok){sw.classList.toggle('on',j.on); sw.setAttribute('aria-pressed',j.on?'true':'false'); sw.textContent='Issue: '+(j.on?'on':'off');}
+      if(typeof j.on==='boolean'){sw.classList.toggle('off',!j.on); sw.setAttribute('aria-pressed',j.on?'true':'false'); sw.textContent='Agent: '+(j.on?'on':'off');}
       if(st0){st0.className=j.ok?'tst':'tst bad'; st0.textContent=j.message;}
     })
     .catch(function(){if(st0){st0.className='tst bad'; st0.textContent='No answer. Reload the page to sign in again.';}})
@@ -345,8 +343,8 @@ def full_page(user, notify, catalog, saved, is_admin=False, switches=None) -> by
         '<div class="muted">%d alerts in %d rule groups. Tap Phone, Email or Slack to choose; you can pick several. '
         "A group choice also covers alerts added to it later. A choice on one alert wins over its group; "
         "&#8634; makes it follow the group again.</div>" % (total, len(catalog)),
-        '<div class="muted">As an admin you also see <b>Issue</b> on critical alerts: when on, the alert files a '
-        '<code>broken</code> issue on viktor/infra for everyone, which starts the fixer. Every alert starts off.</div>'
+        '<div class="muted">As an admin you also see <b>Agent</b> on warning and critical alerts: while on, the '
+        "alert fixer gives the alert to an agent when it fires, for everyone. Every alert starts on.</div>"
         if switches is not None else "",
         '<input type="text" id="q" placeholder="Search, e.g. internet, disk full, backup" autocomplete="off">',
         '<div class="filters"><button type="button" class="filter on" data-filter="all">All</button>'
@@ -363,8 +361,8 @@ def full_page(user, notify, catalog, saved, is_admin=False, switches=None) -> by
             listed.add(a["name"])
             firing = a.get("state") == "firing"
             switch = ""
-            if switches is not None and a.get("severity") == "critical":
-                switch = issue_switch(a["name"], switches.on(a["name"]))
+            if switches is not None and agent.switchable(a.get("severity")):
+                switch = agent_switch(a["name"], switches.on(a["name"]))
             rows.append(
                 '<div class="row" data-sev="%s" data-state="%s" data-n="%s" data-t="%s">'
                 '<div><span class="name">%s</span><span class="raw">%s</span>%s<span class="from" hidden>from group</span>'
@@ -397,14 +395,14 @@ def alert_page(user, notify, name, catalog, groups_of, saved, switches=None) -> 
     chosen = notify.get("groups") or {}
     own = (notify.get("alerts") or {}).get(name)
     in_groups = groups_of(name)
-    summary, sizes, critical = "", {}, False
+    summary, sizes, switchable = "", {}, False
     for g in catalog:
         sizes[g["name"]] = len(g["alerts"])
         for a in g["alerts"]:
             if a["name"] == name and not summary:
                 summary = summary_text(a)
-            if a["name"] == name and a.get("severity") == "critical":
-                critical = True
+            if a["name"] == name and agent.switchable(a.get("severity")):
+                switchable = True
     have = subs.available(notify, user.get("email"))
     # On this page the alert row shows what the person gets now, groups included.
     current = own if subs.as_set(own) is not None else subs.as_list(subs.channels_for(notify, name, in_groups))
@@ -426,12 +424,12 @@ def alert_page(user, notify, name, catalog, groups_of, saved, switches=None) -> 
         )
     if not in_groups:
         out.append('<div class="field muted">No rules API lists this alert in a rule group.</div>')
-    if switches is not None and critical:
+    if switches is not None and switchable:
         out.append(
-            '<div class="field"><div><span>File a Forgejo issue when it fires, for everyone (admins only)</span>'
-            '<div class="muted">A broken issue on viktor/infra starts the fixer. One open issue at a time, '
-            'at most 5 new issues an hour across all alerts.</div><div class="tst" aria-live="polite"></div></div>'
-            '<span class="acts">%s</span></div>' % issue_switch(name, switches.on(name))
+            '<div class="field"><div><span>Give it to the alert fixer\'s agent when it fires, for everyone (admins only)</span>'
+            '<div class="muted">The agent looks for the root cause and fixes it, silences an outside outage, '
+            'or asks Viktor in a T3 thread.</div><div class="tst" aria-live="polite"></div></div>'
+            '<span class="acts">%s</span></div>' % agent_switch(name, switches.on(name))
         )
     out.append('</div><button type="submit" class="save">Save</button></form><p><a href="/">All alerts and your Channels</a></p>')
     return layout(name, "".join(out))
@@ -488,7 +486,7 @@ def how_page(user) -> bytes:
 <p><b>When something is down.</b> If Authentik does not answer, the Router uses the last copy of everyone's choices it saved. If Slack or Apprise does not answer, Alertmanager sends the alert again later; a Channel that already got it is skipped.</p>
 <p><b>Nobody chose it.</b> When a critical or security alert fires and reaches no one, #alerts gets one line saying so, with a link to turn it on.</p>
 <p><b>Test</b> sends an alert as it would really look, to the Channels selected on its row: from when it last fired, or with realistic made-up values.</p>
-<p><b>Issues.</b> An admin can turn on <b>Issue</b> for a critical alert. While on, the alert files one <code>broken</code> issue on viktor/infra when it fires, which starts the fixer agent. An open issue gets at most one comment every 6 hours, and nothing is filed for 6 hours after one is closed. At most 5 new issues an hour, across all alerts.</p>
+<p><b>Agent.</b> When a warning or critical alert fires, the alert fixer gives it to an agent. The agent looks for the root cause and fixes it, silences an outage outside our systems, or opens a T3 thread for Viktor with the question it cannot settle. An admin can switch the agent off for one alert with its <b>Agent</b> button; every alert starts on.</p>
 </div>"""
     return layout("How it works", body)
 
@@ -555,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
                     notify = (user.get("attributes") or {}).get("notify") or {}
                     admin = self.is_admin()
                     self.reply(200, full_page(user, notify, self.server.rules.catalog(), saved, admin,
-                                              self.server.filer.switches if admin and self.server.filer else None))
+                                              self.server.agent_off if admin else None))
             elif url.path.startswith("/a/"):
                 name = urllib.parse.unquote(url.path[3:])
                 if not subs.ALERTNAME.fullmatch(name):
@@ -564,10 +562,8 @@ class Handler(BaseHTTPRequestHandler):
                 if user:
                     notify = (user.get("attributes") or {}).get("notify") or {}
                     rules = self.server.rules
-                    switches = self.server.filer.switches if self.is_admin() and self.server.filer else None
+                    switches = self.server.agent_off if self.is_admin() else None
                     self.reply(200, alert_page(user, notify, name, rules.catalog(), rules.groups_of, saved, switches))
-            elif url.path.startswith("/issues/dry-run/"):
-                self.dry_run_alert(urllib.parse.unquote(url.path[len("/issues/dry-run/"):]))
             else:
                 self.reply(404, message_page("Not found.", "/"))
         except subs.Unavailable as e:
@@ -593,10 +589,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/test":
             return self.test()
-        if path == "/issues/switch":
-            return self.issue_switch()
-        if path == "/issues/dry-run":
-            return self.dry_run_payload()
+        if path == "/agent/switch":
+            return self.agent_switch()
         if path != "/save":
             return self.reply(404, message_page("Not found.", "/"))
         if not self.same_origin():
@@ -693,8 +687,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def admin(self):
         """-> the signed-in admin's username, or None after replying."""
-        if self.server.filer is None:
-            self.answer(404, False, "Issues are not set up here.")
+        if self.server.agent_off is None:
+            self.answer(404, False, "The Agent switch is not set up here.")
             return None
         username = self.username()
         if not username:
@@ -704,60 +698,33 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return username
 
-    def is_critical(self, name) -> bool:
-        return any(a["name"] == name and a.get("severity") == "critical"
+    def is_switchable(self, name) -> bool:
+        return any(a["name"] == name and agent.switchable(a.get("severity"))
                    for g in self.server.rules.catalog() for a in g["alerts"])
 
-    def issue_switch(self):
+    def agent_switch(self):
         if not self.same_origin():
-            return self.answer(403, False, "Switch issues from https://notify.viktorbarzin.me itself.")
+            return self.answer(403, False, "Switch the agent from https://notify.viktorbarzin.me itself.")
         username = self.admin()
         if not username:
             return
         form = self.form()
-        name, on = form.get("alert", ""), form.get("on") == "1"
+        name, on, was = form.get("alert", ""), form.get("on") == "1", form.get("was") == "1"
         if not subs.ALERTNAME.fullmatch(name):
             return self.answer(400, False, "No such alert.")
-        if on and not self.is_critical(name):
-            return self.answer(400, False, "Only critical alerts can file issues.")
-        self.server.filer.switches.set(name, on, by=username)
-        log.info("issue switch %s %s by %s", name, "on" if on else "off", username)
-        message = ("%s now files a broken issue when it fires." % name) if on else ("%s files no issues now." % name)
-        return self.answer(200, True, message, on=on)
-
-    def dry_run_alert(self, name):
-        if not self.admin():
-            return
-        if not subs.ALERTNAME.fullmatch(name):
-            return self.answer(404, False, "No such alert.")
-        rule = self.server.rules.rule(name)
-        if rule is None:
-            return self.answer(404, False, "No rules API lists %s." % name)
-        sample = preview.sample(rule, self.server.prom, time.time())
-        alert = dict(sample["alert"])
-        active = [a for a in rule.get("alerts") or [] if a.get("activeAt")]
-        if active:
-            alert["startsAt"] = active[0]["activeAt"]
-        labels = alert.get("labels") or {}
-        payload = {"status": "firing", "groupLabels": {"alertname": name}, "commonLabels": labels, "alerts": [alert]}
-        out = self.server.filer.dry_run(payload)
-        out["source"] = sample["source"]
-        return self.reply(200, json.dumps(out, indent=1).encode(), "application/json")
-
-    def dry_run_payload(self):
-        if not self.same_origin():
-            return self.answer(403, False, "Post from https://notify.viktorbarzin.me itself.")
-        if not self.admin():
-            return
+        off = self.server.agent_off
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-            payload = json.loads(self.rfile.read(length))
-            if not isinstance(payload, dict):
-                raise ValueError("not an object")
-            out = self.server.filer.dry_run(payload)
-        except (ValueError, TypeError, AttributeError) as e:
-            return self.answer(400, False, "Not an Alertmanager payload: %s" % e)
-        return self.reply(200, json.dumps(out, indent=1).encode(), "application/json")
+            if not on and not self.is_switchable(name):
+                return self.answer(400, False, "Only warning and critical alerts go to the agent.")
+            off.switch(name, on, was)
+        except subs.Conflict as e:
+            return self.answer(409, False, str(e), on=off.on(name))
+        except subs.Unavailable as e:
+            log.error("agent switch: %s", e)
+            return self.answer(503, False, "Prometheus did not answer or the switch could not be saved. Try again.")
+        log.info("agent switch %s %s by %s", name, "on" if on else "off", username)
+        message = ("The agent takes %s when it fires." % name) if on else ("The agent leaves %s alone now." % name)
+        return self.answer(200, True, message, on=on)
 
     @staticmethod
     def where(channel, target) -> str:
@@ -781,7 +748,7 @@ def diff(old: dict, new: dict) -> dict:
 
 
 def make_server(address, directory, rules, proof_file, page_url, apprise=None, prom=None,
-                slack_client=None, admin_group="Home Server Admins", filer=None) -> ThreadingHTTPServer:
+                slack_client=None, admin_group="Home Server Admins", agent_off=None) -> ThreadingHTTPServer:
     server = ThreadingHTTPServer(address, Handler)
     server.directory = directory
     server.rules = rules
@@ -791,7 +758,7 @@ def make_server(address, directory, rules, proof_file, page_url, apprise=None, p
     server.prom = prom
     server.slack = slack_client
     server.admin_group = admin_group
-    server.filer = filer
+    server.agent_off = agent_off
     parts = urllib.parse.urlsplit(page_url)
     server.origin = "%s://%s" % (parts.scheme, parts.netloc)
     tests, lock = {}, threading.Lock()

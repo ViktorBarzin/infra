@@ -6,7 +6,7 @@
 #                                       \--chat.postMessage--> Slack (a DM or #alerts)
 #   person --> notify.viktorbarzin.me (adapter's page) --API--> Authentik user attributes
 #   Authentik (User model_updated) --webhook--> apprise-api /add/notify
-#   notify-adapter --critical alert an admin turned on--> Forgejo issue on viktor/infra (`broken`)
+#   alert fixer (claude-agent-service) --GET /agent-off--> notify-adapter (alerts an admin switched off)
 #
 # apprise-api holds each person's Channels, tagged u-<username>-push and
 # u-<username>-email. Authentik renders that config from people's attributes
@@ -24,7 +24,7 @@ variable "tls_secret_name" {
 }
 
 locals {
-  adapter_files = ["adapter.py", "subs.py", "page.py", "preview.py", "slack.py", "issues.py"]
+  adapter_files = ["adapter.py", "subs.py", "page.py", "preview.py", "slack.py", "agent.py"]
   # "true" once Alertmanager routes every alert here (plan step 4); before
   # that the adapter only logs what it would post, so nothing posts twice.
   slack_live = "true"
@@ -309,46 +309,13 @@ resource "kubernetes_manifest" "slack_token" {
   }
 }
 
-# The issue filer's Forgejo token (files/issues.py): error-bot's, from Vault
-# secret/error-bridge, the account the Error bridge files with
-# (stacks/claude-agent-service/error_runner.tf). It is write:issue +
-# read:repository and a write collaborator of viktor/infra
-# (stacks/forgejo-acl), so its `broken` issues dispatch the fixer; the fixer's
-# own account (infra-agent) would be ignored as the bot's own action.
-resource "kubernetes_manifest" "forgejo_token" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = "notify-forgejo"
-      namespace = kubernetes_namespace.notify.metadata[0].name
-    }
-    spec = {
-      refreshInterval = "1h"
-      secretStoreRef = {
-        name = "vault-kv"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = "notify-forgejo"
-      }
-      data = [
-        {
-          secretKey = "token"
-          remoteRef = { key = "error-bridge", property = "forgejo_token" }
-        },
-      ]
-    }
-  }
-}
-
 # The adapter's own state: the last copy of everyone's settings (used when
 # Authentik does not answer), the alerts already reported as reaching
-# nobody, which alerts may file issues and what the issue filer did. Local and encrypted, not NFS: it holds people's addresses, and an
-# NFS outage must not take the snapshot with it.
+# nobody, and the alerts an admin switched the agent off for
+# (agent-off.json). Local and encrypted, not NFS: it holds people's
+# addresses, and an NFS outage must not take the snapshot with it. The
+# retired issue Channel's issue-switches.json and issue-ledger.json stay on
+# the volume, unread.
 resource "kubernetes_persistent_volume_claim" "adapter_state" {
   wait_until_bound = false
   metadata {
@@ -470,18 +437,6 @@ resource "kubernetes_deployment" "adapter" {
             name  = "ADMIN_GROUP"
             value = "Home Server Admins"
           }
-          env {
-            name  = "FORGEJO_API"
-            value = "https://forgejo.viktorbarzin.me/api/v1"
-          }
-          env {
-            name  = "ISSUE_REPO"
-            value = "viktor/infra"
-          }
-          env {
-            name  = "FORGEJO_TOKEN_FILE"
-            value = "/secrets/forgejo/token"
-          }
           env_from {
             secret_ref {
               name = module.apprise_admin.secret_name
@@ -507,11 +462,6 @@ resource "kubernetes_deployment" "adapter" {
           volume_mount {
             name       = "slack-token"
             mount_path = "/secrets/slack"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "forgejo-token"
-            mount_path = "/secrets/forgejo"
             read_only  = true
           }
           volume_mount {
@@ -570,14 +520,6 @@ resource "kubernetes_deployment" "adapter" {
           }
         }
         volume {
-          name = "forgejo-token"
-          secret {
-            secret_name = "notify-forgejo"
-            # Until the ExternalSecret syncs, filing answers "no Forgejo token".
-            optional = true
-          }
-        }
-        volume {
           name = "state"
           persistent_volume_claim {
             claim_name = kubernetes_persistent_volume_claim.adapter_state.metadata[0].name
@@ -608,6 +550,8 @@ resource "kubernetes_service" "adapter" {
     selector = {
       app = "notify-adapter"
     }
+    # Alertmanager's webhook, /metrics, and GET /agent-off, which the alert
+    # fixer in claude-agent-service reads (files/agent.py).
     port {
       name        = "http"
       port        = 8080

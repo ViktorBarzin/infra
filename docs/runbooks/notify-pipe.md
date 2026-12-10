@@ -8,11 +8,12 @@ The notify pipe is the only way an alert reaches a person. Every alert goes from
 Alertmanager --every alert--> notify-adapter --u-<user>-push / -email--> apprise-api --> HA notify.mobile_app_* / SMTP
                                     \--chat.postMessage (bot)--> Slack: a DM, or #alerts for Viktor
 Alertmanager --6 root-cause alerts--> slack-fallback --webhook--> #alerts
+alert fixer (claude-agent-service) --GET /agent-off--> notify-adapter :8080
 person --> notify.viktorbarzin.me (adapter :8081) --PATCH as notify-settings--> Authentik user attributes.notify
 Authentik User model_updated --> Notification Rule --webhook--> apprise-api /add/notify (Phone and Email only)
 ```
 
-- `stacks/notify/files`: `adapter.py` (webhook and delivery), `subs.py` (choices, the Authentik and rules-API clients), `slack.py` (Slack posts), `page.py` (the settings page), `preview.py` (test notifications), `issues.py` (Forgejo issues for critical alerts an admin turned on, since 2026-12-09). Tests: `test_*.py`; run `python3 -m unittest` in that folder.
+- `stacks/notify/files`: `adapter.py` (webhook and delivery), `subs.py` (choices, the Authentik and rules-API clients), `slack.py` (Slack posts), `page.py` (the settings page), `preview.py` (test notifications), `agent.py` (the Agent switch: alerts the alert fixer leaves alone). Tests: `test_*.py`; run `python3 -m unittest` in that folder.
 - `stacks/notify/ingress.tf`: the page's ingress. Forward auth admits Home Server Admins and Home Users. The ingress adds `X-Notify-Ingress-Proof`; the page refuses requests without it.
 - `stacks/notify/main.tf`: the Slack bot token (ExternalSecret `notify-slack`, from `secret/viktor` `slack_bot_token`), the state volume `notify-adapter-state` (proxmox-lvm-encrypted), and `SLACK_LIVE`.
 - `stacks/authentik/notify.tf`: the service account `notify-settings` (global `view_user` and `change_user`; token in Vault `secret/generated/authentik/tokens/notify-settings`, copied by the ExternalSecret `notify-authentik-token`) and the push of Phone and Email Channels to Apprise. Renderer: `files/notify_render.py`.
@@ -35,13 +36,16 @@ Each person's `attributes.notify` holds their Channels (`push_instance`, `push_s
 - A critical or security alert that reaches nobody posts one line to `#alerts`, once per alertname (`/state/unrouted.json`).
 - `NotifyPipeDown`, `NotifyDeliveryFailing`, `NodeDown`, `NFSServerUnresponsive`, `AuthentikDown` and `PowerOutage` also post straight to #alerts through `slack-fallback`, so they appear twice while the pipe works.
 
-## Issues for critical alerts
+## The Agent switch
 
-- An admin turns on **Issue** for a critical alert on its row (or at `/a/<alertname>`). While on, a firing files a `broken` issue on viktor/infra, which dispatches the fixer. Every alert starts off. The switches are in `/state/issue-switches.json`, and the filer's record (filing times, comment times) in `/state/issue-ledger.json`.
-- The rules: one open issue per alertname, found by `[alert: <alertname>]` at the end of the title; at most one comment per 6 h while it fires; one comment on resolve, the issue stays open; nothing within 6 h of a close; at most 5 new issues an hour across all alerts.
-- See the issue an alert would file, without Forgejo: open `https://notify.viktorbarzin.me/issues/dry-run/<alertname>` as an admin. `POST /issues/dry-run` takes an Alertmanager payload as JSON from the page's origin.
-- Logs: `kubectl -n notify logs deploy/notify-adapter | grep -E "issue|switch"`. Metrics: `notify_issues_total{result=...}` and `notify_issue_alerts`. A `failed` result fires `NotifyDeliveryFailing`.
-- Token: error-bot's, ExternalSecret `notify-forgejo` from `secret/error-bridge` `forgejo_token`. A 401 or 403 in the logs means that token changed or lost its grant (`stacks/forgejo-acl`).
+The alert fixer in claude-agent-service gives every firing warning and critical alert to an agent (`docs/architecture/alert-fixer.md`). Every alert starts on. The notify page holds the one switch that stops it for one alert.
+
+- An admin sees **Agent: on** on every warning and critical row (not info), and on `/a/<alertname>`. A click switches the agent off or on for that alertname, for everyone.
+- The list of alertnames switched off is `/state/agent-off.json`, as `{"off": [...]}`. A missing file means every alert is on.
+- The fixer reads it before each run from `GET http://notify-adapter.notify.svc.cluster.local:8080/agent-off` (webhook port, in-cluster, no auth, read-only). When that fails, the fixer uses the last copy it read.
+- The click posts the state the page showed. If another admin switched the alert since the page loaded, the switch answers 409, changes nothing and shows the state it found.
+- Each switch logs who and what: `kubectl -n notify logs deploy/notify-adapter | grep "agent switch"`.
+- The retired issue Channel (2026-12-09 to 2026-12-10) left `/state/issue-switches.json` and `/state/issue-ledger.json` on the volume. Nothing reads them.
 
 ## Add an alert rule
 

@@ -7,6 +7,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import adapter
+import agent
 
 PAGE = "https://notify.example"
 
@@ -281,40 +282,21 @@ class HandlerTest(unittest.TestCase):
         self.assertIn('notify_notifications_total{result="failed"} 0', m)
         self.assertIn("notify_snapshot_in_use 0", m)
 
-    def test_every_group_reaches_the_issue_filer_after_the_reply(self):
-        seen, done = [], threading.Event()
+    def test_agent_off_lists_the_alerts_switched_off_sorted(self):
+        off = agent.AgentOff()
+        off.switch("ZetaDown", False, was=True)
+        off.switch("AlphaDown", False, was=True)
+        self.server.agent_off = off
+        resp = urllib.request.urlopen(self.base + "/agent-off")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.headers["Content-Type"], "application/json")
+        self.assertEqual(json.loads(resp.read()), {"off": ["AlphaDown", "ZetaDown"]})
 
-        class StubFiler:
-            def handle(self, payload):
-                seen.append(payload["groupLabels"]["alertname"])
-                done.set()
-                return "off"
+    def test_agent_off_without_a_store_is_empty(self):
+        self.assertEqual(json.loads(urllib.request.urlopen(self.base + "/agent-off").read()), {"off": []})
 
-            def metrics(self):
-                return ['notify_issues_total{result="filed"} 0']
-
-        self.server.filer = StubFiler()
-        self.assertEqual(self.post(payload()), 200)
-        self.assertTrue(done.wait(5))
-        self.assertEqual(seen, ["R730OnBackupUplink"])
-        self.assertIn('notify_issues_total{result="filed"} 0', self.metrics())
-
-    def test_a_filer_crash_changes_nothing_for_alertmanager(self):
-        crashed = threading.Event()
-
-        class BrokenFiler:
-            def handle(self, payload):
-                crashed.set()
-                raise RuntimeError("bug")
-
-            def metrics(self):
-                return []
-
-        self.server.filer = BrokenFiler()
-        self.assertEqual(self.post(payload()), 200)
-        self.assertTrue(crashed.wait(5))
-        self.assertEqual(self.post(payload("resolved", alerts=[alert("resolved")])), 200)
-        self.assertIn('notify_notifications_total{result="sent"} 2', self.metrics())
+    def test_no_issue_metrics_any_more(self):
+        self.assertNotIn("notify_issue", self.metrics())
 
     def test_healthz(self):
         self.assertEqual(urllib.request.urlopen(self.base + "/healthz").status, 200)
