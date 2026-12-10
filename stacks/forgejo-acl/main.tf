@@ -17,8 +17,15 @@ ephemeral "vault_kv_secret_v2" "ci_global" {
   name  = "ci/global"
 }
 
+# Set by terragrunt.hcl: the in-cluster Service when the plan runs in a pod
+# (CI, drift detection, agents), the public host from the devvm.
+variable "forgejo_api_host" {
+  type    = string
+  default = "https://forgejo.viktorbarzin.me"
+}
+
 provider "forgejo" {
-  host      = "https://forgejo.viktorbarzin.me"
+  host      = var.forgejo_api_host
   api_token = ephemeral.vault_kv_secret_v2.ci_global.data["forgejo_repo_token"]
 }
 
