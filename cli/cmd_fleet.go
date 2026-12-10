@@ -51,11 +51,8 @@ func fleetCommands() []Command {
 			Summary: "make the next connection current once no site uses the current one",
 			Run:     fleetConnectionPromoteCmd},
 		{Path: []string{"fleet", "connection", "app"}, Tier: TierRead,
-			Summary: "the OAuth app the fleet manager's Cloudflare sign-in uses: fleet connection app save|show",
+			Summary: "the OAuth app the fleet manager's Cloudflare sign-in uses: fleet connection app show",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
-		{Path: []string{"fleet", "connection", "app", "save"}, Tier: TierWrite,
-			Summary: "save the Cloudflare OAuth app's id and secret (secret on stdin): --client-id ID",
-			Run:     fleetConnectionAppSaveCmd},
 		{Path: []string{"fleet", "connection", "app", "show"}, Tier: TierRead,
 			Summary: "the saved Cloudflare OAuth app's client id, never its secret [--json]",
 			Run:     fleetConnectionAppShowCmd},
@@ -133,11 +130,10 @@ func fleetHelp() string {
       Once no site uses the current connection, the next one becomes current
       and the old slot empty; applies ha-fleet.
 
-  homelab fleet connection app save --client-id ID < secret
   homelab fleet connection app show [--json]
-      The OAuth app registered (private) in the Cloudflare account to
-      connect, kept in secret/ha-fleet/_cloudflare_app. Show prints the
-      client id only.
+      The private OAuth app in our Cloudflare account that the fleet
+      manager's sign-in uses. stacks/cloudflared registers it and writes
+      secret/ha-fleet/_cloudflare_app. Prints the client id only.
 
   homelab fleet connection connect --redirect-uri URL --host-prefix P [--domain D]
       < {"code": ..., "code_verifier": ...}
@@ -402,30 +398,6 @@ func fleetConnectionSaveCmd(args []string) error {
 		return err
 	}
 	return fleetConnectionSave(fleetRealEnv(""), o)
-}
-
-func fleetConnectionAppSaveCmd(args []string) error {
-	if fleetWantsHelp(args) {
-		fmt.Print(fleetHelp())
-		return nil
-	}
-	id, err := parseFleetAppSaveArgs(args)
-	if err != nil {
-		return err
-	}
-	hardenProcess()
-	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-		fmt.Fprint(os.Stderr, "OAuth client secret (one line): ")
-	}
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
-	if err != nil {
-		return fmt.Errorf("reading the client secret from stdin: %w", err)
-	}
-	secret, err := checkFleetAppSecret(string(raw))
-	if err != nil {
-		return err
-	}
-	return fleetConnectionAppSave(fleetRealEnv(""), id, secret)
 }
 
 func fleetConnectionAppShowCmd(args []string) error {

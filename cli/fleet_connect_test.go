@@ -35,23 +35,16 @@ func connectOpts(prefix, domain string) fleetConnectOpts {
 	return fleetConnectOpts{RedirectURI: fakeRedirect, HostPrefix: prefix, Domain: domain, Code: fakeCode, Verifier: fakeVerifier}
 }
 
-func TestFleetConnectionAppSaveThenShow(t *testing.T) {
+func TestFleetConnectionAppShow(t *testing.T) {
 	w := newFleetWorld(t)
 	if err := fleetConnectionAppShow(w.env, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.TrimSpace(w.stdout.String()); got != `{"client_id":null}` {
-		t.Errorf("show before save = %s", got)
+		t.Errorf("show with no app = %s", got)
 	}
 	w.stdout.Reset()
-	if err := fleetConnectionAppSave(w.env, fakeAppID, fakeAppSecret); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"client_id": fakeAppID, "client_secret": fakeAppSecret}
-	if got := w.kv.data[fleetCFAppPath]; !reflect.DeepEqual(got, want) {
-		t.Errorf("vault = %v", got)
-	}
-	w.stdout.Reset()
+	w.kv.set(fleetCFAppPath, map[string]string{"client_id": fakeAppID, "client_secret": fakeAppSecret})
 	if err := fleetConnectionAppShow(w.env, true); err != nil {
 		t.Fatal(err)
 	}
@@ -60,23 +53,6 @@ func TestFleetConnectionAppSaveThenShow(t *testing.T) {
 		t.Errorf("show = %s (%v)", w.stdout, err)
 	}
 	assertNoSecrets(t, w.stdout.String(), w.stderr.String())
-}
-
-func TestFleetConnectionAppSaveArgs(t *testing.T) {
-	if _, err := parseFleetAppSaveArgs([]string{"--client-id=" + fakeAppID}); err != nil {
-		t.Errorf("good args: %v", err)
-	}
-	for _, args := range [][]string{nil, {"--client-id=a b"}, {"--client-id=x"}, {fakeAppID}, {"--secret=x"}} {
-		if _, err := parseFleetAppSaveArgs(args); err == nil {
-			t.Errorf("%v: want an error", args)
-		}
-	}
-	if _, err := checkFleetAppSecret("short"); err == nil {
-		t.Error("a short secret passed")
-	}
-	if s, err := checkFleetAppSecret("  " + fakeAppSecret + "\n"); err != nil || s != fakeAppSecret {
-		t.Errorf("secret = %q, %v", s, err)
-	}
 }
 
 func TestFleetConnectArgs(t *testing.T) {

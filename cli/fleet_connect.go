@@ -42,62 +42,14 @@ const (
 )
 
 var (
-	fleetAppIDRe     = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,200}$`)
-	fleetAppSecretRe = regexp.MustCompile(`^[\x21-\x7e]{16,512}$`)
 	fleetOAuthCodeRe = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{8,1000}$`)
 	fleetVerifierRe  = regexp.MustCompile(`^[A-Za-z0-9._~-]{43,128}$`) // RFC 7636
 	fleetRedirectRe  = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._~/-]*$`)
 )
 
-// ---- connection app save | show ------------------------------------------------
+// ---- connection app show -----------------------------------------------------
 
-func parseFleetAppSaveArgs(args []string) (string, error) {
-	var id string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !strings.HasPrefix(a, "-") {
-			return "", fmt.Errorf("unexpected argument %q; the client secret goes on stdin", a)
-		}
-		name, value, hasValue := flagToken(a)
-		if !hasValue {
-			if i+1 >= len(args) {
-				return "", fmt.Errorf("--%s needs a value", name)
-			}
-			i++
-			value = args[i]
-		}
-		if name != "client-id" {
-			return "", fmt.Errorf("unknown flag %q (see homelab fleet --help)", a)
-		}
-		id = strings.TrimSpace(value)
-	}
-	if !fleetAppIDRe.MatchString(id) {
-		return "", fmt.Errorf("--client-id is required: the OAuth client id Cloudflare showed when the app was registered")
-	}
-	return id, nil
-}
-
-func checkFleetAppSecret(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if !fleetAppSecretRe.MatchString(s) {
-		return "", fmt.Errorf("stdin holds no OAuth client secret (one line, at least 16 printable characters)")
-	}
-	return s, nil
-}
-
-// fleetConnectionAppSave stores our OAuth app, as registered in the account
-// to connect next.
-func fleetConnectionAppSave(e fleetEnv, clientID, secret string) error {
-	_, ver, err := e.kv.Get(fleetCFAppPath)
-	if err != nil && !errors.Is(err, errFleetNotFound) {
-		return fmt.Errorf("reading %s: %w", fleetCFAppPath, err)
-	}
-	if err := e.kv.PutCAS(fleetCFAppPath, map[string]string{"client_id": clientID, "client_secret": secret}, ver); err != nil {
-		return fmt.Errorf("writing %s: %w", fleetCFAppPath, err)
-	}
-	fmt.Fprintf(e.stdout, "Cloudflare app %s saved; sign in with it from the fleet manager's Connections page\n", clientID)
-	return nil
-}
+// stacks/cloudflared/ha-fleet-oauth.tf registers the app and writes it here.
 
 // fleetConnectionAppShow prints the saved app's client id, never its secret.
 func fleetConnectionAppShow(e fleetEnv, asJSON bool) error {
@@ -115,7 +67,7 @@ func fleetConnectionAppShow(e fleetEnv, asJSON bool) error {
 		}{id})
 	}
 	if id == nil {
-		fmt.Fprintln(e.stdout, "no Cloudflare app saved (homelab fleet connection app save)")
+		fmt.Fprintln(e.stdout, "no Cloudflare app in Vault yet (apply stacks/cloudflared)")
 		return nil
 	}
 	fmt.Fprintf(e.stdout, "Cloudflare app %s\n", *id)
@@ -194,7 +146,7 @@ func readFleetConnectStdin(raw string, o *fleetConnectOpts) error {
 func fleetConnect(e fleetEnv, o fleetConnectOpts) error {
 	app, _, err := e.kv.Get(fleetCFAppPath)
 	if errors.Is(err, errFleetNotFound) || (err == nil && (app["client_id"] == "" || app["client_secret"] == "")) {
-		return fmt.Errorf("no Cloudflare app saved in %s; save its id and secret first", fleetCFAppPath)
+		return fmt.Errorf("no Cloudflare app in %s; apply stacks/cloudflared, which registers it", fleetCFAppPath)
 	}
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", fleetCFAppPath, err)

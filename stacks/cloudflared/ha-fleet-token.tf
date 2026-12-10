@@ -4,8 +4,9 @@
 # stacks/ha-fleet makes each site's tunnel, its DNS name and the login rate
 # limit through a connection record, secret/ha-fleet/_cloudflare/<slot>, and
 # each record carries its own API token. This token fills the first record,
-# the connection for viktorbarzin.me. A client's own account gets a token the
-# admins paste in the fleet manager; this stack does not make that one.
+# the connection for viktorbarzin.me. A client's own account gets a token that
+# the fleet manager's Connect sign-in mints (ha-fleet-oauth.tf); this stack
+# does not make that one.
 #
 # Scope: Cloudflare Tunnel Write on the account (Cloudflare grants tunnels
 # only per account, so this also reaches the homelab tunnel) and, on the
