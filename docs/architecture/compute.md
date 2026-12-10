@@ -18,7 +18,7 @@ graph TB
     subgraph Proxmox["Proxmox VE"]
         direction TB
         MASTER["VM 200: k8s-master<br/>8c / 16GB<br/>10.0.20.100"]
-        NODE1["VM 201: k8s-node1<br/>16c / 48GB<br/>GPU Passthrough<br/>no taint"]
+        NODE1["VM 201: k8s-node1<br/>16c / 40GB<br/>GPU Passthrough<br/>no taint"]
         NODE2["VM 202: k8s-node2<br/>8c / 32GB"]
         NODE3["VM 203: k8s-node3<br/>8c / 32GB"]
         NODE4["VM 204: k8s-node4<br/>8c / 32GB"]
@@ -63,7 +63,7 @@ graph TB
 | Model | Dell PowerEdge R730 |
 | CPU | 1x Intel Xeon E5-2699 v4 (22 cores / 44 threads, CPU2 unpopulated) |
 | Total Cores/Threads | 22 cores / 44 threads |
-| RAM | 272GB DDR4-2400 ECC RDIMM physical (10 DIMMs: 8x32G Samsung + 2x8G Hynix). K8s VMs use ~240GB total (k8s-node1 48GB + 6 K8s VMs x 32GB) |
+| RAM | 272GB DDR4-2400 ECC RDIMM physical (10 DIMMs: 8x32G Samsung + 2x8G Hynix). K8s VMs use ~240GB total (k8s-node1 40GB since 2026-12-10, master 16GB, node2-5 32GB each) |
 | GPU | NVIDIA Tesla T4 (16GB GDDR6, PCIe 0000:06:00.0) |
 | Storage | 1.1TB SSD + 931GB SSD + 10.7TB HDD |
 | Hypervisor | Proxmox VE |
@@ -73,7 +73,7 @@ graph TB
 | VM | VMID | vCPUs | RAM | Network | Role | Taints |
 |----|------|-------|-----|---------|------|--------|
 | k8s-master | 200 | 8 | 16GB | vmbr1:vlan20 (10.0.20.100) | Control Plane | `node-role.kubernetes.io/control-plane:NoSchedule` |
-| k8s-node1 | 201 | 16 | 48GB | vmbr1:vlan20 | GPU Worker | none since 2026-12-10 (`null_resource.gpu_node_config` removes any `nvidia.com/gpu` taint from the GPU node) |
+| k8s-node1 | 201 | 16 | 40GB | vmbr1:vlan20 | GPU Worker | none since 2026-12-10 (`null_resource.gpu_node_config` removes any `nvidia.com/gpu` taint from the GPU node) |
 | k8s-node2 | 202 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
 | k8s-node3 | 203 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
 | k8s-node4 | 204 | 8 | 32GB | vmbr1:vlan20 | Worker | None |
@@ -81,7 +81,7 @@ graph TB
 
 <!-- k8s-node6 (VMID 206) removed 2026-07-18: decommissioned 2026-07-01 but zombie-rejoined on the power-outage reboot (onboot=1); drained + Node deleted + VM destroyed. See docs/post-mortems/2026-07-18-sofia-power-outage-unclean-shutdown.md -->
 
-**Total Cluster Resources**: 56 vCPUs, ~208GB RAM (k8s-node1 16c/48GB + master and 4 workers at 8c/32GB each)
+**Total Cluster Resources**: 56 vCPUs, ~184GB RAM (k8s-node1 16c/40GB, master 16GB, 4 workers at 8c/32GB each)
 
 > **All Linux VMs are hand-managed in Proxmox, NOT in Terraform**
 > (decided 2026-05-26, commit 44c3770a). The telmate/proxmox v3.0.2

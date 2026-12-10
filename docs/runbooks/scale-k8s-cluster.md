@@ -7,7 +7,7 @@ Use when block-PVC pressure, memory pressure, or planned workload growth require
 | Node | VMID | Memory | Disk | Special |
 |------|------|--------|------|---------|
 | k8s-master | 200 | 16 GiB | 64G | Control plane, no worker workloads. Right-sized 32->16 GiB on 2026-09-15; guest working set is 7.2 GiB |
-| k8s-node1 | 201 | 48 GiB | 256G | GPU host (NVIDIA Tesla T4 passthrough), DNS primary |
+| k8s-node1 | 201 | 40 GiB | 256G | GPU host (NVIDIA Tesla T4 passthrough), DNS primary |
 | k8s-node2 | 202 | 32 GiB | 256G | |
 | k8s-node3 | 203 | 32 GiB | 256G | |
 | k8s-node4 | 204 | 32 GiB | 256G | |
@@ -22,7 +22,7 @@ The cluster has 6 capacity dimensions. The one that bites first depends on workl
 
 1. **Per-VM block-PVC ceiling = 29** — hardcoded by `sergelogvinov/proxmox-csi-plugin` at `pkg/csi/utils.go:662` in v0.22.0 (`for lun = 1; lun < 30; lun++`). Symptom: pods stuck `ContainerCreating` with `FailedAttachVolume … no free lun found`. `CSINode.allocatable.count` advertises `20`/node since 2026-11-09 (was 28; set by `local.max_volume_attachments` in `stacks/proxmox-csi/modules/proxmox-csi/main.tf`). Switching `scsihw` to `virtio-scsi-single` does NOT raise this — it's a plugin constraint, not a Proxmox/QEMU one. See `docs/architecture/storage.md` § "Per-VM SCSI-LUN cap".
 
-2. **Memory commitment** — node1 has historically run hot (was 117% of limits before the 2026-06 memory bump to 48 GiB). Treat memory as the next-binding constraint after PVC slots, especially since limits-vs-requests divergence isn't enforced by the scheduler.
+2. **Memory commitment** — node1 has historically run hot (was 117% of limits before the 2026-06 memory bump to 48 GiB; cut to 40 GiB on 2026-12-10 after a 14-day peak of 31.6 GiB, to stop the Proxmox host swapping). Treat memory as the next-binding constraint after PVC slots, especially since limits-vs-requests divergence isn't enforced by the scheduler.
 
 3. **sdc IO contention** — every K8s VM disk + TrueNAS NFS LV live on the same Proxmox thin pool on sdc (10.7 TB RAID1 HDD). Three IO storms in 17 days (2026-05-09, 2026-05-16/17, 2026-05-25) — see `docs/post-mortems/2026-05-25-immich-anca-elements-io-storm.md`. Adding workers redistributes block PVCs but does NOT relieve underlying disk contention; that's beads `code-oflt`.
 
