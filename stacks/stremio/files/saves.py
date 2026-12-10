@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS copies (
   size INTEGER NOT NULL DEFAULT 0,
   progress REAL NOT NULL DEFAULT 0,
   flags TEXT NOT NULL DEFAULT '',
+  audio TEXT NOT NULL DEFAULT '', -- audio languages of the row it was picked from, "|"-joined; '' unknown
   created_at REAL NOT NULL,
   progress_at REAL NOT NULL,
   ready_at REAL
@@ -331,6 +332,37 @@ def filename_of(stream: dict) -> str:
 def audio_languages(stream: dict) -> list[str]:
     m = AUDIO.search(stream.get("description") or "")
     return [x.strip() for x in m.group(1).split("|") if x.strip()] if m else []
+
+
+# Language names on emo's Stream rows, as in the AIOStreams variant bg-rows; rarer ones stay in English.
+BG_LANGUAGES = {
+    "English": "Английски", "Russian": "Руски", "French": "Френски", "German": "Немски", "Spanish": "Испански",
+    "Italian": "Италиански", "Japanese": "Японски", "Korean": "Корейски", "Hindi": "Хинди", "Turkish": "Турски",
+}
+
+
+def quality_label(res: int | None) -> str:
+    if res == 2160:
+        return "4K"
+    return f"{res}p" if res and res >= 720 else "SD"
+
+
+def size_text(size: int) -> str:
+    """Three significant figures, as AIOStreams' sbytes: 23.4 GB, 1.49 GB, 700 MB."""
+    if size >= 1e9:
+        return f"{size / 1e9:.3g} GB"
+    return f"{size / 1e6:.3g} MB"
+
+
+def short_detail(copy: dict, how: str) -> str:
+    langs = [x for x in (copy["audio"] or "").split("|") if x]
+    if "Bulgarian" in langs:
+        lang = "БГ аудио"
+    elif langs:
+        lang = BG_LANGUAGES.get(langs[0], langs[0])
+    else:
+        lang = "Неизвестен език"
+    return " · ".join(x for x in (lang, size_text(copy["size"]) if copy["size"] else "", how) if x)
 
 
 def words(text: str) -> list[str]:
@@ -597,6 +629,8 @@ class Saves:
         self.db = sqlite3.connect(cfg.db_path, check_same_thread=False, isolation_level=None, timeout=30)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        if "audio" not in {r["name"] for r in self.db.execute("PRAGMA table_info(copies)")}:
+            self.db.execute("ALTER TABLE copies ADD COLUMN audio TEXT NOT NULL DEFAULT ''")  # added 2026-12-10
         self.lock = threading.RLock()
         self.wake = threading.Event()
         self._links: dict[int, tuple[str, float]] = {}
@@ -762,11 +796,15 @@ class Saves:
             if copy["size"]:
                 hints["videoSize"] = copy["size"]
             m = RES.search(copy["release"])
+            if acct.lang == "bg":
+                # A short Stream row, as emo's AIOStreams rows (variant bg-rows): quality | language · size · Запазено.
+                r = {"name": quality_label(int(m.group(1)) if m else None), "title": short_detail(copy, labels["saved"]), "url": tap, "behaviorHints": hints}
+                return [r, remove]
             detail = "\n".join(x for x in (copy["release"], size) if x)
             return [row(labels["saved"], tap, detail, hints, int(m.group(1)) if m else None), remove]
         if copy:
             label = labels["saving_pct"].format(pct=int(copy["progress"]))
-            return [row(label, tap, copy["release"]), remove]
+            return [row(label, tap, "" if acct.lang == "bg" else copy["release"]), remove]
         now = self.clock()
         waiting = (save["air_date"] and save["air_date"] > now) or save["probe"]
         return [row(labels["waiting"] if waiting else labels["saving"], tap), remove]
@@ -1037,11 +1075,11 @@ class Saves:
     def place(self, account: str, vid: str, pick: dict, acct: Account, now: float) -> None:
         infohash = (pick.get("infoHash") or "").lower() or None
         copy_id = self.x(
-            "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, link, size, created_at, progress_at, ready_at) "
-            "VALUES (?, 'rd', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO copies (video_id, place, status, pref, release, release_key, infohash, magnet, link, size, audio, created_at, progress_at, ready_at) "
+            "VALUES (?, 'rd', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (vid, "adding" if infohash else "ready", acct.prefer, filename_of(pick), release_key(pick), infohash,
-             magnet_of(pick) if infohash else None, None if infohash else pick.get("url"), size_of(pick), now, now,
-             None if infohash else now),
+             magnet_of(pick) if infohash else None, None if infohash else pick.get("url"), size_of(pick),
+             "|".join(audio_languages(pick)), now, now, None if infohash else now),
         )
         self.attach(copy_id, account)
         self.log(f"{account} saves {vid}: {filename_of(pick)}" + (" (Real-Debrid cached)" if not infohash else ""))
