@@ -79,9 +79,15 @@ fi
 thread_id=$(jq -r '.threadId // empty | strings' <<<"$out" 2>/dev/null)
 [ -n "$thread_id" ] || answer 1 "t3 thread start printed no threadId: $(printf '%s' "$out" | head -c 300)"
 
-link=$WEB
-environment_id=$(tr -d "[:space:]" 2>/dev/null <"$ENV_ID_FILE")
-[ -n "$environment_id" ] && link="$WEB/$environment_id/$thread_id"
+# T3's own link for the thread, as `t3 thread list` prints it; built from the
+# environment id only when the list does not answer.
+link=$(t3 thread list --project "$PROJECT" --json 2>/dev/null \
+  | jq -r --arg t "$thread_id" '[.[] | select(.threadId == $t) | .link // empty] | first // empty' 2>/dev/null)
+if [ -z "$link" ]; then
+  link=$WEB
+  environment_id=$(tr -d "[:space:]" 2>/dev/null <"$ENV_ID_FILE")
+  [ -n "$environment_id" ] && link="$WEB/$environment_id/$thread_id"
+fi
 
 result=$(jq -cn --arg t "$thread_id" --arg l "$link" '{threadId: $t, link: $l}')
 printf '%s\n' "$result" >"$saved.tmp" && mv "$saved.tmp" "$saved"

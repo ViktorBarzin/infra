@@ -21,6 +21,13 @@ check() { # <name> <command...>
 mkdir -p "$WORK/bin"
 cat >"$WORK/bin/t3" <<'STUB'
 #!/bin/bash
+if [ "$2" = list ]; then
+  case "${T3_LIST:-empty}" in
+    link) echo '[{"threadId":"other","link":"https://x/other"},{"threadId":"thr-'"$(cat "$WORK/calls")"'","link":"https://app.example/threads/e/t"}]' ;;
+    *) echo '[]' ;;
+  esac
+  exit 0
+fi
 n=$(($(cat "$WORK/calls" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$WORK/calls"
 printf '%s\n' "$@" >"$WORK/args"
@@ -110,6 +117,10 @@ check "a retry after a failure opens the thread" jqok "$out" '.threadId | string
 rm "$WORK/environment-id"
 run < <(input eeeeeeeeeeee "t" "b")
 check "without an environment id the link is the T3 site" jqok "$out" '.link == "https://t3.example"' 
+
+# --- T3 lists the thread: its own link wins ---
+T3_LIST="link" run < <(input ffffffffffff "t" "b")
+check "the link comes from t3 thread list when it has the thread" jqok "$out" '.link == "https://app.example/threads/e/t"'
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails failed"

@@ -6863,11 +6863,12 @@ serverFiles:
             annotations:
               summary: "The alert fixer has not polled alerts successfully for over 15m: check `kubectl -n claude-agent logs deploy/claude-agent-service | grep alert_fixer` and docs/architecture/alert-fixer.md"
           - alert: AlertFixerBacklogStuck
-            # Alerts wait in the queue and no agent run has started for 4 hours.
+            # Alerts are ready for a run (queued and past any backoff) and no agent run
+            # has started for 4 hours.
             # A run lasts at most 3 h, so 4 h means dispatch is stuck: a run the
             # fixer lost, an issue fixer run holding infra for hours, or a bug.
             expr: |
-              max(alert_fixer_alerts{state="queued"}) > 0
+              max(alert_fixer_ready_alerts) > 0
               and on() (time() - max(alert_fixer_last_run_start_timestamp_seconds)) > 4 * 3600
             for: 10m
             labels:
