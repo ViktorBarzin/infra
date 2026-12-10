@@ -6,7 +6,7 @@ decks and chart blocks), one HTML file, or a directory of files (a **Bundle**:
 3D viewers, HTML decks, images, short clips), plus public links. It writes into
 that user's private `<user>/` dir (or `shared/`) and commits + pushes to the
 private Forgejo repo `viktor/pages`, whose root is the site. The learn pod
-git-syncs that repo and serves the page ~30s later.
+git-syncs that repo every 5 minutes, so a page appears within ~5 min.
 
 Since 2026-11-12 every page is served in a sandboxed frame (ADR-0042, design
 `docs/plans/2026-11-12-pages-rich-content-design.md`). What that means for

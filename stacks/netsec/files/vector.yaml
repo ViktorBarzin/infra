@@ -365,9 +365,9 @@ transforms:
         "answers": []
       }
 
-  # Phase 4b: Tetragon JSON export lines (stacks/tetragon), printed by its
-  # export-stdout sidecar; the node's Alloy keeps them out of Loki and sends
-  # them here. Process starts (exec) and tcp_connect to internet addresses
+  # Phase 4b: Tetragon JSON export lines (stacks/tetragon). Tetragon writes
+  # them to a tmpfs export file; the node's Alloy tails that file, keeps the
+  # lines out of Loki and sends them here. Process starts (exec) and tcp_connect to internet addresses
   # (connect). Other lines on the OTLP input (node-cache) abort here.
   tetragon:
     type: remap
