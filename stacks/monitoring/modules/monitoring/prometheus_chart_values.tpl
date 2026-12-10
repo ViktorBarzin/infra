@@ -7314,16 +7314,22 @@ serverFiles:
           # and the nightly job wrote nothing for seven nights; BankSyncStale
           # reported it 48h in and nothing had warned. 14 days covers two weekends,
           # which is what re-authorising three banks by phone realistically needs.
+          # Since 2026-12-11 new links get 730-day consents, and the
+          # bank-reconfirm-<user> CronJob renews them every 90 days from 14 days
+          # out (series with action="reconfirm"). Those alert at 10 days, so this
+          # fires only after four nights of failed reconfirmation.
           - alert: BankSyncConsentExpiring
             expr: |
-              (bank_sync_consent_expiry_timestamp - time()) < 1209600
-              and
-              (bank_sync_consent_expiry_timestamp - time()) > 0
+              (
+                (bank_sync_consent_expiry_timestamp{action!="reconfirm"} - time()) < 1209600
+                or
+                (bank_sync_consent_expiry_timestamp{action="reconfirm"} - time()) < 864000
+              ) > 0
             for: 6h
             labels:
               severity: warning
             annotations:
-              summary: "Bank sync ({{ $labels.instance }}): {{ $labels.institution }} consent expires in {{ $value | humanizeDuration }}. Re-authorise in Actual: Settings -> Bank Sync -> the account -> re-link, which needs the account holder's bank login and MFA."
+              summary: "Bank sync ({{ $labels.job }}): {{ $labels.institution }} consent expires in {{ $value | humanizeDuration }}. {{ if eq $labels.action \"reconfirm\" }}The bank-reconfirm CronJob did not reconfirm it: read its last job log, which holds the reconfirmation link to open by hand (docs/runbooks/actualbudget-bank-sync.md).{{ else }}Re-authorise in Actual: Settings -> Bank Sync -> the account -> re-link, which needs the account holder's bank login and MFA.{{ end }}"
           # Separate from the warning because the remedy is the same but the state is
           # not: past expiry the nightly import returns ITEM_ERROR and no transaction
           # arrives at all, so this is the one that should wake somebody.
@@ -7333,11 +7339,31 @@ serverFiles:
             labels:
               severity: critical
             annotations:
-              summary: "Bank sync ({{ $labels.instance }}): {{ $labels.institution }} consent HAS EXPIRED. Imports for its accounts are dead until it is re-authorised by hand in Actual."
+              summary: "Bank sync ({{ $labels.job }}): {{ $labels.institution }} consent HAS EXPIRED. Imports for its accounts are dead until {{ if eq $labels.action \"reconfirm\" }}it is reconfirmed, possible for 14 days after the deadline: open the link from the last bank-reconfirm job log (docs/runbooks/actualbudget-bank-sync.md).{{ else }}it is re-authorised by hand in Actual.{{ end }}"
           # The check needs a GoCardless API credential that lives in each Actual
           # server's own account.sqlite and is copied into secret/actualbudget.
           # Rotating it in the web UI without updating Vault lands here rather than
           # silently leaving the two alerts above with no series to evaluate.
+          # bank-reconfirm-<user> could not finish: GoCardless refused, or the
+          # reconfirmation page changed and the button press did not register.
+          # The job log holds the page text and a link to open by hand.
+          - alert: BankReconfirmFailing
+            expr: bank_reconfirm_success == 0
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "Bank consent reconfirmation ({{ $labels.job }}) failed. Read the last job log in namespace actualbudget; docs/runbooks/actualbudget-bank-sync.md, Consent reconfirmation."
+          # Every bank link made after the actual-server start-up patch went live
+          # should carry the reconfirmation flag. One without it means an
+          # actual-server upgrade moved the patch anchors.
+          - alert: BankSyncConsentNotReconfirmable
+            expr: bank_sync_consent_not_reconfirmable == 1
+            for: 1h
+            labels:
+              severity: info
+            annotations:
+              summary: "Bank sync ({{ $labels.job }}): {{ $labels.institution }} was linked with a 90-day consent. The actual-server start-up patch did not apply; check the server log for 'reconfirmation patch' and stacks/actualbudget/factory/reconfirm/patch-actual.sh."
           - alert: BankSyncConsentCheckFailing
             expr: bank_sync_consent_check_success == 0
             for: 26h

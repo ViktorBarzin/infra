@@ -79,6 +79,21 @@ resource "kubernetes_persistent_volume_claim" "data_encrypted" {
   }
 }
 
+# The start-up patch that makes new bank links ask GoCardless for 730-day
+# consents, and the job that reconfirms them every 90 days. Both are
+# explained at the top of their files.
+resource "kubernetes_config_map" "reconfirm" {
+  count = var.enabled ? 1 : 0
+  metadata {
+    name      = "actualbudget-${var.name}-reconfirm"
+    namespace = "actualbudget"
+  }
+  data = {
+    "patch-actual.sh" = file("${path.module}/reconfirm/patch-actual.sh")
+    "reconfirm.py"    = file("${path.module}/reconfirm/reconfirm.py")
+  }
+}
+
 resource "kubernetes_deployment" "actualbudget" {
   count = var.enabled ? 1 : 0
   metadata {
@@ -104,11 +119,18 @@ resource "kubernetes_deployment" "actualbudget" {
         labels = {
           app = "actualbudget-${var.name}"
         }
+        # Roll the pod when the start-up patch changes.
+        annotations = {
+          "reconfirm-patch-sha1" = filesha1("${path.module}/reconfirm/patch-actual.sh")
+        }
       }
       spec {
         container {
           image = "actualbudget/actual-server:${var.tag}"
           name  = "actualbudget"
+          # The image runs `tini -g -- node app.js` in /app. The script patches
+          # the bundle, then execs that same command.
+          command = ["/usr/bin/tini", "-g", "--", "/bin/sh", "/reconfirm/patch-actual.sh"]
 
           port {
             container_port = 5006
@@ -126,11 +148,22 @@ resource "kubernetes_deployment" "actualbudget" {
             name       = "data"
             mount_path = "/data"
           }
+          volume_mount {
+            name       = "reconfirm"
+            mount_path = "/reconfirm"
+            read_only  = true
+          }
         }
         volume {
           name = "data"
           persistent_volume_claim {
             claim_name = kubernetes_persistent_volume_claim.data_encrypted.metadata[0].name
+          }
+        }
+        volume {
+          name = "reconfirm"
+          config_map {
+            name = kubernetes_config_map.reconfirm[0].metadata[0].name
           }
         }
       }
@@ -520,6 +553,7 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
               # and which the import above already spends.
               CONSENT_OK=0
               : > /tmp/consent
+              : > /tmp/notreconf
               PRIOR_CONSENT=$(curl -fsS --max-time 15 "$PGROOT/metrics" 2>/dev/null \
                 | grep "^bank_sync_consent_expiry_timestamp{" \
                 | grep "job=\"bank-sync-$USER_NAME\"" || true)
@@ -574,6 +608,20 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
                         -H 'accept: application/json' -H "Authorization: Bearer $GC_TOKEN" 2>/dev/null || true)
                       ACCEPTED=$(echo "$AGJSON" | jq -r '.accepted // empty' 2>/dev/null || echo "")
                       VALIDD=$(echo "$AGJSON" | jq -r '.access_valid_for_days // empty' 2>/dev/null || echo "")
+                      RECONF=$(echo "$AGJSON" | jq -r '.reconfirmation // false' 2>/dev/null || echo "false")
+                      # A consent with the reconfirmation flag (730 days, reconfirmed
+                      # every 90) belongs to the bank-reconfirm CronJob, which exports
+                      # its next 90-day deadline under the same metric name.
+                      if [ "$RECONF" = "true" ]; then
+                        echo "CONSENT institution=$INST is reconfirmable; bank-reconfirm-$USER_NAME tracks it"
+                        continue
+                      fi
+                      # Every link made after the start-up patch went live (2026-12-11)
+                      # should carry the flag. One without it means the patch stopped
+                      # matching the actual-server bundle.
+                      if [ -n "$ACCEPTED" ] && [ "$(echo "$ACCEPTED" | cut -c1-10 | tr -d -)" -ge 20261211 ] 2>/dev/null; then
+                        printf 'bank_sync_consent_not_reconfirmable{institution="%s"} 1\n' "$INST" >> /tmp/notreconf
+                      fi
                       if [ -n "$ACCEPTED" ] && [ -n "$VALIDD" ]; then
                         # accepted is RFC3339 with fractional seconds, which busybox
                         # date cannot parse; -D needs the format spelled out and the
@@ -646,7 +694,9 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
                   printf '# HELP bank_sync_consent_expiry_timestamp Unix timestamp when this institution GoCardless consent stops working\n'
                   printf '# TYPE bank_sync_consent_expiry_timestamp gauge\n'
                   cat /tmp/consent
-                elif [ -n "$PRIOR_CONSENT" ]; then
+                # Only a failed check carries values forward. A check that ran and
+                # found every consent reconfirmable emits none here, on purpose.
+                elif [ "$CONSENT_OK" != "1" ] && [ -n "$PRIOR_CONSENT" ]; then
                   printf '# HELP bank_sync_consent_expiry_timestamp Unix timestamp when this institution GoCardless consent stops working\n'
                   printf '# TYPE bank_sync_consent_expiry_timestamp gauge\n'
                   echo "$PRIOR_CONSENT" | while IFS= read -r L; do
@@ -656,6 +706,11 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
                     [ -n "$INST_L" ] && [ -n "$VAL_L" ] || continue
                     printf 'bank_sync_consent_expiry_timestamp{institution="%s"} %s\n' "$INST_L" "$VAL_L"
                   done
+                fi
+                if [ -s /tmp/notreconf ]; then
+                  printf '# HELP bank_sync_consent_not_reconfirmable 1 for a consent linked after 2026-12-11 without the reconfirmation flag\n'
+                  printf '# TYPE bank_sync_consent_not_reconfirmable gauge\n'
+                  cat /tmp/notreconf
                 fi
                 printf '# HELP bank_sync_consent_check_success 1 if the GoCardless consent-expiry check ran and parsed\n'
                 printf '# TYPE bank_sync_consent_check_success gauge\n'
@@ -691,6 +746,87 @@ resource "kubernetes_cron_job_v1" "bank-sync" {
                     key  = "credentials"
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}
+
+# Presses "Reconfirm" on GoCardless's page for each 730-day consent in its
+# 28-day window around every 90-day deadline, and exports the next deadline as
+# bank_sync_consent_expiry_timestamp (job bank-reconfirm-<name>). Runs at 06:00,
+# after the midnight import, so a failure shows during the day. Management
+# endpoints only: no per-account transaction quota is spent.
+resource "kubernetes_cron_job_v1" "bank-reconfirm" {
+  count = var.enabled && var.enable_bank_sync ? 1 : 0
+  metadata {
+    name      = "bank-reconfirm-${var.name}"
+    namespace = "actualbudget"
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    failed_jobs_history_limit     = 5
+    schedule                      = "0 6 * * *"
+    starting_deadline_seconds     = 3600
+    successful_jobs_history_limit = 3
+    job_template {
+      metadata {}
+      spec {
+        # One attempt per run: a retry would mint a second reconfirmation link.
+        backoff_limit              = 0
+        active_deadline_seconds    = 900
+        ttl_seconds_after_finished = 172800
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            container {
+              name    = "bank-reconfirm"
+              image   = "mcr.microsoft.com/playwright/python:v1.65.3-noble"
+              command = ["python3", "/reconfirm/reconfirm.py"]
+              env {
+                name  = "USER_NAME"
+                value = var.name
+              }
+              env {
+                name  = "PUSHGATEWAY"
+                value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
+              }
+              env {
+                name = "CREDENTIALS"
+                value_from {
+                  secret_key_ref {
+                    name = "actualbudget-secrets"
+                    key  = "credentials"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "50m"
+                  memory = "256Mi"
+                }
+                limits = {
+                  memory = "1Gi"
+                }
+              }
+              volume_mount {
+                name       = "reconfirm"
+                mount_path = "/reconfirm"
+                read_only  = true
+              }
+            }
+            volume {
+              name = "reconfirm"
+              config_map {
+                name = kubernetes_config_map.reconfirm[0].metadata[0].name
               }
             }
           }

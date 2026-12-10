@@ -237,7 +237,9 @@ A GoCardless end-user agreement lasts `access_valid_for_days`, 90 days for every
 institution here. Past that the nightly import keeps returning HTTP 200 at the
 `/banksync` layer while GoCardless returns nothing, so the job looks healthy and
 no transaction arrives. Renewing needs the account holder's own bank login and
-MFA, so it cannot be automated. What we can do is give notice.
+MFA. Since 2026-12-11 new links get 730-day consents that a job reconfirms
+every 90 days (next section), so a bank login is needed once every two years.
+Consents linked before then stay at 90 days until their next re-link.
 
 Anca's history is the worked example. Her consents expired around 2026-07-18 and
 the job wrote nothing for seven consecutive nights, 07-18 to 07-24. She
@@ -246,9 +248,11 @@ the whole gap from GoCardless's 90-day window, which is why the transaction date
 show no hole. `BankSyncStale` reported it 48h in; nothing had warned beforehand.
 
 `bank_sync_consent_expiry_timestamp{institution}` is pushed nightly by the same
-CronJob, and three alerts read it: `BankSyncConsentExpiring` at 14 days
-(warning), `BankSyncConsentExpired` past zero (critical), and
-`BankSyncConsentCheckFailing` when the check itself could not run (info).
+CronJob for 90-day consents, and by `bank-reconfirm-<user>` for 730-day ones
+(with an `action` label). Three alerts read it: `BankSyncConsentExpiring`
+(warning; 14 days before a re-link, 10 days before a reconfirmation),
+`BankSyncConsentExpired` past zero (critical), and `BankSyncConsentCheckFailing`
+when the check itself could not run (info).
 
 Two things about how the requisition is chosen, both of which cost a false alarm
 if you change them:
@@ -287,11 +291,10 @@ each advertise `max_access_valid_for_days_reconfirmation: 730` and list
 `reconfirmation_of_consent` in `supported_features`, and GoCardless accepted a
 730-day agreement for all three when the request carried `reconfirmation: true`
 (tested 2026-09-24; the same request without that field is rejected with
-`access_valid_for_days must be > 0 and <= 90`). Actual requests
+`access_valid_for_days must be > 0 and <= 90`). Upstream Actual requests
 `institution.max_access_valid_for_days` and has no reconfirmation support, so it
-always gets 90. Raised upstream as actualbudget/actual#9006. The open question
-there is who collects the 90-day consent reconfirmation, GoCardless's hosted
-flow or the client, which decides how large the change is.
+always gets 90; actualbudget/actual#9006 was closed as "needs votes". Our
+servers are patched at start, see the next section.
 
 Note that `GET /institutions/?country=gb` returns a trimmed record with no
 `supported_features` key, so a capability check against the list reports nothing
@@ -305,6 +308,40 @@ set through the web UI, and each instance has its OWN GoCardless account. Vault
 the ESO-managed Secret rather than being interpolated into the spec. Rotating the
 credential in the UI means updating Vault too, and forgetting shows up as
 `BankSyncConsentCheckFailing` rather than as silence.
+
+## Consent reconfirmation (730-day consents)
+
+GoCardless lets a UK consent last up to 730 days when its agreement sets
+`reconfirmation: true`. The holder must still reconfirm it every 90 days on a
+GoCardless page, with no bank login. The page works from 14 days before each
+90-day deadline until 14 days after it; a link from
+`POST /agreements/enduser/{id}/reconfirm/` is valid for 24 hours. Past the
+grace, or at day 730, only a new bank link renews it. Rules:
+https://bankaccountdata.zendesk.com/hc/en-gb/articles/20808205335452
+
+| Part | What it does |
+|---|---|
+| `factory/reconfirm/patch-actual.sh` | Runs as the actual-server command. Edits the bundle so a new link asks for `max_access_valid_for_days_reconfirmation` and sends `reconfirmation: true`, then starts the server. Logs `reconfirmation patch: applied` or `ANCHORS NOT FOUND`. |
+| `bank-reconfirm-<user>` CronJob, 06:00 | `factory/reconfirm/reconfirm.py`. For each institution's newest `LN` requisition with a reconfirmable agreement, it computes the next deadline. Inside the window it creates a reconfirmation link, opens it in Chromium and presses "Reconfirm", then checks the API. Pushes `bank_sync_consent_expiry_timestamp{institution,action}` and `bank_reconfirm_success`. |
+| bank-sync consent check | Skips reconfirmable agreements. Pushes `bank_sync_consent_not_reconfirmable` for a consent linked on or after 2026-12-11 without the flag. |
+
+Alerts: `BankReconfirmFailing` (warning) when a run fails;
+`BankSyncConsentNotReconfirmable` (info) when the patch stopped applying, which
+usually means an actual-server upgrade changed the bundle. Fix the `sed`
+anchors in `patch-actual.sh` against the new bundle, then re-link the consent.
+
+When a run fails, its log holds the page text and the reconfirmation link:
+
+```sh
+kubectl -n actualbudget get jobs | grep bank-reconfirm
+kubectl -n actualbudget logs job/<job>      # "NOT reconfirmed. Open this link by hand ..."
+```
+
+Open the link in any browser before its `url_valid_to` and press Reconfirm. If
+the link has expired, run the job again, which mints a new one:
+`kubectl -n actualbudget create job --from=cronjob/bank-reconfirm-<user> bank-reconfirm-<user>-manual`.
+If the page text shows a new layout, adjust `BUTTONS` in `reconfirm.py`. The
+deadline arithmetic has unit tests: `cd stacks/actualbudget/factory/reconfirm && python3 -m unittest`.
 
 ## Changing a server password
 

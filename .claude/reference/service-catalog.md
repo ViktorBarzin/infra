@@ -75,7 +75,7 @@
 | netsec | Network IDS store and shipper (docs/plans/2026-11-10-network-ids.md): its own Vector (`deploy/netsec-vector`) writes NetFlow records from goflow2 (sidecar via FIFO) Suricata EVE (alert, dns, tls, http) and the Squid access log of opted-in machines (phase 5, alias `opted_in`, empty) from OPNsense syslog-ng (LB `10.0.20.211:5140`) into the `netsec` database on the claude-sessions ClickHouse. Queried by Viktor only with `homelab netsec sql/schema`. Not backed up, not in Grafana. Runbook: `docs/runbooks/network-ids.md` | netsec |
 | tetragon | Cilium Tetragon, watch-only (network IDS phase 4b): per-node eBPF agent exporting process starts outside platform namespaces and TCP connects to internet addresses, with pod, binary and parent; Alloy forwards them to the netsec Vector, `netsec.tetragon` (30d). No enforcement. Runbook: `docs/runbooks/network-ids.md` | tetragon |
 | isponsorblocktv | SponsorBlock for TV | isponsorblocktv |
-| actualbudget | Budgeting (factory pattern). Per-user actual-server + actual-http-api + nightly GoCardless `bank-sync-<user>` CronJob. Runbook: `docs/runbooks/actualbudget-bank-sync.md` | actualbudget |
+| actualbudget | Budgeting (factory pattern). Per-user actual-server + actual-http-api + nightly GoCardless `bank-sync-<user>` CronJob + `bank-reconfirm-<user>` (presses GoCardless 90-day Reconfirm for 730-day consents). Runbook: `docs/runbooks/actualbudget-bank-sync.md` | actualbudget |
 | insta2spotify | Instagram reel song ID to Spotify playlist | insta2spotify |
 | trading-bot | Event-driven trading with sentiment analysis | trading-bot |
 | claude-memory | Persistent memory MCP server | claude-memory |
