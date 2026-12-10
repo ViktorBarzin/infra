@@ -10,7 +10,7 @@ resource "helm_release" "alloy_journal" {
 
   repository = "https://grafana.github.io/helm-charts"
   chart      = "alloy"
-  version    = "1.16.0"
+  version    = "1.16.1"
 
   values          = [file("${path.module}/alloy-journal.yaml")]
   atomic          = true
