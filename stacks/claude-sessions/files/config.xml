@@ -21,6 +21,11 @@
     <opentelemetry_span_log remove="1"/>
     <blob_storage_log remove="1"/>
     <background_schedule_pool_log remove="1"/>
+    <!-- One row per async insert flush (~2,500 an hour from netsec Vector at
+         10 s batches), about 6-8 GB/day of part writes. backup.sh reads the
+         BACKUP result, not backup_log. -->
+    <asynchronous_insert_log remove="1"/>
+    <backup_log remove="1"/>
 
     <prometheus>
         <endpoint>/metrics</endpoint>

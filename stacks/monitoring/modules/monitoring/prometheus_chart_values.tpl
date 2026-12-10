@@ -498,6 +498,9 @@ prometheus-pushgateway:
   # Once-per-day pushers (offsite-backup-sync) stay invisible until their next run,
   # which is why backup_last_success_timestamp{job="offsite-backup-sync"} vanished
   # after the 2026-04-22 node3 kubelet hiccup.
+  # Saved every 5m, not 1m: each save rewrites the whole file (~395 KB), which
+  # was 0.57 of the volume's 0.65 GB/day on the sdc HDD (2026-12-10). A crash
+  # loses up to 5 minutes of pushes; a pusher reappears on its next run.
   persistentVolume:
     enabled: true
     size: 2Gi
@@ -505,7 +508,7 @@ prometheus-pushgateway:
     mountPath: /data
   extraArgs:
     - --persistence.file=/data/pushgateway.bin
-    - --persistence.interval=1m
+    - --persistence.interval=5m
   resources:
     requests:
       cpu: 10m
@@ -1139,6 +1142,15 @@ serverFiles:
             source_labels:
               - __meta_kubernetes_pod_node_name
             target_label: node
+        # Families no alert, recording rule, dashboard or script reads, dropped
+        # at ingest to cut TSDB writes (2026-12-10): ~24k Tetragon series
+        # (per-namespace, per-binary event and latency breakdowns) and 4.5k
+        # Loki shipper histogram buckets. Tetragon's per-node health counters
+        # (tetragon_events_exported_total, ringbuf and export errors) stay.
+        metric_relabel_configs:
+          - action: drop
+            source_labels: [__name__]
+            regex: 'tetragon_(events_total|handling_latency_(bucket|count|sum)|handler_errors_total|msg_op_total|data_event_size_bucket|event_cache_fetch_failures_total|policy_events_total|policyfilter_operations_total|flags_total)|loki_tsdb_shipper_(query_wait_time|table_sync_latency)_seconds_bucket'
       # Vault. A dedicated job (not the annotation-driven kubernetes-pods one)
       # because VaultRaftLeaderStuck and VaultHAStatusUnavailable both key off
       # job="vault", and because the target is the metrics-only listener on
@@ -10636,6 +10648,12 @@ extraScrapeConfigs: |
       - source_labels: [__address__]
         target_label: instance
         replacement: 'devvm' # Giving it a friendly name
+    # node_systemd_unit_state is one series per unit and state (1,470 at 30s)
+    # and nothing reads it; dropped 2026-12-10 to cut TSDB writes.
+    metric_relabel_configs:
+      - action: drop
+        source_labels: [__name__]
+        regex: 'node_systemd_unit_state'
   # Terminal Lobby's own service metrics (tmux-api), added 2026-09-12.
   #
   # A SEPARATE JOB rather than a second target on 'devvm' above, because that
@@ -10992,7 +11010,7 @@ extraScrapeConfigs: |
     # did it.
     #
     # A dedicated job rather than pod annotations. Annotating routes to
-    # kubernetes-pods, which has no metric_relabel_configs at all, so it would
+    # kubernetes-pods, which keeps everything but a short drop list, so it would
     # store all 518 series per pod = 3,108 across the DaemonSet. Measured
     # against 98,535 head series that is +3.2% for mostly Go runtime detail, and
     # it would quietly undercut the cardinality budget the
@@ -11371,6 +11389,13 @@ extraScrapeConfigs: |
     # infra#80: read from a mounted Secret, never inlined here — this file is
     # rendered into a ConfigMap that oidc-power-user-readonly can read.
     bearer_token_file: /etc/secrets/haos/token
+    # Per-entity families nothing reads, ~6.7k of the job's 10.6k series at
+    # 30s; dropped 2026-12-10 to cut TSDB writes. The sensor and state
+    # families the Sofia home alerts use are kept.
+    metric_relabel_configs:
+      - action: drop
+        source_labels: [__name__]
+        regex: 'haos_state_change_total|haos_state_change_created|haos_last_updated_time_seconds|haos_automation_triggered_count_created'
   # Garage, the S3 store for Cloud Buckets (stacks/garage). /metrics sits on
   # the admin port without a token; Garage's NetworkPolicy admits this
   # namespace there.

@@ -43,6 +43,10 @@ variable "pg_app_roles" {
     # database for Wrongmove's gate checks (stacks/dbaas wrongmove_readonly.tf).
     # Wrongmove's slot; no pod reads it, so its rotation restarts nothing.
     wrongmove-readonly = { username = "wrongmove_readonly", rotation_schedule = "18 10 * * TUE", rotation_window = 3600 }
+    # Not an app_databases entry: the read-only login on the tv database for
+    # tv contributors on the devvm (stacks/dbaas tv_readonly.tf). tv's slot;
+    # no pod reads it, so its rotation restarts nothing.
+    tv-readonly = { username = "tv_readonly", rotation_schedule = "0 10 * * TUE", rotation_window = 3600 }
   }
 }
 

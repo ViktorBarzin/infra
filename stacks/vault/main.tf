@@ -1746,7 +1746,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 # role's ExternalSecrets seconds after Vault rotates it
 # (docs/runbooks/db-credential-rotation.md).
 #
-#   10:00 pg-tv                   10:20 mysql-phpipam          10:35 pg-instagram-poster
+#   10:00 pg-tv, pg-tv-readonly   10:20 mysql-phpipam          10:35 pg-instagram-poster
 #   10:02 Grafana and its sources 10:22 mysql-codimd           10:36 pg-lesson-harvester
 #         (mysql-grafana,         10:24 mysql-shlink           10:37 pg-nextcloud-todos
 #                                 10:26 pg-tripit              10:38 pg-recruiter-responder
@@ -2647,6 +2647,13 @@ resource "vault_policy" "projects_emo" {
     # the Vermont complex access events. Viktor decided the role is readable
     # only through emo's Vault access; cluster admins keep theirs.
     path "database/static-creds/pg-vermont-access" {
+      capabilities = ["read"]
+    }
+    # Read the tv_readonly database password (2026-12-10, Viktor), so emo's
+    # agent reads live tv data through postgresql-lb instead of exec-ing psql
+    # into the primary. SELECT only, but on every tv table, including other
+    # members' emails, IPs and viewing history; Viktor accepted that.
+    path "database/static-creds/pg-tv-readonly" {
       capabilities = ["read"]
     }
     # Read the Bambuddy agent API key (2026-11-22, Viktor), so emo's agent can

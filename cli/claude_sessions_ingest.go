@@ -59,34 +59,89 @@ type fileState struct {
 	Stored string `json:"stored,omitempty"`
 }
 
+// The state lives in two files: state.json, a full snapshot, and a journal
+// of the entries changed since that snapshot, one JSON record per line.
+// Progress is recorded after every accepted batch, and the snapshot holds
+// ~21k files (5.9 MB in 2026-12), so rewriting it each time wrote ~2.8 GB a
+// day to the devvm disk for a few changed entries. persistState appends just
+// those entries; saveState folds the journal into a new snapshot once the
+// journal passes journalCompactBytes.
 type ingestState struct {
 	Files map[string]*fileState `json:"files"`
+	// JournalGen names the journal that belongs to this snapshot. saveState bumps
+	// it, so a journal left over from before the snapshot (a crash between
+	// the rename and the remove) is never replayed over newer offsets.
+	JournalGen int64 `json:"journal_gen,omitempty"`
+	// onDisk is what the snapshot plus its journal hold, so persistState
+	// writes only the entries that differ from it.
+	onDisk map[string]fileState
+}
+
+// journalRecord is one line of the journal. A nil State removes the entry.
+type journalRecord struct {
+	Path  string     `json:"p"`
+	State *fileState `json:"s,omitempty"`
+}
+
+// journalCompactBytes is the journal size past which persistState writes a
+// new snapshot instead. A var so tests can lower it.
+var journalCompactBytes int64 = 4 << 20
+
+func journalPath(path string, gen int64) string {
+	return path + ".journal." + strconv.FormatInt(gen, 10)
 }
 
 func loadState(path string) (*ingestState, error) {
 	s := &ingestState{Files: map[string]*fileState{}}
 	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, s); err != nil {
-		return nil, fmt.Errorf("state file %s is corrupt: %w", path, err)
+	if err == nil {
+		if err := json.Unmarshal(b, s); err != nil {
+			return nil, fmt.Errorf("state file %s is corrupt: %w", path, err)
+		}
+		if s.Files == nil {
+			s.Files = map[string]*fileState{}
+		}
 	}
-	if s.Files == nil {
-		s.Files = map[string]*fileState{}
+	j, err := os.ReadFile(journalPath(path, s.JournalGen))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
+	for _, line := range bytes.Split(j, []byte("\n")) {
+		var r journalRecord
+		// A run killed mid-append leaves part of a record. Each append starts
+		// on a fresh line, so that part sits alone on its line and is skipped.
+		if len(line) == 0 || json.Unmarshal(line, &r) != nil || r.Path == "" {
+			continue
+		}
+		if r.State == nil {
+			delete(s.Files, r.Path)
+		} else {
+			s.Files[r.Path] = r.State
+		}
+	}
+	s.onDisk = snapshotFiles(s.Files)
 	return s, nil
 }
 
-// saveState writes atomically, so a crash mid-write cannot leave a state file
-// that makes the next run re-send or skip data.
+func snapshotFiles(files map[string]*fileState) map[string]fileState {
+	m := make(map[string]fileState, len(files))
+	for p, f := range files {
+		m[p] = *f
+	}
+	return m
+}
+
+// saveState writes a full snapshot atomically, so a crash mid-write cannot
+// leave a state file that makes the next run re-send or skip data, then
+// removes the journals it replaces.
 func saveState(path string, s *ingestState) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	s.JournalGen++
 	b, err := json.Marshal(s)
 	if err != nil {
 		return err
@@ -95,7 +150,63 @@ func saveState(path string, s *ingestState) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	s.onDisk = snapshotFiles(s.Files)
+	old, _ := filepath.Glob(path + ".journal.*")
+	for _, o := range old {
+		if o != journalPath(path, s.JournalGen) {
+			os.Remove(o)
+		}
+	}
+	return nil
+}
+
+// persistState records the entries that changed since the state was last
+// loaded or persisted. Nothing changed: nothing is written.
+func persistState(path string, s *ingestState) error {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	// Starts on a fresh line even if the last append was cut short.
+	buf.WriteByte('\n')
+	changed := 0
+	for p, f := range s.Files {
+		if old, ok := s.onDisk[p]; ok && old == *f {
+			continue
+		}
+		enc.Encode(journalRecord{Path: p, State: f})
+		changed++
+	}
+	for p := range s.onDisk {
+		if _, ok := s.Files[p]; !ok {
+			enc.Encode(journalRecord{Path: p})
+			changed++
+		}
+	}
+	if changed == 0 {
+		return nil
+	}
+	if s.onDisk == nil {
+		return saveState(path, s)
+	}
+	jp := journalPath(path, s.JournalGen)
+	if fi, err := os.Stat(jp); err == nil && fi.Size()+int64(buf.Len()) > journalCompactBytes {
+		return saveState(path, s)
+	}
+	f, err := os.OpenFile(jp, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(buf.Bytes())
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return werr
+	}
+	s.onDisk = snapshotFiles(s.Files)
+	return nil
 }
 
 // planFile decides what to do with a file given what the last run saw.
@@ -484,7 +595,7 @@ func runIngest(cfg ingestConfig) (ingestStats, error) {
 			}
 		}
 		if err != nil {
-			saveState(cfg.StatePath, state)
+			persistState(cfg.StatePath, state)
 			var dbe errDB
 			if errors.As(err, &dbe) {
 				return st, dbe.error
@@ -501,7 +612,7 @@ func runIngest(cfg ingestConfig) (ingestStats, error) {
 			}
 		}
 	}
-	return st, saveState(cfg.StatePath, state)
+	return st, persistState(cfg.StatePath, state)
 }
 
 // hasAgentDirs reports whether home has a ~/.claude or ~/.codex with
@@ -599,8 +710,8 @@ func ingestOne(cfg ingestConfig, state *ingestState, st *ingestStats, user strin
 }
 
 // appendLines sends the complete lines of f from offset on, in batches, with
-// query. mkRow turns one line into its JSONEachRow row. The state is saved
-// after every accepted batch.
+// query. mkRow turns one line into its JSONEachRow row. The state is
+// recorded after every accepted batch.
 func appendLines(cfg ingestConfig, state *ingestState, st *ingestStats, path string, f *os.File, inode uint64, size, mtime, offset int64, hint, gen, query string,
 	mkRow func(off int64, line []byte, hint string) ([]byte, error)) error {
 	// A transcript's running SHA-256 (fileState.Sum), carried on from the
@@ -638,12 +749,12 @@ func appendLines(cfg ingestConfig, state *ingestState, st *ingestStats, path str
 		return nil
 	})
 	bt.onCommit = func(_ string, end int64, h string) {
-		// Saved after every accepted batch, so a crash re-sends at most the
+		// Recorded after every accepted batch, so a crash re-sends at most the
 		// batch in flight, which the dedup token then drops.
 		// Size -1 marks the file as part-done: if the run dies here, the next
 		// one must not mistake an unchanged size and mtime for "all sent".
 		state.Files[path] = &fileState{Inode: inode, Size: -1, MtimeNs: mtime, Offset: end, TsHint: h, Gen: gen}
-		saveState(cfg.StatePath, state)
+		persistState(cfg.StatePath, state)
 	}
 	var sumW io.Writer
 	if sum != nil {
