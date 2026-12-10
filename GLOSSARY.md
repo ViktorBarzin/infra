@@ -228,6 +228,10 @@ _Avoid_: user, guest, viewer
 To write the **Public setup** into a **Friend**'s account: our addons first in our order, then the addons they already had.
 _Avoid_: import, sync, install
 
+**Stream row**:
+One playable option in a film's or episode's list in Stremio. It tells the viewer the quality, the audio language, the size and how it plays: at once, after a wait, or as a torrent.
+_Avoid_: entry, link, result, source
+
 ### Stack state and secrets
 
 **Stack**:
