@@ -2,10 +2,10 @@
 #
 # Started 2026-07-09 as the Authentik-gated viewer for the /teach skill's
 # learning workspaces: a Caddy container serving a git tree, kept fresh by a
-# git-sync sidecar (30s poll, SSH deploy key). Viktor explicitly preferred
+# git-sync sidecar (5 min poll, SSH deploy key). Viktor explicitly preferred
 # everything codified in Terraform over the v1 devvm-Caddy live serving
 # ("devvm is not supposed to host prod services"); the trade-off — content
-# appears on PUSH (~30-60s), not on file-write — is accepted. Decision +
+# appears on PUSH (up to ~5 min), not on file-write — is accepted. Decision +
 # history: viktor/learn docs/adr/0002 (supersedes 0001, the devvm design).
 # Since 2026-07-10 the same pod also serves the published HTML pages
 # (infra#72), and since 2026-07-27 that is ALL it serves: learn.viktorbarzin.me
@@ -548,7 +548,13 @@ resource "kubernetes_deployment" "learn" {
             # forgejo_known_hosts pins Forgejo's host key under this name.
             "--repo=git@forgejo-ssh.forgejo.svc.cluster.local:viktor/pages.git",
             "--ref=master",
-            "--period=30s",
+            # 5m since 2026-12-10 (30s before), to cut node disk writes. A
+            # poll that finds nothing new writes ~8 KB; each new commit
+            # checks out the whole ~195 MB tree, and about a quarter of the
+            # commits land within 5 min of the one before, so a longer
+            # period checks out once for them. A published, shared or
+            # unshared page now takes up to 5 min to change here.
+            "--period=5m",
             "--depth=1",
             # --root must be a SUBDIR of the volume (git-sync README)
             "--root=/repo/src",

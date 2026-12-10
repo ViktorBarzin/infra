@@ -214,7 +214,7 @@ deschedulerPolicy:
     #
     # Memory only, because memory requests are what fills these nodes; CPU
     # requests are small since CPU limits were removed cluster-wide. Under
-    # 80% (70% until 2026-12-10) makes a node a destination, over 90% a source. 90 matches
+    # 85% (70% until 2026-12-10, then briefly 80%) makes a node a destination, over 90% a source. 90 matches
     # NodeMemoryRequestsHigh, which fires above 90% of allocatable, so this
     # holds nodes just under the line that alert draws.
     #
@@ -280,12 +280,19 @@ deschedulerPolicy:
                 - "monitoring"
                 - "authentik"
                 - "wireguard" # evicting it drops every VPN tunnel and resets peer state
-            # 80 since 2026-12-10 (was 70, Viktor): the pool runs fuller
-            # now (~85% of memory requests overall), node1 shrank to 40 GiB
-            # and sat at 72%, so no node was a destination and node3/node5
-            # stayed at 94-99%.
+            # 85 since the afternoon of 2026-12-10 (70 until that morning,
+            # then 80, Viktor): the pool runs fuller now, node1 shrank to
+            # 40 GiB and lost its taint. At 70, node1 sat at 72% and no node
+            # was a destination, so node3/node5 stayed at 94-99%. At 80 the
+            # same thing happened the other way: node1 soaked up pods to
+            # 92-93% (NodeMemoryRequestsHigh, 15:20) while node1-5 held 86.4%
+            # of their memory in requests in total and node2-5 read 84-89%.
+            # The 14:55 run classified node1 overutilized and only the
+            # tainted master underutilized, and moved nothing. A destination
+            # line under the pool average can never be met by a balanced
+            # pool, so it sits between that average and the 90% source line.
             thresholds:
-              memory: 80
+              memory: 85
             targetThresholds:
               memory: 90
       plugins:
