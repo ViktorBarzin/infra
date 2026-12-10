@@ -82,6 +82,10 @@ resource "kubernetes_stateful_set_v1" "woodpecker_agent_builder" {
             value = "registry-credentials"
           }
           env {
+            name  = "WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR"
+            value = local.ci_node_selector
+          }
+          env {
             name  = "WOODPECKER_MAX_WORKFLOWS"
             value = "1"
           }

@@ -19,6 +19,33 @@ locals {
   # too, which reads every repo's secrets and runs any pipeline; a repo owner
   # needs no admin to run their own repo's pipelines.
   woodpecker_admins = "ViktorBarzin"
+
+  # Pipeline step pods run on these nodes only (WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR
+  # on all three agents). Each node that runs a step pulls and unpacks that
+  # step's image (infra-ci, gha-runner, plugin-git, kubectl ...) onto its root
+  # disk, and the workspace PVC is local-path on the same disk; spread over
+  # five workers, every new image was unpacked five times. Two nodes, so a
+  # drain of one leaves the other. Same two nodes as the claude-agent-service
+  # pods: node2 and node4 had the most memory request headroom for the infra
+  # apply step's 3Gi request; node1 is the GPU node and its memory requests sit
+  # above 90%. A step pod waits Pending while both nodes are full.
+  ci_nodes = ["k8s-node2", "k8s-node4"]
+  # Built from the label resource, so the agents get the selector only once
+  # both nodes carry the label.
+  ci_node_selector = jsonencode(merge([for l in kubernetes_labels.ci_nodes : l.labels]...))
+}
+
+# Labels only this one key; the nodes' other labels are left alone.
+resource "kubernetes_labels" "ci_nodes" {
+  for_each    = toset(local.ci_nodes)
+  api_version = "v1"
+  kind        = "Node"
+  metadata {
+    name = each.value
+  }
+  labels = {
+    "woodpecker.viktorbarzin.me/ci-node" = "true"
+  }
 }
 
 resource "kubernetes_namespace" "woodpecker" {
@@ -185,6 +212,7 @@ resource "helm_release" "woodpecker" {
     templatefile("${path.module}/values.yaml", {
       forgejo_url       = var.woodpecker_forgejo_url
       woodpecker_admins = local.woodpecker_admins
+      ci_node_selector  = local.ci_node_selector
     })
   ]
 

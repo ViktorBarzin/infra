@@ -694,6 +694,18 @@ any label under that prefix a pipeline sets, and the Kyverno MutatingPolicy
 Until then every step ran as `default`, bound to cluster-admin and trusted by
 the Vault `ci` role. The agent keeps the chart's Role in `woodpecker` only.
 
+Step pods run only on the nodes labelled `woodpecker.viktorbarzin.me/ci-node=true`,
+k8s-node2 and k8s-node4 (`local.ci_nodes` in `stacks/woodpecker/main.tf`, set
+on all three agents as `WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR`). Each node
+that runs a step unpacks that step's image onto its root disk, and the
+workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
+unpacks on the shared HDD pool. Two nodes, so a drain of one leaves the other.
+When both are full on memory requests, a step pod waits Pending. The
+claude-agent-service pods use the same two nodes for the same reason
+(`claude-agent.viktorbarzin.me/image-node`). This stack applies from a
+workstation only (see the `helm_release` comment), so a change to the node
+list is applied there before it is pushed.
+
 ## Decisions & Rationale
 
 ### Why all builds off-infra (ADR-0002)?
