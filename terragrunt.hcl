@@ -99,7 +99,7 @@ terraform {
       # blocks, applied to every stack holding Cloudflare objects and then
       # removed the same day.
       # renovate: datasource=terraform-provider depName=cloudflare/cloudflare
-      version = "5.28.1"
+      version = "5.30.0"
     }
     authentik = {
       source = "goauthentik/authentik"
