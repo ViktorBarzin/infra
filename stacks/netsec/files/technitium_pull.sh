@@ -13,6 +13,16 @@ CHUNK=200000    # cap per run, about 12 h of lookups; keeps one run far under
 
 ch() { clickhouse-client --host "$CH_HOST" --user netsec_writer --password "$NETSEC_WRITER_PASSWORD" "$@"; }
 
+# Wait out a ClickHouse restart before the first query. ClickHouse runs as one
+# Recreate replica, and a config change or node drain takes it away for about
+# two minutes (8 times in 14 days to 2026-12-10). The Job's own two retries
+# come seconds apart and all fell inside one such restart on 2026-12-10 15:15,
+# raising CronJobFailingRepeatedly. Up to 240 s here, inside the 600 s deadline.
+for _ in $(seq 24); do
+  ch --connect_timeout 5 -q "SELECT 1" >/dev/null 2>&1 && break
+  sleep 10
+done
+
 wm=$(ch -q "SELECT max(dlid) FROM netsec.technitium")
 if [ "$wm" = 0 ]; then
   echo "netsec.technitium is empty: run the backfill in docs/runbooks/network-ids.md first"

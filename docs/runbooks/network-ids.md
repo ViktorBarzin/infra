@@ -97,7 +97,10 @@ nothing, although the TCP port answers.
 ## Technitium query log
 
 `netsec.technitium` is copied from Postgres `technitium.dns_logs` by CronJob
-`netsec-technitium` every 5 minutes (`stacks/netsec/files/technitium_pull.{sh,sql}`).
+`netsec-technitium` every 15 minutes (`stacks/netsec/files/technitium_pull.{sh,sql}`).
+It and `netsec-alerts` wait up to about 4 minutes for ClickHouse before they
+fail, so a ClickHouse restart (one Recreate replica, about 2 minutes down)
+does not fail the run.
 
 ```sh
 kubectl -n netsec logs job/$(kubectl -n netsec get jobs -o name | grep technitium | tail -1 | cut -d/ -f2)

@@ -509,9 +509,20 @@ tile; on 2026-11-22 that was 46 requests in 21 s, which tripped
 `viktor/bouncer-refusals-whitelist` drops the 403s the Traefik bouncer returns
 itself (`OriginStatus` 0 in the access log), so a banned client's retries
 cannot renew its own ban; before it, one false positive stacked 24 decisions
-over five hours. The whitelist file is a `subPath` mount, which doesn't
-hot-update, so the agent pods carry a `checksum/whitelist` annotation and
-Terraform rolls the `crowdsec-agent` DaemonSet whenever the whitelist changes.
+over five hours.
+The local `crowdsecurity/http-429-abuse` override does not count the 429s the
+Wrongmove app answers itself under `/api/` (`OriginStatus` 429 on the
+`wrongmove-wrongmove-wrongmove-viktorbarzin-me` router). The app limits each
+address to 10 searches a minute per pod. On 2026-12-02 six of its 429s in
+1.3 s banned the UK VPN exit from every host for 4h, so Viktor decided on
+2026-12-10 that they do not feed the scenario. A 429 from a Traefik
+rate-limit middleware (`OriginStatus` 0) and every other host still count.
+The exclusion is in the scenario's filter, not a parser whitelist, so those
+lines still feed the crawl scenarios.
+The whitelist file and the custom scenarios are `subPath` mounts, which
+don't hot-update, so the agent pods carry `checksum/whitelist` and
+`checksum/custom-scenarios` annotations and Terraform rolls the
+`crowdsec-agent` DaemonSet whenever either changes.
 
 #### The earlier Traefik bouncer plugin, and why this one is not a repeat
 

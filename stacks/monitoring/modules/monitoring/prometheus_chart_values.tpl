@@ -3555,8 +3555,19 @@ serverFiles:
               severity: critical
             annotations:
               summary: "PV {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }}: {{ $value | printf \"%.0f\" }}% used — pvc-autoresizer didn't expand in time (storage_limit reached, expansion failing, or no autoresizer annotations)"
+          # The `used > 50%` floor (added 2026-12-10): a 6h predict_linear
+          # reads the rising half of any sawtooth volume as a trend. Redis
+          # rewrites its AOF only at 1gb (43 MB base, ~240 MB/h climb, 5Gi
+          # PVC), so every climb projected to ~6.6 GB and fired at 9% used;
+          # it can never pass ~1.1 GB. Measured over 26 weeks to 2026-12-10:
+          # the rule fired on 20 PVCs, and only 2 ever filled (vault
+          # audit-vault-1, technitium primary config). Both fired at >= 98%
+          # used. Every firing below 50% (redis 9%, garage-data 14%, rybbit
+          # clickhouse 17%, the dbaas pg/mysql PVCs 31-45%, ...) was a WAL,
+          # merge or AOF sawtooth that never got past 90%. Above 50%, a
+          # volume that really fills within 24h still leaves >= 12h warning.
           - alert: PVPredictedFull
-            expr: predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24) > kubelet_volume_stats_capacity_bytes and kubelet_volume_stats_capacity_bytes < 1099511627776
+            expr: predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24) > kubelet_volume_stats_capacity_bytes and kubelet_volume_stats_capacity_bytes < 1099511627776 and kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.5
             for: 1h
             labels:
               severity: warning

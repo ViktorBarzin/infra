@@ -264,9 +264,14 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
           #    Neither signal from rules 1-2 works for this request: the
           #    app's WS upgrade sends NO User-Agent (logged as "-" 2026-08-13)
           #    while still carrying the poisoned Authentik cookie.
+          #    The ticket is DPoP-bound, and t3 serve checks the proof's URL
+          #    as https only when X-Forwarded-Proto is exactly `https`.
+          #    Traefik sets `wss` on a WebSocket it terminates itself (a home
+          #    LAN client), so every LAN upgrade got 401 while the Cloudflare
+          #    path, which sends `https`, worked. t3-ws-https fixes the header.
           {
             match       = "Path(`/ws`) && QueryRegexp(`wsTicket`, `.+`)"
-            middlewares = local.t3_native_middlewares
+            middlewares = concat(local.t3_native_middlewares, [{ name = "t3-ws-https", namespace = kubernetes_namespace.t3code.metadata[0].name }])
           },
           # 4. CORS preflights. T3 desktop's renderer preflights its bearer
           #    calls, and a preflight never carries the Authorization header,
@@ -305,6 +310,24 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
       ]
       tls = {
         secretName = var.tls_secret_name
+      }
+    }
+  }
+}
+
+# Sets X-Forwarded-Proto to https on the app's WebSocket route (rule 3 above).
+# Only https reaches t3 serve on this host, so the value is always true.
+resource "kubernetes_manifest" "t3_ws_https_middleware" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "t3-ws-https"
+      namespace = kubernetes_namespace.t3code.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customRequestHeaders = { "X-Forwarded-Proto" = "https" }
       }
     }
   }
