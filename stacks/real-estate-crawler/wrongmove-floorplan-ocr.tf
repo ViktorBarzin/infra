@@ -61,6 +61,14 @@ resource "kubernetes_deployment_v1" "wrongmove_floorplan_ocr" {
         labels = local.wrongmove_floorplan_ocr_labels
       }
       spec {
+        # The worker's class, not the namespace's tier-4-aux (200000): on
+        # 2026-12-09 the descheduler's LowNodeUtilization, which evicts the
+        # lowest priority pods of a node first, evicted this pod from
+        # k8s-node1 (realestate-crawler beads wm-ans1, wm-1qhv, wm-oun0).
+        # At 400000 a tier-3-edge pod cannot preempt it either; a
+        # tier-1-cluster pod, as at 03:15 that night, still can. Set here, so
+        # Kyverno's inject-priority-class-from-tier leaves it.
+        priority_class_name = kubernetes_priority_class_v1.wrongmove_worker.metadata[0].name
         # ghcr.io/immovika images are private.
         image_pull_secrets {
           name = "ghcr-credentials"

@@ -62,6 +62,12 @@ resource "kubernetes_deployment_v1" "wrongmove_embed" {
         labels = local.wrongmove_embed_labels
       }
       spec {
+        # The worker's class, not the namespace's tier-4-aux (200000): on
+        # 2026-12-09 the descheduler's LowNodeUtilization, which evicts the
+        # lowest priority pods of a node first, evicted this pod
+        # (realestate-crawler beads wm-1qhv, wm-oun0). Set here, so
+        # Kyverno's inject-priority-class-from-tier leaves it.
+        priority_class_name = kubernetes_priority_class_v1.wrongmove_worker.metadata[0].name
         # immich's image runs without root when /cache is writable (its
         # Dockerfile puts HF_HOME under /cache for this).
         security_context {
