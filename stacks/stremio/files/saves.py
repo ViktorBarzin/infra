@@ -357,12 +357,13 @@ def size_text(size: int) -> str:
 def short_detail(copy: dict, how: str) -> str:
     langs = [x for x in (copy["audio"] or "").split("|") if x]
     if "Bulgarian" in langs:
-        lang = "БГ аудио"
+        lang = "🇧🇬 БГ аудио"
     elif langs:
         lang = BG_LANGUAGES.get(langs[0], langs[0])
     else:
-        lang = "Неизвестен език"
-    return " · ".join(x for x in (lang, size_text(copy["size"]) if copy["size"] else "", how) if x)
+        lang = "❔ Неизвестен език"
+    first = " · ".join(x for x in (lang, size_text(copy["size"]) if copy["size"] else "") if x)
+    return f"{first}\n🟢 {how}"  # green: a saved copy plays at once
 
 
 def words(text: str) -> list[str]:
@@ -797,7 +798,7 @@ class Saves:
                 hints["videoSize"] = copy["size"]
             m = RES.search(copy["release"])
             if acct.lang == "bg":
-                # A short Stream row, as emo's AIOStreams rows (variant bg-rows): quality | language · size · Запазено.
+                # A short Stream row, as emo's AIOStreams rows (variant bg-rows): quality | language · size, then 🟢 Запазено.
                 r = {"name": quality_label(int(m.group(1)) if m else None), "title": short_detail(copy, labels["saved"]), "url": tap, "behaviorHints": hints}
                 return [r, remove]
             detail = "\n".join(x for x in (copy["release"], size) if x)

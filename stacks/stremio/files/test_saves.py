@@ -428,13 +428,13 @@ class SaveFlowTests(Base):
         self.assertEqual(saves.manifest(self.saves.accounts["emo"])["catalogs"][0]["name"], "Запазени")
 
     def test_emo_sees_a_short_stream_row_for_a_saved_copy(self):
-        # Quality on the left; language, size and how it plays on one line; no file name.
+        # Quality on the left; language and size, then how it plays as a green light; no file name.
         film = cached("2160p", 23_400_000_000, "https://x/bg", "Inception.2010.2160p.BGAUDIO.mkv", audio="Bulgarian | English")
         self.web.aio.streams[("sofia", INCEPTION)] = [film]
         self.saves.tap("emo", "v", INCEPTION)
         self.saves.run_cycle()
         saved = self.saves.rows("emo", "movie", INCEPTION)[0]
-        self.assertEqual((saved["name"], saved["title"]), ("4K", "БГ аудио · 23.4 GB · Запазено"))
+        self.assertEqual((saved["name"], saved["title"]), ("4K", "🇧🇬 БГ аудио · 23.4 GB\n🟢 Запазено"))
 
     def test_emo_sees_the_first_language_when_the_copy_has_no_bulgarian(self):
         film = cached("720p", 1_490_000_000, "https://x/en", "Inception.2010.720p.mkv", audio="English | French")
@@ -442,7 +442,7 @@ class SaveFlowTests(Base):
         self.saves.tap("emo", "v", INCEPTION)
         self.saves.run_cycle()
         saved = self.saves.rows("emo", "movie", INCEPTION)[0]
-        self.assertEqual((saved["name"], saved["title"]), ("720p", "Английски · 1.49 GB · Запазено"))
+        self.assertEqual((saved["name"], saved["title"]), ("720p", "Английски · 1.49 GB\n🟢 Запазено"))
 
     def test_emo_sees_an_unknown_language_and_sd_when_neither_is_known(self):
         film = cached("480p", 700_000_000, "https://x/dvd", "Inception.DVDRip.XviD.mkv")
@@ -451,7 +451,7 @@ class SaveFlowTests(Base):
         self.saves.tap("emo", "v", INCEPTION)
         self.saves.run_cycle()
         saved = self.saves.rows("emo", "movie", INCEPTION)[0]
-        self.assertEqual((saved["name"], saved["title"]), ("SD", "Неизвестен език · 700 MB · Запазено"))
+        self.assertEqual((saved["name"], saved["title"]), ("SD", "❔ Неизвестен език · 700 MB\n🟢 Запазено"))
 
     def test_viktor_keeps_the_long_rows(self):
         film = cached("1080p", 1000, "https://x/en", "Inception.2010.1080p.mkv", audio="English")
