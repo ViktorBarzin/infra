@@ -8,7 +8,7 @@
 # probe pods carry Cloud's labels without Cloud's pinned images).
 #
 #   1. Tier `cloud` and both floors (stacks/cloud access_rules.tf, read with
-#      `terraform console`) are applied through the real calico-apiserver.
+#      `tofu console`) are applied through the real calico-apiserver.
 #   2. tests/cloud-calico-tier.live.sh runs against this cluster: calico-
 #      apiserver refuses the reconciler a policy in any tier but `default`,
 #      and refuses it the floors, GlobalNetworkPolicies and Tiers.
@@ -38,8 +38,8 @@
 #      App pods (the internal App too), App pods to App pods off the App
 #      port, a homelab namespace to the internal App, and the mail ports.
 #
-# Needs docker, kind, kubectl, helm, python3 with PyYAML, bun, terraform (for
-# `terraform console`) and a cloud repo checkout with its pinned OpenTofu and
+# Needs docker, kind, kubectl, helm, python3 with PyYAML, bun, tofu (for
+# `tofu console`) and a cloud repo checkout with its pinned OpenTofu and
 # provider mirror (.tools/). CLOUD_REPO as in cloud-access.test.sh. Set
 # CLOUD_CALICO_INTERNET=1 where pods can reach 1.1.1.1:443.
 #
@@ -83,7 +83,7 @@ d="$TMP/console"; mkdir -p "$d"; cp "$HERE/stacks/cloud/access_rules.tf" "$d/"
 # cluster; this test uses none of the policies.
 printf 'locals {\n  cloud_taken_hosts = {}\n}\n' >"$d/taken_hosts_stub.tf"
 (cd "$d" && echo 'jsonencode({cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, project_role = local.cloud_project_role_name, tier = local.cloud_tier, floors = [local.cloud_project_egress_floor, local.cloud_project_ingress_floor]})' \
-  | terraform console >"$TMP/k8s.raw" 2>"$d/err") || { echo "FAIL: terraform console on access_rules.tf"; cat "$d/err"; exit 1; }
+  | tofu console >"$TMP/k8s.raw" 2>"$d/err") || { echo "FAIL: tofu console on access_rules.tf"; cat "$d/err"; exit 1; }
 (cd "$CLOUD_REPO" && HOME="$TMP/home" "$BUN" "$HERE/tests/cloud-access/render.ts" "$CLOUD_REPO" "$TMP/tofu") >"$TMP/render.log" 2>&1 \
   || { echo "FAIL: Cloud's renderer ($CLOUD_REPO)"; cat "$TMP/render.log"; exit 1; }
 python3 - "$TMP" <<'PY' || exit 1

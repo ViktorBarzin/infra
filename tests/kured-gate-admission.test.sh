@@ -2,7 +2,7 @@
 # Checks ValidatingAdmissionPolicy kured-sentinel-gate-scope
 # (stacks/kured/gate_admission.tf) against a real API server: kind, Kubernetes
 # 1.35 like the cluster. The policy is read from the stack's locals with
-# `terraform console`, so the test checks exactly what Terraform applies.
+# `tofu console`, so the test checks exactly what Terraform applies.
 #
 # What it proves, acting as the gate's service account with its pod's node
 # name, the way its token arrives:
@@ -16,7 +16,7 @@
 #     drain label another value, or touch any Node without a node name;
 #   - admin is not affected.
 #
-# Needs docker, kind, kubectl, terraform and python3 with PyYAML. Takes about two minutes.
+# Needs docker, kind, kubectl, tofu and python3 with PyYAML. Takes about two minutes.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 KIND_IMAGE="${KURED_GATE_KIND_IMAGE:-kindest/node:v1.35.0}"
@@ -38,8 +38,8 @@ expect_fail() { local what="$1" pattern="$2"; shift 2
 
 mkdir -p "$TMP/render"
 cp "$HERE/stacks/kured/gate_admission.tf" "$TMP/render/"
-(cd "$TMP/render" && echo 'jsonencode(local.kured_gate_admission)' | terraform console >"$TMP/policy.raw" 2>"$TMP/render.err") \
-  || { echo "FAIL: terraform console could not read stacks/kured/gate_admission.tf"; cat "$TMP/render.err"; exit 1; }
+(cd "$TMP/render" && echo 'jsonencode(local.kured_gate_admission)' | tofu console >"$TMP/policy.raw" 2>"$TMP/render.err") \
+  || { echo "FAIL: tofu console could not read stacks/kured/gate_admission.tf"; cat "$TMP/render.err"; exit 1; }
 python3 - "$TMP" <<'PY' || exit 1
 import json, sys, pathlib
 d = pathlib.Path(sys.argv[1])

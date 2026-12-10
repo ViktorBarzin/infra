@@ -9,7 +9,7 @@
 #                                   the namespace-reader rule for Vault
 #   stacks/kyverno/modules/kyverno/generate-conditions.tf  which namespaces get
 #                                   Kyverno's tls-secret and registry copies
-# All three hold only locals, so `terraform console` reads them offline.
+# All three hold only locals, so `tofu console` reads them offline.
 #
 # It also renders a Project with Cloud's own renderer and applies Cloud's real
 # OpenTofu modules (the cloud repo's modules/) into the kind cluster as the
@@ -263,8 +263,8 @@ render() { # <src file> <expression> <out> [extra file]
   local d; d="$(mktemp -d -p "$TMP")"
   cp "$1" "$d/" || { echo "FAIL: cannot copy $1"; exit 1; }
   [ -n "${4:-}" ] && cp "$4" "$d/"
-  if ! (cd "$d" && echo "$2" | terraform console >"$3" 2>"$d/err"); then
-    echo "FAIL: terraform console could not evaluate $1 (it must hold only locals)"; cat "$d/err"; exit 1
+  if ! (cd "$d" && echo "$2" | tofu console >"$3" 2>"$d/err"); then
+    echo "FAIL: tofu console could not evaluate $1 (it must hold only locals)"; cat "$d/err"; exit 1
   fi
 }
 # The taken hosts taken_hosts.tf would read from the cluster: two real ones

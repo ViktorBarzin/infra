@@ -2,7 +2,7 @@
 # Checks which namespaces can reach the devvm Lobby ports through the
 # ClusterNetworkPolicies (tier Admin) in stacks/terminal/devvm_lobby_anp.tf.
 #
-# That file holds only locals, so `terraform console` evaluates it without
+# That file holds only locals, so `tofu console` evaluates it without
 # providers, state or credentials. A small model of CNP evaluation (lowest
 # priority number first, first matching rule wins, no match falls through to
 # allow) then answers "can namespace N reach 10.0.10.10:P" for every Lobby port
@@ -21,8 +21,8 @@ SRC="$HERE/stacks/terminal/devvm_lobby_anp.tf"
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 cp "$SRC" "$TMP/" || { echo "FAIL: cannot copy $SRC"; exit 1; }
-if ! (cd "$TMP" && echo 'jsonencode(local.devvm_lobby_cnps)' | terraform console >"$TMP/out" 2>"$TMP/err"); then
-  echo "FAIL: terraform console could not evaluate $SRC (it must hold only locals)"; cat "$TMP/err"; exit 1
+if ! (cd "$TMP" && echo 'jsonencode(local.devvm_lobby_cnps)' | tofu console >"$TMP/out" 2>"$TMP/err"); then
+  echo "FAIL: tofu console could not evaluate $SRC (it must hold only locals)"; cat "$TMP/err"; exit 1
 fi
 
 python3 - "$TMP/out" <<'PY'

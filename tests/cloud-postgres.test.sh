@@ -4,7 +4,7 @@
 # live pg-cluster-v18.
 #
 # stacks/dbaas/modules/dbaas/cloud_postgres_rules.tf holds only locals, so
-# `terraform console` reads the pg_hba rules and the role SQL without
+# `tofu console` reads the pg_hba rules and the role SQL without
 # providers, state or credentials. The test builds pg_hba.conf the way CNPG
 # does (fixed rules, then .spec.postgresql.pg_hba, then the default
 # `host all all all scram-sha-256`), runs the SQL twice as the superuser, and
@@ -48,13 +48,13 @@ cleanup() { docker rm -f "$NAME" "$EXT_NAME" >/dev/null 2>&1; rm -rf "$TMP"; }
 trap cleanup EXIT
 
 cp "$SRC" "$TMP/" || { echo "FAIL: cannot copy $SRC"; exit 1; }
-if ! (cd "$TMP" && echo 'local.cloud_roles_sql' | terraform console >"$TMP/sql.raw" 2>"$TMP/err" \
-  && echo 'jsonencode(local.cloud_pg_hba)' | terraform console >"$TMP/hba.raw" 2>>"$TMP/err" \
-  && echo 'local.cloud_provisioner_audit_sql' | terraform console >"$TMP/audit.raw" 2>>"$TMP/err" \
-  && echo 'local.cloud_role_limits_audit_sql' | terraform console >"$TMP/limits.raw" 2>>"$TMP/err"); then
-  echo "FAIL: terraform console could not evaluate $SRC (it must hold only locals)"; cat "$TMP/err"; exit 1
+if ! (cd "$TMP" && echo 'local.cloud_roles_sql' | tofu console >"$TMP/sql.raw" 2>"$TMP/err" \
+  && echo 'jsonencode(local.cloud_pg_hba)' | tofu console >"$TMP/hba.raw" 2>>"$TMP/err" \
+  && echo 'local.cloud_provisioner_audit_sql' | tofu console >"$TMP/audit.raw" 2>>"$TMP/err" \
+  && echo 'local.cloud_role_limits_audit_sql' | tofu console >"$TMP/limits.raw" 2>>"$TMP/err"); then
+  echo "FAIL: tofu console could not evaluate $SRC (it must hold only locals)"; cat "$TMP/err"; exit 1
 fi
-# terraform console prints a multi-line string as <<EOT ... EOT and a
+# tofu console prints a multi-line string as <<EOT ... EOT and a
 # single-line one as a quoted HCL string.
 python3 - "$TMP" <<'PY' || exit 1
 import json, sys, pathlib

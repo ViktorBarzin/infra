@@ -42,7 +42,7 @@
 #
 # The cloud code is read from CLOUD_ENV_SERVER (a path to env.server.ts), or
 # else from origin/master of ~/code/cloud.
-# Needs terraform, python3, git and docker with the prom/prometheus image.
+# Needs tofu, python3, git and docker with the prom/prometheus image.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 PROM_IMAGE="${CLOUD_DEPLOY_PROM_IMAGE:-prom/prometheus:v3.5.0}"
@@ -74,8 +74,8 @@ locals {
 }
 EOF
 if ! (cd "$TMP/locals" && echo 'jsonencode({console_rules = local.cloud_console_cluster_rules, console_env = local.cloud_console_env, reconciler_env = local.cloud_reconciler_env, reconciler_files = local.cloud_reconciler_files, reconciler_reload = local.cloud_reconciler_reload, secretstore_vault = local.cloud_secretstore_vault_server, console_secret_env = local.cloud_console_secret_env, reconciler_system_template = local.cloud_reconciler_system_template, console_system_template = local.cloud_console_system_template, reconciler_system_keys = local.cloud_reconciler_system_keys, console_system_keys = local.cloud_console_system_keys, reconciler_system_secret = local.cloud_reconciler_system_secret, console_system_secret = local.cloud_console_system_secret, pins = {EDGE_IMAGE = local.cloud_edge.image, OAUTH2_PROXY_IMAGE = local.cloud_oauth2_proxy.image, TOOLBOX_POSTGRES_IMAGE = local.cloud_toolbox.images.postgres, PG_TASK_IMAGE = local.cloud_pg_task.image, BUCKET_TASK_IMAGE = local.cloud_bucket_task.image}, bucket_uid = local.cloud_bucket_task.uid, garage = local.cloud_garage, console_vault_role = local.cloud_console_vault_role, vault_mount = local.cloud_secretstore_project_mount})' \
-    | terraform console >"$TMP/locals.json" 2>"$TMP/locals.err"); then
-  echo "FAIL: terraform console could not evaluate stacks/cloud/deploy_rules.tf (it must hold only locals)"
+    | tofu console >"$TMP/locals.json" 2>"$TMP/locals.err"); then
+  echo "FAIL: tofu console could not evaluate stacks/cloud/deploy_rules.tf (it must hold only locals)"
   cat "$TMP/locals.err"
   exit 1
 fi
