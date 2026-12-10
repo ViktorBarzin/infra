@@ -301,7 +301,10 @@ from start to finish, so it also counts:
   is down.
 - **Streams.** `terminal-session-events` (SSE, 220-260s per response),
   `woodpecker` (`/api/stream/events`) and `paperless-mcp` (`GET /mcp`, up to
-  1,001s) keep one response open by design, and are excluded.
+  1,001s) keep one response open by design, and are excluded. So is
+  `browser-bridge` (since 2026-12-10): its CLI long-polls
+  `GET /v1/actions/<id>?wait=25000` over plain HTTP, held open until the action
+  finishes in the user's browser (p50 7ms, p95 8s).
 - **Work that is long by nature.** `loki` (log queries), `tv` (replay
   chunks; `TvIngressStalled` is its latency signal) and the error-pages
   service, whose latency is other upstreams' timeouts, are excluded.
