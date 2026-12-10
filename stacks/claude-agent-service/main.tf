@@ -240,6 +240,62 @@ removed {
   }
 }
 
+# The alert fixer's escalation key (docs/architecture/alert-fixer.md). The
+# fixer SSHes to wizard@10.0.10.10 with it, where authorized_keys locks it to
+# the forced command /usr/local/bin/t3-escalate (playbooks/devvm.yml), which
+# opens a T3 thread for Viktor. Private half: Vault secret/claude-agent-service
+# alert_fixer_ssh_key; public half: secret/devvm-authorized-keys
+# wizard-alert-fixer-escalate. Until the private half is in Vault this
+# ExternalSecret does not sync and the pod mounts no key (the volume source is
+# optional): polling and runs work, escalations fail and are counted.
+resource "kubernetes_manifest" "alert_fixer_ssh" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "alert-fixer-ssh"
+      namespace = local.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name     = "alert-fixer-ssh"
+        template = { type = "Opaque" }
+      }
+      data = [{
+        secretKey = "id_ed25519"
+        remoteRef = {
+          key      = "claude-agent-service"
+          property = "alert_fixer_ssh_key"
+        }
+      }]
+    }
+  }
+  depends_on = [kubernetes_namespace.claude_agent]
+}
+
+# The devvm's ed25519 host key, so the escalation runs with
+# StrictHostKeyChecking=yes. A public key, so plain config. It changes only
+# when the devvm is rebuilt with new host keys; then replace it with
+# `ssh-keyscan -t ed25519 10.0.10.10`, checked against the box's
+# /etc/ssh/ssh_host_ed25519_key.pub.
+resource "kubernetes_config_map" "alert_fixer_known_hosts" {
+  metadata {
+    name      = "alert-fixer-known-hosts"
+    namespace = kubernetes_namespace.claude_agent.metadata[0].name
+  }
+  data = {
+    known_hosts = "10.0.10.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILnOnBppXRmkmHYse/XgP/BKjpGUWh59c8LXqnsu2J8h\n"
+  }
+}
+
 # git-crypt key for repo decryption. A Secret since 2026-11-15: as a
 # ConfigMap every read-only role in the cluster could read it.
 resource "kubernetes_secret" "git_crypt_key" {
@@ -837,6 +893,47 @@ resource "kubernetes_deployment" "claude_agent" {
             }
           }
 
+          # ------------------------------------------------------------------ #
+          # The alert fixer: every firing warning and critical alert goes to
+          # the alert-fixer agent (docs/architecture/alert-fixer.md, plan
+          # docs/plans/2026-12-10-alert-fixer-design.md). On only in this pod.
+          # ALERT_FIXER_ENABLED=0 stops it; one alert is switched off on
+          # https://notify.viktorbarzin.me (Agent: off), read through
+          # ALERT_FIXER_NOTIFY_URL. Its record is on /persistent.
+          # ------------------------------------------------------------------ #
+          env {
+            name  = "ALERT_FIXER_ENABLED"
+            value = "1"
+          }
+          env {
+            name  = "ALERT_FIXER_NOTIFY_URL"
+            value = "http://notify-adapter.notify.svc.cluster.local:8080"
+          }
+          env {
+            name  = "ALERT_FIXER_PROMETHEUS_URL"
+            value = "http://prometheus-server.monitoring.svc"
+          }
+          env {
+            name  = "ALERT_FIXER_LOKI_URL"
+            value = "http://loki.monitoring.svc:3100"
+          }
+          env {
+            name  = "ALERT_FIXER_ALERTMANAGER_URL"
+            value = "http://prometheus-alertmanager.monitoring.svc:9093"
+          }
+          env {
+            name  = "ALERT_FIXER_SSH_KEY"
+            value = "/secrets/alert-fixer-ssh/id_ed25519"
+          }
+          env {
+            name  = "ALERT_FIXER_SSH_KNOWN_HOSTS"
+            value = "/secrets/alert-fixer-ssh/known_hosts"
+          }
+          env {
+            name  = "ALERT_FIXER_SSH_TARGET"
+            value = "wizard@10.0.10.10"
+          }
+
           # NOTE on MCP: the HA MCP URL (secret — its path segment is the auth
           # token) arrives as env `HA_MCP_URL` via the claude-agent-secrets
           # ExternalSecret (env_from above), sourced from Vault
@@ -889,6 +986,13 @@ resource "kubernetes_deployment" "claude_agent" {
           volume_mount {
             name       = "vault-token"
             mount_path = "/vault"
+          }
+
+          # The alert fixer's escalation key and the devvm's host key.
+          volume_mount {
+            name       = "alert-fixer-ssh"
+            mount_path = "/secrets/alert-fixer-ssh"
+            read_only  = true
           }
 
           # Burstable (tier-aux). Sized for ~10 concurrent agent runs at
@@ -988,6 +1092,34 @@ resource "kubernetes_deployment" "claude_agent" {
           empty_dir {}
         }
 
+        # Owned by root, group 1000 (fsGroup): the agent user reads the key
+        # through its group, and ssh accepts a key it does not own.
+        volume {
+          name = "alert-fixer-ssh"
+          projected {
+            default_mode = "0440"
+            sources {
+              secret {
+                name     = "alert-fixer-ssh"
+                optional = true
+                items {
+                  key  = "id_ed25519"
+                  path = "id_ed25519"
+                }
+              }
+            }
+            sources {
+              config_map {
+                name = kubernetes_config_map.alert_fixer_known_hosts.metadata[0].name
+                items {
+                  key  = "known_hosts"
+                  path = "known_hosts"
+                }
+              }
+            }
+          }
+        }
+
         # Holds the Vault token the refresher sidecar mints; main container
         # symlinks $HOME/.vault-token at /vault/token. emptyDir (memory-backed
         # not required) — token is re-minted every 30 min and on pod restart.
@@ -1032,6 +1164,12 @@ resource "kubernetes_service" "claude_agent" {
       "uptime.viktorbarzin.me/internal-monitor"      = "true"
       "uptime.viktorbarzin.me/internal-monitor-name" = "claude-agent-service"
       "uptime.viktorbarzin.me/internal-monitor-path" = "/health"
+      # The alert fixer's /metrics (alert_fixer_*, kept by the
+      # kubernetes-service-endpoints allowlist in stacks/monitoring), read by
+      # AlertFixerPollStale and AlertFixerBacklogStuck.
+      "prometheus.io/scrape" = "true"
+      "prometheus.io/path"   = "/metrics"
+      "prometheus.io/port"   = "8080"
     }
   }
 
