@@ -27,6 +27,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 |---|---|
 | `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `tunnels` (`[{slot, gen}]`, absent means `[{"slot":"a","gen":1}]`). Private: a site is a client's home |
 | `secret/ha-fleet/_cloudflare/a`, `/b` | a Cloudflare connection each: `state` (`current`, `next` or `empty`), `domain`, `host_prefix`, `account_id`, `zone_id`, `api_token`. An empty slot carries a copy of the current slot's ids and token. Written by `homelab fleet connection save` |
+| `secret/ha-fleet/_cloudflare_app` | `client_id`, `client_secret`: the private OAuth app in the account to connect. Written by `homelab fleet connection app save` |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the token `stacks/cloudflared` makes for the `viktorbarzin.me` connection |
 | `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<slot>` and `tunnel_id_<slot>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the two logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
@@ -57,6 +58,33 @@ writes a new secret to the same tunnel (`tunnel_secret` updates in place) and
 reads the new token after the change. A move appends an element in the other
 slot and drops the old element after the box switches. The plan fails when
 two tunnels get the same hostname, or a tunnel names a slot without a domain.
+
+### Connect: a client's own account
+
+A client's domain lives in the client's own Cloudflare account. A Fleet admin
+connects it from the fleet manager's Connections page, signing in once:
+
+1. In the client's account (Manage Account, OAuth clients), the admin registers
+   our app as a **private** client: return address
+   `https://ha-fleet.viktorbarzin.me/connections/callback`, auth method
+   `client_secret_basic`, scopes `account-api-tokens.write argotunnel.write
+   dns.write zone-waf.write zone.read`. The app is never made public, which
+   is a one-way step; a private client works because the admin signs in as
+   a member of that account. Its id and secret go to
+   `secret/ha-fleet/_cloudflare_app` through the page.
+2. Sign in with Cloudflare sends the browser to
+   `https://dash.cloudflare.com/oauth2/auth` with PKCE (S256). The web app
+   keeps the state and verifier in its database, bound to the admin, for 10
+   minutes, and queues a Connect Request with the returned code.
+3. The worker runs `homelab fleet connection connect`. It swaps the code at
+   `/oauth2/token`, lists the zones the session sees, checks the zone as
+   `connection save` does, mints a permanent account token with the same four
+   permission groups as `_cf_seed`, and revokes the session. The same zone and
+   prefix as the current connection gets the new token in place. Any other
+   zone is saved as a connection; every site moves to it and it is promoted.
+
+The minted token is the only lasting credential. The client can revoke it in
+their dashboard (Account API Tokens); connecting again mints a new one.
 
 ## Fleet manager
 
