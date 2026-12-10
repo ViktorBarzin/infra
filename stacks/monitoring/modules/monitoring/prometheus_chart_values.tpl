@@ -1348,6 +1348,30 @@ serverFiles:
                 and on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
                 unless on(namespace, pod) (kube_pod_status_ready{condition="true"} == 1)
               )
+          # DaemonSet pods not Ready on a node in planned maintenance: cordoned
+          # (kured's drain-reboot cordons before shutdown and uncordons once the
+          # kubelet is back) or whose kubelet started under 10 min ago. kured
+          # uncordons before calico-node finishes its init containers, so the
+          # pod stays not Ready for 1-3 min AFTER the uncordon, where the
+          # Alertmanager inhibition (source NodeMaintenanceInProgress) no longer
+          # covers it. 2026-12-10: node1's kured reboot kept calico-node not
+          # Ready 07:08:40-07:15:10 (6.5 min), past CalicoNodeNotReady's 5m.
+          # Over 30 days every reboot-day showed 6-18 min of not-ready calico;
+          # with this record subtracted only non-reboot episodes remain (one,
+          # 6 min, 2026-12-06). Opportunistic nodes are left out here because
+          # the record above already counts them. A forgotten cordon is caught
+          # by NodeCordonedTooLong (2h).
+          - record: maintenance_node:daemonset_pods_not_ready:count
+            expr: |
+              count by (namespace, daemonset) (
+                label_replace(kube_pod_info{created_by_kind="DaemonSet"}, "daemonset", "$1", "created_by_name", "(.+)")
+                and on(node) (
+                  (kube_node_spec_unschedulable == 1)
+                  or on(node) label_replace((time() - process_start_time_seconds{job="kubernetes-nodes"}) < 600, "node", "$1", "instance", "(.+)")
+                )
+                unless on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"}
+                unless on(namespace, pod) (kube_pod_status_ready{condition="true"} == 1)
+              )
       # GPU VRAM budget (ADR-0016). The post-mortem 2026-06-02 follow-up — alert
       # on GPU free-VRAM — finally built. Physical T4 = 15360 MiB; free =
       # physical - sum(gpu_pod_memory_used_bytes) (the host-PID exporter gauge).
@@ -5733,13 +5757,20 @@ serverFiles:
               summary: "Running containers on {{ $labels.instance }} dropped >50% in 10m ({{ $value | printf \"%.2f\" }} ratio)"
           - alert: CalicoNodeNotReady
             # calico-node on an offline Opportunistic worker is not counted
-            # (record opportunistic_node:daemonset_pods_not_ready:count).
+            # (record opportunistic_node:daemonset_pods_not_ready:count), nor
+            # on a node in a planned reboot: cordoned or kubelet up <10 min
+            # (record maintenance_node:daemonset_pods_not_ready:count). A
+            # calico-node still not Ready 10 min after boot fires 5 min later.
             expr: |
               (
                 kube_daemonset_status_desired_number_scheduled{namespace="calico-system", daemonset="calico-node"}
                 - on(namespace, daemonset) kube_daemonset_status_number_ready{namespace="calico-system", daemonset="calico-node"}
                 - on(namespace, daemonset) (
                     opportunistic_node:daemonset_pods_not_ready:count{namespace="calico-system", daemonset="calico-node"}
+                    or on(namespace, daemonset) (kube_daemonset_status_desired_number_scheduled{namespace="calico-system", daemonset="calico-node"} * 0)
+                  )
+                - on(namespace, daemonset) (
+                    maintenance_node:daemonset_pods_not_ready:count{namespace="calico-system", daemonset="calico-node"}
                     or on(namespace, daemonset) (kube_daemonset_status_desired_number_scheduled{namespace="calico-system", daemonset="calico-node"} * 0)
                   )
               ) > 0
