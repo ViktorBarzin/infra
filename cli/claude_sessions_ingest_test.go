@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -421,5 +422,247 @@ func TestIngestIgnoresSymlinks(t *testing.T) {
 	}
 	if len(fake.inserts) != 0 {
 		t.Fatalf("a symlinked file was ingested: %+v", fake.inserts)
+	}
+}
+
+// bigState is a state with n unrelated files, the shape of the live one
+// (21k entries, 5.9 MB), so a full rewrite is easy to tell from a delta.
+func bigState(n int) *ingestState {
+	s := &ingestState{Files: map[string]*fileState{}}
+	for i := 0; i < n; i++ {
+		s.Files["/home/u/.claude/projects/p/"+strconv.Itoa(i)+".jsonl"] = &fileState{Inode: uint64(i), Size: 10, MtimeNs: 1, Offset: 10}
+	}
+	return s
+}
+
+func fileBytes(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func journalBytes(statePath string) int64 {
+	var n int64
+	matches, _ := filepath.Glob(statePath + ".journal.*")
+	for _, m := range matches {
+		if fi, err := os.Stat(m); err == nil {
+			n += fi.Size()
+		}
+	}
+	return n
+}
+
+func TestPersistStateWritesOnlyWhatChanged(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := saveState(p, bigState(2000)); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := fileBytes(t, p)
+
+	s, err := loadState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Files["/new"] = &fileState{Inode: 9, Size: 5, Offset: 5, TsHint: "h"}
+	s.Files["/home/u/.claude/projects/p/1.jsonl"].Offset = 99
+	delete(s.Files, "/home/u/.claude/projects/p/2.jsonl")
+	if err := persistState(p, s); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(fileBytes(t, p), snapshot) {
+		t.Fatal("a three-entry change rewrote the whole state file")
+	}
+	if n := journalBytes(p); n == 0 || n > 1024 {
+		t.Fatalf("journal holds %d bytes for three changed entries", n)
+	}
+
+	got, err := loadState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Files["/new"] == nil || got.Files["/new"].TsHint != "h" {
+		t.Fatalf("added entry lost: %+v", got.Files["/new"])
+	}
+	if got.Files["/home/u/.claude/projects/p/1.jsonl"].Offset != 99 {
+		t.Fatal("changed entry lost")
+	}
+	if _, ok := got.Files["/home/u/.claude/projects/p/2.jsonl"]; ok {
+		t.Fatal("deleted entry came back")
+	}
+	if len(got.Files) != 2000 {
+		t.Fatalf("want 2000 entries, got %d", len(got.Files))
+	}
+}
+
+func TestPersistStateWritesNothingWhenNothingChanged(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := saveState(p, bigState(10)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(p)
+	s, _ := loadState(p)
+	if err := persistState(p, s); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(p)
+	if !os.SameFile(before, after) || journalBytes(p) != 0 {
+		t.Fatal("an unchanged state was written")
+	}
+}
+
+func TestStateJournalSurvivesATornRecord(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := saveState(p, bigState(3)); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := loadState(p)
+	s.Files["/a"] = &fileState{Offset: 1}
+	if err := persistState(p, s); err != nil {
+		t.Fatal(err)
+	}
+	// A run killed halfway through an append leaves half a record.
+	matches, _ := filepath.Glob(p + ".journal.*")
+	if len(matches) != 1 {
+		t.Fatalf("want one journal, got %v", matches)
+	}
+	f, _ := os.OpenFile(matches[0], os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(`{"p":"/torn","s":{"off`)
+	f.Close()
+
+	// The next run reads past it and appends after it.
+	s, err := loadState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Files["/b"] = &fileState{Offset: 2}
+	if err := persistState(p, s); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Files["/a"] == nil || got.Files["/b"] == nil || got.Files["/b"].Offset != 2 {
+		t.Fatalf("records around a torn one were lost: a=%+v b=%+v", got.Files["/a"], got.Files["/b"])
+	}
+	if _, ok := got.Files["/torn"]; ok {
+		t.Fatal("a torn record was applied")
+	}
+}
+
+func TestStateJournalIsFoldedInOnceItGrows(t *testing.T) {
+	old := journalCompactBytes
+	journalCompactBytes = 512
+	defer func() { journalCompactBytes = old }()
+
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := saveState(p, bigState(3)); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := loadState(p)
+	for i := 0; i < 20; i++ {
+		s.Files["/f"+strconv.Itoa(i)] = &fileState{Offset: int64(i)}
+		if err := persistState(p, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := journalBytes(p); n > 512 {
+		t.Fatalf("journal grew to %d bytes past the 512-byte limit", n)
+	}
+	got, _ := loadState(p)
+	if len(got.Files) != 23 || got.Files["/f19"].Offset != 19 {
+		t.Fatalf("folding the journal in lost entries: %d", len(got.Files))
+	}
+}
+
+// A crash after the new state file is in place but before the old journal
+// is removed must not replay that journal's older offsets over it.
+func TestAStaleJournalIsNotReplayed(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "state.json")
+	if err := saveState(p, &ingestState{Files: map[string]*fileState{"/a": {Offset: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := loadState(p)
+	s.Files["/a"] = &fileState{Offset: 5}
+	if err := persistState(p, s); err != nil {
+		t.Fatal(err)
+	}
+	stale, _ := filepath.Glob(p + ".journal.*")
+	kept, _ := os.ReadFile(stale[0])
+
+	s.Files["/a"] = &fileState{Offset: 9}
+	if err := saveState(p, s); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(stale[0], kept, 0o600) // as if the remove never happened
+
+	got, _ := loadState(p)
+	if got.Files["/a"].Offset != 9 {
+		t.Fatalf("offset went back to %d from a stale journal", got.Files["/a"].Offset)
+	}
+}
+
+// Each accepted batch is on disk before the next one is sent, so a run
+// killed at any point re-sends at most the batch in flight, and the big
+// state file is not rewritten for it.
+func TestIngestRecordsEachBatchWithoutRewritingTheStateFile(t *testing.T) {
+	homes := t.TempDir()
+	proj := filepath.Join(homes, "wizard", ".claude", "projects", "p")
+	os.MkdirAll(proj, 0o755)
+	transcript := filepath.Join(proj, "s.jsonl")
+	var b strings.Builder
+	for i := 0; i < 6; i++ {
+		b.WriteString(`{"type":"user","n":` + strconv.Itoa(i) + `}` + "\n")
+	}
+	os.WriteFile(transcript, []byte(b.String()), 0o644)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	if err := saveState(statePath, bigState(500)); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := fileBytes(t, statePath)
+
+	fake := &fakeClickHouse{}
+	var calls int
+	var offsetsOnDisk []int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if !bytes.Equal(fileBytes(t, statePath), snapshot) {
+			t.Errorf("state file rewritten before insert %d", calls)
+		}
+		st, err := loadState(statePath)
+		if err != nil {
+			t.Errorf("state unreadable mid-run: %v", err)
+		}
+		var off int64
+		if fs := st.Files[transcript]; fs != nil {
+			off = fs.Offset
+		}
+		offsetsOnDisk = append(offsetsOnDisk, off)
+		fake.handler(t)(w, r)
+	}))
+	defer srv.Close()
+	cfg := ingestConfig{HomesRoot: homes, StatePath: statePath,
+		DB: dbConn{URL: srv.URL, User: "ingest", Password: "pw"}, Budget: 120}
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if calls < 3 {
+		t.Fatalf("want several batches, got %d inserts", calls)
+	}
+	sent := int64(0)
+	for i, ins := range fake.inserts {
+		if offsetsOnDisk[i] != sent {
+			t.Fatalf("insert %d: offset on disk %d, want %d (the end of the batches before it)", i, offsetsOnDisk[i], sent)
+		}
+		for _, r := range ins.Rows {
+			sent += int64(len(r["raw"].(string))) + 1
+		}
+	}
+	got, _ := loadState(statePath)
+	if fs := got.Files[transcript]; fs == nil || fs.Offset != int64(b.Len()) || fs.Size != int64(b.Len()) {
+		t.Fatalf("final state %+v, want the whole file", fs)
 	}
 }
