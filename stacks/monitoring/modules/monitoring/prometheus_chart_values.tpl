@@ -473,8 +473,12 @@ kube-state-metrics:
   # ReplicaSets (kube_deployment_annotations, kube_replicaset_annotations) tells
   # TrivyKnownExploitedCVE and cve-priority.js which ReplicaSet is a Deployment's current
   # one, including for a Deployment scaled to 0 (2026-11-04).
+  # resize.topolvm.io/storage_limit on PVCs (kube_persistentvolumeclaim_annotations)
+  # is the size pvc-autoresizer may grow a volume to; the
+  # pvc:resize_storage_limit:bytes record and PVPredictedFull read it.
   metricAnnotationsAllowList:
     - ingresses=[cloudflare.viktorbarzin.me/dns-type]
+    - persistentvolumeclaims=[resize.topolvm.io/storage_limit]
     - deployments=[deployment.kubernetes.io/revision]
     - replicasets=[deployment.kubernetes.io/revision]
   resources:
@@ -985,11 +989,13 @@ serverFiles:
           # NB kube_job_status_active is required by the K8sUpgradeStalled live-job
           # guard (stacks/k8s-version-upgrade) — removing it re-opens the sticky-latch
           # false-critical (the guard would evaluate against an empty series).
+          # NB kube_persistentvolumeclaim_annotations carries the PVCs'
+          # resize.topolvm.io/storage_limit, which PVPredictedFull compares with.
           # NB kube_node_labels carries label_node_role_viktorbarzin_me_opportunistic
           # (allowlisted on kube-state-metrics above), which every node-down and
           # capacity rule uses to leave Opportunistic workers out.
           - source_labels: [__name__, namespace]
-            regex: '(?:http_requests_total|http_request_duration_seconds_(?:bucket|sum|count));wrongmove|(?:memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|alert_fixer_.+|wrongmove_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_conditions|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*);.*'
+            regex: '(?:http_requests_total|http_request_duration_seconds_(?:bucket|sum|count));wrongmove|(?:memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|alert_fixer_.+|wrongmove_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_persistentvolumeclaim_annotations|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_conditions|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*);.*'
             action: keep
       - job_name: kubernetes-service-endpoints-slow
         honor_labels: true
@@ -3566,13 +3572,53 @@ serverFiles:
           # clickhouse 17%, the dbaas pg/mysql PVCs 31-45%, ...) was a WAL,
           # merge or AOF sawtooth that never got past 90%. Above 50%, a
           # volume that really fills within 24h still leaves >= 12h warning.
+          #
+          # The ceiling is the larger of the volume's size now and its
+          # pvc-autoresizer storage_limit (added 2026-12-10). A volume with a
+          # limit grows by itself at its threshold, so it is full only when
+          # the projection passes the limit. garage-data-encrypted (limit
+          # 100Gi, 30Gi now) fired at 59% used on 2026-12-10: a 4 h wrongmove
+          # image upload (2.9 GB, ~25k PUTs, then flat) projected 51.6 GB in
+          # 24 h against its 31.5 GB size, while the resizer would have taken
+          # it to 45Gi at 80%. The two real fills in 26 weeks (vault audit at
+          # its 10Gi limit, technitium) and garage-meta at its old 10Gi limit
+          # (infra#241) still fire: there size == limit.
+          - record: pvc:resize_storage_limit:bytes
+            # PromQL cannot turn "100Gi" into a number, so each storage_limit
+            # value used in the repo is listed. A PVC whose value is missing
+            # here falls back to its current size, the old behaviour; add
+            # the value when you use a new one
+            # (grep -rh 'resize.topolvm.io/storage_limit' stacks modules).
+            expr: |
+              max by (namespace, persistentvolumeclaim) (
+                kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="5Gi"} * (5 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="8Gi"} * (8 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="10Gi"} * (10 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="20Gi"} * (20 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="30Gi"} * (30 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="40Gi"} * (40 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="50Gi"} * (50 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="60Gi"} * (60 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="80Gi"} * (80 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="100Gi"} * (100 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="120Gi"} * (120 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="200Gi"} * (200 * 1073741824)
+                or kube_persistentvolumeclaim_annotations{annotation_resize_topolvm_io_storage_limit="500Gi"} * (500 * 1073741824)
+              )
           - alert: PVPredictedFull
-            expr: predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24) > kubelet_volume_stats_capacity_bytes and kubelet_volume_stats_capacity_bytes < 1099511627776 and kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.5
+            expr: |
+              predict_linear(kubelet_volume_stats_used_bytes[6h], 3600*24)
+                > on(namespace, persistentvolumeclaim) group_left()
+                  max by (namespace, persistentvolumeclaim) (
+                    pvc:resize_storage_limit:bytes or kubelet_volume_stats_capacity_bytes
+                  )
+              and kubelet_volume_stats_capacity_bytes < 1099511627776
+              and kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes > 0.5
             for: 1h
             labels:
               severity: warning
             annotations:
-              summary: "PV {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }}: predicted full within 24h (current projected: {{ $value | humanize1024 }}B)"
+              summary: "PV {{ $labels.persistentvolumeclaim }} in {{ $labels.namespace }}: predicted past its size and its autoresize limit within 24h (projected: {{ $value | humanize1024 }}B)"
           - alert: NFSServerUnresponsive
             expr: |
               (
