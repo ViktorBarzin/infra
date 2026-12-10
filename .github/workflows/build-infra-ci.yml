@@ -9,7 +9,11 @@ on:
     branches: [master]
     paths:
       - 'ci/Dockerfile'
+      - 'ci/Dockerfile.dockerignore'
       - 'ci/route/ci_route.py'
+      # The image bakes the provider pins of terragrunt.hcl into its plugin
+      # cache, so a provider bump there rebuilds it.
+      - 'terragrunt.hcl'
   workflow_dispatch: {}
 
 permissions:
@@ -29,7 +33,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: ci
+          # Repo root, for terragrunt.hcl; ci/Dockerfile.dockerignore keeps
+          # the context to the files the Dockerfile copies.
+          context: .
+          file: ci/Dockerfile
           platforms: linux/amd64
           provenance: false
           push: true

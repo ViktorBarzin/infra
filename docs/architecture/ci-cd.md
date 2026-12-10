@@ -216,6 +216,19 @@ deploy".
 `drift-detection.yml` run in (proven by pipelines 165/166). `chatterbox-tts` is
 already built by tripit's GHA → ghcr.
 
+The image carries the OpenTofu providers in its plugin cache
+(`TF_PLUGIN_CACHE_DIR=/tmp/terraform-plugin-cache`): the build reads the
+`required_providers` block that the root `terragrunt.hcl` generates into every
+stack, adds the unpinned `random`, `null` and `external`, and runs
+`tofu init` once. An apply then links those providers from the image, and its
+init log reads `Installed <provider> (unauthenticated)` followed by `Using ...
+from the shared cache directory`; a provider downloaded at apply time reads
+`(signed ...)` instead. The build context is the repo root, narrowed by
+`ci/Dockerfile.dockerignore` to `terragrunt.hcl` and `ci/route/ci_route.py`,
+and `build-infra-ci.yml` also runs on a `terragrunt.hcl` change, so a Renovate
+provider bump ships a new image. Until that image is out, applies download the
+new version as before.
+
 The Woodpecker `build-ci-image.yml` and `build-cli.yml` pipelines were
 **REMOVED**. Break-glass for infra-ci is now a manual
 `.woodpecker/breakglass-infra-ci.yml` (ghcr pull-and-save to the registry VM).
