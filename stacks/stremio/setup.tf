@@ -64,7 +64,7 @@ resource "kubernetes_deployment" "setup" {
         container {
           name = "nginx"
           # Same pin as cinemeta-proxy (Renovate owns it, ADR-0030).
-          image             = "nginx:1.31.10"
+          image             = "nginx:1.31.11"
           image_pull_policy = "IfNotPresent"
 
           port {
