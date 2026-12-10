@@ -441,7 +441,16 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
         # A normal run takes about 15 s. With Forbid, one hung run (an apk
         # fetch that never returns, as pfsense-import saw on 2026-08-10) would
         # block every run after it; PhpipamImportStale fires if that happens.
-        active_deadline_seconds = 240
+        #
+        # 900, was 240 until 2026-12-10. The deadline counts from Job start,
+        # so it includes the image pull, and job-runtime:latest is pulled
+        # Always on a node whose kubelet serialises pulls behind every other
+        # CronJob starting at :00/:30. On 2026-12-10 06:30 the script ran 11 s
+        # but the pod waited 3m07s for its pull and finished at 233 s; the
+        # 01:00 run and two on 2026-12-06 hit the 240 s line the same way and
+        # raised CronJobFailingRepeatedly. 15 minutes still ends a hung run
+        # well before the next */30 slot.
+        active_deadline_seconds = 900
         template {
           metadata {
             annotations = {

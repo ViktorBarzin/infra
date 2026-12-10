@@ -454,8 +454,16 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
     job_template {
       metadata {}
       spec {
-        backoff_limit           = 0
-        active_deadline_seconds = 240
+        # Two retries and 600 s, were 0 and 240 until 2026-12-10. With no
+        # retry, one transient miss failed the whole run and raised
+        # CronJobFailingRepeatedly: cluster DNS not resolving the ClickHouse
+        # Service (2026-12-08 13:00 and 14:00) and ClickHouse restarting on
+        # another node during a kured drain (2026-12-10 04:00). A retry is
+        # safe because the pull is idempotent (technitium_pull.sql keeps each
+        # dlid to one copy). 600 s leaves room for the pod backoff between
+        # tries and still ends before the next */15 run.
+        backoff_limit           = 2
+        active_deadline_seconds = 600
         template {
           metadata {
             labels = {
@@ -548,8 +556,17 @@ resource "kubernetes_cron_job_v1" "alerts" {
     job_template {
       metadata {}
       spec {
-        backoff_limit           = 0
-        active_deadline_seconds = 50
+        # No retry: a retry after a partial run could post the same Slack
+        # alert twice.
+        backoff_limit = 0
+        # 300 s, was 50 until 2026-12-10. 50 dated from the every-minute
+        # schedule, and the deadline counts from Job start, so it includes
+        # scheduling and container start. On 2026-12-10 06:30 containerd on
+        # k8s-node2 was slow enough at the :30 burst of CronJob starts that
+        # the run passed 50 s without doing anything wrong (2026-12-09 03:30
+        # too), raising CronJobFailingRepeatedly. A normal run takes 9 s;
+        # 300 s still ends a hung one long before the next */15 run.
+        active_deadline_seconds = 300
         template {
           metadata {
             labels = {
