@@ -263,7 +263,7 @@ resource "helm_release" "grafana" {
   # The chart moved to grafana-community; grafana.github.io stops at 10.5.15 (deprecated).
   repository = "https://grafana-community.github.io/helm-charts"
   chart      = "grafana"
-  version    = "14.8.0"
+  version    = "14.9.0"
 
   values     = [templatefile("${path.module}/grafana_chart_values.yaml", { mysql_host = var.mysql_host })]
   depends_on = [kubernetes_manifest.grafana_db_creds, kubernetes_manifest.external_secret["grafana_admin"]]
