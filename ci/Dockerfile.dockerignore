@@ -1,0 +1,5 @@
+# Build context is the repo root (build-infra-ci.yml); send only what
+# ci/Dockerfile copies.
+*
+!terragrunt.hcl
+!ci/route/ci_route.py

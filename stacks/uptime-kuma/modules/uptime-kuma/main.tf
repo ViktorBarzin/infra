@@ -441,6 +441,10 @@ ANNOTATION_ENABLE = "uptime.viktorbarzin.me/external-monitor"
 ANNOTATION_NAME = "uptime.viktorbarzin.me/external-monitor-name"
 ANNOTATION_PATH = "uptime.viktorbarzin.me/external-monitor-path"
 DEFAULT_PATH = "/"
+# 600 s since 2026-12-10, was 300. Every check writes a heartbeat plus three
+# stat rows to MySQL; Viktor accepted 10-minute outside detection to halve
+# those writes. The update loop below moves existing monitors to it too.
+INTERVAL = 600
 # Homepages often serve 200/30x/40x even when backends are degraded.
 # When an explicit probe path is set we expect a real healthz: tighten codes.
 STATUSCODES_LENIENT = ["200-299", "300-399", "400-499"]
@@ -574,7 +578,7 @@ for t in targets:
             type=MonitorType.HTTP,
             name=monitor_name,
             url=t["url"],
-            interval=300,
+            interval=INTERVAL,
             maxretries=3,
             accepted_statuscodes=t["statuscodes"],
         )
@@ -584,7 +588,7 @@ for t in targets:
         created += 1
         time.sleep(0.3)
 
-# Update monitors whose target URL or accepted status codes drifted
+# Update monitors whose target URL, accepted status codes or interval drifted
 # (e.g., new probe-path annotation added on an existing ingress).
 updated = 0
 for monitor_name, t in targets_by_name.items():
@@ -596,12 +600,14 @@ for monitor_name, t in targets_by_name.items():
     # Anubis monitors need the synthetic XFF header. Detect drift by IP presence
     # (not exact-string) so kuma's own header re-formatting doesn't churn.
     header_drift = bool(t.get("anubis")) and ANUBIS_PROBE_IP not in (existing.get("headers") or "")
-    if current_url == t["url"] and current_codes == t["statuscodes"] and not header_drift:
+    current_interval = existing.get("interval")
+    if current_url == t["url"] and current_codes == t["statuscodes"] and not header_drift and current_interval == INTERVAL:
         continue
-    print(f"Updating monitor {monitor_name}: {current_url} -> {t['url']} (codes {current_codes} -> {t['statuscodes']}, header_drift={header_drift})")
+    print(f"Updating monitor {monitor_name}: {current_url} -> {t['url']} (codes {current_codes} -> {t['statuscodes']}, header_drift={header_drift}, interval {current_interval} -> {INTERVAL})")
     edit_kwargs = dict(
         url=t["url"],
         accepted_statuscodes=t["statuscodes"],
+        interval=INTERVAL,
     )
     if t.get("anubis"):
         edit_kwargs["headers"] = ANUBIS_PROBE_HEADERS
@@ -1188,7 +1194,9 @@ def discover_services():
             "port": None,
             "database_connection_string": None,
             "password_env": None,
-            "interval": 300,
+            # 600 s like the [External] monitors (2026-12-10, was 300). The
+            # drift check below moves existing monitors to it.
+            "interval": 600,
             "retry_interval": 60,
             "max_retries": 2,
         })

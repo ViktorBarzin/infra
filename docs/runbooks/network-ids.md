@@ -389,8 +389,10 @@ enforcement action to the policy: the stack is watch-only by decision.
 ### No rows in netsec.tetragon (`NetsecTetragonStale`)
 
 1. Agents ready: `kubectl -n tetragon get ds tetragon` (also `TetragonNotReady`).
-2. Events exported: `kubectl -n tetragon logs ds/tetragon -c export-stdout --tail=3`.
-   Empty: check `kubectl -n tetragon get tracingpolicies` and the agent log
+2. Events exported: `rate(tetragon_events_exported_total[10m])` per pod, or the
+   file itself: `kubectl -n tetragon exec ds/tetragon -c tetragon -- tail -n 3 /run/tetragon-export/tetragon.log`.
+   Compare with Vector's `vector_component_received_events_total{namespace="netsec", component_id="tetragon_ch"}`:
+   the two rates match when Alloy keeps up. Empty: check `kubectl -n tetragon get tracingpolicies` and the agent log
    (`-c tetragon`).
 3. Alloy sends: `kubectl -n monitoring logs ds/alloy | grep -i -E 'otlphttp|netsec'`.
 4. Vector writes: `vector_component_sent_events_total{namespace="netsec", component_id="tetragon_ch"}`.

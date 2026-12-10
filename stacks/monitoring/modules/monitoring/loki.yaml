@@ -42,6 +42,12 @@ loki:
       # 50% of the 6Gi limit. The 4GB default plus Loki's baseline could
       # OOM the pod during replay; past the ceiling Loki flushes and goes on.
       replay_memory_ceiling: 3GB
+      # 30m, not the 5m default. Each checkpoint rewrites every in-memory
+      # chunk (~30 MB), so at 5m checkpoints were 8.8 GB/day of the PVC's
+      # ~17.6 GB/day on the sdc HDD (2026-12-10). Durability is unchanged: every
+      # push still goes to the WAL first. A replay reads the last checkpoint
+      # plus up to 30m of WAL segments (~125 MB at ~6 GB/day of WAL).
+      checkpoint_duration: 30m
   pattern_ingester:
     enabled: true
   limits_config:
@@ -112,6 +118,14 @@ loki:
   storage:
     type: "filesystem"
   auth_enabled: false
+  # warn, not the chart's info. At info Loki logs one query-stats line per
+  # query and per component (metrics.go:285), and then ingests those lines
+  # itself: 1.2 GB/day on 2026-12-10, 9.4 GB/day on 2026-12-05 when a client
+  # polled hard. The per-query numbers stay available as the
+  # loki_logql_querystats_* metrics. Set it back to info to debug a slow query.
+  # Only log_level is overridden; the chart's other server defaults merge in.
+  server:
+    log_level: warn
   # The grafana-community chart (18.x) defaults this to true; Loki's own default,
   # and what the grafana/loki 7.x chart rendered, is false. One pod: the
   # loki-memberlist Service has no publishNotReadyAddresses, so its DNS is empty
@@ -120,22 +134,16 @@ loki:
   extraMemberlistConfig:
     abort_if_cluster_join_fails: false
 
-# reboot-self-heal Phase 2: tolerate the GPU taint so the loki-canary DaemonSet
-# keeps a pod on k8s-node1 when nvidia.com/gpu flips to NoSchedule. (Chart
-# default lokiCanary.tolerations is [] — this is the only toleration added.)
+# loki-canary is off since 2026-12-10. Its five pods wrote and queried test
+# lines all day (~4,600 queries/h), and nothing used the result: no alert,
+# recording rule or dashboard read loki_canary_* (the series were not even
+# scraped). Loki health is covered by the Loki ruler and the loki_* alerts in
+# prometheus_chart_values.tpl. The chart refuses to render with the helm test
+# on and the canary off, so the test goes too.
 lokiCanary:
-  # Explicit memory request (2026-11-02, after the k8s upgrade drain could not place evicted pods). Without a resources block the
-  # monitoring tier-defaults LimitRange gave each canary 256Mi; the 30-day peak
-  # working set is 51Mi. Limit kept at the LimitRange's 256Mi.
-  resources:
-    requests:
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-  tolerations:
-    - key: nvidia.com/gpu
-      operator: Exists
-      effect: NoSchedule
+  enabled: false
+test:
+  enabled: false
 
 # Community chart 12.x renamed SingleBinary to Monolithic (old name still
 # accepted; the render is identical).

@@ -216,6 +216,19 @@ deploy".
 `drift-detection.yml` run in (proven by pipelines 165/166). `chatterbox-tts` is
 already built by tripit's GHA → ghcr.
 
+The image carries the OpenTofu providers in its plugin cache
+(`TF_PLUGIN_CACHE_DIR=/tmp/terraform-plugin-cache`): the build reads the
+`required_providers` block that the root `terragrunt.hcl` generates into every
+stack, adds the unpinned `random`, `null` and `external`, and runs
+`tofu init` once. An apply then links those providers from the image, and its
+init log reads `Installed <provider> (unauthenticated)` followed by `Using ...
+from the shared cache directory`; a provider downloaded at apply time reads
+`(signed ...)` instead. The build context is the repo root, narrowed by
+`ci/Dockerfile.dockerignore` to `terragrunt.hcl` and `ci/route/ci_route.py`,
+and `build-infra-ci.yml` also runs on a `terragrunt.hcl` change, so a Renovate
+provider bump ships a new image. Until that image is out, applies download the
+new version as before.
+
 The Woodpecker `build-ci-image.yml` and `build-cli.yml` pipelines were
 **REMOVED**. Break-glass for infra-ci is now a manual
 `.woodpecker/breakglass-infra-ci.yml` (ghcr pull-and-save to the registry VM).
@@ -693,6 +706,18 @@ any label under that prefix a pipeline sets, and the Kyverno MutatingPolicy
 
 Until then every step ran as `default`, bound to cluster-admin and trusted by
 the Vault `ci` role. The agent keeps the chart's Role in `woodpecker` only.
+
+Step pods run only on the nodes labelled `woodpecker.viktorbarzin.me/ci-node=true`,
+k8s-node2 and k8s-node4 (`local.ci_nodes` in `stacks/woodpecker/main.tf`, set
+on all three agents as `WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR`). Each node
+that runs a step unpacks that step's image onto its root disk, and the
+workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
+unpacks on the shared HDD pool. Two nodes, so a drain of one leaves the other.
+When both are full on memory requests, a step pod waits Pending. The
+claude-agent-service pods use the same two nodes for the same reason
+(`claude-agent.viktorbarzin.me/image-node`). This stack applies from a
+workstation only (see the `helm_release` comment), so a change to the node
+list is applied there before it is pushed.
 
 ## Decisions & Rationale
 

@@ -6,10 +6,10 @@
 # no policy here, or anywhere else, may carry a Sigkill, Signal, Override or
 # NotifyEnforcer action (plan decision 11).
 #
-# Path of an event: tetragon writes JSON to its export file, the chart's
-# export-stdout sidecar prints it, the node's Alloy keeps those lines out of
-# Loki and sends them over OTLP to the netsec Vector, which writes
-# netsec.tetragon (30 days) on the claude-sessions ClickHouse.
+# Path of an event: tetragon writes JSON to its export file on a tmpfs
+# (/run/tetragon-export on the node), the node's Alloy tails that file and
+# sends the lines over OTLP to the netsec Vector, which writes netsec.tetragon
+# (30 days) on the claude-sessions ClickHouse.
 
 locals {
   namespace = "tetragon"
@@ -67,6 +67,13 @@ locals {
   ]
 
   values = {
+    # A tmpfs, not the chart's /var/log/tetragon on the node root disk. Until
+    # 2026-12-10 every event was written twice to disk, to this file and by
+    # the chart's export-stdout sidecar into /var/log/pods, ~22 GB/day across
+    # the nodes. Alloy reads the file here (alloy.yaml in stacks/monitoring,
+    # loki.source.file.netsec_tetragon_export). Events Alloy has not shipped
+    # are lost on a node reboot; Viktor accepted that.
+    exportDirectory = "/run/tetragon-export"
     # Annotation-based scrape (Prometheus kubernetes-pods job), metrics on 2112.
     podAnnotations = {
       "prometheus.io/scrape" = "true"
@@ -105,15 +112,17 @@ locals {
       redactionFilters = jsonencode({
         redact = ["(?i)(?:--?(?:password|passwd|pass|token|secret|api-key|apikey))(?:\\s+|=)(\\S+)"]
       })
+      # The file lives in RAM and counts against this container's memory, so
+      # at most 20 MB live + one 20 MB rotated file. Alloy tails only the live
+      # file; the rotated one is kept for a manual look. 0 backups would mean
+      # "keep all" in the rotation library, so 1 is the floor.
       exportFileMaxSizeMB  = 20
-      exportFileMaxBackups = 3
+      exportFileMaxBackups = 1
     }
+    # No export-stdout sidecar: it printed the export file into the pod log,
+    # a second disk copy of every event. Alloy reads the file directly.
     export = {
-      mode = "stdout"
-      resources = {
-        requests = { cpu = "10m", memory = "32Mi" }
-        limits   = { memory = "64Mi" }
-      }
+      mode = ""
     }
     tetragonOperator = {
       resources = {

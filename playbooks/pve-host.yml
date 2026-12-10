@@ -162,13 +162,24 @@
     # not compress; the host had 42 GiB available when this was added.
     # Research: docs/research/2026-11-12-nvme-tier-vs-cache.md ("Other caching
     # layers").
+    #
+    # zram1, a second 8 GiB device at the same priority, since 2026-12-10.
+    # zram0 had filled (5.9 of 8 GiB), so the overflow went to pve/swap
+    # again: 2.0-2.6 GB a day written to sdc and 0.5-0.7M swap-in reads a
+    # day. All swap (16 GiB) was full on 4 of the 14 days before. zram0
+    # holds 5.9 GiB in 2.5 GiB of RAM (2.4:1 with allocator overhead), so a
+    # full zram1 costs ~3.4 GiB of RAM, and still frees 4.6 GiB net against
+    # keeping those pages resident. MemAvailable did not fall below 27 GiB in
+    # the 7 days before. Same priority: the kernel fills both in turn. A
+    # second device instead of a bigger zram0, because resizing zram0 means
+    # recreating it, which swaps its 5.9 GiB back in at once.
     - name: Install zram-generator
       ansible.builtin.apt:
         name: systemd-zram-generator
         state: present
       tags: zram
 
-    - name: Configure the zram swap device
+    - name: Configure the zram swap devices
       ansible.builtin.copy:
         dest: /etc/systemd/zram-generator.conf
         mode: "0644"
@@ -181,25 +192,32 @@
           zram-size = 8192
           compression-algorithm = zstd
           swap-priority = 100
+
+          [zram1]
+          zram-size = 8192
+          compression-algorithm = zstd
+          swap-priority = 100
       register: zram_conf
       tags: zram
 
-    # Restarting the setup unit recreates the device, which moves whatever is
-    # in it back into RAM; that only happens when the config above changes.
-    - name: Recreate the zram device after a config change
+    # The generator makes a unit per device at daemon-reload and hot-adds the
+    # device; starting its swap unit sets it up. A changed device is never
+    # recreated here: that resets it, which swaps everything in it back into
+    # RAM at once. A size or algorithm change to an existing device takes
+    # effect at the next boot, or by hand with
+    # `systemctl restart systemd-zram-setup@zramN` when RAM allows.
+    - name: Generate the zram units after a config change
       ansible.builtin.systemd_service:
-        name: systemd-zram-setup@zram0.service
-        state: restarted
         daemon_reload: true
       when: zram_conf.changed
-      # A dry run before the first install has no unit to find yet.
-      ignore_errors: "{{ ansible_check_mode }}"
       tags: zram
 
     - name: Keep zram swap active
       ansible.builtin.systemd_service:
-        name: dev-zram0.swap
+        name: "dev-{{ item }}.swap"
         state: started
+      loop: [zram0, zram1]
+      # A dry run before the first install has no unit to find yet.
       ignore_errors: "{{ ansible_check_mode }}"
       tags: zram
 

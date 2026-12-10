@@ -89,6 +89,7 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
       spec {
         service_account_name            = kubernetes_service_account.claude_agent_error_runner.metadata[0].name
         automount_service_account_token = false
+        node_selector                   = local.image_node_selector
 
         image_pull_secrets {
           name = "registry-credentials"
@@ -366,6 +367,7 @@ resource "kubernetes_cron_job_v1" "error_bridge" {
           spec {
             restart_policy                  = "Never"
             automount_service_account_token = false
+            node_selector                   = local.image_node_selector
             image_pull_secrets {
               name = "registry-credentials"
             }

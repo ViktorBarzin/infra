@@ -33,6 +33,15 @@ load issue.
    8.4.9 wipe-maintenance (bead code-963q) — is acknowledged but accepted as
    low-impact for now.
 
+## Amendment (2026-12-10): synced monitors check every 600 s
+Decision 1 is amended for the monitors the sync CronJobs own. A disk-write
+review measured Uptime Kuma at 69% of the row writes on `mysql.dbaas`
+(967,833 of ~1.41M in 35 h; each check writes a heartbeat row and updates three
+stat rows). Viktor accepted 10-minute outside detection, so the `[External]`
+and annotation-discovered `[Internal]` monitors moved from 300 s to 600 s, and
+the syncs converge existing monitors to that interval. Hand-made monitors and
+the static `local.internal_monitors` list keep their intervals.
+
 ## Consequences
 - All three decisions are **cheap to reverse**; revisit if measured load on
   `mysql.dbaas` or Cloudflare ever becomes a real (not gut-feel) problem. This

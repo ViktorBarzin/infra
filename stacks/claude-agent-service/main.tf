@@ -6,6 +6,36 @@ locals {
   labels = {
     app = "claude-agent-service"
   }
+  # Every pod that runs the claude-agent-service image (the three Deployments
+  # and the fixer-tick and error-bridge CronJobs) lands on these nodes only.
+  # The image is ~800 MB compressed, and each new build is unpacked once per
+  # node that runs it, onto node root disks on the shared HDD pool. fixer-tick
+  # alone runs every 10 minutes and used to visit every worker, so one build
+  # was unpacked up to five times. Two nodes, so a drain of one leaves the
+  # other. node2 and node4 had the most memory request headroom of the
+  # workers once the CI pods (stacks/woodpecker, same two nodes) are counted;
+  # node1 is the GPU node and its memory requests sit above 90%.
+  image_nodes = ["k8s-node2", "k8s-node4"]
+  # Built from the label resource, so every pod spec that uses it waits for
+  # the label to exist on both nodes.
+  image_node_selector = merge([for l in kubernetes_labels.image_nodes : l.labels]...)
+}
+
+# Labels only this one key; the nodes' other labels are left alone. The field
+# manager must be unique to this resource: kubernetes_labels is a server-side
+# apply, and under the default manager ("Terraform") each apply drops every
+# node label another stack set with that same default (proxy's gateway label).
+resource "kubernetes_labels" "image_nodes" {
+  for_each      = toset(local.image_nodes)
+  api_version   = "v1"
+  kind          = "Node"
+  field_manager = "tf-claude-agent-image-nodes"
+  metadata {
+    name = each.value
+  }
+  labels = {
+    "claude-agent.viktorbarzin.me/image-node" = "true"
+  }
 }
 
 # --- Namespace ---
@@ -530,6 +560,7 @@ resource "kubernetes_deployment" "claude_agent" {
 
       spec {
         service_account_name = kubernetes_service_account.claude_agent.metadata[0].name
+        node_selector        = local.image_node_selector
 
         image_pull_secrets {
           name = "registry-credentials"
@@ -1349,6 +1380,7 @@ resource "kubernetes_cron_job_v1" "fixer_tick" {
           spec {
             restart_policy       = "Never"
             service_account_name = kubernetes_service_account.claude_agent.metadata[0].name
+            node_selector        = local.image_node_selector
             container {
               name  = "tick"
               image = "${local.image}:${local.image_tag}"

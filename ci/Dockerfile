@@ -1,4 +1,6 @@
-FROM alpine:3.20
+# Build context is the repo root (the build reads terragrunt.hcl for the
+# provider pins); ci/Dockerfile.dockerignore sends only the files used below.
+FROM alpine:3.20 AS base
 
 # Pin versions to match CI requirements
 # OpenTofu, not Terraform (ADR-0046): it encrypts every Stack state. 1.13.9 is
@@ -59,8 +61,34 @@ ENV TF_PLUGIN_CACHE_DIR=/tmp/terraform-plugin-cache
 ENV TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE=1
 RUN mkdir -p /tmp/terraform-plugin-cache
 
+# Providers baked into the cache, so an apply links them from the image
+# instead of downloading ~500 MB into the pod (a write to the node's disk on
+# every pipeline, and a failed apply whenever GitHub releases are down). The
+# pins are the required_providers block that terragrunt.hcl generates into
+# every stack, read here so a Renovate bump there is the only edit; the
+# build-infra-ci workflow runs on a terragrunt.hcl change. random, null and
+# external are unpinned in the stacks that use them, so their newest release
+# is baked; a stack that resolves another version downloads it as before.
+FROM base AS providers
+COPY terragrunt.hcl /src/terragrunt.hcl
+RUN mkdir /src/pins \
+    && awk '/^generate "k8s_providers"/ {g=1} g && /^terraform \{/ {p=1} p {print} \
+            p && /^  required_providers \{/ { \
+              print "    random   = { source = \"hashicorp/random\" }"; \
+              print "    null     = { source = \"hashicorp/null\" }"; \
+              print "    external = { source = \"hashicorp/external\" }" } \
+            p && /^\}/ {exit}' \
+       /src/terragrunt.hcl > /src/pins/versions.tf \
+    && grep -q 'hashicorp/kubernetes' /src/pins/versions.tf \
+    && cd /src/pins \
+    && tofu init -backend=false -input=false \
+    && ls -R /tmp/terraform-plugin-cache | grep -c linux_amd64
+
+FROM base
+COPY --from=providers /tmp/terraform-plugin-cache /tmp/terraform-plugin-cache
+
 WORKDIR /workspace
 
 # ci-route: the route step of every repo's .woodpecker/build.yml (plan
 # docs/plans/2026-11-26-gha-quota-fallback.md). Stdlib Python only.
-COPY route/ci_route.py /usr/local/bin/ci-route
+COPY ci/route/ci_route.py /usr/local/bin/ci-route

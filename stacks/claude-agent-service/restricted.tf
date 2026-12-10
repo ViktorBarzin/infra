@@ -90,6 +90,7 @@ resource "kubernetes_deployment" "claude_agent_restricted" {
       spec {
         service_account_name            = kubernetes_service_account.claude_agent_restricted.metadata[0].name
         automount_service_account_token = false
+        node_selector                   = local.image_node_selector
 
         image_pull_secrets {
           name = "registry-credentials"
