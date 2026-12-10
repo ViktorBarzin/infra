@@ -555,6 +555,12 @@ resource "kubernetes_deployment" "learn" {
             # period checks out once for them. A published, shared or
             # unshared page now takes up to 5 min to change here.
             "--period=5m",
+            # Since 2026-12-10. The default, 0, exits on the first failed
+            # fetch (e.g. forgejo-ssh refusing a connection), and every
+            # container restart checked out the whole tree again: 31
+            # restarts in the 7 days before. 10 polls is 50 min of Forgejo
+            # trouble; Caddy keeps serving the last good tree meanwhile.
+            "--max-failures=10",
             "--depth=1",
             # --root must be a SUBDIR of the volume (git-sync README)
             "--root=/repo/src",

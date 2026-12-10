@@ -39,8 +39,15 @@ review measured Uptime Kuma at 69% of the row writes on `mysql.dbaas`
 (967,833 of ~1.41M in 35 h; each check writes a heartbeat row and updates three
 stat rows). Viktor accepted 10-minute outside detection, so the `[External]`
 and annotation-discovered `[Internal]` monitors moved from 300 s to 600 s, and
-the syncs converge existing monitors to that interval. Hand-made monitors and
-the static `local.internal_monitors` list keep their intervals.
+the syncs converge existing monitors to that interval. The static
+`local.internal_monitors` list keeps its own intervals (60 s for most entries).
+
+The hand-made monitors (made in the UI, no sync owns them) that checked every
+300 s also moved to 600 s the same day, through the Uptime Kuma API. Hand-made
+monitors that someone set faster than 300 s keep their intervals: the three
+ha-sofia probes and PVE NFS at 30 s, and a few exporter, mail and app checks at
+60 s or 120 s. Push monitors keep their expected push period. A new hand-made
+monitor takes the UI default, so set 600 s on it unless it needs faster checks.
 
 ## Consequences
 - All three decisions are **cheap to reverse**; revisit if measured load on
