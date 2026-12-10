@@ -89,9 +89,9 @@ Terragrunt-based homelab managing a Kubernetes cluster (6 nodes, v1.35) on Proxm
 
 ## Claude-Specific Resources
 - **Skills**: `.claude/skills/` (cluster-health, home-assistant).
-- **Agents**: `.claude/agents/` (10 files).
+- **Agents**: `.claude/agents/` (12 files).
   - **Incident pipeline**: post-mortem → sev-triage → sev-historian → sev-report-writer
-  - **Other**: issue-responder, postmortem-todo-resolver, source-fixer (tv sources: Channels the tv Watcher reports down, F1 Live, and dormant sites the daily probe finds answering again), tv-feedback-fixer (approved User reports on viktor/tv), payslip-extractor, book-rescuer (finds another file for a book book-search could not fetch; dispatched by book-search only)
+  - **Other**: issue-responder, alert-fixer (a batch of firing warning and critical alerts from the alert fixer in claude-agent-service: fix the root cause, propose a silence, or ask Viktor; `docs/architecture/alert-fixer.md`), postmortem-todo-resolver, source-fixer (tv sources: Channels the tv Watcher reports down, F1 Live, and dormant sites the daily probe finds answering again), tv-feedback-fixer (approved User reports on viktor/tv), payslip-extractor, book-rescuer (finds another file for a book book-search could not fetch; dispatched by book-search only)
 - **Reference**: `.claude/reference/` — patterns.md, service-catalog.md, proxmox-inventory.md, github-api.md, authentik-state.md
 
 ## Contributor Onboarding
