@@ -129,4 +129,21 @@ ok test "$(sqlite3 "$out" 'PRAGMA integrity_check')" = ok
 ok test "$(sqlite3 "$out" 'PRAGMA journal_mode')" = delete   # one self-contained file
 ok test -z "$(ls -A "$BACKUP_DIR/alice" | grep partial)"   # no temp file left behind
 
+# --- backup_user keeps the newest $T3_PREBUMP_KEEP (2) pre-bump copies ---
+# The nightly update takes a 4-6.5 GB copy each run, but t3-backup-state's
+# retention runs weekly, so seven copies piled up and filled / (2026-12-10).
+a="$BACKUP_DIR/alice"
+touch -d "3 days ago" "$a/state-prebump-0.1.12-20261207-040000.sqlite"
+touch -d "2 days ago" "$a/state-prebump-vacuum-20261208-030000.sqlite"
+touch -d "1 day ago"  "$a/state-prebump-0.1.13-20261209-040000.sqlite"
+touch -d "5 days ago" "$a/state-20261205-033751.sqlite.gz"
+touch -d "2 days ago" "$a/statev2-manual-0.1.0-20261020-021736.sqlite.gz"
+new="$(backup_user alice)"
+ok test -s "$new"
+ok test -e "$a/state-prebump-0.1.13-20261209-040000.sqlite"     # previous copy kept
+notok test -e "$a/state-prebump-vacuum-20261208-030000.sqlite"  # older ones pruned
+notok test -e "$a/state-prebump-0.1.12-20261207-040000.sqlite"
+ok test -e "$a/state-20261205-033751.sqlite.gz"                  # daily copies untouched
+ok test -e "$a/statev2-manual-0.1.0-20261020-021736.sqlite.gz"   # manual copies untouched
+
 echo "PASS=$pass FAIL=$fail"; [ "$fail" -eq 0 ]

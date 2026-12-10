@@ -122,6 +122,11 @@ backup_user() {
   # in random order; on the HDD-backed devvm it read about 1.2 MB/s and timed
   # out on a 6.5 GB DB (2026-12-06).
   if runuser -u "$u" -- timeout "$T3_BACKUP_TIMEOUT" python3 -I -c "$BACKUP_PY" "$src" "$tmp" 2>/dev/null && [ -s "$tmp" ] && mv -f "$tmp" "$dst"; then
+    # Keep the newest $T3_PREBUMP_KEEP pre-bump copies. Each is a 4-6.5 GB
+    # uncompressed DB taken every night, and t3-backup-state's retention runs
+    # only weekly, so they filled / on 2026-12-10. Prune only after a good copy.
+    ls -1t "$out"/state-prebump-*.sqlite 2>/dev/null \
+      | tail -n +$((${T3_PREBUMP_KEEP:-2}+1)) | xargs -r rm -f
     printf '%s\n' "$dst"; return 0
   fi
   rm -f "$tmp" "$tmp-journal"; return 1
