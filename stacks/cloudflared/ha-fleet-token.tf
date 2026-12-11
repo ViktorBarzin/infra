@@ -1,17 +1,19 @@
-# The Cloudflare API token of the ha-fleet stack, so that stack works without
-# the Global API key (docs/architecture/ha-fleet.md, "Cloudflare connections").
+# The Cloudflare API token of the ha-fleet stack and of the fleet manager
+# (docs/architecture/ha-fleet.md, "Cloudflare connections").
 #
 # stacks/ha-fleet makes each site's tunnel, its DNS name and the login rate
 # limit through a connection record, secret/ha-fleet/_cloudflare/<slot>, and
-# each record carries its own API token. This token fills the first record,
-# the connection for viktorbarzin.me. A client's own account gets a token that
-# the fleet manager's Connect sign-in mints (ha-fleet-oauth.tf); this stack
-# does not make that one.
+# each record carries this token. It is a user token of Viktor's Cloudflare
+# login and reaches every account that login is a member of, so a client who
+# invites that login as an Administrator shows up in the fleet manager's
+# domain list with no further step. Who may change the fleet's domain is then
+# decided by the HA Fleet Admins group, not by Cloudflare memberships.
 #
-# Scope: Cloudflare Tunnel Write on the account (Cloudflare grants tunnels
-# only per account, so this also reaches the homelab tunnel) and, on the
-# viktorbarzin.me zone only, DNS Write, Zone WAF Write (the http_ratelimit
-# phase) and Zone Read (the connection check that the zone is in the account).
+# Scope, on every account and zone of that login: Cloudflare Tunnel Write
+# (tunnels are granted per account, so this also reaches the homelab tunnel),
+# DNS Write, Zone WAF Write (the http_ratelimit phase) and Zone Read (the
+# domain list and the check that a zone is in its account). No billing,
+# membership or account settings.
 # The ids come from GET /user/tokens/permission_groups, read on 2026-12-09.
 #
 # Cloudflare returns the value once, at creation, so the state keeps it (a
@@ -29,14 +31,14 @@ locals {
 }
 
 resource "cloudflare_api_token" "ha_fleet" {
-  name = "ha-fleet tunnels, DNS and login rate limit (managed by infra/stacks/cloudflared)"
+  name = "ha-fleet tunnels, DNS and login rate limit, all accounts (managed by infra/stacks/cloudflared)"
 
   policies = [
     {
       effect            = "allow"
       permission_groups = [{ id = local.ha_fleet_token_permissions.tunnel_write }]
       resources = jsonencode({
-        "com.cloudflare.api.account.${var.cloudflare_account_id}" = "*"
+        "com.cloudflare.api.account.*" = "*"
       })
     },
     {
@@ -47,7 +49,7 @@ resource "cloudflare_api_token" "ha_fleet" {
         { id = local.ha_fleet_token_permissions.zone_read },
       ]
       resources = jsonencode({
-        "com.cloudflare.api.account.zone.${var.cloudflare_zone_id}" = "*"
+        "com.cloudflare.api.account.zone.*" = "*"
       })
     },
   ]
