@@ -39,7 +39,7 @@ func fleetCommands() []Command {
 			Summary: "move sites to the next Cloudflare connection: fleet tunnel move <slug>|--all <domain>",
 			Run:     fleetTunnelMoveCmd},
 		{Path: []string{"fleet", "connection"}, Tier: TierRead,
-			Summary: "the Cloudflare connections (slots a, b): fleet connection list|save|promote|app|connect",
+			Summary: "the Cloudflare connections (slots a, b): fleet connection list|save|promote|app|connect|use",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "connection", "list"}, Tier: TierRead,
 			Summary: "the Cloudflare connection slots, never the token [--json]",
@@ -57,8 +57,11 @@ func fleetCommands() []Command {
 			Summary: "the saved Cloudflare OAuth app's client id, never its secret [--json]",
 			Run:     fleetConnectionAppShowCmd},
 		{Path: []string{"fleet", "connection", "connect"}, Tier: TierWrite,
-			Summary: "finish a Cloudflare sign-in (code on stdin): mint a permanent token, save it as a connection, move every site, promote",
+			Summary: "take a Cloudflare sign-in (code on stdin): keep its session 10 minutes in _cf_signin, print `domains: <d> ...` last",
 			Run:     fleetConnectionConnectCmd},
+		{Path: []string{"fleet", "connection", "use"}, Tier: TierWrite,
+			Summary: "finish the waiting sign-in: fleet connection use <domain> [--host-prefix P] mints a permanent token, saves it as a connection, moves every site, promotes",
+			Run:     fleetConnectionUseCmd},
 		{Path: []string{"fleet", "remove"}, Tier: TierWrite,
 			Summary: "retire a site (refused while it is online): boot entry, Headscale nodes, site list, apply (destroys tunnels, DNS, repo, secrets)",
 			Run:     fleetRemoveCmd},
@@ -135,15 +138,25 @@ func fleetHelp() string {
       manager's sign-in uses. stacks/cloudflared registers it and writes
       secret/ha-fleet/_cloudflare_app. Prints the client id only.
 
-  homelab fleet connection connect --redirect-uri URL --host-prefix P [--domain D]
+  homelab fleet connection connect --redirect-uri URL
       < {"code": ..., "code_verifier": ...}
       Run by the fleet manager after a Cloudflare sign-in. Swaps the code for
-      a session, finds the account's domain (--domain when it has several),
-      checks it as save does, mints a permanent account token (Tunnel edit on
-      the account; DNS edit, Zone WAF edit and Zone read on that zone) and
-      ends the session. Then: the same zone and prefix as the current
-      connection gets the new token; otherwise the token is saved as a
-      connection, every site moves to it and it is promoted.
+      a session, lists the domains the session sees, ends the session of a
+      sign-in still waiting, and keeps the new one in
+      secret/ha-fleet/_cf_signin for 10 minutes. Mints nothing. The last line
+      is "domains: " and the domain names, sorted, lower case, one space
+      apart.
+
+  homelab fleet connection use <domain> [--host-prefix P]
+      Finishes the waiting sign-in with one of its domains (the host prefix
+      defaults to none). Checks the zone as save does, mints a permanent
+      account token (Tunnel edit on the account; DNS edit, Zone WAF edit and
+      Zone read on that zone), ends the session and deletes the sign-in.
+      Then: the same zone and prefix as the current connection gets the new
+      token; otherwise the token is saved as a connection, every site moves
+      to it and it is promoted. A domain the sign-in does not see, or a
+      zone the fleet cannot use, keeps the sign-in for another pick. A
+      sign-in older than 10 minutes, or one Cloudflare refuses, is deleted.
 
   homelab fleet remove <slug> [--yes]
       Refused while the box is online on the VPN. Deletes the boot server
@@ -430,11 +443,24 @@ func fleetConnectionConnectCmd(args []string) error {
 	if err := readFleetConnectStdin(string(raw), &o); err != nil {
 		return err
 	}
+	return fleetConnect(fleetRealEnv(""), o) // applies nothing
+}
+
+func fleetConnectionUseCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	o, err := parseFleetUseArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
 	e, err := fleetApplyEnv()
 	if err != nil {
 		return err
 	}
-	return fleetConnect(e, o)
+	return fleetConnectionUse(e, o)
 }
 
 func fleetConnectionPromoteCmd(args []string) error {

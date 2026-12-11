@@ -28,6 +28,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 | `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `tunnels` (`[{slot, gen}]`, absent means `[{"slot":"a","gen":1}]`). Private: a site is a client's home |
 | `secret/ha-fleet/_cloudflare/a`, `/b` | a Cloudflare connection each: `state` (`current`, `next` or `empty`), `domain`, `host_prefix`, `account_id`, `zone_id`, `api_token`. An empty slot carries a copy of the current slot's ids and token. Written by `homelab fleet connection save` |
 | `secret/ha-fleet/_cloudflare_app` | `client_id`, `client_secret`: the private OAuth app in our account that Connect signs in with. Written by `stacks/cloudflared/ha-fleet-oauth.tf` |
+| `secret/ha-fleet/_cf_signin` | one Cloudflare sign-in waiting for a domain choice: `session` (the short OAuth session token), `zones` (JSON `[{"id","name","account_id"}]`), `created_at`. Written by `homelab fleet connection connect`; used and deleted by `connection use`, or after 10 minutes |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the token `stacks/cloudflared` makes for the `viktorbarzin.me` connection |
 | `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<slot>` and `tunnel_id_<slot>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the two logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
@@ -73,13 +74,20 @@ connects it from the fleet manager's Connections page, signing in once:
    keeps the state and verifier in its database, bound to the admin, for 10
    minutes, and queues a Connect Request with the returned code.
 3. The worker runs `homelab fleet connection connect`. It swaps the code at
-   `/oauth2/token`, lists the zones the session sees, checks the zone as
-   `connection save` does, mints a permanent account token with the same four
-   permission groups as `_cf_seed`, and revokes the session. The session sees
-   only the account picked at consent; when it sees more than one domain, the
-   page's Domain field picks one. The same zone and
-   prefix as the current connection gets the new token in place. Any other
-   zone is saved as a connection; every site moves to it and it is promoted.
+   `/oauth2/token` and lists the domains the session sees. It keeps the
+   session and those domains in `secret/ha-fleet/_cf_signin` for 10
+   minutes. A newer sign-in replaces a waiting one and ends its session.
+   The session sees only the account picked at consent.
+4. The Connections page shows those domains. The admin picks one, and
+   optionally a host prefix (empty by default).
+5. The worker runs `homelab fleet connection use <domain>`. It checks the
+   zone as `connection save` does, mints a permanent account token with the
+   same four permission groups as `_cf_seed`, revokes the session and
+   deletes `_cf_signin`. The same zone and prefix as the current connection
+   gets the new token in place. Any other zone is saved as a connection;
+   every site moves to it and it is promoted. A wrong pick keeps the
+   sign-in, so the admin can pick again. After 10 minutes, or when
+   Cloudflare refuses the session, the admin signs in again.
 
 The app is one private OAuth client in our own account,
 `stacks/cloudflared/ha-fleet-oauth.tf`: return address

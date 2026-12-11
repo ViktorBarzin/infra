@@ -26,6 +26,7 @@ type fleetFakeKV struct {
 	data    map[string]map[string]string
 	version map[string]int
 	puts    []string // paths written, in order
+	deletes []string // paths deleted with every version, in order
 	// beforePut runs inside PutCAS before the version check, so a test can
 	// simulate another writer landing between our read and our write.
 	beforePut func(path string)
@@ -69,6 +70,16 @@ func (k *fleetFakeKV) PutCAS(path string, data map[string]string, cas int) error
 		d[kk] = v
 	}
 	k.set(path, d)
+	return nil
+}
+
+// Delete drops every version of path, as `vault kv metadata delete` does.
+func (k *fleetFakeKV) Delete(path string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.deletes = append(k.deletes, path)
+	delete(k.data, path)
+	delete(k.version, path)
 	return nil
 }
 

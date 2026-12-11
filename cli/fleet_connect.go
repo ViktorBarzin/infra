@@ -15,10 +15,12 @@ import (
 // Connect: a Fleet admin signs in to a client's Cloudflare account once, in
 // the fleet manager. Cloudflare sends the browser back with a one-time code;
 // the worker runs `fleet connection connect` with it. That swaps the code for
-// a short session, finds the account and zone the session may use, mints a
-// permanent account token for that zone, drops the session, and saves the
-// token as a Connection: the next one (then every site moves and it is
-// promoted), the first one, or a new token for the current one.
+// a short session and keeps it in secret/ha-fleet/_cf_signin, with the
+// domains it sees, for 10 minutes. The admin picks a domain and the worker
+// runs `fleet connection use <domain>`, which mints a permanent account
+// token for that zone, drops the session, and saves the token as a
+// Connection: the next one (then every site moves and it is promoted), the
+// first one, or a new token for the current one.
 //
 // The OAuth app is registered in the client's own account and stays private
 // there, so nothing about it is one-way. Its id and secret live in
@@ -26,6 +28,8 @@ import (
 
 const (
 	fleetCFAppPath    = fleetVaultPrefix + "_cloudflare_app"
+	fleetCFSigninPath = fleetVaultPrefix + "_cf_signin"
+	fleetSigninTTL    = 10 * time.Minute // how long a sign-in waits for a domain
 	fleetCFOAuthURL   = "https://dash.cloudflare.com/oauth2"
 	fleetMintAttempts = 10
 	fleetMintWait     = 3 * time.Second
@@ -78,21 +82,22 @@ func fleetConnectionAppShow(e fleetEnv, asJSON bool) error {
 
 type fleetConnectOpts struct {
 	RedirectURI string
-	HostPrefix  string
-	Domain      string // "" lets the session's only zone decide
 	Code        string // from stdin
 	Verifier    string // from stdin
 }
 
 func parseFleetConnectArgs(args []string) (fleetConnectOpts, error) {
 	var o fleetConnectOpts
-	seen := map[string]bool{}
+	seen := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
 			return o, fmt.Errorf("unexpected argument %q; the code goes on stdin", a)
 		}
 		name, value, hasValue := flagToken(a)
+		if name != "redirect-uri" {
+			return o, fmt.Errorf("unknown flag %q (see homelab fleet --help)", a)
+		}
 		if !hasValue {
 			if i+1 >= len(args) {
 				return o, fmt.Errorf("--%s needs a value", name)
@@ -100,29 +105,13 @@ func parseFleetConnectArgs(args []string) (fleetConnectOpts, error) {
 			i++
 			value = args[i]
 		}
-		switch name {
-		case "redirect-uri":
-			o.RedirectURI = strings.TrimSpace(value)
-		case "host-prefix":
-			o.HostPrefix = strings.ToLower(strings.TrimSpace(value))
-		case "domain":
-			o.Domain = strings.ToLower(strings.TrimSpace(value))
-		default:
-			return o, fmt.Errorf("unknown flag %q (see homelab fleet --help)", a)
-		}
-		seen[name] = true
+		o.RedirectURI, seen = strings.TrimSpace(value), true
 	}
-	if !seen["redirect-uri"] || !seen["host-prefix"] {
-		return o, fmt.Errorf("--redirect-uri and --host-prefix are required (an empty host prefix is --host-prefix '')")
+	if !seen {
+		return o, fmt.Errorf("--redirect-uri is required")
 	}
 	if !fleetRedirectRe.MatchString(o.RedirectURI) {
 		return o, fmt.Errorf("--redirect-uri %q is not an https address", o.RedirectURI)
-	}
-	if !fleetPrefixRe.MatchString(o.HostPrefix) {
-		return o, fmt.Errorf("--host-prefix %q must be letters, digits and dashes, with no dot", o.HostPrefix)
-	}
-	if o.Domain != "" && !fleetDomainRe.MatchString(o.Domain) {
-		return o, fmt.Errorf("--domain %q is not a domain name", o.Domain)
 	}
 	return o, nil
 }
@@ -143,31 +132,184 @@ func readFleetConnectStdin(raw string, o *fleetConnectOpts) error {
 	return nil
 }
 
-func fleetConnect(e fleetEnv, o fleetConnectOpts) error {
+// fleetCFApp reads our OAuth app's id and secret.
+func (e fleetEnv) fleetCFApp() (id, secret string, err error) {
 	app, _, err := e.kv.Get(fleetCFAppPath)
 	if errors.Is(err, errFleetNotFound) || (err == nil && (app["client_id"] == "" || app["client_secret"] == "")) {
-		return fmt.Errorf("no Cloudflare app in %s; apply stacks/cloudflared, which registers it", fleetCFAppPath)
+		return "", "", fmt.Errorf("no Cloudflare app in %s; apply stacks/cloudflared, which registers it", fleetCFAppPath)
 	}
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", fleetCFAppPath, err)
+		return "", "", fmt.Errorf("reading %s: %w", fleetCFAppPath, err)
 	}
-	session, err := e.cfOAuthSwap(app["client_id"], app["client_secret"], o)
+	return app["client_id"], app["client_secret"], nil
+}
+
+// endSession revokes a sign-in's session, best effort: it expires by itself.
+func (e fleetEnv) endSession(clientID, secret, session string) {
+	if err := e.cfOAuthRevoke(clientID, secret, session); err != nil {
+		e.logf("could not end the Cloudflare sign-in (it expires by itself): %v", err)
+	}
+}
+
+// fleetConnect swaps the code for a session and keeps the session, with the
+// domains it sees, in _cf_signin for `connection use`. The last stdout line
+// lists the domains; the fleet manager parses it.
+func fleetConnect(e fleetEnv, o fleetConnectOpts) error {
+	clientID, secret, err := e.fleetCFApp()
 	if err != nil {
 		return err
 	}
-	minted, zone, err := e.mintFromSession(session, o)
-	if rerr := e.cfOAuthRevoke(app["client_id"], app["client_secret"], session); rerr != nil {
-		e.logf("could not end the Cloudflare sign-in (it expires by itself): %v", rerr)
-	}
+	session, err := e.cfOAuthSwap(clientID, secret, o)
 	if err != nil {
 		return err
 	}
-	domain := o.Domain
-	if domain == "" {
-		domain = zone.Name
+	zones, err := e.cfZones(session)
+	if err == nil && len(zones) == 0 {
+		err = fmt.Errorf("the Cloudflare sign-in sees no domain; add the domain to that account, or pick its account when Cloudflare asks")
 	}
-	return e.useMintedToken(fleetConnOpts{Domain: domain, HostPrefix: o.HostPrefix,
+	if err != nil {
+		e.endSession(clientID, secret, session)
+		return err
+	}
+	prev, ver, err := e.kv.Get(fleetCFSigninPath)
+	if err != nil && !errors.Is(err, errFleetNotFound) {
+		e.endSession(clientID, secret, session)
+		return fmt.Errorf("reading %s: %w", fleetCFSigninPath, err)
+	}
+	if prev["session"] != "" {
+		e.endSession(clientID, secret, prev["session"])
+	}
+	raw, err := json.Marshal(zones)
+	if err != nil {
+		return err
+	}
+	signin := map[string]string{"session": session, "zones": string(raw), "created_at": e.now().UTC().Format(time.RFC3339)}
+	if err := e.kv.PutCAS(fleetCFSigninPath, signin, ver); err != nil {
+		e.endSession(clientID, secret, session)
+		return fmt.Errorf("writing %s: %w", fleetCFSigninPath, err)
+	}
+	names := make([]string, 0, len(zones))
+	for _, z := range zones {
+		names = append(names, z.Name)
+	}
+	sort.Strings(names)
+	fmt.Fprintf(e.stdout, "signed in to Cloudflare; the sign-in waits %d minutes for a domain\n", int(fleetSigninTTL/time.Minute))
+	fmt.Fprintln(e.stdout, "pick one with homelab fleet connection use <domain> [--host-prefix P]")
+	fmt.Fprintln(e.stdout, "domains: "+strings.Join(names, " "))
+	return nil
+}
+
+// ---- connection use -----------------------------------------------------------
+
+type fleetUseOpts struct {
+	Domain     string
+	HostPrefix string
+}
+
+func parseFleetUseArgs(args []string) (fleetUseOpts, error) {
+	var o fleetUseOpts
+	seenDomain := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			if seenDomain {
+				return o, fmt.Errorf("unexpected argument %q; usage: homelab fleet connection use <domain> [--host-prefix P]", a)
+			}
+			o.Domain, seenDomain = strings.ToLower(strings.TrimSpace(a)), true
+			continue
+		}
+		name, value, hasValue := flagToken(a)
+		if name != "host-prefix" {
+			return o, fmt.Errorf("unknown flag %q (see homelab fleet --help)", a)
+		}
+		if !hasValue {
+			if i+1 >= len(args) {
+				return o, fmt.Errorf("--%s needs a value", name)
+			}
+			i++
+			value = args[i]
+		}
+		o.HostPrefix = strings.ToLower(strings.TrimSpace(value))
+	}
+	if !seenDomain {
+		return o, fmt.Errorf("usage: homelab fleet connection use <domain> [--host-prefix P]")
+	}
+	if !fleetDomainRe.MatchString(o.Domain) {
+		return o, fmt.Errorf("%q is not a domain name", o.Domain)
+	}
+	if !fleetPrefixRe.MatchString(o.HostPrefix) {
+		return o, fmt.Errorf("--host-prefix %q must be letters, digits and dashes, with no dot", o.HostPrefix)
+	}
+	return o, nil
+}
+
+// fleetConnectionUse finishes the waiting sign-in with the domain the admin
+// picked: mints the permanent token, ends the session, deletes the sign-in
+// and saves the token. A wrong pick keeps the sign-in for another one.
+func fleetConnectionUse(e fleetEnv, o fleetUseOpts) error {
+	clientID, secret, err := e.fleetCFApp()
+	if err != nil {
+		return err
+	}
+	d, _, err := e.kv.Get(fleetCFSigninPath)
+	if errors.Is(err, errFleetNotFound) {
+		return fmt.Errorf("no Cloudflare sign-in is waiting; sign in with Cloudflare again on the Connections page")
+	}
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", fleetCFSigninPath, err)
+	}
+	session := d["session"]
+	var zones []fleetCFZone
+	created, terr := time.Parse(time.RFC3339, d["created_at"])
+	if session == "" || terr != nil || json.Unmarshal([]byte(d["zones"]), &zones) != nil {
+		return e.dropSignin(clientID, secret, session, fmt.Errorf("%s is unreadable; sign in again", fleetCFSigninPath))
+	}
+	if e.now().Sub(created) > fleetSigninTTL {
+		return e.dropSignin(clientID, secret, session,
+			fmt.Errorf("the Cloudflare sign-in is older than %d minutes; sign in again", int(fleetSigninTTL/time.Minute)))
+	}
+	zone, ok := fleetCFZone{}, false
+	names := make([]string, 0, len(zones))
+	for _, z := range zones {
+		names = append(names, z.Name)
+		if z.Name == o.Domain {
+			zone, ok = z, true
+		}
+	}
+	if !ok {
+		sort.Strings(names)
+		return fmt.Errorf("%s is not a domain the Cloudflare sign-in sees; pick one of %s", o.Domain, strings.Join(names, ", "))
+	}
+	minted, err := e.mintFromSession(session, zone)
+	if err != nil {
+		if fleetSessionDead(err) {
+			return e.dropSignin(clientID, secret, session, err)
+		}
+		return err
+	}
+	e.endSession(clientID, secret, session)
+	if err := e.kv.Delete(fleetCFSigninPath); err != nil {
+		e.logf("could not delete %s (its session is ended): %v", fleetCFSigninPath, err)
+	}
+	return e.useMintedToken(fleetConnOpts{Domain: zone.Name, HostPrefix: o.HostPrefix,
 		AccountID: zone.AccountID, ZoneID: zone.ID, Token: minted})
+}
+
+// dropSignin ends the waiting sign-in's session, deletes it and returns why.
+func (e fleetEnv) dropSignin(clientID, secret, session string, why error) error {
+	if session != "" {
+		e.endSession(clientID, secret, session)
+	}
+	if err := e.kv.Delete(fleetCFSigninPath); err != nil {
+		return fmt.Errorf("%w (and deleting %s failed: %v)", why, fleetCFSigninPath, err)
+	}
+	return why
+}
+
+// fleetSessionDead is true when Cloudflare refused the session itself.
+func fleetSessionDead(err error) bool {
+	var he *fleetHTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden)
 }
 
 // cfOAuthSwap trades the one-time code for a session token.
@@ -219,28 +361,20 @@ func (e fleetEnv) oauthPost(path, clientID, secret string, form url.Values, out 
 	return resp.StatusCode, nil
 }
 
+// fleetCFZone is one zone a sign-in sees, as _cf_signin stores it.
 type fleetCFZone struct {
-	ID, Name, AccountID string
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	AccountID string `json:"account_id"`
 }
 
-// mintFromSession picks the zone and mints the permanent token with the
-// session. The token is checked before it is returned.
-func (e fleetEnv) mintFromSession(session string, o fleetConnectOpts) (string, fleetCFZone, error) {
-	zones, err := e.cfZones(session)
-	if err != nil {
-		return "", fleetCFZone{}, err
-	}
-	zone, err := pickFleetZone(zones, o.Domain)
-	if err != nil {
-		return "", fleetCFZone{}, err
-	}
+// mintFromSession checks zone as `connection save` does and mints the
+// permanent token in it with the session. The token is checked before it is
+// returned.
+func (e fleetEnv) mintFromSession(session string, zone fleetCFZone) (string, error) {
 	// Refuse a zone the fleet cannot use before a token exists in it.
-	check := fleetConnOpts{Domain: o.Domain, AccountID: zone.AccountID, ZoneID: zone.ID, Token: session}
-	if check.Domain == "" {
-		check.Domain = zone.Name
-	}
-	if err := e.checkFleetZone(check); err != nil {
-		return "", fleetCFZone{}, err
+	if err := e.checkFleetZone(fleetConnOpts{Domain: zone.Name, AccountID: zone.AccountID, ZoneID: zone.ID, Token: session}); err != nil {
+		return "", err
 	}
 	name := fmt.Sprintf("ha-fleet %s (fleet manager Connect, %s)", zone.Name, e.now().UTC().Format("2006-01-02"))
 	body := map[string]any{"name": name, "policies": []any{
@@ -257,10 +391,10 @@ func (e fleetEnv) mintFromSession(session string, o fleetConnectOpts) (string, f
 		} `json:"result"`
 	}
 	if _, err := fleetHTTP(e.client, http.MethodPost, e.cfURL+"/accounts/"+zone.AccountID+"/tokens", session, body, &out); err != nil {
-		return "", fleetCFZone{}, fmt.Errorf("making the fleet's token in account %s: %w", zone.AccountID, err)
+		return "", fmt.Errorf("making the fleet's token in account %s: %w", zone.AccountID, err)
 	}
 	if !fleetCFTokenRe.MatchString(out.Result.Value) {
-		return "", fleetCFZone{}, fmt.Errorf("Cloudflare made token %s but returned no usable value; delete it in the dashboard and sign in again", out.Result.ID)
+		return "", fmt.Errorf("Cloudflare made token %s but returned no usable value; delete it in the dashboard and sign in again", out.Result.ID)
 	}
 	fmt.Fprintf(e.stdout, "made token %s (%q) in account %s\n", out.Result.ID, name, zone.AccountID)
 	// A new token can take a few seconds to work everywhere.
@@ -270,14 +404,16 @@ func (e fleetEnv) mintFromSession(session string, o fleetConnectOpts) (string, f
 			break
 		}
 		if i == fleetMintAttempts {
-			return "", fleetCFZone{}, fmt.Errorf("the new token %s does not work yet: %w", out.Result.ID, err)
+			// %v, not %w: a 401 here is the new token's, not the session's.
+			return "", fmt.Errorf("the new token %s does not work yet: %v", out.Result.ID, err)
 		}
 		e.sleep(fleetMintWait)
 	}
-	return out.Result.Value, zone, nil
+	return out.Result.Value, nil
 }
 
-// cfZones lists the zones a token may read.
+// cfZones lists the zones a token may read. A zone whose id or name the
+// fleet cannot use is left out.
 func (e fleetEnv) cfZones(token string) ([]fleetCFZone, error) {
 	var out struct {
 		Result []struct {
@@ -293,33 +429,12 @@ func (e fleetEnv) cfZones(token string) ([]fleetCFZone, error) {
 	}
 	zones := make([]fleetCFZone, 0, len(out.Result))
 	for _, z := range out.Result {
-		if fleetCFIDRe.MatchString(z.ID) && fleetCFIDRe.MatchString(z.Account.ID) {
-			zones = append(zones, fleetCFZone{ID: z.ID, Name: strings.ToLower(z.Name), AccountID: z.Account.ID})
+		name := strings.ToLower(z.Name)
+		if fleetCFIDRe.MatchString(z.ID) && fleetCFIDRe.MatchString(z.Account.ID) && fleetDomainRe.MatchString(name) {
+			zones = append(zones, fleetCFZone{ID: z.ID, Name: name, AccountID: z.Account.ID})
 		}
 	}
 	return zones, nil
-}
-
-// pickFleetZone is the zone that carries domain, or the only zone.
-func pickFleetZone(zones []fleetCFZone, domain string) (fleetCFZone, error) {
-	if len(zones) == 0 {
-		return fleetCFZone{}, fmt.Errorf("the Cloudflare sign-in sees no domain; add the domain to that account, or pick its account when Cloudflare asks")
-	}
-	names := make([]string, 0, len(zones))
-	for _, z := range zones {
-		names = append(names, z.Name)
-		if domain != "" && (domain == z.Name || strings.HasSuffix(domain, "."+z.Name)) {
-			return z, nil
-		}
-	}
-	sort.Strings(names)
-	if domain != "" {
-		return fleetCFZone{}, fmt.Errorf("%s is not in the account; it has %s", domain, strings.Join(names, ", "))
-	}
-	if len(zones) > 1 {
-		return fleetCFZone{}, fmt.Errorf("the account has %d domains (%s); connect again and name the domain", len(zones), strings.Join(names, ", "))
-	}
-	return zones[0], nil
 }
 
 // useMintedToken saves the token: a new token for the current connection

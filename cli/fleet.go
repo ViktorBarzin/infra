@@ -104,6 +104,8 @@ type fleetKV interface {
 	Get(path string) (data map[string]string, version int, err error)
 	// PutCAS replaces the whole secret at path with data.
 	PutCAS(path string, data map[string]string, cas int) error
+	// Delete removes every version of path and its metadata.
+	Delete(path string) error
 }
 
 // fleetSSH runs `sudo -n /usr/local/sbin/fleet-ops <verb>` on the box at
