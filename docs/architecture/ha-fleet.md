@@ -254,10 +254,15 @@ A test run from an empty disk:
 3. Watch the boot server events for `SIM5070`: `installer-served`, `claimed`, `local-boot`, then `ready`. On 2026-12-09 that took 35 minutes.
 4. To finish, power the VM off (`qm shutdown 310`), run `homelab fleet remove sim1 --yes`, comment `sim1` out again and apply.
 
-The VM's LAN port is QEMU user-mode NAT, not `vmbr0`. On `vmbr0` the home DNS
-answers `viktorbarzin.me` names with the in-cluster ingress, and the reply
-path skips the home router, so connections from the box time out at random.
-Behind the NAT the box reaches the services through the Proxmox host, and
-nothing on the LAN reaches the box, as at a client site. For debugging,
+The VM's LAN port is QEMU user-mode NAT, not `vmbr0`. Behind the NAT the box
+reaches the services through the Proxmox host, and nothing on the LAN reaches
+the box, as at a client site.
+
+A real Box on the home LAN gets the in-cluster ingress from the home DNS for
+`viktorbarzin.me` names. Until 2026-12-11 OPNsense sent the replies back
+through the home router, which dropped them, so every connection from a home
+device to the cluster timed out. ha1's first install failed that way. The
+OPNsense rule "Home network to the internal VLANs, replies straight back" now
+covers all of 192.168.1.0/24 (`docs/architecture/networking.md`). For debugging,
 `ssh -J root@192.168.1.127 -p 2310 fleet@127.0.0.1` reaches the box's SSH
 once the playbook has installed the admin keys.
