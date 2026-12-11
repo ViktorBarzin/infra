@@ -1954,6 +1954,19 @@
         owner: root
         group: root
 
+    # devpg starts a throwaway test Postgres with its data in RAM and fsync
+    # off. A plain `docker run postgres` writes to an anonymous volume on the
+    # disk etcd shares; scan-guard blocks that and names devpg instead.
+    # bash playbooks/files/devvm/devpg-test.sh
+    - name: Install devpg
+      ansible.builtin.copy:
+        src: files/devvm/devpg
+        dest: /usr/local/bin/devpg
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [devpg]
+
     # tmux-persist saves and restores lobby sessions, and tl-session-watch calls
     # its restore-one to bring back a conversation the pane memory cap killed.
     # The hourly t3-provision-users reconcile also syncs it (sync_tmux_persist);

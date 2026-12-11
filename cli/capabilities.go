@@ -301,6 +301,18 @@ func capabilities() []capability {
 			},
 		},
 		{
+			Intent:  "start a throwaway Postgres for tests on the devvm",
+			Use:     "export DATABASE_URL=$(devpg start [NAME] [--image IMG] [--db DB])",
+			Instead: "docker run postgres, whose data lands in a Docker volume on the disk etcd shares",
+			Synonyms: []string{"postgres", "postgresql", "test database", "throwaway", "scratch",
+				"local database", "docker", "postgis", "pgvector", "initdb", "test db"},
+			Detail: []string{
+				"Data in RAM, fsync off, a free port on 127.0.0.1; prints only the URL.",
+				"One initdb on disk costs about 2,000 fsyncs; scan-guard blocks the plain docker run.",
+				"devpg url | devpg stop | devpg list. NAME defaults to the checkout directory.",
+			},
+		},
+		{
 			Intent:  "check whether a service is reachable, or why it is not",
 			Use:     "homelab net check <host>[/path]",
 			Instead: "a bare curl, which tests only one leg",

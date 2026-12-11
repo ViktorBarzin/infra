@@ -33,6 +33,8 @@ func TestCapabilitiesCoverTheMeasuredMisses(t *testing.T) {
 		{"get my landed f1-stream change live", []string{"homelab deploy tv"}},
 		{"publish the TV app by hand", []string{"homelab deploy tv"}},
 		{"query a database in the cluster", []string{"homelab k8s db"}},
+		{"start a throwaway postgres for tests", []string{"devpg start"}},
+		{"spin up a local test database in docker", []string{"devpg start"}},
 		{"check whether a service is reachable from outside", []string{"homelab net check"}},
 		{"wait for a deployment rollout", []string{"homelab deploy wait"}},
 		{"wait until my pods are rolled out", []string{"homelab deploy wait"}},

@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# devpg: a throwaway Postgres for tests, held in RAM.
+#
+#   export DATABASE_URL=$(devpg start)      # prints only the URL on stdout
+#   devpg start NAME --image postgis/postgis:16-3.4 --db app_test --size 2g
+#   devpg start NAME -- -c max_connections=300
+#   devpg url [NAME] | devpg stop [NAME] | devpg list
+#
+# Why: the devvm's disk is one spinning drive shared with etcd. A plain
+# `docker run postgres` puts the data in an anonymous volume on that disk, and
+# one initdb there costs about 2,000 fsyncs. On 2026-12-11 throwaway Postgres
+# made 45% of the devvm's fsyncs. devpg puts every directory the image declares
+# as a VOLUME, and PGDATA, on a tmpfs, and turns fsync off. The data is gone
+# when the container stops; that is the point.
+#
+# NAME defaults to the checkout's directory name, so two worktrees get two
+# databases. `start` is idempotent: it reuses a running container of the same
+# name and image, and never replaces one, because another agent may be using
+# it. Containers are devpg-<user>-<name>, bound to 127.0.0.1 on a free port.
+set -euo pipefail
+
+DOCKER="${DEVPG_DOCKER:-docker}"
+PASSWORD=dev
+
+die() { echo "devpg: $*" >&2; exit 1; }
+
+usage() {
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+
+default_name() {
+  local top
+  top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+  basename "$top" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_.-]/-/g; s/^[^a-z0-9]/x/'
+}
+
+check_name() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
+    || die "bad name '$1': use letters, digits, '.', '_' or '-'"
+}
+
+container() { echo "devpg-${USER:-$(id -un)}-$1"; }
+
+# Prints "true <image>" for a running container, nothing otherwise.
+state() { "$DOCKER" container inspect -f '{{.State.Running}} {{.Config.Image}}' "$1" 2>/dev/null || true; }
+
+url() { # container, db
+  local hp
+  hp=$("$DOCKER" port "$1" 5432/tcp | head -1)
+  [[ -n "$hp" ]] || die "$1 publishes no port"
+  echo "postgresql://postgres:${PASSWORD}@127.0.0.1:${hp##*:}/$2"
+}
+
+db_of() { # container -> the POSTGRES_DB it was started with
+  "$DOCKER" container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null \
+    | sed -n 's/^POSTGRES_DB=//p' | grep . || echo postgres
+}
+
+# Every VOLUME of the image, plus PGDATA unless a VOLUME already holds it.
+ram_dirs() { # image
+  local info vols=() pgdata="" line v
+  info=$("$DOCKER" image inspect -f \
+    '{{range $k, $v := .Config.Volumes}}{{println $k}}{{end}}{{range .Config.Env}}{{println .}}{{end}}' "$1")
+  while IFS= read -r line; do
+    case "$line" in
+      /*) vols+=("$line") ;;
+      PGDATA=*) pgdata="${line#PGDATA=}" ;;
+    esac
+  done <<<"$info"
+  if [[ -n "$pgdata" ]]; then
+    local covered=""
+    for v in "${vols[@]}"; do
+      [[ "$pgdata" == "$v" || "$pgdata" == "$v"/* ]] && covered=1
+    done
+    [[ -n "$covered" ]] || vols+=("$pgdata")
+  fi
+  [[ ${#vols[@]} -gt 0 ]] || die "$1 declares no VOLUME and no PGDATA; is it a Postgres server image?"
+  printf '%s\n' "${vols[@]}"
+}
+
+cmd_start() {
+  local name="" image="postgres:16" size="1g" db="postgres" extra=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --image) image="${2:?--image needs a value}"; shift 2 ;;
+      --size)  size="${2:?--size needs a value}"; shift 2 ;;
+      --db)    db="${2:?--db needs a value}"; shift 2 ;;
+      --) shift; extra=("$@"); break ;;
+      -*) die "unknown option $1" ;;
+      *) [[ -z "$name" ]] || die "one name only"; name="$1"; shift ;;
+    esac
+  done
+  name="${name:-$(default_name)}"
+  check_name "$name"
+  [[ "$db" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "bad database name '$db'"
+  local c; c=$(container "$name")
+
+  local st; st=$(state "$c")
+  if [[ "$st" == "true "* ]]; then
+    [[ "${st#true }" == "$image" ]] \
+      || die "$c already runs ${st#true }, not $image; stop it with 'devpg stop $name' or pick another name"
+    url "$c" "$(db_of "$c")"
+    return
+  fi
+
+  "$DOCKER" image inspect "$image" >/dev/null 2>&1 || "$DOCKER" pull -q "$image" >&2
+  local args=(run -d --rm --name "$c" --label "devpg.owner=${USER:-$(id -un)}"
+              -p 127.0.0.1::5432 -e "POSTGRES_PASSWORD=$PASSWORD" -e "POSTGRES_DB=$db")
+  local d
+  while IFS= read -r d; do
+    args+=(--tmpfs "$d:rw,size=$size")
+  done < <(ram_dirs "$image")
+  args+=("$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off "${extra[@]}")
+  "$DOCKER" "${args[@]}" >/dev/null
+
+  # The entrypoint's first server listens on the socket only, so a TCP check
+  # waits for the real one.
+  local i
+  for i in $(seq 1 120); do
+    "$DOCKER" exec "$c" pg_isready -h 127.0.0.1 -U postgres -q >/dev/null 2>&1 && { url "$c" "$db"; return; }
+    [[ "$(state "$c")" == "true "* ]] || [[ $i -lt 3 ]] || die "$c exited during startup"
+    sleep 0.5
+  done
+  die "$c was not ready after 60 s; 'docker logs $c' says why"
+}
+
+cmd_url() {
+  local name="${1:-$(default_name)}"; check_name "$name"
+  local c; c=$(container "$name")
+  [[ "$(state "$c")" == "true "* ]] || die "$c is not running; 'devpg start $name' starts it"
+  url "$c" "$(db_of "$c")"
+}
+
+cmd_stop() {
+  local name="${1:-$(default_name)}"; check_name "$name"
+  "$DOCKER" rm -f -v "$(container "$name")" >/dev/null
+}
+
+cmd_list() {
+  "$DOCKER" ps --filter "label=devpg.owner=${USER:-$(id -un)}" \
+    --format 'table {{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Status}}'
+}
+
+case "${1:-}" in
+  start) shift; cmd_start "$@" ;;
+  url)   shift; cmd_url "$@" ;;
+  stop)  shift; cmd_stop "$@" ;;
+  list)  shift; cmd_list ;;
+  *) usage ;;
+esac
