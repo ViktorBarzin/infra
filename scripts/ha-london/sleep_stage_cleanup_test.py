@@ -6,9 +6,8 @@ Run: python3 scripts/ha-london/sleep_stage_cleanup_test.py
 The suite runs on SQLite, and again on Postgres when SLEEP_CLEANUP_PG_URL
 names an empty scratch database (ha-london's recorder is on Postgres since
 2026-11-28). Every Postgres test drops and recreates that database's public
-schema. A throwaway server:
-  docker run -d --rm --name sc-pg -e POSTGRES_PASSWORD=t -p 55432:5432 postgres:17
-  SLEEP_CLEANUP_PG_URL=postgresql://postgres:t@127.0.0.1:55432/postgres python3 ...
+schema. A throwaway server, in RAM:
+  SLEEP_CLEANUP_PG_URL=$(devpg start sc-pg --image postgres:17) python3 ...
 
 The database has the columns of Home Assistant's recorder tables that the job
 reads and writes. Every night here is synthetic; the shapes copy what ha-london

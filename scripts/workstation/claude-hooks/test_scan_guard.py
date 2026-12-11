@@ -82,7 +82,46 @@ BLOCKED_WIDE = [
     "{ find / -name x; } 2>/dev/null",
 ]
 
+BLOCKED_POSTGRES = [
+    # Three of the 2026-12-11 hour, verbatim. Each initdb on the disk cost
+    # about 2,000 fsyncs.
+    "docker run -d --rm --name hafm-box-enc-pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5435:5432 postgres:18",
+    "docker run -d --rm --name fleet-boot-enc-pg -e POSTGRES_PASSWORD=dev -p 127.0.0.1:5452:5432 postgres:18",
+    "docker run -d --name x -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:16",
+    # Other images that are Postgres underneath, and other spellings.
+    "docker run -d -P -e POSTGRES_PASSWORD=x postgres:16-alpine",
+    "docker run -d --name pg docker.io/library/postgres",
+    "docker run -d postgis/postgis:16-3.4",
+    "docker run -d pgvector/pgvector:pg16",
+    "docker run -d timescale/timescaledb:latest-pg16",
+    "docker run -d ghcr.io/cloudnative-pg/postgresql:16",
+    "docker container run -d postgres:16",
+    "sudo docker run -d postgres:16",
+    "podman run -d postgres:16",
+    "docker run -dit --name db -e POSTGRES_PASSWORD=x postgres:16 postgres -c log_statement=all",
+    "docker run -d --name=pg --network=host postgres:16 -c fsync=off",
+    "docker run -d -v pgdata:/var/lib/postgresql/data postgres:16",
+    "cd ~/code/tv && docker run -d --rm -e POSTGRES_PASSWORD=x postgres:16 && sleep 3",
+    # A tmpfs on the wrong path still leaves the data on disk: postgres:18
+    # keeps it under /var/lib/postgresql/18/docker.
+    "docker run -d --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=x postgres:18",
+]
+
 ALLOWED = [
+    # Postgres client tools from the image, and the helper itself.
+    "docker run --rm postgres:16 psql --version",
+    "docker run --rm -i --network host postgres:16 pg_dump -h 127.0.0.1 -U postgres app > /dev/null",
+    "docker run --rm --entrypoint psql postgres:16 -h 10.0.0.1 -c 'select 1'",
+    "docker run --rm postgres:16 bash -c 'pg_restore --list x'",
+    "devpg start",
+    "export DATABASE_URL=$(devpg start --image postgis/postgis:16-3.4)",
+    # Containers that are not Postgres, and Postgres words elsewhere.
+    "docker run -d --name postgres -e POSTGRES_PASSWORD=x redis:7",
+    "docker run --rm -e PGHOST=postgres alpine:3 true",
+    "docker pull postgres:16",
+    "docker exec devpg-wizard-x psql -U postgres -c 'select 1'",
+    "docker ps --filter ancestor=postgres:16",
+    "git commit -m 'docker run postgres:16 is blocked now'",
     # One named transcript or tool-result file: wrap-up reads its own.
     "grep -n foo " + T,
     "cd ~/.claude/projects/-home-wizard-code && grep -c compact 0279788c-224d-481c-bc6a-1b6b3728b926.jsonl",
@@ -152,6 +191,12 @@ class Blocks(unittest.TestCase):
                 self.assertIsNotNone(hit, cmd)
                 self.assertIn("narrow", hit)
 
+    def test_disk_backed_postgres(self):
+        for cmd in BLOCKED_POSTGRES:
+            with self.subTest(cmd=cmd):
+                hit = check(cmd)
+                self.assertIsNotNone(hit, cmd)
+                self.assertIn("devpg start", hit)
 
     def test_a_variable_path_is_named_in_the_message(self):
         hit = check('D=$(dirname "$(tmux show-options -v @claude_transcript)"); '

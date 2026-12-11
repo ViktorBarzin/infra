@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse(Bash) guard for the disk scans that starved etcd on 2026-10-11.
+"""PreToolUse(Bash) guard for commands that load the disk etcd depends on.
 
 The devvm's disk is a slice of one spinning drive on the Proxmox host, and that
 drive also holds etcd. At 07:14 that day a subagent ran
@@ -10,7 +10,7 @@ to it. The session-reflection detector had already counted 39 transcript greps
 by 2026-09-01, with `homelab claude-usage` named in every user's instructions,
 so a written rule was not enough. A hook runs before the command does.
 
-It blocks three shapes, with no override:
+It blocks four shapes, with no override:
 
   1. grep, rg, ugrep, jq, cat, find, or `xargs grep`, across
      ~/.claude/projects: a glob, a directory, a recursive search, or a `cd`
@@ -20,6 +20,12 @@ It blocks three shapes, with no override:
      is allowed. du is not, because --max-depth only limits what it prints;
      it still reads every directory underneath.
   3. A recursive grep, rg or ls -R rooted at the same places.
+  4. `docker run` or `podman run` of a Postgres server image (postgres,
+     postgis, pgvector, timescaledb, cloudnative-pg). Its data lands in an
+     anonymous volume on the same disk, and on 2026-12-11 such throwaway
+     test databases made 45% of the devvm's fsyncs, about 2,000 per initdb.
+     `devpg start` runs the same server with its data in RAM. A client run
+     from the image (psql, pg_dump, --entrypoint) is allowed.
 
 ~/.claude itself counts as the transcripts for a grep, rg, jq or cat, since
 they sit under it; find there only lists names and keeps the rules above. A path
@@ -84,6 +90,62 @@ WIDE_MSG = (
     "-maxdepth 2. For logs use `homelab logs query`, and for past Claude\n"
     "sessions `homelab claude-usage`. There is no override."
 )
+
+POSTGRES_MSG = (
+    "{what}\n"
+    "Its data would sit in a Docker volume on the devvm's disk, which it\n"
+    "shares with etcd; one initdb there costs about 2,000 fsyncs. Use the\n"
+    "same server with its data in RAM and fsync off:\n"
+    "  export DATABASE_URL=$(devpg start)          # postgres:16, prints the URL\n"
+    "  devpg start NAME --image postgis/postgis:16-3.4 --db app_test\n"
+    "  devpg url | devpg stop | devpg list\n"
+    "A Postgres client from the image (psql, pg_dump) is allowed. There is\n"
+    "no override."
+)
+
+CONTAINER_TOOLS = {"docker", "podman"}
+POSTGRES_IMAGES = {"postgres", "postgresql", "postgis", "pgvector",
+                   "timescaledb", "timescaledb-ha"}
+# docker run options that take no value. Any other option takes one, unless it
+# is written --opt=value.
+RUN_FLAGS = {"-d", "-i", "-t", "-P", "-q", "--detach", "--rm", "--interactive",
+             "--tty", "--init", "--privileged", "--read-only", "--publish-all",
+             "--quiet", "--sig-proxy", "--oom-kill-disable", "--no-healthcheck",
+             "--disable-content-trust", "--help"}
+
+
+def _run_image(args):
+    """(image, entrypoint given, command) from the arguments after `run`."""
+    i, entrypoint = 0, False
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-") or a == "-":
+            return a, entrypoint, args[i + 1:]
+        entrypoint = entrypoint or a.startswith("--entrypoint")
+        if a in RUN_FLAGS or (a.startswith("--") and "=" in a):
+            i += 1
+        elif not a.startswith("--") and len(a) > 2:
+            i += 1   # -dit, or a value written on, as in -eFOO=1
+        else:
+            i += 2
+    return None, entrypoint, []
+
+
+def _postgres_server(args):
+    """True when `docker|podman <args>` starts a Postgres server."""
+    if args[:2] == ["container", "run"]:
+        args = args[2:]
+    elif args[:1] == ["run"]:
+        args = args[1:]
+    else:
+        return False
+    image, entrypoint, command = _run_image(args)
+    if not image or entrypoint:
+        return False
+    base = re.split(r"[:@]", image.rsplit("/", 1)[-1])[0]
+    if base not in POSTGRES_IMAGES:
+        return False
+    return not command or command[0].startswith("-") or command[0] == "postgres"
 
 
 def _strip_heredocs(cmd):
@@ -341,6 +403,13 @@ def check(cmd):
             target = args[0] if args else "~"
             cwd_projects = PROJ in target or _claude_root(target)
             cwd_wide = _is_wide(target, False)
+            continue
+
+        if name in CONTAINER_TOOLS:
+            if _postgres_server(args):
+                return POSTGRES_MSG.format(
+                    what="BLOCKED by scan-guard: a Postgres server in `%s run`."
+                         % name)
             continue
 
         if name == "xargs":

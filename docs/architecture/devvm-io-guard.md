@@ -3,7 +3,8 @@
 The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, which also holds etcd for the Kubernetes cluster. Read load from the devvm reaches etcd's write-ahead log directly. Two pieces keep agent disk scans from stalling it:
 
 - `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated.
-- `scan-guard.py`, a Claude Code PreToolUse hook that blocks the known whole-disk and whole-transcript scan shapes before they run.
+- `scan-guard.py`, a Claude Code PreToolUse hook that blocks the known whole-disk and whole-transcript scan shapes before they run, and a test Postgres that would keep its data on the disk.
+- `devpg`, the helper that hook points to: a throwaway Postgres with its data in RAM.
 
 Both were added on 2026-10-11. The guard logged without acting until 2026-10-12, when it was switched to enforcing after about 5 hours of log-only data instead of the three days first planned. Setting `devvm_io_guard_dry_run: 1` in `playbooks/devvm.yml` puts it back in log-only mode.
 
@@ -26,7 +27,7 @@ flowchart LR
   K --> M["note appended to the command's output<br/>+ journald line"]
   T -->|"avg60 < 0.2 for 60 s"| R["release; fairshare re-applies its own caps"]
   F["devvm-io-fairshare (2 min timer)"] -.reads /run/devvm-io-guard/clamp.-> T
-  H["scan-guard.py PreToolUse hook"] -->|"before the command runs"| X["blocks transcript scans,<br/>du/find/grep -r on / or ~"]
+  H["scan-guard.py PreToolUse hook"] -->|"before the command runs"| X["blocks transcript scans,<br/>du/find/grep -r on / or ~,<br/>docker run postgres"]
 ```
 
 ## devvm-io-guard
@@ -123,12 +124,23 @@ It blocks, with exit code 2 and a message naming the alternative:
 - `grep`, `rg`, `ugrep`, `jq`, `cat`, `find` or `xargs grep` across `~/.claude/projects` (or `/home/*/.claude/projects`), whether by glob, directory, recursion, or a `cd` into it first. For the readers this includes `~/.claude` itself, which contains the projects directory; `find` there only lists names and follows the `-maxdepth` rule. One named file is allowed, because some skills read their own transcript. `find` with `-maxdepth 2` or less and no `-exec` is allowed.
 - `du` or `find` rooted at `/`, `~`, `$HOME` or `/home`. `find` with `-maxdepth 2` or less is allowed. `du` is not, because `--max-depth` only limits what it prints.
 - Recursive `grep`/`rg`, or `ls -R`, rooted at the same places.
+- `docker run`, `docker container run` or `podman run` of a Postgres server image: `postgres`, `postgis`, `pgvector`, `timescaledb` or cloudnative-pg's `postgresql`. A client run from the image (a command such as `psql` or `pg_dump` after the image, or `--entrypoint`) is allowed. The message names `devpg`.
 
 It follows a path through shell variables. A variable set from tmux's `@claude_transcript`, or to a path under `~/.claude/projects`, stands for that file; `dirname` of it stands for the whole project directory; and a `for` loop over a glob there stands for every file it matches. On 2026-10-12 a session ran `D=$(dirname "$T"); grep -rl ... "$D"` with `T` from `@claude_transcript`, which the first version did not see; `devvm-io-guard` stopped it after 29 MB.
 
 It works on shell tokens, so the same words inside a quoted pattern, a commit message or a heredoc body do not trigger it. There is no override: the guard daemon already leaves scans alone while the disk is quiet, and a transcript question has a cheaper tool (`homelab claude-usage`). Replayed against 2,854 real Bash commands from 14 recent sessions, it blocked 14 (0.5%): 8 `find /` or `find ~` searches for a screenshot, 5 walks or greps of `~/.claude/projects`, and 1 `find` of the home directory at depth 4. With the variable and `~/.claude` rules, a replay of 3,431 commands from the same sessions blocks the same 14.
 
 Tests: `python3 scripts/workstation/claude-hooks/test_scan_guard.py`.
+
+## devpg
+
+Source: `playbooks/files/devvm/devpg`, installed to `/usr/local/bin` by `playbooks/devvm.yml`. Tests: `bash playbooks/files/devvm/devpg-test.sh`.
+
+A test Postgres started with a plain `docker run postgres` keeps its data in an anonymous Docker volume on the devvm's disk. One initdb there costs about 2,000 fsyncs. In an hour traced on 2026-12-11, throwaway test databases made 45% of the devvm's fsyncs, and agents had started more than 220 of them in the week before. A tmpfs on the wrong path does not help: `postgres:18` declares its VOLUME at `/var/lib/postgresql` and keeps PGDATA at `/var/lib/postgresql/18/docker`, so `--tmpfs /var/lib/postgresql/data` leaves the data on disk.
+
+`devpg start [NAME] [--image IMG] [--db DB] [--size 1g] [-- postgres args]` reads the image's VOLUME paths and PGDATA, puts a tmpfs on each, and starts the server with `fsync`, `synchronous_commit` and `full_page_writes` off, bound to a free port on 127.0.0.1. It prints only the URL on stdout, so `export DATABASE_URL=$(devpg start)` works. NAME defaults to the checkout's directory name, so each worktree gets its own database. The container is `devpg-<user>-<name>`, with `--rm`. A second `start` reuses a running container of the same name and image and never replaces it, because another agent may be using it. `devpg url`, `devpg stop` and `devpg list` do the rest. Measured on 2026-12-11: ready in 7 to 8 s, and 4 KB written to the disk for an initdb and 100,000 inserted rows.
+
+The image must use the official image's entrypoint (`POSTGRES_PASSWORD`, `POSTGRES_DB`). postgis, pgvector and timescaledb do. The cloudnative-pg images do not initialise a data directory by themselves, so a repo that tests against one keeps its own tmpfs `docker run` in a script, as realestate-crawler does.
 
 ## Open questions
 
