@@ -23,7 +23,7 @@ locals {
   namespace = "bambuddy"
   host      = "bambuddy.viktorbarzin.me"
   # Bambuddy and its slicer sidecar are released together; keep the tags equal.
-  image        = "ghcr.io/maziggy/bambuddy:1.3.2"
+  image        = "ghcr.io/maziggy/bambuddy:1.4.0"
   slicer_image = "ghcr.io/maziggy/bambu-studio-api:bambuddy-1.3.2"
 
   oidc_client_id = "bambuddy"
