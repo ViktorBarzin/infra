@@ -1800,8 +1800,27 @@ serverFiles:
 
           # Device pinned. Above p99 (81%), so this is genuine saturation
           # rather than the nightly housekeeping window.
+          # sdd skips the nightly-chain dump window. Since 2026-11-03 every
+          # database (pg-cluster-v18, mysql-v26, immich-pg) and Garage live on
+          # sdd, and nightly-chain (scripts/nightly-chain.sh, 00:00 UTC) dumps
+          # them three at a time, so sdd is pinned by design for the first
+          # ~40 min of every night: avg busy 00:05-00:25 UTC was 0.53 and 0.56
+          # on 11-27/12-01, 0.97 on 12-04, 0.93/0.92/0.90 on 12-09/10/11, and
+          # the alert fired at 00:19 on 12-11 while postgresql-backup,
+          # mysql-backup and garage-backup ran together. The mask needs
+          # nightly_chain_running == 1 from the Pushgateway AND a chain start
+          # under 2 h ago, so a chain that dies without pushing running=0
+          # cannot hide sdd for longer than that. sdc keeps no mask: its
+          # threshold already sits above its housekeeping p99. Daytime sdd
+          # saturation (wrongmove/dawarich cache misses) still fires, and
+          # HDDReadLatencyHigh still covers sdd during the window.
           - alert: HDDSaturated
-            expr: rate(node_disk_io_time_seconds_total{job="proxmox-host", device=~"sdc|sdd"}[5m]) * 100 > 85 and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
+            expr: |
+              (rate(node_disk_io_time_seconds_total{job="proxmox-host", device=~"sdc|sdd"}[5m]) * 100 > 85
+                unless on(device) (label_replace(vector(1), "device", "sdd", "", "")
+                  and on() (max(nightly_chain_running{job="nightly-chain"}) == 1)
+                  and on() (time() - max(nightly_chain_last_start_timestamp{job="nightly-chain"}) < 7200)))
+              and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 15m
             keep_firing_for: 1h
             labels:

@@ -216,6 +216,8 @@ main() {
     esac
   done
   start=$(date +%s)
+  # HDDSaturated reads these two to skip sdd during the dumps
+  # (stacks/monitoring prometheus_chart_values.tpl); keep their names.
   metric "nightly_chain_running 1"
   metric "nightly_chain_last_start_timestamp $start"
   push
