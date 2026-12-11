@@ -54,7 +54,7 @@ locals {
     "312" = "stremio"                  # ViktorBarzin/stremio-nvenc
     "345" = "offline-reader"           # ViktorBarzin/offline-reader
     "378" = "goldmane-edge-aggregator" # ViktorBarzin/goldmane-edge-aggregator
-    "411" = "browser-bridge"           # ViktorBarzin/browser-bridge
+    "616" = "browser-bridge"           # ViktorBarzin/browser-bridge (public since 2026-12-11; 411 was the private repo, now browser-bridge-history)
     "444" = "crowdsec"                 # ViktorBarzin/crowdsec_web
     "445" = "wa-bot"                   # ViktorBarzin/wa-bot
     "478" = "alexa-assistant"          # ViktorBarzin/alexa-assistant
