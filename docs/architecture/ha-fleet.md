@@ -207,6 +207,30 @@ The bundle holds only the bcrypt hash of the console password. A Box claims
 its bundle once, so a Box armed before the console login (2026-12-11) gets
 it only when it is re-armed and reinstalled.
 
+## Disk encryption and the Seal
+
+The install encrypts the root disk with LUKS2 when the Box has a TPM 2.0
+(`install/fleet-disk` in ha-fleet/fleet); a Box without one installs
+unencrypted. The Seal is a TPM2 token bound to PCR 4, 7, 8 and 9, so the TPM
+opens the disk at boot only while the Boot chain is unchanged. A dracut
+initrd opens it and then extends PCR 15, so the running system cannot unseal
+the key again. Why this design: ha-fleet/fleet
+`docs/adr/0001-boot-chain-seal.md`. `install/box/fleet-seal` does the work:
+
+| moment | result |
+|---|---|
+| install | slots for the maintenance key (`/etc/ha-fleet/luks.key`) and a one-boot token; after the claim, the Box fetches its Recovery key once (`POST /api/recovery-key` with its Box secret) and drops the temporary install passphrase |
+| a package writes /boot | the apt hooks add a one-boot token bound to PCR 15 at zero, and drop it again if the boot files and boot order did not change |
+| 03:00-05:00 site time | unattended-upgrades, then a reboot when one is due |
+| boot after a planned change | the token opens the disk; the Box reseals, reboots once in the window, and deletes the token when the Seal alone opens the disk |
+| boot after any other change | the Box is Locked: the initrd posts `POST /api/locked` with its Service tag and waits at the prompt. After a Recovery it reseals at once and reports `unlocked` with the PCRs that changed |
+
+GRUB reads a fixed `grub.cfg` (no recordfail, no grubenv), so a power cut
+does not change PCR 8 or 9. The initrd has no shell: the kernel line carries
+`rd.shell=0 rd.emergency=reboot`. `secureboot-db.service` is masked, since a
+db update changes PCR 7. `fleet-ops status` reports `secure_boot`,
+`encrypted` and `sealed`; the fleet manager warns when one is false.
+
 ## Recovery key
 
 A Box with a TPM 2.0 encrypts its root disk, and the TPM unlocks it while
@@ -235,6 +259,9 @@ dashes.
 - Cloudflare's edge routes a new fleet hostname a minute or two after its DNS record exists; until then the zone's `*.viktorbarzin.me` wildcard answers 404 from the homelab tunnel. A box runs one connector, so switching it takes the old hostname down. A move therefore switches the box only once the new hostname is routed (Cloudflare answers 530, a tunnel with no connector, instead of the wildcard's 404), and removes the old tunnel only once the new hostname answers 200. The edge learns a route one node at a time, so a 530 can be followed by a 404 again; each check therefore needs three passing answers in a row. Both checks go through the edge, resolved over public DNS-over-HTTPS, and wait at most 5 minutes; on a timeout both tunnels stay. On 2026-12-09 routing took 60 to 95 seconds.
 - Cloudflare's browser integrity check answers Python's default `urllib` user agent with `403 error code: 1010`. `ha-bootstrap` talks to Home Assistant directly, so only test tools that call the public URL meet it.
 - The playbook runs with `force_handlers`: a run that fails in `ha_bootstrap` still reloads nginx, so the admin proxy listens on 8123 before the next run.
+- Ubuntu 24.04's systemd 255 does not extend PCR 15 for `tpm2-measure-pcr` in crypttab without a measured UKI, so the Seal's own initrd unit extends it.
+- A hostonly dracut initrd carries only the root disk's drivers; the Seal's dracut module adds the wired NIC drivers so the Locked report gets out.
+- OVMF with Secure Boot keys refuses QEMU's `-kernel` boot. A lab install from `-kernel` runs with keyless OVMF vars; enroll the Microsoft keys afterwards (`virt-fw-vars --enroll-microsoft`).
 - `homelab fleet remove` needs the box powered off: Cloudflare refuses to delete the tunnel of a box that is still connected.
 - The CI `ci` Vault role reads `secret/ha-fleet/*` and `secret/ha-fleet-login/*` but cannot write them. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and `_domain`, so a write that races another fails and is rerun.
 
@@ -246,6 +273,11 @@ FTDI `usb-serial` as the RS485 adapter, on a `ringbuf` backend: QEMU attaches th
 stick out. Remove the VM by deleting it from `local.boxes`; between test runs `sim1` stays there commented out.
 
 Behind the NAT the box uses the Proxmox host's resolver, which answers `fleet-boot.viktorbarzin.me` with Traefik's internal address 10.0.20.203, so a plain run tests the boot against Traefik's certificate. To boot through Cloudflare's edge as a client site does, start the VM, stop it at once (`qm stop 310`), and run the command from `qm showcmd 310 --pretty 0` inside `unshare -m` with a bind-mounted `/etc/resolv.conf` that names public resolvers. QEMU's NAT forwards the guest's DNS to the resolver in that file. On 2026-12-09 that run went through the edge end to end: the iPXE 2.0.0 Secure Boot build accepted Cloudflare's certificate, and Traefik logged the `/ipxe`, `/nocloud`, `/api/claim` and `/api/report` requests from the `cloudflared` pods. Forgejo is a DNS-only name, so its pulls reached our WAN address through the router's NAT reflection.
+
+The VM has a TPM 2.0 (`tpm_state`) and Microsoft's Secure Boot keys, so its
+install encrypts the disk as a Wyse 5070 does. The `sim-qemu` profile puts
+the console on the serial port, so `qm terminal 310` shows the Recovery key
+prompt of a Locked sim.
 
 A test run from an empty disk:
 

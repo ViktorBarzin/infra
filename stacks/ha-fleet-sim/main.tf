@@ -75,6 +75,13 @@ resource "proxmox_virtual_environment_vm" "box" {
     pre_enrolled_keys = true
   }
 
+  # A TPM 2.0, as in the Wyse 5070: the install encrypts the disk and the
+  # Seal opens it (ha-fleet/fleet docs/adr/0001-boot-chain-seal.md).
+  tpm_state {
+    datastore_id = "local-lvm"
+    version      = "v2.0"
+  }
+
   smbios {
     manufacturer = "Dell Inc."
     product      = "Wyse 5070 (simulated)"
