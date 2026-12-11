@@ -237,7 +237,15 @@
     # times, with 21 GB free but no free 2 MB block. never takes a huge page
     # only when a free 2 MB block exists and never reclaims to make one. Little
     # is lost: KSM had split k8s-node3 to 1 GiB of huge pages in 32 GiB.
-    # THP itself stays at madvise. tmpfiles.d writes the values at every boot.
+    # THP itself stayed at madvise until 2026-12-11.
+    #
+    # THP enabled is never since 2026-12-11. defrag=never and khugepaged/defrag=0
+    # stop compaction, but khugepaged still collapsed guest RAM into every free
+    # 2 MB block and KSM split it again: 1.54M collapses and 1.26M splits in
+    # 49 days. The host kept 0 free 2 MB blocks with 31 GiB free and swapped 3-7
+    # GiB in bursts. KSM saves about 27 GiB here, so KSM keeps guest memory and
+    # huge pages go. Existing huge pages stay until freed or split by KSM.
+    # tmpfiles.d writes the values at every boot.
     # Plan: docs/plans/2026-12-05-pve-cpu-io-waste.md ("Host memory churn").
     - name: Set THP defrag at boot
       ansible.builtin.copy:
@@ -246,14 +254,16 @@
         owner: root
         group: root
         content: |
-          # Managed by infra playbooks/pve-host.yml. THP compaction fights KSM.
+          # Managed by infra playbooks/pve-host.yml. THP fights KSM; KSM wins.
+          w /sys/kernel/mm/transparent_hugepage/enabled - - - - never
           w /sys/kernel/mm/transparent_hugepage/defrag - - - - never
           w /sys/kernel/mm/transparent_hugepage/khugepaged/defrag - - - - 0
       tags: thp
 
     - name: Read the live THP defrag settings
       ansible.builtin.command: >-
-        cat /sys/kernel/mm/transparent_hugepage/defrag
+        cat /sys/kernel/mm/transparent_hugepage/enabled
+        /sys/kernel/mm/transparent_hugepage/defrag
         /sys/kernel/mm/transparent_hugepage/khugepaged/defrag
       register: pve_thp_defrag
       changed_when: false
@@ -262,7 +272,19 @@
 
     - name: Apply the THP defrag settings live
       ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/90-thp-defrag.conf
-      when: pve_thp_defrag.stdout_lines != ['always defer defer+madvise madvise [never]', '0']
+      when: pve_thp_defrag.stdout_lines != ['always madvise [never]', 'always defer defer+madvise madvise [never]', '0']
+      tags: thp
+
+    # Watermark boosting: after a fragmenting allocation, kswapd reclaims up to
+    # 150% of the high watermark extra (factor 15000). On a fragmented host it
+    # fires again and again and swaps with plenty of RAM free. 0 turns it off;
+    # the normal watermarks still apply.
+    - name: Turn off watermark boosting
+      ansible.posix.sysctl:
+        name: vm.watermark_boost_factor
+        value: "0"
+        sysctl_file: /etc/sysctl.d/90-watermark-boost.conf
+        reload: true
       tags: thp
 
     # ksmtuned (ksm-control-daemon) raises KSM's pages_to_scan by 300 a minute
@@ -505,6 +527,8 @@
     # since when, and whether the running kernel is older than the newest one
     # installed. node_exporter reads it through the textfile collector, and
     # ProxmoxHostUpdatesWaiting / ProxmoxHostRebootWaiting fire after 30 days.
+    # The drop-in also exports buddyinfo and the reclaim, compaction and THP
+    # counters from /proc/vmstat, so a swap burst shows what drove it.
     # The upgrade itself is the `pve-upgrade` task at the end of this section,
     # which runs only when asked for by tag. Steps: docs/runbooks/proxmox-host.md.
     - name: Create the node_exporter textfile directory
@@ -535,7 +559,7 @@
           # Managed by infra/playbooks/pve-host.yml.
           [Service]
           ExecStart=
-          ExecStart=/usr/local/bin/node_exporter --collector.textfile.directory=/var/lib/node_exporter/textfile
+          ExecStart=/usr/local/bin/node_exporter --collector.textfile.directory=/var/lib/node_exporter/textfile --collector.buddyinfo --collector.vmstat.fields=^(pgscan|pgsteal|compact|allocstall|kswapd|thp|pswp|pgpg|pg.*fault|oom_kill).*
       register: pve_node_exporter_dropin
       tags: patching
 
