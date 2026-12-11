@@ -255,22 +255,6 @@ func (e fleetEnv) mintAuthkey(c fleetCreds, expires time.Time) (string, error) {
 
 // ---- Cloudflare -------------------------------------------------------------------
 
-// cfZone reads the zone's name and the account that holds it.
-func (e fleetEnv) cfZone(token, zoneID string) (name, accountID string, err error) {
-	var out struct {
-		Result struct {
-			Name    string `json:"name"`
-			Account struct {
-				ID string `json:"id"`
-			} `json:"account"`
-		} `json:"result"`
-	}
-	if _, err := fleetHTTP(e.client, http.MethodGet, e.cfURL+"/zones/"+zoneID, token, nil, &out); err != nil {
-		return "", "", fmt.Errorf("reading Cloudflare zone %s: %w", zoneID, err)
-	}
-	return out.Result.Name, out.Result.Account.ID, nil
-}
-
 // cfRateLimitRuleset names the zone's http_ratelimit entrypoint ruleset;
 // found is false when the zone has none.
 func (e fleetEnv) cfRateLimitRuleset(token, zoneID string) (name string, found bool, err error) {
@@ -299,22 +283,25 @@ type cfConnector struct {
 	} `json:"conns"`
 }
 
-func (e fleetEnv) cfConnectionsURL(slot fleetSlot, tunnelID string) (string, error) {
+func (e fleetEnv) cfConnectionsURL(accountID, tunnelID string) (string, error) {
 	if !fleetTunnelIDRe.MatchString(tunnelID) {
 		return "", fmt.Errorf("tunnel id %q is not a UUID", tunnelID)
 	}
-	return e.cfURL + "/accounts/" + slot.AccountID + "/cfd_tunnel/" + tunnelID + "/connections", nil
+	if !fleetCFIDRe.MatchString(accountID) {
+		return "", fmt.Errorf("account id %q is not 32 hex characters", accountID)
+	}
+	return e.cfURL + "/accounts/" + accountID + "/cfd_tunnel/" + tunnelID + "/connections", nil
 }
 
-func (e fleetEnv) cfConnectors(slot fleetSlot, tunnelID string) ([]cfConnector, error) {
-	u, err := e.cfConnectionsURL(slot, tunnelID)
+func (e fleetEnv) cfConnectors(token, accountID, tunnelID string) ([]cfConnector, error) {
+	u, err := e.cfConnectionsURL(accountID, tunnelID)
 	if err != nil {
 		return nil, err
 	}
 	var out struct {
 		Result []cfConnector `json:"result"`
 	}
-	if _, err := fleetHTTP(e.client, http.MethodGet, u, slot.APIToken, nil, &out); err != nil {
+	if _, err := fleetHTTP(e.client, http.MethodGet, u, token, nil, &out); err != nil {
 		return nil, fmt.Errorf("listing the connections of tunnel %s: %w", tunnelID, err)
 	}
 	return out.Result, nil
@@ -322,15 +309,15 @@ func (e fleetEnv) cfConnectors(slot fleetSlot, tunnelID string) ([]cfConnector, 
 
 // cfDeleteConnections drops the edge connections of one connector, or of
 // every connector when clientID is "". A connector already gone is fine.
-func (e fleetEnv) cfDeleteConnections(slot fleetSlot, tunnelID, clientID string) error {
-	u, err := e.cfConnectionsURL(slot, tunnelID)
+func (e fleetEnv) cfDeleteConnections(token, accountID, tunnelID, clientID string) error {
+	u, err := e.cfConnectionsURL(accountID, tunnelID)
 	if err != nil {
 		return err
 	}
 	if clientID != "" {
 		u += "?client_id=" + url.QueryEscape(clientID)
 	}
-	if _, err := fleetHTTP(e.client, http.MethodDelete, u, slot.APIToken, nil, nil, http.StatusNotFound); err != nil {
+	if _, err := fleetHTTP(e.client, http.MethodDelete, u, token, nil, nil, http.StatusNotFound); err != nil {
 		return fmt.Errorf("deleting the stale connections of tunnel %s: %w", tunnelID, err)
 	}
 	return nil

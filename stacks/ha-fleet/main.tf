@@ -3,9 +3,9 @@
 #
 # A site is one Home Assistant box at a client. Its list lives in Vault, not
 # here: secret/ha-fleet/_sites, key "sites", a JSON map of slug -> {serial,
-# profile, location, timezone, tunnels}. This repo is public and a site is a
-# client's home, so the repo holds no site. `homelab fleet` edits that map and
-# applies this stack.
+# profile, location, timezone, own_domain, tunnels}. This repo is public and a
+# site is a client's home, so the repo holds no site. `homelab fleet` edits
+# that map and applies this stack.
 #
 # Per site this makes the private site repo and its deploy key, the site's
 # Home Assistant admin login and Installer login, and one Cloudflare Tunnel
@@ -14,37 +14,21 @@
 # secret/ha-fleet-login/<slug>, the only path the fleet manager web app reads.
 # The Cloudflare rate limit on the login flow is one ruleset per zone.
 
-# ---- Cloudflare connections -----------------------------------------------------
+# ---- Cloudflare ------------------------------------------------------------------
 
-# A connection is one Cloudflare account and zone, kept in Vault at
-# secret/ha-fleet/_cloudflare/<slot> (state, domain, host_prefix, account_id,
-# zone_id, api_token) and written by `homelab fleet connection save`. Slot
-# "a" and slot "b" always both exist: an empty slot carries a copy of the
-# current slot's ids and token, so both provider instances stay valid. The
-# stack never uses the Global API key of the generated cloudflare_provider.tf.
-locals {
-  slots             = toset(["a", "b"])
-  connection_fields = toset(["domain", "host_prefix", "account_id", "zone_id"])
-}
-
-ephemeral "vault_kv_secret_v2" "connection" {
-  for_each = local.slots
-  mount    = "secret"
-  name     = "ha-fleet/_cloudflare/${each.key}"
+# The fleet's one Cloudflare token, made by stacks/cloudflared
+# (ha-fleet-token.tf): a user token of Viktor's Cloudflare login with Tunnel
+# Write on every account and DNS Write, Zone WAF Write and Zone Read on every
+# zone, so one provider reaches every client's account. Each tunnel element
+# names its own account and zone. The stack never uses the Global API key of
+# the generated cloudflare_provider.tf.
+ephemeral "vault_kv_secret_v2" "cf_seed" {
+  mount = "secret"
+  name  = "ha-fleet/_cf_seed"
 }
 
 provider "cloudflare" {
-  alias     = "slot"
-  for_each  = local.slots
-  api_token = ephemeral.vault_kv_secret_v2.connection[each.key].data["api_token"]
-}
-
-# The non-secret fields, one each, so the state holds no API token.
-module "connection_field" {
-  source   = "../../modules/vault/kv_field"
-  for_each = { for pair in setproduct(local.slots, local.connection_fields) : "${pair[0]}/${pair[1]}" => { slot = pair[0], field = pair[1] } }
-  path     = "ha-fleet/_cloudflare/${each.value.slot}"
-  field    = each.value.field
+  api_token = ephemeral.vault_kv_secret_v2.cf_seed.data["api_token"]
 }
 
 # ha-fleet-bot, an Owner of the ha-fleet org and of nothing else
@@ -67,44 +51,32 @@ module "sites" {
 }
 
 locals {
-  connections = {
-    for slot in local.slots : slot => {
-      for field in local.connection_fields : field => module.connection_field["${slot}/${field}"].value
-    }
-  }
-
   # Only the slugs and the tunnel lists reach this stack's plan. Name a site
   # with a neutral code, never the client: CI logs and resource names show
   # the slug.
   site_map = jsondecode(module.sites.value)
   sites    = toset(keys(local.site_map))
 
-  # A site's tunnels: [{slot, gen}], absent means [{slot = "a", gen = 1}].
-  # The LAST element is the live one: the site's hostname points at it. A
-  # rotation bumps the live element's gen (same tunnel, new secret); a move
-  # appends an element in the other slot and later drops the old one.
-  site_tunnels = {
-    for slug, site in local.site_map : slug => try(site.tunnels, [{ slot = "a", gen = 1 }])
-  }
+  # A site's tunnels: [{gen, rotation, domain, host_prefix, account_id,
+  # zone_id}], written by `homelab fleet`. The LAST element is the live one:
+  # the site's hostname points at it. A rotation bumps the live element's
+  # rotation (same tunnel, new secret); a move appends an element with the
+  # next gen where the box now belongs, and drops the old one once the box
+  # runs the new one.
   tunnels = merge({}, [
-    for slug, list in local.site_tunnels : {
-      for t in list : "${t.slot}/${slug}" => { slug = slug, slot = t.slot, gen = t.gen }
+    for slug, site in local.site_map : {
+      for t in site.tunnels : "${slug}/${t.gen}" => merge(t, { slug = slug })
     }
   ]...)
-  live = { for slug, list in local.site_tunnels : slug => "${list[length(list) - 1].slot}/${slug}" }
+  live = { for slug, site in local.site_map : slug => "${slug}/${site.tunnels[length(site.tunnels) - 1].gen}" }
 
-  # The hostname of a tunnel is <host_prefix><slug>.<domain> of its slot.
-  hosts = {
-    for key, t in local.tunnels : key => "${local.connections[t.slot].host_prefix}${t.slug}.${local.connections[t.slot].domain}"
-  }
+  # The hostname of a tunnel is <host_prefix><slug>.<domain>.
+  hosts = { for key, t in local.tunnels : key => "${t.host_prefix}${t.slug}.${t.domain}" }
 
-  # One login rate limit per zone, over the hosts of both slots. When two
-  # slots name the same zone, the first slot in use there makes the ruleset.
+  # One login rate limit per zone in use, over the hosts of every tunnel in it.
   zones = {
-    for zone in distinct([for t in values(local.tunnels) : local.connections[t.slot].zone_id]) : zone => {
-      slot  = sort([for t in values(local.tunnels) : t.slot if local.connections[t.slot].zone_id == zone])[0]
-      hosts = sort([for key, t in local.tunnels : local.hosts[key] if local.connections[t.slot].zone_id == zone])
-    }
+    for zone in distinct([for t in values(local.tunnels) : t.zone_id]) : zone =>
+    sort([for key, t in local.tunnels : local.hosts[key] if t.zone_id == zone])
   }
 
   # Home Assistant runs in a VM on the box's host-only network; cloudflared
@@ -167,37 +139,35 @@ resource "forgejo_deploy_key" "site" {
 
 # ---- tunnels ---------------------------------------------------------------------
 
-# One tunnel per element of a site's tunnels list, keyed "<slot>/<slug>". The
-# secret is new for each gen: a rotation PATCHes the same tunnel with it
+# One tunnel per element of a site's tunnels list, keyed "<slug>/<gen>". The
+# secret is new for each rotation: a rotation PATCHes the same tunnel with it
 # (tunnel_secret does not force a new tunnel in provider 5.28.1).
 resource "random_bytes" "tunnel_secret" {
   for_each = local.tunnels
   length   = 32
   keepers = {
-    gen = each.value.gen
+    rotation = each.value.rotation
   }
 }
 
 resource "cloudflare_zero_trust_tunnel_cloudflared" "site" {
   for_each      = local.tunnels
-  provider      = cloudflare.slot[each.value.slot]
-  account_id    = local.connections[each.value.slot].account_id
-  name          = "ha-fleet-${each.value.slug}-${each.value.slot}"
+  account_id    = each.value.account_id
+  name          = "ha-fleet-${each.value.slug}-${each.value.gen}"
   config_src    = "cloudflare"
   tunnel_secret = random_bytes.tunnel_secret[each.key].base64
 
   lifecycle {
     precondition {
-      condition     = contains(local.slots, each.value.slot) && local.connections[each.value.slot].domain != ""
-      error_message = "A tunnel's slot must be a or b and hold a connection with a domain."
+      condition     = each.value.domain != "" && can(regex("^[0-9a-f]{32}$", each.value.account_id)) && can(regex("^[0-9a-f]{32}$", each.value.zone_id))
+      error_message = "A tunnel needs a domain and a 32-hex account_id and zone_id."
     }
   }
 }
 
 resource "cloudflare_zero_trust_tunnel_cloudflared_config" "site" {
   for_each   = local.tunnels
-  provider   = cloudflare.slot[each.value.slot]
-  account_id = local.connections[each.value.slot].account_id
+  account_id = each.value.account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.site[each.key].id
   config = {
     ingress = [
@@ -214,19 +184,18 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "site" {
 
 resource "cloudflare_dns_record" "site" {
   for_each = local.tunnels
-  provider = cloudflare.slot[each.value.slot]
-  zone_id  = local.connections[each.value.slot].zone_id
+  zone_id  = each.value.zone_id
   name     = local.hosts[each.key]
   type     = "CNAME"
   content  = "${cloudflare_zero_trust_tunnel_cloudflared.site[each.key].id}.cfargotunnel.com"
   proxied  = true
   ttl      = 1
-  comment  = "ha-fleet site ${each.value.slug}, slot ${each.value.slot} (stacks/ha-fleet)"
+  comment  = "ha-fleet site ${each.value.slug}, tunnel ${each.value.gen} (stacks/ha-fleet)"
 
   lifecycle {
     precondition {
       condition     = length(distinct(values(local.hosts))) == length(local.hosts)
-      error_message = "Two tunnels have the same hostname: two slots name the same zone with the same host prefix."
+      error_message = "Two tunnels have the same hostname: a site lists the same domain and host prefix twice."
     }
   }
 }
@@ -235,8 +204,7 @@ resource "cloudflare_dns_record" "site" {
 # read after that change, not at plan time from the old secret.
 data "cloudflare_zero_trust_tunnel_cloudflared_token" "site" {
   for_each   = local.tunnels
-  provider   = cloudflare.slot[each.value.slot]
-  account_id = local.connections[each.value.slot].account_id
+  account_id = each.value.account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.site[each.key].id
   depends_on = [cloudflare_zero_trust_tunnel_cloudflared.site]
 }
@@ -311,8 +279,8 @@ resource "vault_kv_secret_v2" "site" {
       site_repo_ssh      = "ssh://git@git.viktorbarzin.me/ha-fleet/site-${each.key}.git"
       deploy_key_private = tls_private_key.deploy[each.key].private_key_openssh
     },
-    { for key, t in local.tunnels : "tunnel_token_${t.slot}" => data.cloudflare_zero_trust_tunnel_cloudflared_token.site[key].token if t.slug == each.key },
-    { for key, t in local.tunnels : "tunnel_id_${t.slot}" => cloudflare_zero_trust_tunnel_cloudflared.site[key].id if t.slug == each.key },
+    { for key, t in local.tunnels : "tunnel_token_${t.gen}" => data.cloudflare_zero_trust_tunnel_cloudflared_token.site[key].token if t.slug == each.key },
+    { for key, t in local.tunnels : "tunnel_id_${t.gen}" => cloudflare_zero_trust_tunnel_cloudflared.site[key].id if t.slug == each.key },
   ))
 }
 
@@ -337,7 +305,6 @@ resource "vault_kv_secret_v2" "login" {
 # only http_ratelimit rule on the zone while a fleet host is in it.
 resource "cloudflare_ruleset" "login_ratelimit" {
   for_each    = local.zones
-  provider    = cloudflare.slot[each.value.slot]
   zone_id     = each.key
   name        = "ha-fleet login rate limit"
   description = "Caps Home Assistant login attempts on the ha-fleet hosts (stacks/ha-fleet)."
@@ -347,7 +314,7 @@ resource "cloudflare_ruleset" "login_ratelimit" {
     {
       ref         = "ha_fleet_login"
       description = "ha-fleet /auth/login_flow: 5 requests per 10 s per IP"
-      expression  = "(http.host in {${join(" ", [for h in each.value.hosts : "\"${h}\""])}} and starts_with(http.request.uri.path, \"/auth/login_flow\"))"
+      expression  = "(http.host in {${join(" ", [for h in each.value : "\"${h}\""])}} and starts_with(http.request.uri.path, \"/auth/login_flow\"))"
       action      = "block"
       enabled     = true
       ratelimit = {

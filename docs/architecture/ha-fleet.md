@@ -12,11 +12,11 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 |---|---|---|
 | boot server | Cloud App `fleet-boot` (repo `viktor/fleet-boot`), https://fleet-boot.viktorbarzin.me | allow-list, install script, one-time bundle claim, enrollment notices to Slack #alerts |
 | fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
-| per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, private repo `ha-fleet/site-<slug>` and its deploy key, the site's HA admin login and Installer login, one login-flow rate limit per zone |
+| per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, in the account and zone that element names, private repo `ha-fleet/site-<slug>` and its deploy key, the site's HA admin login and Installer login, one login-flow rate limit per zone |
 | Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the fleet's one token: a user token of Viktor's Cloudflare login with Tunnel Write on every account, and DNS Write, Zone WAF Write and Zone Read on every zone |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes |
-| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel, connection, remove | writes the site list and the connection slots; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
+| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel rotate, domain, remove | writes the site list and the fleet default domain; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
 | fleet manager web app | `stacks/ha-fleet-manager` (`main.tf`), namespace `ha-fleet`, https://ha-fleet.viktorbarzin.me; code Forgejo `viktor/ha-fleet-manager` | the Fleet admins' page: each Site's Stage from planned to Live, status, logins, History, How it works, and USB stick (writes the stick's files onto a FAT32 stick from Chrome or Edge, or downloads the image); writes one Request row per button, and Planned Sites to its own table. No Kubernetes rights, no Vault write |
 | fleet manager worker | `stacks/ha-fleet-manager` (`worker.tf`), namespace `ha-fleet-ops`, tailnet node `ha-fleet-ops` (`tag:fleet-ops`) | runs `homelab fleet` for one Request at a time and polls every box for status; the only writer of the site list besides an admin at the devvm |
 | test box | `stacks/ha-fleet-sim` | a Proxmox VM that plays a Wyse 5070 |
@@ -25,10 +25,10 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 
 | path | contents |
 |---|---|
-| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `tunnels` (`[{slot, gen}]`, absent means `[{"slot":"a","gen":1}]`). Private: a site is a client's home |
-| `secret/ha-fleet/_cloudflare/a`, `/b` | a Cloudflare connection each: `state` (`current`, `next` or `empty`), `domain`, `host_prefix`, `account_id`, `zone_id`, `api_token`. An empty slot carries a copy of the current slot's ids and token. Written by `homelab fleet connection save` |
-| `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's Cloudflare token, made by `stacks/cloudflared`. `homelab fleet connection domains` lists the zones it sees; `connection use` saves it into the slots |
-| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<slot>` and `tunnel_id_<slot>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
+| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) and `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty). Private: a site is a client's home |
+| `secret/ha-fleet/_domain` | the fleet default: `domain`, `host_prefix`, `account_id`, `zone_id`. Written by `homelab fleet domain default`; absent means no default, and `fleet add` then needs `--domain` |
+| `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's one Cloudflare token, made by `stacks/cloudflared`. `stacks/ha-fleet` and every `homelab fleet` Cloudflare call use it; `homelab fleet domain list` shows the zones it sees |
+| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the two logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
 | `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status` or `tunnel` |
@@ -38,25 +38,43 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 | `secret/ha-fleet-manager` | the fleet manager web app's Better Auth secret and OAuth client id; outside the fleet prefix, which the worker role reads and writes |
 | `secret/ha-fleet-sim` | the Proxmox root password for `stacks/ha-fleet-sim` (PVE refuses `args` from tokens); outside the fleet prefix on purpose |
 
-## Cloudflare connections
+## Domains
 
-A connection is one Cloudflare account and zone. `stacks/ha-fleet` reads two
-slots, `a` and `b`, and runs one Cloudflare provider instance per slot with
-that slot's API token. It does not use the Global API key: its
-`terragrunt.hcl` replaces the root's generated `cloudflare_provider.tf`.
+A box's hostname is `<host_prefix><slug>.<domain>`. The fleet default
+(`secret/ha-fleet/_domain`) gives the domain and prefix of every box without
+its own; a box's own choice is `own_domain` in its site entry. The prefix is
+optional and empty by default. Only a zone with Cloudflare status `active`
+can be picked.
+
+| change | command | boxes that move |
+|---|---|---|
+| the fleet default | `homelab fleet domain default <domain> [--host-prefix P]` | every box that follows the default |
+| one box's own domain | `homelab fleet domain set <slug> <domain> [--host-prefix P]` | that box |
+| a box back to the default | `homelab fleet domain set <slug> --default` | that box, when its hostname changes |
+| a new box | `homelab fleet add ... [--domain D [--host-prefix P]]` | none; without `--domain` it follows the default |
+
+`stacks/ha-fleet` runs one Cloudflare provider with the fleet's token from
+`_cf_seed`. It does not use the Global API key: its `terragrunt.hcl` replaces
+the root's generated `cloudflare_provider.tf`. Each tunnel element records
+the account and zone it lives in, so a box keeps its old name until a move
+switches it.
 
 | object | key | made in |
 |---|---|---|
-| tunnel `ha-fleet-<slug>-<slot>` | `<slot>/<slug>` | the slot's account |
-| CNAME `<host_prefix><slug>.<domain>` and tunnel config | `<slot>/<slug>` | the slot's zone |
-| login rate-limit ruleset | zone ID | each zone with a fleet host, over the hosts of both slots |
+| tunnel `ha-fleet-<slug>-<gen>` | `<slug>/<gen>` | the element's account |
+| CNAME `<host_prefix><slug>.<domain>` and tunnel config | `<slug>/<gen>` | the element's zone |
+| login rate-limit ruleset | zone ID | each zone with a fleet host, over the hosts of every tunnel in it (Free allows one rate-limit rule per zone) |
 
 The last element of a site's `tunnels` list is the live one: the site's
-`hostname` follows it. A rotation bumps that element's `gen`. The stack then
-writes a new secret to the same tunnel (`tunnel_secret` updates in place) and
-reads the new token after the change. A move appends an element in the other
-slot and drops the old element after the box switches. The plan fails when
-two tunnels get the same hostname, or a tunnel names a slot without a domain.
+`hostname` follows it. A rotation bumps that element's `rotation`. The stack
+then writes a new secret to the same tunnel (`tunnel_secret` updates in
+place) and reads the new token after the change. A move appends an element
+with the next `gen` in the new place, applies, switches the box, then drops
+the old element and applies again; a failed move keeps the old tunnel, and
+the same command again finishes it. A move back to a place an older element
+is still in makes that element live again. The plan fails when two tunnels
+get the same hostname, or a tunnel lacks a domain or a 32-hex account or
+zone id.
 
 ### A client's domain
 
@@ -71,23 +89,24 @@ settings rights.
 2. The client invites Viktor's Cloudflare login to that account as an
    Administrator member. Viktor accepts the invite.
 3. The domain now shows in the fleet manager's domain list
-   (`homelab fleet connection domains --json`). It shows as `pending` until
-   its nameservers point at Cloudflare, and as `active` after.
+   (`homelab fleet domain list --json`). It shows as `pending` until its
+   nameservers point at Cloudflare, and as `active` after.
 4. A Fleet admin picks an active domain, and optionally a host prefix (empty
-   by default).
-5. The worker runs `homelab fleet connection use <domain>`. It checks the
-   zone as `connection save` does and saves it as the next connection with
-   the fleet's token. Every site then moves to it, and it is promoted. The
-   same domain and prefix as the current connection changes nothing.
+   by default), as the fleet default or for one box.
+5. The worker runs `homelab fleet domain default <domain>` or
+   `homelab fleet domain set <slug> <domain>`. The CLI refuses a zone whose
+   rate-limit rules are not the fleet's, writes the choice and moves the
+   boxes it applies to. The same domain and prefix again changes nothing.
 
 Cloudflare does not decide who may change the fleet's domain: the token
 reaches every account of Viktor's login. That decision is the HA Fleet
 Admins group of the fleet manager. The CI Vault role cannot write
 `secret/ha-fleet/*`, so an apply that changes `_cf_seed` (a new token, or a
 bumped `data_json_wo_version`) runs from an admin's checkout with
-`homelab tf apply cloudflared`; CI then plans no change. A connection
-changed with the CLI shows on the Connections page within one status poll
-(10 minutes), as the worker re-reads it on every poll.
+`homelab tf apply cloudflared`; CI then plans no change. The fleet manager
+reads the default and each box's domain from `homelab fleet domain list
+--json` and `homelab fleet status --json` (`domain`, `host_prefix`,
+`follows_default`).
 
 ## Fleet manager
 
@@ -164,11 +183,11 @@ never reinstalls by accident. Re-arming the entry reinstalls it.
 - Home Assistant 2026.12 listens on port 80 and answers 8123 with a redirect. The tunnel origin, the admin proxy upstream and `ha-bootstrap` use port 80; admins still reach the box on 8123. `ha-bootstrap` follows no redirects, so a future port move fails with a clear error.
 - Home Assistant 2026.12 keeps its `http` settings (trusted proxy, ip_ban) in `.storage/http` and imports `configuration.yaml`'s `http:` only at its first start, which comes before `ha-bootstrap`. `ha-bootstrap` sets them through the `http/config/configure` websocket command, waits until a request with `X-Forwarded-For` from the box passes, then sends `http/config/promote`; an unpromoted config reverts after 5 minutes. Its final proof sends that request too, because a direct login passes even when every proxied request gets HTTP 400.
 - `fleet-<slug>.viktorbarzin.me` exists only in Cloudflare. The internal `viktorbarzin.me` zone does not carry it, so the name gives NXDOMAIN on the home networks and the devvm (`docs/architecture/dns.md`, superset rule). Admins use the tailnet path; to test the public path from inside, pin a public answer with `curl --resolve`.
-- Cloudflare's edge routes a new fleet hostname a minute or two after its DNS record exists; until then the zone's `*.viktorbarzin.me` wildcard answers 404 from the homelab tunnel. A box runs one connector, so switching it takes the old hostname down. `homelab fleet tunnel move` therefore switches the box only once the new hostname is routed (Cloudflare answers 530, a tunnel with no connector, instead of the wildcard's 404), and removes the old tunnel only once the new hostname answers 200. The edge learns a route one node at a time, so a 530 can be followed by a 404 again; each check therefore needs three passing answers in a row. Both checks go through the edge, resolved over public DNS-over-HTTPS, and wait at most 5 minutes; on a timeout both tunnels stay. On 2026-12-09 routing took 60 to 95 seconds.
+- Cloudflare's edge routes a new fleet hostname a minute or two after its DNS record exists; until then the zone's `*.viktorbarzin.me` wildcard answers 404 from the homelab tunnel. A box runs one connector, so switching it takes the old hostname down. A move therefore switches the box only once the new hostname is routed (Cloudflare answers 530, a tunnel with no connector, instead of the wildcard's 404), and removes the old tunnel only once the new hostname answers 200. The edge learns a route one node at a time, so a 530 can be followed by a 404 again; each check therefore needs three passing answers in a row. Both checks go through the edge, resolved over public DNS-over-HTTPS, and wait at most 5 minutes; on a timeout both tunnels stay. On 2026-12-09 routing took 60 to 95 seconds.
 - Cloudflare's browser integrity check answers Python's default `urllib` user agent with `403 error code: 1010`. `ha-bootstrap` talks to Home Assistant directly, so only test tools that call the public URL meet it.
 - The playbook runs with `force_handlers`: a run that fails in `ha_bootstrap` still reloads nginx, so the admin proxy listens on 8123 before the next run.
 - `homelab fleet remove` needs the box powered off: Cloudflare refuses to delete the tunnel of a box that is still connected.
-- The CI `ci` Vault role reads `secret/ha-fleet/*` and `secret/ha-fleet-login/*` but cannot write them. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and the slot records, so a write that races another fails and is rerun.
+- The CI `ci` Vault role reads `secret/ha-fleet/*` and `secret/ha-fleet-login/*` but cannot write them. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and `_domain`, so a write that races another fails and is rerun.
 
 ## Testing with a simulated box
 

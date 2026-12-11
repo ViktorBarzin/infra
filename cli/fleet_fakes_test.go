@@ -82,13 +82,13 @@ func (k *fleetFakeKV) sites(t *testing.T) map[string]fleetSite {
 	return s
 }
 
-// fakeTunnelID is the Cloudflare id of a site's tunnel in a slot.
-func fakeTunnelID(slug, slot string) string {
-	return fmt.Sprintf("%08x-0000-4000-8000-%012x", crc32.ChecksumIEEE([]byte(slug)), slot[0])
+// fakeTunnelID is the Cloudflare id of a site's tunnel of one generation.
+func fakeTunnelID(slug string, gen int) string {
+	return fmt.Sprintf("%08x-0000-4000-8000-%012x", crc32.ChecksumIEEE([]byte(slug)), gen)
 }
 
 func fakeTunnelToken(slug string, t fleetTunnel) string {
-	return fmt.Sprintf("SECRET-tunnel-%s-%s-g%d", slug, t.Slot, t.Gen)
+	return fmt.Sprintf("SECRET-tunnel-%s-g%d-r%d", slug, t.Gen, t.Rotation)
 }
 
 // fakeApply is what `homelab tf apply ha-fleet` does to Vault: one
@@ -109,10 +109,7 @@ func (k *fleetFakeKV) fakeApply(t *testing.T) {
 	}
 	for slug, site := range sites {
 		live := site.live()
-		host := "fleet-" + slug + ".example.test"
-		if rec, ok := k.data[fleetCFPrefix+live.Slot]; ok && rec["domain"] != "" {
-			host = rec["host_prefix"] + slug + "." + rec["domain"]
-		}
+		host := live.hostname(slug)
 		d := map[string]string{
 			"hostname":           host,
 			"url":                "https://" + host,
@@ -122,14 +119,14 @@ func (k *fleetFakeKV) fakeApply(t *testing.T) {
 			"installer_username": "installer",
 			"installer_password": "SECRET-instpw-" + slug,
 			"installer_totp":     "SECRET-insttotp-" + slug,
-			"tunnel_id":          fakeTunnelID(slug, live.Slot),
+			"tunnel_id":          fakeTunnelID(slug, live.Gen),
 			"tunnel_token":       fakeTunnelToken(slug, live),
 			"site_repo_ssh":      "ssh://git@git.example.test/ha-fleet/site-" + slug + ".git",
 			"deploy_key_private": "SECRET-deploykey-" + slug,
 		}
-		for _, tn := range site.tunnels() {
-			d["tunnel_id_"+tn.Slot] = fakeTunnelID(slug, tn.Slot)
-			d["tunnel_token_"+tn.Slot] = fakeTunnelToken(slug, tn)
+		for _, tn := range site.Tunnels {
+			d[fmt.Sprintf("tunnel_id_%d", tn.Gen)] = fakeTunnelID(slug, tn.Gen)
+			d[fmt.Sprintf("tunnel_token_%d", tn.Gen)] = fakeTunnelToken(slug, tn)
 		}
 		if !reflect.DeepEqual(k.data[fleetVaultPrefix+slug], d) {
 			k.set(fleetVaultPrefix+slug, d)
@@ -235,14 +232,6 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": list,
 				"result_info": map[string]any{"page": page, "per_page": perPage, "total_pages": pages, "count": len(list), "total_count": len(ids)}})
-		case len(parts) == 2 && parts[0] == "zones" && r.Method == http.MethodGet:
-			z, ok := f.cfZones[parts[1]]
-			if !ok {
-				w.WriteHeader(404)
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true,
-				"result": map[string]any{"id": parts[1], "name": z.name, "account": map[string]any{"id": z.account, "name": "x"}}})
 		case len(parts) == 6 && parts[0] == "zones" && parts[2] == "rulesets" && parts[4] == "http_ratelimit" && parts[5] == "entrypoint":
 			z, ok := f.cfZones[parts[1]]
 			if !ok || z.ruleset == "" {
@@ -534,14 +523,29 @@ func (w *fleetWorld) learnTokens() {
 			continue
 		}
 		for k, v := range d {
-			if slot, ok := strings.CutPrefix(k, "tunnel_token_"); ok {
-				w.ssh.tunnelOf[v] = d["tunnel_id_"+slot]
+			if gen, ok := strings.CutPrefix(k, "tunnel_token_"); ok {
+				w.ssh.tunnelOf[v] = d["tunnel_id_"+gen]
 			}
 		}
 	}
 }
 
 var fleetTestNow = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+// The fleet's Cloudflare token sees three zones: example.test, the default
+// with host prefix fleet-, client.test in a client's account, and
+// pending.test, still waiting for its nameservers.
+const (
+	cfSeedToken = "SECRET-cf-seed-0123456789abcdef"
+	zoneP       = "ffffffffffffffffffffffffffffffff"
+)
+
+var (
+	acctA, zoneA = strings.Repeat("a", 32), strings.Repeat("1", 32)
+	acctC, zoneC = strings.Repeat("d", 32), strings.Repeat("c", 32)
+	placeA       = fleetPlace{Domain: "example.test", HostPrefix: "fleet-", AccountID: acctA, ZoneID: zoneA}
+	placeC       = fleetPlace{Domain: "client.test", HostPrefix: "", AccountID: acctC, ZoneID: zoneC}
+)
 
 func newFleetWorld(t *testing.T) *fleetWorld {
 	kv := newFleetFakeKV()
@@ -553,6 +557,12 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	ssh := &fakeSSH{boxes: map[string]*fakeBox{}, apis: apis, tunnelOf: map[string]string{}}
 	w := &fleetWorld{kv: kv, apis: apis, hl: hl, ssh: ssh, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, clock: fleetTestNow, public: map[string][]int{}}
 	hl.afterApply = w.learnTokens
+	kv.set(fleetCFSeedPath, map[string]string{"api_token": cfSeedToken})
+	apis.cfTokens[cfSeedToken] = true
+	apis.cfZones[zoneA] = fakeCFZone{name: "example.test", account: acctA}
+	apis.cfZones[zoneC] = fakeCFZone{name: "client.test", account: acctC}
+	apis.cfZones[zoneP] = fakeCFZone{name: "pending.test", account: acctC, status: "pending"}
+	kv.set(fleetDefaultPath, placeA.data())
 	w.env = fleetEnv{
 		kv:         kv,
 		client:     apis.srv.Client(),
@@ -591,6 +601,9 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	}
 	return w
 }
+
+// fakeTunnelsJSON is a site's tunnel list with one tunnel at the default.
+var fakeTunnelsJSON = `[{"gen":1,"rotation":0,"domain":"example.test","host_prefix":"fleet-","account_id":"` + strings.Repeat("a", 32) + `","zone_id":"` + strings.Repeat("1", 32) + `"}]`
 
 func addOpts(slug, serial, profile string) fleetAddOpts {
 	return fleetAddOpts{Slug: slug, Serial: serial, Profile: profile, Timezone: fleetDefaultTimezone, ExpiresDays: 30}

@@ -167,7 +167,8 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 	}
 
 	// The site list holds the site.
-	if got := w.kv.sites(t)["a1"]; !got.equal(fleetSite{Serial: "ABC1234", Profile: "wyse-5070", Location: "Client room", Timezone: "Europe/Sofia"}) {
+	if got := w.kv.sites(t)["a1"]; !got.equal(fleetSite{Serial: "ABC1234", Profile: "wyse-5070", Location: "Client room", Timezone: "Europe/Sofia",
+		Tunnels: []fleetTunnel{tunnelAt(1, placeA)}}) {
 		t.Errorf("site list entry = %+v", got)
 	}
 
@@ -195,7 +196,7 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 		t.Errorf("bundle installer login = %v, want the site's own", inst)
 	}
 	if bundle["headscale_authkey"] != "SECRET-authkey-1" || bundle["deploy_key"] != "SECRET-deploykey-a1" ||
-		bundle["tunnel_token"] != "SECRET-tunnel-a1-a-g1" || bundle["hostname"] != "fleet-a1.example.test" {
+		bundle["tunnel_token"] != "SECRET-tunnel-a1-g1-r0" || bundle["hostname"] != "fleet-a1.example.test" {
 		t.Errorf("bundle = %v", bundle)
 	}
 	if _, ok := w.apis.entries["ABC1234"]; !ok {
@@ -302,7 +303,7 @@ func TestFleetAddStopsWhenTheSiteListChangesUnderIt(t *testing.T) {
 	w := newFleetWorld(t)
 	w.kv.beforePut = func(path string) {
 		w.kv.beforePut = nil
-		w.kv.set(fleetSitesPath, map[string]string{"sites": `{"z9":{"serial":"ZZZ9999","profile":"sim-qemu","location":"","timezone":"Europe/Sofia"}}`})
+		w.kv.set(fleetSitesPath, map[string]string{"sites": `{"z9":{"serial":"ZZZ9999","profile":"sim-qemu","location":"","timezone":"Europe/Sofia","tunnels":` + fakeTunnelsJSON + `}}`})
 	}
 	err := fleetAdd(w.env, addOpts("a1", "ABC1234", "wyse-5070"))
 	if err == nil || !strings.Contains(err.Error(), "again") {
@@ -454,8 +455,8 @@ func TestFleetListShowsStateWithoutSecretsOrLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// b2 is listed but its box was never armed.
-	w.kv.set(fleetSitesPath, map[string]string{"sites": `{"a1":{"serial":"ABC1234","profile":"wyse-5070","location":"Client room","timezone":"Europe/Sofia"},` +
-		`"b2":{"serial":"BBB2222","profile":"sim-qemu","location":"Other place","timezone":"Europe/Sofia"}}`})
+	w.kv.set(fleetSitesPath, map[string]string{"sites": `{"a1":{"serial":"ABC1234","profile":"wyse-5070","location":"Client room","timezone":"Europe/Sofia","tunnels":` + fakeTunnelsJSON + `},` +
+		`"b2":{"serial":"BBB2222","profile":"sim-qemu","location":"Other place","timezone":"Europe/Sofia","tunnels":` + fakeTunnelsJSON + `}}`})
 	w.apis.entries["ABC1234"]["state"] = "ready"
 	w.apis.nodes = []fakeNode{{ID: "11", Name: "fleet-a1", GivenName: "fleet-a1", Online: true, Tags: []string{"tag:fleet"}}}
 	w.stdout.Reset()
@@ -501,7 +502,7 @@ func TestFleetListShowsABootEntryNoSiteOwns(t *testing.T) {
 
 func TestFleetListMarksAnExpiredEntry(t *testing.T) {
 	w := newFleetWorld(t)
-	w.kv.set(fleetSitesPath, map[string]string{"sites": `{"a1":{"serial":"ABC1234","profile":"wyse-5070","location":"","timezone":"Europe/Sofia"}}`})
+	w.kv.set(fleetSitesPath, map[string]string{"sites": `{"a1":{"serial":"ABC1234","profile":"wyse-5070","location":"","timezone":"Europe/Sofia","tunnels":` + fakeTunnelsJSON + `}}`})
 	w.apis.entries["ABC1234"] = map[string]any{"serial": "ABC1234", "slug": "a1", "state": "allowed", "expires_at": "2026-12-01T00:00:00.000Z"}
 	rows, err := fleetListRows(w.env)
 	if err != nil {
@@ -538,10 +539,15 @@ func TestFleetHelpDoesNothing(t *testing.T) {
 	var b bytes.Buffer
 	_, _ = io.WriteString(&b, fleetHelp())
 	for _, s := range []string{"fleet add", "fleet list", "fleet remove", "--profile", "--expires-days", "--yes",
-		"--no-vaultwarden", "fleet status", "fleet run", "fleet tunnel rotate", "fleet tunnel move",
-		"fleet connection list", "fleet connection save", "fleet connection promote", "FLEET_SSH_KEY", "FLEET_SSH_PROXY"} {
+		"--no-vaultwarden", "fleet status", "fleet run", "fleet tunnel rotate", "--domain", "--host-prefix",
+		"fleet domain list", "fleet domain default", "fleet domain set", "FLEET_SSH_KEY", "FLEET_SSH_PROXY"} {
 		if !strings.Contains(b.String(), s) {
 			t.Errorf("help lacks %q", s)
+		}
+	}
+	for _, s := range []string{"fleet connection", "tunnel move"} {
+		if strings.Contains(b.String(), s) {
+			t.Errorf("help still names the removed %q", s)
 		}
 	}
 }

@@ -254,38 +254,23 @@ func (r fleetRunState) check() error {
 	return nil
 }
 
-// fleetSiteStatus is one element of `fleet status --json`.
+// fleetSiteStatus is one element of `fleet status --json`. Hostname, domain
+// and host prefix are those of the live tunnel.
 type fleetSiteStatus struct {
-	Slug       string         `json:"slug"`
-	Serial     string         `json:"serial"`
-	Hostname   string         `json:"hostname"`
-	Connection string         `json:"connection"`
-	Online     bool           `json:"online"`
-	LastSeen   *string        `json:"last_seen"`
-	Run        *fleetRunState `json:"run"`
-	Error      *string        `json:"error"`
-}
-
-// fleetSiteHost is the live public name of a site and the domain of its
-// connection. Before the first connection save it falls back to the
-// hostname the stack wrote.
-func (e fleetEnv) fleetSiteHost(slots fleetSlots, slug string, site fleetSite) (host, domain string) {
-	if s := slots[site.live().Slot]; s.exists && s.Domain != "" {
-		return s.hostname(slug), s.Domain
-	}
-	d, _, err := e.kv.Get(fleetVaultPrefix + slug)
-	if err != nil {
-		return "", ""
-	}
-	return d["hostname"], ""
+	Slug           string         `json:"slug"`
+	Serial         string         `json:"serial"`
+	Hostname       string         `json:"hostname"`
+	Domain         string         `json:"domain"`
+	HostPrefix     string         `json:"host_prefix"`
+	FollowsDefault bool           `json:"follows_default"`
+	Online         bool           `json:"online"`
+	LastSeen       *string        `json:"last_seen"`
+	Run            *fleetRunState `json:"run"`
+	Error          *string        `json:"error"`
 }
 
 func fleetStatusRows(e fleetEnv) ([]fleetSiteStatus, error) {
 	sites, _, err := readFleetSites(e.kv)
-	if err != nil {
-		return nil, err
-	}
-	slots, err := readFleetSlots(e.kv)
 	if err != nil {
 		return nil, err
 	}
@@ -300,8 +285,9 @@ func fleetStatusRows(e fleetEnv) ([]fleetSiteStatus, error) {
 	slugs := sortedKeys(sites)
 	rows := fleetEach(slugs, func(slug string) fleetSiteStatus {
 		site := sites[slug]
-		st := fleetSiteStatus{Slug: slug, Serial: site.Serial}
-		st.Hostname, st.Connection = e.fleetSiteHost(slots, slug, site)
+		live := site.live()
+		st := fleetSiteStatus{Slug: slug, Serial: site.Serial, Hostname: live.hostname(slug),
+			Domain: live.Domain, HostPrefix: live.HostPrefix, FollowsDefault: site.Own == nil}
 		n, ok := siteNode(nodes, slug)
 		if ok {
 			st.Online = n.Online

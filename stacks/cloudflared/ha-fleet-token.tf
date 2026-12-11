@@ -1,9 +1,9 @@
 # The Cloudflare API token of the ha-fleet stack and of the fleet manager
-# (docs/architecture/ha-fleet.md, "Cloudflare connections").
+# (docs/architecture/ha-fleet.md, "Domains").
 #
 # stacks/ha-fleet makes each site's tunnel, its DNS name and the login rate
-# limit through a connection record, secret/ha-fleet/_cloudflare/<slot>, and
-# each record carries this token. It is a user token of Viktor's Cloudflare
+# limit with this token, read from secret/ha-fleet/_cf_seed; each tunnel
+# names its own account and zone. It is a user token of Viktor's Cloudflare
 # login and reaches every account that login is a member of, so a client who
 # invites that login as an Administrator shows up in the fleet manager's
 # domain list with no further step. Who may change the fleet's domain is then
@@ -18,8 +18,8 @@
 #
 # Cloudflare returns the value once, at creation, so the state keeps it (a
 # Residual secret, ADR-0046). Rotate by tainting
-# cloudflare_api_token.ha_fleet and bumping data_json_wo_version, then copy
-# the new value into the connection record (`homelab fleet connection save`).
+# cloudflare_api_token.ha_fleet and bumping data_json_wo_version; the next
+# ha-fleet apply and every `homelab fleet` verb read the new value.
 
 locals {
   ha_fleet_token_permissions = {

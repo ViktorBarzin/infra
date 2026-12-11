@@ -58,7 +58,6 @@ func TestParseFleetRunState(t *testing.T) {
 
 func TestFleetStatusAsksEveryOnlineBox(t *testing.T) {
 	w := newFleetWorld(t)
-	seedConnections(w, false)
 	runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
 	b2 := runningSite(t, w, "b2", "BBB2222", "100.64.0.22", "22")
 	runningSite(t, w, "c3", "CCC3333", "100.64.0.23", "23")
@@ -83,7 +82,7 @@ func TestFleetStatusAsksEveryOnlineBox(t *testing.T) {
 	if len(rows) != 5 {
 		t.Fatalf("want 5 rows, got %d", len(rows))
 	}
-	wantKeys := []string{"connection", "error", "hostname", "last_seen", "online", "run", "serial", "slug"}
+	wantKeys := []string{"domain", "error", "follows_default", "host_prefix", "hostname", "last_seen", "online", "run", "serial", "slug"}
 	for _, r := range rows {
 		if keys := sortedKeys(r); !reflect.DeepEqual(keys, wantKeys) {
 			t.Fatalf("row keys = %v, want %v", keys, wantKeys)
@@ -91,7 +90,7 @@ func TestFleetStatusAsksEveryOnlineBox(t *testing.T) {
 	}
 	a1 := rows[0]
 	if a1["slug"] != "a1" || a1["online"] != true || a1["error"] != nil || a1["hostname"] != "fleet-a1.example.test" ||
-		a1["connection"] != "example.test" || a1["last_seen"] != "2026-12-09T11:59:30Z" {
+		a1["domain"] != "example.test" || a1["host_prefix"] != "fleet-" || a1["follows_default"] != true || a1["last_seen"] != "2026-12-09T11:59:30Z" {
 		t.Errorf("a1 = %v", a1)
 	}
 	if run := a1["run"].(map[string]any); run["result"] != "ok" || run["rc"] != float64(0) || run["release"] != nil {
@@ -116,7 +115,6 @@ func TestFleetStatusAsksEveryOnlineBox(t *testing.T) {
 
 func TestFleetRun(t *testing.T) {
 	w := newFleetWorld(t)
-	seedConnections(w, false)
 	a1 := runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
 	runningSite(t, w, "b2", "BBB2222", "100.64.0.22", "22")
 	w.apis.nodes[1].Online = false
@@ -199,56 +197,5 @@ func TestFleetAddWithoutVaultwarden(t *testing.T) {
 	}
 	if _, err := parseFleetAddArgs([]string{"a1", "ABC1234", "--profile", "x", "--no-vaultwarden=yes"}); err == nil {
 		t.Error("--no-vaultwarden=yes parsed")
-	}
-}
-
-func TestFleetAddPutsANewSiteInTheCurrentConnection(t *testing.T) {
-	w := newFleetWorld(t)
-	seedConnections(w, true)
-	runningSite(t, w, "old1", "OLD1111", "100.64.0.21", "21")
-	// The next connection becomes current once old1 is off slot a.
-	w.apis.nodes[0].Online = false
-	if err := fleetRemove(w.env, "old1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := fleetConnectionPromote(w.env); err != nil {
-		t.Fatal(err)
-	}
-	o := addOpts("a1", "ABC1234", "wyse-5070")
-	o.NoVaultwarden = true
-	if err := fleetAdd(w.env, o); err != nil {
-		t.Fatal(err)
-	}
-	site := w.kv.sites(t)["a1"]
-	if !reflect.DeepEqual(site.Tunnels, []fleetTunnel{{Slot: "b", Gen: 1}}) {
-		t.Errorf("new site tunnels = %v, want slot b", site.Tunnels)
-	}
-	// A re-arm keeps the tunnels as they are.
-	if err := fleetAdd(w.env, o); err != nil {
-		t.Fatal(err)
-	}
-	if got := w.kv.sites(t)["a1"].Tunnels; !reflect.DeepEqual(got, site.Tunnels) {
-		t.Errorf("re-arm changed the tunnels to %v", got)
-	}
-	if !strings.Contains(w.stdout.String(), "https://fleetb-a1.next.example.test") {
-		t.Errorf("output:\n%s", w.stdout)
-	}
-}
-
-func TestFleetSiteTunnelsDefaultToSlotA(t *testing.T) {
-	var s fleetSite
-	if err := json.Unmarshal([]byte(`{"serial":"ABC1234","profile":"p","location":"","timezone":"Europe/Sofia"}`), &s); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(s.tunnels(), []fleetTunnel{{Slot: "a", Gen: 1}}) || s.live() != (fleetTunnel{Slot: "a", Gen: 1}) {
-		t.Errorf("absent tunnels = %v", s.tunnels())
-	}
-	s.Tunnels = []fleetTunnel{{Slot: "a", Gen: 3}, {Slot: "b", Gen: 1}}
-	if s.live() != (fleetTunnel{Slot: "b", Gen: 1}) || !s.usesSlot("a") {
-		t.Errorf("live = %v", s.live())
-	}
-	raw, _ := json.Marshal(fleetSite{Serial: "X"})
-	if strings.Contains(string(raw), "tunnels") {
-		t.Errorf("an absent tunnel list is written: %s", raw)
 	}
 }

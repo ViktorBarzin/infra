@@ -25,7 +25,8 @@ import (
 // tunnels, DNS names, a site repo and the site's logins, and the boot server
 // (fleet-boot.viktorbarzin.me) hands the box its sealed bundle once. The
 // other verbs live in fleet_ops.go (run, status), fleet_tunnel.go (rotate,
-// move) and fleet_connection.go (the Cloudflare connections).
+// and moving a box to a new hostname) and fleet_domain.go (the fleet
+// default domain and each box's own).
 //
 // Every step converges, so a run that failed half way is finished by running
 // the same command again: the site-list edit is a no-op when the entry is
@@ -59,42 +60,74 @@ var (
 // fleetSite is one value of the _sites map. The field names are what
 // stacks/ha-fleet and the boot server read.
 type fleetSite struct {
-	Serial   string        `json:"serial"`
-	Profile  string        `json:"profile"`
-	Location string        `json:"location"`
-	Timezone string        `json:"timezone"`
-	Tunnels  []fleetTunnel `json:"tunnels,omitempty"`
+	Serial   string `json:"serial"`
+	Profile  string `json:"profile"`
+	Location string `json:"location"`
+	Timezone string `json:"timezone"`
+	// Own is the box's own domain and prefix; nil follows the fleet default.
+	Own     *fleetPlace   `json:"own_domain,omitempty"`
+	Tunnels []fleetTunnel `json:"tunnels"`
 }
 
-// fleetTunnel is one Cloudflare tunnel of a site: the connection slot it
-// lives in and the generation of its secret. A new generation is the same
-// tunnel with a new secret.
+// fleetTunnel is one Cloudflare tunnel of a site, "<slug>/<gen>" in the
+// stack, in the place it was made. A move adds a tunnel with the next gen; a
+// rotation bumps the rotation, which gives the same tunnel a new secret.
 type fleetTunnel struct {
-	Slot string `json:"slot"`
-	Gen  int    `json:"gen"`
+	Gen      int `json:"gen"`
+	Rotation int `json:"rotation"`
+	fleetPlace
 }
 
-// tunnels is the site's tunnel list; an absent list is one tunnel in slot a.
-// The last element is the live one: the public DNS name points at it.
-func (s fleetSite) tunnels() []fleetTunnel {
-	if len(s.Tunnels) == 0 {
-		return []fleetTunnel{{Slot: "a", Gen: 1}}
-	}
-	return slices.Clone(s.Tunnels)
-}
-
+// live is the last tunnel: the site's hostname points at it. A parsed site
+// always has one.
 func (s fleetSite) live() fleetTunnel {
-	t := s.tunnels()
-	return t[len(t)-1]
+	return s.Tunnels[len(s.Tunnels)-1]
 }
 
-func (s fleetSite) usesSlot(slot string) bool {
-	return slices.ContainsFunc(s.tunnels(), func(t fleetTunnel) bool { return t.Slot == slot })
+// want is where the box belongs: its own place, else the fleet default. ok
+// is false for a box that follows a default that is not set.
+func (s fleetSite) want(def *fleetPlace) (fleetPlace, bool) {
+	switch {
+	case s.Own != nil:
+		return *s.Own, true
+	case def != nil:
+		return *def, true
+	}
+	return fleetPlace{}, false
+}
+
+// settled is true when the box has one tunnel, in want.
+func (s fleetSite) settled(want fleetPlace) bool {
+	return len(s.Tunnels) == 1 && s.live().fleetPlace == want
 }
 
 func (s fleetSite) equal(o fleetSite) bool {
+	sameOwn := (s.Own == nil) == (o.Own == nil) && (s.Own == nil || *s.Own == *o.Own)
 	return s.Serial == o.Serial && s.Profile == o.Profile && s.Location == o.Location &&
-		s.Timezone == o.Timezone && slices.Equal(s.tunnels(), o.tunnels())
+		s.Timezone == o.Timezone && sameOwn && slices.Equal(s.Tunnels, o.Tunnels)
+}
+
+// check refuses a site entry the stack could not apply.
+func (s fleetSite) check(slug string) error {
+	if len(s.Tunnels) == 0 {
+		return fmt.Errorf("site %s has no tunnel", slug)
+	}
+	gens := map[int]bool{}
+	for _, t := range s.Tunnels {
+		if t.Gen < 1 || t.Rotation < 0 || gens[t.Gen] {
+			return fmt.Errorf("site %s has a tunnel with gen %d and rotation %d; gens are distinct and from 1", slug, t.Gen, t.Rotation)
+		}
+		gens[t.Gen] = true
+		if err := t.check(); err != nil {
+			return fmt.Errorf("site %s tunnel %d: %w", slug, t.Gen, err)
+		}
+	}
+	if s.Own != nil {
+		if err := s.Own.check(); err != nil {
+			return fmt.Errorf("site %s own domain: %w", slug, err)
+		}
+	}
+	return nil
 }
 
 // fleetKV is the slice of Vault KV-v2 the fleet verbs use. Get returns
@@ -148,6 +181,9 @@ type fleetAddOpts struct {
 	HasTimezone   bool
 	ExpiresDays   int
 	NoVaultwarden bool
+	// Domain and HostPrefix are the box's own; no Domain follows the default.
+	Domain     string
+	HostPrefix string
 }
 
 func validateFleetSlug(slug string) error {
@@ -180,6 +216,7 @@ func fleetWantsHelp(args []string) bool {
 func parseFleetAddArgs(args []string) (fleetAddOpts, error) {
 	o := fleetAddOpts{Timezone: fleetDefaultTimezone, ExpiresDays: fleetDefaultExpiry}
 	var pos []string
+	hasPrefix := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
@@ -208,6 +245,10 @@ func parseFleetAddArgs(args []string) (fleetAddOpts, error) {
 			o.Location, o.HasLocation = value, true
 		case "timezone":
 			o.Timezone, o.HasTimezone = value, true
+		case "domain":
+			o.Domain = strings.ToLower(strings.TrimSpace(value))
+		case "host-prefix":
+			o.HostPrefix, hasPrefix = strings.ToLower(strings.TrimSpace(value)), true
 		case "expires-days":
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 || n > 365 {
@@ -219,7 +260,7 @@ func parseFleetAddArgs(args []string) (fleetAddOpts, error) {
 		}
 	}
 	if len(pos) != 2 {
-		return o, fmt.Errorf("usage: homelab fleet add <slug> <service-tag> --profile <profile> [--location TEXT] [--timezone TZ] [--expires-days N] [--no-vaultwarden]")
+		return o, fmt.Errorf("usage: homelab fleet add <slug> <service-tag> --profile <profile> [--location TEXT] [--timezone TZ] [--expires-days N] [--domain D [--host-prefix P]] [--no-vaultwarden]")
 	}
 	o.Slug = pos[0]
 	if err := validateFleetSlug(o.Slug); err != nil {
@@ -242,7 +283,13 @@ func parseFleetAddArgs(args []string) (fleetAddOpts, error) {
 	if _, err := time.LoadLocation(o.Timezone); err != nil || o.Timezone == "" {
 		return o, fmt.Errorf("--timezone %q is not an IANA time zone such as Europe/Sofia", o.Timezone)
 	}
-	return o, nil
+	if o.Domain == "" {
+		if hasPrefix {
+			return o, fmt.Errorf("--host-prefix goes with --domain: a box that follows the fleet default takes the default's prefix")
+		}
+		return o, nil
+	}
+	return o, fleetPick{Domain: o.Domain, HostPrefix: o.HostPrefix}.check()
 }
 
 func parseFleetRemoveArgs(args []string) (slug string, yes bool, err error) {
@@ -274,6 +321,11 @@ func parseFleetSites(raw string) (map[string]fleetSite, error) {
 	}
 	if err := json.Unmarshal([]byte(raw), &sites); err != nil {
 		return nil, fmt.Errorf("%s key sites is not a JSON map of slug to site: %w", fleetSitesPath, err)
+	}
+	for slug, s := range sites {
+		if err := s.check(slug); err != nil {
+			return nil, fmt.Errorf("%s: %w", fleetSitesPath, err)
+		}
 	}
 	return sites, nil
 }
@@ -327,7 +379,7 @@ func upsertFleetSite(sites map[string]fleetSite, o fleetAddOpts) (fleetSite, boo
 		return fleetSite{}, false, fmt.Errorf("site %q is the box with service tag %s; to move it to %s run `homelab fleet remove %s` first",
 			o.Slug, cur.Serial, o.Serial, o.Slug)
 	}
-	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Tunnels: cur.Tunnels}
+	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Own: cur.Own, Tunnels: cur.Tunnels}
 	if o.HasLocation || !exists {
 		next.Location = o.Location
 	}
@@ -426,24 +478,49 @@ func fleetAdd(e fleetEnv, o fleetAddOpts) error {
 	if err != nil {
 		return err
 	}
-	slots, err := readFleetSlots(e.kv)
-	if err != nil {
-		return err
-	}
-
-	// 2. The site list, with a check-and-set write. A new site gets its
-	// tunnel in the current connection.
 	sites, ver, err := readFleetSites(e.kv)
 	if err != nil {
 		return err
 	}
-	_, existed := sites[o.Slug]
+	cur, existed := sites[o.Slug]
+	var own *fleetPlace
+	if o.Domain != "" {
+		token, err := e.fleetSeedToken()
+		if err != nil {
+			return err
+		}
+		place, err := e.pickFleetPlace(token, fleetPick{Domain: o.Domain, HostPrefix: o.HostPrefix})
+		if err != nil {
+			return err
+		}
+		if existed && (cur.Own == nil || *cur.Own != place) {
+			return fmt.Errorf("site %s already exists at %s; to move it run homelab fleet domain set %s %s --host-prefix=%s",
+				o.Slug, cur.live().hostname(o.Slug), o.Slug, place.Domain, place.HostPrefix)
+		}
+		own = &place
+	}
+	var start fleetPlace
+	if !existed {
+		def, _, err := readFleetDefault(e.kv)
+		if err != nil {
+			return err
+		}
+		want, ok := fleetSite{Own: own}.want(def)
+		if !ok {
+			return fmt.Errorf("no fleet default domain is set: run homelab fleet domain default <domain> first, or pass --domain")
+		}
+		start = want
+	}
+
+	// 2. The site list, with a check-and-set write. A new site gets its
+	// first tunnel where it belongs.
 	site, changed, err := upsertFleetSite(sites, o)
 	if err != nil {
 		return err
 	}
-	if cur, ok := slots.current(); ok && !existed {
-		site.Tunnels = []fleetTunnel{{Slot: cur.Slot, Gen: 1}}
+	if !existed {
+		site.Own = own
+		site.Tunnels = []fleetTunnel{{Gen: 1, fleetPlace: start}}
 		sites[o.Slug] = site
 	}
 	if changed {
@@ -681,10 +758,12 @@ func fleetRemove(e fleetEnv, slug string) error {
 		fmt.Fprintf(e.stdout, "  %s\n", d)
 	}
 	host := siteData["hostname"]
-	if host == "" {
-		host = "fleet-" + slug + ".viktorbarzin.me"
+	if host == "" && listed {
+		host = site.live().hostname(slug)
 	}
-	fmt.Fprintf(e.stdout, "  a Vaultwarden item %s, if fleet add made one, is kept: homelab vault has no delete verb, so delete it in the Vaultwarden app\n", host)
+	if host != "" {
+		fmt.Fprintf(e.stdout, "  a Vaultwarden item %s, if fleet add made one, is kept: homelab vault has no delete verb, so delete it in the Vaultwarden app\n", host)
+	}
 	return nil
 }
 

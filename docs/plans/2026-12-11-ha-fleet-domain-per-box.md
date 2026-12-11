@@ -1,5 +1,5 @@
 ---
-status: draft
+status: executing
 plan: true
 ---
 
@@ -23,10 +23,10 @@ A box uses its own choice when it has one, and the fleet default when it does no
 [
   {"type": "rectangle", "id": "admin", "x": 0, "y": 150, "width": 180, "height": 80, "backgroundColor": "#d0bfff", "label": {"text": "Fleet admin", "fontSize": 18}},
   {"type": "rectangle", "id": "conn", "x": 280, "y": 40, "width": 260, "height": 90, "backgroundColor": "#b2f2bb", "label": {"text": "Connections page\nfleet default:\nviktorbarzin.me, fleet-", "fontSize": 16}},
-  {"type": "rectangle", "id": "page", "x": 280, "y": 250, "width": 260, "height": 90, "backgroundColor": "#b2f2bb", "label": {"text": "Box page\nown choice:\nsunnybuild.com, no prefix", "fontSize": 16}},
+  {"type": "rectangle", "id": "page", "x": 280, "y": 250, "width": 260, "height": 90, "backgroundColor": "#b2f2bb", "label": {"text": "Box page\nown choice:\nclient.example, no prefix", "fontSize": 16}},
   {"type": "rectangle", "id": "b1", "x": 680, "y": 0, "width": 300, "height": 70, "backgroundColor": "#d3f9d8", "label": {"text": "box 1, follows default\nfleet-box1.viktorbarzin.me", "fontSize": 16}},
   {"type": "rectangle", "id": "b2", "x": 680, "y": 110, "width": 300, "height": 70, "backgroundColor": "#d3f9d8", "label": {"text": "box 2, follows default\nfleet-box2.viktorbarzin.me", "fontSize": 16}},
-  {"type": "rectangle", "id": "b3", "x": 680, "y": 265, "width": 300, "height": 70, "backgroundColor": "#d3f9d8", "label": {"text": "box 3, own choice\nbox3.sunnybuild.com", "fontSize": 16}},
+  {"type": "rectangle", "id": "b3", "x": 680, "y": 265, "width": 300, "height": 70, "backgroundColor": "#d3f9d8", "label": {"text": "box 3, own choice\nbox3.client.example", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "admin"}, "end": {"id": "conn"}, "strokeColor": "#6741d9"},
   {"type": "arrow", "start": {"id": "admin"}, "end": {"id": "page"}, "strokeColor": "#6741d9"},
   {"type": "arrow", "start": {"id": "conn"}, "end": {"id": "b1"}, "strokeColor": "#495057"},
@@ -71,6 +71,6 @@ The fleet's one Cloudflare key reaches every client account, so a box can move t
 1. CLI: `homelab fleet domain default` and `homelab fleet domain set <box>`, with tests against fakes.
 2. Terraform `stacks/ha-fleet`: one Cloudflare provider on the fleet key; tunnels keyed by box and generation.
 3. Fleet manager: the Connections page, a Domain card on the box page, and the dropdown on /stick.
-4. Live test: give a simulated box its own prefix, then set it back to the fleet default. Repeat with sunnybuild.com once it is active.
+4. Live test: give a simulated box its own prefix, then set it back to the fleet default. Repeat with a client domain once it is active.
 
 No box is registered today, so the change needs no migration. Register the first box after this ships.
