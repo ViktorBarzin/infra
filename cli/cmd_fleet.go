@@ -66,8 +66,9 @@ func fleetHelp() string {
       --domain, the box's own domain, which must be active), runs
       homelab tf apply ha-fleet, mints a single-use tag:fleet Headscale key
       that expires with the entry, puts the sealed bundle on the boot server,
-      and stores the site's admin login in your Vaultwarden (not with
-      --no-vaultwarden: the fleet manager shows it from
+      and stores the site's admin login, with the box's console password
+      as a field, in your Vaultwarden (not with
+      --no-vaultwarden: the fleet manager shows them from
       secret/ha-fleet-login/<slug>). Prints the URL, service tag, expiry and
       the Installer's instructions. Refused with no fleet default and no
       --domain. Safe to rerun: on an existing slug with the same service tag

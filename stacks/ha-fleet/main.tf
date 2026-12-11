@@ -247,6 +247,15 @@ resource "random_password" "installer_totp" {
   override_special = "234567"
 }
 
+# The fleet user's console password, one per site, for a keyboard at the
+# box when nothing else gets in. SSH stays key-only. The box gets only the
+# bcrypt hash (bundle console_password_hash); Ubuntu's crypt reads $2a$.
+resource "random_password" "console" {
+  for_each = local.sites
+  length   = 24
+  special  = false
+}
+
 locals {
   logins = {
     for slug in local.sites : slug => {
@@ -256,6 +265,8 @@ locals {
       installer_username = "installer"
       installer_password = random_password.installer[slug].result
       installer_totp     = random_password.installer_totp[slug].result
+      console_username   = "fleet"
+      console_password   = random_password.console[slug].result
     }
   }
 }
@@ -278,13 +289,15 @@ resource "vault_kv_secret_v2" "site" {
       tunnel_token       = data.cloudflare_zero_trust_tunnel_cloudflared_token.site[local.live[each.key]].token
       site_repo_ssh      = "ssh://git@git.viktorbarzin.me/ha-fleet/site-${each.key}.git"
       deploy_key_private = tls_private_key.deploy[each.key].private_key_openssh
+      # The bundle's copy; the web app's login path does not need it.
+      console_password_hash = random_password.console[each.key].bcrypt_hash
     },
     { for key, t in local.tunnels : "tunnel_token_${t.gen}" => data.cloudflare_zero_trust_tunnel_cloudflared_token.site[key].token if t.slug == each.key },
     { for key, t in local.tunnels : "tunnel_id_${t.gen}" => cloudflare_zero_trust_tunnel_cloudflared.site[key].id if t.slug == each.key },
   ))
 }
 
-# What the fleet manager web app may read: the two logins and the hostname,
+# What the fleet manager web app may read: the logins and the hostname,
 # no tunnel token and no deploy key.
 resource "vault_kv_secret_v2" "login" {
   for_each            = local.sites

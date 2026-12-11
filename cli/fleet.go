@@ -416,6 +416,9 @@ type fleetBundle struct {
 	HAAdmin          fleetLogin `json:"ha_admin"`
 	Installer        fleetLogin `json:"installer"`
 	AdminSSHKeys     []string   `json:"admin_ssh_keys"`
+	// The fleet user's console password as a crypt hash; the box never
+	// holds the password itself.
+	ConsolePasswordHash string `json:"console_password_hash"`
 }
 
 // buildFleetBundle maps the site's Vault secret onto the bundle. A missing
@@ -449,6 +452,7 @@ func buildFleetBundle(slug, profile, timezone string, site map[string]string, ad
 			Password: need(site, sitePath, "installer_password"),
 			TOTP:     need(site, sitePath, "installer_totp"),
 		},
+		ConsolePasswordHash: need(site, sitePath, "console_password_hash"),
 	}
 	for _, line := range strings.Split(adminKeys, "\n") {
 		if k := strings.TrimSpace(line); k != "" && !strings.HasPrefix(k, "#") {
@@ -632,7 +636,8 @@ func (e fleetEnv) rearmFleetSite(creds fleetCreds, slug string, site fleetSite, 
 }
 
 // fleetVaultwarden creates or updates the site's admin login in the
-// caller's Vaultwarden and checks that it reads back.
+// caller's Vaultwarden, with the box's console password as a field, and
+// checks that it reads back.
 func fleetVaultwarden(e fleetEnv, slug, host, user string) error {
 	names, err := e.homelab(true, "vault", "list", "--search", host)
 	if err != nil {
@@ -650,7 +655,8 @@ func fleetVaultwarden(e fleetEnv, slug, host, user string) error {
 		"--from-kv", sitePath + "#ha_admin_password",
 		"--username", user,
 		"--uri", "https://" + host,
-		"--totp-from-kv", sitePath + "#ha_admin_totp"}
+		"--totp-from-kv", sitePath + "#ha_admin_totp",
+		"--field-from-kv", "Console login fleet=" + sitePath + "#console_password"}
 	if exists {
 		args = append(args, "--update")
 	}

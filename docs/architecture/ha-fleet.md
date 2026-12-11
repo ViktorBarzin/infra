@@ -27,8 +27,8 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) and `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty). Private: a site is a client's home |
 | `secret/ha-fleet/_domain` | the fleet default: `domain`, `host_prefix`, `account_id`, `zone_id`. Written by `homelab fleet domain default`; absent means no default, and `fleet add` then needs `--domain` |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's one Cloudflare token, made by `stacks/cloudflared`. `stacks/ha-fleet` and every `homelab fleet` Cloudflare call use it; `homelab fleet domain list` shows the zones it sees |
-| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
-| `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the two logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
+| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets, the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle; removing the site purges every version |
+| `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the HA admin, Installer and console logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
 | `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status` or `tunnel` |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
@@ -171,6 +171,18 @@ had no available replica for 15 minutes.
 
 After the claim the boot server answers "boot the local disk", so the box
 never reinstalls by accident. Re-arming the entry reinstalls it.
+
+## Getting into a Box
+
+| path | needs | set by |
+|---|---|---|
+| SSH as `fleet` with an Admin key | the box on the LAN or the tailnet | the base role's first tasks, before any package install, so a Run that fails later still leaves them |
+| console as `fleet` with the console password | a keyboard and screen on the box | the base role, from the bundle's `console_password_hash`; Show logins and the site's Vaultwarden item show the password. SSH never takes it |
+| GRUB `init=/bin/bash` | a keyboard and screen | nothing: the fallback when neither of the above landed |
+
+The bundle holds only the bcrypt hash of the console password. A Box claims
+its bundle once, so a Box armed before the console login (2026-12-11) gets
+it only when it is re-armed and reinstalled.
 
 ## Constraints found in testing
 

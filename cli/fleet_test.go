@@ -109,6 +109,7 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 		"hostname": "fleet-a1.example.test", "url": "https://fleet-a1.example.test",
 		"ha_admin_username": "fleet-admin", "ha_admin_password": "hapw", "ha_admin_totp": "hatotp",
 		"installer_username": "installer", "installer_password": "ipw", "installer_totp": "itotp",
+		"console_username": "fleet", "console_password": "cpw", "console_password_hash": "chash",
 		"tunnel_id": "tid", "tunnel_token": "ttok", "site_repo_ssh": "ssh://repo", "deploy_key_private": "dkey",
 	}
 	b, err := buildFleetBundle("a1", "wyse-5070", "Europe/Sofia", site, "k1\n\n k2 \n", "authkey")
@@ -127,9 +128,10 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 		"slug": "a1", "profile": "wyse-5070", "timezone": "Europe/Sofia",
 		"hostname": "fleet-a1.example.test", "headscale_authkey": "authkey",
 		"tunnel_token": "ttok", "site_repo_ssh": "ssh://repo", "deploy_key": "dkey",
-		"ha_admin":       map[string]any{"username": "fleet-admin", "password": "hapw", "totp": "hatotp"},
-		"installer":      map[string]any{"username": "installer", "password": "ipw", "totp": "itotp"},
-		"admin_ssh_keys": []any{"k1", "k2"},
+		"ha_admin":              map[string]any{"username": "fleet-admin", "password": "hapw", "totp": "hatotp"},
+		"installer":             map[string]any{"username": "installer", "password": "ipw", "totp": "itotp"},
+		"admin_ssh_keys":        []any{"k1", "k2"},
+		"console_password_hash": "chash",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("bundle\n got %v\nwant %v", got, want)
@@ -139,7 +141,8 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 func TestBuildFleetBundleNamesAMissingKeyNotItsValue(t *testing.T) {
 	site := map[string]string{"hostname": "h", "ha_admin_password": "SECRET-x"}
 	_, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, "k", "ak")
-	if err == nil || !strings.Contains(err.Error(), "tunnel_token") || !strings.Contains(err.Error(), "secret/ha-fleet/a1#installer_totp") {
+	if err == nil || !strings.Contains(err.Error(), "tunnel_token") || !strings.Contains(err.Error(), "secret/ha-fleet/a1#installer_totp") ||
+		!strings.Contains(err.Error(), "secret/ha-fleet/a1#console_password_hash") {
 		t.Fatalf("want an error naming a missing key, got %v", err)
 	}
 	assertNoSecrets(t, err.Error())
@@ -150,6 +153,7 @@ func TestBuildFleetBundleRefusesNoAdminKeys(t *testing.T) {
 		"hostname": "h", "ha_admin_username": "u", "ha_admin_password": "p", "ha_admin_totp": "t",
 		"tunnel_token": "tt", "site_repo_ssh": "r", "deploy_key_private": "d",
 		"installer_username": "i", "installer_password": "p", "installer_totp": "t",
+		"console_password_hash": "c",
 	}
 	if _, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, " \n", "ak"); err == nil {
 		t.Fatal("a bundle with no admin SSH key was built")
@@ -195,6 +199,9 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 	if inst := bundle["installer"].(map[string]any); inst["password"] != "SECRET-instpw-a1" || inst["totp"] != "SECRET-insttotp-a1" {
 		t.Errorf("bundle installer login = %v, want the site's own", inst)
 	}
+	if bundle["console_password_hash"] != "SECRET-conhash-a1" {
+		t.Errorf("bundle console_password_hash = %v, want the site's own", bundle["console_password_hash"])
+	}
 	if bundle["headscale_authkey"] != "SECRET-authkey-1" || bundle["deploy_key"] != "SECRET-deploykey-a1" ||
 		bundle["tunnel_token"] != "SECRET-tunnel-a1-g1-r0" || bundle["hostname"] != "fleet-a1.example.test" {
 		t.Errorf("bundle = %v", bundle)
@@ -209,7 +216,8 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 		{"tf", "apply", "ha-fleet", "--non-interactive"},
 		{"vault", "list", "--search", host},
 		{"vault", "put", host, "--from-kv", "secret/ha-fleet/a1#ha_admin_password", "--username", "fleet-admin",
-			"--uri", "https://" + host, "--totp-from-kv", "secret/ha-fleet/a1#ha_admin_totp"},
+			"--uri", "https://" + host, "--totp-from-kv", "secret/ha-fleet/a1#ha_admin_totp",
+			"--field-from-kv", "Console login fleet=secret/ha-fleet/a1#console_password"},
 		{"vault", "get", host, "--field", "username"},
 	}
 	if !reflect.DeepEqual(w.hl.calls, want) {

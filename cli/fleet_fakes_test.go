@@ -111,18 +111,21 @@ func (k *fleetFakeKV) fakeApply(t *testing.T) {
 		live := site.live()
 		host := live.hostname(slug)
 		d := map[string]string{
-			"hostname":           host,
-			"url":                "https://" + host,
-			"ha_admin_username":  "fleet-admin",
-			"ha_admin_password":  "SECRET-hapw-" + slug,
-			"ha_admin_totp":      "SECRET-hatotp-" + slug,
-			"installer_username": "installer",
-			"installer_password": "SECRET-instpw-" + slug,
-			"installer_totp":     "SECRET-insttotp-" + slug,
-			"tunnel_id":          fakeTunnelID(slug, live.Gen),
-			"tunnel_token":       fakeTunnelToken(slug, live),
-			"site_repo_ssh":      "ssh://git@git.example.test/ha-fleet/site-" + slug + ".git",
-			"deploy_key_private": "SECRET-deploykey-" + slug,
+			"hostname":              host,
+			"url":                   "https://" + host,
+			"ha_admin_username":     "fleet-admin",
+			"ha_admin_password":     "SECRET-hapw-" + slug,
+			"ha_admin_totp":         "SECRET-hatotp-" + slug,
+			"installer_username":    "installer",
+			"installer_password":    "SECRET-instpw-" + slug,
+			"installer_totp":        "SECRET-insttotp-" + slug,
+			"console_username":      "fleet",
+			"console_password":      "SECRET-conpw-" + slug,
+			"console_password_hash": "SECRET-conhash-" + slug,
+			"tunnel_id":             fakeTunnelID(slug, live.Gen),
+			"tunnel_token":          fakeTunnelToken(slug, live),
+			"site_repo_ssh":         "ssh://git@git.example.test/ha-fleet/site-" + slug + ".git",
+			"deploy_key_private":    "SECRET-deploykey-" + slug,
 		}
 		for _, tn := range site.Tunnels {
 			d[fmt.Sprintf("tunnel_id_%d", tn.Gen)] = fakeTunnelID(slug, tn.Gen)
