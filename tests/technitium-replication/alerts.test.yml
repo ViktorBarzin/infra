@@ -90,16 +90,27 @@ tests:
           - exp_labels: {severity: warning, job: technitium-soa, instance: t, role: tertiary, zone: viktorbarzin.lan}
           - exp_labels: {severity: warning, job: technitium-soa, instance: p, role: primary, zone: viktorbarzin.me}
 
-  # internal-view-sync never succeeded: stale at once (absent).
+  # internal-view-sync never succeeded: fires.
   - interval: 1m
     input_series:
       - series: 'internal_view_sync_status{job="internal-view-sync"}'
-        values: '1x20'
+        values: '1x200'
     alert_rule_test:
-      - eval_time: 10m
+      - eval_time: 150m
         alertname: InternalViewSyncStale
         exp_alerts:
           - exp_labels: {severity: warning}
+
+  # A Pushgateway restart drops the series for 40 minutes after a success:
+  # quiet.
+  - interval: 1m
+    input_series:
+      - series: 'internal_view_sync_last_success{job="internal-view-sync"}'
+        values: '0x30 _x40 4200x30'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: InternalViewSyncStale
+        exp_alerts: []
 
   # Hourly successes: quiet. The last success is at minute 60; at 2h15m plus
   # the 10m hold it fires.

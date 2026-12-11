@@ -7930,8 +7930,10 @@ serverFiles:
           # internal-view-sync (stacks/technitium internal_view.tf, ADR-0047)
           # writes the Internal view of viktorbarzin.me hourly and pushes its
           # result. Two missed hours mean LAN answers may lag the Public view.
+          # absent_over_time, not absent: a Pushgateway restart drops the
+          # series until the next hourly push, and that is not a failure.
           - alert: InternalViewSyncStale
-            expr: (time() - internal_view_sync_last_success) > 8100 or absent(internal_view_sync_last_success)
+            expr: (time() - internal_view_sync_last_success) > 8100 or absent_over_time(internal_view_sync_last_success[2h15m])
             for: 10m
             labels:
               severity: warning
