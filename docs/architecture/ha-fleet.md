@@ -172,6 +172,28 @@ had no available replica for 15 minutes.
 After the claim the boot server answers "boot the local disk", so the box
 never reinstalls by accident. Re-arming the entry reinstalls it.
 
+### Progress and failure causes
+
+The box page in the fleet manager shows an install progress bar. Each phase
+starts at a real report from the box; the bar moves with time inside a
+phase, against its usual length (`src/lib/progress.ts` in the app).
+
+| phase | signal (boot server event) |
+|---|---|
+| download of the installer into RAM | none: the initramfs cannot report, so the bar is an estimate from `installer-served` |
+| live system started | `installer-started`, at the first NoCloud `meta-data` fetch |
+| preparing, partitioning, installing Ubuntu, installing packages, finishing | `install-stage`, from the autoinstall `reporting:` webhook to `POST /api/progress/<install token>`; the boot server stores a stage only when it moves on |
+| restart, first boot from the disk | `claimed`, `local-boot` |
+| each role of the first configuration | `configuring <role>`, from the `fleet_progress` callback in ha-fleet/fleet, while the box has no `last-result` yet |
+| end | `ready`, `failed`, `install-failed` |
+
+A failure carries its cause. `fleet-pull` sends the failing task and the last
+60 lines of the run's log with `failed`, and reports again when another task
+fails. The installer's error command sends the end of the late commands'
+output and of `subiquity-server-debug.log`, without the install token. The
+boot server keeps up to 8000 characters; the box page shows them under the
+failed step, and Slack gets the first line.
+
 ## Constraints found in testing
 
 - The Secure Boot iPXE build has native NIC drivers only (Realtek, Intel e1000/e1000e, a few others). It has no virtio and no SNP fallback, so a VM needs an e1000e NIC.
