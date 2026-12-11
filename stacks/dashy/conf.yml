@@ -104,12 +104,6 @@ sections:
         url: https://valchedrym.viktorbarzin.me/
         target: newtab
         id: 0_1567_valchedrymopenwrt
-      - &ref_10
-        title: Valchedram Video System
-        icon: 📷
-        url: http://valchedrym-video.viktorbarzin.me:5080/
-        target: newtab
-        id: 1_1567_valchedramvideosystem
       - &ref_11
         title: Mladost 3 Router
         icon: si-ghostery
@@ -126,7 +120,6 @@ sections:
     icon: 🐶
     filteredItems:
       - *ref_9
-      - *ref_10
       - *ref_11
       - *ref_12
   - name: Monitoring
