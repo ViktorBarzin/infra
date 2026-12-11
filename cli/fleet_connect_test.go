@@ -2,111 +2,37 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 const (
-	fakeAppID     = "app-0123456789abcdef"
-	fakeAppSecret = "SECRET-app-secret-0123456789"
-	fakeCode      = "SECRET-code-0123456789"
-	fakeVerifier  = "SECRET-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
-	fakeRedirect  = "https://fleet.example.test/connections/callback"
-	fakeAccess    = "SECRET-access-0123456789abcdef"
-	zoneC         = "cccccccccccccccccccccccccccccccc"
-	acctC         = "dddddddddddddddddddddddddddddddd"
-	zoneO         = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	cfSeedToken = "SECRET-cf-seed-0123456789abcdef"
+	zoneC       = "cccccccccccccccccccccccccccccccc"
+	acctC       = "dddddddddddddddddddddddddddddddd"
+	zoneO       = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	zoneP       = "ffffffffffffffffffffffffffffffff"
 )
 
-// connectWorld is a fleet world with our app saved and one sign-in pending
-// at Cloudflare, whose session sees the client's zone (client.test).
-func connectWorld(t *testing.T) *fleetWorld {
+// seedWorld is a fleet world with the fleet's one Cloudflare token in
+// _cf_seed. The token reaches the client's zone (client.test, active), a
+// zone still waiting for its nameservers (pending.test) and one whose name
+// Cloudflare returns in mixed case.
+func seedWorld(t *testing.T) *fleetWorld {
 	t.Helper()
 	w := newFleetWorld(t)
-	w.kv.set(fleetCFAppPath, map[string]string{"client_id": fakeAppID, "client_secret": fakeAppSecret})
-	w.apis.oauth = fakeOAuth{clientID: fakeAppID, secret: fakeAppSecret, code: fakeCode, verifier: fakeVerifier,
-		redirect: fakeRedirect, access: fakeAccess}
+	w.kv.set(fleetCFSeedPath, map[string]string{"api_token": cfSeedToken})
+	w.apis.cfTokens[cfSeedToken] = true
 	w.apis.cfZones[zoneC] = fakeCFZone{name: "client.test", account: acctC}
-	w.apis.zonesOf[fakeAccess] = []string{zoneC}
+	w.apis.cfZones[zoneO] = fakeCFZone{name: "Other.Test", account: acctC}
+	w.apis.cfZones[zoneP] = fakeCFZone{name: "pending.test", account: acctC, status: "pending"}
 	return w
 }
 
-// withOtherZone lets the session see a second zone, whose name Cloudflare
-// returns in mixed case.
-func withOtherZone(w *fleetWorld) {
-	w.apis.cfZones[zoneO] = fakeCFZone{name: "Other.Test", account: acctC}
-	w.apis.zonesOf[fakeAccess] = []string{zoneO, zoneC}
-}
-
-func connectOpts() fleetConnectOpts {
-	return fleetConnectOpts{RedirectURI: fakeRedirect, Code: fakeCode, Verifier: fakeVerifier}
-}
-
-// signIn runs the first step, connect, which must succeed.
-func signIn(t *testing.T, w *fleetWorld) {
-	t.Helper()
-	if err := fleetConnect(w.env, connectOpts()); err != nil {
-		t.Fatalf("connect: %v\nstderr:\n%s", err, w.stderr)
-	}
-}
-
-// connectAndUse signs in, then picks domain with prefix.
-func connectAndUse(t *testing.T, w *fleetWorld, domain, prefix string) {
-	t.Helper()
-	signIn(t, w)
-	if err := fleetConnectionUse(w.env, fleetUseOpts{Domain: domain, HostPrefix: prefix}); err != nil {
-		t.Fatalf("use: %v\nstderr:\n%s", err, w.stderr)
-	}
-}
-
-func TestFleetConnectionAppShow(t *testing.T) {
-	w := newFleetWorld(t)
-	if err := fleetConnectionAppShow(w.env, true); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.TrimSpace(w.stdout.String()); got != `{"client_id":null}` {
-		t.Errorf("show with no app = %s", got)
-	}
-	w.stdout.Reset()
-	w.kv.set(fleetCFAppPath, map[string]string{"client_id": fakeAppID, "client_secret": fakeAppSecret})
-	if err := fleetConnectionAppShow(w.env, true); err != nil {
-		t.Fatal(err)
-	}
-	var shown map[string]any
-	if err := json.Unmarshal(w.stdout.Bytes(), &shown); err != nil || shown["client_id"] != fakeAppID || len(shown) != 1 {
-		t.Errorf("show = %s (%v)", w.stdout, err)
-	}
-	assertNoSecrets(t, w.stdout.String(), w.stderr.String())
-}
-
-func TestFleetConnectArgs(t *testing.T) {
-	o, err := parseFleetConnectArgs([]string{"--redirect-uri=" + fakeRedirect})
-	if err != nil || o.RedirectURI != fakeRedirect {
-		t.Errorf("parse = %+v, %v", o, err)
-	}
-	for _, args := range [][]string{
-		{},
-		{"--redirect-uri=http://fleet.example.test/cb"},
-		{"--redirect-uri=" + fakeRedirect, "--host-prefix="},
-		{"--redirect-uri=" + fakeRedirect, "--domain=client.test"},
-		{"--redirect-uri=" + fakeRedirect, "client.test"},
-	} {
-		if _, err := parseFleetConnectArgs(args); err == nil {
-			t.Errorf("%v: want an error", args)
-		}
-	}
-	var c fleetConnectOpts
-	if err := readFleetConnectStdin(`{"code":"`+fakeCode+`","code_verifier":"`+fakeVerifier+`"}`, &c); err != nil ||
-		c.Code != fakeCode || c.Verifier != fakeVerifier {
-		t.Errorf("stdin = %+v, %v", c, err)
-	}
-	for _, in := range []string{``, `{}`, `{"code":"x y","code_verifier":"` + fakeVerifier + `"}`, `{"code":"` + fakeCode + `","code_verifier":"short"}`} {
-		if err := readFleetConnectStdin(in, &c); err == nil {
-			t.Errorf("%q: want an error", in)
-		}
-	}
+func useDomain(w *fleetWorld, domain, prefix string) error {
+	return fleetConnectionUse(w.env, fleetUseOpts{Domain: domain, HostPrefix: prefix})
 }
 
 func TestFleetUseArgs(t *testing.T) {
@@ -124,7 +50,7 @@ func TestFleetUseArgs(t *testing.T) {
 		{"client.test", "other.test"},
 		{"client.test", "--host-prefix=a.b"},
 		{"client.test", "--host-prefix"},
-		{"client.test", "--redirect-uri=" + fakeRedirect},
+		{"client.test", "--redirect-uri=https://x.test/cb"},
 	} {
 		if _, err := parseFleetUseArgs(args); err == nil {
 			t.Errorf("%v: want an error", args)
@@ -132,144 +58,133 @@ func TestFleetUseArgs(t *testing.T) {
 	}
 }
 
-// Connect keeps the session for the domain choice and prints the domains it
-// sees, sorted and lower case, on the last line. It mints nothing.
-func TestFleetConnectStoresTheSignIn(t *testing.T) {
-	w := connectWorld(t)
-	withOtherZone(w)
-	signIn(t, w)
-	if got := lastLine(w.stdout.String()); got != "domains: client.test other.test" {
-		t.Errorf("last line = %q\nstdout:\n%s", got, w.stdout)
+// ---- connection domains -----------------------------------------------------------
+
+// domains --json is one array, sorted by domain, lower case, with Cloudflare's
+// status. A zone the fleet cannot use (a bad id or name) is left out.
+func TestFleetDomainsJSON(t *testing.T) {
+	w := seedWorld(t)
+	w.apis.cfZones["not-a-zone-id"] = fakeCFZone{name: "bad-id.test", account: acctC}
+	w.apis.cfZones[strings.Repeat("9", 32)] = fakeCFZone{name: "localhost", account: acctC}
+	if err := fleetConnectionDomains(w.env, true); err != nil {
+		t.Fatal(err)
 	}
-	d := w.kv.data[fleetCFSigninPath]
-	if d["session"] != fakeAccess || d["created_at"] != fleetTestNow.Format(time.RFC3339) || len(d) != 3 {
-		t.Errorf("sign-in = %v", d)
+	if n := strings.Count(strings.TrimSpace(w.stdout.String()), "\n"); n != 0 {
+		t.Errorf("want one line of JSON, got:\n%s", w.stdout)
 	}
-	var zones []map[string]string
-	if err := json.Unmarshal([]byte(d["zones"]), &zones); err != nil {
-		t.Fatalf("zones %q: %v", d["zones"], err)
+	var got []map[string]string
+	if err := json.Unmarshal(w.stdout.Bytes(), &got); err != nil {
+		t.Fatalf("%v:\n%s", err, w.stdout)
 	}
 	want := []map[string]string{
-		{"id": zoneO, "name": "other.test", "account_id": acctC},
-		{"id": zoneC, "name": "client.test", "account_id": acctC},
+		{"domain": "client.test", "status": "active", "account_id": acctC, "zone_id": zoneC},
+		{"domain": "other.test", "status": "active", "account_id": acctC, "zone_id": zoneO},
+		{"domain": "pending.test", "status": "pending", "account_id": acctC, "zone_id": zoneP},
 	}
-	if !reflect.DeepEqual(zones, want) {
-		t.Errorf("zones = %v", zones)
-	}
-	if len(w.apis.minted) != 0 || len(w.apis.oauth.revoked) != 0 || w.kv.data[fleetCFPrefix+"a"] != nil {
-		t.Errorf("minted %d, revoked %v, slot a %v", len(w.apis.minted), w.apis.oauth.revoked, w.kv.data[fleetCFPrefix+"a"])
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("domains\n got %v\nwant %v", got, want)
 	}
 	assertNoSecrets(t, w.stdout.String(), w.stderr.String())
 }
 
-// A second sign-in ends the session of the one still waiting.
-func TestFleetConnectReplacesAWaitingSignIn(t *testing.T) {
-	w := connectWorld(t)
-	old := "SECRET-old-session-0123456789"
-	w.kv.set(fleetCFSigninPath, map[string]string{"session": old, "zones": "[]", "created_at": fleetTestNow.Format(time.RFC3339)})
-	signIn(t, w)
-	if !reflect.DeepEqual(w.apis.oauth.revoked, []string{old}) {
-		t.Errorf("revoked = %v", w.apis.oauth.revoked)
+// More zones than one page holds: every page is read.
+func TestFleetDomainsReadsEveryPage(t *testing.T) {
+	w := seedWorld(t)
+	for i := 0; i < 120; i++ {
+		w.apis.cfZones[fmt.Sprintf("%032x", i+1)] = fakeCFZone{name: fmt.Sprintf("z%03d.test", i), account: acctC}
 	}
-	if got := w.kv.data[fleetCFSigninPath]["session"]; got != fakeAccess {
-		t.Error("the new session is not stored")
+	if err := fleetConnectionDomains(w.env, true); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestFleetConnectRefusals(t *testing.T) {
-	cases := map[string]struct {
-		setup  func(w *fleetWorld)
-		want   string
-		revoke bool // the new session was made, so it must be ended
-	}{
-		"no app saved": {func(w *fleetWorld) { delete(w.kv.data, fleetCFAppPath) }, "Cloudflare app", false},
-		"code used up": {func(w *fleetWorld) { w.apis.oauth.code = "SECRET-other-code-0123" }, "invalid_grant", false},
-		"wrong secret": {func(w *fleetWorld) { w.apis.oauth.secret = "SECRET-aaaaaaaaaaaaaaaaaaaa" }, "invalid_client", false},
-		"no zone":      {func(w *fleetWorld) { w.apis.zonesOf[fakeAccess] = []string{} }, "sees no domain", true},
+	var got []fleetDomain
+	if err := json.Unmarshal(w.stdout.Bytes(), &got); err != nil {
+		t.Fatal(err)
 	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			w := connectWorld(t)
-			c.setup(w)
-			err := fleetConnect(w.env, connectOpts())
-			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("want %q, got %v", c.want, err)
-			}
-			if _, ok := w.kv.data[fleetCFSigninPath]; ok {
-				t.Error("a sign-in was stored")
-			}
-			if got := len(w.apis.oauth.revoked) == 1; got != c.revoke {
-				t.Errorf("revoked = %d tokens", len(w.apis.oauth.revoked))
-			}
-			assertNoSecrets(t, err.Error(), w.stdout.String(), w.stderr.String())
-		})
+	if len(got) != 123 || got[0].Domain != "client.test" || got[len(got)-1].Domain != "z119.test" {
+		t.Errorf("got %d domains, first %v, last %v", len(got), got[0], got[len(got)-1])
+	}
+	if w.apis.zonePages != 3 {
+		t.Errorf("read %d pages, want 3", w.apis.zonePages)
 	}
 }
 
-// The first Connection ever: the minted token goes into slot a as current.
+func TestFleetDomainsTableAndEmpty(t *testing.T) {
+	w := seedWorld(t)
+	if err := fleetConnectionDomains(w.env, false); err != nil {
+		t.Fatal(err)
+	}
+	out := w.stdout.String()
+	for _, s := range []string{"DOMAIN", "STATUS", "client.test", "pending", zoneC} {
+		if !strings.Contains(out, s) {
+			t.Errorf("table lacks %q:\n%s", s, out)
+		}
+	}
+	w = newFleetWorld(t)
+	w.kv.set(fleetCFSeedPath, map[string]string{"api_token": cfSeedToken})
+	w.apis.cfTokens[cfSeedToken] = true
+	if err := fleetConnectionDomains(w.env, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(w.stdout.String()); got != "[]" {
+		t.Errorf("no zones: %q, want []", got)
+	}
+}
+
+func TestFleetDomainsWithoutTheSeedToken(t *testing.T) {
+	w := newFleetWorld(t)
+	err := fleetConnectionDomains(w.env, true)
+	if err == nil || err.Error() != "no fleet Cloudflare token in secret/ha-fleet/_cf_seed; apply stacks/cloudflared" {
+		t.Errorf("got %v", err)
+	}
+	if err := useDomain(w, "client.test", ""); err == nil || !strings.Contains(err.Error(), "_cf_seed") {
+		t.Errorf("use: got %v", err)
+	}
+}
+
+// ---- connection use ---------------------------------------------------------------
+
+// The first connection ever: the seed token goes into slot a as current.
 func TestFleetUseFirstConnection(t *testing.T) {
-	w := connectWorld(t)
-	connectAndUse(t, w, "client.test", "")
-	if len(w.apis.minted) != 1 {
-		t.Fatalf("minted %d tokens", len(w.apis.minted))
+	w := seedWorld(t)
+	if err := useDomain(w, "client.test", "ha-"); err != nil {
+		t.Fatalf("use: %v\nstderr:\n%s", err, w.stderr)
 	}
-	m := w.apis.minted[0]
 	a := w.kv.data[fleetCFPrefix+"a"]
-	want := map[string]string{"state": "current", "domain": "client.test", "host_prefix": "",
-		"account_id": acctC, "zone_id": zoneC, "api_token": m.value}
+	want := map[string]string{"state": "current", "domain": "client.test", "host_prefix": "ha-",
+		"account_id": acctC, "zone_id": zoneC, "api_token": cfSeedToken}
 	if !reflect.DeepEqual(a, want) {
 		t.Errorf("slot a = %v", a)
 	}
-	if m.account != acctC {
-		t.Errorf("minted in account %s", m.account)
-	}
-	wantPolicies := []any{
-		map[string]any{"effect": "allow", "permission_groups": []any{map[string]any{"id": fleetPermTunnelWrite}},
-			"resources": map[string]any{"com.cloudflare.api.account." + acctC: "*"}},
-		map[string]any{"effect": "allow", "permission_groups": []any{
-			map[string]any{"id": fleetPermDNSWrite}, map[string]any{"id": fleetPermZoneWAFWrite}, map[string]any{"id": fleetPermZoneRead}},
-			"resources": map[string]any{"com.cloudflare.api.account.zone." + zoneC: "*"}},
-	}
-	if !reflect.DeepEqual(m.body["policies"], wantPolicies) {
-		t.Errorf("policies = %v", m.body["policies"])
-	}
-	if name, _ := m.body["name"].(string); !strings.Contains(name, "ha-fleet") || !strings.Contains(name, "client.test") {
-		t.Errorf("token name = %q", name)
-	}
-	if !reflect.DeepEqual(w.apis.oauth.revoked, []string{fakeAccess}) {
-		t.Errorf("revoked = %v", w.apis.oauth.revoked)
-	}
-	if _, ok := w.kv.data[fleetCFSigninPath]; ok || !reflect.DeepEqual(w.kv.deletes, []string{fleetCFSigninPath}) {
-		t.Errorf("sign-in not deleted: deletes %v", w.kv.deletes)
+	if b := w.kv.data[fleetCFPrefix+"b"]; b["state"] != "empty" || b["zone_id"] != zoneC {
+		t.Errorf("slot b = %v", b)
 	}
 	assertNoSecrets(t, w.stdout.String(), w.stderr.String())
 }
 
-// With two domains in the account, the one picked is used with its prefix.
-func TestFleetUsePicksTheDomain(t *testing.T) {
-	w := connectWorld(t)
-	withOtherZone(w)
-	connectAndUse(t, w, "client.test", "ha-")
-	if a := w.kv.data[fleetCFPrefix+"a"]; a["zone_id"] != zoneC || a["domain"] != "client.test" || a["host_prefix"] != "ha-" {
-		t.Errorf("slot a = %v", a)
-	}
-}
-
-// With a current Connection and no Site on it, use saves the next one and
-// promotes it in the same run.
+// With a site on the current connection, use saves the next one with the
+// seed token, moves the site and promotes.
 func TestFleetUseSwitchesTheFleet(t *testing.T) {
-	w := connectWorld(t)
+	w := seedWorld(t)
 	seedConnections(w, false)
-	connectAndUse(t, w, "client.test", "")
+	runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
+	if err := useDomain(w, "client.test", ""); err != nil {
+		t.Fatalf("use: %v\nstderr:\n%s", err, w.stderr)
+	}
 	a, b := w.kv.data[fleetCFPrefix+"a"], w.kv.data[fleetCFPrefix+"b"]
-	if b["state"] != "current" || b["domain"] != "client.test" || b["api_token"] != w.apis.minted[0].value {
+	wantB := map[string]string{"state": "current", "domain": "client.test", "host_prefix": "",
+		"account_id": acctC, "zone_id": zoneC, "api_token": cfSeedToken}
+	if !reflect.DeepEqual(b, wantB) {
 		t.Errorf("slot b = %v", b)
 	}
-	if a["state"] != "empty" {
+	if a["state"] != "empty" || a["api_token"] != cfSeedToken {
 		t.Errorf("slot a = %v", a)
 	}
-	if applies(w.hl.calls) != 1 {
-		t.Errorf("want one apply (the promote), calls %v", w.hl.calls)
+	site := w.kv.sites(t)["a1"]
+	if site.live().Slot != "b" || len(site.Tunnels) != 1 {
+		t.Errorf("a1 tunnels = %v", site.Tunnels)
+	}
+	if got := w.kv.data[fleetVaultPrefix+"a1"]["hostname"]; got != "a1.client.test" {
+		t.Errorf("hostname = %s", got)
 	}
 	if !strings.Contains(w.stdout.String(), "client.test (slot b) is current") {
 		t.Errorf("stdout:\n%s", w.stdout)
@@ -277,89 +192,65 @@ func TestFleetUseSwitchesTheFleet(t *testing.T) {
 	assertNoSecrets(t, w.stdout.String(), w.stderr.String())
 }
 
-// With a Site on the current Connection, use moves it before promoting.
-func TestFleetUseMovesEverySite(t *testing.T) {
-	w := connectWorld(t)
-	seedConnections(w, false)
-	runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
-	connectAndUse(t, w, "client.test", "")
-	site := w.kv.sites(t)["a1"]
-	if site.live().Slot != "b" || len(site.Tunnels) != 1 {
-		t.Errorf("a1 tunnels = %v", site.Tunnels)
+// The current zone with another host prefix is a switch too.
+func TestFleetUseAnotherPrefixOfTheCurrentZone(t *testing.T) {
+	w := seedWorld(t)
+	if err := useDomain(w, "client.test", ""); err != nil {
+		t.Fatal(err)
 	}
-	if w.kv.data[fleetCFPrefix+"b"]["state"] != "current" || w.kv.data[fleetCFPrefix+"a"]["state"] != "empty" {
-		t.Errorf("slots a %v b %v", w.kv.data[fleetCFPrefix+"a"], w.kv.data[fleetCFPrefix+"b"])
+	if err := useDomain(w, "client.test", "ha-"); err != nil {
+		t.Fatalf("use: %v", err)
 	}
-	if got := w.kv.data[fleetVaultPrefix+"a1"]["hostname"]; got != "a1.client.test" {
-		t.Errorf("hostname = %s", got)
+	if b := w.kv.data[fleetCFPrefix+"b"]; b["state"] != "current" || b["host_prefix"] != "ha-" {
+		t.Errorf("slot b = %v", b)
 	}
 }
 
-// Connecting the account of the current Connection again replaces its token.
-func TestFleetUseAgainReplacesTheToken(t *testing.T) {
-	w := connectWorld(t)
-	w.kv.set(fleetCFPrefix+"a", map[string]string{"state": "current", "domain": "client.test", "host_prefix": "",
-		"account_id": acctC, "zone_id": zoneC, "api_token": "SECRET-old-token-0123456789"})
-	w.kv.set(fleetCFPrefix+"b", map[string]string{"state": "empty", "domain": "", "host_prefix": "",
-		"account_id": acctC, "zone_id": zoneC, "api_token": "SECRET-old-token-0123456789"})
-	connectAndUse(t, w, "client.test", "")
-	minted := w.apis.minted[0].value
-	for _, slot := range []string{"a", "b"} {
-		if got := w.kv.data[fleetCFPrefix+slot]["api_token"]; got != minted {
-			t.Errorf("slot %s token not replaced", slot)
-		}
+// The same zone and prefix as the current connection changes nothing.
+func TestFleetUseTheCurrentConnectionIsANoOp(t *testing.T) {
+	w := seedWorld(t)
+	if err := useDomain(w, "client.test", "ha-"); err != nil {
+		t.Fatal(err)
 	}
-	if w.kv.data[fleetCFPrefix+"a"]["state"] != "current" || w.kv.data[fleetCFPrefix+"b"]["state"] != "empty" {
-		t.Error("states changed")
+	w.stdout.Reset()
+	puts, calls := len(w.kv.puts), len(w.hl.calls)
+	if err := useDomain(w, "client.test", "ha-"); err != nil {
+		t.Fatalf("use again: %v", err)
 	}
-	if applies(w.hl.calls) != 1 {
-		t.Errorf("want one apply, calls %v", w.hl.calls)
+	if got := strings.TrimSpace(w.stdout.String()); got != "the fleet already uses ha-<site>.client.test" {
+		t.Errorf("stdout = %q", got)
 	}
-	if !strings.Contains(w.stdout.String(), "new token") {
-		t.Errorf("stdout:\n%s", w.stdout)
+	if len(w.kv.puts) != puts || len(w.hl.calls) != calls {
+		t.Errorf("wrote %v, ran %v", w.kv.puts[puts:], w.hl.calls[calls:])
 	}
-	assertNoSecrets(t, w.stdout.String(), w.stderr.String())
 }
 
-// A refused use mints nothing and saves no connection. The sign-in stays
-// for another pick unless it is gone or its session is dead.
+// A refused use saves no connection and applies nothing.
 func TestFleetUseRefusals(t *testing.T) {
 	cases := map[string]struct {
-		setup    func(w *fleetWorld) // before the sign-in
-		after    func(w *fleetWorld) // after it
-		domain   string
-		want     []string
-		keep     bool // the sign-in is still waiting
-		revoked  bool // its session was ended
-		noSignIn bool // run use with nothing waiting
+		setup  func(w *fleetWorld)
+		domain string
+		want   []string
 	}{
-		"nothing waiting": {noSignIn: true, domain: "client.test",
-			want: []string{"no Cloudflare sign-in is waiting"}},
-		"unknown domain": {domain: "nope.test", setup: withOtherZone,
-			want: []string{"nope.test", "client.test, other.test"}, keep: true},
+		"unknown domain": {domain: "nope.test",
+			want: []string{"nope.test", "client.test, other.test, pending.test", "invite", "Administrator"}},
 		"subdomain of a zone": {domain: "fleet.client.test",
-			want: []string{"fleet.client.test"}, keep: true},
-		"expired": {domain: "client.test", after: func(w *fleetWorld) { w.clock = w.clock.Add(fleetSigninTTL + time.Second) },
-			want: []string{"older than 10 minutes"}, revoked: true},
+			want: []string{"fleet.client.test", "invite"}},
+		"pending domain": {domain: "pending.test",
+			want: []string{"pending.test is not active in Cloudflare yet (status pending): its nameservers must point at Cloudflare first"}},
 		"zone rate-limit taken": {domain: "client.test", setup: func(w *fleetWorld) {
 			w.apis.cfZones[zoneC] = fakeCFZone{name: "client.test", account: acctC, ruleset: "theirs"}
-		}, want: []string{"rate-limit"}, keep: true},
-		"session dead": {domain: "client.test", after: func(w *fleetWorld) { delete(w.apis.cfTokens, fakeAccess) },
-			want: []string{"HTTP 403"}, revoked: true},
+		}, want: []string{"rate-limit"}},
+		"seed token refused": {domain: "client.test", setup: func(w *fleetWorld) { delete(w.apis.cfTokens, cfSeedToken) },
+			want: []string{"HTTP 403"}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			w := connectWorld(t)
+			w := seedWorld(t)
 			if c.setup != nil {
 				c.setup(w)
 			}
-			if !c.noSignIn {
-				signIn(t, w)
-			}
-			if c.after != nil {
-				c.after(w)
-			}
-			err := fleetConnectionUse(w.env, fleetUseOpts{Domain: c.domain})
+			err := useDomain(w, c.domain, "")
 			if err == nil {
 				t.Fatalf("want %q, got no error", c.want)
 			}
@@ -368,34 +259,10 @@ func TestFleetUseRefusals(t *testing.T) {
 					t.Errorf("want %q in %v", s, err)
 				}
 			}
-			if _, ok := w.kv.data[fleetCFSigninPath]; ok != c.keep {
-				t.Errorf("sign-in waiting = %v, want %v", ok, c.keep)
-			}
-			if !c.keep && !c.noSignIn && !reflect.DeepEqual(w.kv.deletes, []string{fleetCFSigninPath}) {
-				t.Errorf("deletes = %v", w.kv.deletes)
-			}
-			if got := len(w.apis.oauth.revoked) == 1; got != c.revoked {
-				t.Errorf("revoked = %d tokens", len(w.apis.oauth.revoked))
-			}
-			if len(w.apis.minted) != 0 || w.kv.data[fleetCFPrefix+"a"] != nil {
-				t.Error("a token was minted or a connection saved")
+			if len(w.kv.puts) != 0 || len(w.hl.calls) != 0 {
+				t.Errorf("wrote %v, ran %v", w.kv.puts, w.hl.calls)
 			}
 			assertNoSecrets(t, err.Error(), w.stdout.String(), w.stderr.String())
 		})
-	}
-}
-
-// After an unknown domain, the same sign-in can pick again.
-func TestFleetUseAgainAfterAWrongPick(t *testing.T) {
-	w := connectWorld(t)
-	signIn(t, w)
-	if err := fleetConnectionUse(w.env, fleetUseOpts{Domain: "nope.test"}); err == nil {
-		t.Fatal("want an error")
-	}
-	if err := fleetConnectionUse(w.env, fleetUseOpts{Domain: "client.test"}); err != nil {
-		t.Fatalf("second pick: %v", err)
-	}
-	if w.kv.data[fleetCFPrefix+"a"]["domain"] != "client.test" {
-		t.Errorf("slot a = %v", w.kv.data[fleetCFPrefix+"a"])
 	}
 }

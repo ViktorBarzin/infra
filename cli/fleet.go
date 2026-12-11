@@ -104,8 +104,6 @@ type fleetKV interface {
 	Get(path string) (data map[string]string, version int, err error)
 	// PutCAS replaces the whole secret at path with data.
 	PutCAS(path string, data map[string]string, cas int) error
-	// Delete removes every version of path and its metadata.
-	Delete(path string) error
 }
 
 // fleetSSH runs `sudo -n /usr/local/sbin/fleet-ops <verb>` on the box at
@@ -123,7 +121,6 @@ type fleetEnv struct {
 	bootURL    string
 	profileURL string
 	cfURL      string
-	cfOAuthURL string // Cloudflare's OAuth server, for Connect
 	homelab    func(capture bool, args ...string) (string, error)
 	ssh        fleetSSH
 	// public answers the status code of https://<host>/manifest.json through

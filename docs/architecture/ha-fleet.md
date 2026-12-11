@@ -13,7 +13,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 | boot server | Cloud App `fleet-boot` (repo `viktor/fleet-boot`), https://fleet-boot.viktorbarzin.me | allow-list, install script, one-time bundle claim, enrollment notices to Slack #alerts |
 | fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
 | per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, private repo `ha-fleet/site-<slug>` and its deploy key, the site's HA admin login and Installer login, one login-flow rate limit per zone |
-| Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the scoped token of the first connection: Tunnel Write on the account; DNS Write, Zone WAF Write and Zone Read on `viktorbarzin.me` |
+| Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the fleet's one token: a user token of Viktor's Cloudflare login with Tunnel Write on every account, and DNS Write, Zone WAF Write and Zone Read on every zone |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes |
 | provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel, connection, remove | writes the site list and the connection slots; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
@@ -27,9 +27,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
 |---|---|
 | `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `tunnels` (`[{slot, gen}]`, absent means `[{"slot":"a","gen":1}]`). Private: a site is a client's home |
 | `secret/ha-fleet/_cloudflare/a`, `/b` | a Cloudflare connection each: `state` (`current`, `next` or `empty`), `domain`, `host_prefix`, `account_id`, `zone_id`, `api_token`. An empty slot carries a copy of the current slot's ids and token. Written by `homelab fleet connection save` |
-| `secret/ha-fleet/_cloudflare_app` | `client_id`, `client_secret`: the private OAuth app in our account that Connect signs in with. Written by `stacks/cloudflared/ha-fleet-oauth.tf` |
-| `secret/ha-fleet/_cf_signin` | one Cloudflare sign-in waiting for a domain choice: `session` (the short OAuth session token), `zones` (JSON `[{"id","name","account_id"}]`), `created_at`. Written by `homelab fleet connection connect`; used and deleted by `connection use`, or after 10 minutes |
-| `secret/ha-fleet/_cf_seed` | key `api_token`: the token `stacks/cloudflared` makes for the `viktorbarzin.me` connection |
+| `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's Cloudflare token, made by `stacks/cloudflared`. `homelab fleet connection domains` lists the zones it sees; `connection use` saves it into the slots |
 | `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<slot>` and `tunnel_id_<slot>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets; removing the site purges every version |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the two logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
@@ -60,54 +58,36 @@ reads the new token after the change. A move appends an element in the other
 slot and drops the old element after the box switches. The plan fails when
 two tunnels get the same hostname, or a tunnel names a slot without a domain.
 
-### Connect: a client's own account
+### A client's domain
 
-A client's domain lives in the client's own Cloudflare account. A Fleet admin
-connects it from the fleet manager's Connections page, signing in once:
+A client's domain lives in the client's own Cloudflare account. The fleet
+reaches it with one token: a user token of Viktor's Cloudflare login over
+all the accounts that login belongs to. It holds Tunnel Write, DNS Write,
+Zone WAF Write and Zone Read. It holds no billing, membership or account
+settings rights.
 
-1. The client makes a free Cloudflare account, buys the domain there with
-   Cloudflare Registrar (or adds a domain and moves its nameservers), and
-   invites the admin's own Cloudflare login as an Administrator member
-   (Manage Account, Members). The admin accepts the invite.
-2. Sign in with Cloudflare sends the browser to
-   `https://dash.cloudflare.com/oauth2/auth` with PKCE (S256). The web app
-   keeps the state and verifier in its database, bound to the admin, for 10
-   minutes, and queues a Connect Request with the returned code.
-3. The worker runs `homelab fleet connection connect`. It swaps the code at
-   `/oauth2/token` and lists the domains the session sees. It keeps the
-   session and those domains in `secret/ha-fleet/_cf_signin` for 10
-   minutes. A newer sign-in replaces a waiting one and ends its session.
-   The session sees only the account picked at consent.
-4. The Connections page shows those domains. The admin picks one, and
-   optionally a host prefix (empty by default).
+1. The client makes a free Cloudflare account and adds or buys the domain
+   there.
+2. The client invites Viktor's Cloudflare login to that account as an
+   Administrator member. Viktor accepts the invite.
+3. The domain now shows in the fleet manager's domain list
+   (`homelab fleet connection domains --json`). It shows as `pending` until
+   its nameservers point at Cloudflare, and as `active` after.
+4. A Fleet admin picks an active domain, and optionally a host prefix (empty
+   by default).
 5. The worker runs `homelab fleet connection use <domain>`. It checks the
-   zone as `connection save` does, mints a permanent account token with the
-   same four permission groups as `_cf_seed`, revokes the session and
-   deletes `_cf_signin`. The same zone and prefix as the current connection
-   gets the new token in place. Any other zone is saved as a connection;
-   every site moves to it and it is promoted. A wrong pick keeps the
-   sign-in, so the admin can pick again. After 10 minutes, or when
-   Cloudflare refuses the session, the admin signs in again.
+   zone as `connection save` does and saves it as the next connection with
+   the fleet's token. Every site then moves to it, and it is promoted. The
+   same domain and prefix as the current connection changes nothing.
 
-The app is one private OAuth client in our own account,
-`stacks/cloudflared/ha-fleet-oauth.tf`: return address
-`https://ha-fleet.viktorbarzin.me/connections/callback`, `client_secret_basic`,
-scopes `account-api-tokens.write argotunnel.write dns.write zone-waf.write
-zone.read`. Private means only members of our account can sign in with it,
-and since April 2026 Cloudflare lets such a member pick any account they
-belong to at consent. The app is never made public: Cloudflare cannot make a
-public client private again. The client never shares a password, and nothing
-is registered in their account. The CI Vault role cannot write
-`secret/ha-fleet/*`, so an apply that changes `_cloudflare_app` or `_cf_seed`
-(a new client, or a bumped `data_json_wo_version`) runs from an admin's
-checkout with `homelab tf apply cloudflared`; CI then plans no change.
-
-The minted token is the only lasting credential. It does not depend on the
-OAuth app: a token minted this way kept working after its app was deleted
-(live test on our account, 2026-12-10). The client can revoke it in their
-dashboard (Account API Tokens); connecting again mints a new one. A
-connection changed with the CLI, or the app changed by Terraform, shows on the Connections page within
-one status poll (10 minutes), as the worker re-reads both on every poll.
+Cloudflare does not decide who may change the fleet's domain: the token
+reaches every account of Viktor's login. That decision is the HA Fleet
+Admins group of the fleet manager. The CI Vault role cannot write
+`secret/ha-fleet/*`, so an apply that changes `_cf_seed` (a new token, or a
+bumped `data_json_wo_version`) runs from an admin's checkout with
+`homelab tf apply cloudflared`; CI then plans no change. A connection
+changed with the CLI shows on the Connections page within one status poll
+(10 minutes), as the worker re-reads it on every poll.
 
 ## Fleet manager
 

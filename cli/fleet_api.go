@@ -22,17 +22,6 @@ const fleetCloudflareAPI = "https://api.cloudflare.com/client/v4"
 // A Cloudflare tunnel id goes into a URL path, so it must be a plain UUID.
 var fleetTunnelIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// fleetHTTPError is an answer outside 2xx and the accepted statuses.
-type fleetHTTPError struct {
-	Method, URL string
-	Status      int
-	Body        string // trimmed to 200 characters
-}
-
-func (e *fleetHTTPError) Error() string {
-	return fmt.Sprintf("%s %s: HTTP %d %s", e.Method, e.URL, e.Status, e.Body)
-}
-
 // fleetHTTP sends one request with a bearer token and decodes a JSON answer
 // into out. It returns the status; a status outside 2xx is an error unless
 // the caller lists it in ok.
@@ -70,7 +59,7 @@ func fleetHTTP(c *http.Client, method, url, token string, body, out any, ok ...i
 		if len(msg) > 200 {
 			msg = msg[:200] + "..."
 		}
-		return resp.StatusCode, &fleetHTTPError{Method: method, URL: url, Status: resp.StatusCode, Body: msg}
+		return resp.StatusCode, fmt.Errorf("%s %s: HTTP %d %s", method, url, resp.StatusCode, msg)
 	}
 	if out != nil {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -396,12 +385,6 @@ func (v vaultCLIKV) Get(path string) (map[string]string, int, error) {
 		return nil, 0, err
 	}
 	return parseFleetKV(out)
-}
-
-// Delete removes every version of path and its metadata.
-func (v vaultCLIKV) Delete(path string) error {
-	_, err := v.run("vault", []string{"kv", "metadata", "delete", path}, nil)
-	return err
 }
 
 // PutCAS replaces the secret at path with data, as one JSON object on

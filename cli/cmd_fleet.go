@@ -39,7 +39,7 @@ func fleetCommands() []Command {
 			Summary: "move sites to the next Cloudflare connection: fleet tunnel move <slug>|--all <domain>",
 			Run:     fleetTunnelMoveCmd},
 		{Path: []string{"fleet", "connection"}, Tier: TierRead,
-			Summary: "the Cloudflare connections (slots a, b): fleet connection list|save|promote|app|connect|use",
+			Summary: "the Cloudflare connections (slots a, b): fleet connection list|save|promote|domains|use",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "connection", "list"}, Tier: TierRead,
 			Summary: "the Cloudflare connection slots, never the token [--json]",
@@ -50,17 +50,11 @@ func fleetCommands() []Command {
 		{Path: []string{"fleet", "connection", "promote"}, Tier: TierWrite,
 			Summary: "make the next connection current once no site uses the current one",
 			Run:     fleetConnectionPromoteCmd},
-		{Path: []string{"fleet", "connection", "app"}, Tier: TierRead,
-			Summary: "the OAuth app the fleet manager's Cloudflare sign-in uses: fleet connection app show",
-			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
-		{Path: []string{"fleet", "connection", "app", "show"}, Tier: TierRead,
-			Summary: "the saved Cloudflare OAuth app's client id, never its secret [--json]",
-			Run:     fleetConnectionAppShowCmd},
-		{Path: []string{"fleet", "connection", "connect"}, Tier: TierWrite,
-			Summary: "take a Cloudflare sign-in (code on stdin): keep its session 10 minutes in _cf_signin, print `domains: <d> ...` last",
-			Run:     fleetConnectionConnectCmd},
+		{Path: []string{"fleet", "connection", "domains"}, Tier: TierRead,
+			Summary: "the domains the fleet's Cloudflare token sees, with their zone status [--json]",
+			Run:     fleetConnectionDomainsCmd},
 		{Path: []string{"fleet", "connection", "use"}, Tier: TierWrite,
-			Summary: "finish the waiting sign-in: fleet connection use <domain> [--host-prefix P] mints a permanent token, saves it as a connection, moves every site, promotes",
+			Summary: "point the fleet at a domain: fleet connection use <domain> [--host-prefix P] saves it as a connection with the fleet's token, moves every site, promotes",
 			Run:     fleetConnectionUseCmd},
 		{Path: []string{"fleet", "remove"}, Tier: TierWrite,
 			Summary: "retire a site (refused while it is online): boot entry, Headscale nodes, site list, apply (destroys tunnels, DNS, repo, secrets)",
@@ -133,30 +127,21 @@ func fleetHelp() string {
       Once no site uses the current connection, the next one becomes current
       and the old slot empty; applies ha-fleet.
 
-  homelab fleet connection app show [--json]
-      The private OAuth app in our Cloudflare account that the fleet
-      manager's sign-in uses. stacks/cloudflared registers it and writes
-      secret/ha-fleet/_cloudflare_app. Prints the client id only.
-
-  homelab fleet connection connect --redirect-uri URL
-      < {"code": ..., "code_verifier": ...}
-      Run by the fleet manager after a Cloudflare sign-in. Swaps the code for
-      a session, lists the domains the session sees, ends the session of a
-      sign-in still waiting, and keeps the new one in
-      secret/ha-fleet/_cf_signin for 10 minutes. Mints nothing. The last line
-      is "domains: " and the domain names, sorted, lower case, one space
-      apart.
+  homelab fleet connection domains [--json]
+      The domains the fleet's Cloudflare token sees, with Cloudflare's zone
+      status (active, pending, ...), account and zone id, sorted. The token
+      is a user token of Viktor's Cloudflare login
+      (secret/ha-fleet/_cf_seed), so a client's domain shows here once the
+      client invites that login to their account as an Administrator.
+      --json prints one array of {domain, status, account_id, zone_id}.
 
   homelab fleet connection use <domain> [--host-prefix P]
-      Finishes the waiting sign-in with one of its domains (the host prefix
-      defaults to none). Checks the zone as save does, mints a permanent
-      account token (Tunnel edit on the account; DNS edit, Zone WAF edit and
-      Zone read on that zone), ends the session and deletes the sign-in.
-      Then: the same zone and prefix as the current connection gets the new
-      token; otherwise the token is saved as a connection, every site moves
-      to it and it is promoted. A domain the sign-in does not see, or a
-      zone the fleet cannot use, keeps the sign-in for another pick. A
-      sign-in older than 10 minutes, or one Cloudflare refuses, is deleted.
+      Points the fleet at one of those domains (the host prefix defaults to
+      none). Refuses a domain the token does not see, and one whose status
+      is not active. The same domain and prefix as the current connection
+      changes nothing. Otherwise checks the zone as save does, saves it as
+      the next connection with the fleet's token, moves every site to it
+      and promotes it. With no connection yet it becomes the current one.
 
   homelab fleet remove <slug> [--yes]
       Refused while the box is online on the VPN. Deletes the boot server
@@ -185,7 +170,6 @@ func fleetRealEnv(infraRoot string) fleetEnv {
 		bootURL:    "https://fleet-boot.viktorbarzin.me",
 		profileURL: "https://forgejo.viktorbarzin.me/ha-fleet/fleet/raw/branch/main/profiles/",
 		cfURL:      fleetCloudflareAPI,
-		cfOAuthURL: fleetCFOAuthURL,
 		homelab:    selfHomelab(infraRoot, os.Stderr),
 		ssh:        realFleetSSH,
 		public:     realFleetPublic,
@@ -413,37 +397,17 @@ func fleetConnectionSaveCmd(args []string) error {
 	return fleetConnectionSave(fleetRealEnv(""), o)
 }
 
-func fleetConnectionAppShowCmd(args []string) error {
+func fleetConnectionDomainsCmd(args []string) error {
 	if fleetWantsHelp(args) {
 		fmt.Print(fleetHelp())
 		return nil
 	}
-	asJSON, err := fleetJSONFlag("connection app show", args)
+	asJSON, err := fleetJSONFlag("connection domains", args)
 	if err != nil {
 		return err
 	}
 	hardenProcess()
-	return fleetConnectionAppShow(fleetRealEnv(""), asJSON)
-}
-
-func fleetConnectionConnectCmd(args []string) error {
-	if fleetWantsHelp(args) {
-		fmt.Print(fleetHelp())
-		return nil
-	}
-	o, err := parseFleetConnectArgs(args)
-	if err != nil {
-		return err
-	}
-	hardenProcess()
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 8192))
-	if err != nil {
-		return fmt.Errorf("reading the sign-in code from stdin: %w", err)
-	}
-	if err := readFleetConnectStdin(string(raw), &o); err != nil {
-		return err
-	}
-	return fleetConnect(fleetRealEnv(""), o) // applies nothing
+	return fleetConnectionDomains(fleetRealEnv(""), asJSON)
 }
 
 func fleetConnectionUseCmd(args []string) error {
