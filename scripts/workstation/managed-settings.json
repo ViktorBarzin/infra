@@ -5,6 +5,7 @@
     "deny": ["Artifact", "ArtifactComments", "ArtifactData"]
   },
   "effortLevel": "high",
+  "showThinkingSummaries": true,
   "autoMemoryEnabled": false,
   "cleanupPeriodDays": 180,
   "modelPicker": {
