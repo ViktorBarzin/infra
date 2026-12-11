@@ -6661,11 +6661,24 @@ serverFiles:
             # second. Prometheus health stays covered by
             # PrometheusRuleEvaluationFailing, PrometheusNotificationsFailing,
             # PrometheusStorageFull, and IngressUpstreamDown for availability.
+            #
+            # 2026-12-11: learn-learn-80 (pages.viktorbarzin.me and
+            # plans.viktorbarzin.me) excluded, for the ha-sofia reason: payload
+            # transfer, not ingress health. Caddy serves static files from an
+            # emptyDir; Bundles put images and clips in the pages repo. At
+            # ~0.1 req/s (mostly the 10.10.196.14 poller), one open of a
+            # photo Bundle decides the 30m p95: at 22:57 UTC that day one
+            # browser fetched ~90 images of ~100 KiB at once over HTTP/3, and
+            # each took 1.0-1.5s, while the same image fetched alone inside
+            # the pod took 0.03s. Over the 30 days to 2026-12-11 the p95 was
+            # above 1s in 3 five-minute samples, all that one burst, and the
+            # 30d median p50 is 5ms. Availability stays covered by
+            # IngressUpstreamDown and the pod's readiness probe.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 1
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 10m
             # Was 1h, to damp the mean's fire/resolve churn. The p95 doesn't
@@ -6712,11 +6725,12 @@ serverFiles:
             # source, at 11 critical episodes re-paging every 6h for an outage.
             # 2026-12-10: ha-london excluded entirely, see IngressTTFBHigh.
             # 2026-12-11: prometheus-server excluded, see IngressTTFBHigh.
+            # 2026-12-11: learn-learn-80 (pages) excluded, see IngressTTFBHigh.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 3
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 5m
             keep_firing_for: 15m
