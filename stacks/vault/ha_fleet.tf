@@ -28,8 +28,8 @@ resource "vault_kubernetes_auth_backend_role" "ha_fleet_web" {
 # The worker runs `homelab fleet ...`, which reads and writes the fleet's
 # Vault records and applies stacks/ha-fleet with `homelab tf apply`. This is
 # what that needs, and no more:
-#   - secret/ha-fleet/* read and write: the site list (_sites), the connection
-#     slots (_cloudflare/a, /b), the fleet's Cloudflare token (_cf_seed), the keys the CLI reads (_boot, _provisioner,
+#   - secret/ha-fleet/* read and write: the site list (_sites), the fleet
+#     default domain (_domain), the fleet's Cloudflare token (_cf_seed), the keys the CLI reads (_boot, _provisioner,
 #     _admins, _ops), the stack's Forgejo token (_forgejo, ha-fleet-bot), and the per-site secrets the stack writes and, on a
 #     removal, purges (delete_all_versions, so metadata delete too).
 #   - secret/ha-fleet-login/* the same: the stack writes the web app's copy.

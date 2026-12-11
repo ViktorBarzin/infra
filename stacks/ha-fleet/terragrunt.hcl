@@ -4,8 +4,8 @@ include "root" {
 }
 
 # The root generates a default Cloudflare provider from the Global API key in
-# secret/platform. This stack uses only its slot providers (main.tf), each
-# with the API token of its connection record, so it replaces that file and
+# secret/platform. This stack uses only its own provider (main.tf), with the
+# fleet's token from secret/ha-fleet/_cf_seed, so it replaces that file and
 # never opens secret/platform. The fleet manager worker that applies this
 # stack then needs no read on secret/platform.
 generate "cloudflare_provider" {

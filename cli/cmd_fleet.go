@@ -15,10 +15,10 @@ import (
 func fleetCommands() []Command {
 	return []Command{
 		{Path: []string{"fleet"}, Tier: TierRead,
-			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, tunnel, connection, remove (run `homelab fleet` for help)",
+			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, tunnel, domain, remove (run `homelab fleet` for help)",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "add"}, Tier: TierWrite,
-			Summary: "allow-list a box: fleet add <slug> <service-tag> --profile <p> [--no-vaultwarden] (site list, apply, Headscale key, boot entry, Vaultwarden)",
+			Summary: "allow-list a box: fleet add <slug> <service-tag> --profile <p> [--domain D [--host-prefix P]] [--no-vaultwarden] (site list, apply, Headscale key, boot entry, Vaultwarden)",
 			Run:     fleetAddCmd},
 		{Path: []string{"fleet", "list"}, Tier: TierRead,
 			Summary: "one row per site: service tag, profile, URL, boot state, Headscale node [--json]",
@@ -30,32 +30,23 @@ func fleetCommands() []Command {
 			Summary: "start fleet-pull now on one box or every online box: fleet run <slug>|--all",
 			Run:     fleetRunCmd},
 		{Path: []string{"fleet", "tunnel"}, Tier: TierRead,
-			Summary: "the Cloudflare tunnel of a site: fleet tunnel rotate|move",
+			Summary: "the Cloudflare tunnel of a site: fleet tunnel rotate",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "tunnel", "rotate"}, Tier: TierWrite,
 			Summary: "new secret for a site's live tunnel, pushed to the box without downtime: fleet tunnel rotate <slug>",
 			Run:     fleetTunnelRotateCmd},
-		{Path: []string{"fleet", "tunnel", "move"}, Tier: TierWrite,
-			Summary: "move sites to the next Cloudflare connection: fleet tunnel move <slug>|--all <domain>",
-			Run:     fleetTunnelMoveCmd},
-		{Path: []string{"fleet", "connection"}, Tier: TierRead,
-			Summary: "the Cloudflare connections (slots a, b): fleet connection list|save|promote|domains|use",
+		{Path: []string{"fleet", "domain"}, Tier: TierRead,
+			Summary: "the domains of the boxes: fleet domain list|default|set",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
-		{Path: []string{"fleet", "connection", "list"}, Tier: TierRead,
-			Summary: "the Cloudflare connection slots, never the token [--json]",
-			Run:     fleetConnectionListCmd},
-		{Path: []string{"fleet", "connection", "save"}, Tier: TierWrite,
-			Summary: "save the next Cloudflare connection, token on stdin: --domain D --host-prefix P --account-id A --zone-id Z",
-			Run:     fleetConnectionSaveCmd},
-		{Path: []string{"fleet", "connection", "promote"}, Tier: TierWrite,
-			Summary: "make the next connection current once no site uses the current one",
-			Run:     fleetConnectionPromoteCmd},
-		{Path: []string{"fleet", "connection", "domains"}, Tier: TierRead,
-			Summary: "the domains the fleet's Cloudflare token sees, with their zone status [--json]",
-			Run:     fleetConnectionDomainsCmd},
-		{Path: []string{"fleet", "connection", "use"}, Tier: TierWrite,
-			Summary: "point the fleet at a domain: fleet connection use <domain> [--host-prefix P] saves it as a connection with the fleet's token, moves every site, promotes",
-			Run:     fleetConnectionUseCmd},
+		{Path: []string{"fleet", "domain", "list"}, Tier: TierRead,
+			Summary: "the fleet default and every domain the fleet's Cloudflare token sees, with its zone status [--json]",
+			Run:     fleetDomainListCmd},
+		{Path: []string{"fleet", "domain", "default"}, Tier: TierWrite,
+			Summary: "set the fleet default: fleet domain default <domain> [--host-prefix P]; moves every box that follows it",
+			Run:     fleetDomainDefaultCmd},
+		{Path: []string{"fleet", "domain", "set"}, Tier: TierWrite,
+			Summary: "one box's own domain: fleet domain set <slug> <domain> [--host-prefix P] | <slug> --default; moves that box",
+			Run:     fleetDomainSetCmd},
 		{Path: []string{"fleet", "remove"}, Tier: TierWrite,
 			Summary: "retire a site (refused while it is online): boot entry, Headscale nodes, site list, apply (destroys tunnels, DNS, repo, secrets)",
 			Run:     fleetRemoveCmd},
@@ -68,19 +59,22 @@ func fleetHelp() string {
 
   homelab fleet add <slug> <service-tag> --profile <profile>
                     [--location TEXT] [--timezone Europe/Sofia] [--expires-days 30]
-                    [--no-vaultwarden]
+                    [--domain D [--host-prefix P]] [--no-vaultwarden]
       Allow-list one box by its Dell service tag. In order: checks the profile
       file in ha-fleet/fleet, adds the site to secret/ha-fleet/_sites
-      (check-and-set) with its tunnel in the current connection, runs
+      (check-and-set) with its first tunnel at the fleet default (or at
+      --domain, the box's own domain, which must be active), runs
       homelab tf apply ha-fleet, mints a single-use tag:fleet Headscale key
       that expires with the entry, puts the sealed bundle on the boot server,
       and stores the site's admin login in your Vaultwarden (not with
       --no-vaultwarden: the fleet manager shows it from
       secret/ha-fleet-login/<slug>). Prints the URL, service tag, expiry and
-      the Installer's instructions. Safe to rerun: on an existing slug with
-      the same service tag it re-arms the box (new install token, new key);
-      omitted flags keep the stored location and time zone. A service tag
-      already on another slug, or a slug on another service tag, is refused.
+      the Installer's instructions. Refused with no fleet default and no
+      --domain. Safe to rerun: on an existing slug with the same service tag
+      it re-arms the box (new install token, new key); omitted flags keep the
+      stored location and time zone, and the box keeps its domain. A service
+      tag already on another slug, or a slug on another service tag, is
+      refused.
 
   homelab fleet list [--json]
       One row per site: slug, service tag, profile, URL, boot server state
@@ -88,60 +82,54 @@ func fleetHelp() string {
       status. Prints no secret and no location.
 
   homelab fleet status [--json]
-      One object per site: slug, serial, hostname, connection (its domain),
-      online and last_seen from Headscale, and run: what fleet-ops status on
-      the box prints (result, rc, finished_at, release, ha_version), asked
-      over SSH, 8 boxes at a time, 20 s each. An offline or silent box has
-      run null and an error.
+      One object per site: slug, serial, hostname, domain and host_prefix
+      (of its live tunnel), follows_default, online and last_seen from
+      Headscale, and run: what fleet-ops status on the box prints (result,
+      rc, finished_at, release, ha_version), asked over SSH, 8 boxes at a
+      time, 20 s each. An offline or silent box has run null and an error.
 
   homelab fleet run <slug>|--all
       Starts fleet-pull on the box now (fleet-ops run over SSH). --all starts
       it on every online box and skips the offline ones.
 
   homelab fleet tunnel rotate <slug>
-      Gives the site's live tunnel a new secret: bumps its generation in
+      Gives the site's live tunnel a new secret: bumps its rotation in
       _sites, applies ha-fleet, hands the new token to the box (fleet-ops
       tunnel, which runs it beside the old one first), then drops the old
       connectors in Cloudflare. A box armed with an unclaimed bundle gets a
       new bundle instead.
 
-  homelab fleet tunnel move <slug>|--all <domain>
-      Moves sites to the next connection, named by its domain: adds a tunnel
-      there and applies, switches the box and waits up to 3 minutes until
-      Cloudflare lists it connected, then removes the old tunnel and applies.
-      The client URL changes to the new domain. A box that fails keeps its
-      old tunnel; rerun to finish.
+  homelab fleet domain list [--json]
+      The fleet default (domain, host prefix, account and zone id) and every
+      domain the fleet's Cloudflare token sees, with Cloudflare's zone status
+      (active, pending, ...), sorted. The token is a user token of Viktor's
+      Cloudflare login (secret/ha-fleet/_cf_seed), so a client's domain shows
+      here once the client invites that login to their account as an
+      Administrator. --json prints {"default": {...} or null, "available":
+      [{domain, status, account_id, zone_id}]}.
 
-  homelab fleet connection list [--json]
-      The Cloudflare connection slots a and b: state (current, next, empty),
-      domain, host prefix, account and zone id. Never the token.
+  homelab fleet domain default <domain> [--host-prefix P]
+      Sets the fleet default (secret/ha-fleet/_domain, check-and-set): the
+      domain and prefix of every box without its own. The prefix defaults to
+      none. Refuses a domain the token does not see, one that is not active,
+      and a zone whose rate-limit rules are not the fleet's. Then moves every
+      box that follows the default to <prefix><slug>.<domain>. The same
+      domain and prefix again writes nothing, and still moves a box an
+      earlier run left behind.
 
-  homelab fleet connection save --domain D --host-prefix P --account-id A --zone-id Z < token
-      Saves the next connection; the API token (Tunnel edit, DNS edit and
-      zone rulesets edit on that one zone) comes on stdin. Checks with
-      Cloudflare that the zone is in the account and holds the domain, and
-      that its rate-limit phase is free or ours. Refuses a slot a site still
-      uses. The first save makes slot a current and slot b empty.
+  homelab fleet domain set <slug> <domain> [--host-prefix P]
+  homelab fleet domain set <slug> --default
+      Gives one box its own domain and prefix, checked as above, or makes it
+      follow the fleet default again, and moves that box when its hostname
+      changes. A box that is neither online nor armed is refused before any
+      write.
 
-  homelab fleet connection promote
-      Once no site uses the current connection, the next one becomes current
-      and the old slot empty; applies ha-fleet.
-
-  homelab fleet connection domains [--json]
-      The domains the fleet's Cloudflare token sees, with Cloudflare's zone
-      status (active, pending, ...), account and zone id, sorted. The token
-      is a user token of Viktor's Cloudflare login
-      (secret/ha-fleet/_cf_seed), so a client's domain shows here once the
-      client invites that login to their account as an Administrator.
-      --json prints one array of {domain, status, account_id, zone_id}.
-
-  homelab fleet connection use <domain> [--host-prefix P]
-      Points the fleet at one of those domains (the host prefix defaults to
-      none). Refuses a domain the token does not see, and one whose status
-      is not active. The same domain and prefix as the current connection
-      changes nothing. Otherwise checks the zone as save does, saves it as
-      the next connection with the fleet's token, moves every site to it
-      and promotes it. With no connection yet it becomes the current one.
+      A move keeps the box reachable: it adds a tunnel at the new hostname
+      and applies, waits until Cloudflare routes that name, switches the box
+      (fleet-ops tunnel), waits up to 3 minutes until Cloudflare lists it
+      connected and the name serves, then removes the old tunnel and
+      applies. A box that fails keeps its old tunnel and hostname; rerun the
+      same command to finish.
 
   homelab fleet remove <slug> [--yes]
       Refused while the box is online on the VPN. Deletes the boot server
@@ -344,12 +332,25 @@ func fleetTunnelRotateCmd(args []string) error {
 	return fleetTunnelRotate(e, args[0])
 }
 
-func fleetTunnelMoveCmd(args []string) error {
+func fleetDomainListCmd(args []string) error {
 	if fleetWantsHelp(args) {
 		fmt.Print(fleetHelp())
 		return nil
 	}
-	slug, all, domain, err := parseFleetMoveArgs(args)
+	asJSON, err := fleetJSONFlag("domain list", args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	return fleetDomainList(fleetRealEnv(""), asJSON)
+}
+
+func fleetDomainDefaultCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	p, err := parseFleetDomainDefaultArgs(args)
 	if err != nil {
 		return err
 	}
@@ -358,64 +359,15 @@ func fleetTunnelMoveCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	return fleetTunnelMove(e, slug, all, domain)
+	return fleetDomainDefault(e, p)
 }
 
-func fleetConnectionListCmd(args []string) error {
+func fleetDomainSetCmd(args []string) error {
 	if fleetWantsHelp(args) {
 		fmt.Print(fleetHelp())
 		return nil
 	}
-	asJSON, err := fleetJSONFlag("connection list", args)
-	if err != nil {
-		return err
-	}
-	hardenProcess()
-	return fleetConnectionList(fleetRealEnv(""), asJSON)
-}
-
-func fleetConnectionSaveCmd(args []string) error {
-	if fleetWantsHelp(args) {
-		fmt.Print(fleetHelp())
-		return nil
-	}
-	o, err := parseFleetConnSaveArgs(args)
-	if err != nil {
-		return err
-	}
-	hardenProcess()
-	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
-		fmt.Fprint(os.Stderr, "Cloudflare API token (one line): ")
-	}
-	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
-	if err != nil {
-		return fmt.Errorf("reading the token from stdin: %w", err)
-	}
-	if o.Token, err = checkFleetToken(string(raw)); err != nil {
-		return err
-	}
-	return fleetConnectionSave(fleetRealEnv(""), o)
-}
-
-func fleetConnectionDomainsCmd(args []string) error {
-	if fleetWantsHelp(args) {
-		fmt.Print(fleetHelp())
-		return nil
-	}
-	asJSON, err := fleetJSONFlag("connection domains", args)
-	if err != nil {
-		return err
-	}
-	hardenProcess()
-	return fleetConnectionDomains(fleetRealEnv(""), asJSON)
-}
-
-func fleetConnectionUseCmd(args []string) error {
-	if fleetWantsHelp(args) {
-		fmt.Print(fleetHelp())
-		return nil
-	}
-	o, err := parseFleetUseArgs(args)
+	o, err := parseFleetDomainSetArgs(args)
 	if err != nil {
 		return err
 	}
@@ -424,21 +376,5 @@ func fleetConnectionUseCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	return fleetConnectionUse(e, o)
-}
-
-func fleetConnectionPromoteCmd(args []string) error {
-	if fleetWantsHelp(args) {
-		fmt.Print(fleetHelp())
-		return nil
-	}
-	if len(args) != 0 {
-		return fmt.Errorf("usage: homelab fleet connection promote")
-	}
-	hardenProcess()
-	e, err := fleetApplyEnv()
-	if err != nil {
-		return err
-	}
-	return fleetConnectionPromote(e)
+	return fleetDomainSet(e, o)
 }
