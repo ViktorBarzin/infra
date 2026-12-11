@@ -137,6 +137,8 @@ type fleetKV interface {
 	Get(path string) (data map[string]string, version int, err error)
 	// PutCAS replaces the whole secret at path with data.
 	PutCAS(path string, data map[string]string, cas int) error
+	// Destroy deletes every version of the secret at path and its metadata.
+	Destroy(path string) error
 }
 
 // fleetSSH runs `sudo -n /usr/local/sbin/fleet-ops <verb>` on the box at
@@ -605,12 +607,19 @@ func (e fleetEnv) armFleetSite(creds fleetCreds, slug string, site fleetSite, da
 	if err != nil {
 		return fleetArmed{}, nil, err
 	}
+	// The Recovery key goes next to the bundle, never into it: the box
+	// fetches it once during the install and never stores it.
+	recovery, err := e.fleetRecoveryKey(slug, site.Serial)
+	if err != nil {
+		return fleetArmed{}, nil, err
+	}
 	var armed fleetArmed
 	body := map[string]any{
 		"slug":            slug,
 		"location":        site.Location,
 		"profile":         site.Profile,
 		"bundle":          bundle,
+		"recovery_key":    recovery,
 		"expires_in_days": days,
 	}
 	if _, err := fleetHTTP(e.client, http.MethodPut, e.bootURL+"/api/admin/entries/"+site.Serial, creds.bootToken, body, &armed); err != nil {
@@ -759,6 +768,16 @@ func fleetRemove(e fleetEnv, slug string) error {
 		return fmt.Errorf("homelab tf apply %s failed; Cloudflare refuses to delete the tunnel of a box that is still online, so power the box off, wait a few minutes and run the same fleet remove again: %w", fleetStack, err)
 	}
 	done = append(done, "stack "+fleetStack+" applied: no tunnel, DNS name, site repo ha-fleet/site-"+slug+" or "+fleetVaultPrefix+slug+" left")
+
+	// The stack does not own the Recovery keys, so they go last, once the
+	// rest is gone.
+	destroyed, err := e.destroyFleetRecoveryKeys(slug)
+	if err != nil {
+		return fmt.Errorf("the site is gone, but its recovery keys are not: %w; run the same fleet remove again", err)
+	}
+	if destroyed {
+		done = append(done, "recovery keys "+fleetRecoveryPrefix+slug+" destroyed, every version")
+	}
 	fmt.Fprintf(e.stdout, "removed site %s:\n", slug)
 	for _, d := range done {
 		fmt.Fprintf(e.stdout, "  %s\n", d)

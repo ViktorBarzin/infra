@@ -232,6 +232,11 @@ type fleetRunState struct {
 	FinishedAt *string `json:"finished_at"`
 	Release    *string `json:"release"`
 	HAVersion  *string `json:"ha_version"`
+	// The box's disk protection; null on a box from before these fields, or
+	// when the box cannot tell.
+	SecureBoot *bool `json:"secure_boot"`
+	Encrypted  *bool `json:"encrypted"`
+	Sealed     *bool `json:"sealed"`
 }
 
 func (r fleetRunState) check() error {

@@ -65,14 +65,16 @@ func fleetHelp() string {
       (check-and-set) with its first tunnel at the fleet default (or at
       --domain, the box's own domain, which must be active), runs
       homelab tf apply ha-fleet, mints a single-use tag:fleet Headscale key
-      that expires with the entry, puts the sealed bundle on the boot server,
-      and stores the site's admin login, with the box's console password
+      that expires with the entry, makes the box's Recovery key in
+      secret/ha-fleet/_recovery/<slug> unless its service tag has one, puts
+      the sealed bundle and the Recovery key on the boot server, and stores the site's admin login, with the box's console password
       as a field, in your Vaultwarden (not with
       --no-vaultwarden: the fleet manager shows them from
       secret/ha-fleet-login/<slug>). Prints the URL, service tag, expiry and
       the Installer's instructions. Refused with no fleet default and no
       --domain. Safe to rerun: on an existing slug with the same service tag
-      it re-arms the box (new install token, new key); omitted flags keep the
+      it re-arms the box (new install token, new Headscale key, same
+      Recovery key); omitted flags keep the
       stored location and time zone, and the box keeps its domain. A service
       tag already on another slug, or a slug on another service tag, is
       refused.
@@ -86,7 +88,8 @@ func fleetHelp() string {
       One object per site: slug, serial, hostname, domain and host_prefix
       (of its live tunnel), follows_default, online and last_seen from
       Headscale, and run: what fleet-ops status on the box prints (result,
-      rc, finished_at, release, ha_version), asked over SSH, 8 boxes at a
+      rc, finished_at, release, ha_version, and secure_boot, encrypted and
+      sealed: true, false or null), asked over SSH, 8 boxes at a
       time, 20 s each. An offline or silent box has run null and an error.
 
   homelab fleet run <slug>|--all
@@ -137,7 +140,7 @@ func fleetHelp() string {
       entry and the site's Headscale nodes (fleet-<slug>, tag:fleet), removes
       the site from _sites and applies ha-fleet, which destroys its tunnels,
       DNS names, site repo (with the box's configuration exports) and
-      secrets. Asks you to type the slug, or pass --yes. A Vaultwarden item
+      secrets, then destroys the Recovery keys. Asks you to type the slug, or pass --yes. A Vaultwarden item
       stays: homelab vault has no delete verb. Safe to rerun after a failure.
 
 Slug: ^[a-z0-9][a-z0-9-]{1,30}$, a neutral code, never the client's name.

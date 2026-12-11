@@ -384,3 +384,10 @@ func (v vaultCLIKV) PutCAS(path string, data map[string]string, cas int) error {
 	_, err = v.runStdin("vault", []string{"kv", "put", "-cas=" + strconv.Itoa(cas), path, "-"}, nil, string(raw))
 	return err
 }
+
+// Destroy deletes every version of the secret at path and its metadata
+// (`vault kv metadata delete`). An absent path is not an error.
+func (v vaultCLIKV) Destroy(path string) error {
+	_, err := v.run("vault", []string{"kv", "metadata", "delete", path}, nil)
+	return err
+}

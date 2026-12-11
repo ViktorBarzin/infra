@@ -3,12 +3,17 @@
 #
 # The web app shows each Site's HA admin login and Installer login (Show
 # logins). stacks/ha-fleet copies only those, with the hostname, to
-# secret/ha-fleet-login/<slug>, so this role reads that prefix and nothing
-# else: no tunnel token, no deploy key, no write.
+# secret/ha-fleet-login/<slug>, so this role reads that prefix. It also
+# reads each Site's Recovery keys, which `homelab fleet` writes to
+# secret/ha-fleet/_recovery/<slug>, for the Box page's reveal. Nothing else:
+# no tunnel token, no deploy key, no write.
 resource "vault_policy" "ha_fleet_web" {
   name   = "ha-fleet-web"
   policy = <<-EOT
     path "secret/data/ha-fleet-login/*" {
+      capabilities = ["read"]
+    }
+    path "secret/data/ha-fleet/_recovery/*" {
       capabilities = ["read"]
     }
   EOT
@@ -30,8 +35,10 @@ resource "vault_kubernetes_auth_backend_role" "ha_fleet_web" {
 # what that needs, and no more:
 #   - secret/ha-fleet/* read and write: the site list (_sites), the fleet
 #     default domain (_domain), the fleet's Cloudflare token (_cf_seed), the keys the CLI reads (_boot, _provisioner,
-#     _admins, _ops), the stack's Forgejo token (_forgejo, ha-fleet-bot), and the per-site secrets the stack writes and, on a
-#     removal, purges (delete_all_versions, so metadata delete too).
+#     _admins, _ops), the stack's Forgejo token (_forgejo, ha-fleet-bot), the per-site secrets the stack writes and, on a
+#     removal, purges (delete_all_versions, so metadata delete too), and the
+#     Recovery keys the CLI makes and, on a removal, destroys
+#     (_recovery/<slug>; the glob covers the subpath).
 #   - secret/ha-fleet-login/* the same: the stack writes the web app's copy.
 #   - database/static-creds/pg-terraform-state: scripts/tg's login to the
 #     Tier-1 state backend.

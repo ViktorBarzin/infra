@@ -73,6 +73,14 @@ func (k *fleetFakeKV) PutCAS(path string, data map[string]string, cas int) error
 	return nil
 }
 
+func (k *fleetFakeKV) Destroy(path string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.data, path)
+	delete(k.version, path)
+	return nil
+}
+
 func (k *fleetFakeKV) sites(t *testing.T) map[string]fleetSite {
 	t.Helper()
 	s, err := parseFleetSites(k.data[fleetSitesPath]["sites"])

@@ -28,6 +28,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | `secret/ha-fleet/_domain` | the fleet default: `domain`, `host_prefix`, `account_id`, `zone_id`. Written by `homelab fleet domain default`; absent means no default, and `fleet add` then needs `--domain` |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's one Cloudflare token, made by `stacks/cloudflared`. `stacks/ha-fleet` and every `homelab fleet` Cloudflare call use it; `homelab fleet domain list` shows the zones it sees |
 | `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets, the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle; removing the site purges every version |
+| `secret/ha-fleet/_recovery/<slug>` | the Site's Recovery keys, one per Service tag it has had: `{"<SERVICE TAG>": "<key>"}`. Made by `homelab fleet` (see "Recovery key"), outside `secret/ha-fleet/<slug>` because every apply rewrites that. `fleet remove` destroys every version. The fleet manager web app reads it for the Box page's reveal |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the HA admin, Installer and console logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
 | `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status` or `tunnel` |
@@ -122,7 +123,7 @@ version changed.
 | | web app | worker |
 |---|---|---|
 | namespace | `ha-fleet` | `ha-fleet-ops` |
-| Vault role | `ha-fleet-web`: read `secret/ha-fleet-login/*` | `ha-fleet-ops`: read and write `secret/ha-fleet/*` and `secret/ha-fleet-login/*`, the Tier-1 state login and the `tofu-state` transit key (`stacks/vault/ha_fleet.tf`) |
+| Vault role | `ha-fleet-web`: read `secret/ha-fleet-login/*` and `secret/ha-fleet/_recovery/*` | `ha-fleet-ops`: read and write `secret/ha-fleet/*` and `secret/ha-fleet-login/*`, the Tier-1 state login and the `tofu-state` transit key (`stacks/vault/ha_fleet.tf`) |
 | Kubernetes rights | none (the token is for the Vault login) | its own tailscale state Secret `ha-fleet-ops-tailscale` |
 | image | `ghcr.io/viktorbarzin/ha-fleet-manager`, set by the repo's Woodpecker deploy | `ghcr.io/viktorbarzin/ha-fleet-manager-worker`, pinned in `worker.tf` |
 
@@ -163,7 +164,7 @@ had no available replica for 15 minutes.
 
 ## Enrollment
 
-1. `homelab fleet add <slug> <service-tag> --profile <profile>` writes the site, applies `stacks/ha-fleet`, mints a single-use `tag:fleet` key, builds the bundle and allow-lists the tag for 30 days.
+1. `homelab fleet add <slug> <service-tag> --profile <profile>` writes the site, applies `stacks/ha-fleet`, mints a single-use `tag:fleet` key, builds the bundle, makes the Box's Recovery key if it has none, and allow-lists the tag for 30 days.
 2. The box boots the USB stick once (F12). Signed iPXE (Secure Boot stays on) sends its serial to the boot server.
 3. The boot server answers the Ubuntu 24.04 netboot kernel, signed by Canonical and loaded through the distro shim, with an autoinstall data source of its own.
 4. The install claims the bundle once and binds the box's own secret. A second claim is refused and reported. The install also puts iPXE first in the boot order on the internal disk.
@@ -205,6 +206,21 @@ failed step, and Slack gets the first line.
 The bundle holds only the bcrypt hash of the console password. A Box claims
 its bundle once, so a Box armed before the console login (2026-12-11) gets
 it only when it is re-armed and reinstalled.
+
+## Recovery key
+
+A Box with a TPM 2.0 encrypts its root disk, and the TPM unlocks it while
+the Boot chain is unchanged. When the TPM refuses, a person types the Box's
+Recovery key on site. The key has systemd-cryptenroll's format: 32 random
+bytes as 64 modhex letters (`cbdefghijklnrtuv`), in 8 groups of 8 joined by
+dashes.
+
+| step | who | what |
+|---|---|---|
+| make | `homelab fleet`, in every path that arms a Box (`add`, a domain move, `tunnel rotate`) | reads `secret/ha-fleet/_recovery/<slug>`; when the Service tag has no key, makes one with `crypto/rand` and writes the map back with check-and-set. It never replaces a stored key, and it never prints one |
+| hand over | the boot server | gets the key in the entry upsert as `recovery_key`, next to the bundle and never inside it; keeps it sealed until the Box fetches it once during the install |
+| reveal | the fleet manager | shows the key of the Box's current Service tag to a Fleet admin on the Box page, and records the reveal |
+| remove | `homelab fleet remove` | destroys every version of the path, after the stack apply |
 
 ## Constraints found in testing
 
