@@ -1,4 +1,4 @@
-FROM python:3.12-alpine3.22@sha256:a190708a2dec1bd18b1decb539f8e8f5407abaa9bf39cacda583f7f8c11db322
+FROM python:3.14-alpine3.22@sha256:6b91e66ab2a880ce9ca5a1b91c70f45963ff71ff68268df056336e1a657d5efd
 
 # rpi_ws281x reads the board revision from /proc/device-tree, which Docker hides
 # (/sys/firmware is masked). The Supervisor maps the device tree at /device-tree
