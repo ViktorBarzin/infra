@@ -36,37 +36,6 @@ resource "kubernetes_namespace" "trivy_system" {
   }
 }
 
-# Accepted risk, Viktor 2026-12-11: CVE-2026-111497 (brotli, on CISA's
-# known-exploited list) in four upstream images with no rebuild yet. Each
-# entry pins the package and installed version, so an upstream rebuild with
-# a fixed package clears it by itself and any other version still reports.
-# The policy stops matching after accepted_until; the next scan of each
-# image (72h TTL at most) then reports the CVE again.
-locals {
-  brotli_kev_accepted_until = "2027-01-10T00:00:00Z"
-  brotli_kev_accepted = {
-    "chrome-service" = [["libbrotli1", "1.1.0-2+b7"]]                         # m1k1o/neko/google-chrome:3.2.0
-    "ebooks"         = [["libbrotli1", "1.1.0-2build2"], ["brotli", "1.2.0"]] # crocodilestick/calibre-web-automated:v4.0.8
-    "glitchtip"      = [["brotli-libs", "1.2.0-r1"]]                          # nginxinc/nginx-unprivileged:1.31.7-alpine
-    "technitium"     = [["libbrotli1", "1.1.0-2build2"]]                      # technitium/dns-server:15.6.2
-  }
-  brotli_kev_ignore_policies = {
-    for ns, pkgs in local.brotli_kev_accepted : "ignorePolicy.${ns}" => <<-EOT
-      package trivy
-
-      default ignore = false
-
-      accepted := {${join(", ", [for p in pkgs : "[\"${p[0]}\", \"${p[1]}\"]"])}}
-
-      ignore {
-        input.VulnerabilityID == "CVE-2026-111497"
-        accepted[[input.PkgName, input.InstalledVersion]]
-        time.now_ns() < time.parse_rfc3339_ns("${local.brotli_kev_accepted_until}")
-      }
-    EOT
-  }
-}
-
 resource "helm_release" "trivy_operator" {
   namespace        = kubernetes_namespace.trivy_system.metadata[0].name
   create_namespace = false
@@ -175,7 +144,7 @@ resource "helm_release" "trivy_operator" {
       }
     }
 
-    trivy = merge(local.brotli_kev_ignore_policies, {
+    trivy = {
       # Critical and High only. The alerts act on these two, and the weekly
       # digest counts them. Medium/Low/Unknown roughly triple the size of each
       # VulnerabilityReport in etcd for findings nobody acts on. Widening this
@@ -340,7 +309,7 @@ resource "helm_release" "trivy_operator" {
           }
         }
       }
-    })
+    }
 
     nodeCollector = {
       # One node-collector per node, including the control plane and the

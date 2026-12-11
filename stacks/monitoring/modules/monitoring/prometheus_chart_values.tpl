@@ -8169,6 +8169,34 @@ serverFiles:
         # namespaces one at a time over about two hours, posts once rather than
         # every five minutes, and later changes post at most once a day.
         rules:
+          - record: trivy:kev_vulnerability_id:current
+            # Findings of the workloads as deployed that are on CISA's
+            # known-exploited list. Current ReplicaSets only (2026-11-04): the
+            # operator keeps the report of a Deployment's previous ReplicaSets,
+            # scaled to 0 after a rollout, until their 72h TTL, so a bumped app
+            # went on alerting on the image it no longer runs. A ReplicaSet
+            # finding counts only for the Deployment's current ReplicaSet: the
+            # one whose deployment.kubernetes.io/revision annotation equals the
+            # Deployment's (true while scaled to 0 and after a revert). Other
+            # kinds (StatefulSet, DaemonSet, CronJob, Job, Pod) always count.
+            # stacks/renovate/files/cve-priority.js uses the same selection.
+            # cisa_kev_listed comes from the daily cisa-kev CronJob
+            # (cisa_kev.tf). The fixable-only filter on trivy_vulnerability_id
+            # (metric_relabel_configs above) applies.
+            expr: |
+              (
+                  trivy_vulnerability_id{severity=~"Critical|High", resource_kind!="ReplicaSet"}
+                or (
+                  trivy_vulnerability_id{severity=~"Critical|High", resource_kind="ReplicaSet"}
+                  and on (namespace, resource_name)
+                    label_replace(
+                      label_replace(kube_replicaset_annotations, "deployment", "$1", "replicaset", "(.+)-[a-z0-9]+")
+                      and on (namespace, deployment, annotation_deployment_kubernetes_io_revision)
+                        kube_deployment_annotations,
+                      "resource_name", "$1", "replicaset", "(.+)")
+                )
+              )
+              and on (vuln_id) cisa_kev_listed
           - alert: TrivyKnownExploitedCVE
             # 2026-11-10: replaced TrivyFixableCVEInternetReachable, which fired
             # for any fixable Critical/High CVE (65 namespaces, 589 CVEs on
@@ -8178,40 +8206,36 @@ serverFiles:
             # UpgradeFixNotLanded below for fixes that exist and did not land.
             # Every other finding is in the weekly digest.
             #
-            # One alert per CVE; the value is the number of internet-reachable
-            # namespaces running an image with it. cisa_kev_listed comes from
-            # the daily cisa-kev CronJob (cisa_kev.tf). The fixable-only filter
-            # on trivy_vulnerability_id (metric_relabel_configs above) applies:
-            # an exploited CVE with no fixed package anywhere is not seen here.
+            # 2026-12-11, Viktor: alert only when upstream has a fix. A
+            # known-exploited CVE counts only while Renovate offers a patch,
+            # minor or digest update of the image that carries it
+            # (renovate_cve_fix_available_since_seconds, kind docker, joined on
+            # namespace and image repository) or of a chart in stacks/<ns>/
+            # (kind helm, joined on namespace). An exploited CVE in an image
+            # with no newer upstream build stays in the weekly digest. Majors
+            # and first-party images are not in that signal (cve-fix-pending.js).
+            # Whether the update clears the CVE is known only after Trivy scans
+            # it. Unlike UpgradeFixNotLanded, there is no 7-day wait.
             #
-            # Current ReplicaSets only (2026-11-04). The operator keeps the
-            # report of a Deployment's previous ReplicaSets, scaled to 0 after a
-            # rollout, until their 72h TTL, so a bumped app went on alerting on
-            # the image it no longer runs. A ReplicaSet finding counts only for
-            # the Deployment's current ReplicaSet: the one whose
-            # deployment.kubernetes.io/revision annotation equals the
-            # Deployment's (true while scaled to 0 and after a revert). Other
-            # kinds (StatefulSet, DaemonSet, CronJob, Job, Pod) always count.
-            # stacks/renovate/files/cve-priority.js uses the same selection.
+            # One alert per CVE; the value is the number of internet-reachable
+            # namespaces running an image with it.
             #
             # keep_firing_for bridges the rescan: a report is deleted at its 72h
             # TTL and its series vanish until the new scan lands.
             expr: |
               count by (vuln_id) (
                 count by (vuln_id, namespace) (
-                  (
-                      trivy_vulnerability_id{severity=~"Critical|High", resource_kind!="ReplicaSet"}
-                    or (
-                      trivy_vulnerability_id{severity=~"Critical|High", resource_kind="ReplicaSet"}
-                      and on (namespace, resource_name)
-                        label_replace(
-                          label_replace(kube_replicaset_annotations, "deployment", "$1", "replicaset", "(.+)-[a-z0-9]+")
-                          and on (namespace, deployment, annotation_deployment_kubernetes_io_revision)
-                            kube_deployment_annotations,
-                          "resource_name", "$1", "replicaset", "(.+)")
+                    (
+                      trivy:kev_vulnerability_id:current
+                      and on (namespace, image_repository)
+                        label_replace(renovate_cve_fix_available_since_seconds{kind="docker"}, "image_repository", "$1", "package", "(.+)")
                     )
-                  )
-                  and on (vuln_id) cisa_kev_listed
+                  or
+                    (
+                      trivy:kev_vulnerability_id:current
+                      and on (namespace)
+                        renovate_cve_fix_available_since_seconds{kind="helm"}
+                    )
                 )
                 and on (namespace)
                 count by (namespace) (kube_ingress_annotations{annotation_cloudflare_viktorbarzin_me_dns_type=~"proxied|non-proxied"})
@@ -8221,7 +8245,7 @@ serverFiles:
             labels:
               severity: critical
             annotations:
-              summary: "{{ $labels.vuln_id }} is on CISA's known-exploited list and is in images run by {{ $value | printf \"%.0f\" }} internet-reachable namespace(s). `kubectl get vulnerabilityreports -A -o json | jq -r '.items[] | select(any(.report.vulnerabilities[]; .vulnerabilityID==\"{{ $labels.vuln_id }}\")) | .metadata.namespace + \" \" + .report.artifact.repository + \":\" + .report.artifact.tag' | sort -u`; runbook docs/runbooks/trivy-operator.md"
+              summary: "{{ $labels.vuln_id }} is on CISA's known-exploited list and is in images run by {{ $value | printf \"%.0f\" }} internet-reachable namespace(s), and a newer upstream version is available (renovate_cve_fix_available_since_seconds). `kubectl get vulnerabilityreports -A -o json | jq -r '.items[] | select(any(.report.vulnerabilities[]; .vulnerabilityID==\"{{ $labels.vuln_id }}\")) | .metadata.namespace + \" \" + .report.artifact.repository + \":\" + .report.artifact.tag' | sort -u`; runbook docs/runbooks/trivy-operator.md"
           - alert: UpgradeFixNotLanded
             # 2026-11-10. A newer version of an image (or chart) that an
             # internet-reachable namespace runs with fixable Critical/High CVEs
