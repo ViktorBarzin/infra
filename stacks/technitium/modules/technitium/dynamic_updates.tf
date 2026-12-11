@@ -134,6 +134,10 @@ resource "kubernetes_cron_job_v1" "technitium_dynamic_updates" {
                 name  = "POD_CIDR"
                 value = local.pod_cidr
               }
+              env {
+                name  = "APEX_NS"
+                value = "ns1.viktorbarzin.me ns2.viktorbarzin.me"
+              }
               command = ["/bin/sh", "-c", <<-EOT
                 set -u
                 PUSHGW="http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/technitium-dynamic-updates"
@@ -182,6 +186,26 @@ resource "kubernetes_cron_job_v1" "technitium_dynamic_updates" {
                     fi
                     if printf '%s' "$$R" | grep -q '"status":"ok"'; then echo "$$INST: $$ZONE update policy set"; else echo "$$INST: $$ZONE FAILED -- $$R"; RC=1; fi
                   done < /tmp/zones
+
+                  # viktorbarzin.me needs enabled NS records at its apex:
+                  # internal-view-sync reads the zone by AXFR, and dnspython
+                  # rejects a transferred zone without them. They had been
+                  # disabled by hand since 2024-12-14.
+                  if [ "$$INST" = primary ]; then
+                    NSREC=$$(curl -sf -G "$$URL/api/zones/records/get" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=viktorbarzin.me" --data-urlencode "domain=viktorbarzin.me" \
+                      | grep -o '"type":"NS","ttl":[0-9]*,"ttlString":"[^"]*","disabled":[a-z]*')
+                    if printf '%s' "$$NSREC" | grep -q '"disabled":false' && ! printf '%s' "$$NSREC" | grep -q '"disabled":true'; then
+                      echo "primary: viktorbarzin.me apex NS ok"
+                    else
+                      for NS in $$APEX_NS; do
+                        R=$$(curl -sf -G "$$URL/api/zones/records/update" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=viktorbarzin.me" --data-urlencode "domain=viktorbarzin.me" \
+                          --data-urlencode "type=NS" --data-urlencode "nameServer=$$NS" --data-urlencode "newNameServer=$$NS" --data-urlencode "disable=false")
+                        printf '%s' "$$R" | grep -q '"status":"ok"' || R=$$(curl -sf -G "$$URL/api/zones/records/add" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=viktorbarzin.me" --data-urlencode "domain=viktorbarzin.me" \
+                          --data-urlencode "type=NS" --data-urlencode "nameServer=$$NS" --data-urlencode "ttl=86400")
+                        if printf '%s' "$$R" | grep -q '"status":"ok"'; then echo "primary: viktorbarzin.me apex NS $$NS enabled"; else echo "primary: apex NS $$NS FAILED -- $$R"; RC=1; fi
+                      done
+                    fi
+                  fi
 
                   curl -sf -G "$$URL/api/user/logout" --data-urlencode "token=$$TOKEN" > /dev/null || true
                 done
