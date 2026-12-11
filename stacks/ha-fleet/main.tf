@@ -1,5 +1,5 @@
 # ha-fleet: the per-site resources of the Home Assistant fleet
-# (docs/plans/2026-12-08-ha-fleet-design.md, docs/architecture/ha-fleet.md).
+# (https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/, docs/architecture/ha-fleet.md).
 #
 # A site is one Home Assistant box at a client. Its list lives in Vault, not
 # here: secret/ha-fleet/_sites, key "sites", a JSON map of slug -> {serial,

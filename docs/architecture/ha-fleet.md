@@ -3,8 +3,7 @@
 Home Assistant boxes (Dell Wyse 5070) at client sites. Clients and the
 Installer reach each box at its own hostname through Cloudflare. Admins reach
 it over the tailnet. A box installs and configures itself from one allow-list
-entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/
-(`docs/plans/2026-12-08-ha-fleet-design.md`).
+entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 
 ## Parts
 
@@ -153,8 +152,8 @@ The worker pod has three parts:
   devvm.
 
 To roll a new worker, set `local.worker_image_tag` in
-`stacks/ha-fleet-manager/worker.tf` to the 8-character commit of a build of
-the app repo, and apply. The image carries the `homelab` binary built from
+`stacks/ha-fleet-manager/worker.tf` to the tag of a worker build,
+`<app sha8>-<infra sha8>`, and apply. The image carries the `homelab` binary built from
 infra master at build time, so a change to `cli/fleet*.go` needs a new
 worker build (push to the app repo, or run its `build.yml`) and that bump.
 Apply `stacks/ha-fleet-manager` from a checkout whose `.git` is a directory
