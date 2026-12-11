@@ -35,6 +35,9 @@ resource "kubernetes_deployment" "worker_warm" {
         labels = { app = "chrome-worker", "chrome-pool/role" = "warm" }
       }
       spec {
+        # Explicit, as in worker_pod.json: Kyverno's tier injection fails open
+        # while its webhook is down.
+        priority_class_name = "tier-4-aux"
         image_pull_secrets {
           name = "registry-credentials"
         }

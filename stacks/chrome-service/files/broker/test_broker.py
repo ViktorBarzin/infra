@@ -541,3 +541,26 @@ def test_stale_seed_is_refused_when_nothing_was_ever_exported():
 
 def test_stale_seed_is_refused_when_the_clock_went_backwards():
     assert broker.usable_stale_age(900.0, 1000.0, True) is None
+
+
+def test_worker_template_sets_its_priority_class():
+    # Kyverno's inject-priority-class-from-tier fails open, and post-boot-reconcile
+    # never recycles bare pods, so a worker created while Kyverno is down would
+    # otherwise run at priority 0 for its whole life (2026-12-11).
+    assert TEMPLATE["spec"]["priorityClassName"] == "tier-4-aux"
+
+
+def test_discard_worker_deletes_the_named_pod(monkeypatch):
+    calls = []
+    monkeypatch.setattr(broker, "kube", lambda method, path, body=None: calls.append((method, path)))
+    broker.discard_worker("chrome-worker-abc", "chrome-emo")
+    assert calls == [("DELETE", "/api/v1/namespaces/chrome-emo/pods/chrome-worker-abc")]
+
+
+def test_discard_worker_swallows_errors(monkeypatch):
+    # The /acquire it cleans up after is already failing; a 404 (the create never
+    # landed) or a down apiserver must not turn its 500 into a crash.
+    def boom(method, path, body=None):
+        raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
+    monkeypatch.setattr(broker, "kube", boom)
+    broker.discard_worker("chrome-worker-abc")

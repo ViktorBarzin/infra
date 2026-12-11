@@ -17,6 +17,7 @@
   "spec": {
     "activeDeadlineSeconds": 3600,
     "restartPolicy": "Never",
+    "priorityClassName": "tier-4-aux",
     "imagePullSecrets": [{"name": "registry-credentials"}],
     "securityContext": {
       "runAsUser": 1000,

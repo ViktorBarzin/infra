@@ -298,6 +298,25 @@ def create_worker(session, owner, purpose, namespace=NS):
     kube("POST", f"/api/v1/namespaces/{namespace}/pods", spec)
 
 
+def discard_worker(name, namespace=NS):
+    """Delete a worker this broker created for an /acquire that then failed.
+
+    The caller got a 500 and never learned the session, so nobody will
+    /release it, and a claimed bare pod is never idle-reaped: left alone it
+    holds its 2Gi memory request until activeDeadlineSeconds (1h). On
+    2026-12-11 an etcd stall made four acquires time out in wait_ready while
+    their pods were still being scheduled, and the four orphans pushed the
+    worker pool over WorkerPoolMemoryRequestsHigh for an hour.
+
+    Best effort: a create that timed out may or may not have made the pod
+    (404 is fine), and if the apiserver is still down the deadline remains
+    the backstop."""
+    try:
+        kube("DELETE", f"/api/v1/namespaces/{namespace}/pods/{name}")
+    except Exception as e:
+        print(f"[broker] could not discard orphan worker {namespace}/{name}: {e}", flush=True)
+
+
 def claim_worker(pod, session, owner, purpose):
     kube("PATCH", _pod_path(pod), {
         "metadata": {"labels": {"chrome-pool/session": session, "chrome-pool/owner": owner},
@@ -763,10 +782,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 create_worker(session, owner, purpose, namespace=hub.namespace)
             except Exception as e:
+                # A POST that timed out can still have created the pod.
+                discard_worker(name, hub.namespace)
                 return self._send(500, {"error": f"create worker: {e}"})
         try:
             worker = wait_ready(name)
         except Exception as e:
+            discard_worker(name, hub.namespace)
             return self._send(500, {"error": f"worker not ready: {e}"})
         return self._send(200, {"pod": name, "namespace": hub.namespace, "cdpPort": 9222,
                                 "podIP": worker.get("ip", ""),

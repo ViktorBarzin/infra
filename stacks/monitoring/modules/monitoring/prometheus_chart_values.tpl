@@ -5929,9 +5929,16 @@ serverFiles:
               severity: warning
             annotations:
               summary: "k8s node drift check has never pushed metrics to Pushgateway"
+          # The check runs hourly and the gauge holds its last result for an
+          # hour, so `for: 30m` fired on every single failed run. One failed run
+          # is nearly always a control-plane blip, not a broken check: over the
+          # 26 weeks to 2026-12-11 there were 23 failed episodes, 20 of them one
+          # run that the next run cleared (e.g. 2026-12-11 00:05, apiserver
+          # refusing connections after an etcd stall restarted it). 90m needs two
+          # consecutive failed runs, which the 3 real multi-run episodes had.
           - alert: K8sNodeDriftCheckFailing
             expr: k8s_node_config_drift_status{job="k8s-node-drift-check"} == 2
-            for: 30m
+            for: 90m
             labels:
               severity: warning
             annotations:

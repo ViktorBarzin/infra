@@ -617,7 +617,13 @@ create/delete/get/list/patch (namespace-scoped; `rbac.tf`).
 
 **Workers.** One session per pod. **Bare burst pods** (broker-created from
 `worker_pod.json`): `activeDeadlineSeconds=3600` hard cap, deleted on release/idle
-(20m). **Warm pod** (`pool.tf`, `chrome-worker-warm` Deployment, replicas=1):
+(20m). If an `/acquire` fails after the broker created its pod (the create timed
+out, or the pod was not Ready within `wait_ready`'s 45 s), the broker deletes that
+pod at once (`discard_worker`): the caller never learned the session, so nothing
+would release it, and it would hold 2Gi of requests until the 1h cap (four such
+orphans on 2026-12-11 tipped `WorkerPoolMemoryRequestsHigh`). Both worker kinds set
+`priorityClassName: tier-4-aux` themselves, because Kyverno's tier injection fails
+open and `post-boot-reconcile` never recycles bare pods. **Warm pod** (`pool.tf`, `chrome-worker-warm` Deployment, replicas=1):
 always-ready standby, claimed by a session-label patch and returned to standby on
 release; no activeDeadlineSeconds — a stuck/wedged warm claim is deleted by the
 broker reaper (Deployment recreates it). **Selector gotcha:** the warm Deployment
