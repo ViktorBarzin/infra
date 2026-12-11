@@ -344,7 +344,15 @@ appsec:
         - crowdsecurity/appsec-default
         - viktor/crs-inband
         - viktor/appsec-no-alerts
-      routines: 4
+      # 8, not 4 (2026-12-11, CrowdSecAppsecBreakerOpen): one load of the
+      # homepage dashboard (home.viktorbarzin.me, a CRS host) fires ~230
+      # status calls within 1.5s, and with 4 workers per pod the queue passed
+      # the plugin's 200 ms deadline, so every Traefik pod's breaker opened at
+      # once (2026-12-08 08:44, 2026-12-11 09:18). Replaying 240 concurrent
+      # homepage-shaped checks against this listener: 41 took over 200 ms,
+      # p90 230 ms. CPU is not limited here and the nodes are mostly idle;
+      # each worker is one more compiled CRS instance in memory.
+      routines: 8
       labels:
         type: appsec
   # viktor/crs-inband = the hub's crs-inband plus a setup rule loaded first.
