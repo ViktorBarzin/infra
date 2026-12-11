@@ -138,6 +138,37 @@ resource "helm_release" "traefik" {
       }
     }
 
+    # Probes tolerate stalls on the shared Proxmox HDD sdc (docs/architecture/
+    # storage.md, "Why etcd Stays on the Shared HDD": clients are made tolerant
+    # instead of moving disks). Traefik restarted 28 times on 14 days in the
+    # 90 days to 2026-12-11; 11 of those days had etcd WAL fsync p99 peaks of
+    # 1.9-8.2 s (10-07 and 11-11 did not, 09-18 has no data). The restarts of
+    # 12-05 15:44, 12-06 00:24, 12-06 16:54 and 12-11 00:04 each sat inside a
+    # 5-minute window at the 8.192 s ceiling or at 1.9 s (12-11: nightly
+    # backup chains). The chart default liveness
+    # (2 s timeout x 3) killed a pod that was only waiting on disk, and the
+    # cold start under the same stall then printed nothing for 77 s and was
+    # killed again (exit 137, 12-11 00:07). Restarting cannot help a pod that
+    # waits on IO; it adds image and binary reads to the same disk.
+    # Readiness stays at the chart default (failureThreshold 1): a stalled pod
+    # leaves the Service within ~10 s and the other replicas serve.
+    # Liveness now needs 2 min of failed /ping before a kill, and startupProbe
+    # gives a cold start up to 5 min. TraefikRestarting still fires on crashes,
+    # OOM kills and a hang that outlasts the stall.
+    livenessProbe = {
+      failureThreshold    = 12
+      initialDelaySeconds = 2
+      periodSeconds       = 10
+      successThreshold    = 1
+      timeoutSeconds      = 5
+    }
+    startupProbe = {
+      httpGet          = { path = "/ping", port = 8080, scheme = "HTTP" }
+      failureThreshold = 60
+      periodSeconds    = 5
+      timeoutSeconds   = 5
+    }
+
     ingressClass = {
       enabled        = true
       isDefaultClass = true
