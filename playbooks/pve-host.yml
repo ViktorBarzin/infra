@@ -129,8 +129,8 @@
     # about 00:06 while the cluster, the devvm and the internet path all
     # worked; the nightly backup chain skipped 8 dumps. Routing 10.0.0.0/16
     # straight to OPNsense, with reply-to off on its matching WAN rule
-    # (playbooks/files/opnsense/filter.yml, "Proxmox host to the internal
-    # VLANs"), keeps the TP-Link out of both directions. /etc/network/interfaces
+    # (playbooks/files/opnsense/filter.yml, "Home network to the internal
+    # VLANs, replies straight back"), keeps the TP-Link out of both directions. /etc/network/interfaces
     # is otherwise hand-kept; this line is the only part managed here.
     - name: Persist the route to the internal VLANs on vmbr0
       ansible.builtin.lineinfile:
