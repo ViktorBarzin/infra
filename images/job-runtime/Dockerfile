@@ -4,7 +4,7 @@
 # that did it ran about 1,500 times a day (measured 2026-10-15).
 # Renovate moves the FROM line (digest and patch bumps land; minors and
 # majors open a pull request); other pins change deliberately.
-FROM python:3.15-alpine3.24@sha256:6d811cca8d599894dd62ad7aec7e6884e46aeaf75e8d0204ca80f54f2742905a
+FROM python:3.15-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e
 
 # postgresql-client: net-worth-to-ha (wealthfolio) reads the wealthfolio_sync DB
 # android-tools (adb): projector-logcat streams the London projector's logcat
