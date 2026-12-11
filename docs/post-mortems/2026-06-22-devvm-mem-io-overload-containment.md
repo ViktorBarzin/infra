@@ -192,8 +192,8 @@ long-lived service, 5 s cadence) to snapshot every process in every
 `t3-serve@<user>` cgroup with full argv, so the next OOM's killed PID can
 be resolved to its real tool. Diagnostic-only; the mitigation lands in the
 PR that removes the snapshotter.
-Runbook: `../runbooks/t3-cgroup-snap.md`; design:
-`../plans/2026-07-09-t3-cgroup-snap-design.md`.
+Design: `../plans/2026-07-09-t3-cgroup-snap-design.md`. Retired on
+2026-12-11, after addendum 4 had answered its question.
 
 ## Addendum 4 (2026-08-16): the balloon identified, and the backstop was picking the wrong victim
 

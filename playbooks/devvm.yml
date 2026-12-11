@@ -2795,7 +2795,6 @@
         owner: root
         group: root
       loop:
-        - { src: t3-cgroup-snap.sh, dest: t3-cgroup-snap }
         - { src: t3-mint, dest: t3-mint }
         - { src: workstation/claude-auth-sync.sh, dest: claude-auth-sync }
 
@@ -2847,7 +2846,6 @@
         - t3-migrate-idle.timer
         - t3-watchdog.service
         - t3-watchdog.timer
-        - t3-cgroup-snap.service
         - t3-backup-state.service
         - t3-backup-state.timer
         - t3-prune-subagents@.service
@@ -2903,10 +2901,34 @@
         # instance is listed here by name (wizard since 2026-12-06).
         - { name: t3-prune-subagents@wizard.timer }
         - { name: tmux-persist-save.timer }
-        - { name: t3-cgroup-snap.service }
         - { name: tmux-persist-restore.service, boot_only: true }
       loop_control:
         label: "{{ item.name }}"
+
+    # t3-cgroup-snap, retired 2026-12-11. A diagnostic from 2026-07-09 to name
+    # the process behind t3-serve's out-of-memory kills; it did (Claude's
+    # spawned search tools, see files/devvm/earlyoom.default), and that fix
+    # landed in August. It kept forking about eight processes per T3 process
+    # every 5 s, about half a core all day, after the question was answered.
+    - name: Stop the retired t3-cgroup-snap diagnostic
+      ansible.builtin.systemd_service:
+        name: t3-cgroup-snap.service
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the retired t3-cgroup-snap files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/t3-cgroup-snap
+        - /etc/systemd/system/t3-cgroup-snap.service
+        - /var/log/t3-cgroup-snap.jsonl
+        - /var/log/t3-cgroup-snap.jsonl.1
+        - /var/log/t3-cgroup-snap.jsonl.2
+        - /var/log/t3-cgroup-snap.jsonl.3
+      notify: reload systemd
 
     # Shell-side halves of the per-user Claude setup. 25 loads the user's own
     # setup-token (never a shared one) into interactive shells, 26 stamps

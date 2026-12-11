@@ -16,12 +16,12 @@ The existing limits did not engage for this load:
 | Limit | Why it did not engage |
 |---|---|
 | QEMU read cap on VM 102, 400 IOPS | The spindle sustains about 227 read IOPS, so the cap is above what the disk can deliver |
-| `devvm-io-fairshare`, `io.max` per user slice | Caps only when two or more users are active, at 200 riops each. A lone user is uncapped |
+| `devvm-io-fairshare`, `io.max` per user | Caps only when two or more users are active, at 200 riops each. A lone user is uncapped |
 | `io.latency` | Not compiled into the guest or the Proxmox kernel |
 
 ```mermaid
 flowchart LR
-  P["/proc/pressure/io<br/>full avg10"] -->|"> 0.5 for 20 s"| T["Stage 1: clamp<br/>user slices to 100 riops total"]
+  P["/proc/pressure/io<br/>full avg10"] -->|"> 0.5 for 20 s"| T["Stage 1: clamp<br/>login slices and T3 units<br/>to 100 riops total"]
   T -->|"still > 0.5 after 30 s"| K["Stage 2: stop the top read-only scanner"]
   K --> M["note appended to the command's output<br/>+ journald line"]
   T -->|"avg60 < 0.2 for 60 s"| R["release; fairshare re-applies its own caps"]
@@ -33,13 +33,26 @@ flowchart LR
 
 Source: `playbooks/files/devvm/devvm-io-guard` (its docstring is the full contract). Unit: `devvm-io-guard.service`, `Type=simple`, as root with the same sandboxing as `playwright-reaper`. Settings: `/etc/default/devvm-io-guard`, rendered from the `devvm_io_guard_*` vars in `playbooks/devvm.yml`.
 
+### Whose work it watches
+
+Each user has two cgroups, and both guards treat them as that user's work:
+
+| Cgroup | What runs there |
+|---|---|
+| `user.slice/user-<uid>.slice`, the login slice | tmux, ssh, agents started in a terminal and their Bash scopes |
+| `system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service`, the T3 unit | The T3 server, every T3 agent, and every command those agents run, in one flat cgroup |
+
+The T3 unit was added on 2026-12-11. Before that, both guards saw only login slices. Over the 7 days before, the T3 units made 57% of the devvm's disk reads and the login slices 12%. During two stalls that day, the guard clamped the login slices (`readers=-`), found no victim, and the agents in T3 kept the disk saturated.
+
+The T3 unit also holds the T3 server, so a clamp slows that user's T3 interface as well as their agents.
+
 ### What triggers it
 
 Every 2 s it reads the `full` line of `/proc/pressure/io`: the share of time every runnable task on the devvm was stalled on IO. Over 14 h on 2026-10-11, `full` above 0.5 (50%) matched 25 of 29 etcd fsync stalls over 1 s, with 4 false alarms and 4 misses. The misses lined up with load from other VMs on the same host, which a guard inside the devvm cannot address.
 
 | Stage | Condition | Action |
 |---|---|---|
-| Clamp | `full avg10` > 0.5 for 20 s, and the devvm's own disk completing at least 150 reads/s over the last 10 s | Every user slice gets `io.max riops` = 100 divided by the number of slices that read in the last 10 s. A lone user is clamped too. When more slices start reading, the value drops (`clamp-adjust`); it does not rise again until release, so it doesn't swing each time the reader count changes. The per-slice value goes in `/run/devvm-io-guard/clamp`. If the devvm is reading less than 150 reads/s, the pressure is coming from elsewhere on the host and the clamp is skipped, logged once per episode as `skip-clamp` |
+| Clamp | `full avg10` > 0.5 for 20 s, and the devvm's own disk completing at least 150 reads/s over the last 10 s | Every login slice and T3 unit gets `io.max riops` = 100 divided by the number of those cgroups that read in the last 10 s, so the devvm as a whole stays under 100. A lone user is clamped too. When more cgroups start reading, the value drops (`clamp-adjust`); it does not rise again until release, so it doesn't swing each time the reader count changes. The per-cgroup value goes in `/run/devvm-io-guard/clamp`. The `readers=` field names them: `wizard` for a login slice, `t3:wizard` for a T3 unit. If the devvm is reading less than 150 reads/s, the pressure is coming from elsewhere on the host and the clamp is skipped, logged once per episode as `skip-clamp` |
 | Kill | Clamped for 30 s and `full avg10` still > 0.5 | Stop the eligible process with the highest score, if it read at least 20 MB, or its scope made at least 1,000 disk reads, in the last 10 s. At most one decision every 20 s |
 | Release | `full avg60` < 0.2 for 60 s (`reason=quiet`), or 5 minutes after the clamp started (`reason=max`) | Remove the clamp file and run `devvm-io-fairshare.service` once to restore its own caps. After a `max` release, a new clamp needs another 20 s of pressure with the devvm reading at least 150 reads/s |
 
@@ -47,9 +60,11 @@ The 150 reads/s line comes from the first enforcing hours on 2026-10-12. The rea
 
 `devvm-io-fairshare.sh` reads the clamp file on every run and uses the lower of its own share and the clamp, including for a lone user. Without that, its 2-minute timer would lift the clamp.
 
+`devvm-io-fairshare.sh` counts a user as active when they have a tmux client attached, or when their login slice or T3 unit moved more than 68 kB/s since the last run. An active user's share is split evenly between those of their two cgroups that moved bytes, so a user working in a terminal and in T3 at once still takes one share. A user active only through an attached terminal has the share on the login slice. Every other cgroup is left uncapped. Over the 7 days to 2026-12-11, emo's T3 unit crossed 68 kB/s in 0.2% of 10-minute windows, so a user alone with emo's T3 open still has the whole disk.
+
 ### What it stops, and what it never stops
 
-Only read-only scanners are eligible: a process in `user.slice` whose argv0 is `ugrep`, `grep`, `egrep`, `fgrep`, `rg`, `bfs`, `find`, `du`, `tree`, `locate`, or `ls` with `-R`. An agent's `grep`, `find` and `rg` in the Bash tool are shell-snapshot functions that run the claude binary with argv0 `ugrep`, `bfs` or `rg`, and its comm is a version string, so the match is on argv0.
+Only read-only scanners are eligible: a process in `user.slice` or in a T3 unit whose argv0 is `ugrep`, `grep`, `egrep`, `fgrep`, `rg`, `bfs`, `find`, `du`, `tree`, `locate`, or `ls` with `-R`. An agent's `grep`, `find` and `rg` in the Bash tool are shell-snapshot functions that run the claude binary with argv0 `ugrep`, `bfs` or `rg`, and its comm is a version string, so the match is on argv0.
 
 Builds, test runs, Python, git, docker and the claude process itself are never stopped. They get the clamp. A scan can be repeated or narrowed at no cost; an interrupted build loses work, and 17% of Bash calls run longer than 10 s as normal work.
 
@@ -60,6 +75,7 @@ How much is stopped depends on where the scanner runs:
 | A Bash tool scope (`app.slice/run-u<N>.scope`) holding only shells, scanners and text tools | The whole scope, so an `xargs` cannot start its next batch |
 | A Bash tool scope that also holds something else (make, npm, python) | The scanner, plus its `xargs` parent if it has one |
 | Anywhere else, such as the built-in Grep tool's `ugrep` in the pane scope | The scanner alone; the pane scope also holds claude and tmux |
+| A T3 unit | The scanner, plus its `xargs` parent if it has one. The unit also holds the T3 server and all of that user's agents, so it is never stopped whole |
 
 SIGTERM first, then SIGKILL 2 s later: through `cgroup.kill` for a whole scope, or per pid after checking the pid has not been reused.
 

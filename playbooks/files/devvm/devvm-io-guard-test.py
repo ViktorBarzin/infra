@@ -34,6 +34,10 @@ PANE_SCOPE = ("/user.slice/user-1000.slice/user@1000.service/app.slice/"
 EMO_SCOPE = ("/user.slice/user-1002.slice/user@1002.service/app.slice/"
              "run-u77.scope")
 SYSTEM = "/system.slice/docker.service"
+# T3 runs every agent, and every command an agent runs, flat in one system
+# unit per user. The cgroup path keeps systemd's escape for the dash literally.
+T3_UNIT = "/system.slice/system-t3\\x2dserve.slice/t3-serve@wizard.service"
+T3_EMO = "/system.slice/system-t3\\x2dserve.slice/t3-serve@emo.service"
 CLAUDE = "/home/wizard/.local/share/claude/versions/2.3.1"
 MB = 1024 * 1024
 
@@ -110,6 +114,17 @@ class Box:
     def io_max(self, uid):
         with open(os.path.join(self.cg, "user.slice", "user-%d.slice" % uid,
                                "io.max")) as fh:
+            return fh.read().strip()
+
+    def t3(self, cgroup, rios=0):
+        """A user's T3 unit, with its read count on the root disk."""
+        self.scope_rios(cgroup, rios)
+        iomax = os.path.join(self.cg, cgroup.lstrip("/"), "io.max")
+        if not os.path.exists(iomax):
+            open(iomax, "w").close()
+
+    def t3_io_max(self, cgroup):
+        with open(os.path.join(self.cg, cgroup.lstrip("/"), "io.max")) as fh:
             return fh.read().strip()
 
     def proc_add(self, pid, argv, cgroup, ppid=1, start=1000,
@@ -205,6 +220,13 @@ class Scanners(unittest.TestCase):
         self.assertFalse(G.eligible(["ugrep", "x"],
                                     "/system.slice/user.slice-lookalike"))
 
+    def test_an_agent_scan_under_t3_is_eligible(self):
+        self.assertTrue(G.eligible(["ugrep", "-r", "x", "/home"], T3_UNIT))
+        self.assertTrue(G.eligible(["bfs", "/"], T3_EMO))
+        self.assertFalse(G.eligible([CLAUDE], T3_UNIT))
+        self.assertFalse(G.eligible(
+            ["ugrep", "x"], "/system.slice/system-t3\\x2dserve.slice"))
+
     def test_psi_is_read_as_a_fraction(self):
         text = ("some avg10=30.60 avg60=13.97 avg300=17.36 total=3\n"
                 "full avg10=27.62 avg60=12.72 avg300=16.19 total=2\n")
@@ -296,7 +318,7 @@ class Stages(unittest.TestCase):
         t = self.run_until(g, 0, 20, before=both)
         self.assertEqual(self.box.io_max(1000), "252:0 riops=50")
         t = self.run_until(g, t, t + 30, before=one)
-        self.assertEqual(g.reading_slices(), [1000])
+        self.assertEqual(g.reading_slices(), ["user-1000.slice"])
         self.assertEqual(self.box.io_max(1000), "252:0 riops=50")
         self.assertEqual(self.box.logged("clamp-adjust"), [])
         # A third reader still tightens it.
@@ -310,6 +332,78 @@ class Stages(unittest.TestCase):
         self.run_until(g, t, t + 12, before=three)
         self.assertEqual(self.box.io_max(1003), "252:0 riops=33")
         self.assertEqual(len(self.box.logged("clamp-adjust")), 1)
+
+    def test_t3_agents_are_clamped_with_their_users_slice(self):
+        # 2026-12-11: T3 agents made 57% of the devvm's reads over 7 days and
+        # login slices 12%, yet the guard clamped only the login slices
+        # ("readers=-") and the agents kept the disk saturated.
+        self.box.t3(T3_UNIT)
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        rios = {"n": 0}
+
+        def before(t):
+            rios["n"] += 50
+            self.box.t3(T3_UNIT, rios=rios["n"])
+        self.run_until(g, 0, 20, before=before)
+        self.assertTrue(g.clamped)
+        # The T3 unit is the only reader, so it gets the whole clamp; the idle
+        # login slices are held to it too, as a lone reader's always were.
+        self.assertEqual(self.box.t3_io_max(T3_UNIT), "252:0 riops=100")
+        self.assertEqual(self.box.io_max(1000), "252:0 riops=100")
+        self.assertIn("readers=t3:wizard", self.box.logged("clamp")[0])
+
+    def test_the_clamp_is_split_over_every_reading_cgroup(self):
+        # A user reading from a terminal and from T3 at once takes two shares,
+        # so the devvm as a whole stays under CLAMP_RIOPS.
+        self.box.t3(T3_UNIT)
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        rios = {"n": 0}
+
+        def before(t):
+            rios["n"] += 50
+            self.box.t3(T3_UNIT, rios=rios["n"])
+            self.box.slice(1000, rios=rios["n"])
+            self.box.slice(1002, rios=rios["n"])
+        self.run_until(g, 0, 20, before=before)
+        self.assertEqual(self.box.t3_io_max(T3_UNIT), "252:0 riops=33")
+        self.assertEqual(self.box.io_max(1000), "252:0 riops=33")
+        self.assertEqual(self.box.io_max(1002), "252:0 riops=33")
+
+    def test_an_agent_scan_under_t3_is_killed_alone(self):
+        # The T3 unit also holds the T3 server and every agent, so only the
+        # scanner goes, never the unit.
+        self.box.t3(T3_UNIT)
+        self.box.proc_add(1100, ["/usr/bin/t3", "serve"], T3_UNIT, start=5)
+        self.box.proc_add(1101, [CLAUDE], T3_UNIT, ppid=1100, start=6)
+        self.box.proc_add(1102, ["ugrep", "-r", "x", "/home"], T3_UNIT,
+                          ppid=1101, start=7)
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 50, before=self.grow(1102, 4 * MB, 50))
+        self.assertEqual(self.box.signals, [(1102, signal.SIGTERM)])
+        self.assertIn("user=t3:wizard", self.box.logged("kill")[0])
+        g.step(52)
+        kill_file = os.path.join(self.box.cg, T3_UNIT.lstrip("/"),
+                                 "cgroup.kill")
+        self.assertFalse(os.path.exists(kill_file))
+
+    def test_release_lifts_the_t3_clamp_through_fairshare(self):
+        self.box.t3(T3_UNIT)
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        rios = {"n": 0}
+
+        def before(t):
+            rios["n"] += 50
+            self.box.t3(T3_UNIT, rios=rios["n"])
+        self.run_until(g, 0, 20, before=before)
+        self.assertTrue(g.clamped)
+        self.box.pressure(0.0, 0.0)
+        self.run_until(g, 22, 90)
+        self.assertFalse(g.clamped)
+        self.assertEqual(self.box.fairshare_runs, 1)
 
     def test_scanner_is_killed_after_the_clamp_fails_to_help(self):
         self.box.proc_add(400, ["zsh", "-c", "source snap; grep -r x ~"],

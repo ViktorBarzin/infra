@@ -19,12 +19,17 @@ share of time every runnable task here was stalled on IO; over 14 h on
 alarms and 4 misses (the misses were other VMs, which this cannot fix).
 
   1. Clamp. Pressure above TRIGGER for TRIGGER_SECS, while the devvm itself
-     completes at least OWN_RIOPS reads a second: every user slice gets an
-     io.max read ceiling of CLAMP_RIOPS split evenly between the slices that
-     read in the last RANK_WINDOW seconds. A lone user is clamped too. More
-     readers tighten the ceiling; fewer never loosen it before release. The
-     per-slice value goes in /run/devvm-io-guard/clamp so the fairshare timer
-     applies the same ceiling instead of undoing it two minutes later.
+     completes at least OWN_RIOPS reads a second: every user's cgroups get an
+     io.max read ceiling of CLAMP_RIOPS split evenly between the cgroups that
+     read in the last RANK_WINDOW seconds. A user has two: their login slice
+     (user.slice/user-<uid>.slice: tmux, ssh, terminal agents) and their T3
+     unit (system-t3\\x2dserve.slice/t3-serve@<user>.service), which holds the
+     T3 server and every T3 agent with the commands it runs. Until 2026-12-11
+     only login slices were seen, while T3 agents made 57% of the devvm's
+     reads. A lone user is clamped too. More readers tighten the ceiling;
+     fewer never loosen it before release. The per-cgroup value goes in
+     /run/devvm-io-guard/clamp so the fairshare timer applies the same
+     ceiling instead of undoing it two minutes later.
      Pressure here also rises when other VMs keep the host disk busy; then
      the devvm reads little, the clamp cannot help, and it is skipped
      (logged once as skip-clamp). A clamp lasts at most CLAMP_MAX_SECS,
@@ -47,7 +52,7 @@ grep, find and rg are shell-snapshot functions that run the claude binary with
 argv0 set to ugrep, bfs or rg, and its comm is a version string, so matching is
 on argv0 and never on comm. The claude process itself, tmux, sshd, builds,
 Python and git are never candidates; they get the throttle. Only processes in
-user.slice are considered.
+user.slice or in a T3 unit are considered.
 
 HOW MUCH IT KILLS. A Bash tool command runs in its own scope,
 user@<uid>.service/app.slice/run-u<N>.scope (claude-command-scope). When that
@@ -56,7 +61,8 @@ the scan IS the command, and the whole scope goes, which is what stops the next
 xargs batch. When it also holds something else (make, npm, python), only the
 scanner goes, plus its xargs parent if it has one. A scanner anywhere else, such
 as the built-in Grep tool's ugrep in the pane scope, is killed alone: the pane
-scope also holds claude and tmux. SIGTERM first; 2 s later SIGKILL, through
+scope also holds claude and tmux. So is every scanner in a T3 unit, which
+also holds the T3 server and all of that user's agents. SIGTERM first; 2 s later SIGKILL, through
 cgroup.kill for a whole scope, after checking the pid was not reused.
 
 WHAT IT RANKS BY. Bytes alone miss the du/find shape: `du -s` on a cold tree
@@ -105,6 +111,12 @@ PIPE_TOOLS = frozenset((
 ))
 BASH_SCOPE = re.compile(r"/app\.slice/run-u\d+\.scope$")
 SLICE_UID = re.compile(r"/user-(\d+)\.slice(?:/|$)")
+# A T3 server and everything it starts, as /proc/<pid>/cgroup prints it:
+# systemd's escape for the dash stays a literal backslash sequence.
+T3_UNIT = re.compile(
+    r"^/system\.slice/system-t3\\x2dserve\.slice/t3-serve@([^/]+)\.service(?:/|$)")
+USER_SLICE_DIR = re.compile(r"^user-(\d+)\.slice$")
+T3_UNIT_DIR = re.compile(r"^t3-serve@([^/]+)\.service$")
 LS_RECURSIVE = re.compile(r"^-[A-Za-z]*R")
 
 ADVICE = (
@@ -162,6 +174,9 @@ class Config:
         self.cgroup_root = get("CGROUP_ROOT", "/sys/fs/cgroup", str)
         self.clamp_root = get("CLAMP_ROOT",
                               os.path.join(self.cgroup_root, "user.slice"), str)
+        self.t3_root = get("T3_ROOT",
+                           os.path.join(self.cgroup_root, "system.slice",
+                                        "system-t3\\x2dserve.slice"), str)
         self.state_dir = get("STATE_DIR", "/run/devvm-io-guard", str)
         self.textfile_dir = get("TEXTFILE_DIR",
                                 "/var/lib/node_exporter/textfile", str)
@@ -221,8 +236,13 @@ def is_scanner(argv):
     return False
 
 
+def in_scope(cgroup):
+    """A cgroup holding one user's work: their login slice or their T3 unit."""
+    return cgroup.startswith("/user.slice/") or bool(T3_UNIT.match(cgroup))
+
+
 def eligible(argv, cgroup):
-    return cgroup.startswith("/user.slice/") and is_scanner(argv)
+    return in_scope(cgroup) and is_scanner(argv)
 
 
 class Proc:
@@ -240,6 +260,12 @@ class Proc:
     def uid(self):
         m = SLICE_UID.search(self.cgroup)
         return int(m.group(1)) if m else -1
+
+    def owner(self, uid_name):
+        m = T3_UNIT.match(self.cgroup)
+        if m:
+            return "t3:" + m.group(1)
+        return uid_name(self.uid) if self.uid >= 0 else "-"
 
     def cmd(self, limit=200):
         text = " ".join(self.argv).replace("\n", " ").replace('"', "'")
@@ -287,10 +313,10 @@ class Guard:
         self.last_decision = None
         self.pending = None          # (deadline, [(pid, start)], scope or None)
         self.per_slice = None
-        self.applied = {}            # uid -> riops written to io.max
+        self.applied = {}            # cgroup dir name -> riops written to io.max
         self.procs = {}              # pid -> Proc from the latest sweep
         self.proc_hist = {}          # (pid, start) -> deque[(t, bytes, ticks)]
-        self.slice_hist = {}         # uid -> deque[(t, rios)]
+        self.slice_hist = {}         # cgroup dir name -> deque[(t, rios)]
         self.scope_hist = {}         # cgroup -> deque[(t, rios)]
         self.disk_hist = collections.deque()   # [(t, reads completed)]
         self.own = 0.0               # devvm reads/s over RANK_WINDOW
@@ -340,7 +366,7 @@ class Guard:
             for line in read_file(os.path.join(base, "cgroup")).splitlines():
                 if line.startswith("0::"):
                     cgroup = line[3:]
-            if not cgroup.startswith("/user.slice/"):
+            if not in_scope(cgroup):
                 return None
             raw = read_file(os.path.join(base, "cmdline"))
             argv = [a for a in raw.split("\0")]
@@ -398,24 +424,38 @@ class Guard:
             if hist:
                 p.rios = hist[-1][1] - hist[0][1]
 
-        for uid, rios in self.slice_rios().items():
-            hist = self.slice_hist.setdefault(uid, collections.deque())
+        for key, rios in self.slice_rios().items():
+            hist = self.slice_hist.setdefault(key, collections.deque())
             hist.append((now, rios))
             while hist and hist[0][0] < horizon:
                 hist.popleft()
 
     def user_slices(self):
+        """(dir name, path) of every cgroup holding a user's work: each login
+        slice of a uid >= 1000, then each T3 unit."""
         out = []
-        try:
-            names = os.listdir(self.cfg.clamp_root)
-        except OSError:
-            return out
-        for name in names:
-            m = re.match(r"^user-(\d+)\.slice$", name)
-            if m and int(m.group(1)) >= 1000:
-                out.append((int(m.group(1)),
-                            os.path.join(self.cfg.clamp_root, name)))
+        for root, pattern in ((self.cfg.clamp_root, USER_SLICE_DIR),
+                              (self.cfg.t3_root, T3_UNIT_DIR)):
+            try:
+                names = os.listdir(root)
+            except OSError:
+                continue
+            for name in names:
+                m = pattern.match(name)
+                if not m:
+                    continue
+                if pattern is USER_SLICE_DIR and int(m.group(1)) < 1000:
+                    continue
+                out.append((name, os.path.join(root, name)))
         return sorted(out)
+
+    def display(self, key):
+        """wizard for user-1000.slice, t3:wizard for t3-serve@wizard.service."""
+        m = USER_SLICE_DIR.match(key)
+        if m:
+            return self.uid_name(int(m.group(1)))
+        m = T3_UNIT_DIR.match(key)
+        return "t3:" + m.group(1) if m else key
 
     def cgroup_rios(self, cgroup):
         path = os.path.join(self.cfg.cgroup_root, cgroup.lstrip("/"), "io.stat")
@@ -455,7 +495,7 @@ class Guard:
 
     def slice_rios(self):
         out = {}
-        for uid, path in self.user_slices():
+        for key, path in self.user_slices():
             rios = 0
             try:
                 for line in read_file(os.path.join(path, "io.stat")).splitlines():
@@ -465,11 +505,11 @@ class Guard:
                                 rios = int(kv[5:])
             except (OSError, ValueError):
                 pass
-            out[uid] = rios
+            out[key] = rios
         return out
 
     def reading_slices(self):
-        return sorted(uid for uid, hist in self.slice_hist.items()
+        return sorted(key for key, hist in self.slice_hist.items()
                       if hist and hist[-1][1] - hist[0][1] >= self.cfg.reading_rios)
 
     # ---- stage 1: clamp --------------------------------------------------
@@ -485,15 +525,15 @@ class Guard:
         with open(tmp, "w") as fh:
             fh.write("%d\n" % per)
         os.replace(tmp, self.clamp_file)
-        for uid, path in self.user_slices():
-            if self.applied.get(uid) == per:
+        for key, path in self.user_slices():
+            if self.applied.get(key) == per:
                 continue
             try:
                 with open(os.path.join(path, "io.max"), "w") as fh:
                     fh.write("%s riops=%d" % (self.cfg.devnum, per))
-                self.applied[uid] = per
+                self.applied[key] = per
             except OSError as exc:
-                self.log("error", stage="clamp", uid=uid, err=exc)
+                self.log("error", stage="clamp", cgroup=key, err=exc)
 
     def clamp_on(self, now):
         self.clamped, self.clamped_at, self.quiet_since = True, now, None
@@ -504,8 +544,8 @@ class Guard:
         self.counters[action] += 1
         self.log(action, riops_total=self.cfg.clamp_riops,
                  riops_per_slice=self.per_slice,
-                 readers=",".join(self.uid_name(u)
-                                  for u in self.reading_slices()) or "-")
+                 readers=",".join(self.display(k)
+                                  for k in self.reading_slices()) or "-")
 
     def adjust_clamp(self):
         # Only tighten while clamped. The reader count flips between 1 and 2
@@ -595,7 +635,7 @@ class Guard:
             top = max(self.procs.values(), key=lambda p: p.score, default=None)
             self.counters["no-victim"] += 1
             self.log("no-victim",
-                     top_user=self.uid_name(top.uid) if top else "-",
+                     top_user=top.owner(self.uid_name) if top else "-",
                      top_pid=top.pid if top else 0,
                      top_read_mb=top.mb if top else 0.0,
                      top_wait_s=top.wait if top else 0.0,
@@ -605,7 +645,7 @@ class Guard:
         targets, scope, noted = self.plan_kill(victim)
         action = "would-kill" if self.cfg.dry_run else "kill"
         self.counters[action] += 1
-        self.log(action, user=self.uid_name(victim.uid), pid=victim.pid,
+        self.log(action, user=victim.owner(self.uid_name), pid=victim.pid,
                  target=("scope:" + os.path.basename(scope)) if scope
                  else "pids:" + ",".join(str(p.pid) for p in targets),
                  read_mb=victim.mb, rios=victim.rios, wait_s=victim.wait,
@@ -736,10 +776,10 @@ class Guard:
             return
         c = self.counters
         lines = [
-            "# HELP devvm_io_guard_clamp 1 while the guard is clamping user slices (or would be, in dry run).",
+            "# HELP devvm_io_guard_clamp 1 while the guard is clamping users' login slices and T3 units (or would be, in dry run).",
             "# TYPE devvm_io_guard_clamp gauge",
             "devvm_io_guard_clamp %d" % self.clamped,
-            "# HELP devvm_io_guard_clamp_riops_per_slice Read IOPS ceiling per user slice while clamped; 0 when not.",
+            "# HELP devvm_io_guard_clamp_riops_per_slice Read IOPS ceiling per login slice or T3 unit while clamped; 0 when not.",
             "# TYPE devvm_io_guard_clamp_riops_per_slice gauge",
             "devvm_io_guard_clamp_riops_per_slice %d" % (self.per_slice or 0),
             "# HELP devvm_io_guard_dry_run 1 when the guard only logs what it would do.",

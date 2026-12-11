@@ -1,6 +1,6 @@
 # t3-cgroup-snap — process-level black box for the t3-serve cgroup (design)
 
-**Date:** 2026-07-09 · **Author:** wizard (approved by Viktor) · **Status:** approved · **Lifetime:** diagnostic — removed after we identify the ballooning tool
+**Date:** 2026-07-09 · **Author:** wizard (approved by Viktor) · **Status:** retired 2026-12-11 (answered in 2026-08: the balloon was Claude's spawned search tools, see `playbooks/files/devvm/earlyoom.default`) · **Lifetime:** diagnostic
 
 ## Problem
 
