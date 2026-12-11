@@ -23,7 +23,7 @@ flowchart TD
   B --> G["10.0.10.10:22, 10.0.20.1:22, 192.168.1.127:22"]
 ```
 
-Other hostnames on 443 go to the HTTP routers as before. Public DNS answers the WAN address; internal DNS (Technitium) answers Traefik's LB `10.0.20.203` from `static_records.tf` in the technitium stack, because the ingress-to-DNS sync only sees Ingress objects. IPv6 arrives at Traefik's own
+Other hostnames on 443 go to the HTTP routers as before. Public DNS answers the WAN address; internal DNS (Technitium) answers Traefik's LB `10.0.20.203` by the Address rule of `internal-view-sync` (ADR-0047). IPv6 arrives at Traefik's own
 IPv6 VIP (`2001:470:5a7f:20::203:443`, cluster dual-stack since 2026-11-03) and joins the same Traefik entrypoint.
 
 ## Client setup

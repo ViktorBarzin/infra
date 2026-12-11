@@ -55,12 +55,9 @@ Force it early: `kubectl create job --from=cronjob/valia-sites-sync sync-now -n 
 Rename = retire + add (Pages projects can't be renamed). Retire:
 
 1. Delete the entry from `local.sites`; commit + push. TF destroys the public
-   CNAME + custom domain + Pages project; the internal record is removed by
-   the next `technitium-ingress-dns-sync` run (its deletion pass drops any
-   internal `*.pages.dev` CNAME that left the `valia-sites-dns` ConfigMap —
-   scoped so it can never touch non-Pages records).
-2. That's all — no manual DNS cleanup (the pre-ADR-0018 add-only gotcha is
-   fixed by the deletion pass).
+   CNAME + custom domain + Pages project. The LAN view follows on the next
+   `internal-view-sync` run, which copies the public zone (ADR-0047).
+2. That's all: no manual DNS cleanup.
 
 ## Failure modes / debugging
 

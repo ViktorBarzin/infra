@@ -44,6 +44,7 @@ reference form exists.
 | rbac | `authentik_provider_oauth2` (kubernetes, kubernetes_agent) | same | same as the first row |
 | tv | `cloudflare_api_token.tv_analytics` | Cloudflare returns the token value | none: the token exists only as this resource |
 | cloudflared | `cloudflare_api_token.ha_fleet` | same; the token of the ha-fleet stack's first Cloudflare connection | same |
+| technitium | `cloudflare_api_token.internal_view` | same; the read-only token of internal-view-sync | same |
 | ha-fleet | `random_bytes.tunnel_secret`, `data.cloudflare_zero_trust_tunnel_cloudflared_token.site`, `cloudflare_zero_trust_tunnel_cloudflared.site`, `tls_private_key.deploy` | each tunnel's secret and token, and the box's deploy key, which the site secret carries | none while the box gets them from the site secret |
 | turnstile-gate | `cloudflare_turnstile_widget.forgejo_gate`, `kubernetes_secret.gate` | Cloudflare returns the widget secret; the Secret holds only that key | none while the widget is in Terraform |
 | turnstile-lab | `cloudflare_turnstile_widget.lab`, `kubernetes_secret.lab` | same | same |
@@ -66,7 +67,7 @@ reference form exists.
 | authentik | `random_password.wrongmove_persona` (21), `authentik_user.wrongmove_persona` (21) | `authentik_user.password` is a plain argument | a `password_wo` in the authentik provider |
 | actualbudget | `module.{viktor,anca,emo}.random_string.api-key`, and the bank-sync CronJob and http-api Deployment that carry it | `random_string` has no ephemeral form, and the value is written as a literal into the script and env | `modules/vault/generated_secret` plus `secret_key_ref` in both consumers |
 | servarr | `module.aiostreams.random_id.secret_key` and the `SECRET_KEY` env, `random_id.download_row_token` + `kubernetes_secret.download_row`, `random_id.p2p_row_token` + `kubernetes_secret.p2p_row` | `random_id` has no ephemeral form; a new value breaks every installed addon URL | none without breaking installed addons |
-| technitium | `module.technitium.random_id.external_dns_tsig`, `random_id.external_dns_cloud_tsig`, `kubernetes_secret_v1.external_dns_tsig`, `kubernetes_secret_v1.external_dns_cloud_tsig` | `random_id` has no ephemeral form; the Secrets copy the same value | `generated_secret` with a seed from the `random_id`, then ExternalSecrets |
+| technitium | `module.technitium.random_id.external_dns_tsig`, `kubernetes_secret_v1.external_dns_tsig` | `random_id` has no ephemeral form; the Secrets copy the same value | `generated_secret` with a seed from the `random_id`, then ExternalSecrets |
 | netbox | `random_string.random`, `random_string.api_token_pepper` | `random_string` has no ephemeral form | `generated_secret` seeded from the current value |
 | wealthfolio | `random_string.random` | same | same |
 | speedtest | `random_id.secret_key` | `random_id` has no ephemeral form | same |
@@ -133,7 +134,6 @@ stacks/notify:kubernetes_secret.ingress_proof
 stacks/notify:random_password.ingress_proof
 stacks/servarr/aiostreams:kubernetes_secret.download_row
 stacks/servarr/aiostreams:kubernetes_secret.p2p_row
-stacks/technitium/modules/technitium:kubernetes_secret_v1.external_dns_cloud_tsig
 stacks/technitium/modules/technitium:kubernetes_secret_v1.external_dns_tsig
 stacks/terminal:data.vault_kv_secret_v2.terminal_lobby
 stacks/turnstile-gate:kubernetes_secret.gate

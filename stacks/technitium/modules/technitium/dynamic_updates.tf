@@ -1,12 +1,12 @@
 # RFC 2136 dynamic updates for viktorbarzin.lan, the Kea reverse zones and
-# (Cloud App hosts only) viktorbarzin.me.
+# viktorbarzin.me.
 #
 # Three writers are allowed, each with its own TSIG key:
 #   - external-dns (external_dns.tf) creates and deletes the A + TXT records
 #     for *.viktorbarzin.lan Ingress hosts. It talks to the primary directly.
-#   - external-dns-cloud (external_dns.tf) creates and deletes the CNAME + TXT
-#     records for Cloud App hosts in viktorbarzin.me. It talks to the primary
-#     directly, and its key may write only CNAME and TXT there.
+#   - internal-view-sync (internal_view.tf) writes the whole viktorbarzin.me
+#     zone from the Public view (ADR-0047). It talks to the primary directly,
+#     and its key may write any record type there.
 #   - Kea DHCP-DDNS on pfSense registers DHCP leases. It sends to the LB
 #     10.0.20.201, so its updates can land on a replica, which checks the
 #     signature with its own copy of the key and forwards to the primary.
@@ -25,12 +25,6 @@ resource "random_id" "external_dns_tsig" {
   byte_length = 32
 }
 
-# The same for external-dns-cloud. A separate key, so neither instance can
-# write the other's zone.
-resource "random_id" "external_dns_cloud_tsig" {
-  byte_length = 32
-}
-
 locals {
   # pfSense addresses Kea's updates come from (ETP Local on the LB keeps them).
   kea_update_sources = "10.0.20.1,10.0.10.1,192.168.1.2"
@@ -43,12 +37,13 @@ locals {
     "10.0.10.in-addr.arpa kea-ddns|*.10.0.10.in-addr.arpa|ANY",
     "20.0.10.in-addr.arpa kea-ddns|*.20.0.10.in-addr.arpa|ANY",
     "1.168.192.in-addr.arpa kea-ddns|*.1.168.192.in-addr.arpa|ANY",
-    "viktorbarzin.me external-dns-cloud|*.viktorbarzin.me|CNAME,TXT",
+    "viktorbarzin.me internal-view|viktorbarzin.me|ANY|internal-view|*.viktorbarzin.me|ANY",
   ])
 }
 
-# The admin login and the Kea key, from Vault. The two external-dns keys are
-# read from their own Secrets (external_dns.tf).
+# The admin login and the Kea key, from Vault. The external-dns key is read
+# from its own Secret (external_dns.tf), the internal-view key from the Secret
+# its generated_secret module writes (internal_view.tf).
 resource "kubernetes_manifest" "dynamic_updates" {
   field_manager {
     force_conflicts = true
@@ -111,11 +106,11 @@ resource "kubernetes_cron_job_v1" "technitium_dynamic_updates" {
               }
               dynamic "env" {
                 for_each = {
-                  TECH_USER       = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "TECH_USER"]
-                  TECH_PASS       = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "TECH_PASS"]
-                  KEA_TSIG        = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "KEA_TSIG"]
-                  EDNS_TSIG       = [kubernetes_secret_v1.external_dns_tsig.metadata[0].name, "secret"]
-                  EDNS_CLOUD_TSIG = [kubernetes_secret_v1.external_dns_cloud_tsig.metadata[0].name, "secret"]
+                  TECH_USER          = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "TECH_USER"]
+                  TECH_PASS          = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "TECH_PASS"]
+                  KEA_TSIG           = [kubernetes_manifest.dynamic_updates.manifest.spec.target.name, "KEA_TSIG"]
+                  EDNS_TSIG          = [kubernetes_secret_v1.external_dns_tsig.metadata[0].name, "secret"]
+                  INTERNAL_VIEW_TSIG = ["internal-view-tsig", "secret"]
                 }
                 content {
                   name = env.key
@@ -144,7 +139,7 @@ resource "kubernetes_cron_job_v1" "technitium_dynamic_updates" {
                 PUSHGW="http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/technitium-dynamic-updates"
                 RC=0
                 printf '%s\n' "$$ZONES" > /tmp/zones
-                KEYS="kea-ddns|$$KEA_TSIG|hmac-sha256|external-dns|$$EDNS_TSIG|hmac-sha256|external-dns-cloud|$$EDNS_CLOUD_TSIG|hmac-sha256"
+                KEYS="kea-ddns|$$KEA_TSIG|hmac-sha256|external-dns|$$EDNS_TSIG|hmac-sha256|internal-view|$$INTERNAL_VIEW_TSIG|hmac-sha256"
 
                 for INST in primary secondary tertiary; do
                   case "$$INST" in
@@ -161,7 +156,7 @@ resource "kubernetes_cron_job_v1" "technitium_dynamic_updates" {
                   if [ "$$N" -eq 3 ] \
                     && printf '%s' "$$LIVE" | grep -qF "\"keyName\":\"kea-ddns\",\"sharedSecret\":\"$$KEA_TSIG\"" \
                     && printf '%s' "$$LIVE" | grep -qF "\"keyName\":\"external-dns\",\"sharedSecret\":\"$$EDNS_TSIG\"" \
-                    && printf '%s' "$$LIVE" | grep -qF "\"keyName\":\"external-dns-cloud\",\"sharedSecret\":\"$$EDNS_CLOUD_TSIG\""; then
+                    && printf '%s' "$$LIVE" | grep -qF "\"keyName\":\"internal-view\",\"sharedSecret\":\"$$INTERNAL_VIEW_TSIG\""; then
                     echo "$$INST: tsig keys ok"
                   else
                     R=$$(curl -sf -X POST "$$URL/api/settings/set" --data-urlencode "token=$$TOKEN" --data-urlencode "tsigKeys=$$KEYS")
@@ -202,6 +197,8 @@ resource "kubernetes_cron_job_v1" "technitium_dynamic_updates" {
       }
     }
   }
+  # The internal-view-tsig Secret must exist before a run reads it.
+  depends_on = [module.internal_view_tsig]
   lifecycle {
     ignore_changes = [
       spec[0].job_template[0].spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1

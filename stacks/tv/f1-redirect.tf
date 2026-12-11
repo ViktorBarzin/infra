@@ -21,9 +21,8 @@
 #   Worker or origin is involved.
 #
 #   Internal DNS. Technitium is authoritative for viktorbarzin.me inside the
-#   cluster and on the 10.0.20.0/24 VLAN, and it holds f1 as a CNAME to the
-#   apex (Traefik), created by technitium-ingress-dns-sync while f1 had an
-#   ingress. That sync never deletes, so the record stays. Those clients reach
+#   cluster and on the 10.0.20.0/24 VLAN, and its Internal view answers f1
+#   with Traefik through the wildcard (ADR-0047). Those clients reach
 #   Traefik directly and never see the Cloudflare rules, so the IngressRoute at
 #   the bottom of this file gives them the same redirect. Without it they would
 #   get Traefik's 404. The London and Sofia home LANs resolve through public

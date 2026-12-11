@@ -457,9 +457,8 @@ is the agreed floor.
 
 **Whisker UI 502 / unreachable.** The additive
 `kubernetes_network_policy_v1.whisker_allow_traefik` is missing or the
-operator's default-deny `whisker` NP regenerated — re-apply `stacks/calico`. A
-brand-new ingress host is also invisible to LAN split-horizon until the hourly
-`technitium-ingress-dns-sync` runs (memory #5349); test meanwhile with
+operator's default-deny `whisker` NP regenerated — re-apply `stacks/calico`.
+To test the gate without DNS, use
 `curl -sSI --resolve whisker.viktorbarzin.me:443:10.0.20.203 https://whisker.viktorbarzin.me`
 (expect a 302 to Authentik — the gate working).
 

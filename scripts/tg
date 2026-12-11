@@ -296,6 +296,21 @@ if $is_tf_op; then
 fi
 terragrunt "${tg_args[@]}"
 
+# After an apply that can change public viktorbarzin.me records, start an
+# internal-view-sync run so the LAN view follows in about a minute instead of
+# at the next hourly run (ADR-0047). Best effort: without access to the
+# technitium namespace this only warns, and the hourly run catches up.
+is_apply=false
+for arg in "$@"; do [ "$arg" = "apply" ] && is_apply=true; done
+if $is_apply && [ -n "$STACK_NAME" ] \
+  && grep -rqsE --include='*.tf' 'cloudflare_(dns_)?record|cloudflare_workers_route|ingress_factory|dns_type' "$REPO_ROOT/stacks/$STACK_NAME"; then
+  if kubectl -n technitium create job "internal-view-sync-apply-$(date +%s)" --from=cronjob/internal-view-sync >/dev/null 2>&1; then
+    echo "[tg] started an internal-view-sync run for the LAN view of viktorbarzin.me" >&2
+  else
+    echo "[tg] WARN: could not start internal-view-sync; the hourly run will catch up" >&2
+  fi
+fi
+
 # After mutating operations: commit the encrypted state (Tier 0) or no-op
 # (Tier 1 — PG is authoritative)
 if $is_mutating && [ -n "$STACK_NAME" ] && is_tier0 "$STACK_NAME"; then

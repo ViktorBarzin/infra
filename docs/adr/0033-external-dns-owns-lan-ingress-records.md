@@ -41,8 +41,9 @@ While planning, two more facts came to light:
    from DHCP, phpipam-import, `technitium-static-records` and hand records are
    therefore never touched, and a new Ingress whose host collides with one of
    them gets no record.
-3. **Scope is `.lan` only.** Internal `viktorbarzin.me` records stay with the
-   hourly cron, which also carries the mail-auth, Valia and mx2 records.
+3. **Scope is `.lan` only.** Internal `viktorbarzin.me` records stayed with
+   the hourly cron. ADR-0047 replaced that cron: `internal-view-sync` now
+   derives the whole internal `viktorbarzin.me` zone from the public one.
 4. **A Terraform-managed CronJob, `technitium-dynamic-updates`, owns the update
    settings** on all three instances every hour: the full TSIG key list
    (`external-dns` generated in Terraform, `kea-ddns` from Vault), the update
