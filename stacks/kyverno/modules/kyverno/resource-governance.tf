@@ -148,6 +148,10 @@ resource "kubernetes_priority_class" "tier_4_aux" {
 # -----------------------------------------------------------------------------
 # Creates a LimitRange in each namespace based on its tier label.
 # Only affects containers WITHOUT explicit resource requests/limits.
+# Tiered namespaces with label resource-governance/custom-limitrange=true are
+# excluded by a match condition, not the object selector, for the reason given
+# under Layer 3 (bead wm-v62l): the update that adds the label then makes
+# Kyverno delete the generated tier-defaults at once.
 
 locals {
   # One GeneratingPolicy per entry. The fallback covers namespaces without a
@@ -177,9 +181,9 @@ resource "kubectl_manifest" "generate_limitrange" {
       { key = "tier", operator = "DoesNotExist" },
       ]) : jsonencode([
       { key = "tier", operator = "In", values = [each.key] },
-      { key = "resource-governance/custom-limitrange", operator = "NotIn", values = ["true"] },
     ])
-    condition = each.key == "no-tier" ? "!(object.metadata.name in ${jsonencode(local.excluded_namespaces)})" : "true"
+    # Double quotes only: the template puts the condition in a single-quoted YAML string.
+    condition = each.key == "no-tier" ? "!(object.metadata.name in ${jsonencode(local.excluded_namespaces)})" : "!(has(object.metadata.labels) && \"resource-governance/custom-limitrange\" in object.metadata.labels && object.metadata.labels[\"resource-governance/custom-limitrange\"] == \"true\")"
     spec = jsonencode({
       limits = [{
         type           = "Container"
