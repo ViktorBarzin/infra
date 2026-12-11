@@ -299,16 +299,27 @@ lapi:
 # dependency of a request.
 appsec:
   enabled: true
-  # Two pods on different nodes. The chart defaults to ONE replica and a
+  # Four pods on different nodes. The chart defaults to ONE replica and a
   # Recreate strategy, which would stop inspection on every upgrade; the
   # plugin's breaker would cover it, but there is no reason to take the gap.
   # The PodDisruptionBudget lives in main.tf because the chart has no template.
-  replicas: 2
+  #
+  # 4, not 2 (2026-12-11, CrowdSecAppsecBreakerOpen): a CRS check costs about
+  # 20 ms of CPU (measured: 120 concurrent checks burned 2.5 CPU-seconds on
+  # one pod), so one pod on an 8-core node clears ~300 checks/s at most. A
+  # homepage dashboard load sends ~230 CRS checks in about a second; with 2
+  # pods, 240 checks arriving within 0.3s had 45 over the plugin's 200 ms
+  # deadline, and all Traefik breakers opened. Burst connections are spread
+  # over the pods by kube-proxy, so capacity grows with the pod count (steady
+  # traffic still pins to one pod, see docs/architecture/security.md).
+  # maxUnavailable 1 / maxSurge 0: the required anti-affinity leaves only one
+  # spare worker node, so a surge pod could not schedule with a node down.
+  replicas: 4
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: 0
-      maxSurge: 1
+      maxUnavailable: 1
+      maxSurge: 0
   affinity:
     podAntiAffinity:
       requiredDuringSchedulingIgnoredDuringExecution:
@@ -344,14 +355,11 @@ appsec:
         - crowdsecurity/appsec-default
         - viktor/crs-inband
         - viktor/appsec-no-alerts
-      # 8, not 4 (2026-12-11, CrowdSecAppsecBreakerOpen): one load of the
-      # homepage dashboard (home.viktorbarzin.me, a CRS host) fires ~230
-      # status calls within 1.5s, and with 4 workers per pod the queue passed
-      # the plugin's 200 ms deadline, so every Traefik pod's breaker opened at
-      # once (2026-12-08 08:44, 2026-12-11 09:18). Replaying 240 concurrent
-      # homepage-shaped checks against this listener: 41 took over 200 ms,
-      # p90 230 ms. CPU is not limited here and the nodes are mostly idle;
-      # each worker is one more compiled CRS instance in memory.
+      # 8, not 4 (2026-12-11, CrowdSecAppsecBreakerOpen): a CRS check is
+      # CPU-bound (~20 ms), so 4 workers cap a pod at 4 cores during a burst.
+      # 8 matches GOMAXPROCS on the 8-core nodes. On its own this was not
+      # enough (see replicas above): the bursts that open the breaker need
+      # more cores than two pods have.
       routines: 8
       labels:
         type: appsec

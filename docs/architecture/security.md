@@ -367,10 +367,11 @@ outcome lets it through.
 - **Fails open.** 200 ms per check; 401, 5xx, timeouts and errors allow. A
   circuit breaker per listener, shared by every middleware instance, stops
   calling that listener for 30s when half of its last 20 checks failed.
-  Capacity is workers per listener per pod (`routines` in the crowdsec
-  values): 4 on the default listener, 8 on the CRS listener, because one
-  homepage dashboard load sends ~230 CRS checks in 1.5s and 4 workers queued
-  them past the 200 ms deadline.
+  Capacity is CPU: a CRS check costs ~20 ms of CPU, so one AppSec pod clears
+  ~300 CRS checks/s. There are 4 AppSec pods on different nodes (8 workers on
+  the CRS listener, 4 on the default one), because one homepage dashboard
+  load sends ~230 CRS checks in about a second and 2 pods queued them past
+  the 200 ms deadline, opening every Traefik pod's CRS breaker.
 - **Bans.** `appsec-vpatch` bans an address for 4h on every host when two
   distinct rules match it within 60s. The trusted-IP whitelist is mounted in the
   AppSec pods, so home, London, Meta corp and internal ranges are never banned,
