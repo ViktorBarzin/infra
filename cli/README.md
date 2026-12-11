@@ -307,19 +307,25 @@ which runs inside the page with its cookies. Raw JavaScript stays with
 
 Exit codes are the protocol's, so a script can branch: 0 ok, 1 the action
 failed, 2 usage, 3 no browser connected, 4 the tab could not be resolved,
-5 stopped, 6 server unreachable. The 412 answer prints the enrolment one-liner
-and points at `homelab browser run` for callers that do not need the session.
+5 stopped, 6 server unreachable. The no-browser answer names `pair` as the fix.
 
 Credentials: `$BROWSER_BRIDGE_TOKEN`, else `~/.config/browser-bridge/token`,
 which must be mode 0600. This is a shared box and that token drives someone's
 logged-in Chrome. Server: `--server`, else `$BROWSER_BRIDGE_SERVER`, else
-`$BROWSER_BRIDGE_URL`, else `https://browser-bridge.viktorbarzin.me`.
+`$BROWSER_BRIDGE_URL`, else a saved `login`, else
+`https://browser-bridge.viktorbarzin.me`.
 
-`bridge/` is a **temporary vendored copy** of the browser-bridge client and
-wire packages, because that module has no remote yet and none of the three
-builders of this CLI can fetch it. It answers to the module's real import path,
-so publishing the module deletes the directory and two lines of `go.mod`.
-Details and the removal recipe: `bridge/README.md`.
+The verbs come from the browser-bridge module's `cli` package, the same code as
+the standalone `browser-bridge` binary; `cmd_browser_bridge.go` registers them,
+points them at our server and records usage. A new upstream verb appears here
+after `go get github.com/ViktorBarzin/browser-bridge@<version>`.
+
+Guests: `homelab browser bridge invite <name>` mints a token for owner
+`guest-<name>` on our server, stores a copy at
+`secret/browser-bridge/guests/<name>`, and prints the steps to send them.
+`uninvite <name>` revokes the token and unpairs every browser they paired.
+Both read `secret/browser-bridge` `provision_token`, so they need a Vault
+policy that can read it.
 
 ### v0.9 verbs — edges (east-west "who-talks-to-whom" trail)
 

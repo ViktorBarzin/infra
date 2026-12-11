@@ -38,9 +38,9 @@ g() { git -c user.email=t@example.invalid -c user.name=t "$@" >/dev/null 2>&1; }
 # "origin": master has cli/ at v2. The admin clone fetched it but its working
 # tree is still on v1 and carries an uncommitted edit.
 g init -q -b master "$tmp/origin"
-mkdir -p "$tmp/origin/cli/bridge" "$tmp/origin/scripts/workstation"
+mkdir -p "$tmp/origin/cli/ios_assets" "$tmp/origin/scripts/workstation"
 echo v1 > "$tmp/origin/cli/VERSION"; echo 'package main // v1' > "$tmp/origin/cli/main.go"
-echo bridge > "$tmp/origin/cli/bridge/go.mod"; echo '{}' > "$tmp/origin/scripts/workstation/managed-settings.json"
+echo asset > "$tmp/origin/cli/ios_assets/a.txt"; echo '{}' > "$tmp/origin/scripts/workstation/managed-settings.json"
 g -C "$tmp/origin" add -A; g -C "$tmp/origin" commit -qm v1
 g clone -q "$tmp/origin" "$tmp/clone"
 echo v2 > "$tmp/origin/cli/VERSION"; echo 'package main // v2' > "$tmp/origin/cli/main.go"
@@ -57,7 +57,7 @@ eq "before 0a runs, 0b falls back to the working tree" "$WORKSTATION_DIR/../../c
 ok "committed_cli extracts origin/master's cli/" committed_cli "$STATEDIR/cli.committed"
 eq "VERSION is origin/master's" v2 "$(cat "$STATEDIR/cli.committed/VERSION")"
 eq "sources are origin/master's" 'package main // v2' "$(cat "$STATEDIR/cli.committed/main.go")"
-ok "the nested bridge module comes along" test -s "$STATEDIR/cli.committed/bridge/go.mod"
+ok "nested directories come along" test -s "$STATEDIR/cli.committed/ios_assets/a.txt"
 eq "0b builds from the committed tree" "$STATEDIR/cli.committed" "$(homelab_cli_src)"
 
 # A second extraction replaces the first, including files origin deleted.
