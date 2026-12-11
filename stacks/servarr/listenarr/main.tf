@@ -71,7 +71,9 @@ resource "kubernetes_deployment" "listenarr" {
       }
       spec {
         container {
-          image = "ghcr.io/therobbiedavis/listenarr:canary-0.2.47"
+          # Upstream moved its images to ghcr.io/listenarrs/listenarr after
+          # canary-0.2.47 (Jan 2026); the old therobbiedavis repo is frozen.
+          image = "ghcr.io/listenarrs/listenarr:canary-1.11.3"
           name  = "listenarr"
 
           port {
