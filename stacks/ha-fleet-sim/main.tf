@@ -34,7 +34,7 @@ locals {
   usb_file   = "ha-fleet-usb-${substr(local.usb_sha256, 0, 12)}.img"
 
   boxes = {
-    sim1 = { vm_id = 310, serial = "SIM5070", mac = "BC:24:11:A2:51:48", ssh_port = 2310, usb_plugged = true }
+    # sim1 = { vm_id = 310, serial = "SIM5070", mac = "BC:24:11:A2:51:48", ssh_port = 2310, usb_plugged = true }
   }
 }
 
