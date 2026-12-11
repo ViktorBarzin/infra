@@ -180,7 +180,7 @@ button goes through forward-auth.
    ```sh
    infra/scripts/offinfra-onboard browser-bridge \
      --clone /home/wizard/code/browser-bridge \
-     --visibility private \
+     --visibility public \
      --namespace browser-bridge \
      --deploy "browser-bridge=server" \
      --dry-run
@@ -212,6 +212,14 @@ button goes through forward-auth.
    best effort: while this stack is undeployed the mint fails, the reconcile
    logs a warning and carries on, and the first run after the service is up
    fills every user in.
+
+   Guests, people with no Authentik account, use the same route as owner
+   `guest-<name>`: `homelab browser bridge invite <name>` mints the token and
+   keeps a copy at `secret/browser-bridge/guests/<name>`, and
+   `homelab browser bridge uninvite <name>` calls
+   `DELETE /v1/provision/guests/guest-<name>`, which unpairs every browser the
+   guest paired and revokes the token. The server refuses an Authentik sign-in
+   under the `guest-` prefix.
 
    The admin route `POST /v1/admin/tokens` stays for a human at the web UI.
    It cannot serve the provisioner, because /v1/admin runs forward-auth and
