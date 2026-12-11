@@ -2003,8 +2003,17 @@ resource "kubernetes_cron_job_v1" "crowdsec_ipv6_ban_widen" {
       }
 
       spec {
-        backoff_limit           = 1
-        active_deadline_seconds = 100
+        backoff_limit = 1
+        # 270 s (was 100): a run does ~4 s of work, but the deadline counts
+        # from Job start, through pod scheduling, sandbox setup and two
+        # apiserver round trips. When etcd stalls on the shared HDD (the
+        # nightly-chain dumps at 00:00, drains, the 03:00 burst) that took
+        # longer than 100 s: 49 runs in 30 days to 2026-12-11 died
+        # DeadlineExceeded, every one of them, and CronJobFailingRepeatedly
+        # fired ~94 h for this job. On 2026-12-11 the 00:05 run's container
+        # started 198 s after its Job. 270 s stays under the 5 min schedule,
+        # so with Forbid a slow run never skips the next tick.
+        active_deadline_seconds = 270
         template {
           metadata {
             labels = {
