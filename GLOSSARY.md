@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, and stack state and secrets; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, and split-horizon DNS; add other areas as their terms settle.
 
 ## Language
 
@@ -261,3 +261,25 @@ _Avoid_: secret pointer, secret ref
 **Residual secret**:
 A **Secret value** that must stay in **Stack state** because no reference form exists for it, such as a value a provider returns. Each one is listed by name and kept only under encryption.
 _Avoid_: leftover, exception
+
+### Split-horizon DNS
+
+**Public view**:
+The answers the internet gets for `viktorbarzin.me` names, from the Cloudflare zone. It is the source the **Internal view** is derived from.
+_Avoid_: external DNS, public zone (for the concept)
+
+**Internal view**:
+The answers the homelab's own clients get for `viktorbarzin.me` names: the **Home LAN**, VLANs, pods, the devvm and the tailnet. It holds the same names as the **Public view**, with addresses changed only by the **Address rule** and **Overrides**.
+_Avoid_: split-horizon zone, LAN DNS, Technitium zone (for the concept)
+
+**Address rule**:
+The one fixed mapping from a **Public view** address to its **Internal view** address, such as the WAN IP or a proxied name becoming the internal Traefik address.
+_Avoid_: translation, rewrite
+
+**Override**:
+A declared name whose **Internal view** address differs from what the **Address rule** gives, such as `git` or `mail`.
+_Avoid_: static record, exception, pin
+
+**View drift**:
+Any difference between the two views that the **Address rule** and **Overrides** do not explain.
+_Avoid_: divergence, desync, split-brain

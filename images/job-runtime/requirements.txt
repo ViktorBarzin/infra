@@ -7,3 +7,7 @@ PyMySQL==1.2.3
 netaddr==1.3.0
 websockets==17.2
 PyYAML==6.0.3
+# internal-view-sync (stacks/technitium internal_view.tf, ADR-0047)
+octodns==1.22.0
+octodns-cloudflare==2.0.1
+octodns-bind==1.1.0

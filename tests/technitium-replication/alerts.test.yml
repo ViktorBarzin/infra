@@ -90,42 +90,42 @@ tests:
           - exp_labels: {severity: warning, job: technitium-soa, instance: t, role: tertiary, zone: viktorbarzin.lan}
           - exp_labels: {severity: warning, job: technitium-soa, instance: p, role: primary, zone: viktorbarzin.me}
 
-  # external-dns-cloud missing entirely: the LAN instance's metric does not
-  # stand in for it.
+  # internal-view-sync never succeeded: stale at once (absent).
   - interval: 1m
     input_series:
-      - series: 'external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns", namespace="technitium"}'
-        values: '0+60x30'
-    alert_rule_test:
-      - eval_time: 20m
-        alertname: ExternalDNSCloudSyncStale
-        exp_alerts:
-          - exp_labels: {severity: warning, app_kubernetes_io_instance: external-dns-cloud}
-
-  # external-dns-cloud syncing every minute: quiet. It stops at minute 10: fires
-  # once 15m stale for 10m.
-  - interval: 1m
-    input_series:
-      - series: 'external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns-cloud", namespace="technitium"}'
-        values: '0+60x10 600x40'
+      - series: 'internal_view_sync_status{job="internal-view-sync"}'
+        values: '1x20'
     alert_rule_test:
       - eval_time: 10m
-        alertname: ExternalDNSCloudSyncStale
-        exp_alerts: []
-      - eval_time: 40m
-        alertname: ExternalDNSCloudSyncStale
+        alertname: InternalViewSyncStale
         exp_alerts:
-          - exp_labels: {severity: warning, app_kubernetes_io_instance: external-dns-cloud, namespace: technitium}
+          - exp_labels: {severity: warning}
 
-  # Soft errors on the cloud instance fire its alert; the LAN instance's do not.
+  # Hourly successes: quiet. The last success is at minute 60; at 2h15m plus
+  # the 10m hold it fires.
   - interval: 1m
     input_series:
-      - series: 'external_dns_controller_consecutive_soft_errors{app_kubernetes_io_instance="external-dns-cloud", namespace="technitium"}'
-        values: '3x20'
-      - series: 'external_dns_controller_consecutive_soft_errors{app_kubernetes_io_instance="external-dns", namespace="technitium"}'
-        values: '3x20'
+      - series: 'internal_view_sync_last_success{job="internal-view-sync"}'
+        values: '0x60 3600x200'
     alert_rule_test:
-      - eval_time: 18m
-        alertname: ExternalDNSCloudSoftErrors
+      - eval_time: 120m
+        alertname: InternalViewSyncStale
+        exp_alerts: []
+      - eval_time: 210m
+        alertname: InternalViewSyncStale
         exp_alerts:
-          - exp_labels: {severity: warning, app_kubernetes_io_instance: external-dns-cloud, namespace: technitium}
+          - exp_labels: {severity: warning, job: internal-view-sync}
+
+  # A refused unsafe plan fires; an ok or failed run does not.
+  - interval: 1m
+    input_series:
+      - series: 'internal_view_sync_status{job="internal-view-sync"}'
+        values: '0x5 1x5 2x10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: InternalViewSyncRefused
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: InternalViewSyncRefused
+        exp_alerts:
+          - exp_labels: {severity: warning, job: internal-view-sync}

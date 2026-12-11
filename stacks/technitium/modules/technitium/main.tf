@@ -1083,65 +1083,49 @@ resource "kubernetes_cron_job_v1" "technitium_dns_optimization" {
 }
 
 
-# ServiceAccount + RBAC for the ingress-dns-sync CronJob to list ingresses cluster-wide.
-resource "kubernetes_service_account" "ingress_dns_sync" {
+# ServiceAccount + RBAC for technitium-lan-anchor-sync: it reads the Traefik
+# LoadBalancer Service to pin ingress.viktorbarzin.lan to the live LB IP.
+resource "kubernetes_service_account" "lan_anchor_sync" {
   metadata {
-    name      = "ingress-dns-sync"
+    name      = "lan-anchor-sync"
     namespace = kubernetes_namespace.technitium.metadata[0].name
   }
 }
 
-resource "kubernetes_cluster_role" "ingress_dns_sync" {
+resource "kubernetes_cluster_role" "lan_anchor_sync" {
   metadata {
-    name = "ingress-dns-sync"
+    name = "lan-anchor-sync"
   }
-  rule {
-    api_groups = ["networking.k8s.io"]
-    resources  = ["ingresses"]
-    verbs      = ["list"]
-  }
-  # Read the Traefik LoadBalancer Service so the sync can pin the
-  # ingress.viktorbarzin.lan anchor to the live Traefik LB IP (see CronJob).
   rule {
     api_groups = [""]
     resources  = ["services"]
-    verbs      = ["get", "list"]
-  }
-  # Read the Valia-sites internal-DNS feed (written by stacks/valia-sites,
-  # ADR-0018) so the sync can reconcile off-infra Pages CNAMEs declaratively.
-  rule {
-    api_groups     = [""]
-    resources      = ["configmaps"]
-    resource_names = ["valia-sites-dns"]
-    verbs          = ["get"]
+    verbs      = ["get"]
   }
 }
 
-resource "kubernetes_cluster_role_binding" "ingress_dns_sync" {
+resource "kubernetes_cluster_role_binding" "lan_anchor_sync" {
   metadata {
-    name = "ingress-dns-sync"
+    name = "lan-anchor-sync"
   }
   role_ref {
     api_group = "rbac.authorization.k8s.io"
     kind      = "ClusterRole"
-    name      = kubernetes_cluster_role.ingress_dns_sync.metadata[0].name
+    name      = kubernetes_cluster_role.lan_anchor_sync.metadata[0].name
   }
   subject {
     kind      = "ServiceAccount"
-    name      = kubernetes_service_account.ingress_dns_sync.metadata[0].name
+    name      = kubernetes_service_account.lan_anchor_sync.metadata[0].name
     namespace = kubernetes_namespace.technitium.metadata[0].name
   }
 }
 
-# CronJob to sync K8s Ingress hosts -> Technitium CNAME records.
-# Discovers all *.viktorbarzin.me ingress hosts, ensures each has a CNAME
-# pointing to viktorbarzin.me in Technitium's authoritative zone.
-# *.viktorbarzin.lan ingress hosts are external-dns's job (external_dns.tf),
-# and Cloud App hosts are external-dns-cloud's (same file).
-# Prevents the desync where Cloudflare has the record but internal DNS doesn't.
-resource "kubernetes_cron_job_v1" "technitium_ingress_dns_sync" {
+# CronJob pinning the .lan ingress anchor to the live Traefik LB IP.
+# *.viktorbarzin.lan ingress hosts CNAME to ingress.viktorbarzin.lan (external-
+# dns, external_dns.tf). viktorbarzin.me is internal-view-sync's
+# (internal_view.tf, ADR-0047).
+resource "kubernetes_cron_job_v1" "technitium_lan_anchor_sync" {
   metadata {
-    name      = "technitium-ingress-dns-sync"
+    name      = "technitium-lan-anchor-sync"
     namespace = kubernetes_namespace.technitium.metadata[0].name
   }
   spec {
@@ -1154,16 +1138,10 @@ resource "kubernetes_cron_job_v1" "technitium_ingress_dns_sync" {
         template {
           metadata {}
           spec {
-            service_account_name = kubernetes_service_account.ingress_dns_sync.metadata[0].name
+            service_account_name = kubernetes_service_account.lan_anchor_sync.metadata[0].name
             container {
               name  = "sync"
               image = "bitnami/kubectl:latest"
-              # 64Mi was too small: `kubectl get ingress -A` alone reaches
-              # ~60 MiB anon + ~35 MiB file RSS listing every Ingress, and the
-              # memcg OOM-killed kubectl and the sh/grep/sort pipeline around
-              # it (KernelOOMKiller on k8s-node1, 2026-12-10 11:00 and once
-              # earlier that week; the container restarted and the job then
-              # passed). 192Mi leaves headroom as the Ingress count grows.
               resources {
                 requests = {
                   cpu    = "10m"
@@ -1193,151 +1171,10 @@ resource "kubernetes_cron_job_v1" "technitium_ingress_dns_sync" {
               }
               command = ["/bin/sh", "-c", <<-EOT
                 set -e
-                ZONE="viktorbarzin.me"
                 TECH_API="http://technitium-web:5380"
 
                 TOKEN=$$(curl -sf "$$TECH_API/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
                 if [ -z "$$TOKEN" ]; then echo "Login failed"; exit 1; fi
-
-                EXISTING=$$(curl -sf "$$TECH_API/api/zones/records/get?token=$$TOKEN&zone=$$ZONE&domain=$$ZONE&listZone=true" | grep -o '"name":"[^"]*\.viktorbarzin\.me"' | sed 's/"name":"//;s/"//' | sort -u)
-
-                # Cloud App Ingresses (label cloud.viktorbarzin.me/managed=true)
-                # are external-dns-cloud's (external_dns.tf): it writes their
-                # CNAME within seconds and deletes it with the App. A CNAME made
-                # here would carry no owner record, so external-dns-cloud could
-                # never delete it.
-                HOSTS=$$(kubectl get ingress -A -l 'cloud.viktorbarzin.me/managed!=true' -o jsonpath='{range .items[*]}{range .spec.rules[*]}{.host}{"\n"}{end}{end}' | grep "\.$$ZONE$$" | grep -v "^$$ZONE$$" | sort -u)
-
-                CREATED=0
-                for HOST in $$HOSTS; do
-                  if echo "$$EXISTING" | grep -qx "$$HOST"; then
-                    continue
-                  fi
-                  RESULT=$$(curl -sf "$$TECH_API/api/zones/records/add?token=$$TOKEN&zone=$$ZONE&domain=$$HOST&type=CNAME&cname=$$ZONE&ttl=86400" 2>&1) || true
-                  if echo "$$RESULT" | grep -q '"status":"ok"'; then
-                    echo "Created CNAME: $$HOST -> $$ZONE"
-                    CREATED=$$((CREATED + 1))
-                  elif echo "$$RESULT" | grep -q 'already exists'; then
-                    echo "Already exists: $$HOST"
-                  else
-                    echo "Failed: $$HOST -- $$RESULT"
-                  fi
-                done
-                echo "Sync complete. Created $$CREATED new records."
-
-                # Static mail-auth records (SPF / brevo verification / MX /
-                # DMARC / DKIM) mirrored from the PUBLIC Cloudflare zone.
-                # The internal zone is authoritative for viktorbarzin.me, and
-                # since 2026-06-10 the MAILSERVER pods resolve the domain
-                # through it (CoreDNS viktorbarzin.me:53 -> Technitium).
-                # Without these, rspamd's SPF/DKIM/DMARC checks on inbound
-                # @viktorbarzin.me mail (e.g. the Brevo email-roundtrip probe)
-                # see SPF=none/DKIM=fail and quarantine it (EmailRoundtrip*
-                # alerts, 2026-06-10). Internal zone must be a SUPERSET of the
-                # public one for every record type clients consume. Idempotent:
-                # checked against the zone dump before adding. If these change
-                # in Cloudflare, update here too (slow-moving).
-                ZONE_DUMP=$$(curl -sf "$$TECH_API/api/zones/records/get?token=$$TOKEN&zone=$$ZONE&domain=$$ZONE&listZone=true")
-                add_txt() {
-                  NAME="$$1"; MARK="$$2"; VALUE="$$3"
-                  if echo "$$ZONE_DUMP" | grep -q "$$MARK"; then echo "mail-auth: $$NAME ($$MARK) present"; return; fi
-                  R=$$(curl -sf -G "$$TECH_API/api/zones/records/add" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$NAME" --data-urlencode "type=TXT" --data-urlencode "text=$$VALUE" --data-urlencode "ttl=3600") || true
-                  echo "$$R" | grep -q '"status":"ok"' && echo "mail-auth: added TXT $$NAME ($$MARK)" || echo "mail-auth: FAILED TXT $$NAME -- $$R"
-                }
-                add_txt "$$ZONE" "v=spf1" "v=spf1 include:spf.brevo.com ~all"
-                add_txt "$$ZONE" "brevo-code" "brevo-code:a6ef1dd91b248559900246eb4e7ceebd"
-                add_txt "_dmarc.$$ZONE" "v=DMARC1" "v=DMARC1; p=quarantine; pct=100; fo=1; ri=3600; sp=quarantine; adkim=r; aspf=r; rua=mailto:dmarc@viktorbarzin.me,mailto:adb84997@inbox.ondmarc.com; ruf=mailto:dmarc@viktorbarzin.me,mailto:adb84997@inbox.ondmarc.com,mailto:postmaster@viktorbarzin.me;"
-                add_txt "mail._domainkey.$$ZONE" "v=DKIM1" "v=DKIM1; h=sha256; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs9XHeFBKhUAEJSikXx+P49Q3nEBbnaSpn6h/9TqIhKaZWSVa2uGUGYQieNdon7DEJZ0VFo0Tvm3/UFsy2qF7ZmF+E/+N8EmkcPrMlxgJT281dpk5DxrZ+kbzw/DosfHH71K6vCLB4rSexzxJHaAx0AUddI3bFUJGjMgCXXCMZF+p8YCx+DDGPIXz2FOTtlJlR7aeZ2xXavwE/lBfI3MLnsq7X+GhPjQEax070nndOdZI0S8HpZkVxdGWl1N2Ec6LukYm2RiUkEMMQHSYX7WF3JBc+CGqUyd706Iy/5oeC3UGwZSM2uLkrp8YBjmw/h1rAeyv/ITt6ZXraP/cIMRiVQIDAQAB"
-                # mail2026 (RSA-3072) signed on 2026-12-06 only; kept until 2026-12-13.
-                # Each DKIM mark is the key tail, because "v=DKIM1" matches every selector.
-                add_txt "mail2026._domainkey.$$ZONE" "9pfgsUMBhVVY3zV5AgMBAAE=" "v=DKIM1; h=sha256; k=rsa; p=MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAphZ97d47lV9P6oljkBKqjY2h/2crHqyJfpIqBfRQ7cWt5JOSG0qmAxRcTC01oNxyb+RdlsD4Wxs/RV98ho+grAMJrUUwftiQ1KAfEaA01ett3qYRxpGhSxszJXuvg236IYbxcqhqbGosi691nsHiifbzt9iZKVSKmFptu7x5jnyYyyKa3WwX/jZ9gLgX4fLka5syjfn5eeWvm0UV4J1rYRGrGJGFv94oahSLP6mrnN2yhIVcUkXoylW0Hj3iNwZye0fP4xfKNLBJokXlq0nO9lY28aY+QaqC79/W3uvjpq1GkP+o3nmaJ5gYJQBY+gADQukuvIY11bOB74fPoXzGr2ouwIrL2bOUmNZ/yEs9ZacxznfcMvmJTOiFrxcsm9ZEsT1I7jKahS9p0rfqguuCSWgVYZ+uwQlyiB4oUpOuLNULAstngPmJOo5qhyko/otsSeuhVEtpFMIpzZ4cJpUP6j1x4buvm2jAMj1k/93ppnu4E/qK9pfgsUMBhVVY3zV5AgMBAAE="
-                # mail2026b (RSA-3072) signs since 2026-12-06.
-                add_txt "mail2026b._domainkey.$$ZONE" "5rbwUs5BdvNwqVmXAgMBAAE=" "v=DKIM1; h=sha256; k=rsa; p=MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAyp4TzEms41NqFSdu7gWYrfQJ45Ackw6k0kUmZ8QhkI/NMJcYplCTsPeD60s+HfejJxxG+ZgRf1IEUm39tfd4S2msVy3xae8xpIfrpYAjKfim1hVAr3ETt6zBG4GSsyIrz2eeXZntQoMBFq8FQRZ7DJeLwOR0toUzY9HEUJsm76obP3J+bkw6/6N+BP91DYw2wQXkh65DJ6feaEe0iWpf13YfvGhFVkEHQtD4THm+KiKtP/gtZDRhYtLE2yH2IFJ7FclkADyBy52e0dJLbGGkzeEHyNjp6glSnNoo/FvVORgVzay7nBWO7NNUt9Pp+4vohh7bZS4XD8F/jA9JLt1+rtiPh4VqKeJ9kfXsD/zrvv7aWggrEYfeqcW5rNrg8Il2FChxdcF6hwSvCialZu4ELWi1Mqj5/wKYwr0qAYNuYZbrjFhnlQVdufgk5G6yqBCtB8pd0zHOASJeom0b/4Q1Z2UwXnP3mxwdHYCphdVR4njIGtcq5rbwUs5BdvNwqVmXAgMBAAE="
-                # Brevo DKIM selectors are CNAMEs to Brevo-hosted keys; rspamd
-                # resolves them when verifying inbound Brevo-signed mail
-                # (R_DKIM_PERMFAIL +4.5 without them — the actual junk-score
-                # driver in the 2026-06-10 roundtrip breakage).
-                add_cname() {
-                  NAME="$$1"; TARGET="$$2"
-                  if echo "$$ZONE_DUMP" | grep -q "$$TARGET"; then echo "mail-auth: $$NAME present"; return; fi
-                  R=$$(curl -sf -G "$$TECH_API/api/zones/records/add" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$NAME" --data-urlencode "type=CNAME" --data-urlencode "cname=$$TARGET" --data-urlencode "ttl=3600") || true
-                  echo "$$R" | grep -q '"status":"ok"' && echo "mail-auth: added CNAME $$NAME -> $$TARGET" || echo "mail-auth: FAILED CNAME $$NAME -- $$R"
-                }
-                add_cname "brevo1._domainkey.$$ZONE" "b1.viktorbarzin-me.dkim.brevo.com"
-                add_cname "brevo2._domainkey.$$ZONE" "b2.viktorbarzin-me.dkim.brevo.com"
-                if ! echo "$$ZONE_DUMP" | grep -q '"type":"MX"'; then
-                  R=$$(curl -sf -G "$$TECH_API/api/zones/records/add" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$ZONE" --data-urlencode "type=MX" --data-urlencode "exchange=mail.viktorbarzin.me" --data-urlencode "preference=1" --data-urlencode "ttl=3600") || true
-                  echo "$$R" | grep -q '"status":"ok"' && echo "mail-auth: added MX" || echo "mail-auth: FAILED MX -- $$R"
-                else
-                  echo "mail-auth: MX present"
-                fi
-
-                # Offsite mx2 names (ADR-0020): status + mx2 are public
-                # grey-cloud A records to the OCI VM (reserved IP) — public-only
-                # names, so the superset rule applies: without these, internal
-                # clients NXDOMAIN on them, and both the in-cluster
-                # StatusPageDown blackbox probe and LAN visitors consume
-                # status.viktorbarzin.me. status also lingers as a stale
-                # CNAME -> apex (from the retired hetrix-redirect IngressRoute
-                # era; the ingress sync above never deletes) which would point
-                # internal clients at Traefik's 404 — replace it with the A
-                # record, valia-style ensure/update scoped to exactly these
-                # two names. The IP is the reserved OCI address: slow-moving;
-                # if ever reassigned update here + stacks/backup-mx +
-                # stacks/cloudflared together.
-                MX2_IP="92.5.132.215"
-                for ONAME in status mx2; do
-                  OREC=$$(curl -sf "$$TECH_API/api/zones/records/get?token=$$TOKEN&zone=$$ZONE&domain=$$ONAME.$$ZONE")
-                  OCUR_A=$$(printf '%s' "$$OREC" | grep -o '"ipAddress":"[^"]*"' | head -1 | cut -d'"' -f4)
-                  if [ "$$OCUR_A" = "$$MX2_IP" ]; then echo "mx2: $$ONAME.$$ZONE ok"; continue; fi
-                  OCUR_C=$$(printf '%s' "$$OREC" | grep -o '"cname":"[^"]*"' | head -1 | cut -d'"' -f4)
-                  if [ -n "$$OCUR_C" ]; then
-                    curl -sf -G "$$TECH_API/api/zones/records/delete" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$ONAME.$$ZONE" --data-urlencode "type=CNAME" --data-urlencode "cname=$$OCUR_C" > /dev/null || true
-                    echo "mx2: removed stale CNAME $$ONAME.$$ZONE -> $$OCUR_C"
-                  fi
-                  if [ -n "$$OCUR_A" ]; then
-                    curl -sf -G "$$TECH_API/api/zones/records/delete" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$ONAME.$$ZONE" --data-urlencode "type=A" --data-urlencode "ipAddress=$$OCUR_A" > /dev/null || true
-                    echo "mx2: removed stale A $$ONAME.$$ZONE -> $$OCUR_A"
-                  fi
-                  R=$$(curl -sf -G "$$TECH_API/api/zones/records/add" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$ONAME.$$ZONE" --data-urlencode "type=A" --data-urlencode "ipAddress=$$MX2_IP" --data-urlencode "ttl=3600") || true
-                  echo "$$R" | grep -q '"status":"ok"' && echo "mx2: set $$ONAME.$$ZONE -> $$MX2_IP" || echo "mx2: FAILED $$ONAME.$$ZONE -- $$R"
-                done
-
-                # Valia sites (ADR-0018) — off-infra Cloudflare Pages sites.
-                # The internal zone is authoritative (superset rule above), so
-                # these public-only names must exist here or every internal
-                # client NXDOMAINs on them. Reconciled DECLARATIVELY from the
-                # ConfigMap valia-sites-dns (written by stacks/valia-sites):
-                # ensure/update every entry, and DELETE stale records that
-                # left the map (site retired/renamed). Deletion is scoped to
-                # CNAMEs targeting *.pages.dev — nothing else is ever touched.
-                # Targets resolve upstream to CF edge IPs; no hairpin involved.
-                VALIA=$$(kubectl get configmap valia-sites-dns -n technitium -o go-template='{{range $$k, $$v := .data}}{{$$k}} {{$$v}}{{"\n"}}{{end}}' 2>/dev/null || true)
-                if [ -n "$$VALIA" ]; then
-                  printf '%s\n' "$$VALIA" | while read -r VNAME VTARGET; do
-                    [ -z "$$VNAME" ] && continue
-                    CUR=$$(curl -sf "$$TECH_API/api/zones/records/get?token=$$TOKEN&zone=$$ZONE&domain=$$VNAME.$$ZONE" | grep -o '"cname":"[^"]*"' | head -1 | cut -d'"' -f4)
-                    if [ "$$CUR" = "$$VTARGET" ]; then
-                      echo "valia: $$VNAME.$$ZONE ok"
-                      continue
-                    fi
-                    if [ -n "$$CUR" ]; then
-                      curl -sf -G "$$TECH_API/api/zones/records/delete" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$VNAME.$$ZONE" --data-urlencode "type=CNAME" --data-urlencode "cname=$$CUR" > /dev/null || true
-                    fi
-                    R=$$(curl -sf -G "$$TECH_API/api/zones/records/add" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$VNAME.$$ZONE" --data-urlencode "type=CNAME" --data-urlencode "cname=$$VTARGET" --data-urlencode "ttl=3600") || true
-                    echo "$$R" | grep -q '"status":"ok"' && echo "valia: set $$VNAME.$$ZONE -> $$VTARGET" || echo "valia: FAILED $$VNAME.$$ZONE -- $$R"
-                  done
-                  # Deletion pass: zone CNAMEs targeting *.pages.dev that are
-                  # no longer in the map. ZONE_DUMP predates this run's adds,
-                  # but just-set names are in $VALIA so they're never deleted.
-                  printf '%s' "$$ZONE_DUMP" | tr ',' '\n' | awk -F'"' '/"name":/{n=$$4} /"cname":/{print n" "$$4}' | grep '\.pages\.dev *$$' | while read -r RNAME RTARGET; do
-                    SHORT=$${RNAME%%.$$ZONE}
-                    printf '%s\n' "$$VALIA" | grep -q "^$$SHORT " && continue
-                    curl -sf -G "$$TECH_API/api/zones/records/delete" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$RNAME" --data-urlencode "type=CNAME" --data-urlencode "cname=$$RTARGET" > /dev/null && echo "valia: removed stale $$RNAME -> $$RTARGET"
-                  done
-                else
-                  echo "valia: CM valia-sites-dns absent/unreadable -- skipping Pages CNAMEs this run"
-                fi
 
                 # Pin the .lan ingress anchor A record to the LIVE Traefik LB IP.
                 # *.viktorbarzin.lan ingress hosts CNAME to ingress.viktorbarzin.lan,

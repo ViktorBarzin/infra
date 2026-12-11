@@ -7888,8 +7888,8 @@ serverFiles:
               summary: "CoreDNS forward SERVFAIL/REFUSED rate: {{ $value | printf \"%.2f\" }}/s — upstream DNS (pfSense/public) may be unhealthy"
       # Internal DNS freshness (2026-11-14). Technitium replicas must follow
       # the primary within seconds (NOTIFY, set up by technitium-zone-sync),
-      # and Cloud App hosts get their internal CNAME from external-dns-cloud
-      # (stacks/technitium external_dns.tf). tests/technitium-replication.test.sh
+      # and internal-view-sync must keep the Internal view of viktorbarzin.me
+      # current. tests/technitium-replication.test.sh
       # runs promtool unit tests on this group.
       - name: "Internal DNS freshness"
         rules:
@@ -7913,20 +7913,25 @@ serverFiles:
               severity: warning
             annotations:
               summary: "The SOA probe of {{ $labels.zone }} on Technitium {{ $labels.role }} fails, so replica drift on it goes unseen"
-          - alert: ExternalDNSCloudSyncStale
-            expr: (time() - external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns-cloud"}) > 900 or absent(external_dns_controller_last_sync_timestamp_seconds{app_kubernetes_io_instance="external-dns-cloud"})
+          # internal-view-sync (stacks/technitium internal_view.tf, ADR-0047)
+          # writes the Internal view of viktorbarzin.me hourly and pushes its
+          # result. Two missed hours mean LAN answers may lag the Public view.
+          - alert: InternalViewSyncStale
+            expr: (time() - internal_view_sync_last_success) > 8100 or absent(internal_view_sync_last_success)
             for: 10m
             labels:
               severity: warning
             annotations:
-              summary: "external-dns-cloud (technitium ns) has not synced in over 15m. New Cloud App hosts get no internal DNS record"
-          - alert: ExternalDNSCloudSoftErrors
-            expr: external_dns_controller_consecutive_soft_errors{app_kubernetes_io_instance="external-dns-cloud"} > 0
-            for: 15m
+              summary: "internal-view-sync has not succeeded in over 2h15m, so the LAN view of viktorbarzin.me may differ from the public one"
+              description: "Read the last job log: kubectl -n technitium logs job/<latest internal-view-sync job>. docs/runbooks/internal-view-sync.md"
+          - alert: InternalViewSyncRefused
+            expr: internal_view_sync_status == 2
+            for: 1m
             labels:
               severity: warning
             annotations:
-              summary: "external-dns-cloud has failed {{ $value | printf \"%.0f\" }} consecutive syncs of viktorbarzin.me. Check its log in the technitium namespace"
+              summary: "internal-view-sync refused a plan that changes more than 30% of viktorbarzin.me and changed nothing"
+              description: "Review the plan and, if it is right, apply it once by hand: docs/runbooks/internal-view-sync.md"
       - name: qbittorrent
         rules:
           - alert: MAMJanitorStuckBacklog

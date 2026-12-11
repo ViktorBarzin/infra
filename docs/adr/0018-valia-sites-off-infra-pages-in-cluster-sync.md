@@ -33,9 +33,8 @@ accident.
 - Registration is one entry in the `sites` map (name, Content folder, optional Entry
   file); CI applies Pages project, custom domain, public CNAME, and internal-DNS config
   together. Names are English, picked by Viktor (most → bridge set the precedent).
-- The internal split-horizon zone learns Valia sites from a ConfigMap the
-  `technitium-ingress-dns-sync` script consumes — declaratively, including **removal**
-  (the previous static-CNAME approach was add-only; a retired site left a stale record).
+- The internal split-horizon zone learns Valia sites from the public zone:
+  `internal-view-sync` copies their CNAMEs and deletes retired ones (ADR-0047).
 - Deploy-on-change is mandatory, not an optimisation: Pages caps monthly deployments on
   the free tier, and a 10-minute cadence would burn ~4,300/month if unchanged runs
   deployed.

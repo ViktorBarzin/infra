@@ -2,6 +2,9 @@ variable "tls_secret_name" { type = string }
 variable "nfs_server" { type = string } # passed by config.tfvars, unused after NFS removal
 variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
+variable "cloudflare_zone_id" { type = string }
+variable "public_ip" { type = string }
+variable "public_ipv6" { type = string }
 
 # Credentials stay in Vault (secret/platform technitium_*, the CNPG root
 # password, and secret/viktor kea_ddns_tsig_secret, which lives with the other
@@ -14,6 +17,11 @@ module "technitium" {
   mysql_host      = var.mysql_host
   postgresql_host = var.postgresql_host
   tier            = local.tiers.core
+
+  cloudflare_zone_id            = var.cloudflare_zone_id
+  public_ip                     = var.public_ip
+  public_ipv6                   = var.public_ipv6
+  internal_view_cloudflare_path = vault_kv_secret_v2.internal_view_cloudflare.name
 }
 
 # ESO adopted the Secrets technitium-api and technitium-dynamic-updates on

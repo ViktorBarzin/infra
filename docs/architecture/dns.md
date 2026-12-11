@@ -1,6 +1,6 @@
 # DNS Architecture
 
-Last updated: 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
+Last updated: 2026-12-11 (the internal viktorbarzin.me zone is derived from the public one, ADR-0047). Previously 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
 
 ## Overview
 
@@ -96,7 +96,7 @@ graph TB
 | OPNsense Unbound | 10.0.20.1 | OPNsense 26.7.8 (Unbound 1.26.2) | DNS resolver on VLAN 10/VLAN 20/WAN; AXFR-slaves `viktorbarzin.lan` from Technitium and serves it `for-downstream` (see "Zone serial" below); forwards `viktorbarzin.me` to Technitium; DoT upstream to Cloudflare. Declared in `playbooks/files/opnsense/unbound.yml` |
 | Kea DHCP-DDNS | 10.0.20.1 | OPNsense 26.7.8 | Automatic DNS registration on DHCP lease. Not running on pfSense since 2026-07-18 and not configured on OPNsense (see "Dynamic updates" below) |
 | external-dns | K8s namespace `technitium` | v0.23.0 (chart 1.23.0) | A + TXT ownership records for `*.viktorbarzin.lan` Ingress hosts, over TSIG-signed RFC 2136 (ADR-0033) |
-| external-dns-cloud | K8s namespace `technitium` | v0.23.0 (chart 1.23.0) | CNAME + TXT ownership records in `viktorbarzin.me` for Cloud App hosts, over TSIG-signed RFC 2136 (see "Cloud App hosts") |
+| internal-view-sync | K8s namespace `technitium` | octoDNS 1.22.0 | Writes the whole internal `viktorbarzin.me` zone from the public Cloudflare zone, over TSIG-signed RFC 2136 (ADR-0047; see "Internal view of viktorbarzin.me") |
 | phpIPAM | K8s namespace `phpipam` | v1.7.0 | IPAM ↔ DNS bidirectional sync |
 
 ### Terraform Stacks
@@ -262,7 +262,7 @@ All three pods share the `dns-server=true` label, so the DNS LoadBalancer (10.0.
 | writer | key | sends to | allowed |
 |---|---|---|---|
 | external-dns | `external-dns` (Terraform `random_id`, `stacks/technitium/modules/technitium/dynamic_updates.tf`, a Residual secret in the stack state; Secret `external-dns-tsig`) | the primary, via ClusterIP `technitium-primary` | A, AAAA, CNAME, TXT under `*.viktorbarzin.lan` |
-| external-dns-cloud | `external-dns-cloud` (Terraform `random_id`, same file; Secret `external-dns-cloud-tsig`) | the primary, via ClusterIP `technitium-primary` | CNAME, TXT under `*.viktorbarzin.me` |
+| internal-view-sync | `internal-view` (Vault `secret/generated/technitium/internal-view-tsig`, `modules/vault/generated_secret`; Secret `internal-view-tsig`) | the primary, via ClusterIP `technitium-primary` | ANY in `viktorbarzin.me` |
 | Kea DHCP-DDNS | `kea-ddns` (Vault `secret/viktor` `kea_ddns_tsig_secret`) | LB 10.0.20.201, so any instance; a replica checks the signature with its own copy of the key and forwards to the primary | ANY under `*.viktorbarzin.lan` and the three Kea reverse zones |
 
 The update ACL is the firewall addresses (10.0.20.1, 10.0.10.1, 192.168.1.2, OPNsense's since the cutover) plus the pod network 10.10.0.0/16 on the primary (external-dns, and replicas forwarding Kea updates), and the firewall addresses on the replicas. Key policies exist on the primary only, since Technitium accepts them on primary zones only. On the replicas only the zones Kea writes get the firewall ACL; `viktorbarzin.me` stays at `update=Deny` there. Zone options and TSIG keys are per-instance settings that AXFR does not copy, and a replica zone recreated by `technitium-zone-sync` starts at `update=Deny`. The hourly `technitium-dynamic-updates` CronJob therefore sets the full key list and these options on all three instances. When it first ran on 2026-10-14, all three had drifted back to `update=Deny` with no policies, so neither writer could update. Kea itself is also off: pfSense regenerated `kea-dhcp4.conf` on 2026-07-18 without the DDNS settings added by hand on 2026-04-19, and OPNsense's Kea has no DDNS configured (`playbooks/files/opnsense/dhcp.yml` has none, and `kea-dhcp-ddns` was not running on 2026-11-10). Re-enabling it is a separate task; the Technitium side accepts its updates again from 2026-10-14.
@@ -330,8 +330,8 @@ Technitium's **Split Horizon AddressTranslation** app post-processes DNS respons
 ### Scope
 
 - **Affected**: Non-proxied domains (ha-sofia, immich, headscale, calibre, vaultwarden, etc.) for 192.168.1.x clients
-- **Not affected**: Cloudflare-proxied domains need no translation, because Technitium never returns a public IP for them. `technitium-ingress-dns-sync` gives every ingress host, proxied ones included, an internal CNAME to the zone apex, so LAN clients reach Traefik at `10.0.20.203` directly and skip Cloudflare. Only clients on public resolvers get Cloudflare edge IPs.
-- **10.0.x.x clients (k8s nodes, devvm, other VMs)** — handled at the resolver since 2026-06-10: **OPNsense Unbound carries a domain override forwarding the whole `viktorbarzin.me` zone to Technitium** (`10.0.20.201`, `domain_overrides` in `playbooks/files/opnsense/unbound.yml`). Technitium's split-horizon zone answers with the zone apex A record, which auto-tracks the live Traefik LB IP (`technitium-ingress-dns-sync` CNAMEs every ingress host hourly; the `apex-dns` blackbox scrape is the drift canary — a `dns_apex` module asking Technitium for the apex A record every 60s and failing unless the answer is the live LB IP, replacing the `viktorbarzin-apex-probe` CronJob on 2026-08-16). Every client of OPNsense Unbound, all VLANs and k8s nodes included, therefore gets internal answers with **zero per-host configuration** (no `/etc/hosts` pins, no resolved drop-ins; both earlier same-day approaches were removed, nodes are stock). Names not behind Traefik keep distinct records in the zone (e.g. `mail.viktorbarzin.me → 10.0.20.1`, verified working on :993/:25; since 2026-06-10 its :443 also works internally: OPNsense carries an SNI-routed HAProxy frontend on 443 (`internal_https_443` in `playbooks/files/opnsense/haproxy.yml`) that sends hostname traffic to Traefik and bare-IP/no-SNI traffic to the webGUI on :8443; see `docs/runbooks/mailserver-opnsense-haproxy.md`). See `docs/runbooks/opnsense-unbound.md` for the override's history + rollback (written for pfSense; OPNsense operations are in `docs/runbooks/opnsense.md`), and `docs/post-mortems/2026-06-10-tuya-bridge-forgejo-pull-hairpin.md` for the incident that motivated this (kubelet forgejo pulls riding the broken hairpin; the containerd hosts.toml mirror cannot fix it — Traefik 404s bare-IP requests and the registry auth realm is an absolute public URL).
+- **Not affected**: Cloudflare-proxied domains need no translation, because Technitium never returns a public IP for them. The Internal view answers every proxied host, through its `*` wildcard, with Traefik's `10.0.20.203`, so LAN clients reach Traefik directly and skip Cloudflare. Only clients on public resolvers get Cloudflare edge IPs.
+- **10.0.x.x clients (k8s nodes, devvm, other VMs)** — handled at the resolver since 2026-06-10: **OPNsense Unbound carries a domain override forwarding the whole `viktorbarzin.me` zone to Technitium** (`10.0.20.201`, `domain_overrides` in `playbooks/files/opnsense/unbound.yml`). Technitium's Internal view answers every app host with the live Traefik LB IP (`internal-view-sync`, ADR-0047; the `apex-dns` blackbox scrape is the drift canary for the apex — a `dns_apex` module asking Technitium for the apex A record every 60s and failing unless the answer is the live LB IP, replacing the `viktorbarzin-apex-probe` CronJob on 2026-08-16). Every client of OPNsense Unbound, all VLANs and k8s nodes included, therefore gets internal answers with **zero per-host configuration** (no `/etc/hosts` pins, no resolved drop-ins; both earlier same-day approaches were removed, nodes are stock). Names not behind Traefik keep distinct records in the zone (e.g. `mail.viktorbarzin.me → 10.0.20.1`, verified working on :993/:25; since 2026-06-10 its :443 also works internally: OPNsense carries an SNI-routed HAProxy frontend on 443 (`internal_https_443` in `playbooks/files/opnsense/haproxy.yml`) that sends hostname traffic to Traefik and bare-IP/no-SNI traffic to the webGUI on :8443; see `docs/runbooks/mailserver-opnsense-haproxy.md`). See `docs/runbooks/opnsense-unbound.md` for the override's history + rollback (written for pfSense; OPNsense operations are in `docs/runbooks/opnsense.md`), and `docs/post-mortems/2026-06-10-tuya-bridge-forgejo-pull-hairpin.md` for the incident that motivated this (kubelet forgejo pulls riding the broken hairpin; the containerd hosts.toml mirror cannot fix it — Traefik 404s bare-IP requests and the registry auth realm is an absolute public URL).
   - **devvm**: also covered by a `~viktorbarzin.me → 10.0.20.201` resolved routing domain (predates the resolver override, provisioned by `setup-devvm.sh`) — redundant-but-harmless belt-and-suspenders.
   - **in-cluster PODS are ordinary internal clients too** (since 2026-06-10 evening): CoreDNS's dedicated `viktorbarzin.me:53` block (in `stacks/technitium`, TF-managed) forwards to the Technitium ClusterIP (`10.96.0.53`, same as the `.lan` block), so pods get the same split-horizon answers as everyone else. This works because on k8s 1.34 **pods CAN reach the ETP=Local Traefik LB IP** — kube-proxy short-circuits in-cluster traffic to LB IPs via the cluster path (verified from pods on three non-Traefik nodes; re-verify after major k8s upgrades — the canary is the uptime-kuma `[External]` fleet going red). forgejo stays pinned to Traefik's **ClusterIP** in the same block so CI pushes survive a Technitium outage. History: the block briefly forwarded to `8.8.8.8/1.1.1.1` (morning of 2026-06-10), which kept pods on public IPs and the broken TP-Link NAT loopback — 27 non-proxied `[External]` uptime-kuma monitors dark (beads code-yh33). Note: in-cluster `[External]` monitors now test DNS+Traefik+service via the internal path for ALL names, including Cloudflare-proxied ones — genuine edge-path fidelity is the job of a true external vantage, not in-cluster probes. **Since 2026-07-08 that vantage is deployed: gatus on mx2** (Oracle Frankfurt, [ADR-0020](../adr/0020-mx2-outage-failover-and-external-vantage.md)) probes the public hostnames from outside, serves `status.viktorbarzin.me`, and fires edge-unreachable Slack alerts — superseding the earlier ha-london aspiration.
   - **Trade-off**: `viktorbarzin.me` resolution via OPNsense depends on in-cluster Technitium (3 replicas). During a full cluster outage the zone SERVFAILs LAN-wide — acceptable, the services behind it are down anyway; node bootstrap images pull via the IP-addressed `10.0.20.10` mirrors, so cold-start self-unwinds.
@@ -339,9 +339,27 @@ Technitium's **Split Horizon AddressTranslation** app post-processes DNS respons
 
 Config is synced to all 3 Technitium instances by CronJob `technitium-split-horizon-sync` (every 6h).
 
-**Superset rule for the internal `viktorbarzin.me` zone**: it is authoritative for every internal client (pods included since 2026-06-10), so it must carry every record type those clients consume — not just ingress A/CNAMEs. The `technitium-ingress-dns-sync` CronJob therefore also maintains the static **mail-auth records** (apex SPF + brevo-code TXT, MX → mail.viktorbarzin.me, `_dmarc`, `mail._domainkey` DKIM), mirrored from the public Cloudflare zone. Without them, rspamd on the mailserver saw `SPF=none` for inbound `@viktorbarzin.me` mail and quarantined it (broke the Brevo email-roundtrip probe, 2026-06-10). If these records change in Cloudflare, update the sync script too. **Off-infra Valia sites** (Cloudflare Pages, ADR-0018) are the other class of public-only names with no Traefik ingress — without internal records they NXDOMAIN for every internal client while working fine externally. Since 2026-07-03 they are reconciled **declaratively**: `stacks/valia-sites` writes the ConfigMap `valia-sites-dns` (technitium ns, `<name> → <project>.pages.dev`), and the sync script ensures/updates a CNAME per entry and **deletes** stale internal CNAMEs targeting `*.pages.dev` that left the map (retire/rename cleans itself up; deletion is suffix-scoped so nothing else can be touched).
+### Internal view of viktorbarzin.me
 
-## NodeLocal DNSCache
+The internal `viktorbarzin.me` zone on Technitium is the **Internal view** (`GLOSSARY.md`). It is derived from the public Cloudflare zone, the **Public view**, by one writer: the CronJob `internal-view-sync` (`stacks/technitium/modules/technitium/internal_view.tf`, [ADR-0047](../adr/0047-internal-view-is-derived-from-public-view.md)). Each run, octoDNS reads the Public view with a read-only token, the processor `files/internal-view/internal_view.py` maps the addresses, and octoDNS writes the difference to the primary over RFC 2136 with the TSIG key `internal-view`. It deletes every record the Public view does not explain, so hand edits are reverted.
+
+| Public record | Internal answer |
+|---|---|
+| Proxied CNAME to the cluster tunnel (the apex's target; includes the apex and `*`), or A to the WAN IP `var.public_ip` | A to the live Traefik LB IP |
+| AAAA to Traefik's IPv6 VIP `var.public_ipv6` | none (the LAN path is IPv4; LAN-only allowlists refuse the global IPv6 source) |
+| Proxied CNAME to another tunnel (`fleet-ha1`), or a host of a Worker route whose script is not `outage-failover` (`mta-sts`) | its public A answer, resolved through 1.1.1.1 |
+| Anything else: TXT, MX, NS, DKIM CNAMEs, `*.pages.dev` CNAMEs, A to other addresses | copied, TTL included |
+
+**Overrides** (`local.internal_view_overrides`) give a name another internal address: `git` 10.0.20.200 (Forgejo SSH), `mail` 10.0.20.1 (OPNsense SNI routing), `turn` 10.0.20.205, `rustdesk` 10.0.20.209, `vlmcs` 10.0.20.202, and `public` for `vpn` and `xray-reality` (non-web ports on the WAN, which OPNsense reflects).
+
+Consequences:
+
+- **Superset rule kept.** The mail-auth records (SPF, MX, `_dmarc`, DKIM) are copied, so the mailserver sees the same policy as the internet. Before 2026-06-10 the zone lacked them, and rspamd quarantined inbound `@viktorbarzin.me` mail.
+- **Unknown names** resolve to Traefik on both views, through the wildcard, and get its 404.
+- **Private names** belong in `viktorbarzin.lan`.
+- **Timing**: hourly at :20, and `scripts/tg` starts a run after an apply of a stack that can write Cloudflare records. octoDNS refuses a plan that changes more than 30% of the zone. Operations: `docs/runbooks/internal-view-sync.md`.
+
+## NodeLocal DNSCache## NodeLocal DNSCache
 
 A DaemonSet in `kube-system` (`node-local-dns`, image `registry.k8s.io/dns/k8s-dns-node-cache:1.23.1`) runs on every node including the control plane. Each pod uses `hostNetwork: true` + `NET_ADMIN` and installs iptables NOTRACK rules so it transparently serves DNS on both:
 
@@ -595,7 +613,8 @@ password produced the same-looking auth-path failure.
 | Technitium zone-sync CronJob (Pushgateway) | — | `TechnitiumZoneSyncFailed`, `TechnitiumZoneSyncStale`, `TechnitiumZoneCountMismatch` |
 | Technitium DNS pod availability | — | `TechnitiumDNSDown` |
 | blackbox SOA probe, job `technitium-soa` (each instance x `viktorbarzin.me`, `viktorbarzin.lan`) | — | `TechnitiumReplicaSerialBehind` (a replica's serial differs from the primary's for 10 min), `TechnitiumSOAProbeFailed` |
-| external-dns metrics (`app_kubernetes_io_instance` = `external-dns` or `external-dns-cloud`) | — | `ExternalDNSLan*`; `ExternalDNSCloudSyncStale`, `ExternalDNSCloudSoftErrors` |
+| external-dns metrics (`app_kubernetes_io_instance` = `external-dns`) | — | `ExternalDNSLan*` |
+| `internal-view-sync` CronJob (Pushgateway) | — | `InternalViewSyncStale`, `InternalViewSyncRefused` |
 | `dns-anomaly-monitor` CronJob (Pushgateway) | Grafana Network Traffic | `DNSQueryRateDropped`, `DNSHighErrorRate`, `DNSAnomalyMonitorDown`, `DNSAnomalyMonitorStale` |
 | `technitium-blocking-sync` CronJob (Pushgateway) | — | `TechnitiumBlockingSyncFailed`, `TechnitiumBlockingSyncStale` |
 | `dns-digest` CronJob (monitoring ns, daily 08:00 London) | Slack #alerts, only when there is something to report | `DNSDigestStale`, `DNSDigestBlind` |
@@ -712,22 +731,18 @@ For internal `.viktorbarzin.lan` records:
 1. In the phpIPAM web UI (`phpipam.viktorbarzin.me`), set the hostname on the address and give it a description that does not start with `-- ` (that makes it a hand row, which the importer never changes)
 2. Within 30 minutes `phpipam-import` publishes it to Technitium, unless the name already points elsewhere (it logs a warning and leaves it)
 3. A London, Valchedrym or Mladost 3 device is better named with a static lease on its site router (for London, a name on the wifi app's manager page, `wifi.viktorbarzin.me/admin`)
-4. Or add directly in Technitium web UI (`technitium.viktorbarzin.me`), or declaratively in `technitium-static-records`
+4. Or add directly in Technitium web UI (`technitium.viktorbarzin.me`), or declaratively in `technitium-static-records` (`.lan` only)
 
 ### Cloud App hosts
 
-A Cloud App host `<name>.viktorbarzin.me` is an Ingress in a `p-*` namespace labelled `cloud.viktorbarzin.me/managed=true` (Cloud's `modules/app` sets it). Publicly it rides the Cloudflare wildcard. Internally, the Helm release `external-dns-cloud` (`stacks/technitium/modules/technitium/external_dns.tf`) writes `CNAME <host> -> viktorbarzin.me`, TTL 300, plus TXT `edns-cname-<host>` (owner `k8s-cloud`) on the primary within seconds of the Ingress appearing, and deletes both when it goes away. NOTIFY takes the change to the replicas.
-
-- It reads only Ingresses with that label (`--label-filter`), and `technitium-ingress-dns-sync` skips them, so each Cloud host has one writer.
-- It changes or deletes only records carrying its own owner TXT, and creates nothing at a name that already holds a record it does not own. A Cloud host can therefore never replace a homelab record; the admission policy `cloud-managed-ingress` also refuses hosts the homelab routes.
-- Its TSIG key `external-dns-cloud` may write only CNAME and TXT under `*.viktorbarzin.me`.
-- A Cloud host made by the hourly sync before 2026-11-14 has no owner record, so `external-dns-cloud` leaves it alone and it stays after the App is deleted. Delete such a record on the primary (`/api/zones/records/delete` with `type=CNAME&cname=viktorbarzin.me`); if the App still exists, `external-dns-cloud` writes its own within a minute. Expect a short NXDOMAIN window in between.
+A Cloud App host `<name>.viktorbarzin.me` is an Ingress in a `p-*` namespace. It has no DNS record of its own: publicly it rides the Cloudflare wildcard, and internally the Internal view's copy of that wildcard answers it with Traefik, so a new App resolves on the LAN at once.
 
 For external `.viktorbarzin.me` records:
 1. Add `dns_type = "proxied"` (or `"non-proxied"`) to the `ingress_factory` module call in the service stack
 2. Run `scripts/tg apply` on the service stack — DNS record is auto-created
 3. For non-standard records (MX, TXT), add a `cloudflare_dns_record` resource in `stacks/cloudflared/modules/cloudflared/cloudflare.tf`
-4. For a Valia site (off-infra Cloudflare Pages), add the entry to `local.sites` in `stacks/valia-sites/main.tf` — public CNAME + internal record both follow (`docs/runbooks/valia-sites.md`)
+4. For a Valia site (off-infra Cloudflare Pages), add the entry to `local.sites` in `stacks/valia-sites/main.tf` (`docs/runbooks/valia-sites.md`)
+5. Never add a `viktorbarzin.me` record in Technitium: `internal-view-sync` copies the public record to the LAN within an hour, or about a minute after a `scripts/tg apply`. A name whose LAN address must differ is an Override in `stacks/technitium/modules/technitium/internal_view.tf`
 
 ## Incident History
 
@@ -756,10 +771,10 @@ Both halves are needed, and the internal one is easy to miss:
 | view | answer | set where |
 |---|---|---|
 | public | 176.12.22.76 | `cloudflare_dns_record.git`, `stacks/forgejo/main.tf` |
-| internal | 10.0.20.200 | Technitium, by hand via the API (same as `vlmcs`) |
+| internal | 10.0.20.200 | the `git` Override of `internal-view-sync`, `stacks/technitium/modules/technitium/internal_view.tf` |
 
-Without the Technitium record the name resolves publicly and **not at all** on
-the LAN or in the cluster, so every internal client fails to resolve it. Path
+Without the Override the Address rule would answer Traefik's address on the
+LAN, which does not carry port 22. Path
 from outside: `git.viktorbarzin.me` -> 176.12.22.76 -> ISP router forward
 `ssh-pfense` (22 -> 192.168.1.2:22) -> OPNsense rdr -> `k8s_shared_lb`
 (10.0.20.200:22) -> `forgejo-ssh` Service -> forgejo pod :2222.

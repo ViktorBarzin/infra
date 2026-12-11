@@ -51,7 +51,7 @@ flowchart LR
 | Buckets (cloud B26) | Garage in namespace `garage` (`stacks/garage`, B25) holds one bucket per Bucket Service, alias `p-<project>-<service>-<10 hex>`, with its own key `cloud:<project>/<service>` and a `maxSize` quota from the Size. The reconciler makes them through Garage's admin API (`GARAGE_ADMIN_URL`, port 3903) with the admin token, and writes the key to `secret/cloud/<namespace>/_cloud/bucket-<service>`; Apps get it as `S3_*` env from Secret `s3-<service>`. The console runs `cloud bucket ls`, `cp` and `rm` with that key, read from Vault as role `cloud-console-buckets`. Restores: Jobs `bucket-restore-<9 hex>` in `cloud`, PersistentVolume and claim `cloud-bucket-backups` (`/srv/nfs/cloud-buckets`, read-only), policies `cloud-bucket-task`, `cloud-bucket-task-secret` and `cloud-bucket-backups-mount`, NetworkPolicy `cloud-bucket-tasks`. See "Buckets" below | `stacks/cloud/buckets.tf`, `access_rules.tf`, `deploy_rules.tf`, `reconciler.tf`; `stacks/vault/cloud.tf`; `stacks/garage` |
 | Error reports (plan `2026-12-05-zero-setup-error-reports`) | GlitchTip's organization `cloud`, team `apps` and user `cloud-reconciler` (a member of that organization only), and the ingest proxy `glitchtip-ingest` in namespace `glitchtip`. The reconciler makes a `server` and a `browser` project for every App and gives the App `SENTRY_DSN` and `SENTRY_BROWSER_DSN`. See "Error reports" below | `stacks/glitchtip` `cloud_org.tf`, `ingest.tf`; `stacks/cloud/access_rules.tf`, `deploy_rules.tf`; the cloud repo |
 | Alerts | group `Cloud` | `stacks/monitoring` `prometheus_chart_values.tpl` |
-| App hosts in internal DNS | Helm release `external-dns-cloud` (namespace `technitium`) writes `CNAME <host> -> viktorbarzin.me` plus an owner TXT record in Technitium within seconds of an App Ingress appearing, and deletes both with the Ingress. It reads only Ingresses labelled `cloud.viktorbarzin.me/managed=true`, which Cloud's `modules/app` sets. Publicly the hosts ride the Cloudflare wildcard. See `docs/architecture/dns.md`, "Cloud App hosts" | `stacks/technitium` `external_dns.tf` |
+| App hosts in internal DNS | No per-App record. Publicly the hosts ride the Cloudflare wildcard, and the internal `viktorbarzin.me` zone carries the same wildcard to Traefik, so a new App resolves on the LAN at once (ADR-0047). See `docs/architecture/dns.md` | `stacks/technitium` `internal_view.tf` |
 
 The console's ingress is proxied, so `external-monitor-sync` adds the Uptime
 Kuma monitor `[External] cloud` by itself.
@@ -553,8 +553,8 @@ to edge pods, so a Project policy cannot open the old path either.
 Internal Apps (B17, 2026-11-16): an App with `access: internal` runs only
 its App Deployment and Kubernetes Service `app-<app>`, with no edge,
 oauth2-proxy or Ingress. Its https address answers 404 from the internet
-like any unknown host, and external-dns-cloud writes no LAN record, since
-there is no Ingress. Cloud keeps its name held. The Apps of its Project that list it
+like any unknown host, and on the LAN the wildcard gives the same Traefik
+404. Cloud keeps its name held. The Apps of its Project that list it
 in `connects` call `http://app-<app>.p-<project>.svc.cluster.local` from
 their `CLOUD_URL_<NAME>`. The ingress floor passes App pods to internal App
 pods (label `cloud.viktorbarzin.me/access=internal`) on TCP 3000

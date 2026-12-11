@@ -7,8 +7,8 @@
 # Per site this stack fans out:
 #   - cloudflare_pages_project + custom domain <name>.viktorbarzin.me
 #   - public proxied CNAME <name> -> <project>.pages.dev   (manage_dns gate)
-#   - internal split-horizon CNAME via ConfigMap valia-sites-dns consumed by
-#     the technitium-ingress-dns-sync script (declarative: add/update/REMOVE)
+#   (the LAN gets the same CNAME from internal-view-sync, which copies the
+#   Public view: ADR-0047)
 #   - a slot in the shared sync CronJob (rclone mirror -> wrangler deploy)
 
 locals {
@@ -18,7 +18,7 @@ locals {
   # CONTEXT.md "Valia site"). folder_id = the Drive folder Valia shared (the
   # Content folder); src_path = subfolder holding servable files ("" = root);
   # entry_file = what / must serve (staged as index.html at deploy time).
-  # manage_dns = false parks a site's public CNAME + internal record while the
+  # manage_dns = false parks a site's public CNAME (and so its internal one) while the
   # name is still owned elsewhere (used for the stem95su ingress cutover).
   sites = {
     bridge = {
@@ -77,22 +77,6 @@ resource "cloudflare_dns_record" "site" {
   type     = "CNAME"
   proxied  = true
   ttl      = 1
-}
-
-# ---------------------------------------------------------------------------
-# Internal split-horizon DNS feed (docs/architecture/dns.md "superset rule"):
-# the technitium-ingress-dns-sync script reads this CM and reconciles internal
-# CNAMEs for every entry — including deleting stale *.pages.dev records when
-# an entry disappears (site retired/renamed).
-# ---------------------------------------------------------------------------
-
-resource "kubernetes_config_map" "valia_sites_dns" {
-  metadata {
-    name      = "valia-sites-dns"
-    namespace = "technitium"
-    labels    = { "app.kubernetes.io/managed-by" = "valia-sites" }
-  }
-  data = { for k, v in local.dns_managed_sites : k => cloudflare_pages_project.site[k].subdomain }
 }
 
 # ---------------------------------------------------------------------------

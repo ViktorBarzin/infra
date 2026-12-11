@@ -1,58 +1,16 @@
-# Internal-only static A records for the viktorbarzin.me zone.
+# Internal-only static records for viktorbarzin.lan and its reverse zones.
 #
-# The internal zone is AUTHORITATIVE for viktorbarzin.me (the superset rule in
-# main.tf), so a name that exists only in public DNS NXDOMAINs for every client
-# using Technitium. The ingress sync next door covers ingress hosts; names that
-# are served by a LoadBalancer Service instead of an Ingress have nothing
-# creating them, which is what this reconciles.
+# viktorbarzin.me has no static records here: its Internal
+# view is written by internal-view-sync from the Public view (ADR-0047,
+# internal_view.tf), and names whose LAN address differs are Overrides there.
 #
-# Declarative and idempotent, matching the mx2/valia ensure-or-update idiom in
-# main.tf: adopt the correct value, replace a stale one, leave a matching record
-# alone. Lives in its own file so adding a record is a one-line change that
-# doesn't touch the large sync heredocs.
-#
-# Records are written to the PRIMARY only; the secondary and tertiary pull the
-# zone by AXFR.
+# Declarative and idempotent: adopt the correct value, replace a stale one,
+# leave a matching record alone. Records are written to the PRIMARY only; the
+# secondary and tertiary pull the zone by AXFR.
 
 locals {
-  # name (relative to the zone) => IPv4 address.
-  #
-  # turn: coturn's DEDICATED MetalLB address (stacks/coturn local.lb_ip — keep in
-  # step with it and with the pfSense `coturn_lb` alias). Public DNS resolves
-  # turn.viktorbarzin.me to the WAN IP, but Technitium had no record at all, so a
-  # client on LAN DNS received NXDOMAIN for the STUN/TURN hostname and a WebRTC
-  # display (the neko views in stacks/chrome-service and stacks/proxy) got no
-  # usable ICE candidates. Verified 2026-08-11:
-  #   dig @10.0.20.201 turn.viktorbarzin.me  ->  NXDOMAIN (flags: qr aa)
-  #   dig @1.1.1.1     turn.viktorbarzin.me  ->  176.12.22.76
-  # Note this record only helps clients that USE Technitium; London resolves via
-  # its own dnsmasq and gets the public answer, reaching coturn over the WAN.
-  #
-  # rustdesk: the RustDesk server's DEDICATED MetalLB address (stacks/rustdesk
-  # local.lb_ip), same reasoning as turn: LAN clients and pods reach it directly
-  # instead of hairpinning through the WAN.
-  #
-  # ssh: the Bastion (stacks/bastion), an IngressRouteTCP on Traefik rather
-  # than an Ingress, so the ingress sync never sees it. Points at Traefik's LB
-  # like every ingress host does. Without it, LAN clients got NXDOMAIN for
-  # ssh.viktorbarzin.me (2026-09-28) while public DNS answered the WAN IP.
-  #
-  # terminal-api: Terminal Lobby's machine API (stacks/terminal/terminal_api.tf),
-  # also IngressRoute-only, so the same reasoning applies.
-  #
-  # wifi: the London Wi-Fi sign-in proxy's DEDICATED MetalLB address
-  # (stacks/wifi local.lb_ip). The app also has a Traefik ingress, so the
-  # ingress sync would give it the usual CNAME to the apex; this record wins
-  # because the sync skips names that exist. Public DNS answers the same IP.
-  static_a_records = {
-    turn           = "10.0.20.205"
-    rustdesk       = "10.0.20.209"
-    ssh            = "10.0.20.203"
-    "terminal-api" = "10.0.20.203"
-    wifi           = "10.0.20.215"
-  }
-
-  # Same, for the internal-only viktorbarzin.lan zone: devices that live behind
+  # name (relative to the zone) => IPv4 address, for the internal-only
+  # viktorbarzin.lan zone: devices that live behind
   # a remote site's own DHCP rather than Kea. London devices are not listed
   # here: phpipam-import names every London lease (stacks/phpipam,
   # docs/architecture/dns.md "London devices"), including the curated names
@@ -126,11 +84,8 @@ resource "kubernetes_cron_job_v1" "technitium_static_records" {
               }
               # "<zone> <name> <ip>" per line — the shell reads it without needing jq.
               env {
-                name = "RECORDS"
-                value = join("\n", concat(
-                  [for name, ip in local.static_a_records : "viktorbarzin.me ${name} ${ip}"],
-                  [for name, ip in local.static_lan_a_records : "viktorbarzin.lan ${name} ${ip}"],
-                ))
+                name  = "RECORDS"
+                value = join("\n", [for name, ip in local.static_lan_a_records : "viktorbarzin.lan ${name} ${ip}"])
               }
               # "<ip> <ptr target>" per line.
               env {
@@ -160,8 +115,8 @@ resource "kubernetes_cron_job_v1" "technitium_static_records" {
                     continue
                   fi
 
-                  # A CNAME from the ingress sync (or an older A) would shadow the
-                  # record we want, so clear whatever is there first.
+                  # A CNAME (or an older A) would shadow the record we want, so
+                  # clear whatever is there first.
                   CUR_C=$$(printf '%s' "$$REC" | grep -o '"cname":"[^"]*"' | head -1 | cut -d'"' -f4)
                   if [ -n "$$CUR_C" ]; then
                     curl -sf -G "$$TECH_API/api/zones/records/delete" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$ZONE" --data-urlencode "domain=$$FQDN" --data-urlencode "type=CNAME" --data-urlencode "cname=$$CUR_C" > /dev/null || true

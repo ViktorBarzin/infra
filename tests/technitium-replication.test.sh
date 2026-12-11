@@ -3,8 +3,8 @@
 # (prometheus_chart_values.tpl) offline with a real promtool: the group passes
 # `promtool check rules`, and the unit tests in
 # tests/technitium-replication/alerts.test.yml say what fires and when
-# (replica SOA serial behind the primary, SOA probe failing, external-dns-cloud
-# stale or failing).
+# (replica SOA serial behind the primary, SOA probe failing, internal-view-sync
+# stale or refusing an unsafe plan).
 # Needs python3 (PyYAML) and docker with the prom/prometheus image.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
