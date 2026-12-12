@@ -114,6 +114,14 @@ copies the add-on to `/addons/journal_upload` on that host, and installs or
 updates it. Set the options once in the add-on's settings: `url` on both,
 `ram_journal: 256M` on ha-sofia.
 
+A new install starts in protection mode, which withholds `host_pid`: the
+add-on then enters its own namespace and fails with `chown: unknown
+user/group systemd-journal-upload`. Turn protection off in the add-on's
+page, or through HA Core's Supervisor proxy: websocket `supervisor/api`,
+endpoint `/addons/local_journal_upload/security`, method `post`, data
+`{"protected": false}`. The SSH add-on's own Supervisor token gets 403
+on that endpoint.
+
 ## Checks
 
 ```sh
