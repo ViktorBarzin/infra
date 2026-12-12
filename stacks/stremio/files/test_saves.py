@@ -298,11 +298,15 @@ class Base(unittest.TestCase):
         self.saves.close()
         self.tmp.cleanup()
 
+    def all_rows(self, account, kind, vid):
+        top, end = self.saves.rows(account, kind, vid)
+        return top + end
+
     def labels(self, account, kind, vid):
-        return [r["title"].split("\n")[0] for r in self.saves.rows(account, kind, vid)]
+        return [r["title"].split("\n")[0] for r in self.all_rows(account, kind, vid)]
 
     def row(self, account, kind, vid, label):
-        for r in self.saves.rows(account, kind, vid):
+        for r in self.all_rows(account, kind, vid):
             if r["title"].split("\n")[0] == label:
                 return r
         raise AssertionError(f"no row {label!r} in {self.labels(account, kind, vid)}")
@@ -376,7 +380,7 @@ class SaveFlowTests(Base):
         self.assertEqual(self.tap("viktor", url), ("clip", "saved"))
         self.saves.run_cycle()  # search, add to Real-Debrid, select files
         self.saves.run_cycle()  # 45%
-        status = self.saves.rows("viktor", "series", vid)[0]
+        status = self.saves.rows("viktor", "series", vid)[0][0]
         self.assertEqual(status["url"], url)
         self.assertEqual(status["title"].split("\n")[0], "Saving 45%")
         self.assertIn("Remove save", self.labels("viktor", "series", vid))
@@ -384,7 +388,7 @@ class SaveFlowTests(Base):
         self.assertEqual(self.tap("viktor", url), ("clip", "saving"))
         self.saves.run_cycle()  # 90%
         self.saves.run_cycle()  # downloaded
-        saved = self.saves.rows("viktor", "series", vid)[0]
+        saved = self.saves.rows("viktor", "series", vid)[0][0]
         self.assertEqual((saved["url"], saved["title"].split("\n")[0]), (url, "Saved"))
         play = self.tap("viktor", url)
         self.assertEqual(play[0], "rd")
@@ -427,13 +431,21 @@ class SaveFlowTests(Base):
         self.assertEqual(self.saves.clip_path("emo", "saved"), os.path.join(self.clips, "saved-bg.mp4"))
         self.assertEqual(saves.manifest(self.saves.accounts["emo"])["catalogs"][0]["name"], "Запазени")
 
+    def test_save_and_remove_rows_go_last_and_the_status_stays_on_top(self):
+        vid = f"{UNDERCOVER}:6:8"
+        top, end = self.saves.rows("viktor", "series", vid)
+        self.assertEqual(([r["title"] for r in top], [r["title"] for r in end]), ([], ["Save this episode", "Save the season from here"]))
+        self.saves.tap("viktor", "v", vid)
+        top, end = self.saves.rows("viktor", "series", vid)
+        self.assertEqual(([r["title"] for r in top], [r["title"] for r in end]), (["Saving"], ["Remove save"]))
+
     def test_emo_sees_a_short_stream_row_for_a_saved_copy(self):
         # Quality on the left; language and size, then how it plays as a green light; no file name.
         film = cached("2160p", 23_400_000_000, "https://x/bg", "Inception.2010.2160p.BGAUDIO.mkv", audio="Bulgarian | English")
         self.web.aio.streams[("sofia", INCEPTION)] = [film]
         self.saves.tap("emo", "v", INCEPTION)
         self.saves.run_cycle()
-        saved = self.saves.rows("emo", "movie", INCEPTION)[0]
+        saved = self.saves.rows("emo", "movie", INCEPTION)[0][0]
         self.assertEqual((saved["name"], saved["title"]), ("4K", "🇧🇬 БГ аудио · 23.4 GB\n🟢 Запазено"))
 
     def test_emo_sees_the_first_language_when_the_copy_has_no_bulgarian(self):
@@ -441,7 +453,7 @@ class SaveFlowTests(Base):
         self.web.aio.streams[("sofia", INCEPTION)] = [film]
         self.saves.tap("emo", "v", INCEPTION)
         self.saves.run_cycle()
-        saved = self.saves.rows("emo", "movie", INCEPTION)[0]
+        saved = self.saves.rows("emo", "movie", INCEPTION)[0][0]
         self.assertEqual((saved["name"], saved["title"]), ("720p", "Английски · 1.49 GB\n🟢 Запазено"))
 
     def test_emo_sees_an_unknown_language_and_sd_when_neither_is_known(self):
@@ -450,7 +462,7 @@ class SaveFlowTests(Base):
         self.web.aio.streams[("sofia", INCEPTION)] = [film]
         self.saves.tap("emo", "v", INCEPTION)
         self.saves.run_cycle()
-        saved = self.saves.rows("emo", "movie", INCEPTION)[0]
+        saved = self.saves.rows("emo", "movie", INCEPTION)[0][0]
         self.assertEqual((saved["name"], saved["title"]), ("SD", "❔ Неизвестен език · 700 MB\n🟢 Запазено"))
 
     def test_viktor_keeps_the_long_rows(self):
@@ -458,7 +470,7 @@ class SaveFlowTests(Base):
         self.web.aio.streams[(None, INCEPTION)] = [film]
         self.saves.tap("viktor", "v", INCEPTION)
         self.saves.run_cycle()
-        saved = self.saves.rows("viktor", "movie", INCEPTION)[0]
+        saved = self.saves.rows("viktor", "movie", INCEPTION)[0][0]
         self.assertEqual(saved["name"], "Our server\n1080p")
         self.assertEqual(saved["title"].split("\n")[:2], ["Saved", "Inception.2010.1080p.mkv"])
 
@@ -843,8 +855,30 @@ class RoutesTests(Base):
             m = json.loads(body)
             self.assertEqual(m["name"], name)
             self.assertIn("catalog", m["resources"])
+        self.saves.tap("viktor", "v", f"{UNDERCOVER}:6:8")
         resp, body = self.get(f"/{TOKEN}/stream/series/{UNDERCOVER}:6:8.json")
         self.assertEqual(json.loads(body)["streams"][0]["url"], f"https://lib.example/{TOKEN}/a/viktor/v/{UNDERCOVER}:6:8")
+
+    def test_each_account_has_a_second_addon_for_the_save_rows(self):
+        for account, name in (("viktor", "Our server: save"), ("emo", "Нашият сървър: запази")):
+            resp, body = self.get(f"/{TOKEN}/a/{account}/end/manifest.json")
+            self.assertEqual(resp.status, 200, account)
+            m = json.loads(body)
+            self.assertEqual((m["id"], m["name"], m["resources"], m["catalogs"]), ("me.viktorbarzin.library.save", name, ["stream"], []))
+
+    def test_save_rows_come_from_the_second_addon_only(self):
+        path = f"stream/series/{UNDERCOVER}:6:8.json"
+        _, body = self.get(f"/{TOKEN}/a/viktor/{path}")
+        self.assertEqual(json.loads(body)["streams"], [])
+        _, body = self.get(f"/{TOKEN}/a/viktor/end/{path}")
+        streams = json.loads(body)["streams"]
+        self.assertEqual([s["title"] for s in streams], ["Save this episode", "Save the season from here"])
+        self.assertEqual(streams[0]["url"], f"https://lib.example/{TOKEN}/a/viktor/v/{UNDERCOVER}:6:8")
+        self.saves.tap("viktor", "v", f"{UNDERCOVER}:6:8")
+        _, body = self.get(f"/{TOKEN}/a/viktor/{path}")
+        self.assertEqual([s["title"] for s in json.loads(body)["streams"]], ["Saving"])
+        _, body = self.get(f"/{TOKEN}/a/viktor/end/{path}")
+        self.assertEqual([s["title"] for s in json.loads(body)["streams"]], ["Remove save"])
 
     def test_a_tap_plays_a_clip_with_ranges(self):
         resp, body = self.get(f"/{TOKEN}/a/viktor/v/{INCEPTION}")

@@ -19,6 +19,9 @@
 #   viktor, shared account: https://stremio-library.viktorbarzin.me/<token>/a/viktor/manifest.json
 #     (the older /<token>/manifest.json is the same account)
 #   emo, emostremio@:       https://stremio-library-lan.viktorbarzin.me/<token>/a/emo/manifest.json
+# Each account also installs <same base>/end/manifest.json LAST in its addon
+# list ("Our server: save"): it holds the Save, Follow, Try again and Remove
+# rows, so they come after every playable row (Stremio orders rows by addon).
 
 module "library_token" {
   source     = "../../modules/vault/generated_secret"
