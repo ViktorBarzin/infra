@@ -1,5 +1,5 @@
 name: Journal upload
-version: "1.4.0"
+version: "1.5.0"
 slug: journal_upload
 description: >-
   Streams this host's journal (kernel, Home Assistant, Supervisor and every
@@ -28,3 +28,6 @@ options:
   url: "http://10.0.20.200:19532"
 schema:
   url: url
+  # Cap of the RAM journal, the buffer that covers a receiver outage. Unset
+  # means 48M (ha-london); ha-sofia logs more and sets 256M.
+  ram_journal: match(^[0-9]+[KMG]$)?

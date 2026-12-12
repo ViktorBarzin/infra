@@ -754,6 +754,19 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                 description = "Check the journal_upload add-on on ha-london (Settings > Add-ons > Journal upload, or its log via the Supervisor API), the alloy-journal pod in monitoring (kubectl -n monitoring logs deploy/alloy-journal -c journal-remote), and the London tunnel. Runbook: ha-addons/journal_upload/README.md."
               }
             },
+            {
+              # ha-sofia's journal is in RAM too (2026-12-12), so a silent
+              # uploader means its logs are only on the box until the 256M
+              # RAM journal wraps. It writes several lines a minute.
+              alert  = "HostJournalSilent"
+              expr   = "(sum(count_over_time({job=\"systemd-journal\", host=\"ha-sofia\"} [30m])) or vector(0)) < 1"
+              for    = "15m"
+              labels = { severity = "warning", host = "ha-sofia" }
+              annotations = {
+                summary     = "No journal lines from ha-sofia for 30+ minutes."
+                description = "Check the journal_upload add-on on ha-sofia (Settings > Add-ons > Journal upload, or its log via the Supervisor API) and the alloy-journal pod in monitoring (kubectl -n monitoring logs deploy/alloy-journal -c journal-remote). Runbook: ha-addons/journal_upload/README.md."
+              }
+            },
           ]
         },
         {

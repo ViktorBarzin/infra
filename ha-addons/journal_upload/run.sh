@@ -29,12 +29,16 @@ JOURNALD_DIR=/run/systemd/journald.conf.d
 JOURNALD_DROPIN=$JOURNALD_DIR/50-homelab.conf
 # journald removes this flag when it writes to RAM and sets it on a flush.
 FLUSHED=/run/systemd/journal/flushed
-RAM_JOURNAL=48M
 MIN_TTL=/sys/kernel/mm/lru_gen/min_ttl_ms
 
 host() { nsenter -t 1 -m -- "$@"; }
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 
+RAM_JOURNAL=$(option_ram_journal "$OPTIONS")
+if ! valid_size "$RAM_JOURNAL"; then
+  log "ram_journal option '$RAM_JOURNAL' is not a size such as 48M or 1G"
+  exit 1
+fi
 url=$(option_url "$OPTIONS")
 if ! valid_url "$url"; then
   log "url option '$url' is not an http(s) URL without spaces or quotes"

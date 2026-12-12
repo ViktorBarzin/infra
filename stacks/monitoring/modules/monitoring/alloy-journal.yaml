@@ -1,4 +1,4 @@
-# Journal receiver for hosts outside the cluster (ha-london today).
+# Journal receiver for hosts outside the cluster (ha-london and ha-sofia).
 # Each host runs its own systemd-journal-upload (on HAOS via the add-on in
 # ha-addons/journal_upload) and POSTs to 10.0.20.200:19532 (Service
 # alloy-journal-upload in alloy_journal.tf). The journal-remote sidecar writes
@@ -66,7 +66,7 @@ alloy:
       loki.relabel "journal" {
         forward_to = []
         // HAOS hosts all call themselves "homeassistant", so name them by
-        // machine id. ha-london's id is fixed on its kernel command line
+        // machine id. HAOS fixes the id on the kernel command line
         // (systemd.machine_id=). Anything unknown keeps its own hostname.
         rule {
           source_labels = ["__journal__hostname"]
@@ -77,6 +77,12 @@ alloy:
           regex         = "9567992aefdc4913b32379b0809f4fe4"
           target_label  = "host"
           replacement   = "ha-london"
+        }
+        rule {
+          source_labels = ["__journal__machine_id"]
+          regex         = "1c194342627d44469e4be195e5af88e5"
+          target_label  = "host"
+          replacement   = "ha-sofia"
         }
         rule {
           source_labels = ["__journal__systemd_unit"]

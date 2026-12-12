@@ -32,6 +32,16 @@ check "url from options" "http://10.0.20.200:19532" "$(option_url "$tmp/options.
 printf '{}' > "$tmp/options.json"
 check "missing url is empty" "" "$(option_url "$tmp/options.json")"
 
+printf '{"url": "http://10.0.20.200:19532"}' > "$tmp/options.json"
+check "ram journal defaults to 48M" "48M" "$(option_ram_journal "$tmp/options.json")"
+printf '{"url": "http://10.0.20.200:19532", "ram_journal": "256M"}' > "$tmp/options.json"
+check "ram journal from options" "256M" "$(option_ram_journal "$tmp/options.json")"
+check "size 256M is valid" "yes" "$(valid_size 256M && echo yes || echo no)"
+check "size 1G is valid" "yes" "$(valid_size 1G && echo yes || echo no)"
+check "size without unit is invalid" "no" "$(valid_size 256 && echo yes || echo no)"
+check "size with spaces is invalid" "no" "$(valid_size '256M x' && echo yes || echo no)"
+check "empty size is invalid" "no" "$(valid_size '' && echo yes || echo no)"
+
 check "cursor line parsed" "s=abc;i=1;b=x" "$(printf '%s\n' '{"__CURSOR":"s=abc;i=1;b=x","MESSAGE":"hi"}' | first_cursor)"
 check "no entries gives empty cursor" "" "$(printf '' | first_cursor)"
 

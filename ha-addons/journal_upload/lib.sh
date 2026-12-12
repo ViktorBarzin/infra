@@ -24,6 +24,7 @@ render_dropin() {
 # journal in RAM (journalctl --relinquish-var) so the SD card is not written
 # for every log line; Loki holds the logs. RuntimeMaxUse is the RAM buffer
 # that covers a receiver outage: the journal grows ~11 MB/day on ha-london.
+# The size is the add-on's ram_journal option (48M when unset).
 # $1 = size, e.g. 48M.
 render_journald_dropin() {
   printf '%s\n' '[Journal]' "RuntimeMaxUse=$1"
@@ -31,6 +32,12 @@ render_journald_dropin() {
 
 # The url option from the add-on's options.json, empty when unset.
 option_url() { jq -r '.url // empty' "$1"; }
+
+# The ram_journal option (RAM journal cap) from options.json, 48M when unset.
+option_ram_journal() { jq -r '.ram_journal // "48M"' "$1"; }
+
+# True for a journald size: digits and one K, M or G.
+valid_size() { printf '%s' "$1" | grep -Eqx '[0-9]+[KMG]'; }
 
 # The __CURSOR of the first JSON journal entry on stdin, empty when none.
 first_cursor() { head -n 1 | jq -r '.__CURSOR // empty' 2>/dev/null || true; }

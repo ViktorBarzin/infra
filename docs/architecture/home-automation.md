@@ -37,6 +37,13 @@ of it, and cut the writes instead (2026-12-12):
   history. The settings are in `configuration.yaml`, in the
   `ha-sofia-config` repo.
 - **Backups skip the local disk** (below).
+- **The journal is in RAM and goes to Loki** as
+  `{job="systemd-journal", host="ha-sofia"}`, through the same
+  `journal_upload` add-on as ha-london (`ha-addons/journal_upload`, option
+  `ram_journal: 256M`). The on-disk journal still wrote about 2.7 GB a day
+  after the Paradox change. A crash or power cut while Loki is unreachable
+  loses the lines not yet sent; `HostJournalSilent` warns after 30 minutes
+  without lines.
 
 Result, same 5-10 minute sample 30 minutes after the change: 107 KB/s, about
 9 GB a day (journald 32 KB/s, HA Core 67 KB/s), and the host's 15-minute

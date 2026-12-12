@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Copy the journal upload add-on to ha-london and install or update it.
+# Copy the journal upload add-on to a Home Assistant host and install or update
+# it. Usage: ./deploy.sh [london|sofia] (default london).
 # Idempotent: installs on the first run, rebuilds after that. Run from anywhere.
 # The receiver is stacks/monitoring (alloy-journal, 10.0.20.200:19532).
+# Options (url, ram_journal) are set once in the add-on's settings, not here.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-ssh_ha() { homelab ha ssh --instance london -- "$@"; }
+instance="${1:-london}"
+case "$instance" in london|sofia) ;; *) echo "usage: $0 [london|sofia]" >&2; exit 2;; esac
+ssh_ha() { homelab ha ssh --instance "$instance" -- "$@"; }
 
 # The image is built by GitHub Actions (.github/workflows/build-ha-addon-journal-upload.yml)
 # after the change reaches master; the Pi only pulls it. Wait for that tag.

@@ -1,9 +1,13 @@
-# Journal upload add-on (ha-london)
+# Journal upload add-on (ha-london, ha-sofia)
 
 This Home Assistant OS add-on streams the host's systemd journal to the
-homelab Loki. The journal holds everything on the Pi: kernel lines (out of
+homelab Loki. The journal holds everything on the host: kernel lines (out of
 memory kills, Wi-Fi driver errors), Home Assistant Core, the Supervisor and
-every add-on. In Loki it is `{job="systemd-journal", host="ha-london"}`.
+every add-on. In Loki it is `{job="systemd-journal", host="ha-london"}`
+(the Pi in London, since 2026-11-19) or `host="ha-sofia"` (VM 103 on the
+R730, since 2026-12-12). On ha-sofia it keeps the journal off the SSD: the
+on-disk journal wrote about 2.7 GB a day after the Paradox add-on was moved
+from DEBUG to INFO (docs/architecture/home-automation.md, "Disk and backups").
 
 ## How it works
 
@@ -62,8 +66,10 @@ log text, because journald rewrites scattered pages of its file every 30 s.
   there again. The upload cursor then sends those entries after the reboot.
   `timeout: 60` in `config.yaml` gives the flush time.
 
-48 MB holds about 4 days at ha-london's ~11 MB a day; past that, journald drops
-the oldest entries, uploaded or not. A freeze or a power cut loses whatever the
+The cap is the `ram_journal` option, 48M when unset. 48 MB holds about 4 days
+at ha-london's ~11 MB a day. ha-sofia sets 256M: it logged about 2.9 MB of
+text an hour on 2026-12-12 and has about 5 GB of RAM free. Past the cap,
+journald drops the oldest entries, uploaded or not. A freeze or a power cut loses whatever the
 uploader had not sent yet. The first minute or two of each boot, before the
 add-on starts, still goes to the card.
 
@@ -76,7 +82,7 @@ reads them into Loki.
 
 | label | from | examples |
 |---|---|---|
-| `host` | machine id (every HAOS host is called `homeassistant`) | `ha-london` |
+| `host` | machine id (every HAOS host is called `homeassistant`); HAOS fixes it on the kernel command line, and `alloy-journal.yaml` maps each one | `ha-london`, `ha-sofia` |
 | `container` | `CONTAINER_NAME` (Docker's journald driver) | `homeassistant`, `hassio_supervisor`, `app_local_led_strip` |
 | `app` | `SYSLOG_IDENTIFIER` | `kernel`, `homeassistant`, `NetworkManager` |
 | `unit` | `_SYSTEMD_UNIT` | `docker.service` |
@@ -97,14 +103,16 @@ mount namespace needs all of them. The add-on itself is a shell loop, about
 Loki group "Off-cluster host journals" in `stacks/monitoring/modules/monitoring/loki.tf`:
 
 - `HostOutOfMemoryKill` pages on any kernel `Out of memory: Killed process` line.
-- `HostJournalSilent` warns when ha-london sends nothing for 30 minutes.
+- `HostJournalSilent` warns when ha-london or ha-sofia sends nothing for 30 minutes.
 
 ## Deploy
 
 Bump `version` in `config.yaml`, land the change on master (GitHub Actions
 builds `ghcr.io/viktorbarzin/ha-addon-journal-upload:<version>` for arm64 and
-amd64), then run `./deploy.sh`. It waits for the tag, copies the add-on to
-`/addons/journal_upload` on ha-london, and installs or updates it.
+amd64), then run `./deploy.sh london` or `./deploy.sh sofia`. It waits for the tag,
+copies the add-on to `/addons/journal_upload` on that host, and installs or
+updates it. Set the options once in the add-on's settings: `url` on both,
+`ram_journal: 256M` on ha-sofia.
 
 ## Checks
 
