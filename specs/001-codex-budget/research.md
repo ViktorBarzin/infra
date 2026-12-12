@@ -19,11 +19,11 @@ All facts were checked on the devvm on 2026-12-12. Code facts come from Codex so
 - **Decision**: `GET https://chatgpt.com/backend-api/wham/usage` with a Bearer access token from `/opt/codex-shared/auth.json` and the `chatgpt-account-id` header. This is the same request Codex makes for `/status`. The response gives `rate_limit.primary_window` and `rate_limit.secondary_window`, each with `used_percent`, `limit_window_seconds` and `reset_at`, plus `limit_reached`.
 - **Rationale**: It is the only source that includes Anca's use off the devvm.
 - **Alternatives considered**: The `rate_limits` in our own session logs cost no call, but they go stale whenever no **Borrower** is working.
-- **Token handling**: If the access token's `exp` has passed, skip the **Reading**. Codex renews the token on its next run, and the reader never does (FR-003).
+- **Token handling**: If the access token's `exp` has passed, skip the **Reading**. Codex renews the token on its next run, and the reader never does (reading.no-sign-in-renewal).
 
 ## Why auth.json went to 0600
 
-Codex 0.177.3 writes the auth file through the link: it writes a temp file with mode 0600 and renames it over the old one. After that the user whose session renewed the token owns the file, and the rest of the group cannot read it. `stage_shared_auth` repairs the file only when it is missing. A root `.path` unit that restores mode 0660 on every change closes this gap (FR-020).
+Codex 0.177.3 writes the auth file through the link: it writes a temp file with mode 0600 and renames it over the old one. After that the user whose session renewed the token owns the file, and the rest of the group cannot read it. `stage_shared_auth` repairs the file only when it is missing. A root `.path` unit that restores mode 0660 on every change closes this gap (signin.group-readable).
 
 ## Storage
 

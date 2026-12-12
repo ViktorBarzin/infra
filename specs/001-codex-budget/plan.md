@@ -26,11 +26,11 @@ A gate stops **Borrower** prompts that would eat into the **Owner**'s **Reserve*
 
 **Project Type**: CLI verb, plus devvm config (systemd units and Codex requirements)
 
-**Performance Goals**: The gate decides in under 2 s, with a fresh **Reading** (SC-004).
+**Performance Goals**: The gate decides in under 2 s, with a fresh **Reading** (outcome.gate-fast).
 
 **Constraints**:
-- Never renew the sign-in (FR-003).
-- Make no further call after a 401, 403 or 429 (FR-004).
+- Never renew the sign-in (reading.no-sign-in-renewal).
+- Make no further call after a 401, 403 or 429 (reading.stop-on-refusal).
 - The hook stops a prompt with `{"continue":false,"stopReason":...}`, because T3 shows only a "stopped" hook result to the user.
 
 **Scale/Scope**: 3 devvm users. About 48 timed **Readings** a day. About 4,000 **Readings** in 12 weeks.
@@ -90,9 +90,9 @@ stacks/openclaw/main.tf          # drop the account email from a comment
 | `codex budget gate` | the prompting user | `UserPromptSubmit` hook, `timeout=10`, `onFailure="block"` | The **Owner** passes. Otherwise it takes a **Reading** if the last one is more than 2 min old, records the turn start, and prints the verdict JSON. |
 | `codex budget turn-end` | the prompting user | `Stop` hook | Records the turn end. |
 | `codex budget` | anyone | by hand | Prints the budget table. `--override 2h` writes an **Override**, and `--clear-stop` clears a **Stop** (admins only). |
-| `codex-shared-perms.path` | root | auth.json changes | Restores `chmod 0660`, group `codex-shared` (FR-020). |
+| `codex-shared-perms.path` | root | auth.json changes | Restores `chmod 0660`, group `codex-shared` (signin.group-readable). |
 
-The **Yield** test (FR-012) runs over consecutive **Readings** inside the current 5h window. A rise counts unless a **Borrower turn** overlaps the span from 5 minutes before the earlier **Reading** to the later one. A turn that has no end record counts as running for at most 2 hours.
+The **Yield** test (yield.owner-activity) runs over consecutive **Readings** inside the current 5h window. A rise counts unless a **Borrower turn** overlaps the span from 5 minutes before the earlier **Reading** to the later one. A turn that has no end record counts as running for at most 2 hours.
 
 ## Complexity Tracking
 
