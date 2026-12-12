@@ -75,9 +75,21 @@ type fleetSite struct {
 	// Exempt are the Site network sources the Box's guard never blocks,
 	// sorted and canonical (fleet_exempt.go); absent when none.
 	Exempt []string `json:"exempt,omitempty"`
-	// StoreLoginVersion is N in the Site's store login site-<slug>-v<N>;
+	// StoreLoginVersion is N in the Site's store login site-<id>-v<N>;
 	// absent means 1. stacks/ha-fleet reads it.
 	StoreLoginVersion int `json:"store_login_version,omitempty"`
+	// StoreID names the Site's folder and login in the backup store: the
+	// slug the Site was added with. It never changes, so a rename leaves
+	// Home Assistant's backup location as it is. Absent means the slug.
+	StoreID string `json:"store_id,omitempty"`
+}
+
+// storeID is the Site's backup store id: StoreID, else its slug.
+func (s fleetSite) storeID(slug string) string {
+	if s.StoreID != "" {
+		return s.StoreID
+	}
+	return slug
 }
 
 // fleetTunnel is one Cloudflare tunnel of a site, "<slug>/<gen>" in the
@@ -116,7 +128,7 @@ func (s fleetSite) equal(o fleetSite) bool {
 	sameOwn := (s.Own == nil) == (o.Own == nil) && (s.Own == nil || *s.Own == *o.Own)
 	return s.Serial == o.Serial && s.Profile == o.Profile && s.Location == o.Location &&
 		s.Timezone == o.Timezone && sameOwn && slices.Equal(s.Tunnels, o.Tunnels) && slices.Equal(s.Exempt, o.Exempt) &&
-		s.StoreLoginVersion == o.StoreLoginVersion
+		s.StoreLoginVersion == o.StoreLoginVersion && s.StoreID == o.StoreID
 }
 
 // check refuses a site entry the stack could not apply.
@@ -406,7 +418,12 @@ func upsertFleetSite(sites map[string]fleetSite, o fleetAddOpts) (fleetSite, boo
 			o.Slug, cur.Serial, o.Serial, o.Slug)
 	}
 	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Own: cur.Own, Tunnels: cur.Tunnels, Exempt: cur.Exempt,
-		StoreLoginVersion: cur.StoreLoginVersion}
+		StoreLoginVersion: cur.StoreLoginVersion, StoreID: cur.StoreID}
+	// A new Site gets its store id now; an older one without it keeps using
+	// its slug, which `fleet rename` writes into store_id before it moves.
+	if !exists {
+		next.StoreID = o.Slug
+	}
 	if o.HasLocation || !exists {
 		next.Location = o.Location
 	}

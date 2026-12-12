@@ -96,7 +96,7 @@ func TestUpsertFleetSite(t *testing.T) {
 	if err != nil || !changed {
 		t.Fatalf("new site: changed=%v err=%v", changed, err)
 	}
-	want := fleetSite{Serial: "ABCDE12", Profile: "wyse-5070", Location: "somewhere", Timezone: "Europe/Sofia"}
+	want := fleetSite{Serial: "ABCDE12", Profile: "wyse-5070", Location: "somewhere", Timezone: "Europe/Sofia", StoreID: "new1"}
 	if !got.equal(want) || !sites["new1"].equal(want) {
 		t.Errorf("new site = %+v, map has %+v, want %+v", got, sites["new1"], want)
 	}
@@ -213,8 +213,9 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 	}
 
 	// The site list holds the site.
+	// A new Site's store id is its slug, kept through a rename.
 	if got := w.kv.sites(t)["a1"]; !got.equal(fleetSite{Serial: "ABC1234", Profile: "wyse-5070", Location: "Client room", Timezone: "Europe/Sofia",
-		Tunnels: []fleetTunnel{tunnelAt(1, placeA)}}) {
+		Tunnels: []fleetTunnel{tunnelAt(1, placeA)}, StoreID: "a1"}) {
 		t.Errorf("site list entry = %+v", got)
 	}
 
@@ -605,5 +606,25 @@ func TestFleetHelpDoesNothing(t *testing.T) {
 		if strings.Contains(b.String(), s) {
 			t.Errorf("help still names the removed %q", s)
 		}
+	}
+}
+
+func TestFleetSiteStoreIDDefaultsToTheSlug(t *testing.T) {
+	// A Site added before store_id existed uses its slug; a set store id
+	// wins, so a renamed Site keeps its store folder and login.
+	if got := (fleetSite{}).storeID("ha1"); got != "ha1" {
+		t.Errorf("absent store id = %q, want ha1", got)
+	}
+	if got := (fleetSite{StoreID: "ha1"}).storeID("vili-2007"); got != "ha1" {
+		t.Errorf("renamed store id = %q, want ha1", got)
+	}
+}
+
+func TestFleetReArmKeepsTheStoreID(t *testing.T) {
+	sites := map[string]fleetSite{"sim1": {Serial: "SIM5070", Profile: "sim-qemu", Timezone: "Europe/Sofia",
+		Tunnels: []fleetTunnel{tunnelAt(1, placeA)}, StoreID: "old1"}}
+	next, _, err := upsertFleetSite(sites, addOpts("sim1", "SIM5070", "sim-qemu"))
+	if err != nil || next.StoreID != "old1" {
+		t.Fatalf("re-arm store id = %q, err %v; want old1", next.StoreID, err)
 	}
 }

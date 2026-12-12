@@ -327,16 +327,20 @@ resource "random_password" "reset_token" {
 }
 
 locals {
-  # A Site's store login is site-<slug>-v<N>, its password the lowercase hex
-  # sha256 of "<master>:<slug>:<N>", as the store's fleet_auth.py checks it.
+  # A Site's store login is site-<id>-v<N>, its password the lowercase hex
+  # sha256 of "<master>:<id>:<N>", with <id> its store id, as the store's fleet_auth.py checks it.
   # N is the site entry's store_login_version, 1 when absent; raising it
   # replaces that Site's login only (docs/architecture/ha-fleet.md, "Backups").
   store_login_version = { for slug in local.sites : slug => try(local.site_map[slug].store_login_version, 1) }
+  # The store id is the slug the Site was added with (_sites store_id,
+  # absent means the slug). It names the Site's store folder and login, and
+  # a rename keeps it, so Home Assistant's backup location keeps working.
+  store_id = { for slug in local.sites : slug => try(local.site_map[slug].store_id, slug) }
   backups = {
     for slug in local.sites : slug => {
       backup_key     = random_password.backup_key[slug].result
-      store_username = "site-${slug}-v${local.store_login_version[slug]}"
-      store_password = sha256("${data.vault_kv_secret_v2.backups.data["master"]}:${slug}:${local.store_login_version[slug]}")
+      store_username = "site-${local.store_id[slug]}-v${local.store_login_version[slug]}"
+      store_password = sha256("${data.vault_kv_secret_v2.backups.data["master"]}:${local.store_id[slug]}:${local.store_login_version[slug]}")
     }
   }
 }

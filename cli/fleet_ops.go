@@ -402,6 +402,7 @@ type fleetSiteStatus struct {
 	Domain         string         `json:"domain"`
 	HostPrefix     string         `json:"host_prefix"`
 	FollowsDefault bool           `json:"follows_default"`
+	StoreID        string         `json:"store_id"`
 	Online         bool           `json:"online"`
 	LastSeen       *string        `json:"last_seen"`
 	Run            *fleetRunState `json:"run"`
@@ -494,7 +495,7 @@ func fleetStatusRows(e fleetEnv, cursors map[string]string) ([]fleetSiteStatus, 
 		live := site.live()
 		st := fleetSiteStatus{Slug: slug, Serial: site.Serial, Hostname: live.hostname(slug),
 			Domain: live.Domain, HostPrefix: live.HostPrefix, FollowsDefault: site.Own == nil,
-			Events: []fleetEvent{}}
+			StoreID: site.storeID(slug), Events: []fleetEvent{}}
 		if c, ok := cursors[slug]; ok {
 			st.HistoryCursor = &c
 		}

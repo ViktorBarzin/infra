@@ -82,7 +82,7 @@ func TestFleetStatusAsksEveryOnlineBox(t *testing.T) {
 	if len(rows) != 5 {
 		t.Fatalf("want 5 rows, got %d", len(rows))
 	}
-	wantKeys := []string{"blocked", "domain", "error", "events", "follows_default", "history_cursor", "history_gap", "host_prefix", "hostname", "last_seen", "online", "run", "serial", "slug"}
+	wantKeys := []string{"blocked", "domain", "error", "events", "follows_default", "history_cursor", "history_gap", "host_prefix", "hostname", "last_seen", "online", "run", "serial", "slug", "store_id"}
 	for _, r := range rows {
 		if keys := sortedKeys(r); !reflect.DeepEqual(keys, wantKeys) {
 			t.Fatalf("row keys = %v, want %v", keys, wantKeys)

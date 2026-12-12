@@ -374,22 +374,25 @@ manager repo `specs/002-ha-reset-backups/`.
 
 | path | login | reaches |
 |---|---|---|
-| `/sites/` | `site-<slug>-v<N>` | `sites/<slug>/`, read and write |
+| `/sites/` | `site-<id>-v<N>` | `sites/<id>/`, read and write |
 | `/golden/` | any valid Site login | `golden/`, read only |
 | `/all/` | `admin` | the whole bucket, read and write |
 
-A Site's store password is the lowercase hex sha256 of
-`<master>:<slug>:<N>`. `master` is in `secret/ha-fleet-backups`; `N` is the
-site entry's `store_login_version`, 1 when absent. `stacks/ha-fleet`
+`<id>` is the Site's store id: the slug it was added with, kept in the site
+entry's `store_id` (`homelab fleet add` writes it; absent means the slug). A
+rename keeps it, so the Site's Home Assistant backup location, its folder and
+its old backups keep working. A Site's store password is the lowercase hex
+sha256 of `<master>:<id>:<N>`. `master` is in `secret/ha-fleet-backups`; `N`
+is the site entry's `store_login_version`, 1 when absent. `stacks/ha-fleet`
 computes the same login into `secret/ha-fleet/<slug>` and
 `secret/ha-fleet-login/<slug>`, and `fleet_auth.py` checks it, so a new Site
-needs no step in the store. `fleet_auth.py` refuses the `<slug>:<N>` pairs
+needs no step in the store. `fleet_auth.py` refuses the `<id>:<N>` pairs
 in `local.revoked_logins` and refuses `admin` outside `/all/`.
 
 To replace one Site's leaked login:
 
 1. Raise the Site's `store_login_version` in `_sites` by one.
-2. Add `"<slug>:<old N>"` to `local.revoked_logins` in `stacks/ha-fleet-backups`.
+2. Add `"<id>:<old N>"` to `local.revoked_logins` in `stacks/ha-fleet-backups`.
 3. Apply `stacks/ha-fleet-backups`, then `stacks/ha-fleet`.
 4. Give the Site's Home Assistant the new login in its WebDAV integration
    (reconfigure it with the values in Show logins), or Reset the Box.
