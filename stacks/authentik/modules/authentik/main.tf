@@ -201,8 +201,9 @@ module "ingress-outpost" {
 # /static/dist/* with version-fingerprinted filenames (e.g. poly-2026.2.4.js)
 # but no max-age, so browsers re-validate the login JS bundle on every signin
 # — and split-horizon internal users (direct to Traefik, no Cloudflare) get no
-# edge cache at all. Long-lived immutable caching is safe: every authentik
-# upgrade changes the asset URLs.
+# edge cache at all. Long-lived immutable caching is safe for the SPA:
+# entry points carry the version and chunks/ carry a content hash. The two
+# sfe/ files do not, so ingress-static-sfe below serves them with no-cache.
 resource "kubernetes_manifest" "static_cache_headers" {
   manifest = {
     apiVersion = "traefik.io/v1alpha1"
@@ -241,6 +242,51 @@ module "ingress-static" {
   skip_default_rate_limit = true
   extra_middlewares = [
     "authentik-static-cache-headers@kubernetescrd",
+    "traefik-authentik-rate-limit@kubernetescrd",
+  ]
+}
+
+# The simple login page for old browsers loads /static/dist/sfe/index.js and
+# bootstrap.min.css. Those two names carry no version, so the immutable rule
+# above froze them in browsers across upgrades. After 2026.11.0, emo's
+# iPadOS 15.8 kept the 2026.8 script, which reads a window.authentik global
+# the new page no longer sets, and the login stayed on its spinner. no-cache
+# makes the browser revalidate by ETag on every load, which costs a 304.
+resource "kubernetes_manifest" "sfe_revalidate_headers" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "sfe-revalidate-headers"
+      namespace = kubernetes_namespace.authentik.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customResponseHeaders = {
+          "Cache-Control" = "no-cache"
+        }
+      }
+    }
+  }
+}
+
+module "ingress-static-sfe" {
+  source = "../../../../modules/kubernetes/ingress_factory"
+  # Longer prefix than authentik-static, so Traefik routes the unversioned
+  # SFE files here instead of to the immutable rule.
+  # auth = "none": static files of the (already public) Authentik login UI.
+  auth                    = "none"
+  namespace               = kubernetes_namespace.authentik.metadata[0].name
+  name                    = "authentik-static-sfe"
+  host                    = "authentik"
+  service_name            = "goauthentik-server"
+  ingress_path            = ["/static/dist/sfe"]
+  tls_secret_name         = var.tls_secret_name
+  anti_ai_scraping        = false
+  homepage_enabled        = false
+  skip_default_rate_limit = true
+  extra_middlewares = [
+    "authentik-sfe-revalidate-headers@kubernetescrd",
     "traefik-authentik-rate-limit@kubernetescrd",
   ]
 }
