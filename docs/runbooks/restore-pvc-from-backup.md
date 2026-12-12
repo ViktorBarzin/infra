@@ -29,7 +29,7 @@ Last updated: 2026-12-05
 | `rybbit/rybbit-clickhouse-data-proxmox` | `restore-clickhouse.md` (`/srv/nfs/clickhouse-backup/`) |
 | `claude-sessions/claude-sessions-data-encrypted` | `restore-claude-sessions.md` (`/srv/nfs/claude-sessions-backup/`; the raw netsec tables are not in that backup, by design) |
 | `garage/garage-data-encrypted` | `garage.md` (objects in `/srv/nfs/cloud-buckets/`); `garage-meta-encrypted` is still here |
-| `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`mail/`, `mail-state/`) |
+| `mailserver/mailserver-data-encrypted` | `/srv/nfs/mailserver-backup/<week>/` (`data/` maildirs, `state/`, `log/`). Folders from before 2026-12-12 hold only logs in `mail/`: a naming clash deleted the maildir copy each night. For older mail use `pvc-data/<week>/mailserver/` on sda, 2026-48 and earlier |
 
 The 3-day LVM snapshots still cover all five.
 

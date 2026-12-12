@@ -57,5 +57,10 @@ check "url accepted" "yes" "$(valid_url http://10.0.20.200:19532 && echo yes || 
 check "url with quote refused" "no" "$(valid_url 'http://x" ; rm' && echo yes || echo no)"
 check "https accepted" "yes" "$(valid_url https://logs.example:443 && echo yes || echo no)"
 check "empty url refused" "no" "$(valid_url '' && echo yes || echo no)"
+c='s=3f2a;i=bb12;b=9c1e'
+check "stuck count grows while the cursor stands and newer entries wait" "3" "$(stuck_rounds 2 "$c" "$c" yes)"
+check "stuck count resets when the cursor moves" "0" "$(stuck_rounds 5 "$c" 's=3f2a;i=bb13;b=9c1e' yes)"
+check "stuck count resets when nothing newer waits" "0" "$(stuck_rounds 5 "$c" "$c" no)"
+check "stuck count stays 0 without a cursor" "0" "$(stuck_rounds 5 '' '' yes)"
 rm -rf "$tmp"
 exit $fail

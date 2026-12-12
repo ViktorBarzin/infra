@@ -25,6 +25,7 @@ STATE=/var/lib/systemd/journal-upload/state
 RUN_STATE_DIR=/run/journal-upload
 RUN_STATE=$RUN_STATE_DIR/state
 SAVE_EVERY=60 # loop rounds of 60 s
+STUCK_LIMIT=10 # rounds with no upload progress before the uploader is restarted
 JOURNALD_DIR=/run/systemd/journald.conf.d
 JOURNALD_DROPIN=$JOURNALD_DIR/50-homelab.conf
 # journald removes this flag when it writes to RAM and sets it on a flush.
@@ -137,6 +138,8 @@ journal_to_ram || log "could not move the journal to RAM; it stays on the card"
 log "journal kept in RAM (up to $RAM_JOURNAL), written to the card when the add-on stops"
 
 round=0
+stuck=0
+last_cursor=""
 while true; do
   sleep 60 &
   wait $! || true
@@ -156,5 +159,18 @@ while true; do
   if ! host systemctl is-active --quiet "$UNIT"; then
     log "uploader not active, restarting it"
     start_unit || log "restart failed: $(host systemctl is-active "$UNIT" || true)"
+  fi
+  now_cursor=$(host cat "$RUN_STATE" 2>/dev/null | state_cursor || true)
+  newer=no
+  if valid_cursor "$now_cursor" &&
+    [ -n "$(host journalctl --after-cursor="$now_cursor" -n 1 -q -o cat 2>/dev/null)" ]; then
+    newer=yes
+  fi
+  stuck=$(stuck_rounds "$stuck" "$last_cursor" "$now_cursor" "$newer")
+  last_cursor=$now_cursor
+  if [ "$stuck" -ge "$STUCK_LIMIT" ]; then
+    log "no upload progress for $stuck minutes; restarting the uploader"
+    start_unit || log "restart failed"
+    stuck=0
   fi
 done

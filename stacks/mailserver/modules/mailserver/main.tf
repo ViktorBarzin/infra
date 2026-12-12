@@ -1711,10 +1711,15 @@ resource "kubernetes_cron_job_v1" "mailserver-backup" {
                 #   /var/mail       -> data (maildirs)
                 #   /var/mail-state -> state (postfix, dovecot, rspamd, dkim keys)
                 #   /var/log/mail   -> log  (mail logs)
-                for src in /var/mail /var/mail-state /var/log/mail; do
+                # Each source gets its own folder, named after its subPath. Until
+                # 2026-12-12 the name was basename "$src", so /var/mail and
+                # /var/log/mail both went to "mail" and the log copy, with
+                # --delete, wiped the maildir copy every night.
+                for pair in data:/var/mail state:/var/mail-state log:/var/log/mail; do
+                  name=$${pair%%:*}
+                  src=$${pair#*:}
                   [ -d "$src" ] || { echo "SKIP missing $src"; continue; }
-                  name=$(basename "$src")
-                  rsync -aH --delete $link_dest_arg "$src/" "$dst/$name/"
+                  rsync -aH --delete $${link_dest_arg:+$link_dest_arg/$name} "$src/" "$dst/$name/"
                 done
 
                 # Rotate — keep 8 weekly snapshots (~2 months)

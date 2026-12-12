@@ -5708,8 +5708,19 @@ serverFiles:
               severity: critical
             annotations:
               summary: "Node exporter down: {{ $labels.instance }}"
+          # Scope: every node-exporter target except the devvm (job="devvm").
+          # The devvm has its own calibrated IO rules: DevvmIOStalled and
+          # DevvmUserIOStarved, gated on a starved bystander. Its disk sitting
+          # saturated is normal (see DevvmIOStalled), and devvm-io-guard's io.max
+          # clamp makes tasks wait in blk-throttle. That wait counts as iowait
+          # while the device itself is quiet (12-14 CPUs in iowait at 29-100
+          # reads/s, 14 ms await, 2026-12-12). Over the 30 days to 2026-12-12
+          # devvm iowait was over 30% in 74 five-minute samples. Only 11 of them
+          # coincided with a Devvm IO alert, and devvm was this rule's largest
+          # source (130 of 219 firing samples). The shared sdc spindle and etcd
+          # are watched by the HDD* and Etcd* rules.
           - alert: NodeHighIOWait
-            expr: avg by (instance) (rate(node_cpu_seconds_total{mode="iowait"}[5m])) * 100 > 30
+            expr: avg by (instance) (rate(node_cpu_seconds_total{mode="iowait", job!="devvm"}[5m])) * 100 > 30
             for: 10m
             labels:
               severity: warning
