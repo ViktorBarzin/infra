@@ -72,7 +72,7 @@ func TestFleetStatusAsksEveryOnlineBox(t *testing.T) {
 	d4.status = `{"result":"ok","rc":0,"release":"not-a-sha"}`
 	w.stdout.Reset()
 
-	if err := fleetStatus(w.env, true); err != nil {
+	if err := fleetStatus(w.env, fleetStatusOpts{JSON: true}); err != nil {
 		t.Fatalf("status: %v", err)
 	}
 	var rows []map[string]any
@@ -82,7 +82,7 @@ func TestFleetStatusAsksEveryOnlineBox(t *testing.T) {
 	if len(rows) != 5 {
 		t.Fatalf("want 5 rows, got %d", len(rows))
 	}
-	wantKeys := []string{"domain", "error", "follows_default", "host_prefix", "hostname", "last_seen", "online", "run", "serial", "slug"}
+	wantKeys := []string{"blocked", "domain", "error", "events", "follows_default", "history_cursor", "history_gap", "host_prefix", "hostname", "last_seen", "online", "run", "serial", "slug"}
 	for _, r := range rows {
 		if keys := sortedKeys(r); !reflect.DeepEqual(keys, wantKeys) {
 			t.Fatalf("row keys = %v, want %v", keys, wantKeys)
@@ -226,7 +226,7 @@ func TestFleetStatusDeletesNodesAReinstallLeftBehind(t *testing.T) {
 	}
 	w.apis.nodes[3].GivenName = "fleet-b2-1"
 
-	if err := fleetStatus(w.env, true); err != nil {
+	if err := fleetStatus(w.env, fleetStatusOpts{JSON: true}); err != nil {
 		t.Fatalf("status: %v", err)
 	}
 	if !reflect.DeepEqual(w.apis.nodeDels, []string{"11"}) {
@@ -252,7 +252,7 @@ func TestFleetStatusGoesOnWhenADeleteFails(t *testing.T) {
 	w.apis.nodes = append(w.apis.nodes, old)
 	w.apis.failNodeDelete = true
 
-	if err := fleetStatus(w.env, true); err != nil {
+	if err := fleetStatus(w.env, fleetStatusOpts{JSON: true}); err != nil {
 		t.Fatalf("status failed on a node delete: %v", err)
 	}
 	if !strings.Contains(w.stderr.String(), "11") {

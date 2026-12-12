@@ -67,6 +67,9 @@ type fleetSite struct {
 	// Own is the box's own domain and prefix; nil follows the fleet default.
 	Own     *fleetPlace   `json:"own_domain,omitempty"`
 	Tunnels []fleetTunnel `json:"tunnels"`
+	// Exempt are the Site network sources the Box's guard never blocks,
+	// sorted and canonical (fleet_exempt.go); absent when none.
+	Exempt []string `json:"exempt,omitempty"`
 }
 
 // fleetTunnel is one Cloudflare tunnel of a site, "<slug>/<gen>" in the
@@ -104,7 +107,7 @@ func (s fleetSite) settled(want fleetPlace) bool {
 func (s fleetSite) equal(o fleetSite) bool {
 	sameOwn := (s.Own == nil) == (o.Own == nil) && (s.Own == nil || *s.Own == *o.Own)
 	return s.Serial == o.Serial && s.Profile == o.Profile && s.Location == o.Location &&
-		s.Timezone == o.Timezone && sameOwn && slices.Equal(s.Tunnels, o.Tunnels)
+		s.Timezone == o.Timezone && sameOwn && slices.Equal(s.Tunnels, o.Tunnels) && slices.Equal(s.Exempt, o.Exempt)
 }
 
 // check refuses a site entry the stack could not apply.
@@ -126,6 +129,9 @@ func (s fleetSite) check(slug string) error {
 		if err := s.Own.check(); err != nil {
 			return fmt.Errorf("site %s own domain: %w", slug, err)
 		}
+	}
+	if err := checkFleetExempt(s.Exempt); err != nil {
+		return fmt.Errorf("site %s: %w", slug, err)
 	}
 	return nil
 }
@@ -381,7 +387,7 @@ func upsertFleetSite(sites map[string]fleetSite, o fleetAddOpts) (fleetSite, boo
 		return fleetSite{}, false, fmt.Errorf("site %q is the box with service tag %s; to move it to %s run `homelab fleet remove %s` first",
 			o.Slug, cur.Serial, o.Serial, o.Slug)
 	}
-	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Own: cur.Own, Tunnels: cur.Tunnels}
+	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Own: cur.Own, Tunnels: cur.Tunnels, Exempt: cur.Exempt}
 	if o.HasLocation || !exists {
 		next.Location = o.Location
 	}

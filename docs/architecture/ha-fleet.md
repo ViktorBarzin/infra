@@ -11,11 +11,11 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 |---|---|---|
 | boot server | Cloud App `fleet-boot` (repo `viktor/fleet-boot`), https://fleet-boot.viktorbarzin.me | allow-list, install script, one-time bundle claim, enrollment notices to Slack #alerts |
 | fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
-| per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, in the account and zone that element names, private repo `ha-fleet/site-<slug>` and its deploy key, the site's HA admin login and Installer login, one login-flow rate limit per zone |
+| per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, in the account and zone that element names, private repo `ha-fleet/site-<slug>` with its `site.yml` and its deploy key, the site's HA admin login and Installer login, one login-flow rate limit per zone |
 | Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the fleet's one token: a user token of Viktor's Cloudflare login with Tunnel Write on every account, and DNS Write, Zone WAF Write and Zone Read on every zone |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes |
-| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel rotate, domain, remove | writes the site list and the fleet default domain; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
+| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel rotate, domain, exempt, remove | writes the site list and the fleet default domain; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
 | fleet manager web app | `stacks/ha-fleet-manager` (`main.tf`), namespace `ha-fleet`, https://ha-fleet.viktorbarzin.me; code Forgejo `viktor/ha-fleet-manager` | the Fleet admins' page: each Site's Stage from planned to Live, status, logins, History, How it works, and USB stick (writes the stick's files onto a FAT32 stick from Chrome or Edge, or downloads the image); writes one Request row per button, and Planned Sites to its own table. No Kubernetes rights, no Vault write |
 | fleet manager worker | `stacks/ha-fleet-manager` (`worker.tf`), namespace `ha-fleet-ops`, tailnet node `ha-fleet-ops` (`tag:fleet-ops`) | runs `homelab fleet` for one Request at a time and polls every box for status; the only writer of the site list besides an admin at the devvm |
 | test box | `stacks/ha-fleet-sim` | a Proxmox VM that plays a Wyse 5070 |
@@ -24,14 +24,14 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 
 | path | contents |
 |---|---|
-| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) and `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty). Private: a site is a client's home |
+| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty) and `exempt` (sources the guard never blocks, absent when none; see "Box history and the guard"). Private: a site is a client's home |
 | `secret/ha-fleet/_domain` | the fleet default: `domain`, `host_prefix`, `account_id`, `zone_id`. Written by `homelab fleet domain default`; absent means no default, and `fleet add` then needs `--domain` |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's one Cloudflare token, made by `stacks/cloudflared`. `stacks/ha-fleet` and every `homelab fleet` Cloudflare call use it; `homelab fleet domain list` shows the zones it sees |
 | `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets (unused for now: the fleet's Home Assistant has no 2FA since 2026-12-12, and `homelab fleet add` puts no TOTP in Vaultwarden), the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle; removing the site purges every version |
 | `secret/ha-fleet/_recovery/<slug>` | the Site's Recovery keys, one per Service tag it has had: `{"<SERVICE TAG>": "<key>"}`. Made by `homelab fleet` (see "Recovery key"), outside `secret/ha-fleet/<slug>` because every apply rewrites that. `fleet remove` destroys every version. The fleet manager web app reads it for the Box page's reveal |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the HA admin, Installer and console logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
-| `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status` or `tunnel` |
+| `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status`, `tunnel` or `history` |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
 | `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
 | `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
@@ -279,6 +279,34 @@ dashes.
 | hand over | the boot server | gets the key in the entry upsert as `recovery_key`, next to the bundle and never inside it; keeps it sealed until the Box fetches it once during the install |
 | reveal | the fleet manager | shows the key of the Box's current Service tag to a Fleet admin on the Box page, and records the reveal |
 | remove | `homelab fleet remove` | destroys every version of the path, after the stack apply |
+
+## Box history and the guard
+
+A Box records each failure it handles as an event in its journal, with the
+fleet's own message ID. The guard on `br0` blocks a Site network device
+that floods or scans the Box or Home Assistant.
+
+| part | where | what |
+|---|---|---|
+| events | the Box's journal | one entry per event: `FLEET_EVENT=<kind>`, a plain `MESSAGE`, `FLEET_*` fields, and `FLEET_CLOCK=unset` when the clock was not set yet |
+| `fleet-ops history` | the Box | reads a cursor on stdin, as `tunnel` reads its token: a cursor holds `;`, which a login shell would split. Prints the events after it, oldest first, at most 500, and the cursor of the last; `gap` when journald no longer has the cursor |
+| `fleet-ops status` | the Box | `blocked`: each source the guard blocks now, its MAC, tier, port (strict only) and end time |
+| `homelab fleet status` | the CLI | after `status`, asks `history` with the cursor from `--history-cursor <slug>=<cursor>`, in the same 20 s. Each row gets `blocked`, `events`, `history_cursor` and `history_gap` |
+| the worker | the fleet manager | passes each Site's stored cursor, and stores the new events and cursor |
+
+A Box on a Release from before `history` refuses the verb. Its row keeps
+its status, has no events, and keeps the cursor the caller passed, so the
+next poll asks again from the same place. The same holds when the call
+runs out of time or prints something the CLI cannot check.
+
+An exempt source is never blocked. It is an IPv4 address, or an IPv6 /64,
+as the guard counts sources.
+
+| step | who | what |
+|---|---|---|
+| set | `homelab fleet exempt <slug> <address or /64> [--remove]`, or the fleet manager's `exempt` Request | adds or removes the source in the site's `exempt` in `_sites` with check-and-set, then applies `stacks/ha-fleet` |
+| write | `stacks/ha-fleet` | writes `site.yml` in `ha-fleet/site-<slug>` with `fleet_guard_exempt` (an empty list when none), as `ha-fleet-bot` through the `go-gitea/gitea` provider. The content is sensitive in plans: an IPv6 /64 can be the client's public prefix |
+| apply | the Box | reads `fleet_guard_exempt` from the site repo at its next Run, within 30 minutes |
 
 ## Constraints found in testing
 

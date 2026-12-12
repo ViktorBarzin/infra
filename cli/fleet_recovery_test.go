@@ -194,7 +194,7 @@ func TestFleetStatusPassesTheEncryptionFieldsThrough(t *testing.T) {
 	a1 := runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
 	a1.status = `{"result":"ok","rc":0,"secure_boot":true,"encrypted":true,"sealed":false}`
 	runningSite(t, w, "b2", "BBB2222", "100.64.0.22", "22") // an old box
-	if err := fleetStatus(w.env, true); err != nil {
+	if err := fleetStatus(w.env, fleetStatusOpts{JSON: true}); err != nil {
 		t.Fatal(err)
 	}
 	var rows []struct {

@@ -13,3 +13,24 @@ generate "cloudflare_provider" {
   if_exists = "overwrite_terragrunt"
   contents  = "# stacks/ha-fleet configures its Cloudflare providers in main.tf.\n"
 }
+
+# The site repo's site.yml (main.tf) is a file in a Forgejo repo, which
+# svalabs/forgejo cannot write; go-gitea/gitea can, since Forgejo answers
+# Gitea's API. The root generates the only required_providers block a module
+# may have, so this adds gitea through an _override.tf, as stacks/backup-mx
+# adds OCI. The *_override.tf gitignore rule keeps the file out of git.
+generate "gitea_provider" {
+  path      = "gitea_provider_override.tf"
+  if_exists = "overwrite_terragrunt"
+  contents  = <<EOT
+terraform {
+  required_providers {
+    gitea = {
+      source = "go-gitea/gitea"
+      # renovate: datasource=terraform-provider depName=go-gitea/gitea
+      version = "0.8.1"
+    }
+  }
+}
+EOT
+}

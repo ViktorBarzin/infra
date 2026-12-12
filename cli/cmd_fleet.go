@@ -15,7 +15,7 @@ import (
 func fleetCommands() []Command {
 	return []Command{
 		{Path: []string{"fleet"}, Tier: TierRead,
-			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, tunnel, domain, remove (run `homelab fleet` for help)",
+			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, tunnel, domain, exempt, remove (run `homelab fleet` for help)",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "add"}, Tier: TierWrite,
 			Summary: "allow-list a box: fleet add <slug> <service-tag> --profile <p> [--domain D [--host-prefix P]] [--no-vaultwarden] (site list, apply, Headscale key, boot entry, Vaultwarden)",
@@ -24,7 +24,7 @@ func fleetCommands() []Command {
 			Summary: "one row per site: service tag, profile, URL, boot state, Headscale node [--json]",
 			Run:     fleetListCmd},
 		{Path: []string{"fleet", "status"}, Tier: TierRead,
-			Summary: "per site: VPN online and last seen, and fleet-ops status over SSH (last Run, Release, HA version) [--json]",
+			Summary: "per site: VPN online and last seen, fleet-ops status over SSH (last Run, Release, HA version, blocked devices) and the Box history [--json] [--history-cursor <slug>=<cursor>]...",
 			Run:     fleetStatusCmd},
 		{Path: []string{"fleet", "run"}, Tier: TierWrite,
 			Summary: "start fleet-pull now on one box or every online box: fleet run <slug>|--all",
@@ -47,6 +47,9 @@ func fleetCommands() []Command {
 		{Path: []string{"fleet", "domain", "set"}, Tier: TierWrite,
 			Summary: "one box's own domain: fleet domain set <slug> <domain> [--host-prefix P] | <slug> --default; moves that box",
 			Run:     fleetDomainSetCmd},
+		{Path: []string{"fleet", "exempt"}, Tier: TierWrite,
+			Summary: "a device the Box's guard never blocks: fleet exempt <slug> <IPv4 address | IPv6 /64> [--remove] (site list, apply)",
+			Run:     fleetExemptCmd},
 		{Path: []string{"fleet", "remove"}, Tier: TierWrite,
 			Summary: "retire a site (refused while it is online): boot entry, Headscale nodes, site list, apply (destroys tunnels, DNS, repo, secrets)",
 			Run:     fleetRemoveCmd},
@@ -84,13 +87,23 @@ func fleetHelp() string {
       (allowed, claimed, ready, failed, or no entry) and Headscale node
       status. Prints no secret and no location.
 
-  homelab fleet status [--json]
+  homelab fleet status [--json] [--history-cursor <slug>=<cursor>]...
       One object per site: slug, serial, hostname, domain and host_prefix
       (of its live tunnel), follows_default, online and last_seen from
       Headscale, and run: what fleet-ops status on the box prints (result,
       rc, finished_at, release, ha_version, and secure_boot, encrypted and
       sealed: true, false or null), asked over SSH, 8 boxes at a
       time, 20 s each. An offline or silent box has run null and an error.
+      blocked: the sources the Box's guard blocks now ({ip, mac, tier,
+      port for strict only, until}); null when the Box was not asked.
+      Then fleet-ops history, with the cursor on stdin, in the same 20 s:
+      events are the Box history after the cursor given for that slug
+      (the newest 500 without one), oldest first, each {at, kind,
+      message, clock_set, fields}; history_cursor is the cursor to pass
+      next time, and history_gap is true when the Box no longer had the
+      cursor and older events were lost. A Box that gives no history (a Release before the
+      verb, or no answer in time) keeps its row: no events, and the
+      cursor given, or null.
       It also deletes the Headscale nodes a reinstall left behind: a site's
       offline nodes made before one of its online nodes. A box that is only
       switched off keeps its node.
@@ -137,6 +150,15 @@ func fleetHelp() string {
       connected and the name serves, then removes the old tunnel and
       applies. A box that fails keeps its old tunnel and hostname; rerun the
       same command to finish.
+
+  homelab fleet exempt <slug> <IPv4 address | IPv6 /64> [--remove]
+      Adds the source to the site's exempt list in _sites (check-and-set),
+      or removes it, and applies ha-fleet, which writes the list to the
+      site repo's site.yml as fleet_guard_exempt. The Box's guard never
+      blocks an exempt source; the Box reads the list at its next Run. An
+      IPv6 address inside the /64 names that /64. Refuses loopback,
+      link-local, multicast and unspecified addresses. The same command
+      again writes nothing and applies again.
 
   homelab fleet remove <slug> [--yes]
       Refused while the box is online on the VPN. Deletes the boot server
@@ -302,12 +324,12 @@ func fleetStatusCmd(args []string) error {
 		fmt.Print(fleetHelp())
 		return nil
 	}
-	asJSON, err := fleetJSONFlag("status", args)
+	o, err := parseFleetStatusArgs(args)
 	if err != nil {
 		return err
 	}
 	hardenProcess()
-	return fleetStatus(fleetRealEnv(""), asJSON)
+	return fleetStatus(fleetRealEnv(""), o)
 }
 
 func fleetRunCmd(args []string) error {
@@ -321,6 +343,23 @@ func fleetRunCmd(args []string) error {
 	}
 	hardenProcess()
 	return fleetRun(fleetRealEnv(""), slug, all)
+}
+
+func fleetExemptCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	o, err := parseFleetExemptArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	e, err := fleetApplyEnv()
+	if err != nil {
+		return err
+	}
+	return fleetExempt(e, o)
 }
 
 func fleetTunnelRotateCmd(args []string) error {

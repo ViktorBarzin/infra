@@ -464,6 +464,10 @@ type fakeBox struct {
 	connects bool
 	tokens   []string // tokens pushed, in order
 	verbs    []string
+	// history answers `fleet-ops history` with the cursor read from stdin
+	// ("" for none). Nil is a Box on a Release before that verb: its
+	// fleet-ops-ssh refuses it.
+	history func(cursor string) (string, error)
 }
 
 // fakeSSH stands in for ssh to the boxes, keyed by tailnet address.
@@ -495,6 +499,12 @@ func (f *fakeSSH) run(ctx context.Context, host, verb, stdin string) (string, er
 		return "{\"started\":true}\n", nil
 	case "status":
 		return b.status + "\n", nil
+	case "history":
+		if b.history == nil {
+			return "", fmt.Errorf("fleet-ops history on %s: exit status 2: fleet-ops-ssh: this key runs only 'sudo -n /usr/local/sbin/fleet-ops run|status|tunnel'", host)
+		}
+		out, err := b.history(strings.TrimSuffix(stdin, "\n"))
+		return out + "\n", err
 	case "tunnel":
 		token := strings.TrimSpace(stdin)
 		b.tokens = append(b.tokens, token)

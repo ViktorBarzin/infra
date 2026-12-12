@@ -3,13 +3,14 @@
 #
 # A site is one Home Assistant box at a client. Its list lives in Vault, not
 # here: secret/ha-fleet/_sites, key "sites", a JSON map of slug -> {serial,
-# profile, location, timezone, own_domain, tunnels}. This repo is public and a
-# site is a client's home, so the repo holds no site. `homelab fleet` edits
-# that map and applies this stack.
+# profile, location, timezone, own_domain, tunnels, exempt}. This repo is
+# public and a site is a client's home, so the repo holds no site.
+# `homelab fleet` edits that map and applies this stack.
 #
-# Per site this makes the private site repo and its deploy key, the site's
-# Home Assistant admin login and Installer login, and one Cloudflare Tunnel
-# with its hostname per element of the site's "tunnels" list. It writes them
+# Per site this makes the private site repo with its site.yml and deploy
+# key, the site's Home Assistant admin login and Installer login, and one
+# Cloudflare Tunnel with its hostname per element of the site's "tunnels"
+# list. It writes them
 # to secret/ha-fleet/<slug>, and the two logins with the hostname to
 # secret/ha-fleet-login/<slug>, the only path the fleet manager web app reads.
 # The Cloudflare rate limit on the login flow is one ruleset per zone.
@@ -41,6 +42,13 @@ ephemeral "vault_kv_secret_v2" "forgejo" {
 provider "forgejo" {
   host      = "https://forgejo.viktorbarzin.me"
   api_token = ephemeral.vault_kv_secret_v2.forgejo.data["forgejo_token"]
+}
+
+# The same bot through Gitea's API, for the one file svalabs/forgejo cannot
+# write: the site repo's site.yml (terragrunt.hcl adds the provider).
+provider "gitea" {
+  base_url = "https://forgejo.viktorbarzin.me"
+  token    = ephemeral.vault_kv_secret_v2.forgejo.data["forgejo_token"]
 }
 
 # The site list is private but not a Secret value: kv_field keeps only it.
@@ -121,6 +129,24 @@ resource "forgejo_repository" "site" {
   readme         = "Default"
   has_wiki       = false
   has_projects   = false
+}
+
+# The site's settings, which the Box reads at each Run. fleet_guard_exempt is
+# the site's "exempt" list from _sites (homelab fleet exempt): the sources the
+# Box's guard never blocks. The content is sensitive because an IPv6 /64 can
+# be the client's public prefix, and plans print to CI logs.
+resource "gitea_repository_file" "site_settings" {
+  for_each       = local.sites
+  username       = forgejo_organization.ha_fleet.name
+  name           = forgejo_repository.site[each.key].name
+  branch         = "main"
+  file_path      = "site.yml"
+  overwrite      = true
+  commit_message = "site.yml: the site's settings from the site list (stacks/ha-fleet)"
+  content = sensitive(join("", [
+    "# Written by infra stacks/ha-fleet from the site list; an edit here is overwritten.\n",
+    yamlencode({ fleet_guard_exempt = try(local.site_map[each.key].exempt, []) }),
+  ]))
 }
 
 resource "tls_private_key" "deploy" {
