@@ -63,9 +63,11 @@ Nothing images the VM; the SSD can fail and recovery is a rebuild:
   `/volume1/Backup/HomeAssistant`, and since 2026-12-12 `proxmox`,
   `/srv/nfs/ha-sofia-backup` on the Proxmox host's hard disks
   (`playbooks/pve-host.yml`, tag `ha-sofia-backup`). It no longer writes
-  to the VM's own disk, which is on the SSD; archives made there before
-  2026-12-12 stay in `/backup`. Recovery point is up to 24 h, which Viktor
-  accepted.
+  to the VM's own disk, which is on the SSD, and `/backup` is empty. The
+  manual `pre-updates-*` archives that lived only there were copied to
+  `proxmox` first; the Supervisor's retention does not prune manual
+  backups, so they stay until someone deletes them. Recovery point is up
+  to 24 h, which Viktor accepted.
 - **The backups are encrypted.** The key is in Vault at
   `secret/emo/ha-sofia-backup-key`; before 2026-11-11 it lived only inside
   HA, so a dead disk would have made the Synology copies unreadable.
