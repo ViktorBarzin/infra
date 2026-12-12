@@ -688,6 +688,23 @@
       when: not (ansible_check_mode and pve_ha_london_backup_units is changed)
       tags: ha-london-backup
 
+    # ---- ha-sofia network backups ----------------------------------------------
+    # HA Sofia (VM 103) writes its automatic backups through Supervisor network
+    # storage (mount `proxmox`) here and to the Synology, not to its own disk,
+    # so the 2 GB nightly archive stays off the SSD (2026-12-12). The /srv/nfs
+    # line in scripts/pve-nfs-exports already admits every client to this
+    # subtree, so it needs no export line. nfs-mirror and offsite-sync carry it
+    # like any other /srv/nfs subtree. docs/architecture/home-automation.md,
+    # "Disk and backups".
+    - name: Create the ha-sofia backup directory
+      ansible.builtin.file:
+        path: /srv/nfs/ha-sofia-backup
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+      tags: ha-sofia-backup
+
     # ---- backup trees that hold secrets: root only ----------------------------
     # These trees hold copies of secrets, and the host has non-root logins: uid
     # 1000 is the local account emo, which owned /srv/nfs/meshcentral, and

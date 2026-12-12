@@ -172,6 +172,8 @@ The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 
 
 `/srv/nfs/ha-london-backup/` (since 2026-11-11) holds ha-london's own encrypted Home Assistant backups (since 2026-11-28 without history: ha-london's recorder is the `ha_london` database on the shared CNPG cluster, in the nightly `postgresql-backup` dumps; the SQLite file of the cutover is kept there as `pre-postgres-2026-11-28.db.gz`), which the Pi in London writes through Supervisor network storage over the WireGuard tunnel (`docs/architecture/london-site.md`, "Backups"). It has no exclude in `scripts/nfs-mirror.sh`, so it rides leg 1 like any service directory; `HomeAssistantLondonBackupStale` pages when its newest archive is over 8 days old.
 
+`/srv/nfs/ha-sofia-backup/` (since 2026-12-12) holds HA Sofia's encrypted automatic backups, written through Supervisor network storage (mount `proxmox`) alongside the Synology copy, so the 2 GB archive no longer lands on the VM's SSD disk (`docs/architecture/home-automation.md`, "Disk and backups"). It rides leg 1 like any service directory; `HomeAssistantSofiaBackupStale` covers a failed backup.
+
 **3-2-1 Breakdown**:
 - **Copy 1** (live): all PVC data + VM disks on Proxmox sdc thin pool (10.7TB RAID1 HDD); all NFS data at `/srv/nfs[-ssd]/`
 - **Copy 2** (local backup): sda `/mnt/backup` (1.1TB RAID1 SAS) — **50% used** on 2026-11-22 after the retired vzdump, devvm-home and pfSense data was deleted (was 87.6%)

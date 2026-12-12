@@ -17,15 +17,47 @@ group on the single Samsung 850 EVO 1TB (no RAID), since 2026-11-11
 (infra#120). It moved off `local-lvm` on the shared HDD because each History
 query does about one random read per row: a cold one-day read of
 `sensor.ats_load_power` (about 6,000 rows) took 110 s there and 0.45 s on the
-SSD. The VM writes 99-130 KB/s, about 3-4 TB a year, against the SSD's
-150 TBW rating, of which 43.3 TB was used at the move.
+SSD. The SSD is rated for 150 TBW; 43.3 TB was used at the move.
+
+**Writes.** The note at the move gave 99-130 KB/s (3-4 TB a year), but the
+host counted 20-23 GB a day on this LV from 2026-11-11 to 2026-12-12, about
+8 TB a year and two thirds of the SSD's writes, which fired
+`DiskSSDWearPace`. A 10-minute sample of the guest's data partition
+(privileged `--pid=host` container, `/proc/<pid>/io`) on 2026-12-12 found
+journald at 125 KB/s and HA Core at 79 KB/s; the nightly backups added
+about 2 GB each. Viktor kept the history in SQLite on the SSD and 30 days
+of it, and cut the writes instead (2026-12-12):
+
+- **The Paradox add-on logs at INFO, not DEBUG** (`LOGGING_LEVEL_CONSOLE`
+  20). At DEBUG it logged 28,000 lines an hour, 83% of the journal, which
+  journald turned into about 10.8 GB a day.
+- **The recorder saves every 120 s** (`commit_interval`, was 30) and no
+  longer records `sensor.shelly_p2s_printer_p2s_printer_current` (20,000
+  rows a day; the printer's power stays). A crash loses up to 2 minutes of
+  history. The settings are in `configuration.yaml`, in the
+  `ha-sofia-config` repo.
+- **Backups skip the local disk** (below).
+
+Result, same 5-10 minute sample 30 minutes after the change: 107 KB/s, about
+9 GB a day (journald 32 KB/s, HA Core 67 KB/s), and the host's 15-minute
+rate for the LV agreed at 104 KB/s. A backup still writes about 0.6 GB of
+temporary files to the VM's disk while the archive itself goes to the
+mounts.
+
+History is not moved to the shared Postgres as ha-london's is: Viktor wants
+HA Sofia to keep running when the cluster or Postgres is down for an update.
 
 Nothing images the VM; the SSD can fail and recovery is a rebuild:
 
 - **HA's own daily backup** (about 05:20 local) covers Home Assistant with its
-  database, every add-on and `ssl`. It keeps 3 copies, on the local disk and
-  on the Synology NFS share `/volume1/Backup/HomeAssistant`. Recovery point
-  is up to 24 h, which Viktor accepted.
+  database, every add-on and `ssl`. It keeps 3 copies on each of two
+  Supervisor network-storage mounts: `synology`, the Synology NFS share
+  `/volume1/Backup/HomeAssistant`, and since 2026-12-12 `proxmox`,
+  `/srv/nfs/ha-sofia-backup` on the Proxmox host's hard disks
+  (`playbooks/pve-host.yml`, tag `ha-sofia-backup`). It no longer writes
+  to the VM's own disk, which is on the SSD; archives made there before
+  2026-12-12 stay in `/backup`. Recovery point is up to 24 h, which Viktor
+  accepted.
 - **The backups are encrypted.** The key is in Vault at
   `secret/emo/ha-sofia-backup-key`; before 2026-11-11 it lived only inside
   HA, so a dead disk would have made the Synology copies unreadable.

@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, and split-horizon DNS; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, and Home Assistant history; add other areas as their terms settle.
 
 ## Language
 
@@ -283,3 +283,13 @@ _Avoid_: static record, exception, pin
 **View drift**:
 Any difference between the two views that the **Address rule** and **Overrides** do not explain.
 _Avoid_: divergence, desync, split-brain
+
+### Home Assistant
+
+**History**:
+The past states of a Home Assistant entity, one row per change, that a Home Assistant instance keeps for a set number of days. It feeds history graphs and the logbook.
+_Avoid_: telemetry, recorder data, logs
+
+**Long-term statistics**:
+Hourly summaries of a numeric entity's **History**, kept with no end date. They feed the energy dashboard and graphs older than the **History** window. An entity with no **History** gets none.
+_Avoid_: LTS, statistics (alone)
