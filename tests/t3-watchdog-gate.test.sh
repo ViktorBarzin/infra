@@ -12,23 +12,24 @@ ok()   { if "$@"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: $*";
 notok(){ if "$@"; then fail=$((fail+1)); echo "FAIL (expected non-zero): $*"; else pass=$((pass+1)); fi; }
 eq()   { if [ "$1" = "$2" ]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL: got '$1' want '$2' ($3)"; fi; }
 
-WD_GRACE_SECONDS=120 WD_FAILS_REQUIRED=3 WD_MAX_RESTARTS=3 WD_WINDOW_SECONDS=1800
+WD_GRACE_SECONDS=600 WD_FAILS_REQUIRED=3 WD_MAX_RESTARTS=3 WD_WINDOW_SECONDS=1800
 
 # --- gate_should_restart <active_state> <uptime_s> <fails> <restarts_in_window> ---
 # rc 0 = restart, rc 1 = hold off, rc 2 = at flap cap (caller logs EXHAUSTED)
-ok    gate_should_restart active 300 3 0        # golden path
-ok    gate_should_restart active 300 5 2        # more fails, under cap
-notok gate_should_restart active 300 2 0        # not enough consecutive fails
+ok    gate_should_restart active 900 3 0        # golden path
+ok    gate_should_restart active 900 5 2        # more fails, under cap
+notok gate_should_restart active 900 2 0        # not enough consecutive fails
 notok gate_should_restart active 60  3 0        # inside startup grace
-notok gate_should_restart active 120 3 0        # grace boundary: must be STRICTLY past it
-notok gate_should_restart inactive 300 3 0      # unit not active -> systemd's problem
-notok gate_should_restart failed 300 3 0
+notok gate_should_restart active 131 3 0        # slow cold start (2026-12-12 false restart)
+notok gate_should_restart active 600 3 0        # grace boundary: must be STRICTLY past it
+notok gate_should_restart inactive 900 3 0      # unit not active -> systemd's problem
+notok gate_should_restart failed 900 3 0
 notok gate_should_restart active "" 3 0         # unparseable uptime -> fail closed
 notok gate_should_restart active -5 3 0         # negative uptime (clock skew) -> fail closed
-notok gate_should_restart active 300 x 0        # unparseable fails -> fail closed
-notok gate_should_restart active 300 3 junk     # unparseable ledger count -> fail closed
-gate_should_restart active 300 3 3; eq "$?" 2 "at cap returns rc 2"
-gate_should_restart active 300 9 7; eq "$?" 2 "over cap returns rc 2"
+notok gate_should_restart active 900 x 0        # unparseable fails -> fail closed
+notok gate_should_restart active 900 3 junk     # unparseable ledger count -> fail closed
+gate_should_restart active 900 3 3; eq "$?" 2 "at cap returns rc 2"
+gate_should_restart active 900 9 7; eq "$?" 2 "over cap returns rc 2"
 
 # --- parse_port: extract T3_PORT from env-file text on stdin ---
 eq "$(printf 'NODE_ENV=production\nT3_PORT=3773\n' | parse_port)" "3773" "plain assignment"

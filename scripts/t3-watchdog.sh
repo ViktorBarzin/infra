@@ -25,7 +25,15 @@ LOG_TAG=t3-watchdog
 . "${T3_SAFE_RESTART_LIB:-/usr/local/lib/t3-safe-restart.sh}"
 
 WD_STATE_DIR="${T3_WD_STATE_DIR:-/run/t3-watchdog}"     # tmpfs: fresh counters after boot (deliberate)
-WD_GRACE_SECONDS="${T3_WD_GRACE_SECONDS:-120}"
+# Startup grace: 600s, not the original 120s. A cold t3-serve@wizard binds its
+# port within ~25s but answers nothing until "V2 orchestration recovery" ends,
+# and after an unclean stop that takes minutes. Start-to-"server is ready" over
+# 2026-11-12..12-12 (Loki, devvm journal): wizard n=93 p50 36s p90 85s max 388s,
+# five starts over 120s; emo n=74 p50 5s max 75s. All three watchdog restarts in
+# that month (11-21, 12-02, 12-12, at uptime 127-133s) hit such a slow start, not
+# a wedge: on 2026-12-12 the instance went ready 5s after the restart decision.
+# The wedges this exists for come hours into a run, so a longer grace costs nothing.
+WD_GRACE_SECONDS="${T3_WD_GRACE_SECONDS:-600}"
 WD_FAILS_REQUIRED="${T3_WD_FAILS_REQUIRED:-3}"
 WD_MAX_RESTARTS="${T3_WD_MAX_RESTARTS:-3}"
 WD_WINDOW_SECONDS="${T3_WD_WINDOW_SECONDS:-1800}"

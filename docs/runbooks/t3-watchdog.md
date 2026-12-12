@@ -2,7 +2,7 @@
 
 **What:** `t3-watchdog.timer` (minutely, devvm) probes every running
 `t3-serve@<user>` on `127.0.0.1:$T3_PORT/` (10s timeout). Three consecutive
-failures on a unit that is `active` and up >120s → pre-restart DB snapshot →
+failures on a unit that is `active` and up >600s → pre-restart DB snapshot →
 shared `safe_restart_unit` (restart, verify pairing through the real dispatch;
 on failure: restore that user's DB + freeze the updater). Flap cap: 3 watchdog
 restarts per 30 min per unit, then it stands down and logs `WATCHDOG-EXHAUSTED`.
@@ -45,6 +45,14 @@ restarts (the watchdog re-execs the already-installed binary).
 **Tune** via a drop-in (`sudo systemctl edit t3-watchdog.service`) setting
 `Environment=T3_WD_FAILS_REQUIRED=… T3_WD_GRACE_SECONDS=… T3_WD_MAX_RESTARTS=…
 T3_WD_WINDOW_SECONDS=… T3_WD_PROBE_TIMEOUT=…`.
+
+**Startup grace is 600s** (was 120s until 2026-12-12). A cold
+`t3-serve@wizard` listens within seconds but answers nothing until its
+orchestration recovery finishes (journal: `V2 orchestration recovery completed`,
+then `T3 Code server is ready.`), which after an unclean stop has taken up to
+388s. With 120s, every watchdog restart from 2026-11-21 to 2026-12-12 hit a
+slow start, not a wedge. A `T3WatchdogRestarted` whose probe line shows a
+small `uptime=` is that pattern: check what restarted the unit first.
 
 **Known limits:** probes only the HTTP listener (a serve that answers 200 but
 is otherwise sick won't trip it); restarts even when sessions look "active" —
