@@ -192,13 +192,17 @@ resource "helm_release" "kyverno" {
 
       container = {
         extraArgs = { leaderElectionRetryPeriod = "9s" }
+        # 512Mi since 2026-12-12. At 256Mi the working set (168-190Mi) left
+        # too little room for its own file pages: each pod re-read them from
+        # disk until killed with exit 137, about 37 GB a day of node-disk
+        # reads and 10-12 restarts per pod in 3-5 days.
         resources = {
           limits = {
-            memory = "256Mi"
+            memory = "512Mi"
           }
           requests = {
             cpu    = "100m"
-            memory = "256Mi"
+            memory = "512Mi"
           }
         }
       }

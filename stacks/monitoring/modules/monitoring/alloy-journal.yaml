@@ -16,8 +16,13 @@ controller:
   replicas: 1
   volumes:
     extra:
+      # In RAM since 2026-12-12: on the node disk these hand-off files wrote
+      # about 8 GB a day to the HDDs once ha-sofia joined. journal-remote's
+      # MaxUse=512M (images/journal-remote/journal-remote.conf) keeps them
+      # under the size limit; the pages count against journal-remote's memory.
       - name: remote-journal
         emptyDir:
+          medium: Memory
           sizeLimit: 1Gi
   extraContainers:
     - name: journal-remote
@@ -36,9 +41,9 @@ controller:
       resources:
         requests:
           cpu: 10m
-          memory: 32Mi
+          memory: 576Mi
         limits:
-          memory: 128Mi
+          memory: 768Mi
 alloy:
   resources:
     requests:
