@@ -113,10 +113,18 @@ resource "kubernetes_deployment" "matrix" {
         # tuwunel runs as an unprivileged static binary; fsGroup makes the
         # encrypted RocksDB volume group-writable so uid 1000 can write it
         # (avoids the init-chown/fsGroup mismatch that parked hermes-agent).
+        #
+        # fs_group_change_policy = OnRootMismatch: without it the kubelet
+        # re-chowns every file of the RocksDB volume at each mount. After the
+        # kured drain of k8s-node5 on 2026-12-12 that took about 10 minutes
+        # (5,700+ files), and matrix answered 503 the whole time
+        # (IngressErrorRate5xxHigh). The volume root is already 1000-owned,
+        # so the walk is skipped from now on.
         security_context {
-          run_as_user  = 1000
-          run_as_group = 1000
-          fs_group     = 1000
+          run_as_user            = 1000
+          run_as_group           = 1000
+          fs_group               = 1000
+          fs_group_change_policy = "OnRootMismatch"
         }
         container {
           image = "ghcr.io/matrix-construct/tuwunel:v2.1.0"
