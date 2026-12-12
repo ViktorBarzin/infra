@@ -131,6 +131,14 @@ ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml
 The measurements and reasoning for each item sit next to its task in
 the playbook.
 
+The host-local bulk-copy units of the nightly chain (`nfs-mirror`,
+`daily-backup`, `offsite-sync-backup`, `t3-state-pull`, under `scripts/`,
+deployed by `.woodpecker/pve-scripts-sync.yml`, not this playbook) carry
+`MemoryHigh=4G` since 2026-12-12. Without it their page cache pushed guest
+RAM into swap: nfs-mirror's start on 2026-12-12 swapped 11.7 GiB out with
+9-10 GiB free. The cap makes the kernel reclaim the unit's own cache inside
+its cgroup first. Check with `systemctl show -p MemoryHigh,MemoryCurrent nfs-mirror`.
+
 ## Drive health
 
 The PERC H730 presents virtual disks (sda to sdd), so each physical

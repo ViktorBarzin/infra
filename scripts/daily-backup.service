@@ -19,3 +19,12 @@ TimeoutStartSec=14400
 # already idle.
 Nice=10
 IOSchedulingClass=idle
+# Page-cache cap (2026-12-12, ProxmoxHostSwapping). Everything this unit
+# reads or writes lands in the host page cache, and the host then swapped
+# guest RAM out to make room: nfs-mirror started at 00:42:15 on 2026-12-12,
+# Inactive(file) rose 25.5 -> 35.9 GiB, and 11.7 GiB of guest memory went to
+# swap at up to 6568 pages/s, with 9-10 GiB free. MemoryHigh makes the kernel
+# reclaim this unit's own page cache first, inside its cgroup, instead of
+# the VMs' memory. rsync's own memory for ~1.6M files is about 1 GiB, well
+# under the cap. Over the cap the unit is slowed, never killed.
+MemoryHigh=4G
