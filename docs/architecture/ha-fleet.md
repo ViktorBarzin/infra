@@ -295,6 +295,7 @@ dashes.
 - Ubuntu 24.04's systemd 255 does not extend PCR 15 for `tpm2-measure-pcr` in crypttab without a measured UKI, so the Seal's own initrd unit extends it.
 - A hostonly dracut initrd carries only the root disk's drivers; the Seal's dracut module adds the wired NIC drivers so the Locked report gets out.
 - OVMF with Secure Boot keys refuses QEMU's `-kernel` boot. A lab install from `-kernel` runs with keyless OVMF vars; enroll the Microsoft keys afterwards (`virt-fw-vars --enroll-microsoft`).
+- A reinstall leaves the earlier install's `ha-fleet iPXE` entry in the firmware, pointing at an ESP that is gone. The firmware skips a dead entry, so iPXE silently left the boot chain of ha1. The install deletes old fleet entries, and `fleet-bootorder` picks the entry on the ESP the Box runs from. On an encrypted Box the bootorder role arms the Seal before it changes the order, since a new order changes PCR 4.
 - `homelab fleet remove` needs the box powered off: Cloudflare refuses to delete the tunnel of a box that is still connected.
 - The CI `ci` Vault role reads `secret/ha-fleet/*` and `secret/ha-fleet-login/*` but cannot write them. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and `_domain`, so a write that races another fails and is rerun.
 

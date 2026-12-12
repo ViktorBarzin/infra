@@ -1,5 +1,5 @@
 ---
-status: built
+status: done
 plan: true
 ---
 
@@ -106,5 +106,5 @@ The Box stops, reports, and waits for its Recovery key.
 | 3. Normal boot | through iPXE, the Seal opens the disk alone; a hard reset still opens it |
 | 4. Planned change | a kernel reinstall arms and marks a reboot due; a boot order change does too; the Box reseals and the next boot opens alone |
 | 5. Unplanned change | a kernel line edit: prompt, one Locked report, Locked with "PCR 8, 9" in the fleet manager; the revealed key opens it, it reseals and reports `unlocked` |
-| 6. Release | ha-fleet/fleet 695937a (signed), fleet-boot template 629124f |
-| 7. ha1 | reinstall with a person at the Box; check the PCR 7 event log |
+| 6. Release | ha-fleet/fleet 695937a and a1729a3 (signed), fleet-boot template 629124f and 43d0623 |
+| 7. ha1, the real Wyse | reinstalled remotely through iPXE with Secure Boot on: sealed, opened alone, resealed after a nightly update and opened alone again |
