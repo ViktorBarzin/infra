@@ -102,6 +102,39 @@ func TestUpsertFleetSite(t *testing.T) {
 	}
 }
 
+// backup.own-login: a Site's store login number survives every rewrite of
+// the site list, or the stack would fall back to login 1.
+func TestFleetSiteKeepsStoreLoginVersion(t *testing.T) {
+	raw := `{"sim1":{"serial":"SIM5070","profile":"sim-qemu","location":"","timezone":"Europe/Sofia","store_login_version":3,` +
+		`"tunnels":` + fakeTunnelsJSON + `}}`
+	sites, err := parseFleetSites(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sites["sim1"].StoreLoginVersion != 3 {
+		t.Fatalf("parsed %+v", sites["sim1"])
+	}
+	got, changed, err := upsertFleetSite(sites, addOpts("sim1", "SIM5070", "sim-qemu"))
+	if err != nil || changed || got.StoreLoginVersion != 3 {
+		t.Fatalf("re-arm: %+v changed=%v err=%v", got, changed, err)
+	}
+	out, err := json.Marshal(sites)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"store_login_version":3`) {
+		t.Errorf("written list lost the login number: %s", out)
+	}
+	// A Site on login 1 writes no field, as before.
+	out, _ = json.Marshal(fleetSite{Serial: "SIM5070"})
+	if strings.Contains(string(out), "store_login_version") {
+		t.Errorf("default login number written: %s", out)
+	}
+	if (fleetSite{StoreLoginVersion: 2}).equal(fleetSite{StoreLoginVersion: 3}) {
+		t.Error("equal ignores the login number")
+	}
+}
+
 // ---- the bundle ----------------------------------------------------------------
 
 func TestBuildFleetBundleFieldNames(t *testing.T) {
@@ -111,8 +144,10 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 		"installer_username": "installer", "installer_password": "ipw", "installer_totp": "itotp",
 		"console_username": "fleet", "console_password": "cpw", "console_password_hash": "chash",
 		"tunnel_id": "tid", "tunnel_token": "ttok", "site_repo_ssh": "ssh://repo", "deploy_key_private": "dkey",
+		"backup_key": "bkey", "reset_token": "rtok", "store_username": "site-a1-v1", "store_password": "spw",
 	}
-	b, err := buildFleetBundle("a1", "wyse-5070", "Europe/Sofia", site, "k1\n\n k2 \n", "authkey")
+	store := map[string]string{"url": "https://backups.example.test/", "master": "m", "admin_password": "apw"}
+	b, err := buildFleetBundle("a1", "wyse-5070", "Europe/Sofia", site, store, "k1\n\n k2 \n", "authkey")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +167,10 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 		"installer":             map[string]any{"username": "installer", "password": "ipw", "totp": "itotp"},
 		"admin_ssh_keys":        []any{"k1", "k2"},
 		"console_password_hash": "chash",
+		"reset_token":           "rtok",
+		"backup": map[string]any{
+			"url": "https://backups.example.test", "username": "site-a1-v1", "password": "spw", "key": "bkey",
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("bundle\n got %v\nwant %v", got, want)
@@ -140,9 +179,10 @@ func TestBuildFleetBundleFieldNames(t *testing.T) {
 
 func TestBuildFleetBundleNamesAMissingKeyNotItsValue(t *testing.T) {
 	site := map[string]string{"hostname": "h", "ha_admin_password": "SECRET-x"}
-	_, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, "k", "ak")
+	_, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, map[string]string{"master": "SECRET-m"}, "k", "ak")
 	if err == nil || !strings.Contains(err.Error(), "tunnel_token") || !strings.Contains(err.Error(), "secret/ha-fleet/a1#installer_totp") ||
-		!strings.Contains(err.Error(), "secret/ha-fleet/a1#console_password_hash") {
+		!strings.Contains(err.Error(), "secret/ha-fleet/a1#console_password_hash") ||
+		!strings.Contains(err.Error(), "secret/ha-fleet/a1#reset_token") || !strings.Contains(err.Error(), "secret/ha-fleet-backups#url") {
 		t.Fatalf("want an error naming a missing key, got %v", err)
 	}
 	assertNoSecrets(t, err.Error())
@@ -154,8 +194,10 @@ func TestBuildFleetBundleRefusesNoAdminKeys(t *testing.T) {
 		"tunnel_token": "tt", "site_repo_ssh": "r", "deploy_key_private": "d",
 		"installer_username": "i", "installer_password": "p", "installer_totp": "t",
 		"console_password_hash": "c",
+		"backup_key":            "b", "reset_token": "r", "store_username": "s", "store_password": "p",
 	}
-	if _, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, " \n", "ak"); err == nil {
+	store := map[string]string{"url": "https://backups.example.test"}
+	if _, err := buildFleetBundle("a1", "p", "Europe/Sofia", site, store, " \n", "ak"); err == nil {
 		t.Fatal("a bundle with no admin SSH key was built")
 	}
 }
@@ -198,6 +240,12 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 	bundle := put["bundle"].(map[string]any)
 	if inst := bundle["installer"].(map[string]any); inst["password"] != "SECRET-instpw-a1" || inst["totp"] != "SECRET-insttotp-a1" {
 		t.Errorf("bundle installer login = %v, want the site's own", inst)
+	}
+	// The Site's reset token and store login (R11).
+	wantBackup := map[string]any{"url": "https://backups.example.test", "username": "site-a1-v1",
+		"password": "SECRET-storepw-a1", "key": "SECRET-backupkey-a1"}
+	if bundle["reset_token"] != "SECRET-resettoken-a1" || !reflect.DeepEqual(bundle["backup"], wantBackup) {
+		t.Errorf("bundle reset_token %v, backup %v", bundle["reset_token"], bundle["backup"])
 	}
 	if bundle["console_password_hash"] != "SECRET-conhash-a1" {
 		t.Errorf("bundle console_password_hash = %v, want the site's own", bundle["console_password_hash"])
@@ -547,7 +595,7 @@ func TestFleetHelpDoesNothing(t *testing.T) {
 	var b bytes.Buffer
 	_, _ = io.WriteString(&b, fleetHelp())
 	for _, s := range []string{"fleet add", "fleet list", "fleet remove", "--profile", "--expires-days", "--yes",
-		"--no-vaultwarden", "fleet status", "fleet run", "fleet tunnel rotate", "--domain", "--host-prefix",
+		"--no-vaultwarden", "fleet status", "fleet run", "fleet reset", "fleet golden save", "fleet tunnel rotate", "--domain", "--host-prefix",
 		"fleet domain list", "fleet domain default", "fleet domain set", "FLEET_SSH_KEY", "FLEET_SSH_PROXY"} {
 		if !strings.Contains(b.String(), s) {
 			t.Errorf("help lacks %q", s)

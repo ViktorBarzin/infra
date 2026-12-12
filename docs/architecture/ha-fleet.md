@@ -11,7 +11,10 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 |---|---|---|
 | boot server | Cloud App `fleet-boot` (repo `viktor/fleet-boot`), https://fleet-boot.viktorbarzin.me | allow-list, install script, one-time bundle claim, enrollment notices to Slack #alerts |
 | fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
-| per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, in the account and zone that element names, private repo `ha-fleet/site-<slug>` with its `site.yml` and its deploy key, the site's HA admin login and Installer login, one login-flow rate limit per zone |
+| per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, in the account and zone that element names, private repo `ha-fleet/site-<slug>` with its `site.yml` and its deploy key, the site's HA admin login and Installer login, its backup key, reset token and backup store login, one login-flow rate limit per zone |
+| backup store | `stacks/ha-fleet-backups`, namespace `ha-fleet-backups`, https://ha-fleet-backups.viktorbarzin.me (DNS-only); Garage bucket `ha-fleet-backups` from `stacks/garage` | every Site's nightly and pre-Reset Home Assistant backups and the golden backup, 10 GiB for all Sites; one WebDAV login per Site (see "Backups") |
+| Reset | the Box (`fleet-reset`, `fleet-reset-listen`, `fleet-ops reset` in `ha-fleet/fleet`), `homelab fleet reset`, the fleet manager's Reset button | wipes a Box's Home Assistant and provisions it again (see "Reset") |
+| golden backup | `golden/` in the backup store, `secret/ha-fleet/_golden`; saved with `homelab fleet golden save` | the Home Assistant every provisioning starts from (see "Golden base") |
 | Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the fleet's one token: a user token of Viktor's Cloudflare login with Tunnel Write on every account, and DNS Write, Zone WAF Write and Zone Read on every zone |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes. Every devvm user shares its kernel `tailscale0`, so a box answers on its tailnet address (`headscale nodes list`, node `fleet-<slug>`). Fleet admins Viktor and emo; emo's Vault access is `ha-fleet-ops` inside `projects-emo` (`stacks/vault/main.tf`) |
@@ -27,11 +30,13 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty) and `exempt` (sources the guard never blocks, absent when none; see "Box history and the guard"). Private: a site is a client's home |
 | `secret/ha-fleet/_domain` | the fleet default: `domain`, `host_prefix`, `account_id`, `zone_id`. Written by `homelab fleet domain default`; absent means no default, and `fleet add` then needs `--domain` |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's one Cloudflare token, made by `stacks/cloudflared`. `stacks/ha-fleet` and every `homelab fleet` Cloudflare call use it; `homelab fleet domain list` shows the zones it sees |
-| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets (unused for now: the fleet's Home Assistant has no 2FA since 2026-12-12, and `homelab fleet add` puts no TOTP in Vaultwarden), the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle; removing the site purges every version |
+| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets (unused for now: the fleet's Home Assistant has no 2FA since 2026-12-12, and `homelab fleet add` puts no TOTP in Vaultwarden), the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle, `backup_key` (the Site's backup encryption key), `reset_token` (Home Assistant's token for a Reset), and the Site's store login `store_username` and `store_password`; removing the site purges every version |
 | `secret/ha-fleet/_recovery/<slug>` | the Site's Recovery keys, one per Service tag it has had: `{"<SERVICE TAG>": "<key>"}`. Made by `homelab fleet` (see "Recovery key"), outside `secret/ha-fleet/<slug>` because every apply rewrites that. `fleet remove` destroys every version. The fleet manager web app reads it for the Box page's reveal |
-| `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the HA admin, Installer and console logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
+| `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the HA admin, Installer and console logins, `backup_key`, `store_username`, `store_password` and `hostname`; no reset token. The fleet manager web app reads this prefix and nothing else |
+| `secret/ha-fleet-backups` | the backup store's `url` (`https://ha-fleet-backups.viktorbarzin.me`, no path), `master` (every Site's store password comes from it) and `admin_password` (login `admin` at `/all/`). Written once by `stacks/ha-fleet-backups`, write-only; outside `secret/ha-fleet/` so CI can apply that stack. Read by `stacks/ha-fleet`, the CLI and the worker (role `ha-fleet-ops`); the web role cannot read it |
+| `secret/ha-fleet/_golden` | the current golden backup: `sha256`, `key`, `owner_username`, `owner_password`, `saved_at`, `saved_by`. Written by `homelab fleet golden save` with the caller's own token, after the upload |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
-| `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status`, `tunnel` or `history` |
+| `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status`, `tunnel`, `history` or `reset` |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
 | `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
 | `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
@@ -123,7 +128,7 @@ version changed.
 | | web app | worker |
 |---|---|---|
 | namespace | `ha-fleet` | `ha-fleet-ops` |
-| Vault role | `ha-fleet-web`: read `secret/ha-fleet-login/*` and `secret/ha-fleet/_recovery/*` | `ha-fleet-ops`: read and write `secret/ha-fleet/*` and `secret/ha-fleet-login/*`, the Tier-1 state login and the `tofu-state` transit key (`stacks/vault/ha_fleet.tf`) |
+| Vault role | `ha-fleet-web`: read `secret/ha-fleet-login/*` and `secret/ha-fleet/_recovery/*` | `ha-fleet-ops`: read and write `secret/ha-fleet/*` and `secret/ha-fleet-login/*`, read `secret/ha-fleet-backups`, the Tier-1 state login and the `tofu-state` transit key (`stacks/vault/ha_fleet.tf`) |
 | Kubernetes rights | none (the token is for the Vault login) | its own tailscale state Secret `ha-fleet-ops-tailscale` |
 | image | `ghcr.io/viktorbarzin/ha-fleet-manager`, set by the repo's Woodpecker deploy | `ghcr.io/viktorbarzin/ha-fleet-manager-worker`, pinned in `worker.tf` |
 
@@ -354,6 +359,202 @@ Plan and reasons: `docs/plans/2026-12-12-ha-fleet-resilience.md`.
 Line promise: installs need 50 Mbit/s; daily operation needs 10 Mbit/s down
 and 2 up. The Box's own downloads have no cap and stay in the night window.
 
+## Backups
+
+Every night at 02:00 site time each Box's Home Assistant makes a full,
+encrypted backup and sends it to the backup store. A person restores any of
+the Site's backups from Home Assistant's own Backups page. Spec: fleet
+manager repo `specs/002-ha-reset-backups/`.
+
+| part | where | what |
+|---|---|---|
+| bucket | Garage app bucket `ha-fleet-backups` (`stacks/garage`, `local.app_buckets`) | 10 GiB for all Sites together. A write past it fails, and WebDAV answers 405 |
+| front | `stacks/ha-fleet-backups`: one pod, three `rclone serve webdav` containers (`files/serve.sh`) in the python image, with rclone's binary copied from the rclone image | each container serves one path with `--baseurl`, `--auth-proxy files/fleet_auth.py` and `--dir-cache-time 5s` |
+| address | https://ha-fleet-backups.viktorbarzin.me, DNS-only (A and AAAA to the WAN address, as Forgejo) | Cloudflare's proxy refuses a request body over 100 MB. Inside the cluster the name resolves to Traefik's internal address, so the worker reaches it there |
+
+| path | login | reaches |
+|---|---|---|
+| `/sites/` | `site-<slug>-v<N>` | `sites/<slug>/`, read and write |
+| `/golden/` | any valid Site login | `golden/`, read only |
+| `/all/` | `admin` | the whole bucket, read and write |
+
+A Site's store password is the lowercase hex sha256 of
+`<master>:<slug>:<N>`. `master` is in `secret/ha-fleet-backups`; `N` is the
+site entry's `store_login_version`, 1 when absent. `stacks/ha-fleet`
+computes the same login into `secret/ha-fleet/<slug>` and
+`secret/ha-fleet-login/<slug>`, and `fleet_auth.py` checks it, so a new Site
+needs no step in the store. `fleet_auth.py` refuses the `<slug>:<N>` pairs
+in `local.revoked_logins` and refuses `admin` outside `/all/`.
+
+To replace one Site's leaked login:
+
+1. Raise the Site's `store_login_version` in `_sites` by one.
+2. Add `"<slug>:<old N>"` to `local.revoked_logins` in `stacks/ha-fleet-backups`.
+3. Apply `stacks/ha-fleet-backups`, then `stacks/ha-fleet`.
+4. Give the Site's Home Assistant the new login in its WebDAV integration
+   (reconfigure it with the values in Show logins), or Reset the Box.
+
+Never raise `secrets_version` in `stacks/ha-fleet-backups`: it writes a new
+`master`, which changes every Site's store password, and every provisioned
+Home Assistant then needs its new login. `url` is in the same write.
+
+On a Box, `ha-bootstrap` sets the backups at provisioning
+(`backup.set-at-provisioning`):
+
+- one `webdav` backup location with URL `<url>/sites/`, the Site login and
+  `backup_path` `/`;
+- automatic backups to that location only: Home Assistant with its
+  database, every add-on, and the folders `share`, `ssl` and `addons/local`
+  (`media` stays out, for size), encrypted with the Site's `backup_key`;
+- retention 7 and a daily schedule at 02:00, after Home Assistant's time
+  zone is set to the Site's (`provision.site-time-zone`).
+
+Each backup is two files in the Site's folder, as Home Assistant's webdav
+agent writes them: `<name>_<YYYY-MM-DD_HH.MM_SSffffff>.tar` (spaces become
+`_`) and the same name with `.metadata.json`. A nightly backup has
+`extra_metadata.with_automatic_settings` true; a pre-Reset backup is named
+`Pre-Reset <UTC time>` and has it false; one a person makes by hand has it
+false and any other name.
+
+Every 10 minutes the worker lists `/all/sites/` and `/all/golden/` with the
+admin login (`HA_FLEET_BACKUPS_URL`, `HA_FLEET_BACKUPS_ADMIN_PASSWORD`,
+`HA_FLEET_BACKUPS_QUOTA_BYTES` in `worker.tf`):
+
+- it keeps the 7 newest nightly backups of each Site, whichever Home
+  Assistant instance made them, and deletes the older ones, both files
+  (`backup.keeps-seven`). Home Assistant's own retention counts only its
+  current instance, so after a Reset it would leave the old ones;
+- it deletes pre-Reset backups after 30 days (`backup.pre-reset-30d`) and
+  never deletes a backup made by hand;
+- it writes the sizes and the newest backup of each Site to `backup_status`,
+  which the web app's `/metrics` exports.
+
+| alert | fires when | series |
+|---|---|---|
+| `HAFleetBackupStoreNearFull` | the store is past 80% of its quota for 30 minutes; the summary names how full | `ha_fleet_backup_store_bytes`, `ha_fleet_backup_store_quota_bytes` |
+| `HAFleetSiteBackupStale` | a Site's newest backup, else its last provisioning time, else the first poll that saw its Home Assistant, is over 36 hours old for 30 minutes; names the Site | `ha_fleet_site_backup_newest_seconds{site}` |
+| `HAFleetBackupStatusStale` | the worker's last read of the store is over an hour old, or no web pod exported it for an hour | `ha_fleet_backup_status_read_seconds` |
+
+The rules are in `stacks/monitoring` (`prometheus_chart_values.tpl`, group
+"HA fleet manager"); `tests/ha-fleet-alerts.test.sh` tests them. The store
+has no Uptime Kuma monitor: `/` has no route and every path answers 401
+without a login, so `HAFleetBackupStatusStale` is its health signal.
+`tests/ha-fleet-backups.test.sh` runs `fleet_auth.py` and the three fronts
+against Garage in docker.
+
+Limits:
+
+- One upload must finish within an hour, Traefik's websecure
+  `readTimeout`: about 900 MB at the 2 Mbit/s uplink the fleet promises.
+- Every Site's upload starts at 02:00 and they overlap. The sites front
+  holds about 15 MiB per upload, with one 5 MiB part in flight
+  (`fleet_auth.py`), so its 512Mi limit (`local.front_memory_mib`) holds
+  about 30 at once. A larger fleet raises it.
+- rclone keeps one lock per path for every login, so two Sites that PUT
+  the same file name at once get 423 Locked. Home Assistant's names carry
+  the time to the microsecond, so they do not meet.
+- A PUT under a folder that does not exist answers 409, so a client makes
+  the folder with MKCOL first. Home Assistant writes to the Site folder's
+  root, which needs none.
+- PROPFIND hrefs carry the path, as in `/all/sites/sim1/<file>`, and are
+  percent-encoded except `:`.
+- `/sites/` and `/golden/` keep Traefik's default rate limit: 10 requests
+  a second per client, bursts of 50. `/all/` has none, because the worker's
+  store read sends about 9 requests per Site in a row.
+- Each GiB in Garage costs about 4 to 5 GiB on the host through the nightly
+  copy (`docs/runbooks/garage.md`, "Storage cost").
+- A Box provisioned before backups existed, such as ha1, has no backup
+  settings. A Fleet admin Resets it to get them. Home Assistant's backup
+  settings page cannot take the Site's backup key, and a key Home Assistant
+  makes itself is not in Vault, so no later restore could read those
+  backups. Such a Box has a series from the first status poll that saw its
+  Home Assistant, so `HAFleetSiteBackupStale` fires for it about 36 hours
+  after that poll until it is Reset.
+
+Apply order for a fresh store:
+
+1. `stacks/vault`, by an admin: CI's policy may then write
+   `secret/ha-fleet-backups`, and `ha-fleet-ops` may read it.
+2. `stacks/garage`: the bucket and `secret/garage-apps/ha-fleet-backups`.
+3. `stacks/ha-fleet-backups`: `secret/ha-fleet-backups` and the store.
+4. `stacks/ha-fleet`, by an admin: every Site's backup key, reset token and
+   store login. CI cannot write `secret/ha-fleet/*`. Until this step,
+   `homelab fleet` fails on a missing Vault key; applied before step 3, the
+   stack's plan fails to read `secret/ha-fleet-backups`.
+5. `stacks/ha-fleet-manager`: the worker's store env and a worker image with
+   the new CLI.
+
+## Reset
+
+A Reset wipes a Box's Home Assistant and provisions it again from the
+golden backup, or from a fresh Home Assistant when none is saved. The Site's
+logins and hostname stay.
+
+| started by | how |
+|---|---|
+| a Fleet admin | the Site page's Reset button, after typing the slug, queues Request `reset`. The worker runs `homelab fleet reset <slug>`, which sends `{"reset_token", "backup"}` on stdin to `sudo -n /usr/local/sbin/fleet-ops reset` on the Box. A Request for an offline Box stays queued until the Box is online |
+| a Home Assistant admin | the admin-only "Fleet" dashboard's Reset button calls `rest_command.ha_fleet_reset`, which posts the Site's reset token to `fleet-reset-listen` on `192.168.100.1:8124`, reachable only from the Home Assistant VM |
+
+On the Box, `fleet-reset.service`:
+
+1. takes the Run lock `/run/fleet-pull.lock`, so no Run is in progress, and
+   stops the `fleet-ha-watch` timer;
+2. asks Home Assistant for a full backup to the store named
+   `Pre-Reset <UTC time>`, encrypted with the Site's key, and waits at most
+   15 minutes for its `.metadata.json` to show in the store;
+3. destroys the VM and deletes its disk, the provisioned mark and the old
+   host keys;
+4. runs the playbook under the held lock, which makes a new disk and
+   provisions it.
+
+A second Reset while one runs is refused with `reset already running`.
+The steps reach the fleet manager as Box events with the next status poll:
+
+| event | when |
+|---|---|
+| `reset_started` | the Reset holds the lock; `by` is `fleet-manager` or `home-assistant` |
+| `reset_backup` / `reset_no_backup` | the pre-Reset backup is in the store, or was not made, with the reason |
+| `reset_wiped` | the VM disk is deleted |
+| `provisioned` / `provision_failed` | `ha-bootstrap` wrote the mark, with `golden_sha256` when a golden backup was used, or failed with the reason |
+| `golden_skipped` | provisioning did not use the golden backup, with the reason |
+| `config_export_failed` | the nightly config export failed, with the reason |
+
+A Box on a Release from before Reset refuses the verb, and the Request fails
+with that message.
+
+## Golden base
+
+The golden backup is the Home Assistant every provisioning starts from.
+A Fleet admin sets one Home Assistant up by hand, makes an encrypted backup
+of it, downloads it with its key, and on the devvm runs
+`homelab fleet golden save <file>`. The command asks for the key and the
+owner login on the terminal, or reads them as JSON on stdin, and:
+
+1. refuses a file without `backup.json`;
+2. makes `golden/` with MKCOL and uploads `golden/<sha256>.tar` with the
+   admin login;
+3. writes `golden/current.json`: `sha256`, `key`, `owner_username`,
+   `owner_password`, `made_at`, `saved_at`, `saved_by`;
+4. writes the same fields, without `made_at`, to `secret/ha-fleet/_golden`.
+
+Old golden files stay, so a Box in the middle of provisioning still finds
+its own. Boxes already provisioned do not change. The fleet manager's
+`/base` page shows the current golden backup from the worker's poll.
+
+At provisioning, `ha-bootstrap` onboards the Site admin first, so Home
+Assistant is never open to onboarding. It then reads `golden/current.json`
+with the Site login, checks the file's sha256, uploads it to Home Assistant
+and restores it with the golden key. After the restore it deletes every
+user but the owner, renames the owner to the Site admin, sets the Site's
+password, revokes every refresh token, and sets the Site's own values on top
+(logins, country, time zone, reverse proxy and ban settings, backups, reset
+token). A golden backup that cannot be restored leaves the fresh Home
+Assistant, with a `golden_skipped` event that says why.
+
+`current.json` holds the golden key and owner login and every valid Site
+login reads it. They open only the golden backup, which every Box restores
+anyway, and provisioning renames the owner and revokes its tokens.
+
 ## Constraints found in testing
 
 - The Secure Boot iPXE build has native NIC drivers only (Realtek, Intel e1000/e1000e, a few others). It has no virtio and no SNP fallback, so a VM needs an e1000e NIC.
@@ -362,7 +563,7 @@ and 2 up. The Box's own downloads have no cap and stay in the night window.
 - Subiquity re-applies the network and checks for a default route before DHCP is back, then installs offline from the ISO. The ISO has no `ansible-core`, so `install.sh` installs the box packages from the archive in late-commands, not through autoinstall `packages`.
 - iPXE hands over to the local disk with `exit 1`. UEFI firmware stops at the first boot entry that returns success and shows its boot menu; a failure makes it take the next entry. `fleet-bootorder` keeps that entry Ubuntu: the order is iPXE, Ubuntu, then the rest.
 - Home Assistant 2026.12 listens on port 80 and answers 8123 with a redirect. The tunnel origin, the admin proxy upstream and `ha-bootstrap` use port 80; admins still reach the box on 8123. `ha-bootstrap` follows no redirects, so a future port move fails with a clear error.
-- `ha-bootstrap` changes Home Assistant only until provisioning is complete (Viktor, 2026-12-12). A complete run writes `/var/lib/ha-fleet/ha-provisioned`; while that file exists, a run does not contact Home Assistant, so a person's settings stay. Admins change Home Assistant by hand. No backup of Home Assistant is built yet: the design's daily config export to the site repo and nightly backup to the NAS were never made, so only backups a person makes in Home Assistant exist, inside the VM. The VM itself still follows the playbook. The haos role deletes the file when it makes a new VM disk, because anyone who opens a new Home Assistant's page could onboard it; deleting the file by hand also provisions again.
+- `ha-bootstrap` changes Home Assistant only until provisioning is complete (Viktor, 2026-12-12). A complete run writes `/var/lib/ha-fleet/ha-provisioned`; while that file exists, a run does not contact Home Assistant, so a person's settings stay. Admins change Home Assistant by hand. A Reset and the nightly config export are the only things that reach a provisioned Home Assistant (see "Backups" and "Reset"). The VM itself still follows the playbook. The haos role deletes the file when it makes a new VM disk, because anyone who opens a new Home Assistant's page could onboard it; deleting the file by hand also provisions again.
 - Home Assistant 2026.12 keeps its `http` settings (trusted proxy, ip_ban) in `.storage/http` and imports `configuration.yaml`'s `http:` only at its first start, which comes before `ha-bootstrap`. `ha-bootstrap` sets them through the `http/config/configure` websocket command, waits until a request with `X-Forwarded-For` from the box passes, then sends `http/config/promote`; an unpromoted config reverts after 5 minutes. Its final proof sends that request too, because a direct login passes even when every proxied request gets HTTP 400.
 - `fleet-<slug>.viktorbarzin.me` exists only in Cloudflare. The internal `viktorbarzin.me` zone does not carry it, so the name gives NXDOMAIN on the home networks and the devvm (`docs/architecture/dns.md`, superset rule). Admins use the tailnet path; to test the public path from inside, pin a public answer with `curl --resolve`.
 - Cloudflare's edge routes a new fleet hostname a minute or two after its DNS record exists; until then the zone's `*.viktorbarzin.me` wildcard answers 404 from the homelab tunnel. A box runs one connector, so switching it takes the old hostname down. A move therefore switches the box only once the new hostname is routed (Cloudflare answers 530, a tunnel with no connector, instead of the wildcard's 404), and removes the old tunnel only once the new hostname answers 200. The edge learns a route one node at a time, so a 530 can be followed by a 404 again; each check therefore needs three passing answers in a row. Both checks go through the edge, resolved over public DNS-over-HTTPS, and wait at most 5 minutes; on a timeout both tunnels stay. On 2026-12-09 routing took 60 to 95 seconds.

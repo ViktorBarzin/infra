@@ -2,8 +2,10 @@
 # one Vault role for the web app and one for the worker.
 #
 # The web app shows each Site's HA admin login and Installer login (Show
-# logins). stacks/ha-fleet copies only those, with the hostname, to
-# secret/ha-fleet-login/<slug>, so this role reads that prefix. It also
+# logins), and its backup key and store login. stacks/ha-fleet copies only
+# those, with the hostname, to secret/ha-fleet-login/<slug>, so this role
+# reads that prefix. It never reads secret/ha-fleet-backups, which holds the
+# master every store password comes from. It also
 # reads each Site's Recovery keys, which `homelab fleet` writes to
 # secret/ha-fleet/_recovery/<slug>, for the Box page's reveal. Nothing else:
 # no tunnel token, no deploy key, no write.
@@ -40,6 +42,10 @@ resource "vault_kubernetes_auth_backend_role" "ha_fleet_web" {
 #     Recovery keys the CLI makes and, on a removal, destroys
 #     (_recovery/<slug>; the glob covers the subpath).
 #   - secret/ha-fleet-login/* the same: the stack writes the web app's copy.
+#   - secret/ha-fleet-backups read (stacks/ha-fleet-backups writes it): the
+#     stack derives each Site's store password from master, and the CLI puts
+#     url in the bundle and in `homelab fleet reset`. The web role never
+#     reads it. "ha-fleet/*" does not match this path.
 #   - database/static-creds/pg-terraform-state: scripts/tg's login to the
 #     Tier-1 state backend.
 #   - transit datakey and decrypt on tofu-state: scripts/tofu-transit-key, the
@@ -64,6 +70,12 @@ resource "vault_policy" "ha_fleet_ops" {
     }
     path "secret/metadata/ha-fleet-login/*" {
       capabilities = ["create", "read", "update", "list", "delete"]
+    }
+    path "secret/data/ha-fleet-backups" {
+      capabilities = ["read"]
+    }
+    path "secret/metadata/ha-fleet-backups" {
+      capabilities = ["read"]
     }
     path "database/static-creds/pg-terraform-state" {
       capabilities = ["read"]

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -15,7 +16,7 @@ import (
 func fleetCommands() []Command {
 	return []Command{
 		{Path: []string{"fleet"}, Tier: TierRead,
-			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, tunnel, domain, exempt, remove (run `homelab fleet` for help)",
+			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, reset, golden, tunnel, domain, exempt, remove (run `homelab fleet` for help)",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "add"}, Tier: TierWrite,
 			Summary: "allow-list a box: fleet add <slug> <service-tag> --profile <p> [--domain D [--host-prefix P]] [--no-vaultwarden] (site list, apply, Headscale key, boot entry, Vaultwarden)",
@@ -29,6 +30,15 @@ func fleetCommands() []Command {
 		{Path: []string{"fleet", "run"}, Tier: TierWrite,
 			Summary: "start fleet-pull now on one box or every online box: fleet run <slug>|--all",
 			Run:     fleetRunCmd},
+		{Path: []string{"fleet", "reset"}, Tier: TierWrite,
+			Summary: "start a Reset on one box: backup to the store, wipe Home Assistant, provision it again: fleet reset <slug>",
+			Run:     fleetResetCmd},
+		{Path: []string{"fleet", "golden"}, Tier: TierRead,
+			Summary: "the golden backup new boxes start from: fleet golden save",
+			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
+		{Path: []string{"fleet", "golden", "save"}, Tier: TierWrite,
+			Summary: "make a Home Assistant backup the golden backup: fleet golden save <file> (key and owner login on the terminal or as JSON on stdin)",
+			Run:     fleetGoldenSaveCmd},
 		{Path: []string{"fleet", "tunnel"}, Tier: TierRead,
 			Summary: "the Cloudflare tunnel of a site: fleet tunnel rotate",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
@@ -111,6 +121,35 @@ func fleetHelp() string {
   homelab fleet run <slug>|--all
       Starts fleet-pull on the box now (fleet-ops run over SSH). --all starts
       it on every online box and skips the offline ones.
+
+  homelab fleet reset <slug>
+      Starts a Reset on the box: it backs Home Assistant up to the backup
+      store ("Pre-Reset <time>"), wipes it, and provisions it again from the
+      current golden backup with the site's own logins. Reads
+      secret/ha-fleet/<slug> (reset_token, store_username, store_password,
+      backup_key) and secret/ha-fleet-backups#url, and sends them as one
+      JSON line {"reset_token", "backup": {url, username, password, key}}
+      on stdin to fleet-ops reset over SSH. Prints
+      {"slug":"<slug>","started":true} once the box has started; the steps
+      reach the Box history. Exits 1 and names the cause when the site is
+      not listed, a Vault key is missing, the box is offline on the VPN, a
+      reset is already running, or the box's Release has no reset verb.
+
+  homelab fleet golden save <file>
+      Makes a Home Assistant backup tar the golden backup that new and reset
+      boxes start from. Asks on the terminal for the backup's key and the
+      golden owner's username and password, the key and the password twice
+      (a mismatch saves nothing), or reads them on stdin as
+      {"key","owner_username","owner_password"}; never in argv. Refuses a
+      file without backup.json. Make the golden on a Home Assistant with no
+      backup location for the fleet store, or remove it first: a golden
+      that holds a site's store login gives every box that site's backups.
+      Save cannot check this and prints a warning. Uploads
+      golden/<sha256>.tar, then golden/current.json ({sha256, key,
+      owner_username, owner_password, made_at, saved_at, saved_by}), to the
+      store with its admin login from secret/ha-fleet-backups, then writes
+      secret/ha-fleet/_golden, in that order. Older tars stay in the store. Prints {"sha256","size_bytes",
+      "saved_at"}. Boxes already provisioned do not change.
 
   homelab fleet tunnel rotate <slug>
       Gives the site's live tunnel a new secret: bumps its rotation in
@@ -423,4 +462,62 @@ func fleetDomainSetCmd(args []string) error {
 		return err
 	}
 	return fleetDomainSet(e, o)
+}
+
+func fleetResetCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	slug, err := parseFleetResetArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	return fleetReset(fleetRealEnv(""), slug)
+}
+
+func fleetGoldenSaveCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	file, err := parseFleetGoldenSaveArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	// Check the file before asking for secrets.
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	_, err = readFleetGoldenMeta(f)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	var sec fleetGoldenSecrets
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		sec, err = askFleetGoldenSecrets(func(prompt string, secret bool) (string, error) {
+			if secret {
+				return promptNoEcho(prompt)
+			}
+			return promptLine(prompt)
+		})
+		if err != nil {
+			return err
+		}
+	} else if sec, err = parseFleetGoldenSecrets(os.Stdin); err != nil {
+		return err
+	}
+	who, err := user.Current()
+	if err != nil {
+		return fmt.Errorf("reading your OS user name for saved_by: %w", err)
+	}
+	e := fleetRealEnv("")
+	// A large tar takes longer than the default 60 s; Traefik ends an
+	// upload after an hour.
+	e.client = &http.Client{Timeout: time.Hour}
+	return fleetGoldenSave(e, file, sec, who.Username)
 }

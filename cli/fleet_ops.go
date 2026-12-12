@@ -17,10 +17,11 @@ import (
 	"time"
 )
 
-// The verbs that talk to the boxes over SSH: run and status. A box admits
-// the fleet-ops key only for `sudo -n /usr/local/sbin/fleet-ops
-// run|status|tunnel|history` (ha-fleet/fleet, the fleet-ops-ssh wrapper); a
-// Box on a Release from before history refuses that verb.
+// The verbs that talk to the boxes over SSH: run and status (reset is in
+// fleet_reset.go). A box admits the fleet-ops key only for `sudo -n
+// /usr/local/sbin/fleet-ops run|status|tunnel|history|reset` (ha-fleet/fleet,
+// the fleet-ops-ssh wrapper); a Box on a Release from before history or
+// reset refuses that verb.
 
 const (
 	fleetSSHUser       = "fleet"

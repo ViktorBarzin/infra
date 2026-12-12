@@ -4258,6 +4258,42 @@ serverFiles:
             annotations:
               summary: "HA fleet manager worker has no available replica: Requests stay queued and Box status is not polled"
               description: "The worker in namespace ha-fleet-ops runs every Request the fleet manager web app writes and polls the Boxes every 10 minutes. `kubectl -n ha-fleet-ops describe deploy ha-fleet-worker`; logs of the infra-checkout init container, the worker and the tailscale container. docs/architecture/ha-fleet.md."
+          # The backup store (stacks/ha-fleet-backups). The worker reads it
+          # every 10 minutes into backup_status, and every web pod exports
+          # that table on /metrics, so each series is taken once with max.
+          # backup.alert-near-quota: the store refuses writes past 10 GiB.
+          - alert: HAFleetBackupStoreNearFull
+            expr: |
+              max(ha_fleet_backup_store_bytes) / max(ha_fleet_backup_store_quota_bytes) > 0.8
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The HA fleet backup store is {{ $value | humanizePercentage }} full"
+              description: "The bucket ha-fleet-backups holds the nightly and pre-Reset Home Assistant backups of every Site and refuses a write past its quota, so the next backups fail once it is full. A PROPFIND with the admin login (Vault secret/ha-fleet-backups) on /all/sites/<slug>/ lists what each Site holds. Delete backups people made by hand, or raise quota_gib in stacks/garage local.app_buckets and HA_FLEET_BACKUPS_QUOTA_BYTES in stacks/ha-fleet-manager worker.tf together. docs/architecture/ha-fleet.md, \"Backups\"."
+          # backup.alert-stale: a Site's newest backup, or its provisioning
+          # time while it has none, is over 36 hours old.
+          - alert: HAFleetSiteBackupStale
+            expr: |
+              time() - max by (site) (ha_fleet_site_backup_newest_seconds) > 36 * 3600
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "HA fleet Site {{ $labels.site }} has no backup in the store from the last 36 hours"
+              description: "Home Assistant on the Site's Box makes a backup to the store every night at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
+          # The two above go quiet when the worker stops reading the store:
+          # its last read is over an hour old, or no web pod has exported it
+          # for an hour.
+          - alert: HAFleetBackupStatusStale
+            expr: |
+              time() - max(ha_fleet_backup_status_read_seconds) > 3600
+              or on() absent_over_time(ha_fleet_backup_status_read_seconds[1h])
+            labels:
+              severity: warning
+            annotations:
+              summary: "The HA fleet manager has not read the backup store for over an hour"
+              description: "The worker reads the store at https://ha-fleet-backups.viktorbarzin.me/all/ every 10 minutes; without it the store and Site backup alerts cannot fire and old backups are not pruned. Check the worker's logs (`kubectl -n ha-fleet-ops logs deploy/ha-fleet-worker -c worker`), the store pod (`kubectl -n ha-fleet-backups get pods`) and the web app's /metrics. docs/architecture/ha-fleet.md, \"Backups\"."
       # Scale-to-zero (ADR-0022): enrolled services' Uptime Kuma monitors are
       # SHALLOW by design (Sablier's ignoreUserAgent answers probes 200 while
       # the app sleeps), so the one deep failure mode — a wake that never

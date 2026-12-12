@@ -2,7 +2,10 @@
 # its own: ha-fleet-ops. It alone holds the admin keys. It claims one queued
 # Request at a time from the app's database, runs the matching
 # `homelab fleet ...` command, and polls `homelab fleet status --json` every
-# 10 minutes into site_status, telling Slack #alerts what changed.
+# 10 minutes into site_status, telling Slack #alerts what changed. It also
+# reads the backup store (stacks/ha-fleet-backups) with its admin login,
+# prunes old backups and writes backup_status, which the web app's /metrics
+# turns into the HAFleetBackup* alerts' series.
 #
 # What it holds:
 #   - Vault role ha-fleet-ops (stacks/vault ha_fleet.tf), logged in once per
@@ -14,7 +17,8 @@
 #   - a permanent tailnet node tag:fleet-ops (the tailscale container), whose
 #     state lives in the Secret ha-fleet-ops-tailscale;
 #   - the Box SSH key (secret/ha-fleet/_ops), whose authorized_keys line on
-#     each Box allows only `fleet-ops run|status|tunnel`.
+#     each Box allows only `fleet-ops run|status|tunnel|history|reset`;
+#   - the backup store's admin password (secret/ha-fleet-backups).
 #
 # The worker image is pinned here, not set by CI: the app repo's Woodpecker
 # deploy may change only namespace ha-fleet. To roll a new worker, set
@@ -138,6 +142,10 @@ resource "kubernetes_manifest" "worker_secrets" {
         # The boot server's webhook: Slack #alerts.
         { secretKey = "SLACK_WEBHOOK_URL", remoteRef = { key = "ha-fleet/_boot", property = "SLACK_WEBHOOK_URL" } },
         { secretKey = "ssh_private_key", remoteRef = { key = "ha-fleet/_ops", property = "ssh_private_key" } },
+        # The backup store (stacks/ha-fleet-backups): its address and the
+        # admin login the worker reads sizes and prunes with, at /all/.
+        { secretKey = "HA_FLEET_BACKUPS_URL", remoteRef = { key = "ha-fleet-backups", property = "url" } },
+        { secretKey = "HA_FLEET_BACKUPS_ADMIN_PASSWORD", remoteRef = { key = "ha-fleet-backups", property = "admin_password" } },
       ]
     }
   }
@@ -293,6 +301,30 @@ resource "kubernetes_deployment" "worker" {
                 key  = "SLACK_WEBHOOK_URL"
               }
             }
+          }
+          env {
+            name = "HA_FLEET_BACKUPS_URL"
+            value_from {
+              secret_key_ref {
+                name = "ha-fleet-worker"
+                key  = "HA_FLEET_BACKUPS_URL"
+              }
+            }
+          }
+          env {
+            name = "HA_FLEET_BACKUPS_ADMIN_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "ha-fleet-worker"
+                key  = "HA_FLEET_BACKUPS_ADMIN_PASSWORD"
+              }
+            }
+          }
+          # The store's quota: quota_gib = 10 of the ha-fleet-backups bucket
+          # in stacks/garage. The worker reports use against it.
+          env {
+            name  = "HA_FLEET_BACKUPS_QUOTA_BYTES"
+            value = tostring(10 * 1024 * 1024 * 1024)
           }
           env {
             name  = "FLEET_SSH_KEY"

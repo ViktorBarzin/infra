@@ -134,6 +134,10 @@ func (k *fleetFakeKV) fakeApply(t *testing.T) {
 			"tunnel_token":          fakeTunnelToken(slug, live),
 			"site_repo_ssh":         "ssh://git@git.example.test/ha-fleet/site-" + slug + ".git",
 			"deploy_key_private":    "SECRET-deploykey-" + slug,
+			"backup_key":            "SECRET-backupkey-" + slug,
+			"reset_token":           "SECRET-resettoken-" + slug,
+			"store_username":        "site-" + slug + "-v1",
+			"store_password":        "SECRET-storepw-" + slug,
 		}
 		for _, tn := range site.Tunnels {
 			d[fmt.Sprintf("tunnel_id_%d", tn.Gen)] = fakeTunnelID(slug, tn.Gen)
@@ -464,6 +468,11 @@ type fakeBox struct {
 	connects bool
 	tokens   []string // tokens pushed, in order
 	verbs    []string
+	// resetOut is the line fleet-ops reset prints ("" for {"started":true};
+	// "refused" is a Box on a Release before the verb), and resetStdin what
+	// each reset call read.
+	resetOut   string
+	resetStdin []string
 	// history answers `fleet-ops history` with the cursor read from stdin
 	// ("" for none). Nil is a Box on a Release before that verb: its
 	// fleet-ops-ssh refuses it.
@@ -505,6 +514,15 @@ func (f *fakeSSH) run(ctx context.Context, host, verb, stdin string) (string, er
 		}
 		out, err := b.history(strings.TrimSuffix(stdin, "\n"))
 		return out + "\n", err
+	case "reset":
+		if b.resetOut == "refused" {
+			return "", fmt.Errorf("fleet-ops reset on %s: exit status 2: fleet-ops-ssh: this key runs only 'sudo -n /usr/local/sbin/fleet-ops run|status|tunnel|history'", host)
+		}
+		b.resetStdin = append(b.resetStdin, stdin)
+		if b.resetOut == "" {
+			return "{\"started\":true}\n", nil
+		}
+		return b.resetOut + "\n", nil
 	case "tunnel":
 		token := strings.TrimSpace(stdin)
 		b.tokens = append(b.tokens, token)
@@ -585,6 +603,7 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	ssh := &fakeSSH{boxes: map[string]*fakeBox{}, apis: apis, tunnelOf: map[string]string{}}
 	w := &fleetWorld{kv: kv, apis: apis, hl: hl, ssh: ssh, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, clock: fleetTestNow, public: map[string][]int{}}
 	hl.afterApply = w.learnTokens
+	kv.set(fleetBackupsPath, map[string]string{"url": "https://backups.example.test", "master": "SECRET-master", "admin_password": "SECRET-storeadmin"})
 	kv.set(fleetCFSeedPath, map[string]string{"api_token": cfSeedToken})
 	apis.cfTokens[cfSeedToken] = true
 	apis.cfZones[zoneA] = fakeCFZone{name: "example.test", account: acctA}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -25,8 +26,9 @@ import (
 // tunnels, DNS names, a site repo and the site's logins, and the boot server
 // (fleet-boot.viktorbarzin.me) hands the box its sealed bundle once. The
 // other verbs live in fleet_ops.go (run, status), fleet_tunnel.go (rotate,
-// and moving a box to a new hostname) and fleet_domain.go (the fleet
-// default domain and each box's own).
+// and moving a box to a new hostname), fleet_domain.go (the fleet default
+// domain and each box's own), fleet_exempt.go, fleet_reset.go (reset) and
+// fleet_golden.go (golden save).
 //
 // Every step converges, so a run that failed half way is finished by running
 // the same command again: the site-list edit is a no-op when the entry is
@@ -45,6 +47,9 @@ const (
 	fleetLoginPrefix = "secret/ha-fleet-login/"
 	// The boot server keeps a location of at most 500 characters.
 	fleetMaxLocation = 500
+	// The backup store's address, master secret and admin password
+	// (stacks/ha-fleet-backups).
+	fleetBackupsPath = "secret/ha-fleet-backups"
 )
 
 var (
@@ -70,6 +75,9 @@ type fleetSite struct {
 	// Exempt are the Site network sources the Box's guard never blocks,
 	// sorted and canonical (fleet_exempt.go); absent when none.
 	Exempt []string `json:"exempt,omitempty"`
+	// StoreLoginVersion is N in the Site's store login site-<slug>-v<N>;
+	// absent means 1. stacks/ha-fleet reads it.
+	StoreLoginVersion int `json:"store_login_version,omitempty"`
 }
 
 // fleetTunnel is one Cloudflare tunnel of a site, "<slug>/<gen>" in the
@@ -107,7 +115,8 @@ func (s fleetSite) settled(want fleetPlace) bool {
 func (s fleetSite) equal(o fleetSite) bool {
 	sameOwn := (s.Own == nil) == (o.Own == nil) && (s.Own == nil || *s.Own == *o.Own)
 	return s.Serial == o.Serial && s.Profile == o.Profile && s.Location == o.Location &&
-		s.Timezone == o.Timezone && sameOwn && slices.Equal(s.Tunnels, o.Tunnels) && slices.Equal(s.Exempt, o.Exempt)
+		s.Timezone == o.Timezone && sameOwn && slices.Equal(s.Tunnels, o.Tunnels) && slices.Equal(s.Exempt, o.Exempt) &&
+		s.StoreLoginVersion == o.StoreLoginVersion
 }
 
 // check refuses a site entry the stack could not apply.
@@ -320,6 +329,15 @@ func parseFleetRemoveArgs(args []string) (slug string, yes bool, err error) {
 	return pos[0], yes, validateFleetSlug(pos[0])
 }
 
+// parseFleetResetArgs reads `fleet reset <slug>`: one slug and no flags. The
+// fleet manager's Request kind reset runs exactly this.
+func parseFleetResetArgs(args []string) (string, error) {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return "", fmt.Errorf("usage: homelab fleet reset <slug>")
+	}
+	return args[0], validateFleetSlug(args[0])
+}
+
 // ---- the site list ----------------------------------------------------------------
 
 func parseFleetSites(raw string) (map[string]fleetSite, error) {
@@ -387,7 +405,8 @@ func upsertFleetSite(sites map[string]fleetSite, o fleetAddOpts) (fleetSite, boo
 		return fleetSite{}, false, fmt.Errorf("site %q is the box with service tag %s; to move it to %s run `homelab fleet remove %s` first",
 			o.Slug, cur.Serial, o.Serial, o.Slug)
 	}
-	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Own: cur.Own, Tunnels: cur.Tunnels, Exempt: cur.Exempt}
+	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Own: cur.Own, Tunnels: cur.Tunnels, Exempt: cur.Exempt,
+		StoreLoginVersion: cur.StoreLoginVersion}
 	if o.HasLocation || !exists {
 		next.Location = o.Location
 	}
@@ -427,18 +446,78 @@ type fleetBundle struct {
 	// The fleet user's console password as a crypt hash; the box never
 	// holds the password itself.
 	ConsolePasswordHash string `json:"console_password_hash"`
+	// reset_token and backup, flattened into the bundle.
+	fleetBoxReset
 }
 
-// buildFleetBundle maps the site's Vault secret onto the bundle. A missing
-// key is an error that names the key, never a value.
-func buildFleetBundle(slug, profile, timezone string, site map[string]string, adminKeys, authkey string) (fleetBundle, error) {
-	var missing []string
-	need := func(m map[string]string, where, key string) string {
+// fleetBackup is the Site's place in the backup store: the store's base URL
+// (no path), the Site's own login and the key its backups are encrypted with.
+type fleetBackup struct {
+	URL      string `json:"url"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Key      string `json:"key"`
+}
+
+// fleetBoxReset is what `fleet-ops reset` reads on stdin, and the bundle
+// fields of the same names.
+type fleetBoxReset struct {
+	ResetToken string      `json:"reset_token"`
+	Backup     fleetBackup `json:"backup"`
+}
+
+// fleetNeed returns a lookup that records each missing or empty key as
+// "<where>#<key>" in missing.
+func fleetNeed(missing *[]string) func(m map[string]string, where, key string) string {
+	return func(m map[string]string, where, key string) string {
 		v := m[key]
 		if v == "" {
-			missing = append(missing, where+"#"+key)
+			*missing = append(*missing, where+"#"+key)
 		}
 		return v
+	}
+}
+
+// fleetStoreURL is the store's base URL from secret/ha-fleet-backups#url:
+// https, a host, and no path once a trailing slash is trimmed.
+func fleetStoreURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(raw, "/")
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%s#url must be an https URL with no path", fleetBackupsPath)
+	}
+	return trimmed, nil
+}
+
+// buildFleetBoxReset maps the site secret and the store secret onto the
+// Reset fields; need records a missing key.
+func buildFleetBoxReset(slug string, site, store map[string]string, need func(m map[string]string, where, key string) string) (fleetBoxReset, error) {
+	sitePath := fleetVaultPrefix + slug
+	r := fleetBoxReset{
+		ResetToken: need(site, sitePath, "reset_token"),
+		Backup: fleetBackup{
+			URL:      need(store, fleetBackupsPath, "url"),
+			Username: need(site, sitePath, "store_username"),
+			Password: need(site, sitePath, "store_password"),
+			Key:      need(site, sitePath, "backup_key"),
+		},
+	}
+	if r.Backup.URL == "" {
+		return r, nil
+	}
+	u, err := fleetStoreURL(r.Backup.URL)
+	r.Backup.URL = u
+	return r, err
+}
+
+// buildFleetBundle maps the site's Vault secret and the store secret onto
+// the bundle. A missing key is an error that names the key, never a value.
+func buildFleetBundle(slug, profile, timezone string, site, store map[string]string, adminKeys, authkey string) (fleetBundle, error) {
+	var missing []string
+	need := fleetNeed(&missing)
+	reset, err := buildFleetBoxReset(slug, site, store, need)
+	if err != nil {
+		return fleetBundle{}, err
 	}
 	sitePath := fleetVaultPrefix + slug
 	b := fleetBundle{
@@ -461,6 +540,7 @@ func buildFleetBundle(slug, profile, timezone string, site map[string]string, ad
 			TOTP:     need(site, sitePath, "installer_totp"),
 		},
 		ConsolePasswordHash: need(site, sitePath, "console_password_hash"),
+		fleetBoxReset:       reset,
 	}
 	for _, line := range strings.Split(adminKeys, "\n") {
 		if k := strings.TrimSpace(line); k != "" && !strings.HasPrefix(k, "#") {
@@ -477,6 +557,19 @@ func buildFleetBundle(slug, profile, timezone string, site map[string]string, ad
 		return fleetBundle{}, fmt.Errorf("%s_admins#ssh_keys holds no key; the box would have no admin login", fleetVaultPrefix)
 	}
 	return b, nil
+}
+
+// readFleetStore reads secret/ha-fleet-backups. An absent path reads as
+// empty, so the caller's need names the missing keys.
+func readFleetStore(kv fleetKV) (map[string]string, error) {
+	store, _, err := kv.Get(fleetBackupsPath)
+	if errors.Is(err, errFleetNotFound) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", fleetBackupsPath, err)
+	}
+	return store, nil
 }
 
 // ---- fleet add -----------------------------------------------------------------------
@@ -605,11 +698,15 @@ func (e fleetEnv) armFleetSite(creds fleetCreds, slug string, site fleetSite, da
 	if err != nil {
 		return fleetArmed{}, nil, fmt.Errorf("reading %s_admins: %w", fleetVaultPrefix, err)
 	}
+	store, err := readFleetStore(e.kv)
+	if err != nil {
+		return fleetArmed{}, nil, err
+	}
 	authkey, err := e.mintAuthkey(creds, e.now().Add(time.Duration(days)*24*time.Hour))
 	if err != nil {
 		return fleetArmed{}, nil, err
 	}
-	bundle, err := buildFleetBundle(slug, site.Profile, site.Timezone, siteData, admins["ssh_keys"], authkey)
+	bundle, err := buildFleetBundle(slug, site.Profile, site.Timezone, siteData, store, admins["ssh_keys"], authkey)
 	if err != nil {
 		return fleetArmed{}, nil, err
 	}

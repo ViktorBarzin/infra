@@ -3,17 +3,19 @@
 #
 # A site is one Home Assistant box at a client. Its list lives in Vault, not
 # here: secret/ha-fleet/_sites, key "sites", a JSON map of slug -> {serial,
-# profile, location, timezone, own_domain, tunnels, exempt}. This repo is
-# public and a site is a client's home, so the repo holds no site.
+# profile, location, timezone, own_domain, tunnels, exempt,
+# store_login_version}. This repo is public and a site is a client's home,
+# so the repo holds no site.
 # `homelab fleet` edits that map and applies this stack.
 #
 # Per site this makes the private site repo with its site.yml and deploy
-# key, the site's Home Assistant admin login and Installer login, and one
-# Cloudflare Tunnel with its hostname per element of the site's "tunnels"
-# list. It writes them
-# to secret/ha-fleet/<slug>, and the two logins with the hostname to
-# secret/ha-fleet-login/<slug>, the only path the fleet manager web app reads.
-# The Cloudflare rate limit on the login flow is one ruleset per zone.
+# key, the site's Home Assistant admin login and Installer login, its backup
+# key, reset token and backup store login, and one Cloudflare Tunnel with its
+# hostname per element of the site's "tunnels" list. It writes them to
+# secret/ha-fleet/<slug>, and the logins, backup key and store login with the
+# hostname to secret/ha-fleet-login/<slug>, the only path the fleet manager
+# web app reads. The Cloudflare rate limit on the login flow is one ruleset
+# per zone.
 
 # ---- Cloudflare ------------------------------------------------------------------
 
@@ -297,6 +299,48 @@ locals {
   }
 }
 
+# ---- backups and Reset -----------------------------------------------------------
+
+# The backup store's secrets (stacks/ha-fleet-backups). Only master is used:
+# each Site's store password is derived from it. A data source, not an
+# ephemeral read, because the password goes into the two site secrets below,
+# which are not write-only; the state also holds url and admin_password.
+data "vault_kv_secret_v2" "backups" {
+  mount = "secret"
+  name  = "ha-fleet-backups"
+}
+
+# The key every backup of the Site is encrypted with (Home Assistant's backup
+# password). No keepers: a new key would leave the Site's older backups
+# unreadable to its Home Assistant.
+resource "random_password" "backup_key" {
+  for_each = local.sites
+  length   = 32
+  special  = false
+}
+
+# The token the Site's Home Assistant sends to its Box to ask for a Reset.
+resource "random_password" "reset_token" {
+  for_each = local.sites
+  length   = 48
+  special  = false
+}
+
+locals {
+  # A Site's store login is site-<slug>-v<N>, its password the lowercase hex
+  # sha256 of "<master>:<slug>:<N>", as the store's fleet_auth.py checks it.
+  # N is the site entry's store_login_version, 1 when absent; raising it
+  # replaces that Site's login only (docs/architecture/ha-fleet.md, "Backups").
+  store_login_version = { for slug in local.sites : slug => try(local.site_map[slug].store_login_version, 1) }
+  backups = {
+    for slug in local.sites : slug => {
+      backup_key     = random_password.backup_key[slug].result
+      store_username = "site-${slug}-v${local.store_login_version[slug]}"
+      store_password = sha256("${data.vault_kv_secret_v2.backups.data["master"]}:${slug}:${local.store_login_version[slug]}")
+    }
+  }
+}
+
 # ---- site secrets ----------------------------------------------------------------
 
 resource "vault_kv_secret_v2" "site" {
@@ -308,7 +352,9 @@ resource "vault_kv_secret_v2" "site" {
   delete_all_versions = true
   data_json = jsonencode(merge(
     local.logins[each.key],
+    local.backups[each.key],
     {
+      reset_token        = random_password.reset_token[each.key].result
       hostname           = local.hosts[local.live[each.key]]
       url                = "https://${local.hosts[local.live[each.key]]}"
       tunnel_id          = cloudflare_zero_trust_tunnel_cloudflared.site[local.live[each.key]].id
@@ -321,16 +367,24 @@ resource "vault_kv_secret_v2" "site" {
     { for key, t in local.tunnels : "tunnel_token_${t.gen}" => data.cloudflare_zero_trust_tunnel_cloudflared_token.site[key].token if t.slug == each.key },
     { for key, t in local.tunnels : "tunnel_id_${t.gen}" => cloudflare_zero_trust_tunnel_cloudflared.site[key].id if t.slug == each.key },
   ))
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^[1-9][0-9]{0,5}$", tostring(local.store_login_version[each.key])))
+      error_message = "store_login_version must be a whole number of at least 1."
+    }
+  }
 }
 
-# What the fleet manager web app may read: the logins and the hostname,
-# no tunnel token and no deploy key.
+# What the fleet manager web app may read: the logins, the backup key, the
+# store login and the hostname; no tunnel token, no deploy key and no reset
+# token.
 resource "vault_kv_secret_v2" "login" {
   for_each            = local.sites
   mount               = "secret"
   name                = "ha-fleet-login/${each.key}"
   delete_all_versions = true
-  data_json = jsonencode(merge(local.logins[each.key], {
+  data_json = jsonencode(merge(local.logins[each.key], local.backups[each.key], {
     hostname = local.hosts[local.live[each.key]]
   }))
 }

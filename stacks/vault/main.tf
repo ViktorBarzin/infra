@@ -893,6 +893,15 @@ resource "vault_policy" "ci" {
     path "secret/metadata/garage-apps/*" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/ha-fleet-backups writes the HA fleet backup store's url, master
+    # and admin password here, once (data_json_wo). Outside secret/ha-fleet/,
+    # which CI cannot write. Same shape as garage above.
+    path "secret/data/ha-fleet-backups" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/ha-fleet-backups" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # Generated secrets (modules/vault/generated_secret, ADR-0046): a stack
     # writes ephemeral random values here with data_json_wo, so no state
     # holds them. One module call owns one path below this prefix. Delete,

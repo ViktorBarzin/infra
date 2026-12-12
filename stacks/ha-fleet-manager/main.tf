@@ -56,6 +56,9 @@ module "app" {
     { name = "FLEET_BOOT_URL", value = "https://fleet-boot.viktorbarzin.me" },
     { name = "VAULT_ADDR", value = local.vault_addr },
     { name = "VAULT_ROLE", value = "ha-fleet-web" },
+    # The backup store's address for Show logins. The web role cannot read
+    # secret/ha-fleet-backups, which holds the store's master.
+    { name = "HA_FLEET_BACKUPS_URL", value = "https://ha-fleet-backups.viktorbarzin.me" },
   ]
   # The boot server's read token: it opens the GET routes only.
   secret_env = [

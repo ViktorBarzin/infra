@@ -521,6 +521,11 @@ locals {
     # answers, the ONSPD and OS Open Roads zips. 50 GiB is half of the data
     # volume's 100Gi limit, so Cloud Buckets keep the other half.
     wrongmove = { namespace = "wrongmove", quota_gib = 50, key_version = 1 }
+    # The HA fleet's backup store (stacks/ha-fleet-backups): every Site's
+    # nightly and pre-Reset Home Assistant backups and the golden backup.
+    # 10 GiB for all Sites together; the fleet manager worker reports the
+    # use and HAFleetBackupStoreNearFull warns at 80%.
+    "ha-fleet-backups" = { namespace = "ha-fleet-backups", quota_gib = 10, key_version = 1 }
   }
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }

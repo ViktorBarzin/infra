@@ -1,0 +1,107 @@
+# promtool unit tests for the backup alerts of the "HA fleet manager" group
+# (stacks/monitoring prometheus_chart_values.tpl). tests/ha-fleet-alerts.test.sh
+# cuts the group out into ha-fleet.rules.yml and runs these with promtool.
+# Every fleet manager web pod exports the same gauges from backup_status;
+# promtool starts time() at 0.
+rule_files:
+  - ha-fleet.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # backup.alert-near-quota: the store holds 7 GiB of 10 for 30 minutes,
+  # then 8.5 GiB. Both pods say so. It fires 30 minutes after it passed 80%,
+  # naming how full the store is.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_backup_store_bytes{instance="pod-a"}'
+        values: '7516192768x30 9126805504x60'
+      - series: 'ha_fleet_backup_store_bytes{instance="pod-b"}'
+        values: '7516192768x30 9126805504x60'
+      - series: 'ha_fleet_backup_store_quota_bytes{instance="pod-a"}'
+        values: '10737418240x90'
+      - series: 'ha_fleet_backup_store_quota_bytes{instance="pod-b"}'
+        values: '10737418240x90'
+      - series: 'ha_fleet_backup_status_read_seconds{instance="pod-a"}'
+        values: '0+60x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: HAFleetBackupStoreNearFull
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: HAFleetBackupStoreNearFull
+        exp_alerts: []
+      - eval_time: 62m
+        alertname: HAFleetBackupStoreNearFull
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The HA fleet backup store is 85% full"
+              description: "The bucket ha-fleet-backups holds the nightly and pre-Reset Home Assistant backups of every Site and refuses a write past its quota, so the next backups fail once it is full. A PROPFIND with the admin login (Vault secret/ha-fleet-backups) on /all/sites/<slug>/ lists what each Site holds. Delete backups people made by hand, or raise quota_gib in stacks/garage local.app_buckets and HA_FLEET_BACKUPS_QUOTA_BYTES in stacks/ha-fleet-manager worker.tf together. docs/architecture/ha-fleet.md, \"Backups\"."
+      - eval_time: 62m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+
+  # backup.alert-stale: sim1's newest backup was made at 0 (pod-a and pod-b
+  # agree); sim2 backs up every minute. Only sim1 fires, once 36 hours and
+  # 30 minutes have passed.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_site_backup_newest_seconds{instance="pod-a", site="sim1"}'
+        values: '0x2200'
+      - series: 'ha_fleet_site_backup_newest_seconds{instance="pod-b", site="sim1"}'
+        values: '0x2200'
+      - series: 'ha_fleet_site_backup_newest_seconds{instance="pod-a", site="sim2"}'
+        values: '0+60x2200'
+    alert_rule_test:
+      - eval_time: 36h
+        alertname: HAFleetSiteBackupStale
+        exp_alerts: []
+      - eval_time: 36h20m
+        alertname: HAFleetSiteBackupStale
+        exp_alerts: []
+      - eval_time: 36h40m
+        alertname: HAFleetSiteBackupStale
+        exp_alerts:
+          - exp_labels: {site: sim1, severity: warning}
+            exp_annotations:
+              summary: "HA fleet Site sim1 has no backup in the store from the last 36 hours"
+              description: "Home Assistant on the Site's Box makes a backup to the store every night at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
+
+  # The worker read the store at 0 and never again: stale after an hour.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_backup_status_read_seconds{instance="pod-a"}'
+        values: '0x120'
+    alert_rule_test:
+      - eval_time: 59m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+      - eval_time: 62m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The HA fleet manager has not read the backup store for over an hour"
+              description: "The worker reads the store at https://ha-fleet-backups.viktorbarzin.me/all/ every 10 minutes; without it the store and Site backup alerts cannot fire and old backups are not pruned. Check the worker's logs (`kubectl -n ha-fleet-ops logs deploy/ha-fleet-worker -c worker`), the store pod (`kubectl -n ha-fleet-backups get pods`) and the web app's /metrics. docs/architecture/ha-fleet.md, \"Backups\"."
+
+  # The series is exported until 30m, then no web pod exports it: it fires
+  # once a whole hour has no sample, not at the first gap.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_backup_status_read_seconds{instance="pod-a"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+      - eval_time: 1h20m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+      - eval_time: 1h32m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The HA fleet manager has not read the backup store for over an hour"
+              description: "The worker reads the store at https://ha-fleet-backups.viktorbarzin.me/all/ every 10 minutes; without it the store and Site backup alerts cannot fire and old backups are not pruned. Check the worker's logs (`kubectl -n ha-fleet-ops logs deploy/ha-fleet-worker -c worker`), the store pod (`kubectl -n ha-fleet-backups get pods`) and the web app's /metrics. docs/architecture/ha-fleet.md, \"Backups\"."

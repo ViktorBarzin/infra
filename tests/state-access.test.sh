@@ -24,6 +24,10 @@
 #     no other KV path;
 #   only ci may rotate the state login, and ci no longer uses the SOPS
 #     transit keys (ADR-0046 Finish);
+#   the HA fleet backup store's secret (secret/ha-fleet-backups): ci writes
+#     it, the other readers only read it, the fleet manager worker's role
+#     ha-fleet-ops (stacks/vault/ha_fleet.tf) only reads it, and the web
+#     app's role ha-fleet-web cannot read it;
 #   no reader is left out: the lists below match main.tf exactly, and no
 #     other policy names tofu-state.
 #
@@ -67,6 +71,12 @@ for chunk in main.split('resource "vault_policy" ')[1:]:
         db.append(name)
     if 'tofu-state' in text:
         tofu.append(name)
+# The fleet manager's roles, for their own checks only.
+fleet = (here / "stacks/vault/ha_fleet.tf").read_text()
+for chunk in fleet.split('resource "vault_policy" ')[1:]:
+    name = re.search(r'\n\s*name\s*=\s*"([^"]+)"', chunk).group(1)
+    body = re.search(r'policy = <<-EOT\n(.*?)\n\s*EOT', chunk, re.S)
+    (tmp / f"{name}.hcl").write_text(body.group(1))
 (tmp / "tofu.txt").write_text(" ".join(sorted(tofu)))
 (tmp / "kv.txt").write_text(" ".join(sorted(kv)))
 (tmp / "db.txt").write_text(" ".join(sorted(db)))
@@ -86,7 +96,7 @@ vault status >/dev/null 2>&1 || { echo "FAIL: dev vault did not start"; tail "$T
 [ "$(cat "$TMP/tofu.txt")" = "$(sorted "$KV_READERS ci-vault-admin")" ] && ok "policies that name tofu-state: $(cat "$TMP/tofu.txt")" \
   || bad "policies that name tofu-state are '$(cat "$TMP/tofu.txt")', the test knows '$KV_READERS ci-vault-admin'"
 
-for p in $KV_READERS ci-vault-admin; do vault policy write "$p" "$TMP/$p.hcl" >/dev/null; done
+for p in $KV_READERS ci-vault-admin ha-fleet-ops ha-fleet-web; do vault policy write "$p" "$TMP/$p.hcl" >/dev/null; done
 
 # What Vault itself decides for a token of policy $1 (comma-separated for
 # several) on path $2.
@@ -182,6 +192,20 @@ done
 for p in eso-reader openclaw-k8s; do
   nowrite "$p cannot write the plotting-book telemetry copy" "$p" secret/data/plotting-book/telemetry
 done
+
+# The HA fleet backup store (stacks/ha-fleet-backups): CI applies the stack,
+# so ci writes its secret; it holds the master every Site's store password
+# comes from, so the web app's role cannot read it.
+is "ci writes the backup store secret" ci secret/data/ha-fleet-backups "create, delete, read, update"
+is "ci writes the backup store secret metadata" ci secret/metadata/ha-fleet-backups "create, delete, list, read, update"
+for p in eso-reader openclaw-k8s terraform-state; do
+  nowrite "$p cannot write the backup store secret" "$p" secret/data/ha-fleet-backups
+done
+is "ha-fleet-ops only reads the backup store secret" ha-fleet-ops secret/data/ha-fleet-backups read
+is "ha-fleet-ops only reads the backup store secret metadata" ha-fleet-ops secret/metadata/ha-fleet-backups read
+is "ha-fleet-web cannot read the backup store secret" ha-fleet-web secret/data/ha-fleet-backups deny
+reads "ha-fleet-web still reads the Site login copies" ha-fleet-web secret/data/ha-fleet-login/sim1
+nowrite "ci still cannot write the fleet's own secrets" ci secret/data/ha-fleet/sim1
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "PASS: recovery keys and the state login stay with admins, CI and the apply role"; else echo "FAIL: $FAILS check(s)"; exit 1; fi
