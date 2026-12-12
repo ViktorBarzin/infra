@@ -19,7 +19,15 @@ at every start it:
 2. writes `/run/systemd/system/systemd-journal-upload.service.d/50-homelab.conf`
    (tmpfs, so it is gone after a reboot until the add-on starts again),
 3. reloads systemd and restarts the unit,
-4. checks every 60 s that the unit is active and restarts it if not.
+4. checks every 60 s that the unit is active and restarts it if not, and
+   since 1.6.0 also restarts it after 10 minutes with no upload progress.
+
+The second check exists because a receiver restart can leave the uploader
+stuck. When the `alloy-journal` pod was replaced on 2026-12-12, ha-sofia's
+connection to the old pod got no reset. The unit stayed `active` with status
+"Processing input..." and sent nothing until it was restarted by hand.
+"No progress" means the cursor in `/run/journal-upload/state` has not moved
+between rounds while `journalctl --after-cursor` shows newer entries.
 
 The drop-in sets the receiver URL and runs the unit as the static
 `systemd-journal-upload` user instead of a dynamic one. HAOS keeps

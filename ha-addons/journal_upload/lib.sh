@@ -46,6 +46,18 @@ first_cursor() { head -n 1 | jq -r '.__CURSOR // empty' 2>/dev/null || true; }
 # none. The file is "# comment" lines plus LAST_CURSOR=<cursor>.
 state_cursor() { sed -n 's/^LAST_CURSOR=//p' | tail -n 1; }
 
+# Loop rounds in a row with no upload progress: the saved cursor has not moved while the
+# journal holds newer entries. Args: count so far, last round's cursor, this round's cursor,
+# "yes" when newer entries exist. A connection whose far end vanished (the receiver pod was
+# replaced) leaves systemd-journal-upload "active" but sending nothing, with no error.
+stuck_rounds() {
+  if [ -n "$3" ] && [ "$2" = "$3" ] && [ "$4" = yes ]; then
+    echo $(($1 + 1))
+  else
+    echo 0
+  fi
+}
+
 # A journal cursor is key=hex fields joined by ';' (s=..;i=..;b=..;m=..;t=..;x=..).
 # Refuse anything else before it goes into a host shell command.
 valid_cursor() {

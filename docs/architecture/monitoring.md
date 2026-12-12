@@ -139,14 +139,17 @@ ha-london (HAOS) uploads its whole systemd journal instead: the
 `systemd-journal-upload` against `alloy-journal-upload` (10.0.20.200:19532).
 The `alloy-journal` pod (`alloy_journal.tf`, `alloy-journal.yaml`) has a
 `journal-remote` container (image `ghcr.io/viktorbarzin/journal-remote`, source
-`images/journal-remote/`) that writes the upload to journal files on an
-emptyDir, and Alloy reads them with `loki.source.journal` into
+`images/journal-remote/`) that writes the upload to journal files on a
+RAM-backed emptyDir (since 2026-12-12; on the node disk they cost about 8 GB a
+day of HDD writes), and Alloy reads them with `loki.source.journal` into
 `{job="systemd-journal"}` with labels `host`, `unit`, `container`, `app` and
 `level`. HAOS hosts all call themselves `homeassistant`, so `host` comes from
 the machine id. The uploader keeps its cursor on the host, so tunnel outages
-and pod restarts lose nothing it has not yet sent. Loki group "Off-cluster host
+and pod restarts lose nothing it has not yet sent. A pod restart can leave an
+uploader stuck on a dead connection; the add-on restarts it after 10 minutes
+without progress (README, "How it works"). Loki group "Off-cluster host
 journals": `HostOutOfMemoryKill` (pages, any `systemd-journal` host) and
-`HostJournalSilent` (ha-london, 30 minutes without a line).
+`HostJournalSilent` (ha-london and ha-sofia, 30 minutes without a line).
 
 **Surfaced in ha-sofia** for Emo: two RESTful sensors
 (`/config/rest_resources/loki_cluster_{errors,warnings}.yaml`) query Loki for
