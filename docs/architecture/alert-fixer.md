@@ -19,6 +19,23 @@ notify-adapter         --GET /agent-off-->          |
 3. One run at a time takes up to 10 alertnames, the oldest attempt first. A run waits while an issue fixer run holds infra (an open viktor/infra issue labelled `agent-in-progress`).
 4. The run uses `.claude/agents/alert-fixer.md`. It gets alertnames, severities and labels, never annotations, plus the last 3 records per alertname. It ends with one `alert-fixer-verdict` JSON block: `fixed`, `silenced`, `cleared`, `deferred` or `stuck` per alertname.
 5. The fixer acts on the verdicts: it watches a `fixed` alert until the time the agent gave (at most 8 days), creates a proposed silence after checking its matchers, and escalates as the plan's "Escalate" rule says.
+6. While the disk breaker is open, the fixer starts no run and sends no escalation. Polls, job reads and silences go on.
+
+## Disk breaker
+
+The devvm's disk and etcd share one spindle on the Proxmox host, `sdc`. On 2026-12-12 the disk alerts on it made the fixer open Opus threads on the devvm, 8 in one day. Their reads deepened the saturation that raised the alerts. The breaker cuts that loop.
+
+| Rule | Value |
+|---|---|
+| Trips on | `DevvmIOStalled`, `HDDSaturated`, `HDDReadLatencyHigh` or `NodeHighIOWait` firing; series with `device="sdd"` (the backup disk) do not count |
+| Holds | every job through `start_job` in all three runner pods: alert fixer runs, issue fixer runs (`/execute` answers 503) and other `/execute` callers; alert fixer escalations |
+| Checks | Prometheus every 30 s from each pod; no answer holds jobs too |
+| Shows | `GET /health` of each pod, field `breaker` (empty when closed); `disk breaker: open (...)` in the pod log |
+| Settings | `AGENT_BREAKER_ENABLED=0` turns it off; `AGENT_BREAKER_ALERTS` (comma list) replaces the alert list. Code: claude-agent-service `app/disk_breaker.py` |
+
+Held work waits. Nothing is dropped: the fixer keeps its queue and pending escalations, and the issue fixer's tick dispatches the issue again later.
+
+Escalations also have a budget: at most 3 in 24 hours. The rest wait in `pending_escalations` (metric `alert_fixer_pending_escalations`) and go out when the window allows.
 
 ## Parts
 
@@ -46,6 +63,7 @@ The pod's environment: `ALERT_FIXER_ENABLED=1`, `ALERT_FIXER_NOTIFY_URL=http://n
 
 - **One alert**: an admin switches it off with its **Agent** button at https://notify.viktorbarzin.me (or `/a/<alertname>`). It takes effect at the next poll.
 - **Everything**: set `ALERT_FIXER_ENABLED` to `0` in `stacks/claude-agent-service/main.tf` and apply. The pod restarts, which ends a running agent run.
+- **Every automated agent at once**: `ALERT_FIXER_ENABLED=0` as above, plus `AFK_KILL_SWITCH=true` on the deployment and on the `fixer-tick` CronJob, and `suspend = true` on `fixer-tick`, then apply. Revert the four values to start them again.
 - **One alert for a while**: an Alertmanager silence. A silenced alert is not eligible.
 
 ## Escalation
