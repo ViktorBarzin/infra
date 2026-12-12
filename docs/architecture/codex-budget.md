@@ -151,6 +151,8 @@ If step 2 fails with a sign-in error, the refresh token is no longer valid. The 
 
 ## Failure modes
 
+The Loki alert `CodexBudgetReadingsStale` (warning) fires when `codex-budget-read.service` logs no successful Reading for 2 hours. That covers a stopped timer, an expired sign-in and a Stop.
+
 | What fails | What an operator sees | Effect |
 |---|---|---|
 | The Reader timer stops | `homelab codex budget` shows a Reading age over 30 min while no Borrower works | The gate still takes a Reading before a Borrower prompt when the last one is over 2 min old. Without Borrower prompts, rises go unseen and no Yield starts |

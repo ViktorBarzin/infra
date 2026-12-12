@@ -1213,6 +1213,24 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                 runbook     = "docs/runbooks/claude-auth-renew-workstation.md"
               }
             },
+            {
+              # The Codex budget gate (specs/001-codex-budget) refuses every
+              # Borrower prompt once its last Reading is 30 min old, so a dead
+              # reader looks to Viktor and emo like Codex being refused for no
+              # reason. The reader timer runs every 30 min and prints
+              # "reading: ..." on success; 2h without one covers a stopped timer,
+              # an expired shared sign-in (it prints "skipped: ...") and a Stop
+              # (which also files its own issue).
+              alert  = "CodexBudgetReadingsStale"
+              expr   = "absent_over_time({job=\"devvm-journal\", unit=\"codex-budget-read.service\"} |= \"reading: \" [2h]) == 1"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "Codex budget reader has taken no Reading for 2h"
+                description = "codex-budget-read.service on the devvm has not logged a successful Reading in 2h, so the Codex budget gate refuses Borrower prompts. On the devvm: homelab codex budget; journalctl -u codex-budget-read.service; systemctl list-timers codex-budget-read.timer. After a 401/403/429 Stop, fix the cause and run homelab codex budget --clear-stop."
+                runbook     = "docs/architecture/codex-budget.md"
+              }
+            },
           ]
         },
         {
