@@ -743,3 +743,36 @@ func TestVaultHelpDocumentsPutAndTheReverseDirection(t *testing.T) {
 		t.Error("help does not show the pipe that moves a value the other way")
 	}
 }
+
+func TestParsePutArgsNoTOTPExcludesASeed(t *testing.T) {
+	for _, args := range [][]string{
+		{"X", "--update", "--no-totp", "--totp", "SEED"},
+		{"X", "--update", "--no-totp", "--totp-from-kv", "secret/a/b#k"},
+	} {
+		if _, err := parsePutArgs(args); err == nil {
+			t.Errorf("%q: want an error for --no-totp with a seed, got nil", args)
+		}
+	}
+}
+
+func TestMergeLoginItemNoTOTPClearsTheSeed(t *testing.T) {
+	o, err := parsePutArgs([]string{"Вермонт панели (admin)", "--update", "--no-totp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := mergeLoginItem(existingItemJSON, o, putValues{})
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	login := m["login"].(map[string]interface{})
+	if v, ok := login["totp"]; !ok || v != nil {
+		t.Errorf("totp = %v (present %v), want null", v, ok)
+	}
+	if login["username"] != "admin" {
+		t.Errorf("username changed: %v", login["username"])
+	}
+}

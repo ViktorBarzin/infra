@@ -91,6 +91,9 @@ func fleetHelp() string {
       rc, finished_at, release, ha_version, and secure_boot, encrypted and
       sealed: true, false or null), asked over SSH, 8 boxes at a
       time, 20 s each. An offline or silent box has run null and an error.
+      It also deletes the Headscale nodes a reinstall left behind: a site's
+      offline nodes made before one of its online nodes. A box that is only
+      switched off keeps its node.
 
   homelab fleet run <slug>|--all
       Starts fleet-pull on the box now (fleet-ops run over SSH). --all starts

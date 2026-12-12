@@ -288,6 +288,7 @@ func fleetStatusRows(e fleetEnv) ([]fleetSiteStatus, error) {
 		return nil, fmt.Errorf("listing Headscale nodes: %w", err)
 	}
 	slugs := sortedKeys(sites)
+	nodes = e.pruneStaleNodes(creds, nodes, slugs)
 	rows := fleetEach(slugs, func(slug string) fleetSiteStatus {
 		site := sites[slug]
 		live := site.live()

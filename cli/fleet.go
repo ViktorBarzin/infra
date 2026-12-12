@@ -645,8 +645,8 @@ func (e fleetEnv) rearmFleetSite(creds fleetCreds, slug string, site fleetSite, 
 }
 
 // fleetVaultwarden creates or updates the site's admin login in the
-// caller's Vaultwarden, with the box's console password as a field, and
-// checks that it reads back.
+// caller's Vaultwarden, with the box's console password as a field and no
+// TOTP, and checks that it reads back.
 func fleetVaultwarden(e fleetEnv, slug, host, user string) error {
 	names, err := e.homelab(true, "vault", "list", "--search", host)
 	if err != nil {
@@ -664,7 +664,9 @@ func fleetVaultwarden(e fleetEnv, slug, host, user string) error {
 		"--from-kv", sitePath + "#ha_admin_password",
 		"--username", user,
 		"--uri", "https://" + host,
-		"--totp-from-kv", sitePath + "#ha_admin_totp",
+		// No 2FA on the fleet's Home Assistant logins for now (ha-fleet/fleet
+		// tools/ha-bootstrap); --no-totp also clears an item made before.
+		"--no-totp",
 		"--field-from-kv", "Console login fleet=" + sitePath + "#console_password"}
 	if exists {
 		args = append(args, "--update")

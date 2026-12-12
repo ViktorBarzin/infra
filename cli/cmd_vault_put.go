@@ -64,6 +64,7 @@ type putOpts struct {
 	TOTP          string
 	TOTPKVRef     string
 	HasTOTP       bool
+	NoTOTP        bool   // --no-totp: clear the stored seed
 	FromKV        string // password source: "<path>#<key>"
 	PasswordStdin bool
 	Update        bool
@@ -91,7 +92,7 @@ const putUsage = `usage: homelab vault put <item-name> (--from-kv <path>#<key> |
        homelab vault put <item-name> --update [--from-kv <path>#<key> | --password-stdin]
               [--username U] [--uri URL]… [--note TEXT]
               [--field NAME=VALUE] [--field-from-kv NAME=<path>#<key>]
-              [--totp SEED | --totp-from-kv <path>#<key>]`
+              [--totp SEED | --totp-from-kv <path>#<key> | --no-totp]`
 
 // parsePutArgs parses the argv strictly. An argument that looks like a flag and
 // is not one we know is an ERROR, a valueless flag is an ERROR, and a second
@@ -153,13 +154,15 @@ func parsePutArgs(args []string) (putOpts, error) {
 		case "totp-from-kv":
 			o.TOTPKVRef, err = need(&i, name, value, hasValue, "a reference like secret/emo/panels#totp")
 			o.HasTOTP = err == nil
+		case "no-totp":
+			o.NoTOTP, o.HasTOTP = true, true
 		case "field", "field-from-kv":
 			var spec string
 			if spec, err = need(&i, name, value, hasValue, "NAME=VALUE"); err == nil {
 				err = o.addField(name == "field-from-kv", spec)
 			}
 		default:
-			return o, fmt.Errorf("unknown flag %q; `vault put` takes --from-kv/--password-stdin, --username, --uri, --note, --field, --field-from-kv, --totp, --totp-from-kv, --update", a)
+			return o, fmt.Errorf("unknown flag %q; `vault put` takes --from-kv/--password-stdin, --username, --uri, --note, --field, --field-from-kv, --totp, --totp-from-kv, --no-totp, --update", a)
 		}
 		if err != nil {
 			return o, err
@@ -177,6 +180,9 @@ func parsePutArgs(args []string) (putOpts, error) {
 	}
 	if o.TOTP != "" && o.TOTPKVRef != "" {
 		return o, fmt.Errorf("--totp and --totp-from-kv ask for the same field; pass one, not both")
+	}
+	if o.NoTOTP && (o.TOTP != "" || o.TOTPKVRef != "") {
+		return o, fmt.Errorf("--no-totp clears the TOTP seed; it does not go with --totp or --totp-from-kv")
 	}
 	return o, nil
 }
@@ -423,7 +429,10 @@ func mergeLoginItem(existing string, o putOpts, v putValues) ([]byte, error) {
 	if o.HasURIs {
 		login["uris"] = uriList(o.URIs)
 	}
-	if o.HasTOTP {
+	switch {
+	case o.NoTOTP:
+		login["totp"] = nil
+	case o.HasTOTP:
 		login["totp"] = v.TOTP
 	}
 	m["login"] = login

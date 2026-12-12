@@ -123,6 +123,7 @@ func vaultHelp() string {
   homelab vault put <name> --password-stdin         same, password piped in
                                   --username U --uri URL --note TEXT --field N=V
                                   --totp SEED   set the other fields
+                                  --no-totp     clear the TOTP seed
                                   --update      change an item that exists
                                                 (without it, a name clash errors);
                                                 no password source keeps the password

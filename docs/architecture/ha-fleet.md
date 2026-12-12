@@ -27,7 +27,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) and `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty). Private: a site is a client's home |
 | `secret/ha-fleet/_domain` | the fleet default: `domain`, `host_prefix`, `account_id`, `zone_id`. Written by `homelab fleet domain default`; absent means no default, and `fleet add` then needs `--domain` |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's one Cloudflare token, made by `stacks/cloudflared`. `stacks/ha-fleet` and every `homelab fleet` Cloudflare call use it; `homelab fleet domain list` shows the zones it sees |
-| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets, the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle; removing the site purges every version |
+| `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets (unused for now: the fleet's Home Assistant has no 2FA since 2026-12-12, and `homelab fleet add` puts no TOTP in Vaultwarden), the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle; removing the site purges every version |
 | `secret/ha-fleet/_recovery/<slug>` | the Site's Recovery keys, one per Service tag it has had: `{"<SERVICE TAG>": "<key>"}`. Made by `homelab fleet` (see "Recovery key"), outside `secret/ha-fleet/<slug>` because every apply rewrites that. `fleet remove` destroys every version. The fleet manager web app reads it for the Box page's reveal |
 | `secret/ha-fleet-login/<slug>` | written by `stacks/ha-fleet`: only the HA admin, Installer and console logins and `hostname`. The fleet manager web app reads this prefix and nothing else |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
@@ -171,7 +171,10 @@ had no available replica for 15 minutes.
 5. `fleet-pull` applies the signed playbook and reports `ready` or `failed`.
 
 After the claim the boot server answers "boot the local disk", so the box
-never reinstalls by accident. Re-arming the entry reinstalls it.
+never reinstalls by accident. Re-arming the entry reinstalls it. The
+reinstalled box joins the VPN as a new Headscale node; `homelab fleet status`,
+which the worker runs every 10 minutes, deletes the old node once the new one
+is online.
 
 ### Progress and failure causes
 

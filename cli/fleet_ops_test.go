@@ -199,3 +199,63 @@ func TestFleetAddWithoutVaultwarden(t *testing.T) {
 		t.Error("--no-vaultwarden=yes parsed")
 	}
 }
+
+// A reinstall joins the VPN as a new node and leaves the old one behind.
+// Status deletes a site's offline nodes that are older than an online node
+// of the same site, and never a node that may still come back.
+func TestFleetStatusDeletesNodesAReinstallLeftBehind(t *testing.T) {
+	w := newFleetWorld(t)
+	runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
+	runningSite(t, w, "b2", "BBB2222", "100.64.0.22", "22")
+	runningSite(t, w, "c3", "CCC3333", "100.64.0.23", "23")
+	at := func(n fakeNode, created string, online bool) fakeNode {
+		n.CreatedAt, n.Online = created, online
+		return n
+	}
+	w.apis.nodes = []fakeNode{
+		// a1: reinstalled; the old node is stale.
+		at(boxNode("11", "a1", "100.64.0.11", false), "2026-12-01T10:00:00Z", false),
+		at(boxNode("21", "a1", "100.64.0.21", true), "2026-12-09T10:00:00Z", true),
+		// b2: an online node older than an offline one: the offline one may be
+		// a box that is only switched off, so both stay.
+		at(boxNode("22", "b2", "100.64.0.22", true), "2026-12-01T10:00:00Z", true),
+		at(boxNode("32", "b2", "100.64.0.32", false), "2026-12-09T10:00:00Z", false),
+		// c3: switched off, nothing online.
+		at(boxNode("13", "c3", "100.64.0.13", false), "2026-12-01T10:00:00Z", false),
+		at(boxNode("23", "c3", "100.64.0.23", false), "2026-12-09T10:00:00Z", false),
+	}
+	w.apis.nodes[3].GivenName = "fleet-b2-1"
+
+	if err := fleetStatus(w.env, true); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if !reflect.DeepEqual(w.apis.nodeDels, []string{"11"}) {
+		t.Errorf("node DELETEs = %v, want [11]", w.apis.nodeDels)
+	}
+	if !strings.Contains(w.stderr.String(), "11") {
+		t.Errorf("stderr does not name the deleted node:\n%s", w.stderr)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(w.stdout.Bytes(), &rows); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, w.stdout)
+	}
+	if rows[0]["online"] != true || rows[0]["error"] != nil {
+		t.Errorf("a1 = %v", rows[0])
+	}
+}
+
+func TestFleetStatusGoesOnWhenADeleteFails(t *testing.T) {
+	w := newFleetWorld(t)
+	runningSite(t, w, "a1", "ABC1234", "100.64.0.21", "21")
+	old := boxNode("11", "a1", "100.64.0.11", false)
+	old.CreatedAt = "2026-12-01T10:00:00Z"
+	w.apis.nodes = append(w.apis.nodes, old)
+	w.apis.failNodeDelete = true
+
+	if err := fleetStatus(w.env, true); err != nil {
+		t.Fatalf("status failed on a node delete: %v", err)
+	}
+	if !strings.Contains(w.stderr.String(), "11") {
+		t.Errorf("stderr does not report the failed delete:\n%s", w.stderr)
+	}
+}

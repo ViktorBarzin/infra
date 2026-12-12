@@ -216,7 +216,7 @@ func TestFleetAddProvisionsANewSite(t *testing.T) {
 		{"tf", "apply", "ha-fleet", "--non-interactive"},
 		{"vault", "list", "--search", host},
 		{"vault", "put", host, "--from-kv", "secret/ha-fleet/a1#ha_admin_password", "--username", "fleet-admin",
-			"--uri", "https://" + host, "--totp-from-kv", "secret/ha-fleet/a1#ha_admin_totp",
+			"--uri", "https://" + host, "--no-totp",
 			"--field-from-kv", "Console login fleet=secret/ha-fleet/a1#console_password"},
 		{"vault", "get", host, "--field", "username"},
 	}

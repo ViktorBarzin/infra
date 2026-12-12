@@ -154,13 +154,14 @@ type fakeNode struct {
 	Tags        []string `json:"tags"`
 	IPAddresses []string `json:"ipAddresses,omitempty"`
 	LastSeen    string   `json:"lastSeen,omitempty"`
+	CreatedAt   string   `json:"createdAt,omitempty"`
 }
 
 // boxNode is the node of a site's box at a tailnet address.
 func boxNode(id, slug, ip string, online bool) fakeNode {
 	return fakeNode{ID: id, Name: "fleet-" + slug, GivenName: "fleet-" + slug, Online: online,
 		Tags: []string{"tag:fleet"}, IPAddresses: []string{ip, "fd7a:115c:a1e0::" + id},
-		LastSeen: "2026-12-09T11:59:30.123456789Z"}
+		LastSeen: "2026-12-09T11:59:30.123456789Z", CreatedAt: "2026-12-09T11:00:00.123456789Z"}
 }
 
 // fakeCFZone is a Cloudflare zone, its status ("" reads as active) and the
@@ -186,8 +187,10 @@ type fakeFleetAPIs struct {
 	keyReqs    []map[string]any          // POST /preauthkey bodies
 	nodes      []fakeNode
 	nodeDels   []string
-	profiles   map[string]bool
-	srv        *httptest.Server
+	// failNodeDelete makes every node DELETE answer 500.
+	failNodeDelete bool
+	profiles       map[string]bool
+	srv            *httptest.Server
 }
 
 const (
@@ -371,6 +374,10 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 		id := strings.TrimPrefix(r.URL.Path, "/hs/api/v1/node/")
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.failNodeDelete {
+			w.WriteHeader(500)
+			return
+		}
 		f.nodeDels = append(f.nodeDels, id)
 		var keep []fakeNode
 		for _, n := range f.nodes {

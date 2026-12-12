@@ -164,6 +164,7 @@ type headscaleNode struct {
 	Tags        []string    `json:"tags"`
 	IPAddresses []string    `json:"ipAddresses"`
 	LastSeen    string      `json:"lastSeen"`
+	CreatedAt   string      `json:"createdAt"`
 }
 
 // ipv4 is the node's tailnet IPv4 address, or "".
@@ -183,6 +184,58 @@ func (n headscaleNode) lastSeen() (t time.Time, ok bool) {
 		return time.Time{}, false
 	}
 	return t, true
+}
+
+func (n headscaleNode) createdAt() (t time.Time, ok bool) {
+	t, err := time.Parse(time.RFC3339Nano, n.CreatedAt)
+	if err != nil || t.Year() < 2000 {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// staleSiteNodes are the nodes of one site that a reinstall left behind:
+// offline, and made before a node of the same site that is online. A box
+// that is only switched off has no newer online node, so its node stays; a
+// deleted node cannot come back, since its single-use key is spent.
+func staleSiteNodes(nodes []headscaleNode, slug string) []headscaleNode {
+	site := siteNodes(nodes, slug)
+	var newestOnline time.Time
+	for _, n := range site {
+		if t, ok := n.createdAt(); ok && n.Online && t.After(newestOnline) {
+			newestOnline = t
+		}
+	}
+	var out []headscaleNode
+	for _, n := range site {
+		if t, ok := n.createdAt(); ok && !n.Online && t.Before(newestOnline) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// pruneStaleNodes deletes every site's stale nodes and returns the nodes
+// left. A failed delete is logged and the node stays: status goes on.
+func (e fleetEnv) pruneStaleNodes(c fleetCreds, nodes []headscaleNode, slugs []string) []headscaleNode {
+	gone := map[headscaleID]bool{}
+	for _, slug := range slugs {
+		for _, n := range staleSiteNodes(nodes, slug) {
+			if _, err := fleetHTTP(e.client, http.MethodDelete, c.headscaleAPI+"/node/"+string(n.ID), c.headscaleKey, nil, nil, http.StatusNotFound); err != nil {
+				e.logf("site %s: could not delete stale Headscale node %s (id %s): %v", slug, n.GivenName, n.ID, err)
+				continue
+			}
+			gone[n.ID] = true
+			e.logf("site %s: deleted Headscale node %s (id %s), left behind by a reinstall", slug, n.GivenName, n.ID)
+		}
+	}
+	var left []headscaleNode
+	for _, n := range nodes {
+		if !gone[n.ID] {
+			left = append(left, n)
+		}
+	}
+	return left
 }
 
 func (e fleetEnv) headscaleNodes(c fleetCreds) ([]headscaleNode, error) {
