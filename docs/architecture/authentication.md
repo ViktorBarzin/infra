@@ -96,8 +96,12 @@ Signin latency is dominated by screen count and round trips, not server time
   `CONN_MAX_AGE`** — persistent Django connections pin a PgBouncer server conn
   1:1 and saturate the session-mode pool (reverted 2026-06-10).
 - **Static assets cached immutable**: `/static` ingress carve-out adds
-  `Cache-Control: public, max-age=31536000, immutable` (assets are
-  version-fingerprinted; authentik itself sends no max-age).
+  `Cache-Control: public, max-age=31536000, immutable` (entry points carry
+  the version, `chunks/` a content hash; authentik itself sends no max-age).
+  Exception: the SFE's `/static/dist/sfe/index.js` and `bootstrap.min.css`
+  have fixed names, so the `/static/dist/sfe` ingress sends `no-cache` and
+  browsers revalidate by ETag. Before that, an iPad kept the 2026.8 SFE
+  script after the 2026.11.0 upgrade and the login stayed on its spinner.
 - **Rate-limit carve-out** (2026-06-28): `/` and `/static` use a dedicated
   `authentik-rate-limit` (100/1000) instead of the shared 10/50 default — the
   login SPA cold-loads ~70 flow-executor chunks from `/static`; the default
