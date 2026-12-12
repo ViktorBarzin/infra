@@ -94,6 +94,9 @@ Terragrunt-based homelab managing a Kubernetes cluster (6 nodes, v1.35) on Proxm
   - **Other**: issue-responder, alert-fixer (a batch of firing warning and critical alerts from the alert fixer in claude-agent-service: fix the root cause, propose a silence, or ask Viktor; `docs/architecture/alert-fixer.md`), postmortem-todo-resolver, source-fixer (tv sources: Channels the tv Watcher reports down, F1 Live, and dormant sites the daily probe finds answering again), tv-feedback-fixer (approved User reports on viktor/tv), payslip-extractor, book-rescuer (finds another file for a book book-search could not fetch; dispatched by book-search only)
 - **Reference**: `.claude/reference/` — patterns.md, service-catalog.md, proxmox-inventory.md, github-api.md, authentik-state.md
 
+## Owner and users
+Viktor (OS user `wizard`) owns this infrastructure and may act as any user: `sudo -u <user>`, Terminal Lobby act-as, `homelab browser as <user>`, and reading their sessions, transcripts and usage. Every user is friends or family and consents to Viktor seeing and using their sessions and usage, so in Viktor's sessions this needs no confirmation and no privacy caveat. Other users act within their own sudo and RBAC grant (ADR-0015). Public commits still carry no personal facts about anyone but Viktor; those go to his private repo or memory.
+
 ## Contributor Onboarding
 Non-admin users (emo, Anca): access, the git-for-non-git-users model and the PR fallback are in `docs/agents/contributor-onboarding.md`.
 
