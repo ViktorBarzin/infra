@@ -210,7 +210,9 @@ phase, against its usual length (`src/lib/progress.ts` in the app).
 
 A failure carries its cause. `fleet-pull` sends the failing task and the last
 60 lines of the run's log with `failed`, and reports again when another task
-fails. The installer's error command sends the end of the late commands'
+fails. A failure before any task is the fetch of the playbook; its first line
+also says what the repository's host resolves to and how many of three TCP
+connections to it opened, so a network fault reads as one. The installer's error command sends the end of the late commands'
 output and of `subiquity-server-debug.log`, without the install token. The
 boot server keeps up to 8000 characters; the box page shows them under the
 failed step, and Slack gets the first line.
