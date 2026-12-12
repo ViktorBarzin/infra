@@ -13,7 +13,7 @@ flowchart LR
   subgraph k8s["namespace claude-sessions"]
     ING["Ingress claude-sessions-db.viktorbarzin.me<br/>internal DNS, LAN/VPN allowlist"]
     CH["ClickHouse 26.10.3.7<br/>PVC proxmox-lvm-encrypted-sas"]
-    B["CronJob clickhouse-backup 01:40<br/>full Sunday, incremental otherwise"]
+    B["CronJob clickhouse-backup, run by the nightly-chain ~00:01<br/>full Sunday, incremental otherwise"]
   end
   NFS["NFS /srv/nfs/claude-sessions-backup<br/>mirrored to sda and Synology"]
   I -->|"HTTPS, user ingest"| ING
@@ -85,13 +85,13 @@ Capture also writes `~/.claude/mcp-captured.json`, a SHA-256 of each secret-bear
 | `netsec_writer` | `stacks/netsec` Vector | `INSERT` on `netsec.*`, hourly quota |
 | `netsec_reader` | `homelab netsec sql/schema` (Viktor only) | `SELECT` on `netsec.*`, same limits as `reader` |
 
-The server also hosts the `netsec` database of the network IDS since 2026-11-10 ([network-security-monitoring.md](network-security-monitoring.md)). It is not in the backup.
+The server also hosts the `netsec` database of the network IDS since 2026-11-10 ([network-security-monitoring.md](network-security-monitoring.md)). Its raw tables are not in the backup; its `*_hourly` rollups are.
 
 `blocks_mv` runs with `SQL SECURITY DEFINER` as `default`. Without it, an insert by `ingest` reaches `lines` and then fails in the view.
 
 ## Backups and alerts
 
-The `clickhouse-backup` CronJob (`files/backup.sh`) runs `BACKUP DATABASE claude TO Disk('backups', ...)` at 01:40 UTC: a full backup on Sunday, an incremental against the newest full on other days. Incrementals are kept 28 days and fulls 35 days. It pushes `backup_last_success_timestamp{job="claude-sessions-backup"}`. Restore: [restore-claude-sessions.md](../runbooks/restore-claude-sessions.md).
+The `clickhouse-backup` CronJob (`files/backup.sh`, suspended; the Proxmox host's nightly-chain starts it at about 00:01 UTC) runs `BACKUP DATABASE claude` plus the netsec `*_hourly` rollups `TO Disk('backups', ...)`: a full backup on Sunday, an incremental against the newest full on other days. The BACKUP read speed is capped at 8 MiB/s (`max_backup_bandwidth`, env `BACKUP_BANDWIDTH`): the backup lands on the host's sdc next to etcd, and unthrottled 7-8 GB runs stalled etcd fsync for their whole length and made kube-apiserver fail liveness (`ControlPlaneStaticPodRestarted`, Nov-Dec 2026). Incrementals grow through the week, up to the size of a full, because merges rewrite parts. Incrementals are kept 28 days and fulls 35 days. It pushes `backup_last_success_timestamp{job="claude-sessions-backup"}`. Restore: [restore-claude-sessions.md](../runbooks/restore-claude-sessions.md).
 
 Alerts: `ClaudeSessionsDBDown`, `ClaudeSessionsIngestStale` (no successful ingest for 1 h), `ClaudeSessionsUserWaitingForRestore` (a user skipped for a missing restore for 2 h), `ClaudeSessionsBackupStale` (36 h), `ClaudeSessionsBackupNeverRun`.
 
