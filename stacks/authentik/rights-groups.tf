@@ -25,12 +25,13 @@ locals {
     for role in ["admin", "power-user", "namespace-owner"] :
     role => sort([for name, u in local.rights_users : u.email if u.role == role])
   }
-  # Namespace -> the emails of its owners. novelapp is created by its own
-  # stack rather than through k8s_users, so its owner is listed here.
+  # Namespace -> the emails of its owners. novelapp and emo are created by
+  # their own stacks rather than through k8s_users, so their owners are listed
+  # here. emo stays a power-user and owns stacks/emo (2026-12-12).
   rights_namespace_owners = merge({
     for ns in distinct(flatten([for name, u in local.rights_users : coalesce(u.namespaces, []) if u.role == "namespace-owner"])) :
     ns => sort([for name, u in local.rights_users : u.email if u.role == "namespace-owner" && contains(coalesce(u.namespaces, []), ns)])
-  }, { novelapp = ["vabbit81@gmail.com"] })
+  }, { novelapp = ["vabbit81@gmail.com"], emo = [local.rights_users["emo"].email] })
 }
 
 data "authentik_user" "rights" {
