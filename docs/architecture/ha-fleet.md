@@ -193,6 +193,17 @@ reinstalled box joins the VPN as a new Headscale node; `homelab fleet status`,
 which the worker runs every 10 minutes, deletes the old node once the new one
 is online.
 
+### Updates
+
+A Box keeps its host up to date by itself. The playbook's `updates` role
+sets unattended-upgrades to install every update, not only security
+updates: Ubuntu's `-security` and `-updates` pockets, the HWE kernel,
+Tailscale and cloudflared. It runs from 03:00 site time, removes unused
+kernels, and reboots at 04:00 when an update needs it. The Home Assistant VM
+shuts down cleanly with the host (libvirt-guests) and starts again at boot
+(`virsh autostart`). Home Assistant OS inside the VM does not update this
+way.
+
 ### Progress and failure causes
 
 The box page in the fleet manager shows an install progress bar. Each phase
