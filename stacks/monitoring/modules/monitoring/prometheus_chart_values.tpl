@@ -4408,10 +4408,19 @@ serverFiles:
           # others besides the four named below, checked against
           # integration_entities("hydrawise") on 2026-09-26. Do NOT widen this
           # to vermont_*: the house's cameras and gateway share that prefix.
+          #
+          # THE BAMBU LAB P2S 3D PRINTER IS EXCLUDED since 2026-12-12, for the
+          # same reason: one device with 71 entities (every one matches .p2s_,
+          # checked 2026-12-12), and all of them go unavailable whenever the
+          # printer is switched off, which is how it sits between prints. In
+          # the 14 days to 2026-12-12 it went off twice (11-29 between 10:00
+          # and 15:45, and 12-12 09:25, +68 each) and the rule fired both times
+          # with nothing broken. The node1 reboot that took Frigate down on
+          # 12-10 (+126 without the printer) still clears 50 easily.
           - alert: HomeAssistantMassUnavailable
             expr: |
-              count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} == 0)
-              - count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} offset 1h == 0)
+              count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} == 0)
+              - count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} offset 1h == 0)
               > 50
             for: 15m
             # The delta returns to zero an hour after the drop even when
