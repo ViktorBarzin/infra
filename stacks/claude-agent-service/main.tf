@@ -830,7 +830,7 @@ resource "kubernetes_deployment" "claude_agent" {
           # ------------------------------------------------------------------ #
           env {
             name  = "AFK_KILL_SWITCH"
-            value = "false"
+            value = "true"
           }
           env {
             name  = "AFK_ALLOWLIST"
@@ -934,7 +934,7 @@ resource "kubernetes_deployment" "claude_agent" {
           # ------------------------------------------------------------------ #
           env {
             name  = "ALERT_FIXER_ENABLED"
-            value = "1"
+            value = "0"
           }
           env {
             name  = "ALERT_FIXER_NOTIFY_URL"
@@ -1352,7 +1352,7 @@ resource "kubernetes_cron_job_v1" "fixer_tick" {
     # identity's autonomous repair runs. Narrowing its RBAC is bead code-7u62
     # and needs Viktor's call on scope; this is the reversible hold until then.
     # Plan: https://pages.viktorbarzin.me/2026-09-13-authentik-outage-recovery.html
-    suspend                       = false
+    suspend                       = true
     schedule                      = "*/10 * * * *" # was */2 until 2026-11-03: 723 pods/day on the IOPS-bound sdc. Queued-issue draining and CI follow-up now wait up to 10 min; webhook dispatch is unaffected.
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 1
@@ -1404,7 +1404,7 @@ resource "kubernetes_cron_job_v1" "fixer_tick" {
               }
               env {
                 name  = "AFK_KILL_SWITCH"
-                value = "false"
+                value = "true"
               }
               env {
                 name  = "AFK_ALLOWLIST"
