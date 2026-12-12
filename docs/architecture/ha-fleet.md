@@ -260,7 +260,17 @@ the key again. Why this design: ha-fleet/fleet
 | boot after any other change | the Box is Locked: the initrd posts `POST /api/locked` with its Service tag and waits at the prompt. After a Recovery it reseals at once and reports `unlocked` with the PCRs that changed |
 
 GRUB reads a fixed `grub.cfg` (no recordfail, no grubenv), so a power cut
-does not change PCR 8 or 9. The initrd has no shell: the kernel line carries
+does not change PCR 8 or 9. `fleet-seal` names each kernel by version and
+moves `grub.cfg` to a new kernel only once dracut has written its initrd, so
+a power cut during the night's kernel install leaves the Box on the previous
+kernel with its PCRs unchanged. While two kernels are installed, a second
+entry boots the previous one when the newest one's files are missing or
+empty: a Fallback boot (`fleet.boot=fallback`, Box event `fallback_boot`),
+which the one-boot token opens and which otherwise stops at Locked. The
+token stays while `dpkg --audit` lists an unfinished package, and a reboot
+waits, with a `needs_person` event, while `/boot/vmlinuz` or
+`/boot/initrd.img` is missing or empty. A truncated but non-empty initrd is
+not caught (ha-fleet/fleet ADR 0001). The initrd has no shell: the kernel line carries
 `rd.shell=0 rd.emergency=reboot`. `secureboot-db.service` is masked, since a
 db update changes PCR 7. `fleet-ops status` reports `secure_boot`,
 `encrypted` and `sealed`; the fleet manager warns when one is false.
@@ -306,7 +316,43 @@ as the guard counts sources.
 |---|---|---|
 | set | `homelab fleet exempt <slug> <address or /64> [--remove]`, or the fleet manager's `exempt` Request | adds or removes the source in the site's `exempt` in `_sites` with check-and-set, then applies `stacks/ha-fleet` |
 | write | `stacks/ha-fleet` | writes `site.yml` in `ha-fleet/site-<slug>` with `fleet_guard_exempt` (an empty list when none), as `ha-fleet-bot` through the `go-gitea/gitea` provider. The content is sensitive in plans: an IPv6 /64 can be the client's public prefix |
-| apply | the Box | reads `fleet_guard_exempt` from the site repo at its next Run, within 30 minutes |
+| apply | the Box | reads `fleet_guard_exempt` from the site repo at its next Run, within 30 minutes; a fetch that fails keeps the last copy in `/var/lib/ha-fleet/site` |
+
+The guard is a `bridge` table on frames toward the HA VM, with
+`nf_conntrack_bridge` and no `br_netfilter`; the Box's own SSH is in the
+`inet` table. Only completed handshakes and HA's refusals count, so a
+spoofed SYN flood cannot get a real device blocked. Why HA keeps its own
+address instead of NAT: ha-fleet/fleet ADR 0002.
+
+| tier | ports | blocked when one source makes | block |
+|---|---|---|---|
+| strict | the Box's SSH 22 on the Site network; HA 22222, 4357 | more than 5 completed connections a minute to the port | that port, 1 hour |
+| general | every other HA port | more than 60 completed connections a minute, burst 120 | HA, 10 minutes |
+| scan | every HA port | more than 20 refused connections a minute | HA, 10 minutes |
+
+Never blocked: exempt sources, the Site router, replies to HA's own
+connections, UDP, ICMPv6, multicast and broadcast. On the Site network the
+Box answers only SSH and Tailscale UDP.
+
+### What a Box does when something fails
+
+Plan and reasons: `docs/plans/2026-12-12-ha-fleet-resilience.md`.
+
+| failure | the Box | event |
+|---|---|---|
+| power cut | comes back by itself when the Installer set BIOS AC Recovery to Power On and POST Behavior to Continue on Warnings (the fleet manager's stick page lists both) | `power_cut`, with the last heartbeat; told apart from `crash` (a pstore record) and `reboot` (the clean-shutdown marker) |
+| kernel panic or lockup | reboots 10 s later (`kernel.panic`, `softlockup_panic`, `hardlockup_panic`); softdog, fed by systemd, catches a hung PID 1. The Wyse has no hardware watchdog | `crash` |
+| power cut during a kernel install | boots the previous kernel (see "Disk encryption and the Seal") | `fallback_boot` |
+| cable moved | `fleet-link` renews the Box's and HA's addresses | `cable_out`, `cable_in` |
+| internet down | HA runs on; Runs retry, events wait in the journal | `link_lost`, `link_back` with the hop that failed: `site`, `internet` or `fleet` |
+| slow line | one TCP handshake to the fleet a minute, a full HTTPS check every 15 minutes, about 1 MB a day | `slow_line` above a 500 ms hourly median |
+| Site DNS fails | systemd-resolved asks 1.1.1.1 and 9.9.9.9 in parallel with the Site's servers | none |
+| HA page silent 15 min | `fleet-ha-watch`: restarts HA Core, then the VM; skips Supervisor jobs, the first 20 minutes of uptime and 03:00-05:00; backoff 1 h, 4 h, 24 h; stops after 2 VM restarts | `ha_restarted`, `vm_restarted`, `needs_person` |
+| HAOS hangs | the VM's i6300esb watchdog resets it (HAOS feeds it every 300 s) | `vm_watchdog` |
+| the host reboots | HAOS has no ACPI power button and ignores an ACPI shutdown, so the VM has the QEMU guest agent channel: `virsh shutdown` and libvirt-guests reach HAOS through the agent, and it shuts down cleanly (21 s on ha1) instead of being killed after 120 s | none |
+
+Line promise: installs need 50 Mbit/s; daily operation needs 10 Mbit/s down
+and 2 up. The Box's own downloads have no cap and stay in the night window.
 
 ## Constraints found in testing
 
