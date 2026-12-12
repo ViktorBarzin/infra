@@ -9,7 +9,9 @@
 # logins. The worker (namespace ha-fleet-ops) holds the admin keys.
 #
 # secret/ha-fleet-manager in Vault KV holds better_auth_secret and
-# oidc_client_id (seeded by hand on 2026-12-09). It sits outside
+# oidc_client_id (seeded by hand on 2026-12-09), and installer_page_token
+# (seeded 2026-12-12), the bearer token of /api/installer/sites, which the
+# Installer page on the Installer's own web site sends. It sits outside
 # secret/ha-fleet/ on purpose: that prefix is the fleet's own, and the worker
 # role reads and writes all of it. The `ha_fleet` database and the static role
 # pg-ha-fleet come from the dbaas app_databases and vault pg_app_roles maps.
@@ -59,6 +61,8 @@ module "app" {
   secret_env = [
     { name = "FLEET_READ_TOKEN", secret = "ha-fleet-boot", key = "FLEET_READ_TOKEN" },
   ]
+  # The Installer page's token: it opens /api/installer/sites only.
+  app_secret_env = { INSTALLER_PAGE_TOKEN = "installer_page_token" }
 
   # Request mode with nobody to approve: the app has no sign-up, and a new
   # account waits forever. Fleet admins are the members of HA Fleet Admins,
