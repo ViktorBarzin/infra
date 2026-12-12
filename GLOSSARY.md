@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, and Home Assistant history; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, and borrowing Anca's Codex account; add other areas as their terms settle.
 
 ## Language
 
@@ -293,3 +293,44 @@ _Avoid_: telemetry, recorder data, logs
 **Long-term statistics**:
 Hourly summaries of a numeric entity's **History**, kept with no end date. They feed the energy dashboard and graphs older than the **History** window. An entity with no **History** gets none.
 _Avoid_: LTS, statistics (alone)
+
+### Borrowing Anca's Codex account
+
+**Shared Codex account**:
+Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user.
+_Avoid_: Codex subscription, Viktor's Codex login
+
+**Owner**:
+Anca, whose **Shared Codex account** it is. Her own use is never gated.
+
+**Borrower**:
+A devvm user other than the **Owner** who uses the **Shared Codex account** within the **Allowance**: Viktor and emo.
+_Avoid_: guest, we, other users
+
+**Usage window**:
+One of the two rolling limits on the **Shared Codex account**, five-hourly and weekly, each with a percent used and a reset time.
+_Avoid_: quota, bucket, rate limit
+
+**Reading**:
+One snapshot of both **Usage windows** for the whole account, taken from OpenAI.
+_Avoid_: sample, poll
+
+**Reserve**:
+The part of a **Usage window** kept free for the **Owner**. The weekly reserve shrinks as the reset comes closer.
+_Avoid_: buffer, headroom
+
+**Allowance**:
+How far **Borrowers** may push a **Usage window**'s account total: everything above the **Reserve**.
+_Avoid_: quota, cap, budget
+
+**Yield**:
+The time after the **Owner** was seen using the account, until her five-hour **Usage window** resets, during which **Borrowers** may not start a turn.
+_Avoid_: pause, backoff, cooldown
+
+**Override**:
+A time-boxed permission for **Borrowers** to go past the **Allowance**, still bounded by the **Ceiling** and the **Yield**.
+_Avoid_: bypass, force
+
+**Ceiling**:
+The account total at which **Borrowers** stop even during an **Override**, so the **Owner** is never fully locked out.
+_Avoid_: hard cap, max

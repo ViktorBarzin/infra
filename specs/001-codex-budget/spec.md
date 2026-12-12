@@ -1,0 +1,160 @@
+# Feature Specification: Codex budget
+
+**Feature Branch**: `wizard/codex-budget`
+
+**Created**: 2026-12-12
+
+**Status**: Draft
+
+**Input**: User description: "Codex in T3 Code and on the devvm runs on Anca's ChatGPT Plus account, which has limited usage that we share with her. She rarely uses it. Use it up to a dynamic quota that we set ourselves, built from the live usage and its history, so that Anca always has it when she needs it and we can still use a second model on demand."
+
+Terms in bold are defined in `GLOSSARY.md`, under "Borrowing Anca's Codex account".
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - A Borrower is stopped before the Reserve (Priority: P1)
+
+Viktor or emo sends a prompt to Codex, in the CLI or in T3. If the account total is still inside the **Allowance** of both **Usage windows**, the prompt runs. If it is not, the prompt is refused before it reaches OpenAI. The message says which window is full, the numbers, and when the gate opens again.
+
+**Why this priority**: The **Owner** must always have the **Reserve**. Everything else builds on this check.
+
+**Independent Test**: Feed the gate a **Reading** above and below the **Allowance** and send a prompt as a **Borrower**. The first prompt is refused with the reason. The second prompt runs.
+
+**Acceptance Scenarios**:
+
+1. **Given** the weekly window is 20% used with 6 days to reset and the 5h window is 10% used, **When** wizard sends a prompt, **Then** the prompt runs.
+2. **Given** the weekly window is 58% used with 6 days to reset (the **Reserve** is 10 + 40 × 6/7 ≈ 44%, so the **Allowance** is about 56%), **When** emo sends a prompt, **Then** the prompt is refused, and the message names the weekly window, 58% used, the 56% **Allowance** and the reset time.
+3. **Given** the weekly window is 85% used with 2 hours to reset (the **Reserve** is about 10.5%), **When** wizard sends a prompt, **Then** the prompt runs.
+4. **Given** the 5h window is 72% used, **When** wizard sends a prompt, **Then** the prompt is refused because the 5h **Allowance** is 70%.
+5. **Given** a **Borrower** turn is running when the account crosses the **Allowance**, **When** the turn continues, **Then** it finishes, and the next **Borrower** prompt is refused.
+
+---
+
+### User Story 2 - The Owner is never blocked, and Borrowers Yield to her (Priority: P1)
+
+Anca uses Codex on her laptop or on her own devvm user. Her prompts are never checked. When the account total rises while no **Borrower** turn is running, that rise is hers, and **Borrowers** **Yield** until her 5h window resets.
+
+**Why this priority**: The purpose of the feature is that Anca does not notice us.
+
+**Independent Test**: Record two **Readings** with a rise between them and no **Borrower** turn in that time. A **Borrower** prompt is then refused with a **Yield** message until the 5h reset in the later **Reading**.
+
+**Acceptance Scenarios**:
+
+1. **Given** ancamilea on the devvm sends a prompt while the account is above the **Allowance**, **When** the gate checks the prompt, **Then** the prompt runs.
+2. **Given** a **Reading** at 10:00 shows 5h 4%, a **Reading** at 10:30 shows 5h 12%, and no **Borrower** turn ran between them, **When** wizard sends a prompt at 10:35, **Then** it is refused until the 5h reset given in the 10:30 **Reading**.
+3. **Given** the account rose between two **Readings** and a **Borrower** turn ran in that time, **When** a **Borrower** sends a prompt, **Then** no **Yield** starts, and only the **Allowance** decides.
+4. **Given** a **Yield** is in force, **When** the 5h window resets, **Then** the **Yield** ends.
+
+---
+
+### User Story 3 - Viktor sees the budget (Priority: P2)
+
+Viktor runs `homelab codex budget` and sees, for each **Usage window**: percent used, **Reserve**, **Allowance**, reset time, the age of the last **Reading**, and whether **Borrowers** may send prompts now. If a **Yield** or an **Override** is in force, it shows that too, with its end time.
+
+**Why this priority**: Viktor plans his Codex use from this. The gate works without it.
+
+**Independent Test**: Run the verb against the live account and compare the percentages with the numbers Codex itself reports.
+
+**Acceptance Scenarios**:
+
+1. **Given** a fresh **Reading**, **When** Viktor runs `homelab codex budget`, **Then** it prints both windows with the used percent, **Reserve**, **Allowance** and reset time, and a one-line verdict ("open" or "closed: <reason> until <time>").
+2. **Given** the last **Reading** is older than 30 minutes and a new one fails, **When** Viktor runs the verb, **Then** it prints "closed: no fresh reading" and the reason for the failure.
+
+---
+
+### User Story 4 - Viktor overrides for a time box (Priority: P2)
+
+Viktor needs Codex past the **Allowance** for a short time. He runs `homelab codex budget --override 2h`. **Borrower** prompts then run past the **Allowance** until the **Override** ends. The **Ceiling** and any **Yield** still apply.
+
+**Why this priority**: This is a rare escape hatch for a rule that may sometimes be too strict.
+
+**Independent Test**: Set an **Override**, then send a **Borrower** prompt above the **Allowance** (it runs) and above the **Ceiling** (it is refused).
+
+**Acceptance Scenarios**:
+
+1. **Given** an **Override** is in force and the weekly window is 70% used with 5 days to reset, **When** wizard sends a prompt, **Then** the prompt runs.
+2. **Given** an **Override** is in force and the weekly window is 91% used, **When** wizard sends a prompt, **Then** it is refused at the **Ceiling**.
+3. **Given** an **Override** is in force and a **Yield** starts, **When** emo sends a prompt, **Then** it is refused for the **Yield**.
+4. **Given** an **Override** was set, **When** anyone reads the record, **Then** it shows who set it, when, and for how long.
+
+---
+
+### User Story 5 - The Reserve learns Anca's weeks (Priority: P3)
+
+After 4 weeks of **Readings**, the starting weekly **Reserve** is no longer fixed at 50%. It becomes Anca's highest observed week plus 10 points, and never less than 20%.
+
+**Why this priority**: The fixed 50% is a guess. Her real use may be smaller, and then we waste capacity, or larger, and then she is at risk.
+
+**Independent Test**: Load 4 weeks of recorded **Readings** in which the **Owner**'s attributed use peaks at 14% in one week, and check that the starting **Reserve** is 24%.
+
+**Acceptance Scenarios**:
+
+1. **Given** fewer than 28 days of **Readings**, **When** the **Reserve** is computed, **Then** the starting weekly **Reserve** is 50%.
+2. **Given** 28 days of **Readings** with the **Owner**'s highest week at 14%, **When** the **Reserve** is computed, **Then** the starting weekly **Reserve** is 24%.
+3. **Given** 28 days of **Readings** with no **Owner** use, **When** the **Reserve** is computed, **Then** the starting weekly **Reserve** is 20%.
+
+---
+
+### Edge Cases
+
+- The account reports only the weekly window, as it did from July to August 2026. The gate applies the weekly rule and skips the 5h rule. A **Yield** then lasts 5 hours from the **Reading** that showed the rise.
+- OpenAI reports a limit as reached. The gate refuses **Borrower** prompts, even during an **Override**.
+- Anca's use and a **Borrower** turn overlap. The rise cannot be attributed, so no **Yield** starts, and the **Reserve** covers her.
+- A **Borrower** turn ended a moment before a **Reading**. Usage can show up late, so a rise within 5 minutes after a **Borrower** turn ends counts as **Borrower** use.
+- The sign-in has expired when a **Reading** is due. The reader does not renew the sign-in. It skips the **Reading**, and the gate falls back to the last fresh **Reading** or closes.
+- The weekly window resets during a **Yield**. The **Yield** still lasts until the 5h reset.
+- The usage endpoint answers 401, 403 or 429. The reader stops reading until an admin clears the stop, and files one issue.
+- A new devvm user appears who is neither the **Owner** nor a listed **Borrower**. The gate treats them as a **Borrower**.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+- **FR-001**: The system MUST take a **Reading** of both **Usage windows** every 30 minutes, and when a **Borrower** sends a prompt and the last **Reading** is more than 2 minutes old.
+- **FR-002**: The system MUST store every **Reading** with its time, and keep at least 12 weeks of them.
+- **FR-003**: Taking a **Reading** MUST NOT renew or change the account's sign-in.
+- **FR-004**: After a 401, 403 or 429 from the usage endpoint, the system MUST take no further **Readings** until an admin clears the stop. It MUST file one issue for each stop.
+- **FR-005**: The weekly **Reserve** MUST fall in a straight line, from the starting **Reserve** at the start of the window to 10% at reset.
+- **FR-006**: The 5h **Reserve** MUST be 30% at all times.
+- **FR-007**: A **Borrower** prompt MUST run only if, for every **Usage window** reported, the account's percent used is below 100 minus that window's **Reserve**.
+- **FR-008**: The gate MUST check every **Borrower** prompt, in the Codex CLI and in T3, before the prompt reaches OpenAI. A turn that has already started MUST finish.
+- **FR-009**: A refused prompt MUST show the rule that refused it, the window, its percent used, the limit, and when the gate opens again.
+- **FR-010**: The **Owner**'s own devvm user MUST never be gated.
+- **FR-011**: The system MUST record when each **Borrower** turn starts and ends.
+- **FR-012**: A rise of at least 1 point in either window between two consecutive **Readings** MUST start a **Yield** if no **Borrower** turn ran between them or in the 5 minutes before the first. The **Yield** lasts until the 5h reset in the later **Reading**.
+- **FR-013**: If a new **Reading** fails, the gate MUST use the last **Reading** if it is under 30 minutes old. Otherwise it MUST refuse **Borrower** prompts.
+- **FR-014**: `homelab codex budget --override <duration>` MUST let **Borrower** prompts past the **Allowance** for that duration: 2 hours by default, at most 4 hours. It MUST record who set it, when and for how long.
+- **FR-015**: **Borrower** prompts MUST be refused at the **Ceiling** of 90% weekly or 80% 5h, and when OpenAI reports a limit as reached, even during an **Override**.
+- **FR-016**: A **Yield** MUST apply during an **Override**.
+- **FR-017**: `homelab codex budget` MUST show, for each window: percent used, **Reserve**, **Allowance** and reset time. It MUST also show the age of the last **Reading**, any **Yield** or **Override** with its end time, and an open or closed verdict that names the reason.
+- **FR-018**: Once there are 28 days of **Readings**, the starting weekly **Reserve** MUST be the **Owner**'s highest attributed use in any complete weekly window, plus 10 points. It MUST be at least 20% and at most 90%. Before 28 days it MUST be 50%. The **Owner**'s attributed use is the sum of the rises that started a **Yield**.
+- **FR-019**: All **Borrowers** MUST share one **Allowance**.
+- **FR-020**: The shared sign-in MUST stay usable by every devvm user in the Codex group, including after the sign-in renews itself.
+
+### Key Entities
+
+- **Reading**: time taken; for each **Usage window**, the percent used, the window length and the reset time; whether OpenAI reports a limit as reached.
+- **Borrower turn**: devvm user, start time, end time.
+- **Yield**: start time, the **Reading** that triggered it, and its end time (the 5h reset).
+- **Override**: who set it, start time, end time.
+- **Stop**: the time, the status code, the issue it filed, and whether an admin has cleared it.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: Over the first 4 weeks, no **Borrower** prompt starts while the account is above the **Allowance** without an **Override**. This is checked against the stored **Readings** and **Borrower** turns.
+- **SC-002**: Over the first 4 weeks, the account never reaches 100% in either window in a window where a **Borrower** turn ran.
+- **SC-003**: In a weekly window with no **Owner** use, **Borrowers** may use up to 89% of the week by its last hour.
+- **SC-004**: The gate adds at most 2 seconds to a **Borrower** prompt, including a fresh **Reading**.
+- **SC-005**: The system makes at most 48 timed **Readings** a day, plus at most 1 for each 2 minutes of **Borrower** activity.
+- **SC-006**: The percentages that `homelab codex budget` prints match the ones Codex reports for the same moment within 1 point.
+
+## Assumptions
+
+- Anca knows about this arrangement and agrees to it.
+- Plain ChatGPT chat uses a separate pool from Codex. Codex, ChatGPT Work and agents share the 5h and weekly windows. OpenAI's pages do not state this outright.
+- The usage endpoint that Codex reads for its own status shows the account total for all devices, including Anca's laptop.
+- OpenAI reports percentages as whole numbers, so a rise of 1 point is the smallest one we can see.
+- Anca's laptop use is visible only as rises in the account total. Her devvm user's turns are recorded too, but they are not **Borrower** turns.
+- Out of scope: per-Borrower shares, notifications to Anca, and ChatGPT chat usage.

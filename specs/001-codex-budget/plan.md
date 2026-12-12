@@ -1,0 +1,99 @@
+# Implementation Plan: Codex budget
+
+**Branch**: `wizard/codex-budget` | **Date**: 2026-12-12 | **Spec**: [spec.md](./spec.md)
+
+**Input**: Feature specification from `specs/001-codex-budget/spec.md`
+
+## Summary
+
+A gate stops **Borrower** prompts that would eat into the **Owner**'s **Reserve** on the **Shared Codex account**. Three parts:
+
+1. A timer takes a **Reading** from OpenAI's usage endpoint every 30 minutes and appends it to a shared state directory.
+2. A machine-wide Codex `UserPromptSubmit` hook asks `homelab codex budget gate` before each prompt. A `Stop` hook records when a turn ends.
+3. One pure function decides "open" or "closed: reason until time" from the stored **Readings**, **Borrower turns** and **Overrides**. The **Yield** and the learned **Reserve** are derived from that history at decision time, so they need no state of their own.
+
+## Technical Context
+
+**Language/Version**: Go 1.26 (the `homelab` CLI in `cli/`)
+
+**Primary Dependencies**: Go standard library only
+
+**Storage**: JSON-lines files in `/var/lib/codex-budget/` (root:codex-shared, mode 2770): `readings.jsonl`, `turns.jsonl`, `overrides.jsonl`, `stops.jsonl`. Appends are under `flock`.
+
+**Testing**: `cd cli && go test ./...`. The decision function is tested from recorded **Readings**, and the endpoint client against saved responses. No live call is made in tests.
+
+**Target Platform**: the devvm (Ubuntu, systemd). Codex 0.177.3, both as the CLI and as T3's `codex app-server`.
+
+**Project Type**: CLI verb, plus devvm config (systemd units and Codex requirements)
+
+**Performance Goals**: The gate decides in under 2 s, with a fresh **Reading** (SC-004).
+
+**Constraints**:
+- Never renew the sign-in (FR-003).
+- Make no further call after a 401, 403 or 429 (FR-004).
+- The hook stops a prompt with `{"continue":false,"stopReason":...}`, because T3 shows only a "stopped" hook result to the user.
+
+**Scale/Scope**: 3 devvm users. About 48 timed **Readings** a day. About 4,000 **Readings** in 12 weeks.
+
+## Constitution Check
+
+| Principle | How this plan meets it |
+|---|---|
+| devvm changes go through Ansible | The systemd units and the state directory are declared in `playbooks/devvm.yml`. The hook goes into `/etc/codex/requirements.toml`, which `sync_codex_requirements` in `scripts/t3-provision-users.sh` already writes. |
+| No secrets or third-party personal facts in commits | No token values are committed. Anca's email is removed from `stacks/openclaw/main.tf`. |
+| Docs change with the system | Covered by `docs/architecture/codex-budget.md`, `cli/README.md`, `docs/agents/homelab-cli.md`, and the devvm credential runbook. |
+| Test first | The decision function and the reader get tests first, named after the FR and SC IDs. |
+
+The plan passes the gate both before and after design.
+
+## Project Structure
+
+### Documentation (this feature)
+
+```text
+specs/001-codex-budget/
+├── spec.md
+├── plan.md
+├── research.md
+├── data-model.md
+├── quickstart.md
+├── contracts/cli.md
+└── checklists/requirements.md
+```
+
+### Source code
+
+```text
+cli/
+├── cmd_codex_budget.go          # verbs: codex budget [--override D | --clear-stop | --json], read, gate, turn-end
+├── codex_budget_decide.go       # pure: Decide(history, now, cfg) -> Verdict; reserve curve; Yield; learned Reserve
+├── codex_budget_decide_test.go  # acceptance scenarios by FR/SC ID
+├── codex_budget_store.go        # JSONL append/read under flock, retention trim at 12 weeks
+├── codex_budget_store_test.go
+├── codex_budget_usage.go        # GET wham/usage; parse; stop on 401/403/429
+├── codex_budget_usage_test.go   # saved responses in testdata/
+└── testdata/codex_budget/       # recorded usage responses, scrubbed of ids
+playbooks/devvm.yml              # /var/lib/codex-budget, codex-budget-read.{service,timer}, auth.json perms fix
+playbooks/files/devvm/           # codex-budget-read.service, .timer; codex-shared-perms.{path,service}
+scripts/t3-provision-users.sh    # sync_codex_requirements: add [hooks] + pin features.hooks
+docs/architecture/codex-budget.md
+stacks/openclaw/main.tf          # drop the account email from a comment
+```
+
+**Structure decision**: The code goes into the existing `homelab` CLI. The CLI is already on every user's PATH, and an hourly provisioner job rebuilds it from master. A separate binary would need its own build and deploy path.
+
+## Design
+
+| Part | Runs as | Trigger | Does |
+|---|---|---|---|
+| `codex budget read` | wizard (systemd unit `User=wizard`) | timer every 30 min | Takes a **Reading** and appends it. Files a Forgejo issue for any unfiled **Stop**, using wizard's Forgejo token. |
+| `codex budget gate` | the prompting user | `UserPromptSubmit` hook, `timeout=10`, `onFailure="block"` | The **Owner** passes. Otherwise it takes a **Reading** if the last one is more than 2 min old, records the turn start, and prints the verdict JSON. |
+| `codex budget turn-end` | the prompting user | `Stop` hook | Records the turn end. |
+| `codex budget` | anyone | by hand | Prints the budget table. `--override 2h` writes an **Override**, and `--clear-stop` clears a **Stop** (admins only). |
+| `codex-shared-perms.path` | root | auth.json changes | Restores `chmod 0660`, group `codex-shared` (FR-020). |
+
+The **Yield** test (FR-012) runs over consecutive **Readings** inside the current 5h window. A rise counts unless a **Borrower turn** overlaps the span from 5 minutes before the earlier **Reading** to the later one. A turn that has no end record counts as running for at most 2 hours.
+
+## Complexity Tracking
+
+None.
