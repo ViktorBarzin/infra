@@ -1,8 +1,8 @@
 [Unit]
-Description=Weekly devvm disk cleanup
+Description=Daily devvm disk cleanup
 
 [Timer]
-OnCalendar=Sun *-*-* 04:00:00
+OnCalendar=*-*-* 04:00:00
 Persistent=true
 RandomizedDelaySec=10min
 
