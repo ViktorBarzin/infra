@@ -175,7 +175,8 @@ The answer has no Service tag, login or log. On the Installer's hosting the
 token sits in a config file outside the docroot, and the page's folder
 takes a password over HTTPS only. Its host, paths and password are client
 facts, so they are in memory (`homelab memory recall "Installer page"`) and
-Viktor's Vault, not here. To change the token, write a new value to Vault,
+Viktor's Vault, not here. The page's code, with the rest of that web site,
+is in a private Forgejo repo of Viktor's, also named in memory. To change the token, write a new value to Vault,
 let the ExternalSecret sync (1 hour, or annotate it to force), and put the
 same value in the hosting's config file.
 
