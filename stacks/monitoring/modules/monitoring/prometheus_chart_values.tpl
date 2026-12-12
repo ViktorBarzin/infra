@@ -5949,8 +5949,25 @@ serverFiles:
       # that catch cascade-style failures (March 2026 26h outage class).
       - name: "Upgrade Gates"
         rules:
+          # The control plane is one VM, so a planned kured reboot of k8s-master
+          # takes the apiserver down for 3-5 min. Over 26 weeks to 2026-12-12 there
+          # were 27 hours with up == 0; 9 of them were master reboots that kured
+          # (or a manual drain) had cordoned first, e.g. 2026-12-12 02:29 cordon,
+          # 02:36-02:40 down. Those are held off while k8s-master is cordoned and
+          # the cordon is under 30 min old. kube-state-metrics goes stale while the
+          # apiserver is down (gap 02:38-02:41 that night), hence max_over_time
+          # [10m]: a master that does not come back fires once the cordon series
+          # has been gone 10 min, and a cordon older than 30 min stops holding it.
+          # Backtest: every unplanned episode (2026-06-16 crashloop, 09-06,
+          # 11-22, 12-06, 12-11, ...) still counts minute for minute; every
+          # cordoned-reboot minute is dropped.
           - alert: KubeAPIServerDown
-            expr: up{job="kubernetes-apiservers"} == 0
+            expr: |
+              up{job="kubernetes-apiservers"} == 0
+                unless on() (
+                  max(max_over_time(kube_node_spec_unschedulable{node="k8s-master"}[10m])) == 1
+                  and on() min(min_over_time(kube_node_spec_unschedulable{node="k8s-master"}[30m])) == 0
+                )
             for: 2m
             labels:
               severity: critical
