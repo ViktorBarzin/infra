@@ -219,8 +219,9 @@ resource "kubernetes_persistent_volume_claim" "cache" {
   }
   spec {
     access_modes = ["ReadWriteOnce"]
-    # SSD since 2026-11-03: read-heavy, regenerable cache (android-emulator has the details).
-    storage_class_name = "proxmox-lvm-ssd"
+    # SAS since 2026-12-12: off the SSD to spare its wear (it wrote ~4 GB/day
+    # here) and off sdc's reads (docs/architecture/storage.md).
+    storage_class_name = "proxmox-lvm-sas"
     resources {
       requests = { storage = "5Gi" }
     }
@@ -391,8 +392,9 @@ resource "kubernetes_persistent_volume_claim" "apps_cache" {
   }
   spec {
     access_modes = ["ReadWriteOnce"]
-    # SSD since 2026-11-03: read-heavy, regenerable cache (android-emulator has the details).
-    storage_class_name = "proxmox-lvm-ssd"
+    # SAS since 2026-12-12: off the SSD to spare its wear (it wrote ~4 GB/day
+    # here) and off sdc's reads (docs/architecture/storage.md).
+    storage_class_name = "proxmox-lvm-sas"
     resources {
       requests = { storage = "5Gi" }
     }
@@ -581,8 +583,9 @@ resource "kubernetes_persistent_volume_claim" "cloud_apps_cache" {
     }
   }
   spec {
-    access_modes       = ["ReadWriteOnce"]
-    storage_class_name = "proxmox-lvm-ssd"
+    access_modes = ["ReadWriteOnce"]
+    # SAS since 2026-12-12, like the other two renovate caches.
+    storage_class_name = "proxmox-lvm-sas"
     resources {
       requests = { storage = "5Gi" }
     }
