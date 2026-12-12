@@ -35,7 +35,7 @@ const (
 func codexBudgetCommands() []Command {
 	return []Command{
 		{Path: []string{"codex", "budget"}, Tier: TierWrite,
-			Summary: "how much of Anca's shared Codex account Borrowers may use now: codex budget [--json] | --override [2h] (max 4h) | --clear-stop (admins)",
+			Summary: "how much of Anca's shared Codex account Borrowers may use now: codex budget [--json] | --override [2h] (max 4h) | --clear-stop (admins) | --owner-away | --owner-back (admins, the Owner)",
 			Run:     codexBudgetViewMain},
 		{Path: []string{"codex", "budget", "read"}, Tier: TierWrite,
 			Summary: "take a Reading of the shared Codex account's usage, file an issue for a new Stop, trim old records (the 30-min timer)",
@@ -484,6 +484,7 @@ func codexDur(d time.Duration) string {
 func runCodexView(e codexBudgetEnv, args []string) error {
 	var (
 		asJSON, clearStop, override bool
+		ownerAway, ownerBack        bool
 		dur                         = codexOverrideDefault
 	)
 	for i := 0; i < len(args); i++ {
@@ -496,6 +497,12 @@ func runCodexView(e codexBudgetEnv, args []string) error {
 			asJSON = true
 		case "clear-stop":
 			clearStop = true
+		case "owner-away", "owner-back":
+			// A value would read as a direction (--owner-away=false) and be lost.
+			if hasValue {
+				return fmt.Errorf("--%s takes no value; use --owner-away or --owner-back", name)
+			}
+			ownerAway, ownerBack = ownerAway || name == "owner-away", ownerBack || name == "owner-back"
 		case "override":
 			override = true
 			if !hasValue && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
@@ -510,12 +517,20 @@ func runCodexView(e codexBudgetEnv, args []string) error {
 				dur = d
 			}
 		default:
-			return fmt.Errorf("unknown flag %q (codex budget [--json] | --override [D] | --clear-stop)", args[i])
+			return fmt.Errorf("unknown flag %q (codex budget [--json] | --override [D] | --clear-stop | --owner-away | --owner-back)", args[i])
+		}
+	}
+	actions := 0
+	for _, on := range []bool{override, clearStop, ownerAway, ownerBack} {
+		if on {
+			actions++
 		}
 	}
 	switch {
-	case override && clearStop:
-		return fmt.Errorf("--override and --clear-stop are separate actions; run them one at a time")
+	case actions > 1:
+		return fmt.Errorf("--override, --clear-stop, --owner-away and --owner-back are separate actions; run them one at a time")
+	case ownerAway || ownerBack:
+		return e.setOwnerAway(ownerAway, asJSON)
 	case override:
 		return e.setOverride(dur, asJSON)
 	case clearStop:
@@ -548,6 +563,44 @@ func (e codexBudgetEnv) setOverride(d time.Duration, asJSON bool) error {
 	}
 	fmt.Fprintf(e.Stdout, "Override by %s for %s, until %s. Borrowers may go past the Allowance until then; the Ceiling and any Yield still apply.\n",
 		o.User, codexDur(d), codexClock(o.Until, now, e.Loc))
+	return nil
+}
+
+// setOwnerAway records the Owner going away or coming back (away.switch).
+// Only an admin or the Owner herself may switch.
+func (e codexBudgetEnv) setOwnerAway(away, asJSON bool) error {
+	if e.User != e.Cfg.Owner {
+		admin, err := e.IsAdmin()
+		if err != nil {
+			return fmt.Errorf("checking admin rights: %w", err)
+		}
+		if !admin {
+			return fmt.Errorf("only an admin (group sudo) or %s sets the Owner away or back; %s is neither", e.Cfg.Owner, e.User)
+		}
+	}
+	sw := codexOwnerSwitch{At: e.Now().UTC(), User: e.User, Away: away}
+	unlock, err := e.Store.lock(true, e.LockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := codexAppend(e.Store, codexOwnerFile, sw); err != nil {
+		return err
+	}
+	if asJSON {
+		b, err := json.Marshal(sw)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(e.Stdout, string(b))
+		return nil
+	}
+	if away {
+		fmt.Fprintf(e.Stdout, "Owner away, set by %s. Borrowers may use up to the Ceiling (%d%% weekly, %d%% 5h) until --owner-back; the Yield still applies.\n",
+			sw.User, e.Cfg.CeilingWeekly, e.Cfg.CeilingFiveHour)
+		return nil
+	}
+	fmt.Fprintf(e.Stdout, "Owner back, set by %s. The Reserve rules apply again.\n", sw.User)
 	return nil
 }
 
@@ -619,6 +672,7 @@ type codexViewJSON struct {
 	RefreshError      string            `json:"refresh_error,omitempty"`
 	Yield             *codexViewYield   `json:"yield"`
 	Override          *codexOverride    `json:"override"`
+	OwnerAway         *codexOwnerSwitch `json:"owner_away"`
 	Stop              *codexStop        `json:"stop"`
 }
 
@@ -641,7 +695,7 @@ func (e codexBudgetEnv) view(asJSON bool) error {
 	v := decideCodexBudget(h, now, e.Cfg)
 
 	out := codexViewJSON{Open: v.Open, Rule: string(v.Rule), Verdict: v.Line(now, e.Loc), StartReserve: v.StartReserve,
-		RefreshError: note, Override: v.Override, Stop: v.Stop, Windows: []codexViewWindow{}}
+		RefreshError: note, Override: v.Override, OwnerAway: v.Away, Stop: v.Stop, Windows: []codexViewWindow{}}
 	if out.Rule == "" {
 		out.Rule = "open"
 	}
@@ -692,11 +746,16 @@ func (e codexBudgetEnv) view(asJSON bool) error {
 	if note != "" {
 		fmt.Fprintln(w, "Last refresh: "+note)
 	}
-	learned := "the default until 28 days of Readings"
-	if v.StartReserve != e.Cfg.DefaultStart {
-		learned = "learned from Anca's highest week + 10"
+	if v.Away != nil {
+		fmt.Fprintf(w, "Owner away since %s, set by %s: the Reserve is 100 minus the Ceiling until --owner-back\n",
+			codexClock(v.Away.At, now, e.Loc), v.Away.User)
+	} else {
+		learned := "the default until 28 days of Readings"
+		if v.StartReserve != e.Cfg.DefaultStart {
+			learned = "learned from Anca's highest week + 10"
+		}
+		fmt.Fprintf(w, "Weekly Reserve starts at %s (%s) and falls to 10%% at the reset\n", codexPct(v.StartReserve), learned)
 	}
-	fmt.Fprintf(w, "Weekly Reserve starts at %s (%s) and falls to 10%% at the reset\n", codexPct(v.StartReserve), learned)
 	if v.Yield != nil {
 		fmt.Fprintf(w, "Yield to Anca until %s (%s window %d%% -> %d%% at %s)\n", codexClock(v.Yield.Until, now, e.Loc),
 			v.Yield.Window, v.Yield.Before, v.Yield.After, codexClock(v.Yield.To.At, now, e.Loc))

@@ -331,6 +331,10 @@ _Avoid_: pause, backoff, cooldown
 A time-boxed permission for **Borrowers** to go past the **Allowance**, still bounded by the **Ceiling** and the **Yield**.
 _Avoid_: bypass, force
 
+**Owner away**:
+A state, set on the **Owner**'s word, in which **Borrowers** may use the account up to the **Ceiling** and the **Reserve** rules pause.
+_Avoid_: owner absent, vacation mode
+
 **Ceiling**:
 The account total at which **Borrowers** stop even during an **Override**, so the **Owner** is never fully locked out.
 _Avoid_: hard cap, max

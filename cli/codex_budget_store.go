@@ -25,6 +25,7 @@ const (
 	codexTurnsFile     = "turns.jsonl"
 	codexOverridesFile = "overrides.jsonl"
 	codexStopsFile     = "stops.jsonl"
+	codexOwnerFile     = "owner.jsonl"
 	codexLockFile      = ".lock"
 	// The last usage request that failed without a refusal, one JSON object.
 	// It holds back retries for 2 min (outcome.reading-budget).
@@ -171,6 +172,10 @@ func (s codexStore) load() (codexHistory, int, error) {
 	if h.Stops, n, err = codexLoadFile[codexStop](s, codexStopsFile); err != nil {
 		return h, bad, err
 	}
+	bad += n
+	if h.Owner, n, err = codexLoadFile[codexOwnerSwitch](s, codexOwnerFile); err != nil {
+		return h, bad, err
+	}
 	return h, bad + n, nil
 }
 
@@ -242,14 +247,14 @@ func (s codexStore) writeStops(stops []codexStop) error {
 }
 
 // trim drops records older than cutoff (reading.history keeps 12 weeks), and
-// lines that do not parse. An uncleared Stop is kept whatever its age. The
-// caller holds the exclusive lock.
+// lines that do not parse. An uncleared Stop is kept whatever its age, and so
+// is the latest Owner switch (away.kept). The caller holds the exclusive lock.
 func (s codexStore) trim(cutoff time.Time) error {
 	type stamped struct {
 		At        time.Time       `json:"at"`
 		ClearedAt json.RawMessage `json:"cleared_at"`
 	}
-	for _, file := range []string{codexReadingsFile, codexTurnsFile, codexOverridesFile, codexStopsFile} {
+	for _, file := range []string{codexReadingsFile, codexTurnsFile, codexOverridesFile, codexStopsFile, codexOwnerFile} {
 		path := filepath.Join(s.Dir, file)
 		lines, err := codexReadLines(path)
 		if err != nil {
@@ -258,14 +263,24 @@ func (s codexStore) trim(cutoff time.Time) error {
 		if lines == nil {
 			continue
 		}
+		latestSwitch := -1
+		if file == codexOwnerFile {
+			var latestAt time.Time
+			for i, l := range lines {
+				var st stamped
+				if json.Unmarshal(l, &st) == nil && (latestSwitch < 0 || !st.At.Before(latestAt)) {
+					latestSwitch, latestAt = i, st.At
+				}
+			}
+		}
 		kept := make([][]byte, 0, len(lines))
-		for _, l := range lines {
+		for i, l := range lines {
 			var st stamped
 			if err := json.Unmarshal(l, &st); err != nil {
 				continue
 			}
 			uncleared := file == codexStopsFile && (len(st.ClearedAt) == 0 || string(st.ClearedAt) == "null")
-			if uncleared || !st.At.Before(cutoff) {
+			if uncleared || i == latestSwitch || !st.At.Before(cutoff) {
 				kept = append(kept, l)
 			}
 		}

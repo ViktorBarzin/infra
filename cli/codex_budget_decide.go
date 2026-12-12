@@ -80,11 +80,19 @@ type codexStop struct {
 	ClearedAt *time.Time `json:"cleared_at"`
 }
 
+// codexOwnerSwitch records the Owner going away or coming back (away.switch).
+type codexOwnerSwitch struct {
+	At   time.Time `json:"at"`
+	User string    `json:"user"`
+	Away bool      `json:"away"`
+}
+
 type codexHistory struct {
 	Readings  []codexReading
 	Turns     []codexTurnEvent
 	Overrides []codexOverride
 	Stops     []codexStop
+	Owner     []codexOwnerSwitch
 }
 
 type codexBudgetConfig struct {
@@ -171,6 +179,8 @@ type codexVerdict struct {
 	Stop         *codexStop
 	Yield        *codexYield
 	Override     *codexOverride
+	// Away is the switch that set the Owner away, nil while she is present.
+	Away *codexOwnerSwitch
 }
 
 // codexWeeklyReserve falls in a straight line from start at the window's start
@@ -185,7 +195,12 @@ func codexWeeklyReserve(start float64, w codexWindow, t time.Time) float64 {
 	return end + (start-end)*frac
 }
 
-func codexReserve(cfg codexBudgetConfig, start float64, w codexWindow, t time.Time) float64 {
+// codexReserve is a window's Reserve at t. While the Owner is away it is 100
+// minus the window's Ceiling, so the Ceiling is the only limit (away.ceiling-only).
+func codexReserve(cfg codexBudgetConfig, start float64, w codexWindow, t time.Time, away bool) float64 {
+	if away {
+		return float64(100 - codexCeiling(cfg, w))
+	}
 	if w.Kind() == "5h" {
 		return cfg.FiveHourReserve
 	}
@@ -200,12 +215,12 @@ func codexReserve(cfg codexBudgetConfig, start float64, w codexWindow, t time.Ti
 func decideCodexBudget(h codexHistory, now time.Time, cfg codexBudgetConfig) (v codexVerdict) {
 	readings := codexSortedReadings(h.Readings, now)
 	yields := codexYields(readings, h.Turns, now, cfg)
-	v = codexVerdict{StartReserve: codexLearnedStart(readings, yields, now, cfg)}
+	v = codexVerdict{StartReserve: codexLearnedStart(readings, yields, now, cfg), Away: codexOwnerAway(h.Owner, now)}
 	if len(readings) > 0 {
 		latest := readings[len(readings)-1]
 		v.Latest = &latest
 		for _, w := range latest.Windows {
-			r := codexReserve(cfg, v.StartReserve, w, now)
+			r := codexReserve(cfg, v.StartReserve, w, now, v.Away != nil)
 			v.Windows = append(v.Windows, codexWindowStatus{Kind: w.Kind(), UsedPercent: w.UsedPercent, Reserve: r, Allowance: 100 - r, ResetAt: w.ResetAt})
 		}
 	}
@@ -275,6 +290,28 @@ func decideCodexBudget(h codexHistory, now time.Time, cfg codexBudgetConfig) (v 
 	return v
 }
 
+// codexOwnerAway returns the switch that started the current away period, or
+// nil when the latest switch at or before now says the Owner is present. With
+// no switch she is present (away.switch). A repeated --owner-away does not
+// move the start (away.shown).
+func codexOwnerAway(switches []codexOwnerSwitch, now time.Time) *codexOwnerSwitch {
+	past := make([]codexOwnerSwitch, 0, len(switches))
+	for _, s := range switches {
+		if !s.At.After(now) {
+			past = append(past, s)
+		}
+	}
+	sort.SliceStable(past, func(i, j int) bool { return past[i].At.Before(past[j].At) })
+	if len(past) == 0 || !past[len(past)-1].Away {
+		return nil
+	}
+	start := len(past) - 1
+	for start > 0 && past[start-1].Away {
+		start--
+	}
+	return &past[start]
+}
+
 func codexCeiling(cfg codexBudgetConfig, w codexWindow) int {
 	if w.Kind() == "5h" {
 		return cfg.CeilingFiveHour
@@ -304,8 +341,9 @@ func codexOpensAt(v codexVerdict, latest codexReading, cfg codexBudgetConfig) (u
 	if v.Yield != nil {
 		later(v.Yield.Until, false)
 	}
-	// An Override skips the Allowance only while it lasts.
-	if v.Override != nil && v.Override.Until.After(until) {
+	// An Override skips the Allowance only while it lasts. While the Owner is
+	// away the Allowance is the Ceiling, handled above.
+	if v.Away != nil || (v.Override != nil && v.Override.Until.After(until)) {
 		return until, approx
 	}
 	for i, w := range latest.Windows {

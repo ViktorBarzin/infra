@@ -6,7 +6,7 @@ The parts:
 
 - A reader: `codex-budget-read.timer` runs `homelab codex budget read` as wizard every 30 minutes. It takes a **Reading** of both **Usage windows** from OpenAI and appends it to the state directory.
 - Two managed Codex hooks in `/etc/codex/requirements.toml`. Before each prompt, `homelab codex budget gate` decides whether the prompt may run. When a turn ends, `homelab codex budget turn-end` records it.
-- One pure decision in the CLI. It reads the stored Readings, turns, Overrides and Stops, and returns "open" or "closed: reason until time".
+- One pure decision in the CLI. It reads the stored Readings, turns, Overrides, Stops and Owner switches, and returns "open" or "closed: reason until time".
 - `codex-shared-perms.path`, a root unit that keeps the sign-in file readable by the whole `codex-shared` group.
 
 Terms in bold are from `GLOSSARY.md`, "Borrowing Anca's Codex account". The behaviour is specified in `specs/001-codex-budget/spec.md`, and the requirement IDs below are from that file.
@@ -27,6 +27,7 @@ Anca uses the account rarely, so most of it was idle. The budget lets Borrowers 
 | **Yield** | A rise of at least 1 point between two Readings, with no Borrower turn in that span or in the 5 minutes before it, is the Owner's use. Borrowers then may not start a turn until the 5h window in the later Reading resets. |
 | **Override** | `homelab codex budget --override [D]` lets Borrowers past the Allowance for D: 2 hours by default, 4 hours at most. The Ceiling and any Yield still apply. |
 | **Ceiling** | 90% weekly or 80% 5h. Borrowers stop there even during an Override. |
+| **Owner away** | Set on Anca's word with `homelab codex budget --owner-away`. Each window's Reserve becomes 100 minus its Ceiling, so Borrowers may use up to 90% weekly and 80% 5h. The Yield, a Stop and a stale Reading still refuse. `--owner-back` restores the rules above. With no switch on record, the Owner is present. |
 
 Example: with the weekly window 58% used and 6 days to reset, the weekly Reserve is 10 + 40 × 6/7, about 44%. The Allowance is about 56%, so a Borrower prompt is refused. In the last hour of a quiet week the Reserve is close to 10%, so Borrowers may use up to 89% of the week.
 
@@ -75,6 +76,7 @@ Each file holds one JSON object per line. Files are created with mode 0660, and 
 | `turns.jsonl` | A Borrower turn event: time, user, session and turn ID, `start` or `end` |
 | `overrides.jsonl` | An Override: who set it, when, and until when |
 | `stops.jsonl` | A Stop: time, user, HTTP status, issue number, and when an admin cleared it |
+| `owner.jsonl` | An Owner switch: time, user, and whether the Owner is away |
 
 The Yield and the learned Reserve have no file. The decision derives them from the Readings and turns each time.
 
@@ -113,6 +115,7 @@ Every user's `~/.codex/auth.json` is a link to `/opt/codex-shared/auth.json` (se
 | Go past the Allowance | `homelab codex budget --override 2h`. The limit is 4h, and a longer value exits 2. The record keeps who set it, when and for how long |
 | Take a Reading now | `sudo systemctl start codex-budget-read`, then `homelab codex budget` |
 | Clear a Stop (admins) | `homelab codex budget --clear-stop` |
+| Anca away or back (admins, or Anca herself) | `homelab codex budget --owner-away` or `--owner-back`. The latest switch wins and is kept whatever its age |
 | Check the sign-in file | `stat -c '%U:%G %a' /opt/codex-shared/auth.json /opt/codex-shared/auth.json.lock` prints `<user>:codex-shared 660` for both |
 | Check the hooks | `grep -c '^command = "homelab codex budget' /etc/codex/requirements.toml` prints `2`. After a Borrower's next prompt, `tail -n 1 /var/lib/codex-budget/turns.jsonl` shows a `start` for that user. Do not run the gate by hand as the Owner for this check: it prints `{}` before it reads anything, so it passes when no hook is installed |
 

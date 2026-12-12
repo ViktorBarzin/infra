@@ -2,9 +2,10 @@
 
 | Verb | Tier | Output | Exit |
 |---|---|---|---|
-| `codex budget [--json]` | read | Table per window: used %, Reserve, Allowance, reset (local time); Reading age; Yield or Override with end; verdict line | 0 |
+| `codex budget [--json]` | read | Table per window: used %, Reserve, Allowance, reset (local time); Reading age; starting Reserve or "Owner away since"; Yield or Override with end; verdict line | 0 |
 | `codex budget --override [D]` | write | Confirms the Override and its end. D defaults to 2h, max 4h | 0, or 2 over 4h |
 | `codex budget --clear-stop` | write (admins) | Confirms the Stop is cleared | 0 |
+| `codex budget --owner-away` / `--owner-back` | write (admins, the Owner) | Confirms the switch | 0 |
 | `codex budget read` | write | One line: the Reading, or why it was skipped | 0, or 1 on a Stop |
 | `codex budget gate` | write | Hook JSON on stdout (below) | always 0 |
 | `codex budget turn-end` | write | nothing | always 0 |

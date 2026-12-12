@@ -95,6 +95,25 @@ After 4 weeks of **Readings**, the starting weekly **Reserve** is no longer fixe
 
 ---
 
+### User Story 6 - The Owner is away (Priority: P2)
+
+Anca says she does not need Codex for a while. Viktor runs `homelab codex budget --owner-away`. **Borrowers** may then use the account up to the **Ceiling**, all week. The **Yield** still pauses them if the account rises while no **Borrower** works. When Anca wants Codex again, Viktor or Anca runs `homelab codex budget --owner-back`, and the **Reserve** rules apply again.
+
+**Why this priority**: The fixed **Reserve** keeps half the week unused while the **Owner** does not use the account at all.
+
+**Independent Test**: Set the **Owner away** and send a **Borrower** prompt at 85% weekly with 6 days to reset (it runs) and at 90% (it is refused at the **Ceiling**). Set the **Owner** back and send it at 60% (it is refused by the **Allowance**).
+
+**Acceptance Scenarios**:
+
+1. **Given** the **Owner** is away and the weekly window is 85% used with 6 days to reset, **When** wizard sends a prompt, **Then** the prompt runs.
+2. **Given** the **Owner** is away and the weekly window is 90% used, **When** wizard sends a prompt, **Then** it is refused at the **Ceiling**.
+3. **Given** the **Owner** is away and a **Yield** is in force, **When** emo sends a prompt, **Then** it is refused for the **Yield**.
+4. **Given** the **Owner** was set away and then back, **When** wizard sends a prompt at 60% weekly with 6 days to reset, **Then** it is refused by the **Allowance**.
+5. **Given** emo, who is neither an admin nor the **Owner**, **When** emo runs `--owner-away`, **Then** it is refused and nothing changes.
+6. **Given** the **Owner** was set away 13 weeks ago, **When** old records are trimmed, **Then** the **Owner** is still away.
+
+---
+
 ### Edge Cases
 
 - The account reports only the weekly window, as it did from July to August 2026. The gate applies the weekly rule and skips the 5h rule. A **Yield** then lasts 5 hours from the **Reading** that showed the rise.
@@ -132,6 +151,11 @@ After 4 weeks of **Readings**, the starting weekly **Reserve** is no longer fixe
 - **reserve.learned**: Once there are 28 days of **Readings**, the starting weekly **Reserve** MUST be the **Owner**'s highest attributed use in any complete weekly window, plus 10 points. It MUST be at least 20% and at most 90%. Before 28 days it MUST be 50%. The **Owner**'s attributed use is the sum of the rises that started a **Yield**.
 - **gate.shared-allowance**: All **Borrowers** MUST share one **Allowance**.
 - **signin.group-readable**: The shared sign-in MUST stay usable by every devvm user in the Codex group, including after the sign-in renews itself.
+- **away.switch**: `homelab codex budget --owner-away` and `--owner-back` MUST set whether the **Owner** is away. Only an admin or the **Owner** may run them. Each switch MUST record who set it and when. The latest switch wins, and with no switch the **Owner** is present.
+- **away.ceiling-only**: While the **Owner** is away, each window's **Reserve** MUST be 100 minus its **Ceiling**, so the **Ceiling** is the only limit on use.
+- **away.other-rules-apply**: While the **Owner** is away, the **Yield**, a **Stop**, a stale **Reading** and a reached limit MUST still refuse **Borrower** prompts.
+- **away.kept**: The latest switch MUST be kept whatever its age.
+- **away.shown**: `homelab codex budget` MUST show that the **Owner** is away, since when, and who set it.
 
 ### Key Entities
 
@@ -140,6 +164,7 @@ After 4 weeks of **Readings**, the starting weekly **Reserve** is no longer fixe
 - **Yield**: start time, the **Reading** that triggered it, and its end time (the 5h reset).
 - **Override**: who set it, start time, end time.
 - **Stop**: the time, the status code, the issue it filed, and whether an admin has cleared it.
+- **Owner switch**: who set it, when, and whether the **Owner** is away.
 
 ## Success Criteria *(mandatory)*
 
