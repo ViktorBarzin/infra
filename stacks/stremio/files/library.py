@@ -11,9 +11,11 @@ unfinished file "<name>.!qB", so it never shows. Files are served only when
 they are on that list, so no other path on the share is reachable.
 
 Saves: each Stremio account installs its own manifest,
-/<token>/a/<account>/manifest.json (viktor, emo), whose rows offer "Save this
-episode", show "Saving 45%" and play the copy once it is "Saved"; saves.py
-explains the rules. The old /<token>/manifest.json is the viktor account.
+/<token>/a/<account>/manifest.json (viktor, emo), whose rows show "Saving 45%"
+and play the copy once it is "Saved", and a second addon installed last,
+/<token>/a/<account>/end/manifest.json, whose rows offer "Save this episode"
+and "Remove save", so they come after every playable row; saves.py explains
+the rules. The old /<token>/manifest.json is the viktor account.
 
 Subtitles: the accounts in SUBTITLES_ACCOUNTS (viktor) also get a subtitles
 resource, "English (synced)", timed to the sound of the file that plays;
@@ -183,6 +185,17 @@ def make_handler(root: str, token: str, public_url: str, saves: Saves | None = N
             if rest == "manifest.json" and saves and account:
                 self.send_json(account_manifest(account))
                 return
+            # The save addon, installed last: only the Save and Remove rows.
+            if saves and account and rest.startswith("end/"):
+                m = re.match(r"^end/stream/(movie|series)/([^/]+)\.json$", rest)
+                vid = urllib.parse.unquote(m.group(2)) if m else ""
+                if rest == "end/manifest.json":
+                    self.send_json(saves_module.save_manifest(saves.accounts[account]))
+                elif m and STREAM_ID.match(vid):
+                    self.send_json({"streams": saves.rows(account, m.group(1), vid)[1]})
+                else:
+                    self.not_found()
+                return
             m = re.match(r"^subtitles/(movie|series)/([^/]+?)(?:/([^/]+))?\.json$", rest)
             if m and account:
                 # An install whose manifest still lists subtitles gets an empty
@@ -208,7 +221,7 @@ def make_handler(root: str, token: str, public_url: str, saves: Saves | None = N
                         self.not_found()
                         return
                     imdb = media_id.split(":")[0]
-                    found = saves.rows(account, kind, media_id) + rows(root, file_base, kind, media_id, saves.saved_paths(account, imdb))
+                    found = saves.rows(account, kind, media_id)[0] + rows(root, file_base, kind, media_id, saves.saved_paths(account, imdb))
                 else:
                     found = rows(root, file_base, kind, media_id)
                 self.send_json({"streams": found})

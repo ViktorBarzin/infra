@@ -91,6 +91,7 @@ CLIPS = ("saved", "saving", "no_copy", "removed", "season")
 LABELS = {
     "en": {
         "addon": "Our server",
+        "save_addon": "Our server: save",
         "description": "Save films and episodes to watch later. Also plays files on our server.",
         "catalog": "Saved",
         "save_episode": "Save this episode",
@@ -106,6 +107,7 @@ LABELS = {
     },
     "bg": {
         "addon": "Нашият сървър",
+        "save_addon": "Нашият сървър: запази",
         "description": "Запази за по-късно филми и епизоди. Пуска и файлове от нашия сървър.",
         "catalog": "Запазени",
         "save_episode": "Запази този епизод",
@@ -468,6 +470,22 @@ def manifest(account: Account) -> dict:
     }
 
 
+def save_manifest(account: Account) -> dict:
+    """The second addon, installed last on the account: its rows are the Save,
+    Follow, Try again and Remove rows, so they come after every playable row
+    (Stremio lists rows addon by addon, in the account's addon order)."""
+    return {
+        "id": "me.viktorbarzin.library.save",
+        "version": "1.0.0",
+        "name": LABELS[account.lang]["save_addon"],
+        "description": LABELS[account.lang]["description"],
+        "resources": ["stream"],
+        "types": ["movie", "series"],
+        "idPrefixes": ["tt"],
+        "catalogs": [],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Services
 
@@ -763,12 +781,13 @@ class Saves:
 
     # -- rows -----------------------------------------------------------------
 
-    def rows(self, account: str, kind: str, vid: str) -> list[dict]:
+    def rows(self, account: str, kind: str, vid: str) -> tuple[list[dict], list[dict]]:
+        """(status rows for the main addon, Save and Remove rows for the save addon)."""
         acct = self.accounts[account]
         labels = LABELS[acct.lang]
         parsed = parse_video_id(vid)
         if not parsed or (kind == "series") != (parsed[1] is not None):
-            return []
+            return [], []
         base = f"{acct.public_url}/{self.token}/a/{account}"
         tap = f"{base}/v/{vid}"
 
@@ -785,11 +804,11 @@ class Saves:
         save = self.save_of(account, vid)
         if save is None or save["state"] == "removed":
             if kind == "movie":
-                return [row(labels["save_film"], tap)]
-            return [row(labels["save_episode"], tap), row(labels["save_season"], f"{base}/follow/{vid}")]
+                return [], [row(labels["save_film"], tap)]
+            return [], [row(labels["save_episode"], tap), row(labels["save_season"], f"{base}/follow/{vid}")]
         remove = row(labels["remove"], f"{base}/remove/{vid}")
         if save["state"] == "gave_up":
-            return [row(labels["no_copy"], tap), row(labels["try_again"], f"{base}/retry/{vid}"), remove]
+            return [row(labels["no_copy"], tap)], [row(labels["try_again"], f"{base}/retry/{vid}"), remove]
         copy = self.copy_of(account, vid)
         if copy and copy["status"] == "ready":
             size = f"💾 {copy['size'] / 1e9:.2f} GB" if copy["size"] else ""
@@ -800,15 +819,15 @@ class Saves:
             if acct.lang == "bg":
                 # A short Stream row, as emo's AIOStreams rows (variant bg-rows): quality | language · size, then 🟢 Запазено.
                 r = {"name": quality_label(int(m.group(1)) if m else None), "title": short_detail(copy, labels["saved"]), "url": tap, "behaviorHints": hints}
-                return [r, remove]
+                return [r], [remove]
             detail = "\n".join(x for x in (copy["release"], size) if x)
-            return [row(labels["saved"], tap, detail, hints, int(m.group(1)) if m else None), remove]
+            return [row(labels["saved"], tap, detail, hints, int(m.group(1)) if m else None)], [remove]
         if copy:
             label = labels["saving_pct"].format(pct=int(copy["progress"]))
-            return [row(label, tap, "" if acct.lang == "bg" else copy["release"]), remove]
+            return [row(label, tap, "" if acct.lang == "bg" else copy["release"])], [remove]
         now = self.clock()
         waiting = (save["air_date"] and save["air_date"] > now) or save["probe"]
-        return [row(labels["waiting"] if waiting else labels["saving"], tap), remove]
+        return [row(labels["waiting"] if waiting else labels["saving"], tap)], [remove]
 
     def catalog(self, account: str) -> list[dict]:
         rows = self.q(
