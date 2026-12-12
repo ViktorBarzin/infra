@@ -14,9 +14,21 @@
 # backups. Retention: incrementals 28 days, fulls 35 days, which keeps the
 # base of every retained incremental (a base is at most 7 days older).
 # Restore: docs/runbooks/restore-claude-sessions.md.
+#
+# Bandwidth cap: the BACKUP query reads at most BACKUP_BANDWIDTH bytes/s
+# (ClickHouse max_backup_bandwidth, 0 = unlimited). Unthrottled, the run
+# that the nightly-chain starts at ~00:01 UTC copied 7.7 GB in ~280 s
+# (2026-12-12). The data is on sdd, but the copy lands on /srv/nfs on the
+# Proxmox host's sdc, where etcd lives: sdc ran 80-90% busy and etcd WAL fsync
+# p99 hit 8 s from 00:03 to the end of the backup every night, and kube-apiserver
+# failed liveness and restarted on 11-29, 12-06 (twice, both full backups),
+# 12-11 and 12-12 (ControlPlaneStaticPodRestarted). The mysql and postgres
+# dumps running beside it did not stall etcd once it had finished. At 8 MiB/s
+# a 7-8 GB backup takes ~16 min, well inside the chain's 2 h dump timeout.
 set -euo pipefail
 
-ch() { clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" "$@"; }
+BACKUP_BANDWIDTH=${BACKUP_BANDWIDTH:-8388608}
+ch() { clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" --max_backup_bandwidth="$BACKUP_BANDWIDTH" "$@"; }
 
 t0=$(date -u +%s)
 stamp=$(date -u +%Y%m%d-%H%M%S)
