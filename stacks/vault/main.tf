@@ -2663,6 +2663,13 @@ resource "vault_policy" "projects_emo" {
     path "secret/data/bambuddy-agent" {
       capabilities = ["read"]
     }
+    # Everything the fleet manager worker has (ha_fleet.tf), so emo
+    # administers the ha-fleet boxes with Viktor and every `homelab fleet`
+    # verb runs from his shell (infra#293, 2026-12-12, Viktor). It includes
+    # the Tier-1 state login and the tofu-state transit key, which open every
+    # Tier-1 state, and secret/ha-fleet/_cf_seed, Viktor's Cloudflare token;
+    # Viktor accepted both. Taken by reference so the two never differ.
+    ${vault_policy.ha_fleet_ops.policy}
   EOT
 }
 
