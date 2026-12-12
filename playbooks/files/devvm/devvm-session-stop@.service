@@ -1,0 +1,24 @@
+[Unit]
+Description=Stop a T3 thread of %i that reads most of the saturated devvm disk
+Documentation=file:/usr/local/bin/devvm-session-stop
+
+[Service]
+# devvm-io-guard writes /run/devvm-io-guard/stop-%i.json and starts this. It
+# runs as the thread's owner, because only they may stop their T3 threads,
+# and leaves the result in /run/devvm-session-stop-%i/result.json.
+Type=oneshot
+User=%i
+ExecStart=/usr/local/bin/devvm-session-stop /run/devvm-io-guard/stop-%i.json
+RuntimeDirectory=devvm-session-stop-%i
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=90
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=devvm-session-stop
+
+# The t3 CLI reads and writes the user's ~/.t3, and the stop reaches the
+# user's T3 server on 127.0.0.1, so home and loopback stay open.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

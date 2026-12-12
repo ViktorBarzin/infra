@@ -2,7 +2,7 @@
 
 The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, which also holds etcd for the Kubernetes cluster. Read load from the devvm reaches etcd's write-ahead log directly. Two pieces keep agent disk scans from stalling it:
 
-- `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated.
+- `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated. As a last step it stops the T3 thread that reads most of the disk.
 - `scan-guard.py`, a Claude Code PreToolUse hook that blocks the known whole-disk and whole-transcript scan shapes before they run, and a test Postgres that would keep its data on the disk.
 - `devpg`, the helper that hook points to: a throwaway Postgres with its data in RAM.
 
@@ -55,6 +55,7 @@ Every 2 s it reads the `full` line of `/proc/pressure/io`: the share of time eve
 |---|---|---|
 | Clamp | `full avg10` > 0.5 for 20 s, and the devvm's own disk completing at least 150 reads/s over the last 10 s | Every login slice and T3 unit gets `io.max riops` = 100 divided by the number of those cgroups that read in the last 10 s, so the devvm as a whole stays under 100. A lone user is clamped too. When more cgroups start reading, the value drops (`clamp-adjust`); it does not rise again until release, so it doesn't swing each time the reader count changes. The per-cgroup value goes in `/run/devvm-io-guard/clamp`. The `readers=` field names them: `wizard` for a login slice, `t3:wizard` for a T3 unit. If the devvm is reading less than 150 reads/s, the pressure is coming from elsewhere on the host and the clamp is skipped, logged once per episode as `skip-clamp` |
 | Kill | Clamped for 30 s and `full avg10` still > 0.5 | Stop the eligible process with the highest score, if it read at least 20 MB, or its scope made at least 1,000 disk reads, in the last 10 s. At most one decision every 20 s |
+| Stop a session | Clamped for 60 s, `full avg10` still > 0.5, and one T3 thread's processes read at least half of the devvm's disk reads, and at least 60 MB, in the last 60 s | Stop that thread through T3, the same as its stop button. At most one stop every 10 minutes. See "Stopping a T3 thread" |
 | Release | `full avg60` < 0.2 for 60 s (`reason=quiet`), or 5 minutes after the clamp started (`reason=max`) | Remove the clamp file and run `devvm-io-fairshare.service` once to restore its own caps. After a `max` release, a new clamp needs another 20 s of pressure with the devvm reading at least 150 reads/s |
 
 The 150 reads/s line comes from the first enforcing hours on 2026-10-12. The real scans ran with the devvm at 202 to 552 reads/s. During the host-driven pressure, which held a clamp on every user for 2 h 40 min and still saw etcd reach 8.2 s, the devvm read 77 to 137 reads/s.
@@ -80,6 +81,22 @@ How much is stopped depends on where the scanner runs:
 
 SIGTERM first, then SIGKILL 2 s later: through `cgroup.kill` for a whole scope, or per pid after checking the pid has not been reused.
 
+### Stopping a T3 thread
+
+Added on 2026-12-12. That day the guard clamped 6 times and logged `no-victim` 82 times, because builds, tests and agents are never scanners, so the clamp was all it had. In a 20 s sample that afternoon one T3 session read 65.5 of the devvm's 116.6 MB.
+
+| Part | What it does |
+|---|---|
+| Attribution | T3 sets `T3CODE_THREAD_ID` and `T3_PORT` in each agent's environment, and every command the agent runs inherits them. While sampling, the guard adds each T3-unit process's `read_bytes` growth to its thread. It compares the thread's total over 60 s with the devvm's own bytes read from `/proc/diskstats`. Work in a login slice, such as a Claude session in tmux, is never attributed or stopped |
+| Request | The guard's sandbox has no network and no home directories. It writes `/run/devvm-io-guard/stop-<user>.json` (request id, thread id, port, reason) and starts `devvm-session-stop@<user>.service` |
+| Stop | `/usr/local/bin/devvm-session-stop` runs as the thread's owner. It issues a T3 bearer token for 2 minutes with only `orchestration:read` and `orchestration:operate`, sends `thread.stop` through `orchestration.dispatchCommand` on T3's `/ws`, then revokes the token. It writes the title, link or error to `/run/devvm-session-stop-<user>/result.json` |
+| Notice | The guard logs `stop-session` and keeps the stop in `devvm_io_guard_session_stop{user,thread_id,title,link}` for an hour. `DevvmSessionStoppedForDisk` (severity info, event lane) posts it once with the link |
+| Resume | By hand: send the thread a message. The guard never resumes anything |
+
+T3 0.1.15 offers no supported way for a program outside T3 to stop a thread. The `t3` CLI has no stop verb, and `/mcp` accepts only the credential T3 gives its own agents. The stop uses the command T3's web UI sends. A T3 upgrade can change that protocol; the stop then fails, the guard logs `stop-session-failed`, and the thread keeps running. Checked against T3 0.1.15 on 2026-12-12: the thread went to `interrupted`, its agent process and the agent's background `sleep` exited, and the thread took new messages.
+
+Settings in `playbooks/devvm.yml`: `devvm_io_guard_session_stop` (0 turns it off), `_session_after_secs`, `_session_min_share`, `_session_min_mb`, `_session_cooldown`. With `devvm_io_guard_dry_run: 1` it logs `would-stop-session` and starts nothing.
+
 ### How it ranks
 
 Score = seconds of block-IO wait over the last 10 s, plus MB read over the last 10 s divided by 4. Bytes alone would miss the `du`/`find` shape: `du -s ~/code/infra` on a cold cache read 7 MB but made about 6,100 IOs over 38 s. The wait figure is field 42 of `/proc/<pid>/stat`, which needs `kernel.task_delayacct = 1` (`/etc/sysctl.d/60-devvm-delayacct.conf`). A scanner also needs to have read at least 20 MB, or its cgroup to have made at least 1,000 disk reads (counted from the scope's `io.stat`), inside the same 10 s. Waiting alone does not qualify it: while other VMs keep the host disk busy, a small grep waits too, and on 2026-10-12 five repo greps that had read 0.0 to 2.3 MB each were stopped for that reason. The read count keeps the `du`/`find` shape eligible; the measured `du` above made about 160 reads/s, 1,600 in 10 s. The transcript grep stopped at 06:39 that day had read 29 MB. A score under 1.0 is not a victim either, and the guard logs `no-victim` with the heaviest reader of any kind, which shows when the load is builds rather than scans.
@@ -96,13 +113,13 @@ Every decision is one journald line from `devvm-io-guard.service`, as `key=value
 action=kill dry_run=0 psi_full10=0.62 psi_full60=0.55 user=wizard pid=123 target=scope:run-u5001.scope read_mb=812.3 rios=4210 wait_s=7.9 window_s=10.0 cmd="ugrep -r foo /home"
 ```
 
-`action` is one of `start`, `clamp`/`would-clamp`, `skip-clamp`, `clamp-adjust`, `kill`/`would-kill`, `no-victim`, `release`/`would-release` (with `reason=quiet` or `reason=max`), `stale-clamp-cleared` and `error`. Across the cluster:
+`action` is one of `start`, `clamp`/`would-clamp`, `skip-clamp`, `clamp-adjust`, `kill`/`would-kill`, `no-victim`, `stop-session-requested`/`would-stop-session`, `stop-session`, `stop-session-failed` (with `err=timeout` when the stopper wrote nothing in 120 s), `no-session`, `release`/`would-release` (with `reason=quiet` or `reason=max`), `stale-clamp-cleared` and `error`. The stopper logs as `devvm-session-stop`. Across the cluster:
 
 ```sh
 homelab logs query '{job="devvm-journal", unit="devvm-io-guard.service"}' --since 3d
 ```
 
-Metrics go to `/var/lib/node_exporter/textfile/devvm_io_guard.prom`: `devvm_io_guard_clamp`, `devvm_io_guard_clamp_riops_per_slice`, `devvm_io_guard_dry_run`, `devvm_io_guard_decisions_total{action}`, `devvm_io_guard_pressure_full_avg10`, `devvm_io_guard_own_read_iops` and `devvm_io_guard_last_write_timestamp_seconds`.
+Metrics go to `/var/lib/node_exporter/textfile/devvm_io_guard.prom`: `devvm_io_guard_clamp`, `devvm_io_guard_clamp_riops_per_slice`, `devvm_io_guard_dry_run`, `devvm_io_guard_decisions_total{action}`, `devvm_io_guard_pressure_full_avg10`, `devvm_io_guard_own_read_iops`, `devvm_io_guard_last_write_timestamp_seconds` and `devvm_io_guard_session_stop`.
 
 ### Failure behaviour
 
@@ -112,6 +129,7 @@ An exception in one sweep is logged as `action=error` and the next sweep starts 
 
 ```sh
 python3 playbooks/files/devvm/devvm-io-guard-test.py     # victim choice, eligibility, stage transitions, against a fake /proc
+python3 playbooks/files/devvm/devvm-session-stop-test.py # the T3 stop, against a fake t3 CLI and websocket
 bash playbooks/files/devvm/devvm-io-fairshare-test.sh    # includes the clamp cases
 ```
 
@@ -146,4 +164,4 @@ The image must use the official image's entrypoint (`POSTGRES_PASSWORD`, `POSTGR
 
 - The thresholds (0.5 trigger, 100 riops, 30 s before a kill, 150 reads/s of the devvm's own, 20 MB or 1,000 reads for a kill) come from about a day and a half of data. The `skip-clamp`, `clamp` and `kill` lines from the next days are the data to check them against.
 - 4 of the 29 etcd stalls on 2026-10-11 had no matching devvm pressure. Those came from elsewhere on the host, and this guard does not address them.
-- Python loops and builds that read heavily are clamped but never stopped. If the log shows them as the main source of `no-victim` decisions, the clamp level is the setting to revisit.
+- Python loops and builds that read heavily are clamped but never stopped on their own. Since 2026-12-12, a T3 thread that holds half the devvm's reads is stopped whole instead. Builds in a login slice still have only the clamp.

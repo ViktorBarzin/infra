@@ -17,6 +17,7 @@ does the same with ugrep. Real grep shows up behind xargs, which does not see
 shell functions.
 """
 import importlib.util
+import json
 import os
 import shutil
 import signal
@@ -71,6 +72,10 @@ class Box:
         # /proc/diskstats from it. Above the guard's OWN_RIOPS by default, so
         # the devvm itself is the reader unless a test says otherwise.
         self.disk_rate = 300
+        # Bytes per second the whole devvm disk reads; the session stop
+        # compares one T3 thread's reads with this.
+        self.disk_bytes_rate = 0
+        self.units_started = []
         self.scope_rates = {}
         self.disk(0)
 
@@ -88,8 +93,8 @@ class Box:
     def disk(self, t):
         with open(os.path.join(self.proc, "diskstats"), "w") as fh:
             fh.write("   8       0 sda 9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
-            fh.write(" 252       0 dm-0 %d 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
-                     % int(self.disk_rate * t))
+            fh.write(" 252       0 dm-0 %d 0 %d 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+                     % (int(self.disk_rate * t), int(self.disk_bytes_rate * t / 512)))
         for cgroup, rate in self.scope_rates.items():
             self.scope_rios(cgroup, int(rate * t))
 
@@ -128,9 +133,12 @@ class Box:
             return fh.read().strip()
 
     def proc_add(self, pid, argv, cgroup, ppid=1, start=1000,
-                 read_bytes=0, blkio_ticks=0, stderr=None):
+                 read_bytes=0, blkio_ticks=0, stderr=None, environ=None):
         d = os.path.join(self.proc, str(pid))
         os.makedirs(os.path.join(d, "fd"), exist_ok=True)
+        with open(os.path.join(d, "environ"), "wb") as fh:
+            fh.write(b"".join(("%s=%s\0" % kv).encode()
+                              for kv in (environ or {}).items()))
         with open(os.path.join(d, "cmdline"), "wb") as fh:
             fh.write(b"\0".join(a.encode() for a in argv) + b"\0")
         with open(os.path.join(d, "cgroup"), "w") as fh:
@@ -186,7 +194,15 @@ class Box:
             self.fairshare_runs += 1
 
         return G.Guard(cfg, kill=kill, run_fairshare=fairshare,
-                       log=self.lines.append, uid_name=lambda u: "u%d" % u)
+                       log=self.lines.append, uid_name=lambda u: "u%d" % u,
+                       start_unit=self.units_started.append)
+
+    def session_result(self, user, result):
+        """What devvm-session-stop@<user> writes when it has stopped a thread."""
+        d = os.path.join(self.root, "results", "devvm-session-stop-" + user)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "result.json"), "w") as fh:
+            json.dump(result, fh)
 
     def logged(self, word):
         return [line for line in self.lines if ("action=%s " % word) in line]
@@ -654,6 +670,147 @@ class Stages(unittest.TestCase):
         g.safe_step(0)   # logged, not raised
         self.assertTrue(self.box.logged("error"))
         self.assertFalse(g.clamped)
+
+
+class SessionStop(unittest.TestCase):
+    """Stage 3: stop the T3 thread that makes most of the devvm's reads.
+
+    On 2026-12-12 the guard clamped 6 times and logged no-victim 82 times in a
+    day: the disk stayed saturated and it had nothing it was allowed to stop,
+    because builds and agents are never scanners. In a 20 s sample that
+    afternoon one T3 session read 65.5 of the devvm's 116.6 MB.
+    """
+
+    def setUp(self):
+        self.box = Box()
+        self.box.slice(1000, rios=0)
+        self.box.t3(T3_UNIT)
+        self.box.disk_bytes_rate = 6 * MB
+        self.box.proc_add(1100, ["/usr/bin/t3", "serve"], T3_UNIT, start=5)
+        self.box.proc_add(1101, [CLAUDE, "--output-format", "stream-json"],
+                          T3_UNIT, ppid=1100, start=6,
+                          environ={"T3CODE_THREAD_ID": "thread-a", "T3_PORT": "3773"})
+        self.box.proc_add(1102, ["node", "vite", "build"], T3_UNIT, ppid=1101,
+                          start=7, environ={"T3CODE_THREAD_ID": "thread-a",
+                                            "T3_PORT": "3773"})
+        self.box.proc_add(1201, [CLAUDE, "--output-format", "stream-json"],
+                          T3_UNIT, ppid=1100, start=8,
+                          environ={"T3CODE_THREAD_ID": "thread-b", "T3_PORT": "3773"})
+        self.rates = {1102: 4 * MB, 1201: MB // 2}
+
+    def tearDown(self):
+        self.box.close()
+
+    def run_until(self, g, start, end):
+        t = start
+        while t <= end:
+            for pid, rate in self.rates.items():
+                self.box.proc_io(pid, int(rate * t), 0)
+            self.box.disk(t)
+            g.step(t)
+            t += 2
+        return t
+
+    def guard(self, **overrides):
+        opts = {"SESSION_RESULT_ROOT": os.path.join(self.box.root, "results")}
+        opts.update(overrides)
+        g = self.box.guard(**opts)
+        self.box.pressure(0.9, 0.9)
+        return g
+
+    def request(self, user="wizard"):
+        with open(os.path.join(self.box.state, "stop-%s.json" % user)) as fh:
+            return json.load(fh)
+
+    def test_the_thread_reading_most_of_the_disk_is_stopped(self):
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.assertEqual(self.box.units_started, ["devvm-session-stop@wizard.service"])
+        req = self.request()
+        self.assertEqual((req["thread_id"], req["port"]), ("thread-a", 3773))
+        self.assertIn("disk", req["reason"])
+        line = self.box.logged("stop-session-requested")[0]
+        self.assertIn("thread=thread-a", line)
+        self.assertIn("user=wizard", line)
+
+    def test_the_result_is_logged_and_kept_for_the_alert(self):
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.box.session_result("wizard", {
+            "id": self.request()["id"], "ok": True, "title": 'Build "tv" app',
+            "link": "https://app.t3.codes/threads/env/thread-a"})
+        g.step(142)
+        line = self.box.logged("stop-session")[0]
+        self.assertIn("link=https://app.t3.codes/threads/env/thread-a", line)
+        self.assertEqual([(s.user, s.thread_id, s.title) for s in g.session_stops],
+                         [("wizard", "thread-a", 'Build "tv" app')])
+        text = g.metrics_text(142)
+        self.assertIn('devvm_io_guard_session_stop{user="wizard",thread_id="thread-a",'
+                      'title="Build \\"tv\\" app",'
+                      'link="https://app.t3.codes/threads/env/thread-a"}', text)
+
+    def test_a_stop_that_failed_is_logged(self):
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.box.session_result("wizard", {"id": self.request()["id"], "ok": False,
+                                           "error": "thread.stop refused"})
+        g.step(142)
+        self.assertIn("thread.stop refused", self.box.logged("stop-session-failed")[0])
+        self.assertEqual(g.session_stops, [])
+
+    def test_a_stop_with_no_answer_times_out(self):
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.run_until(g, 142, 300)
+        self.assertIn("err=timeout", self.box.logged("stop-session-failed")[0])
+
+    def test_it_waits_for_a_minute_of_clamp(self):
+        g = self.guard()
+        self.run_until(g, 0, 70)    # clamped at 20, so 50 s of clamp
+        self.assertEqual(self.box.units_started, [])
+
+    def test_one_stop_per_cooldown(self):
+        g = self.guard(SESSION_COOLDOWN=600)
+        self.run_until(g, 0, 140)
+        self.box.session_result("wizard", {"id": self.request()["id"], "ok": True,
+                                           "title": "t", "link": "l"})
+        self.run_until(g, 142, 290)
+        self.assertEqual(len(self.box.units_started), 1)
+
+    def test_no_thread_with_half_the_reads_stops_nothing(self):
+        self.rates = {1102: 2 * MB, 1201: 2 * MB}
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.assertEqual(self.box.units_started, [])
+        self.assertTrue(self.box.logged("no-session"))
+
+    def test_a_small_reader_is_spared_even_alone(self):
+        self.box.disk_bytes_rate = MB // 2
+        self.rates = {1102: MB // 4}
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.assertEqual(self.box.units_started, [])
+
+    def test_work_outside_t3_is_never_stopped(self):
+        self.rates = {1301: 5 * MB}
+        self.box.proc_add(1301, ["node", "build"], BASH_SCOPE, start=9,
+                          environ={"T3CODE_THREAD_ID": "thread-x"})
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.assertEqual(self.box.units_started, [])
+
+    def test_dry_run_decides_and_changes_nothing(self):
+        g = self.guard(DRY_RUN=1)
+        self.run_until(g, 0, 140)
+        self.assertEqual(self.box.units_started, [])
+        self.assertTrue(self.box.logged("would-stop-session"))
+        self.assertFalse(os.path.exists(os.path.join(self.box.state, "stop-wizard.json")))
+
+    def test_switched_off_it_does_nothing(self):
+        g = self.guard(SESSION_STOP=0)
+        self.run_until(g, 0, 140)
+        self.assertEqual(self.box.units_started, [])
+        self.assertFalse(self.box.logged("no-session"))
 
 
 if __name__ == "__main__":

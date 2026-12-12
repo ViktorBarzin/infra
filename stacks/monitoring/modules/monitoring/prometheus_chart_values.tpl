@@ -2543,6 +2543,18 @@ serverFiles:
             annotations:
               summary: "{{ $labels.user }} is stalled on disk {{ $value | humanizePercentage }} of the time while barely reading — someone else is using their share"
               description: "This is the fairness guarantee failing rather than the box being busy, so do not treat it as ordinary load. Find who is spending the device: homelab metrics query 'topk(3, rate(devvm_slice_io_rios_total[15m]))'. Then check the reconciler actually divided it: devvm_io_active_users and devvm_io_share_riops should show one share per active user, and /sys/fs/cgroup/user.slice/user-*/io.max should carry those numbers. A share of 0 means it decided one person was alone. Its interval is the worst-case reaction time, so a burst shorter than that is expected to slip through and is not a bug in the split. If the reconciler did its job and a user is still starved, the contention is below the guest: check the host's sdc, which etcd and every other VM share."
+          - alert: DevvmSessionStoppedForDisk
+            # devvm-io-guard stage 3 (2026-12-12): it stopped a T3 thread that
+            # read most of the devvm's disk while the disk stayed saturated.
+            # The guard keeps each stop in this series for an hour; the event
+            # lane posts it once. Info, so the alert fixer leaves it alone.
+            expr: devvm_io_guard_session_stop
+            labels:
+              severity: info
+              lane: event
+            annotations:
+              summary: "devvm-io-guard stopped {{ $labels.user }}'s T3 thread \"{{ $labels.title }}\" to free the disk"
+              description: "The thread read most of the devvm's disk while the disk was saturated, so the guard stopped it the way its stop button does. Nothing is lost: send it a message to resume it when the disk is quiet: {{ $labels.link }}. The guard's log line says how much it read: homelab logs query '{job=\"devvm-journal\", unit=\"devvm-io-guard.service\"} |= \"stop-session\"' --since 2h. Turn this off with devvm_io_guard_session_stop: 0 in playbooks/devvm.yml."
       - name: Terminal Lobby
         rules:
           # Added 2026-09-12 with the tmux-api /metrics endpoint. Before it,

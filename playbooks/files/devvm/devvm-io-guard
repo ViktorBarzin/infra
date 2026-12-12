@@ -42,7 +42,23 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
      small grep waits too, and stopping it does not help.
      A note is appended to the command's output first, so the agent reading it
      learns why and what to use instead.
-  3. Release. avg60 under RELEASE for RELEASE_SECS, or CLAMP_MAX_SECS gone
+  3. Stop a session. Clamped for SESSION_AFTER_SECS, pressure still above
+     TRIGGER, and one T3 thread's processes read at least SESSION_MIN_SHARE
+     of what the devvm's disk read over the last SESSION_WINDOW seconds, and
+     at least SESSION_MIN_MB: that thread is stopped through T3, as its stop
+     button does, at most once every SESSION_COOLDOWN seconds. On 2026-12-12
+     the guard clamped 6 times and logged no-victim 82 times in a day, because
+     builds and agents are never scanners; in a 20 s sample that afternoon one
+     T3 session read 65.5 of the devvm's 116.6 MB. A process belongs to the
+     thread named by T3CODE_THREAD_ID in its environment, which T3 sets for
+     each agent and its commands inherit. The guard cannot call T3 from its
+     sandbox, so it writes /run/devvm-io-guard/stop-<user>.json and starts
+     devvm-session-stop@<user>.service, which makes the call as that user and
+     writes the thread's title and link to
+     /run/devvm-session-stop-<user>/result.json. The stop is published as the
+     devvm_io_guard_session_stop metric for an hour, which raises the
+     DevvmSessionStoppedForDisk notice with the link to resume it.
+  4. Release. avg60 under RELEASE for RELEASE_SECS, or CLAMP_MAX_SECS gone
      by: the clamp file goes and
      devvm-io-fairshare.service runs once to put back whatever it wants.
 
@@ -84,6 +100,7 @@ pairs. Loki labels them with the unit, so the calibration query is:
 """
 
 import collections
+import json
 import os
 import pwd
 import re
@@ -92,6 +109,7 @@ import stat
 import subprocess
 import sys
 import time
+import uuid
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
 
@@ -167,6 +185,19 @@ class Config:
         # inside the window.
         self.reading_rios = get("READING_RIOS", 10, int)
         self.term_grace = get("TERM_GRACE", 2, float)
+        # Stage 3: stopping the T3 thread that reads most of the disk.
+        self.session_stop = get("SESSION_STOP", 1, int) != 0
+        self.session_after_secs = get("SESSION_AFTER_SECS", 60, float)
+        self.session_window = get("SESSION_WINDOW", 60, float)
+        self.session_min_share = get("SESSION_MIN_SHARE", 0.5, float)
+        self.session_min_mb = get("SESSION_MIN_MB", 60, float)
+        self.session_cooldown = get("SESSION_COOLDOWN", 600, float)
+        self.session_check_every = get("SESSION_CHECK_EVERY", 20, float)
+        self.session_timeout = get("SESSION_TIMEOUT", 120, float)
+        # How long a stop stays in the metric, which the notice reads.
+        self.session_keep = get("SESSION_KEEP", 3600, float)
+        self.session_unit = get("SESSION_UNIT", "devvm-session-stop@%s.service", str)
+        self.session_result_root = get("SESSION_RESULT_ROOT", "/run", str)
         # Restricts victims to cgroups containing this string. For exercising
         # the kill path on one synthetic process; empty in production.
         self.only_cgroup = get("ONLY_CGROUP", "", str)
@@ -292,6 +323,22 @@ def default_fairshare(unit):
     return run
 
 
+def default_start_unit(unit):
+    subprocess.run(["systemctl", "start", "--no-block", unit],
+                   check=False, timeout=10,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+SessionStop = collections.namedtuple("SessionStop",
+                                     "at user thread_id title link")
+
+
+def label(value):
+    """A Prometheus label value, escaped and cut to a readable length."""
+    return (value[:120].replace("\\", "\\\\").replace('"', '\\"')
+            .replace("\n", " "))
+
+
 def default_log(line):
     sys.stdout.write(line + "\n")
     sys.stdout.flush()
@@ -299,8 +346,9 @@ def default_log(line):
 
 class Guard:
     def __init__(self, cfg, kill=os.kill, run_fairshare=None, log=default_log,
-                 uid_name=default_uid_name):
+                 uid_name=default_uid_name, start_unit=None):
         self.cfg = cfg
+        self.start_unit = start_unit or default_start_unit
         self.kill_fn = kill
         self.run_fairshare = run_fairshare or default_fairshare(cfg.fairshare_unit)
         self.log_fn = log
@@ -325,6 +373,19 @@ class Guard:
         self.counters = collections.Counter()
         self.metrics_written = None
         self.metrics_state = None
+        # Stage 3. (pid, start) -> (thread id, user, port) or None, read once
+        # from the process environment; the last read_bytes seen per process;
+        # bytes each thread read since sampling started, and their history.
+        self.thread_of = {}
+        self.last_bytes = {}
+        self.thread_bytes = collections.Counter()
+        self.thread_meta = {}        # thread id -> (user, port)
+        self.thread_hist = {}        # thread id -> deque[(t, bytes)]
+        self.disk_bytes_hist = collections.deque()   # [(t, bytes read)]
+        self.session_checked = None
+        self.session_stopped = None  # when the last stop was asked for
+        self.session_pending = None  # (request id, user, thread id, asked at)
+        self.session_stops = []      # SessionStop, newest last
 
         os.makedirs(cfg.state_dir, exist_ok=True)
         if os.path.exists(self.clamp_file):
@@ -406,6 +467,7 @@ class Guard:
             if key not in seen:
                 del self.proc_hist[key]
         self.procs = procs
+        self.attribute_threads(now, procs.values(), seen)
 
         # Disk reads per scope, only where a scanner lives: a Bash command has
         # a scope of its own, so this counts what that command read.
@@ -429,6 +491,57 @@ class Guard:
             hist.append((now, rios))
             while hist and hist[0][0] < horizon:
                 hist.popleft()
+
+    def read_thread(self, p):
+        """(thread id, user, port) for a process an agent in T3 started."""
+        m = T3_UNIT.match(p.cgroup)
+        if not m:
+            return None
+        try:
+            raw = read_file(os.path.join(self.cfg.proc_root, str(p.pid), "environ"))
+        except OSError:
+            return None
+        env = dict(kv.split("=", 1) for kv in raw.split("\0") if "=" in kv)
+        thread = env.get("T3CODE_THREAD_ID", "")
+        if not thread:
+            return None
+        try:
+            port = int(env.get("T3_PORT") or 3773)
+        except ValueError:
+            port = 3773
+        return thread, m.group(1), port
+
+    def attribute_threads(self, now, procs, seen):
+        """Add what each process read since the last sweep to its thread."""
+        for p in procs:
+            key = (p.pid, p.start)
+            if key not in self.thread_of:
+                self.thread_of[key] = self.read_thread(p)
+            info = self.thread_of[key]
+            before = self.last_bytes.get(key, p.read_bytes)
+            self.last_bytes[key] = p.read_bytes
+            if info is not None:
+                thread, user, port = info
+                self.thread_bytes[thread] += max(0, p.read_bytes - before)
+                self.thread_meta[thread] = (user, port)
+        for key in list(self.last_bytes):
+            if key not in seen:
+                del self.last_bytes[key]
+                self.thread_of.pop(key, None)
+        horizon = now - self.cfg.session_window
+        for thread, total in self.thread_bytes.items():
+            hist = self.thread_hist.setdefault(thread, collections.deque())
+            hist.append((now, total))
+            while hist and hist[0][0] < horizon:
+                hist.popleft()
+
+    def clear_threads(self):
+        self.thread_of.clear()
+        self.last_bytes.clear()
+        self.thread_bytes.clear()
+        self.thread_meta.clear()
+        self.thread_hist.clear()
+        self.disk_bytes_hist.clear()
 
     def user_slices(self):
         """(dir name, path) of every cgroup holding a user's work: each login
@@ -472,16 +585,21 @@ class Guard:
     def sample_disk(self, now):
         """The devvm's own read rate on its root disk, from /proc/diskstats."""
         major, _, minor = self.cfg.devnum.partition(":")
-        reads = None
+        reads = sectors = None
         try:
             for line in read_file(os.path.join(self.cfg.proc_root,
                                                "diskstats")).splitlines():
                 f = line.split()
-                if len(f) > 3 and f[0] == major and f[1] == minor:
-                    reads = int(f[3])
+                if len(f) > 5 and f[0] == major and f[1] == minor:
+                    reads, sectors = int(f[3]), int(f[5])
                     break
         except (OSError, ValueError):
             pass
+        if sectors is not None:
+            self.disk_bytes_hist.append((now, sectors * 512))
+            while (self.disk_bytes_hist
+                   and self.disk_bytes_hist[0][0] < now - self.cfg.session_window):
+                self.disk_bytes_hist.popleft()
         if reads is None:
             # No reading means no evidence the devvm is idle: do not let a
             # missing file switch the guard off.
@@ -693,6 +811,79 @@ class Guard:
             except OSError:
                 pass
 
+    # ---- stage 3: stop a session ------------------------------------------
+
+    def decide_session_stop(self, now):
+        cfg = self.cfg
+        self.session_checked = now
+        hist = self.disk_bytes_hist
+        if not hist or hist[-1][0] - hist[0][0] < cfg.session_window * 0.8:
+            return   # not a full window of evidence yet
+        disk = hist[-1][1] - hist[0][1]
+        reads = {t: h[-1][1] - h[0][1] for t, h in self.thread_hist.items() if h}
+        thread, read = max(reads.items(), key=lambda kv: kv[1], default=(None, 0))
+        share = read / float(disk) if disk > 0 else 0.0
+        mb = read / 1048576.0
+        if thread is None or share < cfg.session_min_share or mb < cfg.session_min_mb:
+            self.counters["no-session"] += 1
+            self.log("no-session", top_thread=thread or "-", read_mb=mb,
+                     share="%.2f" % share, disk_mb=disk / 1048576.0,
+                     window_s=cfg.session_window)
+            return
+        user, port = self.thread_meta[thread]
+        self.session_stopped = now
+        reason = ("devvm-io-guard: this thread read %.0f MB, %.0f%% of the "
+                  "devvm's disk reads in %ds, while the disk was saturated"
+                  % (mb, share * 100, cfg.session_window))
+        fields = dict(user=user, thread=thread, read_mb=mb,
+                      share="%.2f" % share, window_s=cfg.session_window)
+        if cfg.dry_run:
+            self.counters["would-stop-session"] += 1
+            self.log("would-stop-session", **fields)
+            return
+        request = {"id": uuid.uuid4().hex, "thread_id": thread, "port": port,
+                   "reason": reason}
+        path = os.path.join(cfg.state_dir, "stop-%s.json" % user)
+        with open(path + ".new", "w") as fh:
+            json.dump(request, fh)
+        os.chmod(path + ".new", 0o644)
+        os.replace(path + ".new", path)
+        self.session_pending = (request["id"], user, thread, now)
+        self.counters["stop-session-requested"] += 1
+        self.log("stop-session-requested", **fields)
+        self.start_unit(cfg.session_unit % user)
+
+    def poll_session_stop(self, now):
+        if self.session_pending is None:
+            return
+        rid, user, thread, asked = self.session_pending
+        path = os.path.join(self.cfg.session_result_root,
+                            "devvm-session-stop-" + user, "result.json")
+        try:
+            result = json.loads(read_file(path))
+        except (OSError, ValueError):
+            result = None
+        if not isinstance(result, dict) or result.get("id") != rid:
+            if now - asked >= self.cfg.session_timeout:
+                self.session_pending = None
+                self.counters["stop-session-failed"] += 1
+                self.log("stop-session-failed", user=user, thread=thread,
+                         err="timeout")
+            return
+        self.session_pending = None
+        if result.get("ok") is True:
+            stop = SessionStop(time.time(), user, thread,
+                               str(result.get("title") or ""),
+                               str(result.get("link") or ""))
+            self.session_stops.append(stop)
+            self.counters["stop-session"] += 1
+            self.log("stop-session", user=user, thread=thread,
+                     title=stop.title.replace('"', "'"), link=stop.link)
+        else:
+            self.counters["stop-session-failed"] += 1
+            self.log("stop-session-failed", user=user, thread=thread,
+                     err=str(result.get("error") or "unknown").replace('"', "'"))
+
     # ---- the loop --------------------------------------------------------
 
     def step(self, now):
@@ -717,8 +908,10 @@ class Guard:
             self.slice_hist.clear()
             self.scope_hist.clear()
             self.procs = {}
+            self.clear_threads()
 
         self.finish_kill(now)
+        self.poll_session_stop(now)
 
         if not self.clamped:
             if (self.above_since is not None
@@ -751,6 +944,14 @@ class Guard:
                     and (self.last_decision is None
                          or now - self.last_decision >= cfg.kill_cooldown)):
                 self.decide_kill(now)
+            if (self.clamped and high and cfg.session_stop
+                    and self.session_pending is None
+                    and now - self.clamped_at >= cfg.session_after_secs
+                    and (self.session_stopped is None
+                         or now - self.session_stopped >= cfg.session_cooldown)
+                    and (self.session_checked is None
+                         or now - self.session_checked >= cfg.session_check_every)):
+                self.decide_session_stop(now)
 
         self.write_metrics(now)
 
@@ -770,10 +971,24 @@ class Guard:
         d = self.cfg.textfile_dir
         if not d or not os.path.isdir(d):
             return
-        state = (self.clamped, self.per_slice, tuple(sorted(self.counters.items())))
+        state = (self.clamped, self.per_slice, tuple(sorted(self.counters.items())),
+                 len(self.session_stops))
         if (state == self.metrics_state and self.metrics_written is not None
                 and now - self.metrics_written < 60):
             return
+        path = os.path.join(d, "devvm_io_guard.prom")
+        try:
+            with open(path + ".tmp", "w") as fh:
+                fh.write(self.metrics_text(now))
+            os.replace(path + ".tmp", path)
+        except OSError:
+            return
+        self.metrics_state, self.metrics_written = state, now
+
+    def metrics_text(self, now):
+        wall = time.time()
+        self.session_stops = [s for s in self.session_stops
+                              if wall - s.at < self.cfg.session_keep]
         c = self.counters
         lines = [
             "# HELP devvm_io_guard_clamp 1 while the guard is clamping users' login slices and T3 units (or would be, in dry run).",
@@ -789,7 +1004,9 @@ class Guard:
             "# TYPE devvm_io_guard_decisions_total counter",
         ]
         for action in ("clamp", "would-clamp", "release", "would-release",
-                       "kill", "would-kill", "no-victim", "skip-clamp"):
+                       "kill", "would-kill", "no-victim", "skip-clamp",
+                       "stop-session-requested", "stop-session",
+                       "stop-session-failed", "would-stop-session", "no-session"):
             lines.append('devvm_io_guard_decisions_total{action="%s"} %d'
                          % (action, c[action]))
         lines += [
@@ -801,16 +1018,16 @@ class Guard:
             "devvm_io_guard_own_read_iops %.1f" % (self.own if self.own != float("inf") else -1),
             "# HELP devvm_io_guard_last_write_timestamp_seconds When the guard last wrote this file.",
             "# TYPE devvm_io_guard_last_write_timestamp_seconds gauge",
-            "devvm_io_guard_last_write_timestamp_seconds %d" % time.time(),
+            "devvm_io_guard_last_write_timestamp_seconds %d" % wall,
+            "# HELP devvm_io_guard_session_stop When the guard stopped a T3 thread for reading most of the disk, kept for an hour. The DevvmSessionStoppedForDisk notice reads it.",
+            "# TYPE devvm_io_guard_session_stop gauge",
         ]
-        path = os.path.join(d, "devvm_io_guard.prom")
-        try:
-            with open(path + ".tmp", "w") as fh:
-                fh.write("\n".join(lines) + "\n")
-            os.replace(path + ".tmp", path)
-        except OSError:
-            return
-        self.metrics_state, self.metrics_written = state, now
+        for s in self.session_stops:
+            lines.append('devvm_io_guard_session_stop{user="%s",thread_id="%s",'
+                         'title="%s",link="%s"} %d'
+                         % (label(s.user), label(s.thread_id), label(s.title),
+                            label(s.link), s.at))
+        return "\n".join(lines) + "\n"
 
 
 def time_since(start, end):

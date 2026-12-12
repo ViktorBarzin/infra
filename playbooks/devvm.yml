@@ -188,6 +188,17 @@
     devvm_io_guard_clamp_max_secs: 300
     devvm_io_guard_kill_min_mb: 20
     devvm_io_guard_kill_min_rios: 1000
+    # Stage 3 (2026-12-12, Viktor): stop the T3 thread reading most of the
+    # disk. That day the guard clamped 6 times and logged no-victim 82 times,
+    # because builds and agents are never scanners; in a 20 s sample one T3
+    # session read 65.5 of the devvm's 116.6 MB. It needs 60 s of clamp with
+    # pressure still high, then one thread with half the devvm's reads and
+    # 60 MB in the last 60 s. One stop per 10 minutes. 0 turns it off.
+    devvm_io_guard_session_stop: 1
+    devvm_io_guard_session_after_secs: 60
+    devvm_io_guard_session_min_share: 0.5
+    devvm_io_guard_session_min_mb: 60
+    devvm_io_guard_session_cooldown: 600
     # Swap sized from measurement, not from a RAM ratio: system.slice peaked at
     # 8.4 GiB over the 30 days to 2026-09-02 (p50 2.7, p99 7.0) and two users at
     # 4G each add 8, so 24 GiB total leaves ~7.6 GiB spare. The old 14 GiB never
@@ -3499,6 +3510,7 @@
     # never killed. Its docstring has the whole contract, and
     # docs/architecture/devvm-io-guard.md how to read its log.
     - name: Enable per-task block-IO delay accounting for the IO guard
+      tags: [io-guard]
       ansible.builtin.copy:
         src: files/devvm/60-devvm-delayacct.conf
         dest: /etc/sysctl.d/60-devvm-delayacct.conf
@@ -3506,6 +3518,7 @@
       notify: reload sysctl
 
     - name: Install the IO guard
+      tags: [io-guard]
       ansible.builtin.copy:
         src: files/devvm/devvm-io-guard
         dest: /usr/local/bin/devvm-io-guard
@@ -3515,6 +3528,7 @@
       notify: restart devvm-io-guard
 
     - name: Configure the IO guard
+      tags: [io-guard]
       ansible.builtin.copy:
         dest: /etc/default/devvm-io-guard
         mode: "0644"
@@ -3543,9 +3557,36 @@
           # What a scanner must have read in the ranking window to be stopped.
           DEVVM_IO_GUARD_KILL_MIN_MB={{ devvm_io_guard_kill_min_mb }}
           DEVVM_IO_GUARD_KILL_MIN_RIOS={{ devvm_io_guard_kill_min_rios }}
+          # Stage 3: stop the T3 thread with this share of the devvm's reads and
+          # this many MB in a minute, after this long clamped; one per cooldown.
+          DEVVM_IO_GUARD_SESSION_STOP={{ devvm_io_guard_session_stop }}
+          DEVVM_IO_GUARD_SESSION_AFTER_SECS={{ devvm_io_guard_session_after_secs }}
+          DEVVM_IO_GUARD_SESSION_MIN_SHARE={{ devvm_io_guard_session_min_share }}
+          DEVVM_IO_GUARD_SESSION_MIN_MB={{ devvm_io_guard_session_min_mb }}
+          DEVVM_IO_GUARD_SESSION_COOLDOWN={{ devvm_io_guard_session_cooldown }}
       notify: restart devvm-io-guard
 
+    - name: Install the session stopper the IO guard starts
+      tags: [io-guard]
+      ansible.builtin.copy:
+        src: files/devvm/devvm-session-stop
+        dest: /usr/local/bin/devvm-session-stop
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Install the session stopper unit
+      tags: [io-guard]
+      ansible.builtin.copy:
+        src: files/devvm/devvm-session-stop@.service
+        dest: /etc/systemd/system/devvm-session-stop@.service
+        mode: "0644"
+        owner: root
+        group: root
+      notify: reload systemd
+
     - name: Install the IO guard unit
+      tags: [io-guard]
       ansible.builtin.copy:
         src: files/devvm/devvm-io-guard.service
         dest: /etc/systemd/system/devvm-io-guard.service
@@ -3559,6 +3600,7 @@
     # Same --check guard as the playwright reaper: on a box that has never had
     # this applied the unit does not exist yet.
     - name: Enable the IO guard
+      tags: [io-guard]
       ansible.builtin.systemd_service:
         name: devvm-io-guard.service
         enabled: true

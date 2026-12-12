@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Stop one T3 thread for devvm-io-guard, as the thread's owner.
+
+devvm-io-guard stops the T3 thread whose agent reads most of the devvm's disk
+while the disk is saturated (its stage 3). Its sandbox has no network and no
+home directories, so it writes a request to /run/devvm-io-guard/stop-<user>.json
+and starts devvm-session-stop@<user>.service, which runs this as <user>.
+
+T3 0.1.15 offers no supported way for a program outside T3 to stop a thread:
+the t3 CLI has no stop verb, and /mcp accepts only the credential T3 gives each
+of its own agents. So this does what T3's web UI does when Viktor presses stop:
+it issues a bearer token for 2 minutes with only the orchestration scopes,
+trades it for a websocket ticket, and sends the thread.stop command through
+orchestration.dispatchCommand on /ws. The token is revoked when it is done.
+Checked against T3 0.1.15 on 2026-12-12: the thread went to "interrupted", its
+agent process exited, and a new message resumes it. A T3 upgrade can change
+this protocol; the stop then fails, the guard logs stop-session-failed, and
+nothing else happens.
+
+The result goes to $RUNTIME_DIRECTORY/result.json for the guard: the request
+id, ok, and the thread's title and link, or the error. The token never leaves
+this process.
+"""
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+import uuid
+
+T3 = "t3"
+TOKEN_TTL = "2m"
+TIMEOUT = 20
+
+
+class StopError(RuntimeError):
+    pass
+
+
+def run_t3(args):
+    try:
+        proc = subprocess.run([T3, *args], capture_output=True, text=True,
+                              timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise StopError("t3 %s did not run: %s" % (args[0], exc)) from None
+    if proc.returncode != 0:
+        raise StopError("t3 %s failed: %s" % (" ".join(args[:2]),
+                                               proc.stderr.strip()[-300:]))
+    return proc.stdout
+
+
+async def _dispatch(port, token, thread_id, reason):
+    import websockets   # python3-websockets, from apt
+
+    req = urllib.request.Request(
+        "http://127.0.0.1:%d/api/auth/websocket-ticket" % port, method="POST",
+        headers={"Authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        ticket = json.load(resp)["ticket"]
+    url = ("ws://127.0.0.1:%d/ws?wsTicket=%s&orchestrationProtocol=2"
+           % (port, ticket))
+    async with websockets.connect(url, open_timeout=TIMEOUT) as ws:
+        await ws.send(json.dumps({
+            "_tag": "Request", "id": "1", "tag": "orchestration.dispatchCommand",
+            "payload": {"type": "thread.stop", "commandId": str(uuid.uuid4()),
+                        "threadId": thread_id, "reason": reason,
+                        "stopDelegatedTasks": False},
+            "headers": []}))
+        while True:
+            msg = json.loads(await asyncio.wait_for(ws.recv(), TIMEOUT))
+            if msg.get("_tag") == "Exit" and msg.get("requestId") == "1":
+                exit_ = msg.get("exit") or {}
+                if exit_.get("_tag") != "Success":
+                    raise StopError("thread.stop failed: %s"
+                                    % json.dumps(exit_)[:300])
+                return
+
+
+def dispatch_stop(port, token, thread_id, reason):
+    try:
+        asyncio.run(_dispatch(port, token, thread_id, reason))
+    except StopError:
+        raise
+    except Exception as exc:   # network, protocol or timeout: report, never raise raw
+        raise StopError("thread.stop did not go through: %s: %s"
+                        % (type(exc).__name__, exc)) from None
+
+
+def stop(request, t3=run_t3, dispatch=dispatch_stop):
+    thread_id = request["thread_id"]
+    shown = json.loads(t3(["thread", "show", thread_id, "--json", "--messages", "0"]))
+    thread = shown.get("thread") or {}
+    issued = json.loads(t3(["auth", "session", "issue",
+                            "--scope", "orchestration:read",
+                            "--scope", "orchestration:operate",
+                            "--ttl", TOKEN_TTL, "--label", "devvm-io-guard",
+                            "--json"]))
+    try:
+        dispatch(int(request.get("port") or 3773), issued["token"], thread_id,
+                 str(request.get("reason") or "devvm-io-guard"))
+    finally:
+        try:
+            t3(["auth", "session", "revoke", issued["sessionId"]])
+        except StopError:
+            pass   # it expires in TOKEN_TTL anyway
+    return {"id": request["id"], "ok": True,
+            "title": str(thread.get("title") or ""),
+            "link": str(thread.get("link") or "")}
+
+
+def run(request, t3=run_t3, dispatch=dispatch_stop):
+    try:
+        return stop(request, t3=t3, dispatch=dispatch)
+    except (StopError, KeyError, ValueError) as exc:
+        return {"id": request.get("id"), "ok": False, "error": str(exc)[:300]}
+
+
+def main(argv, env=os.environ, t3=run_t3, dispatch=dispatch_stop):
+    with open(argv[0]) as fh:
+        request = json.load(fh)
+    result = run(request, t3=t3, dispatch=dispatch)
+    out = os.path.join(env["RUNTIME_DIRECTORY"], "result.json")
+    with open(out + ".new", "w") as fh:
+        json.dump(result, fh)
+    os.replace(out + ".new", out)
+    print(json.dumps({k: v for k, v in result.items() if k != "id"}))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
