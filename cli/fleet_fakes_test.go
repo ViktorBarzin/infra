@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,9 @@ type fleetFakeKV struct {
 	// beforePut runs inside PutCAS before the version check, so a test can
 	// simulate another writer landing between our read and our write.
 	beforePut func(path string)
+	// failPut and failDestroy make a write fail when they return an error.
+	failPut     func(path string, data map[string]string) error
+	failDestroy func(path string) error
 }
 
 func newFleetFakeKV() *fleetFakeKV {
@@ -59,6 +63,11 @@ func (k *fleetFakeKV) PutCAS(path string, data map[string]string, cas int) error
 	if k.beforePut != nil {
 		k.beforePut(path)
 	}
+	if k.failPut != nil {
+		if err := k.failPut(path, data); err != nil {
+			return err
+		}
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.version[path] != cas {
@@ -74,6 +83,11 @@ func (k *fleetFakeKV) PutCAS(path string, data map[string]string, cas int) error
 }
 
 func (k *fleetFakeKV) Destroy(path string) error {
+	if k.failDestroy != nil {
+		if err := k.failDestroy(path); err != nil {
+			return err
+		}
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	delete(k.data, path)
@@ -193,18 +207,34 @@ type fakeFleetAPIs struct {
 	nodeDels   []string
 	// failNodeDelete makes every node DELETE answer 500.
 	failNodeDelete bool
-	profiles       map[string]bool
-	srv            *httptest.Server
+	// Node renames as "<id> <name>"; failNodeRename makes each answer 500.
+	nodeRenames    []string
+	failNodeRename bool
+	// Boot entry PATCH bodies; failPatch makes each answer 500.
+	patches   []map[string]any
+	failPatch bool
+	// bootEvents are the "renamed" events of each serial, newest first,
+	// as a PATCH that changes the slug records them.
+	bootEvents map[string][]map[string]any
+	// repoExists answers whether a Forgejo repo exists; forgejoDown makes
+	// every Forgejo call answer 500.
+	repoExists  func(owner, name string) bool
+	forgejoDown bool
+	forgejoGets []string
+	profiles    map[string]bool
+	srv         *httptest.Server
 }
 
 const (
-	fakeBootToken = "SECRET-boot-token"
-	fakeHSKey     = "SECRET-hs-key"
+	fakeBootToken    = "SECRET-boot-token"
+	fakeHSKey        = "SECRET-hs-key"
+	fakeForgejoToken = "SECRET-forgejo-token"
 )
 
 func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 	f := &fakeFleetAPIs{
 		entries:    map[string]map[string]any{},
+		bootEvents: map[string][]map[string]any{},
 		profiles:   map[string]bool{"wyse-5070": true, "sim-qemu": true},
 		cfTokens:   map[string]bool{},
 		cfZones:    map[string]fakeCFZone{},
@@ -318,6 +348,14 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 		serial := strings.TrimPrefix(r.URL.Path, "/boot/api/admin/entries/")
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if s, ok := strings.CutSuffix(serial, "/events"); ok && r.Method == http.MethodGet {
+			list := f.bootEvents[s]
+			if list == nil {
+				list = []map[string]any{}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": list})
+			return
+		}
 		switch r.Method {
 		case http.MethodPut:
 			var body map[string]any
@@ -335,6 +373,31 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 				"serial": serial, "slug": body["slug"], "state": "allowed",
 				"expires_at": "2027-01-08T00:00:00.000Z",
 			})
+		case http.MethodPatch:
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				w.WriteHeader(400)
+				return
+			}
+			f.patches = append(f.patches, body)
+			if f.failPatch {
+				w.WriteHeader(500)
+				return
+			}
+			e, ok := f.entries[serial]
+			if !ok {
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"error":"not found"}`)
+				return
+			}
+			if e["slug"] != body["slug"] {
+				ev := map[string]any{"serial": serial, "slug": body["slug"], "kind": "renamed",
+					"detail": fmt.Sprintf("%v -> %v", e["slug"], body["slug"])}
+				f.bootEvents[serial] = append([]map[string]any{ev}, f.bootEvents[serial]...)
+			}
+			e["slug"] = body["slug"]
+			// The real route answers the entry as GET shows it.
+			_ = json.NewEncoder(w).Encode(map[string]any{"entry": e})
 		case http.MethodDelete:
 			f.deletes = append(f.deletes, serial)
 			if _, ok := f.entries[serial]; !ok {
@@ -371,13 +434,33 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 		_ = json.NewEncoder(w).Encode(map[string]any{"nodes": f.nodes})
 	})
 	mux.HandleFunc("/hs/api/v1/node/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeHSKey || r.Method != http.MethodDelete {
+		if r.Header.Get("Authorization") != "Bearer "+fakeHSKey {
 			w.WriteHeader(401)
 			return
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/hs/api/v1/node/")
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if nid, name, ok := strings.Cut(id, "/rename/"); ok && r.Method == http.MethodPost {
+			f.nodeRenames = append(f.nodeRenames, nid+" "+name)
+			if f.failNodeRename {
+				w.WriteHeader(500)
+				return
+			}
+			for i, n := range f.nodes {
+				if n.ID == nid {
+					f.nodes[i].GivenName = name
+					_ = json.NewEncoder(w).Encode(map[string]any{"node": f.nodes[i]})
+					return
+				}
+			}
+			w.WriteHeader(404)
+			return
+		}
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(405)
+			return
+		}
 		if f.failNodeDelete {
 			w.WriteHeader(500)
 			return
@@ -391,6 +474,26 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 		}
 		f.nodes = keep
 		fmt.Fprint(w, `{}`)
+	})
+	mux.HandleFunc("/forgejo/api/v1/repos/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+fakeForgejoToken || r.Method != http.MethodGet {
+			w.WriteHeader(401)
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		path := strings.TrimPrefix(r.URL.Path, "/forgejo/api/v1/repos/")
+		f.forgejoGets = append(f.forgejoGets, path)
+		owner, name, _ := strings.Cut(path, "/")
+		switch {
+		case f.forgejoDown:
+			w.WriteHeader(500)
+		case f.repoExists != nil && f.repoExists(owner, name):
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": name, "full_name": owner + "/" + name, "private": true})
+		default:
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"message":"not found"}`)
+		}
 	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
@@ -410,12 +513,97 @@ type fakeHomelab struct {
 	// partial makes a failing apply destroy the site's secrets first, as a
 	// real apply does when Cloudflare refuses to delete a connected tunnel.
 	partial bool
+	// state is the stack's Terraform state addresses, as each apply leaves
+	// them; destroyed lists the managed addresses an apply destroyed.
+	state     []string
+	destroyed []string
+	// stateErr makes every state mv and rm fail.
+	stateErr error
+}
+
+// fakeStateFor is the state addresses stacks/ha-fleet keeps for sites.
+func fakeStateFor(sites map[string]fleetSite) []string {
+	out := []string{"forgejo_organization.ha_fleet", "forgejo_repository.fleet", "module.sites.data.external.field"}
+	zones := map[string]bool{}
+	for slug, site := range sites {
+		for _, r := range []string{"forgejo_repository.site", "gitea_repository_file.site_settings", "tls_private_key.deploy",
+			"forgejo_deploy_key.site", "random_password.admin", "random_password.admin_totp", "random_password.installer",
+			"random_password.installer_totp", "random_password.console", "vault_kv_secret_v2.site", "vault_kv_secret_v2.login"} {
+			out = append(out, r+`["`+slug+`"]`)
+		}
+		for _, tn := range site.Tunnels {
+			key := fmt.Sprintf("%s/%d", slug, tn.Gen)
+			for _, r := range []string{"random_bytes.tunnel_secret", "cloudflare_zero_trust_tunnel_cloudflared.site",
+				"cloudflare_zero_trust_tunnel_cloudflared_config.site", "cloudflare_dns_record.site",
+				"data.cloudflare_zero_trust_tunnel_cloudflared_token.site"} {
+				out = append(out, r+`["`+key+`"]`)
+			}
+			zones[tn.ZoneID] = true
+		}
+	}
+	for z := range zones {
+		out = append(out, `cloudflare_ruleset.login_ratelimit["`+z+`"]`)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// stateCall is `homelab tf state ha-fleet list|mv|rm ...` on the fake state.
+func (h *fakeHomelab) stateCall(args []string) (string, error) {
+	switch {
+	case len(args) == 1 && args[0] == "list":
+		return strings.Join(h.state, "\n"), nil
+	case h.stateErr != nil:
+		return "", h.stateErr
+	case len(args) == 3 && args[0] == "mv":
+		if !contains(h.state, args[1]) || contains(h.state, args[2]) {
+			return "", fmt.Errorf("state mv %s %s: no source, or the target exists", args[1], args[2])
+		}
+		for i, a := range h.state {
+			if a == args[1] {
+				h.state[i] = args[2]
+			}
+		}
+		return "", nil
+	case len(args) == 2 && args[0] == "rm":
+		if !contains(h.state, args[1]) {
+			return "", fmt.Errorf("state rm %s: no such address", args[1])
+		}
+		h.state = slices.DeleteFunc(h.state, func(a string) bool { return a == args[1] })
+		return "", nil
+	}
+	return "", fmt.Errorf("unexpected state call %v", args)
+}
+
+// applyState is what an apply does to the state: it makes what the sites
+// need and destroys the rest, as the plan would. The stack's precondition
+// fails the plan while a site is being renamed.
+func (h *fakeHomelab) applyState() error {
+	sites := h.kv.sites(h.t)
+	if err := fleetRenameBlock(sites); err != nil {
+		return fmt.Errorf("Error: Resource precondition failed: %w", err)
+	}
+	want := fakeStateFor(sites)
+	for _, a := range h.state {
+		if !contains(want, a) && !strings.HasPrefix(a, "data.") {
+			h.destroyed = append(h.destroyed, a)
+		}
+	}
+	h.state = want
+	return nil
 }
 
 func (h *fakeHomelab) run(capture bool, args ...string) (string, error) {
 	h.calls = append(h.calls, args)
 	switch {
+	case len(args) >= 4 && args[0] == "tf" && args[1] == "state" && args[2] == fleetStack:
+		return h.stateCall(args[3:])
+	case len(args) >= 2 && (args[0] == "claim" || args[0] == "release"):
+		return "", nil
 	case len(args) >= 3 && args[0] == "tf" && args[1] == "apply":
+		if err := h.applyState(); err != nil {
+			return "", err
+		}
 		if h.applyErr != nil {
 			if h.partial {
 				h.kv.fakeApply(h.t)
@@ -477,6 +665,11 @@ type fakeBox struct {
 	// ("" for none). Nil is a Box on a Release before that verb: its
 	// fleet-ops-ssh refuses it.
 	history func(cursor string) (string, error)
+	// renames are the inputs of `fleet-ops rename`; renameErr fails it.
+	// noRename is a Box on a Release before that verb.
+	renames   []fleetRenameInput
+	renameErr error
+	noRename  bool
 }
 
 // fakeSSH stands in for ssh to the boxes, keyed by tailnet address.
@@ -514,6 +707,30 @@ func (f *fakeSSH) run(ctx context.Context, host, verb, stdin string) (string, er
 		}
 		out, err := b.history(strings.TrimSuffix(stdin, "\n"))
 		return out + "\n", err
+	case "rename":
+		if b.noRename {
+			return "", fmt.Errorf("fleet-ops rename on %s: exit status 2: fleet-ops-ssh: this key runs only 'sudo -n /usr/local/sbin/fleet-ops run|status|tunnel|history [cursor]'", host)
+		}
+		var in fleetRenameInput
+		if err := json.Unmarshal([]byte(stdin), &in); err != nil {
+			return "", fmt.Errorf("fleet-ops rename: stdin is not one JSON object")
+		}
+		if !fleetSlugRe.MatchString(in.Slug) {
+			return "", fmt.Errorf("fleet-ops rename on %s: exit status 1: fleet-ops: rename: slug must be 2 to 31 of a-z, 0-9 and -, starting with a letter or digit; nothing changed", host)
+		}
+		b.renames = append(b.renames, in)
+		if b.renameErr != nil {
+			return "", b.renameErr
+		}
+		// tailscale set --hostname: Headscale learns the new host name.
+		f.apis.mu.Lock()
+		for i, n := range f.apis.nodes {
+			if contains(n.IPAddresses, host) {
+				f.apis.nodes[i].Name = "fleet-" + in.Slug
+			}
+		}
+		f.apis.mu.Unlock()
+		return fmt.Sprintf("{\"slug\": %q}\n", in.Slug), nil
 	case "reset":
 		if b.resetOut == "refused" {
 			return "", fmt.Errorf("fleet-ops reset on %s: exit status 2: fleet-ops-ssh: this key runs only 'sudo -n /usr/local/sbin/fleet-ops run|status|tunnel|history'", host)
@@ -610,12 +827,26 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	apis.cfZones[zoneC] = fakeCFZone{name: "client.test", account: acctC}
 	apis.cfZones[zoneP] = fakeCFZone{name: "pending.test", account: acctC, status: "pending"}
 	kv.set(fleetDefaultPath, placeA.data())
+	kv.set(fleetForgejoPath, map[string]string{"forgejo_token": fakeForgejoToken})
+	// A site's repo exists while the last apply left its secret, as the
+	// stack makes both.
+	apis.repoExists = func(owner, name string) bool {
+		slug, ok := strings.CutPrefix(name, "site-")
+		if owner != "ha-fleet" || !ok {
+			return false
+		}
+		kv.mu.Lock()
+		defer kv.mu.Unlock()
+		_, found := kv.data[fleetVaultPrefix+slug]
+		return found
+	}
 	w.env = fleetEnv{
 		kv:         kv,
 		client:     apis.srv.Client(),
 		bootURL:    apis.srv.URL + "/boot",
 		profileURL: apis.srv.URL + "/profiles/",
 		cfURL:      apis.srv.URL + "/cf",
+		forgejoURL: apis.srv.URL + "/forgejo",
 		homelab:    hl.run,
 		ssh:        ssh.run,
 		public: func(host string) (int, error) {

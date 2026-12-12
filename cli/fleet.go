@@ -75,6 +75,13 @@ type fleetSite struct {
 	// Exempt are the Site network sources the Box's guard never blocks,
 	// sorted and canonical (fleet_exempt.go); absent when none.
 	Exempt []string `json:"exempt,omitempty"`
+	// RenamingTo is the new slug of an unfinished rename (fleet_rename.go).
+	// While any site has it, every apply is refused, by this CLI and by the
+	// stack's precondition alike.
+	RenamingTo string `json:"renaming_to,omitempty"`
+	// RenamedFrom is the old slug of a rename whose last step has not run;
+	// a rerun of that rename pairs with it.
+	RenamedFrom string `json:"renamed_from,omitempty"`
 	// StoreLoginVersion is N in the Site's store login site-<id>-v<N>;
 	// absent means 1. stacks/ha-fleet reads it.
 	StoreLoginVersion int `json:"store_login_version,omitempty"`
@@ -128,6 +135,7 @@ func (s fleetSite) equal(o fleetSite) bool {
 	sameOwn := (s.Own == nil) == (o.Own == nil) && (s.Own == nil || *s.Own == *o.Own)
 	return s.Serial == o.Serial && s.Profile == o.Profile && s.Location == o.Location &&
 		s.Timezone == o.Timezone && sameOwn && slices.Equal(s.Tunnels, o.Tunnels) && slices.Equal(s.Exempt, o.Exempt) &&
+		s.RenamingTo == o.RenamingTo && s.RenamedFrom == o.RenamedFrom &&
 		s.StoreLoginVersion == o.StoreLoginVersion && s.StoreID == o.StoreID
 }
 
@@ -153,6 +161,11 @@ func (s fleetSite) check(slug string) error {
 	}
 	if err := checkFleetExempt(s.Exempt); err != nil {
 		return fmt.Errorf("site %s: %w", slug, err)
+	}
+	for _, f := range [][2]string{{"renaming_to", s.RenamingTo}, {"renamed_from", s.RenamedFrom}} {
+		if f[1] != "" && (!fleetSlugRe.MatchString(f[1]) || f[1] == slug) {
+			return fmt.Errorf("site %s has %s %q, which is not another slug", slug, f[0], f[1])
+		}
 	}
 	return nil
 }
@@ -183,6 +196,7 @@ type fleetEnv struct {
 	bootURL    string
 	profileURL string
 	cfURL      string
+	forgejoURL string
 	homelab    func(capture bool, args ...string) (string, error)
 	ssh        fleetSSH
 	// public answers the status code of https://<host>/manifest.json through
@@ -217,7 +231,7 @@ type fleetAddOpts struct {
 
 func validateFleetSlug(slug string) error {
 	if !fleetSlugRe.MatchString(slug) {
-		return fmt.Errorf("slug %q must match %s (a neutral code, never the client's name)", slug, fleetSlugRe)
+		return fmt.Errorf("slug %q must match %s: 2 to 31 lower-case letters, digits and dashes, starting with a letter or digit", slug, fleetSlugRe)
 	}
 	return nil
 }
@@ -388,7 +402,18 @@ func readFleetSites(kv fleetKV) (map[string]fleetSite, int, error) {
 	return sites, ver, err
 }
 
+// writeFleetSites is the write of every verb but rename: it refuses while a
+// rename is unfinished, because the apply after it would be refused too and
+// the change would wait in the site list for the rename's own apply.
 func writeFleetSites(kv fleetKV, sites map[string]fleetSite, ver int) error {
+	if err := fleetRenameBlock(sites); err != nil {
+		return err
+	}
+	return putFleetSites(kv, sites, ver)
+}
+
+// putFleetSites writes the site list with a check-and-set write.
+func putFleetSites(kv fleetKV, sites map[string]fleetSite, ver int) error {
 	raw, err := json.Marshal(sites)
 	if err != nil {
 		return err
@@ -418,7 +443,7 @@ func upsertFleetSite(sites map[string]fleetSite, o fleetAddOpts) (fleetSite, boo
 			o.Slug, cur.Serial, o.Serial, o.Slug)
 	}
 	next := fleetSite{Serial: o.Serial, Profile: o.Profile, Location: cur.Location, Timezone: cur.Timezone, Own: cur.Own, Tunnels: cur.Tunnels, Exempt: cur.Exempt,
-		StoreLoginVersion: cur.StoreLoginVersion, StoreID: cur.StoreID}
+		RenamingTo: cur.RenamingTo, RenamedFrom: cur.RenamedFrom, StoreLoginVersion: cur.StoreLoginVersion, StoreID: cur.StoreID}
 	// A new Site gets its store id now; an older one without it keeps using
 	// its slug, which `fleet rename` writes into store_id before it moves.
 	if !exists {
@@ -687,8 +712,18 @@ func fleetAdd(e fleetEnv, o fleetAddOpts) error {
 	return nil
 }
 
-// applyFleet runs `homelab tf apply ha-fleet`; hint says what to do when it fails.
+// applyFleet runs `homelab tf apply ha-fleet`; hint says what to do when it
+// fails. It refuses while a rename is unfinished: the stack's precondition
+// would fail the plan anyway. The rename's own apply runs after its site
+// list write cleared the mark.
 func (e fleetEnv) applyFleet(hint string) error {
+	sites, _, err := readFleetSites(e.kv)
+	if err != nil {
+		return err
+	}
+	if err := fleetRenameBlock(sites); err != nil {
+		return err
+	}
 	e.logf("applying stack %s", fleetStack)
 	if _, err := e.homelab(false, "tf", "apply", fleetStack, "--non-interactive"); err != nil {
 		return fmt.Errorf("homelab tf apply %s failed; %s: %w", fleetStack, hint, err)
@@ -820,6 +855,9 @@ func fleetRemove(e fleetEnv, slug string) error {
 		return err
 	}
 	site, listed := sites[slug]
+	if err := fleetRenameBlock(sites); err != nil {
+		return err
+	}
 
 	// A box that is still on the VPN keeps its tunnel connected, and
 	// Cloudflare refuses to delete a connected tunnel: stop before any write.
@@ -827,7 +865,7 @@ func fleetRemove(e fleetEnv, slug string) error {
 	if err != nil {
 		return fmt.Errorf("listing Headscale nodes: %w", err)
 	}
-	for _, n := range siteNodes(nodes, slug) {
+	for _, n := range siteNodes(nodes, slug, site.RenamingTo) {
 		if n.Online {
 			return fmt.Errorf("site %s is online on the VPN (node %s); power the box off, wait until homelab fleet status shows it offline, and run the same fleet remove again", slug, n.GivenName)
 		}
@@ -860,7 +898,7 @@ func fleetRemove(e fleetEnv, slug string) error {
 	}
 
 	// Its Headscale nodes.
-	for _, n := range siteNodes(nodes, slug) {
+	for _, n := range siteNodes(nodes, slug, site.RenamingTo) {
 		if _, err := fleetHTTP(e.client, http.MethodDelete, creds.headscaleAPI+"/node/"+string(n.ID), creds.headscaleKey, nil, nil, http.StatusNotFound); err != nil {
 			return fmt.Errorf("deleting Headscale node %s: %w", n.ID, err)
 		}
@@ -959,11 +997,11 @@ func fleetListRows(e fleetEnv) ([]fleetRow, error) {
 		}
 		return en.State
 	}
-	nodeState := func(slug string) string {
+	nodeState := func(slug, renamingTo string) string {
 		if hsErr != nil {
 			return "unknown"
 		}
-		ns := siteNodes(nodes, slug)
+		ns := siteNodes(nodes, slug, renamingTo)
 		if len(ns) == 0 {
 			return "no node"
 		}
@@ -995,7 +1033,7 @@ func fleetListRows(e fleetEnv) ([]fleetRow, error) {
 		en, ok := bySerial[s.Serial]
 		seen[s.Serial] = true
 		rows = append(rows, fleetRow{Slug: slug, Serial: s.Serial, Profile: s.Profile, URL: url,
-			Boot: bootState(en, ok), Node: nodeState(slug)})
+			Boot: bootState(en, ok), Node: nodeState(slug, s.RenamingTo)})
 	}
 	// A boot entry no site owns is drift worth seeing.
 	for _, en := range entries {
@@ -1003,7 +1041,7 @@ func fleetListRows(e fleetEnv) ([]fleetRow, error) {
 			continue
 		}
 		rows = append(rows, fleetRow{Slug: en.Slug, Serial: en.Serial, Profile: en.Profile, URL: "-",
-			Boot: bootState(en, true) + " (not in the site list)", Node: nodeState(en.Slug)})
+			Boot: bootState(en, true) + " (not in the site list)", Node: nodeState(en.Slug, "")})
 	}
 	return rows, nil
 }

@@ -215,7 +215,7 @@ func fleetRun(e fleetEnv, slug string, all bool) error {
 		offline bool
 	}
 	results := fleetEach(targets, func(s string) result {
-		n, ok := siteNode(nodes, s)
+		n, ok := siteNode(nodes, s, sites[s].RenamingTo)
 		if !ok || !n.Online || n.ipv4() == "" {
 			return result{line: "offline, not started", offline: true}
 		}
@@ -411,6 +411,13 @@ type fleetSiteStatus struct {
 	HistoryCursor  *string        `json:"history_cursor"`
 	HistoryGap     bool           `json:"history_gap"`
 	Error          *string        `json:"error"`
+	// RenamingTo and RenamedFrom are the site list's rename fields
+	// (fleet_rename.go) while they are set: they show a rename that stopped.
+	// Step 11 drops renamed_from in the same run, so a finished rename shows
+	// neither; the fleet manager moves a Site's history for a rename Request
+	// it queued, or for a rename a poll sees with renamed_from.
+	RenamingTo  string `json:"renaming_to,omitempty"`
+	RenamedFrom string `json:"renamed_from,omitempty"`
 	// note goes to stderr: why an answering Box gave no history.
 	note string
 }
@@ -489,17 +496,17 @@ func fleetStatusRows(e fleetEnv, cursors map[string]string) ([]fleetSiteStatus, 
 		return nil, fmt.Errorf("listing Headscale nodes: %w", err)
 	}
 	slugs := sortedKeys(sites)
-	nodes = e.pruneStaleNodes(creds, nodes, slugs)
+	nodes = e.pruneStaleNodes(creds, nodes, sites)
 	rows := fleetEach(slugs, func(slug string) fleetSiteStatus {
 		site := sites[slug]
 		live := site.live()
 		st := fleetSiteStatus{Slug: slug, Serial: site.Serial, Hostname: live.hostname(slug),
 			Domain: live.Domain, HostPrefix: live.HostPrefix, FollowsDefault: site.Own == nil,
-			StoreID: site.storeID(slug), Events: []fleetEvent{}}
+			StoreID: site.storeID(slug), Events: []fleetEvent{}, RenamingTo: site.RenamingTo, RenamedFrom: site.RenamedFrom}
 		if c, ok := cursors[slug]; ok {
 			st.HistoryCursor = &c
 		}
-		n, ok := siteNode(nodes, slug)
+		n, ok := siteNode(nodes, slug, site.RenamingTo)
 		if ok {
 			st.Online = n.Online
 			if t, ok := n.lastSeen(); ok {

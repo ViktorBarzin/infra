@@ -137,6 +137,36 @@ func (e fleetEnv) bootEntries(c fleetCreds) ([]fleetEntry, error) {
 	return out.Entries, err
 }
 
+// renameBootEntry sets the slug of the boot server entry of serial, and of
+// its events, without touching its state, install token or bundle. The
+// same slug again changes nothing.
+func (e fleetEnv) renameBootEntry(c fleetCreds, serial, slug string) (fleetEntry, error) {
+	var out struct {
+		Entry fleetEntry `json:"entry"`
+	}
+	_, err := fleetHTTP(e.client, http.MethodPatch, e.bootURL+"/api/admin/entries/"+url.PathEscape(serial), c.bootToken,
+		map[string]string{"slug": slug}, &out)
+	return out.Entry, err
+}
+
+// fleetBootEvent is one event of a boot server entry, as the events list
+// returns it, newest first.
+type fleetBootEvent struct {
+	Kind   string  `json:"kind"`
+	Detail *string `json:"detail"`
+}
+
+// bootEvents lists the events of serial, newest first. The boot server keeps
+// them after the entry is deleted, and answers an empty list for a serial
+// it never saw.
+func (e fleetEnv) bootEvents(c fleetCreds, serial string) ([]fleetBootEvent, error) {
+	var out struct {
+		Events []fleetBootEvent `json:"events"`
+	}
+	_, err := fleetHTTP(e.client, http.MethodGet, e.bootURL+"/api/admin/entries/"+url.PathEscape(serial)+"/events", c.bootToken, nil, &out)
+	return out.Events, err
+}
+
 func entryFor(entries []fleetEntry, serial string) (fleetEntry, bool) {
 	for _, en := range entries {
 		if en.Serial == serial {
@@ -198,8 +228,8 @@ func (n headscaleNode) createdAt() (t time.Time, ok bool) {
 // offline, and made before a node of the same site that is online. A box
 // that is only switched off has no newer online node, so its node stays; a
 // deleted node cannot come back, since its single-use key is spent.
-func staleSiteNodes(nodes []headscaleNode, slug string) []headscaleNode {
-	site := siteNodes(nodes, slug)
+func staleSiteNodes(nodes []headscaleNode, slug, renamingTo string) []headscaleNode {
+	site := siteNodes(nodes, slug, renamingTo)
 	var newestOnline time.Time
 	for _, n := range site {
 		if t, ok := n.createdAt(); ok && n.Online && t.After(newestOnline) {
@@ -217,10 +247,10 @@ func staleSiteNodes(nodes []headscaleNode, slug string) []headscaleNode {
 
 // pruneStaleNodes deletes every site's stale nodes and returns the nodes
 // left. A failed delete is logged and the node stays: status goes on.
-func (e fleetEnv) pruneStaleNodes(c fleetCreds, nodes []headscaleNode, slugs []string) []headscaleNode {
+func (e fleetEnv) pruneStaleNodes(c fleetCreds, nodes []headscaleNode, sites map[string]fleetSite) []headscaleNode {
 	gone := map[headscaleID]bool{}
-	for _, slug := range slugs {
-		for _, n := range staleSiteNodes(nodes, slug) {
+	for _, slug := range sortedKeys(sites) {
+		for _, n := range staleSiteNodes(nodes, slug, sites[slug].RenamingTo) {
 			if _, err := fleetHTTP(e.client, http.MethodDelete, c.headscaleAPI+"/node/"+string(n.ID), c.headscaleKey, nil, nil, http.StatusNotFound); err != nil {
 				e.logf("site %s: could not delete stale Headscale node %s (id %s): %v", slug, n.GivenName, n.ID, err)
 				continue
@@ -248,12 +278,17 @@ func (e fleetEnv) headscaleNodes(c fleetCreds) ([]headscaleNode, error) {
 
 // siteNodes are the nodes of one site: the box joins as fleet-<slug> with
 // tag:fleet (fleet repo, roles/tailscale). A reinstall can get a suffixed
-// given name, so the raw host name counts too.
-func siteNodes(nodes []headscaleNode, slug string) []headscaleNode {
-	host := "fleet-" + slug
+// given name, so the raw host name counts too. While the site is being
+// renamed (renamingTo, from its renaming_to) the Box may already be
+// fleet-<renamingTo>, so that name counts as well.
+func siteNodes(nodes []headscaleNode, slug, renamingTo string) []headscaleNode {
+	hosts := []string{"fleet-" + slug}
+	if renamingTo != "" {
+		hosts = append(hosts, "fleet-"+renamingTo)
+	}
 	var out []headscaleNode
 	for _, n := range nodes {
-		if (n.Name == host || n.GivenName == host) && contains(n.Tags, fleetTag) {
+		if (contains(hosts, n.Name) || contains(hosts, n.GivenName)) && contains(n.Tags, fleetTag) {
 			out = append(out, n)
 		}
 	}
@@ -262,7 +297,7 @@ func siteNodes(nodes []headscaleNode, slug string) []headscaleNode {
 
 // siteNode is the node that stands for the site: an online one with an
 // address before an offline one, then the one seen last.
-func siteNode(nodes []headscaleNode, slug string) (headscaleNode, bool) {
+func siteNode(nodes []headscaleNode, slug, renamingTo string) (headscaleNode, bool) {
 	var best headscaleNode
 	found := false
 	rank := func(n headscaleNode) int {
@@ -271,7 +306,7 @@ func siteNode(nodes []headscaleNode, slug string) (headscaleNode, bool) {
 		}
 		return 0
 	}
-	for _, n := range siteNodes(nodes, slug) {
+	for _, n := range siteNodes(nodes, slug, renamingTo) {
 		if !found || rank(n) > rank(best) {
 			best, found = n, true
 			continue
@@ -283,6 +318,26 @@ func siteNode(nodes []headscaleNode, slug string) (headscaleNode, bool) {
 		}
 	}
 	return best, found
+}
+
+// renameHeadscaleNode sets the given name of a node.
+func (e fleetEnv) renameHeadscaleNode(c fleetCreds, id headscaleID, name string) (headscaleNode, error) {
+	var out struct {
+		Node headscaleNode `json:"node"`
+	}
+	u := c.headscaleAPI + "/node/" + url.PathEscape(string(id)) + "/rename/" + url.PathEscape(name)
+	if _, err := fleetHTTP(e.client, http.MethodPost, u, c.headscaleKey, nil, &out); err != nil {
+		return headscaleNode{}, fmt.Errorf("renaming Headscale node %s to %s: %w", id, name, err)
+	}
+	return out.Node, nil
+}
+
+// deleteHeadscaleNode deletes a node; one already gone is fine.
+func (e fleetEnv) deleteHeadscaleNode(c fleetCreds, id headscaleID) error {
+	if _, err := fleetHTTP(e.client, http.MethodDelete, c.headscaleAPI+"/node/"+url.PathEscape(string(id)), c.headscaleKey, nil, nil, http.StatusNotFound); err != nil {
+		return fmt.Errorf("deleting Headscale node %s: %w", id, err)
+	}
+	return nil
 }
 
 func (e fleetEnv) mintAuthkey(c fleetCreds, expires time.Time) (string, error) {
@@ -304,6 +359,37 @@ func (e fleetEnv) mintAuthkey(c fleetCreds, expires time.Time) (string, error) {
 		return "", fmt.Errorf("Headscale answered without a key")
 	}
 	return out.PreAuthKey.Key, nil
+}
+
+// ---- Forgejo -----------------------------------------------------------------------
+
+// fleetForgejoPath holds the token of ha-fleet-bot, the Owner of the ha-fleet
+// org (stacks/forgejo-acl); stacks/ha-fleet uses it too.
+const fleetForgejoPath = fleetVaultPrefix + "_forgejo"
+
+// forgejoRepoExists reports whether the repo owner/name exists under that
+// name. Forgejo answers a renamed repo's old name with a redirect, which
+// counts as absent.
+func (e fleetEnv) forgejoRepoExists(owner, name string) (bool, error) {
+	d, _, err := e.kv.Get(fleetForgejoPath)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", fleetForgejoPath, err)
+	}
+	if d["forgejo_token"] == "" {
+		return false, fmt.Errorf("%s#forgejo_token is empty", fleetForgejoPath)
+	}
+	c := *e.client
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	u := e.forgejoURL + "/api/v1/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(name)
+	var out struct {
+		Name string `json:"name"`
+	}
+	status, err := fleetHTTP(&c, http.MethodGet, u, d["forgejo_token"], nil, &out,
+		http.StatusNotFound, http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect)
+	if err != nil {
+		return false, fmt.Errorf("checking the Forgejo repo %s/%s: %w", owner, name, err)
+	}
+	return status == http.StatusOK && out.Name == name, nil
 }
 
 // ---- Cloudflare -------------------------------------------------------------------

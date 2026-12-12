@@ -4,8 +4,8 @@
 # A site is one Home Assistant box at a client. Its list lives in Vault, not
 # here: secret/ha-fleet/_sites, key "sites", a JSON map of slug -> {serial,
 # profile, location, timezone, own_domain, tunnels, exempt,
-# store_login_version}. This repo is public and a site is a client's home,
-# so the repo holds no site.
+# store_login_version, store_id, renaming_to, renamed_from}. This repo is
+# public and a site is a client's home, so the repo holds no site.
 # `homelab fleet` edits that map and applies this stack.
 #
 # Per site this makes the private site repo with its site.yml and deploy
@@ -61,11 +61,21 @@ module "sites" {
 }
 
 locals {
-  # Only the slugs and the tunnel lists reach this stack's plan. Name a site
-  # with a neutral code, never the client: CI logs and resource names show
-  # the slug.
+  # Only the slugs and the tunnel lists reach this stack's plan. A neutral
+  # code is the advised slug: CI logs and resource names show it.
   site_map = jsondecode(module.sites.value)
   sites    = toset(keys(local.site_map))
+
+  # `homelab fleet rename <old> <new>` marks the old entry with renaming_to
+  # before it moves this stack's state to the new keys, and clears the mark
+  # when it writes the entry under the new slug. In between, the state and
+  # the site list disagree, and a plan would destroy the Site: the repo, the
+  # tunnel and the logins. The precondition on forgejo_organization.ha_fleet
+  # fails every plan while a mark is set. renamed_from is the rename's own
+  # record for a rerun until its last step; a second precondition fails a
+  # plan that brings the old slug back before then.
+  renaming = { for slug, site in local.site_map : slug => site.renaming_to if try(site.renaming_to, "") != "" }
+  reused   = { for slug, site in local.site_map : slug => site.renamed_from if contains(keys(local.site_map), coalesce(try(site.renamed_from, null), "-")) }
 
   # A site's tunnels: [{gen, rotation, domain, host_prefix, account_id,
   # zone_id}], written by `homelab fleet`. The LAST element is the live one:
@@ -102,6 +112,21 @@ resource "forgejo_organization" "ha_fleet" {
   full_name   = "Home Assistant fleet"
   description = "Configuration of the Home Assistant boxes at client sites."
   visibility  = "public"
+
+  lifecycle {
+    precondition {
+      condition = length(local.renaming) == 0
+      error_message = join("; ", [
+        for old, new in local.renaming : "a rename of ${old} to ${new} is unfinished; finish it with homelab fleet rename ${old} ${new}"
+      ])
+    }
+    precondition {
+      condition = length(local.reused) == 0
+      error_message = join("; ", [
+        for new, old in local.reused : "site ${old} was renamed to ${new} and that rename is unfinished; finish it with homelab fleet rename ${old} ${new} before you use the slug ${old} again"
+      ])
+    }
+  }
 }
 
 # The shared playbook every box pulls. Public on purpose: it holds no secret,
@@ -156,12 +181,15 @@ resource "tls_private_key" "deploy" {
   algorithm = "ED25519"
 }
 
-# Read-write: the box pushes its configuration export here.
+# Read-write: the box pushes its configuration export here. The title is the
+# same for every site: a title change replaces the key destroy-first, so a
+# title that named the slug would leave a renamed Site's Box without a key
+# if the create failed.
 resource "forgejo_deploy_key" "site" {
   for_each      = local.sites
   repository_id = forgejo_repository.site[each.key].id
   key           = trimspace(tls_private_key.deploy[each.key].public_key_openssh)
-  title         = "box ${each.key}"
+  title         = "Box deploy key"
   read_only     = false
 }
 
@@ -373,6 +401,8 @@ resource "vault_kv_secret_v2" "site" {
   ))
 
   lifecycle {
+    # A rename changes the path: write the new one before the old one goes.
+    create_before_destroy = true
     precondition {
       condition     = can(regex("^[1-9][0-9]{0,5}$", tostring(local.store_login_version[each.key])))
       error_message = "store_login_version must be a whole number of at least 1."
@@ -388,6 +418,9 @@ resource "vault_kv_secret_v2" "login" {
   mount               = "secret"
   name                = "ha-fleet-login/${each.key}"
   delete_all_versions = true
+  lifecycle {
+    create_before_destroy = true
+  }
   data_json = jsonencode(merge(local.logins[each.key], local.backups[each.key], {
     hostname = local.hosts[local.live[each.key]]
   }))

@@ -25,8 +25,12 @@ func fleetReset(e fleetEnv, slug string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := sites[slug]; !ok {
+	site, ok := sites[slug]
+	if !ok {
 		return fmt.Errorf("site %s is not in the site list", slug)
+	}
+	if site.RenamingTo != "" {
+		return fmt.Errorf("site %s is being renamed to %s; finish it with homelab fleet rename %s %s, then reset", slug, site.RenamingTo, slug, site.RenamingTo)
 	}
 	sitePath := fleetVaultPrefix + slug
 	siteData, _, err := e.kv.Get(sitePath)
@@ -53,7 +57,7 @@ func fleetReset(e fleetEnv, slug string) error {
 	if err != nil {
 		return fmt.Errorf("listing Headscale nodes: %w", err)
 	}
-	n, ok := siteNode(nodes, slug)
+	n, ok := siteNode(nodes, slug, "")
 	if !ok || !n.Online || n.ipv4() == "" {
 		return fmt.Errorf("site %s is offline on the VPN; no reset started", slug)
 	}

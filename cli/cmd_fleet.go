@@ -16,7 +16,7 @@ import (
 func fleetCommands() []Command {
 	return []Command{
 		{Path: []string{"fleet"}, Tier: TierRead,
-			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, reset, golden, tunnel, domain, exempt, remove (run `homelab fleet` for help)",
+			Summary: "ha-fleet Home Assistant boxes: add, list, status, run, reset, golden, tunnel, domain, exempt, rename, remove (run `homelab fleet` for help)",
 			Run:     func([]string) error { fmt.Print(fleetHelp()); return nil }},
 		{Path: []string{"fleet", "add"}, Tier: TierWrite,
 			Summary: "allow-list a box: fleet add <slug> <service-tag> --profile <p> [--domain D [--host-prefix P]] [--no-vaultwarden] (site list, apply, Headscale key, boot entry, Vaultwarden)",
@@ -60,6 +60,9 @@ func fleetCommands() []Command {
 		{Path: []string{"fleet", "exempt"}, Tier: TierWrite,
 			Summary: "a device the Box's guard never blocks: fleet exempt <slug> <IPv4 address | IPv6 /64> [--remove] (site list, apply)",
 			Run:     fleetExemptCmd},
+		{Path: []string{"fleet", "rename"}, Tier: TierWrite,
+			Summary: "give a Site a new slug end to end: fleet rename <old> <new> (Box names, tailnet node, state, site list, apply, boot entry, Recovery key); rerun to finish one that stopped",
+			Run:     fleetRenameCmd},
 		{Path: []string{"fleet", "remove"}, Tier: TierWrite,
 			Summary: "retire a site (refused while it is online): boot entry, Headscale nodes, site list, apply (destroys tunnels, DNS, repo, secrets)",
 			Run:     fleetRemoveCmd},
@@ -199,6 +202,40 @@ func fleetHelp() string {
       link-local, multicast and unspecified addresses. The same command
       again writes nothing and applies again.
 
+  homelab fleet rename <old> <new>
+      Gives a Site a new slug end to end, in 11 steps, each skipped when it
+      is already done: (1) checks the Box answers fleet-ops status over the
+      tailnet as fleet-<old> or fleet-<new>; (2) marks the site with
+      renaming_to in _sites, which stops every other apply until step 6,
+      and copies secret/ha-fleet/_recovery/<old> to .../<new>; (3) fleet-ops
+      rename gives the Box the new slug, hostname and repo URL and keeps
+      the old repo URL to fetch from; (4) renames the Headscale node to
+      fleet-<new> and deletes offline fleet-<old> leftovers; (5) under the
+      stack:ha-fleet presence claim, moves every state address keyed by
+      <old> to <new> (site.yml's file is removed and recreated); (6)
+      writes the site under <new> with renamed_from; (7) applies ha-fleet,
+      which renames the repo, tunnel, DNS name and ingress in place and
+      writes the secrets under <new>; (8) sets the boot server entry's
+      slug, keeping its state; (9) waits up to 3 minutes for
+      https://<prefix><new>.<domain> to answer 200 three times in a row,
+      or 502 from the Box while its Home Assistant is down;
+      (10) once the repo answers as site-<new>, fleet-ops rename again
+      drops the old repo URL; (11) destroys the old Recovery key path once
+      the new one reads back and drops renamed_from. The address is down
+      for a minute or two; Home Assistant is not touched. Refused before
+      any change: a new slug that breaks the slug rules or equals the old
+      one, a new slug another Site has, a Site with an unfinished domain
+      move, another unfinished rename, a Box that does not answer and a
+      Box on a Release without fleet-ops rename. A
+      failure prints "<old>: failed at step <n> (<name>): <reason>"; the
+      same command again finishes the rename. On a rename that is already
+      finished it prints "already renamed" and exits 0. Until step 11, a
+      change that brings <old> back into the site list is refused.
+      The fleet manager moves a Site's history for a rename it queued, and
+      for one its 10-minute poll sees unfinished (renamed_from set); a
+      rename run by hand that finishes between two polls looks like a
+      removed Site there. Start renames from the Site page's Rename card.
+
   homelab fleet remove <slug> [--yes]
       Refused while the box is online on the VPN. Deletes the boot server
       entry and the site's Headscale nodes (fleet-<slug>, tag:fleet), removes
@@ -207,7 +244,8 @@ func fleetHelp() string {
       secrets, then destroys the Recovery keys. Asks you to type the slug, or pass --yes. A Vaultwarden item
       stays: homelab vault has no delete verb. Safe to rerun after a failure.
 
-Slug: ^[a-z0-9][a-z0-9-]{1,30}$, a neutral code, never the client's name.
+Slug: ^[a-z0-9][a-z0-9-]{1,30}$. A neutral code is advised: CI logs and
+resource names show it. fleet rename changes it later.
 Service tag: 5 to 20 letters and digits, upper-cased for you.
 Needs your own Vault token (vault login -method=oidc). The verbs that apply
 run it from the infra checkout you are in, or ~/code/infra. SSH goes to
@@ -226,6 +264,7 @@ func fleetRealEnv(infraRoot string) fleetEnv {
 		bootURL:    "https://fleet-boot.viktorbarzin.me",
 		profileURL: "https://forgejo.viktorbarzin.me/ha-fleet/fleet/raw/branch/main/profiles/",
 		cfURL:      fleetCloudflareAPI,
+		forgejoURL: "https://forgejo.viktorbarzin.me",
 		homelab:    selfHomelab(infraRoot, os.Stderr),
 		ssh:        realFleetSSH,
 		public:     realFleetPublic,
@@ -399,6 +438,23 @@ func fleetExemptCmd(args []string) error {
 		return err
 	}
 	return fleetExempt(e, o)
+}
+
+func fleetRenameCmd(args []string) error {
+	if fleetWantsHelp(args) {
+		fmt.Print(fleetHelp())
+		return nil
+	}
+	old, next, err := parseFleetRenameArgs(args)
+	if err != nil {
+		return err
+	}
+	hardenProcess()
+	e, err := fleetApplyEnv()
+	if err != nil {
+		return err
+	}
+	return fleetRename(e, old, next)
 }
 
 func fleetTunnelRotateCmd(args []string) error {

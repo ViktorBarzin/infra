@@ -18,7 +18,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the fleet's one token: a user token of Viktor's Cloudflare login with Tunnel Write on every account, and DNS Write, Zone WAF Write and Zone Read on every zone |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes. Every devvm user shares its kernel `tailscale0`, so a box answers on its tailnet address (`headscale nodes list`, node `fleet-<slug>`). Fleet admins Viktor and emo; emo's Vault access is `ha-fleet-ops` inside `projects-emo` (`stacks/vault/main.tf`) |
-| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel rotate, domain, exempt, remove | writes the site list and the fleet default domain; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
+| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel rotate, domain, exempt, rename, remove | writes the site list and the fleet default domain; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
 | fleet manager web app | `stacks/ha-fleet-manager` (`main.tf`), namespace `ha-fleet`, https://ha-fleet.viktorbarzin.me; code Forgejo `viktor/ha-fleet-manager` | the Fleet admins' page: each Site's Stage from planned to Live, status, logins, History, How it works, and USB stick (writes the stick's files onto a FAT32 stick from Chrome or Edge, or downloads the image); writes one Request row per button, and Planned Sites to its own table. No Kubernetes rights, no Vault write |
 | fleet manager worker | `stacks/ha-fleet-manager` (`worker.tf`), namespace `ha-fleet-ops`, tailnet node `ha-fleet-ops` (`tag:fleet-ops`) | runs `homelab fleet` for one Request at a time and polls every box for status; the only writer of the site list besides an admin at the devvm |
 | test box | `stacks/ha-fleet-sim` | a Proxmox VM that plays a Wyse 5070 |
@@ -27,7 +27,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 
 | path | contents |
 |---|---|
-| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty) and `exempt` (sources the guard never blocks, absent when none; see "Box history and the guard"). Private: a site is a client's home |
+| `secret/ha-fleet/_sites` | key `sites`: JSON map slug -> serial, profile, location, timezone, `own_domain` (`{domain, host_prefix, account_id, zone_id}`, absent when the box follows the fleet default) `tunnels` (`[{gen, rotation, domain, host_prefix, account_id, zone_id}]`, never empty) and `exempt` (sources the guard never blocks, absent when none; see "Box history and the guard"), and during a rename `renaming_to` or `renamed_from` (see "Renaming a Site"). Private: a site is a client's home |
 | `secret/ha-fleet/_domain` | the fleet default: `domain`, `host_prefix`, `account_id`, `zone_id`. Written by `homelab fleet domain default`; absent means no default, and `fleet add` then needs `--domain` |
 | `secret/ha-fleet/_cf_seed` | key `api_token`: the fleet's one Cloudflare token, made by `stacks/cloudflared`. `stacks/ha-fleet` and every `homelab fleet` Cloudflare call use it; `homelab fleet domain list` shows the zones it sees |
 | `secret/ha-fleet/<slug>` | written by `stacks/ha-fleet`: `hostname` and `tunnel_token` of the live tunnel, `tunnel_token_<gen>` and `tunnel_id_<gen>` of each tunnel, deploy key, HA admin and Installer logins (`ha_admin_*`, `installer_*`) with their TOTP secrets (unused for now: the fleet's Home Assistant has no 2FA since 2026-12-12, and `homelab fleet add` puts no TOTP in Vaultwarden), the Box's console login (`console_username` `fleet`, `console_password`) and its bcrypt hash `console_password_hash` for the bundle, `backup_key` (the Site's backup encryption key), `reset_token` (Home Assistant's token for a Reset), and the Site's store login `store_username` and `store_password`; removing the site purges every version |
@@ -36,7 +36,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | `secret/ha-fleet-backups` | the backup store's `url` (`https://ha-fleet-backups.viktorbarzin.me`, no path), `master` (every Site's store password comes from it) and `admin_password` (login `admin` at `/all/`). Written once by `stacks/ha-fleet-backups`, write-only; outside `secret/ha-fleet/` so CI can apply that stack. Read by `stacks/ha-fleet`, the CLI and the worker (role `ha-fleet-ops`); the web role cannot read it |
 | `secret/ha-fleet/_golden` | the current golden backup: `sha256`, `key`, `owner_username`, `owner_password`, `saved_at`, `saved_by`. Written by `homelab fleet golden save` with the caller's own token, after the upload |
 | `secret/ha-fleet/_boot` | the boot server's admin token, read token (`FLEET_READ_TOKEN`, GET routes only; the fleet manager web app shows enrollment events with it), bundle key and Slack webhook (#alerts; the worker posts with it too) |
-| `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status`, `tunnel`, `history` or `reset` |
+| `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status`, `tunnel`, `history`, `reset` or `rename` |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
 | `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
 | `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
@@ -112,6 +112,106 @@ bumped `data_json_wo_version`) runs from an admin's checkout with
 reads the default and each box's domain from `homelab fleet domain list
 --json` and `homelab fleet status --json` (`domain`, `host_prefix`,
 `follows_default`).
+
+## Renaming a Site
+
+`homelab fleet rename <old> <new>` gives a Site a new slug end to end. The
+Site keeps its domain and host prefix, so its address changes from
+`<prefix><old>.<domain>` to `<prefix><new>.<domain>`. The address is down for
+a minute or two. Home Assistant on the Box is not touched. The fleet
+manager's Rename card queues the same command as a Request.
+
+The site list carries the progress, so the same command again finishes a
+rename that stopped. Each step checks whether it is already done and skips
+itself.
+
+| # | step | done when |
+|---|---|---|
+| 1 | find the Box as `fleet-<old>` or `fleet-<new>`, run `fleet-ops status`, and send `fleet-ops rename` an empty request | status answers, and rename refuses the empty request with "nothing changed" |
+| 2 | write `renaming_to: <new>` into the old entry, and `store_id: <old>` when it has none (check-and-set), so the backup store login and folder stay as they are; copy `secret/ha-fleet/_recovery/<old>` to `.../<new>` (check-and-set) and read it back | the mark is set, the new path holds every old key |
+| 3 | `fleet-ops rename` with the new slug, hostname and repo URL, and the old repo URL as `site_repo_ssh_prev` | the verb prints the new slug |
+| 4 | rename the Headscale node to `fleet-<new>`, delete offline `fleet-<old>` nodes an earlier install left | given name `fleet-<new>`, no other `fleet-<old>` node |
+| 5 | under the `stack:ha-fleet` presence claim, `homelab tf state ha-fleet mv` every address keyed `<old>` or `<old>/<gen>` to the new key, and `state rm` the old `gitea_repository_file` | `state list` has no old address |
+| 6 | write the entry under `<new>` with `renamed_from: <old>` and no mark (check-and-set) | the list holds `<new>`, not `<old>` |
+| 7 | `homelab tf apply ha-fleet`: renames the repo, the tunnel, the DNS name and the ingress in place, writes `secret/ha-fleet/<new>` and `secret/ha-fleet-login/<new>` before it purges the old paths, and makes `site.yml` again under the new key | apply exits 0 |
+| 8 | `PATCH /api/admin/entries/<serial>` on the boot server, which keeps the entry's state; an entry that is armed and unclaimed also gets a new bundle, as a tunnel rotation gives it, since the stored one names the old slug, hostname and repo | the entry's slug is `<new>`, and an armed entry has a bundle for `<new>` |
+| 9 | wait for `https://<prefix><new>.<domain>/manifest.json` to answer 200, or 502 from the Box's cloudflared, three times in a row, 3 minutes at most | 200 or 502 three times |
+| 10 | check the Forgejo repo `site-<new>` exists, then `fleet-ops rename` again without the old repo URL | the verb prints the new slug |
+| 11 | destroy `.../_recovery/<old>` once `.../<new>` reads back, and drop `renamed_from` | the old path is absent and the field is gone |
+
+When the list already holds `<new>` with `renamed_from: <old>`, steps 2 to 6
+count as done. When it holds `<new>` without `renamed_from`, `<old>` is
+gone, and the boot server's newest `renamed` event of the Box is
+`<old> -> <new>`, every step is done: the command prints
+`<old>: already renamed to <new>; every step is done` and exits 0 with no
+change. So the fleet manager's Finish button and a worker that stopped after
+step 11 both end in a finished rename. The presence claim holds from step 5
+through step 7 and is released on every exit.
+
+- **The mark stops other applies.** Between steps 5 and 6 the state holds
+  the new keys and the list the old ones; a plan then would destroy the
+  repo, the tunnel and the logins. While any entry has `renaming_to`, every
+  `homelab fleet` verb that writes the list or applies refuses with
+  `a rename of <old> to <new> is unfinished; finish it with homelab fleet rename <old> <new>`.
+  A precondition on `forgejo_organization.ha_fleet` fails every plan with
+  the same message, so CI and `homelab tf apply ha-fleet` stop too.
+  `state mv` evaluates no precondition, so step 5 still runs.
+- **The old slug stays taken until step 11.** After step 6 other changes
+  run again. A change that brings `<old>` back into the list while an entry
+  has `renamed_from: <old>` is refused, by the CLI and by a second
+  precondition on `forgejo_organization.ha_fleet`: a new Box's Recovery key
+  at `_recovery/<old>` would stop step 11. `homelab fleet rename` refuses,
+  before any change, a rename to `<old>` and a rename of `<new>`, with
+  `a rename of <old> to <new> is unfinished; finish it with homelab fleet rename <old> <new> first`.
+- **A Box that is offline stops every run at step 1**, a rename that
+  started too. Step 7 renames the repo, and Forgejo SSH has no redirect, so
+  a Box that missed step 3 could no longer fetch its Site config. While the
+  mark is set, every other apply in the fleet waits for the Box to come back.
+- **Status names a rename that stopped.** `homelab fleet status --json`
+  gives each Site's `renaming_to` and `renamed_from` while they are set.
+  Step 11 drops `renamed_from` in the same run, so a finished rename shows
+  neither.
+- **Start a rename from the fleet manager.** The fleet manager moves a
+  Site's history (Box status and events, Requests, reveals, planned data,
+  the photo) only for a rename Request it queued. A rename run with
+  `homelab fleet rename` at the devvm renames the fleet but not the
+  fleet manager's rows: its next status poll drops the old slug's Box
+  status and events, and the old slug's Requests and photo stay under the
+  old slug. Use the Site page's Rename card unless the fleet manager is
+  down.
+- **The Box has the verb before the mark.** A Box on a Release from before
+  `fleet-ops rename` answers the step 1 probe with its forced command's
+  list of verbs. The rename then stops at step 1 with nothing changed and
+  says to wait for the Box's next good apply config. Without the probe it
+  would stop at step 3 with the mark set, and every apply in the fleet
+  would wait for that Box.
+- **Home Assistant may be down.** The rename does not touch Home
+  Assistant. A Box whose Home Assistant does not answer gives 502 from its
+  own cloudflared, which only a tunnel that routes the new name gives
+  (Cloudflare answers 530 with no connector, the Box's catch-all 404 with
+  no ingress rule), so step 9 accepts it and the rename finishes.
+- **A refusal says "nothing changed".** Every refusal before step 1,
+  including a Vault read that fails, ends with `; nothing changed`; a
+  failure at step 1 also changes nothing.
+- **The Box keeps fetching.** Forgejo's SSH has no redirect after a repo
+  rename. The Box's `site.yml` fetches from `site_repo_ssh` and falls back
+  to `site_repo_ssh_prev`, so it fetches before, during and after the
+  rename, and after a stop at any step.
+- **Status still finds the Box.** After step 3 the Box joins as
+  `fleet-<new>` while the list still holds `<old>`. While the mark is set,
+  the CLI matches a site's nodes by `fleet-<old>` and `fleet-<new>`.
+- **No `moved` block.** A `moved` block holds literal keys and would put a
+  slug into this public repo. The state moves run from the CLI instead.
+- **The deploy key keeps its title.** Its title is `Box deploy key` for
+  every Site: a title change replaces the key destroy-first.
+
+Refused before any change: a new slug that breaks the slug pattern or equals
+the old one; a new slug already in the list, unless its `renamed_from` is
+`<old>`; an old entry marked for another new slug, or another marked entry;
+a Site with more than one tunnel (an unfinished domain move); a Box that
+does not answer. A failure prints
+`<old>: failed at step <n> (<name>): <reason>` and
+`run the same command again to finish`, and exits 1.
 
 ## Fleet manager
 
@@ -293,6 +393,7 @@ dashes.
 | make | `homelab fleet`, in every path that arms a Box (`add`, a domain move, `tunnel rotate`) | reads `secret/ha-fleet/_recovery/<slug>`; when the Service tag has no key, makes one with `crypto/rand` and writes the map back with check-and-set. It never replaces a stored key, and it never prints one |
 | hand over | the boot server | gets the key in the entry upsert as `recovery_key`, next to the bundle and never inside it; keeps it sealed until the Box fetches it once during the install |
 | reveal | the fleet manager | shows the key of the Box's current Service tag to a Fleet admin on the Box page, and records the reveal |
+| move | `homelab fleet rename` | copies the path to the new slug with check-and-set, and destroys the old path once the new one reads back |
 | remove | `homelab fleet remove` | destroys every version of the path, after the stack apply |
 
 ## Box history and the guard

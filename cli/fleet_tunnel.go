@@ -40,7 +40,7 @@ func reachFleetBox(entries []fleetEntry, nodes []headscaleNode, slug string, sit
 	if en, ok := entryFor(entries, site.Serial); ok && en.State == fleetEntryArmed {
 		r.armed, r.entry = true, en
 	}
-	if n, ok := siteNode(nodes, slug); ok && n.Online && n.ipv4() != "" {
+	if n, ok := siteNode(nodes, slug, site.RenamingTo); ok && n.Online && n.ipv4() != "" {
 		r.host = n.ipv4()
 	}
 	if r.host == "" && !r.armed {
@@ -390,7 +390,12 @@ func (e fleetEnv) switchFleetBox(creds fleetCreds, token, slug string, site flee
 // in a row pass ok. Before then, a hostname whose DNS record is new gets the
 // zone's wildcard (404); a routed tunnel with no connector gets Cloudflare's 530.
 func (e fleetEnv) waitFleetPublic(host, failure string, ok func(code int) bool) error {
-	deadline := e.now().Add(fleetServeWait)
+	return e.waitFleetPublicFor(host, failure, ok, fleetServeWait)
+}
+
+// waitFleetPublicFor is waitFleetPublic with its own time limit.
+func (e fleetEnv) waitFleetPublicFor(host, failure string, ok func(code int) bool, limit time.Duration) error {
+	deadline := e.now().Add(limit)
 	streak := 0
 	for {
 		code, err := e.public(host)
@@ -404,9 +409,9 @@ func (e fleetEnv) waitFleetPublic(host, failure string, ok func(code int) bool) 
 		}
 		if !e.now().Before(deadline) {
 			if err != nil {
-				return fmt.Errorf("%s %s after %s: %w", host, failure, fleetServeWait, err)
+				return fmt.Errorf("%s %s after %s: %w", host, failure, limit, err)
 			}
-			return fmt.Errorf("%s %s after %s: it answers %d", host, failure, fleetServeWait, code)
+			return fmt.Errorf("%s %s after %s: it answers %d", host, failure, limit, code)
 		}
 		e.sleep(fleetMovePoll)
 	}

@@ -18,6 +18,8 @@ func tfCommands() []Command {
 			Summary: "terragrunt validate a stack", Run: tfPassthrough("validate")},
 		{Path: []string{"tf", "fmt"}, Tier: TierRead,
 			Summary: "tofu fmt a stack's files", Run: tfFmt},
+		{Path: []string{"tf", "state"}, Tier: TierWrite,
+			Summary: "terragrunt state <list|mv|rm|show> on a stack (homelab fleet rename moves state with it)", Run: tfPassthrough("state")},
 		{Path: []string{"tf", "force-unlock"}, Tier: TierWrite,
 			Summary: "release a stuck state lock (needs <stack> <lock-id>)", Run: tfForceUnlock},
 		{Path: []string{"tf", "apply"}, Tier: TierWrite,
