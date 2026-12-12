@@ -43,7 +43,8 @@ of it, and cut the writes instead (2026-12-12):
   `ram_journal: 256M`). The on-disk journal still wrote about 2.7 GB a day
   after the Paradox change. A crash or power cut while Loki is unreachable
   loses the lines not yet sent; `HostJournalSilent` warns after 30 minutes
-  without lines.
+  without lines. With it running, the same sample read 57 KB/s (about
+  4.9 GB a day), of which HA Core 50 KB/s and journald nothing.
 
 Result, same 5-10 minute sample 30 minutes after the change: 107 KB/s, about
 9 GB a day (journald 32 KB/s, HA Core 67 KB/s), and the host's 15-minute
