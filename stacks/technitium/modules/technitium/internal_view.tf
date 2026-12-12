@@ -155,7 +155,10 @@ resource "kubernetes_cron_job_v1" "internal_view_sync" {
     job_template {
       metadata {}
       spec {
-        # One attempt per run; the next run, or the alert, follows a failure.
+        # One pod per run. run.py itself retries a failed sync every 30s for
+        # up to 15 min (RETRY_SECONDS), so a primary that is briefly away (a
+        # kured node reboot, a reschedule) does not fail the Job; an unsafe
+        # plan is never retried.
         backoff_limit = 0
         # Runs started by scripts/tg after an apply are cleaned up too.
         ttl_seconds_after_finished = 86400

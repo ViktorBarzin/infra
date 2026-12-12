@@ -357,7 +357,7 @@ Consequences:
 - **Superset rule kept.** The mail-auth records (SPF, MX, `_dmarc`, DKIM) are copied, so the mailserver sees the same policy as the internet. Before 2026-06-10 the zone lacked them, and rspamd quarantined inbound `@viktorbarzin.me` mail.
 - **Unknown names** resolve to Traefik on both views, through the wildcard, and get its 404.
 - **Private names** belong in `viktorbarzin.lan`.
-- **Timing**: hourly at :20, and `scripts/tg` starts a run after an apply of a stack that can write Cloudflare records. octoDNS refuses a plan that changes more than 30% of the zone. Operations: `docs/runbooks/internal-view-sync.md`.
+- **Timing**: hourly at :20, and `scripts/tg` starts a run after an apply of a stack that can write Cloudflare records. A run that fails, for example on `connection refused` while the single primary pod restarts or moves during a node reboot, retries every 30s for up to 15 min before the Job fails. octoDNS refuses a plan that changes more than 30% of the zone; that refusal is not retried. Operations: `docs/runbooks/internal-view-sync.md`.
 
 ## NodeLocal DNSCache## NodeLocal DNSCache
 
