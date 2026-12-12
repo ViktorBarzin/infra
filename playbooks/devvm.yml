@@ -1660,6 +1660,24 @@
         force: true
       tags: [poetry]
 
+    # GitHub spec-kit's specify CLI (added 2026-12-12) sets up and upgrades the
+    # spec-driven workflow in a repo: `specify init --here`. Its own venv and
+    # the /usr/local/bin link follow poetry's pattern above. Pinned: bump it
+    # on purpose, then `specify integration upgrade` in the repos that use it.
+    - name: Install the specify CLI into its own venv
+      ansible.builtin.pip:
+        name: specify-cli==1.5.0
+        virtualenv: /opt/spec-kit
+        virtualenv_command: python3 -m venv
+      tags: [spec-kit]
+    - name: Put specify on every user's PATH
+      ansible.builtin.file:
+        src: /opt/spec-kit/bin/specify
+        dest: /usr/local/bin/specify
+        state: link
+        force: true
+      tags: [spec-kit]
+
     # The APK build lock of the tv app under its old f1-stream name, shared by
     # every user. Kept beside the tv locks below until every build script and
     # the release command use the new names; then these six tasks and both
