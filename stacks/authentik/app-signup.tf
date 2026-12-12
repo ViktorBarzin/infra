@@ -234,7 +234,12 @@ resource "authentik_policy_expression" "app_signup_finish" {
 # paid feature. If turnstile-gate ever recreates the widget, the next authentik
 # apply picks up the new keys.
 
-data "cloudflare_accounts" "main" {}
+# The Cloudflare account, pinned from config.tfvars. Never
+# data.cloudflare_accounts...result[0]: the API key sees more than one account,
+# the list order is not stable, and on 2026-12-12 result[0] became the other
+# account, so this stack planned to replace its widget (and authentik's lookup
+# of the widget found none).
+variable "cloudflare_account_id" { type = string }
 
 # The key goes into data "http" request headers, which have no ephemeral form,
 # so the state keeps it (a Residual secret, ADR-0046). kv_field reads that one
@@ -246,7 +251,7 @@ module "cloudflare_api_key" {
 }
 
 locals {
-  turnstile_widgets_api = "https://api.cloudflare.com/client/v4/accounts/${data.cloudflare_accounts.main.result[0].id}/challenges/widgets"
+  turnstile_widgets_api = "https://api.cloudflare.com/client/v4/accounts/${var.cloudflare_account_id}/challenges/widgets"
   turnstile_api_headers = {
     Accept       = "application/json"
     X-Auth-Email = "vbarzin@gmail.com"

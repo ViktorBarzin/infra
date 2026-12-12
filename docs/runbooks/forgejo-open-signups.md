@@ -44,8 +44,9 @@ default `false`, so existing users are not captcha'd on every login.
 
 - The widget is a Terraform resource: `cloudflare_turnstile_widget.forgejo_signup`
   (mode `managed`, domain `forgejo.viktorbarzin.me`), created with the CF Global
-  API Key already wired in `cloudflare_provider.tf`. The account id is resolved
-  via `data.cloudflare_accounts`.
+  API Key already wired in `cloudflare_provider.tf`. The account id is
+  `var.cloudflare_account_id` from `config.tfvars`, not `data.cloudflare_accounts`:
+  the key sees more than one account and the list order is not stable.
 - `.id` is the **public sitekey** (passed as a plain env value). `.secret` is the
   **secret key**, stored in the `forgejo-turnstile` K8s Secret and injected via
   `secret_key_ref`. The secret also lives in TF state (Tier-1 PG, encrypted at

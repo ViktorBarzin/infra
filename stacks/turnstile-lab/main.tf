@@ -18,12 +18,17 @@ locals {
   host = "turnstile-lab.viktorbarzin.me"
 }
 
-data "cloudflare_accounts" "main" {}
+# The Cloudflare account, pinned from config.tfvars. Never
+# data.cloudflare_accounts...result[0]: the API key sees more than one account,
+# the list order is not stable, and on 2026-12-12 result[0] became the other
+# account, so this stack planned to replace its widget (and authentik's lookup
+# of the widget found none).
+variable "cloudflare_account_id" { type = string }
 
 # Managed mode: Cloudflare decides per visitor whether to show a checkbox.
 # Free plan allows 20 widgets; forgejo-signup is the only other one we manage.
 resource "cloudflare_turnstile_widget" "lab" {
-  account_id = data.cloudflare_accounts.main.result[0].id
+  account_id = var.cloudflare_account_id
   name       = local.name
   domains    = [local.host]
   mode       = "managed"
