@@ -2405,6 +2405,97 @@
         owner: root
         group: root
 
+    # Borrowing Anca's Codex account (specs/001-codex-budget, added 2026-12-12).
+    # The shared login above is Anca's (ancamilea, the Owner); wizard and emo
+    # borrow it. `homelab codex budget` keeps Borrowers inside an Allowance:
+    # a managed UserPromptSubmit hook (`homelab codex budget gate`, written into
+    # /etc/codex/requirements.toml by t3-provision-users once the state
+    # directory below exists) refuses Borrower prompts over it, and a Reader
+    # timer reads the account's usage every 30 minutes.
+    #
+    # The state directory is shared by every user's gate, so it is setgid
+    # codex-shared and group-writable; the CLI creates its records 0660.
+    - name: Create the Codex budget state directory
+      ansible.builtin.file:
+        path: /var/lib/codex-budget
+        state: directory
+        owner: root
+        group: codex-shared
+        mode: "2770"
+
+    # Codex writes the sign-in 0600 with the renewing user's ownership, and
+    # takes auth.json.lock (also 0600) on every save, so after one renewal no
+    # other member can renew or read it (signin.group-readable). The Reader,
+    # running as wizard, needs it readable through the group too.
+    # codex-shared-perms.path restores the mode on each change; these tasks fix
+    # the state on the first apply. The files are absent on a fresh box until
+    # t3-provision-users stages the login, hence the stat.
+    - name: Look for the shared Codex sign-in files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /opt/codex-shared/auth.json
+        - /opt/codex-shared/auth.json.lock
+      register: devvm_codex_signin_files
+
+    - name: Make the shared Codex sign-in files group read-write
+      ansible.builtin.file:
+        path: "{{ item.item }}"
+        group: codex-shared
+        mode: "0660"
+      loop: "{{ devvm_codex_signin_files.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat.exists
+
+    - name: Install the Codex budget and sign-in permission units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - codex-budget-read.service
+        - codex-budget-read.timer
+        - codex-shared-perms.path
+        - codex-shared-perms.service
+      notify: reload systemd
+
+    # Skipped in check mode: on a box without the units yet, the copy above
+    # only pretends to write them, so there is nothing for systemd to find.
+    - name: Keep the shared Codex sign-in group readable on every change
+      ansible.builtin.systemd_service:
+        name: codex-shared-perms.path
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
+    # Every Reading is a request against Anca's account, so only the live box
+    # at 10.0.10.10 reads. A drill VM restored from the same disk keeps the
+    # timer off, and the service's ExecCondition skips the run even where the
+    # timer is on (as claude-sessions-ingest does, section 8d).
+    - name: Enable the Codex budget Reader timer on the live box
+      ansible.builtin.systemd_service:
+        name: codex-budget-read.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when:
+        - (ansible_default_ipv4.address | default('')) == '10.0.10.10'
+        - not ansible_check_mode
+
+    - name: Keep the Codex budget Reader timer off on any other box
+      ansible.builtin.systemd_service:
+        name: codex-budget-read.timer
+        enabled: false
+        state: stopped
+        daemon_reload: true
+      when:
+        - (ansible_default_ipv4.address | default('')) != '10.0.10.10'
+        - not ansible_check_mode
+
     # ---- 7a2b) the pi CLI, and keeping it current ---------------------------
     # Added 2026-09-25, when terminal-lobby gained pi as a third harness beside
     # Claude Code and Codex, for every user on the box. Each person signs pi in

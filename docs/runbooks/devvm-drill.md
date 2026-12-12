@@ -99,7 +99,11 @@ new Vault path, add it to the policy, or a fresh build fails at that task.
   before the run stop what would write shared state from a second box:
   `systemctl disable --now codex-auth-backup.path codex-auth-backup.timer`,
   and do not run `codex` there (the shared ChatGPT login rotates its refresh
-  token). `claude-auth-sync` can stay on while every roster user has a
+  token). `codex-budget-read.timer` reads the same account's usage. Its
+  service has an `ExecCondition` that skips every box except 10.0.10.10, and
+  the playbook keeps the timer disabled on any other address, so a drill
+  needs no step for it. Check with `systemctl is-enabled
+  codex-budget-read.timer`, which should not print `enabled`. `claude-auth-sync` can stay on while every roster user has a
   `setup_token` in `secret/workstation/claude-users/<user>`: then it only
   reads that token, writes the user's env file and `.credentials.json`, and
   never writes Vault or refreshes anything (wizard and emo both, checked

@@ -347,19 +347,64 @@ sync_tmux_persist() {
 # both harnesses. Replaced refresh_codex_mirror on 2026-09-22: that copied the
 # policy into every user's ~/.codex/AGENTS.md, the file each user's own
 # instructions occupy now. Rewritten only when the text changes.
+#
+# The same file carries the Codex budget hooks (specs/001-codex-budget, added
+# 2026-12-12): a managed UserPromptSubmit hook runs `homelab codex budget gate`
+# before every prompt, and Stop and SubagentStop hooks run `homelab codex budget
+# turn-end` (gate.every-prompt, turn.recorded). A subagent's turn ends with
+# SubagentStop, not Stop, so without it every subagent counts as running.
+# Managed requirement hooks need no per-user trust, and
+# features.hooks is pinned on because Codex drops every non-builtin hook,
+# managed ones included, when a user turns the feature off. onFailure is
+# "continue" so a crashed gate never blocks the Owner; the gate fails closed
+# for Borrowers by itself. Each command sends stderr to /dev/null: Codex reads
+# exit code 2 with text on stderr as a deliberate block (a Stop hook turns it
+# into a continuation prompt), and a Go panic exits 2 with its trace on
+# stderr. With stderr empty, exit 2 counts as a failure and onFailure applies.
+# The hooks are written only once the playbook has
+# made /var/lib/codex-budget (CODEX_BUDGET_DIR overrides it): before that the
+# gate has nowhere to keep its records and would refuse every Borrower prompt.
+# build_homelab_cli runs earlier in the same run, so the verb exists first.
 sync_codex_requirements() {
-  local dst=/etc/codex/requirements.toml tmp
+  local dst="${CODEX_REQUIREMENTS:-/etc/codex/requirements.toml}" tmp hooks=0
+  [[ -d "${CODEX_BUDGET_DIR:-/var/lib/codex-budget}" ]] && hooks=1
   tmp="$(mktemp)"
-  if ! python3 - "$MANAGED_SRC" > "$tmp" 2>/dev/null <<'PY'
+  if ! python3 - "$MANAGED_SRC" "$hooks" > "$tmp" 2>/dev/null <<'PY'
 import json, sys, tomllib
 text = json.load(open(sys.argv[1]))["claudeMd"].rstrip("\n")
+hooks = sys.argv[2] == "1"
 if "'''" in text:
     sys.exit(1)  # cannot be a TOML literal string; keep the deployed file
+GATE = "homelab codex budget gate 2>/dev/null"
+TURN_END = "homelab codex budget turn-end 2>/dev/null"
 out = ("# Deployed by t3-provision-users from infra scripts/workstation/managed-settings.json\n"
        "# (claudeMd), so Codex reads the same org policy as Claude Code. Edits here are\n"
        "# overwritten within the hour; change the repo copy instead.\n"
        "additional_developer_instructions = '''\n" + text + "\n'''\n")
-tomllib.loads(out)  # never install a file Codex would fail to parse
+if hooks:
+    # The tables go after the top-level key: TOML reads every key after a
+    # [table] header as part of that table.
+    out += ("\n# Codex budget (infra specs/001-codex-budget): every prompt passes the gate,\n"
+            "# and every turn end is recorded. Hooks need the hooks feature, pinned on here.\n"
+            "[features]\n"
+            "hooks = true\n")
+    for event, command in (("UserPromptSubmit", GATE), ("Stop", TURN_END), ("SubagentStop", TURN_END)):
+        out += ("\n[[hooks." + event + "]]\n"
+                "[[hooks." + event + ".hooks]]\n"
+                'type = "command"\n'
+                'command = "' + command + '"\n'
+                "timeout = 10\n"
+                'onFailure = "continue"\n')
+parsed = tomllib.loads(out)  # never install a file Codex would fail to parse
+if hooks:
+    if parsed["features"]["hooks"] is not True:
+        sys.exit(1)
+    if parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"] != GATE:
+        sys.exit(1)
+    if parsed["hooks"]["Stop"][0]["hooks"][0]["command"] != TURN_END:
+        sys.exit(1)
+    if parsed["hooks"]["SubagentStop"][0]["hooks"][0]["command"] != TURN_END:
+        sys.exit(1)
 sys.stdout.write(out)
 PY
   then rm -f "$tmp"; log "WARN: codex requirements not generated from $MANAGED_SRC"; return 0; fi
@@ -367,9 +412,35 @@ PY
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] codex org policy -> $dst"; rm -f "$tmp"; return 0; fi
   # A file Codex cannot parse makes it exit for every user, so the new copy is
   # staged next to the old one and renamed into place in one step.
-  install -d -m 0755 /etc/codex && install -m 0644 "$tmp" "$dst.new" && mv -f "$dst.new" "$dst" \
+  install -d -m 0755 "$(dirname "$dst")" && install -m 0644 "$tmp" "$dst.new" && mv -f "$dst.new" "$dst" \
     && log "deployed codex org policy -> $dst"
   rm -f "$tmp" "$dst.new"
+  return 0
+}
+
+# Codex runs a hook as `$SHELL -c '<command>'` with the session's environment,
+# or as `$SHELL -lc` when the turn has no shell of its own (codex-rs hooks
+# command_runner.rs, build_command). The shell's startup files run first and
+# write to the same stdout as the hook. If one of them prints, the gate's JSON
+# is no longer the whole stdout: Codex then reads the text as model context and
+# runs the prompt, so the gate fails open for that Borrower. Each Borrower's
+# shell is started the same two ways with `true`, and a shell that prints is
+# named in a WARN line. The Owner is exempt from the gate and is not probed.
+# Only the byte count is logged, because startup output can hold anything.
+check_codex_hook_shells() {
+  [[ -d "${CODEX_BUDGET_DIR:-/var/lib/codex-budget}" ]] || return 0
+  local owner="${CODEX_BUDGET_OWNER:-ancamilea}" u home sh flag out
+  for u in $(getent group codex-shared | cut -d: -f4 | tr , ' '); do
+    [[ "$u" == "$owner" ]] && continue
+    IFS=: read -r _ _ _ _ _ home sh < <(getent passwd "$u") || continue
+    for flag in -c -lc; do
+      out="$(cd "$home" 2>/dev/null && timeout 10 runuser -u "$u" -- env -i HOME="$home" USER="$u" \
+        LOGNAME="$u" SHELL="$sh" PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        "$sh" "$flag" true </dev/null 2>/dev/null || true)"
+      out="${out//[[:space:]]/}"   # Codex trims stdout, so whitespace is harmless
+      [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; the Codex budget gate fails open for $u until it is silent"
+    done
+  done
   return 0
 }
 
@@ -2147,6 +2218,7 @@ jq -e . "$desired_file" >/dev/null || { echo "[t3-provision] derive produced inv
 # 3b) machine-wide org policy (repo -> /etc), for Claude Code, Codex and pi
 sync_managed_config
 sync_codex_requirements
+check_codex_hook_shells
 sync_pi_org_policy
 # 3c) machine-wide tmux-persist binary (repo -> /usr/local/bin; units enabled in step 5b)
 sync_tmux_persist

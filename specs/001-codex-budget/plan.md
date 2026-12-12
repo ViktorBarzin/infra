@@ -87,10 +87,10 @@ stacks/openclaw/main.tf          # drop the account email from a comment
 | Part | Runs as | Trigger | Does |
 |---|---|---|---|
 | `codex budget read` | wizard (systemd unit `User=wizard`) | timer every 30 min | Takes a **Reading** and appends it. Files a Forgejo issue for any unfiled **Stop**, using wizard's Forgejo token. |
-| `codex budget gate` | the prompting user | `UserPromptSubmit` hook, `timeout=10`, `onFailure="block"` | The **Owner** passes. Otherwise it takes a **Reading** if the last one is more than 2 min old, records the turn start, and prints the verdict JSON. |
-| `codex budget turn-end` | the prompting user | `Stop` hook | Records the turn end. |
+| `codex budget gate` | the prompting user | `UserPromptSubmit` hook, `timeout=10`, `onFailure="continue"` | The **Owner** passes at once. A crashed or missing gate lets the prompt run, so it never blocks the **Owner**; the gate itself refuses **Borrowers** on any internal error. Otherwise it takes a **Reading** if the last one is more than 2 min old, records the turn start, and prints the verdict JSON. |
+| `codex budget turn-end` | the prompting user | `Stop` and `SubagentStop` hooks, `timeout=10`, `onFailure="continue"` | Records the turn or subagent end. |
 | `codex budget` | anyone | by hand | Prints the budget table. `--override 2h` writes an **Override**, and `--clear-stop` clears a **Stop** (admins only). |
-| `codex-shared-perms.path` | root | auth.json changes | Restores `chmod 0660`, group `codex-shared` (signin.group-readable). |
+| `codex-shared-perms.path` | root | auth.json changes | Restores `chmod 0660`, group `codex-shared` on `auth.json` and `auth.json.lock` (signin.group-readable). |
 
 The **Yield** test (yield.owner-activity) runs over consecutive **Readings** inside the current 5h window. A rise counts unless a **Borrower turn** overlaps the span from 5 minutes before the earlier **Reading** to the later one. A turn that has no end record counts as running for at most 2 hours.
 

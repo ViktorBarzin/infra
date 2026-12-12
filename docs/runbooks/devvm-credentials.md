@@ -82,7 +82,14 @@ Not stored here, because something else already brings them back:
   rotating refresh token. `stage_shared_auth` (step 3e) writes it back when
   it is absent, on a run with an admin token; the wrapper, the
   `codex-shared` group and the directory are in `playbooks/devvm.yml`, and
-  the roster puts admins and power users in the group.
+  the roster puts admins and power users in the group. Codex saves a renewed
+  token as a new 0600 file owned by the user who renewed it, and creates
+  `auth.json.lock` 0600 too. `codex-shared-perms.path` puts group
+  `codex-shared` and mode 0660 back on both files after every change, so the
+  login stays usable by every user in the group (signin.group-readable). The
+  login is Anca's ChatGPT Plus account. She is its **Owner**, and every other
+  user borrows it within the Codex budget:
+  [codex-budget](../architecture/codex-budget.md).
 - Each person's chrome hub config, `/etc/t3-serve/chrome-hub-<user>.json`:
   `stage_shared_auth` runs `stage-chrome-hubs.sh` when one is missing, and
   `install_chrome_hub` copies it to `~/.config/chrome-hub/hub.json`.

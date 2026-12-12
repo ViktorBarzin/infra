@@ -26,6 +26,9 @@ func emitUsage(verb string, runErr error) {
 	if verb == "" || strings.HasPrefix(verb, "usage") {
 		return // don't self-record the analytics reader
 	}
+	if verb == "codex budget gate" || verb == "codex budget turn-end" {
+		return // Codex hooks: Codex waits for the process, and the gate must answer within 2 s
+	}
 	exit := 0
 	if runErr != nil {
 		exit = 1

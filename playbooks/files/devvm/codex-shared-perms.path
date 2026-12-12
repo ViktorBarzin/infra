@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch the shared Codex sign-in; keep it usable by the codex-shared group
+
+[Path]
+# Codex replaces auth.json by rename on every renewal, with mode 0600 and the
+# renewing user's group. PathModified catches the rename, as
+# codex-auth-backup.path already relies on (signin.group-readable).
+PathModified=/opt/codex-shared/auth.json
+Unit=codex-shared-perms.service
+
+[Install]
+WantedBy=multi-user.target

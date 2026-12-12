@@ -1,0 +1,22 @@
+[Unit]
+Description=Take a Codex budget Reading of the shared Codex account
+Documentation=file:///home/wizard/code/infra/docs/architecture/codex-budget.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# wizard, because the Reader files one Forgejo issue per Stop with wizard's
+# token from ~/.git-credentials. systemd's initgroups adds codex-shared, which
+# reads /opt/codex-shared/auth.json and writes /var/lib/codex-budget.
+User=wizard
+Group=codex-shared
+# Records are 0660 so every Borrower's gate can append to the same files.
+UMask=0007
+Environment=HOMELAB_TELEMETRY=0
+# Only the box at 10.0.10.10 reads: a drill VM restored from the same disk
+# would otherwise spend requests against the shared account
+# (outcome.reading-budget). A failed condition is a skip, not a unit failure.
+ExecCondition=/bin/sh -c 'ip -4 -o addr show scope global | grep -qF " 10.0.10.10/"'
+ExecStart=/usr/local/bin/homelab codex budget read
+TimeoutStartSec=5min

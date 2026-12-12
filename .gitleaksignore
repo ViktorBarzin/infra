@@ -46,3 +46,6 @@ stacks/mailserver/modules/mailserver/main.tf:generic-api-key:479
 # Not a secret: the name of the Vault field that holds the Mladost 3 WireGuard
 # preshared key (the generic-api-key rule matches "key: wg_psk_...").
 playbooks/files/opnsense/wireguard.yml:generic-api-key:61
+
+# Fake JWTs (sub "fake-subject", zero account id) for the codex budget tests.
+cli/testdata/codex_budget/auth.json:jwt:1

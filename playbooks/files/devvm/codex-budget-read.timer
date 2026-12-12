@@ -1,0 +1,11 @@
+[Unit]
+Description=Take a Codex budget Reading every 30 minutes
+
+[Timer]
+# 48 timed Readings a day at most (reading.schedule, outcome.reading-budget).
+OnCalendar=*:0/30
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

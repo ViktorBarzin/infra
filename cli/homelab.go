@@ -47,6 +47,7 @@ func buildRegistry() []Command {
 	reg = append(reg, iosCommands()...)
 	reg = append(reg, cameraCommands()...)
 	reg = append(reg, fleetCommands()...)
+	reg = append(reg, codexBudgetCommands()...)
 	return reg
 }
 

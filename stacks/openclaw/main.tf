@@ -105,8 +105,8 @@ locals {
           # 2026-05-22: switched primary to nim/meta/llama-3.1-70b-instruct.
           # Verified end-to-end with tool calls (sub-second responses,
           # proper tool_calls in API response). Auth audit on this date:
-          #   - openai-codex OAuth: EXPIRED (ancaelena98@gmail.com,
-          #     ChatGPT Plus). Re-auth requires interactive TTY:
+          #   - openai-codex OAuth: EXPIRED (the shared ChatGPT Plus
+          #     login). Re-auth requires interactive TTY:
           #       kubectl -n openclaw exec -it $(kubectl -n openclaw \
           #         get pods -l app=openclaw -o jsonpath='{.items[0].metadata.name}') \
           #         -c openclaw -- node /app/openclaw.mjs models auth \

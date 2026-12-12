@@ -105,6 +105,8 @@ After 4 weeks of **Readings**, the starting weekly **Reserve** is no longer fixe
 - The weekly window resets during a **Yield**. The **Yield** still lasts until the 5h reset.
 - The usage endpoint answers 401, 403 or 429. The reader stops reading until an admin clears the stop, and files one issue.
 - A new devvm user appears who is neither the **Owner** nor a listed **Borrower**. The gate treats them as a **Borrower**.
+- OpenAI lists the windows as primary and secondary, and the weekly window can be the primary when it is the only one. The gate tells the windows apart by their length, 5 hours or 7 days, not by their position.
+- A **Borrower** interrupts a turn, and Codex sends no turn end. The turn counts as running for at most 2 hours after it started.
 
 ## Requirements *(mandatory)*
 
@@ -156,5 +158,5 @@ After 4 weeks of **Readings**, the starting weekly **Reserve** is no longer fixe
 - Plain ChatGPT chat uses a separate pool from Codex. Codex, ChatGPT Work and agents share the 5h and weekly windows. OpenAI's pages do not state this outright.
 - The usage endpoint that Codex reads for its own status shows the account total for all devices, including Anca's laptop.
 - OpenAI reports percentages as whole numbers, so a rise of 1 point is the smallest one we can see.
-- Anca's laptop use is visible only as rises in the account total. Her devvm user's turns are recorded too, but they are not **Borrower** turns.
+- Anca's use, on her laptop and on her devvm user, is visible only as rises in the account total. The gate does not check or record her devvm prompts, and her turns are not **Borrower** turns.
 - Out of scope: per-Borrower shares, notifications to Anca, and ChatGPT chat usage.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore group codex-shared and mode 0660 on the shared Codex sign-in
+
+[Service]
+Type=oneshot
+# Changes nothing when a file is already right. chmod to the same mode still
+# emits IN_ATTRIB, which PathModified watches, so an unconditional chgrp/chmod
+# would re-trigger this unit until systemd's trigger limit failed the .path
+# unit, and each loop would also fire codex-auth-backup.path. The lock file
+# matters as much as auth.json: Codex opens auth.json.lock read-write on every
+# save, so a 0600 lock blocks every other user's token renewal.
+ExecStart=/bin/sh -c 'for f in /opt/codex-shared/auth.json /opt/codex-shared/auth.json.lock; do [ -e "$f" ] || continue; [ "$(stat -c %%G "$f")" = codex-shared ] || chgrp codex-shared "$f"; [ "$(stat -c %%a "$f")" = 660 ] || chmod 0660 "$f"; done'
