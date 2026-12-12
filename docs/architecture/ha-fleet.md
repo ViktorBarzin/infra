@@ -35,7 +35,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
 | `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
 | `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
-| `secret/ha-fleet-manager` | the fleet manager web app's Better Auth secret and OAuth client id; outside the fleet prefix, which the worker role reads and writes |
+| `secret/ha-fleet-manager` | the fleet manager web app's Better Auth secret and OAuth client id, and `installer_page_token`, the bearer token of `/api/installer/sites` (see "Installer page"); outside the fleet prefix, which the worker role reads and writes |
 | `secret/ha-fleet-sim` | the Proxmox root password for `stacks/ha-fleet-sim` (PVE refuses `args` from tokens); outside the fleet prefix on purpose |
 
 ## Domains
@@ -161,6 +161,23 @@ Apply `stacks/ha-fleet-manager` from a checkout whose `.git` is a directory
 (the main checkout or CI): in a worktree the git-crypt key file is not at
 `.git/git-crypt/keys/default`. `HAFleetWorkerDown` fires when the worker has
 had no available replica for 15 minutes.
+
+### Installer page
+
+The Installer sees every Site on a read-only page on his own web site, not
+on ours. It shows each Site's Location, one of four words (Works,
+Installing with its step, Offline, Needs a look), since when, and a link to
+its Home Assistant, in Bulgarian or English. The page's server fetches
+`GET /api/installer/sites` from the fleet manager with a bearer token, Vault
+`secret/ha-fleet-manager` `installer_page_token`, which the web app gets as
+`INSTALLER_PAGE_TOKEN` (`app_secret_env` in `stacks/ha-fleet-manager`).
+The answer has no Service tag, login or log. On the Installer's hosting the
+token sits in a config file outside the docroot, and the page's folder
+takes a password over HTTPS only. Its host, paths and password are client
+facts, so they are in memory (`homelab memory recall "Installer page"`) and
+Viktor's Vault, not here. To change the token, write a new value to Vault,
+let the ExternalSecret sync (1 hour, or annotate it to force), and put the
+same value in the hosting's config file.
 
 ## Enrollment
 
