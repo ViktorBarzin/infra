@@ -245,6 +245,20 @@ resource "kubernetes_config_map" "caddyfile" {
       		try_files {path} {path}index.html /index.html
       		file_server
       	}
+      	# pages.viktorbarzin.me/thailand/ — PUBLIC, no login (2026-12-13). Viktor's
+      	# Thailand travel summary, for his mother, who has no Authentik account.
+      	# Same carve-out shape as /vietnam, root pinned to the one directory.
+      	@pages_thailand {
+      		host pages.viktorbarzin.me
+      		path /thailand /thailand/*
+      	}
+      	handle @pages_thailand {
+      		redir /thailand /thailand/ 308
+      		root * /repo/src/current/wizard/thailand
+      		uri strip_prefix /thailand
+      		try_files {path} {path}index.html /index.html
+      		file_server
+      	}
       	# pages.viktorbarzin.me: per-user page spaces (<user>/) + a shared area
       	# (shared/), served from the git-synced viktor/pages tree, whose root is
       	# the site. The comments below say pages/<user>/ for the same dirs.
@@ -998,13 +1012,39 @@ module "ingress_pe_summit_trip" {
 # pages.viktorbarzin.me/vietnam/ — a Vietnam travel guide, public with no login
 # so a friend without an account can open it from a shared link (2026-10-25).
 # Same carve-out pattern as ingress_pe_summit_trip. Link-preview bots get through
-# the shared Anubis via the vietnam-link-previews rule in stacks/turnstile-gate.
+# the shared Anubis via the travel-guide-link-previews rule in stacks/turnstile-gate.
 module "ingress_vietnam_guide" {
   source          = "../../modules/kubernetes/ingress_factory"
   name            = "vietnam-guide"
   host            = "pages"
   turnstile       = true
   ingress_path    = ["/vietnam"]
+  service_name    = "learn"
+  port            = 80
+  namespace       = kubernetes_namespace.learn.metadata[0].name
+  tls_secret_name = var.tls_secret_name
+  # auth = "none": a static page meant for people without an account; nothing else on pages is reachable through it (Caddy pins the root).
+  auth              = "none"
+  dns_type          = "none"
+  external_monitor  = false
+  anti_ai_scraping  = true
+  extra_middlewares = ["learn-strip-authentik-headers@kubernetescrd"]
+  extra_annotations = {
+    "traefik.ingress.kubernetes.io/router.priority" = "150"
+    "gethomepage.dev/enabled"                       = "false"
+  }
+}
+
+# pages.viktorbarzin.me/thailand/ — a Thailand travel summary, public with no
+# login so Viktor's mother can open it from a shared link (2026-12-13). Same
+# carve-out pattern as ingress_vietnam_guide; link-preview bots get through the
+# shared Anubis via the travel-guide-link-previews rule in stacks/turnstile-gate.
+module "ingress_thailand_guide" {
+  source          = "../../modules/kubernetes/ingress_factory"
+  name            = "thailand-guide"
+  host            = "pages"
+  turnstile       = true
+  ingress_path    = ["/thailand"]
   service_name    = "learn"
   port            = 80
   namespace       = kubernetes_namespace.learn.metadata[0].name
