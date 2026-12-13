@@ -968,6 +968,20 @@ locals {
   }
 }
 
+# Worker pods carry their own app label, never local.labels: service/tripit
+# selects app=tripit, and a running worker pod is a ready endpoint with nothing
+# on :8080, so a request routed to it is refused. Until 2026-12-13 they shared
+# app=tripit and every hourly run (watcher-sync at :05, sound-autofill at :07,
+# ingest-plans at :20, ...) took a share of tripit's HTTP traffic: datenight's
+# Sunday history refresh read the in-cluster .ics feed at 19:05, got
+# ECONNREFUSED from the watcher-sync pod and fired DateNightJobFailed.
+locals {
+  worker_labels = {
+    app       = "tripit-worker"
+    component = "worker"
+  }
+}
+
 resource "kubernetes_cron_job_v1" "tripit_worker" {
   for_each = local.cronjobs
 
@@ -987,7 +1001,7 @@ resource "kubernetes_cron_job_v1" "tripit_worker" {
 
     job_template {
       metadata {
-        labels = local.labels
+        labels = local.worker_labels
       }
       spec {
         # 1 gave only 2 pod attempts ~10s apart, so a sub-minute cluster-DNS /
@@ -998,7 +1012,7 @@ resource "kubernetes_cron_job_v1" "tripit_worker" {
         ttl_seconds_after_finished = 86400
         template {
           metadata {
-            labels = local.labels
+            labels = local.worker_labels
           }
           spec {
             restart_policy = "OnFailure"
