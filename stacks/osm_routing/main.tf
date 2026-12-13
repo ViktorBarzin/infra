@@ -507,7 +507,7 @@ locals {
   # Download step, in its own init container: the Debian osrm images ship
   # neither wget nor curl. curl follows Geofabrik's 307 from the -latest URL to
   # the dated file.
-  osrm_download_image  = "docker.io/curlimages/curl:8.23.0"
+  osrm_download_image  = "docker.io/curlimages/curl:8.24.0"
   osrm_download_script = <<-EOT
     set -eu
     cd /data
