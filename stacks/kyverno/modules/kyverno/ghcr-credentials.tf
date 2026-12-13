@@ -29,6 +29,8 @@ locals {
     # alexa-assistant: PRIVATE ghcr.io/viktorbarzin/alexa-assistant (the London
     # Echo skill, 2026-11-01); its docs name the household.
     "alexa-assistant",
+    # bite-to-watch: PRIVATE ghcr.io/viktorbarzin/bite-to-watch (Meal mode, 2026-12-13).
+    "bite-to-watch",
     "f1-stream",
     # tv: the f1-stream project renamed (f1-stream plan 2026-11-01-tv-rebrand).
     # Both names stay until the f1-stream namespace is gone after the cutover.

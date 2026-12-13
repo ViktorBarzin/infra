@@ -139,6 +139,12 @@ EXCLUDES=(
     # once. Viktor's call: do not back these up. Covers the offsite leg too.
     --exclude='/servarr/downloads/stremio/'
 
+    # ---- bite-to-watch camera video: live-only, never backed up (2026-12-13) ----
+    # Every frame of the Child's meals for 90 days, deleted by the app's nightly
+    # sweep (stacks/bite-to-watch). Viktor's call: no backup. The landmark files
+    # in /bite-to-watch/ are backed up as usual. Covers the offsite leg too.
+    --exclude='/bite-to-watch-video/'
+
     # ---- f1-stream CONVERTED library: same call, a path the 2026-08-22 exclude
     # above did not cover (added 2026-09-11). That line named the torrent cache
     # (/srv/nfs/servarr/downloads/f1-replays, mounted /replay-cache); the

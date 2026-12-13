@@ -168,7 +168,7 @@ sdc /srv/nfs/immich/  ──inotify (nfs-change-tracker)──→  offsite-sync 
 sdc PVCs (LVM thin)   ──daily-backup~snapshot~rsync──→  sda /mnt/backup/{pvc-data,sqlite-backup,opnsense,pve-config}/  ──Step 1──→  Synology /Backup/Viki/pve-backup/
 ```
 
-The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch). Everything else rides leg 1 via `nfs-mirror`.
+The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch), `/srv/nfs/bite-to-watch-video/` (a Child's meal video, kept 90 days by the app; since 2026-12-13). Everything else rides leg 1 via `nfs-mirror`.
 
 `/srv/nfs/ha-london-backup/` (since 2026-11-11) holds ha-london's own encrypted Home Assistant backups (since 2026-11-28 without history: ha-london's recorder is the `ha_london` database on the shared CNPG cluster, in the nightly `postgresql-backup` dumps; the SQLite file of the cutover is kept there as `pre-postgres-2026-11-28.db.gz`), which the Pi in London writes through Supervisor network storage over the WireGuard tunnel (`docs/architecture/london-site.md`, "Backups"). It has no exclude in `scripts/nfs-mirror.sh`, so it rides leg 1 like any service directory; `HomeAssistantLondonBackupStale` pages when its newest archive is over 8 days old.
 

@@ -29,6 +29,7 @@ variable "pg_app_roles" {
     ntfy            = { username = "ntfy", rotation_schedule = "44 10 * * TUE", rotation_window = 3600 }
     prowlarr        = { username = "prowlarr", rotation_schedule = "13 10 * * TUE", rotation_window = 3600 }
     reels           = { username = "reels", rotation_schedule = "15 10 * * TUE", rotation_window = 3600 }
+    bite-to-watch   = { username = "bite_to_watch", rotation_schedule = "1 10 * * TUE", rotation_window = 3600 }
     vermont-access  = { username = "vermont_access", rotation_schedule = "19 10 * * TUE", rotation_window = 3600 }
     infra-map       = { username = "infra_map", rotation_schedule = "21 10 * * TUE", rotation_window = 3600 }
     datenight       = { username = "datenight", rotation_schedule = "23 10 * * TUE", rotation_window = 3600 }

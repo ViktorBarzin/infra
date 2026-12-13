@@ -70,6 +70,10 @@ locals {
     # trips, cuts, renders and the job queue between them. Drizzle migrations
     # run from the web app's `migrate` init container.
     reels = {}
+    # bite-to-watch (TanStack Start, Forgejo viktor/bite-to-watch): Meal mode,
+    # meals, per-frame face measurements, Food pauses, Marks, labels and the
+    # paired iPad. Drizzle migrations run from the `migrate` init container.
+    bite_to_watch = {}
     # vermont-access (stacks/vermont-access, infra#176): two years of the
     # Vermont complex access-control events. The weekly CronJob creates its
     # table with CREATE TABLE IF NOT EXISTS.
