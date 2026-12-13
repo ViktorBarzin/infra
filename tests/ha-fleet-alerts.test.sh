@@ -3,7 +3,7 @@
 # stacks/monitoring (prometheus_chart_values.tpl) passes `promtool check
 # rules` and tests/ha-fleet-alerts/alerts.test.yml. The backup store warns
 # 30 minutes after it passes 80% of its quota and names how full it is
-# (backup.alert-near-quota); a Site whose newest backup is over 36 hours old
+# (backup.alert-near-quota); a Site whose newest backup is over 8 days old
 # warns 30 minutes later and is named (backup.alert-stale); a worker that has
 # not read the store for an hour, or a status no web pod has exported for an
 # hour, warns at once.

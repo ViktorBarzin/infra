@@ -4330,18 +4330,18 @@ serverFiles:
               severity: warning
             annotations:
               summary: "The HA fleet backup store is {{ $value | humanizePercentage }} full"
-              description: "The bucket ha-fleet-backups holds the nightly and pre-Reset Home Assistant backups of every Site and refuses a write past its quota, so the next backups fail once it is full. A PROPFIND with the admin login (Vault secret/ha-fleet-backups) on /all/sites/<slug>/ lists what each Site holds. Delete backups people made by hand, or raise quota_gib in stacks/garage local.app_buckets and HA_FLEET_BACKUPS_QUOTA_BYTES in stacks/ha-fleet-manager worker.tf together. docs/architecture/ha-fleet.md, \"Backups\"."
+              description: "The bucket ha-fleet-backups holds the weekly and pre-Reset Home Assistant backups of every Site and refuses a write past its quota, so the next backups fail once it is full. A PROPFIND with the admin login (Vault secret/ha-fleet-backups) on /all/sites/<slug>/ lists what each Site holds. Delete backups people made by hand, or raise quota_gib in stacks/garage local.app_buckets and HA_FLEET_BACKUPS_QUOTA_BYTES in stacks/ha-fleet-manager worker.tf together. docs/architecture/ha-fleet.md, \"Backups\"."
           # backup.alert-stale: a Site's newest backup, or its provisioning
-          # time while it has none, is over 36 hours old.
+          # time while it has none, is over 8 days old (the backup is weekly).
           - alert: HAFleetSiteBackupStale
             expr: |
-              time() - max by (site) (ha_fleet_site_backup_newest_seconds) > 36 * 3600
+              time() - max by (site) (ha_fleet_site_backup_newest_seconds) > 8 * 24 * 3600
             for: 30m
             labels:
               severity: warning
             annotations:
-              summary: "HA fleet Site {{ $labels.site }} has no backup in the store from the last 36 hours"
-              description: "Home Assistant on the Site's Box makes a backup to the store every night at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
+              summary: "HA fleet Site {{ $labels.site }} has no backup in the store from the last 8 days"
+              description: "Home Assistant on the Site's Box makes a backup to the store every Sunday at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
           # The two above go quiet when the worker stops reading the store:
           # its last read is over an hour old, or no web pod has exported it
           # for an hour.

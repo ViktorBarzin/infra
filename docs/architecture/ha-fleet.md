@@ -12,7 +12,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | boot server | Cloud App `fleet-boot` (repo `viktor/fleet-boot`), https://fleet-boot.viktorbarzin.me | allow-list, install script, one-time bundle claim, enrollment notices to Slack #alerts |
 | fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
 | per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, in the account and zone that element names, private repo `ha-fleet/site-<slug>` with its `site.yml` and its deploy key, the site's HA admin login and Installer login, its backup key, reset token and backup store login, one login-flow rate limit per zone |
-| backup store | `stacks/ha-fleet-backups`, namespace `ha-fleet-backups`, https://ha-fleet-backups.viktorbarzin.me (DNS-only); Garage bucket `ha-fleet-backups` from `stacks/garage` | every Site's nightly and pre-Reset Home Assistant backups and the golden backup, 10 GiB for all Sites; one WebDAV login per Site (see "Backups") |
+| backup store | `stacks/ha-fleet-backups`, namespace `ha-fleet-backups`, https://ha-fleet-backups.viktorbarzin.me (DNS-only); Garage bucket `ha-fleet-backups` from `stacks/garage` | every Site's weekly and pre-Reset Home Assistant backups and the golden backup, 10 GiB for all Sites; one WebDAV login per Site (see "Backups") |
 | Reset | the Box (`fleet-reset`, `fleet-reset-listen`, `fleet-ops reset` in `ha-fleet/fleet`), `homelab fleet reset`, the fleet manager's Reset button | wipes a Box's Home Assistant and provisions it again (see "Reset") |
 | golden backup | `golden/` in the backup store, `secret/ha-fleet/_golden`; saved with `homelab fleet golden save` | the Home Assistant every provisioning starts from (see "Golden base") |
 | Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the fleet's one token: a user token of Viktor's Cloudflare login with Tunnel Write on every account, and DNS Write, Zone WAF Write and Zone Read on every zone |
@@ -510,12 +510,12 @@ On a Box, `ha-bootstrap` sets the backups at provisioning
 - automatic backups to that location only: Home Assistant with its
   database, every add-on, and the folders `share`, `ssl` and `addons/local`
   (`media` stays out, for size), encrypted with the Site's `backup_key`;
-- retention 7 and a daily schedule at 02:00, after Home Assistant's time
+- retention 4 and a weekly schedule, Sundays at 02:00, after Home Assistant's time
   zone is set to the Site's (`provision.site-time-zone`).
 
 Each backup is two files in the Site's folder, as Home Assistant's webdav
 agent writes them: `<name>_<YYYY-MM-DD_HH.MM_SSffffff>.tar` (spaces become
-`_`) and the same name with `.metadata.json`. A nightly backup has
+`_`) and the same name with `.metadata.json`. A weekly backup has
 `extra_metadata.with_automatic_settings` true; a pre-Reset backup is named
 `Pre-Reset <UTC time>` and has it false; one a person makes by hand has it
 false and any other name.
@@ -524,9 +524,9 @@ Every 10 minutes the worker lists `/all/sites/` and `/all/golden/` with the
 admin login (`HA_FLEET_BACKUPS_URL`, `HA_FLEET_BACKUPS_ADMIN_PASSWORD`,
 `HA_FLEET_BACKUPS_QUOTA_BYTES` in `worker.tf`):
 
-- it keeps the 7 newest nightly backups of each Site, whichever Home
+- it keeps the 4 newest weekly backups of each Site, whichever Home
   Assistant instance made them, and deletes the older ones, both files
-  (`backup.keeps-seven`). Home Assistant's own retention counts only its
+  (`backup.keeps-four`). Home Assistant's own retention counts only its
   current instance, so after a Reset it would leave the old ones;
 - it deletes pre-Reset backups after 30 days (`backup.pre-reset-30d`) and
   never deletes a backup made by hand;
@@ -536,7 +536,7 @@ admin login (`HA_FLEET_BACKUPS_URL`, `HA_FLEET_BACKUPS_ADMIN_PASSWORD`,
 | alert | fires when | series |
 |---|---|---|
 | `HAFleetBackupStoreNearFull` | the store is past 80% of its quota for 30 minutes; the summary names how full | `ha_fleet_backup_store_bytes`, `ha_fleet_backup_store_quota_bytes` |
-| `HAFleetSiteBackupStale` | a Site's newest backup, else its last provisioning time, else the first poll that saw its Home Assistant, is over 36 hours old for 30 minutes; names the Site | `ha_fleet_site_backup_newest_seconds{site}` |
+| `HAFleetSiteBackupStale` | a Site's newest backup, else its last provisioning time, else the first poll that saw its Home Assistant, is over 8 days old for 30 minutes; names the Site | `ha_fleet_site_backup_newest_seconds{site}` |
 | `HAFleetBackupStatusStale` | the worker's last read of the store is over an hour old, or no web pod exported it for an hour | `ha_fleet_backup_status_read_seconds` |
 
 The rules are in `stacks/monitoring` (`prometheus_chart_values.tpl`, group
@@ -572,7 +572,7 @@ Limits:
   settings page cannot take the Site's backup key, and a key Home Assistant
   makes itself is not in Vault, so no later restore could read those
   backups. Such a Box has a series from the first status poll that saw its
-  Home Assistant, so `HAFleetSiteBackupStale` fires for it about 36 hours
+  Home Assistant, so `HAFleetSiteBackupStale` fires for it about 8 days
   after that poll until it is Reset.
 
 Apply order for a fresh store:

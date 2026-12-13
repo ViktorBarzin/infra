@@ -37,36 +37,36 @@ tests:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "The HA fleet backup store is 85% full"
-              description: "The bucket ha-fleet-backups holds the nightly and pre-Reset Home Assistant backups of every Site and refuses a write past its quota, so the next backups fail once it is full. A PROPFIND with the admin login (Vault secret/ha-fleet-backups) on /all/sites/<slug>/ lists what each Site holds. Delete backups people made by hand, or raise quota_gib in stacks/garage local.app_buckets and HA_FLEET_BACKUPS_QUOTA_BYTES in stacks/ha-fleet-manager worker.tf together. docs/architecture/ha-fleet.md, \"Backups\"."
+              description: "The bucket ha-fleet-backups holds the weekly and pre-Reset Home Assistant backups of every Site and refuses a write past its quota, so the next backups fail once it is full. A PROPFIND with the admin login (Vault secret/ha-fleet-backups) on /all/sites/<slug>/ lists what each Site holds. Delete backups people made by hand, or raise quota_gib in stacks/garage local.app_buckets and HA_FLEET_BACKUPS_QUOTA_BYTES in stacks/ha-fleet-manager worker.tf together. docs/architecture/ha-fleet.md, \"Backups\"."
       - eval_time: 62m
         alertname: HAFleetBackupStatusStale
         exp_alerts: []
 
   # backup.alert-stale: sim1's newest backup was made at 0 (pod-a and pod-b
-  # agree); sim2 backs up every minute. Only sim1 fires, once 36 hours and
+  # agree); sim2 backs up every minute. Only sim1 fires, once 8 days and
   # 30 minutes have passed.
   - interval: 1m
     input_series:
       - series: 'ha_fleet_site_backup_newest_seconds{instance="pod-a", site="sim1"}'
-        values: '0x2200'
+        values: '0x12000'
       - series: 'ha_fleet_site_backup_newest_seconds{instance="pod-b", site="sim1"}'
-        values: '0x2200'
+        values: '0x12000'
       - series: 'ha_fleet_site_backup_newest_seconds{instance="pod-a", site="sim2"}'
-        values: '0+60x2200'
+        values: '0+60x12000'
     alert_rule_test:
-      - eval_time: 36h
+      - eval_time: 192h
         alertname: HAFleetSiteBackupStale
         exp_alerts: []
-      - eval_time: 36h20m
+      - eval_time: 192h20m
         alertname: HAFleetSiteBackupStale
         exp_alerts: []
-      - eval_time: 36h40m
+      - eval_time: 192h40m
         alertname: HAFleetSiteBackupStale
         exp_alerts:
           - exp_labels: {site: sim1, severity: warning}
             exp_annotations:
-              summary: "HA fleet Site sim1 has no backup in the store from the last 36 hours"
-              description: "Home Assistant on the Site's Box makes a backup to the store every night at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
+              summary: "HA fleet Site sim1 has no backup in the store from the last 8 days"
+              description: "Home Assistant on the Site's Box makes a backup to the store every Sunday at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
 
   # The worker read the store at 0 and never again: stale after an hour.
   - interval: 1m
