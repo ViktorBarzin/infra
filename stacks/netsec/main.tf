@@ -577,7 +577,7 @@ resource "kubernetes_cron_job_v1" "alerts" {
             restart_policy = "Never"
             container {
               name    = "alerts"
-              image   = "curlimages/curl:8.23.0"
+              image   = "curlimages/curl:8.24.0"
               command = ["/bin/sh", "/etc/netsec-alerts/alerts.sh"]
               env {
                 name = "NETSEC_ALERTS_PASSWORD"
