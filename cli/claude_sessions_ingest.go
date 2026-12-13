@@ -17,6 +17,8 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding"
 	"encoding/base64"
 	"encoding/json"
@@ -438,7 +440,40 @@ func sessionsHTTPClient(host string) *http.Client {
 	return c
 }
 
-// insert sends a JSONEachRow body, gzip-compressed.
+// insertRetryWindow is how long one INSERT keeps retrying while ClickHouse is
+// briefly away (Traefik answers 502/503/504 with "no available server", or the
+// connection fails). ClickHouse is tier-4-aux with preemptionPolicy Never, so
+// a node reboot or a claude-sessions apply leaves it unready for a while: on
+// 2026-12-13 a preemption during a kured reboot kept it Pending 13 min, and
+// two such blips each failed a whole run and fired ClaudeSessionsIngestStale.
+// Every insert carries a dedup token, so resending is safe. Variables so the
+// tests can shorten them.
+var (
+	insertRetryWindow = 20 * time.Minute
+	insertRetryPause  = 30 * time.Second
+)
+
+// transientDBError reports an error worth retrying: the server was not there
+// (502/503/504 from Traefik, or the connection failed or timed out), as
+// opposed to one that refused the request or a certificate that does not
+// verify.
+func transientDBError(err error) bool {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "clickhouse ") {
+		return strings.HasPrefix(msg, "clickhouse 502:") || strings.HasPrefix(msg, "clickhouse 503:") || strings.HasPrefix(msg, "clickhouse 504:")
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return false
+	}
+	var certErr *tls.CertificateVerificationError
+	var unknownCA x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	return !errors.As(err, &certErr) && !errors.As(err, &unknownCA) && !errors.As(err, &hostErr)
+}
+
+// insert sends a JSONEachRow body, gzip-compressed. A transient failure is
+// retried for up to insertRetryWindow with the same dedup token.
 func (c dbConn) insert(query, token string, rows []byte) error {
 	var zb bytes.Buffer
 	zw := gzip.NewWriter(&zb)
@@ -450,8 +485,15 @@ func (c dbConn) insert(query, token string, rows []byte) error {
 		s.Set("insert_deduplication_token", token)
 		s.Set("deduplicate_blocks_in_dependent_materialized_views", "1")
 	}
-	_, err := c.do(query, s, &zb, true)
-	return err
+	deadline := time.Now().Add(insertRetryWindow)
+	for attempt := 1; ; attempt++ {
+		_, err := c.do(query, s, bytes.NewReader(zb.Bytes()), true)
+		if err == nil || !transientDBError(err) || time.Now().Add(insertRetryPause).After(deadline) {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "claude-sessions-ingest: insert attempt %d: %v; retrying in %s\n", attempt, err, insertRetryPause)
+		time.Sleep(insertRetryPause)
+	}
 }
 
 const (

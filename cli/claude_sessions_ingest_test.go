@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -345,7 +347,63 @@ func TestIngestEndToEndIsIncremental(t *testing.T) {
 	}
 }
 
+// shortInsertRetries makes the transient-error retry loop fit a test.
+func shortInsertRetries(t *testing.T) {
+	w, p := insertRetryWindow, insertRetryPause
+	insertRetryWindow, insertRetryPause = 50*time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { insertRetryWindow, insertRetryPause = w, p })
+}
+
+// A ClickHouse that is away for a few attempts (a pod rescheduled after a
+// preemption, Traefik answering 503) costs the run nothing: the insert is
+// resent with its dedup token and the run succeeds.
+func TestIngestRidesOutAShortDatabaseOutage(t *testing.T) {
+	shortInsertRetries(t)
+	fake := &fakeClickHouse{}
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls <= 3 {
+			http.Error(w, "no available server", http.StatusServiceUnavailable)
+			return
+		}
+		fake.handler(t)(w, r)
+	}))
+	defer srv.Close()
+	homes := t.TempDir()
+	proj := filepath.Join(homes, "wizard", ".claude", "projects", "p")
+	os.MkdirAll(proj, 0o755)
+	os.WriteFile(filepath.Join(proj, "s.jsonl"), []byte(`{"type":"user"}`+"\n"), 0o644)
+	cfg := ingestConfig{HomesRoot: homes, StatePath: filepath.Join(t.TempDir(), "state.json"),
+		DB: dbConn{URL: srv.URL, User: "ingest", Password: "pw"}, Budget: 1 << 20}
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatalf("a short 503 outage must not fail the run: %v", err)
+	}
+	if got := len(fake.rows("lines")); got != 1 {
+		t.Fatalf("want the line stored once, got %d", got)
+	}
+}
+
+// A refusal is not an outage: a 500 or 401 fails at once, without waiting.
+func TestTransientDBError(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"clickhouse 503: no available server": true,
+		"clickhouse 502: bad gateway":         true,
+		"clickhouse 504: gateway timeout":     true,
+		"clickhouse 500: boom":                false,
+		"clickhouse 401: auth":                false,
+	} {
+		if got := transientDBError(errors.New(msg)); got != want {
+			t.Errorf("%q: got %v, want %v", msg, got, want)
+		}
+	}
+	if !transientDBError(&url.Error{Op: "Post", URL: "x", Err: errors.New("connection refused")}) {
+		t.Error("a failed connection should be retried")
+	}
+}
+
 func TestIngestKeepsStateWhenTheDatabaseFails(t *testing.T) {
+	shortInsertRetries(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	}))
