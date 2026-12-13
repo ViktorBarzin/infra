@@ -987,7 +987,9 @@ resource "kubernetes_deployment" "immich-postgres" {
             limits = {
               # 4Gi -> 5Gi to cover shared_buffers 2048MB -> 3072MB. Measured RSS
               # was 2255Mi at 2048MB shared_buffers, so expect ~3.3Gi steady.
-              memory = "5Gi"
+              # 5Gi -> 6Gi with shared_buffers 3072MB -> 4096MB (2026-12-13):
+              # RSS was 3483Mi at 3072MB, so expect ~4.5Gi steady.
+              memory = "6Gi"
             }
           }
         }
@@ -1007,10 +1009,16 @@ resource "kubernetes_deployment" "immich-postgres" {
             # 2048MB could not hold the hot set: clip_index 743MB +
             # smart_search TOAST 706MB + face_search TOAST 630MB = 2079MB, so they
             # evicted each other and the nightly postgresql-backup seq-scan tipped
-            # it over every night (measured 2026-09-06). 3072MB fits all three with
-            # room for the asset tables.
-            shared_buffers = 3072MB
-            effective_cache_size = 3584MB
+            # it over every night (measured 2026-09-06). 3072MB then fit all three.
+            # 3072MB -> 4096MB on 2026-12-13 (ImmichSmartSearchIndexSlow at
+            # 00:00Z): the set grew and the 2026-09 budget left out face_index.
+            # Measured: clip_index 805MB + smart_search TOAST 768MB + face_index
+            # 708MB + face_search TOAST 670MB = 2951MB, plus ~330MB of asset
+            # tables, against 3072MB with 0 free buffers. Immich's 00:00 nightly
+            # jobs pushed clip_index 100% -> 84.5% resident and the indexed ANN
+            # probe 0.14s -> 2.67s. 4096MB leaves ~800MB of headroom.
+            shared_buffers = 4096MB
+            effective_cache_size = 4608MB
             work_mem = 64MB
             shared_preload_libraries = 'vchord.so, vectors.so, pg_prewarm'
             pg_prewarm.autoprewarm = on
