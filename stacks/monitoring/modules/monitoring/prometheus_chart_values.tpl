@@ -3861,6 +3861,26 @@ serverFiles:
             # for them. `[0-9]{8,}` is the unix-minutes stamp a CronJob actually
             # appends; checked against all 188 live Jobs it matches every
             # CronJob-owned one and no standalone one.
+            #
+            # LATEST RUN (2026-12-13): the rule fired on ONE failed run for as
+            # long as that Job stayed in the 6 h window, even after every later
+            # run had succeeded, so a single failure of a */5 or */15 CronJob
+            # raised "every run has failed for 2h". On 2026-12-13 the kured
+            # reboot of k8s-node2 (02:54-03:09 UTC) failed the 03:00 run of
+            # netsec-alerts (ClickHouse, single replica, was down) and of
+            # crowdsec-lapi-reconcile; both succeeded from 03:05 on and both
+            # still fired 05:00-09:00. It now fires only while (a) the newest
+            # failed run is newer than the newest successful one, so a daily
+            # job whose last run failed still fires, or (b) 3+ runs failed in
+            # the 6 h window, so a flaky job that sometimes recovers still
+            # fires. kube-state-metrics here exports only the failed, active
+            # and start_time Job series, so "successful" means a Job that is
+            # no longer active and has no failure. Replayed over 2026-12-06..13
+            # at 15 min steps: 1137 matching series-steps became 403, every
+            # cut a frequent job whose later runs passed (netsec-technitium
+            # 154->8, crowdsec-lapi-reconcile 71->5, phpipam-import 74->6,
+            # technitium-zone-sync 24->2); chesscom-streak (100), acs-archive
+            # (24) and k8s-version-check (24) are unchanged.
             expr: |
               sum by (namespace, cronjob) (
                 label_replace(
@@ -3869,13 +3889,53 @@ serverFiles:
                   (time() - kube_job_status_start_time) < 21600,
                   "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
                 )
+              ) >= 3
+              or
+              sum by (namespace, cronjob) (
+                label_replace(
+                  kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded", job_name=~".+-[0-9]{8,}"} > 0
+                  and on(namespace, job_name)
+                  (time() - kube_job_status_start_time) < 21600,
+                  "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                )
               ) > 0
+              and on(namespace, cronjob)
+              (
+                max by (namespace, cronjob) (
+                  label_replace(
+                    kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
+                    and on(namespace, job_name)
+                    (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
+                    "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                  )
+                )
+                > on(namespace, cronjob)
+                (
+                  max by (namespace, cronjob) (
+                    label_replace(
+                      kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
+                      and on(namespace, job_name) (kube_job_status_active == 0)
+                      unless on(namespace, job_name) (kube_job_status_failed > 0),
+                      "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                    )
+                  )
+                  or on(namespace, cronjob)
+                  max by (namespace, cronjob) (
+                    label_replace(
+                      kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
+                      and on(namespace, job_name)
+                      (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
+                      "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                    )
+                  ) * 0
+                )
+              )
             for: 2h
             labels:
               severity: warning
             annotations:
               summary: "CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has been failing for over 2h ({{ $value | printf \"%.0f\" }} failed run(s) retained)"
-              description: "Every run of this CronJob has failed for at least two hours. `kubectl -n {{ $labels.namespace }} get jobs | grep {{ $labels.cronjob }}` lists the retained failures and `homelab logs query '{namespace=\"{{ $labels.namespace }}\"}' --since 3h` has their output; note that failedJobsHistoryLimit prunes older runs, so Prometheus holds more history than kubectl does."
+              description: "For at least two hours this CronJob's newest finished run has been a failure, or 3+ of its runs failed in the last 6 h. `kubectl -n {{ $labels.namespace }} get jobs | grep {{ $labels.cronjob }}` lists the retained failures and `homelab logs query '{namespace=\"{{ $labels.namespace }}\"}' --since 3h` has their output; note that failedJobsHistoryLimit prunes older runs, so Prometheus holds more history than kubectl does."
           # JobFailed only sees a Job that FAILS. A Job that hangs forever never
           # fails, so it was invisible -- and with concurrency_policy Forbid a
           # hung Job blocks every later run of its CronJob indefinitely.
