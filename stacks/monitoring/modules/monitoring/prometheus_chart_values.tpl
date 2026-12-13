@@ -6116,12 +6116,27 @@ serverFiles:
           # keep_firing_for: folds a pod that flips Pending -> Running -> Pending
           # into one alert (3 fire/resolve pairs in 7 days, measured 2026-08-10).
           - alert: PodStuckPending
-            # The last clause leaves out pods bound to an Opportunistic worker:
+            # The third clause leaves out pods bound to an Opportunistic worker:
             # DaemonSet pods stay Pending on it while it is offline by design.
+            # The last clause gives the osm-routing graph builds (osrm-refresh,
+            # otp-refresh, stacks/osm_routing) 2h from Job start. They run
+            # download, filter and build as init containers, so the pod is
+            # Pending for the whole run, and the download sleeps 10 min between
+            # retries (up to 6) because Geofabrik blocks fast re-downloaders.
+            # Measured: a clean run takes 9-11 min; otp-refresh-29952180
+            # (2026-12-13) was Pending 40 min, 9 min unschedulable plus one
+            # Geofabrik retry, and fired this alert while healthy. Past 2h the
+            # pod is wedged and the alert fires as before. JobRunningTooLong
+            # excludes osm-routing for the same reason. The pod-to-Job join goes
+            # through the pod name because kube_pod_owner is dropped at scrape.
             expr: |
               kube_pod_status_phase{phase="Pending"} == 1
                 unless on(namespace, pod) kube_pod_status_conditions{condition="PodScheduled", status="false"} == 1
                 unless on(namespace, pod) (kube_pod_info and on(node) kube_node_labels{label_node_role_viktorbarzin_me_opportunistic="true"})
+                unless on(namespace, pod) (
+                  label_replace(kube_pod_status_phase{phase="Pending", namespace="osm-routing", pod=~"(osrm|otp)-refresh-.+"}, "job_name", "$1", "pod", "(.+)-[a-z0-9]+")
+                  and on(namespace, job_name) (time() - kube_job_status_start_time{namespace="osm-routing"}) < 7200
+                )
             for: 20m
             keep_firing_for: 30m
             labels:
