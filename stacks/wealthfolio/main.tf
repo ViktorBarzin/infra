@@ -1024,7 +1024,7 @@ resource "kubernetes_cron_job_v1" "wealthfolio_daily_sync" {
 
             container {
               name  = "curl"
-              image = "curlimages/curl:8.23.0"
+              image = "curlimages/curl:8.24.0"
               env {
                 name = "WF_PASSWORD"
                 value_from {
