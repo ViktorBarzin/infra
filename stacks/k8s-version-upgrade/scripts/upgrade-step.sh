@@ -414,9 +414,20 @@ drain_node() {
 worker_nodes() { $KUBECTL get nodes -l '!node-role.kubernetes.io/control-plane,!node-role.viktorbarzin.me/opportunistic' \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
 all_nodes() { { echo k8s-master; worker_nodes; } | sed '/^$/d'; }
-# SSH target = the node's InternalIP (avoids any DNS dependency).
-ssh_target() { echo "wizard@$($KUBECTL get node "$1" \
-  -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"; }
+# SSH target = the node's IPv4 InternalIP (avoids any DNS dependency).
+# Since the dual-stack rollout (docs/plans/2026-11-02-cluster-dual-stack.md)
+# every node carries TWO InternalIPs, v4 and v6. The old jsonpath returned
+# both, space-joined, so ssh got "wizard@10.0.20.100 2001:..." and died with
+# "hostname contains invalid characters": the 1.35.12 preflight failed that way
+# (K8sUpgradeChainJobFailed, 2026-12-13). Pick the IPv4 one explicitly, and fail
+# loudly rather than hand ssh a bare "wizard@".
+ssh_target() {
+  local ip
+  ip=$($KUBECTL get node "$1" -o json | jq -r \
+    '[.status.addresses[] | select(.type=="InternalIP") | .address | select(test("^[0-9]+(\\.[0-9]+){3}$"))][0] // empty')
+  if [ -z "$ip" ]; then echo "ssh_target: no IPv4 InternalIP for node $1" >&2; return 1; fi
+  echo "wizard@$ip"
+}
 # First worker not yet on $TARGET_VERSION, excluding $1 (the node the current
 # phase is upgrading — still pending when this runs). Empty → all workers done.
 next_pending_worker() {

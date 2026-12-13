@@ -107,7 +107,7 @@ them in Loki with `{namespace="k8s-upgrade"} |= "[k8s-upgrade-"`.
 - The worker set + order come from `kubectl get nodes` at runtime
   (`worker_nodes` / `next_pending_worker` in `scripts/upgrade-step.sh`), so
   **adding a node needs no change** — the chain upgrades every worker still
-  off-target, then runs postflight. SSH uses node InternalIPs (no DNS needed).
+  off-target, then runs postflight. SSH uses node IPv4 InternalIPs (no DNS needed; the v6 one is skipped).
 - **Opportunistic workers are not in the chain** (label
   `node-role.viktorbarzin.me/opportunistic`, ADR-0045; the first is
   `dell-worker`). Every node listing in `upgrade-step.sh` and the detection

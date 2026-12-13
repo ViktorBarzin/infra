@@ -87,7 +87,8 @@ VMID="${NODE_VMID[$NODE_NAME]}"
 
 # --- Resolve node IP via kubectl ---
 info "Resolving IP for node '$NODE_NAME'..."
-NODE_IP=$($KUBECTL get node "$NODE_NAME" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null)
+# Nodes are dual-stack: two InternalIPs (v4 + v6). Take the IPv4 one.
+NODE_IP=$($KUBECTL get node "$NODE_NAME" -o jsonpath='{range .status.addresses[?(@.type=="InternalIP")]}{.address}{"\n"}{end}' 2>/dev/null | grep -m1 -E '^[0-9]+(\.[0-9]+){3}$' || true)
 if [[ -z "$NODE_IP" ]]; then
     error "Could not resolve IP for node '$NODE_NAME'. Is the cluster reachable?"
     exit 1
