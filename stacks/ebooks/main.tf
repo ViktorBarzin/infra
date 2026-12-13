@@ -740,7 +740,7 @@ resource "kubernetes_deployment" "audiobookshelf" {
       }
       spec {
         container {
-          image = "ghcr.io/advplyr/audiobookshelf:2.38.0"
+          image = "ghcr.io/advplyr/audiobookshelf:2.39.0"
           name  = "audiobookshelf"
 
           port {
