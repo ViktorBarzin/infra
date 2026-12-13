@@ -233,7 +233,7 @@ resource "kubernetes_deployment" "shlink" {
       }
       spec {
         container {
-          image = "shlinkio/shlink:5.1.9"
+          image = "shlinkio/shlink:5.2.0"
           volume_mount {
             name       = "php2shell-mitigation"
             mount_path = "/usr/local/etc/php/conf.d/zz-php2shell.ini"
