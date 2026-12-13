@@ -273,6 +273,25 @@ steps:
             sort -u .app_apply -o .app_apply
             echo "App stacks after module fan-out: $(wc -l < .app_apply | tr -d ' ')"
           fi
+
+          # ── Re-apply stacks/cloud LAST when another stack's hosts change ──
+          #
+          # stacks/cloud/taken_hosts.tf reads every live Ingress and
+          # IngressRoute at plan time and writes the hosts into the
+          # cloud-managed-ingress admission policy. A host added or removed by
+          # any other stack left cloud drifted until someone applied it by
+          # hand, and DriftUnaddressed fired after 72h (2026-12-13: four new
+          # hosts in three days). So when the push touches a host or ingress
+          # line outside stacks/cloud, cloud goes to the END of the app list,
+          # after the stacks that create the routes. A new stack counts, since
+          # all its lines are added.
+          if git diff "$DIFF_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' ':(exclude)stacks/cloud/**' \
+              | grep -qiE '^[+-][^+-].*(host|ingress)'; then
+            echo "Hosts or ingresses changed outside stacks/cloud: re-applying cloud last"
+            grep -vx cloud .app_apply > .app_apply.tmp || true
+            echo cloud >> .app_apply.tmp
+            mv .app_apply.tmp .app_apply
+          fi
         fi
 
         PLATFORM_COUNT=$(wc -l < .platform_apply | tr -d ' ')

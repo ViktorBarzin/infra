@@ -12,7 +12,10 @@
 # Computed from the live Ingresses and IngressRoutes at plan time, the way
 # stacks/traefik crs-hosts.tf computes its host list. A host added to the
 # homelab after the last cloud apply is missing until the next one; the nightly
-# drift plan shows it as a change to cloud-managed-ingress. Kyverno
+# drift plan shows it as a change to cloud-managed-ingress. CI closes that gap:
+# .woodpecker/default.yml re-applies this stack last whenever a push changes a
+# host or ingress line in another stack (before that, cloud sat drifted until
+# DriftUnaddressed fired, 2026-12-13). Kyverno
 # ValidatingPolicy cloud-ingress-live-hosts (access_rules.tf,
 # local.cloud_live_host_guard) looks the hosts up at admission time and
 # covers the gap, and the reconciler checks taken hosts itself too.
