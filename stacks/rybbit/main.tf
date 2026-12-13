@@ -403,7 +403,7 @@ resource "kubernetes_cron_job_v1" "clickhouse_truncate_logs" {
             restart_policy = "OnFailure"
             container {
               name  = "truncate"
-              image = "curlimages/curl:8.23.0"
+              image = "curlimages/curl:8.24.0"
               env {
                 name = "CLICKHOUSE_PASSWORD"
                 value_from {
