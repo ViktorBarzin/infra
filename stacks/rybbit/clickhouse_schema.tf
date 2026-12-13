@@ -148,14 +148,20 @@ resource "kubernetes_cron_job_v1" "clickhouse_schema" {
 # during that wait left the Job in the cluster but out of the state, so every
 # later apply failed with "already exists" (infra#269). The CronJob above
 # enforces the schema regardless; a failed run shows up as a failed Job.
+#
+# No ttl_seconds_after_finished: the finished Job stays until the next hash
+# change replaces it. A TTL (it had 86400) makes Kubernetes delete the Job a
+# day after it runs, every later plan proposes creating it again, and the
+# nightly drift detection reports the stack drifted until DriftUnaddressed
+# fires (2026-12-13). The other hashed one-shot Jobs (beads-server,
+# linkwarden) carry no TTL for the same reason.
 resource "kubernetes_job" "clickhouse_schema" {
   metadata {
     name      = "clickhouse-schema-${substr(sha1("${local.clickhouse_schema_script}\n${local.clickhouse_schema_pod.image}"), 0, 8)}"
     namespace = kubernetes_namespace.rybbit.metadata[0].name
   }
   spec {
-    backoff_limit              = 4
-    ttl_seconds_after_finished = 86400
+    backoff_limit = 4
     template {
       metadata {
         annotations = {
