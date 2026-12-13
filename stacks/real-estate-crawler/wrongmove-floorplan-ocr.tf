@@ -94,12 +94,28 @@ resource "kubernetes_deployment_v1" "wrongmove_floorplan_ocr" {
             value = tostring(local.wrongmove_floorplan_ocr_port)
           }
 
-          # About 1 GB peak a process, with room above it; the bead asked
-          # for about 1.2Gi requested and 1.5Gi at most. One core: one read
-          # at a time on one thread. Kyverno strips CPU limits.
+          # Ordinary reads peak at about 420 MiB working set; the request
+          # stays at the bead's 1.2Gi. The limit is sized to the largest
+          # image the service accepts, not to ordinary reads. server.py
+          # flattened() decodes the whole image with no pixel cap. For an
+          # RGBA plan it holds the decoded image, the RGBA copy, the white
+          # canvas and the composite at once, about 16 bytes a pixel. Pillow
+          # refuses only images above 2 x MAX_IMAGE_PIXELS (178,956,970 px,
+          # DecompressionBombError, caught as UnreadableImage), so the worst
+          # accepted image needs about 2.9 GB on top of the ~0.4 GB
+          # baseline. At 1536Mi one large-dimension, small-byte plan was
+          # OOMKilled six times (2026-12-12 15:38/15:55 and 2026-12-13
+          # 04:53 UTC on k8s-node5, ContainerOOMKilled): the worker resends
+          # the plan when the pod returns, and each time the rapidocr and
+          # floorplan_rooms stages failed a whole batch (123 listings).
+          # 4Gi covers that worst case; it bursts only on such a plan, and
+          # the namespace quota (limits.memory 16Gi) has room. The proper
+          # fix is a pixel cap in realestate-crawler web/floorplan-ocr; once
+          # it lands this can return to about 1.5Gi. One core: one read at
+          # a time on one thread. Kyverno strips CPU limits.
           resources {
             requests = { cpu = "1", memory = "1229Mi" }
-            limits   = { memory = "1536Mi" }
+            limits   = { memory = "4Gi" }
           }
 
           # The models load before the server answers.
