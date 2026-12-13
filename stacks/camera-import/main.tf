@@ -19,7 +19,7 @@ locals {
   namespace = "camera-import"
   labels    = { app = local.name }
 
-  sftpgo_image = "ghcr.io/drakkan/sftpgo:v2.7.6-slim"
+  sftpgo_image = "ghcr.io/drakkan/sftpgo:v2.8.0-slim"
   # Same version as the Immich server (stacks/immich var.immich_version).
   cli_image = "ghcr.io/immich-app/immich-cli:3.4.2"
 
