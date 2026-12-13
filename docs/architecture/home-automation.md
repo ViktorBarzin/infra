@@ -131,6 +131,14 @@ add-on first. Passwords: `secret/ha-sofia`, keys `valchedram_ip150_password`
 and `valchedram_pc_password`. The dashboard is the Вълчедръм view of
 `alarmena-s-ma`: one button to arm (away, with a confirmation) and one to disarm.
 
+Both panels feed one automation, `automation.alarma_vieshcha_sirena_na_telefona`.
+It sends a critical siren push to the family's phones when a partition goes to
+`triggered`, or when a zone's `*_in_alarm` sensor turns on. PAI does not
+discover the `*_in_alarm` sensors. They are retained MQTT discovery messages
+under `homeassistant/binary_sensor/<id>/config`, which read each zone's
+`<topic>/states/zones/<Label>/presently_in_alarm`. A new zone needs a new
+message, or the push ignores it.
+
 ## Server fans on a PID loop
 
 The R730's fans are driven by Home Assistant rather than by the server's own
