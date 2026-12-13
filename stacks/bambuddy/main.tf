@@ -281,14 +281,20 @@ resource "kubernetes_deployment" "bambuddy" {
             timeout_seconds   = 5
             failure_threshold = 3
           }
-          # No measurements yet. Right-size with krr after a few weeks.
+          # Steady working set 290-400 MiB (2026-12). The limit is set by the
+          # library's STL thumbnail: Bambuddy renders it in-process (trimesh +
+          # matplotlib, one at a time) on upload. A 55.7 MB STL (1.1M faces)
+          # peaked at 744 MiB RSS on its own, measured in a scratch pod, so with
+          # the baseline it crossed the old 1Gi limit and the kernel OOM-killed
+          # uvicorn (KernelOOMKiller, 2026-12-13). 2Gi leaves room for a model
+          # about twice that size.
           resources {
             requests = {
               cpu    = "50m"
               memory = "384Mi"
             }
             limits = {
-              memory = "1Gi"
+              memory = "2Gi"
             }
           }
         }
