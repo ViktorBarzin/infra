@@ -86,7 +86,7 @@ resource "kubernetes_deployment" "send" {
       }
       spec {
         container {
-          image = "registry.gitlab.com/timvisee/send:v3.5.1"
+          image = "registry.gitlab.com/timvisee/send:v3.5.2"
           name  = "send"
 
           port {
