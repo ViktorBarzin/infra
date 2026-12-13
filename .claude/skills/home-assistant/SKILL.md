@@ -284,9 +284,11 @@ ssh vbarzin@ha-sofia.viktorbarzin.lan "cat /config/configuration.yaml"
 - Grid ↔ inverter switching: `sensor.ats_*`
 - Load power, grid/inverter voltage, energy totals
 
-#### 5. Security / Alarm (Paradox EVOHD+)
-- 3 alarm partitions: Apartment, Garage, Valchedram
-- PIR zones, door contacts, tamper sensors, PGMs for garage doors/doorbells
+#### 5. Security / Alarm (Paradox, two panels)
+- Sofia EVOHD+: 3 partitions `alarm_control_panel.evohd_partition_{apartament,garaj,maze}`; PIR zones, door contacts, tamper sensors, PGMs for garage doors/doorbells
+- Valchedrym EVO192: 1 partition `alarm_control_panel.valchedram_partition`, 11 zones `binary_sensor.valchedram_zone_<zone>_open`, trouble sensors `binary_sensor.valchedram_system_troubles_*`; second PAI add-on over the IP150. Dashboard: Вълчедръм view of `alarmena-s-ma`
+- Never arm or disarm a partition to test something: people may be on site. Test buttons with service calls blocked in the browser
+- Details: `docs/architecture/home-automation.md`, "Two Paradox alarms"
 
 #### 6. Cameras / NVR / Frigate
 - Hikvision NVR (DS-7632NXI) with 9 cameras

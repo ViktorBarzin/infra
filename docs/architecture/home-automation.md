@@ -112,6 +112,25 @@ load. It reaches the intercom through an SSH tunnel to rpi-sofia with a key
 that may open only that tunnel. Details: `docs/runbooks/cameras-nvr-intercom.md`.
 HA's backups cover both add-ons and their options.
 
+## Two Paradox alarms, one PAI add-on each
+
+ha-sofia runs two copies of the Paradox Alarm Interface (PAI) add-on. Each
+copy talks to one panel and publishes its own MQTT topic, and HA discovers
+the entities from it.
+
+| site | add-on | link to the panel | MQTT topic | entities |
+|---|---|---|---|---|
+| Sofia, EVO HD+ | `e92a3241_paradox_alarm_interface_3.x` | serial, through the CH9121 box at 192.168.1.15:10000 and a socat pty | `paradox` | `*.evohd_*` |
+| Valchedrym, EVO192 v7.11 | `e92a3241_paradox_alarm_interface_3.x_second` | IP150 (firmware 5.2) at 192.168.0.10:10000, over the WireGuard hub | `paradox_valchedram` | `*.valchedram_*` |
+
+The Valchedrym add-on has no host port 10000 mapping, because the Sofia copy
+holds that port. It logs at INFO and does not set the panel clock
+(`SYNC_TIME` false). The IP150 accepts one software session at a time, so
+BabyWare or the Insite Gold app cannot connect while PAI does; stop the
+add-on first. Passwords: `secret/ha-sofia`, keys `valchedram_ip150_password`
+and `valchedram_pc_password`. The dashboard is the Вълчедръм view of
+`alarmena-s-ma`; its arm buttons ask for confirmation.
+
 ## Server fans on a PID loop
 
 The R730's fans are driven by Home Assistant rather than by the server's own
