@@ -154,14 +154,22 @@ how to print it.
 
 ## Bundles for every user
 
-- Limits (`app/bundles.py`): 10 MiB per file, 25 MiB per publish, 200 files,
-  3 path levels, no segment starting with `.`. Allowed types: web files
+- Limits (`app/bundles.py`, since 2026-12-13): 25 MiB per file, 150 MiB per
+  publish, 2000 files, 3 path levels, no segment starting with `.`. Allowed types: web files
   (`html css js mjs json csv txt md svg wasm ...`), images, 3D models
   (`glb gltf bin stl obj ...`), fonts and short clips (`mp4 webm mp3 ogg ...`).
-  `/publish-bundle` refuses a `Content-Length` over 40 MiB before reading it,
+  `/publish-bundle` refuses a `Content-Length` over 256 MiB before reading it,
   a body with no `Content-Length` (411), and a second body over 1 MiB while
   one is in flight (429, `Retry-After: 30`): requests queue on the publish
   lock only after FastAPI has parsed the whole body, at ~4x its size.
+- Memory for the largest publish, measured 2026-12-13 against a local bare
+  repo: a 150 MiB, 1000-file publish (a 209 MB body) took the app and its git
+  children to 861 MiB, and republishing it under the same name to 917 MiB.
+  The pod limit is 1536Mi. Forgejo's `pack-objects` for git-sync's fetch of
+  that commit peaked at 217 MiB anonymous memory at Forgejo's 16 threads.
+- Clients on the LAN, the devvm included, resolve `pages-publish.viktorbarzin.me`
+  to Traefik directly. Off the LAN the request goes through Cloudflare, whose
+  free plan caps one request at 100 MB, about 70 MiB of binary files.
 - A page or Bundle from another source never takes a name: foo.md and
   foo.html both map to `<date>-foo`, so the second gets `<date>-foo-2`.
 - Published HTML pages get `plan-*` meta and a small click handler
@@ -222,8 +230,8 @@ markdown doc, so it does not cover this case. The homelab Showcase
 - Each file has a relative `path` and `content`, with `encoding` either `utf-8`
   (the default) or `base64` for binary files such as the OpenGraph PNG.
 - Paths are up to 3 `/`-separated segments of `[0-9A-Za-z._-]`, with no `..`
-  and no segment starting with `.`. A bundle holds 1 to 200 files and at most
-  25 MiB decoded. Anything else is a 400, returned before the clone is touched.
+  and no segment starting with `.`. A bundle holds 1 to 2000 files and at most
+  150 MiB decoded. Anything else is a 400, returned before the clone is touched.
 - Each attempt of the publish loop syncs to master, deletes
   `<user>/<slug>/`, writes the files, and runs `git add -A` scoped to
   that directory, so files the new bundle no longer contains are removed in the

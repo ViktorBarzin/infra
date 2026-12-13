@@ -38,11 +38,13 @@ from .config import Config
 
 log = logging.getLogger(__name__)
 
-MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_PUBLISH_BYTES = 25 * 1024 * 1024
-# Checked from Content-Length before the body is read: 25 MiB of files is about
-# 34 MB once base64-encoded, plus JSON framing.
-MAX_REQUEST_BYTES = 40 * 1024 * 1024
+# 25 MiB per file and 150 MiB per publish since 2026-12-13 (10 and 25 before),
+# so one publish carries an image-heavy site (Viktor).
+MAX_FILE_BYTES = 25 * 1024 * 1024
+MAX_PUBLISH_BYTES = 150 * 1024 * 1024
+# Checked from Content-Length before the body is read: 150 MiB of files is
+# 200 MiB once base64-encoded, plus JSON framing for up to 2000 files.
+MAX_REQUEST_BYTES = 256 * 1024 * 1024
 
 # Web files, images, 3D models, fonts and short clips. Anything else (archives,
 # executables, office documents) has no business on a page and is refused.

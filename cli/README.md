@@ -865,7 +865,7 @@ markdown doc goes to `/publish` as before. One HTML file, or every file under
 a directory (dotfiles skipped, binary files sent as base64), goes to
 pages-publish `/publish-bundle` with the user's own `PAGES_API_KEY`; the file
 or directory name is the page's identity, so publishing it again updates the
-same page. The CLI checks the limits (10 MiB per file, 25 MiB per publish, 200
+same page. The CLI checks the limits (25 MiB per file, 150 MiB per publish, 2000
 files) before sending. `--public` also creates a public link and prints it as
 `public: <url>`. `homelab pages share <page>` and `homelab pages unshare
 <page | public link>` create and revoke links

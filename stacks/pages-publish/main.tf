@@ -238,13 +238,14 @@ resource "kubernetes_deployment" "pages_publish" {
               cpu    = "10m"
               memory = "128Mi"
             }
-            # 768Mi since 2026-11-12: a publish may carry 25 MiB of files
-            # (app/bundles.py), which arrive as ~34 MB of base64 JSON and are
-            # held about three times while parsed and decoded, on top of git.
-            # History: a ~4.5 MB markdown page OOM-killed it at 128Mi on
-            # 2026-11-05 (infra#165); the 14-day peak then was 116Mi.
+            # 1536Mi since 2026-12-13: a publish may carry 150 MiB of files
+            # (app/bundles.py), which arrive as ~209 MB of base64 JSON. A
+            # local run of the app plus its git children peaked at 917 MiB
+            # republishing one (README, "Bundles for every user").
+            # History: 768Mi for 25 MiB publishes from 2026-11-12; a ~4.5 MB
+            # markdown page OOM-killed it at 128Mi on 2026-11-05 (infra#165).
             limits = {
-              memory = "768Mi"
+              memory = "1536Mi"
             }
           }
         }

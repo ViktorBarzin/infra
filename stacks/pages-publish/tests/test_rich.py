@@ -290,7 +290,30 @@ def test_user_bundle_needs_a_name(api):
 # ---- limits -----------------------------------------------------------------
 
 
-def test_file_over_10_mib_is_refused(api, monkeypatch):
+def test_limits_fit_a_large_image_site():
+    """Viktor, 2026-12-13: one publish carries an image-heavy site of at least
+    1000 files, 25 MiB per file and 150 MiB in all."""
+    MiB = 1024 * 1024
+    assert publisher.MAX_BUNDLE_FILES >= 1000
+    assert bundles.MAX_FILE_BYTES >= 25 * MiB
+    assert bundles.MAX_PUBLISH_BYTES >= 150 * MiB
+    # publisher.validate_bundle_files must not refuse what bundles allows.
+    assert publisher.MAX_BUNDLE_BYTES >= bundles.MAX_PUBLISH_BYTES
+    # The body carries every file as base64 (4/3) plus per-file JSON framing.
+    framing = publisher.MAX_BUNDLE_FILES * 512
+    assert bundles.MAX_REQUEST_BYTES >= bundles.MAX_PUBLISH_BYTES * 4 // 3 + framing
+
+
+def test_bundle_of_1000_files_publishes(site, api):
+    files = [f("index.html", "<title>many</title>")]
+    files += [f(f"img/{i:04d}.png", PNG + i.to_bytes(4, "big"), binary=True) for i in range(999)]
+    r = api.post("/publish-bundle", headers=AUTH_V, json={"name": "many", "files": files})
+    assert r.status_code == 200, r.text
+    d = site.view() / "wizard" / "2026-11-12-many"
+    assert len(list((d / "img").iterdir())) == 999
+
+
+def test_file_over_the_per_file_cap_is_refused(api, monkeypatch):
     monkeypatch.setattr(bundles, "MAX_FILE_BYTES", 10)
     r = api.post("/publish-bundle", headers=AUTH_V,
                  json={"name": "big", "files": [f("index.html", "x" * 11)]})
@@ -298,7 +321,7 @@ def test_file_over_10_mib_is_refused(api, monkeypatch):
     assert "index.html" in r.json()["detail"]
 
 
-def test_publish_over_25_mib_is_refused(api, monkeypatch):
+def test_publish_over_the_total_cap_is_refused(api, monkeypatch):
     monkeypatch.setattr(bundles, "MAX_PUBLISH_BYTES", 20)
     files = [f("index.html", "x" * 15), f("b.css", "y" * 15)]
     r = api.post("/publish-bundle", headers=AUTH_V, json={"name": "big", "files": files})

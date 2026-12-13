@@ -587,7 +587,9 @@ resource "kubernetes_deployment" "learn" {
               # 256Mi since 2026-11-10: a git fetch of viktor/pages reached 119 MB on
               # its own and the 128Mi cgroup OOM-killed git and git-sync (KernelOOMKiller).
               # 512Mi since 2026-11-12: Bundles put images and clips in the repo
-              # (up to 25 MiB per publish), so each fetch can carry more.
+              # (up to 150 MiB per publish since 2026-12-13), so each fetch can
+              # carry more. A depth-1 fetch of a 150 MiB commit measured 21 MiB
+              # anonymous memory; the rest is reclaimable file cache.
               memory = "512Mi"
             }
           }

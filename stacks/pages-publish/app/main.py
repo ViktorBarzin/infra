@@ -159,7 +159,8 @@ def create_app(cfg: config.Config | None = None) -> FastAPI:
     # One large publish at a time, refused BEFORE its body is read. Requests
     # queue on `lock` only after FastAPI has parsed the whole body, so five
     # queued 25 MiB publishes held ~700 MB between them (measured by the
-    # 2026-11-12 challenger at ~140 MB per 35 MB body).
+    # 2026-11-12 challenger at ~140 MB per 35 MB body). One 150 MiB publish
+    # peaks near 900 MiB (README, "Bundles for every user").
     app.state.large_in_flight = threading.BoundedSemaphore(1)
 
     async def current_user(authorization: str | None = Header(default=None)) -> str:

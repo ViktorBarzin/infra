@@ -13,11 +13,11 @@ import (
 )
 
 // Limits the server enforces (stacks/pages-publish/app/bundles.py), checked
-// here first so a 300 MB directory fails before it is read into a request.
+// here first so a 1 GB directory fails before it is read into a request.
 const (
-	pagesMaxFileBytes    = 10 << 20
-	pagesMaxPublishBytes = 25 << 20
-	pagesMaxFiles        = 200
+	pagesMaxFileBytes    = 25 << 20
+	pagesMaxPublishBytes = 150 << 20
+	pagesMaxFiles        = 2000
 )
 
 func pagesCommands() []Command {
@@ -191,7 +191,7 @@ func pagesPublishBundle(path string, isDir bool, base pagesPublishReq) error {
 	if err != nil {
 		return err
 	}
-	c.http.Timeout = 0 // a 25 MiB upload on a slow link outlives the 30s default
+	c.http.Timeout = 0 // a 150 MiB upload on a slow link outlives the 30s default
 	raw, err := c.do("POST", "/publish-bundle", req)
 	if err != nil {
 		return err

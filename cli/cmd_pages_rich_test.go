@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -121,6 +122,25 @@ func TestPagesPublishDirOverTheLimitFailsLocally(t *testing.T) {
 	err := pagesPublish([]string{dir})
 	if err == nil || !strings.Contains(err.Error(), "clip.mp4") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// Viktor, 2026-12-13: one publish carries an image-heavy site of 1000 files
+// with files up to 25 MiB.
+func TestPagesPublishDirOf1000FilesWithA25MiBFileIsSent(t *testing.T) {
+	_, body := recordServer(t, `{"url":"u","path":"wizard/2026-12-13-site"}`)
+	dir := filepath.Join(t.TempDir(), "site")
+	os.MkdirAll(filepath.Join(dir, "img"), 0o755)
+	os.WriteFile(filepath.Join(dir, "index.html"), []byte("<title>S</title>"), 0o644)
+	for i := 0; i < 998; i++ {
+		os.WriteFile(filepath.Join(dir, "img", fmt.Sprintf("%04d.png", i)), []byte("\x89PNG"), 0o644)
+	}
+	os.WriteFile(filepath.Join(dir, "clip.mp4"), make([]byte, 25<<20), 0o644)
+	if _, err := captureStdout(t, func() error { return pagesPublish([]string{dir}) }); err != nil {
+		t.Fatal(err)
+	}
+	if n := len((*body)["files"].([]any)); n != 1000 {
+		t.Fatalf("sent %d files, want 1000", n)
 	}
 }
 
