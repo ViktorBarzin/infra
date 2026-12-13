@@ -213,6 +213,48 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.immich]
 }
 
+# The info@ mailbox password Immich's email notifications log in with, read
+# from the mailserver's own account list so a rotation reaches Immich. Immich
+# keeps its SMTP settings in the admin config (system_metadata 'system-config'
+# in its database), and that copy was typed in by hand: when the info@ password
+# was rotated on 2026-12-06, every album notification failed with 535 until
+# InternalMailAuthFailure fired on 2026-12-13. The worker's seed-smtp-password
+# init container writes this value into the stored config on every start, and
+# Reloader restarts the worker when the Secret changes.
+resource "kubernetes_manifest" "smtp_external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "immich-smtp"
+      namespace = "immich"
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "immich-smtp"
+        template = {
+          engineVersion = "v2"
+          data = {
+            smtp_password = "{{ .accounts | fromJson | dig \"info@viktorbarzin.me\" \"\" }}"
+          }
+        }
+      }
+      data = [
+        { secretKey = "accounts", remoteRef = { key = "platform", property = "mailserver_accounts" } },
+      ]
+    }
+  }
+  depends_on = [kubernetes_namespace.immich]
+}
+
 # The frame and frame-sync API keys, one Secret each, filled by ESO from Vault
 # so no key sits in the stack state. The Secret names and keys are the ones
 # the CronJobs and frame-milka's init container read.
@@ -312,7 +354,7 @@ resource "kubernetes_manifest" "redis_external_secret" {
 # second worker would double every queue and race face-clustering. Client
 # traffic is served by immich-api; this pod has no HTTP surface.
 resource "kubernetes_deployment" "immich_server" {
-  depends_on = [kubernetes_manifest.redis_external_secret]
+  depends_on = [kubernetes_manifest.redis_external_secret, kubernetes_manifest.smtp_external_secret]
   metadata {
     name      = "immich-worker"
     namespace = kubernetes_namespace.immich.metadata[0].name
@@ -374,6 +416,79 @@ resource "kubernetes_deployment" "immich_server" {
           operator = "Equal"
           value    = "true"
           effect   = "NoSchedule"
+        }
+        # Writes the info@ password from the immich-smtp Secret into Immich's
+        # stored SMTP settings before the worker starts; the worker runs the
+        # SendMail jobs and loads the config at startup. It touches only the
+        # password, only when the configured login is info@, and only when the
+        # stored value differs. It never blocks the worker: on any error it
+        # logs and exits 0. Alert on the failure mode:
+        # InternalMailAuthFailure (stacks/monitoring/modules/monitoring/loki.tf).
+        init_container {
+          name    = "seed-smtp-password"
+          image   = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
+          command = ["/bin/sh", "-c", <<-EOT
+            if [ -z "$SMTP_PASSWORD" ]; then
+              echo "[seed-smtp-password] SMTP_PASSWORD is empty; leaving the stored value alone"
+              exit 0
+            fi
+            psql -v ON_ERROR_STOP=1 -v pw="$SMTP_PASSWORD" -qAt <<'SQL' || echo "[seed-smtp-password] update failed; worker starts with the stored value"
+            WITH u AS (
+              UPDATE system_metadata
+                 SET value = jsonb_set(value, '{notifications,smtp,transport,password}', to_jsonb(:'pw'::text))
+               WHERE key = 'system-config'
+                 AND value #>> '{notifications,smtp,transport,username}' = 'info@viktorbarzin.me'
+                 AND value #>> '{notifications,smtp,transport,password}' IS DISTINCT FROM :'pw'
+              RETURNING 1)
+            SELECT '[seed-smtp-password] rows updated: ' || count(*) FROM u;
+            SQL
+            exit 0
+          EOT
+          ]
+          env {
+            name  = "PGHOST"
+            value = "immich-postgresql.immich.svc.cluster.local"
+          }
+          env {
+            name  = "PGDATABASE"
+            value = "immich"
+          }
+          env {
+            name  = "PGUSER"
+            value = "immich"
+          }
+          env {
+            name  = "PGCONNECT_TIMEOUT"
+            value = "10"
+          }
+          env {
+            name = "PGPASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "immich-secrets"
+                key  = "db_password"
+              }
+            }
+          }
+          env {
+            name = "SMTP_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name     = "immich-smtp"
+                key      = "smtp_password"
+                optional = true
+              }
+            }
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "32Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
         }
         container {
           name  = "immich-worker"
