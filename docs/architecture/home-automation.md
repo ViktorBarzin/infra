@@ -129,7 +129,7 @@ holds that port. It logs at INFO and does not set the panel clock
 BabyWare or the Insite Gold app cannot connect while PAI does; stop the
 add-on first. Passwords: `secret/ha-sofia`, keys `valchedram_ip150_password`
 and `valchedram_pc_password`. The dashboard is the Вълчедръм view of
-`alarmena-s-ma`; its arm buttons ask for confirmation.
+`alarmena-s-ma`: one button to arm (away, with a confirmation) and one to disarm.
 
 ## Server fans on a PID loop
 
