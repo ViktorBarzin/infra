@@ -25,10 +25,24 @@
 # 12-11 and 12-12 (ControlPlaneStaticPodRestarted). The mysql and postgres
 # dumps running beside it did not stall etcd once it had finished. At 8 MiB/s
 # a 7-8 GB backup takes ~16 min, well inside the chain's 2 h dump timeout.
+# A Sunday full is ~15 GiB and takes ~32 min.
+#
+# Client timeout: BACKUP runs synchronously and sends the client nothing until
+# it ends, so clickhouse-client's default receive_timeout (300 s) expired on
+# every capped full. The server finished the backup anyway, but the client
+# exited 159, the Job retried, and the retry started a second 15 GiB full on
+# sdc (2026-12-13: full 00:03-00:36, then a duplicate from 00:36, etcd WAL
+# fsync p99 1.97 s, EtcdWalFsyncSlow). RECEIVE_TIMEOUT matches the chain's
+# 2 h dump timeout.
+#
+# Retries are cheap: only backups ClickHouse finished (they hold a .backup
+# file) count as a base, and a Sunday retry after today's full has finished
+# takes an incremental instead of another full.
 set -euo pipefail
 
 BACKUP_BANDWIDTH=${BACKUP_BANDWIDTH:-8388608}
-ch() { clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" --max_backup_bandwidth="$BACKUP_BANDWIDTH" "$@"; }
+RECEIVE_TIMEOUT=${RECEIVE_TIMEOUT:-7200}
+ch() { clickhouse-client --host "$CH_HOST" --port 9000 --user default --password "$CLICKHOUSE_PASSWORD" --max_backup_bandwidth="$BACKUP_BANDWIDTH" --receive_timeout="$RECEIVE_TIMEOUT" "$@"; }
 
 t0=$(date -u +%s)
 stamp=$(date -u +%Y%m%d-%H%M%S)
@@ -38,9 +52,14 @@ rollups=$(ch -q "SELECT arrayStringConcat(groupArray(concat('TABLE netsec.', nam
         AND engine LIKE '%MergeTree' ORDER BY name)")
 what="DATABASE claude${rollups:+, $rollups}"
 
-latest_full=$(find /backups -mindepth 1 -maxdepth 1 -type d -name 'full-*' -printf '%f\n' | sort | tail -1)
+# Newest finished full; a directory without .backup is an interrupted run.
+latest_full=$(find /backups -mindepth 2 -maxdepth 2 -type f -name .backup -path '/backups/full-*/.backup' -printf '%h\n' \
+  | xargs -r -n1 basename | sort | tail -1)
+full_done_today=0
+case "$latest_full" in "full-$(date -u +%Y%m%d)-"*) full_done_today=1 ;; esac
 
-if [ -z "$latest_full" ] || [ "${FORCE_FULL:-0}" = 1 ] || { [ "$(date -u +%u)" = 7 ] && [ "${FORCE_INCREMENTAL:-0}" != 1 ]; }; then
+if [ -z "$latest_full" ] || [ "${FORCE_FULL:-0}" = 1 ] || \
+   { [ "$(date -u +%u)" = 7 ] && [ "$full_done_today" = 0 ] && [ "${FORCE_INCREMENTAL:-0}" != 1 ]; }; then
   kind=full
   name="full-$stamp"
   query="BACKUP $what TO Disk('backups', '$name')"

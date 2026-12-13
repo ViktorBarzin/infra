@@ -11,7 +11,7 @@ The `claude-sessions` ClickHouse (ADR-0039) is backed up nightly by the `clickho
 kubectl -n claude-sessions exec deploy/clickhouse -- ls -1 /backups
 ```
 
-Pick the newest directory. An incremental is enough on its own; its base is found through the `.backup` metadata.
+A directory with no `.backup` file inside is a backup that was interrupted; it cannot be restored and the job never uses it as a base. Pick the newest directory that has one. An incremental is enough on its own; its base is found through the `.backup` metadata.
 
 ## Restore beside the live data (safe check)
 
