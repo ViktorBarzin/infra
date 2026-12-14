@@ -5,7 +5,7 @@ plan: true
 
 # Replace the Sofia TP-Link AX6000 with the GL.iNet Flint 4
 
-The Flint 4 takes the place of the AX6000 at 192.168.1.1 with the same settings. At the end, every home device, OPNsense and the R730 use the Flint, and the AX6000 stays ready for a rollback.
+The Flint 4 takes the place of the AX6000 at 192.168.1.1 with the same settings. The AX6000 stays ready for a rollback.
 
 <p class="swatches"><span style="--c:#b2f2bb">the new router</span> <span style="--c:#ffd8a8">outside service</span> <span style="--c:#e9ecef">home devices</span></p>
 
@@ -76,7 +76,15 @@ Read from the live AX6000 on the day by `scripts/sofia-flint/cutover.py`.
 | 5 | Claude | Run the checks below | All pass |
 | 6 | Claude | Add the Prometheus scrape of 192.168.1.1:9100, switch on remote syslog, update networking.md | Target up |
 
-Checks: WAN address 176.12.22.76; OPNsense gateway up; R730 bond on eno1; camera stream in Frigate; ha-sofia, NAS and Pi reachable; one forwarded port from outside; a 2.4 GHz device and a guest device online.
+| Check after step 4 | Pass when |
+|---|---|
+| WAN | address 176.12.22.76 |
+| OPNsense | gateway 192.168.1.1 up |
+| R730 | bond active on eno1 |
+| Camera | Frigate stream live |
+| Home hosts | ha-sofia, NAS and Pi answer |
+| Port forwards | one forwarded port answers from outside |
+| Wi-Fi | a 2.4 GHz device and a guest device online |
 
 Rollback: Emil moves the cables back and powers on the AX6000. Its settings do not change.
 
