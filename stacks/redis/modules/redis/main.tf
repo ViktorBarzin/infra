@@ -174,6 +174,17 @@ resource "kubernetes_service" "redis_master" {
     }
   }
   spec {
+    # Publish the pod before it is Ready. Pod readiness needs EVERY container
+    # ready, the redis_exporter sidecar included, and with one replica there
+    # is no other endpoint to fail over to. On 2026-12-14 the pod moved to
+    # k8s-node5 during a kured drain of node4: redis was serving at 03:40, but
+    # the exporter image waited 13m43s in node5's serialized pull queue, so
+    # the Service had no endpoint until 03:53 and every client (Anubis,
+    # Immich, Celery brokers...) got "connection refused" for 16 min instead
+    # of ~2. Unpublished, a not-ready redis is unreachable anyway; published,
+    # clients reach it as soon as it listens (during AOF load they get
+    # LOADING, which they retry like a refused connection).
+    publish_not_ready_addresses = true
     selector = {
       app = "redis-v2"
     }
