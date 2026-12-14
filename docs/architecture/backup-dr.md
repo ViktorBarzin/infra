@@ -543,7 +543,7 @@ snapshot. On a rebuild T3 generates new keys and the user re-links T3 Cloud if t
 **Restore on a rebuilt devvm.** Automatic for a devvm built from `stacks/devvm`:
 
 1. `scripts/devvm-bootstrap` puts up a hold file, `/var/lib/t3-restore/awaiting-snapshots`,
-   before the playbook. The playbook enables the hourly provisioning timer, which could
+   before the playbook. The playbook enables the daily provisioning timer (it also fires 2 min after boot), which could
    otherwise start an empty T3 for each user before the snapshots are in.
 2. After the playbook (step 4c) it reads Vault `secret/devvm-t3-seed` with its bootstrap
    token and copies `/mnt/backup/t3-state/` from the host into `/var/backups/t3-state/`.
@@ -574,7 +574,7 @@ which stops every nightly and pre-bump snapshot on the new box.
 # 1. host -> new devvm, into the directory t3-restore-state reads
 ssh root@192.168.1.127 'cd /mnt/backup/t3-state && tar -cf - --exclude=.incoming */' \
   | ssh wizard@<new-devvm> 'sudo install -d -m 0755 /var/backups/t3-state && sudo tar -C /var/backups/t3-state -xf - --no-same-owner'
-# 2. release the hold; the next hourly provisioning run restores and starts each serve
+# 2. release the hold, then run the provisioner, which restores and starts each serve
 sudo rm -f /var/lib/t3-restore/awaiting-snapshots
 sudo systemctl start t3-provision-users.service   # or wait for the timer
 # 2b. a user whose serve already made an empty database: restore explicitly; the

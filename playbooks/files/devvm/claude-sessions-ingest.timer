@@ -1,8 +1,12 @@
 [Unit]
-Description=Ship new Claude Code transcript lines every 15 minutes
+Description=Ship new Claude Code transcript lines every hour
+
+# Hourly since 2026-12-12, every 15 minutes before. Each run walks every
+# user's ~/.claude and ~/.codex, about 1,600 reads on the devvm disk, even
+# when it ships only a few new lines.
 
 [Timer]
-OnCalendar=*:0/15
+OnCalendar=hourly
 RandomizedDelaySec=60
 Persistent=true
 

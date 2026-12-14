@@ -39,7 +39,7 @@ periodic + renewer over a never-expiring root token).
 ## Deploy on a fresh devvm
 
 Since 2026-11-11 the provisioner does this (`install_vault_token_renew` in
-`scripts/t3-provision-users.sh`, run hourly). For every roster user that
+`scripts/t3-provision-users.sh`, run daily). For every roster user that
 `vtr_resolve_config` has a case for, it installs `vault-token-renew.sh` as
 `~/.local/bin/vault-token-renew` and the two units into
 `~/.config/systemd/user/` (from infra `origin/master`, rewritten only when

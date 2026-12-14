@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the first-boot pieces of t3-provision-users.sh that the fifth rebuild
 # drill found missing or out of order (docs/runbooks/devvm-drill.md, drill log):
-#   check_workstation_inputs  the hourly run before the infra clone exists
+#   check_workstation_inputs  the daily run before the infra clone exists
 #   resolve_agents_owner      who owns the agent-instruction fetches
 #   install_forgejo_known_hosts  Forgejo's SSH host key in each user's known_hosts
 #   start_skills_update_once  skills come back without waiting for 05:45

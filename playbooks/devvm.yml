@@ -1998,7 +1998,7 @@
 
     # tmux-persist saves and restores lobby sessions, and tl-session-watch calls
     # its restore-one to bring back a conversation the pane memory cap killed.
-    # The hourly t3-provision-users reconcile also syncs it (sync_tmux_persist);
+    # The daily t3-provision-users reconcile also syncs it (sync_tmux_persist);
     # this task declares it for a box built from the playbook before that first
     # runs. Both install the same repo file. Its save/restore units are in
     # section 7a5.
@@ -3874,7 +3874,7 @@
     # their files every 30 s to 15 min, which wrote ~2.8 GB a day to the
     # devvm disk (cgroup_io.prom alone is ~1 MB every 30 s). After a reboot
     # each writer recreates its file on its next run: within 30 s for
-    # cgroup_io.prom and 15 min for the ingest. No alert reads a missing
+    # cgroup_io.prom and 1 h for the ingest. No alert reads a missing
     # file as a failure inside that time; ClaudeSessionsIngestStale waits
     # 30 min on absent(). The mount is ordered before local-fs.target, so
     # every writer starts after it.
@@ -4068,7 +4068,7 @@
     # ---- 8d) Claude session store ingest ------------------------------------
     # Every Claude Code transcript on the box goes to the claude-sessions
     # ClickHouse (stacks/claude-sessions, ADR-0039). `homelab claude-sessions
-    # ingest` runs as root every 15 minutes, reads only bytes appended since
+    # ingest` runs as root every hour, reads only bytes appended since
     # the last run, and writes claude_sessions_ingest_* to the textfile
     # collector (ClaudeSessionsIngestStale alerts on it).
     #

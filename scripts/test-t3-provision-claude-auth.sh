@@ -55,7 +55,7 @@ ok "fresh mint starts claude-auth-sync once" started
 ok "the timer is still enabled" grep -q "systemctl enable --now claude-auth-sync@alice.timer" "$CALLS"
 no "the token never reaches a command or log line" grep -q "FAKE-TEST-TOKEN" "$CALLS"
 
-# 2. token already there: no start (the hourly run must not re-run the sync)
+# 2. token already there: no start (the daily run must not re-run the sync)
 : > "$CALLS"
 install_claude_auth_sync alice true
 no "an existing token does not start the sync" started

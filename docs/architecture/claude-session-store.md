@@ -6,7 +6,7 @@ Every Claude Code session on the devvm, for every user, kept in ClickHouse so it
 flowchart LR
   subgraph devvm["devvm"]
     T["/home/*/.claude and /home/*/.codex<br/>transcripts kept 180 days, history, plans,<br/>tasks, file-history, Codex sessions"]
-    I["claude-sessions-ingest.timer<br/>root oneshot, every 15 min<br/>IOReadIOPSMax dm-0 60"]
+    I["claude-sessions-ingest.timer<br/>root oneshot, hourly<br/>IOReadIOPSMax dm-0 60"]
     Q["homelab claude-sessions sql / schema / restore<br/>admins (sudo group)"]
     T -->|"new bytes only"| I
   end

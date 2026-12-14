@@ -168,7 +168,7 @@ The Loki alert `CodexBudgetReadingsStale` (warning) fires when `codex-budget-rea
 
 ## After a devvm rebuild
 
-The playbook recreates the state directory, the four units and the wrapper. The next hourly `t3-provision-users` run writes the hooks into `/etc/codex/requirements.toml`, and `stage_shared_auth` writes `auth.json` back from Vault. The provisioner writes the hooks only when `/var/lib/codex-budget` exists, because without it the gate has nowhere to keep records and would refuse every Borrower prompt. No step is manual. If the playbook runs after the provisioner, the hooks appear at the next hourly run. Check them with the "Check the hooks" row above.
+The playbook recreates the state directory, the four units and the wrapper. The next daily `t3-provision-users` run (04:30, or a manual `sudo systemctl start t3-provision-users.service`) writes the hooks into `/etc/codex/requirements.toml`, and `stage_shared_auth` writes `auth.json` back from Vault. The provisioner writes the hooks only when `/var/lib/codex-budget` exists, because without it the gate has nowhere to keep records and would refuse every Borrower prompt. No step is manual. If the playbook runs after the provisioner, the hooks appear at the next hourly run. Check them with the "Check the hooks" row above.
 
 The state directory has no backup of its own. A box built fresh from `stacks/devvm` starts with no Readings, so the starting weekly Reserve is 50% again until 28 days of Readings exist. A box restored from the weekly vzdump image of VM 102 keeps the files as they were at that image.
 

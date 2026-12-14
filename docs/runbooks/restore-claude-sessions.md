@@ -146,7 +146,7 @@ content and are counted as `omitted`.
 If `ClaudeSessionsUserWaitingForRestore` fires, a user's restore keeps failing
 and the ingest is skipping them: read the WARN line in
 `journalctl -u t3-provision-users`, fix the cause (usually ClickHouse or
-`/etc/claude-sessions/reader.env`), and the next hourly pass restores them.
+`/etc/claude-sessions/reader.env`), and the next daily pass restores them, or run `sudo systemctl start t3-provision-users.service` at once.
 
 Tested on 2026-11-11: one of wizard's sessions (1,248 lines and two subagents)
 came back byte for byte, and `claude --resume` in a temporary HOME listed it.

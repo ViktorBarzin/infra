@@ -35,7 +35,8 @@ and it means either the box carries something undeclared or a committed change
 has not been applied.
 
 Routed elsewhere by design: accounts, groups, clones and kubeconfigs come from
-`roster.yaml` via `t3-provision-users.sh` (hourly; infra#88 ports that half),
+`roster.yaml` via `t3-provision-users.sh` (daily at 04:30, or `sudo systemctl start
+t3-provision-users.service` to deploy at once; infra#88 ports that half),
 which also restores each user's credential files from Vault and applies
 dotfiles on a rebuilt box (`docs/runbooks/devvm-credentials.md`), and
 Terminal Lobby's own files ship in its Debian package.

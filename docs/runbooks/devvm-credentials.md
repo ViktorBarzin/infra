@@ -155,7 +155,7 @@ is pushed with `--chmod Fog=r`.
 
 ## Rebuild: put a user's credentials back
 
-The hourly provisioner run has no Vault token, so it only logs
+The daily provisioner run has no Vault token, so it only logs
 `credential restore skipped`. On a new box the bootstrap's own provisioner run
 (`scripts/devvm-bootstrap`, step 5) clones the admin's `~/code/infra` from
 Forgejo (`install_admin_infra_clone`), which is what the hourly run and the
@@ -341,7 +341,7 @@ capture it again with `workstation-creds capture wizard
 Capture again after adding an MCP server with a secret or rotating one. It
 merges, and refuses a file that still holds `<redacted>`. It also writes a
 SHA-256 of each entry it stored to `~/.claude/mcp-captured.json`. The
-ingest compares the live entries with that file every 15 minutes and logs
+ingest compares the live entries with that file every hour and logs
 `claude-sessions-ingest WARN user=<u>: N MCP server entries ...` naming the
 new or changed ones. The count is the metric
 `claude_sessions_ingest_mcp_entries_uncaptured`, and the alert

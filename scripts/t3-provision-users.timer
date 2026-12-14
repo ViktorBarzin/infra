@@ -1,9 +1,13 @@
 [Unit]
-Description=Periodic t3 per-user reconcile
+Description=Daily t3 per-user reconcile
+
+# Daily since 2026-12-12, hourly before. Each run costs about 10,800 reads on
+# the devvm disk, which is a seek-bound spindle shared with etcd. Run it by
+# hand to deploy a change sooner: sudo systemctl start t3-provision-users.service
 
 [Timer]
 OnBootSec=2min
-OnCalendar=hourly
+OnCalendar=*-*-* 04:30:00
 Persistent=true
 
 [Install]

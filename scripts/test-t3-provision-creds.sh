@@ -5,7 +5,7 @@
 #   install_vault_token_renew the renewer, its user units and a first token
 #   install_user_dotfiles     chezmoi init --apply from the roster's dotfiles repo
 #   install_agent_api_keys    the memory and pages keys in ~/.claude/settings.json
-#   install_admin_infra_clone the admin's ~/code/infra, which the hourly run reads
+#   install_admin_infra_clone the admin's ~/code/infra, which the daily run reads
 #   stage_shared_auth         the shared Codex login and the chrome hub configs
 # and that an admin VAULT_TOKEN the run is given reaches only the vault CLI,
 # never a command run as a user (take_admin_vault_token, vault_admin).

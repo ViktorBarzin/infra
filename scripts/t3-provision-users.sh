@@ -6,9 +6,9 @@
 # ADDITIVE-ONLY for existing users: never removes a group outside
 # roster_engine.PRIVILEGED_GROUPS (docker, sudo, code-shared, codex-shared
 # follow the roster since 2026-11-15), never replaces a home,
-# never re-locks/re-chmods an existing account — so a routine (hourly) reconcile is
+# never re-locks/re-chmods an existing account — so a routine (daily) reconcile is
 # always safe for live users. Destructive offboarding (userdel) is a SEPARATE, gated
-# path, never here. Runs hourly as root via t3-provision-users.timer; root has no
+# path, never here. Runs daily at 04:30 as root via t3-provision-users.timer; root has no
 # Vault token, so tier validation is best-effort (skipped when k8s_users is unreachable).
 #
 # DRY_RUN=1 prints actions without mutating. WORKSTATION_DIR overrides the roster/engine location.
@@ -220,7 +220,7 @@ wire_forgejo_remote() {
 # user's own PAT when the fork is missing, and makes it the push default. So
 # `git push` sends a branch to the fork; the pull request then goes from
 # <forgejo-user>:<branch> to viktor/infra master. master still tracks
-# forgejo/master, so the hourly fast-forward is unchanged. The Forgejo user
+# forgejo/master, so the daily fast-forward is unchanged. The Forgejo user
 # and PAT come from the user's ~/.git-credentials.
 wire_fork_remote() {
   local user="$1" sub="$2" home dir cred login tok url
@@ -292,7 +292,7 @@ hoist_nested_repo() {
 # A roster entry is `name` (viktor/<name>) or `owner/name`, such as the user's
 # own ebarzin/agents; either clones to ~/code/<name>.
 # A failed clone (no access yet, offline) is a WARN — the reconcile must never
-# abort over a single repo; the next hourly run retries.
+# abort over a single repo; the next daily run retries.
 repo_url() {  # repo_url <name|owner/name>
   if [[ "$1" == */* ]]; then echo "$FORGEJO_BASE/$1.git"; else echo "$REPO_REMOTE_BASE/$1.git"; fi
 }
@@ -630,7 +630,7 @@ install_claude_auth_sync() {
   # never created, so it fails every ~6h forever and raises
   # WorkstationClaudeAuthInvalid with nothing anyone can fix (ancamilea,
   # 2026-08-16: alerting since 2026-08-10). DISABLE rather than skip: this
-  # reconcile runs hourly against users who may already have it enabled, so a
+  # reconcile runs daily against users who may already have it enabled, so a
   # bare `return` would leave a previously-enabled timer running forever.
   # Nothing else is touched — account, clone, t3-serve, Vault token and policy
   # all stay, so flipping the flag back to true re-enables on the next pass.
@@ -665,7 +665,7 @@ install_claude_auth_sync() {
         # Sync once now. On a rebuilt box the timer's first run fired during
         # the build, before this token existed, and the next is ~6 h away, so
         # Claude stayed "Not logged in" after the admin run (round-3 drill,
-        # 2026-11-12). Only on a fresh mint: the hourly run, which finds the
+        # 2026-11-12). Only on a fresh mint: the daily run, which finds the
         # token already there, never starts it. --no-block so a slow Vault
         # does not hold up the rest of provisioning.
         run systemctl start --no-block "claude-auth-sync@$user.service" >/dev/null 2>&1 || true
@@ -688,7 +688,7 @@ install_claude_auth_sync() {
 # The user's hand-made credential files (SSH and GPG keys, Git PATs, gh, gcloud,
 # docker, the admin kubeconfig) from Vault, secret/workstation/<user>/files,
 # via workstation-creds. Reading those needs an admin Vault token, which the
-# hourly run does not have, so this restores only when the provisioner is run
+# daily run does not have, so this restores only when the provisioner is run
 # with one: on a rebuild, read from the admin's ~/.vault-token inside sudo and
 # never passed on the sudo line, which sudo logs
 # (docs/runbooks/devvm-credentials.md). A file already there is never replaced.
@@ -698,7 +698,7 @@ restore_user_credentials() {  # restore_user_credentials USER
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] restore Vault-held credential files -> $user"; return 0; fi
   export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
   if ! vault_admin token lookup >/dev/null 2>&1; then
-    [[ -n "${CREDS_NO_VAULT_LOGGED:-}" ]] || log "credential restore skipped: no admin Vault token (expected on the hourly run)"
+    [[ -n "${CREDS_NO_VAULT_LOGGED:-}" ]] || log "credential restore skipped: no admin Vault token (expected on the scheduled run)"
     CREDS_NO_VAULT_LOGGED=1
     return 0
   fi
@@ -870,7 +870,7 @@ dotfiles_apply() {
 
 # The admin's own infra checkout at ~/code/infra. Non-admins get a locked clone
 # from install_locked_clone; the admin's was made by hand, so on a new box there
-# was none, and both the hourly run (whose WORKSTATION_DIR is that checkout) and
+# was none, and both the daily run (whose WORKSTATION_DIR is that checkout) and
 # the rebuild command in docs/runbooks/devvm-credentials.md stopped at "roster/
 # engine not under ...". The bootstrap's own run, from its clone in /opt, makes
 # it. Cloned over HTTPS from Forgejo, where infra is public, as the admin; it
@@ -926,7 +926,7 @@ unlock_admin_infra_clone() {  # unlock_admin_infra_clone USER
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] git-crypt unlock $user:~/code/infra with secret/recovery/infra-git-crypt git_crypt_key_b64"; return 0; fi
   export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
   if ! vault_admin token lookup >/dev/null 2>&1; then
-    log "infra unlock skipped: no admin Vault token (expected on the hourly run)"
+    log "infra unlock skipped: no admin Vault token (expected on the scheduled run)"
     return 0
   fi
   command -v git-crypt >/dev/null || { log "WARN: git-crypt is not installed -> $user:~/code/infra stays locked"; return 0; }
@@ -972,7 +972,7 @@ stage_shared_auth() {
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] stage the shared Codex login and chrome hub configs from Vault"; return 0; fi
   export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
   if ! vault_admin token lookup >/dev/null 2>&1; then
-    log "shared login staging skipped: no admin Vault token (expected on the hourly run)"
+    log "shared login staging skipped: no admin Vault token (expected on the scheduled run)"
     return 0
   fi
   if (( need & 2 )); then
@@ -1329,7 +1329,7 @@ install_admin_beads() {
 #
 # Best-effort throughout. browser-bridge is one service among many and a
 # server that is down, unreachable or not yet deployed must not stop the
-# hourly reconcile.
+# daily reconcile.
 install_browser_bridge_token() {
   local user="$1" home dir dst authentik_user
   home="$(getent passwd "$user" | cut -d: -f6)"
@@ -1507,7 +1507,7 @@ fetch_user_agents() {
   install -d -m 0700 "$AGENTS_SRC_DIR"   # root only: one user's file is not another's to read
   install -d -m 0700 -o "$owner" "$AGENTS_FETCH_DIR" || { log "WARN: cannot create $AGENTS_FETCH_DIR -> agent instructions for $user unchanged"; return 0; }
   # Drill 5: the first-boot run, from root's /opt clone, made this as root,
-  # and every hourly fetch after it, as wizard, failed on FETCH_HEAD.
+  # and every daily fetch after it, as wizard, failed on FETCH_HEAD.
   if [[ -d "$mirror" ]] && had="$(stat -c %U "$mirror" 2>/dev/null)" && [[ "$had" != "$owner" ]]; then
     rm -rf "$mirror" && log "agent instructions fetch for $user was owned by $had, not $owner -> made again"
   fi
@@ -1826,7 +1826,7 @@ PYEOF
 
 # check_workstation_inputs: 0 when the roster and engine are there; 1 when the
 # infra checkout they live in does not exist yet; 2 when it exists without
-# them. 1 is a box still being built: the hourly timer fires during the
+# them. 1 is a box still being built: the daily timer fires during the
 # playbook, before the bootstrap's own run has cloned ~/code/infra, and that
 # run used to fail the unit once on every new box (drills 3 and 5).
 check_workstation_inputs() {
@@ -1838,7 +1838,7 @@ check_workstation_inputs() {
 # resolve_agents_owner CLONE_OWNER ADMINS: who runs the agent-instruction
 # fetches (fetch_user_agents). The infra checkout's owner, unless that is
 # root: the bootstrap's run reads its roster from a root-owned clone in /opt,
-# and fetches made as root are ones the admin's hourly runs cannot write to.
+# and fetches made as root are ones the admin's daily runs cannot write to.
 # Then the first admin (ADMINS: /etc/ttyd-admins text) with an account, and
 # root only when there is none.
 resolve_agents_owner() {
@@ -2008,7 +2008,7 @@ fi
 # 2026-11-11, when the disposable-devvm plan dropped it. Like cli/ below, these
 # are extracted on both passes: the pass that self-deploys a new copy of this
 # script skips the fetch above, and a file only the new copy knows about would
-# otherwise come from the working tree until the next hourly run.
+# otherwise come from the working tree until the next daily run.
 # origin/master is whatever the last fetch brought, which is committed content
 # either way.
 committed scripts/workstation/workstation-creds.sh "$STATEDIR/workstation-creds.committed.sh" || true
@@ -2065,7 +2065,7 @@ HOOKS_SRC="$WORKSTATION_DIR/claude-hooks"
 # 0) self-deploy: the repo is the authoring surface (like sync_managed_config /
 #    deploy_user_launcher below). Historically nothing else redeployed
 #    /usr/local/bin (only the manual setup-devvm.sh did) — so a committed edit
-#    silently never reached the hourly run (the homelab-memory rollout sat
+#    silently never reached the daily run (the homelab-memory rollout sat
 #    undeployed for a day); this step + the homelab CLI rebuild in 0b close that.
 #    If the repo copy differs, install it and re-exec the fresh binary. Guarded:
 #    re-exec flag (no loop), bash -n (never deploy a broken script), DRY_RUN (no
@@ -2094,11 +2094,11 @@ fi
 #     deployed binary's stamped version differs from cli/VERSION (or is absent).
 #     The memory hooks install_memory refreshes EVERY run (5d) call this binary
 #     with current flags/verbs (recall --json, store --link, get) — hooks and
-#     CLI must ride the SAME hourly deploy clock or a newer hook degrades
+#     CLI must ride the SAME daily deploy clock or a newer hook degrades
 #     against an older binary (auto-learn additionally capability-gates --link
 #     for the go-absent/build-failed remainder). Before 0b only a manual
 #     setup-devvm.sh run ever rebuilt the binary. Version-compare keeps the
-#     hourly run cheap: no go compile unless cli/VERSION moved. -buildvcs=false:
+#     daily run cheap: no go compile unless cli/VERSION moved. -buildvcs=false:
 #     root building in the admin-owned clone must not depend on git ownership
 #     checks; the version is stamped via -ldflags from cli/VERSION anyway.
 # Built from origin/master's cli/ (extracted in 0a), like the other inputs, and
@@ -2158,7 +2158,7 @@ build_homelab_cli() {
   #     "build failed" warning and the box quietly kept an old binary for a day.
   #   * systemd runs this unit with HOME=[], so an unqualified `go build` cannot
   #     resolve its module/build caches either (`go env GOCACHE` reports "off").
-  # Pinning all three to root-owned paths on disk makes the hourly run and a
+  # Pinning all three to root-owned paths on disk makes the daily run and a
   # manual run build identically, and immune to whatever else fills /tmp.
   mkdir -p /var/cache/homelab-go/{build,mod,tmp} 2>/dev/null || true
   if (cd "$src" && HOME=/root TMPDIR=/var/cache/homelab-go/tmp \
@@ -2227,7 +2227,7 @@ sync_tmux_persist
 #     loop below: the admin's restored kubeconfig is what step 4 copies the
 #     cluster address into every other user's from, and the restored Git PATs
 #     are what their clones authenticate with. Only with an admin Vault token;
-#     the hourly run logs one skip line.
+#     the daily run logs one skip line.
 for u in $(jq -r '.accounts[].os_user' "$desired_file"); do
   id "$u" >/dev/null 2>&1 && restore_user_credentials "$u"
 done
@@ -2350,7 +2350,7 @@ done
 # the ha server's secret URL path); `mcp-secrets fill` puts them back from
 # secret/workstation/<user>/mcp into an entry that is exactly the store's
 # redacted copy of the Vault one, so the live box's files are never touched.
-# Admin token only (the hourly run skips this quietly); prints nothing when
+# Admin token only (the daily run skips this quietly); prints nothing when
 # there is nothing to fill. The token reaches homelab in its environment, and
 # homelab writes as the user with that environment emptied.
 # Once per user per box: a marker in CLAUDE_SESSIONS_MCP_FILLED_DIR records a
@@ -2494,7 +2494,7 @@ done < <(jq -r '.accounts[] | select(.tier != "admin" and .code_layout == "works
 # --if-missing is a no-op for anyone who already has a database. Returns 1
 # when the restore says hold (exit 3: the first-boot build could not copy the
 # snapshots and this user has none yet), so the caller skips starting an empty
-# T3 for them; the next hourly run tries again. Tests:
+# T3 for them; the next daily run tries again. Tests:
 # scripts/t3-restore-state.test.sh.
 t3_restore_before_serve() {
   local u="$1" bin="${T3_RESTORE_BIN:-/usr/local/bin/t3-restore-state}" rc=0

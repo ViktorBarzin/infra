@@ -26,7 +26,7 @@ path. The service renews the Vault token on every run.
 1. Add the user to `scripts/workstation/roster.yaml` and apply the Vault stack.
 2. Run `scripts/workstation/setup-devvm.sh` as root with the admin Vault token.
    Its foreground provisioner mints the isolated periodic token and enables the
-   user's timer. Routine hourly provisioning never needs an admin token.
+   user's timer. Routine daily provisioning never needs an admin token.
 3. The user completes one initial Enterprise login:
 
    ```bash
@@ -56,7 +56,7 @@ timer validates a credential that was never created, fails every ~6h, and raises
 `ancamilea` did exactly that from 2026-08-10 until the flag was added on 2026-08-16.
 
 The provisioner **disables** the timer while the flag is false rather than merely
-skipping it, because the hourly reconcile also runs against users who already have
+skipping it, because the daily reconcile also runs against users who already have
 it enabled. Nothing else is removed: the account, clone, `t3-serve@` instance,
 scoped Vault token and Vault policy all stay, so setting the flag back to `true`
 re-enables the timer on the next reconcile. A user who then completes the login in
