@@ -50,7 +50,7 @@ locals {
   # `cloud bucket restore` Job pins the same rclone string (stacks/cloud).
   garage_image = "docker.io/dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013"
   rclone_image = "docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
-  python_image = "docker.io/library/python:3.15.3-alpine@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732"
+  python_image = "docker.io/library/python:3.15.3-alpine@sha256:ea999940db7b53a00bca06859e4f9e029f432f6c9a30a5138ef3a6e74925d568"
   s3_port      = 3900
   admin_port   = 3903
   s3_url       = "http://garage.garage.svc.cluster.local:3900"
