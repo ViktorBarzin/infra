@@ -490,8 +490,8 @@ Two monitors cover repo 82 now, both in `stacks/ci-pipeline-health`:
   master push pipelines and pushes `infra_ci_red_streak`,
   `infra_ci_last_success_timestamp_seconds`, `infra_ci_newest_red_pipeline`
   and a heartbeat to the Pushgateway. Alert **`InfraCIRed`** (critical) fires
-  on 2+ red pipelines in a row (`error`, `failure` or `killed`) with no
-  success for 1h; `InfraCIStatusStale` fires when the poller stops reporting.
+  on 2+ red pipelines in a row (`error`, `failure` or `killed`, but not a
+  kill by a newer push) with no success for 1h; `InfraCIStatusStale` fires when the poller stops reporting.
   Repo 1 is not read, since its push apply is always green. Woodpecker's own
   `/metrics` is not enabled here (404) and its counters carry no timestamp, so
   the poller reads the API. Runbook: `docs/runbooks/infra-ci-red.md`.

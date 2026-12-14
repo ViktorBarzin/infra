@@ -58,6 +58,42 @@ def test_failure_and_killed_count_as_red_and_pending_counts_neither_way():
     assert s.last_success == 1700000500, s
 
 
+def test_a_kill_by_a_newer_push_counts_neither_way():
+    # 2026-12-14: #5586 and #5587 were cancelled 3 s after the next push
+    # arrived, while #5588 ran; the last success was over 1h old.
+    s = summarise([
+        {"number": 5588, "status": "running", "event": "push", "branch": "master", "created": 1797262146, "finished": 0},
+        {"number": 5587, "status": "killed", "event": "push", "branch": "master", "created": 1797262139, "finished": 1797262149},
+        {"number": 5586, "status": "killed", "event": "push", "branch": "master", "created": 1797261629, "finished": 1797262142},
+        {"number": 5585, "status": "success", "event": "push", "branch": "master", "created": 1797258045, "finished": 1797258832},
+    ])
+    assert s.red_streak == 0, s
+    assert s.newest_red == 0, s
+    assert s.last_success == 1797258832, s
+
+
+def test_a_kill_with_no_newer_push_near_its_end_stays_red():
+    # A timeout: the next pipeline came long after it ended, or not at all.
+    s = summarise([
+        {"number": 12, "status": "killed", "event": "push", "branch": "master", "created": 1700010000, "finished": 1700017200},
+        {"number": 11, "status": "killed", "event": "push", "branch": "master", "created": 1700000000, "finished": 1700007200},
+        {"number": 10, "status": "success", "event": "push", "branch": "master", "created": 1699990000, "finished": 1699990500},
+    ])
+    assert s.red_streak == 2, s
+    assert s.newest_red == 12, s
+
+
+def test_a_failure_under_a_superseded_kill_still_counts():
+    s = summarise([
+        {"number": 4, "status": "running", "event": "push", "branch": "master", "created": 1700000400, "finished": 0},
+        {"number": 3, "status": "killed", "event": "push", "branch": "master", "created": 1700000300, "finished": 1700000405},
+        {"number": 2, "status": "failure", "event": "push", "branch": "master", "created": 1700000200, "finished": 1700000250},
+        {"number": 1, "status": "failure", "event": "push", "branch": "master", "created": 1700000100, "finished": 1700000150},
+    ])
+    assert s.red_streak == 2, s
+    assert s.newest_red == 2, s
+
+
 def test_order_comes_from_the_pipeline_number_not_the_list_position():
     s = summarise(list(reversed(INCIDENT)))
     assert s.red_streak == 4, s

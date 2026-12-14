@@ -11,7 +11,15 @@ viktor/infra, the registration that really applies) and pushes:
   infra_ci_newest_red_pipeline                its number, 0 when the streak is 0
   infra_ci_status_last_run_timestamp_seconds  heartbeat for InfraCIStatusStale
 
-running, pending and the other unfinished states count neither way. Repo 1,
+running, pending and the other unfinished states count neither way, and so
+does a `killed` pipeline that a newer push superseded: Woodpecker cancels a
+running apply when the next push arrives, and that next pipeline's apply
+picks up the killed commit's Renovate stacks ([rails] in default.yml). It is
+superseded when a newer pipeline was created within SUPERSEDE_WINDOW seconds
+before it ended. A killed pipeline that ran out its timeout has no such
+neighbour and stays red. Counting superseded kills fired InfraCIRed on
+2026-12-07 (#5140-#5145), 2026-12-09 (#5249-#5250) and 2026-12-14
+(#5586-#5587), each time with a healthy pipeline still running. Repo 1,
 the GitHub mirror, is never read: its push apply is a forge-guard no-op and
 always green.
 
@@ -39,6 +47,9 @@ DRY_RUN = os.environ.get("DRY_RUN") == "1"
 RED = frozenset({"error", "failure", "killed"})
 PER_PAGE = 50   # Woodpecker's page size cap
 MAX_PAGES = 10  # 500 pipelines, about a week of pushes
+# A superseded pipeline ends 3-10 s after its successor is created (#5586,
+# #5587 on 2026-12-14); 120 s leaves room for a slow cancel.
+SUPERSEDE_WINDOW = 120
 
 
 class Status(NamedTuple):
@@ -57,12 +68,22 @@ def newest_master_pushes(pipelines):
                   key=lambda p: p["number"], reverse=True)
 
 
+def superseded(p, newer):
+    """A killed pipeline that a newer push cancelled, not one that timed out."""
+    finished = int(p.get("finished") or 0)
+    return bool(finished) and any(
+        finished - SUPERSEDE_WINDOW <= int(n.get("created") or 0) <= finished for n in newer)
+
+
 def summarise(pipelines):
     streak, newest_red = 0, 0
-    for p in newest_master_pushes(pipelines):
+    pushes = newest_master_pushes(pipelines)
+    for i, p in enumerate(pushes):
         status = p.get("status")
         if status == "success":
             return Status(streak, int(p.get("finished") or p.get("created") or 0), newest_red)
+        if status == "killed" and superseded(p, pushes[:i]):
+            continue
         if status in RED:
             streak += 1
             newest_red = newest_red or p["number"]
@@ -71,7 +92,7 @@ def summarise(pipelines):
 
 def metrics_text(s, now):
     gauges = [
-        ("infra_ci_red_streak", "Newest repo-82 master push pipelines in a row that ended error/failure/killed.", s.red_streak),
+        ("infra_ci_red_streak", "Newest repo-82 master push pipelines in a row that ended error/failure/killed, superseded kills skipped.", s.red_streak),
         ("infra_ci_last_success_timestamp_seconds", "Finish time of the newest successful repo-82 master push pipeline, 0 if none in the window.", s.last_success),
         ("infra_ci_newest_red_pipeline", "Number of the newest red repo-82 master push pipeline, 0 when the streak is 0.", s.newest_red),
         ("infra_ci_status_last_run_timestamp_seconds", "When infra-ci-status last read Woodpecker and pushed.", now),
