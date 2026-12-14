@@ -67,6 +67,10 @@ configuration; nothing reads phpIPAM to assign an address.
    idempotently.
 9. **Alerting.** The existing `JobFailed` alert, plus `PhpipamImportStale` when
    the import has not succeeded for 30 minutes.
+   (Amended 2026-12-14: failing runs are reported by `CronJobFailingRepeatedly`,
+   and `PhpipamImportStale` now fires when no run has started for 90 minutes, so
+   the two no longer report the same failure. One unreachable site router is
+   reported by that site's tunnel alert.)
 
 ## Consequences
 

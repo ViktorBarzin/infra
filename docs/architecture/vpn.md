@@ -428,6 +428,7 @@ If the second tunnel does not come up, delete it and leave the main tunnel alone
 - Remote endpoint: Sofia public IP
 - LAN: `192.168.0.0/24`
 - Access: the tunnel is the only way in. dropbear listens on `192.168.0.1:22` (LAN instance) and the WAN address, not on `10.3.2.5`, so `ssh root@192.168.0.1` works from Sofia and `ssh root@10.3.2.5` is refused. The PQ SSH server answers on port 2222 of any address the `vpn` zone accepts. The router has about 6 MB of `MemAvailable`; a PQ SSH session takes about 2 MB.
+- Monitoring: a blackbox ICMP job `valchedrym-icmp` probes 10.3.2.5 every 30 s, and `ValchedrymTunnelDown` posts after 10 minutes, inhibited during Sofia egress outages like `LondonTunnelDown`. An outage at the house (power, or the A1 PPPoE session dropping) cannot be fixed remotely; `ifstatus wan` on the router shows how long the WAN has been up.
 
 #### Valchedrym as a second REALITY entrypoint
 

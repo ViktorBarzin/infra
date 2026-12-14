@@ -558,7 +558,7 @@ flowchart LR
 | `technitium-split-horizon-sync` | `15 */6 * * *` | technitium | Split Horizon + DNS Rebinding Protection on all 3 instances |
 | `technitium-dns-optimization` | `30 */6 * * *` | technitium | Min cache TTL 60s, emrsn.org stub zone |
 | `technitium-static-records` | `35 * * * *` | technitium | Internal-only A records for names served by a LoadBalancer rather than an Ingress (currently `turn`) |
-| `phpipam-import` | `*/30 * * * *` | phpipam | Address inventory (ADR-0032): every source → phpIPAM; site lease names and hand-row names → Technitium A + PTR. Alert `PhpipamImportStale` after 90 min without a success |
+| `phpipam-import` | `*/30 * * * *` | phpipam | Address inventory (ADR-0032): every source → phpIPAM; site lease names and hand-row names → Technitium A + PTR. Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
 
 ### Password Rotation Flow
 

@@ -391,6 +391,11 @@ alertmanager:
           - alertname =~ "WANGatewayUnreachable|InternetEgressDown|EdgeFirewallVMDown"
         target_matchers:
           - alertname = Mladost3TunnelDown
+      # Valchedrym (2026-12-14): same shape, ICMP only.
+      - source_matchers:
+          - alertname =~ "WANGatewayUnreachable|InternetEgressDown|EdgeFirewallVMDown"
+        target_matchers:
+          - alertname = ValchedrymTunnelDown
       - source_matchers:
           - alertname = DevvmDown
         target_matchers:
@@ -4610,16 +4615,26 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Prometheus notification errors: {{ $value | printf \"%.2f\" }}/s"
-          # phpipam-import runs every 30 minutes (ADR-0032; was 5 until 2026-10-15). JobFailed covers a
-          # run that fails; this covers runs that stop happening or hang
-          # (Forbid + a wedged Job blocks every later run).
+          # phpipam-import runs every 30 minutes (ADR-0032; was 5 until 2026-10-15).
+          # CronJobFailingRepeatedly covers runs that fail; this covers runs that
+          # stop happening (CronJob suspended, controller not scheduling, or a
+          # wedged Job under Forbid blocking every later run), so it measures the
+          # last SCHEDULE, not the last success.
+          # Until 2026-12-14 it measured last_successful_time and so repeated the
+          # failure alert: over the 60 days to 2026-12-14 it was firing in 360
+          # ten-minute steps and in none of them was CronJobFailingRepeatedly for
+          # phpipam-import not already pending or firing. The schedule-based
+          # expression would have been true in 0 of those steps. The 2026-12-14
+          # firing was one remote site's ISP outage (Valchedrym PPPoE down about
+          # 11:30-13:05 UTC): every run still wrote the other five sources, and
+          # the site now has its own alert, ValchedrymTunnelDown.
           - alert: PhpipamImportStale
-            expr: (time() - kube_cronjob_status_last_successful_time{cronjob="phpipam-import", namespace="phpipam"}) > 5400
+            expr: (time() - kube_cronjob_status_last_schedule_time{cronjob="phpipam-import", namespace="phpipam"}) > 5400
             for: 10m
             labels:
               severity: warning
             annotations:
-              summary: "phpIPAM import last succeeded {{ $value | humanizeDuration }} ago (threshold: 90m)"
+              summary: "phpIPAM import last started {{ $value | humanizeDuration }} ago (threshold: 90m)"
           - alert: EtcdBackupStale
             expr: (time() - kube_cronjob_status_last_successful_time{cronjob="backup-etcd", namespace="default"}) > 691200
             for: 30m
@@ -9647,6 +9662,18 @@ serverFiles:
             annotations:
               summary: "Mladost 3 router unreachable over the site-to-site tunnel (>10m)"
               description: "Blackbox ICMP from the cluster to 10.3.2.7 has failed for >10m. Either Mladost 3's internet is down, the router is off, or its WireGuard peer is not handshaking with pfSense (check `wg show tun_wg0` on pfSense for peer GONv96...). The router dials vpn.viktorbarzin.me:51821 itself, so a changed Mladost IP needs no action. Settings: docs/architecture/vpn.md (WireGuard, Mladost 3); design: docs/plans/2026-10-03-mladost3-site-design.md."
+          - alert: ValchedrymTunnelDown
+            # ICMP from the cluster to the Valchedrym router's tunnel address.
+            # Added 2026-12-14: until then a Valchedrym outage surfaced only as
+            # phpIPAM import failures (the import reads the router over SSH).
+            expr: probe_success{job="valchedrym-icmp"} == 0
+            for: 10m
+            labels:
+              severity: warning
+              subsystem: valchedrym
+            annotations:
+              summary: "Valchedrym router unreachable over the site-to-site tunnel (>10m)"
+              description: "Blackbox ICMP from the cluster to 10.3.2.5 has failed for >10m. Either Valchedrym's internet (A1 PPPoE) is down, the router is off, or its WireGuard peer is not handshaking with OPNsense (check `wg show wg0` on OPNsense for peer YWljpS...). Nothing at the house can be fixed remotely; on the router `ifstatus wan` shows how long the WAN has been up. Settings: docs/architecture/vpn.md (WireGuard, Valchedrym)."
       - name: Egress / pfSense
         rules:
           - alert: WANGatewayUnreachable
@@ -11233,6 +11260,21 @@ extraScrapeConfigs: |
       module: [icmp_egress]
     static_configs:
       - targets: ["10.3.2.7"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
+  - job_name: 'valchedrym-icmp'
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    metrics_path: /probe
+    params:
+      module: [icmp_egress]
+    static_configs:
+      - targets: ["10.3.2.5"]
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
