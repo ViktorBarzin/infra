@@ -474,7 +474,7 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
             restart_policy = "Never"
             container {
               name    = "pull"
-              image   = "clickhouse/clickhouse-server:26.11.19.9"
+              image   = "clickhouse/clickhouse-server:26.11.20.21"
               command = ["/bin/bash", "/scripts/technitium_pull.sh"]
               env {
                 name  = "CH_HOST"
