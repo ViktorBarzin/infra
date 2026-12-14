@@ -5967,7 +5967,12 @@ serverFiles:
             expr: histogram_quantile(0.99, sum by (instance, le) (rate(etcd_disk_backend_commit_duration_seconds_bucket[10m]))) > 1.0
             for: 15m
             labels:
-              severity: warning
+              # info, not warning (Viktor, 2026-12-14): it fires in short
+              # episodes during the nightly backup chain on the shared HDD,
+              # a contention accepted on 2026-10-19. EtcdWalFsyncSlow stays
+              # the warning that precedes control-plane flaps. Renovate's
+              # calm gate still reads this alert's firing state.
+              severity: info
             annotations:
               summary: "etcd backend commit p99 {{ $value | printf \"%.2f\" }}s on {{ $labels.instance }} (baseline p99 ~0.2s)"
               description: "etcd is slow committing its backend boltdb transaction, which stalls every write through the apiserver. Usually arrives alongside EtcdWalFsyncSlow and EtcdRequestLatencyHigh; if it arrives alone, suspect a large defrag or snapshot rather than general IO contention."
