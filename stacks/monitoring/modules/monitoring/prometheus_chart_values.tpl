@@ -7489,7 +7489,7 @@ serverFiles:
           - alert: ClaudeSessionsDBDown
             # The claude-sessions ClickHouse (ADR-0039). While it is down the
             # devvm ingest timer fails and keeps its offsets, so nothing is
-            # lost; ClaudeSessionsIngestStale fires after an hour as well.
+            # lost; ClaudeSessionsIngestStale fires after 3 h as well.
             expr: (max(up{job="kubernetes-pods", namespace="claude-sessions", app="clickhouse"}) or on() vector(0)) < 1
             for: 10m
             labels:
@@ -7498,17 +7498,18 @@ serverFiles:
               summary: "Claude session store (ClickHouse) has been unreachable for 10m"
           - alert: ClaudeSessionsIngestStale
             # Written by `homelab claude-sessions ingest` (claude-sessions-ingest.timer,
-            # every 15 min) to the devvm node_exporter textfile. The timestamp only
-            # moves on a run with no database error. Local transcripts are kept
+            # hourly) to the devvm node_exporter textfile. The timestamp only
+            # moves on a run with no database error. 2.5 h lets one hourly run
+            # fail without firing; two in a row fire. Local transcripts are kept
             # 180 days, so a long gap still loses nothing once it is fixed.
             expr: |
-              (time() - max(claude_sessions_ingest_last_success_timestamp_seconds{job="devvm"})) > 3600
+              (time() - max(claude_sessions_ingest_last_success_timestamp_seconds{job="devvm"})) > 9000
               or absent(claude_sessions_ingest_last_success_timestamp_seconds{job="devvm"})
             for: 30m
             labels:
               severity: warning
             annotations:
-              summary: "Claude session ingest on the devvm has not succeeded for over an hour"
+              summary: "Claude session ingest on the devvm has not succeeded for over 2.5 hours"
               description: "Check `journalctl -u claude-sessions-ingest` on the devvm and the claude-sessions ClickHouse. Offsets are kept, so the next good run catches up."
           - alert: ClaudeSessionsUserWaitingForRestore
             # The same textfile. On a rebuilt devvm the ingest skips a user
