@@ -3,8 +3,8 @@
 # events (infra#176, decided by Viktor 2026-11-11).
 #
 # The six entrance panels (10.77.1.111-116) and the back-door terminal (.117)
-# keep their event log in a ring buffer with no storage: about two weeks on
-# the busiest panel. Every Monday at 00:00 Sofia time this CronJob reads each
+# keep their event log in a ring buffer with no storage: about 9 days on the
+# busiest panel (.116). Every day at 00:00 Sofia time this CronJob reads each
 # device over ISAPI and appends the new events to the vermont_access database
 # on pg-cluster, where events older than two years are deleted.
 #
@@ -130,9 +130,13 @@ resource "kubernetes_cron_job_v1" "acs_archive" {
     namespace = kubernetes_namespace.vermont_access.metadata[0].name
   }
   spec {
-    # Monday 00:00 in Sofia, as Emil asked. The busiest panel (.116, about 640
-    # events a day) holds about two weeks, so one missed run loses nothing.
-    schedule                      = "0 0 * * 1"
+    # Daily at 00:00 in Sofia. Emil asked for weekly (Monday), but the
+    # 2026-12-13 run measured each panel's buffer at about 9,000-9,500 events:
+    # .116 holds only about 9.4 days, .115 about 14, .113 about 15, .111 about
+    # 18 and .112 about 21. Weekly left .116 two days of slack, so one missed
+    # run lost events (VermontAcsArchiveGap). Daily leaves about 8 days to fix
+    # a failure, and a run re-reads only OVERLAP_DAYS plus one day.
+    schedule                      = "0 0 * * *"
     timezone                      = "Europe/Sofia"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3

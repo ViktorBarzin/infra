@@ -9288,7 +9288,7 @@ serverFiles:
               summary: "Wrongmove's AI budget refused a {{ $labels.purpose }} request"
               description: "The budget guard (realestate-crawler web/src/server/ai/budget.server.ts) refused an Anthropic request for {{ $labels.purpose }} in the last hour before sending it, because this month's spend plus the request's cost would pass AI_MONTHLY_BUDGET_USD. Nothing was spent on it. The alert holds for an hour after the last refusal. Refusals by pod: homelab metrics query 'wrongmove_ai_requests_refused_total > 0'. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\"."
       - name: Vermont access archive
-        # stacks/vermont-access (infra#176): every Monday 00:00 Sofia the
+        # stacks/vermont-access (infra#176): every day at 00:00 Sofia the
         # acs-archive CronJob copies the Vermont complex access-control events
         # into the vermont_access database and pushes per-device gauges to the
         # Pushgateway (job vermont-acs-archive), so a gap pages even when the
@@ -9306,7 +9306,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Vermont access archive run failed: {{ $labels.job_name }}"
-              description: "The weekly copy of the Vermont entrance panels' and back-door terminal's event log did not finish. vermont_acs_device_up shows which device did not answer. The busiest panel keeps about two weeks, so one missed run loses nothing; rerun with kubectl -n vermont-access create job --from=cronjob/acs-archive acs-archive-manual. Logs: homelab logs query '{namespace=\"vermont-access\"}'. Runbook: docs/runbooks/cameras-nvr-intercom.md, Архив на влизанията."
+              description: "The daily copy of the Vermont entrance panels' and back-door terminal's event log did not finish. vermont_acs_device_up shows which device did not answer. The busiest panel (.116) keeps about 9 days, so a few missed runs lose nothing; rerun with kubectl -n vermont-access create job --from=cronjob/acs-archive acs-archive-manual. Logs: homelab logs query '{namespace=\"vermont-access\"}'. Runbook: docs/runbooks/cameras-nvr-intercom.md, Архив на влизанията."
           - alert: VermontAcsArchiveGap
             # The pull starts 3 days before the newest archived event; if the
             # device no longer holds that event, it overwrote events the
@@ -9317,16 +9317,18 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Vermont access archive has a gap on device .{{ $labels.device }}"
-              description: "10.77.1.{{ $labels.device }} had already overwritten events the archive had not copied, so some access events between the previous run and this one are lost. Usually the previous run failed or did not run for over a week. Check the CronJob history (kubectl -n vermont-access get jobs) and the device's event rate."
+              description: "10.77.1.{{ $labels.device }} had already overwritten events the archive had not copied, so some access events between the previous run and this one are lost. Usually the runs failed or did not run for over a week (.116 keeps about 9 days). Check the CronJob history (kubectl -n vermont-access get jobs) and the device's event rate."
           - alert: VermontAcsArchiveStale
-            # Weekly schedule, so 9 days allows one late run.
-            expr: (time() - vermont_acs_last_run_timestamp_seconds{job="vermont-acs-archive"}) > 777600
+            # Daily schedule, so 2 days allows one missed run and still
+            # leaves about 7 days before .116 (about 9.4 days of buffer,
+            # measured 2026-12-13) overwrites events the archive has not seen.
+            expr: (time() - vermont_acs_last_run_timestamp_seconds{job="vermont-acs-archive"}) > 172800
             for: 30m
             labels:
               severity: warning
             annotations:
               summary: "Vermont access archive has not run for {{ $value | humanizeDuration }}"
-              description: "The acs-archive CronJob in vermont-access normally runs every Monday 00:00 Europe/Sofia. The busiest panel (.116) keeps about two weeks, so a second missed week starts losing events. Check kubectl -n vermont-access get cronjob,jobs."
+              description: "The acs-archive CronJob in vermont-access normally runs every day at 00:00 Europe/Sofia. The busiest panel (.116) keeps about 9 days, so after about a week without a run it starts losing events. Check kubectl -n vermont-access get cronjob,jobs."
       - name: Cloud
         rules:
           # Cloud (stacks/cloud, docs/architecture/cloud.md). Metric names are

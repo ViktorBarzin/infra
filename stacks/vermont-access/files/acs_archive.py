@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Weekly archive of the Vermont complex access-control events (infra#176).
+"""Daily archive of the Vermont complex access-control events (infra#176).
 
 The six entrance panels (DS-KD9203-E6, 10.77.1.111-116) and the back-door
 terminal (DS-K1T805MBFWX, 10.77.1.117) keep their event log in a ring buffer
-with no storage card: about two weeks on the busiest panel. This job reads each
+with no storage card: about 9 days on the busiest panel (.116). This job reads each
 device's log over ISAPI and appends it to the vermont_access database, where it
 is kept for two years.
 
