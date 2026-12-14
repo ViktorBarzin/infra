@@ -442,7 +442,16 @@ Box answers only SSH and Tailscale UDP.
 
 ### What a Box does when something fails
 
-Plan and reasons: `docs/plans/2026-12-12-ha-fleet-resilience.md`.
+Plan and reasons: `docs/plans/2026-12-12-ha-fleet-resilience.md`, and for
+the watch `docs/plans/2026-12-14-ha-fleet-box-watch.md`.
+
+One program, `fleet-watch`, checks the Box every minute from a timer. It
+makes a Repair only for a fault it can prove is on the Box's own side, so a
+Box never restarts or reboots because our servers, the Site router or the
+internet are down. Its state is `/var/lib/ha-fleet/watch.json`; it logs only
+state changes and Repairs. Every Repair waits during a hold, the first 20
+minutes of uptime and 03:00-05:00. `fleet-watch hold <minutes>` on the Box
+holds every Repair, `fleet-watch hold 0` ends the hold; a hold ends at boot.
 
 | failure | the Box | event |
 |---|---|---|
@@ -453,9 +462,17 @@ Plan and reasons: `docs/plans/2026-12-12-ha-fleet-resilience.md`.
 | internet down | HA runs on; Runs retry, events wait in the journal | `link_lost`, `link_back` with the hop that failed: `site`, `internet` or `fleet` |
 | slow line | one TCP handshake to the fleet a minute, a full HTTPS check every 15 minutes, about 1 MB a day | `slow_line` above a 500 ms hourly median |
 | Site DNS fails | systemd-resolved asks 1.1.1.1 and 9.9.9.9 in parallel with the Site's servers | none |
-| HA page silent 15 min | `fleet-ha-watch`: restarts HA Core, then the VM; skips Supervisor jobs, the first 20 minutes of uptime and 03:00-05:00; backoff 1 h, 4 h, 24 h; stops after 2 VM restarts | `ha_restarted`, `vm_restarted`, `needs_person` |
+| HA page silent 15 min | `fleet-watch`: restarts HA Core, then the VM, in the transient unit `fleet-watch-ha`; skips Supervisor jobs; backoff 1 h, 4 h, 24 h; stops after 2 VM restarts | `ha_restarted`, `vm_restarted`, `needs_person` |
+| HA VM stopped | `fleet-watch` starts it, unless a Run or a Reset holds the Run lock | `vm_started` |
+| Tunnel process hung | `fleet-watch` asks cloudflared's ready page on `127.0.0.1:20241`; no answer twice in a row restarts `cloudflared-fleet` at once, again after 10 min and 1 h, then every 4 h. Never reboots for it. A ready page that answers without a connection (Cloudflare or the line is down) gets no Repair | `tunnel_lost`, `tunnel_restarted`, `tunnel_back` |
+| Admin link process hung | the same for `tailscaled`, through its LocalAPI socket. Running but not connected to Headscale gets no Repair | `admin_link_lost`, `admin_link_restarted`, `admin_link_back` |
+| network port stuck | the cable is in, but no packet arrives for 5 minutes or the kernel reports a transmit timeout: `fleet-watch` takes the port down and up, and `fleet-link` takes that as no cable move. Still stuck 15 minutes later: a Repair reboot, unless a Run, a Reset, dpkg, unattended-upgrades or the Seal (`fleet-seal may-reboot`) refuses it. At most one Repair reboot in 6 h of uptime and 2 in all; a 24 h healthy port restores the budget | `port_stuck`, `port_reset`, `repair_held`, `repair_reboot`, `port_back`, `needs_person` |
 | HAOS hangs | the VM's i6300esb watchdog resets it (HAOS feeds it every 300 s) | `vm_watchdog` |
 | the host reboots | HAOS has no ACPI power button and ignores an ACPI shutdown, so the VM has the QEMU guest agent channel: `virsh shutdown` and libvirt-guests reach HAOS through the agent, and it shuts down cleanly (21 s on ha1) instead of being killed after 120 s | none |
+
+A `needs_person` event posts to the fleet's Slack channel once, when the
+worker first stores it. A Box that goes offline gets the fleet manager's
+offline alert, so the watch writes nothing for that.
 
 Line promise: installs need 50 Mbit/s; daily operation needs 10 Mbit/s down
 and 2 up. The Box's own downloads have no cap and stay in the night window.
@@ -602,7 +619,8 @@ logins and hostname stay.
 On the Box, `fleet-reset.service`:
 
 1. takes the Run lock `/run/fleet-pull.lock`, so no Run is in progress, and
-   stops the `fleet-ha-watch` timer;
+   stops a Home Assistant Repair of `fleet-watch` that may still run
+   (`fleet-watch-ha`); `fleet-watch` leaves the VM alone while the Reset runs;
 2. asks Home Assistant for a full backup to the store named
    `Pre-Reset <UTC time>`, encrypted with the Site's key, and waits at most
    15 minutes for its `.metadata.json` to show in the store;
