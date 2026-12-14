@@ -28,7 +28,7 @@
 # so a change to cli/fleet*.go needs a new worker build and a bump here too.
 
 locals {
-  worker_image_tag = "78e37243-1457799d"
+  worker_image_tag = "598dd287-d434835e"
   worker_image     = "ghcr.io/viktorbarzin/ha-fleet-manager-worker:${local.worker_image_tag}"
   ops_namespace    = kubernetes_namespace.ops.metadata[0].name
   worker_labels    = { app = "ha-fleet-worker" }
