@@ -4617,19 +4617,24 @@ serverFiles:
               summary: "Prometheus notification errors: {{ $value | printf \"%.2f\" }}/s"
           # phpipam-import runs every 30 minutes (ADR-0032; was 5 until 2026-10-15).
           # CronJobFailingRepeatedly covers runs that fail; this covers runs that
-          # stop happening (CronJob suspended, controller not scheduling, or a
-          # wedged Job under Forbid blocking every later run), so it measures the
-          # last SCHEDULE, not the last success.
+          # stop happening (CronJob suspended, controller not
+          # scheduling, a wedged Job under Forbid blocking every later run), so
+          # it measures when the newest run STARTED, not the last success.
+          # kube_cronjob_status_last_schedule_time would say it directly but is
+          # not on the kube-state-metrics keep-list (the scrape regex above);
+          # the CronJob keeps its newest Job (history limits 1 ok, 3 failed),
+          # so the newest kube_job_status_start_time is the last run.
           # Until 2026-12-14 it measured last_successful_time and so repeated the
           # failure alert: over the 60 days to 2026-12-14 it was firing in 360
           # ten-minute steps and in none of them was CronJobFailingRepeatedly for
-          # phpipam-import not already pending or firing. The schedule-based
-          # expression would have been true in 0 of those steps. The 2026-12-14
-          # firing was one remote site's ISP outage (Valchedrym PPPoE down about
-          # 11:30-13:05 UTC): every run still wrote the other five sources, and
-          # the site now has its own alert, ValchedrymTunnelDown.
+          # phpipam-import not already pending or firing. This expression was
+          # true in 5 of ~8400 steps in the same 60 days, all on 2026-12-06 when
+          # runs really did stop starting. The 2026-12-14 firing was one remote
+          # site's ISP outage (Valchedrym PPPoE down about 11:30-13:05 UTC):
+          # every run still wrote the other five sources, and the site now has
+          # its own alert, ValchedrymTunnelDown.
           - alert: PhpipamImportStale
-            expr: (time() - kube_cronjob_status_last_schedule_time{cronjob="phpipam-import", namespace="phpipam"}) > 5400
+            expr: (time() - max by (namespace) (kube_job_status_start_time{namespace="phpipam", job_name=~"phpipam-import-[0-9]{8,}"})) > 5400
             for: 10m
             labels:
               severity: warning
