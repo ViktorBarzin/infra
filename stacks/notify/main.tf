@@ -34,7 +34,14 @@ resource "kubernetes_namespace" "notify" {
   metadata {
     name = "notify"
     labels = {
-      tier = local.tiers.aux
+      # tier 1-cluster (was 4-aux until 2026-12-14), the tier of monitoring
+      # and Alertmanager. Every alert reaches people through this namespace,
+      # and Kyverno stamps priority tier-<label> on its pods: at 4-aux they
+      # were the first pods evicted or preempted on a node loss. On the
+      # 2026-12-14 kured drain of k8s-node4 the adapter was down 03:39-03:45,
+      # Alertmanager dropped a notification after 16 attempts
+      # (NotifyDeliveryFailing), and at 04:00 the adapter was preempted again.
+      tier = local.tiers.cluster
     }
   }
   lifecycle {
@@ -151,7 +158,7 @@ resource "kubernetes_deployment" "apprise" {
     namespace = kubernetes_namespace.notify.metadata[0].name
     labels = {
       app  = "apprise"
-      tier = local.tiers.aux
+      tier = local.tiers.cluster
     }
     annotations = {
       "reloader.stakater.com/search" = "true"
@@ -347,7 +354,7 @@ resource "kubernetes_deployment" "adapter" {
     namespace = kubernetes_namespace.notify.metadata[0].name
     labels = {
       app  = "notify-adapter"
-      tier = local.tiers.aux
+      tier = local.tiers.cluster
     }
   }
   spec {

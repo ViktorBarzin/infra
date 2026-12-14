@@ -34,6 +34,7 @@ Each person's `attributes.notify` holds their Channels (`push_instance`, `push_s
 - A permanent refusal (a wrong HA service, a Slack `channel_not_found`, an Apprise tag that is missing) counts as `failed` and fires `NotifyDeliveryFailing`.
 - When Authentik does not answer, routing uses the last read of everyone's settings: in memory, else `/state/subscribers.json` (mode 0600). The gauge `notify_snapshot_in_use` is 1 while it does.
 - A critical or security alert that reaches nobody posts one line to `#alerts`, once per alertname (`/state/unrouted.json`).
+- The adapter is one pod on a ReadWriteOnce state volume, so it is down while it moves. Alertmanager retries a group for about 5 minutes, then logs `Notify for alerts failed` and fires `NotifyDeliveryFailing`; the next group interval sends it again. The `notify` namespace is tier `1-cluster` (since 2026-12-14; it was `4-aux`), so its pods are not the first preempted when a node is lost.
 - `NotifyPipeDown`, `NotifyDeliveryFailing`, `NodeDown`, `NFSServerUnresponsive`, `AuthentikDown` and `PowerOutage` also post straight to #alerts through `slack-fallback`, so they appear twice while the pipe works.
 
 ## The Agent switch
