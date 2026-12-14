@@ -40,6 +40,7 @@ LR_MODE=log
 ROLES="admin storage iot infra-ha infra-k8s media"
 SIGNIN_IP=10.0.20.215
 TRAEFIK_IP=10.0.20.203
+SYSLOG_IP=10.0.20.208
 
 log() { logger -t london-roles "$*"; }
 
@@ -277,6 +278,8 @@ firewall() {
 	iptables -A london_roles -m set --match-set lr_media src -d "$TRAEFIK_IP" -p tcp --dport 443 -j RETURN
 	# Every device may open the sign-in page.
 	iptables -A london_roles -d "$SIGNIN_IP" -p tcp --dport 443 -j RETURN
+	# Every device may send syslog over TCP (alloy-syslog), e.g. Anca's laptop probe.
+	iptables -A london_roles -d "$SYSLOG_IP" -p tcp --dport 514 -j RETURN
 	if [ "$LR_MODE" = enforce ]; then
 		iptables -A london_roles -m limit --limit 20/min -j LOG --log-prefix london-roles-blocked:
 		iptables -A london_roles -j REJECT --reject-with icmp-admin-prohibited

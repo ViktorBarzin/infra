@@ -80,6 +80,14 @@ alloy:
           target_label  = "host"
           replacement   = "opnsense"
         }
+        // Anca's MacBook runs the London laptop probe (dot_files
+        // mac/london-probe) and sends as anca-mba-london.
+        rule {
+          source_labels = ["__syslog_message_hostname"]
+          regex         = "anca-mba-london"
+          target_label  = "host"
+          replacement   = "anca-mba-london"
+        }
       }
       loki.write "default" {
         endpoint {

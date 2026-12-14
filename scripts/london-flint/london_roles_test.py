@@ -270,6 +270,11 @@ def test_infra_ha_reaches_frigate_on_traefik(env: Env) -> None:
     assert "-A london_roles -m set --match-set lr_infra_ha src -d 10.0.20.203 -p tcp --dport 443 -j RETURN" in rules(env)
 
 
+def test_every_device_reaches_the_syslog_receiver(env: Env) -> None:
+    env.run("firewall")
+    assert "-A london_roles -d 10.0.20.208 -p tcp --dport 514 -j RETURN" in rules(env)
+
+
 def test_enforce_mode_rejects_after_logging(env: Env) -> None:
     (env.root / "conf").write_text("LR_URL=https://wifi.example\nLR_MODE=enforce\n")
     env.run("firewall")

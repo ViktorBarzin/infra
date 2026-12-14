@@ -110,6 +110,10 @@ flowchart TD
 | iot | nothing; same as guest | Viktor (plugs, air sensor) |
 | guest | only the sign-in page, 10.0.20.215 TCP 443 | default |
 
+Every device, whatever its role, may also open the sign-in page and send
+syslog over TCP to `alloy-syslog`, 10.0.20.208 TCP 514 (since 2026-12-14, for
+Anca's laptop probe below).
+
 **Mode.** `ROLES_MODE` in `scripts/london-flint/provision.sh` is `enforce`
 since 2026-11-22 18:10 UTC, after three hours of `log` (Viktor cut the planned
 week short). The chain rejects and logs each blocked connection with prefix
@@ -310,6 +314,22 @@ pinned to Traefik's `10.0.20.203`. It runs on the router itself, so it
 leaves as 10.3.2.6. A Mac-side probe (`source="mac"`) ran from 2026-09-28 to
 2026-12-05 to catch the Mac's own Wi-Fi and DNS failures; it was removed once
 the DNS outages it watched for had stopped.
+
+Since 2026-12-14 the same probe, reworked, runs on Anca's MacBook
+(`anca-mba-london`), because she reported internet problems on it that the
+Flint's own probe did not see. It is a launchd agent from `dot_files`
+(`mac/london-probe`), and it runs only while the laptop's default gateway is
+the Flint. Each minute it sends one sample: Wi-Fi channel, signal, noise and
+rate, TCP connect time to the Flint and to 1.1.1.1, DNS lookup time through
+the Flint, and the VPN interfaces that are up (her work Citrix). It also sends
+one event for each drop of 30 s or more, with the layer `wifi`, `internet` or
+`client-dns`. Lines go over TCP syslog to `alloy-syslog`, which labels them by
+hostname. While the path is down the laptop queues them, and Loki stamps them
+when they arrive; each line carries its own time `t`. Nothing alerts on them.
+
+```logql
+{job="syslog", host="anca-mba-london", app="london-probe"} | json
+```
 
 ### Useful queries
 
