@@ -72,6 +72,15 @@ alloy:
           target_label  = "host"
           replacement   = "mladost3-openwrt"
         }
+        // The Sofia GL.iNet Flint 4 (replacing the TP-Link AX6000 at
+        // 192.168.1.1) sends over TCP as flint-sofia. Without this rule its
+        // lines would land in the London Flint's stream and its alerts.
+        rule {
+          source_labels = ["__syslog_message_hostname"]
+          regex         = "flint-sofia"
+          target_label  = "host"
+          replacement   = "flint-sofia"
+        }
         // OPNsense edge firewall (ADR-0038) sends over TCP as
         // opnsense.viktorbarzin.lan; label it by name as for Mladost 3.
         rule {
