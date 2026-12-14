@@ -222,8 +222,13 @@ wire_forgejo_remote() {
 # <forgejo-user>:<branch> to viktor/infra master. master still tracks
 # forgejo/master, so the daily fast-forward is unchanged. The Forgejo user
 # and PAT come from the user's ~/.git-credentials.
+#
+# A roster row with `infra_push: true` (on Forgejo's push list too, in
+# stacks/forgejo-acl) keeps the fork remote but no push default, so a plain
+# push goes to viktor/infra and lands on master.
 wire_fork_remote() {
-  local user="$1" sub="$2" home dir cred login tok url
+  local user="$1" sub="$2" home dir cred login tok url infra_push
+  infra_push="$(jq -r --arg u "$user" '.accounts[$u].infra_push // false' "$desired_file")"
   home="$(getent passwd "$user" | cut -d: -f6)"
   dir="$home/$sub"
   [[ -n "$home" && -d "$dir/.git" && -s "$home/.git-credentials" ]] || return 0
@@ -242,6 +247,11 @@ wire_fork_remote() {
   if [[ "$(runuser -u "$user" -- git -C "$dir" remote get-url fork 2>/dev/null)" != "$url" ]]; then
     runuser -u "$user" -- git -C "$dir" remote remove fork >/dev/null 2>&1 || true
     runuser -u "$user" -- git -C "$dir" remote add fork "$url" && log "add fork remote $url -> $user:~/$sub"
+  fi
+  if [[ "$infra_push" == true ]]; then
+    runuser -u "$user" -- git -C "$dir" config --unset remote.pushDefault 2>/dev/null \
+      && log "$user:~/$sub pushes to viktor/infra (roster infra_push)"
+    return 0
   fi
   [[ "$(runuser -u "$user" -- git -C "$dir" config --get remote.pushDefault 2>/dev/null)" == fork ]] \
     || runuser -u "$user" -- git -C "$dir" config remote.pushDefault fork

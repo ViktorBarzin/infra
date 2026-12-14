@@ -76,6 +76,16 @@
 #                             instance actually stops. Fully reversible: set back
 #                             to false and the next reconcile restores all of it.
 #
+# Optional infra push (non-admins, 2026-12-14):
+#   infra_push: false (default) - the user's infra clone pushes to their fork
+#                                 (<forgejo-user>/infra), and changes land as
+#                                 pull requests that Viktor merges.
+#   infra_push: true            - plain pushes go to viktor/infra, so the user's
+#                                 changes land on master and CI applies them as
+#                                 cluster admin, without review. Forgejo's master
+#                                 push list (stacks/forgejo-acl) must name the
+#                                 same person, or the push is refused.
+#
 # Optional per-user Claude auth (all tiers):
 #   claude_auth: true (default) - enable claude-auth-sync@<user>.timer, which
 #                                 validates the user's own Claude credential
@@ -120,7 +130,7 @@
 # 2026-08-17, which its deploy installed over the generated one.
 users:
   wizard:    {authentik_user: vbarzin,     k8s_user: wizard, tier: admin, t3_port: 3773, t3_host: t3, dotfiles: viktor/dot_files}                                          # base config author + cluster-admin
-  emo:       {authentik_user: emil.barzin, k8s_user: emo,    tier: power-user, code_layout: workspace, repos: [tv, ebarzin/agents, app-kit, ebarzin/vermont-device-configs], agents_repo: ebarzin/agents, dotfiles: ebarzin/dotfiles, t3_port: 3774, t3_host: t3-emo}  # NET-NEW k8s_users entry (add as power-user before provisioning)
+  emo:       {authentik_user: emil.barzin, k8s_user: emo,    tier: power-user, infra_push: true, code_layout: workspace, repos: [tv, ebarzin/agents, app-kit, ebarzin/vermont-device-configs], agents_repo: ebarzin/agents, dotfiles: ebarzin/dotfiles, t3_port: 3774, t3_host: t3-emo}  # NET-NEW k8s_users entry (add as power-user before provisioning)
   #  tv (then f1-stream) added 2026-10-18 (Viktor: emo maintains it with him); the
   #  entry follows the 2026-11-01 rename to viktor/tv. He is an admin collaborator
   #  on Forgejo viktor/tv, granted through the API like his infra write access; the
@@ -134,6 +144,8 @@ users:
   #  hand tools for the Vermont devices moved from ~/bin into its bin/, so a
   #  rebuilt devvm gets them back. On the current box the clone was moved from
   #  ~/vermont-device-configs to ~/code/ (the old path is a symlink to it).
+  #  infra_push added 2026-12-14 (Viktor: emo lands infra changes himself,
+  #  without asking); before, he sent pull requests from ebarzin/infra.
   #  dotfiles ebarzin/dotfiles and extra_groups [docker] added 2026-11-11
   #  (disposable-devvm plan, round 2): his shell and tmux setup had no kept
   #  place, and docker was his by hand, which a rebuild dropped. Viktor decided

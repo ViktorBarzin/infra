@@ -3,9 +3,12 @@
 # list and the collaborators of viktor/infra were set by hand in the web UI.
 #
 # viktor/infra is special: CI applies every push to master with cluster-admin
-# rights, so a write there is admin. Only Viktor and the two bots push to
+# rights, so a write there is admin. Viktor, emo (since 2026-12-14, Viktor's
+# call: he lands infra changes without asking) and the two bots push to
 # master. Everyone else reads it and sends a pull request from a fork, which
 # Woodpecker runs only after Viktor approves it (require_approval = forks).
+# A person on the push list also needs `infra_push: true` in
+# scripts/workstation/roster.yaml, so their clone pushes here, not to a fork.
 
 variable "forgejo_people" {
   type        = map(string)
@@ -37,14 +40,14 @@ data "forgejo_repository" "infra" {
 locals {
   # The bots that push to viktor/infra master: infra-agent lands agent fixes,
   # renovate-bot lands dependency bumps.
-  infra_pushers = ["infra-agent", "renovate-bot", "viktor"]
+  # emo (ebarzin) lands his own infra changes, and merges his own pull
+  # requests. From 2026-11-15 to 2026-12-14 he sent them from ebarzin/infra
+  # for Viktor to merge.
+  infra_pushers = ["ebarzin", "infra-agent", "renovate-bot", "viktor"]
   infra_collaborators = {
     "infra-agent"  = "write"
     "renovate-bot" = "write"
-    # emo lands infra changes as pull requests from ebarzin/infra since
-    # 2026-11-15. A write here would let his branch pipelines run with the
-    # repo's secrets.
-    "ebarzin" = "read"
+    "ebarzin"      = "write"
   }
 }
 
@@ -64,7 +67,7 @@ resource "forgejo_branch_protection" "infra_master" {
   push_whitelist_usernames = local.infra_pushers
 
   enable_merge_whitelist    = true
-  merge_whitelist_usernames = ["renovate-bot", "viktor"]
+  merge_whitelist_usernames = ["ebarzin", "renovate-bot", "viktor"]
 }
 
 # viktor/infra-map is private. Infra reads its sites/ directory at runtime

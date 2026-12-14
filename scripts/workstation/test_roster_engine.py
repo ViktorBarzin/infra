@@ -714,6 +714,29 @@ def test_parking_does_not_touch_the_rest_of_the_account():
     assert a.repos == ("tripit",)
 
 
+def test_infra_push_defaults_to_false_so_infra_changes_go_through_a_fork():
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["infra_push"] is False
+
+
+def test_infra_push_must_be_a_bool():
+    with pytest.raises(eng.RosterError):
+        _roster(
+            "users: {emo: {authentik_user: e, k8s_user: emo, "
+            "tier: power-user, infra_push: always}}"
+        )
+
+
+def test_infra_push_reaches_the_provisioner():
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, "
+        "tier: power-user, infra_push: true}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["infra_push"] is True
+
+
 def test_an_unparked_user_keeps_its_declared_claude_auth():
     r = _roster(
         "users: {emo: {authentik_user: e, k8s_user: emo, "

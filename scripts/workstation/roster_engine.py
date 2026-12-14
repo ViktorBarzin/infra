@@ -141,6 +141,12 @@ class User:
     dotfiles: str | None = None
     # Groups from EXTRA_GROUPS_ALLOWED this user gets on top of the tier's.
     extra_groups: tuple[str, ...] = ()
+    # Whether this non-admin pushes infra changes straight to viktor/infra
+    # master, which CI applies as cluster admin. Off: the provisioner makes the
+    # user's fork the push default and changes land as pull requests. On: the
+    # fork stays as a remote, but plain pushes go to viktor/infra. The Forgejo
+    # push list in stacks/forgejo-acl must name the same people.
+    infra_push: bool = False
 
 
 @dataclass(frozen=True)
@@ -159,6 +165,7 @@ class Account:
     repos: tuple[str, ...] = ()
     claude_auth: bool = True
     parked: bool = False
+    infra_push: bool = False
     # PRIVILEGED_GROUPS this account must not hold; the provisioner removes it
     # from any of them it is in.
     revoked_groups: tuple[str, ...] = ()
@@ -266,6 +273,11 @@ def _parse_user(os_user: str, spec: dict) -> User:
         raise RosterError(
             f"user {os_user!r}: parked must be true or false, got {parked!r}"
         )
+    infra_push = spec.get("infra_push", False)
+    if not isinstance(infra_push, bool):
+        raise RosterError(
+            f"user {os_user!r}: infra_push must be true or false, got {infra_push!r}"
+        )
     t3_port = spec.get("t3_port")
     if t3_port is not None and (
         type(t3_port) is not int or not BASE_PORT <= t3_port <= T3_PORT_MAX
@@ -301,6 +313,7 @@ def _parse_user(os_user: str, spec: dict) -> User:
         agents_repo,
         dotfiles,
         tuple(sorted(set(extra_groups))),
+        infra_push,
     )
 
 
@@ -539,6 +552,7 @@ def derive_desired_state(
             repos=u.repos,
             claude_auth=u.claude_auth and not u.parked,
             parked=u.parked,
+            infra_push=u.infra_push,
             authentik_user=u.authentik_user,
             agents_repo=u.agents_repo,
             dotfiles=u.dotfiles,
@@ -795,6 +809,7 @@ def _desired_state_to_dict(ds: DesiredState) -> dict:
                 "repos": list(a.repos),
                 "claude_auth": a.claude_auth,
                 "parked": a.parked,
+                "infra_push": a.infra_push,
                 "authentik_user": a.authentik_user,
                 "agents_repo": a.agents_repo,
                 "dotfiles": a.dotfiles,

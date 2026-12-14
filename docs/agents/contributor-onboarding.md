@@ -26,16 +26,23 @@ a user is flipped to `workspace`, and keeps every clone fresh either way.
 
 Changes to viktor/infra land as **pull requests from your own fork**
 (enforced-identity plan, 2026-11-15). CI applies every push to master with
-cluster-admin rights, so a write to viktor/infra is admin: only Viktor and the
-bots `infra-agent` and `renovate-bot` push there (`stacks/forgejo-acl`), and
-everyone else reads it. Before this, whitelisted users (emo) pushed straight to
-master. Force-push is disabled for everyone, so master history is append-only.
+cluster-admin rights, so a write to viktor/infra is admin: only Viktor, emo
+and the bots `infra-agent` and `renovate-bot` push there
+(`stacks/forgejo-acl`), and everyone else reads it. Force-push is disabled for
+everyone, so master history is append-only.
+
+**emo pushes straight to master** (since 2026-12-14, Viktor's call: he lands
+infra changes without asking). His roster row has `infra_push: true`, so his
+clone has no push default and `homelab work land` lands on master like an
+admin's. He may also merge his own pull requests. He has no Vault access, so
+he cannot plan or apply locally: CI applies his push. Every push of his is
+posted to Slack by `notify-nonadmin-push`, so he never uses `[ci skip]`.
 
 Each non-admin clone has two Forgejo remotes, wired by the provisioner:
 `forgejo` is viktor/infra, which `master` tracks and which is refreshed hourly;
 `fork` is `<your-forgejo-user>/infra`, forked with your own PAT, and it is the
-push default. Woodpecker runs a fork's pull request only after Viktor approves
-it, and Viktor merges it.
+push default unless the roster row has `infra_push: true`. Woodpecker runs a
+fork's pull request only after Viktor approves it, and Viktor merges it.
 
 **Feature-sized work is worktree-first** (org rule, 2026-06-10): develop in an
 isolated worktree (`.worktrees/<topic>`, branch `<os-user>/<topic>` off
@@ -43,7 +50,7 @@ isolated worktree (`.worktrees/<topic>`, branch `<os-user>/<topic>` off
 Locked (git-crypt) clones can use plain `git worktree add`. Full lifecycle:
 your own AGENTS.md.
 
-To land a finished change:
+To land a finished change from a fork:
 
 1. Merge the latest `forgejo/master` into the branch and push it to the fork:
    `git push fork HEAD:<os-user>/<short-topic>`.
