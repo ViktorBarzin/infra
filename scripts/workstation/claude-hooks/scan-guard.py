@@ -10,7 +10,7 @@ to it. The session-reflection detector had already counted 39 transcript greps
 by 2026-09-01, with `homelab claude-usage` named in every user's instructions,
 so a written rule was not enough. A hook runs before the command does.
 
-It blocks four shapes, with no override:
+It blocks five shapes, with no override:
 
   1. grep, rg, ugrep, jq, cat, find, or `xargs grep`, across
      ~/.claude/projects: a glob, a directory, a recursive search, or a `cd`
@@ -26,6 +26,17 @@ It blocks four shapes, with no override:
      test databases made 45% of the devvm's fsyncs, about 2,000 per initdb.
      `devpg start` runs the same server with its data in RAM. A client run
      from the image (psql, pg_dump, --entrypoint) is allowed.
+
+  5. On the Synology NAS (an ssh to 192.168.1.13 or nas.viktorbarzin.lan):
+     du, ncdu, a recursive grep or ls -R, or find deeper than -maxdepth 2,
+     over /volume1, the whole box, or a relative path after a cd into
+     /volume1. The DS218 holds 5.3 TiB on two spinning disks, and its runbook
+     says never to walk it: on 2026-12-14 one agent's
+     `find /volume1 -maxdepth 7 -iname ...` kept the disks busy for minutes
+     and made Viktor ask what the NAS was doing. The remote command is
+     checked as the NAS's shell will see it, including an ssh command or a
+     path held in a variable and a `bash -c` string. A script sent on stdin
+     (`ssh nas 'sudo bash -s' < x.sh`) is not visible to the hook.
 
 ~/.claude itself counts as the transcripts for a grep, rg, jq or cat, since
 they sit under it; find there only lists names and keeps the rules above. A path
@@ -112,6 +123,112 @@ RUN_FLAGS = {"-d", "-i", "-t", "-P", "-q", "--detach", "--rm", "--interactive",
              "--tty", "--init", "--privileged", "--read-only", "--publish-all",
              "--quiet", "--sig-proxy", "--oom-kill-disable", "--no-healthcheck",
              "--disable-content-trust", "--help"}
+
+
+NAS_MSG = (
+    "{what}\n"
+    "The Synology NAS keeps 5.3 TiB on two spinning disks; a walk of /volume1\n"
+    "runs for many minutes and keeps the disks busy for the whole family.\n"
+    "Use its pre-indexed sources (infra/docs/runbooks/synology-storage.md):\n"
+    "  - fill:            df -h /volume1\n"
+    "  - per share:       sudo btrfs qgroup show -prce --raw /volume1\n"
+    "  - per folder, type, largest, oldest: the weekly Storage Analyzer report\n"
+    "    under /volume1/Backup/Viki/synoreport/\n"
+    "  - a name you know: ls the directory, or find with -maxdepth 2 or less.\n"
+    "There is no override."
+)
+
+NAS_HOSTS = {"192.168.1.13", "nas.viktorbarzin.lan"}
+# ssh options that take a value, so the value is not read as the destination.
+SSH_VALUE_OPTS = set("BbcDEeFIiJLlmOoPpQRSWw")
+SHELLS = {"sh", "bash", "ash", "zsh"}
+ON_VOLUME = re.compile(r"^/(volume\d+|var/services)(/|$)")
+LITERAL_ASSIGN = re.compile(
+    r"(?<![\w$])([A-Za-z_]\w*)=(\"[^\"$`]*\"|'[^']*'|[^\s;&|$`\"']+)(?=[\s;&|]|$)")
+SSH_ASSIGN = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=([\"'])((?:\S*/)?ssh\s[^\"']*)\2")
+
+
+def _ssh_vars(cmd):
+    """Put the value of a variable that holds an ssh command in its place."""
+    for m in SSH_ASSIGN.finditer(cmd):
+        cmd = _ref(m.group(1)).sub(lambda _m, v=m.group(3): v, cmd)
+    return cmd
+
+
+def _ssh_target(args):
+    """(host, remote command words) from the arguments after `ssh`."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if not a.startswith("-") or a == "-":
+            break
+        i += 1
+        for k, ch in enumerate(a[1:]):
+            if ch in SSH_VALUE_OPTS:
+                if k == len(a) - 2:
+                    i += 1   # the value is the next word
+                break
+    if i >= len(args):
+        return None, []
+    host = args[i].rsplit("@", 1)[-1].lower()
+    return host, args[i + 1:]
+
+
+def _nas_wide(path, cwd_volume):
+    if path in ("/", "/*"):
+        return True
+    if ON_VOLUME.match(path):
+        return True
+    return cwd_volume and not path.startswith(("/", "~", "$"))
+
+
+def _nas_check(cmd, depth=0):
+    """Block message for a command the NAS's shell runs, or None."""
+    try:
+        segs = [_unwrap(s) for s in _segments(cmd)]
+    except ValueError:
+        return None
+    cwd_volume = False
+    for argv in (s for s in segs if s):
+        name = os.path.basename(argv[0])
+        args = argv[1:]
+        if name == "cd":
+            cwd_volume = bool(args) and _nas_wide(args[0], False)
+            continue
+        if name in SHELLS and depth < 3:
+            for j, a in enumerate(args[:-1]):
+                if re.match(r"^-[A-Za-z]*c$", a):
+                    hit = _nas_check(args[j + 1], depth + 1)
+                    if hit:
+                        return hit
+                    break
+            continue
+        what = None
+        if name == "find":
+            roots, maxdepth, _ = _find(args)
+            if not (maxdepth is not None and maxdepth <= 2) and any(
+                    _nas_wide(r, cwd_volume) for r in roots):
+                what = "`find` over /volume1 on the NAS without -maxdepth 2 or less."
+        elif name in ("du", "ncdu"):
+            paths = [a for a in args if not a.startswith("-")] or ["."]
+            if any(_nas_wide(p, cwd_volume) for p in paths):
+                what = "`%s` over /volume1 on the NAS." % name
+        elif name in GREPS:
+            flags, paths = _reader_args(name, args)
+            if _recursive(name, flags) and any(
+                    _nas_wide(p, cwd_volume) for p in paths or ["."]):
+                what = "a recursive `%s` over /volume1 on the NAS." % name
+        elif name == "ls" and any(a == "--recursive" or re.match(r"^-[A-Za-z]*R", a)
+                                  for a in args):
+            paths = [a for a in args if not a.startswith("-")] or ["."]
+            if any(_nas_wide(p, cwd_volume) for p in paths):
+                what = "`ls -R` over /volume1 on the NAS."
+        if what:
+            return NAS_MSG.format(what="BLOCKED by scan-guard: " + what)
+    return None
 
 
 def _run_image(args):
@@ -227,7 +344,7 @@ def _unwrap(argv):
         while i < len(argv) and argv[i].startswith("-"):
             opt = argv[i]
             i += 1
-            if name == "sudo" and opt in ("-u", "-g", "-C", "-D", "-h"):
+            if name == "sudo" and opt in ("-u", "-g", "-C", "-D", "-h", "-p"):
                 i += 1
             elif name == "nice" and opt == "-n":
                 i += 1
@@ -378,7 +495,9 @@ def _find(args):
 
 def check(cmd):
     """Return the block message for a command, or None to allow it."""
-    cmd = _resolve_vars(cmd)
+    cmd = _ssh_vars(_resolve_vars(cmd))
+    literals = {m.group(1): m.group(2).strip("\"'")
+                for m in LITERAL_ASSIGN.finditer(cmd)}
     try:
         segs = [_unwrap(s) for s in _segments(cmd)]
     except ValueError:
@@ -403,6 +522,17 @@ def check(cmd):
             target = args[0] if args else "~"
             cwd_projects = PROJ in target or _claude_root(target)
             cwd_wide = _is_wide(target, False)
+            continue
+
+        if name == "ssh":
+            host, remote = _ssh_target(args)
+            if host in NAS_HOSTS and remote:
+                remote_cmd = " ".join(remote)
+                for var, value in literals.items():
+                    remote_cmd = _ref(var).sub(lambda _m, v=value: v, remote_cmd)
+                hit = _nas_check(remote_cmd)
+                if hit:
+                    return hit
             continue
 
         if name in CONTAINER_TOOLS:

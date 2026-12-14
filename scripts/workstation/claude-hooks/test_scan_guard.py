@@ -107,7 +107,48 @@ BLOCKED_POSTGRES = [
     "docker run -d --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=x postgres:18",
 ]
 
+BLOCKED_NAS = [
+    # 08:27 on 2026-12-14, verbatim. It walked /volume1 for at least 2 minutes
+    # and the disks were loud enough that Viktor asked what the NAS was doing.
+    "cd /var/tmp/claude-1000/x/scratchpad && sudo cat /home/emo/.ssh/synology_key > nk && chmod 600 nk && "
+    "timeout 120 ssh -i nk -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no Administrator@192.168.1.13 "
+    "'find /volume1 -maxdepth 7 -iname \"*bambu*\" 2>/dev/null | grep -v \"@eaDir\" | head -40; echo ---; "
+    "ls \"/volume1/Emo shared/Claude shared/claude-remote/\" 2>&1' 2>&1; rm -f nk",
+    # 08:30 the same morning: a relative find after a cd into a share.
+    "timeout 110 ssh -i nk -o BatchMode=yes -o StrictHostKeyChecking=no Administrator@192.168.1.13 "
+    "'cd \"/volume1/Emo shared/Backups\" && ls; find . -maxdepth 6 -type d \\( -iname \"*bambu*\" -o -iname AppData \\) "
+    "2>/dev/null | grep -v @eaDir | head -20' 2>&1; rm -f nk",
+    # The other shapes the runbook names, and other ways to reach the box.
+    "ssh Administrator@192.168.1.13 du -sh /volume1/Backup",
+    "ssh nas.viktorbarzin.lan 'sudo du -sh \"/volume1/Emo shared\"'",
+    "ssh -p 22 -l Administrator 192.168.1.13 'ncdu /volume1'",
+    "ssh Administrator@192.168.1.13 'grep -r foo /volume1/Backup/Viki'",
+    "ssh Administrator@192.168.1.13 'ls -R /volume1/music'",
+    "ssh Administrator@192.168.1.13 'find / -name x'",
+    "ssh Administrator@192.168.1.13 'cd /volume1 && du -sh *'",
+    "ssh Administrator@192.168.1.13 \"sudo bash -c 'find /volume1 -name x'\"",
+    "printf '%s\\n' \"$PW\" | ssh Administrator@192.168.1.13 'sudo -S -p \"\" find /volume1/Backup -name x'",
+    # The ssh command and the path held in variables.
+    "SSH=\"ssh -i .naskey -o BatchMode=yes -o ControlPath=$HOME/.ssh/cm/nas Administrator@192.168.1.13\" && "
+    "$SSH \"find /volume1/Backup -name x\"",
+    "D=\"/volume1/Emo shared\"; ssh Administrator@192.168.1.13 \"find '$D' -name x\"",
+]
+
 ALLOWED = [
+    # The NAS's instant sources, shallow listings, and work off /volume1.
+    "ssh Administrator@192.168.1.13 'df -h /volume1'",
+    "ssh Administrator@192.168.1.13 'sudo btrfs qgroup show -prce --raw /volume1'",
+    "ssh Administrator@192.168.1.13 'find \"/volume1/Emo shared\" -maxdepth 1'",
+    "ssh Administrator@192.168.1.13 'ls -la \"/volume1/Emo shared/Claude shared/claude-remote\"'",
+    "ssh Administrator@192.168.1.13 \"cat > '/volume1/Emo shared/Claude shared/claude-remote/x.ps1'\" < x.ps1",
+    "ssh Administrator@192.168.1.13 'find ./logs -type f -mtime +7; du -sh /var/log'",
+    "ssh root@192.168.1.127 'du -sh /mnt/backup/pvc-data'",
+    "ssh Administrator@192.168.1.13",
+    # 08:34 on 2026-12-14, verbatim: staging files through an ssh variable.
+    "D=\"/volume1/Emo shared/Claude shared/claude-remote\" && SSH=\"ssh -i .naskey -o BatchMode=yes "
+    "-o ControlMaster=auto -o ControlPath=$HOME/.ssh/cm/nas Administrator@192.168.1.13\" && $SSH \"mkdir -p '$D'\" && "
+    "for f in a.ps1 b.cmd; do $SSH \"cat > '$D/$f'\" < claude-remote/$f; done && $SSH \"ls -la '$D'\"",
+    "git commit -m 'scan-guard: block ssh nas find /volume1'",
     # Postgres client tools from the image, and the helper itself.
     "docker run --rm postgres:16 psql --version",
     "docker run --rm -i --network host postgres:16 pg_dump -h 127.0.0.1 -U postgres app > /dev/null",
@@ -190,6 +231,13 @@ class Blocks(unittest.TestCase):
                 hit = check(cmd)
                 self.assertIsNotNone(hit, cmd)
                 self.assertIn("narrow", hit)
+
+    def test_nas_walks(self):
+        for cmd in BLOCKED_NAS:
+            with self.subTest(cmd=cmd):
+                hit = check(cmd)
+                self.assertIsNotNone(hit, cmd)
+                self.assertIn("Storage Analyzer", hit)
 
     def test_disk_backed_postgres(self):
         for cmd in BLOCKED_POSTGRES:

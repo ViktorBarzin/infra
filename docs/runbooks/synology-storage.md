@@ -21,7 +21,10 @@ Related: [storage architecture](../architecture/storage.md) ·
 ## ⚠️ NEVER run `du` / `find` / `ncdu` on this NAS
 
 Recursive walks over the multi-TB `Backup` share take 10+ min (often
-never finish) and burn disk/IO on the NAS. Use Synology's own
+never finish) and burn disk/IO on the NAS. Since 2026-12-14 the devvm's `scan-guard`
+hook blocks these walks of `/volume1` when an agent sends them over `ssh`,
+after one `find /volume1 -maxdepth 7` kept the disks busy for minutes
+(`docs/architecture/devvm-io-guard.md`, scan-guard.py). Use Synology's own
 pre-indexed data instead:
 
 | Need | Instant, non-walking source |

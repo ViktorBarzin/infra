@@ -27,7 +27,7 @@ flowchart LR
   K --> M["note appended to the command's output<br/>+ journald line"]
   T -->|"avg60 < 0.2 for 60 s"| R["release; fairshare re-applies its own caps"]
   F["devvm-io-fairshare (2 min timer)"] -.reads /run/devvm-io-guard/clamp.-> T
-  H["scan-guard.py PreToolUse hook"] -->|"before the command runs"| X["blocks transcript scans,<br/>du/find/grep -r on / or ~,<br/>docker run postgres"]
+  H["scan-guard.py PreToolUse hook"] -->|"before the command runs"| X["blocks transcript scans,<br/>du/find/grep -r on / or ~,<br/>NAS walks of /volume1 over ssh,<br/>docker run postgres"]
 ```
 
 ## devvm-io-guard
@@ -142,6 +142,7 @@ It blocks, with exit code 2 and a message naming the alternative:
 - `grep`, `rg`, `ugrep`, `jq`, `cat`, `find` or `xargs grep` across `~/.claude/projects` (or `/home/*/.claude/projects`), whether by glob, directory, recursion, or a `cd` into it first. For the readers this includes `~/.claude` itself, which contains the projects directory; `find` there only lists names and follows the `-maxdepth` rule. One named file is allowed, because some skills read their own transcript. `find` with `-maxdepth 2` or less and no `-exec` is allowed.
 - `du` or `find` rooted at `/`, `~`, `$HOME` or `/home`. `find` with `-maxdepth 2` or less is allowed. `du` is not, because `--max-depth` only limits what it prints.
 - Recursive `grep`/`rg`, or `ls -R`, rooted at the same places.
+- On the Synology NAS, a command sent with `ssh` to `192.168.1.13` or `nas.viktorbarzin.lan`: `du`, `ncdu`, a recursive `grep`/`rg`, `ls -R`, or `find` deeper than `-maxdepth 2`, over `/volume1`, `/` or a relative path after a `cd` into `/volume1`. The NAS is a different disk from the devvm's, but the same kind of walk: on 2026-12-14 an agent's `find /volume1 -maxdepth 7 -iname ...` kept its two spinning disks busy for minutes. The remote command is checked as the NAS's shell sees it, through an ssh command or a literal path held in a variable, and inside `bash -c`. A script sent on stdin (`ssh ... 'sudo bash -s' < x.sh`) is not visible to the hook. The message names the runbook's non-walking sources (`docs/runbooks/synology-storage.md`).
 - `docker run`, `docker container run` or `podman run` of a Postgres server image: `postgres`, `postgis`, `pgvector`, `timescaledb` or cloudnative-pg's `postgresql`. A client run from the image (a command such as `psql` or `pg_dump` after the image, or `--entrypoint`) is allowed. The message names `devpg`.
 
 It follows a path through shell variables. A variable set from tmux's `@claude_transcript`, or to a path under `~/.claude/projects`, stands for that file; `dirname` of it stands for the whole project directory; and a `for` loop over a glob there stands for every file it matches. On 2026-10-12 a session ran `D=$(dirname "$T"); grep -rl ... "$D"` with `T` from `@claude_transcript`, which the first version did not see; `devvm-io-guard` stopped it after 29 MB.
