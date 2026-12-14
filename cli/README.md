@@ -850,6 +850,16 @@ refuse 22:00-08:00 London time, the robot's own do-not-disturb window, unless
 `--night` is set. This is a scoped exception to ADR-0012; see its 2026-11-14
 note. Runbook: `docs/runbooks/london-yiko.md`.
 
+### v0.66 — pages: owner secret
+
+`homelab pages publish <dir>/ --owner-secret <file>` stores the file's text
+(UTF-8, not empty, at most 16 KiB; checked before sending) with the Bundle.
+On the Bundle's public link the pages shell gives it only to the account that
+published it, signed in, through the `pages:owner` message; everyone else gets
+`ok: false`. Directories only: the CLI refuses the flag for a `.md` or `.html`
+file. Publishing the Bundle again without the flag removes the secret. Details:
+`stacks/pages-publish/README.md`, "Owner secret", and ADR-0042.
+
 ### v0.39 — pages: expiry, unpublish, plan warnings
 
 `homelab pages publish` and `pages share` take `--expires 30d|90d|never`

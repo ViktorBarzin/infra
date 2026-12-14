@@ -18,12 +18,14 @@ const (
 	pagesMaxFileBytes    = 25 << 20
 	pagesMaxPublishBytes = 150 << 20
 	pagesMaxFiles        = 2000
+	// An owner secret is at most 16 KiB of UTF-8 text (bundles.MAX_OWNER_SECRET_BYTES).
+	pagesMaxOwnerSecretBytes = 16 << 10
 )
 
 func pagesCommands() []Command {
 	return []Command{
 		{Path: []string{"pages", "publish"}, Tier: TierWrite,
-			Summary: "publish a page: pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done]; a dir is a Bundle (index.html or index.md plus its images, data, scripts); --public also prints a no-login link; new pages expire after 90 days unless --expires says otherwise", Run: pagesPublish},
+			Summary: "publish a page: pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done] [--owner-secret FILE]; a dir is a Bundle (index.html or index.md plus its images, data, scripts); --public also prints a no-login link; new pages expire after 90 days unless --expires says otherwise; --owner-secret stores FILE's text (UTF-8, up to 16 KiB) with a Bundle, and the page shell hands it only to you, signed in, on the Bundle's public link (a publish without it removes it)", Run: pagesPublish},
 		{Path: []string{"pages", "share"}, Tier: TierWrite,
 			Summary: "make a public link (no login) to one of your pages: pages share <page URL | name> [--shared] [--expires 30d|90d|never]; it lives until it expires (90 days by default) or pages unshare", Run: pagesShare},
 		{Path: []string{"pages", "unshare"}, Tier: TierWrite,
@@ -35,12 +37,20 @@ func pagesCommands() []Command {
 	}
 }
 
+const pagesPublishUsage = "usage: homelab pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done] [--owner-secret FILE]"
+
 func pagesPublish(args []string) error {
 	req := pagesPublishReq{Status: "draft"}
-	var path string
+	var path, ownerSecretFile string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
+		case a == "--owner-secret":
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				return fmt.Errorf("--owner-secret needs a file: %s", pagesPublishUsage)
+			}
+			ownerSecretFile = args[i+1]
+			i++
 		case a == "--shared":
 			req.Shared = true
 		case a == "--public":
@@ -60,14 +70,23 @@ func pagesPublish(args []string) error {
 		}
 	}
 	if path == "" {
-		return fmt.Errorf("usage: homelab pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done]")
+		return fmt.Errorf("%s", pagesPublishUsage)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("cannot read %s: %w", path, err)
 	}
+	var ownerSecret *string
+	if ownerSecretFile != "" {
+		if !info.IsDir() {
+			return fmt.Errorf("--owner-secret belongs to a Bundle: publish a directory, not %s", path)
+		}
+		if ownerSecret, err = readOwnerSecret(ownerSecretFile); err != nil {
+			return err
+		}
+	}
 	if info.IsDir() || !strings.HasSuffix(strings.ToLower(path), ".md") {
-		return pagesPublishBundle(path, info.IsDir(), req)
+		return pagesPublishBundle(path, info.IsDir(), req, ownerSecret)
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -88,6 +107,25 @@ func pagesPublish(args []string) error {
 		return err
 	}
 	return printPublished(raw)
+}
+
+// readOwnerSecret reads the text a Bundle's owner secret is made of, held to
+// the server's rules: UTF-8, not empty, at most 16 KiB.
+func readOwnerSecret(file string) (*string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the owner secret: %w", err)
+	}
+	switch {
+	case len(data) == 0:
+		return nil, fmt.Errorf("the owner secret %s is empty", file)
+	case len(data) > pagesMaxOwnerSecretBytes:
+		return nil, fmt.Errorf("the owner secret %s is %d bytes; it may be at most %d KiB", file, len(data), pagesMaxOwnerSecretBytes>>10)
+	case !utf8.Valid(data):
+		return nil, fmt.Errorf("the owner secret %s is not UTF-8 text", file)
+	}
+	text := string(data)
+	return &text, nil
 }
 
 // printPublished prints the page URL, its path in the site, and the public
@@ -121,8 +159,8 @@ func printPublished(raw []byte) error {
 // page's identity, so publishing the same name again updates the same page.
 // Dotfiles and dot-directories (.git, .DS_Store) are skipped; the server
 // refuses paths that start with a dot.
-func pagesPublishBundle(path string, isDir bool, base pagesPublishReq) error {
-	req := pagesBundleReq{Status: base.Status, Shared: base.Shared, Public: base.Public, Expires: base.Expires}
+func pagesPublishBundle(path string, isDir bool, base pagesPublishReq, ownerSecret *string) error {
+	req := pagesBundleReq{Status: base.Status, Shared: base.Shared, Public: base.Public, Expires: base.Expires, OwnerSecret: ownerSecret}
 	var total int64
 	add := func(rel string, data []byte) error {
 		if int64(len(data)) > pagesMaxFileBytes {

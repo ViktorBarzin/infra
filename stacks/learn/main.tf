@@ -186,6 +186,51 @@ resource "kubernetes_config_map" "caddyfile" {
       	handle @pages_encoded_slash {
       		respond "Bad Request" 400
       	}
+      	# A Bundle's owner secret, <bundle>/.pages-owner-<space>.json (written
+      	# by pages-publish, --owner-secret), is for its publisher alone and is
+      	# read only through @pages_owner below. Every other way to the file is
+      	# refused here, first: the admin handles fall through try_files into
+      	# the other admin's space, /shared and Valia's handle serve nested
+      	# dotfiles, and /p/ and /c/ also hide them. Caddy matches the decoded,
+      	# cleaned path, so %2e and /x/../ forms land here too.
+      	@pages_owner_file {
+      		host pages.viktorbarzin.me
+      		path_regexp (?i)/\.pages-owner-
+      	}
+      	handle @pages_owner_file {
+      		respond "Not Found" 404
+      	}
+      	# GET /_owner/<token>: the owner secret of the Bundle behind the public
+      	# link /p/<token>/, for the pages shell's owner bridge (pages-shell.html).
+      	# On the GATED host, so it sits behind forward auth like any private
+      	# page; the auth-free carve-outs are /assets/ /c/ /p/ and the trip paths,
+      	# and they strip X-Authentik-* anyway. Each identity maps to its own
+      	# Space's file name, so a viewer gets a 200 only for a Bundle they
+      	# published; everyone else, signed out included, gets a 404 or the
+      	# login redirect. Same rule as the identity handles: the header is
+      	# matched, never put into a path. The token is 32 hex, nothing else.
+      	@pages_owner {
+      		host pages.viktorbarzin.me
+      		path_regexp owner ^/_owner/([0-9a-f]{32})$
+      	}
+      	handle @pages_owner {
+      		header Cache-Control "private, no-store"
+      		header X-Content-Type-Options nosniff
+      		root * /repo/src/current
+      		@pages_owner_wizard header_regexp X-Authentik-Username ^vbarzin(@.*)?$
+      		@pages_owner_emo header_regexp X-Authentik-Username ^emil\.barzin(@.*)?$
+      		handle @pages_owner_wizard {
+      			rewrite * /p/{re.owner.1}/.pages-owner-wizard.json
+      			file_server
+      		}
+      		handle @pages_owner_emo {
+      			rewrite * /p/{re.owner.1}/.pages-owner-emo.json
+      			file_server
+      		}
+      		handle {
+      			respond "Not Found" 404
+      		}
+      	}
       	# host/auth-agnostic health endpoint so the caddy readiness probe
       	# stays green now that the learn.* handler was removed (repointed).
       	handle /healthz {

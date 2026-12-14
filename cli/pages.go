@@ -99,6 +99,9 @@ type pagesBundleReq struct {
 	Shared  bool              `json:"shared"`
 	Public  bool              `json:"public"`
 	Expires string            `json:"expires,omitempty"`
+	// OwnerSecret is a Bundle's owner secret (--owner-secret); left out, the
+	// server removes any secret stored before.
+	OwnerSecret *string `json:"owner_secret,omitempty"`
 }
 
 // pagesShareReq is the POST /share and /unshare body.

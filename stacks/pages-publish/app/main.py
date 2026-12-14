@@ -83,6 +83,8 @@ class BundleRequest(BaseModel):
     shared: bool = False
     public: bool = False
     expires: str | None = None  # "<N>d" or "never"; new items default to 90d
+    # A Bundle's owner secret (bundles.OWNER_PREFIX); only with a user token.
+    owner_secret: str | None = None
     # NOTE: no user field. It comes from the token, as does a bundle slug.
 
 
@@ -305,6 +307,11 @@ def create_app(cfg: config.Config | None = None) -> FastAPI:
                         shared=body.shared,
                         public=body.public,
                         ttl=body.expires,
+                        owner_secret=body.owner_secret,
+                    )
+                if body.owner_secret is not None:
+                    raise publisher.PublishError(
+                        "an owner secret needs your own API token, not a bundle token"
                     )
                 return await asyncio.to_thread(
                     publisher.publish_bundle,

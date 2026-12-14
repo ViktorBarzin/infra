@@ -642,3 +642,75 @@ def test_publish_returns_the_renderers_warnings(site, api):
     r = api.post("/publish", headers=AUTH_V, json={"content": "LONGPLAN", "filename": "long.md"})
     assert r.status_code == 200
     assert any("budget" in w for w in r.json()["warnings"])
+
+
+# ---- owner secret (2026-12-14) -------------------------------------------------
+# A Bundle may carry one owner secret: text the pages shell hands only to the
+# account that published it, when it views the Bundle's public link. Stored as
+# a dotfile named after the publisher's Space, which users cannot write.
+
+
+def owner_file(site, space="wizard", bundle="2026-11-12-demo", who="wizard"):
+    return site.view() / space / bundle / f".pages-owner-{who}.json"
+
+
+def test_bundle_publish_stores_the_owner_secret_for_the_publisher(site, api):
+    r = api.post("/publish-bundle", headers=AUTH_V,
+                 json={"name": "demo", "files": bundle_files(), "owner_secret": "key ü\n"})
+    assert r.status_code == 200, r.text
+    assert json.loads(owner_file(site).read_text(encoding="utf-8")) == {"secret": "key ü\n"}
+    assert "key" not in json.dumps(r.json())
+
+
+def test_owner_secret_is_named_after_the_publishers_space_in_shared(site, api):
+    r = api.post("/publish-bundle", headers=AUTH_E,
+                 json={"name": "demo", "files": bundle_files(), "shared": True,
+                       "owner_secret": "emo's"})
+    assert r.status_code == 200, r.text
+    assert json.loads(owner_file(site, "shared", who="emo").read_text()) == {"secret": "emo's"}
+    assert not owner_file(site, "shared", who="wizard").exists()
+
+
+def test_republish_without_the_secret_removes_it(site, api):
+    api.post("/publish-bundle", headers=AUTH_V,
+             json={"name": "demo", "files": bundle_files(), "owner_secret": "s"})
+    assert owner_file(site).exists()
+    r = api.post("/publish-bundle", headers=AUTH_V, json={"name": "demo", "files": bundle_files()})
+    assert r.status_code == 200, r.text
+    assert not owner_file(site).exists()
+
+
+def test_owner_secret_at_the_limit_passes_and_over_it_is_refused(site, api):
+    ok = "é" * (bundles.MAX_OWNER_SECRET_BYTES // 2)  # 2 bytes each
+    r = api.post("/publish-bundle", headers=AUTH_V,
+                 json={"name": "demo", "files": bundle_files(), "owner_secret": ok})
+    assert r.status_code == 200, r.text
+    r = api.post("/publish-bundle", headers=AUTH_V,
+                 json={"name": "demo", "files": bundle_files(), "owner_secret": ok + "x"})
+    assert r.status_code == 400
+    assert "16 KiB" in r.json()["detail"]
+    assert bundles.MAX_OWNER_SECRET_BYTES == 16 * 1024
+
+
+@pytest.mark.parametrize("name,files", [
+    ("page.html", [f("page.html", "<title>x</title>")]),
+    ("doc.md", [f("doc.md", "# x")]),
+])
+def test_owner_secret_is_refused_for_a_single_page(site, api, name, files):
+    r = api.post("/publish-bundle", headers=AUTH_V,
+                 json={"name": name, "files": files, "owner_secret": "s"})
+    assert r.status_code == 400
+    assert "Bundle" in r.json()["detail"]
+
+
+def test_owner_secret_is_refused_with_a_bundle_token(site, api):
+    r = api.post("/publish-bundle", headers={"Authorization": "Bearer tok-bundle"},
+                 json={"files": [f("index.html", "hi")], "owner_secret": "s"})
+    assert r.status_code == 400
+
+
+def test_a_user_cannot_plant_an_owner_file(api):
+    r = api.post("/publish-bundle", headers=AUTH_E,
+                 json={"name": "demo", "files": [f("index.html", "x"),
+                                                 f(".pages-owner-wizard.json", '{"secret":"x"}')]})
+    assert r.status_code == 400

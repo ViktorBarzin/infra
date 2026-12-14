@@ -58,6 +58,13 @@ ALLOWED_EXTENSIONS = frozenset(
 )
 
 MARKER = ".pages-bundle.json"
+# The owner secret (2026-12-14): text the pages shell hands, on the Bundle's
+# public link, only to the account that published it. One file per Bundle,
+# <bundle>/.pages-owner-<space>.json = {"secret": "<text>"}, where <space> is
+# the publisher's own Space (wizard, emo). Caddy serves it only through the
+# gated /_owner/<token> route, to the identity mapped to that Space.
+OWNER_PREFIX = ".pages-owner-"
+MAX_OWNER_SECRET_BYTES = 16 * 1024
 CAP_RE = re.compile(r"^[0-9a-f]{32}$")
 DATED_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)$")
 META_RE = re.compile(r'<meta name="plan-(\w+)" content="([^"]*)"')
@@ -136,6 +143,21 @@ def check_files(decoded: list[tuple[str, bytes]]) -> None:
             f"the files add up to {total} bytes; one publish may be at most "
             f"{MAX_PUBLISH_BYTES // (1024 * 1024)} MiB"
         )
+
+
+def check_owner_secret(secret: str) -> None:
+    size = len(secret.encode("utf-8"))
+    if size == 0:
+        raise publisher.PublishError("the owner secret is empty")
+    if size > MAX_OWNER_SECRET_BYTES:
+        raise publisher.PublishError(
+            f"the owner secret is {size} bytes; it may be at most "
+            f"{MAX_OWNER_SECRET_BYTES // 1024} KiB of UTF-8 text"
+        )
+
+
+def owner_file(user: str) -> str:
+    return f"{OWNER_PREFIX}{user}.json"
 
 
 def dated(slug: str) -> str:
@@ -458,8 +480,14 @@ def publish(
     public: bool = False,
     attempts: int = publisher.DEFAULT_ATTEMPTS,
     ttl: str | None = None,
+    owner_secret: str | None = None,
 ) -> dict:
-    """Publish one HTML file as a page, or several files as a Bundle."""
+    """Publish one HTML file as a page, or several files as a Bundle.
+
+    ``owner_secret`` (Bundles only) is stored for the publisher alone; a
+    publish without it removes the one stored before, as the Bundle dir is
+    rewritten from scratch.
+    """
     source, slug = source_name(name)
     status = publisher.validate_status(status)
     ttl = publisher.validate_ttl(ttl)
@@ -477,6 +505,12 @@ def publish(
             f"{source!r} names one file, so send exactly that one file; "
             "publish a directory to send several"
         )
+    if owner_secret is not None:
+        if single:
+            raise publisher.PublishError(
+                "an owner secret belongs to a Bundle: publish a directory, not one file"
+            )
+        check_owner_secret(owner_secret)
     if single and kind == "md":
         result = publisher.publish(
             cfg, user=user, content=decoded[0][1].decode("utf-8"),
@@ -572,6 +606,9 @@ def publish(
                  **({"expires": expires} if expires else {})},
                 fh, indent=1,
             )
+        if owner_secret is not None:
+            with open(os.path.join(target, owner_file(user)), "w", encoding="utf-8") as fh:
+                json.dump({"secret": owner_secret}, fh, ensure_ascii=False)
         rebuild_index(cfg, abs_space)
         result = {
             "url": f"{_space_url(cfg, shared)}/{entry}/",

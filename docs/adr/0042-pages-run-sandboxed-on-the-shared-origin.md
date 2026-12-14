@@ -42,3 +42,18 @@ Measured on 2026-11-12 (the design doc has the evidence):
 - **SameSite=None on the Authentik cookie**, so sandboxed subresources carry it. Safari blocks and Firefox partitions third-party cookies, so it would fail for most phones; it would also weaken CSRF protection for every request to the host.
 - **Inlining every Bundle file into one HTML page.** Breaks agent-written `fetch("data.json")` and ES module imports, and grows a 25 MiB Bundle by a third.
 - **Short-lived signed URLs from a small service.** Narrows the Bundle URL exposure to hours, at the cost of a dynamic component in front of every page. Left as the next step if the trade-off in decision 3 proves too loose.
+
+## Amendment 2026-12-14: an owner secret on a public link
+
+Viktor publishes time-locked Bundles with one public link. Everyone who opens it must see the locked page; only he, signed in, gets the key that offers "open now". A sandboxed page cannot learn who views it, so the shell answers for it, as it already does for location.
+
+- `homelab pages publish <dir>/ --owner-secret <file>` stores the file's text (UTF-8, at most 16 KiB) as `<bundle>/.pages-owner-<space>.json`, `{"secret": "<text>"}`. `<space>` is the publisher's own Space (`wizard`, `emo`). Bundles only. A publish without the flag removes it, because the Bundle dir is rewritten. Users cannot write dotfiles, so nobody can plant one.
+- `GET /_owner/<token>` on the gated host, behind forward auth, serves `/p/<token>/.pages-owner-<space>.json`, where Caddy picks `<space>` from `X-Authentik-Username` by a fixed match per identity (`vbarzin` to `wizard`, `emil.barzin` to `emo`). Every other identity, and a signed-out request, gets a 404 or the login redirect.
+- A page posts `{type: "pages:owner"}` to its parent. The shell answers once per request, to its own frame only: `{type: "pages:owner", ok: true, secret}` when its own URL is `/p/<token>/...` and `/_owner/<token>` gives a 200; otherwise `{type: "pages:owner", ok: false}`. The token comes from the shell's URL, never from the message. The fetch uses `redirect: "manual"`, so a login redirect is `ok: false`.
+- A Caddy handle placed before all others refuses every path containing `/.pages-owner-`. The admin handles fall through `try_files` into the other admin's Space, and `/shared` and Valia's handle serve nested dotfiles, so without it emil.barzin could read Viktor's file. `/p/` and `/c/` also hide dotfiles. `tests/pages-caddy.test.sh` runs the real Caddyfile in the pod's Caddy image and checks every route.
+
+Consequences:
+
+- The secret is only as private as the pages repo: `viktor/pages` on Forgejo, private, no push mirror, no forks, no collaborators, two deploy keys (learn read-only, pages-publish read-write). It stays in git history after a republish removes it.
+- Anyone who can reach the learn Service inside the cluster can send the header and read it, the same trust class as every private page.
+- The answer goes to whatever document is in the shell's frame at that moment. The shell's `frame-src 'self'` keeps that on this host, so a Bundle that navigates its frame to another page on the site hands that page the secret.

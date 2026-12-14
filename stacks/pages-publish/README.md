@@ -103,6 +103,9 @@ homelab logs query '{namespace="pages-publish"} |~ "ERROR|WARNING"' --since 24h
   directory name (`demo`) → a Bundle `<user>/<date>-<slug>/`, whose entry is
   `index.html`, or `index.md` rendered into one. Returns
   `{url, path, kind, public_url?}`. See "Bundles for every user".
+  A Bundle may also take `owner_secret`: UTF-8 text of at most 16 KiB (400
+  over that, when empty, for a single page, or with a bundle token). See
+  "Owner secret".
 - `POST /publish-bundle` (Bearer, a legacy bundle token): body
   `{"files": [{"path", "content", "encoding"?}]}` →
   `{"url": "<base>/<slug>/", "path": "<user>/<slug>", "committed", "files"}`.
@@ -140,6 +143,9 @@ allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox
 allow-downloads allow-pointer-lock allow-top-navigation-by-user-activation`,
 never `allow-same-origin`. So a page's scripts:
 
+- get the viewer's location from the shell by message (`pages:geo`), and,
+  on a public link to a Bundle with an owner secret, that secret when its
+  publisher views it (`pages:owner`, see "Owner secret");
 - run, and may load CDNs and the vendored libraries in `/assets/`
   (`assets/VERSIONS.md` in viktor/pages: three.js, reveal.js, Chart.js);
 - cannot use `localStorage`, `sessionStorage`, `IndexedDB`, cookies or a
@@ -187,6 +193,20 @@ how to print it.
 - Each attempt syncs to master and rewrites everything, then commits with
   `git add -A` scoped to the Space, `c/` and `p/`, so a lost push race retries
   like `/publish` does.
+
+### Owner secret (since 2026-12-14)
+
+`homelab pages publish <dir>/ --owner-secret <file>` sends `owner_secret`,
+stored as `<bundle>/.pages-owner-<user>.json` = `{"secret": "<text>"}`, where
+`<user>` is the token's user, which is also its Space (`wizard`, `emo`), even
+for a Bundle in `shared/`. A publish without it leaves no file, since the
+Bundle dir is rewritten. The pages shell hands the text to a page on the
+Bundle's public link, and only when the signed-in viewer is that user: a page
+posts `{type: "pages:owner"}` to its parent and gets `{type: "pages:owner",
+ok: true, secret}` or `{type: "pages:owner", ok: false}`. The gated Caddy route
+`/_owner/<token>` makes that decision, and no other path serves the file (ADR-0042,
+2026-12-14 amendment; `tests/pages-caddy.test.sh`). The text lands in the
+private `viktor/pages` repo and stays in its history.
 
 ### Why /preview exists
 
@@ -259,7 +279,7 @@ markdown doc, so it does not cover this case. The homelab Showcase
 
 ```bash
 pip install -r requirements.txt   # + pytest httpx for tests
-python3 -m pytest                  # 232 tests; most stub git + render, tests/test_rich.py runs real git against a local bare repo
+python3 -m pytest                  # 272 tests; most stub git + render, tests/test_rich.py runs real git against a local bare repo
 # on the devvm, without a venv:
 uv run --quiet --no-project --with fastapi --with httpx --with pytest --with markdown python -m pytest -q
 ```

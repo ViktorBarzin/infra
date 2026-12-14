@@ -290,3 +290,83 @@ func captureStderr(t *testing.T, fn func()) string {
 	os.Stderr = old
 	return <-outC
 }
+
+// --owner-secret (2026-12-14): a Bundle carries a file's text that the pages
+// shell gives only to the account that published it.
+func ownerSecretDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "locked")
+	os.MkdirAll(dir, 0o755)
+	os.WriteFile(filepath.Join(dir, "index.html"), []byte("<title>L</title>"), 0o644)
+	return dir
+}
+
+func TestPagesPublishDirSendsTheOwnerSecret(t *testing.T) {
+	_, body := recordServer(t, `{"url":"u","path":"wizard/2026-12-14-locked"}`)
+	secret := filepath.Join(t.TempDir(), "key.txt")
+	os.WriteFile(secret, []byte("open sesame ü\n"), 0o600)
+	if _, err := captureStdout(t, func() error {
+		return pagesPublish([]string{ownerSecretDir(t), "--owner-secret", secret, "--public"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if (*body)["owner_secret"] != "open sesame ü\n" || (*body)["public"] != true {
+		t.Fatalf("body = %v", *body)
+	}
+	for _, f := range (*body)["files"].([]any) {
+		if f.(map[string]any)["path"] != "index.html" {
+			t.Fatalf("the secret file must not ride along as a Bundle file: %v", f)
+		}
+	}
+}
+
+func TestPagesPublishDirWithoutTheFlagSendsNoOwnerSecret(t *testing.T) {
+	_, body := recordServer(t, `{"url":"u","path":"wizard/2026-12-14-locked"}`)
+	if _, err := captureStdout(t, func() error { return pagesPublish([]string{ownerSecretDir(t)}) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := (*body)["owner_secret"]; ok {
+		t.Fatalf("body = %v", *body)
+	}
+}
+
+func TestPagesPublishOwnerSecretIsRefusedLocally(t *testing.T) {
+	tmp := t.TempDir()
+	big := filepath.Join(tmp, "big.txt")
+	os.WriteFile(big, []byte(strings.Repeat("a", 16*1024+1)), 0o600)
+	exact := filepath.Join(tmp, "exact.txt")
+	os.WriteFile(exact, []byte(strings.Repeat("a", 16*1024)), 0o600)
+	binary := filepath.Join(tmp, "bin.txt")
+	os.WriteFile(binary, []byte{0xff, 0xfe}, 0o600)
+	empty := filepath.Join(tmp, "empty.txt")
+	os.WriteFile(empty, nil, 0o600)
+	page := writeTempMD(t, "page.html", "<title>P</title>")
+	doc := writeTempMD(t, "doc.md", "# D")
+	cases := map[string][]string{
+		"over 16 KiB":  {ownerSecretDir(t), "--owner-secret", big},
+		"not UTF-8":    {ownerSecretDir(t), "--owner-secret", binary},
+		"empty":        {ownerSecretDir(t), "--owner-secret", empty},
+		"no value":     {ownerSecretDir(t), "--owner-secret"},
+		"missing file": {ownerSecretDir(t), "--owner-secret", filepath.Join(tmp, "nope")},
+		"html page":    {page, "--owner-secret", exact},
+		"md page":      {doc, "--owner-secret", exact},
+	}
+	for name, args := range cases {
+		p, _ := recordServer(t, `{"url":"u"}`)
+		if err := pagesPublish(args); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if *p != "" {
+			t.Errorf("%s: sent %s anyway", name, *p)
+		}
+	}
+	_, body := recordServer(t, `{"url":"u"}`)
+	if _, err := captureStdout(t, func() error {
+		return pagesPublish([]string{ownerSecretDir(t), "--owner-secret", exact})
+	}); err != nil {
+		t.Fatalf("exactly 16 KiB: %v", err)
+	}
+	if len((*body)["owner_secret"].(string)) != 16*1024 {
+		t.Fatal("16 KiB secret not sent")
+	}
+}

@@ -101,6 +101,51 @@ iframe { display: block; border: 0; width: 100%; height: 100%; }
   // A new page in the frame starts with no watch running.
   frame.addEventListener("load", geoStop);
 
+  // Owner bridge (2026-12-14). A Bundle published with --owner-secret holds
+  // text meant only for the account that published it, such as the key to
+  // open time-locked content early. On the Bundle's public link a page asks:
+  //   parent.postMessage({type: "pages:owner"}, "*")
+  // and the shell answers once per request with
+  //   {type: "pages:owner", ok: true, secret: "<text>"} or
+  //   {type: "pages:owner", ok: false}.
+  // ok is true only on a /p/<token>/ page whose Bundle has a secret, for the
+  // signed-in account that published it: the gated /_owner/<token> route
+  // decides that (stacks/learn/main.tf). The token comes from this shell's own
+  // URL, never from the message. A signed-out viewer gets the login redirect,
+  // which redirect: "manual" turns into an opaque answer, so ok: false. The
+  // answer goes to whatever page is in the frame, which frame-src 'self'
+  // keeps on this host.
+  var ownerLink = /^\/p\/([0-9a-f]{32})(\/|$)/.exec(location.pathname);
+  var ownerAnswer = null;
+  function ownerSecret() {
+    if (!ownerLink) return Promise.resolve(null);
+    if (!ownerAnswer) {
+      ownerAnswer = fetch(here + "/_owner/" + ownerLink[1], {
+        credentials: "same-origin", redirect: "manual", cache: "no-store"
+      })
+        .then(function (r) {
+          return r.type === "basic" && r.status === 200 ? r.json() : null;
+        })
+        .then(function (d) {
+          return d && typeof d.secret === "string" ? d.secret : null;
+        }, function () {
+          ownerAnswer = null; // a network failure may pass; ask again next time
+          return null;
+        });
+    }
+    return ownerAnswer;
+  }
+  window.addEventListener("message", function (e) {
+    var d = e.data;
+    if (e.source !== frame.contentWindow || !d || d.type !== "pages:owner") return;
+    var win = frame.contentWindow;
+    ownerSecret().then(function (s) {
+      win.postMessage(typeof s === "string"
+        ? { type: "pages:owner", ok: true, secret: s }
+        : { type: "pages:owner", ok: false }, "*");
+    });
+  });
+
   function setTitle(text) {
     // Parsed in an inert document and read back as text: the title is a
     // page author's string and is never put into this document as markup.
