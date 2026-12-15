@@ -189,38 +189,6 @@ rules:
   disabled: false
   statetype: keep state
   profile: production
-# Not from pfSense: outbound blocks to abuse.ch botnet C2 addresses our hosts
-# reached (network IDS plan, decision 4). Alias crowdsec_c2 is a URL table
-# from the C2 blocklist mirror (stacks/crowdsec), which serves only CrowdSec
-# decisions of type c2-block. Logged, so a block shows in the filter log.
-- description: Block our hosts reaching CrowdSec C2 blocks (VLAN 10)
-  interface: lan
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet46
-  protocol: any
-  source:
-    any: true
-  destination:
-    alias: crowdsec_c2
-  log: true
-  disabled: false
-- description: Block our hosts reaching CrowdSec C2 blocks (VLAN 20)
-  interface: opt1
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet46
-  protocol: any
-  source:
-    any: true
-  destination:
-    alias: crowdsec_c2
-  log: true
-  disabled: false
 - pfsense_tracker: '1775639929'
   description: Allow DNS (UDP) from LAN to pfSense
   interface: wan

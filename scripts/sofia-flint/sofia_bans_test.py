@@ -156,3 +156,38 @@ def test_the_exporter_file_has_freshness_and_sizes(flint: Flint) -> None:
     assert any(line.startswith("fresh ban - ") for line in lines)
     assert "size sofia_ban4 ipv4 2" in lines
     assert "size sofia_ban6 ipv6 2" in lines
+
+
+def test_c2_list_is_swapped_in_by_family(flint: Flint) -> None:
+    flint.answer("50.16.16.211\n2001:db8::c2\n")
+    assert flint.run("update", "c2").returncode == 0
+    assert flint.restored() == ["add sofia_c2_new 50.16.16.211", "add sofia_c2_6_new 2001:db8::c2"]
+    assert "swap sofia_c2_new sofia_c2" in flint.calls("ipset")
+    assert "swap sofia_c2_6_new sofia_c2_6" in flint.calls("ipset")
+    assert (flint.root / "state" / "c2.ok").exists()
+
+
+def test_c2_decisions_that_expire_empty_the_set(flint: Flint) -> None:
+    # The mirror answers an empty list with 404 and this body; the C2 blocks
+    # have expired, so the set empties and the download counts as good.
+    flint.has("sofia_c2", 4)
+    flint.answer("no decisions available\n", code="404")
+    assert flint.run("update", "c2").returncode == 0
+    assert "swap sofia_c2_new sofia_c2" in flint.calls("ipset")
+    assert flint.restored() == []
+    assert (flint.root / "state" / "c2.ok").exists()
+
+
+def test_other_c2_errors_leave_the_set_alone(flint: Flint) -> None:
+    flint.has("sofia_c2", 4)
+    flint.answer("Forbidden", code="403")
+    assert flint.run("update", "c2").returncode == 1
+    assert "swap sofia_c2_new sofia_c2" not in flint.calls("ipset")
+    assert not (flint.root / "state" / "c2.ok").exists()
+
+
+def test_a_404_for_the_ban_list_is_still_a_failure(flint: Flint) -> None:
+    flint.has("sofia_ban4", 14000)
+    flint.answer("no decisions available\n", code="404")
+    assert flint.run("update", "ban").returncode == 1
+    assert "swap sofia_ban4_new sofia_ban4" not in flint.calls("ipset")

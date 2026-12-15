@@ -209,7 +209,7 @@ flowchart TD
   LAPI -->|type ban| BANMIRROR["crowdsec-ban-mirror<br/>10.0.20.216:41412"]
   BANMIRROR -->|every 60 s| FLINT["Sofia Flint ipsets<br/>dropped in: WAN, HE tunnel"]
   LAPI -->|type c2-block| MIRROR["crowdsec-c2-mirror<br/>10.0.20.212:41412"]
-  MIRROR -->|URL table, ~5 min| ALIAS["alias crowdsec_c2<br/>block out on VLAN 10 + 20"]
+  MIRROR -->|every 60 s| C2SET["Sofia Flint ipsets sofia_c2<br/>reject all forwarded traffic to them"]
   LAPI -->|c2-block only, grouped 10 min| SLACK["Slack #alerts"]
   CH[("netsec.eve")] --> JOB["CronJob netsec-alerts<br/>every minute"] -->|lane=security| AM["Alertmanager"] --> SLACK
 ```
@@ -238,16 +238,18 @@ flowchart TD
   `c2_destination_block` turns it into a 24h decision of type `c2-block`. Only
   `crowdsec-c2-mirror` (crowdsecurity/blocklist-mirror, `blocklist_mirrors.tf`) serves
   that type; every other bouncer and `ipv6-ban-widen.sh` take type `ban` only,
-  so a C2 on a shared cloud address is never banned inbound. OPNsense pulls the
-  list into URL-table alias `crowdsec_c2` (`update_tables.py` runs each minute,
-  refresh about every 5 minutes) and blocks it, logged, on `lan` and `opt1`.
-  The mirror is CrowdSec's own and needs no code.
+  so a C2 on a shared cloud address is never banned inbound. The Sofia Flint
+  pulls the list every 60 s into the ipsets `sofia_c2` and `sofia_c2_6` and
+  rejects, logged, every forwarded connection to them, from the household and
+  the VLANs alike (since 2026-12-15; before, OPNsense's URL-table alias
+  `crowdsec_c2` blocked it on `lan` and `opt1` only). The mirror is CrowdSec's
+  own and needs no code.
 - **Bans at the perimeter** (since 2026-12-15, ADR-0048): a second mirror,
   `crowdsec-ban-mirror`, serves type `ban` from origins `crowdsec`, `CAPI` and
   `cscli` to the Sofia Flint only. The Flint loads it every 60 s into the
   ipsets `sofia_ban4` and `sofia_ban6` and drops them in its raw table, on WAN
   and the HE tunnel. OPNsense's os-crowdsec bouncer, which did this from
-  2026-11-10, is off. The Flint also rejects household connections to Feodo
+  2026-11-10, is off. The Flint also rejects every forwarded connection to Feodo
   Tracker's recommended list, which it fetches hourly (`networking.md`, "IPv6
   on the perimeter firewall").
 - **Slack**: only the `c2_destination_block` profile notifies, through the
@@ -268,8 +270,8 @@ flowchart TD
   default-deny block of traffic the VLAN 30 camera starts. Its late RTSP and
   HTTP replies to Frigate and ha-sofia are excluded.
 - **Alerts**: `CrowdSecOpnsenseAgentSilent`, `CrowdSecC2MirrorNotPulling`,
-  `CrowdSecBanMirrorNotPulling`, `FlintSofiaBanListStale` and
-  `FlintSofiaFeodoListStale` (lane `security`).
+  `CrowdSecBanMirrorNotPulling`, `FlintSofiaBanListStale`,
+  `FlintSofiaC2ListStale` and `FlintSofiaFeodoListStale` (lane `security`).
 
 ## Phase 4: server logs and pod DNS
 

@@ -9,8 +9,10 @@
 # c2-block. Only this mirror serves that type: Traefik's plugin, the node
 # nftables bouncer and ipv6-ban-widen.sh act on type ban only, so a C2 that
 # shares a cloud address never gets banned inbound for the whole cluster.
-# OPNsense pulls the list into the URL-table alias crowdsec_c2 and blocks it
-# outbound on VLAN 10 and VLAN 20.
+# The Sofia Flint pulls the list every 60 s and rejects forwarded connections
+# to it, from the household and the server VLANs alike
+# (scripts/sofia-flint/sofia-bans.sh). Until 2026-12-15 OPNsense pulled it
+# into the URL-table alias crowdsec_c2 for VLAN 10 and VLAN 20 only.
 #
 # ban (docs/plans/2026-12-15-sofia-perimeter-firewall.md): the bans for the
 # Sofia Flint, the perimeter firewall, which drops them before NAT and its
@@ -25,7 +27,7 @@ locals {
   blocklist_mirrors = {
     c2 = {
       address          = "10.0.20.212"
-      callers          = ["10.0.20.1/32", "10.0.10.1/32"]
+      callers          = ["192.168.1.1/32"]
       decision_types   = ["c2-block"]
       scenarios        = ["viktor/abusech-c2-destination"]
       origins          = ["crowdsec"]

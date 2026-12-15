@@ -89,8 +89,9 @@ nothing, although the TCP port answers.
 | `CrowdSecOpnsenseAgentSilent` | OPNsense's agent sent nothing to LAPI for 15 minutes | `ssh root@10.0.10.1 'service crowdsec status'`, `/var/log/crowdsec/crowdsec.log` |
 | `CrowdSecBanMirrorNotPulling` | the ban mirror for the Sofia Flint pulled nothing for 15 minutes | `kubectl logs -n crowdsec deploy/crowdsec-ban-mirror` |
 | `FlintSofiaBanListStale` | the Flint has not loaded the ban list for 10 minutes | `ssh root@192.168.1.1 'logread -e sofia-bans; ipset list -t sofia_ban4'`; `docs/architecture/networking.md`, "IPv6 on the perimeter firewall" |
+| `FlintSofiaC2ListStale` | the Flint has not loaded the CrowdSec C2 list for 10 minutes | `ssh root@192.168.1.1 'logread -e sofia-bans; ipset list -t sofia_c2'`; then `CrowdSecC2MirrorNotPulling` |
 | `FlintSofiaFeodoListStale` | the Flint has not loaded Feodo Tracker's list for 3 hours | `ssh root@192.168.1.1 'logread -e sofia-bans; ipset list -t sofia_feodo'` |
-| `CrowdSecC2MirrorNotPulling` | the C2 blocklist mirror pulled nothing for 15 minutes | `kubectl logs -n crowdsec deploy/crowdsec-c2-mirror` |
+| `CrowdSecC2MirrorNotPulling` | the C2 blocklist mirror pulled nothing for 15 minutes, so the Flint's C2 sets go stale | `kubectl logs -n crowdsec deploy/crowdsec-c2-mirror` |
 | `SuricataCaptureMetricsMissing` | the cron `netsec-suricata-metrics` on OPNsense stopped writing Suricata's capture counters, so `SuricataCaptureDrops` cannot fire | `ssh root@10.0.10.1 /usr/local/bin/netsec-suricata-metrics`, then `cat /var/tmp/node_exporter/netsec_suricata.prom` |
 
 ## Technitium query log
@@ -243,8 +244,8 @@ Done 2026-11-11 for the OPNsense agent and the journals agent (`stacks/crowdsec/
    to `global simulation: disabled`.
 2. `ansible-playbook -i playbooks/inventory.ini playbooks/opnsense.yml -e opnsense_allow_production=true --tags crowdsec --check --diff`, then without `--check`.
 3. Watch `cscli decisions list` on the LAPI, the Flint's ban set
-   (`ssh root@192.168.1.1 'ipset list -t sofia_ban4'`) and the C2 table on OPNsense
-   (`pfctl -t crowdsec_c2 -T show`).
+   (`ssh root@192.168.1.1 'ipset list -t sofia_ban4'`) and its C2 set
+   (`ssh root@192.168.1.1 'ipset list sofia_c2'`).
 
 To keep one scenario simulated after that, add it under `exclusions:` in the
 same file (with `simulation: false`, exclusions are the simulated ones).
@@ -253,20 +254,25 @@ same file (with `simulation: false`, exclusions are the simulated ones).
 
 One hit of an abuse.ch rule (Feodo Tracker, SSL Blacklist) involving one of
 our hosts makes a 24h decision of type `c2-block` on the C2 address. Only
-`crowdsec-c2-mirror` (LB `10.0.20.212:41412`, source ranges OPNsense only)
-serves that type; OPNsense refreshes alias `crowdsec_c2` from it about every
-5 minutes and blocks it outbound on VLAN 10 and 20, logged.
+`crowdsec-c2-mirror` (LB `10.0.20.212:41412`, source range the Sofia Flint
+`192.168.1.1` only) serves that type. The Flint loads it every 60 s into
+`sofia_c2` and `sofia_c2_6` and rejects every forwarded connection to it,
+logged, together with Feodo Tracker's list (`sofia_feodo`). That covers the
+household, VLAN 10 and 20, the tailnet exit node and the WireGuard sites. Until
+2026-12-15 OPNsense blocked the list for VLAN 10 and 20 only, in alias
+`crowdsec_c2`.
 
 ```sh
-ssh root@10.0.10.1 'pfctl -t crowdsec_c2 -T show'        # what is blocked now
-ssh root@10.0.10.1 'curl -s http://10.0.20.212:41412/security/blocklist'
+ssh root@192.168.1.1 'ipset list sofia_c2; ipset list sofia_c2_6'   # what is blocked now
+ssh root@192.168.1.1 'curl -s http://10.0.20.212:41412/security/blocklist'
+ssh root@192.168.1.1 'logread | grep sofia-c2:'                     # blocked connections
 kubectl exec -n crowdsec $L -- cscli decisions delete --id <id>   # unblock one
 ```
 
-With no decisions the mirror answers `404 no decisions available`; OPNsense
-then keeps the alias as it was (empty). A blocked connection shows in the
-filter log with the rule description "Block our hosts reaching CrowdSec C2
-blocks".
+With no decisions the mirror answers `404 no decisions available`; the Flint
+reads that as an empty list. A blocked connection from a VLAN shows on the
+Flint with source `192.168.1.2`, because OPNsense NATs its VLANs; Suricata's
+EVE on OPNsense has the real host.
 
 ### A home host hit a malware rule
 

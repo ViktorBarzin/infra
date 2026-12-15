@@ -1,5 +1,7 @@
-# Firewall aliases (aliases.yml). Prune is limited to the alias types this file uses,
+# Firewall aliases (aliases.yml). Prune is limited to the alias types we create,
 # so the built-in external/internal tables (bogons, sshlockout, CrowdSec) are left alone.
+# urltable is listed so that a URL table dropped from the file is deleted too
+# (crowdsec_c2, 2026-12-15, when the Sofia Flint took over the C2 block).
 - name: Aliases
   opnsense_mvc:
     controller: firewall/alias
@@ -8,5 +10,5 @@
     match_key: name
     items: "{{ (lookup('file', opn_dir + '/aliases.yml') | from_yaml).aliases | opn_active(opnsense_profile) | opn_render(fw) | opn_aliases }}"
     prune: true
-    prune_match: {type: '^(host|network|port|networkgroup)$'}
+    prune_match: {type: '^(host|network|port|networkgroup|urltable)$'}
     reconfigure: firewall/alias/reconfigure

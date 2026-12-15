@@ -1,7 +1,7 @@
 #!/bin/sh
 # Set the Sofia Flint up as the perimeter firewall: the HE IPv6 tunnel, the
 # IPv6 link to OPNsense, the perimeter firewall rules and the block lists
-# (CrowdSec bans, Feodo Tracker C2) with their exporter metrics
+# (CrowdSec bans and C2 blocks, Feodo Tracker C2) with their exporter metrics
 # (docs/architecture/networking.md, "IPv6 on the perimeter firewall";
 # docs/plans/2026-12-15-sofia-perimeter-firewall.md).
 #
@@ -146,7 +146,7 @@ conntrack -D -p 41 >/dev/null 2>&1 || true
 sleep 3
 ip -6 addr show dev he6 | grep -q 'inet6 2001:470:6e:43d::2/64' && echo "he6: up" || echo "WARNING: he6 has no address"
 ping6 -c 2 -W 2 2001:470:6e:43d::1 >/dev/null 2>&1 && echo "HE: answers" || echo "WARNING: HE does not answer"
-for set in sofia_ban4 sofia_ban6 sofia_feodo; do
+for set in sofia_ban4 sofia_ban6 sofia_c2 sofia_c2_6 sofia_feodo; do
 	echo "$set: $(ipset list -t $set | awk '/^Number of entries:/ { print $4 }') entries"
 done
 # Canary: a name only Technitium knows.

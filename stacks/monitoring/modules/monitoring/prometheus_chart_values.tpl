@@ -5438,7 +5438,7 @@ serverFiles:
           # The Sofia Flint, the perimeter firewall, enforces the bans since
           # 2026-12-15 (docs/plans/2026-12-15-sofia-perimeter-firewall.md):
           # the ban mirror pulls them from LAPI, sofia-bans on the Flint pulls
-          # the mirror every 60 s and Feodo Tracker every hour, and reports the
+          # the ban and C2 mirrors every 60 s and Feodo Tracker every hour, and reports the
           # last good download of each (sofia_blocklists.lua). A failed or
           # refused download keeps the old set, so these mean "stale", not
           # "open".
@@ -5468,6 +5468,19 @@ serverFiles:
                 `/etc/init.d/sofia-bans running`; and that
                 `curl http://10.0.20.216:41412/security/blocklist` answers.
                 After a GL firmware upgrade, run scripts/sofia-flint/provision.sh.
+          - alert: FlintSofiaC2ListStale
+            expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="c2"})) > 600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="c2"}) and on() (max(up{job="flint-sofia"}) == 1))
+            for: 10m
+            labels:
+              severity: warning
+              lane: security
+            annotations:
+              summary: "The Sofia Flint has not loaded the CrowdSec C2 list for over 10 minutes: new C2 blocks are not enforced"
+              description: >-
+                On 192.168.1.1: `logread -e sofia-bans` says why, and
+                `curl http://10.0.20.212:41412/security/blocklist` must answer
+                200, or 404 "no decisions available". The mirror admits
+                192.168.1.1 only (stacks/crowdsec blocklist_mirrors.tf).
           - alert: FlintSofiaFeodoListStale
             expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="feodo"})) > 3 * 3600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="feodo"}) and on() (max(up{job="flint-sofia"}) == 1))
             for: 10m
@@ -5486,11 +5499,11 @@ serverFiles:
               severity: warning
               lane: security
             annotations:
-              summary: "The C2 blocklist mirror has not pulled decisions for 15m: OPNsense's outbound C2 alias is stale"
+              summary: "The C2 blocklist mirror has not pulled decisions for 15m: the Sofia Flint's C2 sets are going stale"
               description: >-
                 Deployment crowdsec/crowdsec-c2-mirror (stacks/crowdsec
-                blocklist_mirrors.tf). OPNsense refreshes alias crowdsec_c2 from it
-                about every 5 minutes.
+                blocklist_mirrors.tf) on 10.0.20.212, which the Flint reads
+                every 60 s.
           # CrowdSec AppSec (ADR-0027): the Traefik bouncer asks these pods about
           # each request before it reaches the backend. The plugin fails open
           # when they are down, so an outage here means inspection is OFF, not

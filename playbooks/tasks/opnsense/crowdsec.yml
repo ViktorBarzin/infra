@@ -20,7 +20,7 @@
 # ran in simulation until Viktor's review on 2026-11-11; it enforces since (simulation.yaml). abuse.ch C2 hits
 # are re-labelled by a local parser so their decision targets the C2 address
 # (scenario viktor/abusech-c2-destination, LAPI decision type c2-block, served
-# to the crowdsec_c2 alias by the C2 blocklist mirror, never to a ban bouncer).
+# to the Sofia Flint by the C2 blocklist mirror, never to a ban bouncer).
 - name: CrowdSec plugin settings (agent only)
   opnsense_mvc:
     mode: settings

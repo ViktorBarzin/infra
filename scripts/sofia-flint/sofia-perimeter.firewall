@@ -13,8 +13,12 @@
 # CrowdSec bans (sets sofia_ban4 and sofia_ban6, filled by sofia-bans.sh) are
 # dropped in the raw table, before conntrack and NAT: GL's firewall accepts
 # port-forwarded connections ahead of the zone rules, so a ban there would
-# miss them. Connections to Feodo Tracker's botnet C2 list (sofia_feodo) are
-# rejected and logged on their way out of the WAN. Hardware NAT forwards an
+# miss them. Forwarded connections to a botnet C2 address are rejected and
+# logged, whatever their source and whichever WAN they would leave by: the
+# household, OPNsense's VLANs, the tailnet's exit node and the WireGuard
+# sites all leave through here. The addresses come from Feodo Tracker
+# (sofia_feodo) and CrowdSec's c2-block decisions (sofia_c2, sofia_c2_6).
+# Hardware NAT forwards an
 # established flow without these rules, so a new ban stops new connections
 # and lets a running one finish.
 
@@ -103,7 +107,7 @@ sofia_perimeter() {
 
 	# Block lists. The sets exist from the first run, so these rules load before
 	# sofia-bans fills them.
-	for s in sofia_ban4:inet sofia_feodo:inet sofia_ban6:inet6; do
+	for s in sofia_ban4:inet sofia_feodo:inet sofia_c2:inet sofia_ban6:inet6 sofia_c2_6:inet6; do
 		ipset create -exist "${s%%:*}" hash:net family "${s##*:}" maxelem 131072
 	done
 	chain "$IPT" raw sofia_bans
@@ -113,11 +117,18 @@ sofia_perimeter() {
 	$IP6T -t raw -A sofia_bans -m set --match-set sofia_ban6 src -j DROP
 	hook "$IP6T" raw PREROUTING -i "$TUN" -j sofia_bans
 
-	chain "$IPT" filter sofia_feodo
-	$IPT -A sofia_feodo -m limit --limit 6/min -j LOG --log-prefix "sofia-feodo: "
-	$IPT -A sofia_feodo -p tcp -j REJECT --reject-with tcp-reset
-	$IPT -A sofia_feodo -j REJECT
-	hook "$IPT" filter FORWARD -o "$WAN" -m set --match-set sofia_feodo dst -j sofia_feodo
+	# Until 2026-12-15 only Feodo was blocked, by a rule on eth2 alone.
+	while $IPT -D FORWARD -o "$WAN" -m set --match-set sofia_feodo dst -j sofia_feodo 2>/dev/null; do :; done
+	$IPT -F sofia_feodo 2>/dev/null && $IPT -X sofia_feodo
+	for bin in "$IPT" "$IP6T"; do
+		chain "$bin" filter sofia_c2
+		$bin -A sofia_c2 -m limit --limit 6/min -j LOG --log-prefix "sofia-c2: "
+		$bin -A sofia_c2 -p tcp -j REJECT --reject-with tcp-reset
+		$bin -A sofia_c2 -j REJECT
+	done
+	hook "$IPT" filter FORWARD -m set --match-set sofia_feodo dst -j sofia_c2
+	hook "$IPT" filter FORWARD -m set --match-set sofia_c2 dst -j sofia_c2
+	hook "$IP6T" filter FORWARD -m set --match-set sofia_c2_6 dst -j sofia_c2
 }
 
 ( flock 9 && sofia_perimeter ) 9>/var/lock/sofia-perimeter.lock
