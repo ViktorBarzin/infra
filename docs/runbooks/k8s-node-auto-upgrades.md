@@ -135,15 +135,18 @@ done
 
 kured's lock is the `weave.works/kured-node-lock` annotation on the
 `kured/kured` DaemonSet. Since 2026-11-10 three writers share it, so a
-reboot, an upgrade drain and the night's backups never overlap:
+reboot, an upgrade drain and the night's backups never overlap; since
+2026-12-15 the nightly drift-detection run is a fourth, because a kured drain
+that evicts the Woodpecker agent kills the run and nothing is reported:
 
 | holder (`nodeID`) | who | TTL |
 |---|---|---|
 | `k8s-node<N>` / `k8s-master` | kured, from drain until the node is back | none |
 | `k8s-upgrade-chain` | each k8s-version-upgrade master/worker phase | 3 h |
 | `pve-nightly-chain` | the Proxmox host's nightly backup chain, 00:00 UTC | 8 h |
+| `drift-detection` | `.woodpecker/drift-detection.yml`, 04:00 UTC; waits up to 1 h, then plans without it | 3 h |
 
-kured waits for the next period while someone else holds it. The other two
+kured waits for the next period while someone else holds it. The others
 write with `scripts/kured-lock.sh`, which uses a resourceVersion check so two
 writers cannot both win, and only ever removes its own lock.
 
@@ -153,7 +156,8 @@ kubectl get ds -n kured kured -o jsonpath='{.metadata.annotations.weave\.works/k
 
 A stale lock from a dead writer expires on its own after its TTL. To clear
 one sooner, first check the holder is not running (`systemctl status
-nightly-chain` on the host, `kubectl get jobs -n k8s-upgrade`), then run
+nightly-chain` on the host, `kubectl get jobs -n k8s-upgrade`, the
+drift-detection pipeline in Woodpecker repo 1), then run
 `kured-lock release <holder>` on the host. The annotation is runtime state
 that kured itself writes, not configuration, so this is not Terraform drift.
 

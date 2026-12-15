@@ -2,8 +2,9 @@
 # kured-lock — take and release kured's own node lock from outside kured.
 #
 # One lock keeps the cluster's disruptive work from overlapping: kured's
-# reboots, the weekly k8s-version-upgrade chain's node drains, and the
-# Proxmox host's nightly backup chain (scripts/nightly-chain.sh). It is the
+# reboots, the weekly k8s-version-upgrade chain's node drains, the
+# Proxmox host's nightly backup chain (scripts/nightly-chain.sh) and the
+# nightly drift-detection pipeline. It is the
 # annotation kured already uses, `weave.works/kured-node-lock` on the
 # kured/kured DaemonSet (kured 1.23.0, pkg/daemonsetlock/daemonsetlock.go):
 #
@@ -21,7 +22,8 @@
 #
 # Sourced by stacks/k8s-version-upgrade/scripts/upgrade-step.sh (mounted from
 # the scripts ConfigMap at /scripts/kured-lock.sh) and by nightly-chain on the
-# Proxmox host (/usr/local/bin/kured-lock). Tests: scripts/kured-lock.test.sh.
+# Proxmox host (/usr/local/bin/kured-lock), and run as a CLI by
+# .woodpecker/drift-detection.yml. Tests: scripts/kured-lock.test.sh.
 
 KUBECTL=${KUBECTL:-kubectl}
 KURED_LOCK_NS=${KURED_LOCK_NS:-kured}

@@ -81,6 +81,29 @@ steps:
         chmod 600 config
         kubectl --kubeconfig=config get ns kube-system -o name >/dev/null
 
+      # ── Hold kured's node lock for the run ──
+      # The run (04:00 UTC, ~45 min) sits inside kured's reboot window
+      # (02:00-06:00 Europe/London). On 2026-12-15 kured drained k8s-node5 at
+      # 04:14, evicted woodpecker-agent-1 mid-plan, the step died with it, the
+      # pipeline was left "running" forever with nothing pushed, and
+      # DriftDetectionStale fired. Holding the same lock the nightly backup
+      # chain and the k8s upgrade chain use (scripts/kured-lock.sh) makes kured
+      # skip its reboot until we are done. TTL 3 h, so a run that dies without
+      # releasing frees the lock by itself. If the lock stays busy for an hour
+      # (a reboot or the backup chain running late) we plan anyway: a run
+      # that might be interrupted beats no run.
+      # The step shell is dash and kured-lock.sh is bash, so it is run as a
+      # CLI rather than sourced. The EXIT trap covers the rest of this script:
+      # Woodpecker runs every command of a step in one shell.
+      - |
+        export KUBECONFIG="$PWD/config"
+        if bash scripts/kured-lock.sh acquire drift-detection 10800 3600; then
+          trap 'bash scripts/kured-lock.sh release drift-detection || true' EXIT
+          echo "kured node lock held by drift-detection"
+        else
+          echo "kured node lock still busy after 1 h; planning without it"
+        fi
+
       # ── Run tofu plan on all stacks ──
       # Emits two timestamps per drifted stack so the Pushgateway/Prometheus
       # side can compute drift-age-hours via `time() - drift_stack_first_seen`.
