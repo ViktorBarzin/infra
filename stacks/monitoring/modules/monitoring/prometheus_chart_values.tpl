@@ -11251,10 +11251,14 @@ extraScrapeConfigs: |
   # Sofia Flint 4 router (main router since 2026-12-15): the same
   # prometheus-node-exporter-lua from the GL plug-ins feed, with the netstat,
   # openwrt and thermal collectors. Scraped on the home LAN through OPNsense.
-  # wifi_stations is left out: it lists interfaces from netifd, and GL runs
-  # the MediaTek Wi-Fi outside netifd, so it exports nothing. A GL firmware
+  # The feed's wifi_stations package is left out: it lists interfaces from
+  # netifd, and GL runs the MediaTek Wi-Fi outside netifd. A GL firmware
   # upgrade removes opkg packages; ScrapeTargetDown then fires for this job.
+  # Wi-Fi clients come from scripts/sofia-flint/wifi_stations.lua. 30 s
+  # because ha-sofia shows these as live sensors (rest_resources/flint_sofia.yaml,
+  # 2-minute rates); a scrape takes about 20 ms on the router.
   - job_name: 'flint-sofia'
+    scrape_interval: 30s
     static_configs:
       - targets: ["192.168.1.1:9100"]
         labels:

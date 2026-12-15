@@ -753,7 +753,8 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 
 **Sofia home router** (GL.iNet Flint 4 GL-BE14000 at `192.168.1.1` since 2026-12-15; it replaced the AX6000, and the sections above still describe the AX6000 cabling):
 - Cutover script and plan: `scripts/sofia-flint/cutover.py`, `docs/plans/2026-12-14-sofia-flint4-cutover.md`
-- Metrics: `prometheus-node-exporter-lua` with the netstat, openwrt and thermal collectors on `:9100`; Prometheus job `flint-sofia`. `ScrapeTargetDown` covers a GL firmware upgrade, which removes opkg packages. The feed's `wifi_stations` collector exports nothing here, because GL runs the MediaTek Wi-Fi outside netifd.
+- Metrics: `prometheus-node-exporter-lua` with the netstat, openwrt and thermal collectors on `:9100`; Prometheus job `flint-sofia`, scraped every 30 s. `ScrapeTargetDown` covers a GL firmware upgrade, which removes opkg packages and the copied collectors. The feed's `wifi_stations` package exports nothing here, because GL runs the MediaTek Wi-Fi outside netifd. `scripts/sofia-flint/wifi_stations.lua` replaces it: it reads the `ra*`/`rai*`/`rax*` interfaces through iwinfo and adds `ssid` and `hostname` labels. Install it with `scp -O` to `/usr/lib/lua/prometheus-collectors/`, `chmod 755`, then `/etc/init.d/prometheus-node-exporter-lua restart`. The Wi-Fi drop and error counters read about 10,000 a minute on 2.4 GHz; the driver reports one value for both, so they do not show a fault.
+- Home Assistant: ha-sofia reads these through Prometheus (`/config/rest_resources/flint_sofia.yaml` and `flint_sofia_wifi.yaml`, entities `sensor.flint_*`) and shows them on the dashboard "Мрежа и IT", view Flint.
 - Logs: remote syslog to alloy-syslog, `{job="syslog", host="flint-sofia"}`
 
 **Technitium**:
