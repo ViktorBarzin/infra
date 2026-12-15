@@ -116,6 +116,9 @@ def render(ax: dict) -> str:
     w("\n# WAN: the ISP sees the cloned MAC and hostname it knows")
     w(f"s=$(dev_sec eth2); [ -n \"$s\" ] || {{ echo 'no device eth2'; exit 1; }}; $U set network.$s.macaddr={q(wan_mac)}")
     w(f"$U set network.wan.hostname={q(wan.get('hostname') or 'OpenWrt')}")
+    # The ISP binds the lease to the client ID. GL sends none by default (udhcpc -C), so the ISP saw a
+    # second device: it offered another address and never acknowledged it (2026-12-15). Send 01 + MAC.
+    w(f"$U set network.wan.clientid={q('01:' + wan_mac.lower())}")
     w("$U set network.wan.peerdns='0'")
     w("$U -q delete network.wan.dns || true")
     for d in (wan["manual_pridns"], wan["manual_snddns"]):
@@ -201,10 +204,13 @@ def render(ax: dict) -> str:
     w("$U set wireless.MT7990_1_1.htmode='EHT20'")
     w("$U set wireless.MT7990_1_2.channel={}".format(q(w5.get("current_channel") or "44")))
     w("$U set wireless.MT7990_1_2.htmode='EHT80'")
-    for iface, src, key in (("ra0", w2, "wpa_key"), ("rai0", w5, "wpa_key")):
+    # A personal-mode password is in psk_key; wpa_key holds the enterprise one and is empty here.
+    # An empty key leaves hostapd refusing the network, so no device can join (2026-12-15).
+    for iface, src in (("ra0", w2), ("rai0", w5)):
+        assert src.get("psk_key"), f"{iface}: no psk_key in the AX6000 export"
         w(f"$U set wireless.{iface}.ssid={q(src['ssid'])}")
         w(f"$U set wireless.{iface}.encryption={q(enc[src['encryption']])}")
-        w(f"$U set wireless.{iface}.key={q(src[key])}")
+        w(f"$U set wireless.{iface}.key={q(src['psk_key'])}")
         w(f"$U set wireless.{iface}.hidden={q('1' if src.get('hidden') == 'on' else '0')}")
         w(f"$U set wireless.{iface}.disabled={q('0' if src.get('enable') == 'on' else '1')}")
     # 2.4 GHz carries the IoT devices: PMF off, as on the AX6000.
