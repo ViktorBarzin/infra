@@ -243,6 +243,8 @@ Results of the post-quantum plan (`docs/plans/2026-12-06-post-quantum-hardening.
 3. Traffic is encrypted end-to-end with WireGuard, DERP only relays packets.
 4. No additional ports needed — DERP uses the same HTTPS ingress as Headscale (443).
 
+**Addresses in the region 999 node**: `ipv4` is the WAN address `176.12.22.76` and `ipv6` is Traefik's `2001:470:5a7f:20::203`, the address the `headscale.viktorbarzin.me` AAAA record points at. The IPv6 pass lists on the Flint and OPNsense allow TCP 443 to `::203`, so DERP works over IPv6. They do not allow UDP 3478, and coturn has no IPv6 address, so STUN for this region is IPv4 only. The `ipv6` value was the HE tunnel address `2001:470:6e:43d::2` until 2026-12-15. Since ADR-0048 that address is the Flint itself, so clients reached GL's web UI and reported an intercepted connection with a `console.gl-inet.com` certificate.
+
 **Performance**: DERP adds latency (extra hop through Sofia K8s cluster), but ensures connectivity in all scenarios.
 
 ### Split DNS Architecture
