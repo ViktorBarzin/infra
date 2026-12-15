@@ -4368,10 +4368,17 @@ serverFiles:
           # The two above go quiet when the worker stops reading the store:
           # its last read is over an hour old, or no web pod has exported it
           # for an hour.
+          # for: 15m because a prometheus-server restart empties the head (WAL
+          # on tmpfs, docs/agents/monitoring.md): the first evaluation after
+          # the 13:24Z restart of 2026-12-15 saw no sample since 11:58Z, so the
+          # absent branch fired once and cleared at the next scrape. The
+          # series is scraped every 2 min, so a real stall still pages
+          # 75 min after the last read.
           - alert: HAFleetBackupStatusStale
             expr: |
               time() - max(ha_fleet_backup_status_read_seconds) > 3600
               or on() absent_over_time(ha_fleet_backup_status_read_seconds[1h])
+            for: 15m
             labels:
               severity: warning
             annotations:

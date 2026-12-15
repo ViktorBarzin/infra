@@ -68,7 +68,8 @@ tests:
               summary: "HA fleet Site sim1 has no backup in the store from the last 8 days"
               description: "Home Assistant on the Site's Box makes a backup to the store every Sunday at 02:00 site time. Check its Backups page (the backup location and the last error), whether the Box is online, and whether the store is full (HAFleetBackupStoreNearFull). A Box provisioned before backups existed has no backup settings: Reset it, since Home Assistant's backup settings page cannot take the Site's backup key and a key Home Assistant makes itself is not in Vault. docs/architecture/ha-fleet.md, \"Backups\"."
 
-  # The worker read the store at 0 and never again: stale after an hour.
+  # The worker read the store at 0 and never again: stale after an hour,
+  # firing 15 minutes later.
   - interval: 1m
     input_series:
       - series: 'ha_fleet_backup_status_read_seconds{instance="pod-a"}'
@@ -77,7 +78,10 @@ tests:
       - eval_time: 59m
         alertname: HAFleetBackupStatusStale
         exp_alerts: []
-      - eval_time: 62m
+      - eval_time: 72m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+      - eval_time: 77m
         alertname: HAFleetBackupStatusStale
         exp_alerts:
           - exp_labels: {severity: warning}
@@ -86,7 +90,7 @@ tests:
               description: "The worker reads the store at https://ha-fleet-backups.viktorbarzin.me/all/ every 10 minutes; without it the store and Site backup alerts cannot fire and old backups are not pruned. Check the worker's logs (`kubectl -n ha-fleet-ops logs deploy/ha-fleet-worker -c worker`), the store pod (`kubectl -n ha-fleet-backups get pods`) and the web app's /metrics. docs/architecture/ha-fleet.md, \"Backups\"."
 
   # The series is exported until 30m, then no web pod exports it: it fires
-  # once a whole hour has no sample, not at the first gap.
+  # once a whole hour has no sample, plus 15 minutes, not at the first gap.
   - interval: 1m
     input_series:
       - series: 'ha_fleet_backup_status_read_seconds{instance="pod-a"}'
@@ -100,8 +104,31 @@ tests:
         exp_alerts: []
       - eval_time: 1h32m
         alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+      - eval_time: 1h47m
+        alertname: HAFleetBackupStatusStale
         exp_alerts:
           - exp_labels: {severity: warning}
             exp_annotations:
               summary: "The HA fleet manager has not read the backup store for over an hour"
               description: "The worker reads the store at https://ha-fleet-backups.viktorbarzin.me/all/ every 10 minutes; without it the store and Site backup alerts cannot fire and old backups are not pruned. Check the worker's logs (`kubectl -n ha-fleet-ops logs deploy/ha-fleet-worker -c worker`), the store pod (`kubectl -n ha-fleet-backups get pods`) and the web app's /metrics. docs/architecture/ha-fleet.md, \"Backups\"."
+
+  # A prometheus-server restart empties the head (WAL on tmpfs), so its
+  # first evaluations see an hour or more with no sample until the next
+  # scrape (2026-12-15: one evaluation). promtool cannot stop the rule
+  # evaluator, so this models it as 10 minutes of absence, from 2h to 2h10m:
+  # shorter than the for, it never fires.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_backup_status_read_seconds{instance="pod-a"}'
+        values: '0+60x60 _x69 7800+60x60'
+    alert_rule_test:
+      - eval_time: 2h05m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+      - eval_time: 2h12m
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: HAFleetBackupStatusStale
+        exp_alerts: []
