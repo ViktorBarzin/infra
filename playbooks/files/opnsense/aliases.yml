@@ -3,15 +3,6 @@
 # Firewall aliases, in pfSense order.
 
 aliases:
-# Not from pfSense: the pf tables os-crowdsec's bouncer fills (tasks/opnsense/crowdsec.yml).
-- name: crowdsec_blocklists
-  type: external
-  content: []
-  description: CrowdSec bans (IPv4), filled by the bouncer
-- name: crowdsec6_blocklists
-  type: external
-  content: []
-  description: CrowdSec bans (IPv6), filled by the bouncer
 # Not from pfSense: CrowdSec decisions of type c2-block (abuse.ch botnet C2
 # addresses our hosts reached), from the C2 blocklist mirror in stacks/crowdsec.
 # update_tables.py runs every minute; 0.0035 days refreshes about every 5 min.

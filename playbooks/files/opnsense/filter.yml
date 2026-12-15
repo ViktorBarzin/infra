@@ -12,21 +12,6 @@
 #   the rule is not rendered in staging (opt2 WireGuard, the IPv6 path to the Flint)
 
 rules:
-# Not from pfSense: CrowdSec bans inbound (tasks/opnsense/crowdsec.yml); C2 blocks outbound below.
-- description: CrowdSec bans in from WAN (IPv4)
-  interface: wan
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet
-  protocol: any
-  source:
-    alias: crowdsec_blocklists
-  destination:
-    any: true
-  log: false
-  disabled: false
 # IPv6 from the internet arrives from the Sofia Flint, the perimeter firewall,
 # which ends the HE tunnel (scripts/sofia-flint/sofia-perimeter.firewall) and
 # passes the same list. This is the second layer: it sits above the WAN
