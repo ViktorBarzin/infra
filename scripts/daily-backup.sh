@@ -371,6 +371,12 @@ else
             # "hf" new hard link, "cL" new symlink); files it hard-linked
             # from --link-dest are not listed. Only those go to the offsite
             # manifest. -H keeps hard links inside a volume as links.
+            # %i is always 11 characters, and an item whose attributes are all
+            # unchanged prints spaces in place of the dots ("hf" + 9 spaces).
+            # The sed skips exactly 11 + the separator: until 2026-12-15 it
+            # stopped at the first space, so such a hard link went into the
+            # manifest with 9 leading spaces, offsite Step 1 failed on the
+            # missing path (rsync 23) and kept failing on the kept manifest.
             # A timed-out copy is retried once. The second rsync skips what the
             # first one wrote, so it finishes a slow night instead of starting
             # over (2026-12-08: nextcloud-data-encrypted, normally 3-4 min, hit
@@ -382,7 +388,7 @@ else
                     --out-format='%i %n' \
                     "${PVC_MOUNT}/" "${dst}/" > "${RSYNC_OUT}" || rsync_rc=$?
                 # Listed even after a timeout or partial run: what was written is on sda.
-                sed -n -E 's/^(>f|hf|cL)[^ ]* //p' "${RSYNC_OUT}" | \
+                sed -n -E 's/^(>f|hf|cL).{9} //p' "${RSYNC_OUT}" | \
                     sed "s|^|pvc-data/${WEEK}/${ns_pvc}/|" >> "${CHANGED_LIST}"
                 if [ "$rsync_rc" -ne 124 ] || [ "$rsync_attempt" -eq 2 ]; then
                     break

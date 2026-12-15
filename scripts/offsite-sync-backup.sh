@@ -125,6 +125,30 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
         STATUS=1
     fi
 elif [ -s "${MANIFEST}" ]; then
+    # A failed night keeps the manifest, so a line naming a path that is not on
+    # sda fails every later run with rsync 23 (link_stat: No such file) until
+    # a full walk. Such a line has nothing to send: drop it. Paths go missing
+    # when a kept manifest outlives a pruned week, and, until 2026-12-15, when
+    # daily-backup wrote an unchanged hard link ("hf" + 9 spaces) with 9
+    # leading spaces after pvc-data/<week>/<volume>/; those are repaired to
+    # the real path first. The manifest lock keeps daily-backup and nfs-mirror
+    # from appending while it is rewritten.
+    (
+        flock -w 600 200 || exit 0
+        CLEAN="${MANIFEST}.clean"
+        DROPPED=0
+        : > "${CLEAN}"
+        while IFS= read -r p; do
+            [[ "${p}" =~ ^(pvc-data/[^/]+/[^/]+/)\ {9}(.+)$ ]] && p="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+            if [ -e "${BACKUP_ROOT}/${p}" ] || [ -L "${BACKUP_ROOT}/${p}" ]; then
+                printf '%s\n' "${p}" >> "${CLEAN}"
+            else
+                DROPPED=$((DROPPED + 1))
+            fi
+        done < "${MANIFEST}"
+        mv "${CLEAN}" "${MANIFEST}"
+        [ "${DROPPED}" -eq 0 ] || log "Dropped ${DROPPED} manifest lines whose path is not on sda"
+    ) 200>"${MANIFEST}.lock" || warn "manifest clean-up failed; syncing it as it is"
     MANIFEST_LINES=$(wc -l < "${MANIFEST}")
     log "Incremental sync (${MANIFEST_LINES} files from manifest)..."
     # anca-elements: now in Immich (canonical); /mnt/backup copy deleted

@@ -291,7 +291,7 @@ rsync \
     "$SRC" "$DST" >"$ITEMS" 2> >(tee -a "$LOG" >&2) || RSYNC_RC=$?
 
 # The log keeps rsync's summary, not the item lines.
-ITEM_RE='^([<>ch.][fdLDS][^ ]{9}|\*deleting ) '
+ITEM_RE='^([<>ch.][fdLDS].{9}|\*deleting ) '
 grep -v -E "$ITEM_RE" "$ITEMS" | tee -a "$LOG" || true
 log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
 
@@ -308,14 +308,16 @@ log "rsync changed $(grep -c -E "$ITEM_RE" "$ITEMS" || true) items"
 #         -H links two paths only when both are in the list. With the group's
 #         first path listed (already on the Synology and unchanged), the new
 #         path becomes a hard link there too instead of a full copy.
+# %i is always 11 characters; an item with no changed attributes prints spaces
+# for its dots ("hf" + 9 spaces), so the patterns skip exactly 9, not \S*.
 # rsync escapes bytes it cannot print as \#ooo; those are decoded, except a
 # newline, which a --files-from list cannot hold.
 perl -ne '
     sub dec { my $p = shift; $p =~ s/\\#([0-7]{3})/$1 eq "012" ? "\\#012" : chr(oct($1))/ge; return "$p\n" }
     chomp;
-    if    (/^>f\S* (.*)$/)                { print dec($1) }
-    elsif (/^cL\S* (.*?) -> /)            { print dec($1) }
-    elsif (/^h[fL]\S* (.*?) => (.*)$/)    { print dec($1), dec($2) }
+    if    (/^>f.{9} (.*)$/)                { print dec($1) }
+    elsif (/^cL.{9} (.*?) -> /)            { print dec($1) }
+    elsif (/^h[fL].{9} (.*?) => (.*)$/)    { print dec($1), dec($2) }
 ' "$ITEMS" >>"$WRITTEN"
 # Listed even when rsync failed: what it wrote is on sda.
 sort -u -o "$WRITTEN" "$WRITTEN"
