@@ -556,6 +556,7 @@ MetalLB v0.15.3 allocates IPs from `10.0.20.200-10.0.20.220` (21 IPs) in **Layer
 | **10.0.20.211** (dedicated) | Local | netsec/netsec-opnsense→5140 TCP (raw Suricata EVE and Squid netsec.json lines from OPNsense; source ranges 10.0.20.1/32, 10.0.10.1/32; see `network-security-monitoring.md`) |
 | **10.0.20.210** (dedicated) | Cluster | crowdsec/crowdsec-lapi-edge→8080 TCP |
 | **10.0.20.212** (dedicated) | Local | crowdsec/crowdsec-c2-mirror→41412 TCP (plain-text list of CrowdSec `c2-block` decisions for OPNsense alias `crowdsec_c2`; source ranges 10.0.20.1/32, 10.0.10.1/32; see `network-security-monitoring.md`) |
+| **10.0.20.216** (dedicated) | Local | crowdsec/crowdsec-ban-mirror→41412 TCP (plain-text list of CrowdSec `ban` decisions for the Sofia Flint's ban sets; source range 192.168.1.1/32; `stacks/crowdsec/modules/crowdsec/blocklist_mirrors.tf`) |
 | **10.0.20.213** (dedicated) | Cluster | camera-import/sftpgo→22 TCP (SFTP from the Nikon Z5 II; LAN and tunnel only; see `docs/runbooks/camera-import.md`) |
 | **10.0.20.214** (dedicated) | Local | tang/tang-dell-worker→80 TCP (Tang for the Dell worker's State volume, ADR-0045; source ranges 192.168.8.0/24, 10.0.10.0/24) |
 | **10.0.20.215** (dedicated) | Local | wifi/wifi-proxy→443 TCP (the London Wi-Fi sign-in proxy, nginx in front of the wifi app, so the app sees each London device's own address; every London role may reach it, see `london-site.md` "Device roles") |
@@ -591,7 +592,7 @@ PodDisruptionBudgets ensure at least 2 replicas remain during node maintenance o
 
 ### IPv6 Ingress (native, cluster dual-stack)
 
-Since 2026-11-03 the cluster is dual-stack (`docs/plans/2026-11-02-cluster-dual-stack.md`). IPv6 still enters over the Hurricane Electric 6in4 tunnel on OPNsense (`gif0`, MTU 1480, MSS clamp 1420), and OPNsense routes the HE /48 `2001:470:5a7f::/48` to VLAN 20 instead of proxying:
+Since 2026-11-03 the cluster is dual-stack (`docs/plans/2026-11-02-cluster-dual-stack.md`). IPv6 enters over the Hurricane Electric 6in4 tunnel, which since 2026-12-15 ends on the Sofia Flint, not on OPNsense (see "IPv6 on the perimeter firewall" below). The Flint routes the HE prefixes to OPNsense's WAN, and OPNsense routes the /48 `2001:470:5a7f::/48` to VLAN 20 instead of proxying:
 
 | Piece | Address | Notes |
 |---|---|---|
@@ -602,19 +603,20 @@ Since 2026-11-03 the cluster is dual-stack (`docs/plans/2026-11-02-cluster-dual-
 | Services | `fd62:f088:7d06:96::/112` (ULA) | kube-apiserver `--service-cluster-ip-range` |
 | MetalLB | `2001:470:5a7f:20::200`-`::220` | in the `default` pool with the IPv4 range |
 
-The 28 non-proxied AAAA records point at `::203` (`public_ipv6` in `config.tfvars` and the `ingress_factory` and reverse-proxy factory defaults). OPNsense (`filter.yml` and `nat_port_forwards.yml` in `playbooks/files/opnsense/`, the entries marked `managed_by: pfsense-k8s-ipv6.yml`, the playbook that set them on pfSense) passes only TCP 80/443 and UDP 443 to `::203` and the four mail ports to `::204` on the tunnel, rejects new outbound IPv6 from VLAN 20 (so node and pod traffic to the internet stays IPv4; Go binaries ignore `gai.conf`), and blocks ULA sources leaving on `gif0`. Traefik and Postfix/Dovecot see the real client IPv6 without PROXY protocol. Outbound mail stays IPv4.
+The 28 non-proxied AAAA records point at `::203` (`public_ipv6` in `config.tfvars` and the `ingress_factory` and reverse-proxy factory defaults). The Flint passes only TCP 80/443 and UDP 443 to `::203` and the four mail ports to `::204`, and OPNsense repeats the same pass list on its WAN (`filter.yml`, the rules named "IPv6 in from the Flint", and the `::203` mail redirects in `nat_port_forwards.yml`, in `playbooks/files/opnsense/`). OPNsense also rejects new outbound IPv6 from VLAN 20, so node and pod traffic to the internet stays IPv4 (Go binaries ignore `gai.conf`). Traefik and Postfix/Dovecot see the real client IPv6 without PROXY protocol. Outbound mail stays IPv4.
 
-The tunnel MTU matters for QUIC: quic-go (Traefik v3.7.14) sends 1280-byte UDP payloads at minimum, which do not fit a 1280-byte tunnel. HE's side of the tunnel was already 1480; pfSense's `gif0` was 1280 until 2026-11-03, and OPNsense's is 1480 (`misc.yml`).
+The tunnel MTU matters for QUIC: quic-go (Traefik v3.7.14) sends 1280-byte UDP payloads at minimum, which do not fit a 1280-byte tunnel. HE's side of the tunnel was already 1480; pfSense's `gif0` was 1280 until 2026-11-03. The Flint's `he6` is 1480, and OPNsense advertises MTU 1480 on VLAN 10 (`radvd.yml`) so SLAAC hosts there size their packets for the tunnel.
 
 **External checks** on mx2 (gatus `edge` group, Slack): `tcp://[2001:470:5a7f:20::203]:443`, `tcp://[2001:470:5a7f:20::203]:993`, and `ipv6 vip: http3 443`, an external endpoint fed every minute by `edge-h3-probe.timer` (`curl --http3-only` to `::203`), since gatus has no QUIC client.
 
-**Defence layers, IPv4 and IPv6** (audited 2026-11-03; IPv6 goes through each layer IPv4 does):
+**Defence layers, IPv4 and IPv6** (audited 2026-11-03, perimeter rows updated 2026-12-15; IPv6 goes through each layer IPv4 does):
 
 | Layer | IPv4 | IPv6 |
 |---|---|---|
-| Perimeter | The home router forwards only the published ports to OPNsense WAN | HE_IPv6 rules pass only 80/443 TCP, 443 UDP to `::203` and 25/465/587/993 to `::204`; everything else is dropped and logged |
-| Anti-spoofing | Nothing outside the home LAN arrives with an RFC 1918 source | The first HE_IPv6 rules drop sources in `fc00::/7`, `2001:470:5a7f::/48`, `2001:470:6f:43d::/64` and `ff00::/8` |
-| Suricata (IDS in pcap mode, alerts only; replaced pfSense's Snort) | on VLAN 10 (`vtnet1`) and VLAN 20 (`vtnet2`) only since 2026-11-11 (WAN dropped: every routed flow alerted twice; IPv6 from the HE tunnel is inspected as it enters VLAN 20; tuning in `docs/runbooks/opnsense.md`), ET Open plus the abuse.ch SSL Fingerprint Blacklist, Feodo Tracker and URLhaus lists; EVE alerts go to Loki through syslog (`tasks/opnsense/suricata.yml`) | The WAN instance carries the 6in4 packets (IPv6 inside IPv4 protocol 41). `HOME_NET` holds `2001:470:5a7f::/48`, `2001:470:6f:43d::/64` and the home LAN ULA. There is no instance on `gif0`; whether Suricata decodes the inner IPv6 of the 6in4 packets has not been checked here |
+| Perimeter (the Flint) | Forwards only the published ports to OPNsense WAN; CrowdSec bans dropped in the raw table | Chain `sofia_he6_fwd_in` passes only 80/443 TCP, 443 UDP to `::203` and 25/465/587/993 to `::204`; CrowdSec bans dropped in the raw table; everything else dropped |
+| Second layer (OPNsense WAN) | The port forwards and their rules | The same pass list again, the rest to our prefixes blocked and logged |
+| Anti-spoofing | Nothing outside the home LAN arrives with an RFC 1918 source | The Flint drops tunnel sources in `fc00::/7`, `ff00::/8`, `2001:470:5a7f::/48` and `2001:470:6f:43d::/64`, and lets only our prefixes leave |
+| Suricata (IDS in pcap mode, alerts only; replaced pfSense's Snort) | on VLAN 10 (`vtnet1`) and VLAN 20 (`vtnet2`) only since 2026-11-11 (WAN dropped: every routed flow alerted twice; IPv6 from the internet is inspected as it enters VLAN 20; tuning in `docs/runbooks/opnsense.md`), ET Open plus the abuse.ch SSL Fingerprint Blacklist, Feodo Tracker and URLhaus lists; EVE alerts go to Loki through syslog (`tasks/opnsense/suricata.yml`) | IPv6 arrives on OPNsense WAN as plain IPv6, since the Flint ends the tunnel, and is inspected on VLAN 20. `HOME_NET` holds `2001:470:5a7f::/48`, `2001:470:6f:43d::/64` and the home LAN ULA |
 | CrowdSec, node nftables bouncer | `ip crowdsec` table, single-address bans | `ip6 crowdsec6` table, single-address bans |
 | CrowdSec, Traefik plugin | address and range bans | address and range bans; local IPv6 bans are copied to their /64 every 5 minutes (`crowdsec-ipv6-ban-widen` CronJob) |
 | Rate limits | per client address | per client /64: `X-Client-Prefix` from the real-ip plugin, or `ipStrategy.ipv6Subnet = 64` where the limiter keys on the TCP peer |
@@ -628,7 +630,30 @@ Known gap, shared by both families: the nftables bouncer's sets have no `interva
 
 From 2026-03 to 2026-11-03 public IPv6 reached the cluster through HAProxy on pfSense, listening on the HE tunnel address `2001:470:6e:43d::2` and forwarding to the IPv4 cluster with PROXY protocol v2: first `socat` (until 2026-05-30, which masked every client as `10.0.20.1`), then a standalone HAProxy started by a boot `<shellcmd>` (down 2026-07-18 to 08-16 and 2026-10-23 to 11-02, both times because pfSense's nginx took `[::]:80`), and from 2026-11-02 six frontends in the HAProxy package. It was TCP only, so IPv6 clients were offered HTTP/3 (`alt-svc`) and could not use it. The six frontends, their `traefik_80` pool and the HE_IPv6 pass rules to the tunnel address were removed on 2026-11-03, once every AAAA record had moved to `::203`, and were not ported to OPNsense. HAProxy on OPNsense (`playbooks/files/opnsense/haproxy.yml`) keeps the IPv4 mail frontends and the SNI-routed internal `:443`, which is why Traefik still trusts PROXY v2 from `10.0.20.1`. OPNsense's GUI web server (lighttpd) listens on 8443 and also on `*:80` and `[::]:80` (checked 2026-11-10). Research and history: `docs/research/2026-11-02-reliable-ipv6-ingress.md`.
 
-**Checking the native path:** `curl --resolve <host>:443:[2001:470:5a7f:20::203] https://<host>/` from outside, `curl --http3-only -6` for QUIC, and on OPNsense `pfctl -sr | grep 'on gif0'` for the rules above. `ping6` is not a useful check of the services: OPNsense answers ICMPv6 regardless.
+**Checking the native path:** `curl --resolve <host>:443:[2001:470:5a7f:20::203] https://<host>/` from outside (mx2 is the usual vantage, `docs/runbooks/external-vantages.md`), `curl --http3-only -6` for QUIC, `sofia-ipv6 check` and `ip6tables -S sofia_he6_fwd_in` on the Flint, and `pfctl -sr | grep 'on vtnet0' | grep inet6` on OPNsense. `ping6` is not a useful check of the services: both firewalls answer ICMPv6 regardless.
+
+### IPv6 on the perimeter firewall
+
+Since 2026-12-15 the Sofia Flint ends the HE tunnel and is the perimeter firewall for IPv4 and IPv6; OPNsense is the server firewall behind it (`GLOSSARY.md`, ADR-0048, plan `docs/plans/2026-12-15-sofia-perimeter-firewall.md`). The move fixed IPv6 uploads that stalled at about 327 KB: while OPNsense sent the 6in4 packets through the Flint's NAT, the hardware NAT chip built its tunnel entries with the private source `192.168.1.2`. With the tunnel ending on the Flint, the entries carry the public address and hardware NAT is on again.
+
+| Piece | Value |
+|---|---|
+| Tunnel | HE tunnel 956057, `he6` (sit), local `eth2`'s DHCP address 176.12.22.76, remote `216.66.86.122`, MTU 1480. There is no endpoint updater: if the WAN address changes, update the client address at tunnelbroker.net |
+| Tunnel /64 | `2001:470:6e:43d::/64`: HE `::1`, the Flint `::2`; IPv6 default route via `::1` |
+| Link to OPNsense | `2001:470:5a7f:1::/64` on the home LAN: the Flint `br-lan` `::1`, OPNsense WAN alias `::2` (`misc.yml`, `virtual_ips`). OPNsense's default IPv6 gateway is `FLINT_GWv6` (`gateways.yml`) |
+| Routes on the Flint | `2001:470:5a7f::/48` and `2001:470:6f:43d::/64` via `2001:470:5a7f:1::2` |
+| Household | No RAs and no DHCPv6 from the Flint, so the household stays IPv4 only; OPNsense's ULA RA for Matter is unchanged |
+
+All of it lives in `scripts/sofia-flint/`, installed by `provision.sh` and kept over firmware upgrades through `/etc/sysupgrade.conf`:
+
+| File on the Flint | Source | What it does |
+|---|---|---|
+| `/usr/bin/sofia-ipv6`, service `sofia-ipv6` | `sofia-ipv6.sh`, `sofia-ipv6.init` | Builds the tunnel, addresses and routes, then watches `ip monitor` and a 60 s tick and repairs any gap (`logread -e sofia-ipv6` shows `repairing: <gap>`). GL's sysctl restart applies `99-disable-ipv6.conf` and flushes every IPv6 address and route; the watcher puts them back within seconds. It reinstalls `kmod-sit` and `6in4` when a firmware upgrade removed them |
+| `/etc/firewall.sofia-perimeter` | `sofia-perimeter.firewall` | A firewall include (`firewall.sofia_perimeter`, reload 1): the IPv6 pass list, the MSS clamp, proto 41 from HE only, no LAN host may run the tunnel, the ban and Feodo rules. Runs under `flock` and waits for the xtables lock, because GL reloads the firewall several times at once while it boots |
+| `/usr/bin/sofia-bans`, service `sofia-bans` | `sofia-bans.sh`, `sofia-bans.init` | Every 60 s pulls CrowdSec bans from the ban mirror `10.0.20.216:41412` into `sofia_ban4` and `sofia_ban6`; hourly pulls Feodo Tracker's recommended list into `sofia_feodo`. It swaps a set only on HTTP 200 with at least half the current entries |
+| `/usr/lib/lua/prometheus-collectors/sofia_blocklists.lua` | `sofia_blocklists.lua` | Exports `sofia_blocklist_last_success_timestamp_seconds{list}` and `sofia_blocklist_entries{set,family}` |
+
+Bans are dropped in the raw table (`-i eth2` and `-i he6`), before conntrack and NAT, because GL accepts port-forwarded and UPnP connections ahead of its zone rules. Hardware NAT forwards an established flow without the rules, so a new ban stops new connections only. Household connections to a Feodo address are rejected and logged with the prefix `sofia-feodo: `. GL's `ssh_wan6` and `https_wan6` rules are deleted and its IPSec rules are IPv4 only. Alerts: `FlintSofiaBanListStale`, `FlintSofiaFeodoListStale`, `CrowdSecBanMirrorNotPulling`.
 
 ### SSH on 443 (Bastion)
 
@@ -669,7 +694,7 @@ the LAN to be reachable from Home Assistant.
 The LAN still has no IPv6 internet, and hosts keep using IPv4 for anything off the LAN.
 A host whose only IPv6 source address is a ULA sorts IPv4 first for any name that has an
 A record (RFC 6724 rule 5), and Android does not count a ULA as IPv6 connectivity at all.
-Public IPv6 for the cluster still arrives over the HE tunnel described above.
+Public IPv6 for the cluster arrives over the HE tunnel on the Flint (see "IPv6 on the perimeter firewall").
 
 **The `route ::/0` option, pfSense only.** pfSense's RA generator (`services_radvd_configure()` in
 `/etc/inc/services.inc`) added a default route information option (RFC 4191) to every RA
@@ -756,7 +781,8 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 **Sofia home router** (GL.iNet Flint 4 GL-BE14000, GL firmware 4.9.4, at `192.168.1.1` since 2026-12-15; it replaced the TP-Link Archer AX6000):
 - Ports: WAN/LAN1 = ISP (multi-gig `eth2`); WAN/LAN2 = rpi-sofia `eth1`; LAN3 free; LAN4 and LAN5 = alarm (100 Mbit/s); LAN6 = R730 `eno1`; LAN7 = TL-SG105PE P1; LAN8 = NAS; LAN9 free; SFP+ free. LAN6 to LAN9 must carry the R730 and the switch, because only they pass VLAN 30 (see CCTV Segment).
 - WAN: DHCP with client ID `01:` + the cloned WAN MAC `10:fe:ed:9b:7d:3e`. The ISP binds the lease to the client ID; without it, the first swap attempt got an offer and never an acknowledgement.
-- Hardware NAT (`mtkhnat`) is off: it broke the HE 6in4 tunnel that OPNsense sends through this NAT. Routing runs on the CPU (15 to 25% at 15 to 30 Mbit/s).
+- Perimeter firewall: it ends the HE IPv6 tunnel and drops CrowdSec bans and Feodo C2 traffic (see "IPv6 on the perimeter firewall").
+- Hardware NAT (`mtkhnat`) is on. It was off from the swap until the tunnel moved to the Flint, because the chip broke the 6in4 tunnel that OPNsense sent through this NAT. With it on, IPv4 downloads reach 33 MB/s against 12 MB/s on the CPU.
 - Connection table: `nf_conntrack_max` 65536 from `/etc/sysctl.d/90-sofia-conntrack.conf` (GL ships 23768; the table peaked at 19,733 on 2026-12-15). Alert `FlintSofiaConntrackHigh` above 85%.
 - Guest Wi-Fi is its own subnet, `192.168.11.0/24`, isolated from the LAN (the AX6000's guest shared 192.168.1.0/24). Guest reservations: RE305 `192.168.11.9`, intercom Wi-Fi `192.168.11.205`.
 - No IPv6 router advertisements (`dhcp.lan.ra` disabled); OPNsense advertises the LAN ULA (see IPv6 on the Sofia home LAN).

@@ -353,7 +353,7 @@ dns_config:
 
 ### WireGuard (OPNsense hub)
 
-**Single instance `tun_wg0`** (device `wg0`, assigned as OPT2) with four peers (three sites + mx2) on subnet `10.3.2.0/24`. Listens on `*:51821` for both IPv4 and IPv6. IPv6 access via HE tunnel (`gif0`, `2001:470:6e:43d::2`) requires a `pass in` pf rule on the `HE_IPv6` interface (`opt3`), which `filter.yml` has as `IPv6 WireGuard site-to-site`. All four peers have a 25 s keepalive on the hub side and no configured endpoint there; they dial in.
+**Single instance `tun_wg0`** (device `wg0`, assigned as OPT2) with four peers (three sites + mx2) on subnet `10.3.2.0/24`. Listens on `*:51821` for both IPv4 and IPv6, but peers reach it over IPv4 only: all four use IPv4 endpoints, and since the HE tunnel moved to the Sofia Flint (2026-12-15, ADR-0048) neither the Flint nor OPNsense passes IPv6 to 51821. All four peers have a 25 s keepalive on the hub side and no configured endpoint there; they dial in.
 
 **Peer: London Flint 2**:
 - WireGuard IP: `10.3.2.6`
@@ -688,7 +688,7 @@ curve25519 is broken later (post-quantum hardening plan, 2026-12-06).
 
 **Common causes**:
 1. **AllowedIPs parse error on GL-iNet**: If `wg show wgclient1` shows no peers and interface is DOWN with `qdisc noop`, check `/etc/config/wireguard` peer config. AllowedIPs must be a single comma-separated entry, not multiple `list` entries (see London section above).
-2. **IPv6 endpoint resolution** (does not apply today): `vpn.viktorbarzin.me` has had no AAAA record since 2026-07-09, so peers resolve IPv4 only. If an AAAA is added back, OPNsense's `HE_IPv6` (gif0) interface already has the `pass in` rule for UDP 51821 (`IPv6 WireGuard site-to-site` in `filter.yml`).
+2. **IPv6 endpoint resolution** (does not apply today): `vpn.viktorbarzin.me` has had no AAAA record since 2026-07-09, so peers resolve IPv4 only. An AAAA added back would also need UDP 51821 in the Flint's IPv6 pass list (`scripts/sofia-flint/sofia-perimeter.firewall`) and in OPNsense's WAN rules (`filter.yml`).
 3. **Keepalive packets dropped**: Firewall or ISP blocking UDP 51821.
 4. **Public IP changed**: Dynamic IP on remote site changed, config still has old IP.
 5. **GL-iNet policy routing lost**: After firewall reload, check if `TUNNEL10_ROUTE_POLICY` and `LOCAL_POLICY` mangle rules exist. If not, run `/etc/init.d/firewall restart` and check `/etc/firewall.user` execution.

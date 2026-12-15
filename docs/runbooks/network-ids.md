@@ -87,7 +87,9 @@ nothing, although the TCP port answers.
 | `NetsecHomeHostMalware` | a malware or C2 alert involving one of our hosts (CronJob `netsec-alerts`) | "A home host hit a malware rule" below |
 | `CameraVlanBlockedTraffic` | the VLAN 30 camera started traffic the firewall blocked | "Camera VLAN blocked traffic" below |
 | `CrowdSecOpnsenseAgentSilent` | OPNsense's agent sent nothing to LAPI for 15 minutes | `ssh root@10.0.10.1 'service crowdsec status'`, `/var/log/crowdsec/crowdsec.log` |
-| `CrowdSecOpnsenseBouncerNotPulling` | OPNsense's bouncer pulled nothing for 15 minutes | `service crowdsec_firewall status`, `/var/log/crowdsec/crowdsec-firewall-bouncer.log` |
+| `CrowdSecBanMirrorNotPulling` | the ban mirror for the Sofia Flint pulled nothing for 15 minutes | `kubectl logs -n crowdsec deploy/crowdsec-ban-mirror` |
+| `FlintSofiaBanListStale` | the Flint has not loaded the ban list for 10 minutes | `ssh root@192.168.1.1 'logread -e sofia-bans; ipset list -t sofia_ban4'`; `docs/architecture/networking.md`, "IPv6 on the perimeter firewall" |
+| `FlintSofiaFeodoListStale` | the Flint has not loaded Feodo Tracker's list for 3 hours | `ssh root@192.168.1.1 'logread -e sofia-bans; ipset list -t sofia_feodo'` |
 | `CrowdSecC2MirrorNotPulling` | the C2 blocklist mirror pulled nothing for 15 minutes | `kubectl logs -n crowdsec deploy/crowdsec-c2-mirror` |
 | `NetsecProxyStale` | machines are opted in but no Squid row reached `proxy` for 30 minutes (silent while the alias is empty) | "Decryption (phase 5)" below |
 | `SquidInterceptDown` | Squid is down while machines are opted in: their web traffic is cut off | `ssh root@10.0.10.1 'configctl proxy restart'`; `/var/log/squid/cache.log`; to stop the impact at once, empty `opted_in` |
@@ -243,8 +245,9 @@ Done 2026-11-11 for the OPNsense agent and the journals agent (`stacks/crowdsec/
    `simulation: false` and the assert in `playbooks/tasks/opnsense/crowdsec.yml`
    to `global simulation: disabled`.
 2. `ansible-playbook -i playbooks/inventory.ini playbooks/opnsense.yml -e opnsense_allow_production=true --tags crowdsec --check --diff`, then without `--check`.
-3. Watch `cscli decisions list` on the LAPI and the pf tables on OPNsense:
-   `pfctl -t crowdsec_blocklists -T show | wc -l`, `pfctl -t crowdsec_c2 -T show`.
+3. Watch `cscli decisions list` on the LAPI, the Flint's ban set
+   (`ssh root@192.168.1.1 'ipset list -t sofia_ban4'`) and the C2 table on OPNsense
+   (`pfctl -t crowdsec_c2 -T show`).
 
 To keep one scenario simulated after that, add it under `exclusions:` in the
 same file (with `simulation: false`, exclusions are the simulated ones).

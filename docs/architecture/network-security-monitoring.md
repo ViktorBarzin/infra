@@ -205,7 +205,9 @@ for example). Collapse with `LIMIT 1 BY community_id, event_type` (runbook).
 flowchart TD
   EVE["/var/log/suricata/eve.json<br/>alerts only"] --> AG["CrowdSec agent on OPNsense<br/>bans enforced"]
   AG -->|opnsense-edge, 10.0.20.210:8080| LAPI["CrowdSec LAPI<br/>trusted-infra allowlist"]
-  LAPI -->|type ban| BOUNCERS["OPNsense bouncer (in: WAN, HE)<br/>Traefik plugin, node nftables"]
+  LAPI -->|type ban| BOUNCERS["Traefik plugin, node nftables"]
+  LAPI -->|type ban| BANMIRROR["crowdsec-ban-mirror<br/>10.0.20.216:41412"]
+  BANMIRROR -->|every 60 s| FLINT["Sofia Flint ipsets<br/>dropped in: WAN, HE tunnel"]
   LAPI -->|type c2-block| MIRROR["crowdsec-c2-mirror<br/>10.0.20.212:41412"]
   MIRROR -->|URL table, ~5 min| ALIAS["alias crowdsec_c2<br/>block out on VLAN 10 + 20"]
   LAPI -->|c2-block only, grouped 10 min| SLACK["Slack #alerts"]
@@ -234,13 +236,20 @@ flowchart TD
   our host, and the hub's Suricata scenarios skip them. Scenario
   `viktor/abusech-c2-destination` triggers on one hit; the LAPI profile
   `c2_destination_block` turns it into a 24h decision of type `c2-block`. Only
-  `crowdsec-c2-mirror` (crowdsecurity/blocklist-mirror, `c2_mirror.tf`) serves
+  `crowdsec-c2-mirror` (crowdsecurity/blocklist-mirror, `blocklist_mirrors.tf`) serves
   that type; every other bouncer and `ipv6-ban-widen.sh` take type `ban` only,
   so a C2 on a shared cloud address is never banned inbound. OPNsense pulls the
   list into URL-table alias `crowdsec_c2` (`update_tables.py` runs each minute,
   refresh about every 5 minutes) and blocks it, logged, on `lan` and `opt1`.
-  The os-crowdsec bouncer fills one pair of pf tables, so a separate list needed
-  a second consumer; the mirror is CrowdSec's own and needs no code.
+  The mirror is CrowdSec's own and needs no code.
+- **Bans at the perimeter** (since 2026-12-15, ADR-0048): a second mirror,
+  `crowdsec-ban-mirror`, serves type `ban` from origins `crowdsec`, `CAPI` and
+  `cscli` to the Sofia Flint only. The Flint loads it every 60 s into the
+  ipsets `sofia_ban4` and `sofia_ban6` and drops them in its raw table, on WAN
+  and the HE tunnel. OPNsense's os-crowdsec bouncer, which did this from
+  2026-11-10, is off. The Flint also rejects household connections to Feodo
+  Tracker's recommended list, which it fetches hourly (`networking.md`, "IPv6
+  on the perimeter firewall").
 - **Slack**: only the `c2_destination_block` profile notifies, through the
   LAPI's `slack_alerts` plugin (`group_wait: 10m`, one message per 10 minutes).
   The ban profiles send nothing since 2026-11-11: bans are enforced silently and
@@ -258,8 +267,9 @@ flowchart TD
 - **Camera VLAN**: Loki rule `CameraVlanBlockedTraffic` fires on any
   default-deny block of traffic the VLAN 30 camera starts. Its late RTSP and
   HTTP replies to Frigate and ha-sofia are excluded.
-- **Alerts**: `CrowdSecOpnsenseAgentSilent`, `CrowdSecOpnsenseBouncerNotPulling`,
-  `CrowdSecC2MirrorNotPulling` (lane `security`).
+- **Alerts**: `CrowdSecOpnsenseAgentSilent`, `CrowdSecC2MirrorNotPulling`,
+  `CrowdSecBanMirrorNotPulling`, `FlintSofiaBanListStale` and
+  `FlintSofiaFeodoListStale` (lane `security`).
 
 ## Phase 4: server logs and pod DNS
 

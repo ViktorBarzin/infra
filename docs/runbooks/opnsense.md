@@ -6,11 +6,11 @@ OPNsense is the edge firewall since the cutover on 2026-11-10 (ADR-0038, plan `d
 |---|---|
 | VM | 100 `opnsense` on the Proxmox host, 8 vCPU, 8 GB, 32 GB `local-lvm`, `stacks/opnsense` (Terraform, bpg/proxmox) |
 | Version | OPNsense 26.7.8, plugins os-crowdsec, os-haproxy, os-tailscale, os-node_exporter, os-squid (installed by the playbook's `squid` area) |
-| Addresses | WAN 192.168.1.2 and fdfe:e989:d3ce:1::1, VLAN 10 10.0.10.1 and 2001:470:6f:43d::1, VLAN 20 10.0.20.1 and 2001:470:5a7f:20::1, VLAN 30 10.0.30.1, WireGuard 10.3.2.1, HE tunnel 2001:470:6e:43d::2, tailnet 100.64.0.17 (staging used .250/.2, kept in `addresses.yml`) |
+| Addresses | WAN 192.168.1.2, fdfe:e989:d3ce:1::1 and the link to the Flint 2001:470:5a7f:1::2 (IPv6 gateway `FLINT_GWv6`, 2001:470:5a7f:1::1), VLAN 10 10.0.10.1 and 2001:470:6f:43d::1, VLAN 20 10.0.20.1 and 2001:470:5a7f:20::1, VLAN 30 10.0.30.1, WireGuard 10.3.2.1, tailnet 100.64.0.17 (staging used .250/.2, kept in `addresses.yml`) |
 | GUI | https://opnsense.viktorbarzin.me (Authentik, then OPNsense login as root); on the LAN `https://10.0.10.1:8443` |
 | SSH | `root@10.0.10.1` with the Ansible key (Vault `secret/opnsense ssh_private_key`, `~/.ssh/opnsense/id_ed25519`) or any key in `authorized_keys.yml` (Ed25519 only since 2026-12-06); root's shell is csh, so pipe scripts to `/bin/sh -s` |
 | Serial console | `qm terminal 100` on the Proxmox host (login prompt on serial since the second reboot after the console change) |
-| Secrets | Vault `secret/opnsense`: `root_password`, `api_key`, `api_secret`, `ssh_*`, `pve_api_token`, `crowdsec_bouncer_key`, `squid_ca_intermediate_key` (the Squid interception intermediate, phase 5 of the network IDS plan), `tailscale_preauth_key`, `wireguard_tun_wg0_private_key` and `outbound_ssh_private_key` (both pfSense's), `wg_psk_<peer>` (one WireGuard preshared key per peer, `docs/architecture/vpn.md`) |
+| Secrets | Vault `secret/opnsense`: `root_password`, `api_key`, `api_secret`, `ssh_*`, `pve_api_token`, `squid_ca_intermediate_key` (the Squid interception intermediate, phase 5 of the network IDS plan), `tailscale_preauth_key`, `wireguard_tun_wg0_private_key` and `outbound_ssh_private_key` (both pfSense's), `wg_psk_<peer>` (one WireGuard preshared key per peer, `docs/architecture/vpn.md`) |
 | Config source | `playbooks/files/opnsense/*.yml` (converted from pfSense once, now edited by hand), applied by `playbooks/opnsense.yml` |
 
 ## Everyday
@@ -29,7 +29,7 @@ Monitoring: Prometheus job `opnsense-node` (10.0.20.1:9100, `ScrapeTargetDown`; 
 
 ## Suricata tuning
 
-Suricata runs in IDS mode on lan (VLAN 10, `vtnet1`) and opt1 (VLAN 20, `vtnet2`) only. WAN is not inspected (2026-11-10): every routed flow also crossed VLAN 10 or 20 and alerted twice, and on WAN it showed the firewall's address instead of the inside host. The HE tunnel's IPv6 is still seen as it enters VLAN 20.
+Suricata runs in IDS mode on lan (VLAN 10, `vtnet1`) and opt1 (VLAN 20, `vtnet2`) only. WAN is not inspected (2026-11-10): every routed flow also crossed VLAN 10 or 20 and alerted twice, and on WAN it showed the firewall's address instead of the inside host. IPv6 from the internet is still seen as it enters VLAN 20.
 
 Signatures that fire only on our own services are turned off in `playbooks/tasks/opnsense/suricata.yml` (`opn_ids_disabled_sids`, each with its reason): the `files.pythonhosted.org` lookup (pip) and BitTorrent (qBittorrent in servarr). The STUN, cloudflared, GitHub release, Tailscale control and `pages.dev` signatures that used to be listed lived in `emerging-info`, which is now off as a whole (below). The playbook asserts each listed SID is installed, so a renamed or retired rule fails the run. Add a SID only with its reason; never turn off a rule that names a threat (`ET COMPROMISED`, `ET DROP`, `ET CINS`, `ET SCAN`, abuse.ch).
 
@@ -106,13 +106,13 @@ os-squid decrypts HTTP and HTTPS only for the machines in alias `opted_in`, whic
 5. The two console settings need two reboots to reach a serial login: OPNsense regenerates `loader.conf` during boot.
 6. `ansible-playbook ... playbooks/opnsense.yml`, then `scripts/opnsense-verify`.
 7. Tailscale: create a one-time key (`headscale preauthkeys create --user 1 --expiration 1h`), store it as `tailscale_preauth_key`, run `--tags tailscale`. The plugin passes the key only when a state file exists without a profile, so the first start shows a login URL; `configctl tailscale restart` then logs in.
-8. CrowdSec: `cscli bouncers add <name> -k <key>` on the cluster LAPI, store the key as `crowdsec_bouncer_key`, run `--tags crowdsec`.
+8. CrowdSec: the agent signs in to the cluster LAPI as machine `opnsense-edge` with Vault `secret/opnsense` `crowdsec_agent_password` (`tasks/opnsense/crowdsec.yml`); run `--tags crowdsec`. The firewall bouncer stays off: the Sofia Flint enforces bans (ADR-0048).
 
 ## Production config and the dry run
 
 The production config is the staging box's `config.xml` plus two layers, built and tested on an isolated clone before the swap:
 
-1. `scripts/opnsense-production-config.py --in staging.xml --out production.xml` rewrites what the API cannot set: the .1 and static IPv6 addresses, the WireGuard (opt2 on `wg0`), HE (opt3 on `gif0`) and Tailscale (opt5 on `tailscale0`) assignments, IPv6 on, the DNS rebind check off (as on pfSense) and pfSense's resolvers. Tests: `python3 -m pytest scripts/opnsense_production_config_test.py -q`.
+1. `scripts/opnsense-production-config.py --in staging.xml --out production.xml` rewrites what the API cannot set: the .1 and static IPv6 addresses, the WireGuard (opt2 on `wg0`) and Tailscale (opt5 on `tailscale0`) assignments, IPv6 on, the DNS rebind check off (as on pfSense) and pfSense's resolvers. Tests: `python3 -m pytest scripts/opnsense_production_config_test.py -q`.
 2. `ansible-playbook ... playbooks/opnsense.yml -e opnsense_profile=production -e opnsense_allow_production=true` adds the HE gif device, the WireGuard instance with pfSense's key (Vault `wireguard_tun_wg0_private_key`) and four peers, the production gateways, routes, rules, NAT, Kea, radvd and Tailscale routes.
 
 Dry run (2026-11-10): VM 100 was cloned to VM 199 with every NIC on `vmbr99`, a bridge with no physical port, reached only from the network namespace `opndry` on the Proxmox host (10.0.10.250 on VLAN 10). Ansible and `scripts/opnsense-verify --isolated --api-base ... --ssh-option ...` reached it through `ProxyCommand=ssh root@192.168.1.127 ip netns exec opndry nc %h %p` with `HostKeyAlias=10.0.10.2`, so nothing could land on pfSense's real .1 addresses. Result: Ansible idempotent, 30/30 production checks after a cold boot, Kea offered a lease, router advertisements gave a SLAAC address and default route, Unbound answered. The clone's `config.xml` is the swap's production config.
@@ -160,7 +160,7 @@ Most kept working because OPNsense took pfSense's addresses and MACs: CoreDNS's 
 - Staging box only: the Proxmox host reaches 10.0.20.2 through pfSense, while the box answers straight out of its WAN leg, so pfSense saw one direction and stalled bulk uploads from the host (small commands passed). The cutover staged `config.xml.production` from the devvm on VLAN 10 instead. Production has no such middlebox: the host talks to the firewall itself.
 - On the first boot after the swap HAProxy did not start: the generated `haproxy.conf` on disk was most likely still the staging one, binding 10.0.20.2. `configctl haproxy start` fixed it, and `rc.syshook.d/start/99-haproxy-ensure` (`tasks/opnsense/haproxy.yml`) now starts it at the end of boot if the early start fails. A later reboot started it normally.
 - mx2 (Oracle) cannot test inbound SMTP: Oracle blocks outbound port 25. Use mladost3-openwrt: `(sleep 4; echo QUIT) | nc 176.12.22.76 25`.
-- The CrowdSec plugin's own rules block in and out on every interface; they are off, and `filter.yml` blocks the bouncer's tables inbound on WAN and the HE tunnel only, with the bouncer limited to `origins: [crowdsec, CAPI, cscli]` (`tasks/opnsense/crowdsec.yml`).
+- The CrowdSec firewall bouncer is off since 2026-12-15: the Sofia Flint drops bans before traffic reaches OPNsense (ADR-0048). The agent still runs. The plugin's `crowdsec_blocklists` aliases stay on the box, unused, because the plugin owns them.
 - HTTP/3 from outside: mx2's curl has no HTTP/3 and the box has no pip, so download the `aioquic` wheels on the devvm (`pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.12 aioquic`), unzip them into `/tmp` on mx2 and run a small aioquic client with `PYTHONPATH`. Traefik's access log shows `RequestProtocol` HTTP/3.0.
 
 ## CrowdSec agent, Homepage, Tailscale node

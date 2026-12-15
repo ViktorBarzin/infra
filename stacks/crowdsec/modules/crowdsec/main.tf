@@ -796,14 +796,11 @@ resource "kubernetes_service" "crowdsec_appsec_crs" {
 
 # NodePort service for pfSense syslog → CrowdSec agent
 # pfSense sends firewall logs to 10.0.20.202:30514 (any k8s node IP works)
-# LAPI for the edge firewall (ADR-0038). OPNsense's os-crowdsec bouncer pulls
-# decisions from here and enforces them at the edge, range bans included, which
-# also covers mail (the node bouncer stores a range as its first address).
+# LAPI for OPNsense's CrowdSec agent (ADR-0038), machine opnsense-edge. Its
+# firewall bouncer pulled from here until 2026-12-15; the Sofia Flint now
+# enforces bans from the ban mirror (blocklist_mirrors.tf, ADR-0048).
 # Only the two firewall addresses may connect: 10.0.20.1 (production) and
-# 10.0.20.2 (staging until cutover). Bouncer authentication is an API key
-# (`cscli bouncers add`, Vault secret/opnsense crowdsec_bouncer_key). The
-# OPNsense agent does not push alerts here until a LAPI-side allowlist exists
-# (migration plan, review changes).
+# 10.0.20.2 (staging until cutover).
 resource "kubernetes_service" "crowdsec_lapi_edge" {
   metadata {
     name      = "crowdsec-lapi-edge"

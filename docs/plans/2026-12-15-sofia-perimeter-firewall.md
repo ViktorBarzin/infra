@@ -1,5 +1,5 @@
 ---
-status: draft
+status: done
 plan: true
 ---
 
@@ -40,10 +40,10 @@ The Flint filters everything from the internet; OPNsense guards the homelab VLAN
 | Part | Role |
 |---|---|
 | Flint | IPv4 NAT, 25 live forwards and UPnP, HE 6in4 `2001:470:6e:43d::2`, IPv6 routes to OPNsense, bans, C2 blocks. SSH keys only |
-| Flint files | `scripts/sofia-flint/`: IPv6 hotplug fix, ban and Feodo fetchers, boot reinstall of `kmod-sit` and `6in4`. Kept by `/etc/sysupgrade.conf` |
+| Flint files | `scripts/sofia-flint/`: IPv6 watcher (`sofia-ipv6`), ban and Feodo fetchers, boot reinstall of `kmod-sit` and `6in4`. Kept by `/etc/sysupgrade.conf` |
 | OPNsense | VLAN routing, IDS, IPv6 pass list on WAN. Tunnel `opt3` off; CrowdSec agent stays, its bouncer and ban rules go |
 | Ban mirror | Second `cs-blocklist-mirror` in `stacks/crowdsec`: type `ban`, without the `cscli-import` ASN lists, admits `192.168.1.1` |
-| Backup | daily-backup pulls GL's `sysupgrade -b` on Sundays into `/mnt/backup/flint-sofia/`, keeps 8, root only, offsite with the chain |
+| Backup | `router-config-backup` pulls GL's `sysupgrade -b` on Sundays into `/mnt/backup/routers/flint-sofia/`, keeps 8, root only, offsite with the chain |
 
 ## IPv6 inbound path
 
@@ -94,6 +94,6 @@ A failed check stops the order and rolls that step back; the operator works over
 | 5 | Hardware NAT on | step 4 checks again; Flint reboot keeps all of it |
 | 6 | Ban mirror; Flint ban sets; OPNsense bouncer and ban rules off; alerts swapped | a 5-minute test ban of a documentation address appears in the set |
 | 7 | Feodo set and rule | a listed address is refused from the PVE host |
-| 8 | Weekly backup and its alert; docs, ADR, glossary, memory | a manual backup run writes `/mnt/backup/flint-sofia/` |
+| 8 | Weekly backup and its alert; docs, ADR, glossary, memory | a manual backup run writes `/mnt/backup/routers/flint-sofia/` |
 
 Rollback for steps 4 and 5: delete he6, `conntrack -D -p 41`, revert the OPNsense playbook commit and apply it, and turn hardware NAT off.
