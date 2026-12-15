@@ -214,8 +214,9 @@ resource "kubernetes_deployment" "coturn" {
 # Same reasoning and remedy as Traefik's move to its own .203 — see
 # docs/plans/2026-05-30-traefik-dedicated-ip-etp-local-*.
 #
-# Requires the matching pfSense NAT: the two coturn rules (3478 tcp/udp, and the
-# 49152-49252/udp relay range) target the `coturn_lb` alias, NOT the shared
+# Requires the matching forwards: the Sofia Flint sends 3478 and the
+# 49152-49252/udp relay range to OPNsense, whose two coturn rules (3478 tcp/udp,
+# and the relay range) target the `coturn_lb` alias, NOT the shared
 # `k8s_shared_lb` alias the other nine services use. Keep the alias and this
 # address in step.
 resource "kubernetes_service" "coturn" {

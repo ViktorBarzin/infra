@@ -325,16 +325,13 @@ shared `emptyDir`, which the neko container exports before exec'ing supervisord,
 because neko reads ICE servers from env and env can't be computed at pod start.
 Nothing long-lived needs rotating by hand.
 
-> [!IMPORTANT]
-> The relay cannot currently reach an **off-LAN** viewer. The firewall's WAN is the
-> private `192.168.1.2` behind an ISP router, and that router forwards UDP 3478
-> but not coturn's `49152-49252` relay range — measured 2026-08-11, pfSense's rdr
-> counter for the range does not move when an external host sends to a relayed
-> address, while the identical probe from the LAN completes the full
-> allocate/permit/data path. Adding that forward on the ISP device is what makes
-> off-LAN media work; the direct path above needs none of it. Related: coturn
-> moved to its own `10.0.20.205` with `ETP=Local` the same day, because on the
-> shared IP kube-proxy's SNAT hid every client from it.
+> [!NOTE]
+> The relay reaches **off-LAN** viewers since 2026-12-15, when the Sofia Flint
+> started forwarding coturn's whole `49152-49252/udp` relay range to OPNsense
+> (before that it forwarded one port, and the AX6000 before it none). Checked
+> from mx2: six allocations, each got a packet sent from outside to its public
+> relay port. Related: coturn moved to its own `10.0.20.205` with `ETP=Local` on
+> 2026-08-11, because on the shared IP kube-proxy's SNAT hid every client from it.
 
 **Two gates.** Authentik forward-auth on the ingress (a users-only host since
 2026-11-08: Viktor and `svc-agent`; was `Chrome Users`, ADR-0023)
