@@ -42,6 +42,10 @@ _Avoid_: edge firewall, main firewall
 The firewall that guards the homelab VLANs from the home LAN and from each other, and runs the IDS. OPNsense plays this role; it was called the edge firewall until it handed internet filtering to the perimeter firewall.
 _Avoid_: edge firewall, pfSense, the firewall
 
+**Transit link**:
+The point-to-point subnet between the home router and the server firewall. Everything bound for the homelab VLANs crosses it, in both directions, so both firewalls see every connection whole. It replaces the server firewall's old address on the home LAN.
+_Avoid_: WAN link, uplink, 192.168.1.2
+
 **C2 block**:
 A block on outbound connections to a known botnet command server. It stops a device from reaching the destination and never quarantines the device itself.
 _Avoid_: quarantine, ban, outbound ban
