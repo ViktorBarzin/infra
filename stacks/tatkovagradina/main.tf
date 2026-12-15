@@ -49,6 +49,13 @@ module "app" {
   image_tag          = var.image_tag
   image_pull_secrets = ["ghcr-credentials"]
 
+  # 0 until the app's first build pushes ghcr.io/viktorbarzin/tatkovagradina.
+  # The stack landed 2026-12-15 while the app was still at the spec stage, and
+  # its pod sat in Init:ImagePullBackOff (`:latest` not found), which fires
+  # PodStuckPending after 20m. Set it back to 1 in the commit that goes with
+  # the first green build (docs/agents/new-app.md, step 5).
+  replicas = 0
+
   postgresql_host  = var.postgresql_host
   tls_secret_name  = var.tls_secret_name
   kube_config_path = var.kube_config_path

@@ -77,7 +77,11 @@ same name with underscores.
    master; check each one landed, see `docs/agents/terraform.md`). The stack
    can go in before the app's first image exists: the module does not wait
    for the rollout, and the pod sits in `ImagePullBackOff` until the first
-   build pushes `:latest` and the Woodpecker deploy sets the tag.
+   build pushes `:latest` and the Woodpecker deploy sets the tag. That pod
+   is phase `Pending`, so `PodStuckPending` fires after 20 minutes. If the
+   first build is further off than that (the app is still being specified
+   or written), pass `replicas = 0` and set it back to 1 with the first
+   green build.
 6. CI: from a clean clone of the app repo, run
 
    ```sh
