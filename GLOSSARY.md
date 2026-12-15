@@ -11,7 +11,7 @@ A detection the IDS raised against one packet or flow, naming the signature that
 _Avoid_: event, hit, incident
 
 **Ban**:
-A time-limited CrowdSec decision that an address or range may not pass the firewall.
+A time-limited CrowdSec decision that an address or range may not pass the perimeter firewall or the server firewall.
 _Avoid_: block, blacklist entry
 
 **Protocol metadata**:
@@ -19,23 +19,39 @@ What the IDS records about a connection's application layer: DNS queries and ans
 _Avoid_: DPI data, app identification
 
 **Flow record**:
-A summary of one connection's addresses, ports, protocol, bytes and packets, taken from the firewall's NetFlow export.
+A summary of one connection's addresses, ports, protocol, bytes and packets, taken from the server firewall's NetFlow export.
 _Avoid_: flow event, connection log
 
 **Firewall-crossing traffic**:
-Traffic that passes through the edge firewall: between the internet and the homelab, or between VLANs. It is the only traffic the IDS sees.
+Traffic that passes through the server firewall: between the internet and the homelab, or between VLANs. It is the only traffic the IDS sees.
 _Avoid_: monitored traffic, all traffic
 
 **Home LAN**:
-The Sofia household network 192.168.1.0/24, run by the TP-Link AX6000. Its devices reach the internet without crossing the edge firewall.
+The Sofia household network 192.168.1.0/24, run by the home router. Its devices reach the internet without crossing the server firewall. It carries IPv4 only for household devices.
 _Avoid_: LAN, client network
 
+**Home router**:
+The Sofia router that holds the public IPv4 address, runs the home LAN and its Wi-Fi, and hands everything bound for the homelab to the server firewall. A GL.iNet Flint 4 since 2026-12-15, replacing the TP-Link AX6000. It is also the perimeter firewall.
+_Avoid_: the Flint, gateway, ISP router
+
+**Perimeter firewall**:
+The firewall that decides which internet traffic enters the Sofia site, for household devices and the homelab alike. It holds the CrowdSec bans and the homelab's IPv6 tunnel. The home router plays this role.
+_Avoid_: edge firewall, main firewall
+
+**Server firewall**:
+The firewall that guards the homelab VLANs from the home LAN and from each other, and runs the IDS. OPNsense plays this role; it was called the edge firewall until it handed internet filtering to the perimeter firewall.
+_Avoid_: edge firewall, pfSense, the firewall
+
+**C2 block**:
+A block on outbound connections to a known botnet command server. It stops a device from reaching the destination and never quarantines the device itself.
+_Avoid_: quarantine, ban, outbound ban
+
 **Opted-in machine**:
-A machine that trusts the homelab's interception certificate, so the firewall's proxy decrypts its HTTPS.
+A machine that trusts the homelab's interception certificate, so the server firewall's proxy decrypts its HTTPS.
 _Avoid_: decrypted device, MITM target
 
 **East-west traffic**:
-Traffic between hosts on the same VLAN that never reaches the firewall, such as node-to-node traffic on VLAN 20.
+Traffic between hosts on the same VLAN that never reaches the server firewall, such as node-to-node traffic on VLAN 20.
 _Avoid_: internal traffic, lateral traffic
 
 ### Sites and backups
