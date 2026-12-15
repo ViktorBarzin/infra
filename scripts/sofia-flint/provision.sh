@@ -20,12 +20,27 @@ set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROUTER=${ROUTER:-root@192.168.1.1}
 
+# The weekly config backup (scripts/router-config-backup.sh on the PVE host)
+# logs in with a key that can only run sysupgrade -b. Pin it here, and record
+# this router's host key on the PVE host so the backup's BatchMode login works.
+PVE=${PVE:-root@192.168.1.127}
+backup_key=$(ssh -o BatchMode=yes "$PVE" cat /root/.ssh/id_router_backup.pub)
+ssh -o BatchMode=yes "$PVE" "ssh-keygen -F 192.168.1.1 >/dev/null || ssh-keyscan -t ed25519 192.168.1.1 2>/dev/null >>/root/.ssh/known_hosts"
+
 for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
 
-ssh -o BatchMode=yes "$ROUTER" sh -s <<'EOF'
+# ssh joins its arguments into one command line, so the key goes in quotes.
+ssh -o BatchMode=yes "$ROUTER" sh -s -- "'$backup_key'" <<'EOF'
 set -eu
+keys=/etc/dropbear/authorized_keys
+backup_line="command=\"sysupgrade -k -b - 2>/dev/null\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $1"
+if ! grep -qxF "$backup_line" "$keys"; then
+	{ grep -vF 'command="sysupgrade -k -b' "$keys" || true; echo "$backup_line"; } >"$keys.new"
+	chmod 600 "$keys.new" && mv "$keys.new" "$keys"
+	echo "backup key: pinned"
+fi
 
 # install SRC DEST: move SRC into place if it differs, keep DEST over upgrades.
 install() {

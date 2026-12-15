@@ -32,9 +32,10 @@ SSH_KEY="${ROUTER_BACKUP_SSH_KEY:-/root/.ssh/id_router_backup}"
 # Weekly runs, so 8 copies = about two months on sda. The Synology keeps its
 # own daily snapshots of the Backup share on top of that.
 KEEP="${ROUTER_BACKUP_KEEP:-8}"
-# name=ssh-target, space separated. Targets are tunnel addresses, reached from
-# this host via the TP-Link -> pfSense -> WireGuard route.
-ROUTERS="${ROUTERS:-mladost3-openwrt=root@10.3.2.7}"
+# name=ssh-target, space separated. mladost3 is reached over the site-to-site
+# tunnel through OPNsense; the Sofia Flint (the home router and perimeter
+# firewall, scripts/sofia-flint/provision.sh) sits on this host's own LAN.
+ROUTERS="${ROUTERS:-mladost3-openwrt=root@10.3.2.7 flint-sofia=root@192.168.1.1}"
 DATE="$(date +%Y%m%d)"
 
 log()  { echo "$(date '+%F %T') $*"; }
