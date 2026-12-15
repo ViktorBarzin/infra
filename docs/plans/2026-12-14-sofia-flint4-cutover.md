@@ -17,23 +17,20 @@ If a check fails, the cables go back to the AX6000, which was not changed.
 
 ## Cables
 
-The R730 and the garage switch go on LAN6 to LAN9, the only ports that pass the camera's VLAN 30 tags.
+The R730, the garage switch and the NAS go on LAN6 to LAN9. These ports are on one switch chip. They pass the camera's VLAN 30 tags, and the nightly R730 to NAS backup stays off the router CPU. The 100 Mbit devices go on the 2.5G ports.
 
 ```excalidraw
 [
   {"type": "rectangle", "id": "isp", "x": 0, "y": 0, "width": 220, "height": 70, "backgroundColor": "#ffd8a8", "label": {"text": "ISP line", "fontSize": 18}},
-  {"type": "rectangle", "id": "flint", "x": 330, "y": 130, "width": 300, "height": 330, "backgroundColor": "#b2f2bb", "label": {"text": "Flint 4\n192.168.1.1", "fontSize": 20}},
-  {"type": "rectangle", "id": "wan", "x": 355, "y": 150, "width": 250, "height": 50, "backgroundColor": "#d3f9d8", "label": {"text": "WAN/LAN1", "fontSize": 16}},
-  {"type": "rectangle", "id": "g1", "x": 355, "y": 380, "width": 250, "height": 60, "backgroundColor": "#d3f9d8", "label": {"text": "LAN2-LAN5 (2.5G)", "fontSize": 16}},
-  {"type": "rectangle", "id": "g2", "x": 355, "y": 240, "width": 250, "height": 60, "backgroundColor": "#d3f9d8", "label": {"text": "LAN6-LAN9 (pass VLAN 30)", "fontSize": 16}},
-  {"type": "rectangle", "id": "r730", "x": 760, "y": 150, "width": 230, "height": 60, "backgroundColor": "#e9ecef", "label": {"text": "LAN6: R730 eno1", "fontSize": 16}},
-  {"type": "rectangle", "id": "sw2", "x": 760, "y": 230, "width": 230, "height": 60, "backgroundColor": "#e9ecef", "label": {"text": "LAN7: garage switch P1", "fontSize": 16}},
-  {"type": "rectangle", "id": "alarm", "x": 760, "y": 310, "width": 230, "height": 60, "backgroundColor": "#e9ecef", "label": {"text": "LAN8, LAN9: alarm", "fontSize": 16}},
-  {"type": "rectangle", "id": "rest", "x": 0, "y": 380, "width": 220, "height": 80, "backgroundColor": "#e9ecef", "label": {"text": "LAN2 NAS, LAN3 hall PC,\nLAN4 Pi, LAN5 study PC", "fontSize": 15}},
+  {"type": "rectangle", "id": "flint", "x": 330, "y": 130, "width": 300, "height": 400, "backgroundColor": "#b2f2bb", "label": {"text": "Flint 4\n192.168.1.1", "fontSize": 20}},
+  {"type": "rectangle", "id": "wan", "x": 355, "y": 150, "width": 250, "height": 50, "backgroundColor": "#d3f9d8", "label": {"text": "WAN/LAN1 (10G)", "fontSize": 16}},
+  {"type": "rectangle", "id": "g2", "x": 355, "y": 240, "width": 250, "height": 60, "backgroundColor": "#d3f9d8", "label": {"text": "LAN6-LAN9 (1G, pass VLAN 30)", "fontSize": 16}},
+  {"type": "rectangle", "id": "g1", "x": 355, "y": 380, "width": 250, "height": 60, "backgroundColor": "#d3f9d8", "label": {"text": "WAN/LAN2-LAN5 (2.5G)", "fontSize": 16}},
+  {"type": "rectangle", "id": "sfp", "x": 355, "y": 460, "width": 250, "height": 50, "backgroundColor": "#d3f9d8", "label": {"text": "SFP+ (empty)", "fontSize": 16}},
+  {"type": "rectangle", "id": "dsa", "x": 760, "y": 200, "width": 260, "height": 140, "backgroundColor": "#e9ecef", "label": {"text": "LAN6: R730 eno1\nLAN7: garage switch P1\nLAN8: NAS\nLAN9: study PC", "fontSize": 16}},
+  {"type": "rectangle", "id": "rest", "x": 0, "y": 370, "width": 230, "height": 110, "backgroundColor": "#e9ecef", "label": {"text": "WAN/LAN2: hall PC\nLAN3: Raspberry Pi\nLAN4, LAN5: alarm", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "isp"}, "end": {"id": "wan"}, "strokeColor": "#495057"},
-  {"type": "arrow", "start": {"id": "g2"}, "end": {"id": "r730"}, "strokeColor": "#495057"},
-  {"type": "arrow", "start": {"id": "g2"}, "end": {"id": "sw2"}, "strokeColor": "#495057"},
-  {"type": "arrow", "start": {"id": "g2"}, "end": {"id": "alarm"}, "strokeColor": "#495057"},
+  {"type": "arrow", "start": {"id": "g2"}, "end": {"id": "dsa"}, "strokeColor": "#495057"},
   {"type": "arrow", "start": {"id": "g1"}, "end": {"id": "rest"}, "strokeColor": "#495057"}
 ]
 ```
@@ -43,11 +40,14 @@ The R730 and the garage switch go on LAN6 to LAN9, the only ports that pass the 
 | WAN | ISP line | WAN/LAN1 |
 | 1 | R730 eno1 | LAN6 |
 | 2 | garage switch P1 (VLAN 30 tagged) | LAN7 |
-| 7, 8 | alarm (cable splitter) | LAN8, LAN9 |
-| 3 | NAS | LAN2 |
-| 4 | hall PC | LAN3 |
-| 5 | Raspberry Pi | LAN4 |
-| 6 | study PC | LAN5 |
+| 3 | NAS | LAN8 |
+| 6 | study PC | LAN9 |
+| 4 | hall PC (links at 100 Mbit) | WAN/LAN2 |
+| 5 | Raspberry Pi | LAN3 |
+| 7, 8 | alarm (cable splitter, 100 Mbit) | LAN4, LAN5 |
+| none | empty on the day | SFP+ |
+
+After the cutover is stable, a Cisco GLC-T 1G copper module can go in the SFP+ port for the study PC, which frees LAN9. That module links at 1G only, so it must not feed the alarm or the hall PC.
 
 ## Settings the Flint takes over
 
@@ -74,11 +74,11 @@ Read from the live AX6000 on the day by `scripts/sofia-flint/cutover.py`.
 | 3 | Emil | Move the 9 cables as in the table; leave the AX6000 off | |
 | 4 | Emil | Power on the Flint, wait 3 minutes | Internet on a phone |
 | 5 | Claude | Run the checks below | All pass |
-| 6 | Claude | Add the Prometheus scrape of 192.168.1.1:9100, switch on remote syslog, update networking.md | Target up |
+| 6 | Claude | Add the Prometheus scrape of 192.168.1.1:9100, update networking.md | Target up |
 
 | Check after step 4 | Pass when |
 |---|---|
-| WAN | address 176.12.22.76 |
+| WAN | same public address as before |
 | OPNsense | gateway 192.168.1.1 up |
 | R730 | bond active on eno1 |
 | Camera | Frigate stream live |
