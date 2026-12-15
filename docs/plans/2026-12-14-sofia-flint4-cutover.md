@@ -1,5 +1,5 @@
 ---
-status: draft
+status: done
 plan: true
 ---
 
@@ -17,7 +17,7 @@ If a check fails, the cables go back to the AX6000, which was not changed.
 
 ## Cables
 
-The R730, the garage switch and the NAS go on LAN6 to LAN9. These ports are on one switch chip. They pass the camera's VLAN 30 tags, and the nightly R730 to NAS backup stays off the router CPU. The 100 Mbit devices go on the 2.5G ports.
+The R730, the garage switch and the NAS go on LAN6 to LAN9. These ports are on one switch chip. They pass the camera's VLAN 30 tags, and the nightly R730 to NAS backup stays off the router CPU. The 100 Mbit devices go on the 2.5G ports. As cabled on 2026-12-15, WAN/LAN2 holds the hall TV instead of the hall PC.
 
 ```excalidraw
 [
@@ -28,7 +28,7 @@ The R730, the garage switch and the NAS go on LAN6 to LAN9. These ports are on o
   {"type": "rectangle", "id": "g1", "x": 355, "y": 380, "width": 250, "height": 60, "backgroundColor": "#d3f9d8", "label": {"text": "WAN/LAN2-LAN5 (2.5G)", "fontSize": 16}},
   {"type": "rectangle", "id": "sfp", "x": 355, "y": 460, "width": 250, "height": 50, "backgroundColor": "#d3f9d8", "label": {"text": "SFP+ (empty)", "fontSize": 16}},
   {"type": "rectangle", "id": "dsa", "x": 760, "y": 200, "width": 260, "height": 140, "backgroundColor": "#e9ecef", "label": {"text": "LAN6: R730 eno1\nLAN7: garage switch P1\nLAN8: NAS\nLAN9: study PC", "fontSize": 16}},
-  {"type": "rectangle", "id": "rest", "x": 0, "y": 370, "width": 230, "height": 110, "backgroundColor": "#e9ecef", "label": {"text": "WAN/LAN2: hall PC\nLAN3: Raspberry Pi\nLAN4, LAN5: alarm", "fontSize": 16}},
+  {"type": "rectangle", "id": "rest", "x": 0, "y": 370, "width": 230, "height": 110, "backgroundColor": "#e9ecef", "label": {"text": "WAN/LAN2: hall TV\nLAN3: Raspberry Pi\nLAN4, LAN5: alarm", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "isp"}, "end": {"id": "wan"}, "strokeColor": "#495057"},
   {"type": "arrow", "start": {"id": "g2"}, "end": {"id": "dsa"}, "strokeColor": "#495057"},
   {"type": "arrow", "start": {"id": "g1"}, "end": {"id": "rest"}, "strokeColor": "#495057"}
@@ -42,7 +42,8 @@ The R730, the garage switch and the NAS go on LAN6 to LAN9. These ports are on o
 | 2 | garage switch P1 (VLAN 30 tagged) | LAN7 |
 | 3 | NAS | LAN8 |
 | 6 | study PC | LAN9 |
-| 4 | hall PC (links at 100 Mbit) | WAN/LAN2 |
+| 4 | hall PC (links at 100 Mbit) | not connected |
+| none | hall TV | WAN/LAN2 |
 | 5 | Raspberry Pi | LAN3 |
 | 7, 8 | alarm (cable splitter, 100 Mbit) | LAN4, LAN5 |
 | none | empty on the day | SFP+ |
