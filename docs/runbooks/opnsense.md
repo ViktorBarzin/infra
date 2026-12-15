@@ -5,12 +5,12 @@ OPNsense is the edge firewall since the cutover on 2026-11-10 (ADR-0038, plan `d
 | | |
 |---|---|
 | VM | 100 `opnsense` on the Proxmox host, 8 vCPU, 8 GB, 32 GB `local-lvm`, `stacks/opnsense` (Terraform, bpg/proxmox) |
-| Version | OPNsense 26.7.8, plugins os-crowdsec, os-haproxy, os-tailscale, os-node_exporter, os-squid (installed by the playbook's `squid` area) |
+| Version | OPNsense 26.7.8, plugins os-crowdsec, os-haproxy, os-tailscale, os-node_exporter (os-squid was removed on 2026-12-15; the playbook's `squid` area keeps it absent) |
 | Addresses | WAN 192.168.1.2, fdfe:e989:d3ce:1::1 and the link to the Flint 2001:470:5a7f:1::2 (IPv6 gateway `FLINT_GWv6`, 2001:470:5a7f:1::1), VLAN 10 10.0.10.1 and 2001:470:6f:43d::1, VLAN 20 10.0.20.1 and 2001:470:5a7f:20::1, VLAN 30 10.0.30.1, WireGuard 10.3.2.1, tailnet 100.64.0.17 (staging used .250/.2, kept in `addresses.yml`) |
 | GUI | https://opnsense.viktorbarzin.me (Authentik, then OPNsense login as root); on the LAN `https://10.0.10.1:8443` |
 | SSH | `root@10.0.10.1` with the Ansible key (Vault `secret/opnsense ssh_private_key`, `~/.ssh/opnsense/id_ed25519`) or any key in `authorized_keys.yml` (Ed25519 only since 2026-12-06); root's shell is csh, so pipe scripts to `/bin/sh -s` |
 | Serial console | `qm terminal 100` on the Proxmox host (login prompt on serial since the second reboot after the console change) |
-| Secrets | Vault `secret/opnsense`: `root_password`, `api_key`, `api_secret`, `ssh_*`, `pve_api_token`, `squid_ca_intermediate_key` (the Squid interception intermediate, phase 5 of the network IDS plan), `tailscale_preauth_key`, `wireguard_tun_wg0_private_key` and `outbound_ssh_private_key` (both pfSense's), `wg_psk_<peer>` (one WireGuard preshared key per peer, `docs/architecture/vpn.md`) |
+| Secrets | Vault `secret/opnsense`: `root_password`, `api_key`, `api_secret`, `ssh_*`, `pve_api_token`, `squid_ca_intermediate_key` (the retired Squid interception intermediate, unused since 2026-12-15), `tailscale_preauth_key`, `wireguard_tun_wg0_private_key` and `outbound_ssh_private_key` (both pfSense's), `wg_psk_<peer>` (one WireGuard preshared key per peer, `docs/architecture/vpn.md`) |
 | Config source | `playbooks/files/opnsense/*.yml` (converted from pfSense once, now edited by hand), applied by `playbooks/opnsense.yml` |
 
 ## Everyday
@@ -70,7 +70,7 @@ Suricata's capture missed 4.4% of the packets it should have inspected (blind sp
 
 What limits it now: OPNsense's pcap mode runs one worker thread per interface (`W#01-vtnet2`), and VLAN 20 carries about 13,000 packets a second at night, most of it video (Frigate pulling RTSP on node1, tv app streams) and NFS. That thread reached 88% of a core in a 6-second sample during the warm-up after a restart.
 
-Counters: `netsec_suricata_capture_kernel_packets_total`, `netsec_suricata_capture_kernel_drops_total` and `netsec_suricata_flow_bypassed_packets_total` from `netsec-squid-metrics` (cron on OPNsense, `stats.log` every 5 minutes). Alert `SuricataCaptureDrops`: more than 1% missed over an hour.
+Counters: `netsec_suricata_capture_kernel_packets_total`, `netsec_suricata_capture_kernel_drops_total` and `netsec_suricata_flow_bypassed_packets_total` from `netsec-suricata-metrics` (cron on OPNsense, area `suricata`, `stats.log` every 5 minutes). Alert `SuricataCaptureDrops`: more than 1% missed over an hour; `SuricataCaptureMetricsMissing` when the counters stop.
 
 Measured after the change (5-minute `stats.log` intervals, local time, 2026-11-11; Suricata restarted 01:58, live rule reload 02:19:09 to 02:19:42):
 
@@ -91,13 +91,9 @@ A second EVE file, `eve-meta.json` (alert, DNS responses, TLS, HTTP), feeds Clic
 
 Two trusted bulk flows never reach Suricata (kernel `bpf-filter` in `playbooks/files/opnsense/suricata-netsec-capture.yaml`, Viktor 2026-11-11): NFS to the Proxmox host (192.168.1.127, port 2049) and SSH between the devvm and the Proxmox host. Local bypass still copies every packet into Suricata before skipping it, and their bursts overflowed even the 32 MB buffer (0.46% missed per hour, e.g. 1.4M NFS packets and a 1.6 GB devvm-to-Proxmox SSH copy at 03:20 local). SSH to the host from anywhere else stays inspected.
 
-## Squid (decryption for opted-in machines)
+## Squid (removed)
 
-os-squid decrypts HTTP and HTTPS only for the machines in alias `opted_in`, which is empty: the redirects in `nat_port_forwards.yml` match that alias alone, and Squid listens only on loopback (3128, 3129, and a plain 3130). The `squid` area installs the plugin, imports the interception root (certificate only) and intermediate (with its key from Vault) into System > Trust, writes the settings, the JSON access log (`/usr/local/etc/squid/post-auth/netsec-log.conf`), its rotation and syslog-ng tail, and the metrics cron. Opting a machine in, the no-bump list and CA renewal: `docs/runbooks/network-ids.md`, "Decryption (phase 5)".
-
-- The no-bump list is `opn_squid_nobump` in `tasks/opnsense/squid.yml`; apply `--tags squid` after editing it.
-- Squid logs `ERROR: No forward-proxy ports configured` when it has only intercept ports; the loopback port 3130 in `netsec-log.conf` is there for that.
-- Squid's `%"` log code escapes a value but does not add quotes; `netsec-log.conf` wraps each such field in quotes itself.
+os-squid decrypted HTTP and HTTPS for the machines in alias `opted_in`, which stayed empty from 2026-11-10. On 2026-12-15 the plugin, its 8 redirects, the alias, the two QUIC reject rules, the interception CAs and the Squid log shipping were removed. The `squid` area now only keeps them absent: Squid off, plugin removed, files gone, CAs out of System > Trust.
 
 ## Rebuild from nothing
 

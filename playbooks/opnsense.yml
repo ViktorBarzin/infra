@@ -208,7 +208,7 @@
       ansible.builtin.import_tasks: tasks/opnsense/safety.yml
       tags: [netsec_eve]
 
-    - name: Squid intercept for opted-in machines
+    - name: Squid absent
       ansible.builtin.import_tasks: tasks/opnsense/squid.yml
       tags: [squid]
     - name: Safety checks after Squid

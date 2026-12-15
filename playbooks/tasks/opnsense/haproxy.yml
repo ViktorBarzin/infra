@@ -190,7 +190,7 @@
 # The mail frontends' JSON connection log goes to netsec.haproxy in ClickHouse
 # (docs/architecture/network-security-monitoring.md, "HAProxy connections").
 # A bad file here would stop every syslog-ng log path at the next restart, so
-# it is removed again when the syntax check fails (as in squid.yml).
+# it is removed again when the syntax check fails (as in netsec_eve.yml).
 - name: syslog-ng path for the HAProxy netsec log
   block:
     - name: syslog-ng file

@@ -285,3 +285,21 @@
   changed_when: false
   register: opn_ids_maxbuf
   failed_when: not ansible_check_mode and (opn_ids_maxbuf.stdout | int) < 33554432
+
+# Capture counters for SuricataCaptureDrops (node_exporter textfile, written
+# every minute from stats.log).
+- name: Capture metrics script
+  ansible.builtin.copy:
+    src: "{{ opn_dir }}/netsec-suricata-metrics.sh"
+    dest: /usr/local/bin/netsec-suricata-metrics
+    owner: root
+    group: wheel
+    mode: "0755"
+
+- name: Capture metrics every minute
+  ansible.builtin.copy:
+    src: "{{ opn_dir }}/cron-netsec-suricata"
+    dest: /usr/local/etc/cron.d/netsec-suricata
+    owner: root
+    group: wheel
+    mode: "0644"

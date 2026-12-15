@@ -46,10 +46,6 @@ _Avoid_: edge firewall, pfSense, the firewall
 A block on outbound connections to a known botnet command server. It stops a device from reaching the destination and never quarantines the device itself.
 _Avoid_: quarantine, ban, outbound ban
 
-**Opted-in machine**:
-A machine that trusts the homelab's interception certificate, so the server firewall's proxy decrypts its HTTPS.
-_Avoid_: decrypted device, MITM target
-
 **East-west traffic**:
 Traffic between hosts on the same VLAN that never reaches the server firewall, such as node-to-node traffic on VLAN 20.
 _Avoid_: internal traffic, lateral traffic

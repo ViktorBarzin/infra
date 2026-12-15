@@ -1,0 +1,2 @@
+# Installed as /usr/local/etc/cron.d/netsec-suricata by playbooks/tasks/opnsense/suricata.yml.
+*	*	*	*	*	root	/usr/local/bin/netsec-suricata-metrics
