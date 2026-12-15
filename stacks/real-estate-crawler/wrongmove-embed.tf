@@ -237,9 +237,7 @@ resource "kubernetes_network_policy_v1" "wrongmove_embed" {
 # (wrongmove-floorplan-ocr.tf) adds 1 CPU and 1229Mi: steady 2150m and
 # 4301Mi (84%), and 4621Mi with the surge pod and a scrape CronJob (64Mi).
 # The OpenRent CronJob (512Mi) still fits beside the surge pod, at 5069Mi;
-# anything larger needs more quota. Limits: wrongmove-floorplan-ocr's 4Gi
-# limit (sized to Pillow's decode cap, see its file) put limits.memory at
-# about 11.5Gi of 16Gi on 2026-12-13.
+# anything larger needs more quota.
 resource "kubernetes_resource_quota_v1" "wrongmove" {
   metadata {
     name      = "wrongmove-quota"
