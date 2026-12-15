@@ -342,29 +342,6 @@ PARTITION BY toYYYYMMDD(ts)
 ORDER BY (event_type, toStartOfHour(ts), src_ip, ts)
 TTL toDateTime(ts) + INTERVAL 365 DAY DELETE;
 
--- Squid access log for opted-in machines (phase 5). 365 days.
-CREATE TABLE IF NOT EXISTS netsec.proxy
-(
-    ts         DateTime64(3, 'UTC') CODEC(Delta, ZSTD(1)),
-    client_ip  IPv6,
-    method     LowCardinality(String),
-    host       String,
-    url          String CODEC(ZSTD(3)),
-    sni          String,
-    bump_mode    LowCardinality(String),
-    status       UInt16,
-    bytes        UInt64,
-    squid_status LowCardinality(String),
-    duration_ms  UInt32,
-    server_ip    IPv6,
-    user_agent   String CODEC(ZSTD(3))
-)
-ENGINE = MergeTree
-PARTITION BY toYYYYMMDD(ts)
-ORDER BY (toStartOfHour(ts), client_ip, ts)
-TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
-SETTINGS ttl_only_drop_parts = 1;
-
 -- Pod DNS lookups logged by node-local-dns, sent by Alloy over OTLP (phase 4). 365 days.
 CREATE TABLE IF NOT EXISTS netsec.dns_queries
 (
@@ -637,28 +614,6 @@ AS
 SELECT toStartOfHour(ts) AS hour, client_ip, frontend_port, termination,
        count() AS connections, sum(bytes_in) AS bytes_in, sum(bytes_out) AS bytes_out
 FROM netsec.haproxy
-WHERE ts >= toDateTime64('2026-11-11 12:05:00', 3, 'UTC')
-GROUP BY ALL;
-
--- Squid requests from opted-in machines, per hour, client and host.
-CREATE TABLE IF NOT EXISTS netsec.proxy_hourly
-(
-    hour      DateTime('UTC'),
-    client_ip IPv6,
-    host      String,
-    bump_mode LowCardinality(String),
-    requests  UInt64,
-    bytes     UInt64
-)
-ENGINE = SummingMergeTree((requests, bytes))
-PARTITION BY toYYYYMMDD(hour)
-ORDER BY (hour, client_ip, host, bump_mode);
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS netsec.proxy_hourly_mv TO netsec.proxy_hourly
-DEFINER = default SQL SECURITY DEFINER
-AS
-SELECT toStartOfHour(ts) AS hour, client_ip, host, bump_mode, count() AS requests, sum(bytes) AS bytes
-FROM netsec.proxy
 WHERE ts >= toDateTime64('2026-11-11 12:05:00', 3, 'UTC')
 GROUP BY ALL;
 

@@ -771,7 +771,7 @@ go test ./...
 ## Legacy webhook use-cases (preserved)
 
 This binary is also the in-cluster `infra-cli` image. Invocations starting with
-`-use-case=<vpn|setup-openwrt-dns|add-email-alias|...>` fall through to the
+`-use-case=<setup-openwrt-dns|add-email-alias|...>` fall through to the
 original flag-based path unchanged, so the webhook handler is unaffected.
 
 ## Design

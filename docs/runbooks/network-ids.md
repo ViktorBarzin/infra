@@ -411,5 +411,6 @@ enforcement action to the policy: the stack is watch-only by decision.
 Squid on OPNsense decrypted HTTP and HTTPS for the machines in alias
 `opted_in` from 2026-11-10. Nobody was ever opted in. Squid, its redirects,
 the alias, the QUIC reject rules and the interception CAs were removed on
-2026-12-15; the playbook's `squid` area keeps them absent. The `netsec.proxy`
-table and its Vector route stay, empty, for the history.
+2026-12-15; the playbook's `squid` area keeps them absent. The empty
+`netsec.proxy` and `netsec.proxy_hourly` tables and their Vector route were
+removed the same day.

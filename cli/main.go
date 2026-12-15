@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	validUseCases = []string{vpnUseCaseFlagName, setupOpenWRTDNSFlagName, addEmailAliasUseCase}
+	validUseCases = []string{setupOpenWRTDNSFlagName, addEmailAliasUseCase}
 )
 
 func main() {
@@ -45,10 +45,6 @@ func run() error {
 	useCase := flag.String(useCaseFlagName, "", fmt.Sprintf("Use case to run. Available use cases are: %+v", validUseCases))
 	printResultOnly := flag.Bool(printResultOnlyFlagName, false, "Whether or not to print only the result (allocated ip) or print full command logging")
 	// repoRootParam := flag.String(repoRootFlagName, "", fmt.Sprintf("Path to the root of the infra repository."))
-
-	// VPN flags
-	vpnClientName := flag.String(vpnClientNameFlagName, "", fmt.Sprintf("Friendly VPN user name."))
-	vpnClientPubKey := flag.String(vpnClientPubKeyFlagName, "", fmt.Sprintf("VPN client public key."))
 
 	// OpenWRT DNS flags
 	openWRTNewDNS := flag.String(setupOpenWRTNewDNSFlagName, "", fmt.Sprintf("New DNS server to set."))
@@ -86,36 +82,6 @@ func run() error {
 	var err error
 
 	switch *useCase {
-	case vpnUseCaseFlagName:
-		gitFs, err := NewGitFS(repository)
-		if err != nil {
-			return errors.Wrapf(err, "failed to initialize git fs")
-		}
-		worktree, err := gitFs.repo.Worktree()
-		if err != nil {
-			return errors.Wrapf(err, "failed to get worktree")
-		}
-
-		// get last used ip and increment
-		ip, err := getAndUpdateIP(gitFs, vpnLastIPConfFileRelative)
-		if err != nil {
-			return errors.Wrapf(err, "failed to get valid last ip from file %s", vpnLastIPConfFileRelative)
-		}
-		// insert new vpn client config
-		err = addVPNClient(gitFs, *vpnClientName, *vpnClientPubKey, vpnClientsConfFileRelative, ip)
-		if err != nil {
-			return errors.Wrapf(err, "failed to add vpn client")
-		}
-		// commit changes
-		if _, err = worktree.Commit("Added new VPN client config", &git.CommitOptions{All: true, Author: &object.Signature{Name: "Webhook Handler Bot"}}); err != nil {
-			return errors.Wrapf(err, "failed to commit")
-		}
-		if *printResultOnly {
-			println(ip)
-		}
-		if err = gitFs.Push(); err != nil {
-			return errors.Wrapf(err, "failed to push changes")
-		}
 	case setupOpenWRTDNSFlagName:
 		if *openWRTNewDNS == "" {
 			return fmt.Errorf("New DNS cannot be empty")

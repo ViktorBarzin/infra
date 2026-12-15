@@ -130,9 +130,6 @@ How to read it
   haproxy      one row per connection to the internet-facing mail ports
                (25, 465, 587, 993) with the real client_ip, bytes, duration and
                termination (HAProxy's two-letter state, e.g. CD = client hung up).
-  proxy        Squid access log for opted-in machines (alias opted_in).
-               url has its query string stripped; sni and bump_mode (bump or
-               splice) show what was decrypted. Empty while nobody is opted in.
   dns_queries  pod DNS lookups logged by node-local-dns, sent by Alloy over OTLP.
                client_ip is the pod; name it with kube_pod_info.
   tetragon     process starts and outbound connects from k8s nodes.

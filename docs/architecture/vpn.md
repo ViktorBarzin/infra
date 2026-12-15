@@ -243,6 +243,8 @@ Results of the post-quantum plan (`docs/plans/2026-12-06-post-quantum-hardening.
 3. Traffic is encrypted end-to-end with WireGuard, DERP only relays packets.
 4. No additional ports needed — DERP uses the same HTTPS ingress as Headscale (443).
 
+**Addresses in the region 999 node**: `ipv4` is the WAN address `176.12.22.76` and `ipv6` is Traefik's `2001:470:5a7f:20::203`, the address the `headscale.viktorbarzin.me` AAAA record points at. The IPv6 pass lists on the Flint and OPNsense allow TCP 443 to `::203`, so DERP works over IPv6. They do not allow UDP 3478, and coturn has no IPv6 address, so STUN for this region is IPv4 only. The `ipv6` value was the HE tunnel address `2001:470:6e:43d::2` until 2026-12-15. Since ADR-0048 that address is the Flint itself, so clients reached GL's web UI and reported an intercepted connection with a `console.gl-inet.com` certificate.
+
 **Performance**: DERP adds latency (extra hop through Sofia K8s cluster), but ensures connectivity in all scenarios.
 
 ### Split DNS Architecture
@@ -498,18 +500,20 @@ home router's forwards of 51820 and 88 and the OPNsense forward of 51820
 were removed, and `10.0.20.207` is free. Roaming devices use the Headscale
 tailnet, which falls back to DERP over 443 where UDP is blocked; permanent
 sites stay on the OPNsense hub on `:51821`. To rebuild it, restore
-`stacks/wireguard` from git history; its keys and static peers are still in
-Vault (below).
+`stacks/wireguard` from git history; its keys and static peers are in older
+Vault versions (below).
 
 ### Vault Secrets
 
 - Headscale OIDC client secret: `secret/headscale/oidc_client_secret`
 - Site WireGuard keys live in `secret/viktor`: `mladost3_wg_private_key` / `mladost3_wg_public_key`, and `backup_mx_wg_*` for mx2. No London or Valchedrym router keys were found in Vault on 2026-10-03. An earlier version of this doc named `secret/pfsense/wg_privkey_*`, a path that does not exist. The hub's private key is `wireguard_tun_wg0_private_key` in `secret/opnsense`.
 - Site-to-site hub preshared keys, one per peer, are in `secret/opnsense`: `wg_psk_valchedrym`, `wg_psk_london`, `wg_psk_backup_mx`, `wg_psk_mladost3`.
-- Retired roaming server (`stacks/wireguard`, until 2026-12-15): `secret/platform` fields
-  `wireguard_wg_0_key` (private key), `wireguard_wg_0_conf` (static peers) and
-  `wireguard_wg_0_psk_<peer>`. Portal devices and their PSKs: `secret/vpn-portal`
-  field `wg_peers`.
+- Retired roaming server (`stacks/wireguard`, until 2026-12-15): its `wireguard_*`
+  fields (private key, static peers, firewall script, peer PSKs) were removed from
+  `secret/platform` and `secret/viktor` on 2026-12-15. They remain in the older
+  versions: `vault kv get -version=96 secret/platform` and `-version=147 secret/viktor`.
+  The server shared its private key with the OPNsense hub, whose copy is
+  `wireguard_tun_wg0_private_key` in `secret/opnsense`.
 
 ## Decisions & Rationale
 
