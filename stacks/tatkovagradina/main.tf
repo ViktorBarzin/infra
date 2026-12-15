@@ -51,6 +51,18 @@ module "app" {
 
   replicas = 1
 
+  # The pod resizes product photos with sharp (libvips) for /img/<id>/<width>,
+  # two decodes at a time, and caches them in the bucket. The module default
+  # (256Mi, sized for tasks at ~50 MiB) is too small. Measured 2026-12-15:
+  # idle ~80 MiB, and ~211 MiB after a cold-cache burst of ~150 resizes,
+  # which libvips/glibc keeps resident. One burst at 22:24 UTC went past
+  # 256Mi and the kernel OOM-killed bun (KernelOOMKiller). The largest stored
+  # photo is 7.3 MP JPEG.
+  resources = {
+    requests = { cpu = "50m", memory = "192Mi" }
+    limits   = { memory = "512Mi" }
+  }
+
   postgresql_host  = var.postgresql_host
   tls_secret_name  = var.tls_secret_name
   kube_config_path = var.kube_config_path
