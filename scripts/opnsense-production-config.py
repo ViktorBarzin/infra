@@ -3,9 +3,9 @@
 
 docs/runbooks/opnsense.md, cutover. Covers only what the REST API cannot
 set: interface assignment and addresses (pfSense's .1 IPv4 and static IPv6
-addresses, the WireGuard and HE tunnel interfaces), the switch that turns
+addresses, the WireGuard interface), the switch that turns
 IPv6 on, the Tailscale interface, the DNS rebind check and the system resolvers. Everything else (WireGuard instance and
-peers, the gif device, gateways, rules, Kea, radvd, Tailscale) is the
+peers, the WAN alias to the Flint, gateways, rules, Kea, radvd, Tailscale) is the
 production profile of playbooks/opnsense.yml, applied afterwards.
 
 Addresses come from playbooks/files/opnsense/addresses.yml (profile
@@ -54,11 +54,11 @@ def _assign(interfaces: ET.Element, key: str, fields: dict[str, str]) -> None:
         ET.SubElement(el, tag).text = text
 
 
-def render(src: bytes, fw: dict[str, str], wg: dict[str, str], dns: list[str], he: dict, ts: dict) -> bytes:
-    """he and ts are misc.yml interface entries. The HE interface has no address
-    of its own (the gif device carries the tunnel addresses); the Tailscale one
-    takes its address from tailscaled and exists so the tailnet rules have an
-    interface (pfSense used a dynamic interface group instead)."""
+def render(src: bytes, fw: dict[str, str], wg: dict[str, str], dns: list[str], ts: dict) -> bytes:
+    """ts is the misc.yml Tailscale interface entry. It takes its address from
+    tailscaled and exists so the tailnet rules have an interface (pfSense used
+    a dynamic interface group instead). The HE tunnel ends on the Sofia Flint
+    since 2026-12-15, so OPNsense assigns no tunnel interface."""
     missing = [k for k in ("wan_v6", "lan_v6", "opt1_v6") if k not in fw]
     if missing:
         raise ConfigError(f"profile has no {', '.join(missing)}: not the production profile")
@@ -83,10 +83,6 @@ def render(src: bytes, fw: dict[str, str], wg: dict[str, str], dns: list[str], h
     _assign(interfaces, wg["interface"], {
         "enable": "1", "if": "wg0", "descr": "WireGuard", "ipaddr": wg_addr, "subnet": wg_prefix,
     })
-    _assign(interfaces, he["key"], {
-        "enable": "1", "if": he["device"], "descr": he["description"], "mtu": str(he["mtu"]), "mss": str(he["mss"]),
-    })
-
     _assign(interfaces, ts["key"], {"enable": "1", "if": ts["device"], "descr": ts["description"]})
 
     settings = root.find("OPNsense/Interfaces/settings")
@@ -130,12 +126,11 @@ def main() -> int:
     tunnel = _yaml("wireguard.yml")["tunnels"][0]
     misc = _yaml("misc.yml")
     dns = misc["dns_servers"]
-    he = next(i for i in misc["interfaces"] if i["device"] == "gif0")
     ts = next(i for i in misc["interfaces"] if i["device"] == "tailscale0")
     with open(args.src, "rb") as f:
         src = f.read()
     try:
-        data = render(src, fw, tunnel, dns, he, ts)
+        data = render(src, fw, tunnel, dns, ts)
     except ConfigError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

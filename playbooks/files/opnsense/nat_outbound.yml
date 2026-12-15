@@ -181,20 +181,6 @@ rules:
   staticnatport: false
   nonat: false
   disabled: false
-- description: null
-  interface: opt3
-  ipprotocol: inet
-  protocol: any
-  source:
-    any: true
-  destination:
-    any: true
-  target:
-    interface: opt3
-  staticnatport: false
-  nonat: false
-  disabled: false
-  profile: production
 # Not from pfSense's manual rules: its automatic outbound NAT also covered the
 # static-route networks behind WireGuard; OPNsense's covers interface subnets
 # only. Site LAN traffic that leaves through WAN (to the Sofia home LAN, whose

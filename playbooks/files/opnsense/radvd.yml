@@ -17,6 +17,9 @@ interfaces:
   dnssl:
   - viktorbarzin.lan
   router_lifetime: null
+  # The HE tunnel on the Flint carries 1480 bytes; hosts that know it need
+  # no Packet Too Big round trip.
+  mtu: 1480
   priority: medium
   min_interval: null
   max_interval: null
@@ -32,6 +35,7 @@ interfaces:
   rdnss: []
   dnssl: []
   router_lifetime: 0
+  mtu: null
   priority: low
   min_interval: 10
   max_interval: 30

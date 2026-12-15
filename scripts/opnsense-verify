@@ -41,7 +41,7 @@ NOT_TESTABLE = [
     "WAN port forwards (the TP-Link forwards to pfSense's 192.168.1.2, not to .250)",
     "Kea DHCP (configured, disabled in staging)",
     "router advertisements (configured, disabled in staging)",
-    "HE tunnel and IPv6 (no gif, no IPv6 address in staging)",
+    "IPv6 and the WAN alias to the Flint (no IPv6 address in staging)",
     "WireGuard hub and site routes (another agent; production only)",
     "Tailscale routes and exit node (staging node has none)",
     "HAProxy PROXY v2 path end to end (Traefik trusts PROXY headers from 10.0.20.1 only)",
@@ -202,7 +202,6 @@ def main() -> int:
         echo "eve:$(grep -c 'eve-log' /usr/local/etc/suricata/suricata.yaml) syslog:$(grep -A3 'eve-log' /usr/local/etc/suricata/suricata.yaml | grep -c syslog)"
         echo "syslogdest:$(grep -h -o '"10\\.0\\.20\\.208"' /usr/local/etc/syslog-ng.conf.d/*.conf | head -1)"
         echo "wg:$(wg show wg0 listen-port 2>/dev/null) $(wg show wg0 public-key 2>/dev/null) $(wg show wg0 peers 2>/dev/null | wc -l | tr -d ' ')"
-        echo "gif:$(ifconfig gif0 2>/dev/null | awk '/tunnel inet/ {print $3, $5} /inet6/ && $2 !~ /^fe80/ {print $2}' | tr '\\n' ' ')"
         echo "ssh:ok"
     """ % ("kea-dhcp4 radvd" if prod else ""))
     lines = dict(line.split(":", 1) for line in out.stdout.splitlines() if ":" in line and not line.startswith("svc"))
@@ -221,9 +220,11 @@ def main() -> int:
         check(wg[:2] == [str(tun["listen_port"]), tun["public_key"]] and wg[2:] == [str(len(load("wireguard.yml")["peers"]))],
               "WireGuard wg0 on %s with pfSense's key and %d peers" % (tun["listen_port"], len(load("wireguard.yml")["peers"])),
               lines.get("wg", "").strip())
-        he = load("misc.yml")["he_tunnel"]
-        check(he["remote_address"] in lines.get("gif", "") and he["inner_local"] in lines.get("gif", ""),
-              "HE gif0 to %s with %s" % (he["remote_address"], he["inner_local"]), lines.get("gif", "").strip())
+        # The HE tunnel ends on the Sofia Flint; OPNsense reaches it over the WAN alias.
+        link = [v["network"].split("/")[0] for v in load("misc.yml")["virtual_ips"]]
+        check(all(a in v6 for a in link), "WAN alias to the Flint %s" % " ".join(link), " ".join(v6))
+        gif = [i for i in lines.get("ifs", "").split() if re.match(r"^gif\d+", i)]
+        check(not gif, "no gif device (the HE tunnel is on the Flint)", " ".join(gif))
     else:
         check(lines.get("pgrep", "").strip() == "", "kea, radvd and dnsmasq not running", lines.get("pgrep", "").strip())
         bad_if = [i for i in lines.get("ifs", "").split() if re.match(r"^(gif|wg)\d+", i)]

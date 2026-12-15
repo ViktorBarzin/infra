@@ -1,0 +1,16 @@
+# Virtual IPs (misc.yml virtual_ips): the WAN alias on the link to the Sofia
+# Flint, which ends the HE tunnel. Production only.
+- name: Virtual IPs
+  opnsense_mvc:
+    controller: interfaces/vip_settings
+    item: item
+    item_root: vip
+    match_key: descr
+    items: >-
+      {%- set out = [] -%}
+      {%- for v in (lookup('file', opn_dir + '/misc.yml') | from_yaml).virtual_ips | opn_active(opnsense_profile) -%}
+      {%-   set _ = out.append({'interface': v.interface, 'mode': v.mode, 'network': v.network, 'descr': v.description}) -%}
+      {%- endfor -%}
+      {{ out }}
+    prune: true
+    reconfigure: interfaces/vip_settings/reconfigure

@@ -361,8 +361,10 @@ port_forwards:
   natreflection: null
   associated_rule: pass
   disabled: false
+# The MX record's AAAA is Traefik's ::203; mail listens on ::204. IPv6 arrives
+# on WAN from the Sofia Flint, which ends the HE tunnel since 2026-12-15.
 - description: 'k8s-ipv6: mail 25 on ::203 to ::204'
-  interface: opt3
+  interface: wan
   ipprotocol: inet6
   protocol: tcp
   source:
@@ -379,7 +381,7 @@ port_forwards:
   profile: production
   managed_by: pfsense-k8s-ipv6.yml
 - description: 'k8s-ipv6: mail 465 on ::203 to ::204'
-  interface: opt3
+  interface: wan
   ipprotocol: inet6
   protocol: tcp
   source:
@@ -396,7 +398,7 @@ port_forwards:
   profile: production
   managed_by: pfsense-k8s-ipv6.yml
 - description: 'k8s-ipv6: mail 587 on ::203 to ::204'
-  interface: opt3
+  interface: wan
   ipprotocol: inet6
   protocol: tcp
   source:
@@ -413,7 +415,7 @@ port_forwards:
   profile: production
   managed_by: pfsense-k8s-ipv6.yml
 - description: 'k8s-ipv6: mail 993 on ::203 to ::204'
-  interface: opt3
+  interface: wan
   ipprotocol: inet6
   protocol: tcp
   source:

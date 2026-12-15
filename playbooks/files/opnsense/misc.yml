@@ -99,14 +99,6 @@ interfaces:
   block_private: false
   block_bogons: false
   profile: production
-- key: opt3
-  device: gif0
-  description: HE_IPv6
-  mtu: 1480
-  mss: 1480
-  block_private: false
-  block_bogons: false
-  profile: production
 - key: opt4
   device: vtnet3
   description: dCCTV
@@ -132,17 +124,17 @@ interface_groups:
 - name: Tailscale
   members: []
   description: Tailscale Interface Group (DO NOT EDIT/DELETE!)
-he_tunnel:
+# The HE 6in4 tunnel ends on the Sofia Flint, the perimeter firewall, since
+# 2026-12-15 (scripts/sofia-flint/sofia-ipv6.sh). OPNsense reaches it over this
+# public link /64 on WAN; the Flint is 2001:470:5a7f:1::1 (gateways.yml
+# FLINT_GWv6). WAN keeps the ULA fdfe:e989:d3ce:1::1 as its own address for the
+# household adverts (radvd.yml), so the link address is an IP alias.
+virtual_ips:
+- interface: wan
+  mode: ipalias
+  network: 2001:470:5a7f:1::2/64
+  description: Link to the perimeter firewall (Flint)
   profile: production
-  device: gif0
-  parent_interface: wan
-  remote_address: 216.66.86.122
-  inner_local: 2001:470:6e:43d::2
-  inner_remote: 2001:470:6e:43d::1/64
-  description: HE Tunnel Broker
-  mtu: 1480
-  mss: 1480
-  managed_by: pfsense-k8s-ipv6.yml
 powerd:
   ac: hadp
   battery: hadp

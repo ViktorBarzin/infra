@@ -9,7 +9,7 @@
 #   linked rule is created by the port forward (associated_rule: linked), so the
 #   playbook should not create these a second time
 # - managed_by: the pfSense playbook that owned the rule; profile: production means
-#   the rule is not rendered in staging (opt2 WireGuard, opt3 HE gif)
+#   the rule is not rendered in staging (opt2 WireGuard, the IPv6 path to the Flint)
 
 rules:
 # Not from pfSense: CrowdSec bans inbound (tasks/opnsense/crowdsec.yml); C2 blocks outbound below.
@@ -27,8 +27,153 @@ rules:
     any: true
   log: false
   disabled: false
-- description: CrowdSec bans in from the HE tunnel (IPv6)
-  interface: opt3
+# IPv6 from the internet arrives from the Sofia Flint, the perimeter firewall,
+# which ends the HE tunnel (scripts/sofia-flint/sofia-perimeter.firewall) and
+# passes the same list. This is the second layer: it sits above the WAN
+# pass-all rule further down, so only the published services reach our
+# prefixes. Household ULA traffic (the Matter lock) never targets them.
+- description: 'IPv6 in from the Flint: ICMPv6 safe types'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: icmp
+  source:
+    any: true
+  destination:
+    any: true
+  log: false
+  disabled: false
+  statetype: keep state
+  icmptype:
+  - echoreq
+  - unreach
+  - toobig
+  - timex
+  profile: production
+- description: 'IPv6 in from the Flint: HTTP to Traefik ::203'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: tcp
+  source:
+    any: true
+  destination:
+    address: 2001:470:5a7f:20::203
+    port: '80'
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: HTTPS to Traefik ::203'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: tcp
+  source:
+    any: true
+  destination:
+    address: 2001:470:5a7f:20::203
+    port: '443'
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: QUIC to Traefik ::203'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: udp
+  source:
+    any: true
+  destination:
+    address: 2001:470:5a7f:20::203
+    port: '443'
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: mail 25 to ::204'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: tcp
+  source:
+    any: true
+  destination:
+    address: 2001:470:5a7f:20::204
+    port: '25'
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: mail 465 to ::204'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: tcp
+  source:
+    any: true
+  destination:
+    address: 2001:470:5a7f:20::204
+    port: '465'
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: mail 587 to ::204'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: tcp
+  source:
+    any: true
+  destination:
+    address: 2001:470:5a7f:20::204
+    port: '587'
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: mail 993 to ::204'
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet6
+  protocol: tcp
+  source:
+    any: true
+  destination:
+    address: 2001:470:5a7f:20::204
+    port: '993'
+  log: false
+  disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: block the rest to the routed /48'
+  interface: wan
   floating: false
   direction: in
   action: block
@@ -36,11 +181,28 @@ rules:
   ipprotocol: inet6
   protocol: any
   source:
-    alias: crowdsec6_blocklists
-  destination:
     any: true
-  log: false
+  destination:
+    address: 2001:470:5a7f::/48
+  log: true
   disabled: false
+  statetype: keep state
+  profile: production
+- description: 'IPv6 in from the Flint: block the rest to VLAN 10'
+  interface: wan
+  floating: false
+  direction: in
+  action: block
+  quick: true
+  ipprotocol: inet6
+  protocol: any
+  source:
+    any: true
+  destination:
+    address: 2001:470:6f:43d::/64
+  log: true
+  disabled: false
+  statetype: keep state
   profile: production
 # Not from pfSense: outbound blocks to abuse.ch botnet C2 addresses our hosts
 # reached (network IDS plan, decision 4). Alias crowdsec_c2 is a URL table
@@ -634,268 +796,6 @@ rules:
   disabled: false
   statetype: keep state
   managed_by: pfsense-k8s-ipv6.yml
-- pfsense_tracker: '1793739927'
-  description: 'k8s-ipv6: antispoof ULA in on HE_IPv6'
-  interface: opt3
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet6
-  protocol: any
-  source:
-    address: fc00::/7
-  destination:
-    any: true
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793739928'
-  description: 'k8s-ipv6: antispoof our routed /48 in on HE_IPv6'
-  interface: opt3
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet6
-  protocol: any
-  source:
-    address: 2001:470:5a7f::/48
-  destination:
-    any: true
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793739929'
-  description: 'k8s-ipv6: antispoof VLAN 10 /64 in on HE_IPv6'
-  interface: opt3
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet6
-  protocol: any
-  source:
-    address: 2001:470:6f:43d::/64
-  destination:
-    any: true
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793739930'
-  description: 'k8s-ipv6: antispoof multicast in on HE_IPv6'
-  interface: opt3
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet6
-  protocol: any
-  source:
-    address: ff00::/8
-  destination:
-    any: true
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1774224124'
-  description: IPv6 ICMPv6 safe types (echo,unreach,toobig,timex)
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: icmp
-  source:
-    any: true
-  destination:
-    any: true
-  log: false
-  disabled: false
-  statetype: keep state
-  icmptype:
-  - echoreq
-  - unreach
-  - toobig
-  - timex
-  profile: production
-- pfsense_tracker: '1775855648'
-  description: IPv6 WireGuard site-to-site
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: udp
-  source:
-    any: true
-  destination:
-    address: 2001:470:6e:43d::2
-    port: '51821'
-  log: false
-  disabled: false
-  statetype: keep state
-  profile: production
-- pfsense_tracker: '1793732843'
-  description: 'k8s-ipv6: HTTP to Traefik ::203'
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: tcp
-  source:
-    any: true
-  destination:
-    address: 2001:470:5a7f:20::203
-    port: '80'
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793732844'
-  description: 'k8s-ipv6: HTTPS to Traefik ::203'
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: tcp
-  source:
-    any: true
-  destination:
-    address: 2001:470:5a7f:20::203
-    port: '443'
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793732845'
-  description: 'k8s-ipv6: QUIC to Traefik ::203'
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: udp
-  source:
-    any: true
-  destination:
-    address: 2001:470:5a7f:20::203
-    port: '443'
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793732846'
-  description: 'k8s-ipv6: mail 25 to ::204'
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: tcp
-  source:
-    any: true
-  destination:
-    address: 2001:470:5a7f:20::204
-    port: '25'
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793732847'
-  description: 'k8s-ipv6: mail 465 to ::204'
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: tcp
-  source:
-    any: true
-  destination:
-    address: 2001:470:5a7f:20::204
-    port: '465'
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793732848'
-  description: 'k8s-ipv6: mail 587 to ::204'
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: tcp
-  source:
-    any: true
-  destination:
-    address: 2001:470:5a7f:20::204
-    port: '587'
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1793732849'
-  description: 'k8s-ipv6: mail 993 to ::204'
-  interface: opt3
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet6
-  protocol: tcp
-  source:
-    any: true
-  destination:
-    address: 2001:470:5a7f:20::204
-    port: '993'
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
-- pfsense_tracker: '1774224125'
-  description: Block all other traffic on HE_IPv6 tunnel
-  interface: opt3
-  floating: false
-  direction: in
-  action: block
-  quick: true
-  ipprotocol: inet46
-  protocol: any
-  source:
-    any: true
-  destination:
-    any: true
-  log: true
-  disabled: false
-  statetype: keep state
-  profile: production
 - pfsense_tracker: '1774397449'
   description: Passed via EasyRule
   interface: wan
@@ -1064,25 +964,6 @@ rules:
   disabled: false
   statetype: keep state
   managed_by: pfsense-vermont-alias.yml
-- pfsense_tracker: '1793732850'
-  description: 'k8s-ipv6: no ULA source out of HE_IPv6'
-  interface:
-  - opt3
-  floating: true
-  direction: out
-  action: block
-  quick: true
-  ipprotocol: inet6
-  protocol: any
-  source:
-    address: fc00::/7
-  destination:
-    any: true
-  log: false
-  disabled: false
-  statetype: keep state
-  managed_by: pfsense-k8s-ipv6.yml
-  profile: production
 # Added for OPNsense (not from pfSense): k8s nodes on VLAN 20 reach the firewall's own
 # opt1 address for the GUI (Traefik ingress opnsense.viktorbarzin.me) and node_exporter
 # (Prometheus). The opt1 pass-all rule above admits this today; these keep it working

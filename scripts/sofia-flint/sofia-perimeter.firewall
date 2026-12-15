@@ -1,0 +1,85 @@
+#!/bin/sh
+# Perimeter rules of the Sofia Flint (docs/architecture/networking.md,
+# "IPv6 on the perimeter firewall"). provision.sh installs this as
+# /etc/firewall.sofia-perimeter, a firewall include, so every firewall reload
+# puts the rules back. Each chain is flushed and refilled, so a second run
+# changes nothing.
+#
+# IPv6 from the internet arrives on the HE tunnel he6 (sofia-ipv6.sh). It may
+# reach Traefik (::203) and mail (::204) on the published ports, plus four
+# ICMPv6 types; replies to our own connections pass; the rest is dropped.
+# OPNsense filters the same traffic again on its WAN.
+#
+# SOFIA_IPT and SOFIA_IP6T override the iptables binaries for the tests.
+
+IPT=${SOFIA_IPT:-iptables}
+IP6T=${SOFIA_IP6T:-ip6tables}
+
+HE_SERVER=216.66.86.122
+TUN=he6
+LAN=br-lan
+TRAEFIK=2001:470:5a7f:20::203
+MAIL=2001:470:5a7f:20::204
+OURS="2001:470:5a7f::/48 2001:470:6f:43d::/64"
+ICMP6_IN="echo-request destination-unreachable packet-too-big time-exceeded"
+
+# chain BINARY TABLE NAME: create the chain, or empty it.
+chain() {
+	$1 -t "$2" -N "$3" 2>/dev/null
+	$1 -t "$2" -F "$3"
+}
+
+# hook BINARY TABLE PARENT RULE...: put RULE first in PARENT unless it is there.
+hook() {
+	bin=$1 table=$2 parent=$3
+	shift 3
+	$bin -t "$table" -C "$parent" "$@" 2>/dev/null || $bin -t "$table" -I "$parent" 1 "$@"
+}
+
+# IPv4: the tunnel itself. The Flint ends it; a LAN host that tried to run the
+# same tunnel through the NAT would take over its conntrack entry.
+chain "$IPT" filter sofia_tunnel_in
+$IPT -A sofia_tunnel_in -p 41 -s "$HE_SERVER" -j ACCEPT
+hook "$IPT" filter INPUT -p 41 -j sofia_tunnel_in
+chain "$IPT" filter sofia_tunnel_fwd
+$IPT -A sofia_tunnel_fwd -p 41 -d "$HE_SERVER" -j DROP
+hook "$IPT" filter FORWARD -p 41 -j sofia_tunnel_fwd
+
+# IPv6 to the Flint itself over the tunnel.
+chain "$IP6T" filter sofia_he6_in
+$IP6T -A sofia_he6_in -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+for t in $ICMP6_IN; do
+	$IP6T -A sofia_he6_in -p icmpv6 --icmpv6-type "$t" -j ACCEPT
+done
+$IP6T -A sofia_he6_in -j DROP
+hook "$IP6T" filter INPUT -i "$TUN" -j sofia_he6_in
+
+# IPv6 from the internet to the homelab.
+chain "$IP6T" filter sofia_he6_fwd_in
+for net in fc00::/7 ff00::/8 $OURS; do
+	$IP6T -A sofia_he6_fwd_in -s "$net" -j DROP
+done
+$IP6T -A sofia_he6_fwd_in -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+$IP6T -A sofia_he6_fwd_in -m conntrack --ctstate INVALID -j DROP
+for t in $ICMP6_IN; do
+	$IP6T -A sofia_he6_fwd_in -o "$LAN" -p icmpv6 --icmpv6-type "$t" -j ACCEPT
+done
+$IP6T -A sofia_he6_fwd_in -o "$LAN" -d "$TRAEFIK" -p tcp -m multiport --dports 80,443,25,465,587,993 -j ACCEPT
+$IP6T -A sofia_he6_fwd_in -o "$LAN" -d "$TRAEFIK" -p udp --dport 443 -j ACCEPT
+$IP6T -A sofia_he6_fwd_in -o "$LAN" -d "$MAIL" -p tcp -m multiport --dports 25,465,587,993 -j ACCEPT
+$IP6T -A sofia_he6_fwd_in -j DROP
+hook "$IP6T" filter FORWARD -i "$TUN" -j sofia_he6_fwd_in
+
+# IPv6 from the homelab to the internet: only our prefixes may leave, so
+# household ULA addresses and anything spoofed stay home.
+chain "$IP6T" filter sofia_he6_fwd_out
+for net in $OURS; do
+	$IP6T -A sofia_he6_fwd_out -i "$LAN" -s "$net" -j ACCEPT
+done
+$IP6T -A sofia_he6_fwd_out -j DROP
+hook "$IP6T" filter FORWARD -o "$TUN" -j sofia_he6_fwd_out
+
+# The tunnel's MTU is 1480; clamp TCP so no handshake promises more.
+chain "$IP6T" mangle sofia_he6_mss
+$IP6T -t mangle -A sofia_he6_mss -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+hook "$IP6T" mangle FORWARD -o "$TUN" -j sofia_he6_mss

@@ -21,7 +21,6 @@ FW = {
 }
 WG = {"interface": "opt2", "interface_address": "10.3.2.1/24"}
 DNS = ["1.1.1.1", "1.0.0.1"]
-HE = {"key": "opt3", "device": "gif0", "description": "HE_IPv6", "mtu": 1480, "mss": 1480}
 TS = {"key": "opt5", "device": "tailscale0", "description": "Tailscale"}
 
 STAGING = """<?xml version="1.0"?>
@@ -45,7 +44,7 @@ STAGING = """<?xml version="1.0"?>
 
 
 def render(src=STAGING):
-    return ET.fromstring(opc.render(src.encode(), FW, WG, DNS, HE, TS))
+    return ET.fromstring(opc.render(src.encode(), FW, WG, DNS, TS))
 
 
 def ifc(root, key):
@@ -82,11 +81,9 @@ def test_wireguard_interface_assigned_with_pfsense_address():
     assert (got["if"], got["enable"], got["ipaddr"], got["subnet"]) == ("wg0", "1", "10.3.2.1", "24")
 
 
-def test_he_tunnel_interface_assigned_without_address():
-    got = ifc(render(), "opt3")
-    assert (got["if"], got["enable"], got["descr"], got["mtu"], got["mss"]) == (
-        "gif0", "1", "HE_IPv6", "1480", "1480")
-    assert "ipaddr" not in got and "ipaddrv6" not in got
+def test_no_tunnel_interface_is_assigned():
+    # The HE tunnel ends on the Sofia Flint since 2026-12-15.
+    assert ET.fromstring(opc.render(STAGING.encode(), FW, WG, DNS, TS)).find("interfaces/opt3") is None
 
 
 def test_tailscale_interface_assigned_without_address():
@@ -113,17 +110,17 @@ def test_other_interfaces_untouched():
 
 
 def test_idempotent():
-    once = opc.render(STAGING.encode(), FW, WG, DNS, HE, TS)
-    assert opc.render(once, FW, WG, DNS, HE, TS) == once
+    once = opc.render(STAGING.encode(), FW, WG, DNS, TS)
+    assert opc.render(once, FW, WG, DNS, TS) == once
 
 
 def test_missing_interface_fails():
     src = STAGING.replace("<opt4>", "<optx>").replace("</opt4>", "</optx>")
     with pytest.raises(opc.ConfigError):
-        opc.render(src.encode(), FW, WG, DNS, HE, TS)
+        opc.render(src.encode(), FW, WG, DNS, TS)
 
 
 def test_profile_without_ipv6_is_not_production():
     staging_fw = {k: v for k, v in FW.items() if not k.endswith("_v6")}
     with pytest.raises(opc.ConfigError):
-        opc.render(STAGING.encode(), staging_fw, WG, DNS, HE, TS)
+        opc.render(STAGING.encode(), staging_fw, WG, DNS, TS)

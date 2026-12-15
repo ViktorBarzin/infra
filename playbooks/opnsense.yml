@@ -96,12 +96,12 @@
       ansible.builtin.import_tasks: tasks/opnsense/safety.yml
       tags: [aliases]
 
-    - name: HE tunnel device
-      ansible.builtin.import_tasks: tasks/opnsense/he_tunnel.yml
-      tags: [he_tunnel]
-    - name: Safety checks after the HE tunnel
+    - name: Virtual IPs
+      ansible.builtin.import_tasks: tasks/opnsense/vips.yml
+      tags: [vips]
+    - name: Safety checks after the virtual IPs
       ansible.builtin.import_tasks: tasks/opnsense/safety.yml
-      tags: [he_tunnel]
+      tags: [vips]
 
     - name: WireGuard
       ansible.builtin.import_tasks: tasks/opnsense/wireguard.yml

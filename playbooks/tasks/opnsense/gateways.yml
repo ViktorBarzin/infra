@@ -1,5 +1,5 @@
 # Gateways (gateways.yml). Entries with port: false and production-only gateways
-# (WireGuard sites on opt2, HE on opt3) are left out of staging.
+# (WireGuard sites on opt2, the Flint IPv6 gateway) are left out of staging.
 - name: Gateways
   opnsense_mvc:
     controller: routing/settings

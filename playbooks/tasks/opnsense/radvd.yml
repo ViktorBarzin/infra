@@ -26,7 +26,8 @@
              'MinRtrAdvInterval': e.min_interval or 200,
              'MaxRtrAdvInterval': e.max_interval or 600,
              'AdvDefaultLifetime': '' if e.router_lifetime is none else e.router_lifetime,
-             'AdvDefaultPreference': e.priority or 'medium'}) -%}
+             'AdvDefaultPreference': e.priority or 'medium',
+             'AdvLinkMTU': e.mtu or ''}) -%}
       {%- endfor -%}
       {{ out }}
     prune: true
