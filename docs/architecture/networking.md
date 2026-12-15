@@ -751,6 +751,11 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 - DHCP DDNS: not configured on OPNsense (see "IPAM & DNS Auto-Registration"). On pfSense, Kea DHCP-DDNS sent **TSIG-signed** RFC 2136 updates to Technitium (key `kea-ddns`, HMAC-SHA256; secret in Vault `secret/viktor/kea_ddns_tsig_secret`) from a hand-managed `/usr/local/etc/kea/kea-dhcp-ddns.conf`, until pfSense dropped the settings on 2026-07-18. Zone `viktorbarzin.lan` + reverse zones require both a firewall-source IP AND a valid TSIG signature.
 - Firewall rules (`filter.yml`): Allow K8s egress, block inter-VLAN by default
 
+**Sofia home router** (GL.iNet Flint 4 GL-BE14000 at `192.168.1.1` since 2026-12-15; it replaced the AX6000, and the sections above still describe the AX6000 cabling):
+- Cutover script and plan: `scripts/sofia-flint/cutover.py`, `docs/plans/2026-12-14-sofia-flint4-cutover.md`
+- Metrics: `prometheus-node-exporter-lua` with the netstat, openwrt and thermal collectors on `:9100`; Prometheus job `flint-sofia`. `ScrapeTargetDown` covers a GL firmware upgrade, which removes opkg packages. The feed's `wifi_stations` collector exports nothing here, because GL runs the MediaTek Wi-Fi outside netifd.
+- Logs: remote syslog to alloy-syslog, `{job="syslog", host="flint-sofia"}`
+
 **Technitium**:
 - Config: Stored on `proxmox-lvm-encrypted` PVCs (migrated from NFS 2026-04-14)
 - Zone file: `viktorbarzin.lan` (A records for all internal hosts)

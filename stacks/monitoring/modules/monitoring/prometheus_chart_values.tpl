@@ -365,6 +365,13 @@ alertmanager:
       # own egress going down looks the same from here, so it hides the tunnel
       # alert. LondonInternetDrop is never an inhibit target: it arrives after
       # recovery and must post.
+      # Sofia Flint 4: a router that does not answer ICMP does not answer its
+      # scrape either. WANGatewayUnreachable is the critical one; keep it alone.
+      - source_matchers:
+          - alertname = WANGatewayUnreachable
+        target_matchers:
+          - alertname = ScrapeTargetDown
+          - job = flint-sofia
       - source_matchers:
           - alertname = LondonTunnelDown
         target_matchers:
@@ -11241,6 +11248,22 @@ extraScrapeConfigs: |
       - source_labels: [__address__]
         target_label: instance
         replacement: 'flint-london'
+  # Sofia Flint 4 router (main router since 2026-12-15): the same
+  # prometheus-node-exporter-lua from the GL plug-ins feed, with the netstat,
+  # openwrt and thermal collectors. Scraped on the home LAN through OPNsense.
+  # wifi_stations is left out: it lists interfaces from netifd, and GL runs
+  # the MediaTek Wi-Fi outside netifd, so it exports nothing. A GL firmware
+  # upgrade removes opkg packages; ScrapeTargetDown then fires for this job.
+  - job_name: 'flint-sofia'
+    static_configs:
+      - targets: ["192.168.1.1:9100"]
+        labels:
+          node: 'flint-sofia'
+    metrics_path: '/metrics'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'flint-sofia'
   - job_name: 'london-flint-icmp'
     scrape_interval: 30s
     scrape_timeout: 10s
