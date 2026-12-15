@@ -125,10 +125,13 @@ def render(ax: dict) -> str:
         if d and d != "0.0.0.0":
             w(f"$U add_list network.wan.dns={q(d)}")
 
-    # Hardware NAT (mtkhnat) stalls flows that the Flint routes to OPNsense at 192.168.1.2 without NAT
-    # there: the devvm (10.0.10.10) got 14 KB/s and uploads reset after about 390 KB, while hosts on
-    # 192.168.1.0/24 ran at full speed (2026-12-15). With it off, the devvm does 11.5 MB/s down, 5 MB/s up.
-    w("\n# Hardware NAT off: it stalls traffic routed via OPNsense (10.0.0.0/8)")
+    # Hardware NAT (mtkhnat) breaks the HE IPv6 tunnel: OPNsense sends it as 6in4 (IPv4 protocol 41)
+    # from 192.168.1.2, and the chip builds IPV6_6RD entries that keep that private outer source.
+    # After about 95-330 KB the remote end stops acknowledging, so every IPv6 upload stalls and resets
+    # at about 15 s, and IPv6 downloads crawl (14 KB/s). IPv4 is unaffected. Tested 2026-12-15:
+    # tnl_toggle is already off, and the driver has no switch to exclude protocol 41. Cost of turning
+    # it off: devvm IPv4 downloads 12 MB/s in software against 22-29 MB/s with the chip.
+    w("\n# Hardware NAT off: it breaks the HE 6in4 tunnel that OPNsense sends through this NAT")
     w("$U set mtkhnat.global.enable='0'")
 
     w(f"\n# Guest and IoT nets off 192.168.9/24 and 192.168.10/24, which route to London")
