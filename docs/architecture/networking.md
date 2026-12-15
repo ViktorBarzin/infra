@@ -235,7 +235,8 @@ flowchart LR
 |--------|------------|--------------|--------------|------|-------|
 | 10.0.10.0/24 (Mgmt) | Kea on OPNsense | `10.0.10.1, 94.140.14.14` | 3 (devvm, pxe, ha) | No (TSIG; off since 2026-07-18) | VMs with static MACs |
 | 10.0.20.0/24 (K8s) | Kea on OPNsense | `10.0.20.1, 94.140.14.14` | 7 (master, nodes 1-5, registry) | No (TSIG; off since 2026-07-18) | K8s cluster nodes |
-| 192.168.1.0/24 (LAN) | **Flint 4 dnsmasq** | `192.168.1.2, 94.140.14.14` | 52 (all home devices) | No | OPNsense's Kea does not serve WAN |
+| 192.168.1.0/24 (LAN) | **Flint 4 dnsmasq** | `192.168.1.1` | 52 (all home devices) | No | OPNsense's Kea does not serve WAN |
+| 192.168.11.0/24 (guest) | **Flint 4 dnsmasq** | `9.9.9.9, 149.112.112.112` | 1 (RE305) | No | Isolated; Quad9 directly |
 | 10.3.2.0/24 (VPN) | Static | — | — | No | WireGuard peers |
 | 192.168.0.0/24 (Valchedrym) | OpenWRT | — | — | No | Remote site |
 | 192.168.3.0/24 (Mladost 3) | OpenWRT | — | — | No | Remote site (since 2026-10) |
@@ -263,10 +264,12 @@ VMs tag traffic on vmbr1 to isolate workloads. OPNsense bridges VLAN 20 to the u
 - HA: primary + secondary + tertiary pods with anti-affinity, PDB minAvailable=2
 
 **LAN client DNS path (192.168.1.0/24)**:
-- The Flint 4's DHCP gives DNS=192.168.1.2 (OPNsense WAN), then 94.140.14.14 (`dhcp.lan.dhcp_option`)
-- OPNsense NAT redirect (`rdr`) forwards TCP and UDP 53 on WAN directly to Technitium (10.0.20.201)
-- Client source IPs are preserved (no SNAT on 192.168.1.x → 10.0.20.x path)
-- Technitium logs show real per-device IPs for analytics
+- The Flint 4's DHCP gives only DNS=192.168.1.1, the Flint's own dnsmasq (`dhcp.lan.dhcp_option`, set by `scripts/sofia-flint/provision.sh`)
+- dnsmasq forwards to Technitium (10.0.20.201) first and to Quad9 (9.9.9.9) only when Technitium does not answer (`strict-order`, `no-resolv`, servers in `/etc/dnsmasq.servers`). `viktorbarzin.lan` and the private reverse zones go to Technitium only. The Flint's own lookups take the same path
+- The Flint's queries leave from 192.168.1.1, inside the split horizon's 192.168.1.0/24, so household clients still get the internal addresses. OPNsense does not NAT the 192.168.1.x → 10.0.20.x path
+- Technitium's query log shows `192.168.1.1` for every household lookup; per-device names are in the Flint's leases, not in Technitium
+- Guests (192.168.11.0/24) get Quad9 directly: they cannot reach the internal addresses that the split horizon hands out
+- Hosts with a static resolver may still use `192.168.1.2`: the OPNsense rdr of TCP and UDP 53 on its WAN to Technitium stays until OPNsense leaves the home LAN (ADR-0049)
 
 **Split Horizon / Hairpin NAT fix (192.168.1.0/24 → *.viktorbarzin.me)**:
 - The AX6000 had no hairpin NAT, so LAN clients could not reach the public IP (176.12.22.76) for non-proxied domains. The Flint 4 does (from the Pi on 2026-12-15, `https://176.12.22.76/` reached Traefik), so the translation below is no longer required, and it still keeps LAN traffic off the WAN round trip
@@ -653,6 +656,7 @@ All of it lives in `scripts/sofia-flint/`, installed by `provision.sh` and kept 
 | `/usr/bin/sofia-ipv6`, service `sofia-ipv6` | `sofia-ipv6.sh`, `sofia-ipv6.init` | Builds the tunnel, addresses and routes, then watches `ip monitor` and a 60 s tick and repairs any gap (`logread -e sofia-ipv6` shows `repairing: <gap>`). GL's sysctl restart applies `99-disable-ipv6.conf` and flushes every IPv6 address and route; the watcher puts them back within seconds. It reinstalls `kmod-sit` and `6in4` when a firmware upgrade removed them |
 | `/etc/firewall.sofia-perimeter` | `sofia-perimeter.firewall` | A firewall include (`firewall.sofia_perimeter`, reload 1): the IPv6 pass list, the MSS clamp, proto 41 from HE only, no LAN host may run the tunnel, the ban and Feodo rules. Runs under `flock` and waits for the xtables lock, because GL reloads the firewall several times at once while it boots |
 | `/usr/bin/sofia-bans`, service `sofia-bans` | `sofia-bans.sh`, `sofia-bans.init` | Every 60 s pulls CrowdSec bans from the ban mirror `10.0.20.216:41412` into `sofia_ban4` and `sofia_ban6`; hourly pulls Feodo Tracker's recommended list into `sofia_feodo`. It swaps a set only on HTTP 200 with at least half the current entries |
+| `/etc/dnsmasq.servers`, `dhcp.lan.dhcp_option`, `dhcp.guest.dhcp_option` | `provision.sh` | Household DNS: DHCP hands out the Flint only, dnsmasq forwards to Technitium first and Quad9 second ("LAN client DNS path" above); guests get Quad9 directly |
 | `/usr/lib/lua/prometheus-collectors/sofia_blocklists.lua` | `sofia_blocklists.lua` | Exports `sofia_blocklist_last_success_timestamp_seconds{list}` and `sofia_blocklist_entries{set,family}` |
 
 Bans are dropped in the raw table (`-i eth2` and `-i he6`), before conntrack and NAT, because GL accepts port-forwarded and UPnP connections ahead of its zone rules. Hardware NAT forwards an established flow without the rules, so a new ban stops new connections only. Household connections to a Feodo address are rejected and logged with the prefix `sofia-feodo: `. GL's `ssh_wan6` and `https_wan6` rules are deleted and its IPSec rules are IPv4 only. Alerts: `FlintSofiaBanListStale`, `FlintSofiaFeodoListStale`, `CrowdSecBanMirrorNotPulling`.
@@ -774,8 +778,8 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 - **DNS option 6** (per-subnet, WS E 2026-04-19):
   - 10.0.10.0/24 → `10.0.10.1, 94.140.14.14` (internal Unbound + AdGuard Home public fallback)
   - 10.0.20.0/24 → `10.0.20.1, 94.140.14.14`
-  - 192.168.1.0/24 → `192.168.1.2, 94.140.14.14` (served by the home router, unchanged by WS E)
-  - Rationale: clients survive an internal resolver outage by falling through to AdGuard (`94.140.14.14`) — confirmed via null-route drill on 2026-04-19.
+  - 192.168.1.0/24 → `192.168.1.1` (served by the home router, which forwards to Technitium with Quad9 as its fallback; since 2026-12-15)
+  - Rationale: VLAN clients survive an internal resolver outage by falling through to AdGuard (`94.140.14.14`) — confirmed via null-route drill on 2026-04-19. Household clients get the same from the Flint's Quad9 fallback.
 - 52 MAC→IP reservations for 192.168.1.0/24 on the Flint 4 (`dhcp.sofia_h_*`), carried over from the AX6000 on 2026-12-15
 - DHCP DDNS: not configured on OPNsense (see "IPAM & DNS Auto-Registration"). On pfSense, Kea DHCP-DDNS sent **TSIG-signed** RFC 2136 updates to Technitium (key `kea-ddns`, HMAC-SHA256; secret in Vault `secret/viktor/kea_ddns_tsig_secret`) from a hand-managed `/usr/local/etc/kea/kea-dhcp-ddns.conf`, until pfSense dropped the settings on 2026-07-18. Zone `viktorbarzin.lan` + reverse zones require both a firewall-source IP AND a valid TSIG signature.
 - Firewall rules (`filter.yml`): Allow K8s egress, block inter-VLAN by default

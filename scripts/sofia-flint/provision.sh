@@ -14,7 +14,9 @@
 #   scripts/sofia-flint/provision.sh
 #
 # Settings that have a page in GL's web UI (Wi-Fi, port forwards, DHCP
-# reservations) are left to the UI.
+# reservations) are left to the UI. DNS has a page too, but its upstreams and
+# the DHCP DNS option are set here; a save of GL's DNS page shows up as a
+# WARNING on the next run.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -86,6 +88,52 @@ else
 	sh /etc/firewall.sofia-perimeter
 fi
 
+# Household DNS (docs/architecture/dns.md, "LAN client"). DHCP hands out only
+# the Flint; dnsmasq asks Technitium first and Quad9 only when Technitium
+# does not answer (strict-order), and the WAN's resolvers are ignored. The
+# Flint's own lookups take the same path through 127.0.0.1. Its queries to
+# Technitium leave from 192.168.1.1, inside 192.168.1.0/24, so Technitium's
+# split horizon still gives household clients the internal addresses.
+# viktorbarzin.lan needs its own line, because GL's local=/lan/ would answer
+# it from the leases alone. Reverse lookups of private addresses go to
+# Technitium too: boguspriv would answer them locally otherwise.
+# The servers live in a servers file, because GL's DNS page rewrites dnsmasq's
+# own server list. dnsmasq 2.85 reads the file bottom up, so Quad9 comes
+# first in the file to be tried last; its log line "using nameserver" lists
+# them in the order it tries them.
+# Guests get Quad9 directly: they cannot reach the internal addresses that
+# Technitium's split horizon would hand them.
+dhcp_changed=
+servers=/etc/dnsmasq.servers
+printf 'server=%s\n' 9.9.9.9 10.0.20.201 /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201 >/tmp/dnsmasq.servers.new
+if ! cmp -s /tmp/dnsmasq.servers.new "$servers"; then
+	mv /tmp/dnsmasq.servers.new "$servers"
+	dhcp_changed=1
+	echo "dnsmasq: wrote $servers"
+else
+	rm -f /tmp/dnsmasq.servers.new
+fi
+grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.conf
+# dhcp_set KEY VALUE: set a uci option, noting a change.
+dhcp_set() {
+	[ "$(uci -q get "$1")" = "$2" ] || { uci set "$1=$2"; dhcp_changed=1; }
+}
+# dhcp_list KEY VALUE: make a uci list hold only VALUE.
+dhcp_list() {
+	[ "$(uci -q get "$1")" = "$2" ] || { uci -q delete "$1" || true; uci add_list "$1=$2"; dhcp_changed=1; }
+}
+dhcp_set 'dhcp.@dnsmasq[0].serversfile' "$servers"
+dhcp_set 'dhcp.@dnsmasq[0].noresolv' 1
+dhcp_set 'dhcp.@dnsmasq[0].strictorder' 1
+dhcp_list dhcp.lan.dhcp_option 6,192.168.1.1
+dhcp_list dhcp.guest.dhcp_option 6,9.9.9.9,149.112.112.112
+if [ -n "$dhcp_changed" ]; then
+	uci commit dhcp
+	/etc/init.d/dnsmasq restart
+	echo "dnsmasq: restarted"
+fi
+[ -z "$(uci -q get 'dhcp.@dnsmasq[0].server')" ] || echo "WARNING dns: dnsmasq server list is '$(uci -q get 'dhcp.@dnsmasq[0].server')'; GL's DNS page set it, and it bypasses Technitium"
+
 for svc in sofia-ipv6 sofia-bans; do
 	/etc/init.d/$svc enable
 	grep -qxF /etc/rc.d/S99$svc /etc/sysupgrade.conf || echo /etc/rc.d/S99$svc >>/etc/sysupgrade.conf
@@ -101,4 +149,10 @@ ping6 -c 2 -W 2 2001:470:6e:43d::1 >/dev/null 2>&1 && echo "HE: answers" || echo
 for set in sofia_ban4 sofia_ban6 sofia_feodo; do
 	echo "$set: $(ipset list -t $set | awk '/^Number of entries:/ { print $4 }') entries"
 done
+# Canary: a name only Technitium knows.
+if [ "$(dig +short +time=2 +tries=2 @127.0.0.1 idrac.viktorbarzin.lan | tail -1)" = 192.168.1.4 ]; then
+	echo "dnsmasq: viktorbarzin.lan resolves via Technitium"
+else
+	echo "WARNING dnsmasq: idrac.viktorbarzin.lan does not resolve via Technitium"
+fi
 EOF

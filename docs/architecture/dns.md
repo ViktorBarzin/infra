@@ -1,6 +1,6 @@
 # DNS Architecture
 
-Last updated: 2026-12-11 (the internal viktorbarzin.me zone is derived from the public one, ADR-0047). Previously 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
+Last updated: 2026-12-15 (household clients resolve through the Sofia Flint's dnsmasq, which forwards to Technitium with Quad9 as its fallback). Previously 2026-12-11 (the internal viktorbarzin.me zone is derived from the public one, ADR-0047). Previously 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
 
 ## Overview
 
@@ -61,7 +61,7 @@ graph TB
     CF -->|CNAME to tunnel| CFTunnel
     CF -->|"status A (grey-cloud)"| MX2
     MX2 -->|probes public hostnames<br/>edge-unreachable alerts| CF
-    LAN -->|DNS query 53 to 192.168.1.2<br/>NAT rdr to Technitium| LB_DNS
+    LAN -->|DNS query 53 to the Flint 192.168.1.1<br/>dnsmasq forwards, Quad9 fallback| LB_DNS
     pf_kea -->|lease event| pf_ddns
     pf_ddns -->|A + PTR| LB_DNS
 
@@ -165,14 +165,28 @@ Pod → NodeLocal DNSCache (intercepts on kube-dns:10.96.0.10)
 ### LAN Client (192.168.1.x) → Any Domain
 
 ```
-Client gets DNS=192.168.1.2 (OPNsense WAN) from DHCP
-  → OPNsense NAT rdr: TCP/UDP 53 to the WAN address → Technitium LB 10.0.20.201
-    (Unbound also listens on 192.168.1.2:53; the rdr takes the query first)
-  → Technitium, which sees the client's own address:
+Client gets DNS=192.168.1.1 (the Flint 4) from DHCP
+  → Flint dnsmasq (strict-order, no-resolv, /etc/dnsmasq.servers):
+    - bare names and <name>.lan → its own leases
+    - everything else → Technitium LB 10.0.20.201, from source 192.168.1.1
+      → Quad9 9.9.9.9 only when Technitium does not answer
+        (viktorbarzin.lan and the private reverse zones: Technitium only)
+  → Technitium, which sees 192.168.1.1, inside 192.168.1.0/24:
     - .viktorbarzin.lan → its own zone
     - non-proxied *.viktorbarzin.me → Split Horizon translation to 10.0.20.203
-    - other public → recursive resolution
+    - other public → recursive resolution, with its block lists
 ```
+
+Since 2026-12-15 (`scripts/sofia-flint/provision.sh`). Before, DHCP handed out
+`192.168.1.2, 94.140.14.14`, so a client that picked AdGuard public failed
+`.lan` about half the time. dnsmasq 2.85 reads the servers file bottom up, so
+the file lists Quad9 first; its log line `using nameserver` shows the order it
+tries them. Technitium's query log therefore shows `192.168.1.1` for every
+household lookup. Guests (192.168.11.0/24) get Quad9 directly, because they
+cannot reach the internal addresses the split horizon returns. Hosts with a
+static resolver of `192.168.1.2` (the Proxmox host, rpi-sofia's dnsmasq) still
+reach Technitium through the OPNsense rdr below until ADR-0049 moves OPNsense
+off the home LAN.
 
 Checked 2026-11-10: from the devvm, `192.168.1.2` returned Technitium's current
 `viktorbarzin.lan` serial while Unbound on `10.0.10.1` returned its own copy one
@@ -642,7 +656,7 @@ History. Until 2026-11-04 the monitor ran in the monitoring namespace and called
 
 ### Daily DNS digest
 
-`dns-digest` (`stacks/monitoring/modules/monitoring/dns_digest.py`, tests `dns_digest_test.py`) checks the last 24 h of lookups at both sites against HaGeZi's Threat Intelligence Feeds list (about 1.8M malware, phishing and C2 domains; an entry covers its subdomains). Sofia's lookups come from `dns_logs` through psql, London's from the Flint's dnsmasq log in Loki (`docs/architecture/london-site.md`). The post lists threat-feed matches per site and device with whether the lookup was blocked, London DNS errors that point at a real problem, GL content-protection blocks, and hours in which a query log recorded nothing (per Sofia instance, and for London). It posts nothing on a quiet day. Each successful run PUTs `dns_digest_last_success`, `dns_digest_names_checked{site}`, `dns_digest_feed_entries` and `dns_digest_threat_matches`; `DNSDigestStale` (no success in 26h) and `DNSDigestBlind` (a site checked no names, or the feed is nearly empty) fire when it stops working.
+`dns-digest` (`stacks/monitoring/modules/monitoring/dns_digest.py`, tests `dns_digest_test.py`) checks the last 24 h of lookups at both sites against HaGeZi's Threat Intelligence Feeds list (about 1.8M malware, phishing and C2 domains; an entry covers its subdomains). Sofia's lookups come from `dns_logs` through psql, London's from the Flint's dnsmasq log in Loki (`docs/architecture/london-site.md`). Since 2026-12-15 every Sofia household lookup reaches Technitium from the Flint, so it is listed under `192.168.1.1`; the VLAN hosts keep their own addresses. The post lists threat-feed matches per site and device with whether the lookup was blocked, London DNS errors that point at a real problem, GL content-protection blocks, and hours in which a query log recorded nothing (per Sofia instance, and for London). It posts nothing on a quiet day. Each successful run PUTs `dns_digest_last_success`, `dns_digest_names_checked{site}`, `dns_digest_feed_entries` and `dns_digest_threat_matches`; `DNSDigestStale` (no success in 26h) and `DNSDigestBlind` (a site checked no names, or the feed is nearly empty) fire when it stops working.
 
 Replayed before rollout over London's 30 days (19,933 names) and Sofia's 90 days (25,849 names), the feed matched two names, both from Sofia, both real and both already blocked: `cdn.polyfill.io` (the compromised polyfill CDN, 20 lookups from the devvm on 2026-09-23, a browser session) and `pahtef.tech` (malvertising on a news site, 2026-11-01).
 
@@ -671,7 +685,12 @@ Since 2026-12-08 the Calico CNI holds a new pod's containers until Felix has pro
 
 ### LAN Clients Can't Resolve
 
-Queries to `192.168.1.2` reach Technitium through the NAT rdr (see "LAN Client" above), so start with Technitium (the section above), then check the rdr and Unbound on OPNsense:
+Household clients ask the Flint (`192.168.1.1`), which forwards to Technitium (see "LAN Client" above). Start with Technitium (the section above), then the Flint:
+
+- `ssh root@192.168.1.1 'cat /etc/dnsmasq.servers; logread -e dnsmasq | grep "using nameserver" | tail -5'`: Technitium must come before Quad9. A `server` list in `uci show dhcp` means GL's DNS page was saved; rerun `scripts/sofia-flint/provision.sh`
+- `ssh root@192.168.1.1 'dig +short @127.0.0.1 idrac.viktorbarzin.lan'` must print `192.168.1.4`; NXDOMAIN in 0 ms means the `/viktorbarzin.lan/` line is missing and GL's `local=/lan/` answered
+
+Static clients that still use `192.168.1.2` reach Technitium through the OPNsense NAT rdr; for those check the rdr and Unbound on OPNsense:
 
 1. Verify the rdr: `ssh root@10.0.10.1 "pfctl -s nat | grep 'port = domain'"`, expect `rdr on vtnet0 ... -> 10.0.20.201 port 53` for TCP and UDP
 2. Verify OPNsense Unbound is running: `ssh root@10.0.10.1 "sockstat -l -4 -p 53 | grep unbound"`, expect listeners on `192.168.1.2:53`, `10.0.10.1:53`, `10.0.20.1:53`, `127.0.0.1:53`
@@ -687,9 +706,11 @@ Queries to `192.168.1.2` reach Technitium through the NAT rdr (see "LAN Client" 
 carries a domain override forwarding the entire `viktorbarzin.me` zone to
 Technitium, and the NAT rdr sends 192.168.1.x clients pointed at `192.168.1.2`
 to Technitium directly, so ANY client that queries the firewall gets the
-internal Traefik answer. If hairpin still fails for a client, first check
-which resolver it actually uses: clients on the TP-Link's own DHCP DNS
-(router/ISP) bypass the firewall entirely. Options for those:
+internal Traefik answer. Since 2026-12-15 the Flint's dnsmasq forwards every
+household lookup to Technitium from 192.168.1.1, so household clients get it
+too. If hairpin still fails for a client, first check which resolver it
+actually uses: a client with its own static or encrypted DNS bypasses
+Technitium. Options for those:
 
 (Historical context: 2026-04-19 Workstream D made Unbound answer LAN
 queries directly, which had removed the Technitium Split Horizon
