@@ -10,11 +10,12 @@ locals {
     # environment variables in both files when it loads them.
     "crowdsec-lapi-env" = {
       data = {
-        DB_PASSWORD          = ["platform", "crowdsec_db_password"]
-        BOUNCER_KEY_traefik  = ["platform", "traefik_bouncer_key"]
-        BOUNCER_KEY_firewall = ["platform", "firewall_bouncer_key"]
-        BOUNCER_KEY_c2mirror = ["platform", "crowdsec_c2mirror_bouncer_key"]
-        SLACK_WEBHOOK_URL    = ["platform", "alertmanager_slack_api_url"]
+        DB_PASSWORD           = ["platform", "crowdsec_db_password"]
+        BOUNCER_KEY_traefik   = ["platform", "traefik_bouncer_key"]
+        BOUNCER_KEY_firewall  = ["platform", "firewall_bouncer_key"]
+        BOUNCER_KEY_c2mirror  = ["platform", "crowdsec_c2mirror_bouncer_key"]
+        BOUNCER_KEY_banmirror = ["platform", "crowdsec_banmirror_bouncer_key"]
+        SLACK_WEBHOOK_URL     = ["platform", "alertmanager_slack_api_url"]
       }
     }
     "crowdsec-web" = {
@@ -25,9 +26,15 @@ locals {
       }
     }
     "crowdsec-c2-mirror-config" = {
-      data          = { lapi_key = ["platform", "crowdsec_c2mirror_bouncer_key"] }
-      template_data = { "crowdsec-blocklist-mirror.yaml" = local.c2_mirror_yaml_template }
+      data          = { lapi_key = ["platform", local.blocklist_mirrors["c2"].vault_key] }
+      template_data = { "crowdsec-blocklist-mirror.yaml" = local.blocklist_mirror_yaml_template["c2"] }
       labels        = { "app.kubernetes.io/name" = "crowdsec-c2-mirror", tier = var.tier }
+      annotations   = { "reloader.stakater.com/match" = "true" }
+    }
+    "crowdsec-ban-mirror-config" = {
+      data          = { lapi_key = ["platform", local.blocklist_mirrors["ban"].vault_key] }
+      template_data = { "crowdsec-blocklist-mirror.yaml" = local.blocklist_mirror_yaml_template["ban"] }
+      labels        = { "app.kubernetes.io/name" = "crowdsec-ban-mirror", tier = var.tier }
       annotations   = { "reloader.stakater.com/match" = "true" }
     }
     "crowdsec-firewall-bouncer-config" = {

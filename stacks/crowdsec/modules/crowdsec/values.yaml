@@ -287,6 +287,13 @@ lapi:
         secretKeyRef:
           name: crowdsec-lapi-env
           key: BOUNCER_KEY_c2mirror
+    # banmirror -> crowdsecurity/blocklist-mirror (blocklist_mirrors.tf): serves
+    #              bans to the Sofia Flint, the perimeter firewall.
+    - name: BOUNCER_KEY_banmirror
+      valueFrom:
+        secretKeyRef:
+          name: crowdsec-lapi-env
+          key: BOUNCER_KEY_banmirror
   metrics:
     enabled: true
   strategy:
