@@ -1,0 +1,272 @@
+1797375686 00:e0:4c:06:44:60 192.168.1.10 rpi-sofia 01:00:e0:4c:06:44:60
+1797374978 84:2f:57:39:9a:d9 192.168.1.207 viktorbarzin-mac 01:84:2f:57:39:9a:d9
+1797375073 80:99:e7:49:30:02 192.168.1.130 * 01:80:99:e7:49:30:02
+1797410861 8e:90:2d:0c:c3:d2 192.168.11.130 RE305 01:8e:90:2d:0c:c3:d2
+1797389242 8c:90:2d:ec:c3:d2 192.168.11.9 RE305 01:8c:90:2d:ec:c3:d2
+1797376393 20:6e:f1:f5:df:08 192.168.1.72 espressif 01:20:6e:f1:f5:df:08
+1797374564 b0:44:9c:14:0d:e5 192.168.1.61 Yale-Linus-L2 *
+1797374378 4c:97:cc:8a:e3:80 192.168.1.101 Emils-iPhone 01:4c:97:cc:8a:e3:80
+1797376200 f8:2a:e2:64:7c:f7 192.168.1.150 ViktorBnsiPhone 01:f8:2a:e2:64:7c:f7
+1797376469 b8:06:0d:9c:bc:4f 192.168.1.62 wlan0 *
+1797376482 00:11:32:93:fd:20 192.168.1.13 NAS-Barzini 01:00:11:32:93:fd:20
+1797376171 b8:06:0d:20:3f:62 192.168.1.60 wlan0 *
+---UCI---
+dhcp.lan=dhcp
+dhcp.lan.interface='lan'
+dhcp.lan.start='100'
+dhcp.lan.dhcpv4='server'
+dhcp.lan.ra_slaac='1'
+dhcp.lan.force='1'
+dhcp.lan.dhcpv6='disabled'
+dhcp.lan.ra='disabled'
+dhcp.lan.limit='155'
+dhcp.lan.leasetime='120m'
+dhcp.lan.dhcp_option='6,192.168.1.1'
+dhcp.guest=dhcp
+dhcp.guest.interface='guest'
+dhcp.guest.start='100'
+dhcp.guest.limit='150'
+dhcp.guest.leasetime='12h'
+dhcp.guest.dhcpv6='disabled'
+dhcp.guest.ra='disabled'
+dhcp.guest.force='1'
+dhcp.guest.dhcp_option='6,9.9.9.9,149.112.112.112'
+dhcp.sofia_h_idrac=host
+dhcp.sofia_h_idrac.name='idrac'
+dhcp.sofia_h_idrac.mac='50:9A:4C:81:37:6B'
+dhcp.sofia_h_idrac.ip='192.168.1.4'
+dhcp.sofia_h_bosch_washer_48409053578=host
+dhcp.sofia_h_bosch_washer_48409053578.mac='60:19:29:AA:F2:DF'
+dhcp.sofia_h_bosch_washer_48409053578.ip='192.168.1.5'
+dhcp.sofia_h_bosch_washer_48409053578.name='huawei-ups'
+dhcp.sofia_h_yale_linus_l2=host
+dhcp.sofia_h_yale_linus_l2.mac='6C:4C:BC:2A:5E:9F'
+dhcp.sofia_h_yale_linus_l2.ip='192.168.1.6'
+dhcp.sofia_h_yale_linus_l2.name='sw2-tl-sg105pe'
+dhcp.sofia_h_192_168_1_7=host
+dhcp.sofia_h_192_168_1_7.name='192-168-1-7'
+dhcp.sofia_h_192_168_1_7.mac='5C:E9:31:74:36:C8'
+dhcp.sofia_h_192_168_1_7.ip='192.168.1.7'
+dhcp.sofia_h_ha_sofia=host
+dhcp.sofia_h_ha_sofia.name='ha-sofia'
+dhcp.sofia_h_ha_sofia.mac='BC:24:11:C9:32:80'
+dhcp.sofia_h_ha_sofia.ip='192.168.1.8'
+dhcp.sofia_h_192_168_1_9=host
+dhcp.sofia_h_192_168_1_9.mac='8C:90:2D:EC:C3:D2'
+dhcp.sofia_h_192_168_1_9.ip='192.168.11.9'
+dhcp.sofia_h_192_168_1_9.name='RE305'
+dhcp.sofia_h_rpi_sofia=host
+dhcp.sofia_h_rpi_sofia.name='rpi-sofia'
+dhcp.sofia_h_rpi_sofia.mac='00:E0:4C:06:44:60'
+dhcp.sofia_h_rpi_sofia.ip='192.168.1.10'
+dhcp.sofia_h_nas_barzini=host
+dhcp.sofia_h_nas_barzini.name='NAS-Barzini'
+dhcp.sofia_h_nas_barzini.mac='00:11:32:93:FD:20'
+dhcp.sofia_h_nas_barzini.ip='192.168.1.13'
+dhcp.sofia_h_192_168_1_18=host
+dhcp.sofia_h_192_168_1_18.name='192-168-1-18'
+dhcp.sofia_h_192_168_1_18.mac='B8:FB:B3:59:D1:2A'
+dhcp.sofia_h_192_168_1_18.ip='192.168.1.18'
+dhcp.sofia_h_wlan0=host
+dhcp.sofia_h_wlan0.name='wlan0'
+dhcp.sofia_h_wlan0.mac='B8:06:0D:20:3F:62'
+dhcp.sofia_h_wlan0.ip='192.168.1.60'
+dhcp.sofia_h_yale_linus_l2_2=host
+dhcp.sofia_h_yale_linus_l2_2.name='Yale-Linus-L2'
+dhcp.sofia_h_yale_linus_l2_2.mac='B0:44:9C:14:0D:E5'
+dhcp.sofia_h_yale_linus_l2_2.ip='192.168.1.61'
+dhcp.sofia_h_wlan0_2=host
+dhcp.sofia_h_wlan0_2.name='wlan0'
+dhcp.sofia_h_wlan0_2.mac='B8:06:0D:9C:BC:4F'
+dhcp.sofia_h_wlan0_2.ip='192.168.1.62'
+dhcp.sofia_h_espressif_2=host
+dhcp.sofia_h_espressif_2.name='espressif'
+dhcp.sofia_h_espressif_2.mac='20:6E:F1:F5:DF:08'
+dhcp.sofia_h_espressif_2.ip='192.168.1.72'
+dhcp.sofia_h_emils_iphone=host
+dhcp.sofia_h_emils_iphone.name='Emils-iPhone'
+dhcp.sofia_h_emils_iphone.mac='4C:97:CC:8A:E3:80'
+dhcp.sofia_h_emils_iphone.ip='192.168.1.101'
+dhcp.sofia_h_192_168_1_205=host
+dhcp.sofia_h_192_168_1_205.mac='F0:B0:40:FF:A3:73'
+dhcp.sofia_h_192_168_1_205.ip='192.168.11.205'
+dhcp.sofia_h_192_168_1_205.name='Intercom-B4'
+dhcp.sofia_h_viktorbarzin_mac=host
+dhcp.sofia_h_viktorbarzin_mac.name='viktorbarzin-mac'
+dhcp.sofia_h_viktorbarzin_mac.mac='84:2F:57:39:9A:D9'
+dhcp.sofia_h_viktorbarzin_mac.ip='192.168.1.207'
+---ARP---
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.1.110    0x1         0x0         00:00:00:00:00:00     *        br-lan
+192.168.11.9     0x1         0x0         8e:90:2d:0c:c3:d2     *        br-guest
+192.168.1.8      0x1         0x2         bc:24:11:c9:32:80     *        br-lan
+192.168.11.205   0x1         0x2         f0:b0:40:ff:a3:73     *        br-guest
+192.168.1.61     0x1         0x2         b0:44:9c:14:0d:e5     *        br-lan
+192.168.1.150    0x1         0x2         f8:2a:e2:64:7c:f7     *        br-lan
+192.168.1.6      0x1         0x2         6c:4c:bc:2a:5e:9f     *        br-lan
+192.168.1.4      0x1         0x2         50:9a:4c:81:37:6b     *        br-lan
+192.168.11.130   0x1         0x2         8e:90:2d:0c:c3:d2     *        br-guest
+192.168.1.13     0x1         0x2         00:11:32:93:fd:20     *        br-lan
+192.168.1.62     0x1         0x2         b8:06:0d:9c:bc:4f     *        br-lan
+192.168.1.18     0x1         0x2         c6:fb:b3:59:d1:29     *        br-lan
+192.168.11.200   0x1         0x0         8e:90:2d:0c:c3:d2     *        br-guest
+192.168.1.60     0x1         0x2         b8:06:0d:20:3f:62     *        br-lan
+192.168.1.130    0x1         0x2         80:99:e7:49:30:02     *        br-lan
+192.168.1.95     0x1         0x2         c6:fb:b3:59:d1:29     *        br-lan
+192.168.1.72     0x1         0x2         20:6e:f1:f5:df:08     *        br-lan
+192.168.1.101    0x1         0x2         4c:97:cc:8a:e3:80     *        br-lan
+192.168.1.207    0x1         0x2         84:2f:57:39:9a:d9     *        br-lan
+192.168.1.7      0x1         0x2         5c:e9:31:74:36:c8     *        br-lan
+192.168.1.5      0x1         0x2         60:19:29:aa:f2:df     *        br-lan
+192.168.1.10     0x1         0x2         00:e0:4c:06:44:60     *        br-lan
+---FDB---
+bc:24:11:c9:32:80 dev lan5 master br-lan 
+bc:24:11:c9:32:80 dev lan5 vlan 1 self 
+60:19:29:aa:f2:df dev lan6 master br-lan 
+50:9a:4c:81:37:6b dev lan6 master br-lan 
+20:6e:f1:f5:df:08 dev lan6 master br-lan 
+b8:06:0d:20:3f:62 dev lan6 master br-lan 
+5c:e9:31:74:36:c8 dev lan6 master br-lan 
+6c:4c:bc:2a:5e:9f dev lan6 master br-lan 
+20:6e:f1:f5:df:08 dev lan6 vlan 1 self 
+5c:e9:31:74:36:c8 dev lan6 vlan 1 self 
+50:9a:4c:81:37:6b dev lan6 vlan 1 self 
+60:19:29:aa:f2:df dev lan6 vlan 1 self 
+b8:06:0d:20:3f:62 dev lan6 vlan 1 self 
+6c:4c:bc:2a:5e:9f dev lan6 vlan 1 self 
+00:11:32:93:fd:20 dev lan7 master br-lan 
+00:11:32:93:fd:20 dev lan7 vlan 1 self 
+c6:fb:b3:59:d1:29 dev ra0 master br-lan 
+b0:44:9c:14:0d:e5 dev ra0 master br-lan 
+b8:06:0d:9c:bc:4f dev ra0 master br-lan 
+06:46:61:02:cb:55 dev ra0 vlan 1 master br-lan permanent
+06:46:61:02:cb:55 dev ra0 master br-lan permanent
+01:00:5e:00:00:01 dev ra0 self permanent
+4c:97:cc:8a:e3:80 dev rai0 master br-lan 
+84:2f:57:39:9a:d9 dev rai0 master br-lan 
+f8:2a:e2:64:7c:f7 dev rai0 master br-lan 
+80:99:e7:49:30:02 dev eth1.1 master br-lan 
+00:e0:4c:06:44:60 dev eth1.1 master br-lan 
+28:ee:52:56:83:44 dev eth1.1 vlan 1 master br-lan permanent
+28:ee:52:56:83:44 dev eth1.1 master br-lan permanent
+33:33:00:00:00:01 dev eth1.1 self permanent
+33:33:00:00:00:02 dev eth1.1 self permanent
+01:00:5e:00:00:01 dev eth1.1 self permanent
+8e:90:2d:0c:c3:d2 dev ra1 master br-guest 
+f0:b0:40:ff:a3:73 dev ra1 master br-guest 
+da:9d:0f:35:e0:f4 dev ra1 vlan 1 master br-guest permanent
+da:9d:0f:35:e0:f4 dev ra1 master br-guest permanent
+01:00:5e:00:00:01 dev ra1 self permanent
+---WIFI---
+@ra0
+ra0       ESSID: "Barzini2.4"
+          Access Point: 06:46:61:02:CB:55
+          Mode: Master  Channel: 1 (2.412 GHz)  HT Mode: EHT20
+          Center Channel 1: 1 2: unknown
+          Tx-Power: 27 dBm  Link Quality: 56/70
+          Signal: -54 dBm  Noise: -83 dBm
+          Bit Rate: 92.4 MBit/s
+          Encryption: none
+          Type: nl80211  HW Mode(s): 802.11ax/b/g/n
+          Hardware: 14C3:7990 14C3:6639 [Generic MAC80211]
+          TX power offset: unknown
+          Frequency offset: unknown
+          Supports VAPs: yes  PHY name: phy0
+B0:44:9C:14:0D:E5  -55 dBm / -83 dBm (SNR 28)  0 ms ago
+	RX: 86.0 MBit/s, HE-MCS 7, 20MHz, HE-NSS 1, HE-GI 0, HE-DCM 0    208745 Pkts.
+	TX: 86.0 MBit/s, HE-MCS 7, 20MHz, HE-NSS 1, HE-GI 0, HE-DCM 0    652917 Pkts.
+	expected throughput: unknown
+
+B8:06:0D:9C:BC:4F  -52 dBm / -83 dBm (SNR 31)  0 ms ago
+	RX: 72.2 MBit/s, MCS 7, 20MHz                 644170 Pkts.
+	TX: 72.2 MBit/s, MCS 7, 20MHz                1195509 Pkts.
+	expected throughput: unknown
+
+C6:FB:B3:59:D1:29  -41 dBm / -83 dBm (SNR 42)  0 ms ago
+	RX: 286.7 MBit/s, HE-MCS 11, 20MHz, HE-NSS 2, HE-GI 0, HE-DCM 0      4906 Pkts.
+	TX: 286.7 MBit/s, HE-MCS 11, 20MHz, HE-NSS 2, HE-GI 0, HE-DCM 0    190623 Pkts.
+	expected throughput: unknown
+
+@ra1
+ra1       ESSID: "Barzini Guest 2.4"
+          Access Point: DA:9D:0F:35:E0:F4
+          Mode: Master  Channel: 1 (2.412 GHz)  HT Mode: EHT20
+          Center Channel 1: 1 2: unknown
+          Tx-Power: 27 dBm  Link Quality: 63/70
+          Signal: -47 dBm  Noise: -83 dBm
+          Bit Rate: 104.7 MBit/s
+          Encryption: none
+          Type: nl80211  HW Mode(s): 802.11ax/b/g/n
+          Hardware: 14C3:7990 14C3:6639 [Generic MAC80211]
+          TX power offset: unknown
+          Frequency offset: unknown
+          Supports VAPs: yes  PHY name: phy0
+F0:B0:40:FF:A3:73  -43 dBm / -83 dBm (SNR 40)  4000 ms ago
+	RX: 0.1 MBit/s                                 15971 Pkts.
+	TX: 65.0 MBit/s, MCS 7, 20MHz                  16170 Pkts.
+	expected throughput: unknown
+
+8E:90:2D:0C:C3:D2  -51 dBm / -83 dBm (SNR 32)  2000 ms ago
+	RX: 144.4 MBit/s, MCS 15, 20MHz               218706 Pkts.
+	TX: 144.4 MBit/s, MCS 15, 20MHz               911898 Pkts.
+	expected throughput: unknown
+
+@ra15
+ra15      ESSID: unknown
+          Access Point: 06:46:61:42:CB:55
+          Mode: Master  Channel: 1 (2.412 GHz)  HT Mode: HT20
+          Center Channel 1: 1 2: unknown
+          Tx-Power: 27 dBm  Link Quality: unknown/70
+          Signal: unknown  Noise: -83 dBm
+          Bit Rate: unknown
+          Encryption: unknown
+          Type: nl80211  HW Mode(s): 802.11ax/b/g/n
+          Hardware: 14C3:7990 14C3:6639 [Generic MAC80211]
+          TX power offset: unknown
+          Frequency offset: unknown
+          Supports VAPs: yes  PHY name: phy0
+No station connected
+@rai0
+rai0      ESSID: "Barzini"
+          Access Point: BE:A3:36:8F:97:F2
+          Mode: Master  Channel: 44 (5.220 GHz)  HT Mode: EHT80
+          Center Channel 1: 42 2: unknown
+          Tx-Power: 25 dBm  Link Quality: 44/70
+          Signal: -66 dBm  Noise: -92 dBm
+          Bit Rate: 428.4 MBit/s
+          Encryption: none
+          Type: nl80211  HW Mode(s): 802.11ac/ax/n
+          Hardware: 14C3:7990 14C3:6639 [Generic MAC80211]
+          TX power offset: unknown
+          Frequency offset: unknown
+          Supports VAPs: yes  PHY name: phy1
+84:2F:57:39:9A:D9  -76 dBm / -92 dBm (SNR 16)  0 ms ago
+	RX: 360.3 MBit/s, HE-MCS 7, 80MHz, HE-NSS 1, HE-GI 0, HE-DCM 0   2540426 Pkts.
+	TX: 720.6 MBit/s, HE-MCS 7, 80MHz, HE-NSS 2, HE-GI 0, HE-DCM 0  11757071 Pkts.
+	expected throughput: unknown
+
+F8:2A:E2:64:7C:F7  -69 dBm / -92 dBm (SNR 23)  0 ms ago
+	RX: 648.5 MBit/s                              387382 Pkts.
+	TX: 960.7 MBit/s                             2624829 Pkts.
+	expected throughput: unknown
+
+4C:97:CC:8A:E3:80  -74 dBm / -92 dBm (SNR 18)  1000 ms ago
+	RX: 432.3 MBit/s, HE-MCS 4, 80MHz, HE-NSS 2, HE-GI 0, HE-DCM 0     63018 Pkts.
+	TX: 720.6 MBit/s, HE-MCS 7, 80MHz, HE-NSS 2, HE-GI 0, HE-DCM 0    279314 Pkts.
+	expected throughput: unknown
+
+@rax0
+rax0      ESSID: "GL-BE14000-a73-6G"
+          Access Point: 2E:76:CB:93:DD:8A
+          Mode: Master  Channel: 53 (6.215 GHz)  HT Mode: EHT320
+          Center Channel 1: 31 2: unknown
+          Tx-Power: 23 dBm  Link Quality: unknown/70
+          Signal: unknown  Noise: -92 dBm
+          Bit Rate: unknown
+          Encryption: none
+          Type: nl80211  HW Mode(s): 802.11ax
+          Hardware: 14C3:7990 14C3:6639 [Generic MAC80211]
+          TX power offset: unknown
+          Frequency offset: unknown
+          Supports VAPs: yes  PHY name: phy2
+No station connected
