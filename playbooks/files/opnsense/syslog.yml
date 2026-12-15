@@ -3,6 +3,14 @@
 # Remote syslog.
 
 enabled: true
+# Local log retention (System > Settings > Logging). The filter log alone grows
+# by about 350 MB a day; with the default 31 files it filled /var/log/filter to
+# 15 GB and the 30 GB disk to 83% (2026-12-15). Loki keeps the long copy.
+# maxpreserve counts files per log; maxfilesize (MB) also rotates a file that
+# outgrows it at the hourly archive run, so a flood day cannot fill the disk.
+local:
+  maxpreserve: 7
+  maxfilesize: 1024
 log_rule_descriptions: '1'
 targets:
 - address: 10.0.20.200

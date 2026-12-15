@@ -27,6 +27,8 @@ Each area is tagged (aliases, gateways, routes, filter, nat, unbound, ntp, kea, 
 
 Monitoring: Prometheus job `opnsense-node` (10.0.20.1:9100, `ScrapeTargetDown`; `EdgeFirewallVMDown` on qemu/100), Loki `{job="syslog", host="opnsense"}` (filter log, Suricata EVE, system), daily `config.xml` copy by `scripts/daily-backup.sh` to `/mnt/backup/opnsense/`.
 
+Local logs: the box keeps 7 files per log, and rotates a file that grows past 1 GB (`syslog.yml` `local`, area `syslog`; the hourly `syslog archive` cron job prunes). The filter log grows by about 350 MB a day, so `/var/log/filter` stays near 2.5 GB; with the default 31 files it reached 15 GB and the disk 83% (2026-12-15). Loki holds the longer copy. Check: `ssh root@10.0.10.1 'df -h /; du -sh /var/log/filter'`.
+
 ## Suricata tuning
 
 Suricata runs in IDS mode on lan (VLAN 10, `vtnet1`) and opt1 (VLAN 20, `vtnet2`) only. WAN is not inspected (2026-11-10): every routed flow also crossed VLAN 10 or 20 and alerted twice, and on WAN it showed the firewall's address instead of the inside host. IPv6 from the internet is still seen as it enters VLAN 20.

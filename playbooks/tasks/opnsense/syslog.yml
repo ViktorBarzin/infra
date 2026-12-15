@@ -5,6 +5,24 @@
   ansible.builtin.set_fact:
     opn_syslog: "{{ lookup('file', opn_dir + '/syslog.yml') | from_yaml }}"
 
+- name: Local log retention
+  opnsense_mvc:
+    mode: settings
+    controller: syslog/settings
+    item_root: syslog
+    settings:
+      general:
+        maxpreserve: "{{ opn_syslog.local.maxpreserve }}"
+        maxfilesize: "{{ opn_syslog.local.maxfilesize }}"
+  register: opn_syslog_retention
+
+# The hourly cron job runs the same archive step; run it now so a lower limit
+# frees the space at once.
+- name: Prune the local logs to the new limit
+  ansible.builtin.command: configctl syslog archive
+  when: opn_syslog_retention is changed and not ansible_check_mode
+  changed_when: true
+
 - name: Syslog destinations
   opnsense_mvc:
     controller: syslog/settings
