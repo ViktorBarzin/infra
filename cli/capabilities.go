@@ -596,6 +596,19 @@ func capabilities() []capability {
 			},
 		},
 		{
+			Intent:  "3D print a lithophane (a backlit photo plate) from a photo or an Immich link",
+			Use:     "the lithophane skill: ~/code/infra/.claude/skills/lithophane/SKILL.md (build.py, slice.sh, printer.sh)",
+			Instead: "a flat print, new settings worked out from scratch, or a Bambuddy project for each photo",
+			Synonyms: []string{"lithophane", "lithophanes", "litho", "lithography", "photo", "picture",
+				"image", "immich", "backlit", "lamp", "emo"},
+			Detail: []string{
+				"emo's recipe, proven twice: 160 mm photo, 0.8-3.2 mm, mirrored, standing on",
+				"        its long edge, 0.12 mm layers, 100% infill, 5 mm brim, white PLA. About",
+				"        7 h 40 min and 73 g. The skill slices on the bambu-studio-api sidecar and",
+				"        starts the print from Bambu Studio on Viktor's Mac when he says go.",
+			},
+		},
+		{
 			Intent:   "publish a finished design doc, plan, or report",
 			Use:      "homelab pages publish <doc.md>",
 			Synonyms: []string{"publish", "page", "plan", "design doc", "report", "pages"},
