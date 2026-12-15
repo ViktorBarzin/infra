@@ -2,6 +2,7 @@
 # edit this file, do not regenerate.
 # Kea DHCPv4 per interface. enabled_in: production, so staging keeps DHCP off.
 # pfSense defaults (gateway, DNS, domain) are written out explicitly.
+# classless_static_routes is Kea's option 121, "dest - router" pairs.
 
 enabled_in: production
 backend: kea
@@ -35,6 +36,13 @@ interfaces:
   domain: viktorbarzin.lan
   next_server: 10.0.10.20
   boot_file: pxelinux.0
+  # Option 121. NFS to the Proxmox host goes over its own VLAN 20 leg
+  # (10.0.20.3, playbooks/pve-host.yml tag vlan20), not through OPNsense,
+  # so the host's replies, which leave on that leg, meet a symmetric path.
+  # A client that receives option 121 ignores the router option (RFC 3442),
+  # so the default route is listed here too. Static hosts (node4, node5,
+  # the registry VM) get the same route from playbooks/vlan20-nfs-route.yml.
+  classless_static_routes: 192.168.1.127/32 - 10.0.20.3,0.0.0.0/0 - {{ fw.opt1 }}
   default_lease_time: null
   max_lease_time: null
   reservations:

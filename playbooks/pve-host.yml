@@ -151,6 +151,49 @@
       when: "'via 192.168.1.2' not in pve_internal_route.stdout"
       tags: routes
 
+    # ---- the host's own leg on VLAN 20 ---------------------------------------
+    # NFS from the cluster used to cross OPNsense twice (VLAN 20 -> WAN ->
+    # 192.168.1.127 and back), about 1.4 TB a week, 95% of the bytes between
+    # the two sides. The host now has 10.0.20.3 on VLAN 20, a VLAN interface
+    # on vmbr1, the internal bridge the VLAN 10/20 VMs hang off; vmbr0 and
+    # bond0 are not touched. Every VLAN 20 host routes 192.168.1.127/32 via
+    # 10.0.20.3 (Kea option 121 in playbooks/files/opnsense/dhcp.yml; the
+    # registry VM's static netplan), so NFS stays inside the R730, and the
+    # host's replies to 10.0.20.0/24 leave on this leg, the same way the
+    # requests came. 10.0.20.2, which the plan first named, is OPNsense's
+    # staging address and is on CrowdSec LAPI's allowlist.
+    # IPv6 is off on this leg: OPNsense's RAs on VLAN 20 would give the host
+    # an IPv6 default route that OPNsense rejects outbound.
+    # No gateway: the host's default route stays the Flint on vmbr0.
+    # ifupdown2 does not read the VLAN from the name on a VLAN-aware bridge
+    # ("interface not recognized"), so vlan-raw-device and vlan-id say it.
+    - name: Declare the VLAN 20 leg
+      ansible.builtin.blockinfile:
+        path: /etc/network/interfaces
+        marker: "# {mark} VLAN 20 leg, playbooks/pve-host.yml (tag vlan20)"
+        insertbefore: '^source /etc/network/interfaces.d/\*'
+        block: |
+          auto vmbr1.20
+          iface vmbr1.20 inet static
+          	address 10.0.20.3/24
+          	vlan-raw-device vmbr1
+          	vlan-id 20
+          	post-up echo 1 > /proc/sys/net/ipv6/conf/vmbr1.20/disable_ipv6
+      tags: vlan20
+
+    - name: Read the live VLAN 20 leg
+      ansible.builtin.command: ip -4 -o addr show dev vmbr1.20
+      register: pve_vlan20
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      tags: vlan20
+
+    - name: Bring the VLAN 20 leg up
+      ansible.builtin.command: ifup vmbr1.20
+      when: "'10.0.20.3/24' not in pve_vlan20.stdout"
+      tags: vlan20
+
     # ---- DNS -----------------------------------------------------------------
     # The Flint's dnsmasq, the household resolver: Technitium first, which
     # answers viktorbarzin.lan, Quad9 when Technitium does not answer

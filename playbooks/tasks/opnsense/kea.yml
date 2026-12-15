@@ -35,7 +35,8 @@
                'routers': i.gateway,
                'domain_name_servers': i.dns_servers | join(','),
                'domain_name': i.domain or '',
-               'boot_file_name': i.boot_file or ''},
+               'boot_file_name': i.boot_file or '',
+               'classless_static_route': i.classless_static_routes | default('')},
              'description': 'DHCP on ' ~ i.interface}) -%}
       {%- endfor -%}
       {{ out }}
@@ -70,6 +71,38 @@
     method: POST
     body_format: json
     body: {}
+  register: opn_kea_reconfigure
   when: >-
     opn_dhcp_on and not ansible_check_mode and
     (opn_kea_general is changed or opn_kea_subnets is changed or opn_kea_reservations is changed)
+
+# The reconfigure stops Kea and starts it again. On 2026-12-15 (OPNsense
+# 26.7.8, Kea 3.0.4) it stopped Kea and never started it; kea-dhcp4 -t passed
+# on the new config, and `configctl kea start` brought it back. Start it when
+# the reconfigure left it stopped, and fail the run if it still is not up.
+- name: Read Kea's status after the reconfigure
+  ansible.builtin.uri:
+    url: "{{ opn_api_url }}/kea/service/status"
+  register: opn_kea_status
+  until: opn_kea_status.json.status == 'running'
+  retries: 5
+  delay: 3
+  failed_when: false
+  when: opn_kea_reconfigure is not skipped
+
+- name: Start Kea when the reconfigure left it stopped
+  ansible.builtin.uri:
+    url: "{{ opn_api_url }}/kea/service/start"
+    method: POST
+    body_format: json
+    body: {}
+  when: opn_kea_reconfigure is not skipped and opn_kea_status.json.status | default('') != 'running'
+
+- name: Kea runs
+  ansible.builtin.uri:
+    url: "{{ opn_api_url }}/kea/service/status"
+  register: opn_kea_status_after
+  until: opn_kea_status_after.json.status == 'running'
+  retries: 10
+  delay: 3
+  when: opn_kea_reconfigure is not skipped

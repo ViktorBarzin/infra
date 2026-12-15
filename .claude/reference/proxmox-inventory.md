@@ -80,12 +80,13 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 10.0.10.0/24 - Management: Wizard (10.0.10.10)
 10.0.20.0/24 - Kubernetes: pfSense GW (10.0.20.1), Registry (10.0.20.10),
                k8s-master (10.0.20.100), DNS (10.0.20.101), MetalLB (10.0.20.102-200)
-192.168.1.0/24 - Physical: Proxmox (192.168.1.127)
+192.168.1.0/24 - Physical: Proxmox (192.168.1.127; also 10.0.20.3 on VLAN 20, the NFS leg)
 ```
 
 ## Network Bridges
 - **vmbr0**: Physical bridge on `eno1`, IP `192.168.1.127/24` — physical/home network
 - **vmbr1**: Internal-only bridge, VLAN-aware — VLAN 10 (management) and VLAN 20 (kubernetes)
+- **vmbr1.20**: the host's own VLAN 20 leg, `10.0.20.3/24`, IPv6 off, no gateway (since 2026-12-15, `playbooks/pve-host.yml` tag `vlan20`). Every VLAN 20 host routes `192.168.1.127/32` via it (Kea option 121 for DHCP hosts, `playbooks/vlan20-nfs-route.yml` for node4, node5 and the registry), so NFS does not cross OPNsense
 
 ## VM Inventory
 

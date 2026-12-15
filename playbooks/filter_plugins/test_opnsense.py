@@ -75,3 +75,29 @@ def test_aliases_urltable_carries_its_refresh_interval():
 def test_aliases_without_a_refresh_interval_send_none():
     out = opn.opn_aliases([{"name": "n", "type": "network", "content": ["10.0.0.0/8"]}])
     assert "updatefreq" not in out[0]
+
+
+def test_dhcp_option_121_keeps_the_default_route():
+    """A client that gets option 121 drops the router option (RFC 3442), so a
+    subnet with classless routes must list 0.0.0.0/0 itself, and VLAN 20 must
+    send NFS to the Proxmox host over the host's own leg."""
+    import yaml
+
+    here = os.path.join(os.path.dirname(__file__), "..", "files", "opnsense")
+    with open(os.path.join(here, "addresses.yml")) as f:
+        fw = yaml.safe_load(f)["profiles"]["production"]
+    with open(os.path.join(here, "dhcp.yml")) as f:
+        dhcp = opn.opn_render(yaml.safe_load(f), fw)
+    routes = {}
+    for i in dhcp["interfaces"]:
+        if i.get("classless_static_routes"):
+            pairs = [p.split(" - ") for p in i["classless_static_routes"].split(",")]
+            routes[i["interface"]] = {dest.strip(): via.strip() for dest, via in pairs}
+    assert routes, "no subnet sends option 121"
+    for iface, table in routes.items():
+        assert table.get("0.0.0.0/0") == _gateway(dhcp, iface), iface
+    assert routes["opt1"]["192.168.1.127/32"] == "10.0.20.3"
+
+
+def _gateway(dhcp, iface):
+    return next(i["gateway"] for i in dhcp["interfaces"] if i["interface"] == iface)

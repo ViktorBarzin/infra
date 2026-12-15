@@ -87,6 +87,8 @@ Before: 82 of 1,982 intervals above 1%, peaks of 21% and 26%, a floor around 0.0
 
 A second EVE file, `eve-meta.json` (alert, DNS responses, TLS, HTTP), feeds ClickHouse `netsec.eve`; it comes from a `conf.d` file that restates the stock outputs, area `netsec_eve` (`docs/architecture/network-security-monitoring.md`, phase 2). Suricata allows one `anomaly` logger only, so a second output with `anomaly` stops it from starting.
 
+`kea/service/reconfigure` stops Kea and starts it again. On 2026-12-15 it stopped Kea and did not start it (DHCP down for about a minute, no lease lapsed at 4000 s leases); `kea-dhcp4 -t /usr/local/etc/kea/kea-dhcp4.conf` passed and `configctl kea start` brought it back. The `kea` area now checks `kea/service/status` after a reconfigure, starts Kea when it is stopped, and fails the run when it stays down. Check by hand: `configctl kea status`.
+
 `ids/service/reconfigure` blocks while Suricata restarts with its rules (about 83,000 installed, 43,000 active), longer than the `uri` module's 30 second default, so that task has a 600 second timeout.
 
 Two trusted bulk flows never reach Suricata (kernel `bpf-filter` in `playbooks/files/opnsense/suricata-netsec-capture.yaml`, Viktor 2026-11-11): NFS to the Proxmox host (192.168.1.127, port 2049) and SSH between the devvm and the Proxmox host. Local bypass still copies every packet into Suricata before skipping it, and their bursts overflowed even the 32 MB buffer (0.46% missed per hour, e.g. 1.4M NFS packets and a 1.6 GB devvm-to-Proxmox SSH copy at 03:20 local). SSH to the host from anywhere else stays inspected.

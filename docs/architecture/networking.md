@@ -144,6 +144,19 @@ Isolated camera segment for owned cameras at the Sofia site (first: `vermont-gar
 
 The host (192.168.1.127) routes `10.0.0.0/16` straight to OPNsense at `192.168.1.2`, through an `up ip route replace` line in the `vmbr0` stanza that `playbooks/pve-host.yml` manages (tag `routes`). The OPNsense WAN rule "Home network to the internal VLANs, replies straight back" passes that traffic with reply-to off, so the replies come straight back on `vmbr0` too. Before this change the host sent that traffic to its default gateway, the TP-Link at `192.168.1.1`, which forwarded it to OPNsense on the same bridge. OPNsense's reply-to also sent the replies back through the TP-Link. On 2026-11-11 and 2026-11-12 every connection the host opened to VLAN 20 failed from 00:00 UTC to about 00:06, while cluster-to-host traffic, the devvm and the internet path worked, and the nightly backup chain skipped 8 dumps. The TP-Link's part is inferred from the timing; it keeps no log we can read. Since 2026-12-11 that rule covers all of `192.168.1.0/24`. With reply-to on, the TP-Link dropped every reply to a new home device: the HA fleet test box got no SYN-ACK from any 10.0.x host, so it could not install from the home network. Other home devices still send their requests through the TP-Link and now get the replies straight from OPNsense. The TP-Link forwards the rest of such a connection: fresh connections from ha-sofia and the test box, both routing through `192.168.1.1`, answered in 2 to 15 ms after the change.
 
+### The host's VLAN 20 leg — 2026-12-15
+
+NFS from the cluster crossed OPNsense twice, VLAN 20 to its WAN leg and back, about 1.4 TB a week. The host now also has `10.0.20.3/24` on `vmbr1.20`, a VLAN interface on the internal bridge the VLAN 10 and 20 VMs use; `vmbr0` and `bond0` are unchanged (`playbooks/pve-host.yml`, tag `vlan20`). The leg has no gateway and IPv6 off, because OPNsense's VLAN 20 RAs would give the host an IPv6 default route that OPNsense rejects outbound. The host reaches VLAN 20 directly from `10.0.20.3`; other VLANs still go through `192.168.1.2` as above.
+
+Every VLAN 20 host routes `192.168.1.127/32` via `10.0.20.3`, so a request and its reply take the same leg:
+
+| Hosts | How they get the route |
+|---|---|
+| DHCP: k8s-master, k8s-node1 to 3, PXE-rebuilt nodes, any new DHCP VM | Kea option 121 on VLAN 20 (`playbooks/files/opnsense/dhcp.yml`, `classless_static_routes`), which also lists the default route, since a client that gets option 121 ignores the router option |
+| Static from Proxmox cloud-init: k8s-node4, k8s-node5, docker-registry | `playbooks/vlan20-nfs-route.yml`: a netplan drop-in plus the live route. A new static VLAN 20 VM joins `k8s_nodes` or `registry_cache` in `inventory.ini` and gets this playbook |
+
+A VLAN 20 host without the route still works while OPNsense source-NATs its traffic to `192.168.1.2`, because the host then answers `192.168.1.2`. Once OPNsense stops that NAT (step 6 of `docs/plans/2026-12-15-sofia-network-simplification.md`), such a host would send through OPNsense and get the reply directly, and OPNsense would drop the half it sees. Check a host with `ip route get 192.168.1.127`: it must show `via 10.0.20.3`. On the host, `ss -tn state established '( sport = :2049 )'` lists NFS clients by their own VLAN 20 address.
+
 ## R730 uplink redundancy — 2026-10-23 (infra#142)
 
 On 2026-10-23 AX6000 port 1 kept link but stopped forwarding from 05:02 to 10:31 EEST, which cut the whole rack off the LAN. The host now has a second path:

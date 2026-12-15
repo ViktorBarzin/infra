@@ -1,0 +1,135 @@
+---
+# playbooks/vlan20-nfs-route.yml
+#
+# The route to the Proxmox host's NFS over its own VLAN 20 leg, on the VLAN 20
+# hosts with a static address.
+#
+# WHY. The Proxmox host has 10.0.20.3 on VLAN 20 (playbooks/pve-host.yml, tag
+# vlan20), and its replies to 10.0.20.0/24 leave on that leg. A VLAN 20 host
+# must therefore send to 192.168.1.127 over the same leg: if it sends through
+# OPNsense instead, OPNsense sees one direction only, and once OPNsense stops
+# source NAT (step 6 of docs/plans/2026-12-15-sofia-network-simplification.md)
+# its state table drops the flow and NFS hangs. DHCP hosts (k8s-master,
+# k8s-node1 to 3, PXE-rebuilt nodes) get the route from Kea option 121
+# (playbooks/files/opnsense/dhcp.yml). This playbook covers the hosts whose
+# address comes from Proxmox cloud-init (ipconfig0), which cannot carry a
+# route: k8s-node4, k8s-node5 and the registry VM. A host whose default route
+# is from DHCP is skipped, so a host that moves to DHCP needs nothing here.
+#
+# HOW. /etc/netplan/60-vlan20-nfs-route.yaml, which netplan merges into the
+# interface's existing definition (checked first in a scratch root), then
+# `netplan generate` and the route added live. No `netplan apply`: it
+# reconfigures every link and would touch the node's address. The route is in
+# networkd's generated config, so a later reconfigure keeps it.
+#
+# RUN (from repo root; claim presence first, e.g.
+#      presence claim node:k8s-node4 --purpose "VLAN 20 NFS route"):
+#   dry-run  : ansible-playbook -i playbooks/inventory.ini playbooks/vlan20-nfs-route.yml --check --diff
+#   apply    : ansible-playbook -i playbooks/inventory.ini playbooks/vlan20-nfs-route.yml
+#   one host : ... -e vlan20_target=10.0.20.104
+#
+# A new VLAN 20 host with a static address joins k8s_nodes or registry_cache
+# in inventory.ini and gets this playbook.
+
+- name: VLAN 20 route to the Proxmox host's NFS leg
+  hosts: "{{ vlan20_target | default('k8s_nodes:registry_cache') }}"
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+
+  vars:
+    pve_nfs_address: 192.168.1.127
+    pve_vlan20_leg: 10.0.20.3
+    netplan_file: /etc/netplan/60-vlan20-nfs-route.yaml
+    netplan_content: |
+      # Managed by playbooks/vlan20-nfs-route.yml. Merged by netplan into the
+      # existing {{ node_iface }} definition.
+      network:
+        version: 2
+        ethernets:
+          {{ node_iface }}:
+            routes:
+              - to: "{{ pve_nfs_address }}/32"
+                via: "{{ pve_vlan20_leg }}"
+
+  tasks:
+    - name: Read the default route
+      ansible.builtin.command: ip -4 route show default
+      register: default_route
+      changed_when: false
+      check_mode: false
+
+    - name: Skip a DHCP host, Kea option 121 gives it the route
+      ansible.builtin.meta: end_host
+      when: "'proto dhcp' in default_route.stdout"
+
+    - name: Find the interface that holds the host's VLAN 20 address
+      ansible.builtin.command: ip -o -4 addr show to {{ inventory_hostname }}/32
+      register: v4_iface
+      changed_when: false
+      check_mode: false
+
+    - name: Exactly one interface holds it
+      ansible.builtin.assert:
+        that:
+          - v4_iface.stdout_lines | length == 1
+        fail_msg: "expected one interface with {{ inventory_hostname }}, got: {{ v4_iface.stdout_lines }}"
+
+    - name: Remember the interface
+      ansible.builtin.set_fact:
+        node_iface: "{{ v4_iface.stdout.split()[1] }}"
+
+    # Every file already in /etc/netplan plus the candidate, rendered into a
+    # scratch root, so the merge is checked in check mode too.
+    - name: Check the merged netplan configuration in a scratch root
+      ansible.builtin.shell: |
+        set -eu
+        root=$(mktemp -d)
+        trap 'rm -rf "$root"' EXIT
+        mkdir -p "$root/etc/netplan"
+        cp -p /etc/netplan/*.yaml "$root/etc/netplan/"
+        printf '%s' {{ netplan_content | quote }} > "$root/etc/netplan/{{ netplan_file | basename }}"
+        chmod 600 "$root/etc/netplan/"*.yaml
+        netplan generate --root-dir "$root"
+        f=$(grep -l '^Name={{ node_iface }}$' "$root"/run/systemd/network/*.network)
+        cat "$f"
+        grep -qx 'Destination={{ pve_nfs_address }}/32' "$f"
+        grep -qx 'Gateway={{ pve_vlan20_leg }}' "$f"
+        # The address and the default route must survive the merge.
+        grep -qE '^Address={{ inventory_hostname }}/[0-9]+$' "$f"
+        grep -qE '^(Gateway=10\.0\.20\.1|Destination=0\.0\.0\.0/0)$' "$f"
+      register: netplan_scratch
+      changed_when: false
+      check_mode: false
+
+    - name: The route in netplan
+      ansible.builtin.copy:
+        dest: "{{ netplan_file }}"
+        content: "{{ netplan_content }}"
+        owner: root
+        group: root
+        mode: "0600"
+      register: netplan_written
+
+    - name: Regenerate networkd's config (not applied)
+      ansible.builtin.command: netplan generate
+      when: netplan_written is changed
+
+    - name: Read the live route
+      ansible.builtin.command: ip -4 route show {{ pve_nfs_address }}/32
+      register: live_route
+      changed_when: false
+      check_mode: false
+
+    - name: Add the route live
+      ansible.builtin.command: >-
+        ip route replace {{ pve_nfs_address }}/32 via {{ pve_vlan20_leg }}
+        dev {{ node_iface }} proto static
+      when: "('via ' ~ pve_vlan20_leg) not in live_route.stdout"
+
+    - name: NFS to the host takes the VLAN 20 leg
+      ansible.builtin.command: ip -4 route get {{ pve_nfs_address }}
+      register: route_get
+      changed_when: false
+      failed_when: "('via ' ~ pve_vlan20_leg ~ ' dev ' ~ node_iface) not in route_get.stdout"
+      when: not ansible_check_mode
