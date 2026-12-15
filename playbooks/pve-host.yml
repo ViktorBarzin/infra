@@ -151,6 +151,25 @@
       when: "'via 192.168.1.2' not in pve_internal_route.stdout"
       tags: routes
 
+    # ---- DNS -----------------------------------------------------------------
+    # The Flint's dnsmasq, the household resolver: Technitium first, which
+    # answers viktorbarzin.lan, Quad9 when Technitium does not answer
+    # (docs/architecture/dns.md). Until 2026-12-15 this was OPNsense's
+    # 192.168.1.2 and AdGuard's public 94.140.14.14, set by hand. The Proxmox
+    # GUI's System > DNS writes the same file.
+    - name: Resolve through the Flint
+      ansible.builtin.copy:
+        dest: /etc/resolv.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by playbooks/pve-host.yml (tag dns).
+          search viktorbarzin.lan
+          nameserver 192.168.1.1
+          options timeout:2 attempts:2
+      tags: dns
+
     # ---- zram swap in front of the disk swap ---------------------------------
     # Measured 2026-11-12: 6 of the 8 GiB on pve/swap in use, almost all QEMU
     # guest RAM, swapped back in at 6.7 pages/s on a 7-day average and 836/s at
@@ -866,11 +885,14 @@
     # A Terraform-built devvm's first-boot build (scripts/devvm-bootstrap, step
     # 4c) copies /mnt/backup/t3-state from here with this key, so provisioning
     # restores each user's T3 threads before their serve first starts. The key
-    # reads that one directory and nothing else. from= is the firewall's
-    # inter-VLAN SNAT address, which every connection from VLAN 10 arrives
-    # from. The private key, this public key and the host's known_hosts line
-    # are Vault secret/devvm-t3-seed, which the devvm-bootstrap token reads.
-    # docs/architecture/backup-dr.md, "T3 snapshots".
+    # reads that one directory and nothing else. from= lists where a new devvm
+    # on VLAN 10 arrives from: 192.168.1.2 while OPNsense source-NATs VLAN
+    # traffic to the home LAN, its own VLAN 10 address once it stops (step 6
+    # of docs/plans/2026-12-15-sofia-network-simplification.md). 192.168.1.2
+    # goes at step 7. The private key, this public key and the host's
+    # known_hosts line are Vault secret/devvm-t3-seed, which the
+    # devvm-bootstrap token reads. docs/architecture/backup-dr.md, "T3
+    # snapshots".
     - name: Read the devvm T3 seed key
       ansible.builtin.command: vault kv get -field=public_key secret/devvm-t3-seed
       delegate_to: localhost
@@ -885,9 +907,48 @@
       ansible.posix.authorized_key:
         user: root
         key: "{{ devvm_t3_seed_key.stdout }}"
-        key_options: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="192.168.1.2"'
+        key_options: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="192.168.1.2,10.0.10.0/24"'
         state: present
       tags: [t3-snapshot]
+
+    # ---- root keys used from the VLANs ---------------------------------------
+    # Two more root keys come from behind OPNsense, and their from= follows the
+    # same sources (docs/architecture/security.md, "Two privileged
+    # footholds"): 192.168.1.2 while OPNsense source-NATs, a node's VLAN 20
+    # address once the host has its own VLAN 20 leg (10.0.20.3, task below),
+    # the devvm's 10.0.10.10 after step 6. Pods leave from their node's
+    # address (Calico natOutgoing). The public halves come from Vault.
+    #   claude-breakglass@cluster: the warm break-glass pod's VM 102 power
+    #     verbs, forced to /usr/local/bin/breakglass-pve.
+    #   infra-stack-automation: CI and devvm applies of stacks/infra.
+    # Only /root/.ssh/authorized_keys counts: since 2026-06-10 it is a file of
+    # its own, and sshd does not read /etc/pve/priv/authorized_keys.
+    - name: Read the public halves of the VLAN root keys
+      ansible.builtin.command: "vault kv get -field={{ item.field }} {{ item.path }}"
+      delegate_to: localhost
+      become: false
+      register: pve_vlan_root_keys
+      changed_when: false
+      check_mode: false
+      loop:
+        - { path: secret/claude-breakglass/ssh_key, field: public_key,
+            options: 'command="/usr/local/bin/breakglass-pve",restrict,from="192.168.1.2,10.0.20.0/24"' }
+        - { path: secret/infra, field: ssh_public_key,
+            options: 'from="192.168.1.2,10.0.20.0/24,10.0.10.10",no-agent-forwarding,no-port-forwarding,no-X11-forwarding' }
+      loop_control:
+        label: "{{ item.path }}"
+      tags: [vlan-keys]
+
+    - name: Let the VLAN root keys in from their sources
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ item.stdout }}"
+        key_options: "{{ item.item.options }}"
+        state: present
+      loop: "{{ pve_vlan_root_keys.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+      tags: [vlan-keys]
 
     # What stacks/devvm's token may touch: VMs in the pool `devvm` and the
     # VMID slots in pve_devvm_tf_vmids, plus the storage, network and node

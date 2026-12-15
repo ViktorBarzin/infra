@@ -183,10 +183,10 @@ Since 2026-12-15 (`scripts/sofia-flint/provision.sh`). Before, DHCP handed out
 the file lists Quad9 first; its log line `using nameserver` shows the order it
 tries them. Technitium's query log therefore shows `192.168.1.1` for every
 household lookup. Guests (192.168.11.0/24) get Quad9 directly, because they
-cannot reach the internal addresses the split horizon returns. Hosts with a
-static resolver of `192.168.1.2` (the Proxmox host, rpi-sofia's dnsmasq) still
-reach Technitium through the OPNsense rdr below until ADR-0049 moves OPNsense
-off the home LAN.
+cannot reach the internal addresses the split horizon returns. The Proxmox
+host resolves through the Flint too (`playbooks/pve-host.yml`, tag `dns`, since
+2026-12-15), and rpi-sofia's dnsmasq takes its upstream from the DHCP-supplied
+`192.168.1.1`, so no home-LAN host uses OPNsense's `192.168.1.2` for DNS.
 
 Checked 2026-11-10: from the devvm, `192.168.1.2` returned Technitium's current
 `viktorbarzin.lan` serial while Unbound on `10.0.10.1` returned its own copy one

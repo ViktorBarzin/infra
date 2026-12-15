@@ -13,8 +13,9 @@ Related: [storage architecture](../architecture/storage.md) ·
 
 - SSH: `ssh Administrator@192.168.1.13` (capital `A`; key-auth works
   from devvm and the PVE host). `Administrator` can `sudo`.
-- sudo password: Vault `secret/viktor` → `synology_admin_password`
-  (`VAULT_ADDR=https://vault.viktorbarzin.me`). DSM Web API has 2FA, so
+- sudo password: Vaultwarden item `nas.viktorbarzin.me`
+  (`homelab vault get e993c4e1-6e22-4fe8-a52d-2a5214d9d0c0 --field password`;
+  Vault `secret/viktor` has no `synology_admin_password` field). DSM Web API has 2FA, so
   **SSH+sudo is the only unattended path** (`read -r PW; printf '%s\n'
   "$PW" | sudo -S -p '' <cmd>` to keep the secret out of `argv`).
 
@@ -91,6 +92,23 @@ NOT sqlite**; `report.html` does not embed clean folder totals.
   `ssh host "echo '$PW' | sudo -S ..."` fails and leaks into remote argv.
 - Sizing: use `df` / `btrfs qgroup show`. A `du` over `/volume1` does **not**
   finish on this DS218 (killed at 900 s and 2400 s, 2026-08-06).
+
+## NFS exports
+
+DSM keeps the NFS rules in its own config and writes `/etc/exports` from it,
+so change them with DSM's API through `synowebapi` (sudo), not by editing the
+file. `/etc/exports` is root-only; read it with sudo.
+
+| Share | Clients | Used by |
+|---|---|---|
+| `/volume1/music` | `192.168.1.2` and `10.0.20.0/24`, rw, root squashed to guest | Navidrome's `navidrome-music` PV (mounted ro). The cluster arrives as OPNsense's `192.168.1.2` while OPNsense source-NATs; once it stops (step 6 of `docs/plans/2026-12-15-sofia-network-simplification.md`), a node arrives as its own VLAN 20 address. Remove `192.168.1.2` at step 7 |
+
+Read and write a share's rules (the rule list replaces the old one whole):
+
+```sh
+sudo /usr/syno/bin/synowebapi --exec api=SYNO.Core.FileServ.NFS.SharePrivilege method=load version=1 share_name='"music"'
+sudo /usr/syno/bin/synowebapi --exec api=SYNO.Core.FileServ.NFS.SharePrivilege method=save version=1 share_name='"music"' rule='[<every rule, in the load output's form>]'
+```
 
 ## Capacity alert
 

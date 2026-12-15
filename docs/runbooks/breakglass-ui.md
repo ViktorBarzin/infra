@@ -49,7 +49,8 @@ Stack: `stacks/claude-breakglass/`. ADR: `claude-agent-service/docs/adr/0001-*`.
 ## The PVE forced-command (the reset path)
 
 The breakglass SSH key's entry in PVE `/root/.ssh/authorized_keys` is pinned to
-`command="/usr/local/bin/breakglass-pve",restrict,from="192.168.1.2"`. It only
+`command="/usr/local/bin/breakglass-pve",restrict,from="192.168.1.2,10.0.20.0/24"`,
+declared in `playbooks/pve-host.yml` (tag `vlan-keys`). It only
 accepts the bare verbs **`status | forensics | reset | stop | start | cycle`**
 against VM 102 — anything else is rejected and logged to
 `/var/log/breakglass-pve.log`. Every mutating verb captures forensics first.
@@ -68,7 +69,9 @@ Discovered during bring-up — both verified from a real in-cluster pod:
 - **pod → PVE (192.168.1.127):** the edge firewall SNATs inter-VLAN traffic to its
   `192.168.1.2` interface (pfSense at bring-up; OPNsense since 2026-11-10 has the
   same automatic WAN outbound NAT for `10.0.10.0/24` and `10.0.20.0/24`), so PVE sees `192.168.1.2` for ALL cluster (and devvm)
-  SSH. Hence the PVE key uses `from="192.168.1.2"`. The devvm itself is NOT a
+  SSH. Hence the PVE key uses `from="192.168.1.2"`. Since 2026-12-15 it also
+  allows `10.0.20.0/24`: once a node routes 192.168.1.127 over the host's own
+  VLAN 20 leg (10.0.20.3), PVE sees the node address. The devvm itself is NOT a
   permitted source (it's the box being recovered).
 - **pod → devvm (10.0.10.10):** the devvm sees the Calico-SNAT **node IP**
   (10.0.20.0/24). Hence the devvm key uses `from="10.0.20.0/24"`.
@@ -92,8 +95,8 @@ echo 'breakglass ALL=(ALL) NOPASSWD:ALL' | sudo tee /etc/sudoers.d/breakglass &&
 # PVE (forced-command power verbs):
 scp stacks/claude-breakglass/files/breakglass-pve root@192.168.1.127:/usr/local/bin/breakglass-pve
 ssh root@192.168.1.127 chmod 0755 /usr/local/bin/breakglass-pve
-# then append to /root/.ssh/authorized_keys on PVE:
-#   command="/usr/local/bin/breakglass-pve",restrict,from="192.168.1.2" <PUB>
+# the authorized_keys line comes from playbooks/pve-host.yml (tag vlan-keys),
+# which reads the public half from Vault secret/claude-breakglass/ssh_key.
 ```
 
 Host-key checking is OFF in the pod's ssh config (a devvm rebuild rotates the

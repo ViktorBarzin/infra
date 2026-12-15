@@ -163,7 +163,6 @@
     vermont_alias_cidr: 10.77.1.0/24
     vermont_real_cidr: 192.168.1.0/24
     vermont_guest_veth_ip: 10.200.1.2
-    vermont_pfsense_wan: 192.168.1.2
     # Keep in step with $CLIENTS in files/pfsense-vermont-alias-config.php.
     # pfSense does not NAT traffic to the alias, so these are real addresses.
     vermont_allowed_sources:
@@ -173,13 +172,13 @@
       # devices on TCP 80. Keep them in step with the OPNsense aliases
       # vermont_acs_pollers and vermont_acs_devices.
       - { cidr: 192.168.1.230, why: "VM 300, runs iVMS-4200 (infra#121)" }
-      - { cidr: 10.0.10.10, why: "devvm", via_pfsense: true }
-      - { cidr: 10.0.20.100, why: "k8s-master", via_pfsense: true, dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
-      - { cidr: 10.0.20.101, why: "k8s-node1", via_pfsense: true, dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
-      - { cidr: 10.0.20.102, why: "k8s-node2", via_pfsense: true, dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
-      - { cidr: 10.0.20.103, why: "k8s-node3", via_pfsense: true, dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
-      - { cidr: 10.0.20.104, why: "k8s-node4", via_pfsense: true, dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
-      - { cidr: 10.0.20.105, why: "k8s-node5", via_pfsense: true, dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
+      - { cidr: 10.0.10.10, why: "devvm" }
+      - { cidr: 10.0.20.100, why: "k8s-master", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
+      - { cidr: 10.0.20.101, why: "k8s-node1", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
+      - { cidr: 10.0.20.102, why: "k8s-node2", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
+      - { cidr: 10.0.20.103, why: "k8s-node3", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
+      - { cidr: 10.0.20.104, why: "k8s-node4", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
+      - { cidr: 10.0.20.105, why: "k8s-node5", dst_range: "10.77.1.111-10.77.1.117", tcp_port: 80 }
 
   tasks:
     - name: Render the script
@@ -243,8 +242,6 @@
         that:
           - "'10.77.1.0/24 via 10.200.1.2 dev veth-host' in status.stdout"
           - "'-i eth1 -o veth-host -j VERMONT_NETMAP' in status.stdout"
-          - "'10.0.10.10 via 192.168.1.2 dev eth1' in status.stdout"
-          - "'10.0.20.101 via 192.168.1.2 dev eth1' in status.stdout"
           # iptables -S may reorder the matches, so only their presence is checked.
           - "status.stdout is search('-s 10.0.20.101/32 .*--dst-range 10.77.1.111-10.77.1.117 .*--dport 80 -j RETURN')"
           - "'NETMAP --to 192.168.1.0/24' in status.stdout"

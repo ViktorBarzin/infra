@@ -25,7 +25,6 @@ REAL={{ vermont_real_cidr }}
 GUEST_VETH_IP={{ vermont_guest_veth_ip }}
 CHAIN=VERMONT_NETMAP
 LAN_IF=eth1
-PFSENSE_WAN={{ vermont_pfsense_wan }}
 ALLOWED_SRCS=(
 {% for s in vermont_allowed_sources %}
   {{ s.cidr }}   # {{ s.why }}
@@ -38,12 +37,9 @@ ALLOWED_MATCH=(
   "{% if s.dst_range is defined %}-m iprange --dst-range {{ s.dst_range }}{% endif %}{% if s.tcp_port is defined %} -p tcp --dport {{ s.tcp_port }}{% endif %}"
 {% endfor %}
 )
-# Sources behind pfSense, which need a return route via its WAN address.
-ROUTED_SRCS=(
-{% for s in vermont_allowed_sources if s.via_pfsense | default(false) %}
-  {{ s.cidr }}
-{% endfor %}
-)
+# Replies to sources behind OPNsense leave by the default route, the home
+# router, which routes 10.0.0.0/8 to OPNsense. Until 2026-12-15 this script
+# also routed each of them via OPNsense's 192.168.1.2 directly.
 
 # Rules from earlier versions of this script, removed on start and stop.
 legacy_rules=(
@@ -88,18 +84,11 @@ start() {
   nsipt -t nat -C PREROUTING -i veth-guest -d $ALIAS -j NETMAP --to $REAL 2>/dev/null \
     || nsipt -t nat -I PREROUTING 1 -i veth-guest -d $ALIAS -j NETMAP --to $REAL
   ip route replace $ALIAS via $GUEST_VETH_IP dev veth-host
-  for s in "${ROUTED_SRCS[@]}"; do
-    ip route replace "$s" via $PFSENSE_WAN dev $LAN_IF
-  done
   logger -t vermont-netmap "started, allowed: ${ALLOWED_SRCS[*]}"
 }
 
 stop() {
   ip route del $ALIAS 2>/dev/null
-  local s
-  for s in "${ROUTED_SRCS[@]}"; do
-    ip route del "$s" via $PFSENSE_WAN dev $LAN_IF 2>/dev/null
-  done
   drop_legacy
   remove_all ipt filter FORWARD -i $LAN_IF -o veth-host -d $ALIAS -j $CHAIN
   ipt -F $CHAIN 2>/dev/null && ipt -X $CHAIN 2>/dev/null
@@ -110,7 +99,6 @@ stop() {
 
 status() {
   ip route show $ALIAS
-  for s in "${ROUTED_SRCS[@]}"; do ip route show "$s"; done
   ipt -t nat -S PREROUTING | grep -F "$ALIAS"
   ipt -S FORWARD | grep -F "$ALIAS"
   ipt -S $CHAIN 2>/dev/null
