@@ -126,14 +126,13 @@ def render(ax: dict) -> str:
         if d and d != "0.0.0.0":
             w(f"$U add_list network.wan.dns={q(d)}")
 
-    # Hardware NAT (mtkhnat) breaks the HE IPv6 tunnel: OPNsense sends it as 6in4 (IPv4 protocol 41)
-    # from 192.168.1.2, and the chip builds IPV6_6RD entries that keep that private outer source.
-    # After about 95-330 KB the remote end stops acknowledging, so every IPv6 upload stalls and resets
-    # at about 15 s, and IPv6 downloads crawl (14 KB/s). IPv4 is unaffected. Tested 2026-12-15:
-    # tnl_toggle is already off, and the driver has no switch to exclude protocol 41. Cost of turning
-    # it off: devvm IPv4 downloads 12 MB/s in software against 22-29 MB/s with the chip.
-    w("\n# Hardware NAT off: it breaks the HE 6in4 tunnel that OPNsense sends through this NAT")
-    w("$U set mtkhnat.global.enable='0'")
+    # Hardware NAT (mtkhnat) on. While OPNsense sent the HE 6in4 tunnel (IPv4 protocol 41) from
+    # 192.168.1.2 through this NAT, the chip built IPV6_6RD entries that kept that private outer
+    # source, and every IPv6 upload stalled after 95-330 KB. Since 2026-12-15 the tunnel ends on
+    # the Flint itself (provision.sh, sofia-ipv6.sh), the entries carry the WAN address, and 3 MB
+    # IPv6 uploads take 0.5-0.7 s with the chip on. IPv4 downloads: 33 MB/s, 12 MB/s in software.
+    w("\n# Hardware NAT on: the HE tunnel ends on this router, so the chip handles it correctly")
+    w("$U set mtkhnat.global.enable='1'")
 
     # GL ships nf_conntrack_max=23768 in /etc/sysctl.d/11-nf-conntrack.conf. On 2026-12-15 the table
     # peaked at 19,733 (83%); when it is full, new connections are dropped. 65536 entries take about

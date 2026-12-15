@@ -69,7 +69,7 @@ fi
 
 /etc/init.d/sofia-ipv6 enable
 grep -qxF /etc/rc.d/S99sofia-ipv6 /etc/sysupgrade.conf || echo /etc/rc.d/S99sofia-ipv6 >>/etc/sysupgrade.conf
-/etc/init.d/sofia-ipv6 restart
+if /etc/init.d/sofia-ipv6 running; then /etc/init.d/sofia-ipv6 restart; else /etc/init.d/sofia-ipv6 start; fi
 # A stale proto-41 entry from the old tunnel would swallow HE's replies.
 conntrack -D -p 41 >/dev/null 2>&1 || true
 
