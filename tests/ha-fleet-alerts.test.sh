@@ -6,7 +6,8 @@
 # (backup.alert-near-quota); a Site whose newest backup is over 8 days old
 # warns 30 minutes later and is named (backup.alert-stale); a worker that has
 # not read the store for an hour, or a status no web pod has exported for an
-# hour, warns at once.
+# hour, warns 15 minutes later (a Prometheus restart that empties the head
+# must not fire it).
 #
 # Needs docker with the prom/prometheus image, or PROMTOOL=<path> to a
 # promtool binary of the same version (the release tarball has one).

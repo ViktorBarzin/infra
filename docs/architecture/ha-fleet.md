@@ -554,7 +554,7 @@ admin login (`HA_FLEET_BACKUPS_URL`, `HA_FLEET_BACKUPS_ADMIN_PASSWORD`,
 |---|---|---|
 | `HAFleetBackupStoreNearFull` | the store is past 80% of its quota for 30 minutes; the summary names how full | `ha_fleet_backup_store_bytes`, `ha_fleet_backup_store_quota_bytes` |
 | `HAFleetSiteBackupStale` | a Site's newest backup, else its last provisioning time, else the first poll that saw its Home Assistant, is over 8 days old for 30 minutes; names the Site | `ha_fleet_site_backup_newest_seconds{site}` |
-| `HAFleetBackupStatusStale` | the worker's last read of the store is over an hour old, or no web pod exported it for an hour | `ha_fleet_backup_status_read_seconds` |
+| `HAFleetBackupStatusStale` | the worker's last read of the store is over an hour old, or no web pod exported it for an hour, for 15 minutes (a Prometheus restart empties the head and would otherwise fire it once) | `ha_fleet_backup_status_read_seconds` |
 
 The rules are in `stacks/monitoring` (`prometheus_chart_values.tpl`, group
 "HA fleet manager"); `tests/ha-fleet-alerts.test.sh` tests them. The store
