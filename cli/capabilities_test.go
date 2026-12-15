@@ -58,6 +58,9 @@ func TestCapabilitiesCoverTheMeasuredMisses(t *testing.T) {
 		{"find my tenancy agreement", []string{"memory recall", "paperless"}},
 		{"which flat do I rent and who is the letting agent", []string{"memory recall", "paperless"}},
 		{"look up my payslip or council tax bill", []string{"paperless", "secret/paperless-ngx"}},
+		{"I want to 3d print a lithography image like emo did", []string{"skills/lithophane"}},
+		{"print a lithophane of this photo", []string{"skills/lithophane"}},
+		{"make a backlit photo print from this immich link", []string{"skills/lithophane"}},
 	}
 	for _, c := range cases {
 		hits := matchCapabilities(capabilities(), c.task)

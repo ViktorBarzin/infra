@@ -1,0 +1,11 @@
+{
+  "type": "process",
+  "name": "Lithophane 0.12mm @BBL P2S",
+  "inherits": "0.12mm High Quality @BBL P2S",
+  "from": "User",
+  "sparse_infill_density": "100%",
+  "sparse_infill_pattern": "zig-zag",
+  "brim_type": "outer_only",
+  "brim_width": "5",
+  "compatible_printers": ["Bambu Lab P2S 0.4 nozzle"]
+}

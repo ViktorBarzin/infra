@@ -89,7 +89,7 @@ Terragrunt-based homelab managing a Kubernetes cluster (6 nodes, v1.35) on Proxm
 `var.nfs_server` (192.168.1.127), `var.redis_host`, `var.postgresql_host`, `var.mysql_host`, `var.ollama_host`, `var.mail_host`
 
 ## Claude-Specific Resources
-- **Skills**: `.claude/skills/` (cluster-health, home-assistant).
+- **Skills**: `.claude/skills/` (cluster-health, home-assistant, lithophane: photo to 3D-printed lithophane on the P2S).
 - **Agents**: `.claude/agents/` (12 files).
   - **Incident pipeline**: post-mortem → sev-triage → sev-historian → sev-report-writer
   - **Other**: issue-responder, alert-fixer (a batch of firing warning and critical alerts from the alert fixer in claude-agent-service: fix the root cause, propose a silence, or ask Viktor; `docs/architecture/alert-fixer.md`), postmortem-todo-resolver, source-fixer (tv sources: Channels the tv Watcher reports down, F1 Live, and dormant sites the daily probe finds answering again), tv-feedback-fixer (approved User reports on viktor/tv), payslip-extractor, book-rescuer (finds another file for a book book-search could not fetch; dispatched by book-search only)
