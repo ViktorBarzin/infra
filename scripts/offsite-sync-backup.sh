@@ -130,8 +130,9 @@ elif [ -s "${MANIFEST}" ]; then
     # a full walk. Such a line has nothing to send: drop it. Paths go missing
     # when a kept manifest outlives a pruned week, and, until 2026-12-15, when
     # daily-backup wrote an unchanged hard link ("hf" + 9 spaces) with 9
-    # leading spaces after pvc-data/<week>/<volume>/; those are repaired to
-    # the real path first. The manifest lock keeps daily-backup and nfs-mirror
+    # leading spaces after pvc-data/<week>/<namespace>/<pvc>/; those are
+    # repaired to the real path first (the first version of this regex had
+    # one directory level too few and dropped them instead). The manifest lock keeps daily-backup and nfs-mirror
     # from appending while it is rewritten.
     (
         flock -w 600 200 || exit 0
@@ -139,7 +140,7 @@ elif [ -s "${MANIFEST}" ]; then
         DROPPED=0
         : > "${CLEAN}"
         while IFS= read -r p; do
-            [[ "${p}" =~ ^(pvc-data/[^/]+/[^/]+/)\ {9}(.+)$ ]] && p="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+            [[ "${p}" =~ ^(pvc-data/[^/]+/[^/]+/[^/]+/)\ {9}(.+)$ ]] && p="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
             if [ -e "${BACKUP_ROOT}/${p}" ] || [ -L "${BACKUP_ROOT}/${p}" ]; then
                 printf '%s\n' "${p}" >> "${CLEAN}"
             else
