@@ -88,7 +88,7 @@ graph TB
 | Component | Version/Type | Location | Purpose |
 |-----------|-------------|----------|---------|
 | OPNsense | 26.7.8, Proxmox VM 100 | 10.0.20.1 | Gateway, NAT, firewall, Kea DHCP for VLANs 10/20/30, Unbound, HAProxy, Suricata IDS, Squid (decrypts only machines in alias `opted_in`, empty), WireGuard hub, Tailscale subnet router |
-| phpIPAM | v1.8.3 | phpipam.viktorbarzin.me | IP address management, device inventory, DNS sync |
+| phpIPAM | v1.9.3 | phpipam.viktorbarzin.me | Address inventory (ADR-0032): every address, its MAC, name, port or SSID and owner |
 | vmbr0 | Linux bridge | 192.168.1.127/24 | Bridge on bond0, uplink to LAN |
 | bond0 | Linux bond (active-backup) | eno1 + eno2 | eno1 primary (Flint LAN6), eno2 backup (TL-SG105PE P5); ARP monitoring, see "R730 uplink" below |
 | vmbr1 | Linux bridge (VLAN-aware) | Internal | VLAN trunk for VM isolation |
@@ -194,7 +194,6 @@ flowchart LR
 
     subgraph K8s["Kubernetes"]
         Import[CronJob<br/>phpipam-import<br/>every 30 min]
-        Sync[CronJob<br/>dns-sync<br/>every 15min]
         IPAM[phpIPAM<br/>Web UI + API]
         MySQL[(MySQL<br/>InnoDB)]
     end
@@ -212,11 +211,9 @@ flowchart LR
     Device -.->|traffic| ARP
 
     Import -->|SSH: Kea leases<br/>+ ARP table| OPNsense
-    Import -->|insert/update<br/>IP + MAC + hostname| MySQL
+    Import -->|insert/update<br/>IP + MAC + hostname + port| MySQL
+    Import -->|hand-row and<br/>remote-site names| Forward
     IPAM --- MySQL
-    Sync -->|push named hosts| Forward
-    Sync -->|push named hosts| Reverse
-    Sync -->|pull PTR hostnames<br/>for unnamed entries| MySQL
 ```
 
 ### Data Flow
@@ -225,9 +222,8 @@ flowchart LR
 |------|---------|--------|-------------|------|---------|
 | 1. DHCP lease | Device connects | Kea DHCP4 | Device | IP + gateway + DNS | Immediate |
 | 2. DNS registration | Lease granted | Kea DDNS (off since 2026-07-18; not configured on OPNsense) | Technitium | A + PTR records | Immediate |
-| 3. Device import | CronJob (5min) | Kea leases + ARP | phpIPAM MySQL | IP + MAC + hostname | ≤5 min |
-| 4. DNS sync (push) | CronJob (15min) | phpIPAM MySQL | Technitium | A + PTR for named hosts | ≤15 min |
-| 5. DNS sync (pull) | CronJob (15min) | Technitium PTR | phpIPAM MySQL | Hostname for unnamed entries | ≤15 min |
+| 3. Device import | `phpipam-import` (30 min) | Kea leases + ARP, Sofia Flint 4, site routers | phpIPAM MySQL | IP + MAC + hostname + port or SSID | ≤30 min |
+| 4. Names to DNS | `phpipam-import` (30 min) | phpIPAM hand rows, remote-site leases | Technitium | A + PTR | ≤30 min |
 
 ### DHCP Coverage
 
@@ -807,16 +803,16 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 
 **phpIPAM (IP Address Management)**:
 - Stack: `stacks/phpipam/`
-- Web UI: `phpipam.viktorbarzin.me` (Authentik-protected)
+- Web UI: `phpipam.viktorbarzin.me` (Authentik-protected). Admin is a local phpIPAM login. emo signs in as his Authentik user with no second password: Apache copies `X-authentik-username` into `REMOTE_USER` (ConfigMap `phpipam-authentik-user`) and phpIPAM's Apache authentication trusts it; his group "Sofia household" reads the section and edits every Sofia subnet. People and grants are declared in `EDITORS` in `phpipam_import.py`.
 - Database: MySQL standalone (`mysql.dbaas.svc.cluster.local`)
 - Role: an auto-filled address inventory (ADR-0032, `docs/plans/2026-10-13-phpipam-inventory.md`). Kea, Terraform and the site routers stay authoritative; nothing assigns addresses from phpIPAM.
-- Import: CronJob `phpipam-import` every 30 min — Kea leases and reservations, OPNsense ARP after a ping sweep of 192.168.1.0/24 (the import does not read the home router's leases), WireGuard peers, the London/Valchedrym/Mladost 3 routers' leases, static leases and ARP (all via the OPNsense SSH hop), k8s nodes and LoadBalancer IPs, Headscale nodes. DHCP/ARP rows expire 24 h after their device was last seen; declared rows stay while their source lists them; hand rows (description not starting with `-- `) are never touched.
+- Import: CronJob `phpipam-import` every 30 min — Kea leases and reservations, OPNsense ARP after a ping sweep of 192.168.1.0/24, the Sofia Flint 4 directly (leases, reservations, ARP, `bridge fdb` and `iwinfo assoclist`, through a key the router pins to the one command in `stacks/phpipam/files/sofia_flint_dump.sh`; the port or SSID goes into the address field `port`, e.g. `LAN6`, `LAN7 > SW2 P3`, `LAN7 > MR200 Wi-Fi`, `Barzini (5 GHz)`, `Barzini2.4 > RE605X`), WireGuard peers, the London/Valchedrym/Mladost 3 routers' leases, static leases and ARP (all via the OPNsense SSH hop), k8s nodes and LoadBalancer IPs, Headscale nodes. DHCP/ARP rows expire 24 h after their device was last seen; declared rows stay while their source lists them; hand rows (description not starting with `-- `) are never touched.
 - DNS: publishes the OpenWrt sites' lease names and hand-row names to Technitium (dns.md, "London devices" and "DHCP → DNS Auto-Registration"); everything else is read from DNS.
 - Enrichment: each row also gets MAC, Vendor, Model and OS (custom fields), a state tag (DHCP / Reserved / Used / Offline) and, for infrastructure, a link to a phpIPAM Device declared in `stacks/phpipam/files/devices.yaml`. Sources: IEEE OUI registry, the Home Assistant device registries (Sofia, London), Proxmox, Kubernetes node info. Hand rows only get empty fields filled.
-- Subnets tracked, with Locations Sofia / London / Valchedrym / Mladost 3 and VLANs 10/20/30: 192.168.1.0/24, 10.0.10.0/24, 10.0.20.0/24, 10.0.30.0/24, 10.3.2.0/24, 192.168.8.0/24 (London LAN), 192.168.9.0/24 (London Guest), 192.168.0.0/24 (Valchedrym), 192.168.3.0/24 (Mladost 3), 100.64.0.0/10 (Headscale). phpIPAM's own scan agent is off.
+- Subnets tracked, with Locations Sofia / London / Valchedrym / Mladost 3 and VLANs 10/20/30: 192.168.1.0/24, 192.168.11.0/24 (Sofia guest Wi-Fi), 192.168.12.0/24 (Sofia IoT, not in use yet), 10.0.10.0/24, 10.0.20.0/24, 10.0.30.0/24, 10.3.2.0/24, 192.168.8.0/24 (London LAN), 192.168.9.0/24 (London Guest), 192.168.0.0/24 (Valchedrym), 192.168.3.0/24 (Mladost 3), 100.64.0.0/10 (Headscale). phpIPAM's own scan agent is off.
 - Topology page: `phpipam.viktorbarzin.me/topology/`, a live diagram of sites, subnets and network devices (`stacks/phpipam/files/topology/`), drawn top down from the Internet through the home router (`main-router`) and the 192.168.1.0/24 LAN to OPNsense, with the WireGuard sites below OPNsense. The page polls `data.php` every 30 s while open; `data.php` reads phpIPAM's database and pings every network device address through the blackbox exporter (`BLACKBOX_URL` on phpipam-web), so device status and tunnel round-trip times are seconds old, while subnets and address counts are as fresh as the last import. The files ship in the `phpipam-topology` ConfigMap, mounted into the web pod at `/phpipam/topology`.
 - Locations map: Tools → Locations shows the four sites; `phpipam-import` fills town-level coordinates where a Location has none.
-- API: REST API enabled (app `claude`, ssl_token auth), MCP server available for agent access
+- API: REST API enabled (app `claude`, ssl_token auth), but `/api` sits behind Authentik like the UI, so outside clients get a login redirect; agents read and write through PyMySQL
 
 **Traefik Middleware**:
 - Helm values: `stacks/platform/traefik-values.yaml`

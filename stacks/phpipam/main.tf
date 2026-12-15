@@ -69,13 +69,24 @@ resource "kubernetes_manifest" "external_secret_pfsense_ssh" {
       target = {
         name = "phpipam-pfsense-ssh"
       }
-      data = [{
-        secretKey = "ssh_key"
-        remoteRef = {
-          key      = "viktor"
-          property = "phpipam_pfsense_ssh_key"
-        }
-      }]
+      data = [
+        {
+          secretKey = "ssh_key"
+          remoteRef = {
+            key      = "viktor"
+            property = "phpipam_pfsense_ssh_key"
+          }
+        },
+        # The Sofia Flint's read-only key: the router pins it to the one
+        # command in files/sofia_flint_dump.sh (ADR-0032, 2026-12-15 amendment).
+        {
+          secretKey = "flint_ssh_key"
+          remoteRef = {
+            key      = "viktor"
+            property = "phpipam_flint_ssh_key"
+          }
+        },
+      ]
     }
   }
   depends_on = [kubernetes_namespace.phpipam]
@@ -184,6 +195,24 @@ resource "kubernetes_config_map" "php2shell_mitigation" {
   }
 }
 
+# Sign-in as the Authentik user. The ingress makes everyone sign in to
+# Authentik first, and Traefik replaces any X-authentik-username a client sends
+# with Authentik's answer. Apache copies it into REMOTE_USER, which phpIPAM's
+# "Apache authentication" method reads (phpipam-import sets that method's
+# server_var). Only phpIPAM users on that method sign in this way; Admin stays
+# a local login, so the break-glass "admin" header never matches a user.
+resource "kubernetes_config_map" "authentik_user" {
+  metadata {
+    name      = "phpipam-authentik-user"
+    namespace = kubernetes_namespace.phpipam.metadata[0].name
+  }
+  data = {
+    "zz-authentik-user.conf" = <<-EOT
+      SetEnvIfNoCase X-authentik-username "^([A-Za-z0-9._@+-]+)$" REMOTE_USER=$1
+    EOT
+  }
+}
+
 resource "kubernetes_deployment" "phpipam_web" {
   metadata {
     name      = "phpipam-web"
@@ -195,7 +224,8 @@ resource "kubernetes_deployment" "phpipam_web" {
     annotations = {
       # Named, not "auto": the phpipam-topology ConfigMap mounted below is
       # read on every request, so a change to it needs no restart.
-      "secret.reloader.stakater.com/reload" = "phpipam-secrets"
+      "secret.reloader.stakater.com/reload"    = "phpipam-secrets"
+      "configmap.reloader.stakater.com/reload" = "phpipam-authentik-user"
     }
   }
   spec {
@@ -224,6 +254,12 @@ resource "kubernetes_deployment" "phpipam_web" {
             name       = "php2shell-mitigation"
             mount_path = "/etc/php83/conf.d/zz-php2shell.ini"
             sub_path   = "zz-php2shell.ini"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "authentik-user"
+            mount_path = "/etc/apache2/conf.d/zz-authentik-user.conf"
+            sub_path   = "zz-authentik-user.conf"
             read_only  = true
           }
           name = "phpipam-web"
@@ -293,6 +329,12 @@ resource "kubernetes_deployment" "phpipam_web" {
             name = kubernetes_config_map.phpipam_topology.metadata[0].name
           }
         }
+        volume {
+          name = "authentik-user"
+          config_map {
+            name = kubernetes_config_map.authentik_user.metadata[0].name
+          }
+        }
       }
     }
   }
@@ -353,9 +395,10 @@ module "ingress" {
 
 # The address inventory (ADR-0032, docs/plans/2026-10-13-phpipam-inventory.md).
 # One CronJob reads every Source (site routers and pfSense over the pfSense SSH
-# hop, the Kubernetes API, Headscale, Technitium), reconciles phpIPAM rows, and
-# publishes the names it owns to viktorbarzin.lan. Logic and tests live in
-# files/phpipam_import.py; files/fetch_sources.sh fetches the raw router data.
+# hop, the Sofia Flint directly, the Kubernetes API, Headscale, Technitium),
+# reconciles phpIPAM rows, and publishes the names it owns to viktorbarzin.lan.
+# Logic and tests live in files/phpipam_import.py; files/fetch_sources.sh
+# fetches the raw router data.
 # It replaced phpipam-pfsense-import, phpipam-remote-import and phpipam-dns-sync
 # on 2026-10-13; the two imports had written nothing since 2026-04-10 because
 # their MariaDB client could not log in to MySQL 8.4.
@@ -365,10 +408,11 @@ resource "kubernetes_config_map" "phpipam_import" {
     namespace = kubernetes_namespace.phpipam.metadata[0].name
   }
   data = {
-    "phpipam_import.py" = file("${path.module}/files/phpipam_import.py")
-    "phpipam_enrich.py" = file("${path.module}/files/phpipam_enrich.py")
-    "fetch_sources.sh"  = file("${path.module}/files/fetch_sources.sh")
-    "devices.yaml"      = file("${path.module}/files/devices.yaml")
+    "phpipam_import.py"   = file("${path.module}/files/phpipam_import.py")
+    "phpipam_enrich.py"   = file("${path.module}/files/phpipam_enrich.py")
+    "fetch_sources.sh"    = file("${path.module}/files/fetch_sources.sh")
+    "sofia_flint_dump.sh" = file("${path.module}/files/sofia_flint_dump.sh")
+    "devices.yaml"        = file("${path.module}/files/devices.yaml")
   }
 }
 
@@ -454,7 +498,7 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
         template {
           metadata {
             annotations = {
-              "checksum/script" = sha1(join("", [for f in ["phpipam_import.py", "phpipam_enrich.py", "fetch_sources.sh", "devices.yaml"] : file("${path.module}/files/${f}")]))
+              "checksum/script" = sha1(join("", [for f in ["phpipam_import.py", "phpipam_enrich.py", "fetch_sources.sh", "sofia_flint_dump.sh", "devices.yaml"] : file("${path.module}/files/${f}")]))
             }
           }
           spec {
@@ -470,7 +514,8 @@ resource "kubernetes_cron_job_v1" "phpipam_import" {
                 set -eu
                 mkdir -p /root/.ssh
                 cp /ssh/ssh_key /root/.ssh/id_ed25519
-                chmod 600 /root/.ssh/id_ed25519
+                cp /ssh/flint_ssh_key /root/.ssh/id_flint
+                chmod 600 /root/.ssh/id_ed25519 /root/.ssh/id_flint
                 echo "StrictHostKeyChecking no" > /root/.ssh/config
                 sh /app/fetch_sources.sh /tmp/sources
                 exec python3 /app/phpipam_import.py

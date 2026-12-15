@@ -476,3 +476,113 @@ class HandNamesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FLINT_DUMP = (Path(__file__).parent / "testdata" / "sofia-flint.txt").read_text()
+
+
+class SofiaFlintTests(unittest.TestCase):
+    """The Sofia Flint 4 dump (testdata/sofia-flint.txt is a trimmed real one, 2026-12-15)."""
+
+    def setUp(self):
+        self.flint = pi.read_flint(FLINT_DUMP)
+
+    def test_reads_leases_reservations_and_arp_on_both_subnets(self):
+        leased = {lease.ip: lease.hostname for lease in self.flint.leases}
+        self.assertEqual(leased["192.168.1.150"], "ViktorBnsiPhone")
+        self.assertEqual(leased["192.168.11.9"], "RE305")
+        reserved = {h.ip: h.name for h in self.flint.hosts if h.ip}
+        self.assertEqual(reserved["192.168.1.13"], "nas-barzini")
+        self.assertEqual(reserved["192.168.11.205"], "intercom-b4")
+        arp = dict(self.flint.arp)
+        self.assertEqual(arp["192.168.11.205"], "f0:b0:40:ff:a3:73")
+        self.assertNotIn("192.168.1.110", arp)  # incomplete entry
+
+    def test_fdb_keeps_learned_entries_only(self):
+        fdb = pi.parse_fdb(self.flint_section("FDB"))
+        self.assertEqual(fdb["00:11:32:93:fd:20"], "lan7")
+        self.assertEqual(fdb["80:99:e7:49:30:02"], "eth1.1")
+        self.assertEqual(fdb["f0:b0:40:ff:a3:73"], "ra1")
+        self.assertNotIn("28:ee:52:56:83:44", fdb)  # the router's own (permanent)
+
+    def test_wifi_radios_and_clients(self):
+        radios, assoc = pi.parse_wifi(self.flint_section("WIFI"))
+        self.assertEqual(radios["ra0"], pi.Radio("Barzini2.4", "2.4 GHz"))
+        self.assertEqual(radios["rai0"], pi.Radio("Barzini", "5 GHz"))
+        self.assertEqual(radios["ra1"], pi.Radio("Barzini Guest 2.4", "2.4 GHz"))
+        self.assertNotIn("ra15", radios)  # no SSID
+        self.assertEqual(assoc["4c:97:cc:8a:e3:80"], "rai0")
+        self.assertEqual(assoc["b0:44:9c:14:0d:e5"], "ra0")
+
+    def test_where_each_device_meets_the_network(self):
+        links = self.flint.links()
+        cases = {
+            "192.168.1.8": "LAN6",                       # ha-sofia VM on the R730 (eno1)
+            "192.168.1.13": "LAN8",                      # NAS
+            "192.168.1.130": "LAN2-5",                   # Sony TV, wired to the switch block
+            "192.168.1.10": "LAN2-5",                    # rpi-sofia USB Ethernet
+            "192.168.1.6": "LAN7",                       # SW2 itself
+            "192.168.1.5": "LAN7 > SW2 P3",              # UPS
+            "192.168.1.7": "LAN7 > SW2 P2",              # MR200
+            "192.168.1.4": "LAN7 > SW2 P2 > MR200 P2",   # iDRAC
+            "192.168.1.72": "LAN7 > MR200 Wi-Fi",        # garage ventilation, a MR200 client
+            "192.168.1.101": "Barzini (5 GHz)",
+            "192.168.1.61": "Barzini2.4 (2.4 GHz)",
+            "192.168.11.205": "Barzini Guest 2.4 (2.4 GHz)",
+            "192.168.1.18": "Barzini2.4 (2.4 GHz)",      # the RE605X extender itself
+            "192.168.1.95": "Barzini2.4 > RE605X",       # a client behind it
+            "192.168.11.130": "Barzini Guest 2.4 > RE305",
+        }
+        for ip, want in cases.items():
+            with self.subTest(ip=ip):
+                self.assertEqual(links.get(ip), want)
+        self.assertTrue(all(len(v) <= pi.PORT_LEN for v in links.values()))
+
+    def test_missing_sections_fail_the_source(self):
+        with self.assertRaises(RuntimeError):
+            pi.read_flint(FLINT_DUMP.split("---FDB---")[0])
+        with self.assertRaises(RuntimeError):
+            pi.read_flint("ssh: connect to host 192.168.1.1 port 22: Connection timed out\n")
+
+    def test_dump_command_matches_the_fetch(self):
+        script = (Path(__file__).parent / "fetch_sources.sh").read_text()
+        self.assertIn("sofia_flint_dump.sh", script)
+        dump = (Path(__file__).parent / "sofia_flint_dump.sh").read_text()
+        for marker in ("---UCI---", "---ARP---", "---FDB---", "---WIFI---"):
+            self.assertIn(f"echo {marker}", dump)
+        # It is pinned on the router inside command="...": one line, no double quote.
+        self.assertEqual(len(dump.strip().splitlines()), 1)
+        self.assertNotIn('"', dump)
+
+    def flint_section(self, name):
+        return pi.split_sections(FLINT_DUMP)[name]
+
+
+class GenericNameTests(unittest.TestCase):
+    def test_names_that_say_nothing_fall_through(self):
+        self.assertEqual(pi.pick_name("wlan0", "lwip0", "led-kitchen"), "led-kitchen")
+        self.assertEqual(pi.pick_name("192-168-1-7", None, None), None)
+        self.assertEqual(pi.pick_name("network-device", "Bambu-P2S", None), "bambu-p2s")
+        self.assertEqual(pi.pick_name("Emils-iPhone", None, "x"), "emils-iphone")
+
+
+class PortPlanTests(unittest.TestCase):
+    def test_writes_only_changed_ports_clipped(self):
+        current = [(1, "192.168.1.13", "LAN8"), (2, "192.168.1.101", ""), (3, "192.168.1.50", "SW1/P8"),
+                   (4, "192.168.1.60", None)]
+        links = {"192.168.1.13": "LAN8", "192.168.1.101": "Barzini (5 GHz)", "192.168.1.60": "x" * 40}
+        self.assertEqual(pi.plan_ports(current, links), [(2, "Barzini (5 GHz)"), (4, "x" * pi.PORT_LEN)])
+
+
+class AccessTests(unittest.TestCase):
+    def test_grant_merges_into_phpipam_permission_json(self):
+        self.assertEqual(pi.grant(None, 4, 2), '{"4":"2"}')
+        self.assertEqual(pi.grant('{"2":"1","3":"1"}', 4, 1), '{"2":"1","3":"1","4":"1"}')
+        self.assertIsNone(pi.grant('{"4":"2"}', 4, 2))  # already there
+        self.assertIsNone(pi.grant('{"4":"3"}', 4, 2))  # never lowers a level
+        self.assertEqual(pi.grant('{"4":"1"}', 4, 2), '{"4":"2"}')
+
+    def test_new_subnets_tracked(self):
+        for ip, want in [("192.168.11.9", "Sofia"), ("192.168.12.100", "Sofia")]:
+            with self.subTest(ip=ip):
+                self.assertEqual(pi.network_of(ip).location, want)

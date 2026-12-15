@@ -9,6 +9,9 @@ Each run reads every Source first:
   - the OpenWrt site routers (London, Valchedrym, Mladost 3): leases, static
     leases and ARP, fetched by the job's shell wrapper over the pfSense SSH hop
     into SOURCE_DIR/<site>.txt;
+  - the Sofia home router, a GL.iNet Flint 4 (SOURCE_DIR/sofia-flint.txt):
+    leases, reservations, ARP, its bridge table and its Wi-Fi clients, so each
+    home address also gets the port or SSID it is on;
   - pfSense (SOURCE_DIR/sofia.txt): Kea leases and reservations, the ARP table
     after a ping sweep of the home LAN, and the WireGuard peers;
   - Kubernetes: node addresses and LoadBalancer addresses, from the API;
@@ -57,6 +60,8 @@ class Net:
 
 NETWORKS = [
     Net("192.168.1.0/24", "Sofia home LAN", "Sofia"),
+    Net("192.168.11.0/24", "Sofia guest Wi-Fi", "Sofia"),
+    Net("192.168.12.0/24", "Sofia IoT (not in use yet)", "Sofia"),
     Net("10.0.10.0/24", "Sofia management (VLAN 10)", "Sofia", vlan=10),
     Net("10.0.20.0/24", "Sofia Kubernetes (VLAN 20)", "Sofia", vlan=20),
     Net("10.0.30.0/24", "Sofia CCTV (VLAN 30)", "Sofia", vlan=30),
@@ -88,8 +93,48 @@ SITE_ROUTERS = {
     "valchedrym": ["192.168.0.1"],
     "mladost3": ["192.168.3.1"],
     "sofia": ["10.3.2.1"],  # pfSense's WireGuard hub address
+    "sofia-flint": ["192.168.1.1", "192.168.11.1"],
 }  # publishing order; earlier sites keep a contested name
-SOURCES = {"sofia", "london", "valchedrym", "mladost3", "k8s", "headscale"}
+SOURCES = {"sofia", "sofia-flint", "london", "valchedrym", "mladost3", "k8s", "headscale"}
+
+# The Sofia home router (ADR-0032 amendment of 2026-12-15). It is read for
+# phpIPAM only: its names are not published to DNS, which keeps the hand-row
+# names and the static records in 192.168.1.0/24 as they are.
+FLINT = "sofia-flint"
+PORT_LEN = 32  # ipaddresses.port is varchar(32)
+# Bridge ports by the name printed on the case (ADR-0017 rev 6). eth1.1 is the
+# YT9215 switch block (WAN/LAN2, LAN3-5), which keeps no per-port MAC table.
+FLINT_PORTS = {"lan5": "LAN6", "lan6": "LAN7", "lan7": "LAN8", "lan8": "LAN9", "eth1.1": "LAN2-5"}
+# LAN7 goes to SW2, the garage switch. Its wired devices, by address (emo's
+# port map of 2026-10-26); the R730's addresses show up here only when its
+# bond fails over to eno2. Anything else learned on LAN7 is a Wi-Fi client of
+# the MR200 in the garage.
+BEHIND_LAN7 = {
+    "192.168.1.6": "LAN7",
+    "192.168.1.7": "LAN7 > SW2 P2",
+    "192.168.1.4": "LAN7 > SW2 P2 > MR200 P2",
+    "192.168.1.5": "LAN7 > SW2 P3",
+    **{ip: "LAN7 > SW2 P5 (R730)" for ip in ("192.168.1.2", "192.168.1.8", "192.168.1.127", "192.168.1.230")},
+}
+MR200_CLIENT = "LAN7 > MR200 Wi-Fi"
+# TP-Link extenders swap their clients' MACs for one of their own, so every
+# client behind one shows on the Flint with that MAC. MAC prefix -> (name, the
+# extender's own address).
+EXTENDERS = {
+    "c6:fb:b3:59:d1": ("RE605X", "192.168.1.18"),
+    "8e:90:2d:0c:c3:d2": ("RE305", "192.168.11.9"),
+}
+# Who edits a site's addresses in the phpIPAM UI besides Admin: one group per
+# site, with read on the section and write on the site's subnets. Its members
+# sign in as their Authentik user through phpIPAM's Apache authentication
+# (usersAuthMethod 2, which reads REMOTE_USER; main.tf has Apache fill it from
+# X-authentik-username). Site -> (group, {Authentik username: real name}).
+EDITORS = {"Sofia": ("Sofia household", {"emil.barzin@gmail.com": "Emil Barzin"})}
+# Address fields phpIPAM hides until settings.IPfilter lists them.
+SHOWN_FIELDS = ("port",)
+# Reservation and lease names that say nothing about the device: firmware
+# defaults that dozens of devices share, and GL's address-shaped names.
+GENERIC_NAMES = {"wlan0", "lwip0", "network-device", "espressif", "ty-wr", "android", "esp32", "esp8266"}
 DYNAMIC_KINDS = {"dhcp", "arp"}
 DECLARED_KINDS = {"reservation", "interface", "wireguard", "k8s", "headscale"}
 
@@ -340,12 +385,113 @@ def assign_names(leases: list[Lease], curated: dict[str, str], taken: set[str], 
 
 
 def pick_name(reserved: str | None, leased: str | None, from_dns: str | None) -> str | None:
-    """Name precedence below a hand row: reservation, then lease hostname, then DNS."""
+    """Name precedence below a hand row: reservation, then lease hostname, then DNS.
+
+    A generic name (GENERIC_NAMES, or an address written with dashes) is skipped.
+    """
     for candidate in (reserved, leased, from_dns):
         name = sanitize(candidate)
-        if name:
+        if name and name not in GENERIC_NAMES and not re.fullmatch(r"\d+-\d+-\d+-\d+", name):
             return name
     return None
+
+
+@dataclass(frozen=True)
+class Radio:
+    ssid: str
+    band: str  # "2.4 GHz", "5 GHz" or "6 GHz"
+
+
+def parse_fdb(text: str) -> dict[str, str]:
+    """MAC -> bridge port for the learned entries of `bridge fdb show`."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] == "dev" and "master" in parts and "permanent" not in parts \
+                and _MAC_RE.fullmatch(parts[0]):
+            out[parts[0].lower()] = parts[2]
+    return out
+
+
+def parse_wifi(text: str) -> tuple[dict[str, Radio], dict[str, str]]:
+    """(interface -> Radio, client MAC -> interface) from `@<if>` + `iwinfo <if> info` + `assoclist` blocks."""
+    radios: dict[str, Radio] = {}
+    assoc: dict[str, str] = {}
+    ifname = ssid = None
+    for line in text.splitlines():
+        if line.startswith("@"):
+            ifname, ssid = line[1:].strip(), None
+            continue
+        if ifname is None:
+            continue
+        m = re.search(r'ESSID: "(.+)"', line)
+        if m:
+            ssid = m.group(1)
+            continue
+        m = re.search(r"Channel: \d+ \((\d+)\.\d+ GHz\)", line)
+        if m and ssid:
+            ghz = int(m.group(1))
+            radios[ifname] = Radio(ssid, "2.4 GHz" if ghz == 2 else f"{ghz} GHz")
+            continue
+        m = re.match(r"^([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s", line)
+        if m:
+            assoc[m.group(1).lower()] = ifname
+    return radios, assoc
+
+
+@dataclass(frozen=True)
+class Flint:
+    """One read of the Sofia home router."""
+    leases: list[Lease]
+    hosts: list[Host]
+    arp: list[tuple[str, str]]
+    fdb: dict[str, str]
+    radios: dict[str, Radio]
+    assoc: dict[str, str]
+
+    def links(self) -> dict[str, str]:
+        """Address -> where its device meets the home network: a port, an SSID, or the AP behind one."""
+        pairs = dict(self.arp)
+        for lease in self.leases:
+            pairs.setdefault(lease.ip, lease.mac)
+        out = {}
+        for ip, mac in pairs.items():
+            label = self._link(ip, mac)
+            if label:
+                out[ip] = label[:PORT_LEN]
+        return out
+
+    def _link(self, ip: str, mac: str) -> str | None:
+        wifi = self.radios.get(self.assoc.get(mac) or self.fdb.get(mac, ""))
+        ssid = f"{wifi.ssid} ({wifi.band})" if wifi else None
+        for prefix, (name, own_ip) in EXTENDERS.items():
+            if mac.startswith(prefix) and ip != own_ip:
+                return f"{wifi.ssid} > {name}" if wifi else name
+        if ssid:
+            return ssid
+        port = self.fdb.get(mac)
+        if port == "lan6":
+            return BEHIND_LAN7.get(ip, MR200_CLIENT)
+        return FLINT_PORTS.get(port or "")
+
+
+def plan_ports(current: list[tuple[int, str, str | None]], links: dict[str, str]) -> list[tuple[int, str]]:
+    """(row id, port) for each row whose port differs from where the Flint sees its address."""
+    out = []
+    for rid, ip, port in current:
+        want = links.get(ip)
+        if want is not None and want[:PORT_LEN] != (port or ""):
+            out.append((rid, want[:PORT_LEN]))
+    return out
+
+
+def grant(permissions: str | None, group_id: int, level: int) -> str | None:
+    """phpIPAM permission JSON with the group raised to `level`, or None when it already has it."""
+    perms = json.loads(permissions) if permissions and permissions != "null" else {}
+    if int(perms.get(str(group_id), 0)) >= level:
+        return None
+    perms[str(group_id)] = str(level)
+    return json.dumps(perms, separators=(",", ":"))
 
 
 def row_kind(description: str) -> tuple[str, str | None]:
@@ -604,6 +750,15 @@ def read_openwrt(site: str, data: str) -> tuple[list[Lease], list[Host], list[tu
     return parse_leases(parts[""]), parse_uci_hosts(parts["UCI"]), parse_proc_arp(parts["ARP"])
 
 
+def read_flint(data: str) -> Flint:
+    parts = split_sections(data)
+    if "FDB" not in parts or "WIFI" not in parts:
+        raise RuntimeError(f"{FLINT}: no data from the router (SSH down, or the key's pinned command changed)")
+    leases, hosts, arp = read_openwrt(FLINT, data)
+    radios, assoc = parse_wifi(parts["WIFI"])
+    return Flint(leases, hosts, arp, parse_fdb(parts["FDB"]), radios, assoc)
+
+
 def read_k8s() -> tuple[list[tuple[str, str, str]], dict]:
     """(ip, kind, detail) for node InternalIPs and LoadBalancer addresses, and the raw node list."""
     dump = os.environ.get("K8S_DUMP_DIR")
@@ -685,6 +840,31 @@ def main() -> int:
         for ip in SITE_ROUTERS[site]:
             obs_raw.append((ip, "declared", "", desc(f"interface {site}"), None, None, site, 0))
         print(f"source {site}: {len(leases)} leases, {len(hosts)} static, {len(arp)} ARP")
+
+    # The Flint goes before OPNsense: for an address both see in ARP, its row
+    # then says sofia-flint, the source that also knows the port.
+    flint_links: dict[str, str] = {}
+    try:
+        flint = read_flint(read_text(f"{src_dir}/{FLINT}.txt"))
+        curated = curated_names(flint.hosts)
+        leased = {lease.mac for lease in flint.leases}
+        for lease in flint.leases:
+            obs_raw.append((lease.ip, "dynamic", lease.mac, desc(f"dhcp {FLINT}"), curated.get(lease.mac),
+                            lease.hostname, FLINT, 1))
+        for h in flint.hosts:
+            if h.ip and network_of(h.ip):
+                obs_raw.append((h.ip, "declared", h.mac, desc(f"reservation {FLINT}"), h.name, None, FLINT, 0))
+        for ip, mac in flint.arp:
+            if mac not in leased:
+                obs_raw.append((ip, "dynamic", mac, desc(f"arp {FLINT}"), None, None, FLINT, 2))
+        for ip in SITE_ROUTERS[FLINT]:
+            obs_raw.append((ip, "declared", "", desc(f"interface {FLINT}"), None, None, FLINT, 0))
+        flint_links = flint.links()
+        print(f"source {FLINT}: {len(flint.leases)} leases, {len(flint.hosts)} reservations, {len(flint.arp)} ARP,"
+              f" {len(flint_links)} ports or SSIDs")
+    except Exception as e:
+        print(f"SOURCE FAILED {FLINT}: {e}")
+        failed.add(FLINT)
 
     try:
         parts = split_sections(read_text(f"{src_dir}/sofia.txt"))
@@ -878,6 +1058,22 @@ def main() -> int:
             zone.delete_a(name, ip)
     print(f"DNS hand rows: {len(writes)} written, {len(deletes)} removed, {len(conflicts)} conflicts")
 
+    # --- where each Sofia home address is connected: port or SSID --------------
+    # Live state like lastSeen, so it is kept current on hand rows too; a row
+    # the Flint no longer sees keeps its last port.
+    if flint_links:
+        cur.execute("SELECT id, INET_NTOA(ip_addr), port FROM ipaddresses WHERE subnetId IN %s",
+                    (tuple(i for i in subnet_ids.values() if i > 0) or (-1,),))
+        changes = plan_ports([(int(r[0]), r[1], r[2]) for r in cur.fetchall()], flint_links)
+        print(f"ports: {len(changes)} changed")
+        for rid, port in changes:
+            if dry_run:
+                print(f"    DRY-RUN row {rid} port {port!r}")
+            else:
+                cur.execute("UPDATE ipaddresses SET port=%s WHERE id=%s", (port, rid))
+        if not dry_run:
+            db.commit()
+
     # --- extra inventory data: MAC, vendor, model, OS, state, Devices ---------------
     import phpipam_enrich  # next to this file in the ConfigMap
 
@@ -1004,9 +1200,67 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
             if not dry_run:
                 cur.execute("UPDATE subnets SET location=%s, vlanId=%s, scanAgent=0, pingSubnet=0,"
                             " discoverSubnet=0, resolveDNS=0 WHERE id=%s", (loc or 0, vlan or 0, sid))
+    ensure_access(cur, section, dry_run)
     if not dry_run:
         db.commit()
     return ids
+
+
+def ensure_access(cur, section: int, dry_run: bool) -> None:
+    """The EDITORS groups, members and grants, Apache authentication on REMOTE_USER, and SHOWN_FIELDS."""
+    params = json.dumps({"server_var": "REMOTE_USER"})
+    cur.execute("SELECT params FROM usersAuthMethod WHERE id=2 AND type='http'")
+    hit = cur.fetchone()
+    if hit and (hit[0] or "") != params:
+        print(f"  Apache authentication: params {hit[0]!r} -> {params}")
+        if not dry_run:
+            cur.execute("UPDATE usersAuthMethod SET params=%s WHERE id=2", (params,))
+    cur.execute("SELECT IPfilter FROM settings WHERE id=1")
+    shown = [f for f in (cur.fetchone()[0] or "").split(";") if f]
+    missing = [f for f in SHOWN_FIELDS if f not in shown]
+    if missing:
+        print(f"  showing address fields {missing}")
+        if not dry_run:
+            cur.execute("UPDATE settings SET IPfilter=%s WHERE id=1", (";".join(shown + missing),))
+    for site, (group, people) in EDITORS.items():
+        cur.execute("SELECT g_id FROM userGroups WHERE g_name=%s", (group,))
+        hit = cur.fetchone()
+        if not hit:
+            print(f"  creating group {group}")
+            if dry_run:
+                continue
+            cur.execute("INSERT INTO userGroups (g_name, g_desc) VALUES (%s, %s)",
+                        (group, f"read and edit {site} (phpipam-import)"))
+            gid = int(cur.lastrowid)
+        else:
+            gid = int(hit[0])
+        cur.execute("SELECT id, permissions FROM sections WHERE id=%s", (section,))
+        targets = [("sections", int(i), perms, 1) for i, perms in cur.fetchall()]
+        cur.execute("SELECT s.id, s.permissions FROM subnets s JOIN locations l ON l.id = s.location"
+                    " WHERE l.name=%s AND s.sectionId=%s", (site, section))
+        targets += [("subnets", int(i), perms, 2) for i, perms in cur.fetchall()]
+        for table, rid, perms, level in targets:
+            new = grant(perms, gid, level)
+            if new:
+                print(f"  {table} {rid}: {group} gets level {level}")
+                if not dry_run:
+                    cur.execute(f"UPDATE {table} SET permissions=%s WHERE id=%s", (new, rid))
+        for username, real_name in people.items():
+            cur.execute("SELECT id, `groups` FROM users WHERE username=%s", (username,))
+            hit = cur.fetchone()
+            if not hit:
+                print(f"  creating user {username} (Apache authentication) in {group}")
+                if not dry_run:
+                    cur.execute("INSERT INTO users (username, authMethod, `groups`, role, real_name, email, passChange)"
+                                " VALUES (%s, 2, %s, 'User', %s, %s, 'No')",
+                                (username, json.dumps({str(gid): str(gid)}), real_name, username))
+                continue
+            groups = json.loads(hit[1]) if hit[1] and hit[1] != "null" else {}
+            if str(gid) not in groups:
+                groups[str(gid)] = str(gid)
+                print(f"  adding {username} to {group}")
+                if not dry_run:
+                    cur.execute("UPDATE users SET `groups`=%s WHERE id=%s", (json.dumps(groups), int(hit[0])))
 
 
 if __name__ == "__main__":

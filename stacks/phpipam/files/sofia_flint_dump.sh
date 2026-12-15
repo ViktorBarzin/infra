@@ -1,0 +1,1 @@
+cat /tmp/dhcp.leases; echo ---UCI---; uci -q show dhcp; echo ---ARP---; cat /proc/net/arp; echo ---FDB---; bridge fdb show; echo ---WIFI---; for i in $(ls /sys/class/net); do case $i in ra*) echo @$i; iwinfo $i info; iwinfo $i assoclist;; esac; done

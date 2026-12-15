@@ -1,6 +1,6 @@
 # ADR-0032: phpIPAM is an auto-filled address inventory, fed by one importer
 
-- Status: accepted; amended 2026-10-13 (enrichment, see "Amendment: a full inventory")
+- Status: accepted; amended 2026-10-13 (enrichment, see "Amendment: a full inventory") and 2026-12-15 (see "Amendment: the Sofia Flint and household sign-in")
 - Date: 2026-10-13
 - Related: `docs/plans/2026-10-13-phpipam-inventory.md` (design and rollout), `docs/architecture/dns.md` ("London devices", "DHCP → DNS Auto-Registration")
 
@@ -62,6 +62,8 @@ configuration; nothing reads phpIPAM to assign an address.
 7. **Sofia home LAN.** Its DHCP server is the TP-Link router, which has no
    readable API. pfSense ping-sweeps `192.168.1.0/24` before each read so its
    ARP table lists every device that is up.
+   (Superseded 2026-12-15: the GL.iNet Flint 4 replaced the TP-Link router and
+   is read directly; see the amendment below. The ping sweep stays.)
 8. **Layout.** Locations for the four sites, VLANs 10, 20 and 30, the two demo
    VLANs removed, and phpIPAM's own scan flags off. The importer sets these
    idempotently.
@@ -119,6 +121,54 @@ the same day:
 5. **Enrichment sources are optional.** They own no rows, so one that fails is
    logged and skipped and its fields keep their last value; it does not fail
    the run.
+
+## Amendment: the Sofia Flint and household sign-in (2026-12-15)
+
+Viktor asked for phpIPAM to be the place where emo finds every Sofia home
+device, its network, address, port or SSID and owner, before the household
+LAN is split into VLANs. On 2026-12-15 the home LAN rows held only what
+OPNsense's ARP table shows: 22 of 64 rows had no name, no row had a port or an
+owner, the guest subnet was not tracked, and emo had no phpIPAM login.
+
+1. **The Flint is a Source.** The GL.iNet Flint 4 (192.168.1.1) is OpenWrt,
+   so the importer reads it like the other site routers, plus two more tables:
+   the bridge table (`bridge fdb`) and the Wi-Fi clients (`iwinfo assoclist`).
+   Its rows say `sofia-flint`. The job connects straight to the router, as the
+   cluster routes to the home LAN, with its own key (Vault `secret/viktor`
+   `phpipam_flint_ssh_key`). The router pins that key to the one read-only
+   command in `stacks/phpipam/files/sofia_flint_dump.sh`, with no port
+   forwarding and no terminal, as it does for the backup key.
+2. **Names stay in phpIPAM.** Unlike the remote sites, the Flint's names are
+   not published to DNS: `192.168.1.0/24` already has hand-row names and
+   static records, and the Flint's reservation names are often firmware
+   defaults. Names that say nothing (`wlan0`, `network-device`, `espressif`,
+   an address written with dashes) are skipped in favour of the next source.
+3. **Port.** Each Sofia home address gets the address field `port`, shown in
+   the UI: the Flint port (`LAN6`, `LAN8`, `LAN2-5` for the four-port switch
+   block, which keeps no per-port table), the device behind LAN7 from the
+   garage switch's port map (`LAN7 > SW2 P3`), `LAN7 > MR200 Wi-Fi` for any
+   other device learned on LAN7, the SSID and band (`Barzini (5 GHz)`), or
+   `<SSID> > RE605X` for a client behind a TP-Link extender, which shows on the
+   Flint with the extender's MAC. The port is live state, like the state tag
+   and last-seen time, so it is kept current on hand rows too. A row the Flint
+   no longer sees keeps its last port.
+4. **Subnets.** `192.168.11.0/24` (guest Wi-Fi) and `192.168.12.0/24` (IoT,
+   not in use yet) are tracked in Sofia.
+5. **Household sign-in.** People other than Admin sign in as their Authentik
+   user. Every request already passes Authentik, and Traefik replaces any
+   `X-authentik-username` header a client sends, so Apache copies it into
+   `REMOTE_USER` and phpIPAM's Apache authentication trusts it. The importer
+   keeps the list in `EDITORS`: one group per site, read on the section and
+   write on that site's subnets. emo is in "Sofia household". Admin stays a
+   local login, so the break-glass `admin` header from the auth-proxy fallback
+   matches no Apache-authenticated user. A pod inside the cluster can reach the
+   phpipam Service without Traefik and could send the header itself; that is
+   the same trust the cluster gives every in-cluster client of a forward-auth
+   app.
+6. **Owners.** The `owner` field was filled once by hand from emo's sheet "IPs
+   & DELL service tags" and the household device list. The importer does not
+   write it; a row it deletes (a dynamic row not seen for 24 hours) loses it.
+   Reservations and hand rows keep it.
 
 ## Open questions
 
