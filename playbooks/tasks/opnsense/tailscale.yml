@@ -19,6 +19,17 @@
          else opn_ts.profiles[opnsense_profile].advertised_routes }}
     opn_ts_exit: "{{ opn_ts.profiles[opnsense_profile].advertise_exit_node }}"
 
+# The plugin writes the pre-auth key into /etc/rc.conf.d/tailscaled in plain
+# text and uses it only while the state has no profile. Once the node is
+# enrolled the key is blanked, so no key stays on disk (since 2026-12-15).
+# A rebuilt box has no state, so it gets the key from Vault again.
+- name: Is tailscaled enrolled
+  ansible.builtin.command: grep -q '"_current-profile"' /var/db/tailscale/tailscaled.state
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: opn_ts_enrolled
+
 - name: Tailscale authentication (Headscale)
   opnsense_mvc:
     mode: settings
@@ -26,8 +37,11 @@
     item_root: authentication
     settings:
       loginServer: https://headscale.viktorbarzin.me
-      preAuthKey: "{{ lookup('pipe', 'vault kv get -field=tailscale_preauth_key secret/opnsense') }}"
+      preAuthKey: >-
+        {{ '' if opn_ts_enrolled.rc == 0
+           else lookup('pipe', 'vault kv get -field=tailscale_preauth_key secret/opnsense') }}
   no_log: true
+  register: opn_ts_auth
 
 - name: Tailscale advertised routes
   opnsense_mvc:
@@ -63,15 +77,20 @@
     method: POST
     body_format: json
     body: {}
-  when: not ansible_check_mode and (opn_ts_subnets is changed or opn_ts_settings is changed)
+  when: not ansible_check_mode and (opn_ts_auth is changed or opn_ts_subnets is changed or opn_ts_settings is changed)
 
 # On FreeBSD Go hands freed heap back with MADV_FREE, so the pages stay in
 # tailscaled's resident size until the kernel needs them, and ps shows the
 # heap's peak. tailscale forwards subnet-route and exit-node traffic in its
 # userspace stack on FreeBSD, and a burst of UDP flows (64 KB buffer per
 # direction each) grew the heap to 740 MB with 14 MB live (2026-12-15).
-# MADV_DONTNEED returns that memory at once. OPNsense regenerates
-# /etc/rc.conf.d/tailscaled; rc.subr also sources this file after it.
+# MADV_DONTNEED was meant to return that memory at once, but FreeBSD keeps
+# such pages resident too: RSS was 753 MB again 20 hours after it was set,
+# with 11 MB of live heap. GOMEMLIMIT makes the collector run harder as the
+# heap nears 256 MiB, so a burst grows it less (plan step 4,
+# docs/plans/2026-12-15-sofia-network-simplification.md). Forwarding stays in
+# tailscale's userspace stack. OPNsense regenerates /etc/rc.conf.d/tailscaled;
+# rc.subr also sources this file after it.
 - name: Local rc.conf.d directory
   ansible.builtin.file:
     path: /usr/local/etc/rc.conf.d
@@ -80,7 +99,7 @@
     group: wheel
     mode: "0755"
 
-- name: tailscaled returns freed memory at once
+- name: tailscaled environment
   ansible.builtin.copy:
     dest: /usr/local/etc/rc.conf.d/tailscaled
     owner: root
@@ -88,7 +107,7 @@
     mode: "0644"
     content: |
       # Managed by playbooks/tasks/opnsense/tailscale.yml
-      tailscaled_env="GODEBUG=madvdontneed=1"
+      tailscaled_env="GODEBUG=madvdontneed=1 GOMEMLIMIT=256MiB"
   register: opn_ts_env
 
 - name: Restart tailscaled for its environment

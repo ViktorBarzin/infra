@@ -143,10 +143,14 @@ Also:
   traffic passed only because pf did not filter it. On OPNsense `tailscale0` is
   assigned as `opt5` (`misc.yml`), so the rules render;
   `pfctl -sr | grep tailscale0` should print two rules.
-- **The pre-auth key sits in the config.** The plugin stores it in `config.xml`,
-  so it is in the nightly `config.xml` copy under `/mnt/backup/opnsense/`, and
-  writes it into `/etc/rc.conf.d/tailscaled`. It is passed to `tailscale up`
-  only while the state file has no profile. Use one-time keys.
+- **The pre-auth key leaves the box once it is enrolled.** The plugin stores
+  the key in `config.xml` and writes it into `/etc/rc.conf.d/tailscaled` in
+  plain text, and passes it to `tailscale up` only while the state file has no
+  profile. Since 2026-12-15 the playbook blanks the key when
+  `/var/db/tailscale/tailscaled.state` has a profile, so an enrolled box holds
+  no key, and neither does its nightly `config.xml` copy under
+  `/mnt/backup/opnsense/`. A box with no state gets the key from Vault. Use
+  one-time keys.
 - **The first start after registration shows a login URL.** From the rebuild
   (`docs/runbooks/opnsense.md`, Rebuild step 7): the plugin passes the key only
   when a state file exists without a profile, so the first start shows a login
@@ -160,7 +164,10 @@ Follow `docs/runbooks/opnsense.md`, Rebuild step 7: create a one-time key
 (`headscale preauthkeys create --user 1 --expiration 1h`), store it in Vault as
 `secret/opnsense` `tailscale_preauth_key`, run the playbook with
 `--tags tailscale`, then `configctl tailscale restart` if the first start shows a
-login URL.
+login URL. The playbook passes the key only when the state file has no
+profile, so to re-register a box that still has state, move
+`/var/db/tailscale/tailscaled.state` aside first. Run the playbook once more
+after enrolment to blank the key on the box.
 
 A new registration can get a new node ID and tailnet address. Afterwards tag
 the node `tag:infra`, approve the seven routes and the exit node
