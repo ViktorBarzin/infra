@@ -7502,15 +7502,26 @@ serverFiles:
               summary: "OPNsense has {{ $value | humanize1024 }}B of memory left without swapping"
               description: "Check Suricata's size (top -o res on the firewall) and the ruleset count; see docs/runbooks/opnsense.md, Suricata tuning."
           - alert: OPNsenseSwapHeavy
-            # A reload spike pages out briefly and comes back; more than 1 GiB of
-            # swap in use for 30m means the steady state no longer fits in RAM.
-            expr: max(node_memory_swap_used_bytes{job="opnsense-node"}) > 1024 * 1024 * 1024
+            # FreeBSD moves idle pages (Suricata's, up for weeks) to swap and
+            # keeps them there until they are touched again, so swap in use only
+            # climbs. That is not pressure; reading swap back is. Over 14 days to
+            # 2026-12-15 the hourly peak was under 300 KiB/s except on 12-08, when
+            # the 2 GB file was full (3.7 MiB/s).
+            expr: max(rate(node_memory_swap_in_bytes_total{job="opnsense-node"}[10m])) > 1024 * 1024
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "OPNsense reads {{ $value | humanize1024 }}B/s back from swap"
+              description: "The firewall's working set no longer fits in its 8 GB: check Suricata and tailscaled resident sizes (top -o res); see docs/runbooks/opnsense.md."
+          - alert: OPNsenseSwapNearlyFull
+            expr: max(node_memory_swap_used_bytes{job="opnsense-node"} / node_memory_swap_size_bytes{job="opnsense-node"}) > 0.75
             for: 30m
             labels:
               severity: warning
             annotations:
-              summary: "OPNsense has {{ $value | humanize1024 }}B in swap for 30m"
-              description: "The firewall's steady state no longer fits in its 8 GB: trim Suricata rulesets or give the VM more RAM; see docs/runbooks/opnsense.md."
+              summary: "OPNsense swap is {{ $value | humanizePercentage }} full"
+              description: "Swap fills with idle pages over weeks; restarting Suricata empties it. See docs/runbooks/opnsense.md."
           - alert: ClaudeSessionsDBDown
             # The claude-sessions ClickHouse (ADR-0039). While it is down the
             # devvm ingest timer fails and keeps its offsets, so nothing is

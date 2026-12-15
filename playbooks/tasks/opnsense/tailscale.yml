@@ -64,3 +64,34 @@
     body_format: json
     body: {}
   when: not ansible_check_mode and (opn_ts_subnets is changed or opn_ts_settings is changed)
+
+# On FreeBSD Go hands freed heap back with MADV_FREE, so the pages stay in
+# tailscaled's resident size until the kernel needs them, and ps shows the
+# heap's peak. tailscale forwards subnet-route and exit-node traffic in its
+# userspace stack on FreeBSD, and a burst of UDP flows (64 KB buffer per
+# direction each) grew the heap to 740 MB with 14 MB live (2026-12-15).
+# MADV_DONTNEED returns that memory at once. OPNsense regenerates
+# /etc/rc.conf.d/tailscaled; rc.subr also sources this file after it.
+- name: Local rc.conf.d directory
+  ansible.builtin.file:
+    path: /usr/local/etc/rc.conf.d
+    state: directory
+    owner: root
+    group: wheel
+    mode: "0755"
+
+- name: tailscaled returns freed memory at once
+  ansible.builtin.copy:
+    dest: /usr/local/etc/rc.conf.d/tailscaled
+    owner: root
+    group: wheel
+    mode: "0644"
+    content: |
+      # Managed by playbooks/tasks/opnsense/tailscale.yml
+      tailscaled_env="GODEBUG=madvdontneed=1"
+  register: opn_ts_env
+
+- name: Restart tailscaled for its environment
+  ansible.builtin.command: /usr/local/sbin/configctl tailscale restart
+  when: opn_ts_env is changed
+  changed_when: true
