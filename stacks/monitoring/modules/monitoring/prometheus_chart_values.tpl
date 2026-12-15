@@ -5422,10 +5422,8 @@ serverFiles:
                 loaded at all: one broken Traefik plugin disables ALL of them, so
                 confirm `Plugins loaded.` lists crowdsec.
           # Network IDS phase 3 (docs/runbooks/network-ids.md). The OPNsense
-          # agent heartbeats every 30s and its bouncer pulls every 10s, so 15
-          # minutes with no request from either while LAPI is up means the box
-          # stopped reporting Suricata alerts, or stopped enforcing bans. The
-          # bouncer still registers under its staging name, opnsense-staging.
+          # agent heartbeats every 30s, so 15 minutes with no request from it
+          # while LAPI is up means the box stopped reporting Suricata alerts.
           - alert: CrowdSecOpnsenseAgentSilent
             expr: ((sum(increase(cs_lapi_machine_requests_total{machine="opnsense-edge"}[15m])) or on() vector(0)) == 0) and on() (max(up{job="crowdsec"}) == 1)
             for: 15m
@@ -5437,17 +5435,50 @@ serverFiles:
               description: >-
                 Check `service crowdsec status` and /var/log/crowdsec/crowdsec.log
                 on OPNsense (ssh root@10.0.10.1), and that 10.0.20.210:8080 answers.
-          - alert: CrowdSecOpnsenseBouncerNotPulling
-            expr: ((sum(increase(cs_lapi_bouncer_requests_total{bouncer=~"opnsense-staging.*"}[15m])) or on() vector(0)) == 0) and on() (max(up{job="crowdsec"}) == 1)
+          # The Sofia Flint, the perimeter firewall, enforces the bans since
+          # 2026-12-15 (docs/plans/2026-12-15-sofia-perimeter-firewall.md):
+          # the ban mirror pulls them from LAPI, sofia-bans on the Flint pulls
+          # the mirror every 60 s and Feodo Tracker every hour, and reports the
+          # last good download of each (sofia_blocklists.lua). A failed or
+          # refused download keeps the old set, so these mean "stale", not
+          # "open".
+          - alert: CrowdSecBanMirrorNotPulling
+            expr: ((sum(increase(cs_lapi_bouncer_requests_total{bouncer=~"banmirror.*"}[15m])) or on() vector(0)) == 0) and on() (max(up{job="crowdsec"}) == 1)
             for: 15m
             labels:
               severity: warning
               lane: security
             annotations:
-              summary: "OPNsense's CrowdSec bouncer has not pulled decisions for 15m: new bans are not enforced at the edge"
+              summary: "The ban mirror has not pulled decisions for 15m: the Sofia Flint's ban sets are going stale"
               description: >-
-                Check `service crowdsec_firewall status` on OPNsense and
-                /var/log/crowdsec/crowdsec-firewall-bouncer.log.
+                Deployment crowdsec/crowdsec-ban-mirror (stacks/crowdsec
+                blocklist_mirrors.tf) on 10.0.20.216, which the Flint reads
+                every 60 s.
+          - alert: FlintSofiaBanListStale
+            expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="ban"})) > 600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="ban"}) and on() (max(up{job="flint-sofia"}) == 1))
+            for: 10m
+            labels:
+              severity: warning
+              lane: security
+            annotations:
+              summary: "The Sofia Flint has not loaded the CrowdSec ban list for over 10 minutes: new bans are not dropped at the perimeter"
+              description: >-
+                On 192.168.1.1: `logread -e sofia-bans` says why (a download
+                that failed, or one refused for holding under half the set);
+                `/etc/init.d/sofia-bans running`; and that
+                `curl http://10.0.20.216:41412/security/blocklist` answers.
+                After a GL firmware upgrade, run scripts/sofia-flint/provision.sh.
+          - alert: FlintSofiaFeodoListStale
+            expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="feodo"})) > 3 * 3600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="feodo"}) and on() (max(up{job="flint-sofia"}) == 1))
+            for: 10m
+            labels:
+              severity: warning
+              lane: security
+            annotations:
+              summary: "The Sofia Flint has not loaded Feodo Tracker's C2 list for over 3 hours"
+              description: >-
+                `logread -e sofia-bans` on 192.168.1.1. The list comes from
+                https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt.
           - alert: CrowdSecC2MirrorNotPulling
             expr: ((sum(increase(cs_lapi_bouncer_requests_total{bouncer=~"c2mirror.*"}[15m])) or on() vector(0)) == 0) and on() (max(up{job="crowdsec"}) == 1)
             for: 15m
@@ -5458,7 +5489,7 @@ serverFiles:
               summary: "The C2 blocklist mirror has not pulled decisions for 15m: OPNsense's outbound C2 alias is stale"
               description: >-
                 Deployment crowdsec/crowdsec-c2-mirror (stacks/crowdsec
-                c2_mirror.tf). OPNsense refreshes alias crowdsec_c2 from it
+                blocklist_mirrors.tf). OPNsense refreshes alias crowdsec_c2 from it
                 about every 5 minutes.
           # CrowdSec AppSec (ADR-0027): the Traefik bouncer asks these pods about
           # each request before it reaches the backend. The plugin fails open

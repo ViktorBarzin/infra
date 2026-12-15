@@ -280,7 +280,7 @@ lapi:
         secretKeyRef:
           name: crowdsec-lapi-env
           key: BOUNCER_KEY_firewall
-    # c2mirror -> crowdsecurity/blocklist-mirror (c2_mirror.tf): serves only
+    # c2mirror -> crowdsecurity/blocklist-mirror (blocklist_mirrors.tf): serves only
     #             decisions of type c2-block to OPNsense's outbound C2 alias.
     - name: BOUNCER_KEY_c2mirror
       valueFrom:
