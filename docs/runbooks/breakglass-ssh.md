@@ -67,6 +67,38 @@ ssh -D 1080 breakglass                      # SOCKS5 → reach any internal IP
 There is **no `bg()` knock function** anymore — delete it from your shell rc if
 you added it under the old design.
 
+## Break-glass WireGuard on the Flint
+
+A second way in, since 2026-12-15. The Flint ends the tunnel itself, so it works
+with OPNsense and the cluster down. It replaces the public `:52222` once that
+closes (step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`).
+
+| | |
+|---|---|
+| Endpoint | `vpn.viktorbarzin.me:51830` (UDP; Cloudflare DNS-only record of the WAN address 176.12.22.76) |
+| Flint side | interface `bgwg`, 172.31.254.1/24, firewall zone `bgwg` (input accept, forward to `lan` only), rule `Allow-Breakglass-WG`; all declared in `scripts/sofia-flint/provision.sh`. Not GL's `wireguard_server`, which owns 51820 and which GL's UI rewrites |
+| Reaches | the Flint (`ssh root@192.168.1.1`) and its `lan` zone: the Proxmox host's SSH on 22 and 52222, the NAS, and while OPNsense is up the networks it routes. No masquerade: LAN hosts send replies to their default route, the Flint |
+| Peers | `phone` 172.31.254.2 (`BREAKGLASS_PEERS` in `provision.sh`) |
+| Secrets | Vault `secret/viktor`: `sofia_breakglass_wg_flint_private_key`, `sofia_breakglass_wg_flint_public_key`, `sofia_breakglass_wg_<peer>_private_key`, `sofia_breakglass_wg_<peer>_public_key`, `sofia_breakglass_wg_phone_config` (the full client config). Vaultwarden item `sofia-breakglass-wg` holds the phone config in its password field, so its offline cache has it when the cluster is down |
+
+The phone's client config routes only 192.168.1.0/24 and 172.31.254.1 through the
+tunnel and sets no DNS: use the addresses in the cheat sheet below. To import it,
+make a QR code on the devvm and scan it in the WireGuard app:
+`vault kv get -field=sofia_breakglass_wg_phone_config secret/viktor | qrencode -t ansiutf8`.
+
+**Add a peer:** `wg genkey | tee k | wg pubkey`, store both halves as
+`sofia_breakglass_wg_<name>_private_key` and `_public_key` with `vault kv patch`
+(from `@file`, never on the command line), add `<name> 172.31.254.<n>` to
+`BREAKGLASS_PEERS`, run `provision.sh`. A peer no longer listed is removed.
+
+**Check:** `ssh root@192.168.1.1 wg show bgwg` (latest handshake per peer). To
+test from outside without the phone, add a temporary peer live with
+`wg set bgwg peer <pub> allowed-ips 172.31.254.250/32`, bring up a matching
+interface on mx2 (`docs/runbooks/external-vantages.md`) with routes for
+192.168.1.127/32 and 192.168.1.1/32 only (mx2's own `wg0` carries 10.0.20.1),
+connect to `192.168.1.127:52222`, then remove the peer with
+`wg set bgwg peer <pub> remove`.
+
 ## Reaching your terminal sessions when the lobby is down
 
 `terminal.viktorbarzin.me` needs Traefik, Authentik and MetalLB. All three are in

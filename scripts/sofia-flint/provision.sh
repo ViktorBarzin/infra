@@ -3,7 +3,9 @@
 # IPv6 link to OPNsense, the perimeter firewall rules and the block lists
 # (CrowdSec bans and C2 blocks, Feodo Tracker C2) with their exporter metrics
 # (docs/architecture/networking.md, "IPv6 on the perimeter firewall";
-# docs/plans/2026-12-15-sofia-perimeter-firewall.md).
+# docs/plans/2026-12-15-sofia-perimeter-firewall.md), the household DNS, the
+# static routes to OPNsense's networks, the break-glass WireGuard
+# (docs/runbooks/breakglass-ssh.md) and the two restricted SSH keys.
 #
 # Run it from the devvm after every GL firmware upgrade, and after a change to
 # any file it installs. It is idempotent. An upgrade drops opkg packages and
@@ -14,7 +16,8 @@
 #   scripts/sofia-flint/provision.sh
 #
 # Settings that have a page in GL's web UI (Wi-Fi, port forwards, DHCP
-# reservations) are left to the UI. DNS has a page too, but its upstreams and
+# reservations) are left to the UI, except the static routes, which are set
+# here; a route added in the UI stays, one edited there is set back. DNS has a page too, but its upstreams and
 # the DHCP DNS option are set here; a save of GL's DNS page shows up as a
 # WARNING on the next run.
 set -eu
@@ -33,16 +36,40 @@ for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh so
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
 
+# phpIPAM's importer (stacks/phpipam, ADR-0032) logs in with a key that can
+# only run files/sofia_flint_dump.sh. The public half is derived from the
+# private key in Vault, so nothing here can drift from what the importer holds.
+phpipam_cmd=$(tr -d '\n' <"$HERE/../../stacks/phpipam/files/sofia_flint_dump.sh")
+phpipam_pub=$(vault kv get -field=phpipam_flint_ssh_key secret/viktor | ssh-keygen -y -f /dev/stdin | cut -d' ' -f1,2)
+printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s phpipam-import@k8s\n' "$phpipam_cmd" "$phpipam_pub" |
+	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-phpipam"
+
+# Break-glass WireGuard (docs/runbooks/breakglass-ssh.md, "Break-glass
+# WireGuard on the Flint"): the Flint's private key and each peer's public key
+# live in Vault secret/viktor, fields sofia_breakglass_wg_*. One line per peer:
+# name and tunnel address; add a peer here and its public key in Vault.
+BREAKGLASS_PEERS="phone 172.31.254.2"
+vault kv get -field=sofia_breakglass_wg_flint_private_key secret/viktor |
+	ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/sofia-bgwg.key"
+echo "$BREAKGLASS_PEERS" | while read -r name addr; do
+	echo "$name $(vault kv get -field="sofia_breakglass_wg_${name}_public_key" secret/viktor) $addr"
+done | ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-bgwg.peers"
+
 # ssh joins its arguments into one command line, so the key goes in quotes.
 ssh -o BatchMode=yes "$ROUTER" sh -s -- "'$backup_key'" <<'EOF'
 set -eu
 keys=/etc/dropbear/authorized_keys
-backup_line="command=\"sysupgrade -k -b - 2>/dev/null\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $1"
-if ! grep -qxF "$backup_line" "$keys"; then
-	{ grep -vF 'command="sysupgrade -k -b' "$keys" || true; echo "$backup_line"; } >"$keys.new"
-	chmod 600 "$keys.new" && mv "$keys.new" "$keys"
-	echo "backup key: pinned"
-fi
+# pin_key MARKER LINE: make LINE the only key line that contains MARKER.
+pin_key() {
+	if ! grep -qxF "$2" "$keys"; then
+		{ grep -vF "$1" "$keys" || true; echo "$2"; } >"$keys.new"
+		chmod 600 "$keys.new" && mv "$keys.new" "$keys"
+		echo "key $1: pinned"
+	fi
+}
+pin_key 'command="sysupgrade -k -b' "command=\"sysupgrade -k -b - 2>/dev/null\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $1"
+pin_key 'phpipam-import@k8s' "$(cat /tmp/sofia-key-phpipam)"
+rm -f /tmp/sofia-key-phpipam
 
 # install SRC DEST: move SRC into place if it differs, keep DEST over upgrades.
 install() {
@@ -65,8 +92,107 @@ install /tmp/sofia-bans.sh /usr/bin/sofia-bans
 install /tmp/sofia-bans.init /etc/init.d/sofia-bans
 install /tmp/sofia_blocklists.lua /usr/lib/lua/prometheus-collectors/sofia_blocklists.lua
 
-# Firewall: the perimeter include, no IPv6 on the WAN, IPSec over IPv4 only.
+# uset FLAG KEY VALUE: set a uci option, or a section type when KEY has no
+# dot after the config name, and note a change in the variable FLAG.
+uset() {
+	[ "$(uci -q get "$2")" = "$3" ] || { uci set "$2=$3"; eval "$1=1"; }
+}
+# ulist FLAG KEY VALUE...: make a uci list hold exactly the VALUEs.
+ulist() {
+	flag=$1 key=$2
+	shift 2
+	[ "$(uci -q get "$key")" = "$*" ] && return 0
+	uci -q delete "$key" || true
+	for v in "$@"; do uci add_list "$key=$v"; done
+	eval "$flag=1"
+}
+
+# Routes to the networks behind OPNsense. The Flint's own traffic to them
+# (ban mirror pulls, DNS to Technitium, phpIPAM's view) must leave from
+# 192.168.1.1: the ban mirror admits only 192.168.1.1/32, and Technitium's
+# split horizon answers 192.168.1.0/24 with internal addresses. Today the
+# kernel picks 192.168.1.1 anyway; source pins it once a second address joins
+# br-lan (ADR-0049, the transit link).
+net_changed=
+ROUTES="cluster 10.0.0.0/8 255.0.0.0
+valchedrym 192.168.0.0/24 255.255.255.0
+mladost3 192.168.3.0/24 255.255.255.0
+london 192.168.8.0/24 255.255.255.0
+london_guest 192.168.9.0/24 255.255.255.0
+london_lan 192.168.10.0/24 255.255.255.0"
+while read -r name net mask; do
+	s=network.sofia_rt_$name
+	uset net_changed "$s" route
+	uset net_changed "$s.interface" lan
+	uset net_changed "$s.target" "${net%/*}"
+	uset net_changed "$s.netmask" "$mask"
+	uset net_changed "$s.gateway" 192.168.1.2
+	uset net_changed "$s.source" 192.168.1.1
+done <<END
+$ROUTES
+END
+
+# Break-glass WireGuard: a netifd interface of its own, not GL's
+# wireguard_server (that one takes 51820 and GL's UI rewrites it). UDP 51830
+# ends on the Flint itself, so it works with OPNsense and the cluster down.
+# Peers reach the home LAN (the Proxmox host's SSH on 22 and 52222) and the
+# Flint; nothing is masqueraded, the LAN hosts route 172.31.254.0/24 back by
+# their default route, the Flint.
+uset net_changed network.bgwg interface
+uset net_changed network.bgwg.proto wireguard
+uset net_changed network.bgwg.private_key "$(cat /tmp/sofia-bgwg.key)"
+uset net_changed network.bgwg.listen_port 51830
+ulist net_changed network.bgwg.addresses 172.31.254.1/24
+rm -f /tmp/sofia-bgwg.key
+while read -r name pub addr; do
+	s=network.bgwg_$name
+	uset net_changed "$s" wireguard_bgwg
+	uset net_changed "$s.description" "$name"
+	uset net_changed "$s.public_key" "$pub"
+	ulist net_changed "$s.allowed_ips" "$addr/32"
+done </tmp/sofia-bgwg.peers
+for s in $(uci show network | sed -n 's/^network\.\(bgwg_[A-Za-z0-9_]*\)=wireguard_bgwg$/\1/p'); do
+	grep -q "^${s#bgwg_} " /tmp/sofia-bgwg.peers || { uci delete "network.$s"; net_changed=1; }
+done
+rm -f /tmp/sofia-bgwg.peers
+if [ -n "$net_changed" ]; then
+	uci commit network
+	# Not /etc/init.d/network reload: that also reloads Wi-Fi.
+	ubus call network reload
+	echo "network: reloaded"
+	sleep 2
+fi
+# netifd installs a changed route before it deletes the old one; the kernel
+# refuses the add as a duplicate, then the delete removes the route
+# (2026-12-15: 10/8 was gone for a minute). Put back any route it lost.
+while read -r name net mask; do
+	if ! ip route show "$net" | grep -q 'via 192.168.1.2 dev br-lan .*src 192.168.1.1'; then
+		ip route replace "$net" via 192.168.1.2 dev br-lan proto static src 192.168.1.1
+		echo "route $net: put back"
+	fi
+done <<END
+$ROUTES
+END
+
+# Firewall: the perimeter include, no IPv6 on the WAN, IPSec over IPv4 only,
+# the break-glass WireGuard zone.
 changed=
+uset changed firewall.sofia_bgwg zone
+uset changed firewall.sofia_bgwg.name bgwg
+ulist changed firewall.sofia_bgwg.network bgwg
+uset changed firewall.sofia_bgwg.input ACCEPT
+uset changed firewall.sofia_bgwg.output ACCEPT
+uset changed firewall.sofia_bgwg.forward REJECT
+uset changed firewall.sofia_bgwg_lan forwarding
+uset changed firewall.sofia_bgwg_lan.src bgwg
+uset changed firewall.sofia_bgwg_lan.dest lan
+uset changed firewall.sofia_bgwg_in rule
+uset changed firewall.sofia_bgwg_in.name Allow-Breakglass-WG
+uset changed firewall.sofia_bgwg_in.src wan
+uset changed firewall.sofia_bgwg_in.family ipv4
+uset changed firewall.sofia_bgwg_in.proto udp
+uset changed firewall.sofia_bgwg_in.dest_port 51830
+uset changed firewall.sofia_bgwg_in.target ACCEPT
 if [ "$(uci -q get firewall.sofia_perimeter.path)" != /etc/firewall.sofia-perimeter ]; then
 	uci set firewall.sofia_perimeter=include
 	uci set firewall.sofia_perimeter.type='script'
@@ -146,6 +272,8 @@ conntrack -D -p 41 >/dev/null 2>&1 || true
 sleep 3
 ip -6 addr show dev he6 | grep -q 'inet6 2001:470:6e:43d::2/64' && echo "he6: up" || echo "WARNING: he6 has no address"
 ping6 -c 2 -W 2 2001:470:6e:43d::1 >/dev/null 2>&1 && echo "HE: answers" || echo "WARNING: HE does not answer"
+[ "$(wg show bgwg listen-port 2>/dev/null)" = 51830 ] && echo "bgwg: listening on 51830, $(wg show bgwg peers | wc -l) peers" || echo "WARNING: bgwg is not listening on 51830"
+ip route get 10.0.20.1 | grep -q 'src 192.168.1.1 ' && echo "routes: own traffic to 10/8 leaves from 192.168.1.1" || echo "WARNING routes: $(ip route get 10.0.20.1 | head -1)"
 for set in sofia_ban4 sofia_ban6 sofia_c2 sofia_c2_6 sofia_feodo; do
 	echo "$set: $(ipset list -t $set | awk '/^Number of entries:/ { print $4 }') entries"
 done
