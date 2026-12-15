@@ -90,11 +90,21 @@ same name with underscores.
    `FORGEJO_GIT_TOKEN` and `SLACK_WEBHOOK` secrets, registers the mirror in
    Woodpecker and sets the `WOODPECKER_REPO_ID` repo variable that the
    template's `build.yml` reads.
-7. Deploy rights: the script prints the app's Woodpecker repo id. Add
+
+   The script finds the Forgejo remote by the host `forgejo.viktorbarzin.me`
+   and reads the token from the remote URL or `~/.git-credentials`. A clone
+   over SSH (`git@git.viktorbarzin.me`) has no such remote and stops with
+   `no forgejo remote`. Make a throwaway HTTPS clone with the remote named
+   `forgejo` and Viktor's token from `~/.git-credentials` in its URL, pass
+   it as `--clone`, and delete it afterwards.
+7. Routing and deploy rights: the script prints the app's Woodpecker repo
+   id. Add `"<id>"` to the `woodpecker_api_token` list in `ci_repo_secrets`
+   (`stacks/woodpecker/main.tf`), or a push starts no build, and
    `"<id>" = "<slug>"` to `ci_deploy_repos` in
-   `stacks/woodpecker/repo-accounts.tf` and apply woodpecker before the first
-   build ends, or the deploy step runs with no rights
-   (`docs/agents/ci-cd.md`).
+   `stacks/woodpecker/repo-accounts.tf`, or the deploy step runs with no
+   rights (`docs/agents/ci-cd.md`). Apply woodpecker before the first build
+   ends. Apply it from the main checkout, not a worktree: the stack reads
+   `.git/git-crypt/keys/default`, and a worktree's `.git` is a file.
 
 A private repo publishes a private ghcr image, which the cluster cannot pull
 anonymously: add the namespace to `ghcr_private_namespaces` in

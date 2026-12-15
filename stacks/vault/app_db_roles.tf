@@ -38,6 +38,9 @@ variable "pg_app_roles" {
     wealth          = { username = "wealth", rotation_schedule = "29 10 * * TUE", rotation_window = 3600 }
     homebox         = { username = "homebox", rotation_schedule = "31 10 * * TUE", rotation_window = 3600 }
     ha-fleet        = { username = "ha_fleet", rotation_schedule = "33 10 * * TUE", rotation_window = 3600 }
+    # The shop and its Listmonk share one slot: one namespace, one restart.
+    tatkovagradina          = { username = "tatkovagradina", rotation_schedule = "3 10 * * TUE", rotation_window = 3600 }
+    listmonk-tatkovagradina = { username = "listmonk_tatkovagradina", rotation_schedule = "3 10 * * TUE", rotation_window = 3600 }
     # Same slot as mysql-wrongmove (main.tf): one consumer, one restart.
     wrongmove = { username = "wrongmove", rotation_schedule = "18 10 * * TUE", rotation_window = 3600 }
     # Not an app_databases entry: the read-only login on the wrongmove

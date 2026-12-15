@@ -97,6 +97,15 @@ locals {
     # 2 app pods x 5 (pool 4 + LISTEN), 1 surge pod x 5, migrate 1, the
     # pg-boss worker 5, and 5 scrape CronJobs x 2.
     wrongmove = { extensions = ["postgis"], connection_limit = 31 }
+    # tatkovagradina (TanStack Start, Forgejo viktor/tatkovagradina, private):
+    # the shop demo's catalog, orders, shipments, reviews, newsletter signups
+    # and its jobs table. Drizzle migrations run from the `migrate` init
+    # container.
+    tatkovagradina = {}
+    # Listmonk for the tatkovagradina newsletter (stacks/tatkovagradina
+    # listmonk.tf). Listmonk installs and upgrades its own schema; its
+    # schema.sql runs CREATE EXTENSION pgcrypto, made here first as superuser.
+    listmonk_tatkovagradina = { extensions = ["pgcrypto"] }
   }
 
   # Per-database parameter defaults: ALTER DATABASE <db> SET <parameter> =

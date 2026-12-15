@@ -53,7 +53,7 @@ Vector reads its secrets from files (`/etc/vector/secrets`, the mounted `rybbit-
 ## Add an Instrumented app
 
 1. Add a Write key: `vault kv patch secret/rybbit write_keys='{"tv":"...","<app>":"<openssl rand -hex 16>"}'`. Keep the existing keys in the JSON.
-2. Add `<app> = "<app host>"` to `local.analytics_apps` in `stacks/rybbit/event_pipeline.tf`, then land it. CI applies it and Reloader restarts Vector.
+2. Add `<app> = "<app host>"` to `local.analytics_apps` in `stacks/rybbit/event_pipeline.tf`, then land it. CI applies it and Reloader restarts Vector. Server events land on the `apps` site. An app with its own Analytics site (a public site whose pageviews and server events belong together, such as the tatkovagradina shop, site 34) also gets `<app> = <siteId>` in `local.analytics_app_site_ids` there, and passes the same id to its pages as `TELEMETRY_SITE_ID`. Make the site with the admin session: `POST /api/organizations/<rybbit_org_id>/sites` with `{"domain", "name"}`, then `PUT /api/sites/<siteId>/config` with `{"firstPartyProxy": true}`.
 3. Create the two GlitchTip projects, `<app>` for the browser and `<app>-server` for the server, and store their DSNs. An app on `modules/kubernetes/tanstack_app` skips this step and the DSN half of step 5: the module does both on its first apply (`error_reports`, module README). For any other app, run these commands. They print no keys, and a second run changes nothing:
 
    ```sh

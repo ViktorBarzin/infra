@@ -526,6 +526,10 @@ locals {
     # 10 GiB for all Sites together; the fleet manager worker reports the
     # use and HAFleetBackupStoreNearFull warns at 80%.
     "ha-fleet-backups" = { namespace = "ha-fleet-backups", quota_gib = 10, key_version = 1 }
+    # The tatkovagradina shop (stacks/tatkovagradina): product and review
+    # photos at full size and their resized WebP copies, served through the
+    # app's /img route, never public.
+    tatkovagradina = { namespace = "tatkovagradina", quota_gib = 10, key_version = 1 }
   }
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }

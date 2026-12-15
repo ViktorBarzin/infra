@@ -885,6 +885,7 @@ locals {
     "plotting-book.viktorbarzin.me", "wrongmove.viktorbarzin.me", "kms.viktorbarzin.me",
     "tasks.viktorbarzin.me", "alexa-assistant.viktorbarzin.me", "nextcloud-todos.viktorbarzin.me",
     "pages.viktorbarzin.me", "pages-publish.viktorbarzin.me",
+    "tatkovagradina.viktorbarzin.me",
   ]
   # Empty: every host not in the exclude list. The staged start on
   # 2026-11-09 began with cc.viktorbarzin.me (CyberChef) alone; put a host here

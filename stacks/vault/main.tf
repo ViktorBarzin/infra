@@ -1769,6 +1769,8 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #         pg-payslip-ingest,      10:34 pg-health                    from the CI-heavy slots
 #         both technitium roles)
 #   10:01 pg-bite-to-watch (app_db_roles.tf)
+#   10:03 tatkovagradina: pg-tatkovagradina and pg-listmonk-tatkovagradina
+#         (app_db_roles.tf)
 #   10:04 both verify-probe roles
 #   10:06 pg-woodpecker   10:08 pg-paperless-ngx   10:10 pg-linkwarden
 #   10:12 mysql-uptimekuma   10:13 pg-prowlarr (app_db_roles.tf; owns prowlarr and prowlarr_log)

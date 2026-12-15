@@ -22,11 +22,20 @@ locals {
     "priority-pass"   = "priority-pass.viktorbarzin.me"
     "reels"           = "reels.viktorbarzin.me"
     "tasks"           = "tasks.viktorbarzin.me"
+    "tatkovagradina"  = "tatkovagradina.viktorbarzin.me"
     "terminal-lobby"  = "terminal.viktorbarzin.me"
     "tripit"          = "tripit.viktorbarzin.me"
     "tv"              = "tv.viktorbarzin.me"
     "vpn-portal"      = "vpn.viktorbarzin.me"
     "wrongmove"       = "wrongmove.viktorbarzin.me"
+  }
+
+  # Apps whose events go to their own Analytics site instead of `apps`
+  # (secret/rybbit site_id_apps). The id is Rybbit's numeric siteId, which is
+  # public: the app's pages carry it as data-site-id. tatkovagradina is a shop
+  # whose pageviews and orders belong in one site (site made 2026-12-15).
+  analytics_app_site_ids = {
+    "tatkovagradina" = 34
   }
 }
 
@@ -222,7 +231,7 @@ resource "kubernetes_manifest" "event_pipeline_keys" {
             "keys.csv" = join("", concat(
               ["{{ $keys := fromJson .write_keys }}write_key,app,hostname,site_id\n"],
               [for app, host in local.analytics_apps :
-              "{{ index $keys \"${app}\" }},${app},${host},{{ .site_id_apps }}\n"],
+              "{{ index $keys \"${app}\" }},${app},${host},${try(local.analytics_app_site_ids[app], "{{ .site_id_apps }}")}\n"],
             ))
           }
         }

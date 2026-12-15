@@ -86,6 +86,7 @@ locals {
     "614" = "immich-rate"              # ViktorBarzin/immich-rate
     "615" = "ha-fleet"                 # ViktorBarzin/ha-fleet-manager (the web app; its worker image is pinned in stacks/ha-fleet-manager)
     "617" = "bite-to-watch"            # ViktorBarzin/bite-to-watch
+    "618" = "tatkovagradina"           # ViktorBarzin/tatkovagradina
   }
   ci_deploy_namespaces = toset(values(local.ci_deploy_repos))
 
