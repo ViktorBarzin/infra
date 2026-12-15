@@ -217,9 +217,8 @@ scale those down (optional, not part of the routine drill).
 
 - A bad Unbound change: revert the edit to `unbound.yml` and run the playbook
   with `--tags unbound`.
-- The whole firewall back to pfSense: `/root/opnsense-cutover/opnsense-cutover rollback`
-  on the Proxmox host (`docs/runbooks/opnsense.md`). Never start VM 101
-  directly; it has OPNsense's MACs and addresses.
+- There is no firewall rollback to pfSense: VM 101 was destroyed on
+  2026-12-15 (ADR-0038 amendment).
 
 History: on pfSense the rollback to dnsmasq restored
 `/cf/conf/config.xml.2026-04-19-pre-unbound` and re-added the WAN NAT `rdr`

@@ -72,10 +72,8 @@ alerts cover that case.
   dpinger and flushes pf state. **Capture the output above FIRST**; the logs
   persist, but the route table, dpinger status and pf state do not.
 - **VM stopped** (`EdgeFirewallVMDown`): start VM 100 on the Proxmox host
-  (`qm start 100`). Never start VM 101: the stopped pfSense VM has the same
-  MACs and addresses. Going back to pfSense is
-  `/root/opnsense-cutover/opnsense-cutover rollback` on the Proxmox host
-  (`docs/runbooks/opnsense.md`, Cutover).
+  (`qm start 100`). There is no pfSense to fall back to: VM 101 was
+  destroyed on 2026-12-15 (ADR-0038 amendment).
 - **Targeted** (if the logs show a dpinger gateway-down): check WANGW in
   `pluginctl -r return_gateways_status` and the default route with `netstat -rn`.
   The gateway settings (monitor IP, intervals, kill states) are code in

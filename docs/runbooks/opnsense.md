@@ -1,6 +1,6 @@
 # OPNsense edge firewall
 
-OPNsense is the edge firewall since the cutover on 2026-11-10 (ADR-0038, plan `docs/plans/2026-11-03-opnsense-migration.md`), on pfSense's addresses and MACs (the **Production profile**). pfSense (VM 101) is kept stopped with its NICs link-down as the rollback, with no removal date (Viktor, 2026-11-10); see Cutover.
+OPNsense is the edge firewall since the cutover on 2026-11-10 (ADR-0038, plan `docs/plans/2026-11-03-opnsense-migration.md`), on pfSense's addresses and MACs (the **Production profile**). pfSense VM 101, the rollback, was destroyed on 2026-12-15 (ADR-0038 amendment); its last config is in `/mnt/backup/routers/pfsense-vm101/` on the Proxmox host.
 
 | | |
 |---|---|
@@ -111,7 +111,7 @@ os-squid decrypted HTTP and HTTPS for the machines in alias `opted_in`, which st
 The production config is the staging box's `config.xml` plus two layers, built and tested on an isolated clone before the swap:
 
 1. `scripts/opnsense-production-config.py --in staging.xml --out production.xml` rewrites what the API cannot set: the .1 and static IPv6 addresses, the WireGuard (opt2 on `wg0`) and Tailscale (opt5 on `tailscale0`) assignments, IPv6 on, the DNS rebind check off (as on pfSense) and pfSense's resolvers. Tests: `python3 -m pytest scripts/opnsense_production_config_test.py -q`.
-2. `ansible-playbook ... playbooks/opnsense.yml -e opnsense_profile=production -e opnsense_allow_production=true` adds the HE gif device, the WireGuard instance with pfSense's key (Vault `wireguard_tun_wg0_private_key`) and four peers, the production gateways, routes, rules, NAT, Kea, radvd and Tailscale routes.
+2. `ansible-playbook ... playbooks/opnsense.yml -e opnsense_profile=production -e opnsense_allow_production=true` added the HE gif device (gone since ADR-0048: the Flint ends the tunnel), the WireGuard instance with pfSense's key (Vault `wireguard_tun_wg0_private_key`) and four peers, the production gateways, routes, rules, NAT, Kea, radvd and Tailscale routes.
 
 Dry run (2026-11-10): VM 100 was cloned to VM 199 with every NIC on `vmbr99`, a bridge with no physical port, reached only from the network namespace `opndry` on the Proxmox host (10.0.10.250 on VLAN 10). Ansible and `scripts/opnsense-verify --isolated --api-base ... --ssh-option ...` reached it through `ProxyCommand=ssh root@192.168.1.127 ip netns exec opndry nc %h %p` with `HostKeyAlias=10.0.10.2`, so nothing could land on pfSense's real .1 addresses. Result: Ansible idempotent, 30/30 production checks after a cold boot, Kea offered a lease, router advertisements gave a SLAAC address and default route, Unbound answered. The clone's `config.xml` is the swap's production config.
 
@@ -128,7 +128,7 @@ Kea leases were not copied: every lease pfSense held on 2026-11-10 belonged to a
 5. From a session that has come back: `opnsense-cutover extend 20` keeps the revert armed while the checks below run, then `opnsense-cutover confirm`. Confirm sets `link_down` on pfSense's NICs (it still has the same MACs) and deletes the copied `config.xml`.
 6. Boot order (`playbooks/reboot-boot-order.yml`: 100 order 1, 101 disabled), the dependents below, Terraform plan of `stacks/opnsense` (the MACs are pinned there), `scripts/opnsense-verify --host 10.0.10.1 --profile production`.
 
-Rollback, for as long as VM 101 and the `pre-cutover` snapshot are kept: `opnsense-cutover rollback` (runs as its own unit). It stops VM 100 by any means, brings pfSense back first (links up, onboot, start), then restores VM 100's `pre-cutover` snapshot (staging config, own MACs) and leaves it stopped. If the snapshot restore fails it keeps VM 100 off the network (`link_down`, onboot 0). pfSense itself is never changed.
+Rollback (no longer possible: VM 101 was destroyed on 2026-12-15): `opnsense-cutover rollback` (runs as its own unit). It stops VM 100 by any means, brings pfSense back first (links up, onboot, start), then restores VM 100's `pre-cutover` snapshot (staging config, own MACs) and leaves it stopped. If the snapshot restore fails it keeps VM 100 off the network (`link_down`, onboot 0). pfSense itself is never changed.
 
 Tested on throwaway VMs (2026-11-10): automatic revert, confirm, extend, and rollback after confirm. Two blind reviews of the script and of the production config found the issues fixed before the real run (rollback ordering, a manual rollback dying with its session, pfSense's duplicate MACs, the CrowdSec bouncer blocking both directions, NAT for the WireGuard site LANs, the KMS rate limits, DNS rebind protection).
 
@@ -159,6 +159,7 @@ Most kept working because OPNsense took pfSense's addresses and MACs: CoreDNS's 
 - On the first boot after the swap HAProxy did not start: the generated `haproxy.conf` on disk was most likely still the staging one, binding 10.0.20.2. `configctl haproxy start` fixed it, and `rc.syshook.d/start/99-haproxy-ensure` (`tasks/opnsense/haproxy.yml`) now starts it at the end of boot if the early start fails. A later reboot started it normally.
 - mx2 (Oracle) cannot test inbound SMTP: Oracle blocks outbound port 25. Use mladost3-openwrt: `(sleep 4; echo QUIT) | nc 176.12.22.76 25`.
 - The CrowdSec firewall bouncer is off since 2026-12-15: the Sofia Flint drops bans before traffic reaches OPNsense (ADR-0048). The agent still runs. The plugin's `crowdsec_blocklists` aliases stay on the box, unused, because the plugin owns them.
+- Deleting an interface or an alias from the config leaves its pf table (`__optN_network`, the alias table) and any static host route in the running kernel until a reboot; a filter reload does not remove them. Clear them with `pfctl -t <table> -T kill` and `route -n delete -host <ip>`. Seen 2026-12-15 with the HE tunnel's `opt3` and route to 216.66.86.122, and with `opted_in`.
 - HTTP/3 from outside: mx2's curl has no HTTP/3 and the box has no pip, so download the `aioquic` wheels on the devvm (`pip download --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.12 aioquic`), unzip them into `/tmp` on mx2 and run a small aioquic client with `PYTHONPATH`. Traefik's access log shows `RequestProtocol` HTTP/3.0.
 
 ## CrowdSec agent, Homepage, Tailscale node

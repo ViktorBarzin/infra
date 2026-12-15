@@ -15,7 +15,7 @@
 
 set -uo pipefail  # NOT -e — keep going if a single VM step fails.
 
-# vmid:disk_slot:mbps_rd:mbps_wr  (Linux VMs only — skipping 101 pfsense BSD, 300 Windows)
+# vmid:disk_slot:mbps_rd:mbps_wr  (Linux VMs only — skipping 100 opnsense BSD, 300 Windows)
 #
 # WORKER ROOT DISKS LOWERED 2026-11-05 from 150/120 to 60/60. Measured over 7
 # days (guest-side, worst worker per 5-min sample): reads p99 11 MB/s, max 115;

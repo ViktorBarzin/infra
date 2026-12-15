@@ -150,7 +150,7 @@ sleep 20
 qm shutdown 9000 2>/dev/null || true
 
 # OPNsense edge firewall, last: it is the network gateway (pfSense VM 101 before
-# the 2026-11-10 cutover; VM 101 is the stopped rollback, leave it alone)
+# the 2026-11-10 cutover; VM 101 was destroyed on 2026-12-15)
 qm shutdown 100; sleep 15
 
 # Verify all VMs stopped

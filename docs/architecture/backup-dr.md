@@ -641,7 +641,7 @@ instead so T3 runs its own import.
 - `scp root@10.0.20.1:/conf/config.xml` to `config-<date>.xml`; root on the PVE host logs in with the Ed25519 key `/root/.ssh/id_opnsense_backup` (`OPNSENSE_SSH_KEY`, `IdentitiesOnly=yes`), authorized by `playbooks/opnsense.yml --tags users`
 - The newest 14 copies are kept
 - The configuration source is also in git (`playbooks/files/opnsense/*.yml`), so this copy is for a fast restore of the exact running state
-- Replaced the pfSense step, which took config.xml via the API plus a weekly filesystem tar, at the 2026-11-10 cutover. The last pfSense backups in `/mnt/backup/pfsense/` were deleted on 2026-11-22; the stopped pfSense VM 101 is the rollback. `nfs-mirror` protects `/opnsense/` since 2026-11-22: before that its nightly `--delete` removed all but the newest copy, so sda held 1 copy, not 14
+- Replaced the pfSense step, which took config.xml via the API plus a weekly filesystem tar, at the 2026-11-10 cutover. The last pfSense backups in `/mnt/backup/pfsense/` were deleted on 2026-11-22. pfSense VM 101 was destroyed on 2026-12-15; its last `config.xml` and `/cf/conf` tree are in `/mnt/backup/routers/pfsense-vm101/` (copied offsite with the router backups). `nfs-mirror` protects `/opnsense/` since 2026-11-22: before that its nightly `--delete` removed all but the newest copy, so sda held 1 copy, not 14
 
 **Site-router config backups** (`router-config-backup`, separate from daily-backup):
 - **Script**: `/usr/local/bin/router-config-backup` on the PVE host (source `infra/scripts/router-config-backup.sh`, unit + timer alongside). Deploy is CI, like the others (see "Deploying the PVE host scripts").

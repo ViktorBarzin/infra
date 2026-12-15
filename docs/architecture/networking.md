@@ -8,7 +8,7 @@ The homelab network is built on three isolated segments behind OPNsense (managem
 
 ### Edge firewall: OPNsense since 2026-11-10
 
-OPNsense 26.7.8 is the edge firewall since 2026-11-10 (ADR-0038). It runs as Proxmox VM 100 on the addresses and MACs pfSense had, so no address changed at the cutover. pfSense (VM 101) stays stopped with its NICs link-down as the rollback, with no removal date. The VM is declared in `stacks/opnsense`, the configuration in `playbooks/files/opnsense/` (applied by `playbooks/opnsense.yml`); operations and the cutover steps are in `docs/runbooks/opnsense.md`.
+OPNsense 26.7.8 is the edge firewall since 2026-11-10 (ADR-0038). It runs as Proxmox VM 100 on the addresses and MACs pfSense had, so no address changed at the cutover. pfSense VM 101, the old rollback, was destroyed on 2026-12-15 (ADR-0038 amendment). The VM is declared in `stacks/opnsense`, the configuration in `playbooks/files/opnsense/` (applied by `playbooks/opnsense.yml`); operations and the cutover steps are in `docs/runbooks/opnsense.md`.
 
 ## Architecture Diagram
 
