@@ -168,8 +168,13 @@ module "tp-link-gateway" {
   # The Sofia home router: the GL.iNet Flint 4 since 2026-12-15 (the TP-Link
   # AX6000 before it). Through lean-proxy, which the AX6000 needed: it refused
   # more than 32 header fields or a 4,096-byte header block (lean_proxy.tf).
-  # The Flint's limits are not measured; its login works through this path
-  # (Viktor, 2026-12-15). Admin-Token is the GL web UI's session cookie
+  # The Flint needs it too. GL's nginx sets large_client_header_buffers 2 2k,
+  # so it answers 400 to one header line over 2,048 bytes or a header block
+  # near 4 KB (measured on the LAN 2026-12-15: a 1,990-byte Cookie passes,
+  # 2,100 fails; 45 short fields pass). Cookies scoped to .viktorbarzin.me
+  # reach that size, and the hop sends only Admin-Token. Raising the buffer in
+  # /etc/nginx/nginx.conf is not durable across GL firmware upgrades.
+  # Login works through this path (Viktor, 2026-12-15). Admin-Token is the GL web UI's session cookie
   # (lean-proxy logged it as dropped on that login). The UI sends the session in
   # the RPC body too, but GL's LuCI pages and file downloads read the cookie.
   # The module keeps its old name so the apply does not recreate the resources.

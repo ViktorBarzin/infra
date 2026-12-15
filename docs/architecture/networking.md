@@ -407,8 +407,10 @@ cannot be raised. The TP-Link Archer AX6000 that was behind `gw.viktorbarzin.me`
 until 2026-12-15 answered `413 Request Entity Too Large` above 32 header fields,
 and separately at a 4,096-byte header block (measured 2026-09-22). The GL.iNet
 Flint 4 that replaced it stays on lean-proxy with cookie `Admin-Token`, its web
-UI's session cookie; its own limits are not measured, and its login works
-through this path (2026-12-15). The rest of this section describes the AX6000. A signed-in XHR POST that
+UI's session cookie. GL's nginx (`large_client_header_buffers 2 2k`) answers
+400 to a header line over 2,048 bytes or a header block near 4 KB (measured
+2026-12-15: a 1,990-byte Cookie passes, 2,100 fails), so domain-wide cookies
+would break it without the hop. Its login works through this path (2026-12-15). The rest of this section describes the AX6000. A signed-in XHR POST that
 arrives through Cloudflare already carries 32 fields when Traefik forwards it:
 18 from the browser, 6 from Cloudflare and cloudflared, 2 from the
 outage-failover Worker and 6 from Traefik. The auth-header strip removes the
