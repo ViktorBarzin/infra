@@ -998,6 +998,8 @@ serverFiles:
           # build); listed by full name because realtime_ is a generic prefix.
           # NB kube_cronjob_spec_suspend is required by RenovateNotSucceeding (quiet
           # while the renovate CronJob is suspended).
+          # NB kube_cronjob_status_last_schedule_time is required by
+          # PhpipamImportStale (time since the CronJob last scheduled a run).
           # NB kube_job_status_active is required by the K8sUpgradeStalled live-job
           # guard (stacks/k8s-version-upgrade) — removing it re-opens the sticky-latch
           # false-critical (the guard would evaluate against an empty series).
@@ -1007,7 +1009,7 @@ serverFiles:
           # (allowlisted on kube-state-metrics above), which every node-down and
           # capacity rule uses to leave Opportunistic workers out.
           - source_labels: [__name__, namespace]
-            regex: '(?:http_requests_total|http_request_duration_seconds_(?:bucket|sum|count));wrongmove|(?:memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|alert_fixer_.+|wrongmove_.+|ha_fleet_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_persistentvolumeclaim_annotations|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_unschedulable|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*);.*'
+            regex: '(?:http_requests_total|http_request_duration_seconds_(?:bucket|sum|count));wrongmove|(?:memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|alert_fixer_.+|wrongmove_.+|ha_fleet_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_status_last_schedule_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_persistentvolumeclaim_annotations|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_unschedulable|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*);.*'
             action: keep
       - job_name: kubernetes-service-endpoints-slow
         honor_labels: true
@@ -4650,21 +4652,27 @@ serverFiles:
           # stop happening (CronJob suspended, controller not
           # scheduling, a wedged Job under Forbid blocking every later run), so
           # it measures when the newest run STARTED, not the last success.
-          # kube_cronjob_status_last_schedule_time would say it directly but is
-          # not on the kube-state-metrics keep-list (the scrape regex above);
-          # the CronJob keeps its newest Job (history limits 1 ok, 3 failed),
-          # so the newest kube_job_status_start_time is the last run.
+          # It reads the CronJob's own lastScheduleTime (on the kube-state-metrics
+          # keep-list since 2026-12-15), which a suspended CronJob, a stopped
+          # controller or a Forbid skip leaves unchanged. Until 2026-12-15 it used
+          # the newest kube_job_status_start_time of a phpipam-import-<digits> Job,
+          # assuming the CronJob keeps its newest scheduled Job. It does not: Jobs
+          # made by hand with `kubectl create job --from=cronjob/phpipam-import`
+          # carry the CronJob as owner and count toward its success history limit
+          # of 1, so three manual runs at 21:31 on 2026-12-15 made the controller
+          # delete the 21:30 scheduled Job, and the rule then saw only an
+          # 11-hour-old failed Job and fired while every run was starting on time.
           # Until 2026-12-14 it measured last_successful_time and so repeated the
           # failure alert: over the 60 days to 2026-12-14 it was firing in 360
           # ten-minute steps and in none of them was CronJobFailingRepeatedly for
-          # phpipam-import not already pending or firing. This expression was
+          # phpipam-import not already pending or firing. The Job-start version was
           # true in 5 of ~8400 steps in the same 60 days, all on 2026-12-06 when
           # runs really did stop starting. The 2026-12-14 firing was one remote
           # site's ISP outage (Valchedrym PPPoE down about 11:30-13:05 UTC):
           # every run still wrote the other five sources, and the site now has
           # its own alert, ValchedrymTunnelDown.
           - alert: PhpipamImportStale
-            expr: (time() - max by (namespace) (kube_job_status_start_time{namespace="phpipam", job_name=~"phpipam-import-[0-9]{8,}"})) > 5400
+            expr: (time() - max by (namespace) (kube_cronjob_status_last_schedule_time{namespace="phpipam", cronjob="phpipam-import"})) > 5400
             for: 10m
             labels:
               severity: warning
