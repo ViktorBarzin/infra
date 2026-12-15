@@ -36,7 +36,7 @@ locals {
     rustdesk = "10.0.20.209"
     # The KMS server's own MetalLB address (stacks/kms).
     vlmcs = "10.0.20.202"
-    # Non-web ports on the WAN address (WireGuard 51820/udp, xray 8080), which
+    # Non-web ports on the WAN address (WireGuard hub 51821/udp, xray 8080), which
     # OPNsense reflects for LAN clients; Traefik does not carry them.
     vpn            = "public"
     "xray-reality" = "public"

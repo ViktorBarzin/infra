@@ -62,13 +62,6 @@ aliases:
   description: coturn dedicated MetalLB IP (ETP=Local, real client IPs for STUN/TURN)
   content_descriptions:
   - coturn
-- name: k8s_wireguard_lb
-  type: host
-  content:
-  - 10.0.20.207
-  description: WireGuard dedicated MetalLB IP (ETP=Local, preserves client source IP)
-  content_descriptions:
-  - wireguard
 - name: rustdesk_lb
   type: host
   content:

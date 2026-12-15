@@ -507,7 +507,7 @@ would challenge.
 | name | why it stays direct | basis |
 |---|---|---|
 | `turn` | STUN/TURN on UDP 3478. The proxy carries HTTP(S) on its published port list only. | protocol |
-| `vpn` | WireGuard on UDP 51820/51821. | protocol |
+| `vpn` | The site-to-site WireGuard hub on UDP 51821 (the roaming server on 51820 retired 2026-12-15). | protocol |
 | `xray-reality` | REALITY on TCP 7443; the transport depends on the client completing TLS against the origin. | protocol |
 | `vlmcs` | KMS activation on TCP 1688, NAT'd to the vlmcsd MetalLB IP (`stacks/kms`). | protocol |
 | `mail` | MX target for the zone at priority 1, plus SMTP, IMAP and submission. Proxying would point inbound mail at Cloudflare addresses. | protocol |

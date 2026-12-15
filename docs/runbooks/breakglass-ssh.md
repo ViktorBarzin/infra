@@ -85,16 +85,15 @@ server on `/tmp/tmux-1000/default`, so an attach here lands you in the same pane
 the browser shows, with the same scrollback and the same running agent. Detach
 with `C-b d` rather than killing the pane.
 
-Two paths look equivalent and are not:
+These paths look equivalent and are not:
 
 | path | terminates | survives a cluster outage |
 |---|---|---|
 | break-glass `:52222` → Proxmox → devvm | Proxmox host | yes |
 | WireGuard `:51821` (site-to-site, OPNsense) | OPNsense | yes |
-| WireGuard `:51820` | a MetalLB LB in the cluster | no |
 
-If a phone or laptop is configured against `:51820`, it is not a break-glass
-path. Check which one a client uses before relying on it.
+The in-cluster roaming WireGuard on `:51820` was retired on 2026-12-15; a
+client still configured against it reaches nothing.
 
 ### What is deliberately not a break-glass path
 

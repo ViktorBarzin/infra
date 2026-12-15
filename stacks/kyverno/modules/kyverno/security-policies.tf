@@ -20,7 +20,7 @@ locals {
     "monitoring", "traefik", "technitium", "mailserver", "kyverno",
     "metallb-system", "external-secrets", "proxmox-csi", "nfs-csi", "nvidia",
     "kube-system", "cloudflared", "crowdsec", "reverse-proxy", "reloader",
-    "descheduler", "vpa", "redis", "sealed-secrets", "headscale", "wireguard",
+    "descheduler", "vpa", "redis", "sealed-secrets", "headscale",
     "xray", "infra-maintenance", "metrics-server", "tigera-operator", "frigate",
     # Additions discovered during wave 1 enforce flip — these contain workloads
     # that legitimately need privileged / hostNetwork / SYS_ADMIN:

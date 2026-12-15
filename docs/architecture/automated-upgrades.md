@@ -73,7 +73,7 @@ Any change to a `helm_release`, even a flag such as `cleanup_on_fail`, runs a fu
 
 These stayed on their previous strings during the cutover, each with its ignore line kept, because a clean pin would restart pods or needs a decision first. Each batch commit names them with the reason:
 
-- Floating tags whose pods run digests that match no version tag (`# FLOATING_TAG_DEFERRED`): crowdsec firewall-bouncer, immich-frame, immich-postgresql, kured-sentinel-gate, lean-proxy, tor-proxy, wireguard and wg-peer-sync, auth-proxy, bot-block-proxy. authfix (`python:3.13-alpine`) and sysctl-inotify (`busybox:1.37`) are Terraform-owned with no ignore and the same multi-digest situation, so Renovate may propose bumps for them through the rails.
+- Floating tags whose pods run digests that match no version tag (`# FLOATING_TAG_DEFERRED`): crowdsec firewall-bouncer, immich-frame, immich-postgresql, kured-sentinel-gate, lean-proxy, tor-proxy, auth-proxy, bot-block-proxy. authfix (`python:3.13-alpine`) and sysctl-inotify (`busybox:1.37`) are Terraform-owned with no ignore and the same multi-digest situation, so Renovate may propose bumps for them through the rails.
 - Digest-only pins: anisette, llama-swap, gluetun, and headscale-ui (`# DIGEST_PIN_DEFERRED`).
 - changedetection, whose two images run in each other's containers (`# IMAGE_SWAP_DEFERRED`).
 - Nextcloud, whose tag comes from a live-tag lookup that Renovate cannot read.

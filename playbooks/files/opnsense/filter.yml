@@ -415,24 +415,6 @@ rules:
   disabled: true
   statetype: keep state
   linked_nat_rule: nat_67f05312bd78a5.10676362
-- pfsense_tracker: '1743809095'
-  description: NAT
-  interface: wan
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet
-  protocol: tcp/udp
-  source:
-    any: true
-  destination:
-    alias: k8s_shared_lb
-    port: '51820'
-  log: false
-  disabled: false
-  statetype: keep state
-  linked_nat_rule: nat_67f06a4787e923.39720669
 - pfsense_tracker: '1743809536'
   description: wireguard server
   interface: wan

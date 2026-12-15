@@ -5,22 +5,6 @@
 # natreflection null means the system default (misc.yml nat_reflection).
 
 port_forwards:
-- description: null
-  interface: wan
-  ipprotocol: inet
-  protocol: tcp/udp
-  source:
-    any: true
-  destination:
-    ip: wanip
-    port: '51820'
-  target:
-    alias: k8s_wireguard_lb
-  local_port: '51820'
-  natreflection: null
-  associated_rule: linked
-  disabled: false
-  linked_filter_tracker: '1743809095'
 - description: HeadScale
   interface: wan
   ipprotocol: inet

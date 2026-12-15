@@ -5,7 +5,6 @@
 ## Critical - Network & Auth (Tier: core)
 | Service | Description | Stack |
 |---------|-------------|-------|
-| wireguard | VPN server | wireguard |
 | technitium | DNS server (10.0.20.201 = primary + 2 replicas that follow it by NOTIFY; blocking and PostgreSQL query logging on all three, replicas kept in step by `technitium-blocking-sync`); external-dns for `*.viktorbarzin.lan` Ingress hosts; `internal-view-sync` (hourly octoDNS CronJob, ADR-0047) writes the whole internal `viktorbarzin.me` zone from the public Cloudflare zone | technitium |
 | headscale | Tailscale control server | headscale |
 | ha-fleet | Home Assistant boxes at client sites: per-site Cloudflare tunnels in any zone the fleet's one Cloudflare token (`secret/ha-fleet/_cf_seed`) reaches, at the fleet default domain (`secret/ha-fleet/_domain`) or the box's own, DNS names, site repo, HA admin and Installer logins, each site's backup key, reset token and backup store login (derived from `secret/ha-fleet-backups#master`), applied by `homelab fleet` (`docs/architecture/ha-fleet.md`); boot server is the Cloud app `fleet-boot` | ha-fleet |

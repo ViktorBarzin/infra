@@ -69,8 +69,9 @@ Last updated: 2026-12-06
 >   [`backup-mx.md`](../runbooks/backup-mx.md) → "VPN OCI PoP-2".
 > - **A config-distribution portal** ([vpn.viktorbarzin.me](https://vpn.viktorbarzin.me),
 >   `stacks/vpn-portal`) now hands out every proxy config as auto-updating
->   subscription URLs (grouped by remote: Home / Cloudflare / OCI), registers
->   WireGuard devices with client-side keygen, and enrolls devices into the
+>   subscription URLs (grouped by remote: Home / Cloudflare / OCI), registered
+>   WireGuard devices for the roaming server until it retired on 2026-12-15,
+>   and enrolls devices into the
 >   Headscale tailnet on demand (short-lived pre-auth keys). Full design:
 >   [`docs/plans/2026-07-13-vpn-consolidation-config-portal-design.md`](../plans/2026-07-13-vpn-consolidation-config-portal-design.md).
 
@@ -289,7 +290,6 @@ Removing a user from the group revokes VPN access on next re-authentication (eve
 | Headscale | `stacks/headscale/` | Deployment, Service, Ingress, ExternalSecrets `headscale-config` and `headscale-ui`, ConfigMap `headscale-acl` |
 | AdGuard | `stacks/adguard/` | Deployment, Service, PVC |
 | Technitium | `stacks/technitium/` | Deployment, Service, PVC |
-| WireGuard roaming server | `stacks/wireguard/` | Deployment (wg0 + wg-peer-sync + exporter), LoadBalancer `10.0.20.207:51820/udp`, ExternalSecrets `wg0-conf`, `wg0-key` and `vpn-portal-wg-peers` |
 | OPNsense (Sofia) | `stacks/opnsense/` (VM only) | WireGuard hub and Tailscale node in `playbooks/files/opnsense/wireguard.yml` and `tailscale.yml`, applied by `playbooks/opnsense.yml` |
 
 ### Headscale Configuration
@@ -487,64 +487,28 @@ flowchart LR
   - Logs: `{job="syslog", host="mladost3-openwrt", app="router-watchdog"}`, one `healthy` line per hourly check. The Loki alert `SiteRouterDiskOrWatchdog` posts to Slack on stick I/O errors, a USB reset or disconnect (kernel `usb 1-1.N:` lines), or any watchdog action, on every router that ships syslog. `SiteRouterWatchdogSilent` posts when the watchdog has logged nothing for 3 h while the router's other lines still arrive. Count the stick's disconnects: `{job="syslog", host="mladost3-openwrt", app="kernel"} |= "USB disconnect"` (the relay sends some lines twice).
   - Stop it: `/etc/init.d/router-watchdog stop` (and `disable` to keep it off after a reboot).
 
-### WireGuard (in-cluster roaming server)
+### WireGuard (in-cluster roaming server, retired 2026-12-15)
 
-Roaming devices (phones, laptops) connect to `vpn.viktorbarzin.me:51820`, the
-`wireguard` pod in `stacks/wireguard`. This is a different interface from the
-OPNsense hub on `:51821`. The pod's `wg0` is `10.3.0.1/16`.
-
-- **Static peers**: `wg0.conf` is Vault `secret/platform` field
-  `wireguard_wg_0_conf`, plus `extra/clients.conf` in the stack (empty). The
-  ExternalSecret `wg0-conf` renders it into a Secret with
-  `setup-firewall.sh` (`wireguard_firewall_sh`), and `wg0-key` holds the
-  interface key (`wireguard_wg_0_key`). wg-quick reads each peer once, at pod
-  start.
-- **Portal peers**: [vpn-portal](https://vpn.viktorbarzin.me) stores each
-  device in `secret/vpn-portal` field `wg_peers`, allocated from
-  `10.3.5.0/24`. The ExternalSecret `vpn-portal-wg-peers` renders them to
-  `peers.txt`, one `<pubkey> <ip/32> [psk]` line per device, every 10 s. The
-  `wg-peer-sync` sidecar applies that file to `wg0` every 5 s, so a pod
-  restart re-applies every portal peer.
-
-#### Preshared keys
-
-Every WireGuard peer gets a preshared key (PSK). It adds a symmetric secret to
-the curve25519 handshake, so a recording of today's traffic stays sealed if
-curve25519 is broken later (post-quantum hardening plan, 2026-12-06).
-
-- **Portal devices**: the portal mints a random 32-byte PSK when it registers
-  or rotates a device. It stores the PSK in `wg_peers` and returns it once, in
-  the config and QR it builds. `/api/wg/devices` reports only
-  `hasPresharedKey`. The sidecar gives the PSK to `wg set` as a file on a
-  tmpfs (mode 600, deleted after use) and never prints it. A line with no PSK
-  gets `preshared-key /dev/null`, so that peer runs without one.
-- **Re-import (portal device without a PSK)**: the portal marks the device
-  "Needs a new config". Its owner opens the portal, taps
-  **Download new config** next to the device, and imports the file (or scans
-  the QR) on that device. The tap rotates the device to a new keypair and a
-  new PSK, and the old config stops working at once. Until the owner does
-  this, the device keeps working without a PSK.
-- **Static peers**: wg-quick reads `PresharedKey` under each `[Peer]` in
-  `wireguard_wg_0_conf`. The server and the client must change at the same
-  time, because a PSK on one side only stops the handshake. Steps: put the
-  PSK in the client's tunnel under `[Peer]` as `PresharedKey = <psk>`, add
-  the same line to the peer in `wireguard_wg_0_conf`. ESO copies the change
-  into `wg0-conf` within an hour; to copy it at once, run
-  `kubectl -n wireguard annotate externalsecret wg0-conf force-sync=$(date +%s) --overwrite`.
-  Reloader then restarts the pod. A prepared PSK waits in `secret/platform`
-  field `wireguard_wg_0_psk_<peer>` until its owner can update the client.
-- **Logs**: the exporter runs without `-v`. Its verbose mode logs the raw
-  `wg show all dump`, which holds the interface private key and every PSK.
+From 2025 to 2026-12-15 roaming devices could connect to
+`vpn.viktorbarzin.me:51820` (and `:88` on the home router), the `wireguard`
+pod in `stacks/wireguard` on MetalLB `10.0.20.207`, `wg0` `10.3.0.1/16`, with
+portal devices from `10.3.5.0/24`. It had 3 peers and no handshake after
+2026-12-06, so it was retired: the stack was destroyed and deleted, the
+home router's forwards of 51820 and 88 and the OPNsense forward of 51820
+were removed, and `10.0.20.207` is free. Roaming devices use the Headscale
+tailnet, which falls back to DERP over 443 where UDP is blocked; permanent
+sites stay on the OPNsense hub on `:51821`. To rebuild it, restore
+`stacks/wireguard` from git history; its keys and static peers are still in
+Vault (below).
 
 ### Vault Secrets
 
 - Headscale OIDC client secret: `secret/headscale/oidc_client_secret`
 - Site WireGuard keys live in `secret/viktor`: `mladost3_wg_private_key` / `mladost3_wg_public_key`, and `backup_mx_wg_*` for mx2. No London or Valchedrym router keys were found in Vault on 2026-10-03. An earlier version of this doc named `secret/pfsense/wg_privkey_*`, a path that does not exist. The hub's private key is `wireguard_tun_wg0_private_key` in `secret/opnsense`.
 - Site-to-site hub preshared keys, one per peer, are in `secret/opnsense`: `wg_psk_valchedrym`, `wg_psk_london`, `wg_psk_backup_mx`, `wg_psk_mladost3`.
-- Roaming server (`stacks/wireguard`): `secret/platform` fields
+- Retired roaming server (`stacks/wireguard`, until 2026-12-15): `secret/platform` fields
   `wireguard_wg_0_key` (private key), `wireguard_wg_0_conf` (static peers) and
-  `wireguard_wg_0_psk_<peer>` (a PSK prepared for a static peer whose client
-  is not updated yet). Portal devices and their PSKs: `secret/vpn-portal`
+  `wireguard_wg_0_psk_<peer>`. Portal devices and their PSKs: `secret/vpn-portal`
   field `wg_peers`.
 
 ## Decisions & Rationale
@@ -628,7 +592,7 @@ curve25519 is broken later (post-quantum hardening plan, 2026-12-06).
 
 **Common causes**:
 1. **Symmetric NAT**: Mobile networks or restrictive corporate firewalls block UDP hole-punching.
-2. **Firewall blocking WireGuard**: Port 51820 UDP blocked on one or both clients.
+2. **Firewall blocking WireGuard**: UDP blocked on one or both clients.
 3. **STUN failure**: Can't determine external IP and port.
 
 **Fix**: This is expected behavior in many environments. DERP relay ensures connectivity. If latency is unacceptable, use site-to-site WireGuard instead.
