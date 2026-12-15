@@ -468,7 +468,7 @@ flowchart TD
 - **Suricata ssh**: `eve-meta.json` gains the `ssh` type, so every SSH session
   (Forgejo's 10.0.20.200:22 is open to the internet) records the client and
   server version strings in `payload.ssh`.
-- **Technitium query log**: the home LAN (192.168.1.x, behind the AX6000) and
+- **Technitium query log**: the home LAN (192.168.1.x, behind the home router) and
   hosts on VLAN 20 reach Technitium (10.0.20.201) without crossing OPNsense,
   so Suricata never sees their lookups. CronJob `netsec-technitium`
   (`stacks/netsec`, every 5 minutes) has the ClickHouse server read new rows

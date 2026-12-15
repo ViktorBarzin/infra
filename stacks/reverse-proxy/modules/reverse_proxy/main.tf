@@ -165,12 +165,15 @@ module "tp-link-gateway" {
   depends_on         = [kubernetes_namespace.reverse-proxy]
   protected          = true
   strip_auth_headers = true
-  # Through lean-proxy: the router refuses more than 32 header fields or a
-  # 4,096-byte header block, and the Cloudflare path already sends it 32
-  # (lean_proxy.tf). sysauth is the session cookie TP-Link's LuCI login sets
-  # according to the tplinkrouterc6u client; if this unit uses another name,
-  # lean-proxy logs it as a [warn] on the first login.
-  header_allowlist    = { cookies = ["sysauth"] }
+  # The Sofia home router: the GL.iNet Flint 4 since 2026-12-15 (the TP-Link
+  # AX6000 before it). Through lean-proxy, which the AX6000 needed: it refused
+  # more than 32 header fields or a 4,096-byte header block (lean_proxy.tf).
+  # The Flint's limits are not measured; its login works through this path
+  # (Viktor, 2026-12-15). Admin-Token is the GL web UI's session cookie
+  # (lean-proxy logged it as dropped on that login). The UI sends the session in
+  # the RPC body too, but GL's LuCI pages and file downloads read the cookie.
+  # The module keeps its old name so the apply does not recreate the resources.
+  header_allowlist    = { cookies = ["Admin-Token"] }
   lean_proxy_selector = one(kubernetes_deployment.lean_proxy[*].spec[0].selector[0].match_labels)
   extra_annotations   = { "gethomepage.dev/enabled" = "false" }
 }

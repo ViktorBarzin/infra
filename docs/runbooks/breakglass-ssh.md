@@ -172,14 +172,17 @@ WantedBy=multi-user.target
 
 ## Edge-router forward (manual — live device, not Terraform)
 
-TP-Link Archer AX6000 (`192.168.1.1`) → Advanced → NAT Forwarding → Port
-Forwarding. The break-glass rule:
+GL.iNet Flint 4 home router (`192.168.1.1`, since 2026-12-15) → Network →
+Port Forwarding in its web UI (`gw.viktorbarzin.me`), or UCI section
+`firewall.sofia_pf_breakglass_ssh` over SSH as root. Router password: Vault
+`secret/viktor` key `flint_sofia_root_password`, and Vaultwarden item
+`flint-sofia`. The break-glass rule:
 
 | Service Name | Device IP | External Port | Internal Port | Protocol |
 |---|---|---|---|---|
 | `breakglass-ssh` | `192.168.1.127` | `52222` | `52222` | TCP |
 
-**AX6000 quirks (learned 2026-06-11 — do not relearn the hard way):**
+**AX6000 quirks (the router until 2026-12-15; kept for the record):**
 - **External port must equal internal port.** The firmware rejects any remap
   (e.g. `22 → 52222`) with *"External Port: This item conflicts with existed
   ones."* Hence ext==int 52222.
@@ -192,8 +195,7 @@ Forwarding. The break-glass rule:
 - Automation: `~/wizard/tools/insecure-browse/add-forward.{sh,js}` (dockerized
   Playwright; double-gated save `DRY_RUN=0 CONFIRM_SAVE=1`; supports
   `RULES_JSON` add, `EDIT_RULES_JSON` protocol-edit, `DELETE_RULES_JSON`
-  identity-guarded delete). Router password: Vault
-  `secret/viktor/edge_router_192_168_1_1_password`.
+  identity-guarded delete). It drives the AX6000's UI, not the Flint's.
 
 ## Rotate / revoke
 

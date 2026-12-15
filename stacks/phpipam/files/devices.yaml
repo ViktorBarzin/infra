@@ -35,9 +35,9 @@
 - name: main-router
   type: Wireless
   location: Sofia
-  vendor: TP-Link
-  model: Archer AX6000
-  description: Home LAN DHCP server and Wi-Fi
+  vendor: GL.iNet
+  model: Flint 4 (GL-BE14000)
+  description: Home router since 2026-12-15 (the TP-Link Archer AX6000 before); home LAN DHCP and Wi-Fi
   addresses: [192.168.1.1]
 - name: wifi-router-garaj
   type: Wireless

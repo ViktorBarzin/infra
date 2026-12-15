@@ -465,7 +465,7 @@ flowchart LR
 
 ### WireGuard (Mladost 3 — OpenWRT)
 
-- Router: TP-Link TL-WDR4300 v1, OpenWrt 23.05.0 (userland packages at the final 23.05 builds, kernel 5.15.134) with a USB extroot for packages. Kept on 23.05 by decision (2026-10-03): a sysupgrade would mean rebuilding the extroot, and nothing listens on the WAN side. Its Sofia-era config was reset to stock and backed up on the router at `/root/config-backup-sofia-era-20261003/`. It was the Sofia edge router before the TP-Link AX6000; the AX6000's cloned WAN MAC `10:fe:ed:9b:7d:3e` comes from it.
+- Router: TP-Link TL-WDR4300 v1, OpenWrt 23.05.0 (userland packages at the final 23.05 builds, kernel 5.15.134) with a USB extroot for packages. Kept on 23.05 by decision (2026-10-03): a sysupgrade would mean rebuilding the extroot, and nothing listens on the WAN side. Its Sofia-era config was reset to stock and backed up on the router at `/root/config-backup-sofia-era-20261003/`. It was the Sofia edge router before the TP-Link AX6000; the AX6000's cloned WAN MAC `10:fe:ed:9b:7d:3e` comes from it, and the GL.iNet Flint 4 that replaced the AX6000 on 2026-12-15 keeps that MAC.
 - WireGuard IP: `10.3.2.7`, interface `wg0`, peer `vpn.viktorbarzin.me:51821`, keepalive 25s
 - Allowed IPs: `10.0.0.0/8, 192.168.1.0/24, 192.168.8.0/24, 192.168.9.0/24` with `route_allowed_ips=1`. The site's own `192.168.3.0/24` stays out of this list, because routing it into the tunnel cuts the router off from its own LAN (the 2026-04-12 Valchedrym fix). Internet traffic stays on the local ISP.
 - LAN: `192.168.3.0/24`, router `192.168.3.1`. WAN: DHCP with the previous D-Link's MAC `00:18:F3:68:52:92` cloned.

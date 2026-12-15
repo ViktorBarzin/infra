@@ -32,6 +32,7 @@ urllib3.disable_warnings()
 AX6000_ITEM = os.environ.get("AX6000_ITEM", "879d48a1-d614-4313-84bb-3b1c90560218")
 GUEST_NET = "192.168.11.1"  # 192.168.9/24 and 192.168.10/24 are London's
 IOT_NET = "192.168.12.1"
+CONNTRACK_CONF = "/etc/sysctl.d/90-sofia-conntrack.conf"
 
 
 def q(s: str) -> str:
@@ -133,6 +134,14 @@ def render(ax: dict) -> str:
     # it off: devvm IPv4 downloads 12 MB/s in software against 22-29 MB/s with the chip.
     w("\n# Hardware NAT off: it breaks the HE 6in4 tunnel that OPNsense sends through this NAT")
     w("$U set mtkhnat.global.enable='0'")
+
+    # GL ships nf_conntrack_max=23768 in /etc/sysctl.d/11-nf-conntrack.conf. On 2026-12-15 the table
+    # peaked at 19,733 (83%); when it is full, new connections are dropped. 65536 entries take about
+    # 20 MB of the 2 GB. A later file overrides GL's, and sysupgrade.conf keeps it across firmware updates.
+    w("\n# Connection table limit 65536 (GL default 23768)")
+    w(f"echo 'net.netfilter.nf_conntrack_max=65536' > {CONNTRACK_CONF}")
+    w(f"grep -qx {CONNTRACK_CONF} /etc/sysupgrade.conf || echo {CONNTRACK_CONF} >> /etc/sysupgrade.conf")
+    w(f"sysctl -p {CONNTRACK_CONF}")
 
     w(f"\n# Guest and IoT nets off 192.168.9/24 and 192.168.10/24, which route to London")
     w(f"$U set network.guest.ipaddr={q(GUEST_NET)}")

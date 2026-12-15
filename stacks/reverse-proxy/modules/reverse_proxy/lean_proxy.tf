@@ -1,6 +1,7 @@
 # lean-proxy: an allowlist hop between Traefik and small-buffer devices.
 #
-# The TP-Link Archer AX6000 behind gw.viktorbarzin.me answers
+# The TP-Link Archer AX6000 that was behind gw.viktorbarzin.me until
+# 2026-12-15 (now the GL.iNet Flint 4, still on this hop; see main.tf) answered
 # "413 Request Entity Too Large" when a request carries more than 32 header
 # fields, and separately when its header block reaches 4,096 bytes (measured
 # on the LAN 2026-09-22: 32 fields pass and 33 fail even at 560 bytes; 4,095

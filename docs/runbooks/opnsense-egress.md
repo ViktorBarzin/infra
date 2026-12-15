@@ -15,7 +15,7 @@ The edge firewall is OPNsense, Proxmox **VMID 100**, on pfSense's former
 addresses and MACs (`docs/runbooks/opnsense.md`). It is a **single point of
 failure** (no HA): it is the k8s default gateway (`10.0.20.1`), Kea DHCP,
 Unbound DNS, NAT, and the WireGuard hub. WAN is **static** `192.168.1.2/24`,
-upstream gateway `WANGW = 192.168.1.1` (the TP-Link Archer AX6000). The sole
+upstream gateway `WANGW = 192.168.1.1` (the GL.iNet Flint 4 home router since 2026-12-15; the TP-Link Archer AX6000 before). The sole
 IPv4 default gateway, no gateway group or failover.
 
 ## Alerts (all in `stacks/monitoring/modules/monitoring/`)

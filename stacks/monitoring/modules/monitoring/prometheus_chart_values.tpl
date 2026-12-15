@@ -1980,21 +1980,22 @@ serverFiles:
             annotations:
               summary: "Fan unhealthy on R730 - check iDRAC"
           # Second uplink (infra#142, 2026-10-24): bond0 active-backup, eno1 ->
-          # AX6000 port 1 is primary, eno2 -> SW2 P5 -> AX6000 port 2 is the
-          # standby. On standby eno2 transmits nothing (measured 0 packets over
+          # home router port is primary, eno2 -> SW2 P5 -> SW2 P1 -> home router
+          # is the standby. Since 2026-12-15 the home router is the Flint 4:
+          # eno1 on LAN6, SW2 P1 on LAN7 (the AX6000's ports 1 and 2 before). On standby eno2 transmits nothing (measured 0 packets over
           # 12h), so any eno2 transmit means the host switched to the backup,
           # however briefly. The bond's ARP monitor also catches the 2026-10-23
-          # case where eno1 kept carrier but AX6000 port 1 stopped forwarding.
+          # case where eno1 kept carrier but the router port stopped forwarding.
           # Scrape interval is 2m, hence the 5m windows.
           - alert: R730OnBackupUplink
             expr: increase(node_network_transmit_packets_total{job="proxmox-host", device="eno2"}[5m]) > 0
             labels:
               severity: warning
             annotations:
-              summary: "R730 is running on its backup uplink eno2 (SW2 P5) - primary eno1 / AX6000 port 1 failed"
-              description: "eno2 has transmitted packets in the last 5m, so bond0 made it the active slave. Services keep working through SW2 and AX6000 port 2. Check AX6000 port 1 and cable SRV1; `cat /proc/net/bonding/bond0` on pve shows the active slave and failure counts. Context: infra#142."
+              summary: "R730 is running on its backup uplink eno2 (SW2 P5) - primary eno1 / Flint LAN6 failed"
+              description: "eno2 has transmitted packets in the last 5m, so bond0 made it the active slave. Services keep working through SW2 and Flint LAN7. Check Flint LAN6 and cable SRV1; `cat /proc/net/bonding/bond0` on pve shows the active slave and failure counts. Context: infra#142."
               notification_title: "Сървърът R730 мина на резервния линк LAN2"
-              notification_body: "Основният линк LAN1 (порт 1 на AX6000, кабел SRV1) е отпаднал или е спрял да пренася трафик. Всичко продължава да работи през LAN2, SW2 и порт 2 на рутера. Провери порт 1 на рутера и кабела SRV1."
+              notification_body: "Основният линк LAN1 (порт LAN6 на рутера Flint, кабел SRV1) е отпаднал или е спрял да пренася трафик. Всичко продължава да работи през LAN2, SW2 и порт LAN7 на рутера. Провери порт LAN6 на рутера и кабела SRV1."
               notification_resolved_title: "Сървърът R730 се върна на основния линк LAN1"
               notification_resolved_body: "LAN2 не е пренасял трафик през последните 5 минути, тоест сървърът отново работи по LAN1, а LAN2 е в готовност. Нищо не е нужно да се прави. Часът „Край“ е до около 6 минути след реалното връщане, защото алармата гледа последните 5 минути."
           - alert: R730BackupUplinkDown
@@ -2006,9 +2007,9 @@ serverFiles:
               severity: warning
             annotations:
               summary: "R730 backup uplink eno2 (SW2 P5) is down - the host has no second path"
-              description: "bond0 reports fewer live slaves than configured while eno1 is still active, so the standby eno2 failed its link or ARP checks. Nothing is broken yet, but the next failure of AX6000 port 1 would take the host off the network. Check the LAN2 cable, SW2 P5 and SW2 itself. Context: infra#142."
+              description: "bond0 reports fewer live slaves than configured while eno1 is still active, so the standby eno2 failed its link or ARP checks. Nothing is broken yet, but the next failure of Flint LAN6 would take the host off the network. Check the LAN2 cable, SW2 P5 and SW2 itself. Context: infra#142."
               notification_title: "Резервният линк LAN2 на сървъра R730 не работи"
-              notification_body: "Сървърът работи нормално по LAN1, но резервата LAN2 (SW2 порт 5) е паднала. При следваща повреда на порт 1 на рутера няма да има резервен път. Провери кабела LAN2, порт 5 на SW2 и самия SW2."
+              notification_body: "Сървърът работи нормално по LAN1, но резервата LAN2 (SW2 порт 5) е паднала. При следваща повреда на порт LAN6 на рутера няма да има резервен път. Провери кабела LAN2, порт 5 на SW2 и самия SW2."
               notification_resolved_title: "Резервният линк LAN2 на сървъра R730 отново работи"
               notification_resolved_body: "LAN2 (SW2 порт 5) отново е в готовност. Ако LAN1 отпадне, сървърът пак ще може да мине на него. Нищо не е нужно да се прави."
       # SMART data for every physical drive behind the R730's PERC, written by
@@ -3135,6 +3136,21 @@ serverFiles:
               notification_body: 'Вход на R730: {{ with query `max(r730_idrac_temperatureProbeReading{job="snmp-idrac", temperatureProbeLocationName="System Board Inlet Temp"}) / 10` }}{{ . | first | value | printf "%.1f" }} °C{{ else }}няма данни{{ end }} (каталожен таван 35 °C). Гараж: {{ with query `max(haos_sensor_temperature_celsius{entity="sensor.temperatura_vlazhnost_garazh_temperature"})` }}{{ . | first | value | printf "%.1f" }} °C{{ else }}няма данни{{ end }}. Влажност: {{ with query `max(haos_sensor_humidity_percent{entity="sensor.temperatura_vlazhnost_garazh_humidity"})` }}{{ . | first | value | printf "%.0f" }} %%{{ else }}няма данни{{ end }}.'
               notification_resolved_title: "Гаражът вече не прегрява"
               notification_resolved_body: "Входът на R730 е под 34 °C и гаражът е под 30 °C."
+          # Sofia Flint 4 router (2026-12-15): when the connection table is
+          # full, the router drops new connections and the internet looks down.
+          # The limit is 65536 (scripts/sofia-flint/cutover.py); on the day of
+          # the swap it peaked at 19,733 against GL's default of 23,768.
+          - alert: FlintSofiaConntrackHigh
+            expr: max(node_nf_conntrack_entries{job="flint-sofia"} / node_nf_conntrack_entries_limit{job="flint-sofia"}) > 0.85
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Sofia Flint connection table is {{ $value | humanizePercentage }} full: new connections are dropped at 100%. Find the source host in /proc/net/nf_conntrack on 192.168.1.1."
+              notification_title: "Рутерът Flint: таблицата с връзки е {{ $value | humanizePercentage }} пълна"
+              notification_body: "При 100% рутерът спира нови връзки и интернетът изглежда спрял. Виж кое устройство отваря толкова връзки (табло Мрежа и IT, изглед Flint)."
+              notification_resolved_title: "Рутерът Flint: таблицата с връзки е под 85%"
+              notification_resolved_body: "Броят връзки през рутера в София е нормален."
       - name: Power
         rules:
           - alert: OnBattery

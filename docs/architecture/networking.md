@@ -4,7 +4,7 @@ Last updated: 2026-12-08 (new pods wait up to 30 s for Calico to program their n
 
 ## Overview
 
-The homelab network is built on three isolated segments behind OPNsense (management VLAN 10, Kubernetes VLAN 20, and the physically-legged dCCTV camera segment of ADR-0017), with OPNsense providing gateway services, Technitium for internal DNS, and Cloudflare for external DNS. Traefik is the Kubernetes ingress controller with a middleware chain of anti-AI bot-blocking, Authentik forward-auth, rate limiting, and retry. CrowdSec IP-reputation enforcement is **out-of-band** (not a Traefik hop): banned IPs are dropped in-kernel via nftables on direct hosts and blocked at the Cloudflare edge on proxied hosts (see `docs/architecture/security.md`). Public traffic arrives two ways: proxied hostnames through the Cloudflared tunnel, and non-proxied hostnames (A 176.12.22.76 / AAAA `2001:470:5a7f:20::203`) directly: IPv4 via the TP-Link and OPNsense port forwards on 80/443 to Traefik, IPv6 natively through the HE tunnel to Traefik's dual-stack VIP (see IPv6 Ingress). The same direct path carries SSH on 443 to the bastion (see below).
+The homelab network is built on three isolated segments behind OPNsense (management VLAN 10, Kubernetes VLAN 20, and the physically-legged dCCTV camera segment of ADR-0017), with OPNsense providing gateway services, Technitium for internal DNS, and Cloudflare for external DNS. Traefik is the Kubernetes ingress controller with a middleware chain of anti-AI bot-blocking, Authentik forward-auth, rate limiting, and retry. CrowdSec IP-reputation enforcement is **out-of-band** (not a Traefik hop): banned IPs are dropped in-kernel via nftables on direct hosts and blocked at the Cloudflare edge on proxied hosts (see `docs/architecture/security.md`). Public traffic arrives two ways: proxied hostnames through the Cloudflared tunnel, and non-proxied hostnames (A 176.12.22.76 / AAAA `2001:470:5a7f:20::203`) directly: IPv4 via the home router's and OPNsense's port forwards on 80/443 to Traefik, IPv6 natively through the HE tunnel to Traefik's dual-stack VIP (see IPv6 Ingress). The same direct path carries SSH on 443 to the bastion (see below).
 
 ### Edge firewall: OPNsense since 2026-11-10
 
@@ -71,7 +71,7 @@ graph TB
     Retry --> Service
     Service --> Pod
 
-    vmbr0 -.physical link.- bond0[bond0 active-backup<br/>eno1 → AX6000 port 1<br/>eno2 → TL-SG105PE P5]
+    vmbr0 -.physical link.- bond0[bond0 active-backup<br/>eno1 → Flint LAN6<br/>eno2 → TL-SG105PE P5]
     vmbr0 --> vmbr1
     vmbr1 -.VLAN 10.- OPNsenseMgmt
     vmbr1 -.VLAN 10.- DevVM
@@ -79,7 +79,7 @@ graph TB
     vmbr1 -.VLAN 20.- Tech
     vmbr1 -.VLAN 20.- Master
     vmbr1 -.VLAN 20.- Node1
-    Camera -.P4 → P1 → AX6000 → eno1, or P5 → eno2, tag 30.- vmbr0
+    Camera -.P4 → P1 → Flint LAN7 → LAN6 → eno1, or P5 → eno2, tag 30.- vmbr0
     vmbr0 -."OPNsense net3 = dCCTV 10.0.30.1 (vmbr0 tag 30)".- OPNsense
 ```
 
@@ -90,7 +90,7 @@ graph TB
 | OPNsense | 26.7.8, Proxmox VM 100 | 10.0.20.1 | Gateway, NAT, firewall, Kea DHCP for VLANs 10/20/30, Unbound, HAProxy, Suricata IDS, Squid (decrypts only machines in alias `opted_in`, empty), WireGuard hub, Tailscale subnet router |
 | phpIPAM | v1.8.3 | phpipam.viktorbarzin.me | IP address management, device inventory, DNS sync |
 | vmbr0 | Linux bridge | 192.168.1.127/24 | Bridge on bond0, uplink to LAN |
-| bond0 | Linux bond (active-backup) | eno1 + eno2 | eno1 primary (AX6000 port 1), eno2 backup (TL-SG105PE P5); ARP monitoring, see "R730 uplink" below |
+| bond0 | Linux bond (active-backup) | eno1 + eno2 | eno1 primary (Flint LAN6), eno2 backup (TL-SG105PE P5); ARP monitoring, see "R730 uplink" below |
 | vmbr1 | Linux bridge (VLAN-aware) | Internal | VLAN trunk for VM isolation |
 | Technitium DNS | Container | 10.0.20.201 (LB) / 10.96.0.53 (ClusterIP) | Internal DNS (viktorbarzin.lan) + full recursive resolver |
 | Cloudflare DNS | SaaS | External | ~50 public domains under viktorbarzin.me |
@@ -128,7 +128,7 @@ Two consequences worth carrying:
 
 Isolated camera segment for owned cameras at the Sofia site (first: `vermont-garage`, HiLook IPC-T241H-C inside the section V underground parking, on the front of garage 2.G03, looking along the aisle; its still shows this, while ADR-0017 says "garage entrance"). Decision + rejected alternatives + diagrams: `docs/adr/0017-cctv-segment-dedicated-pfsense-leg.md`.
 
-**Physical path (as-built 2026-10-26, ADR-0017 rev 5)**: camera → TL-SG105PE **P4** (untagged VLAN 30, PoE) → **P1** (VLAN 1 untagged + VLAN 30 tagged) → AX6000 port 2 → AX6000 port 1 → R730 `eno1` → `bond0` → `vmbr0` (vlan-aware) → OPNsense `net3`/vtnet3 = `vmbr0 tag=30` = interface **dCCTV `10.0.30.1/24`**. When `bond0` fails over to `eno2`, the camera path is P4 → **P5** (VLAN 30 tagged) → `eno2` and stays on the switch. Switch ports: **P1 = uplink to AX6000 port 2, P2 = MR200 `192.168.1.7`, P3 = UPS, P4 = camera, P5 = R730 `eno2`**. The iDRAC (`192.168.1.4`) is on MR200 port 2. 802.1Q (read live 2026-10-26): `tagMbrs [0x0,0x11]` (VLAN 30 tagged = P1 and P5), `untagMbrs [0x17,0x08]`, `pvids [1,1,1,30,1]`. Because `eno1` now reaches the switch through the AX6000, VLAN 30 also crosses the AX6000; ADR-0017 rev 5 records the isolation question this raises. The rev 4 map (P1 = R730 eno1 trunk, P5 = apartment uplink) and the `eno2`/`vmbr2` fallback leg are superseded.
+**Physical path (as-built 2026-12-15, ADR-0017 rev 6)**: camera → TL-SG105PE **P4** (untagged VLAN 30, PoE) → **P1** (VLAN 1 untagged + VLAN 30 tagged) → Flint 4 **LAN7** → Flint 4 **LAN6** → R730 `eno1` → `bond0` → `vmbr0` (vlan-aware) → OPNsense `net3`/vtnet3 = `vmbr0 tag=30` = interface **dCCTV `10.0.30.1/24`**. When `bond0` fails over to `eno2`, the camera path is P4 → **P5** (VLAN 30 tagged) → `eno2` and stays on the switch. Switch ports: **P1 = uplink to Flint LAN7, P2 = MR200 `192.168.1.7`, P3 = UPS, P4 = camera, P5 = R730 `eno2`**. The iDRAC (`192.168.1.4`) is on MR200 port 2. 802.1Q (read live 2026-10-26): `tagMbrs [0x0,0x11]` (VLAN 30 tagged = P1 and P5), `untagMbrs [0x17,0x08]`, `pvids [1,1,1,30,1]`. Because `eno1` reaches the switch through the home router, VLAN 30 also crosses it; ADR-0017 rev 5 records the isolation question this raises. On the Flint 4, LAN6 to LAN9 are one switch chip bridged with `vlan_filtering 0`, so tagged frames pass between them unchanged; WAN/LAN2 and LAN3 to LAN5 sit on a second chip that likely drops tagged frames, so the R730 and the switch must stay on LAN6 to LAN9. All six Sofia cameras ran at 5 fps through this path on 2026-12-15. The rev 4 map (P1 = R730 eno1 trunk, P5 = apartment uplink) and the `eno2`/`vmbr2` fallback leg are superseded.
 
 **Addressing**: Kea DHCP pool `10.0.30.100-199`; devices get MAC reservations (camera `10.0.30.70`; the PE switch mgmt inherits the retired switch's `192.168.1.6` on the home LAN). OPNsense's Kea sends no DDNS updates (see "IPAM & DNS Auto-Registration"); `phpipam-import` records the leases in phpIPAM every 30 minutes.
 
@@ -136,7 +136,7 @@ Isolated camera segment for owned cameras at the Sofia site (first: `vermont-gar
 - dCCTV in: pass `udp OPT4-net → 10.0.30.1:123` (NTP) — everything else hits the interface's default deny. Cameras cannot reach LAN, other segments, or the internet.
 - WAN in (home LAN side): pass `192.168.1.8` (ha-sofia) → `10.0.30.70:80` (ISAPI/hikvision_next) and `:554` (RTSP), reply-to disabled on both.
 - dKubernetes is allow-all, so cluster Frigate/go2rtc pulls RTSP with no extra rule (pod egress SNATs to node IPs).
-- Home-LAN clients reach the camera UI through the AX6000's static route `10.0.0.0/8 via 192.168.1.2` (read on the router 2026-11-11; on 2026-11-22 it also held 192.168.0.0/24, 192.168.8.0/24 and 192.168.10.0/24 via 192.168.1.2), which covers 10.0.30.0/24; no separate camera route exists or is needed.
+- Home-LAN clients reach the camera UI through the home router's static route `10.0.0.0/8 via 192.168.1.2`, which covers 10.0.30.0/24; no separate camera route exists or is needed. The Flint 4 also routes 192.168.0.0/24, 192.168.8.0/24 and 192.168.10.0/24 via 192.168.1.2 (`network.sofia_rt_*`, carried over from the AX6000 by `scripts/sofia-flint/cutover.py`).
 
 **Consumers**: cluster Frigate (`/srv/nfs/frigate/config/config.yml` — NOT Terraform) pulls `rtsp://10.0.30.70:554` main+sub as `vermont-garage`; HA integrates via Frigate plus direct hikvision_next for tamper events.
 
@@ -148,10 +148,10 @@ The host (192.168.1.127) routes `10.0.0.0/16` straight to OPNsense at `192.168.1
 
 On 2026-10-23 AX6000 port 1 kept link but stopped forwarding from 05:02 to 10:31 EEST, which cut the whole rack off the LAN. The host now has a second path:
 
-- `bond0` in active-backup mode: `eno1` (AX6000 port 1) is primary, `eno2` (TL-SG105PE P5 → P1 → AX6000 port 2) is backup. Link state alone would not have caught the 2026-10-23 failure, so the bond uses ARP monitoring (`arp_interval 1000`, targets `192.168.1.1` and `192.168.1.13`, `arp_validate all`). ifupdown2 3.3.0 ignores `bond-arp-*` for active-backup, so `/etc/network/interfaces` applies these through a `post-up` line. The file is not managed by Terraform; the pre-bond copy is `/root/interfaces.bak-bond-20261023` on the host.
+- `bond0` in active-backup mode: `eno1` (Flint 4 LAN6 since 2026-12-15; AX6000 port 1 before) is primary, `eno2` (TL-SG105PE P5 → P1 → Flint 4 LAN7) is backup. Link state alone would not have caught the 2026-10-23 failure, so the bond uses ARP monitoring (`arp_interval 1000`, targets `192.168.1.1` and `192.168.1.13`, `arp_validate all`). ifupdown2 3.3.0 ignores `bond-arp-*` for active-backup, so `/etc/network/interfaces` applies these through a `post-up` line. The file is not managed by Terraform; the pre-bond copy is `/root/interfaces.bak-bond-20261023` on the host.
 - Failover test 2026-10-24: with the SRV1 cable pulled, `eno2` took over in the same second (one 1 s ping miss) and HA, the camera, the iDRAC and all k8s nodes stayed up for about 8 minutes; traffic returned to `eno1` on reconnect with no loss. The carrier-up-but-not-forwarding case has not been tested yet (it needs a `tc` drop on `eno1`).
 - Alerts (group "R730 Host" in `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`): `R730OnBackupUplink` fires when `eno2` transmits packets within 5 minutes (it sends none while standby); `R730BackupUplinkDown` fires when one bond member has been down for 5 minutes and the host is not already running on `eno2`. Both reach people through the notify pipe (`docs/runbooks/notify-pipe.md`): Slack #alerts and Viktor's phone, and emo by email. The Bulgarian text he gets is the rules' `notification_*` annotations.
-- Out-of-band watcher: when the rack is cut off, no alert from inside the cluster can leave. `home-uplink-watch.timer` on rpi-sofia (`192.168.1.10`) pings the AX6000, the R730, ha-sofia and the internet every minute and, after three failed runs, emails emo through the Vermont complex's own uplink (a temporary route in netns `guestns` via the complex gateway). It is configured on the Pi only, not in this repo.
+- Out-of-band watcher: when the rack is cut off, no alert from inside the cluster can leave. `home-uplink-watch.timer` on rpi-sofia (`192.168.1.10`) pings the home router (`192.168.1.1`), the R730, ha-sofia and the internet every minute and, after three failed runs, emails emo through the Vermont complex's own uplink (a temporary route in netns `guestns` via the complex gateway). It is configured on the Pi only, not in this repo.
 
 ## Vermont complex alias (10.77.1.0/24) — 2026-10-17 (ADR-0035)
 
@@ -235,7 +235,7 @@ flowchart LR
 |--------|------------|--------------|--------------|------|-------|
 | 10.0.10.0/24 (Mgmt) | Kea on OPNsense | `10.0.10.1, 94.140.14.14` | 3 (devvm, pxe, ha) | No (TSIG; off since 2026-07-18) | VMs with static MACs |
 | 10.0.20.0/24 (K8s) | Kea on OPNsense | `10.0.20.1, 94.140.14.14` | 7 (master, nodes 1-5, registry) | No (TSIG; off since 2026-07-18) | K8s cluster nodes |
-| 192.168.1.0/24 (LAN) | **TP-Link AP** | `192.168.1.2, 94.140.14.14` | 42 (all home devices) | Yes | OPNsense's Kea does not serve WAN |
+| 192.168.1.0/24 (LAN) | **Flint 4 dnsmasq** | `192.168.1.2, 94.140.14.14` | 52 (all home devices) | No | OPNsense's Kea does not serve WAN |
 | 10.3.2.0/24 (VPN) | Static | — | — | No | WireGuard peers |
 | 192.168.0.0/24 (Valchedrym) | OpenWRT | — | — | No | Remote site |
 | 192.168.3.0/24 (Mladost 3) | OpenWRT | — | — | No | Remote site (since 2026-10) |
@@ -263,13 +263,13 @@ VMs tag traffic on vmbr1 to isolate workloads. OPNsense bridges VLAN 20 to the u
 - HA: primary + secondary + tertiary pods with anti-affinity, PDB minAvailable=2
 
 **LAN client DNS path (192.168.1.0/24)**:
-- TP-Link DHCP gives DNS=192.168.1.2 (OPNsense WAN)
+- The Flint 4's DHCP gives DNS=192.168.1.2 (OPNsense WAN), then 94.140.14.14 (`dhcp.lan.dhcp_option`)
 - OPNsense NAT redirect (`rdr`) forwards TCP and UDP 53 on WAN directly to Technitium (10.0.20.201)
 - Client source IPs are preserved (no SNAT on 192.168.1.x → 10.0.20.x path)
 - Technitium logs show real per-device IPs for analytics
 
 **Split Horizon / Hairpin NAT fix (192.168.1.0/24 → *.viktorbarzin.me)**:
-- TP-Link router does NOT support hairpin NAT — LAN clients can't reach the public IP (176.12.22.76) for non-proxied domains
+- The AX6000 had no hairpin NAT, so LAN clients could not reach the public IP (176.12.22.76) for non-proxied domains. The Flint 4 does (from the Pi on 2026-12-15, `https://176.12.22.76/` reached Traefik), so the translation below is no longer required, and it still keeps LAN traffic off the WAN round trip
 - Technitium's Split Horizon `AddressTranslation` post-processor translates `176.12.22.76 → 10.0.20.203` (Traefik LB) in DNS responses for 192.168.1.0/24 clients (was `.200` until 2026-05-30 Traefik dedicated-IP move)
 - DNS Rebinding Protection has `viktorbarzin.me` in `privateDomains` to allow the translated private IP
 - Only translates non-proxied domains (ha-sofia, immich, headscale, etc.). Cloudflare-proxied domains need no translation: Technitium's internal zone CNAMEs every ingress host, proxied ones included, to the apex, so LAN clients get `10.0.20.203` and skip Cloudflare
@@ -403,9 +403,12 @@ Additional middleware:
 ### Small-buffer devices behind the reverse proxy (lean-proxy)
 
 Some devices behind `stacks/reverse-proxy` have request-header limits that
-cannot be raised. The TP-Link Archer AX6000 behind `gw.viktorbarzin.me` answers
-`413 Request Entity Too Large` above 32 header fields, and separately at a
-4,096-byte header block (measured 2026-09-22). A signed-in XHR POST that
+cannot be raised. The TP-Link Archer AX6000 that was behind `gw.viktorbarzin.me`
+until 2026-12-15 answered `413 Request Entity Too Large` above 32 header fields,
+and separately at a 4,096-byte header block (measured 2026-09-22). The GL.iNet
+Flint 4 that replaced it stays on lean-proxy with cookie `Admin-Token`, its web
+UI's session cookie; its own limits are not measured, and its login works
+through this path (2026-12-15). The rest of this section describes the AX6000. A signed-in XHR POST that
 arrives through Cloudflare already carries 32 fields when Traefik forwards it:
 18 from the browser, 6 from Cloudflare and cloudflared, 2 from the
 outage-failover Worker and 6 from Traefik. The auth-header strip removes the
@@ -423,7 +426,7 @@ Cloudflare, the Worker, Traefik, browser headers) does not reach the device.
 flowchart LR
   B[Browser] --> CF[Cloudflare edge + Worker] --> T[Traefik: forward-auth, strip]
   T -->|gw-lean:8080, plain HTTP| L[lean-proxy: allowlisted headers, device cookies only]
-  L -->|HTTPS| R[TP-Link router 192.168.1.1]
+  L -->|HTTPS| R[home router 192.168.1.1]
   T -.->|every other host, unchanged| D[device Services]
 ```
 
@@ -442,7 +445,7 @@ and `factory/`):
 - A host opts in with `header_allowlist = { cookies = [...], extra_headers = [...] }`
   and `lean_proxy_selector` on its factory call. Its Ingress then points at a
   per-host `<name>-lean` Service, which keeps Traefik's per-service metrics per
-  device. gw is on it with cookie `sysauth`. idrac stays direct (its limits are
+  device. gw is on it with cookie `Admin-Token` (`sysauth` while the AX6000 was there). idrac stays direct (its limits are
   64 fields and 32,768 bytes), and the value to move it over is in a comment on
   its module.
 - The per-host Service takes its selector from the Deployment, so an Ingress
@@ -574,7 +577,7 @@ These IPs are referenced by consumers that do **not** auto-follow when an IP mov
 - **`.204` Frigate go2rtc:** assigner `stacks/frigate/main.tf` · go2rtc WebRTC ICE candidate in Frigate `config.yml` (on the `frigate-config` PVC, OOB — `webrtc.candidates: [10.0.20.204:8555]`) · HA-sofia Frigate integration `rtsp_url_template` (OOB — `rtsp://frigate:<password>@10.0.20.204:8554/{{ name }}`; go2rtc's RTSP login, Vault `secret/viktor#frigate_go2rtc_rtsp_password`, since 2026-12-06). **No DNS indirection**: go2rtc inserts the literal into the ICE host candidate and won't resolve a hostname (verified in go2rtc source), so the Service annotation is the single source of truth for this IP.
 - **`.200` shared:** the 12 assigners above · HA London `Yiko camera` generic camera + `yiko_camera_ready` check (OOB in HA London config, `rtsp://…@10.0.20.200:8554/live`, `http://10.0.20.200:8080/snapshot.jpg`) · PG state backend `scripts/tg` + `scripts/migrate-state-to-pg` (`@10.0.20.200:5432`) · OPNsense NAT (shadowsocks/headscale-STUN/qbittorrent/xray) → `k8s_shared_lb`, outbound-NAT self rule, CrowdSec syslog target `.200:30514` (filter log, `syslog.yml`).
 - **`.207` WireGuard:** assigner `stacks/wireguard/modules/wireguard/main.tf` · OPNsense NAT UDP 51820 → `k8s_wireguard_lb` · client configs use the `vpn.viktorbarzin.me` A record, so roaming peers follow DNS and need no reissue. Moved off the shared `.200` on 2026-08-30, same reasoning as coturn: ETP=Cluster SNATed every peer to the node announcing `.200`, so the server saw `10.0.20.103:<random port>` (kube-proxy masquerades `--random-fully`) rather than the client, and the return path hung on a UDP conntrack entry on that node. Once it aged out the tunnel passed traffic one way only. Note OPNsense's site-to-site WireGuard on **51821** is unrelated and shares the same server public key, which it took over from pfSense. Do not repoint it.
-- **`.209` rustdesk:** OPNsense NAT (21115-21117/tcp + 21116/udp) → `rustdesk_lb`, and the same forwards on the TP-Link · `stacks/technitium` internal `rustdesk.viktorbarzin.me` A record. Dedicated with ETP=Local so hbbs sees real peer addresses for hole punching.
+- **`.209` rustdesk:** OPNsense NAT (21115-21117/tcp + 21116/udp) → `rustdesk_lb`, and the same forwards on the home router · `stacks/technitium` internal `rustdesk.viktorbarzin.me` A record. Dedicated with ETP=Local so hbbs sees real peer addresses for hole punching.
 - **`.205` coturn:** OPNsense NAT (TURN signaling 3478 tcp/udp + relay range 49152-49252/udp) → `coturn_lb` · `stacks/technitium` internal `turn.viktorbarzin.me` A record · `stacks/chrome-service` + `stacks/proxy` `COTURN_BACKEND_URL` (and the proxy's gluetun `FIREWALL_OUTBOUND_SUBNETS`). Moved off the shared `.200` on 2026-08-11: ETP=Cluster's SNAT made coturn see a node IP instead of the real peer, so it handed internal addresses out as STUN-derived candidates and no relay-based ICE pair could complete — both neko browsers sat at ICE `checking`. Same reasoning as Traefik's `.203`.
 
 Critical services are scaled to **3 replicas**:
@@ -609,7 +612,7 @@ The tunnel MTU matters for QUIC: quic-go (Traefik v3.7.14) sends 1280-byte UDP p
 
 | Layer | IPv4 | IPv6 |
 |---|---|---|
-| Perimeter | TP-Link forwards only the published ports to OPNsense WAN | HE_IPv6 rules pass only 80/443 TCP, 443 UDP to `::203` and 25/465/587/993 to `::204`; everything else is dropped and logged |
+| Perimeter | The home router forwards only the published ports to OPNsense WAN | HE_IPv6 rules pass only 80/443 TCP, 443 UDP to `::203` and 25/465/587/993 to `::204`; everything else is dropped and logged |
 | Anti-spoofing | Nothing outside the home LAN arrives with an RFC 1918 source | The first HE_IPv6 rules drop sources in `fc00::/7`, `2001:470:5a7f::/48`, `2001:470:6f:43d::/64` and `ff00::/8` |
 | Suricata (IDS in pcap mode, alerts only; replaced pfSense's Snort) | on VLAN 10 (`vtnet1`) and VLAN 20 (`vtnet2`) only since 2026-11-11 (WAN dropped: every routed flow alerted twice; IPv6 from the HE tunnel is inspected as it enters VLAN 20; tuning in `docs/runbooks/opnsense.md`), ET Open plus the abuse.ch SSL Fingerprint Blacklist, Feodo Tracker and URLhaus lists; EVE alerts go to Loki through syslog (`tasks/opnsense/suricata.yml`) | The WAN instance carries the 6in4 packets (IPv6 inside IPv4 protocol 41). `HOME_NET` holds `2001:470:5a7f::/48`, `2001:470:6f:43d::/64` and the home LAN ULA. There is no instance on `gif0`; whether Suricata decodes the inner IPv6 of the 6in4 packets has not been checked here |
 | CrowdSec, node nftables bouncer | `ip crowdsec` table, single-address bans | `ip6 crowdsec6` table, single-address bans |
@@ -683,12 +686,11 @@ Services > Router Advertisement changed the router lifetime: its Router lifetime
 made pfSense a default router for the LAN. OPNsense's GUI has not been checked for the same
 behaviour; edit the YAML and run the playbook instead.
 
-**The AX6000 advertises a second prefix.** Its IPv6 switch has been off since 2026-06-26,
-yet on 2026-09-23 it was still advertising `2002::/64` (a 6to4 prefix with an embedded
-`0.0.0.0`, router lifetime 1800) from a static address left in its IPv6 LAN settings. Until
-a network reload on 2026-09-22 that RA went out on the wired side as well; after it, only
-on the 2.4 GHz radio. The AX6000's LAN prefix field accepts only prefixes that start with 2
-or 3, so it cannot advertise the ULA itself.
+**The home router sends no RAs.** The Flint 4 that replaced the AX6000 on 2026-12-15 has
+`dhcp.lan.ra` disabled and GL's IPv6 off, so OPNsense's RA is the only one on the LAN; the
+Matter lock updated in Home Assistant after the swap. The AX6000 had kept advertising a
+stray `2002::/64` with router lifetime 1800 from an old static address, and its LAN prefix
+field could not hold a ULA.
 
 **If native IPv6 from A1 returns**, keep the ULA. The Matter Server prefers a ULA over a
 global address, and the ULA stays the same when the ISP prefix changes. The router
@@ -741,17 +743,23 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 
 **OPNsense** (runbook: `docs/runbooks/opnsense.md`):
 - Config: the VM in Terraform (`stacks/opnsense`); the configuration in `playbooks/files/opnsense/*.yml`, applied over the OPNsense REST API by `playbooks/opnsense.yml`; interface assignment and addresses, which have no API, by `scripts/opnsense-production-config.py`
-- DHCP: Kea DHCP4 on the three internal segments (VLAN 10 = 10.0.10.0/24, VLAN 20 = 10.0.20.0/24, dCCTV = 10.0.30.0/24), declared in `dhcp.yml`; leases in `/var/db/kea/kea-leases4.csv`. WAN/192.168.1.0/24 is served by the TP-Link dumb AP, and OPNsense's Kea has no WAN subnet.
+- DHCP: Kea DHCP4 on the three internal segments (VLAN 10 = 10.0.10.0/24, VLAN 20 = 10.0.20.0/24, dCCTV = 10.0.30.0/24), declared in `dhcp.yml`; leases in `/var/db/kea/kea-leases4.csv`. WAN/192.168.1.0/24 is served by the Flint 4 home router, and OPNsense's Kea has no WAN subnet.
 - **DNS option 6** (per-subnet, WS E 2026-04-19):
   - 10.0.10.0/24 → `10.0.10.1, 94.140.14.14` (internal Unbound + AdGuard Home public fallback)
   - 10.0.20.0/24 → `10.0.20.1, 94.140.14.14`
-  - 192.168.1.0/24 → `192.168.1.2, 94.140.14.14` (served by TP-Link, unchanged by WS E)
+  - 192.168.1.0/24 → `192.168.1.2, 94.140.14.14` (served by the home router, unchanged by WS E)
   - Rationale: clients survive an internal resolver outage by falling through to AdGuard (`94.140.14.14`) — confirmed via null-route drill on 2026-04-19.
-- 51 MAC→IP reservations for 192.168.1.0/24 on the AX6000 (read on the router 2026-11-11)
+- 52 MAC→IP reservations for 192.168.1.0/24 on the Flint 4 (`dhcp.sofia_h_*`), carried over from the AX6000 on 2026-12-15
 - DHCP DDNS: not configured on OPNsense (see "IPAM & DNS Auto-Registration"). On pfSense, Kea DHCP-DDNS sent **TSIG-signed** RFC 2136 updates to Technitium (key `kea-ddns`, HMAC-SHA256; secret in Vault `secret/viktor/kea_ddns_tsig_secret`) from a hand-managed `/usr/local/etc/kea/kea-dhcp-ddns.conf`, until pfSense dropped the settings on 2026-07-18. Zone `viktorbarzin.lan` + reverse zones require both a firewall-source IP AND a valid TSIG signature.
 - Firewall rules (`filter.yml`): Allow K8s egress, block inter-VLAN by default
 
-**Sofia home router** (GL.iNet Flint 4 GL-BE14000 at `192.168.1.1` since 2026-12-15; it replaced the AX6000, and the sections above still describe the AX6000 cabling):
+**Sofia home router** (GL.iNet Flint 4 GL-BE14000, GL firmware 4.9.4, at `192.168.1.1` since 2026-12-15; it replaced the TP-Link Archer AX6000):
+- Ports: WAN/LAN1 = ISP (multi-gig `eth2`); WAN/LAN2 = rpi-sofia `eth1`; LAN3 free; LAN4 and LAN5 = alarm (100 Mbit/s); LAN6 = R730 `eno1`; LAN7 = TL-SG105PE P1; LAN8 = NAS; LAN9 free; SFP+ free. LAN6 to LAN9 must carry the R730 and the switch, because only they pass VLAN 30 (see CCTV Segment).
+- WAN: DHCP with client ID `01:` + the cloned WAN MAC `10:fe:ed:9b:7d:3e`. The ISP binds the lease to the client ID; without it, the first swap attempt got an offer and never an acknowledgement.
+- Hardware NAT (`mtkhnat`) is off: it broke the HE 6in4 tunnel that OPNsense sends through this NAT. Routing runs on the CPU (15 to 25% at 15 to 30 Mbit/s).
+- Connection table: `nf_conntrack_max` 65536 from `/etc/sysctl.d/90-sofia-conntrack.conf` (GL ships 23768; the table peaked at 19,733 on 2026-12-15). Alert `FlintSofiaConntrackHigh` above 85%.
+- Guest Wi-Fi is its own subnet, `192.168.11.0/24`, isolated from the LAN (the AX6000's guest shared 192.168.1.0/24). Guest reservations: RE305 `192.168.11.9`, intercom Wi-Fi `192.168.11.205`.
+- No IPv6 router advertisements (`dhcp.lan.ra` disabled); OPNsense advertises the LAN ULA (see IPv6 on the Sofia home LAN).
 - Cutover script and plan: `scripts/sofia-flint/cutover.py`, `docs/plans/2026-12-14-sofia-flint4-cutover.md`
 - Metrics: `prometheus-node-exporter-lua` with the netstat, openwrt and thermal collectors on `:9100`; Prometheus job `flint-sofia`, scraped every 30 s. `ScrapeTargetDown` covers a GL firmware upgrade, which removes opkg packages and the copied collectors. The feed's `wifi_stations` package exports nothing here, because GL runs the MediaTek Wi-Fi outside netifd. `scripts/sofia-flint/wifi_stations.lua` replaces it: it reads the `ra*`/`rai*`/`rax*` interfaces through iwinfo and adds `ssid` and `hostname` labels. Install it with `scp -O` to `/usr/lib/lua/prometheus-collectors/`, `chmod 755`, then `/etc/init.d/prometheus-node-exporter-lua restart`. The Wi-Fi drop and error counters read about 10,000 a minute on 2.4 GHz; the driver reports one value for both, so they do not show a fault.
 - Home Assistant: ha-sofia reads these through Prometheus (`/config/rest_resources/flint_sofia.yaml` and `flint_sofia_wifi.yaml`, entities `sensor.flint_*`) and shows them on the dashboard "Мрежа и IT", view Flint.
@@ -774,11 +782,11 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 - Web UI: `phpipam.viktorbarzin.me` (Authentik-protected)
 - Database: MySQL standalone (`mysql.dbaas.svc.cluster.local`)
 - Role: an auto-filled address inventory (ADR-0032, `docs/plans/2026-10-13-phpipam-inventory.md`). Kea, Terraform and the site routers stay authoritative; nothing assigns addresses from phpIPAM.
-- Import: CronJob `phpipam-import` every 30 min — Kea leases and reservations, OPNsense ARP after a ping sweep of 192.168.1.0/24 (the TP-Link DHCP server has no readable API), WireGuard peers, the London/Valchedrym/Mladost 3 routers' leases, static leases and ARP (all via the OPNsense SSH hop), k8s nodes and LoadBalancer IPs, Headscale nodes. DHCP/ARP rows expire 24 h after their device was last seen; declared rows stay while their source lists them; hand rows (description not starting with `-- `) are never touched.
+- Import: CronJob `phpipam-import` every 30 min — Kea leases and reservations, OPNsense ARP after a ping sweep of 192.168.1.0/24 (the import does not read the home router's leases), WireGuard peers, the London/Valchedrym/Mladost 3 routers' leases, static leases and ARP (all via the OPNsense SSH hop), k8s nodes and LoadBalancer IPs, Headscale nodes. DHCP/ARP rows expire 24 h after their device was last seen; declared rows stay while their source lists them; hand rows (description not starting with `-- `) are never touched.
 - DNS: publishes the OpenWrt sites' lease names and hand-row names to Technitium (dns.md, "London devices" and "DHCP → DNS Auto-Registration"); everything else is read from DNS.
 - Enrichment: each row also gets MAC, Vendor, Model and OS (custom fields), a state tag (DHCP / Reserved / Used / Offline) and, for infrastructure, a link to a phpIPAM Device declared in `stacks/phpipam/files/devices.yaml`. Sources: IEEE OUI registry, the Home Assistant device registries (Sofia, London), Proxmox, Kubernetes node info. Hand rows only get empty fields filled.
 - Subnets tracked, with Locations Sofia / London / Valchedrym / Mladost 3 and VLANs 10/20/30: 192.168.1.0/24, 10.0.10.0/24, 10.0.20.0/24, 10.0.30.0/24, 10.3.2.0/24, 192.168.8.0/24 (London LAN), 192.168.9.0/24 (London Guest), 192.168.0.0/24 (Valchedrym), 192.168.3.0/24 (Mladost 3), 100.64.0.0/10 (Headscale). phpIPAM's own scan agent is off.
-- Topology page: `phpipam.viktorbarzin.me/topology/`, a live diagram of sites, subnets and network devices (`stacks/phpipam/files/topology/`), drawn top down from the Internet through the TP-Link `main-router` and the 192.168.1.0/24 LAN to OPNsense, with the WireGuard sites below OPNsense. The page polls `data.php` every 30 s while open; `data.php` reads phpIPAM's database and pings every network device address through the blackbox exporter (`BLACKBOX_URL` on phpipam-web), so device status and tunnel round-trip times are seconds old, while subnets and address counts are as fresh as the last import. The files ship in the `phpipam-topology` ConfigMap, mounted into the web pod at `/phpipam/topology`.
+- Topology page: `phpipam.viktorbarzin.me/topology/`, a live diagram of sites, subnets and network devices (`stacks/phpipam/files/topology/`), drawn top down from the Internet through the home router (`main-router`) and the 192.168.1.0/24 LAN to OPNsense, with the WireGuard sites below OPNsense. The page polls `data.php` every 30 s while open; `data.php` reads phpIPAM's database and pings every network device address through the blackbox exporter (`BLACKBOX_URL` on phpipam-web), so device status and tunnel round-trip times are seconds old, while subnets and address counts are as fresh as the last import. The files ship in the `phpipam-topology` ConfigMap, mounted into the web pod at `/phpipam/topology`.
 - Locations map: Tools → Locations shows the four sites; `phpipam-import` fills town-level coordinates where a Location has none.
 - API: REST API enabled (app `claude`, ssl_token auth), MCP server available for agent access
 
@@ -956,11 +964,11 @@ chain — a CrowdSec/LAPI outage cannot cause 503s; it only stops new bans.) Che
 
 **Symptoms**: One device on 192.168.1.0/24 gets no answer at all from one public IP (no ICMP, no TCP on any port), while every other address, including its siblings in the same /24, works. Other hosts behind the same router reach that IP fine. Seen on infra #96 (2026-09-13 to 2026-09-22): ha-sofia could not reach `140.82.121.34`, one of the two ghcr.io addresses, so Home Assistant Core and add-on updates failed whenever DNS returned it.
 
-**Diagnosis**: The TP-Link Archer AX6000 at `192.168.1.1` runs **HomeCare → Antivirus**, and its Malicious Content Filter and Intrusion Prevention System can each hold a block on a single device/destination pair. These blocks do not appear in the Antivirus history, and cycling the IPS off and on does not clear one. Distinguish it from a host-side firewall by testing from a second address on the same NIC (`ip addr add`, then `curl --interface`): if the second address works and the first does not, the block is keyed on the source IP at the router.
+**Diagnosis** (AX6000, the home router until 2026-12-15): The TP-Link Archer AX6000 at `192.168.1.1` ran **HomeCare → Antivirus**, and its Malicious Content Filter and Intrusion Prevention System can each hold a block on a single device/destination pair. These blocks do not appear in the Antivirus history, and cycling the IPS off and on does not clear one. Distinguish it from a host-side firewall by testing from a second address on the same NIC (`ip addr add`, then `curl --interface`): if the second address works and the first does not, the block is keyed on the source IP at the router.
 
-**Current state (since 2026-09-22)**: Malicious Content Filter **off** and Intrusion Prevention System **off**, deliberately; Infected Device Quarantine on. The router's own WAN DNS uses Quad9. LAN clients are unaffected by that DNS setting, since the TP-Link DHCP hands them `192.168.1.2, 94.140.14.14` (see the DHCP table above).
+**State on the AX6000 (2026-09-22 to 2026-12-15)**: Malicious Content Filter **off** and Intrusion Prevention System **off**, deliberately; Infected Device Quarantine on.
 
-**Fix**: Switch off the two toggles above. A router firmware update or factory reset can restore the HomeCare defaults, so check them first if this symptom returns.
+**Fix on the AX6000**: switch off the two toggles above. The Flint 4 has no HomeCare; GL's own filtering (the `gl_dpi*` and `gl_block` configs, parental control in its UI) is the first thing to check there, and it has not been seen to block anything.
 
 ## Related
 

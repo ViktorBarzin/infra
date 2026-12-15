@@ -1,14 +1,14 @@
 # CCTV segment: dedicated pfSense interface, VLAN-30 trunk on the LAN1 cable
 
-Status: accepted (2026-07-02, rev 3 — single-switch). Current cabling: rev 5
-(2026-10-26), see the last section.
+Status: accepted (2026-07-02, rev 3 — single-switch). Current cabling: rev 6
+(2026-12-15, Flint 4 home router), see the last section.
 
 ![Network topology — dCCTV segment, flows, and camera-day steps](./0017-cctv-segment-topology.svg)
 
 ![Physical cabling — wires only, no VLANs](./0017-cctv-physical-cabling.svg)
 
 *The two diagrams above show the rev 4 cabling (2026-07-03). The current
-cabling is in the rev 5 section at the end of this ADR.*
+cabling is in the rev 6 section at the end of this ADR.*
 
 The first owned camera at the Sofia/Vermont site (`vermont-garage`, HiLook
 IPC-T241H-C at the garage entrance) needs to be network-isolated: its cable is
@@ -170,3 +170,27 @@ frames from port 2 to port 1, frames tagged 30 from other AX6000 LAN ports are
 likely to reach `vmbr0` and pfSense `net3` too (not tested). Whether that is acceptable, or
 whether `eno1` should move back behind the managed switch, is for Viktor to
 decide.
+
+## As-built port map (rev 6, 2026-12-15)
+
+The GL.iNet Flint 4 (GL-BE14000) replaced the AX6000 as the home router on
+2026-12-15. The switch, MR200 and R730 ports are unchanged from rev 5; the two
+AX6000 ports move to the Flint.
+
+| Device | Port | Connected to | VLAN role |
+|--------|------|--------------|-----------|
+| Flint 4 | LAN6 | R730 `eno1` (LAN1), bond0 primary | home LAN; carries VLAN 30 tagged frames from LAN7 |
+| Flint 4 | LAN7 | TL-SG105PE P1 | home LAN; carries VLAN 30 tagged frames |
+| TL-SG105PE | P1 | Flint 4 LAN7 | VLAN 1 untagged + VLAN 30 tagged |
+
+The port choice is forced. The Flint's LAN6 to LAN9 are DSA ports in one
+bridge with `vlan_filtering 0`, so tagged frames pass between them unchanged.
+WAN/LAN2 and LAN3 to LAN5 sit on a second switch chip with its own VLAN table,
+which likely drops tagged frames (not tested). With `eno1` active, camera
+frames travel P4 → P1 → Flint LAN7 → Flint LAN6 → `eno1`. All six Sofia
+cameras ran at 5 fps through this path on 2026-12-15, and the R730's bond was
+on `eno1`.
+
+The rev 5 open question carries over unchanged: frames tagged 30 from the
+other Flint ports in that bridge (LAN8 is the NAS, LAN9 is free) are likely
+to reach `vmbr0` and OPNsense `net3` too (not tested).
