@@ -38,7 +38,6 @@ flowchart TD
 |---|---|---|---|
 | `flows` | one NetFlow record | 365 days | goflow2 (phase 1) |
 | `eve` | one Suricata EVE event (alert, dns, tls, http, ssh); typed columns plus the whole event in `payload` | 365 days | OPNsense (phase 2, ssh phase 7) |
-| `proxy` | one Squid request from an opted-in machine; empty, Squid is gone | 365 days | Squid on OPNsense (phase 5, removed 2026-12-15) |
 | `dns_queries` | one pod DNS lookup | 365 days | node-local-dns `log`, via Alloy OTLP (phase 4) |
 | `tetragon` | one process start or outbound connect | 365 days | phase 4b |
 | `haproxy` | one connection to a mail port (25, 465, 587, 993) through HAProxy on OPNsense | 365 days | phase 7 |
@@ -394,8 +393,9 @@ The alias stayed empty the whole time, so nothing was ever decrypted
 outside one test from a network namespace. Squid, the plugin, the 8
 redirects, the alias, the QUIC rules, the interception CAs and the log
 shipping were removed on 2026-12-15 (`playbooks/tasks/opnsense/squid.yml`
-keeps them absent). The `netsec.proxy` table, its Vector route and
-`homelab netsec`'s `proxy` entry remain and hold no rows.
+keeps them absent). The `netsec.proxy` table and its hourly rollup, which
+never held a row, their Vector route and `homelab netsec`'s `proxy` entry
+were removed the same day.
 
 ## Phase 7: internet-facing coverage
 

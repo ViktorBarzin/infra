@@ -17,7 +17,7 @@
             <max_result_bytes>200000000</max_result_bytes>
         </reader>
         <!-- netsec (docs/architecture/network-security-monitoring.md): the
-             Vector in stacks/netsec writes NetFlow, Suricata and proxy rows. -->
+             Vector in stacks/netsec writes NetFlow, Suricata, HAProxy, DNS and London rows. -->
         <netsec_writer>
             <max_memory_usage>1000000000</max_memory_usage>
             <date_time_input_format>best_effort</date_time_input_format>
