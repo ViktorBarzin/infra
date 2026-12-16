@@ -313,6 +313,7 @@ All three instances write to the same `dns_logs` table. Since 2026-11-11 CronJob
 
 - The primary runs a side-loaded build named **Query Logs (Postgres)** 1.0 (installed from a zip on 2026-04-12). It owns retention: it deletes rows older than 90 days by timestamp.
 - Secondary and tertiary run the store app **Query Logs (PostgreSQL)** (installed by `technitium-blocking-sync`, configured by `technitium-password-sync`) with `maxLogDays=0`. The store app trims by counting old rows and then deleting that many of the lowest `dlid`s, which removes rows inside the window when several instances run it at once, so it does no retention here.
+- All three apps run with `maxQueueSize=50000` (set by `technitium-password-sync`). The queue is an in-memory channel of queries not yet inserted, about 3 KB each, so it is sized to fit inside the instances' 1Gi limit: roughly 150 MiB, or two hours of normal traffic through a Postgres outage. When it is full the app drops log rows; DNS answers are unaffected. At the earlier 1,000,000 a 7 s flood of about 150k queries from the Flint grew the primary by 450 MiB and OOMKilled it (2026-12-16).
 - Before 2026-11-04 only the primary logged (about 6.6 GB for 13.75M rows). With all three, expect roughly 20 GB at steady state; the CNPG volumes autoresize up to 100Gi.
 
 Grafana dashboard (`grafana-technitium-dashboard` ConfigMap) visualizes query logs from the MySQL datasource. A Grafana datasource is auto-provisioned via sidecar.
