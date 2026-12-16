@@ -102,4 +102,15 @@ process_user() { problem "u: teach patch NO LONGER APPLIES"; }
 case "$(cat "$POSTED")" in *"needs a look"*"NO LONGER APPLIES"*) got=posted ;; *) got=quiet ;; esac
 check "a patch that no longer applies still posts" "$got" "posted"
 
+# --- a new user has no ~/.claude/skills yet; the run makes it, as them ------
+# (2026-12-16: ivanpetrov was skipped on his first run for want of the folder.)
+H9="$WORK/h9"; mkdir -p "$H9/.claude"
+as_user() { HOME="$H9" bash -c "$2"; }
+ensure_skills_dir u "$H9"; rc=$?
+check "missing skills dir is created" "$rc:$([ -d "$H9/.claude/skills" ] && echo dir)" "0:dir"
+H10="$WORK/h10"; mkdir -p "$H10/.claude"; ln -s "$WORK/elsewhere" "$H10/.claude/skills"
+as_user() { HOME="$H10" bash -c "$2"; }
+ensure_skills_dir u "$H10"
+check "a skills symlink is left alone" "$([ -L "$H10/.claude/skills" ] && echo link)" "link"
+
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }
