@@ -911,6 +911,18 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                   curl -sf -X POST "$$INST/api/settings/set?token=$$L_TOKEN&maxLogFileDays=7&logQueries=false" >/dev/null \
                     && echo "maxLogFileDays=7 logQueries=false set on $$INST" \
                     || echo "WARNING: could not set log retention on $$INST"
+                  # The Sofia Flint (192.168.1.1) forwards every household
+                  # lookup and adds the asking device's address as an EDNS
+                  # Client Subnet /32 (scripts/sofia-flint/provision.sh,
+                  # add-subnet=32). "ECS source address" makes Technitium use
+                  # that address as the client: in the query log (so the DNS
+                  # digest names the device), split horizon and rate limits.
+                  # Trusted from the Flint only, so no other client can set
+                  # its own logged address. eDnsClientSubnet stays off, so no
+                  # client address goes upstream.
+                  curl -sf -X POST "$$INST/api/settings/set?token=$$L_TOKEN&enableEDnsClientSubnetSourceAddress=true&dnsReverseProxyNetworkACL=192.168.1.1" >/dev/null \
+                    && echo "ECS source address from 192.168.1.1 set on $$INST" \
+                    || echo "WARNING: could not set ECS source address on $$INST"
                 done
 
                 # Uninstall MySQL/SQLite on secondary and tertiary instances too

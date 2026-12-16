@@ -330,6 +330,14 @@ else
 	rm -f /tmp/dnsmasq.servers.new
 fi
 grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.conf
+# Each forwarded lookup carries the asking device's address as an EDNS Client
+# Subnet /32. Technitium trusts it from 192.168.1.1 only and logs the device
+# instead of the Flint, so the DNS digest can name it (stacks/technitium,
+# technitium-password-sync). dnsmasq does not cache these replies; Technitium
+# caches them. IPv6 askers send no address (prefix 0). OpenWrt 21.02's uci has
+# no option for it, and dnsmasq reads /etc/dnsmasq.conf through conf-file=.
+grep -qxF add-subnet=32 /etc/dnsmasq.conf || { echo add-subnet=32 >>/etc/dnsmasq.conf; dhcp_changed=1; echo "dnsmasq: add-subnet=32 added"; }
+grep -qxF /etc/dnsmasq.conf /etc/sysupgrade.conf || echo /etc/dnsmasq.conf >>/etc/sysupgrade.conf
 # dhcp_set KEY VALUE: set a uci option, noting a change.
 dhcp_set() {
 	[ "$(uci -q get "$1")" = "$2" ] || { uci set "$1=$2"; dhcp_changed=1; }
