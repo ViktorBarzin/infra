@@ -18,14 +18,16 @@ OPNsense 26.7.8 is the edge firewall since 2026-11-10 (ADR-0038). It runs as Pro
 
 Every Site has its own ranges, and traffic between Sites is routed over WireGuard with no NAT, so each device sees the other side's real address (ADR-0050). A new Site or subnet takes the next free `192.168.N.0/24` and goes into this table and phpIPAM (`stacks/phpipam/files/phpipam_import.py`, one section per Site) before it is used; `test_phpipam_import.py` checks that the two agree.
 
-| Site | Ranges | Tunnel address |
-|---|---|---|
-| Sofia | `192.168.1.0/24` home LAN, `192.168.11.0/24` guest Wi-Fi, `192.168.12.0/24` IoT (reserved), `172.31.255.0/30` transit link, `10.0.10.0/24` VLAN 10, `10.0.20.0/24` VLAN 20, `10.0.30.0/24` VLAN 30, `10.3.2.0/24` WireGuard tunnels | `10.3.2.1`, the OPNsense hub |
-| London | `192.168.8.0/24` LAN, `192.168.9.0/24` guest, `192.168.10.0/24` IoT (set up on the Flint, not in use) | `10.3.2.6` |
-| Valchedrym | `192.168.0.0/24` LAN | `10.3.2.5` |
-| Mladost 3 | `192.168.3.0/24` LAN | `10.3.2.7` |
-| mx2 | `10.99.0.0/24` Oracle VCN | `10.3.2.10` |
-| none (roaming) | `100.64.0.0/10` Headscale tailnet | none |
+| Site | IPv4 ranges | IPv6 ranges | Tunnel address |
+|---|---|---|---|
+| Sofia | `192.168.1.0/24` home LAN, `192.168.11.0/24` guest Wi-Fi, `192.168.12.0/24` IoT (reserved), `172.31.255.0/30` transit link, `10.0.10.0/24` VLAN 10, `10.0.20.0/24` VLAN 20, `10.0.30.0/24` VLAN 30, `10.3.2.0/24` WireGuard tunnels, `172.31.254.0/24` break-glass WireGuard on the home router, `10.77.1.0/24` Vermont complex alias, `10.10.0.0/16` Kubernetes pods, `10.96.0.0/12` Kubernetes services | `2001:470:5a7f::/48` HE routed (`2001:470:5a7f:1::/64` link home router to OPNsense, `2001:470:5a7f:20::/64` VLAN 20), `2001:470:6e:43d::/64` HE tunnel, `2001:470:6f:43d::/64` VLAN 10, `fdfe:e989:d3ce:1::/64` home LAN ULA (Matter), `fd62:f088:7d06:100::/56` Kubernetes pods, `fd62:f088:7d06:96::/112` Kubernetes services | `10.3.2.1`, the OPNsense hub |
+| London | `192.168.8.0/24` LAN, `192.168.9.0/24` guest, `192.168.10.0/24` IoT (set up on the Flint, not in use) | `2a01:4b00:ab23:1200::/56` native, delegated by Hyperoptic | `10.3.2.6` |
+| Valchedrym | `192.168.0.0/24` LAN | none | `10.3.2.5` |
+| Mladost 3 | `192.168.3.0/24` LAN | none | `10.3.2.7` |
+| mx2 | `10.99.0.0/24` Oracle VCN | not tracked | `10.3.2.10` |
+| none (roaming) | `100.64.0.0/10` Headscale tailnet | not tracked | none |
+
+phpIPAM holds the Kubernetes pod and service ranges as ranges only, with no row per pod or service. Besides what the Sources report, it holds a few declared host rows (`STATIC_HOSTS` in the importer): the break-glass phone peer, mx2's VCN address, and the IPv6 gateway, tunnel and VIP addresses.
 
 `192.168.2.0/24` is the next free range. Two NATs stay because they hide no Site from another: tailnet traffic leaves OPNsense as `10.3.2.1` (tailscaled forwards in user space), and the Vermont complex keeps its NETMAP to `10.77.1.0/24` on rpi-sofia (ADR-0035). Spoke-to-spoke traffic transits Sofia only where both spokes route the other's range.
 

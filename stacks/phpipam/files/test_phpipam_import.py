@@ -4,6 +4,7 @@ Run with: cd infra/stacks/phpipam/files && python3 -m unittest test_phpipam_impo
 """
 import datetime as dt
 import importlib.util
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -77,6 +78,100 @@ class SiteMapTests(unittest.TestCase):
                 self.assertIn(f"`{n.cidr}`", table)
 
 
+class RangeTests(unittest.TestCase):
+    """Ranges beyond the Sites' own LANs: tunnels, the complex alias, Kubernetes, IPv6."""
+
+    WANT = {
+        "172.31.254.0/24": "Sofia", "10.77.1.0/24": "Sofia",
+        "10.10.0.0/16": "Sofia", "10.96.0.0/12": "Sofia",
+        "fd62:f088:7d06:100::/56": "Sofia", "fd62:f088:7d06:96::/112": "Sofia",
+        "2001:470:5a7f::/48": "Sofia", "2001:470:5a7f:20::/64": "Sofia", "2001:470:5a7f:1::/64": "Sofia",
+        "2001:470:6e:43d::/64": "Sofia", "2001:470:6f:43d::/64": "Sofia", "fdfe:e989:d3ce:1::/64": "Sofia",
+        "2a01:4b00:ab23:1200::/56": "London",
+    }
+
+    def test_each_range_is_in_its_sites_section(self):
+        nets = {n.cidr: n for n in pi.NETWORKS}
+        for cidr, site in self.WANT.items():
+            with self.subTest(net=cidr):
+                self.assertIn(cidr, nets)
+                self.assertEqual(pi.section_of(nets[cidr]), site)
+
+    def test_kubernetes_ranges_hold_no_rows(self):
+        for n in pi.NETWORKS:
+            with self.subTest(net=n.cidr):
+                self.assertEqual(n.ranges_only, n.cidr in {"10.10.0.0/16", "10.96.0.0/12",
+                                                           "fd62:f088:7d06:100::/56", "fd62:f088:7d06:96::/112"})
+
+    def test_kubernetes_ranges_match_the_cluster_config(self):
+        calico = (Path(__file__).parents[2] / "calico/main.tf").read_text()
+        for cidr in ("10.10.0.0/16", "fd62:f088:7d06:100::/56", "10.96.0.0/12"):
+            self.assertIn(cidr, calico)
+
+    def test_nested_ranges_name_their_parent_listed_first(self):
+        order = [n.cidr for n in pi.NETWORKS]
+        for n in pi.NETWORKS:
+            parent = pi.parent_of(n)
+            with self.subTest(net=n.cidr):
+                if n.cidr in ("2001:470:5a7f:20::/64", "2001:470:5a7f:1::/64"):
+                    self.assertEqual(parent.cidr, "2001:470:5a7f::/48")
+                    self.assertLess(order.index(parent.cidr), order.index(n.cidr))
+                else:
+                    self.assertIsNone(parent)
+
+
+class StaticHostTests(unittest.TestCase):
+    """A handful of host rows declared in the importer, for addresses no Source reports."""
+
+    def test_few_and_each_in_a_range_that_holds_rows(self):
+        self.assertLessEqual(len(pi.STATIC_HOSTS), 15)
+        for ip in pi.STATIC_HOSTS:
+            with self.subTest(ip=ip):
+                self.assertIsNotNone(pi.network_of(ip))
+
+    def test_rows_are_declared_and_go_when_unlisted(self):
+        self.assertEqual(pi.row_kind("-- static break-glass WireGuard peer --"), ("declared", "static"))
+        r = row(5, "172.31.254.9", 70, description="-- static old peer --")
+        self.assertEqual(pi.plan_rows([], [r], NOW, failed=set()).deletes, [5])
+
+    def test_every_breakglass_peer_has_a_row(self):
+        script = (Path(__file__).parents[3] / "scripts/sofia-flint/provision.sh").read_text()
+        peers = re.search(r'^BREAKGLASS_PEERS="([^"]*)"', script, re.M).group(1).split()
+        for name, ip in zip(peers[::2], peers[1::2]):
+            with self.subTest(peer=name):
+                self.assertIn(ip, pi.STATIC_HOSTS)
+        self.assertIn("172.31.254.1", pi.SITE_ROUTERS[pi.FLINT])
+
+    def test_ipv6_addresses_match_the_router_config(self):
+        root = Path(__file__).parents[3]
+        flint = (root / "scripts/sofia-flint/sofia-ipv6.sh").read_text()
+        opnsense = (root / "playbooks/files/opnsense/addresses.yml").read_text()
+        traefik = (root / "docs/architecture/networking.md").read_text()
+        london = (root / "scripts/london-flint/provision.sh").read_text()
+        where = {
+            "2001:470:6e:43d::1": flint, "2001:470:6e:43d::2": flint,
+            "2001:470:5a7f:1::1": flint, "2001:470:5a7f:1::2": flint,
+            "2001:470:5a7f:20::1": opnsense, "2001:470:6f:43d::1": opnsense, "fdfe:e989:d3ce:1::1": opnsense,
+            "2001:470:5a7f:20::203": traefik, "2001:470:5a7f:20::204": traefik,
+            "2a01:4b00:ab23:1200::1": london,
+        }
+        v6 = [ip for ip in pi.STATIC_HOSTS if ":" in ip]
+        self.assertEqual(sorted(v6), sorted(where))
+        for ip, text in where.items():
+            with self.subTest(ip=ip):
+                self.assertIn(ip, text)
+
+
+class AddressStorageTests(unittest.TestCase):
+    """phpIPAM keeps an address as its decimal value, IPv4 and IPv6 alike."""
+
+    def test_round_trip(self):
+        for ip, dec in [("192.168.1.1", "3232235777"), ("2001:470:5a7f:20::203", "42540578193175644018145787140351459843")]:
+            with self.subTest(ip=ip):
+                self.assertEqual(pi.ip_to_db(ip), dec)
+                self.assertEqual(pi.ip_from_db(dec), ip)
+
+
 class LocationTests(unittest.TestCase):
     def test_fills_only_empty_coordinates(self):
         rows = [
@@ -96,8 +191,13 @@ class NetworkTests(unittest.TestCase):
         for ip, want in [
             ("192.168.8.1", "192.168.8.0/24"), ("192.168.9.254", "192.168.9.0/24"),
             ("192.168.1.8", "192.168.1.0/24"), ("10.0.20.200", "10.0.20.0/24"),
-            ("100.64.0.61", "100.64.0.0/10"), ("192.168.10.1", "192.168.10.0/24"), ("10.10.3.4", None),
-            ("10.99.0.2", "10.99.0.0/24"),
+            ("100.64.0.61", "100.64.0.0/10"), ("192.168.10.1", "192.168.10.0/24"),
+            ("10.99.0.2", "10.99.0.0/24"), ("172.31.254.2", "172.31.254.0/24"), ("10.77.1.111", "10.77.1.0/24"),
+            # The most specific range wins.
+            ("2001:470:5a7f:20::203", "2001:470:5a7f:20::/64"), ("2001:470:5a7f:99::1", "2001:470:5a7f::/48"),
+            ("2a01:4b00:ab23:1200::1", "2a01:4b00:ab23:1200::/56"),
+            # Pod and service ranges are tracked as ranges only: no address in them gets a row.
+            ("10.10.3.4", None), ("10.96.0.10", None), ("fd62:f088:7d06:100::5", None),
             ("8.8.8.8", None), ("not-an-ip", None),
         ]:
             with self.subTest(ip=ip):

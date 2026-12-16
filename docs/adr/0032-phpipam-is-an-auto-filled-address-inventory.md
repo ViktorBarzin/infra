@@ -194,6 +194,29 @@ had passed to another device. Viktor asked for names that stay current.
    to `static_ptr_records` in the technitium stack: the two jobs would rewrite
    each other's record.
 
+## Amendment: every range, IPv6 included (2026-12-16)
+
+Viktor asked for phpIPAM to be the one view of every address range in use.
+Five were missing: the break-glass WireGuard on the home router, the Vermont
+complex alias, the Kubernetes pod and service ranges, the IPv6 prefixes, and
+any row in mx2's VCN. Decision 2 changes as follows.
+
+1. **Declared ranges, no new Source.** The importer declares these ranges in
+   `NETWORKS`, each in its Site's section. It makes no new live read and no
+   call to an outside API.
+2. **Kubernetes ranges hold no rows.** `10.10.0.0/16`, `10.96.0.0/12` and the
+   two ULAs are ranges only (`ranges_only`), so no pod or service gets a row.
+3. **IPv6 ranges, a few IPv6 rows.** The HE `/48` holds its `/64`s as
+   phpIPAM child subnets. Only addresses in `STATIC_HOSTS` get IPv6 rows: the
+   gateways, tunnel ends and VIPs that the router config already declares. No
+   neighbour table, SLAAC or privacy address is read.
+4. **Static rows.** `STATIC_HOSTS` also holds the break-glass phone peer and
+   mx2's VCN address (assigned by Oracle; it changes only when the instance
+   is rebuilt). Their description starts `-- static`. They are declared rows,
+   so a row leaves phpIPAM when its entry leaves the list.
+5. **Storage.** The importer writes an address as its decimal value, as
+   phpIPAM does, instead of `INET_ATON`, which takes IPv4 only.
+
 ## Open questions
 
 - Whether a ping sweep every 5 minutes disturbs any of the Sofia LAN's IoT

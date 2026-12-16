@@ -15,6 +15,7 @@ the sources. Precedence per field is in merge().
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
 import json
 import re
 import ssl
@@ -316,9 +317,10 @@ def run(cur, db, *, subnet_ids: list[int], seen_mac_by_ip: dict[str, str], seen_
 
     ids = tuple(subnet_ids) or (-1,)
     custom = ", Vendor, Model, OS" if _has_custom(cur) else ", NULL, NULL, NULL"  # absent only in a dry run
-    cur.execute("SELECT id, INET_NTOA(ip_addr), COALESCE(mac,''), COALESCE(description,''), lastSeen,"
+    cur.execute("SELECT id, ip_addr, COALESCE(mac,''), COALESCE(description,''), lastSeen,"
                 f" state, COALESCE(switch,0){custom} FROM ipaddresses WHERE subnetId IN %s", (ids,))
-    rows = cur.fetchall()
+    # phpIPAM keeps addresses as decimal values, IPv4 and IPv6 alike.
+    rows = [(r[0], str(ipaddress.ip_address(int(r[1]))), *r[2:]) for r in cur.fetchall()]
 
     info_by_row: dict[int, Info] = {}
     mac_by_row: dict[int, str] = {}

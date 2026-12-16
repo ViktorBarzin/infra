@@ -1,4 +1,4 @@
-"""Fill phpIPAM with every IPv4 address in use, and publish the names it owns.
+"""Fill phpIPAM with every address range and IPv4 address in use, and publish the names it owns.
 
 Run every 5 minutes by the phpipam-import CronJob (stacks/phpipam/main.tf).
 Design and rules: docs/adr/0032-phpipam-is-an-auto-filled-address-inventory.md
@@ -18,6 +18,8 @@ Each run reads every Source first:
   - Kubernetes: node addresses and LoadBalancer addresses, from the API;
   - Headscale: tailnet nodes, from its API;
   - Technitium: the viktorbarzin.lan zone, for existing names.
+Ranges with no Source (tunnels, the Vermont complex alias, Kubernetes, IPv6)
+and STATIC_HOSTS, a few addresses no Source reports, are declared below.
 Then it reconciles phpIPAM rows (hand rows are never touched), publishes the
 OpenWrt sites' lease names and the hand-row names to viktorbarzin.lan, and
 exits non-zero if any Source failed. A failed Source's rows are left as they
@@ -59,6 +61,8 @@ class Net:
     # The reverse zone whose PTR records this job owns. For a site net, the
     # PTRs follow the published names; otherwise every named row gets one.
     reverse_zone: str | None = None
+    # A range shown in phpIPAM that never holds a row (Kubernetes pods and services).
+    ranges_only: bool = False
 
 
 NETWORKS = [
@@ -71,10 +75,28 @@ NETWORKS = [
     Net("10.0.20.0/24", "Sofia Kubernetes (VLAN 20)", "Sofia", vlan=20),
     Net("10.0.30.0/24", "Sofia CCTV (VLAN 30)", "Sofia", vlan=30),
     Net("10.3.2.0/24", "WireGuard site tunnels", "Sofia"),
+    # The break-glass WireGuard on the home router (scripts/sofia-flint/provision.sh, bgwg).
+    Net("172.31.254.0/24", "Sofia break-glass WireGuard (home router)", "Sofia"),
+    # rpi-sofia NETMAPs this onto the Vermont complex's own 192.168.1.0/24 (ADR-0035).
+    Net("10.77.1.0/24", "Vermont complex alias (NETMAP on rpi-sofia)", "Sofia"),
+    Net("10.10.0.0/16", "Kubernetes pods (Calico)", "Sofia", ranges_only=True),
+    Net("10.96.0.0/12", "Kubernetes services", "Sofia", ranges_only=True),
+    Net("fd62:f088:7d06:100::/56", "Kubernetes pods IPv6 (Calico, ULA)", "Sofia", ranges_only=True),
+    Net("fd62:f088:7d06:96::/112", "Kubernetes services IPv6 (ULA)", "Sofia", ranges_only=True),
+    # Hurricane Electric: the routed /48 and its subnets, the tunnel /64 and the
+    # routed /64 on VLAN 10 (docs/architecture/networking.md, "IPv6"). A parent
+    # comes before its children, so ensure_layout can nest them.
+    Net("2001:470:5a7f::/48", "HE routed /48", "Sofia"),
+    Net("2001:470:5a7f:1::/64", "HE link, home router to OPNsense", "Sofia"),
+    Net("2001:470:5a7f:20::/64", "HE IPv6 on VLAN 20 (Kubernetes)", "Sofia", vlan=20),
+    Net("2001:470:6e:43d::/64", "HE tunnel /64 (he6 on the home router)", "Sofia"),
+    Net("2001:470:6f:43d::/64", "HE routed /64 on VLAN 10 (SLAAC)", "Sofia", vlan=10),
+    Net("fdfe:e989:d3ce:1::/64", "Sofia home LAN ULA (Matter)", "Sofia"),
     Net("192.168.8.0/24", "London LAN", "London", publish="london", reverse_zone="8.168.192.in-addr.arpa"),
     Net("192.168.9.0/24", "London Guest", "London", publish="london", reverse_zone="9.168.192.in-addr.arpa"),
     # GL's IoT network on the London Flint (uci network.iot), set up but not brought up.
     Net("192.168.10.0/24", "London IoT (set up on the Flint, not in use)", "London"),
+    Net("2a01:4b00:ab23:1200::/56", "London native IPv6 (Hyperoptic delegation)", "London"),
     Net("192.168.0.0/24", "Valchedrym LAN", "Valchedrym", publish="valchedrym", reverse_zone="0.168.192.in-addr.arpa"),
     Net("192.168.3.0/24", "Mladost 3 LAN", "Mladost 3", publish="mladost3", reverse_zone="3.168.192.in-addr.arpa"),
     # mx2's subnet in its Oracle VCN (stacks/backup-mx); its tunnel address is in 10.3.2.0/24.
@@ -82,6 +104,22 @@ NETWORKS = [
     Net("100.64.0.0/10", "Headscale tailnet", None),
 ]
 _PARSED = [(ipaddress.ip_network(n.cidr), n) for n in NETWORKS]
+# Addresses no Source reports, kept as declared rows: address -> (name, what it is).
+STATIC_HOSTS = {
+    "172.31.254.2": ("breakglass-phone", "break-glass WireGuard peer"),  # BREAKGLASS_PEERS
+    # Assigned by Oracle; changes only if the instance is rebuilt.
+    "10.99.0.221": ("mx2", "mx2 in its Oracle VCN"),
+    "2001:470:6e:43d::1": ("he-tunnel-server", "HE tunnel, HE end"),
+    "2001:470:6e:43d::2": ("main-router", "HE tunnel, home router he6"),
+    "2001:470:5a7f:1::1": ("main-router", "HE link, home router"),
+    "2001:470:5a7f:1::2": ("opnsense", "HE link, OPNsense WAN"),
+    "2001:470:5a7f:20::1": ("opnsense", "VLAN 20 gateway"),
+    "2001:470:5a7f:20::203": ("traefik", "Traefik IPv6 VIP"),
+    "2001:470:5a7f:20::204": ("mailserver", "mail IPv6 VIP"),
+    "2001:470:6f:43d::1": ("opnsense", "VLAN 10 gateway"),
+    "fdfe:e989:d3ce:1::1": ("opnsense", "home LAN ULA, Matter RAs"),
+    "2a01:4b00:ab23:1200::1": ("openwrt-london", "London router"),
+}
 # Site -> (latitude, longitude) for the phpIPAM Locations map, at town or
 # district level, not a street address. Filled only where phpIPAM has none, so
 # coordinates typed in the UI win.
@@ -106,7 +144,7 @@ SITE_ROUTERS = {
     "valchedrym": ["192.168.0.1"],
     "mladost3": ["192.168.3.1"],
     "sofia": ["10.3.2.1"],  # pfSense's WireGuard hub address
-    "sofia-flint": ["192.168.1.1", "192.168.11.1"],
+    "sofia-flint": ["192.168.1.1", "192.168.11.1", "172.31.254.1"],
 }  # publishing order; earlier sites keep a contested name
 SOURCES = {"sofia", "sofia-flint", "london", "valchedrym", "mladost3", "k8s", "headscale"}
 
@@ -151,7 +189,7 @@ SHOWN_FIELDS = ("port",)
 # defaults that dozens of devices share, and GL's address-shaped names.
 GENERIC_NAMES = {"wlan0", "lwip0", "network-device", "espressif", "ty-wr", "android", "esp32", "esp8266"}
 DYNAMIC_KINDS = {"dhcp", "arp"}
-DECLARED_KINDS = {"reservation", "interface", "wireguard", "k8s", "headscale"}
+DECLARED_KINDS = {"reservation", "interface", "wireguard", "k8s", "headscale", "static"}
 
 
 @dataclass(frozen=True)
@@ -205,11 +243,36 @@ class RowPlan:
 
 
 def network_of(ip: str) -> Net | None:
+    """The most specific tracked range that holds rows for `ip`, or None."""
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return None
-    return next((n for net, n in _PARSED if addr in net), None)
+    hits = [(net.prefixlen, n) for net, n in _PARSED if addr in net]
+    if not hits:
+        return None
+    n = max(hits, key=lambda h: h[0])[1]
+    return None if n.ranges_only else n
+
+
+def parent_of(n: Net) -> Net | None:
+    """The smallest other range of the same Site that contains `n`, for phpIPAM's nesting.
+
+    Only within a Site: mx2's 10.99.0.0/24 lies inside Sofia's service range 10.96.0.0/12.
+    """
+    net = ipaddress.ip_network(n.cidr)
+    outer = [(o.prefixlen, m) for o, m in _PARSED
+             if m.location == n.location and o.version == net.version and o != net and net.subnet_of(o)]
+    return max(outer, key=lambda h: h[0])[1] if outer else None
+
+
+def ip_to_db(ip: str) -> str:
+    """An address as phpIPAM stores it: its decimal value, IPv4 and IPv6 alike."""
+    return str(int(ipaddress.ip_address(ip)))
+
+
+def ip_from_db(value: str) -> str:
+    return str(ipaddress.ip_address(int(value)))
 
 
 def sanitize(raw: str | None) -> str | None:
@@ -518,7 +581,7 @@ def row_kind(description: str) -> tuple[str, str | None]:
     if kind in DYNAMIC_KINDS and len(tokens) > 1 and tokens[1] in SOURCES:
         return ("dynamic", tokens[1])
     if kind in DECLARED_KINDS:
-        if kind in ("k8s", "headscale"):
+        if kind in ("k8s", "headscale", "static"):
             return ("declared", kind)
         if kind == "wireguard":
             return ("declared", "sofia")
@@ -949,6 +1012,9 @@ def main() -> int:
         print(f"SOURCE FAILED headscale: {e}")
         failed.add("headscale")
 
+    for ip, (name, note) in STATIC_HOSTS.items():
+        obs_raw.append((ip, "declared", "", desc(f"static {note}"), name, None, "static", 0))
+
     db = pymysql.connect(
         host=os.environ["DB_HOST"], port=int(os.environ.get("DB_PORT", "3306")), user=os.environ["DB_USER"],
         password=os.environ["DB_PASS"], database=os.environ["DB_NAME"],
@@ -961,11 +1027,11 @@ def main() -> int:
 
     def load_rows() -> list[Row]:
         cur.execute(
-            "SELECT id, INET_NTOA(ip_addr), subnetId, COALESCE(mac,''), COALESCE(hostname,''),"
+            "SELECT id, ip_addr, subnetId, COALESCE(mac,''), COALESCE(hostname,''),"
             " COALESCE(description,''), lastSeen FROM ipaddresses WHERE subnetId IN %s",
             (tuple(i for i in subnet_ids.values() if i > 0) or (-1,),),
         )
-        return [Row(int(r[0]), r[1], int(r[2]), r[3].lower(), r[4], r[5], r[6] or dt.datetime(1970, 1, 1))
+        return [Row(int(r[0]), ip_from_db(r[1]), int(r[2]), r[3].lower(), r[4], r[5], r[6] or dt.datetime(1970, 1, 1))
                 for r in cur.fetchall()]
 
     rows = load_rows()
@@ -1022,15 +1088,15 @@ def main() -> int:
                         (tuple(rid for rid, _ in plan.updates),))
         for rid, o in plan.updates:
             cur.execute(
-                "UPDATE ipaddresses SET ip_addr=INET_ATON(%s), subnetId=%s, hostname=%s, mac=%s,"
+                "UPDATE ipaddresses SET ip_addr=%s, subnetId=%s, hostname=%s, mac=%s,"
                 " description=%s, lastSeen=%s WHERE id=%s",
-                (o.ip, o.subnet_id, o.name or "", o.mac or None, o.desc, now, rid),
+                (ip_to_db(o.ip), o.subnet_id, o.name or "", o.mac or None, o.desc, now, rid),
             )
         for o in plan.inserts:
             cur.execute(
                 "INSERT INTO ipaddresses (ip_addr, subnetId, hostname, mac, description, lastSeen)"
-                " VALUES (INET_ATON(%s), %s, %s, %s, %s, %s)",
-                (o.ip, o.subnet_id, o.name or "", o.mac or None, o.desc, now),
+                " VALUES (%s, %s, %s, %s, %s, %s)",
+                (ip_to_db(o.ip), o.subnet_id, o.name or "", o.mac or None, o.desc, now),
             )
         db.commit()
         rows = load_rows()
@@ -1102,9 +1168,9 @@ def main() -> int:
     # Live state like lastSeen, so it is kept current on hand rows too; a row
     # the Flint no longer sees keeps its last port.
     if flint_links:
-        cur.execute("SELECT id, INET_NTOA(ip_addr), port FROM ipaddresses WHERE subnetId IN %s",
+        cur.execute("SELECT id, ip_addr, port FROM ipaddresses WHERE subnetId IN %s",
                     (tuple(i for i in subnet_ids.values() if i > 0) or (-1,),))
-        changes = plan_ports([(int(r[0]), r[1], r[2]) for r in cur.fetchall()], flint_links)
+        changes = plan_ports([(int(r[0]), ip_from_db(r[1]), r[2]) for r in cur.fetchall()], flint_links)
         print(f"ports: {len(changes)} changed")
         for rid, port in changes:
             if dry_run:
@@ -1123,8 +1189,8 @@ def main() -> int:
             seen_mac_by_ip.setdefault(o.ip, o.mac)
     enrich_failed = phpipam_enrich.run(
         cur, db, subnet_ids=[i for i in subnet_ids.values() if i > 0], seen_mac_by_ip=seen_mac_by_ip,
-        # A reservation is listed whether or not its device is up, so it does not count as seen.
-        seen_ips={o.ip for o in seen if not o.desc.startswith("-- reservation")}, k8s_nodes=k8s_nodes, env=dict(os.environ), now=now, dry_run=dry_run,
+        # A reservation or a static row is listed whether or not its device is up, so it does not count as seen.
+        seen_ips={o.ip for o in seen if not o.desc.startswith(("-- reservation", "-- static"))}, k8s_nodes=k8s_nodes, env=dict(os.environ), now=now, dry_run=dry_run,
     )
     if enrich_failed:
         # Enrichment owns no rows, so a missing source only leaves its fields stale.
@@ -1211,13 +1277,16 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
     ids: dict[str, int] = {}
     for n in NETWORKS:
         net = ipaddress.ip_network(n.cidr)
-        cur.execute("SELECT id, sectionId, location, vlanId, scanAgent, pingSubnet, discoverSubnet, resolveDNS"
+        cur.execute("SELECT id, sectionId, location, vlanId, masterSubnetId, scanAgent, pingSubnet, discoverSubnet,"
+                    " resolveDNS"
                     " FROM subnets WHERE subnet=%s AND mask=%s",
                     (str(int(net.network_address)), str(net.prefixlen)))
         hit = cur.fetchone()
         loc = locations.get(n.location) if n.location else None
         vlan = vlans.get(n.vlan) if n.vlan else None
         section = sections[section_of(n)]
+        parent = parent_of(n)
+        master = ids.get(parent.cidr, 0) if parent else 0
         if not hit:
             print(f"  creating subnet {n.cidr} ({n.description})")
             if dry_run:
@@ -1226,20 +1295,22 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
             cur.execute(
                 "INSERT INTO subnets (subnet, mask, sectionId, description, masterSubnetId, location, vlanId,"
                 " showName, pingSubnet, discoverSubnet, resolveDNS, scanAgent, isFolder)"
-                " VALUES (%s, %s, %s, %s, 0, %s, %s, 1, 0, 0, 0, 0, 0)",
-                (str(int(net.network_address)), str(net.prefixlen), section, n.description, loc or 0, vlan or 0),
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, 1, 0, 0, 0, 0, 0)",
+                (str(int(net.network_address)), str(net.prefixlen), section, n.description, max(master, 0),
+                 loc or 0, vlan or 0),
             )
             ids[n.cidr] = int(cur.lastrowid)
             continue
         sid = int(hit[0])
         ids[n.cidr] = sid
-        want = (section, loc or 0, vlan or 0, 0, 0, 0, 0)
+        want = (section, loc or 0, vlan or 0, max(master, 0), 0, 0, 0, 0)
         have = tuple(int(x or 0) for x in hit[1:])
         if have != want:
-            print(f"  subnet {n.cidr}: section/location/VLAN/scan flags {have} -> {want}")
+            print(f"  subnet {n.cidr}: section/location/VLAN/parent/scan flags {have} -> {want}")
             if not dry_run:
-                cur.execute("UPDATE subnets SET sectionId=%s, location=%s, vlanId=%s, scanAgent=0, pingSubnet=0,"
-                            " discoverSubnet=0, resolveDNS=0 WHERE id=%s", (section, loc or 0, vlan or 0, sid))
+                cur.execute("UPDATE subnets SET sectionId=%s, location=%s, vlanId=%s, masterSubnetId=%s, scanAgent=0,"
+                            " pingSubnet=0, discoverSubnet=0, resolveDNS=0 WHERE id=%s",
+                            (section, loc or 0, vlan or 0, max(master, 0), sid))
     ensure_access(cur, sections, dry_run)
     if not dry_run:
         db.commit()
