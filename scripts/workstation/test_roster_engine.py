@@ -741,6 +741,30 @@ def test_t3_serve_false_stops_only_t3():
     assert d["accounts"]["emo"]["claude_auth"] is True
 
 
+def test_t3_serve_false_leaves_the_user_out_of_dispatch():
+    # tmux-api polls every dispatch.json user's T3; a stopped server listed
+    # there fired T3LobbyCallsFailing for emo (2026-12-16).
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, "
+        "t3_serve: false, t3_port: 3774, t3_host: t3-emo}, "
+        "wizard: {authentik_user: v, k8s_user: wizard, tier: admin, t3_port: 3773}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert "e" not in d["dispatch"]
+    assert d["dispatch"]["v"]["port"] == 3773
+    assert d["ports"]["emo"] == 3774
+    assert "e=emo" in d["ttyd_user_map"]
+
+
+def test_parked_user_is_left_out_of_dispatch():
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, "
+        "tier: power-user, parked: true}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["dispatch"] == {}
+
+
 def test_parked_implies_t3_serve_off():
     r = _roster(
         "users: {emo: {authentik_user: e, k8s_user: emo, "

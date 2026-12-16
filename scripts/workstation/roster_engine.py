@@ -562,6 +562,12 @@ def derive_desired_state(
     # is served only to the Authentik user who owns that host. A row without a
     # t3_host has no web host, so its entry carries no host. guests are the
     # Authentik users of the row's t3_guests, also admitted to that host.
+    # A row whose T3 server does not run (t3_serve: false, or parked) is left
+    # out: the lobby's tmux-api and agent-api take "this user has a T3 server"
+    # from this file, so a stopped server listed here is polled every few
+    # seconds and fires T3LobbyCallsFailing, and t3-dispatch would proxy its
+    # host to a closed port (502) instead of answering 403. The sticky port
+    # lives in the .env, not here, so true brings the entry back unchanged.
     def _guests(u: User) -> list[str]:
         return [roster.users[g].authentik_user for g in u.t3_guests if g in roster.users]
 
@@ -570,6 +576,7 @@ def derive_desired_state(
         | ({"host": u.t3_host} if u.t3_host else {})
         | ({"guests": _guests(u)} if _guests(u) else {})
         for u in ordered
+        if u.t3_serve and not u.parked
     }
     accounts = {
         u.os_user: Account(
