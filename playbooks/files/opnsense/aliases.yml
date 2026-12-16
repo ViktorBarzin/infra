@@ -9,8 +9,6 @@ aliases:
 - name: wg_snat_pending
   type: network
   content:
-  - 10.3.2.7/32
-  - 192.168.3.0/24
   - 10.3.2.6/32
   - 192.168.8.0/24
   - 192.168.9.0/24
