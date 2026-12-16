@@ -42,6 +42,16 @@
 # slice, as before. Their other, quiet cgroup is left uncapped.
 set -uo pipefail
 
+# CAPS APPLY ONLY WHILE THE DISK IS SLOW. A share is a fixed number, so on its
+# own it throttles a user while the disk has room to spare. On 2026-12-16
+# three users counted as active, one only through an attached terminal, and
+# wizard's T3 unit sat at 60 reads/s against a 66 cap while the disk was 28%
+# busy at 7 ms a read. So the shares are written only when reads took longer
+# than SLOW_AWAIT_MS on average over the last interval; otherwise everyone is
+# uncapped, as for a lone user. This is the signal devvm-io-guard releases on.
+# It does not flap under real contention: the shares add up to the 400 riops
+# QEMU cap, above the ~227 the spindle sustains, so a disk that answers fast
+# while capped means a cap was the limit, not the disk.
 # Cadence lives in devvm-io-fairshare.timer (OnUnitActiveSec), not here.
 # The ceiling to divide. These are devvm's QEMU caps (scripts/apply-mbps-caps.sh),
 # which are the real limit on what this guest can pull, so dividing them is
@@ -63,6 +73,12 @@ DEVICE_WBPS="${DEVVM_DEVICE_WBPS:-62914560}"   # 60 MB/s
 # floor from the observed period means the timer can be retuned without
 # anybody remembering this line exists.
 IDLE_FLOOR_RATE_BPS="${DEVVM_IO_IDLE_FLOOR_RATE_BPS:-68000}"
+SLOW_AWAIT_MS="${DEVVM_IO_FAIRSHARE_SLOW_AWAIT_MS:-15}"
+# Fewer reads than this in an interval is an idle disk, however long they
+# took: slow reads with nothing queued come from the host, and capping devvm's
+# users cannot speed them up.
+MIN_READS="${DEVVM_IO_FAIRSHARE_MIN_READS:-60}"
+DISKSTATS="${DEVVM_IO_FAIRSHARE_DISKSTATS:-/proc/diskstats}"
 STATE="${DEVVM_IO_FAIRSHARE_STATE:-/run/devvm-io-fairshare.state}"
 TEXTFILE_DIR="${DEVVM_TEXTFILE_DIR:-/var/lib/node_exporter/textfile}"
 DRY_RUN="${DEVVM_IO_FAIRSHARE_DRY_RUN:-0}"
@@ -101,6 +117,23 @@ elapsed=$(( now_ts - ${prev[__ts]:-0} ))
 (( elapsed > 1800 )) && elapsed=1800
 IDLE_FLOOR_BYTES=$(( IDLE_FLOOR_RATE_BPS * elapsed ))
 
+# Was the disk slow over the interval? Reads completed (field 4) and ms spent
+# reading (field 7) of the root device. No earlier sample, or a counter that
+# went backwards, gives no verdict, and then the shares apply as they always
+# did.
+disk_reads=""; disk_read_ms=""
+read -r disk_reads disk_read_ms < <(awk -v ma="${DEVNUM%%:*}" -v mi="${DEVNUM##*:}" \
+  '$1==ma && $2==mi {print $4, $7; exit}' "$DISKSTATS" 2>/dev/null)
+slow=1; await_ms=""
+if [[ "$disk_reads" =~ ^[0-9]+$ && "$disk_read_ms" =~ ^[0-9]+$ \
+      && "${prev[__disk_reads]:-}" =~ ^[0-9]+$ && "${prev[__disk_read_ms]:-}" =~ ^[0-9]+$ ]]; then
+  dr=$(( disk_reads - prev[__disk_reads] )); dms=$(( disk_read_ms - prev[__disk_read_ms] ))
+  if (( dr >= 0 && dms >= 0 )); then
+    (( dr > 0 )) && await_ms=$(( dms / dr ))
+    if (( dr < MIN_READS || dms <= SLOW_AWAIT_MS * dr )); then slow=0; fi
+  fi
+fi
+
 # Every cgroup holding a user's work, as "<label> <user> <dir>": the label is
 # what the state file and the dry-run output call it. A uid with no account
 # gets "#<uid>" as its user, so it is still counted on its own.
@@ -121,6 +154,7 @@ done
 declare -A user_active=() moving=()
 users=(); : > "$STATE.tmp"
 echo "__ts $now_ts" >> "$STATE.tmp"
+[[ -n "$disk_reads" ]] && printf '__disk_reads %s\n__disk_read_ms %s\n' "$disk_reads" "$disk_read_ms" >> "$STATE.tmp"
 for e in "${entries[@]}"; do
   read -r label user d <<<"$e"
   bytes=$(awk -v dn="$DEVNUM" '$1==dn{for(i=1;i<=NF;i++){if($i~/^rbytes=/) r=substr($i,8); if($i~/^wbytes=/) w=substr($i,8)}} END{print (r+w)+0}' "$d/io.stat" 2>/dev/null)
@@ -150,12 +184,16 @@ apply() { # label, dir, value
 # The riops value for an otherwise uncapped cgroup: max, unless the guard is
 # clamping.
 free_riops="${clamp:-max}"
-if (( n <= 1 )); then
+if (( n <= 1 || slow == 0 )); then
   for e in "${entries[@]}"; do
     read -r label user d <<<"$e"
     apply "$label" "$d" "riops=$free_riops rbps=max wbps=max"
   done
-  msg="io fairshare: ${n} active, no caps (whole device available)"
+  if (( n <= 1 )); then
+    msg="io fairshare: ${n} active, no caps (whole device available)"
+  else
+    msg="io fairshare: ${n} active, reads took ${await_ms:-0} ms, no caps (disk not slow)"
+  fi
   share_riops=0
 else
   share_riops=$(( DEVICE_RIOPS / n )); share_rbps=$(( DEVICE_RBPS / n )); share_wbps=$(( DEVICE_WBPS / n ))
@@ -207,6 +245,11 @@ if [[ -n "$TEXTFILE_DIR" && -d "$TEXTFILE_DIR" && "$DRY_RUN" != "1" ]]; then
     echo "# HELP devvm_io_share_riops Read IOPS each active user is currently allowed, including a devvm-io-guard clamp; 0 means uncapped."
     echo "# TYPE devvm_io_share_riops gauge"
     echo "devvm_io_share_riops $share_riops"
+    if [[ -n "$await_ms" ]]; then
+      echo "# HELP devvm_io_fairshare_read_await_ms Average read time on the devvm disk over the last interval; the shares apply above ${SLOW_AWAIT_MS}."
+      echo "# TYPE devvm_io_fairshare_read_await_ms gauge"
+      echo "devvm_io_fairshare_read_await_ms $await_ms"
+    fi
     echo "# HELP devvm_io_fairshare_last_run_timestamp_seconds When this last completed."
     echo "# TYPE devvm_io_fairshare_last_run_timestamp_seconds gauge"
     echo "devvm_io_fairshare_last_run_timestamp_seconds $(date +%s)"

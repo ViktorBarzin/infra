@@ -17,7 +17,7 @@ The existing limits did not engage for this load:
 | Limit | Why it did not engage |
 |---|---|
 | QEMU read cap on VM 102, 400 IOPS | The spindle sustains about 227 read IOPS, so the cap is above what the disk can deliver |
-| `devvm-io-fairshare`, `io.max` per user | Caps only when two or more users are active, at 200 riops each. A lone user is uncapped |
+| `devvm-io-fairshare`, `io.max` per user | Caps only when two or more users are active and devvm reads averaged over 15 ms in the last interval. Shares divide 400 riops. A lone user is uncapped |
 | `io.latency` | Not compiled into the guest or the Proxmox kernel |
 
 ```mermaid
@@ -63,6 +63,8 @@ The 150 reads/s line comes from the first enforcing hours on 2026-10-12. The rea
 `devvm-io-fairshare.sh` reads the clamp file on every run and uses the lower of its own share and the clamp, including for a lone user. Without that, its 2-minute timer would lift the clamp.
 
 `devvm-io-fairshare.sh` counts a user as active when they have a tmux client attached, or when their login slice or T3 unit moved more than 68 kB/s since the last run. An active user's share is split evenly between those of their two cgroups that moved bytes, so a user working in a terminal and in T3 at once still takes one share. A user active only through an attached terminal has the share on the login slice. Every other cgroup is left uncapped. Over the 7 days to 2026-12-11, emo's T3 unit crossed 68 kB/s in 0.2% of 10-minute windows, so a user alone with emo's T3 open still has the whole disk.
+
+The shares apply only while the disk is slow: devvm reads averaged more than 15 ms over the last interval, with at least 60 reads in it. Otherwise every cgroup is uncapped, as for a lone user, and the log reads `reads took N ms, no caps (disk not slow)`. The first run after a reboot has no earlier disk sample and applies the shares. A share is a fixed number, so without this rule it throttled users while the disk had room. On 2026-12-16 three users counted as active, one only through an attached terminal, and wizard's T3 unit read 60 reads/s against a 66 cap while the disk was 28% busy at 7 ms a read. The rule does not flap under contention: the shares add up to 400 riops, above the about 227 the spindle sustains, so a fast disk under caps means a cap was the limit. Settings: `DEVVM_IO_FAIRSHARE_SLOW_AWAIT_MS` (15) and `DEVVM_IO_FAIRSHARE_MIN_READS` (60). Metric: `devvm_io_fairshare_read_await_ms`.
 
 ### What it stops, and what it never stops
 
