@@ -203,7 +203,27 @@ else
   else
     bad "a lone T3 user is held to the guard's clamp" "got: $(tr '\n' '|' <<<"$out10")"
   fi
-  rm -rf "$T6" "$T7"
+
+  # A delegated T3 unit keeps the T3 server in <unit>/server and the agents
+  # in <unit>/agents. Only the agents take the share, so agent builds cannot
+  # starve the server's own reads (2026-12-16).
+  T9=$(mktemp -d); S9="$T9/state"
+  mktree "$T9/cg" "$DN" "$ME_UID:0" 64000:0
+  mkt3 "$T9/t3" "$DN" "$ME:0"
+  mkdir -p "$T9/t3/t3-serve@$ME.service/server" "$T9/t3/t3-serve@$ME.service/agents"
+  : > "$T9/t3/t3-serve@$ME.service/agents/io.max"
+  run "$T9/cg" "$S9" /nonexistent "$T9/t3" >/dev/null
+  sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S9" 2>/dev/null
+  mktree "$T9/cg" "$DN" "$ME_UID:0" 64000:$((16 * 1024 * 1024))
+  mkt3 "$T9/t3" "$DN" "$ME:$((16 * 1024 * 1024))"
+  DRY_OUT="$(run "$T9/cg" "$S9" /nonexistent "$T9/t3")"
+  if grep -q "would set t3-serve@$ME io.max: riops=200" <<<"$DRY_OUT" \
+     && grep -q "t3-serve@$ME.service/agents/io.max" <<<"$DRY_OUT"; then
+    ok "a split T3 unit takes the share on its agents group"
+  else
+    bad "a split T3 unit takes the share on its agents group" "got: $(tr '\n' '|' <<<"$DRY_OUT")"
+  fi
+  rm -rf "$T6" "$T7" "$T9"
 fi
 
 # --- caps apply only while the disk is slow --------------------------------

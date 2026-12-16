@@ -577,6 +577,74 @@ class Guard:
                 out.append((name, os.path.join(root, name)))
         return sorted(out)
 
+    # ---- T3 placement ------------------------------------------------------
+    # A T3 unit holds the T3 server and every agent it runs. With one io.max
+    # for all of them, agent builds starved the server's own database and git
+    # reads, and the T3 UI stalled. A delegated unit (Delegate=yes,
+    # DelegateSubgroup=server) starts the server in <unit>/server; agents are
+    # moved here into <unit>/agents, and only that group is capped. A unit
+    # without a server group is left as it is.
+
+    def cap_path(self, path):
+        """Where a cgroup's io.max goes: <unit>/agents for a split T3 unit."""
+        agents = os.path.join(path, "agents")
+        if os.path.isdir(os.path.join(path, "server")) and os.path.isdir(agents):
+            return agents
+        return path
+
+    def is_agent(self, pid):
+        """pid or one of its ancestors carries T3's per-thread marker. Chrome
+        started by Playwright drops the environment, so ancestry decides."""
+        for _ in range(32):
+            try:
+                env = open(os.path.join(self.cfg.proc_root, str(pid), "environ"),
+                           "rb").read()
+            except OSError:
+                return False
+            if env.startswith(b"T3CODE_THREAD_ID=") or b"\0T3CODE_THREAD_ID=" in env:
+                return True
+            try:
+                pid = parse_stat(read_file(os.path.join(
+                    self.cfg.proc_root, str(pid), "stat")))["ppid"]
+            except (OSError, ValueError, KeyError):
+                return False
+            if pid <= 1:
+                return False
+        return False
+
+    def place_t3_agents(self):
+        if self.cfg.dry_run:
+            return
+        try:
+            names = os.listdir(self.cfg.t3_root)
+        except OSError:
+            return
+        for name in names:
+            unit = os.path.join(self.cfg.t3_root, name)
+            server = os.path.join(unit, "server")
+            if not T3_UNIT_DIR.match(name) or not os.path.isdir(server):
+                continue
+            agents = os.path.join(unit, "agents")
+            try:
+                os.makedirs(agents, exist_ok=True)
+                if "io" not in read_file(os.path.join(unit, "cgroup.subtree_control")).split():
+                    with open(os.path.join(unit, "cgroup.subtree_control"), "w") as fh:
+                        fh.write("+io")
+                pids = [int(x) for x in read_file(
+                    os.path.join(server, "cgroup.procs")).split()]
+            except (OSError, ValueError) as exc:
+                self.log("error", stage="place", cgroup=name, err=exc)
+                continue
+            for pid in pids:
+                if not self.is_agent(pid):
+                    continue
+                try:
+                    with open(os.path.join(agents, "cgroup.procs"), "a") as fh:
+                        fh.write("%d\n" % pid)
+                    self.counters["t3-agent-moved"] += 1
+                except OSError:
+                    pass        # exited between the read and the move
+
     def display(self, key):
         """wizard for user-1000.slice, t3:wizard for t3-serve@wizard.service."""
         m = USER_SLICE_DIR.match(key)
@@ -686,7 +754,7 @@ class Guard:
             if self.applied.get(key) == per:
                 continue
             try:
-                with open(os.path.join(path, "io.max"), "w") as fh:
+                with open(os.path.join(self.cap_path(path), "io.max"), "w") as fh:
                     fh.write("%s riops=%d" % (self.cfg.devnum, per))
                 self.applied[key] = per
             except OSError as exc:
@@ -929,6 +997,7 @@ class Guard:
         cfg = self.cfg
         self.psi = parse_psi(read_file(os.path.join(cfg.proc_root,
                                                     "pressure", "io")))
+        self.place_t3_agents()
         high = self.psi[0] > cfg.trigger
         if high:
             if self.above_since is None:
@@ -1060,7 +1129,8 @@ class Guard:
         for action in ("clamp", "would-clamp", "release", "would-release",
                        "kill", "would-kill", "no-victim", "skip-clamp",
                        "stop-session-requested", "stop-session",
-                       "stop-session-failed", "would-stop-session", "no-session"):
+                       "stop-session-failed", "would-stop-session", "no-session",
+                       "t3-agent-moved"):
             lines.append('devvm_io_guard_decisions_total{action="%s"} %d'
                          % (action, c[action]))
         lines += [

@@ -41,11 +41,13 @@ Each user has two cgroups, and both guards treat them as that user's work:
 | Cgroup | What runs there |
 |---|---|
 | `user.slice/user-<uid>.slice`, the login slice | tmux, ssh, agents started in a terminal and their Bash scopes |
-| `system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service`, the T3 unit | The T3 server, every T3 agent, and every command those agents run, in one flat cgroup |
+| `system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service`, the T3 unit | The T3 server in `<unit>/server`, and every T3 agent with the commands it runs in `<unit>/agents` |
 
 The T3 unit was added on 2026-12-11. Before that, both guards saw only login slices. Over the 7 days before, the T3 units made 57% of the devvm's disk reads and the login slices 12%. During two stalls that day, the guard clamped the login slices (`readers=-`), found no victim, and the agents in T3 kept the disk saturated.
 
-The T3 unit also holds the T3 server, so a clamp slows that user's T3 interface as well as their agents.
+Both guards cap only `<unit>/agents`, so a clamp or a share slows a user's agents and leaves their T3 interface alone. Until 2026-12-16 the unit was one flat cgroup with one `io.max`. Agent builds then starved the server's own database and git reads: the T3 UI stalled, and `t3 thread list` failed after 10 s.
+
+The drop-in `t3-serve@.service.d/50-delegate.conf` sets `Delegate=yes` and `DelegateSubgroup=server`, so systemd starts the server in `<unit>/server`. On every 2-second sweep, devvm-io-guard enables `io` in the unit's `cgroup.subtree_control`, creates `<unit>/agents`, and moves each process in `server` whose environment, or an ancestor's, has `T3CODE_THREAD_ID`. The ancestry check is needed because Chrome started by Playwright drops the environment. Each move counts in `devvm_io_guard_decisions_total{action="t3-agent-moved"}`. The server's own git calls have no marker and stay with the server. A unit without a `server` group is capped whole, as before. The drop-in takes effect when an instance next starts. Delegation hands the unit's cgroup to its user, so an agent could move itself back to `server`; nothing does that today.
 
 ### What triggers it
 
