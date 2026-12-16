@@ -139,6 +139,15 @@ module "wrongmove" {
     # Lets an admin start a sweep from the app (POST /api/refresh). It stayed
     # off until the cutover so nobody scraped Rightmove beside the Python app.
     { name = "LISTING_REFRESH", value = "on" },
+    # Guests search and open properties with no account (realestate-crawler
+    # specs/001-guest-access). Saving anything still needs an account.
+    { name = "PUBLIC_MODE", value = "on" },
+    # Each access request is approved at the sign-in that files it, so a new
+    # account, or an existing Authentik account outside the Wrongmove groups,
+    # is a member at once (@viktorbarzin/auth 1.3.0 approval "auto").
+    # signup_mode stays "request": the access-request policy is what admits
+    # an existing account, and it exists only in request mode.
+    { name = "ACCESS_APPROVAL", value = "auto" },
   ], local.wrongmove_alert_env, local.wrongmove_ai_env)
   # TELEMETRY_WRITE_KEY, SENTRY_DSN, SENTRY_BROWSER_DSN (telemetry.tf).
   secret_env = local.wrongmove_telemetry_secret_env
@@ -148,7 +157,9 @@ module "wrongmove" {
   users_group  = "Wrongmove Users"
   admins_group = "Wrongmove Admins"
   agents_group = "Wrongmove Agents"
-  # The owner approves sign-up requests in the app. initial_user_pks applies
+  # Sign-up files an access request, which the app approves at once
+  # (ACCESS_APPROVAL above); an admin can still approve on /admin/requests
+  # a request that automatic approval could not. initial_user_pks applies
   # only when the group is created, so it changes nothing on the imported one.
   signup_mode      = "request"
   initial_user_pks = [local.wrongmove_owner_pk]
