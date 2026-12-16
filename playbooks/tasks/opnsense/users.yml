@@ -118,3 +118,57 @@
       vars:
         ansible_python_interpreter: "{{ ansible_playbook_python }}"
       no_log: true
+
+# Infra's Network view (stacks/infra-map): a user that may only read the
+# routing table. page-diagnostics-routingtables grants
+# api/diagnostics/interface/get_routes* and nothing else; the interfaces and
+# WireGuard pages are left out because their APIs include reload and restart.
+# The routes list carries every connected subnet with its interface, the
+# box's own addresses and the WireGuard site LANs, which is all the view
+# draws. Same shape as the Homepage user: no usable password, one API key
+# kept in Vault secret/infra-map opnsense_key / opnsense_secret.
+- name: Infra Network view user (routing table only)
+  opnsense_mvc:
+    search: auth/user/search
+    get: auth/user/get
+    add: auth/user/add
+    set: auth/user/set
+    delete: auth/user/del
+    item_root: user
+    match_key: name
+    items:
+      - >-
+        {{ {'name': 'infra-map', 'descr': 'Infra Network view (API only, routing table)',
+            'priv': 'page-diagnostics-routingtables'}
+           | combine({} if 'infra-map' in (opn_users.json.rows | map(attribute='name'))
+                     else {'scrambled_password': true}) }}
+    prune: false
+
+- name: Create the Infra API key and keep it in Vault
+  when: >-
+    not ansible_check_mode and
+    (opn_hp_keys.json.rows | selectattr('username', 'equalto', 'infra-map') | list | length) == 0
+  block:
+    - name: Create the Infra API key
+      ansible.builtin.uri:
+        url: "{{ opn_api_url }}/auth/user/add_api_key/infra-map"
+        method: POST
+        body_format: json
+        body: {}
+      register: opn_im_newkey
+      failed_when: opn_im_newkey.json.result != 'ok'
+      no_log: true
+
+    # Values go in on stdin, never in argv (the devvm is shared).
+    - name: Store the Infra API key in Vault
+      ansible.builtin.command:
+        argv: [vault, kv, patch, secret/infra-map, "{{ item.field }}=-"]
+        stdin: "{{ item.value }}"
+        stdin_add_newline: false
+      loop:
+        - {field: opnsense_key, value: "{{ opn_im_newkey.json.key }}"}
+        - {field: opnsense_secret, value: "{{ opn_im_newkey.json.secret }}"}
+      delegate_to: localhost
+      vars:
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      no_log: true

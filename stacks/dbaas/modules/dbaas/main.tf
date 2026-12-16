@@ -783,6 +783,32 @@ EOT
   }
 }
 
+# phpipam_read: a SELECT-only login on the phpipam database, for Infra's
+# Network view (stacks/infra-map), which lists Sofia's household devices and
+# must not hold phpIPAM's own password. SELECT on phpipam.* only, connection
+# limit 3. The password is owned by Vault (static role `mysql-phpipam-read`,
+# stacks/vault), so this only creates the user and never resets the password.
+resource "null_resource" "mysql_phpipam_read_user" {
+  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+
+  triggers = {
+    username = "phpipam_read"
+    grants   = "phpipam.SELECT;max3"
+    instance = local.mysql_active
+  }
+
+  provisioner "local-exec" {
+    command = <<EOT
+kubectl --kubeconfig ${var.kube_config_path} exec -i -n dbaas ${local.mysql_active}-0 -c mysql -- sh -c 'exec mysql -uroot -p"$MYSQL_ROOT_PASSWORD"' <<'SQL'
+CREATE USER IF NOT EXISTS 'phpipam_read'@'%' IDENTIFIED WITH caching_sha2_password BY 'changeme-vault-will-rotate' WITH MAX_USER_CONNECTIONS 3;
+ALTER USER 'phpipam_read'@'%' WITH MAX_USER_CONNECTIONS 3;
+GRANT SELECT ON `phpipam`.* TO 'phpipam_read'@'%';
+FLUSH PRIVILEGES;
+SQL
+EOT
+  }
+}
+
 resource "kubernetes_deployment" "mysqld_exporter" {
   metadata {
     name      = "mysqld-exporter"

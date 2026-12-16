@@ -6,7 +6,7 @@
 # docs/plans/2026-12-15-sofia-perimeter-firewall.md), the household DNS, the
 # transit link to OPNsense and the static routes over it, the IPv4 port
 # forwards (ADR-0049), the break-glass WireGuard
-# (docs/runbooks/breakglass-ssh.md) and the two restricted SSH keys.
+# (docs/runbooks/breakglass-ssh.md) and the three restricted SSH keys.
 #
 # Run it from the devvm after every GL firmware upgrade, and after a change to
 # any file it installs. It is idempotent. An upgrade drops opkg packages and
@@ -60,6 +60,14 @@ phpipam_cmd=$(tr -d '\n' <"$HERE/../../stacks/phpipam/files/sofia_flint_dump.sh"
 phpipam_pub=$(vault kv get -field=phpipam_flint_ssh_key secret/viktor | ssh-keygen -y -f /dev/stdin | cut -d' ' -f1,2)
 printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s phpipam-import@k8s\n' "$phpipam_cmd" "$phpipam_pub" |
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-phpipam"
+# Infra's Network view (stacks/infra-map) logs in once a day with a key that
+# can only run files/sofia_flint_topology.sh: interfaces, Bridges, routes, the
+# allowlisted uci options (no key, password or private key), ARP, leases and
+# Wi-Fi clients. No ping sweep. The public half comes from Vault, as above.
+inframap_cmd=$(tr -d '\n' <"$HERE/../../stacks/infra-map/files/sofia_flint_topology.sh")
+inframap_pub=$(vault kv get -field=flint_ssh_key secret/infra-map | ssh-keygen -y -f /dev/stdin | cut -d' ' -f1,2)
+printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s infra-map@k8s\n' "$inframap_cmd" "$inframap_pub" |
+	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-inframap"
 
 # Break-glass WireGuard (docs/runbooks/breakglass-ssh.md, "Break-glass
 # WireGuard on the Flint"): the Flint's private key and each peer's public key
@@ -87,6 +95,8 @@ pin_key() {
 pin_key 'command="sysupgrade -k -b' "command=\"sysupgrade -k -b - 2>/dev/null\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $1"
 pin_key 'phpipam-import@k8s' "$(cat /tmp/sofia-key-phpipam)"
 rm -f /tmp/sofia-key-phpipam
+pin_key 'infra-map@k8s' "$(cat /tmp/sofia-key-inframap)"
+rm -f /tmp/sofia-key-inframap
 
 # install SRC DEST: move SRC into place if it differs, keep DEST over upgrades.
 install() {
