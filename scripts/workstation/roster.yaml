@@ -138,6 +138,17 @@ users:
   #  ebarzin/agents added 2026-11-03, when the ~/code monorepo was dissolved: his
   #  AGENTS.md moved from its docs/agents/users/emo/ to this private repo, which
   #  he owns (Forgejo login ebarzin) and viktor is a collaborator on.
+  ivanpetrov: {authentik_user: vanka7aflamee, k8s_user: ivanpetrov, tier: namespace-owner, namespaces: [ivanpetrov], code_layout: workspace, repos: [tatkovagradina, app-kit, ivanpetrov/agents], agents_repo: ivanpetrov/agents, t3_port: 3776, t3_host: t3-ivanpetrov}
+  #  Ivan Petrov, added 2026-12-16 (Viktor): he runs the Tatkova Gradina shop with
+  #  his father and develops viktor/tatkovagradina from his T3 host, web only.
+  #  His Authentik account was made for him on his email before his first
+  #  sign-in. The shop's secrets live under his Vault path
+  #  (secret/ivanpetrov/tatkovagradina/app and /owner), which his
+  #  namespace-owner policy covers. He pushes straight to the app's master
+  #  (Forgejo write collaborator, no branch protection); app-kit is read only.
+  #  Claude runs on a setup-token from Viktor's seat (Vault
+  #  secret/workstation/claude-users/ivanpetrov). 3775 is still held by
+  #  ancamilea's sticky port file, so he takes 3776.
   #  app-kit added 2026-11-11 (Viktor: emo builds new apps on the default
   #  stack), so the org policy's ~/code/app-kit/docs/stack.md exists for him.
   #  ebarzin/vermont-device-configs added 2026-11-11 (disposable-devvm plan): his

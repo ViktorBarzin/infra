@@ -16,9 +16,14 @@ variable "tls_secret_name" {
 # viktor/tatkovagradina, private; docs/architecture.md there). Storefront
 # pages are public: shoppers browse and order without signing in. Everything
 # under /admin calls the app's own requireAdmin, which signs in through the
-# module's OIDC application; Viktor is the only admin.
+# module's OIDC application; the admins are Viktor and Ivan Petrov.
 #
-# Vault KV secret/tatkovagradina, seeded by hand on 2026-12-15:
+# Vault KV secret/ivanpetrov/tatkovagradina/app, seeded by hand on 2026-12-15
+# as secret/tatkovagradina and moved on 2026-12-16 under Ivan Petrov's own
+# Vault path, which his namespace-owner policy covers (scripts/workstation/
+# roster.yaml). His live account logins sit beside it at
+# secret/ivanpetrov/tatkovagradina/owner. The store reads it through vault-kv
+# as before; the tatkovagradina namespace is not a tenant namespace.
 #   better_auth_secret, oidc_client_id   the module's auth ExternalSecret
 #   link_token_secret, client_key_secret, brevo_webhook_token
 #                                        random, signing keys of the shop
@@ -39,9 +44,10 @@ variable "tls_secret_name" {
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = "tatkovagradina"
-  display_name = "Tatkova Gradina"
-  tier         = local.tiers.aux
+  name          = "tatkovagradina"
+  vault_kv_name = "ivanpetrov/tatkovagradina/app"
+  display_name  = "Tatkova Gradina"
+  tier          = local.tiers.aux
 
   # PRIVATE ghcr package from the private repo: Kyverno copies
   # ghcr-credentials into the namespace (stacks/kyverno ghcr_private_namespaces).
@@ -104,7 +110,7 @@ module "app" {
   secret_env = concat(local.telemetry_secret_env, local.mail_secret_env, local.bucket_secret_env)
 
   initial_user_pks  = [data.authentik_user.viktor.id]
-  admin_user_pks    = [data.authentik_user.viktor.id]
+  admin_user_pks    = [data.authentik_user.viktor.id, data.authentik_user.ivan.id]
   reader_managed_by = "infra/stacks/tatkovagradina/authentik.tf"
 
   ingress = {
