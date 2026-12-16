@@ -10,6 +10,10 @@ The homelab network is built on three isolated segments behind OPNsense (managem
 
 OPNsense 26.7.8 is the edge firewall since 2026-11-10 (ADR-0038). It runs as Proxmox VM 100 on the addresses and MACs pfSense had, so no address changed at the cutover. pfSense VM 101, the old rollback, was destroyed on 2026-12-15 (ADR-0038 amendment). The VM is declared in `stacks/opnsense`, the configuration in `playbooks/files/opnsense/` (applied by `playbooks/opnsense.yml`); operations and the cutover steps are in `docs/runbooks/opnsense.md`.
 
+### The Sofia network as a drawing
+
+`https://infra.viktorbarzin.me/network` (Infra's Network view, signed-in Infra Users: Viktor and emo) draws the Sofia Site in 2D, from live data read once a day: every Device, Cable and Wi-Fi link with ports; the switch chips, Bridges and VLANs; both routers with their subnets, routes and NAT; 13 Traffic paths animated along the real Cables; and every address in one table. It reads phpIPAM, the home router, OPNsense and Proxmox with read-only accounts (`.claude/reference/service-catalog.md`, row infra-map). phpIPAM's own drawing stays at `phpipam.viktorbarzin.me/topology/`.
+
 ## Sites and their address ranges
 
 Every Site has its own ranges, and traffic between Sites is routed over WireGuard with no NAT, so each device sees the other side's real address (ADR-0050). A new Site or subnet takes the next free `192.168.N.0/24` and goes into this table and phpIPAM (`stacks/phpipam/files/phpipam_import.py`, one section per Site) before it is used; `test_phpipam_import.py` checks that the two agree.

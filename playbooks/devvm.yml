@@ -250,6 +250,7 @@
     devvm_skills_users:
       - wizard
       - emo
+      - ivanpetrov
     # Pinned on purpose: this npm package runs unattended as each user, so the
     # version is a reviewed choice. Bump it when you mean to.
     devvm_skills_cli: skills@1.5.23

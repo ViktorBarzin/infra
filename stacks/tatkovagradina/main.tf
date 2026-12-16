@@ -110,7 +110,7 @@ module "app" {
   secret_env = concat(local.telemetry_secret_env, local.mail_secret_env, local.bucket_secret_env)
 
   initial_user_pks  = [data.authentik_user.viktor.id]
-  admin_user_pks    = [data.authentik_user.viktor.id, data.authentik_user.ivan.id]
+  admin_user_pks    = [data.authentik_user.viktor.id, data.authentik_user.ivan.id, data.authentik_user.shop.id]
   reader_managed_by = "infra/stacks/tatkovagradina/authentik.tf"
 
   ingress = {
