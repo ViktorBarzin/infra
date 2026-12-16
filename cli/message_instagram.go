@@ -21,7 +21,8 @@ import (
 // transcribes its voice notes on this machine. It is read-only on purpose:
 // Instagram is the most ban-aggressive of the three platforms (design doc,
 // "Instagram, read only"), so send and contacts are refused and the browser
-// half only opens the inbox, opens the thread and presses Play.
+// half only opens the inbox, opens the thread and presses Play. Photos in the
+// thread are saved next to the voice notes and printed as their path.
 
 //go:embed message_instagram_lib.js
 var messageInstagramLibJS string
@@ -48,6 +49,14 @@ type igAudio struct {
 	DurationMs int64  `json:"durationMs"`
 }
 
+// igPhoto is one image of a message: File is its name in the browser half's
+// output directory when it was saved this run, Error why it was not.
+type igPhoto struct {
+	Fbid  string `json:"fbid"`
+	File  string `json:"file"`
+	Error string `json:"error"`
+}
+
 type igMessage struct {
 	ID         string    `json:"id"`
 	TsMs       int64     `json:"tsMs"`
@@ -57,14 +66,19 @@ type igMessage struct {
 	Type       string    `json:"type"`
 	Text       string    `json:"text"`
 	Audio      []igAudio `json:"audio"`
+	Photos     []igPhoto `json:"photos"`
 }
 
-// igResult is what the browser half writes to result.json.
+// igResult is what the browser half writes to result.json. UnparsedPhotos
+// holds the content of each image message with no image URL found in it.
 type igResult struct {
-	Thread       igThread    `json:"thread"`
-	Messages     []igMessage `json:"messages"`
-	MissingAudio []string    `json:"missingAudio"`
-	Plays        int         `json:"plays"`
+	Thread         igThread          `json:"thread"`
+	Messages       []igMessage       `json:"messages"`
+	MissingAudio   []string          `json:"missingAudio"`
+	Plays          int               `json:"plays"`
+	PhotoFetches   int               `json:"photoFetches"`
+	PhotoStop      string            `json:"photoStop"`
+	UnparsedPhotos []json.RawMessage `json:"unparsedPhotos"`
 }
 
 type igSegment struct {
@@ -203,18 +217,52 @@ func igLoadTranscripts(dir string) map[string]string {
 	return out
 }
 
+// igCopyPrivate copies src to dst, mode 0600.
+func igCopyPrivate(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(dst, 0o600)
+}
+
 // igSaveAudio copies a captured voice note into the thread directory as
 // <fbid>.m4a, mode 0600, and returns its path.
 func igSaveAudio(src, dir, fbid string) (string, error) {
-	b, err := os.ReadFile(src)
-	if err != nil {
-		return "", err
-	}
 	dst := filepath.Join(dir, fbid+".m4a")
-	if err := os.WriteFile(dst, b, 0o600); err != nil {
-		return "", err
+	return dst, igCopyPrivate(src, dst)
+}
+
+var igPhotoExts = map[string]bool{".jpg": true, ".png": true, ".webp": true, ".gif": true, ".heic": true, ".avif": true}
+
+// igSavePhoto copies a photo the browser half saved in out, by its file name
+// <id>.<ext>, into the thread directory, mode 0600, and returns its path.
+func igSavePhoto(out, dir, name string) (string, error) {
+	if name != filepath.Base(name) || !igPhotoExts[filepath.Ext(name)] {
+		return "", fmt.Errorf("instagram read: bad photo file name %q", name)
 	}
-	return dst, os.Chmod(dst, 0o600)
+	dst := filepath.Join(dir, name)
+	return dst, igCopyPrivate(filepath.Join(out, name), dst)
+}
+
+// igLoadPhotos returns the photos already saved in dir, by id.
+func igLoadPhotos(dir string) map[string]string {
+	out := map[string]string{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		ext := filepath.Ext(e.Name())
+		if e.IsDir() || !igPhotoExts[ext] {
+			continue
+		}
+		out[strings.TrimSuffix(e.Name(), ext)] = filepath.Join(dir, e.Name())
+	}
+	return out
 }
 
 // parseTranscriberOutput reads the helper's JSON lines, by input file path.
@@ -243,8 +291,9 @@ func igFmtDuration(ms int64) string {
 }
 
 // formatIGRead prints the thread oldest first, one message per line, with each
-// voice note's transcript inline so the output pastes straight into a session.
-func formatIGRead(res igResult, transcripts, failed map[string]string, loc *time.Location) string {
+// voice note's transcript and each photo's path inline, so the output pastes
+// straight into a session. photos maps a photo id to its saved path.
+func formatIGRead(res igResult, transcripts, failed, photos map[string]string, loc *time.Location) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "--- %s (Instagram, last %d) ---\n", res.Thread.Title, len(res.Messages))
 	for _, m := range res.Messages {
@@ -274,6 +323,22 @@ func formatIGRead(res igResult, transcripts, failed map[string]string, loc *time
 			if body == "" {
 				body = "[" + strings.ToLower(m.Type) + "]"
 			}
+		case "photo":
+			var parts []string
+			for _, p := range m.Photos {
+				switch {
+				case photos[p.Fbid] != "":
+					parts = append(parts, "[photo] "+photos[p.Fbid])
+				case p.Error != "":
+					parts = append(parts, "[photo] (not saved: "+p.Error+")")
+				default:
+					parts = append(parts, "[photo] (not saved this run)")
+				}
+			}
+			if len(parts) == 0 {
+				parts = append(parts, "[photo] (not saved: no image URL in the page's data)")
+			}
+			body = strings.TrimSpace(strings.Join(parts, " ") + " " + m.Text)
 		case "share":
 			body = strings.TrimSpace("[shared post] " + m.Text)
 		default:
@@ -351,6 +416,7 @@ func messageReadInstagram(o messageOpts) error {
 		return err
 	}
 	transcripts := igLoadTranscripts(dir)
+	photos := igLoadPhotos(dir)
 
 	key := igThreadKeyArg(o.to)
 	if key == "" {
@@ -370,10 +436,16 @@ func messageReadInstagram(o messageOpts) error {
 		cached = append(cached, fbid)
 	}
 	sort.Strings(cached)
+	cachedPhotos := make([]string, 0, len(photos))
+	for id := range photos {
+		cachedPhotos = append(cachedPhotos, id)
+	}
+	sort.Strings(cachedPhotos)
 	extra := map[string]string{
-		"HOMELAB_IG_OUT":        out,
-		"HOMELAB_IG_CACHED":     strings.Join(cached, ","),
-		"HOMELAB_IG_THREAD_KEY": key,
+		"HOMELAB_IG_OUT":           out,
+		"HOMELAB_IG_CACHED":        strings.Join(cached, ","),
+		"HOMELAB_IG_THREAD_KEY":    key,
+		"HOMELAB_IG_PHOTOS_CACHED": strings.Join(cachedPhotos, ","),
 	}
 	if err := runMessageScript(instagramScript(), o, "read", o.to, extra); err != nil {
 		return fmt.Errorf("instagram read failed: %w", err)
@@ -389,6 +461,36 @@ func messageReadInstagram(o messageOpts) error {
 	}
 	if tj, err := json.Marshal(res.Thread); err == nil {
 		_ = os.WriteFile(filepath.Join(dir, "thread.json"), tj, 0o600)
+	}
+
+	newPhotos, cachedPhotosUsed := 0, 0
+	for _, m := range res.Messages {
+		for _, p := range m.Photos {
+			if p.File == "" {
+				if photos[p.Fbid] != "" {
+					cachedPhotosUsed++
+				}
+				continue
+			}
+			dst, err := igSavePhoto(out, dir, p.File)
+			if err != nil {
+				return err
+			}
+			photos[p.Fbid] = dst
+			newPhotos++
+		}
+	}
+	if len(res.UnparsedPhotos) > 0 {
+		raw, err := json.MarshalIndent(res.UnparsedPhotos, "", "  ")
+		if err == nil {
+			unparsed := filepath.Join(dir, "photo-unparsed.json")
+			if os.WriteFile(unparsed, raw, 0o600) == nil {
+				fmt.Fprintf(os.Stderr, "homelab message: %d image message(s) had no image URL the parser knows; their content is in %s\n", len(res.UnparsedPhotos), unparsed)
+			}
+		}
+	}
+	if res.PhotoStop != "" {
+		fmt.Fprintf(os.Stderr, "homelab message: photo fetches stopped: %s\n", res.PhotoStop)
 	}
 
 	var files []string
@@ -437,8 +539,8 @@ func messageReadInstagram(o messageOpts) error {
 		}
 	}
 
-	fmt.Print(formatIGRead(res, transcripts, failed, time.Local))
-	fmt.Fprintf(os.Stderr, "homelab message: %d new transcript(s), %d from cache; audio and transcripts in %s\n", len(files)-len(failed), countCachedUsed(res, files, transcripts), dir)
+	fmt.Print(formatIGRead(res, transcripts, failed, photos, time.Local))
+	fmt.Fprintf(os.Stderr, "homelab message: %d new transcript(s), %d from cache; %d new photo(s) (%d fetched outside the page), %d from cache; files in %s\n", len(files)-len(failed), countCachedUsed(res, files, transcripts), newPhotos, res.PhotoFetches, cachedPhotosUsed, dir)
 	return nil
 }
 

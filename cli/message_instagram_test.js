@@ -62,12 +62,25 @@ function reactionMsg(id, ts) {
   };
 }
 
+// The shape of an image message was not captured from instagram.com, so the
+// photo fixtures cover the forms the parser accepts: attachments with an
+// attachment_fbid and several sizes, and attachments with only an id.
+const img = (fbid, size) => `https://scontent.example-1.cdninstagram.com/v/t51.2885-15/${fbid}_1_n.jpg?stp=dst-jpg_s${size}x${size}&oh=sig&oe=1`;
+
 function photoMsg(id, ts) {
   return {
     node: {
       id, message_id: id, thread_fbid: '700000000000001', content_type: 'IMAGES', timestamp_ms: String(ts),
       sender_fbid: FRIEND, text_body: null, sender: sender(FRIEND, 'Alice Example'),
-      content: { __typename: 'SlideMessageImageContent', attachments: [{}] }, __typename: 'SlideMessage',
+      content: {
+        __typename: 'SlideMessageImageContent',
+        attachments: [{
+          attachment_fbid: '5100000000000001',
+          preview: { url: img('5100000000000001', 320), width: 320, height: 240 },
+          original: { url: img('5100000000000001', 1080), width: 1080, height: 810 },
+        }],
+      },
+      __typename: 'SlideMessage',
     },
   };
 }
@@ -254,6 +267,65 @@ check('neededAudio lists uncached voice notes still missing their audio', () => 
   const have = new Set(['/v/t59.3654-36/4100000000000002_1_n.mp4/audioclip-1797417496000-20267.mp4']);
   assert.deepStrictEqual(lib.neededAudio(msgs, new Set(), have).map((a) => a.fbid), ['4100000000000001']);
   assert.deepStrictEqual(lib.neededAudio(msgs, new Set(['4100000000000001']), have), []);
+});
+
+check('normalizeMessage lists a photo\'s attachment id and URLs, biggest first', () => {
+  const st = lib.newState();
+  lib.collect(st, threadBody);
+  const th = st.threads.get('800000000000002');
+  const p = lib.recentMessages(st, th, 50).find((m) => m.id === 'mid.$p1');
+  assert.deepStrictEqual(p.photos, [{
+    fbid: '5100000000000001',
+    urls: [img('5100000000000001', 1080), img('5100000000000001', 320)],
+    pathKeys: ['/v/t51.2885-15/5100000000000001_1_n.jpg'],
+  }]);
+  assert.deepStrictEqual(lib.recentMessages(st, th, 50).find((m) => m.id === 'mid.$t1').photos, []);
+});
+
+check('photoAttachments keeps several images in order and skips video and audio URLs', () => {
+  const node = {
+    message_id: 'mid.$p2', content_type: 'IMAGES',
+    content: {
+      images: [
+        { id: '5200000000000001', image_url: img('5200000000000001', 640) },
+        { id: '5200000000000002', image_url: img('5200000000000002', 640), video_url: 'https://scontent.example-1.fna.fbcdn.net/v/t50/x_n.mp4?oh=a' },
+      ],
+    },
+  };
+  assert.deepStrictEqual(lib.photoAttachments(node).map((p) => [p.fbid, p.urls.length]), [['5200000000000001', 1], ['5200000000000002', 1]]);
+});
+
+check('photoAttachments falls back to the message id and ignores non-CDN URLs', () => {
+  const node = { message_id: 'mid.$p3/x', content_type: 'IMAGES', content: { url: img('53', 480), link: 'https://evil.example.com/a.jpg' } };
+  assert.deepStrictEqual(lib.photoAttachments(node), [{ fbid: 'mid__p3_x', urls: [img('53', 480)], pathKeys: ['/v/t51.2885-15/53_1_n.jpg'] }]);
+  assert.deepStrictEqual(lib.photoAttachments({ message_id: 'm', content: { attachments: [{}] } }), []);
+});
+
+check('imageExt names JPEG, PNG, WebP, GIF and HEIC by their bytes, and nothing else', () => {
+  const pad = (b) => Buffer.concat([Buffer.from(b), Buffer.alloc(16)]);
+  assert.strictEqual(lib.imageExt(pad([0xff, 0xd8, 0xff, 0xe0])), 'jpg');
+  assert.strictEqual(lib.imageExt(pad([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), 'png');
+  assert.strictEqual(lib.imageExt(pad(Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1'))), 'webp');
+  assert.strictEqual(lib.imageExt(pad(Buffer.from('GIF89a', 'latin1'))), 'gif');
+  assert.strictEqual(lib.imageExt(pad(Buffer.from('\0\0\0\x18ftypheic', 'latin1'))), 'heic');
+  assert.strictEqual(lib.imageExt(pad(Buffer.from('<!DOCTYPE html>', 'latin1'))), null);
+  assert.strictEqual(lib.imageExt(Buffer.alloc(0)), null);
+});
+
+check('neededPhotos lists uncached photos the page did not load', () => {
+  const st = lib.newState();
+  lib.collect(st, threadBody);
+  const th = st.threads.get('800000000000002');
+  const msgs = lib.recentMessages(st, th, 50);
+  assert.deepStrictEqual(lib.neededPhotos(msgs, new Set()).map((p) => p.fbid), ['5100000000000001']);
+  assert.deepStrictEqual(lib.neededPhotos(msgs, new Set(['5100000000000001'])), []);
+});
+
+check('isImageResponse takes CDN images and leaves voice notes and pages alone', () => {
+  assert.strictEqual(lib.isImageResponse(img('1', 640), 'image/jpeg'), true);
+  assert.strictEqual(lib.isImageResponse('https://scontent.example-1.fna.fbcdn.net/v/t59/x_n.mp4/audioclip-1-2.mp4', 'audio/mp4'), false);
+  assert.strictEqual(lib.isImageResponse('https://www.instagram.com/direct/t/1/', 'image/png'), false);
+  assert.strictEqual(lib.isImageResponse(img('1', 640), 'text/html'), false);
 });
 
 if (failures) {
