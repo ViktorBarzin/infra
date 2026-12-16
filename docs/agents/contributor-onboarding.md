@@ -8,6 +8,7 @@ Moved from the root `AGENTS.md` on 2026-11-09 so it loads only when needed.
 3. Create branch → edit → push → open PR
 4. Viktor reviews → CI applies → Slack notification
 5. Portal: `https://k8s-portal.viktorbarzin.me/onboarding` for full guide
+6. The Sofia network, drawn: `https://infra.viktorbarzin.me/network` (what exists, where it sits, how it connects; Infra Users only)
 
 ### Non-admin workstation users — the AGENT does the git work
 
