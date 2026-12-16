@@ -714,6 +714,42 @@ def test_parking_does_not_touch_the_rest_of_the_account():
     assert a.repos == ("tripit",)
 
 
+def test_t3_serve_defaults_to_true():
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["t3_serve"] is True
+
+
+def test_t3_serve_must_be_a_bool():
+    with pytest.raises(eng.RosterError):
+        _roster(
+            "users: {emo: {authentik_user: e, k8s_user: emo, "
+            "tier: power-user, t3_serve: sometimes}}"
+        )
+
+
+def test_t3_serve_false_stops_only_t3():
+    # emo works in terminal sessions and does not use T3 (Viktor, 2026-12-16).
+    # His T3 server stops; his other daemons keep running, unlike parked.
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, "
+        "tier: power-user, t3_serve: false}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["t3_serve"] is False
+    assert d["accounts"]["emo"]["parked"] is False
+    assert d["accounts"]["emo"]["claude_auth"] is True
+
+
+def test_parked_implies_t3_serve_off():
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, "
+        "tier: power-user, parked: true}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["t3_serve"] is False
+
+
 def test_infra_push_defaults_to_false_so_infra_changes_go_through_a_fork():
     r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
     d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
