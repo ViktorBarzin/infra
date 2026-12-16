@@ -554,6 +554,15 @@ class SofiaFlintTests(unittest.TestCase):
         self.assertEqual(len(dump.strip().splitlines()), 1)
         self.assertNotIn('"', dump)
 
+    def test_the_flint_sweeps_the_home_lan_before_its_arp(self):
+        # Since ADR-0049 OPNsense is off the home LAN, so only the Flint's ARP
+        # table can list quiet fixed-address devices, and only after a sweep.
+        dump = (Path(__file__).parent / "sofia_flint_dump.sh").read_text()
+        self.assertIn("ping -c 1 -W 1 -q 192.168.1.$i", dump)
+        self.assertLess(dump.index("ping -c 1"), dump.index("echo ---ARP---"))
+        fetch = (Path(__file__).parent / "fetch_sources.sh").read_text()
+        self.assertNotIn("192.168.1.$i", fetch)
+
     def flint_section(self, name):
         return pi.split_sections(FLINT_DUMP)[name]
 

@@ -33,19 +33,11 @@ ssh -i /root/.ssh/id_flint -o IdentitiesOnly=yes -o ConnectTimeout=10 -o BatchMo
 	"$(cat "$here/sofia_flint_dump.sh")" >"$dir/sofia-flint.txt" 2>"$dir/sofia-flint.err" ||
 	echo "fetch sofia-flint failed: $(tail -1 "$dir/sofia-flint.err")"
 
-# The firewall itself: Kea for VLANs 10/20/30, WireGuard, and the home LAN's
-# ARP table. Ping every home address first: each probe makes the firewall ARP
-# for it, so the table also lists devices with a fixed address that the Flint
-# has not heard from lately. 64 at a time, one second each, about 4 s in all.
+# The firewall itself: Kea for VLANs 10/20/30, WireGuard, and its ARP table.
+# The home LAN sweep runs on the Flint (sofia_flint_dump.sh): since ADR-0049
+# OPNsense is not on the home LAN, so its ARP table has no home devices.
 # OPNsense's root shell is csh, hence the script on stdin.
 ssh -o ConnectTimeout=10 -o BatchMode=yes "$pf" sh -s >"$dir/sofia.txt" 2>"$dir/sofia.err" <<'EOF' || echo "fetch sofia failed: $(tail -1 "$dir/sofia.err")"
-i=1
-while [ $i -le 254 ]; do
-	ping -c 1 -t 1 -q 192.168.1.$i >/dev/null 2>&1 &
-	[ $((i % 64)) -eq 0 ] && wait
-	i=$((i + 1))
-done
-wait
 printf "\n---KEA_LEASES---\n"
 cat /var/db/kea/kea-leases4.csv.2 /var/db/kea/kea-leases4.csv 2>/dev/null
 printf "\n---KEA_CONF---\n"

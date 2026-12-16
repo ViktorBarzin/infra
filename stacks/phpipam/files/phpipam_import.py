@@ -10,10 +10,11 @@ Each run reads every Source first:
     leases and ARP, fetched by the job's shell wrapper over the pfSense SSH hop
     into SOURCE_DIR/<site>.txt;
   - the Sofia home router, a GL.iNet Flint 4 (SOURCE_DIR/sofia-flint.txt):
-    leases, reservations, ARP, its bridge table and its Wi-Fi clients, so each
-    home address also gets the port or SSID it is on;
-  - pfSense (SOURCE_DIR/sofia.txt): Kea leases and reservations, the ARP table
-    after a ping sweep of the home LAN, and the WireGuard peers;
+    leases, reservations, ARP after a ping sweep of the home LAN, its bridge
+    table and its Wi-Fi clients, so each home address also gets the port or
+    SSID it is on;
+  - OPNsense (SOURCE_DIR/sofia.txt): Kea leases and reservations, its ARP
+    table, and the WireGuard peers;
   - Kubernetes: node addresses and LoadBalancer addresses, from the API;
   - Headscale: tailnet nodes, from its API;
   - Technitium: the viktorbarzin.lan zone, for existing names.
