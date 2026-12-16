@@ -784,24 +784,12 @@ class SessionStop(unittest.TestCase):
         g.step(142)
         line = self.box.logged("stop-session")[0]
         self.assertIn("link=https://app.t3.codes/threads/env/thread-a", line)
-        self.assertIn("via=t3", line)
         self.assertEqual([(s.user, s.thread_id, s.title) for s in g.session_stops],
                          [("wizard", "thread-a", 'Build "tv" app')])
         text = g.metrics_text(142)
         self.assertIn('devvm_io_guard_session_stop{user="wizard",thread_id="thread-a",'
                       'title="Build \\"tv\\" app",'
                       'link="https://app.t3.codes/threads/env/thread-a"}', text)
-
-    def test_a_stop_by_signal_logs_how_and_the_pids(self):
-        g = self.guard()
-        self.run_until(g, 0, 140)
-        self.box.session_result("wizard", {
-            "id": self.request()["id"], "ok": True, "via": "signal",
-            "pids": [4242, 4243], "title": "", "link": ""})
-        g.step(142)
-        line = self.box.logged("stop-session")[0]
-        self.assertIn("via=signal", line)
-        self.assertIn("pids=4242,4243", line)
 
     def test_a_stop_that_failed_is_logged(self):
         g = self.guard()

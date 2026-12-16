@@ -909,12 +909,8 @@ class Guard:
                                str(result.get("link") or ""))
             self.session_stops.append(stop)
             self.counters["stop-session"] += 1
-            fields = dict(user=user, thread=thread,
-                          via=str(result.get("via") or "t3"),
-                          title=stop.title.replace('"', "'"), link=stop.link)
-            if isinstance(result.get("pids"), list):
-                fields["pids"] = ",".join(str(p) for p in result["pids"])
-            self.log("stop-session", **fields)
+            self.log("stop-session", user=user, thread=thread,
+                     title=stop.title.replace('"', "'"), link=stop.link)
         else:
             self.counters["stop-session-failed"] += 1
             self.log("stop-session-failed", user=user, thread=thread,
