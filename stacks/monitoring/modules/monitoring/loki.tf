@@ -1590,11 +1590,20 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # (deployed via stacks/infra/scripts — out of scope until W1.3 host
             # piece lands). Rule is defined so it fires automatically once logs
             # flow with job=sshd-pve.
-            # VLAN 10 (the devvm) is allowed since ADR-0049: until then OPNsense
-            # source-NATed it to 192.168.1.2, inside the 192.168.1. entry.
+            #
+            # Allowlist: VLAN 20-23 (nodes and pods, which reach the host over
+            # its own VLAN 20 leg 10.0.20.3 since 2026-12-15), the home LAN
+            # (192.168.1.x, incl. OPNsense's SNAT address .2), Tailscale CGNAT,
+            # and the devvm's own 10.0.10.10 — the one VLAN 10 address the PVE
+            # root keys admit (playbooks/pve-host.yml, step 5b of
+            # docs/plans/2026-12-15-sofia-network-simplification.md). Until step
+            # 6 the devvm arrives as 192.168.1.2 via OPNsense's WAN NAT, but a
+            # connection to 10.0.20.3 is routed VLAN 10 -> VLAN 20 without NAT
+            # and arrives as 10.0.10.10; after step 6 every devvm login does.
+            # Only the exact devvm address is allowed, not all of VLAN 10.
             {
               alert  = "PVEsshLoginFromUnexpectedIP"
-              expr   = "sum(count_over_time({job=\"sshd-pve\"} |~ \"Accepted (publickey|password|keyboard-interactive)\" | regexp \"Accepted (?P<method>\\\\S+) for (?P<user>\\\\S+) from (?P<ip>\\\\S+) port\" | ip!~\"^(10\\\\.0\\\\.10\\\\.|10\\\\.0\\\\.2[0-3]\\\\.|192\\\\.168\\\\.1\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.).*\" [5m])) > 0"
+              expr   = "sum(count_over_time({job=\"sshd-pve\"} |~ \"Accepted (publickey|password|keyboard-interactive)\" | regexp \"Accepted (?P<method>\\\\S+) for (?P<user>\\\\S+) from (?P<ip>\\\\S+) port\" | ip!~\"^(10\\\\.0\\\\.10\\\\.10$|10\\\\.0\\\\.2[0-3]\\\\.|192\\\\.168\\\\.1\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.).*\" [5m])) > 0"
               for    = "0m"
               labels = { severity = "critical", lane = "security" }
               annotations = {

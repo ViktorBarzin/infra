@@ -852,7 +852,17 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 fi
 
                 # Configure PG query logging (updates password from Vault rotation)
-                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":1000000,\"maxLogDays\":90,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
+                # maxQueueSize bounds the app's in-memory channel of not-yet-
+                # inserted queries, and each entry holds the request and response
+                # datagrams: about 3 KB. Measured 2026-12-16: a 7 s flood of
+                # 148,658 PTR queries from the home router (192.168.1.1) grew the
+                # primary from 563 to 1012 MiB and it was OOMKilled at its 1Gi
+                # limit (ContainerOOMKilled). At the old 1,000,000 the queue alone
+                # could reach ~3 GB. 50,000 is ~150 MiB, inside the headroom over
+                # the ~600 MiB peak working set, and still holds ~2 h of normal
+                # traffic (100-400 queries a minute) through a Postgres outage.
+                # A flood beyond it drops log rows, not DNS answers.
+                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":90,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
                 curl -sf -X POST "http://technitium-web:5380/api/apps/config/set?token=$$TOKEN" --data-urlencode "name=Query Logs (Postgres)" --data-urlencode "config=$$PG_CONFIG"
                 echo "PG logging configured on primary"
 
@@ -865,7 +875,7 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 # dlids, which deletes rows inside the window when several
                 # instances run it at once. The primary's build deletes by
                 # timestamp.
-                REPLICA_PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":1000000,\"maxLogDays\":0,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
+                REPLICA_PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":0,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
                 for INST in http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380; do
                   P_TOKEN=$$(curl -sf "$$INST/api/user/login?user=$$TECH_USER&pass=$$TECH_PASS" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
                   if [ -z "$$P_TOKEN" ]; then echo "WARNING: login failed for $$INST, PG logging not configured"; continue; fi

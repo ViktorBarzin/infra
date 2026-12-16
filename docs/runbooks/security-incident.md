@@ -166,8 +166,10 @@ sum by (user_username) (count_over_time({job="kubernetes-audit"} | json | verb =
 ### S1 — PVE sshd auth success from unexpected IP
 
 ```logql
-{job="sshd-pve"} |= "Accepted" | regexp "Accepted (?P<method>\\S+) for (?P<user>\\S+) from (?P<ip>\\S+)" | ip !~ "10\\.0\\.20\\..*|192\\.168\\.1\\..*|<headscale-cidr>"
+{job="sshd-pve"} |~ "Accepted (publickey|password|keyboard-interactive)" | regexp "Accepted (?P<method>\\S+) for (?P<user>\\S+) from (?P<ip>\\S+) port" | ip !~ "^(10\\.0\\.10\\.10$|10\\.0\\.2[0-3]\\.|192\\.168\\.1\\.|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.).*"
 ```
+
+Allowed sources: VLANs 20-23 (nodes and pods, over the host's VLAN 20 leg `10.0.20.3`), the home LAN `192.168.1.x` (incl. OPNsense's SNAT address `.2`), Tailscale CGNAT, and the devvm's own `10.0.10.10` (it arrives unNATed when it connects to `10.0.20.3`, and for every login once OPNsense stops source NAT). Any other VLAN 10 address still alerts. The rule's source of truth is `stacks/monitoring/modules/monitoring/loki.tf`.
 
 **Action:** Remove the user's SSH key from `/root/.ssh/authorized_keys` if it's still there. Audit recent sudo/login history (`last`, `sudo -i; journalctl _COMM=sudo`). Consider PVE as compromised — rotate root password, audit `/root/.luks-backup-key`, audit `/usr/local/bin/lvm-pvc-snapshot` and backup scripts for tampering.
 
