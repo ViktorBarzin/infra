@@ -61,9 +61,6 @@ nat_reflection:
   - port_forward: xray + reality + vless -> loadbalancer ip
     mode: purenat
     disabled: false
-  - port_forward: Headscale STUN (embedded DERP)
-    mode: enable
-    disabled: false
   note: pfSense's 'enable' per-rule mode is NAT + proxy; for UDP it runs an xinetd helper (127.0.0.1:19000 to 10.0.20.200:3479 per the fact sheet). OPNsense has pure NAT reflection only.
 sysctl:
 - tunable: kern.ipc.maxsockbuf
