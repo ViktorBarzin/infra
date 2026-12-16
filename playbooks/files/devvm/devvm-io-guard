@@ -32,7 +32,9 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
      ceiling instead of undoing it two minutes later.
      Pressure here also rises when other VMs keep the host disk busy; then
      the devvm reads little, the clamp cannot help, and it is skipped
-     (logged once as skip-clamp). A clamp lasts at most CLAMP_MAX_SECS,
+     (logged once as skip-clamp reason=host). Reads averaging RELEASE_AWAIT_MS
+     or less over TRIGGER_SECS also skip it (reason=fast): that pressure is
+     waits in throttles, not on the disk. A clamp lasts at most CLAMP_MAX_SECS,
      after which it is released and has to be earned again.
   2. Kill. Clamped for KILL_AFTER_SECS and pressure still above TRIGGER: the
      read-only scanner with the most disk wait plus bytes read over the last
@@ -629,17 +631,22 @@ class Guard:
         (t0, r0), (t1, r1) = self.disk_hist[0], self.disk_hist[-1]
         self.own = (r1 - r0) / (t1 - t0) if t1 > t0 else 0.0
 
-    def read_await_ms(self):
-        """Mean ms per read on the devvm disk over the last RELEASE_SECS.
+    def read_await_ms(self, secs=None):
+        """Mean ms per read on the devvm disk over the last secs seconds
+        (RELEASE_SECS by default).
 
-        None without a full window or with fewer than RELEASE_MIN_READS reads:
-        no evidence either way.
+        None without a full window or with fewer reads than RELEASE_MIN_READS
+        scaled to the window: no evidence either way.
         """
-        h = self.disk_lat_hist
-        if not h or h[-1][0] - h[0][0] < self.cfg.release_secs * 0.9:
+        secs = secs or self.cfg.release_secs
+        if not self.disk_lat_hist:
+            return None
+        end = self.disk_lat_hist[-1][0]
+        h = [x for x in self.disk_lat_hist if x[0] >= end - secs]
+        if h[-1][0] - h[0][0] < secs * 0.9:
             return None
         reads = h[-1][1] - h[0][1]
-        if reads < self.cfg.release_min_reads:
+        if reads < self.cfg.release_min_reads * secs / self.cfg.release_secs:
             return None
         return (h[-1][2] - h[0][2]) / float(reads)
 
@@ -948,14 +955,23 @@ class Guard:
         if not self.clamped:
             if (self.above_since is not None
                     and now - self.above_since >= cfg.trigger_secs):
-                if self.own >= cfg.own_riops:
+                # A disk fast enough to end a clamp is too fast to start one.
+                await_ms = self.read_await_ms(cfg.trigger_secs)
+                fast = await_ms is not None and await_ms <= cfg.release_await_ms
+                if self.own >= cfg.own_riops and not fast:
                     self.clamp_on(now)
                 elif not self.skip_logged:
-                    # The pressure comes from elsewhere on the host.
                     self.skip_logged = True
                     self.counters["skip-clamp"] += 1
-                    self.log("skip-clamp", own_riops="%.0f" % self.own,
-                             min_riops="%.0f" % cfg.own_riops)
+                    if fast:
+                        # The pressure is waits in throttles, not on the disk.
+                        self.log("skip-clamp", reason="fast",
+                                 read_await_ms="%.1f" % await_ms)
+                    else:
+                        # The pressure comes from elsewhere on the host.
+                        self.log("skip-clamp", reason="host",
+                                 own_riops="%.0f" % self.own,
+                                 min_riops="%.0f" % cfg.own_riops)
         elif now - self.clamped_at >= cfg.clamp_max_secs:
             self.release(now, "max")
             # It has to be earned again: TRIGGER_SECS more of pressure with
