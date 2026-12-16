@@ -14,6 +14,11 @@
 - POST /share, /unshare -> API token; create or remove a public link
   /p/<token>/ to a page in the caller's Space or shared/.
 - POST /unpublish -> API token; delete a page or Bundle with its links.
+- GET, PUT /_state/<token> -> NO auth: the saved value of the public link
+  /p/<token>/ to a Bundle published with state on (app/state.py), at most
+  4096 bytes of UTF-8. The link is the capability. Routed on
+  pages.viktorbarzin.me/_state/ for the pages shell's pages:state bridge.
+- POST /state -> API token; the publisher reads or clears those values.
 - Pages and links published from 2026-11-12 expire after 90 days unless
   `expires` says otherwise; a background sweep deletes them (app/bundles.py).
 
@@ -37,7 +42,7 @@ from fastapi.responses import JSONResponse
 
 from pydantic import BaseModel
 
-from . import auth, bundles, config, publisher
+from . import auth, bundles, config, publisher, state
 
 # Without a root handler, module loggers fall back to stderr at WARNING+ only,
 # so the successful-publish audit line would never reach Loki. uvicorn keeps its
@@ -85,6 +90,8 @@ class BundleRequest(BaseModel):
     expires: str | None = None  # "<N>d" or "never"; new items default to 90d
     # A Bundle's owner secret (bundles.OWNER_PREFIX); only with a user token.
     owner_secret: str | None = None
+    # Per-link saved state on (app/state.py); only with a user token.
+    state: bool = False
     # NOTE: no user field. It comes from the token, as does a bundle slug.
 
 
@@ -92,6 +99,16 @@ class ShareRequest(BaseModel):
     page: str  # a page URL, its served name, shared/<name>, or its source name
     shared: bool = False
     expires: str | None = None  # /share only: the link's lifetime
+
+
+class StateRequest(BaseModel):
+    page: str  # as for /share, or one of the Bundle's /p/<token>/ links
+    shared: bool = False
+    clear: bool = False
+
+
+# /_state answers are per link and change on every write.
+NO_STORE = {"Cache-Control": "no-store"}
 
 
 # A /publish-bundle body over this waits for no one: see large_in_flight.
@@ -164,6 +181,7 @@ def create_app(cfg: config.Config | None = None) -> FastAPI:
     # 2026-11-12 challenger at ~140 MB per 35 MB body). One 150 MiB publish
     # peaks near 900 MiB (README, "Bundles for every user").
     app.state.large_in_flight = threading.BoundedSemaphore(1)
+    write_limit = state.WriteLimit()
 
     async def current_user(authorization: str | None = Header(default=None)) -> str:
         return auth.resolve_user(cfg.key_map, authorization)
@@ -308,10 +326,15 @@ def create_app(cfg: config.Config | None = None) -> FastAPI:
                         public=body.public,
                         ttl=body.expires,
                         owner_secret=body.owner_secret,
+                        state=body.state,
                     )
                 if body.owner_secret is not None:
                     raise publisher.PublishError(
                         "an owner secret needs your own API token, not a bundle token"
+                    )
+                if body.state:
+                    raise publisher.PublishError(
+                        "saved state needs your own API token, not a bundle token"
                     )
                 return await asyncio.to_thread(
                     publisher.publish_bundle,
@@ -357,6 +380,70 @@ def create_app(cfg: config.Config | None = None) -> FastAPI:
     @app.post("/unpublish")
     async def unpublish_endpoint(body: ShareRequest, user: str = Depends(current_user)) -> dict:
         return await link_call(bundles.unpublish, body, user)
+
+    @app.post("/state")
+    async def state_endpoint(body: StateRequest, user: str = Depends(current_user)) -> dict:
+        # Under the publish lock: it syncs the clone to master to find the
+        # page and its links, as the other verbs do.
+        try:
+            async with lock:
+                return await asyncio.to_thread(
+                    bundles.show_state, cfg, user=user, page=body.page,
+                    shared=body.shared, clear=body.clear,
+                )
+        except LookupError:
+            raise HTTPException(
+                status_code=404,
+                detail=f"no page {body.page!r} in your Space or shared/",
+            )
+        except publisher.PublishError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    # Anonymous. Every refusal a page can cause is a 4xx with no detail worth
+    # hiding: the shell turns anything but a 200/204 into ok: false. No CORS
+    # header, so only the shell on pages.viktorbarzin.me can read the answer
+    # in a browser; the token alone is the gate.
+    def no_state() -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": "no saved state here"},
+                            headers=NO_STORE)
+
+    @app.get("/_state/{token}")
+    async def state_get(token: str) -> Response:
+        if not bundles.state_enabled(cfg, token):
+            return no_state()
+        value = await asyncio.to_thread(state.read, cfg.state_dir, token)
+        return JSONResponse({"value": value}, headers=NO_STORE)
+
+    @app.put("/_state/{token}")
+    async def state_put(token: str, request: Request) -> Response:
+        if not bundles.state_enabled(cfg, token):
+            return no_state()
+        too_big = JSONResponse(
+            status_code=413, headers=NO_STORE,
+            content={"detail": f"a saved value may be at most {state.MAX_STATE_BYTES} bytes"},
+        )
+        length = request.headers.get("content-length", "")
+        if length.isdigit() and int(length) > state.MAX_STATE_BYTES:
+            return too_big
+        body = bytearray()
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > state.MAX_STATE_BYTES:
+                return too_big
+        try:
+            bytes(body).decode("utf-8")
+        except UnicodeDecodeError:
+            return JSONResponse(status_code=400, headers=NO_STORE,
+                                content={"detail": "a saved value must be UTF-8 text"})
+        wait = write_limit.allow(token)
+        if wait:
+            return JSONResponse(
+                status_code=429,
+                headers={**NO_STORE, "Retry-After": str(max(1, int(wait) + 1))},
+                content={"detail": f"at most {state.WRITES_PER_MINUTE} writes a minute per link"},
+            )
+        await asyncio.to_thread(state.write, cfg.state_dir, token, bytes(body))
+        return Response(status_code=204, headers=NO_STORE)
 
     return app
 

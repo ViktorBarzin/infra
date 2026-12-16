@@ -105,7 +105,8 @@ homelab logs query '{namespace="pages-publish"} |~ "ERROR|WARNING"' --since 24h
   `{url, path, kind, public_url?}`. See "Bundles for every user".
   A Bundle may also take `owner_secret`: UTF-8 text of at most 16 KiB (400
   over that, when empty, for a single page, or with a bundle token). See
-  "Owner secret".
+  "Owner secret". And `state: true`: the Bundle's public links keep a saved
+  value (400 for a single page or with a bundle token). See "Saved state".
 - `POST /publish-bundle` (Bearer, a legacy bundle token): body
   `{"files": [{"path", "content", "encoding"?}]}` →
   `{"url": "<base>/<slug>/", "path": "<user>/<slug>", "committed", "files"}`.
@@ -119,6 +120,14 @@ homelab logs query '{namespace="pages-publish"} |~ "ERROR|WARNING"' --since 24h
 - `POST /unpublish` (Bearer): `{page, shared?}` → `{removed, links}`. Deletes a
   page or Bundle from the caller's Space or `shared/`, with its public links
   and Bundle URL. git history keeps a copy.
+- `GET /_state/<token>` (no auth): `200 {"value": "<text>" | null}` for a
+  public link to a Bundle with state on, else `404`. `PUT /_state/<token>`
+  (no auth): the raw body is the new value, `204`; `413` over 4096 bytes,
+  `400` not UTF-8, `429` past 30 writes a minute for that link, `404` as for
+  GET. Both send `Cache-Control: no-store`. See "Saved state".
+- `POST /state` (Bearer): `{page, shared?, clear?}` → `{page, state, links:
+  [{url, value}]}`. `page` is what `/share` takes or one of the Bundle's
+  `/p/<token>/` links; `clear` deletes the values first.
 - Every publish and share takes `expires`: `<N>d` (up to 9999) or `never`, and
   answers with the `expires` date (or null). `/publish` also returns
   `warnings`: render.py's notes, such as a plan over its 600-word prose budget.
@@ -145,7 +154,9 @@ never `allow-same-origin`. So a page's scripts:
 
 - get the viewer's location from the shell by message (`pages:geo`), and,
   on a public link to a Bundle with an owner secret, that secret when its
-  publisher views it (`pages:owner`, see "Owner secret");
+  publisher views it (`pages:owner`, see "Owner secret"), and, on a public
+  link to a Bundle published with `--state`, a saved value of up to 4096
+  bytes (`pages:state`, see "Saved state");
 - run, and may load CDNs and the vendored libraries in `/assets/`
   (`assets/VERSIONS.md` in viktor/pages: three.js, reveal.js, Chart.js);
 - cannot use `localStorage`, `sessionStorage`, `IndexedDB`, cookies or a
@@ -207,6 +218,39 @@ ok: true, secret}` or `{type: "pages:owner", ok: false}`. The gated Caddy route
 `/_owner/<token>` makes that decision, and no other path serves the file (ADR-0042,
 2026-12-14 amendment; `tests/pages-caddy.test.sh`). The text lands in the
 private `viktor/pages` repo and stays in its history.
+
+### Saved state (since 2026-12-16)
+
+`homelab pages publish <dir>/ --state` sends `state: true`, which adds
+`"state": true` to the Bundle marker. Each public link of that Bundle may then
+keep one value: UTF-8 text of at most 4096 bytes, shared by every device that
+opens the link. Nobody signs in; the link token is the key.
+
+- **Page side**: the page posts `{type: "pages:state", op: "get"}` or
+  `{type: "pages:state", op: "set", value: "<text>"}` to its parent. The
+  shell answers once per request, to its own frame, in the order asked:
+  `{type: "pages:state", op: "get", ok: true, value}` (`null` when nothing
+  is saved), `{type: "pages:state", op: "set", ok: true}`, or
+  `{type: "pages:state", op, ok: false}`. `ok: false` means: not on a
+  `/p/<token>/` link, state off, a value that is not a string or is over 4096
+  bytes, or a server refusal (rate limit, error).
+- **Server side**: the shell calls `GET`/`PUT /_state/<token>` on its own host,
+  without cookies. Traefik sends `pages.viktorbarzin.me/_state/` here (module
+  `ingress_state`, auth none, body cap 16k). The service answers only when
+  `p/<token>` in its clone is a symlink to a Bundle whose marker has state on.
+  It reads the clone without the publish lock, so a read during a republish
+  of that Bundle can 404 for a moment.
+- **Storage**: one file per token in `PAGES_STATE_DIR` (`/state`, the NFS PVC
+  `pages-publish-state`, made writable for uid 10001 by the `state-owner`
+  init container). It is outside the clone, so a republish keeps the value
+  and git never holds it. A publish without `--state` turns state off and
+  keeps the value; unpublish, unshare and the expiry sweep delete it. Writes
+  replace the file in one rename. Writes are limited to 30 a minute per
+  token, in memory.
+- **Publisher side**: `homelab pages state <page>` prints the value and
+  `--clear` deletes it (`POST /state`). The learn Caddy 404s `/_state/`, so
+  a misrouted request never reaches the identity handles
+  (`tests/pages-caddy.test.sh`).
 
 ### Why /preview exists
 
@@ -274,12 +318,13 @@ markdown doc, so it does not cover this case. The homelab Showcase
 | `RENDER_DIR_FLAG` | `--pages-dir` | |
 | `REPO_URL` | `git@forgejo-ssh.forgejo.svc.cluster.local:viktor/pages.git` | in-cluster Service name, so a publish does not depend on the `git.viktorbarzin.me` record |
 | `PAGES_BASE_URL` | `https://pages.viktorbarzin.me` | |
+| `PAGES_STATE_DIR` | empty | saved state per public link; empty turns it off (every `/_state` answers 404). `/state` in the pod |
 
 ## Develop / test
 
 ```bash
 pip install -r requirements.txt   # + pytest httpx for tests
-python3 -m pytest                  # 272 tests; most stub git + render, tests/test_rich.py runs real git against a local bare repo
+python3 -m pytest                  # 302 tests; most stub git + render, tests/test_rich.py runs real git against a local bare repo
 # on the devvm, without a venv:
 uv run --quiet --no-project --with fastapi --with httpx --with pytest --with markdown python -m pytest -q
 ```

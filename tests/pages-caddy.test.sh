@@ -8,7 +8,11 @@
 #     handles (which fall through into other Spaces), /shared, Valia's and
 #     Anca's handles, the public /p/ and /c/ paths, and encoded or dotted
 #     forms of those paths;
-#   - the Bundle marker the shell reads is still served to the admins.
+#   - the Bundle marker the shell reads is still served to the admins;
+#   - /_state/ (a public link's saved value, served by pages-publish through
+#     its own ingress) is a 404 here for everyone, so a misrouted request never
+#     reaches the identity handles, and the shell carries the pages:state
+#     bridge (2026-12-16 amendment).
 # Forward auth is not in this picture: Caddy sees X-Authentik-Username as sent,
 # which is what a request reaching the pod with that header looks like.
 #
@@ -143,5 +147,20 @@ expect 200 '<title>wizard/2026-12-14-b' - "/p/$tok_w/"
 expect 200 '<title>wizard/2026-12-14-b' - "/c/$cap_w/"
 got=$(req - "/p/$tok_w/" document)
 [[ "$got" == 200*"pages:owner"* ]] && echo "ok:   the shell carries the owner bridge" || { echo "FAIL: shell at /p/ lacks pages:owner"; fail=1; }
+[[ "$got" == *'"pages:state"'* ]] && echo "ok:   the shell carries the state bridge" || { echo "FAIL: shell at /p/ lacks pages:state"; fail=1; }
+
+echo "--- /_state/ is not this pod's to answer"
+mkdir -p "$t/wizard/_state" && echo "STATE-LEAK" >"$t/wizard/_state/$tok_w" && chmod -R a+rX "$t/wizard/_state"
+for u in - vbarzin emil.barzin ancaelena98 valentinakolevabarzina; do
+  for p in "/_state/$tok_w" "/_state/" "/_state" "/_state/../_state/$tok_w" "/wizard/../_state/$tok_w"; do
+    for dest in iframe document; do
+      got=$(req "$u" "$p" "$dest")
+      if [ "${got%% *}" != 404 ] || [[ "$got" == *STATE-LEAK* ]]; then
+        echo "FAIL: $u GET $p ($dest) -> ${got:0:120} (want 404)"; fail=1
+      fi
+    done
+  done
+done
+[ "$fail" = 0 ] && echo "ok:   /_state/ paths x 5 identities x 2 dests: all 404"
 
 exit "$fail"

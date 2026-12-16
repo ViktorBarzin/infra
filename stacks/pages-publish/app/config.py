@@ -122,6 +122,9 @@ class Config:
     python_bin: str
     # token -> (user, slug) for /publish-bundle; disjoint from key_map
     bundle_map: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Per-link saved state (app/state.py): a persistent dir outside the clone.
+    # Empty turns the feature off, and every /_state request answers 404.
+    state_dir: str = ""
 
     @property
     def git_ssh_command(self) -> str:
@@ -160,4 +163,5 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         committer_email=env.get("GIT_COMMITTER_EMAIL", "pages-publish@viktorbarzin.me"),
         author_email_domain=env.get("PAGES_AUTHOR_EMAIL_DOMAIN", "viktorbarzin.me"),
         python_bin=env.get("PYTHON_BIN", sys.executable),
+        state_dir=env.get("PAGES_STATE_DIR", ""),
     )

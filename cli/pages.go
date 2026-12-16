@@ -102,6 +102,27 @@ type pagesBundleReq struct {
 	// OwnerSecret is a Bundle's owner secret (--owner-secret); left out, the
 	// server removes any secret stored before.
 	OwnerSecret *string `json:"owner_secret,omitempty"`
+	// State turns on per-link saved state (--state); left out, the server
+	// turns it off and keeps any value saved before.
+	State bool `json:"state,omitempty"`
+}
+
+// pagesStateReq is the POST /state body: show, or clear, the saved values of
+// a Bundle's public links.
+type pagesStateReq struct {
+	Page   string `json:"page"`
+	Shared bool   `json:"shared"`
+	Clear  bool   `json:"clear"`
+}
+
+// pagesStateResp is the POST /state answer. Value is null when nothing is saved.
+type pagesStateResp struct {
+	Page  string `json:"page"`
+	State bool   `json:"state"`
+	Links []struct {
+		URL   string  `json:"url"`
+		Value *string `json:"value"`
+	} `json:"links"`
 }
 
 // pagesShareReq is the POST /share and /unshare body.

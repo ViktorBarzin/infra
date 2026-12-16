@@ -25,26 +25,31 @@ const (
 func pagesCommands() []Command {
 	return []Command{
 		{Path: []string{"pages", "publish"}, Tier: TierWrite,
-			Summary: "publish a page: pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done] [--owner-secret FILE]; a dir is a Bundle (index.html or index.md plus its images, data, scripts); --public also prints a no-login link; new pages expire after 90 days unless --expires says otherwise; --owner-secret stores FILE's text (UTF-8, up to 16 KiB) with a Bundle, and the page shell hands it only to you, signed in, on the Bundle's public link (a publish without it removes it)", Run: pagesPublish},
+			Summary: "publish a page: pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done] [--owner-secret FILE] [--state]; a dir is a Bundle (index.html or index.md plus its images, data, scripts); --public also prints a no-login link; new pages expire after 90 days unless --expires says otherwise; --owner-secret stores FILE's text (UTF-8, up to 16 KiB) with a Bundle, and the page shell hands it only to you, signed in, on the Bundle's public link (a publish without it removes it); --state lets a Bundle's public links keep up to 4 KiB of text the page saves through the shell (pages:state), and a publish without it turns that off but keeps the value", Run: pagesPublish},
 		{Path: []string{"pages", "share"}, Tier: TierWrite,
 			Summary: "make a public link (no login) to one of your pages: pages share <page URL | name> [--shared] [--expires 30d|90d|never]; it lives until it expires (90 days by default) or pages unshare", Run: pagesShare},
 		{Path: []string{"pages", "unshare"}, Tier: TierWrite,
 			Summary: "revoke the public links of a page, or one link: pages unshare <page URL | name | public link> [--shared]", Run: pagesUnshare},
 		{Path: []string{"pages", "unpublish"}, Tier: TierWrite,
 			Summary: "delete one of your pages or Bundles, with its public links: pages unpublish <page URL | name> [--shared]; git history keeps a copy", Run: pagesUnpublish},
+		{Path: []string{"pages", "state"}, Tier: TierWrite,
+			Summary: "show the value a Bundle published with --state saved for its public links: pages state <page URL | name | public link> [--shared] [--clear]; --clear deletes it", Run: pagesState},
 		{Path: []string{"pages", "preview"}, Tier: TierRead,
 			Summary: "render a doc to local files you can open and screenshot, without publishing: pages preview <path/to/doc.md> [--status ...] [--out DIR]", Run: pagesPreview},
 	}
 }
 
-const pagesPublishUsage = "usage: homelab pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done] [--owner-secret FILE]"
+const pagesPublishUsage = "usage: homelab pages publish <doc.md | page.html | dir/> [--shared] [--public] [--expires 30d|90d|never] [--status draft|approved|executing|done] [--owner-secret FILE] [--state]"
 
 func pagesPublish(args []string) error {
 	req := pagesPublishReq{Status: "draft"}
 	var path, ownerSecretFile string
+	var state bool
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
+		case a == "--state":
+			state = true
 		case a == "--owner-secret":
 			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
 				return fmt.Errorf("--owner-secret needs a file: %s", pagesPublishUsage)
@@ -76,6 +81,9 @@ func pagesPublish(args []string) error {
 	if err != nil {
 		return fmt.Errorf("cannot read %s: %w", path, err)
 	}
+	if state && !info.IsDir() {
+		return fmt.Errorf("--state belongs to a Bundle: publish a directory, not %s", path)
+	}
 	var ownerSecret *string
 	if ownerSecretFile != "" {
 		if !info.IsDir() {
@@ -86,7 +94,7 @@ func pagesPublish(args []string) error {
 		}
 	}
 	if info.IsDir() || !strings.HasSuffix(strings.ToLower(path), ".md") {
-		return pagesPublishBundle(path, info.IsDir(), req, ownerSecret)
+		return pagesPublishBundle(path, info.IsDir(), req, ownerSecret, state)
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -159,8 +167,8 @@ func printPublished(raw []byte) error {
 // page's identity, so publishing the same name again updates the same page.
 // Dotfiles and dot-directories (.git, .DS_Store) are skipped; the server
 // refuses paths that start with a dot.
-func pagesPublishBundle(path string, isDir bool, base pagesPublishReq, ownerSecret *string) error {
-	req := pagesBundleReq{Status: base.Status, Shared: base.Shared, Public: base.Public, Expires: base.Expires, OwnerSecret: ownerSecret}
+func pagesPublishBundle(path string, isDir bool, base pagesPublishReq, ownerSecret *string, state bool) error {
+	req := pagesBundleReq{Status: base.Status, Shared: base.Shared, Public: base.Public, Expires: base.Expires, OwnerSecret: ownerSecret, State: state}
 	var total int64
 	add := func(rel string, data []byte) error {
 		if int64(len(data)) > pagesMaxFileBytes {
@@ -312,6 +320,62 @@ func pagesUnpublish(args []string) error {
 		return fmt.Errorf("pages API returned no result: %s", strings.TrimSpace(string(raw)))
 	}
 	fmt.Printf("removed %s and %d public link(s)\n", resp.Removed, resp.Links)
+	return nil
+}
+
+// pagesState prints what a Bundle published with --state saved for its
+// public link, or deletes it with --clear. With one link it prints the value
+// alone, so a script can read it; with several, one "<link>\t<value>" line each.
+func pagesState(args []string) error {
+	var req pagesStateReq
+	for _, a := range args {
+		switch {
+		case a == "--shared":
+			req.Shared = true
+		case a == "--clear":
+			req.Clear = true
+		case !strings.HasPrefix(a, "-") && req.Page == "":
+			req.Page = a
+		}
+	}
+	if req.Page == "" {
+		return fmt.Errorf("usage: homelab pages state <page URL | name | public link> [--shared] [--clear]")
+	}
+	c, err := newPagesClient()
+	if err != nil {
+		return err
+	}
+	raw, err := c.do("POST", "/state", req)
+	if err != nil {
+		return err
+	}
+	var resp pagesStateResp
+	if err := json.Unmarshal(raw, &resp); err != nil || resp.Page == "" {
+		return fmt.Errorf("pages API returned no result: %s", strings.TrimSpace(string(raw)))
+	}
+	if !resp.State {
+		fmt.Fprintf(os.Stderr, "note: saved state is off for %s; publish it again with --state to turn it on\n", resp.Page)
+	}
+	switch {
+	case len(resp.Links) == 0:
+		fmt.Fprintf(os.Stderr, "%s has no public link, so nothing is saved\n", resp.Page)
+	case req.Clear:
+		fmt.Printf("cleared the saved state of %d public link(s) to %s\n", len(resp.Links), resp.Page)
+	case len(resp.Links) == 1:
+		if v := resp.Links[0].Value; v != nil {
+			fmt.Println(*v)
+		} else {
+			fmt.Fprintln(os.Stderr, "nothing saved yet")
+		}
+	default:
+		for _, l := range resp.Links {
+			v := ""
+			if l.Value != nil {
+				v = *l.Value
+			}
+			fmt.Printf("%s\t%s\n", l.URL, v)
+		}
+	}
 	return nil
 }
 

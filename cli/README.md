@@ -851,6 +851,21 @@ refuse 22:00-08:00 London time, the robot's own do-not-disturb window, unless
 `--night` is set. This is a scoped exception to ADR-0012; see its 2026-11-14
 note. Runbook: `docs/runbooks/london-yiko.md`.
 
+### v0.69 — pages: saved state per public link
+
+`homelab pages publish <dir>/ --state` lets each public link of the Bundle
+keep up to 4096 bytes of UTF-8 text that the page saves through the pages
+shell (`pages:state`): the same value on every device of whoever holds the
+link. Directories only. Publishing again without `--state` turns it off, and
+the page gets `ok: false`; the value stays and comes back with the next
+`--state` publish. Unpublishing the Bundle, or revoking the link, deletes it.
+
+`homelab pages state <page URL | name | public link> [--shared]` prints the
+saved value (nothing when none is saved; one `<link>\t<value>` line per link
+when the Bundle has several), and `--clear` deletes it. Only your own Space
+and `shared/` are reachable, as for the other pages verbs. Details:
+`stacks/pages-publish/README.md`, "Saved state", and ADR-0042.
+
 ### v0.66 — pages: owner secret
 
 `homelab pages publish <dir>/ --owner-secret <file>` stores the file's text
