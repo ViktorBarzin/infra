@@ -82,6 +82,10 @@
 #                              other per-user daemon keeps running. For someone
 #                              who works only in terminal sessions. The .env,
 #                              port, T3 host and state stay, so true restores it.
+#                              The user is left out of /etc/t3-serve/dispatch.json
+#                              (as a parked user is), so the lobby stops polling
+#                              a server that is not there and t3-dispatch answers
+#                              their host with 403 instead of 502.
 #
 # Optional infra push (non-admins, 2026-12-14):
 #   infra_push: false (default) - the user's infra clone pushes to their fork
