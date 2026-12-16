@@ -22,3 +22,8 @@ data "authentik_user" "viktor" {
 data "authentik_user" "ivan" {
   username = "vanka7aflamee@gmail.com"
 }
+
+# The shop's mailbox, which Ivan's father signs in with (Sign in with Google).
+data "authentik_user" "shop" {
+  username = "tatkovabiogradina@gmail.com"
+}
