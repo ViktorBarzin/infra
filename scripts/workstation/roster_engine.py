@@ -147,6 +147,11 @@ class User:
     # fork stays as a remote, but plain pushes go to viktor/infra. The Forgejo
     # push list in stacks/forgejo-acl must name the same people.
     infra_push: bool = False
+    # Other rows (by OS user) who may also sign in to this row's T3 host and
+    # drive its instance, such as an admin who helps the owner. t3-dispatch
+    # admits them; Authentik's users list in forward-auth-apps.json must name
+    # them too. A guest whose row is gone is dropped from the dispatch.
+    t3_guests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -298,6 +303,17 @@ def _parse_user(os_user: str, spec: dict) -> User:
                 f"user {os_user!r}: t3_host needs a pinned t3_port, which "
                 f"Terraform routes the host's native requests to"
             )
+    t3_guests = spec.get("t3_guests") or []
+    if not isinstance(t3_guests, list) or any(
+        not isinstance(g, str) or not _T3_HOST_RE.match(g) or g == os_user
+        for g in t3_guests
+    ):
+        raise RosterError(
+            f"user {os_user!r}: t3_guests must be a list of other rows' OS users, "
+            f"got {t3_guests!r}"
+        )
+    if t3_guests and t3_host is None:
+        raise RosterError(f"user {os_user!r}: t3_guests needs a t3_host to admit them to")
     return User(
         os_user,
         spec["authentik_user"],
@@ -314,6 +330,7 @@ def _parse_user(os_user: str, spec: dict) -> User:
         dotfiles,
         tuple(sorted(set(extra_groups))),
         infra_push,
+        tuple(sorted(set(t3_guests))),
     )
 
 
@@ -532,10 +549,15 @@ def derive_desired_state(
     ttyd_admins = _TTYD_ADMINS_HEADER + "".join(f"{u}\n" for u in admin_lines)
     # host is what t3-dispatch keys on: a request for <host>.viktorbarzin.me
     # is served only to the Authentik user who owns that host. A row without a
-    # t3_host has no web host, so its entry carries no host.
+    # t3_host has no web host, so its entry carries no host. guests are the
+    # Authentik users of the row's t3_guests, also admitted to that host.
+    def _guests(u: User) -> list[str]:
+        return [roster.users[g].authentik_user for g in u.t3_guests if g in roster.users]
+
     dispatch = {
         u.authentik_user: {"os_user": u.os_user, "port": ports[u.os_user]}
         | ({"host": u.t3_host} if u.t3_host else {})
+        | ({"guests": _guests(u)} if _guests(u) else {})
         for u in ordered
     }
     accounts = {

@@ -2841,7 +2841,7 @@
 
     # t3-dispatch, the web front door for each user's T3 host (t3 for wizard,
     # t3-<user> for the rest, from roster.yaml t3_host): it serves a host only
-    # to the Authentik user who owns it, proxies to their t3-serve@ instance
+    # to the Authentik user who owns it and that row's t3_guests, proxies to their t3-serve@ instance
     # and pairs them on first visit. Adopted 2026-10-20, when t3 0.1.0 renamed the session cookie to
     # t3_session_<hash> and the dispatch had to accept both names. Built on the
     # controller from the repo source with flags that make the build

@@ -35,7 +35,7 @@ func twoUsers(t *testing.T) (wizard, emo *httptest.Server) {
 	mu.Lock()
 	table = map[string]entry{
 		"vbarzin":     {OsUser: "wizard", Port: portOf(t, wizard), Host: "t3"},
-		"emil.barzin": {OsUser: "emo", Port: portOf(t, emo), Host: "t3-emo"},
+		"emil.barzin": {OsUser: "emo", Port: portOf(t, emo), Host: "t3-emo", Guests: []string{"guest"}},
 		"nohost":      {OsUser: "nohost", Port: portOf(t, emo)},
 	}
 	mu.Unlock()
@@ -92,6 +92,20 @@ func TestHandlerRefusesAUserOnAnotherUsersHost(t *testing.T) {
 		if w := serve(request(c.host, c.user, testSecret)); w.Code != http.StatusForbidden {
 			t.Errorf("%s as %q: want 403, got %d %q", c.host, c.user, w.Code, w.Body.String())
 		}
+	}
+}
+
+// A host's guests (roster.yaml t3_guests) reach the owner's instance; they get
+// no host of their own from it, and other hosts still refuse them.
+func TestHandlerAdmitsAHostsGuests(t *testing.T) {
+	wizard, emo := twoUsers(t)
+	defer wizard.Close()
+	defer emo.Close()
+	if w := serve(request("t3-emo.viktorbarzin.me", "guest@example.com", testSecret)); w.Code != http.StatusOK || w.Body.String() != "EMO" {
+		t.Errorf("guest on t3-emo: want 200 EMO, got %d %q", w.Code, w.Body.String())
+	}
+	if w := serve(request("t3.viktorbarzin.me", "guest", testSecret)); w.Code != http.StatusForbidden {
+		t.Errorf("guest on t3: want 403, got %d %q", w.Code, w.Body.String())
 	}
 }
 

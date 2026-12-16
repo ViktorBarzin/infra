@@ -1196,6 +1196,44 @@ def test_dispatch_carries_the_host_when_the_row_has_one():
     }
 
 
+# t3_guests names other roster rows who may also sign in to this row's T3
+# host. The dispatch keys on Authentik usernames, so the engine resolves each
+# guest to theirs. A guest whose row is gone (the membership sync comments out
+# a non-member) is dropped rather than failing the whole reconcile.
+GUESTS = """
+    users:
+      wizard: {authentik_user: vbarzin,     k8s_user: wizard, tier: admin,      t3_port: 3773, t3_host: t3}
+      emo:    {authentik_user: emil.barzin, k8s_user: emo,    tier: power-user, t3_port: 3774, t3_host: t3-emo, t3_guests: [wizard, gone]}
+"""
+
+
+def test_dispatch_lists_the_guests_of_a_host_by_authentik_user():
+    ds = eng.derive_desired_state(_roster(GUESTS), {})
+    assert ds.dispatch["emil.barzin"]["guests"] == ["vbarzin"]
+    assert "guests" not in ds.dispatch["vbarzin"]
+
+
+def test_guests_need_a_host():
+    with pytest.raises(eng.RosterError, match="t3_guests"):
+        _roster(
+            """
+            users:
+              emo: {authentik_user: emil.barzin, k8s_user: emo, tier: power-user, t3_guests: [wizard]}
+            """
+        )
+
+
+@pytest.mark.parametrize("guests", ["wizard", [1], ["Wiz ard"], ["emo"]])
+def test_guests_must_be_a_list_of_other_os_users(guests):
+    with pytest.raises(eng.RosterError, match="t3_guests"):
+        _roster(
+            f"""
+            users:
+              emo: {{authentik_user: emil.barzin, k8s_user: emo, tier: power-user, t3_port: 3774, t3_host: t3-emo, t3_guests: {json.dumps(guests)}}}
+            """
+        )
+
+
 def test_ttyd_sudoers_lets_the_lobby_mint_t3_pairing_codes():
     # terminal-lobby's services run as the service user and pair a user's T3
     # through t3-mint, which validates its argument against the user map.

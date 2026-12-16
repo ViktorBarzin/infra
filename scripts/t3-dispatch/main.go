@@ -37,6 +37,25 @@ type entry struct {
 	// Host is the first DNS label of the user's T3 host (roster.yaml t3_host).
 	// An entry without one has no web host and is never served.
 	Host string `json:"host,omitempty"`
+	// Guests are other Authentik users (local parts) admitted to this host
+	// besides its owner (roster.yaml t3_guests).
+	Guests []string `json:"guests,omitempty"`
+}
+
+// admits reports whether Authentik user ak may use the host of owner's entry e.
+func admits(owner string, e entry, ak string) bool {
+	if ak == "" {
+		return false
+	}
+	if ak == owner {
+		return true
+	}
+	for _, g := range e.Guests {
+		if ak == g {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -316,10 +335,10 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no t3 instance on this host", http.StatusForbidden)
 		return
 	}
-	// Authentik admits only the host's owner already; this is the second check
-	// the design asks for, so a binding mistake there does not hand one user's
-	// T3 to another.
-	if ak != owner {
+	// Authentik admits only the host's owner and guests already; this is the
+	// second check the design asks for, so a binding mistake there does not
+	// hand one user's T3 to another.
+	if !admits(owner, e, ak) {
 		log.Printf("refused user=%q on host=%s (owner %s)", ak, e.Host, owner)
 		http.Error(w, "this T3 host belongs to another user", http.StatusForbidden)
 		return
