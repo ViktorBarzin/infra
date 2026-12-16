@@ -260,6 +260,22 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # so nginx logs a username on ordinary allows too: 36 such lines in
               # the last 24h, all " 200 0 ", none of them the fallback.
               #
+              # THE 401 HALF IS NOW A MARKER, NOT A STATUS (2026-12-16). Not every
+              # 401 in this log is the fallback: with proxy_intercept_errors only
+              # 502/503/504 are diverted, so a 401 the outpost answers itself
+              # passes straight through. It did on 2026-12-16 04:53-04:54 UTC,
+              # when kured drained k8s-node3, CNPG switched the primary over and
+              # the outpost's session lookups failed for about 35s: three
+              # "401 582" lines (the outpost's body) and the alert called it
+              # Emergency Access, with the fallback never touched. The fallback's
+              # own challenge is nginx's default page, 180 bytes ("401 180", one
+              # line in the 7 days before). Rather than pin that size,
+              # @fallback_auth now logs with a format ending auth_fallback=1
+              # (stacks/traefik auth_proxy_config), so every line it writes, 401
+              # or 200, carries the marker. " 200 13 " stays as a second match
+              # because that body is unambiguous and it covers the auth-proxy
+              # rollout in which the marker lands.
+              #
               # Validated: fires on 231 of 231 samples across the real outage
               # window, min 1 max 302, and produces no series at all when healthy.
               #
@@ -272,7 +288,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # drain or a traefik restart is exactly when this can happen, so it
               # must not be muted by NodeMaintenanceInProgress or TraefikDown.
               alert = "AuthentikForwardAuthFallbackActive"
-              expr  = "sum(count_over_time({namespace=\"traefik\", pod=~\"auth-proxy.*\"} |~ \"\\\" (401|200 13) \" [5m])) > 0"
+              expr  = "sum(count_over_time({namespace=\"traefik\", pod=~\"auth-proxy.*\"} |~ \"auth_fallback=1|\\\" 200 13 \" [5m])) > 0"
               for   = "0m"
               labels = {
                 severity = "critical"

@@ -1213,6 +1213,14 @@ resource "kubernetes_config_map" "auth_proxy_config" {
           wss     wss;
       }
 
+      # Lines written by @fallback_auth carry auth_fallback=1, so the Loki
+      # rule AuthentikForwardAuthFallbackActive (stacks/monitoring loki.tf)
+      # can tell a break-glass response from a 401 the outpost itself passed
+      # through. Same fields as the image's "main" format plus the marker.
+      log_format fallback '$remote_addr - $remote_user [$time_local] "$request" '
+                          '$status $body_bytes_sent "$http_referer" '
+                          '"$http_user_agent" "$http_x_forwarded_for" auth_fallback=1';
+
       upstream authentik {
           # Forward-auth MUST be answered by the SAME outpost that answers the
           # OAuth callback. Both are the INLINE outpost inside the
@@ -1339,6 +1347,9 @@ resource "kubernetes_config_map" "auth_proxy_config" {
           location @fallback_auth {
               auth_basic "Emergency Access";
               auth_basic_user_file /etc/nginx/htpasswd;
+              # Marks every response served or challenged here (see log_format
+              # fallback above). The outpost's own 401s never reach this location.
+              access_log /var/log/nginx/access.log fallback;
               # Set ALL X-authentik-* headers to prevent client-supplied header spoofing.
               # Without this, a client could inject fake X-authentik-groups and backends
               # that trust these headers would grant elevated access.
