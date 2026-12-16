@@ -42,7 +42,7 @@ locals {
   labels    = { app = "ha-fleet-backups" }
   # The same literal pins as stacks/garage, so Renovate moves them together.
   rclone_image = "docker.io/rclone/rclone:1.76.0@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466"
-  python_image = "docker.io/library/python:3.15.3-alpine@sha256:ea999940db7b53a00bca06859e4f9e029f432f6c9a30a5138ef3a6e74925d568"
+  python_image = "docker.io/library/python:3.15.3-alpine@sha256:79defbca72fb1a8063ec7d9e3da7d071d90ffffcb6b4672d3f86f49c3bafd161"
   fronts = {
     sites  = 8080
     golden = 8081
