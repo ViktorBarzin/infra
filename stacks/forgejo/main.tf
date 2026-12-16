@@ -404,11 +404,10 @@ resource "kubernetes_deployment" "forgejo" {
           }
           # Zero-click sign-up for GitHub (OAuth2): auto-create the local
           # account on first login (GitHub's username claim is valid). This is a
-          # GLOBAL [oauth2_client] setting, so the Authentik OAuth2 source is kept
-          # DISABLED (login_source.is_active=0, set out-of-band — sources are
-          # DB-managed, not TF): Authentik's preferred_username is the user's email,
-          # an invalid Forgejo username that 500'd auto-create. Re-enable Authentik
-          # only after fixing its username claim. docs/runbooks/forgejo-open-signups.md
+          # GLOBAL [oauth2_client] setting, so it covers the Authentik source too.
+          # That source was off 2026-06-19..2026-12-16 because Authentik sent the
+          # email as the username; stacks/authentik/forgejo-oidc.tf now sends its
+          # local part. docs/runbooks/forgejo-open-signups.md
           env {
             name  = "FORGEJO__oauth2_client__ENABLE_AUTO_REGISTRATION"
             value = "true"

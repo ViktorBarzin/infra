@@ -11,8 +11,8 @@ layers:
    user clicks an activation link emailed to the address they registered with.
 
 Two external login sources also work alongside local accounts: the pre-existing
-**Sign in with GitHub** OAuth2 login (the **Authentik OAuth2 source is now DISABLED** — see the GitHub section below) (see the GitHub
-section below). Opening local signups was additive — it did not touch SSO.
+**Sign in with GitHub** OAuth2 login and **Sign in with Authentik** (see the
+sections below). Opening local signups was additive — it did not touch SSO.
 
 Most of this is Terraform-managed in `stacks/forgejo/`. The one exception is the
 OAuth2 login *sources* (Authentik, GitHub), which live in Forgejo's own DB and
@@ -84,7 +84,9 @@ the `/user/sign_up` HTML afterwards.
 
 People can **sign up / sign in with GitHub** — the active Forgejo OAuth2 source. GitHub sign-up is **zero-click** (auto-registration creates the account on first login).
 
-> **Authentik is DISABLED on purpose** (2026-06-19). `ENABLE_AUTO_REGISTRATION` is GLOBAL across OAuth sources, and Authentik's `preferred_username` claim is the user's **email** — invalid as a Forgejo username, which 500'd auto-create. Viktor's Forgejo email (`me@viktorbarzin.me`) does not match his Authentik email (`vbarzin@gmail.com`), so account-linking can't bridge it. Per his directive GitHub was prioritised; the Authentik source was deactivated via `UPDATE login_source SET is_active=0 WHERE name='Authentik'` in the forgejo MySQL DB. **Re-enable** with `is_active=1` after fixing Authentik's username claim.
+> **Authentik sign-in** (source 1, `Authentik`). It was switched off on 2026-06-19: `ENABLE_AUTO_REGISTRATION` is global across OAuth sources, and Authentik's stock `profile` mapping sends the email as `nickname`, which is invalid as a Forgejo username, so auto-create returned a 500. Fixed and switched back on 2026-12-16: the Forgejo provider is now in Terraform (`stacks/authentik/forgejo-oidc.tf`) and sends the part before the "@" as `nickname` and `preferred_username`. The switch itself is `UPDATE login_source SET is_active=1 WHERE name='Authentik'` in the forgejo MySQL DB (`0` turns it off again). Authentik admits only members of **Forgejo Users** or **Task Submitters** to the app.
+>
+> An existing Forgejo account is linked to a person's Authentik account by setting its login source: `PATCH /api/v1/admin/users/<login>` with `source_id: 1` and `login_name: <Authentik user uid>` (the hashed_user_id sub). That account then signs in only through Authentik, never with a password, so do it only for accounts that have no password in use (done for `ivanpetrov`; `anca` was created this way). An Authentik user with no linked account gets a new account named after their email's local part, or, if their email is already on a Forgejo account, Forgejo's link-account page. Viktor's Forgejo email (`me@viktorbarzin.me`) differs from his Authentik one, so he keeps signing in with his password.
 
 - **Source** (Forgejo DB, *not* Terraform — added via CLI, same as Authentik):
   ```
