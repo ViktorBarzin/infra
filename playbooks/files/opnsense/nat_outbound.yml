@@ -56,7 +56,7 @@ rules:
   source:
     address: 10.0.0.0/16
   destination:
-    any: true
+    alias: wg_snat_pending
   target:
     interface: opt2
   staticnatport: false

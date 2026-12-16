@@ -3,6 +3,21 @@
 # Firewall aliases, in pfSense order.
 
 aliases:
+# Transient (ADR-0050, 2026-12-16): the Sites whose traffic from the homelab
+# VLANs is still source-NATed to 10.3.2.1. Each Site leaves the list once it
+# routes without NAT; then the rule in nat_outbound.yml and this alias go.
+- name: wg_snat_pending
+  type: network
+  content:
+  - 10.3.2.7/32
+  - 192.168.3.0/24
+  - 10.3.2.6/32
+  - 192.168.8.0/24
+  - 192.168.9.0/24
+  - 192.168.10.0/24
+  - 10.3.2.5/32
+  - 192.168.0.0/24
+  description: Sites still NATed to 10.3.2.1 (ADR-0050, transient)
 # The WireGuard site LANs behind the hub. The home network may reach them
 # (filter.yml). Until ADR-0049 an outbound NAT rule hid them behind
 # 192.168.1.2 on their way to the home LAN; they now arrive with their own
