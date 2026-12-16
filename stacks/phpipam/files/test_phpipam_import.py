@@ -134,6 +134,12 @@ class StaticHostTests(unittest.TestCase):
         r = row(5, "172.31.254.9", 70, description="-- static old peer --")
         self.assertEqual(pi.plan_rows([], [r], NOW, failed=set()).deletes, [5])
 
+    def test_ipv4_and_ipv6_rows_plan_together(self):
+        seen = [obs("2001:470:5a7f:20::100", 80, kind="declared", desc="-- k8s node --", source="k8s", tier=0),
+                obs("10.3.2.5", 10, kind="declared", desc="-- wireguard peer --", source="sofia", tier=0)]
+        self.assertEqual([o.ip for o in pi.plan_rows(seen, [], NOW, failed=set()).inserts],
+                         ["10.3.2.5", "2001:470:5a7f:20::100"])
+
     def test_every_breakglass_peer_has_a_row(self):
         script = (Path(__file__).parents[3] / "scripts/sofia-flint/provision.sh").read_text()
         peers = re.search(r'^BREAKGLASS_PEERS="([^"]*)"', script, re.M).group(1).split()
@@ -146,13 +152,11 @@ class StaticHostTests(unittest.TestCase):
         root = Path(__file__).parents[3]
         flint = (root / "scripts/sofia-flint/sofia-ipv6.sh").read_text()
         opnsense = (root / "playbooks/files/opnsense/addresses.yml").read_text()
-        traefik = (root / "docs/architecture/networking.md").read_text()
         london = (root / "scripts/london-flint/provision.sh").read_text()
         where = {
             "2001:470:6e:43d::1": flint, "2001:470:6e:43d::2": flint,
             "2001:470:5a7f:1::1": flint, "2001:470:5a7f:1::2": flint,
             "2001:470:5a7f:20::1": opnsense, "2001:470:6f:43d::1": opnsense, "fdfe:e989:d3ce:1::1": opnsense,
-            "2001:470:5a7f:20::203": traefik, "2001:470:5a7f:20::204": traefik,
             "2a01:4b00:ab23:1200::1": london,
         }
         v6 = [ip for ip in pi.STATIC_HOSTS if ":" in ip]

@@ -105,6 +105,7 @@ NETWORKS = [
 ]
 _PARSED = [(ipaddress.ip_network(n.cidr), n) for n in NETWORKS]
 # Addresses no Source reports, kept as declared rows: address -> (name, what it is).
+# The k8s Source already reports the nodes' and LoadBalancers' IPv6 addresses.
 STATIC_HOSTS = {
     "172.31.254.2": ("breakglass-phone", "break-glass WireGuard peer"),  # BREAKGLASS_PEERS
     # Assigned by Oracle; changes only if the instance is rebuilt.
@@ -114,8 +115,6 @@ STATIC_HOSTS = {
     "2001:470:5a7f:1::1": ("main-router", "HE link, home router"),
     "2001:470:5a7f:1::2": ("opnsense", "HE link, OPNsense WAN"),
     "2001:470:5a7f:20::1": ("opnsense", "VLAN 20 gateway"),
-    "2001:470:5a7f:20::203": ("traefik", "Traefik IPv6 VIP"),
-    "2001:470:5a7f:20::204": ("mailserver", "mail IPv6 VIP"),
     "2001:470:6f:43d::1": ("opnsense", "VLAN 10 gateway"),
     "fdfe:e989:d3ce:1::1": ("opnsense", "home LAN ULA, Matter RAs"),
     "2a01:4b00:ab23:1200::1": ("openwrt-london", "London router"),
@@ -601,7 +600,7 @@ def plan_rows(seen: list[Obs], rows: list[Row], now: dt.datetime, failed: set[st
     by_ip: dict[str, Obs] = {}
     for o in sorted(seen, key=lambda o: o.tier):
         by_ip.setdefault(o.ip, o)
-    obs_list = sorted(by_ip.values(), key=lambda o: ipaddress.ip_address(o.ip))
+    obs_list = sorted(by_ip.values(), key=lambda o: (ipaddress.ip_address(o.ip).version, ipaddress.ip_address(o.ip)))
 
     hand_ips = {r.ip for r in rows if row_kind(r.description)[0] == "hand"}
     owned = [r for r in rows if row_kind(r.description)[0] != "hand"]

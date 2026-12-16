@@ -27,7 +27,7 @@ Every Site has its own ranges, and traffic between Sites is routed over WireGuar
 | mx2 | `10.99.0.0/24` Oracle VCN | not tracked | `10.3.2.10` |
 | none (roaming) | `100.64.0.0/10` Headscale tailnet | not tracked | none |
 
-phpIPAM holds the Kubernetes pod and service ranges as ranges only, with no row per pod or service. Besides what the Sources report, it holds a few declared host rows (`STATIC_HOSTS` in the importer): the break-glass phone peer, mx2's VCN address, and the IPv6 gateway, tunnel and VIP addresses.
+phpIPAM holds the Kubernetes pod and service ranges as ranges only, with no row per pod or service. Besides what the Sources report, it holds a few declared host rows (`STATIC_HOSTS` in the importer): the break-glass phone peer, mx2's VCN address, and the IPv6 gateway and tunnel addresses. The nodes' and VIPs' IPv6 addresses come from the Kubernetes API with their IPv4 ones.
 
 `192.168.2.0/24` is the next free range. Two NATs stay because they hide no Site from another: tailnet traffic leaves OPNsense as `10.3.2.1` (tailscaled forwards in user space), and the Vermont complex keeps its NETMAP to `10.77.1.0/24` on rpi-sofia (ADR-0035). Spoke-to-spoke traffic transits Sofia only where both spokes route the other's range.
 
