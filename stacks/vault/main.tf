@@ -1694,6 +1694,7 @@ resource "vault_database_secret_backend_connection" "mysql" {
     "mysql-nextcloud", "mysql-shlink", "mysql-grafana",
     "mysql-technitium", "mysql-phpipam",
     "mysql-verify-probe", "mysql-uptimekuma",
+    "mysql-phpipam-read",
   ]
 
   mysql {
@@ -1780,7 +1781,8 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:18 Wrongmove: mysql-wrongmove, pg-wrongmove and pg-wrongmove-readonly
 #         (app_db_roles.tf)
 #   10:19 pg-vermont-access (app_db_roles.tf)
-#   10:21 Infra: pg-infra-map (app_db_roles.tf) and pg-goldmane-edges-read
+#   10:21 Infra: pg-infra-map (app_db_roles.tf), pg-goldmane-edges-read and
+#         mysql-phpipam-read
 #   10:23 pg-datenight (app_db_roles.tf)
 #   10:25 pg-bambuddy (app_db_roles.tf)
 #   10:27 pg-wifi (app_db_roles.tf)
@@ -1892,6 +1894,19 @@ resource "vault_database_secret_backend_static_role" "mysql_phpipam" {
   name                = "mysql-phpipam"
   username            = "phpipam"
   rotation_schedule   = "20 10 * * TUE"
+  rotation_window     = 3600
+  rotation_statements = local.mysql_dual_password_rotation
+}
+
+# A SELECT-only login on phpipam (stacks/dbaas, mysql_phpipam_read_user), for
+# Infra's Network view (stacks/infra-map), which must not hold phpIPAM's own
+# password. Same slot as pg-infra-map, so Infra restarts once.
+resource "vault_database_secret_backend_static_role" "mysql_phpipam_read" {
+  backend             = vault_mount.database.path
+  db_name             = vault_database_secret_backend_connection.mysql.name
+  name                = "mysql-phpipam-read"
+  username            = "phpipam_read"
+  rotation_schedule   = "21 10 * * TUE"
   rotation_window     = 3600
   rotation_statements = local.mysql_dual_password_rotation
 }

@@ -5,6 +5,7 @@ variable "image_tag" {
 }
 
 variable "postgresql_host" { type = string }
+variable "mysql_host" { type = string }
 
 variable "tls_secret_name" {
   type      = string
@@ -20,7 +21,12 @@ variable "tls_secret_name" {
 # restricted Forgejo account infra-map-reader, stacks/forgejo-acl),
 # pve_api_token (written by playbooks/pve-host.yml, tag infra-map) and
 # ha_sofia_token / ha_london_token (the non-admin Home Assistant user
-# infra-map on each instance, minted by hand). The `infra_map` database and
+# infra-map on each instance, minted by hand). The Network view's sources
+# (spec 001-network-view in the app repo) add flint_ssh_key and
+# flint_host_key (the key the Sofia home router pins to the one command in
+# files/sofia_flint_topology.sh, scripts/sofia-flint/provision.sh) and
+# opnsense_key / opnsense_secret (the OPNsense user infra-map, which may only
+# read the routing table; playbooks/tasks/opnsense/users.yml). The `infra_map` database and
 # the Vault static role pg-infra-map come from the dbaas app_databases and
 # vault pg_app_roles maps.
 #
@@ -38,9 +44,14 @@ locals {
     PVE_API_TOKEN   = "pve_api_token"
     HA_SOFIA_TOKEN  = "ha_sofia_token"
     HA_LONDON_TOKEN = "ha_london_token"
+    FLINT_SSH_KEY   = "flint_ssh_key"
+    FLINT_HOST_KEY  = "flint_host_key"
+    OPNSENSE_KEY    = "opnsense_key"
+    OPNSENSE_SECRET = "opnsense_secret"
   }
   sources_secret  = "infra-map-sources"
   goldmane_secret = "infra-map-goldmane-creds"
+  phpipam_secret  = "infra-map-phpipam-creds"
 }
 
 module "app" {
@@ -75,6 +86,12 @@ module "app" {
     { name = "HA_SOFIA_URL", value = "https://ha-sofia.viktorbarzin.me" },
     { name = "HA_LONDON_URL", value = "https://ha-london.viktorbarzin.me" },
     { name = "GOLDMANE_DATABASE_URL", value = "postgres://goldmane_edges_read@${var.postgresql_host}:5432/goldmane_edges" },
+    # Network view sources, each read once a day.
+    { name = "PHPIPAM_DB_HOST", value = var.mysql_host },
+    { name = "PHPIPAM_DB_USER", value = "phpipam_read" },
+    { name = "PHPIPAM_URL", value = "https://phpipam.viktorbarzin.me" },
+    { name = "FLINT_HOST", value = "192.168.1.1" },
+    { name = "OPNSENSE_URL", value = "https://10.0.20.1:8443" },
   ]
   secret_env = concat(
     [for env, key in local.source_keys : {
@@ -84,6 +101,7 @@ module "app" {
       optional = true
     }],
     [{ name = "GOLDMANE_DATABASE_PASSWORD", secret = local.goldmane_secret, key = "password", optional = true }],
+    [{ name = "PHPIPAM_DB_PASSWORD", secret = local.phpipam_secret, key = "password", optional = true }],
   )
   emit_group_env = true
 
@@ -178,6 +196,32 @@ resource "kubernetes_manifest" "goldmane_creds" {
       data = [{
         secretKey = "password"
         remoteRef = { key = "static-creds/pg-goldmane-edges-read", property = "password" }
+      }]
+    }
+  }
+  depends_on = [module.app]
+}
+
+# The SELECT-only phpIPAM login (stacks/dbaas mysql_phpipam_read_user, Vault
+# static role mysql-phpipam-read), for the Network view's household devices.
+resource "kubernetes_manifest" "phpipam_creds" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = local.phpipam_secret
+      namespace = local.namespace
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
+      target          = { name = local.phpipam_secret }
+      data = [{
+        secretKey = "password"
+        remoteRef = { key = "static-creds/mysql-phpipam-read", property = "password" }
       }]
     }
   }
