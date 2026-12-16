@@ -8043,8 +8043,18 @@ serverFiles:
           # the 2x spike and 50% drop rules would have fired in 13 half-hour
           # windows, none of them an outage. A full Technitium outage also shows
           # in the apex-dns blackbox probe.
+          # DNSQueryRateDropped's baseline is the 24h MEDIAN, not the previous
+          # hour's average. With a 1h average the end of a flood reads as a
+          # drop: on 2026-12-16 a PTR flood held the series at 0.7-4.9M from
+          # 00:12 to 08:12 UTC, and when it stopped the normal 17.9k was under
+          # 10% of that hour, so it fired at 08:32 with DNS healthy. A 1h
+          # baseline also clears a real outage after about 90 minutes, once the
+          # outage itself is the baseline. Normal is 13k-24k per hour (Dec
+          # 2026); the 24h median stayed in that range through the flood, and
+          # this expression would have fired 0 times in the 45 days since the
+          # monitor was fixed (11-04), even at a 20% threshold.
           - alert: DNSQueryRateDropped
-            expr: dns_anomaly_total_queries < 0.1 * avg_over_time(dns_anomaly_total_queries[1h] offset 30m) and avg_over_time(dns_anomaly_total_queries[1h] offset 30m) > 1000
+            expr: dns_anomaly_total_queries < 0.1 * quantile_over_time(0.5, dns_anomaly_total_queries[1d] offset 30m) and quantile_over_time(0.5, dns_anomaly_total_queries[1d] offset 30m) > 1000
             for: 10m
             labels:
               severity: warning
