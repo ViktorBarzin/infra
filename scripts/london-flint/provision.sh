@@ -13,11 +13,12 @@
 # roles, the BitTorrent block and the DPI shipper.
 #
 # Settings live in the web UI (GL's pages and LuCI on port 8443), not here:
-# DNS, the query log, the log ring, SSH login, Wi-Fi, tunnel masquerade
+# DNS, the query log, the log ring, SSH login, Wi-Fi
 # (docs/architecture/london-site.md, "Intended settings"). This
-# script only reports them, with a WARNING line when one differs. It sets only
-# what has no page in the UI: the Technitium servers file and the router's
-# 10.0.0.0/8 rule.
+# script only reports them, with a WARNING line when one differs. It sets
+# what has no page in the UI, the Technitium servers file and the router's
+# 10.0.0.0/8 rule, and one setting that does: the tunnel zone's masquerade,
+# which a firmware upgrade turned back on without the UI showing it.
 #
 # Run from the devvm, which reaches the router over the WireGuard tunnel:
 #   scripts/london-flint/provision.sh
@@ -158,6 +159,22 @@ if [ "$(uci -q get network.router_to_sofia_via_tunnel.priority)" != 5990 ] ||
 	echo "network: router's 10.0.0.0/8 traffic -> tunnel at priority 5990"
 else
 	echo "network: router-to-tunnel rule present"
+fi
+
+# London traffic reaches Sofia under each device's own address: no masquerade
+# into the tunnel zone. GL's 4.11.3 upgrade (2026-12-05) set the zone's masq
+# and masq6 back to 1 while leaving the VPN client's "IP Masquerading" toggle
+# (wireguard.peer_855.masq) at 0, so the UI read off while the zone NATed to
+# 10.3.2.6 for 11 days. The zone is what counts, so it is set here.
+if [ "$(uci -q get firewall.wgclient1.masq)" != 0 ] ||
+	[ "$(uci -q get firewall.wgclient1.masq6)" != 0 ]; then
+	uci set firewall.wgclient1.masq='0'
+	uci set firewall.wgclient1.masq6='0'
+	uci commit firewall
+	/etc/init.d/firewall reload >/dev/null 2>&1
+	echo "firewall: tunnel masquerade turned off"
+else
+	echo "firewall: tunnel masquerade off"
 fi
 
 # Resolve every viktorbarzin.lan name (Sofia's and London's alike) and the
@@ -446,13 +463,14 @@ echo "BitTorrent WAN block: $bt"
 # shellcheck disable=SC2086
 dpi=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'netstat -lnt | grep -q "127.0.0.1:1781 " && [ "$(pgrep -f "[/]usr/bin/london-netify run" | wc -l)" -ge 3 ] && echo running || echo missing')
 echo "DPI shipper: $dpi"
-# Settings made in the web UI: report them, never fail on them.
+# The live NAT table, in case something re-adds the masquerade after the setter.
 # shellcheck disable=SC2086
 masq=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -t nat -S zone_wgclient1_postrouting | grep -q MASQUERADE && echo on || echo off')
+if [ "$masq" = off ]; then echo "tunnel masquerade: off"; else echo "WARNING tunnel masquerade: on in the NAT table although uci says off"; fi
+# Settings made in the web UI: report them, never fail on them.
 ui_check() { if [ "$2" = "$3" ]; then echo "ui: $1 $2"; else echo "WARNING ui: $1 is '$2', want '$3'"; fi; }
 ui_check "system log ring (KB)" "$ring" 8192
 ui_check "ssh login methods" "$auth" publickey
-ui_check "tunnel masquerade" "$masq" off
 # shellcheck disable=SC2086
 cam=$(ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'iptables -S zone_lan_forward | grep -qi "mac-source 28:ad:40:0a:b9:e1 .*REJECT" && echo blocked || echo open')
 ui_check "kitchen camera internet" "$cam" blocked

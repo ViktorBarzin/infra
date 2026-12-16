@@ -406,11 +406,6 @@ resource "kubernetes_service" "headscale-server" {
       port     = "41641"
       protocol = "UDP"
     }
-    port {
-      name     = "stun"
-      port     = "3479"
-      protocol = "UDP"
-    }
   }
 }
 
@@ -430,6 +425,11 @@ resource "kubernetes_service" "headscale-server" {
 #
 # Turning the auto-add flag back on would silently replace the hand-written
 # region with one pointing back at 3479 and break NAT traversal again.
+#
+# Headscale still binds 3479 inside the pod, because it refuses to start
+# without stun_listen_addr while the DERP server is enabled. Nothing reaches
+# it: the Service above does not expose it, and OPNsense and the Flint have
+# no forward for it since 2026-12-16.
 resource "kubernetes_manifest" "headscale_config" {
   field_manager {
     force_conflicts = true
