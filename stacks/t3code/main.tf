@@ -256,7 +256,10 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
             middlewares = local.t3_native_middlewares
           },
           # 3. The WebSocket (`/ws?wsTicket=`) lives in its own IngressRoute,
-          #    kubernetes_manifest.t3_native_ws_ingressroute below.
+          #    kubernetes_manifest.t3_native_ws_ingressroute below, so that
+          #    IngressUpstreamDown can exclude it by name. Do not fold it
+          #    back in here: its service would take this route's hashed
+          #    name and the alert would fire on dropped upgrades again.
           # 4. CORS preflights. T3 desktop's renderer preflights its bearer
           #    calls, and a preflight never carries the Authorization header,
           #    so rule 1 cannot catch it; on the browser route forward-auth
