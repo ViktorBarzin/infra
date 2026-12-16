@@ -27,7 +27,7 @@ Traffic that passes through the server firewall: between the internet and the ho
 _Avoid_: monitored traffic, all traffic
 
 **Home LAN**:
-The Sofia household network 192.168.1.0/24, run by the home router. Its devices reach the internet without crossing the server firewall. It carries IPv4 only for household devices.
+The Sofia household network 192.168.1.0/24, run by the **Home router**. Its **Household devices** reach the internet without crossing the **Server firewall**. It carries IPv4, plus a private IPv6 prefix for Matter devices; it has no internet IPv6.
 _Avoid_: LAN, client network
 
 **Home router**:
@@ -43,8 +43,20 @@ The firewall that guards the homelab VLANs from the home LAN and from each other
 _Avoid_: edge firewall, pfSense, the firewall
 
 **Transit link**:
-The point-to-point subnet between the home router and the server firewall. Everything bound for the homelab VLANs crosses it, in both directions, so both firewalls see every connection whole. It replaces the server firewall's old address on the home LAN.
+The point-to-point subnet between the home router and the server firewall. Everything bound for the homelab VLANs crosses it, in both directions, so both firewalls see every connection whole. It shares the **Home LAN**'s cables and switches but is its own subnet. It replaces the server firewall's old address on the home LAN.
 _Avoid_: WAN link, uplink, 192.168.1.2
+
+**Household device**:
+A phone, laptop, appliance or smart-home device on the **Home LAN** that the household uses and the homelab does not run.
+_Avoid_: client, IoT device (for the whole set)
+
+**Break-glass tunnel**:
+The WireGuard tunnel that ends on the **Home router** itself, so it still lets an admin in when the **Server firewall** or the R730 is down.
+_Avoid_: emergency VPN, backdoor, bgwg
+
+**Complex network**:
+The Vermont building's own network, separate from the **Home LAN** although it uses the same addresses. Homelab hosts reach it only through rpi-sofia, under the alias 10.77.1.0/24.
+_Avoid_: Vermont LAN, guest network, guestns
 
 **C2 block**:
 A block on outbound connections to a known botnet command server. It stops a device from reaching the destination and never quarantines the device itself.
