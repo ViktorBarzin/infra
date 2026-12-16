@@ -152,6 +152,10 @@ class User:
     # admits them; Authentik's users list in forward-auth-apps.json must name
     # them too. A guest whose row is gone is dropped from the dispatch.
     t3_guests: tuple[str, ...] = ()
+    # Whether this user's T3 server (t3-serve@) runs. False stops it and keeps
+    # every other per-user daemon, for someone who works only in terminal
+    # sessions. Reversible like parked: the .env, port and state stay.
+    t3_serve: bool = True
 
 
 @dataclass(frozen=True)
@@ -171,6 +175,7 @@ class Account:
     claude_auth: bool = True
     parked: bool = False
     infra_push: bool = False
+    t3_serve: bool = True
     # PRIVILEGED_GROUPS this account must not hold; the provisioner removes it
     # from any of them it is in.
     revoked_groups: tuple[str, ...] = ()
@@ -278,6 +283,11 @@ def _parse_user(os_user: str, spec: dict) -> User:
         raise RosterError(
             f"user {os_user!r}: parked must be true or false, got {parked!r}"
         )
+    t3_serve = spec.get("t3_serve", True)
+    if not isinstance(t3_serve, bool):
+        raise RosterError(
+            f"user {os_user!r}: t3_serve must be true or false, got {t3_serve!r}"
+        )
     infra_push = spec.get("infra_push", False)
     if not isinstance(infra_push, bool):
         raise RosterError(
@@ -331,6 +341,7 @@ def _parse_user(os_user: str, spec: dict) -> User:
         tuple(sorted(set(extra_groups))),
         infra_push,
         tuple(sorted(set(t3_guests))),
+        t3_serve=t3_serve,
     )
 
 
@@ -575,6 +586,7 @@ def derive_desired_state(
             claude_auth=u.claude_auth and not u.parked,
             parked=u.parked,
             infra_push=u.infra_push,
+            t3_serve=u.t3_serve and not u.parked,
             authentik_user=u.authentik_user,
             agents_repo=u.agents_repo,
             dotfiles=u.dotfiles,
@@ -832,6 +844,7 @@ def _desired_state_to_dict(ds: DesiredState) -> dict:
                 "claude_auth": a.claude_auth,
                 "parked": a.parked,
                 "infra_push": a.infra_push,
+                "t3_serve": a.t3_serve,
                 "authentik_user": a.authentik_user,
                 "agents_repo": a.agents_repo,
                 "dotfiles": a.dotfiles,

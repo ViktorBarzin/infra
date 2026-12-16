@@ -2564,7 +2564,10 @@ while IFS=$'\t' read -r os_user port; do
   # Per-user Enterprise login is authoritative. A legacy shared setup-token has
   # higher credential precedence and would silently defeat user isolation.
   env_unset "$envf" CLAUDE_CODE_OAUTH_TOKEN
-  if [[ "$(jq -r --arg u "$os_user" '.accounts[$u].parked // false' "$desired_file")" == "true" ]]; then
+  # roster `parked: true`, or `t3_serve: false` for a user who works only in
+  # terminal sessions; the engine sets t3_serve false for a parked user too.
+  if [[ "$(jq -r --arg u "$os_user" '.accounts[$u].parked // false' "$desired_file")" == "true" \
+     || "$(jq -r --arg u "$os_user" 'if .accounts[$u].t3_serve == false then "off" else "on" end' "$desired_file")" == "off" ]]; then
     # roster `parked: true` — the T3 Code server is the largest per-user daemon
     # on this shared box; stop it (not just skip) so an already-running instance
     # actually goes away. The .env, sticky port and state are left alone, so
@@ -2574,7 +2577,7 @@ while IFS=$'\t' read -r os_user port; do
     # that as success, so a clean stop still lands the unit in `failed` and
     # shows up red in `systemctl --failed`. Clear it; the stop was deliberate.
     run systemctl reset-failed "t3-serve@$os_user.service" >/dev/null 2>&1 || true
-    log "t3-serve DISABLED for $os_user (roster parked: true)"
+    log "t3-serve DISABLED for $os_user (roster parked: true or t3_serve: false)"
     continue
   fi
   # --- session-store (disposable devvm, 2026-11-11) ---
