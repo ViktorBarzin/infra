@@ -45,9 +45,9 @@ The script port-forwards to the `bambu-studio-api` sidecar in the `bambuddy` pod
 
 - `connected True`, no HMS errors.
 - A slot with white PLA and `remain` (percent of a 1 kg spool) of 10 or more. It was A1 on 2026-12-14; slots A2 and A3 held PETG, which is the wrong material.
-- State `IDLE`, or `FINISH` after Viktor has removed the last print. `awaiting_plate_clear True` means the old print may still be on the plate.
+- State `IDLE` or `FINISH`. `awaiting_plate_clear` can stay `True` after the plate is cleared (it did on 2026-12-16), so the camera decides, not this flag.
 
-Ask Viktor to confirm the plate is clean. Only he can check that.
+Check the plate with the printer camera: `POST /api/v1/printers/camera/stream-token`, then `GET /api/v1/printers/1/camera/snapshot?token=<token>` with the `X-API-Key` header, and read the image. If the plate is visibly empty, go on without asking. Ask Viktor only if something is on the plate or the image is too dark or unclear to tell.
 
 ## 5. Open it on the Mac
 
@@ -68,7 +68,7 @@ Otherwise drive the Mac:
 1. Build the click helper: `scp <skill>/mclick.swift mac:/tmp/ && ssh mac 'swiftc -O -o /tmp/mclick /tmp/mclick.swift'`.
 2. Screenshot: `ssh mac 'osascript -e "tell application \"BambuStudio\" to activate"; screencapture -x /tmp/s.png && sips -Z 1600 /tmp/s.png --out /tmp/s1.png'`, then `scp mac:/tmp/s1.png $S/` and read it.
 3. Convert screenshot pixels to click points: multiply by the screen width in points divided by 1600. The screen was 1800 points wide, so the factor was 1.125. Get the width with `ssh mac 'osascript -e "tell application \"Finder\" to get bounds of window of desktop"'`.
-4. Click **Print plate** at the top right: `ssh mac '/tmp/mclick X Y'`. Screenshot the Send dialog. Check that it shows printer P2S, Textured PEI Plate and PLA mapped to the white PLA slot, then click **Send**.
+4. If **Print plate** is greyed out, click the **Preview** tab first. Bambu Studio re-slices with the embedded settings in about a minute; check it still shows 1081 layers. Click **Print plate** at the top right: `ssh mac '/tmp/mclick X Y'`. Screenshot the Send dialog. Check that it shows printer P2S, Textured PEI Plate and PLA mapped to the white PLA slot, then click **Send**.
 5. Watch `printer.sh` and the full status at `/api/v1/printers/1/status`. Done when the state goes `PREPARE`, then `RUNNING` with `tray_now` on the white PLA slot (0 = A1), nozzle target 220 and bed 55. The nozzle briefly targets 250 during the filament-load purge before layer 1; that is normal.
 6. Look at the first layer: `POST /api/v1/printers/camera/stream-token`, then `GET /api/v1/printers/1/camera/snapshot?token=<token>` with the `X-API-Key` header.
 
