@@ -328,6 +328,16 @@ fresh_vault 'not json'
 ok "a map that is not JSON is left alone" test -z "$(FAKE_VAULT_STATE="$vs" mint_memory_key ivan || true)"
 eq "byte for byte" "not json" "$(cat "$vs/api_keys")"
 
+# The script's real log() prints to stdout, and the caller captures stdout as the key.
+# The file-writing log() above hides that, so these two cases use the real one.
+fresh_vault '{"wizard":"w-key"}'
+printed="$(log() { echo "[t3-provision] $*"; }; FAKE_VAULT_STATE="$vs" mint_memory_key ivan 2>/dev/null)"
+is_key() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }  # the whole string, not one line of it
+ok "with the real log, stdout carries only the key" is_key "$printed"
+fresh_vault '{"someone-else":"x"}'; printf '{"env":{"PAGES_API_KEY":"p"}}\n' > "$settings"
+( log() { echo "[t3-provision] $*"; }; FAKE_VAULT_STATE="$vs" install_agent_api_keys "$me" >/dev/null 2>&1 )
+ok "with the real log, settings.json gets a one-line key" is_key "$(jq -r .env.MEMORY_API_KEY "$settings")"
+
 # install_agent_api_keys mints when Vault has no key for the user
 fresh_vault '{"wizard":"w-key"}'
 printf '{"env":{"PAGES_API_KEY":"p"}}\n' > "$settings"; : > "$LOG"

@@ -1416,7 +1416,9 @@ install_browser_bridge_token() {
 # The write is a check-and-set on the version just read, so a concurrent edit
 # of the map is never overwritten; a lost race is retried once on a fresh read.
 # A map that is not a JSON object is left alone. The key reaches jq and vault
-# through the environment and stdin, never argv or the log.
+# through the environment and stdin, never argv or the log. stdout carries the
+# key and nothing else, since the caller captures it: every log line in here
+# goes to stderr, where log() would otherwise print to stdout.
 mint_memory_key() {  # mint_memory_key USER
   local user="$1" doc version keys key
   # The service refuses these ids (api/auth.py), so a key for one would not work.
@@ -1426,18 +1428,18 @@ mint_memory_key() {  # mint_memory_key USER
     version="$(jq -r '.data.metadata.version // empty' <<< "$doc")"
     keys="$(jq -r '.data.data.api_keys // "{}"' <<< "$doc")"
     [[ "$version" =~ ^[0-9]+$ ]] || return 1
-    jq -e 'type == "object"' <<< "$keys" >/dev/null 2>&1 || { log "WARN: secret/claude-memory api_keys is not a JSON object; no memory key minted for $user"; return 1; }
+    jq -e 'type == "object"' <<< "$keys" >/dev/null 2>&1 || { log "WARN: secret/claude-memory api_keys is not a JSON object; no memory key minted for $user" >&2; return 1; }
     key="$(jq -r --arg u "$user" '.[$u] // empty | if type == "object" then .key else . end' <<< "$keys")"
     if [[ -n "$key" ]]; then printf '%s' "$key"; return 0; fi
     key="$(openssl rand -hex 32)" || return 1
     if KEY="$key" jq -c --arg u "$user" '. + {($u): env.KEY}' <<< "$keys" \
          | vault_admin kv patch -cas="$version" secret/claude-memory api_keys=- >/dev/null 2>&1; then
-      log "minted a memory key for $user in secret/claude-memory; it works once the claude-memory pod restarts on the synced secret"
+      log "minted a memory key for $user in secret/claude-memory; it works once the claude-memory pod restarts on the synced secret" >&2
       printf '%s' "$key"
       return 0
     fi
   done
-  log "WARN: could not mint a memory key for $user (Vault refused the write twice)"
+  log "WARN: could not mint a memory key for $user (Vault refused the write twice)" >&2
   return 1
 }
 
