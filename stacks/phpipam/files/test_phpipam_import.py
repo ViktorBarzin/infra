@@ -421,6 +421,45 @@ class PlanDnsTests(unittest.TestCase):
         self.assertEqual(pi.plan_dns({"watch": "192.168.8.116"}, {"watch": {"192.168.8.116"}}), ({}, {}))
 
 
+class ReversePtrTests(unittest.TestCase):
+    HOME = pi.network_of("192.168.1.1")
+
+    def test_home_lan_gets_reverse_names_but_no_forward_names(self):
+        self.assertEqual(self.HOME.reverse_zone, "1.168.192.in-addr.arpa")
+        self.assertIsNone(self.HOME.publish)
+
+    def test_every_named_row_in_the_subnet_gets_a_ptr(self):
+        rows = [
+            row(1, "192.168.1.8", 5, hostname="home-assistant", description="Home Assistant VM"),
+            row(2, "192.168.1.150", 5, hostname="viktorbnsiphone", description="-- dhcp sofia-flint --"),
+            row(3, "192.168.1.110", 5, hostname="bambu-p2s", description="-- reservation sofia-flint --"),
+            row(4, "192.168.1.95", 5, hostname="", description="-- arp sofia-flint --"),
+            row(5, "192.168.1.30", 5, hostname="Emo's Mac", description="hand typed"),
+            row(6, "192.168.11.20", 6, hostname="guest-phone", description="-- dhcp sofia-flint --"),
+        ]
+        self.assertEqual(pi.row_ptrs(rows, self.HOME), {
+            "8.1.168.192.in-addr.arpa": "home-assistant.viktorbarzin.lan",
+            "150.1.168.192.in-addr.arpa": "viktorbnsiphone.viktorbarzin.lan",
+            "110.1.168.192.in-addr.arpa": "bambu-p2s.viktorbarzin.lan",
+            "30.1.168.192.in-addr.arpa": "emo-s-mac.viktorbarzin.lan",
+        })
+
+    def test_stale_and_departed_ptrs_are_corrected(self):
+        rows = [row(1, "192.168.1.150", 5, hostname="viktorbnsiphone", description="-- dhcp sofia-flint --")]
+        current = {
+            "150.1.168.192.in-addr.arpa": {"lwip0.viktorbarzin.lan"},
+            "197.1.168.192.in-addr.arpa": {"viktorbarzin-mac.viktorbarzin.lan"},
+        }
+        upserts, deletes = pi.plan_dns(pi.row_ptrs(rows, self.HOME), current)
+        self.assertEqual(upserts, {"150.1.168.192.in-addr.arpa": "viktorbnsiphone.viktorbarzin.lan"})
+        self.assertEqual(deletes, {"197.1.168.192.in-addr.arpa": {"viktorbarzin-mac.viktorbarzin.lan"}})
+
+    def test_site_ptrs_follow_the_published_names(self):
+        net = pi.network_of("192.168.8.1")
+        desired = {"watch": "192.168.8.116", "pixel-london": "192.168.9.40"}
+        self.assertEqual(pi.name_ptrs(desired, net), {"116.8.168.192.in-addr.arpa": "watch.viktorbarzin.lan"})
+
+
 class HandDnsTests(unittest.TestCase):
     def zone(self, *recs):
         z = pi.Zone()

@@ -56,11 +56,13 @@ class Net:
     vlan: int | None = None
     # The OpenWrt site whose lease names this job publishes to DNS, or None.
     publish: str | None = None
+    # The reverse zone whose PTR records this job owns. For a site net, the
+    # PTRs follow the published names; otherwise every named row gets one.
     reverse_zone: str | None = None
 
 
 NETWORKS = [
-    Net("192.168.1.0/24", "Sofia home LAN", "Sofia"),
+    Net("192.168.1.0/24", "Sofia home LAN", "Sofia", reverse_zone="1.168.192.in-addr.arpa"),
     Net("192.168.11.0/24", "Sofia guest Wi-Fi", "Sofia"),
     Net("192.168.12.0/24", "Sofia IoT (not in use yet)", "Sofia"),
     # Home router .1 to OPNsense .2, a second subnet on the home LAN segment (ADR-0049).
@@ -100,9 +102,10 @@ SITE_ROUTERS = {
 }  # publishing order; earlier sites keep a contested name
 SOURCES = {"sofia", "sofia-flint", "london", "valchedrym", "mladost3", "k8s", "headscale"}
 
-# The Sofia home router (ADR-0032 amendment of 2026-12-15). It is read for
-# phpIPAM only: its names are not published to DNS, which keeps the hand-row
-# names and the static records in 192.168.1.0/24 as they are.
+# The Sofia home router (ADR-0032 amendment of 2026-12-15). Its names get no
+# A records, which keeps the hand-row names and the static records in
+# 192.168.1.0/24 as they are. They do get PTR records (amendment of
+# 2026-12-16), so the DNS digest can name a household device by its address.
 FLINT = "sofia-flint"
 PORT_LEN = 32  # ipaddresses.port is varchar(32)
 # Bridge ports by the name printed on the case (ADR-0017 rev 6). eth1.1 is the
@@ -588,6 +591,24 @@ def plan_dns(desired: dict[str, str], current: dict[str, set[str]]) -> tuple[dic
     return upserts, deletes
 
 
+def name_ptrs(desired: dict[str, str], net: Net) -> dict[str, str]:
+    """PTR owner -> target for the published names (name -> address) that fall in `net`."""
+    netobj = ipaddress.ip_network(net.cidr)
+    return {ipaddress.ip_address(ip).reverse_pointer: f"{name}.{ZONE}"
+            for name, ip in desired.items() if ipaddress.ip_address(ip) in netobj}
+
+
+def row_ptrs(rows: list[Row], net: Net) -> dict[str, str]:
+    """PTR owner -> target for every phpIPAM row in `net` that has a name, hand rows included."""
+    netobj = ipaddress.ip_network(net.cidr)
+    out: dict[str, str] = {}
+    for r in rows:
+        name = sanitize(r.hostname)
+        if name and ipaddress.ip_address(r.ip) in netobj:
+            out[ipaddress.ip_address(r.ip).reverse_pointer] = f"{name}.{ZONE}"
+    return out
+
+
 class Zone:
     """An in-memory copy of one Technitium zone, kept current as this run writes."""
 
@@ -1037,7 +1058,8 @@ def main() -> int:
                 zone.delete_a(name, ip)
         print(f"DNS {site}: {len(upserts)} written, {len(deletes)} removed, {len(desired) - len(upserts)} unchanged")
         for net in nets:
-            sync_ptrs(tech, zones, net, desired)
+            if net.reverse_zone:
+                sync_ptrs(tech, zones, net.reverse_zone, name_ptrs(desired, net))
 
     # --- DNS: hand rows outside the site ranges -------------------------------------
     outside = [r for r in rows if network_of(r.ip) and not network_of(r.ip).publish
@@ -1060,6 +1082,12 @@ def main() -> int:
             tech.write("/api/zones/records/delete", domain=f"{name}.{ZONE}", zone=ZONE, type="A", ipAddress=ip)
             zone.delete_a(name, ip)
     print(f"DNS hand rows: {len(writes)} written, {len(deletes)} removed, {len(conflicts)} conflicts")
+
+    # --- DNS: reverse names for subnets with no published forward names ----------
+    # The Sofia home LAN: each named row, lease or hand row, names its address.
+    for net in NETWORKS:
+        if net.reverse_zone and not net.publish:
+            sync_ptrs(tech, zones, net.reverse_zone, row_ptrs(rows, net))
 
     # --- where each Sofia home address is connected: port or SSID --------------
     # Live state like lastSeen, so it is kept current on hand rows too; a row
@@ -1109,19 +1137,14 @@ def apply_plan_in_memory(rows: list[Row], plan: RowPlan, now: dt.datetime) -> li
     return out
 
 
-def sync_ptrs(tech: Technitium, zones: set[str], net: Net, desired: dict[str, str]) -> None:
-    rev = net.reverse_zone
-    if not rev:
-        return
+def sync_ptrs(tech: Technitium, zones: set[str], rev: str, want: dict[str, str]) -> None:
+    """Make the PTR records of reverse zone `rev` exactly `want` (owner -> target)."""
     if rev not in zones:
         print(f"  creating reverse zone {rev}")
         tech.write("/api/zones/create", zone=rev, type="Primary")
         current: dict[str, set[str]] = {}
     else:
         current = tech.ptrs(rev)
-    netobj = ipaddress.ip_network(net.cidr)
-    want = {ipaddress.ip_address(ip).reverse_pointer: f"{name}.{ZONE}"
-            for name, ip in desired.items() if ipaddress.ip_address(ip) in netobj}
     up, dele = plan_dns(want, current)
     for owner, target in sorted(up.items()):
         tech.write("/api/zones/records/add", domain=owner, zone=rev, type="PTR", ptrName=target,

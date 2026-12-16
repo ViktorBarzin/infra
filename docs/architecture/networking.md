@@ -240,7 +240,7 @@ flowchart LR
 | 1. DHCP lease | Device connects | Kea DHCP4 | Device | IP + gateway + DNS | Immediate |
 | 2. DNS registration | Lease granted | Kea DDNS (off since 2026-07-18; not configured on OPNsense) | Technitium | A + PTR records | Immediate |
 | 3. Device import | `phpipam-import` (30 min) | Kea leases + ARP, Sofia Flint 4, site routers | phpIPAM MySQL | IP + MAC + hostname + port or SSID | ≤30 min |
-| 4. Names to DNS | `phpipam-import` (30 min) | phpIPAM hand rows, remote-site leases | Technitium | A + PTR | ≤30 min |
+| 4. Names to DNS | `phpipam-import` (30 min) | phpIPAM hand rows, remote-site leases; Sofia home LAN rows (PTR only) | Technitium | A + PTR | ≤30 min |
 
 ### DHCP Coverage
 

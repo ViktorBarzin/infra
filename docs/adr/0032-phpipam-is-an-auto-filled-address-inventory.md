@@ -1,6 +1,6 @@
 # ADR-0032: phpIPAM is an auto-filled address inventory, fed by one importer
 
-- Status: accepted; amended 2026-10-13 (enrichment, see "Amendment: a full inventory") and 2026-12-15 (see "Amendment: the Sofia Flint and household sign-in")
+- Status: accepted; amended 2026-10-13 (enrichment, see "Amendment: a full inventory") 2026-12-15 (see "Amendment: the Sofia Flint and household sign-in") and 2026-12-16 (see "Amendment: reverse names for the Sofia home LAN")
 - Date: 2026-10-13
 - Related: `docs/plans/2026-10-13-phpipam-inventory.md` (design and rollout), `docs/architecture/dns.md` ("London devices", "DHCP → DNS Auto-Registration")
 
@@ -169,6 +169,30 @@ owner, the guest subnet was not tracked, and emo had no phpIPAM login.
    & DELL service tags" and the household device list. The importer does not
    write it; a row it deletes (a dynamic row not seen for 24 hours) loses it.
    Reservations and hand rows keep it.
+
+## Amendment: reverse names for the Sofia home LAN (2026-12-16)
+
+The DNS digest names a Sofia address through reverse DNS. On 2026-12-16
+`1.168.192.in-addr.arpa` held 35 PTR records, copied once from the hand rows
+on 2026-10-13 and kept by no job since. Devices on dynamic leases (phones,
+Viktor's Mac) had none, and 192.168.1.150 still said `lwip0` after the address
+had passed to another device. Viktor asked for names that stay current.
+
+1. **phpipam-import owns the PTR records of `1.168.192.in-addr.arpa`.** Each
+   phpIPAM row in `192.168.1.0/24` with a name gets one PTR to
+   `<name>.viktorbarzin.lan`: hand rows with their hand-typed name, Flint rows
+   with the name decision 5 and the 2026-12-15 amendment pick. A PTR for an
+   address with no named row is removed, so a departed device loses its PTR
+   with its row, 24 hours after it was last seen.
+2. **No A records for lease names.** Decision 2 of the 2026-12-15 amendment
+   stands for the forward zone. `192.168.1.0/24` has A records from three
+   writers, some with no owner mark, so a lease name could take a name a person
+   uses. The digest needs only the PTR. A lease name therefore answers
+   `dig -x` but not a forward lookup.
+3. **How to name a device.** Edit its row in phpIPAM: a hand row keeps its
+   name, and the PTR follows within one run. Do not add a `192.168.1.x` entry
+   to `static_ptr_records` in the technitium stack: the two jobs would rewrite
+   each other's record.
 
 ## Open questions
 

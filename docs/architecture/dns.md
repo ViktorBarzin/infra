@@ -277,11 +277,11 @@ All three pods share the `dns-server=true` label, so the DNS LoadBalancer (10.0.
 | `viktorbarzin.lan` | Primary | 30+ A/CNAME | Internal hosts (idrac, grafana, proxmox, vaultwarden, etc.) |
 | `10.0.10.in-addr.arpa` | Primary | PTR | Reverse DNS for management VLAN |
 | `20.0.10.in-addr.arpa` | Primary | PTR | Reverse DNS for K8s VLAN |
-| `1.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for LAN |
+| `1.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for the Sofia home LAN, kept by `phpipam-import` since 2026-12-16: one PTR per named phpIPAM row (hand rows and Flint leases), with no A records for lease names (ADR-0032) |
 | `2.3.10.in-addr.arpa` | Primary | PTR | Reverse DNS for VPN |
 | `0.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for Valchedrym site |
 | `8.168.192.in-addr.arpa`, `9.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for the London LAN and guest networks (created and kept by `phpipam-import`, see "London devices"); `0.168.192` and `3.168.192` are kept by it too |
-| `3.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for Mladost 3 site (created and kept by `technitium-static-records`, `static_ptr_records`) |
+| `3.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for Mladost 3 site (kept by `phpipam-import` since 2026-10-13, see the row above) |
 | `10.in-addr.arpa` | Primary (empty) | — | Answers NXDOMAIN authoritatively for 10/8 addresses no narrower zone covers, also to non-recursive (RD=0) queries, which Technitium's built-in private reverse zone answers REFUSED. The Sofia Flint's dnsmasq re-sends a REFUSED query ~1,500 times. Created and kept by `technitium-static-records`, `empty_reverse_zones` |
 | `emrsn.org` | Primary (stub) | — | Returns NXDOMAIN locally (avoids 27K+ daily corporate query floods) |
 
@@ -587,7 +587,7 @@ flowchart LR
 | `technitium-split-horizon-sync` | `15 */6 * * *` | technitium | Split Horizon + DNS Rebinding Protection on all 3 instances |
 | `technitium-dns-optimization` | `30 */6 * * *` | technitium | Min cache TTL 60s, emrsn.org stub zone |
 | `technitium-static-records` | `35 * * * *` | technitium | Internal-only A records for names served by a LoadBalancer rather than an Ingress (currently `turn`) |
-| `phpipam-import` | `*/30 * * * *` | phpipam | Address inventory (ADR-0032): every source → phpIPAM; site lease names and hand-row names → Technitium A + PTR. Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
+| `phpipam-import` | `*/30 * * * *` | phpipam | Address inventory (ADR-0032): every source → phpIPAM; site lease names and hand-row names → Technitium A + PTR; Sofia home LAN row names → PTR only. Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
 
 ### Password Rotation Flow
 
@@ -671,7 +671,7 @@ History. Until 2026-11-04 the monitor ran in the monitoring namespace and called
 
 ### Daily DNS digest
 
-`dns-digest` (`stacks/monitoring/modules/monitoring/dns_digest.py`, tests `dns_digest_test.py`) checks the last 24 h of lookups at both sites against HaGeZi's Threat Intelligence Feeds list (about 1.8M malware, phishing and C2 domains; an entry covers its subdomains). Sofia's lookups come from `dns_logs` through psql, London's from the Flint's dnsmasq log in Loki (`docs/architecture/london-site.md`). Sofia household lookups reach Technitium through the Flint, which passes each device's address as an EDNS Client Subnet /32 that Technitium logs as the client (see "LAN Client"), so the digest names the device; between 2026-12-15 and 2026-12-16 they were all listed under `192.168.1.1`. The VLAN hosts keep their own addresses. A Sofia address becomes a name through reverse DNS, so a device with no PTR record (most phones, which take dynamic leases) is listed by address. The post lists threat-feed matches per site and device with whether the lookup was blocked, London DNS errors that point at a real problem, GL content-protection blocks, and hours in which a query log recorded nothing (per Sofia instance, and for London). It posts nothing on a quiet day. Each successful run PUTs `dns_digest_last_success`, `dns_digest_names_checked{site}`, `dns_digest_feed_entries` and `dns_digest_threat_matches`; `DNSDigestStale` (no success in 26h) and `DNSDigestBlind` (a site checked no names, or the feed is nearly empty) fire when it stops working.
+`dns-digest` (`stacks/monitoring/modules/monitoring/dns_digest.py`, tests `dns_digest_test.py`) checks the last 24 h of lookups at both sites against HaGeZi's Threat Intelligence Feeds list (about 1.8M malware, phishing and C2 domains; an entry covers its subdomains). Sofia's lookups come from `dns_logs` through psql, London's from the Flint's dnsmasq log in Loki (`docs/architecture/london-site.md`). Sofia household lookups reach Technitium through the Flint, which passes each device's address as an EDNS Client Subnet /32 that Technitium logs as the client (see "LAN Client"), so the digest names the device; between 2026-12-15 and 2026-12-16 they were all listed under `192.168.1.1`. The VLAN hosts keep their own addresses. A Sofia address becomes a name through reverse DNS. `phpipam-import` keeps a PTR for every named phpIPAM row in `192.168.1.0/24`, leases included, so a device is listed by address only when it announced no usable name and has no hand row. The post lists threat-feed matches per site and device with whether the lookup was blocked, London DNS errors that point at a real problem, GL content-protection blocks, and hours in which a query log recorded nothing (per Sofia instance, and for London). It posts nothing on a quiet day. Each successful run PUTs `dns_digest_last_success`, `dns_digest_names_checked{site}`, `dns_digest_feed_entries` and `dns_digest_threat_matches`; `DNSDigestStale` (no success in 26h) and `DNSDigestBlind` (a site checked no names, or the feed is nearly empty) fire when it stops working.
 
 Replayed before rollout over London's 30 days (19,933 names) and Sofia's 90 days (25,849 names), the feed matched two names, both from Sofia, both real and both already blocked: `cdn.polyfill.io` (the compromised polyfill CDN, 20 lookups from the devvm on 2026-09-23, a browser session) and `pahtef.tech` (malvertising on a news site, 2026-11-01).
 

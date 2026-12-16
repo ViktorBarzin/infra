@@ -33,7 +33,9 @@ locals {
   # IPv4 address => PTR target. The job creates the /24 reverse zone on the
   # primary if it is missing (technitium-zone-sync then replicates it) and
   # sets the PTR. Empty since 2026-10-13: the one entry, 192.168.3.1, moved to
-  # phpipam-import with the rest of the Mladost 3 site.
+  # phpipam-import with the rest of the Mladost 3 site. phpipam-import also
+  # owns every PTR in 1.168.192.in-addr.arpa (ADR-0032, 2026-12-16): name a
+  # Sofia home device in phpIPAM, not here.
   static_ptr_records = {}
 
   # Reverse zones the primary hosts EMPTY, so that it answers names under them
