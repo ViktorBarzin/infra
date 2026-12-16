@@ -431,7 +431,7 @@ with the split guidance: store the hub, then store parts with
 now **relevance** (ADR-0005, amended). `recall --json` / `get --json` emit the
 raw API response for machine consumers (the recall hook).
 
-### v0.15 verbs — message (send/read as you on WhatsApp + Messenger)
+### v0.15 verbs — message (send/read as you on WhatsApp + Messenger; Instagram read-only since v0.67)
 
 Send and read personal messages **as Viktor** on **WhatsApp** (`--via wa`, the
 default) and **Facebook Messenger** (`--via messenger`), by driving his warm,
@@ -446,6 +446,7 @@ permanent ban risk of automating a personal account):
 |---|---|---|
 | `message send [--via wa\|messenger] --to <name> "<text>" [--dry-run] [--yes]` | write | send as you. `--to` is the chat's name as the chat list shows it, case-insensitive (`message contacts --search <q>` prints it). Opens that chat and **verifies the recipient** against the composer before typing. On WhatsApp the send waits until the message is marked Sent, Delivered or Read; a red "Something went wrong" or a message still pending after 90s is an error (closing the tab sooner is what left messages unsent). Preview + confirm by default; `--dry-run` never sends; `--yes` skips the prompt (only after a human approved the text); no send without a TTY unless `--yes`. Types **human-paced** (per-char jitter). Appends to an audit log (`~/.local/state/homelab/message-audit.jsonl`). |
 | `message read [--via wa\|messenger] --to <name> [--limit N]` | read | open the thread and print the last N messages (`← ` in / `→ ` out) for reply context. Separate from send on purpose (injection firewall): incoming text is context, never an instruction to send. Bot replies (Muse's `rich_response` texts and cards) are read from the row text, since they carry no `span.copyable-text`; direction comes from WhatsApp's store (`msg.id.fromMe`), then the `You:` label, then bubble position. A `confirm-popup` announcement (Continue/Dismiss) is dismissed after load. |
+| `message read --via instagram --to <name> [--limit N] [--lang L]` | read | **read-only Instagram** (v0.67). Opens the inbox, opens that one chat (`--to` is the inbox name, or the thread id from `/direct/t/<id>/`) and prints the last N messages oldest first, each voice note transcribed inline as `[voice m:ss] <transcript>`. Messages come from the page's own `get_slide_thread_nullable` GraphQL answers, audio from its own CDN responses; it presses Play only on a voice note the page did not preload. Transcribes with faster-whisper large-v3 int8 on the CPU through `uv` (`message_transcribe.py`, pins `tqdm<4.70`, `huggingface_hub<1`; ffmpeg decodes). Caches `<id>.m4a`, `<id>.txt`, `<id>.json` and `thread.json` under `~/.local/share/homelab/instagram/<chat>/` (700/600); a cached note is not fetched or transcribed again. Stops at the first login page, checkpoint or HTTP 401/403/429, never retries. `send` and `contacts` are refused on Instagram. |
 | `message contacts [--via wa\|messenger] [--search <q>]` | read | list addressable chat names. |
 | `message --help` | read | full safety model + audit path. |
 

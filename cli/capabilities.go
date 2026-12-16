@@ -649,6 +649,25 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// Viktor, 2026-12-16: Ivan sends the shop requirements as
+			// Instagram voice notes; any session should pull them in.
+			Intent:  "read an Instagram DM thread, or transcribe someone's Instagram voice messages (Ivan's shop requirements)",
+			Use:     "homelab message read --via instagram --to \"<chat name>\" [--limit N] [--lang bg]",
+			Instead: "Muse's instagram-messages-cli (gets no voice-note audio), Instagram's own View transcription, or a hand-written browser script",
+			Synonyms: []string{"instagram", "ig", "insta", "dm", "direct message", "voice message", "voice note",
+				"voice notes", "audio message", "transcribe", "transcript", "transcription", "whisper",
+				"ivan", "requirements", "shop"},
+			Detail: []string{
+				"Read only: send and contacts are refused on Instagram (highest ban risk).",
+				"Prints the last N messages, oldest first, each voice note inline as [voice m:ss] <transcript>.",
+				"Transcribes on the devvm with faster-whisper large-v3 int8 through uv, about a minute per",
+				"        minute of audio. Audio and transcripts are cached per chat in",
+				"        ~/.local/share/homelab/instagram/<chat>/; a cached note is not fetched again.",
+				"Opens one thread per run and stops at the first login wall, checkpoint or 401/403/429.",
+				"        Keep it to a few runs a day. Design: docs/plans/2026-07-20-homelab-message-personal-messaging-design.md",
+			},
+		},
+		{
 			Intent:  "hand Muse a task only it can do (reach Viktor on WhatsApp, its own connectors, a multi-day errand)",
 			Use:     "homelab delegate muse \"<task>\" [--wait] [--expires 24h]",
 			Instead: "telling the user to ask Muse themselves, or a hand-typed homelab message send",

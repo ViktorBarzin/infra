@@ -30,8 +30,9 @@ import (
 
 type messageOpts struct {
 	verb   string // send | read | contacts
-	via    string // wa (phase 1); messenger/ig deferred to phase 2
+	via    string // wa | messenger | instagram (read only)
 	to     string
+	lang   string // instagram read: transcription language; empty = detect
 	search string
 	text   string
 	limit  int
@@ -80,6 +81,14 @@ func parseMessageArgs(verb string, args []string) (messageOpts, error) {
 			o.to = v
 		case strings.HasPrefix(a, "--to="):
 			o.to = strings.TrimPrefix(a, "--to=")
+		case a == "--lang":
+			v, err := takeVal("--lang")
+			if err != nil {
+				return o, err
+			}
+			o.lang = v
+		case strings.HasPrefix(a, "--lang="):
+			o.lang = strings.TrimPrefix(a, "--lang=")
 		case a == "--search":
 			v, err := takeVal("--search")
 			if err != nil {
