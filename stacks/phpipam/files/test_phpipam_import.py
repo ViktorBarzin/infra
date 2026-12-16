@@ -55,6 +55,28 @@ class SanitizeTests(unittest.TestCase):
                 self.assertEqual(pi.sanitize(raw), want)
 
 
+class SiteMapTests(unittest.TestCase):
+    """The map (ADR-0050): phpIPAM holds one section per Site, and the Site
+    table in docs/architecture/networking.md lists the same ranges."""
+
+    def test_each_network_lands_in_its_sites_section(self):
+        for n in pi.NETWORKS:
+            with self.subTest(net=n.cidr):
+                self.assertEqual(pi.section_of(n), n.location or pi.ROOT_SECTION)
+
+    def test_every_site_has_ranges_and_coordinates(self):
+        self.assertEqual(sorted({n.location for n in pi.NETWORKS if n.location}), sorted(pi.LOCATIONS))
+        self.assertIn("mx2", pi.LOCATIONS)
+
+    def test_the_networking_doc_lists_every_range(self):
+        doc = (Path(__file__).parents[3] / "docs/architecture/networking.md").read_text()
+        table = doc[doc.index("## Sites and their address ranges"):]
+        table = table[:table.index("\n## ", 1)]
+        for n in pi.NETWORKS:
+            with self.subTest(net=n.cidr):
+                self.assertIn(f"`{n.cidr}`", table)
+
+
 class LocationTests(unittest.TestCase):
     def test_fills_only_empty_coordinates(self):
         rows = [
@@ -74,7 +96,8 @@ class NetworkTests(unittest.TestCase):
         for ip, want in [
             ("192.168.8.1", "192.168.8.0/24"), ("192.168.9.254", "192.168.9.0/24"),
             ("192.168.1.8", "192.168.1.0/24"), ("10.0.20.200", "10.0.20.0/24"),
-            ("100.64.0.61", "100.64.0.0/10"), ("192.168.10.1", None), ("10.10.3.4", None),
+            ("100.64.0.61", "100.64.0.0/10"), ("192.168.10.1", "192.168.10.0/24"), ("10.10.3.4", None),
+            ("10.99.0.2", "10.99.0.0/24"),
             ("8.8.8.8", None), ("not-an-ip", None),
         ]:
             with self.subTest(ip=ip):
@@ -116,7 +139,7 @@ class ParseTests(unittest.TestCase):
         )
 
     def test_parse_leases_drops_untracked_networks(self):
-        text = "1 aa:bb:cc:dd:ee:ff 8.8.8.8 x *\n1 aa:bb:cc:dd:ee:00 192.168.10.5 y *\n"
+        text = "1 aa:bb:cc:dd:ee:ff 8.8.8.8 x *\n1 aa:bb:cc:dd:ee:00 192.168.2.5 y *\n"
         self.assertEqual(pi.parse_leases(text), [])
 
     def test_parse_uci_hosts(self):

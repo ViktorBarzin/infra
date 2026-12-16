@@ -305,8 +305,8 @@ module "ingress_milka" {
   # Photo-frame kiosk on Milka's Portal Mini, at the Mladost 3 site since
   # 2026-10-05 (before that Valchedrym). Same gating as the other two frames:
   # home-lans-only ipAllowList + dns_type "internal". The Mladost 3 router
-  # masquerades onto the tunnel, so Traefik sees 10.3.2.7 (inside 10.0.0.0/8);
-  # 192.168.3.0/24 is in the allowlist as well. Verified 2026-10-05: the Portal
+  # does not masquerade onto the tunnel since 2026-12-16 (ADR-0050), so Traefik
+  # sees the Portal's own 192.168.3.x address, which the allowlist admits. Verified 2026-10-05: the Portal
   # gets 200, an outside request to the WAN IP with this SNI gets 403.
   # NOTE: both spoke routers need rebind_domain='viktorbarzin.me' (Mladost 3
   # has it from the start). The Valchedrym router's dnsmasq had rebind_protection on, which
