@@ -31,14 +31,14 @@
   location: Sofia
   os: OPNsense
   description: Sofia gateway, DHCP (Kea) for VLANs 10/20/30, WireGuard hub; Proxmox VM 100 (pfSense VM 101 until the 2026-11-10 cutover)
-  addresses: [192.168.1.2, 10.0.10.1, 10.0.20.1, 10.0.30.1, 10.3.2.1, 100.64.0.17]
+  addresses: [172.31.255.2, 10.0.10.1, 10.0.20.1, 10.0.30.1, 10.3.2.1, 100.64.0.17]
 - name: main-router
   type: Wireless
   location: Sofia
   vendor: GL.iNet
   model: Flint 4 (GL-BE14000)
-  description: Home router since 2026-12-15 (the TP-Link Archer AX6000 before); home LAN DHCP and Wi-Fi
-  addresses: [192.168.1.1]
+  description: Home router since 2026-12-15 (the TP-Link Archer AX6000 before); home LAN DHCP and Wi-Fi; transit link to OPNsense
+  addresses: [192.168.1.1, 172.31.255.1]
 - name: wifi-router-garaj
   type: Wireless
   location: Sofia

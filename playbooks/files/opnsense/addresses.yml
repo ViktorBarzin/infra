@@ -12,7 +12,10 @@ profiles:
     opt1: 10.0.20.2
     opt4: 10.0.30.2
   production:
-    wan: 192.168.1.2
+    # The transit link to the Sofia Flint (ADR-0049); 192.168.1.2/24 until
+    # 2026-12-16. Prefix lengths other than /24 are given as <key>_subnet.
+    wan: 172.31.255.2
+    wan_subnet: '30'
     lan: 10.0.10.1
     opt1: 10.0.20.1
     opt4: 10.0.30.1

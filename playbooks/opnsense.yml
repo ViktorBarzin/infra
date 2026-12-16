@@ -138,6 +138,15 @@
       ansible.builtin.import_tasks: tasks/opnsense/safety.yml
       tags: [nat]
 
+    # After gateways, routes, filter and NAT: the WAN address moves last, so
+    # the gateway and rules for the new address are in place when it does.
+    - name: WAN interface address
+      ansible.builtin.import_tasks: tasks/opnsense/interfaces.yml
+      tags: [interfaces]
+    - name: Safety checks after the WAN address
+      ansible.builtin.import_tasks: tasks/opnsense/safety.yml
+      tags: [interfaces]
+
     - name: Unbound
       ansible.builtin.import_tasks: tasks/opnsense/unbound.yml
       tags: [unbound]

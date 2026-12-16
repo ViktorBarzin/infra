@@ -3,6 +3,15 @@
 # Port forwards (rdr) in pfSense order. associated_rule: linked | pass | none
 # (pfSense's linked rule, pass-through filtering, or no rule).
 # natreflection null means the system default (misc.yml nat_reflection).
+#
+# This is the one forward list (ADR-0049). The Sofia Flint, the home router,
+# forwards each public port to OPNsense's transit address 172.31.255.2, and the
+# rdr below takes it on to the service. public: lists the ports the Flint opens
+# for an entry, each landing on the entry's destination port here;
+# scripts/sofia-flint/forwards.py renders them and provision.sh installs them.
+# An entry without public: is reachable from the transit link only (the DNS
+# forward to Technitium). opnsense_services, at the end, lists the ports that
+# end on OPNsense itself.
 
 port_forwards:
 - description: HeadScale
@@ -34,6 +43,7 @@ port_forwards:
   local_port: '443'
   natreflection: null
   associated_rule: linked
+  public: ['443']
   disabled: false
   linked_filter_tracker: '1621023633'
 - description: http
@@ -50,6 +60,7 @@ port_forwards:
   local_port: '80'
   natreflection: null
   associated_rule: linked
+  public: ['80']
   disabled: false
   linked_filter_tracker: '1621023661'
 # pfSense's linked filter rule (1621167654) still points at the undefined
@@ -69,6 +80,7 @@ port_forwards:
   local_port: '587'
   natreflection: null
   associated_rule: linked
+  public: ['587']
   disabled: false
   linked_filter_tracker: '1621167654'
 # pfSense's linked filter rule (1621028916) still points at the undefined
@@ -88,6 +100,7 @@ port_forwards:
   local_port: '993'
   natreflection: null
   associated_rule: linked
+  public: ['993']
   disabled: false
   linked_filter_tracker: '1621028916'
 # pfSense's linked filter rule (1621028981) still points at the undefined
@@ -107,6 +120,7 @@ port_forwards:
   local_port: '465'
   natreflection: null
   associated_rule: linked
+  public: ['465']
   disabled: false
   linked_filter_tracker: '1621028981'
 - description: KMS public - kms.viktorbarzin.me
@@ -123,6 +137,7 @@ port_forwards:
   local_port: '1688'
   natreflection: null
   associated_rule: none  # the limited filter rule passes it (filter.yml)
+  public: ['1688']
   disabled: false
   linked_filter_tracker: '1621029035'
 - description: shadowsocks
@@ -139,6 +154,7 @@ port_forwards:
   local_port: '8388'
   natreflection: null
   associated_rule: linked
+  public: ['8388', '210', '70']
   disabled: false
   linked_filter_tracker: '1668879390'
 # pfSense's linked filter rule (1673734240) still points at the undefined
@@ -158,6 +174,7 @@ port_forwards:
   local_port: '25'
   natreflection: null
   associated_rule: linked
+  public: ['25', '266']
   disabled: false
   linked_filter_tracker: '1673734240'
 - description: qbittorrent incoming port
@@ -206,6 +223,7 @@ port_forwards:
   local_port: '7443'
   natreflection: purenat
   associated_rule: linked
+  public: ['8080']
   disabled: false
   linked_filter_tracker: '1755892284'
 - description: TURN signaling (coturn)
@@ -222,6 +240,7 @@ port_forwards:
   local_port: '3478'
   natreflection: null
   associated_rule: pass
+  public: ['3478']
   disabled: false
 - description: TURN relay ports (coturn)
   interface: wan
@@ -237,6 +256,7 @@ port_forwards:
   local_port: '49152'
   natreflection: null
   associated_rule: pass
+  public: [49152-49252]
   disabled: false
 - description: Headscale STUN (embedded DERP)
   interface: wan
@@ -252,6 +272,7 @@ port_forwards:
   local_port: '3479'
   natreflection: enable
   associated_rule: pass
+  public: ['3479']
   disabled: false
 - description: qBittorrent torrenting (TCP)
   interface: wan
@@ -267,6 +288,7 @@ port_forwards:
   local_port: '50000'
   natreflection: null
   associated_rule: pass
+  public: ['50000']
   disabled: false
 - description: qBittorrent torrenting (UDP)
   interface: wan
@@ -282,6 +304,7 @@ port_forwards:
   local_port: '50000'
   natreflection: null
   associated_rule: pass
+  public: ['50000']
   disabled: false
 - description: DNS forward to Technitium (preserve client IP)
   interface: wan
@@ -313,6 +336,7 @@ port_forwards:
   local_port: '22'
   natreflection: null
   associated_rule: linked
+  public: ['22']
   disabled: false
   linked_filter_tracker: '1788723309'
 - description: RustDesk (Milka remote help) - stacks/rustdesk
@@ -329,6 +353,7 @@ port_forwards:
   local_port: '21115'
   natreflection: null
   associated_rule: pass
+  public: [21115-21117]
   disabled: false
 - description: RustDesk (Milka remote help) - stacks/rustdesk
   interface: wan
@@ -344,6 +369,7 @@ port_forwards:
   local_port: '21116'
   natreflection: null
   associated_rule: pass
+  public: ['21116']
   disabled: false
 # The MX record's AAAA is Traefik's ::203; mail listens on ::204. IPv6 arrives
 # on WAN from the Sofia Flint, which ends the HE tunnel since 2026-12-15.
@@ -415,3 +441,13 @@ port_forwards:
   disabled: false
   profile: production
   managed_by: pfsense-k8s-ipv6.yml
+# Ports that end on OPNsense itself, with no forward above. The Flint forwards
+# them to the transit address too (scripts/sofia-flint/forwards.py), and the
+# WAN filter rules in filter.yml pass them.
+opnsense_services:
+- description: WireGuard hub
+  protocol: udp
+  port: '51821'
+- description: tailscaled direct connections
+  protocol: udp
+  port: '41641'

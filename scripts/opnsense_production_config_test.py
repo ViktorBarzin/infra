@@ -15,7 +15,7 @@ opc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(opc)
 
 FW = {
-    "wan": "192.168.1.2", "lan": "10.0.10.1", "opt1": "10.0.20.1", "opt4": "10.0.30.1",
+    "wan": "172.31.255.2", "wan_subnet": "30", "lan": "10.0.10.1", "opt1": "10.0.20.1", "opt4": "10.0.30.1",
     "wan_v6": "fdfe:e989:d3ce:1::1/64", "lan_v6": "2001:470:6f:43d::1/64",
     "opt1_v6": "2001:470:5a7f:20::1/64",
 }
@@ -53,11 +53,13 @@ def ifc(root, key):
     return {c.tag: (c.text or "") for c in el}
 
 
-@pytest.mark.parametrize("key,addr", [("wan", "192.168.1.2"), ("lan", "10.0.10.1"),
-                                      ("opt1", "10.0.20.1"), ("opt4", "10.0.30.1")])
-def test_ipv4_moves_to_production_address(key, addr):
+@pytest.mark.parametrize("key,addr,bits", [("wan", "172.31.255.2", "30"), ("lan", "10.0.10.1", "24"),
+                                           ("opt1", "10.0.20.1", "24"), ("opt4", "10.0.30.1", "24")])
+def test_ipv4_moves_to_production_address(key, addr, bits):
+    """WAN sits on the /30 transit link to the Sofia Flint (ADR-0049); the
+    profile gives its prefix as wan_subnet, the others are /24."""
     got = ifc(render(), key)
-    assert (got["ipaddr"], got["subnet"]) == (addr, "24")
+    assert (got["ipaddr"], got["subnet"]) == (addr, bits)
 
 
 @pytest.mark.parametrize("key,addr", [("wan", "fdfe:e989:d3ce:1::1"), ("lan", "2001:470:6f:43d::1"),

@@ -28,8 +28,10 @@ routes:
   description: mladost3 lan
   disabled: false
   profile: production
-- network: 10.77.1.0/24
-  gateway: rpi_sofia
-  description: Vermont complex alias via rpi-sofia (ADR-0035)
+# The Vermont complex alias 10.77.1.0/24 (ADR-0035) follows the default route:
+# the home router routes it to rpi-sofia (scripts/sofia-flint/provision.sh).
+# Until ADR-0049 this box reached rpi-sofia on its home LAN leg.
+- network: 192.168.1.127/32
+  gateway: pve_vlan20
+  description: Proxmox host over its VLAN 20 leg (ADR-0049)
   disabled: false
-  managed_by: pfsense-vermont-alias.yml

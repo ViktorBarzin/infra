@@ -3,23 +3,29 @@
 # Firewall aliases, in pfSense order.
 
 aliases:
-# Not from pfSense: pfSense's automatic outbound NAT covered these static-route
-# networks; OPNsense's covers interface subnets only (nat_outbound.yml).
+# The WireGuard site LANs behind the hub. The home network may reach them
+# (filter.yml). Until ADR-0049 an outbound NAT rule hid them behind
+# 192.168.1.2 on their way to the home LAN; they now arrive with their own
+# addresses, and the home router routes them back over the transit link.
 - name: wg_site_lans
   type: network
   content:
   - 192.168.0.0/24
   - 192.168.3.0/24
-  # London LAN. Since 2026-11-22 the Flint no longer masquerades, so this rule
-  # is the one NAT left for London: traffic to the Sofia home LAN arrives as
-  # 192.168.1.2. Without it the TP-Link's stateful firewall drops the home
-  # hosts' replies, which it routes back to OPNsense without having seen the
-  # opening packet (tested 2026-11-22: SYN reached 192.168.1.127, the SYN-ACK
-  # never came back). Traffic to 10/8 is routed with London's real addresses.
   - 192.168.8.0/24
   - 192.168.9.0/24
   - 192.168.10.0/24
   description: WireGuard site LANs (valchedrym, mladost3, london)
+# What the home network (Main) may reach behind this firewall, besides the
+# site LANs (filter.yml, ADR-0049): VLAN 10, VLAN 20 and the WireGuard tunnel.
+# Not VLAN 30, the CCTV segment (ADR-0017).
+- name: homelab_nets
+  type: network
+  content:
+  - 10.0.10.0/24
+  - 10.0.20.0/24
+  - 10.3.2.0/24
+  description: Homelab networks the home network may reach (ADR-0049)
 - name: nginx
   type: host
   content:

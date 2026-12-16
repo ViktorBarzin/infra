@@ -4,7 +4,8 @@
 # (CrowdSec bans and C2 blocks, Feodo Tracker C2) with their exporter metrics
 # (docs/architecture/networking.md, "IPv6 on the perimeter firewall";
 # docs/plans/2026-12-15-sofia-perimeter-firewall.md), the household DNS, the
-# static routes to OPNsense's networks, the break-glass WireGuard
+# transit link to OPNsense and the static routes over it, the IPv4 port
+# forwards (ADR-0049), the break-glass WireGuard
 # (docs/runbooks/breakglass-ssh.md) and the two restricted SSH keys.
 #
 # Run it from the devvm after every GL firmware upgrade, and after a change to
@@ -15,15 +16,20 @@
 #
 #   scripts/sofia-flint/provision.sh
 #
-# Settings that have a page in GL's web UI (Wi-Fi, port forwards, DHCP
-# reservations) are left to the UI, except the static routes, which are set
-# here; a route added in the UI stays, one edited there is set back. DNS has a page too, but its upstreams and
-# the DHCP DNS option are set here; a save of GL's DNS page shows up as a
+# Settings that have a page in GL's web UI (Wi-Fi, DHCP reservations) are
+# left to the UI, except the static routes and the port forwards, which are set
+# here: a route added in the UI stays, one edited there is set back, and a port
+# forward added in the UI shows up as a WARNING on the next run. Forwards come
+# from OPNsense's list (playbooks/files/opnsense/nat_port_forwards.yml, entries
+# with public:), rendered by forwards.py. DNS has a page too, but its upstreams
+# and the DHCP DNS option are set here; a save of GL's DNS page shows up as a
 # WARNING on the next run.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROUTER=${ROUTER:-root@192.168.1.1}
+# The transit link (ADR-0049): a second subnet on the untagged home LAN segment.
+TRANSIT_OPNSENSE=172.31.255.2
 
 # The weekly config backup (scripts/router-config-backup.sh on the PVE host)
 # logs in with a key that can only run sysupgrade -b. Pin it here, and record
@@ -35,6 +41,17 @@ ssh -o BatchMode=yes "$PVE" "ssh-keygen -F 192.168.1.1 >/dev/null || ssh-keyscan
 for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
+
+# Port forwards: OPNsense's public entries, each to the same port on its
+# transit address, then the forwards that end on the home LAN itself. Render
+# first, so a broken list stops the run before anything changes.
+forwards=$(python3 "$HERE/forwards.py" "$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml" "$TRANSIT_OPNSENSE")
+{
+	echo "$forwards"
+	# Public SSH to the Proxmox host's break-glass sshd, until step 7 of
+	# docs/plans/2026-12-15-sofia-network-simplification.md closes it.
+	echo "breakglass_ssh tcp 52222 192.168.1.127 52222"
+} | ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-forwards"
 
 # phpIPAM's importer (stacks/phpipam, ADR-0032) logs in with a key that can
 # only run files/sofia_flint_dump.sh. The public half is derived from the
@@ -107,26 +124,55 @@ ulist() {
 	eval "$flag=1"
 }
 
-# Routes to the networks behind OPNsense. The Flint's own traffic to them
-# (ban mirror pulls, DNS to Technitium, phpIPAM's view) must leave from
-# 192.168.1.1: the ban mirror admits only 192.168.1.1/32, and Technitium's
-# split horizon answers 192.168.1.0/24 with internal addresses. Today the
-# kernel picks 192.168.1.1 anyway; source pins it once a second address joins
-# br-lan (ADR-0049, the transit link).
+# The transit link to OPNsense (ADR-0049): 172.31.255.1/30 on br-lan, beside
+# 192.168.1.1/24, as an interface of its own so GL's LAN page cannot drop it.
+# OPNsense is 172.31.255.2. br-lan stays in the lan zone, so the firewall
+# treats the transit like the rest of the LAN.
 net_changed=
-ROUTES="cluster 10.0.0.0/8 255.0.0.0
-valchedrym 192.168.0.0/24 255.255.255.0
-mladost3 192.168.3.0/24 255.255.255.0
-london 192.168.8.0/24 255.255.255.0
-london_guest 192.168.9.0/24 255.255.255.0
-london_lan 192.168.10.0/24 255.255.255.0"
-while read -r name net mask; do
+uset net_changed network.sofia_transit interface
+uset net_changed network.sofia_transit.device br-lan
+uset net_changed network.sofia_transit.proto static
+uset net_changed network.sofia_transit.ipaddr 172.31.255.1
+uset net_changed network.sofia_transit.netmask 255.255.255.252
+
+# The UPS's SNMP card (192.168.1.5) answers only 192.168.1.2, OPNsense's old
+# home LAN address, which every cluster scrape came from while OPNsense
+# source-NATed. Its manager list is set in the card's web UI, whose login is
+# not in Vault. Until step 7 sets that list to 10.0.20.0/24, the Flint holds
+# 192.168.1.2/32 and sofia-perimeter source-NATs the cluster's SNMP to it.
+# Never while something else answers on 192.168.1.2.
+if ip -4 addr show dev br-lan | grep -q 'inet 192.168.1.2/32 ' || ! ping -c 1 -W 1 192.168.1.2 >/dev/null 2>&1; then
+	uset net_changed network.sofia_ups_nms interface
+	uset net_changed network.sofia_ups_nms.device br-lan
+	uset net_changed network.sofia_ups_nms.proto static
+	uset net_changed network.sofia_ups_nms.ipaddr 192.168.1.2
+	uset net_changed network.sofia_ups_nms.netmask 255.255.255.255
+else
+	echo "WARNING ups: 192.168.1.2 answers from another host, so the Flint does not take it"
+fi
+
+# Routes to the networks behind OPNsense, over the transit link, and to the
+# Vermont complex alias behind rpi-sofia (ADR-0035), which OPNsense reached
+# through its old home LAN leg until ADR-0049. The Flint's own traffic to them
+# (ban mirror pulls, DNS to Technitium, phpIPAM's view) must leave from
+# 192.168.1.1, not 172.31.255.1: the ban mirror admits only 192.168.1.1/32,
+# and Technitium's split horizon answers 192.168.1.0/24 with internal
+# addresses. source pins it. A route sits on the interface whose subnet holds
+# its gateway, so netifd adds it only once that address is up.
+ROUTES="cluster 10.0.0.0/8 255.0.0.0 172.31.255.2 sofia_transit
+valchedrym 192.168.0.0/24 255.255.255.0 172.31.255.2 sofia_transit
+mladost3 192.168.3.0/24 255.255.255.0 172.31.255.2 sofia_transit
+london 192.168.8.0/24 255.255.255.0 172.31.255.2 sofia_transit
+london_guest 192.168.9.0/24 255.255.255.0 172.31.255.2 sofia_transit
+london_lan 192.168.10.0/24 255.255.255.0 172.31.255.2 sofia_transit
+vermont 10.77.1.0/24 255.255.255.0 192.168.1.10 lan"
+while read -r name net mask gw iface; do
 	s=network.sofia_rt_$name
 	uset net_changed "$s" route
-	uset net_changed "$s.interface" lan
+	uset net_changed "$s.interface" "$iface"
 	uset net_changed "$s.target" "${net%/*}"
 	uset net_changed "$s.netmask" "$mask"
-	uset net_changed "$s.gateway" 192.168.1.2
+	uset net_changed "$s.gateway" "$gw"
 	uset net_changed "$s.source" 192.168.1.1
 done <<END
 $ROUTES
@@ -165,14 +211,30 @@ fi
 # netifd installs a changed route before it deletes the old one; the kernel
 # refuses the add as a duplicate, then the delete removes the route
 # (2026-12-15: 10/8 was gone for a minute). Put back any route it lost.
-while read -r name net mask; do
-	if ! ip route show "$net" | grep -q 'via 192.168.1.2 dev br-lan .*src 192.168.1.1'; then
-		ip route replace "$net" via 192.168.1.2 dev br-lan proto static src 192.168.1.1
+while read -r name net mask gw iface; do
+	if ! ip route show "$net" | grep -q "via $gw dev br-lan .*src 192.168.1.1"; then
+		ip route replace "$net" via "$gw" dev br-lan proto static src 192.168.1.1
 		echo "route $net: put back"
 	fi
 done <<END
 $ROUTES
 END
+
+# No ICMP redirects from br-lan. A home host's packet for 10/8 comes in and
+# goes out on br-lan, so Linux would tell the host to send to 172.31.255.2
+# itself, and the reply would come back past the Flint, one-sided again.
+# conf.all is 0 already, but the kernel sends when either all or the device
+# says so; default covers a br-lan created after sysctl ran at boot.
+sysctl_file=/etc/sysctl.d/90-sofia-transit.conf
+printf 'net.ipv4.conf.default.send_redirects=0\nnet.ipv4.conf.br-lan.send_redirects=0\n' >/tmp/sofia-sysctl
+if ! cmp -s /tmp/sofia-sysctl "$sysctl_file"; then
+	mv /tmp/sofia-sysctl "$sysctl_file"
+	echo "installed $sysctl_file"
+else
+	rm -f /tmp/sofia-sysctl
+fi
+grep -qxF "$sysctl_file" /etc/sysupgrade.conf || echo "$sysctl_file" >>/etc/sysupgrade.conf
+sysctl -q -p "$sysctl_file"
 
 # Firewall: the perimeter include, no IPv6 on the WAN, IPSec over IPv4 only,
 # the break-glass WireGuard zone.
@@ -193,6 +255,34 @@ uset changed firewall.sofia_bgwg_in.family ipv4
 uset changed firewall.sofia_bgwg_in.proto udp
 uset changed firewall.sofia_bgwg_in.dest_port 51830
 uset changed firewall.sofia_bgwg_in.target ACCEPT
+# Port forwards (ADR-0049): one uci redirect per line of /tmp/sofia-forwards,
+# named sofia_pf_<name>. A sofia_pf_ redirect that is not in the list goes.
+# fw3 reflects each for 192.168.1.0/24; sofia-perimeter reflects them for the
+# networks behind OPNsense.
+while read -r name proto port ip dport; do
+	s=firewall.sofia_pf_$name
+	uset changed "$s" redirect
+	uset changed "$s.name" "$name"
+	uset changed "$s.target" DNAT
+	uset changed "$s.src" wan
+	uset changed "$s.dest" lan
+	uset changed "$s.proto" "$(echo "$proto" | tr + ' ')"
+	uset changed "$s.src_dport" "$port"
+	uset changed "$s.dest_ip" "$ip"
+	uset changed "$s.dest_port" "$dport"
+	uset changed "$s.enabled" 1
+done </tmp/sofia-forwards
+for s in $(uci show firewall | sed -n 's/^firewall\.\(sofia_pf_[A-Za-z0-9_]*\)=redirect$/\1/p'); do
+	if ! grep -q "^${s#sofia_pf_} " /tmp/sofia-forwards; then
+		uci delete "firewall.$s"
+		changed=1
+		echo "forward $s: removed"
+	fi
+done
+rm -f /tmp/sofia-forwards
+for s in $(uci show firewall | sed -n 's/^firewall\.\([^.=]*\)=redirect$/\1/p' | grep -v '^sofia_pf_'); do
+	echo "WARNING forward: $s ($(uci -q get "firewall.$s.name")) was added outside provision.sh; add it to nat_port_forwards.yml or delete it"
+done
 if [ "$(uci -q get firewall.sofia_perimeter.path)" != /etc/firewall.sofia-perimeter ]; then
 	uci set firewall.sofia_perimeter=include
 	uci set firewall.sofia_perimeter.type='script'
@@ -273,7 +363,9 @@ sleep 3
 ip -6 addr show dev he6 | grep -q 'inet6 2001:470:6e:43d::2/64' && echo "he6: up" || echo "WARNING: he6 has no address"
 ping6 -c 2 -W 2 2001:470:6e:43d::1 >/dev/null 2>&1 && echo "HE: answers" || echo "WARNING: HE does not answer"
 [ "$(wg show bgwg listen-port 2>/dev/null)" = 51830 ] && echo "bgwg: listening on 51830, $(wg show bgwg peers | wc -l) peers" || echo "WARNING: bgwg is not listening on 51830"
-ip route get 10.0.20.1 | grep -q 'src 192.168.1.1 ' && echo "routes: own traffic to 10/8 leaves from 192.168.1.1" || echo "WARNING routes: $(ip route get 10.0.20.1 | head -1)"
+ip route get 10.0.20.1 | grep -q 'via 172.31.255.2 dev br-lan src 192.168.1.1 ' && echo "routes: own traffic to 10/8 goes over the transit link from 192.168.1.1" || echo "WARNING routes: $(ip route get 10.0.20.1 | head -1)"
+ping -c 1 -W 2 172.31.255.2 >/dev/null 2>&1 && echo "transit: OPNsense answers on 172.31.255.2" || echo "WARNING transit: 172.31.255.2 does not answer"
+echo "forwards: $(uci show firewall | grep -c '^firewall\.sofia_pf_[A-Za-z0-9_]*=redirect$') redirects"
 for set in sofia_ban4 sofia_ban6 sofia_c2 sofia_c2_6 sofia_feodo; do
 	echo "$set: $(ipset list -t $set | awk '/^Number of entries:/ { print $4 }') entries"
 done

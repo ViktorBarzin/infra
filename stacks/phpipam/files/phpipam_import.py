@@ -62,6 +62,8 @@ NETWORKS = [
     Net("192.168.1.0/24", "Sofia home LAN", "Sofia"),
     Net("192.168.11.0/24", "Sofia guest Wi-Fi", "Sofia"),
     Net("192.168.12.0/24", "Sofia IoT (not in use yet)", "Sofia"),
+    # Home router .1 to OPNsense .2, a second subnet on the home LAN segment (ADR-0049).
+    Net("172.31.255.0/30", "Sofia transit link (home router to OPNsense)", "Sofia"),
     Net("10.0.10.0/24", "Sofia management (VLAN 10)", "Sofia", vlan=10),
     Net("10.0.20.0/24", "Sofia Kubernetes (VLAN 20)", "Sofia", vlan=20),
     Net("10.0.30.0/24", "Sofia CCTV (VLAN 30)", "Sofia", vlan=30),
@@ -114,7 +116,7 @@ BEHIND_LAN7 = {
     "192.168.1.7": "LAN7 > SW2 P2",
     "192.168.1.4": "LAN7 > SW2 P2 > MR200 P2",
     "192.168.1.5": "LAN7 > SW2 P3",
-    **{ip: "LAN7 > SW2 P5 (R730)" for ip in ("192.168.1.2", "192.168.1.8", "192.168.1.127", "192.168.1.230")},
+    **{ip: "LAN7 > SW2 P5 (R730)" for ip in ("172.31.255.2", "192.168.1.8", "192.168.1.127", "192.168.1.230")},
 }
 MR200_CLIENT = "LAN7 > MR200 Wi-Fi"
 # TP-Link extenders swap their clients' MACs for one of their own, so every

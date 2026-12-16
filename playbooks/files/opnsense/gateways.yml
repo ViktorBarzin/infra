@@ -4,9 +4,10 @@
 # gateway address itself is monitored. profile: production means staging leaves it out.
 
 gateways:
+# The Flint's end of the transit link (ADR-0049); 192.168.1.1 until 2026-12-16.
 - name: WANGW
   interface: wan
-  address: 192.168.1.1
+  address: 172.31.255.1
   ipprotocol: inet
   default: true
   monitor: 9.9.9.9
@@ -84,13 +85,17 @@ gateways:
   weight: 1
   kill_states_on_down: true
   profile: production
-- name: rpi_sofia
-  interface: wan
-  address: 192.168.1.10
+# The Proxmox host's own leg on VLAN 20 (playbooks/pve-host.yml). OPNsense
+# sends traffic for 192.168.1.127 there (routes.yml), and the host routes the
+# networks behind OPNsense back the same way, so the devvm and the WireGuard
+# sites reach the host on one path. The home router reaches the host on the
+# home LAN.
+- name: pve_vlan20
+  interface: opt1
+  address: 10.0.20.3
   ipprotocol: inet
   default: false
   monitor: false
-  description: rpi-sofia, path to the Vermont complex alias (ADR-0035)
+  description: Proxmox host on VLAN 20
   disabled: false
   weight: 1
-  managed_by: pfsense-vermont-alias.yml

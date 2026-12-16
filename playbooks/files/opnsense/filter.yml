@@ -300,18 +300,14 @@ rules:
   disabled: false
   statetype: keep state
   linked_nat_rule: nat_6379141e5dd694.39054144
-# Home network to the internal VLANs, replies straight back on the shared
-# bridge. With reply-to on, OPNsense sent every reply to the TP-Link at
-# 192.168.1.1. For the Proxmox host that cost the cluster from 00:00 to about
-# 00:06 on 2026-11-11 and 2026-11-12 (8 nightly dumps skipped); the host also
-# routes 10.0.0.0/16 straight here (playbooks/pve-host.yml, "Route to the
-# internal VLANs"). For a new home device the TP-Link dropped the replies
-# outright: on 2026-12-11 the HA fleet test box got no SYN-ACK from any 10.0.x
-# host, so it could not install from the home network. Devices whose requests
-# reach this box through the TP-Link now get asymmetric replies; the TP-Link
-# forwards their later packets (fresh connections from the test box and
-# ha-sofia answered in 2 to 15 ms after the change).
-- description: Home network to the internal VLANs, replies straight back
+# The home network (Main, 192.168.1.0/24) reaches the homelab VLANs 10 and
+# 20, the WireGuard tunnel and the WireGuard site LANs. Since ADR-0049 every
+# packet between the two sides crosses the transit link both ways, so the
+# default reply-to (the Flint, 172.31.255.1) is right and pf sees both
+# directions. VLAN 30 (CCTV) stays closed to it except for ha-sofia's two
+# rules below (ADR-0017). Until 2026-12-16 two pass-all rules let the home
+# network reach everything.
+- description: Home network (Main) to the homelab VLANs and the WireGuard tunnel
   interface: wan
   floating: false
   direction: in
@@ -322,13 +318,11 @@ rules:
   source:
     address: 192.168.1.0/24
   destination:
-    address: 10.0.0.0/16
+    alias: homelab_nets
   log: false
   disabled: false
   statetype: keep state
-  reply_to_disabled: true
-- pfsense_tracker: '1609759405'
-  description: Allow all from LAN
+- description: Home network (Main) to the WireGuard site LANs
   interface: wan
   floating: false
   direction: in
@@ -339,7 +333,7 @@ rules:
   source:
     address: 192.168.1.0/24
   destination:
-    any: true
+    alias: wg_site_lans
   log: false
   disabled: false
   statetype: keep state
@@ -432,6 +426,25 @@ rules:
   log: false
   disabled: false
   statetype: keep state
+# tailscaled's direct (peer-to-peer) connections; the Flint forwards UDP 41641
+# here (nat_port_forwards.yml, opnsense_services). The IPv4 pass-all admitted
+# it until 2026-12-16.
+- description: tailscaled direct connections
+  interface: wan
+  floating: false
+  direction: in
+  action: pass
+  quick: true
+  ipprotocol: inet
+  protocol: udp
+  source:
+    any: true
+  destination:
+    ip: wanip
+    port: '41641'
+  log: false
+  disabled: false
+  statetype: keep state
 - pfsense_tracker: '1755892284'
   description: NAT xray + reality + vless -> loadbalancer ip
   interface: wan
@@ -450,51 +463,22 @@ rules:
   disabled: false
   statetype: keep state
   linked_nat_rule: nat_68a8ca3c2fcfc6.41938594
+# IPv4 from outside reaches only the forwards and the rules above (ADR-0049);
+# this pass-all, from pfSense, keeps only its IPv6 half. The IPv6 rules at the
+# top already decide everything bound for our prefixes.
 - pfsense_tracker: '1774354435'
-  description: Allow all ipv4+ipv6 via pfSsh.php
+  description: Allow all IPv6 after the pass list (pfSense pfSsh.php rule)
   interface: wan
   floating: false
   direction: in
   action: pass
   quick: true
-  ipprotocol: inet46
+  ipprotocol: inet6
   protocol: any
   source:
     any: true
   destination:
     any: true
-  log: false
-  disabled: false
-  statetype: keep state
-- pfsense_tracker: '1774397444'
-  description: Passed via EasyRule
-  interface: wan
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet
-  protocol: tcp
-  source:
-    address: 192.168.1.0/24
-  destination:
-    address: 10.0.20.0/24
-  log: false
-  disabled: false
-  statetype: keep state
-- pfsense_tracker: '1774397446'
-  description: Passed via EasyRule
-  interface: wan
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet
-  protocol: udp
-  source:
-    address: 192.168.1.0/24
-  destination:
-    address: 10.0.20.0/24
   log: false
   disabled: false
   statetype: keep state
@@ -698,24 +682,6 @@ rules:
   disabled: false
   statetype: keep state
   managed_by: pfsense-k8s-ipv6.yml
-- pfsense_tracker: '1774397449'
-  description: Passed via EasyRule
-  interface: wan
-  floating: false
-  direction: in
-  action: pass
-  quick: true
-  ipprotocol: inet
-  protocol: icmp
-  source:
-    address: 192.168.1.0/24
-  destination:
-    address: 10.0.20.0/24
-  log: false
-  disabled: false
-  statetype: keep state
-  icmptype:
-  - echoreq
 - pfsense_tracker: '1776118561'
   description: Allow all WireGuard VPN traffic
   interface: opt2
@@ -785,7 +751,6 @@ rules:
   log: false
   disabled: false
   statetype: keep state
-  reply_to_disabled: true
 - pfsense_tracker: '1783022276'
   description: 'HA -> vermont-garage camera: RTSP'
   interface: wan
@@ -803,7 +768,6 @@ rules:
   log: false
   disabled: false
   statetype: keep state
-  reply_to_disabled: true
 - pfsense_tracker: '1788723309'
   description: NAT Forgejo git SSH - git.viktorbarzin.me
   interface: wan
@@ -824,11 +788,13 @@ rules:
   linked_nat_rule: nat_6a9dc06d2bf487.08020455
 # infra#176: must stay above the block rule below, which is quick and would
 # otherwise drop the k8s nodes (sequence follows YAML order).
-# Reply-to off (infra#256): OPNsense adds reply-to (vtnet0 192.168.1.1) to a
-# WAN rule by default, and on this out rule it caught the devices' SYN-ACKs
-# coming back from rpi-sofia and sent them out to the TP-Link instead of on to
-# the node, so every archive run timed out on all seven devices. The replies
-# must follow the routing table back to the k8s VLAN.
+# Reply-to off (infra#256): OPNsense adds reply-to (vtnet0 and its gateway) to
+# a WAN rule by default, and on this out rule it caught the devices' SYN-ACKs
+# coming back from rpi-sofia and sent them out to the home router instead of on
+# to the node, so every archive run timed out on all seven devices. The replies
+# must follow the routing table back to the k8s VLAN. Since ADR-0049 the
+# gateway is the Flint's transit address, which would send them straight back
+# here, so it stays off.
 - description: 'Vermont access devices: k8s nodes on TCP 80 only (infra#176)'
   interface:
   - wan

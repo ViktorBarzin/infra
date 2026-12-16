@@ -1,0 +1,21 @@
+# The WAN interface's IPv4 address (addresses.yml: wan, and wan_subnet when it
+# is not a /24). OPNsense 26.7 has no API for interface addresses, so
+# wan_address.php edits config.xml through OPNsense's own Config class and
+# reconfigures the interface when something changed. Production only: staging
+# keeps the address its bootstrap config gave it.
+- name: WAN address
+  ansible.builtin.script:
+    cmd: >-
+      wan_address.php {{ fw.wan }} {{ fw.wan_subnet | default('24') }}
+      {{ 'check' if ansible_check_mode else 'apply' }}
+    executable: /usr/local/bin/php
+  check_mode: false
+  register: opn_wan_address
+  changed_when: opn_wan_address.stdout is search('^changed', multiline=true)
+  failed_when: opn_wan_address.rc != 0 or opn_wan_address.stdout is search('^error', multiline=true)
+  when: opn_production
+
+- name: WAN address change
+  ansible.builtin.debug:
+    var: opn_wan_address.stdout_lines
+  when: opn_production and opn_wan_address is changed

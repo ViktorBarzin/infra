@@ -19,8 +19,9 @@
 #                  databases on block storage. Only NFS metadata at risk.
 #   no_subtree_check — disable subtree checking for performance and reliability
 #   no_root_squash   — k8s CSI driver runs as root; squashing breaks PVC writes
-#   insecure         — allow source ports >1024 (required: pfSense VLAN NAT uses
-#                      unprivileged ports for VLAN 10 → 192.168.1.x traffic)
+#   insecure         — allow source ports >1024 (kept: clients that reached the
+#                      host through OPNsense's source NAT arrived from
+#                      unprivileged ports until 2026-12-16, ADR-0049)
 #
 /srv/nfs *(rw,async,no_subtree_check,no_root_squash,insecure)
 /srv/nfs-ssd *(rw,sync,no_subtree_check,no_root_squash,insecure,fsid=1)
@@ -28,14 +29,11 @@
 # ha-london's Supervisor network-storage backups (2026-11-11,
 # docs/architecture/london-site.md "Backups"). Nested under /srv/nfs so
 # nfs-mirror and offsite-sync carry it with no extra config.
-# The client list is where ha-london's traffic actually comes from: London
-# traffic to the Sofia home LAN is source-NATed by OPNsense to its LAN address
-# 192.168.1.2 (wg_site_lans in playbooks/files/opnsense/aliases.yml, kept for
-# the home LAN because the TP-Link drops replies it routes asymmetrically).
-# Since 2026-11-22 the Flint no longer masquerades, so 10.3.2.6 is gone.
-# 192.168.1.2 is shared by every routed client (the devvm too), and the
+# The client list is where ha-london's traffic comes from: ha-london itself
+# (192.168.8.103), since OPNsense stopped source-NATing the WireGuard site
+# LANs on 2026-12-16 (ADR-0049); before that it arrived as 192.168.1.2. The
 # /srv/nfs line above already admits everyone to this subtree, so this line
 # records intent and options rather than isolating the directory.
 # The directory is created by playbooks/pve-host.yml (tag ha-london-backup);
 # exportfs fails on a path that does not exist.
-/srv/nfs/ha-london-backup 192.168.1.2(rw,async,no_subtree_check,no_root_squash,insecure)
+/srv/nfs/ha-london-backup 192.168.8.103(rw,async,no_subtree_check,no_root_squash,insecure)

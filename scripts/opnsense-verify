@@ -38,7 +38,7 @@ sys.path.insert(0, str(REPO / "playbooks" / "filter_plugins"))
 import opnsense as opn  # noqa: E402  (playbooks/filter_plugins/opnsense.py)
 
 NOT_TESTABLE = [
-    "WAN port forwards (the TP-Link forwards to pfSense's 192.168.1.2, not to .250)",
+    "WAN port forwards (the Sofia Flint forwards to the transit address 172.31.255.2, not to .250)",
     "Kea DHCP (configured, disabled in staging)",
     "router advertisements (configured, disabled in staging)",
     "IPv6 and the WAN alias to the Flint (no IPv6 address in staging)",

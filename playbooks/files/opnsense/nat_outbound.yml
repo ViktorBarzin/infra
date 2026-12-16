@@ -2,62 +2,19 @@
 # edit this file, do not regenerate.
 # Outbound (source) NAT. target null means no translation; {interface: wan} means the
 # interface address. OPNsense 26.7 calls this Source NAT.
+#
+# Manual mode (ADR-0049, 2026-12-16): OPNsense generates no rules and NATs
+# nothing on WAN. The Sofia Flint, the home router, is the only NAT for the
+# homelab's internet traffic, and every network behind this firewall reaches
+# the home LAN with its own addresses, routed back over the transit link.
+# Until then hybrid mode source-NATed VLANs 10/20, the WireGuard site LANs
+# and the tailnet to 192.168.1.2 on WAN, and two no-NAT rules exempted the
+# Vermont complex alias (ADR-0035). tailscaled forwards subnet-route and
+# exit-node traffic in user space, so that traffic leaves from this box's own
+# address and needs no rule.
 
-mode: hybrid
+mode: advanced
 rules:
-- description: no NAT to Vermont complex alias (ADR-0035)
-  interface: wan
-  ipprotocol: inet
-  protocol: any
-  source:
-    alias: vermont_complex_clients
-  destination:
-    alias: vermont_complex_alias
-  target: null
-  staticnatport: false
-  nonat: true
-  disabled: false
-  managed_by: pfsense-vermont-alias.yml
-# infra#176: the Pi admits real node addresses only, so no NAT for the pollers either.
-- description: no NAT from k8s nodes to Vermont access devices (infra#176)
-  interface: wan
-  ipprotocol: inet
-  protocol: tcp
-  source:
-    alias: vermont_acs_pollers
-  destination:
-    alias: vermont_acs_devices
-    port: '80'
-  target: null
-  staticnatport: false
-  nonat: true
-  disabled: false
-- description: null
-  interface: opt1
-  ipprotocol: inet
-  protocol: any
-  source:
-    address: 192.168.1.0/24
-  destination:
-    address: 10.0.20.0/24
-  target: null
-  staticnatport: false
-  nonat: true
-  disabled: false
-- description: null
-  interface: WireGuard
-  ipprotocol: inet
-  protocol: any
-  source:
-    net: WireGuard
-  destination:
-    any: true
-  target:
-    interface: wan
-  staticnatport: false
-  nonat: false
-  disabled: true
-  profile: production
 - description: null
   interface: opt1
   ipprotocol: inet46
@@ -70,145 +27,6 @@ rules:
   target:
     address: 10.0.20.200/32
     port: '30054'
-  staticnatport: false
-  nonat: false
-  disabled: false
-- description: Auto created rule for ISAKMP - localhost to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: 127.0.0.0/8
-  destination:
-    any: true
-    port: '500'
-  target:
-    interface: wan
-  staticnatport: true
-  nonat: false
-  disabled: false
-- description: Auto created rule - localhost to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: 127.0.0.0/8
-  destination:
-    any: true
-  target:
-    interface: wan
-  staticnatport: false
-  nonat: false
-  disabled: false
-- description: Auto created rule for ISAKMP - localhost to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: ::1/128
-  destination:
-    any: true
-    port: '500'
-  target:
-    interface: wan
-  staticnatport: true
-  nonat: false
-  disabled: false
-- description: Auto created rule - localhost to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: ::1/128
-  destination:
-    any: true
-  target:
-    interface: wan
-  staticnatport: false
-  nonat: false
-  disabled: false
-- description: Auto created rule for ISAKMP - DMANAGEMENTSVMS to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: 10.0.10.0/24
-  destination:
-    any: true
-    port: '500'
-  target:
-    interface: wan
-  staticnatport: true
-  nonat: false
-  disabled: false
-- description: Auto created rule - DMANAGEMENTSVMS to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: 10.0.10.0/24
-  destination:
-    any: true
-  target:
-    interface: wan
-  staticnatport: false
-  nonat: false
-  disabled: false
-- description: Auto created rule for ISAKMP - DKUBERNETES to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: 10.0.20.0/24
-  destination:
-    any: true
-    port: '500'
-  target:
-    interface: wan
-  staticnatport: true
-  nonat: false
-  disabled: false
-- description: Auto created rule - DKUBERNETES to WAN
-  interface: wan
-  ipprotocol: inet46
-  protocol: any
-  source:
-    address: 10.0.20.0/24
-  destination:
-    any: true
-  target:
-    interface: wan
-  staticnatport: false
-  nonat: false
-  disabled: false
-# Not from pfSense's manual rules: its automatic outbound NAT also covered the
-# static-route networks behind WireGuard; OPNsense's covers interface subnets
-# only. Site LAN traffic that leaves through WAN (to the Sofia home LAN, whose
-# TP-Link routes only 10/8 back) needs it unless the site masquerades.
-- description: WireGuard site LANs NAT to WAN
-  interface: wan
-  ipprotocol: inet
-  protocol: any
-  source:
-    address: wg_site_lans
-  destination:
-    any: true
-  target:
-    interface: wan
-  staticnatport: false
-  nonat: false
-  disabled: false
-  profile: production
-- description: Tailscale exit node NAT to WAN
-  interface: wan
-  ipprotocol: inet
-  protocol: any
-  source:
-    address: 100.64.0.0/10
-  destination:
-    any: true
-  target:
-    interface: wan
   staticnatport: false
   nonat: false
   disabled: false

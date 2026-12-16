@@ -1,0 +1,123 @@
+"""The Sofia Flint's perimeter rules: `scripts/sofia-flint/sofia-perimeter.firewall`.
+
+These tests cover the IPv4 hairpin of ADR-0049 and the UPS source NAT. fw3
+reflects the port forwards for 192.168.1.0/24 only; the networks behind
+OPNsense reach the public address un-NATed since the transit link, so the
+script DNATs every sofia_pf_ forward for them as well and source-NATs the flow
+to 192.168.1.1.
+
+They run the real script under dash with stand-ins for `iptables`,
+`ip6tables`, `ipset`, `ip`, `uci` and `flock`. iptables calls are recorded;
+nothing touches the network or the firewall.
+"""
+
+from __future__ import annotations
+
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent / "sofia-perimeter.firewall"
+DASH = shutil.which("dash")
+WAN_IP = "176.12.22.76"
+HAIRPIN_SRC = ["10.0.0.0/8", "172.31.255.0/30", "192.168.0.0/24", "192.168.3.0/24",
+               "192.168.8.0/24", "192.168.9.0/24", "192.168.10.0/24"]
+
+UCI_FIREWALL = """firewall.sofia_pf_https_tcpudp_443=redirect
+firewall.sofia_pf_https_tcpudp_443.proto='tcp udp'
+firewall.sofia_pf_https_tcpudp_443.src_dport='443'
+firewall.sofia_pf_https_tcpudp_443.dest_ip='172.31.255.2'
+firewall.sofia_pf_https_tcpudp_443.dest_port='443'
+firewall.sofia_pf_https_tcpudp_443.enabled='1'
+firewall.sofia_pf_turn_relay_ports_udp_49152_49252=redirect
+firewall.sofia_pf_turn_relay_ports_udp_49152_49252.proto='udp'
+firewall.sofia_pf_turn_relay_ports_udp_49152_49252.src_dport='49152-49252'
+firewall.sofia_pf_turn_relay_ports_udp_49152_49252.dest_ip='172.31.255.2'
+firewall.sofia_pf_turn_relay_ports_udp_49152_49252.dest_port='49152-49252'
+firewall.sofia_pf_turn_relay_ports_udp_49152_49252.enabled='1'
+firewall.sofia_pf_old=redirect
+firewall.sofia_pf_old.proto='tcp'
+firewall.sofia_pf_old.src_dport='8006'
+firewall.sofia_pf_old.dest_ip='192.168.1.127'
+firewall.sofia_pf_old.dest_port='8006'
+firewall.sofia_pf_old.enabled='0'
+firewall.gl_ui_forward=redirect
+firewall.gl_ui_forward.proto='tcp'
+firewall.gl_ui_forward.src_dport='9999'
+firewall.gl_ui_forward.dest_ip='192.168.1.50'
+firewall.gl_ui_forward.dest_port='9999'
+"""
+
+STUBS = {
+    # -D fails, as for a rule that is not there, so hook()'s delete loop ends.
+    "iptables": 'case " $* " in *" -D "*) exit 1 ;; esac; echo "iptables $*" >>"$LOG"\n',
+    "ip6tables": 'case " $* " in *" -D "*) exit 1 ;; esac; echo "ip6tables $*" >>"$LOG"\n',
+    "ipset": "exit 0\n",
+    "flock": "exit 0\n",
+    "ip": 'case "$*" in "-4 -o addr show dev eth2") cat "$STATE/wan" ;; esac\n',
+    "uci": """[ "$1" = -q ] && shift
+case "$1" in
+show) cat "$STATE/uci" ;;
+get) sed -n "s/^$2='\\(.*\\)'$/\\1/p" "$STATE/uci" ;;
+esac
+""",
+}
+
+
+def run(tmp_path: Path, wan: str) -> list[str]:
+    assert DASH is not None
+    bin_dir, state = tmp_path / "bin", tmp_path / "state"
+    bin_dir.mkdir()
+    state.mkdir()
+    for name, body in STUBS.items():
+        path = bin_dir / name
+        path.write_text("#!" + str(DASH) + "\n" + body)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    (state / "uci").write_text(UCI_FIREWALL)
+    (state / "wan").write_text(wan)
+    log = tmp_path / "log"
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "LOG": str(log), "STATE": str(state),
+           "SOFIA_PERIMETER_LOCK": str(tmp_path / "lock")}
+    subprocess.run([DASH, str(SCRIPT)], env=env, check=True, capture_output=True, text=True, timeout=20)
+    return [line.removeprefix("iptables -w ") for line in log.read_text().splitlines()
+            if line.startswith("iptables -w -t nat ")]
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_every_network_behind_opnsense_is_reflected(tmp_path: Path) -> None:
+    nat = run(tmp_path, f"4: eth2    inet {WAN_IP}/20 brd 176.12.31.255 scope global eth2\n")
+    for net in HAIRPIN_SRC:
+        assert f"-t nat -A sofia_hairpin -s {net} -d {WAN_IP} -j sofia_hairpin_dnat" in nat
+        assert (f"-t nat -A sofia_hairpin_snat -s {net} -m conntrack --ctstate DNAT --ctorigdst {WAN_IP}"
+                " -j SNAT --to-source 192.168.1.1") in nat
+    assert "-t nat -I PREROUTING 1 -i br-lan -j sofia_hairpin" in nat
+    assert "-t nat -I POSTROUTING 1 -o br-lan -j sofia_hairpin_snat" in nat
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_enabled_sofia_forwards_are_dnated_per_protocol(tmp_path: Path) -> None:
+    nat = run(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
+    dnat = [r for r in nat if r.startswith("-t nat -A sofia_hairpin_dnat ")]
+    assert dnat == [
+        "-t nat -A sofia_hairpin_dnat -p tcp --dport 443 -j DNAT --to-destination 172.31.255.2:443",
+        "-t nat -A sofia_hairpin_dnat -p udp --dport 443 -j DNAT --to-destination 172.31.255.2:443",
+        "-t nat -A sofia_hairpin_dnat -p udp --dport 49152:49252 -j DNAT --to-destination 172.31.255.2:49152-49252",
+    ]
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_no_wan_address_means_no_hairpin_rules(tmp_path: Path) -> None:
+    nat = run(tmp_path, "")
+    assert not [r for r in nat if r.startswith(("-t nat -A sofia_hairpin ", "-t nat -A sofia_hairpin_dnat "))]
+    assert "-t nat -I PREROUTING 1 -i br-lan -j sofia_hairpin" in nat
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_cluster_snmp_to_the_ups_leaves_from_its_old_manager_address(tmp_path: Path) -> None:
+    nat = run(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
+    assert ("-t nat -A sofia_ups -s 10.0.0.0/8 -d 192.168.1.5 -p udp --dport 161"
+            " -j SNAT --to-source 192.168.1.2") in nat
+    assert "-t nat -I POSTROUTING 1 -o br-lan -j sofia_ups" in nat

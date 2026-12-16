@@ -26,6 +26,17 @@
   gather_facts: true
 
   vars:
+    # Networks behind OPNsense that the host routes over its VLAN 20 leg
+    # (ADR-0049): VLANs 10/20/30, the WireGuard tunnel, the WireGuard site LANs.
+    # Not 10.77.1.0/24, the Vermont alias, which the Flint routes to rpi-sofia.
+    pve_behind_opnsense:
+      - 10.0.0.0/16
+      - 10.3.2.0/24
+      - 192.168.0.0/24
+      - 192.168.3.0/24
+      - 192.168.8.0/24
+      - 192.168.9.0/24
+      - 192.168.10.0/24
     # VMIDs stacks/devvm may create (devvm-tf tasks below). 102 joins this list
     # only for the real replacement, after VM 102 is destroyed.
     pve_devvm_tf_vmids: "{{ range(9100, 9110) | list }}"
@@ -121,35 +132,35 @@
         sysctl_file: /etc/sysctl.d/90-swappiness.conf
         reload: true
 
-    # ---- route to the internal VLANs -----------------------------------------
-    # The host's default route is the TP-Link at 192.168.1.1, which sent every
-    # host-to-cluster packet back out to OPNsense (192.168.1.2) on the same
-    # bridge, and OPNsense's reply-to sent the replies back through it too. On
-    # 2026-11-11 and 2026-11-12 the host lost the cluster from 00:00 UTC to
-    # about 00:06 while the cluster, the devvm and the internet path all
-    # worked; the nightly backup chain skipped 8 dumps. Routing 10.0.0.0/16
-    # straight to OPNsense, with reply-to off on its matching WAN rule
-    # (playbooks/files/opnsense/filter.yml, "Home network to the internal
-    # VLANs, replies straight back"), keeps the TP-Link out of both directions. /etc/network/interfaces
-    # is otherwise hand-kept; this line is the only part managed here.
-    - name: Persist the route to the internal VLANs on vmbr0
+    # ---- routes to the networks behind OPNsense ------------------------------
+    # The host's default route is the Flint at 192.168.1.1. The networks behind
+    # OPNsense go over the host's own VLAN 20 leg to OPNsense (10.0.20.1), and
+    # OPNsense sends traffic for 192.168.1.127 the same way
+    # (playbooks/files/opnsense/routes.yml), so the devvm and the WireGuard
+    # sites reach the host on one path (ADR-0049). Until 2026-12-16 the host
+    # routed 10.0.0.0/16 to OPNsense's home LAN address 192.168.1.2, after the
+    # TP-Link's asymmetric path cost the cluster six minutes on 2026-11-11 and
+    # 2026-11-12. The routes live in the VLAN 20 leg's stanza below, so they
+    # come and go with that interface. /etc/network/interfaces is otherwise
+    # hand-kept.
+    - name: Drop the old route to the internal VLANs via 192.168.1.2
       ansible.builtin.lineinfile:
         path: /etc/network/interfaces
         line: "\tup ip route replace 10.0.0.0/16 via 192.168.1.2 dev vmbr0"
-        insertafter: '^\tgateway 192\.168\.1\.1$'
-      tags: routes
+        state: absent
+      tags: [routes, vlan20]
 
-    - name: Read the live route to the internal VLANs
-      ansible.builtin.command: ip -4 route show 10.0.0.0/16
-      register: pve_internal_route
+    - name: Read the live routes to the networks behind OPNsense
+      ansible.builtin.command: ip -4 route show
+      register: pve_routes
       changed_when: false
       check_mode: false
-      tags: routes
+      tags: [routes, vlan20]
 
-    - name: Add the live route to the internal VLANs
-      ansible.builtin.command: ip route replace 10.0.0.0/16 via 192.168.1.2 dev vmbr0
-      when: "'via 192.168.1.2' not in pve_internal_route.stdout"
-      tags: routes
+    - name: Remove the live route via 192.168.1.2
+      ansible.builtin.command: ip route del 10.0.0.0/16 via 192.168.1.2 dev vmbr0
+      when: "'10.0.0.0/16 via 192.168.1.2 ' in pve_routes.stdout"
+      tags: [routes, vlan20]
 
     # ---- the host's own leg on VLAN 20 ---------------------------------------
     # NFS from the cluster used to cross OPNsense twice (VLAN 20 -> WAN ->
@@ -179,6 +190,9 @@
           	vlan-raw-device vmbr1
           	vlan-id 20
           	post-up echo 1 > /proc/sys/net/ipv6/conf/vmbr1.20/disable_ipv6
+          {% for net in pve_behind_opnsense %}
+          	post-up ip route replace {{ net }} via 10.0.20.1 dev vmbr1.20
+          {% endfor %}
       tags: vlan20
 
     - name: Read the live VLAN 20 leg
@@ -193,6 +207,19 @@
       ansible.builtin.command: ifup vmbr1.20
       when: "'10.0.20.3/24' not in pve_vlan20.stdout"
       tags: vlan20
+
+    - name: Read the live routes over the VLAN 20 leg
+      ansible.builtin.command: ip -4 route show
+      register: pve_routes_vlan20
+      changed_when: false
+      check_mode: false
+      tags: [routes, vlan20]
+
+    - name: Add the live routes over the VLAN 20 leg
+      ansible.builtin.command: ip route replace {{ item }} via 10.0.20.1 dev vmbr1.20
+      loop: "{{ pve_behind_opnsense }}"
+      when: "(item ~ ' via 10.0.20.1 dev vmbr1.20') not in pve_routes_vlan20.stdout"
+      tags: [routes, vlan20]
 
     # ---- DNS -----------------------------------------------------------------
     # The Flint's dnsmasq, the household resolver: Technitium first, which

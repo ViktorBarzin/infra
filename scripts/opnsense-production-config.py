@@ -72,7 +72,8 @@ def render(src: bytes, fw: dict[str, str], wg: dict[str, str], dns: list[str], t
         if el is None:
             raise ConfigError(f"interface {key} is not assigned")
         _set(el, "ipaddr", fw[v4])
-        _set(el, "subnet", "24")
+        # WAN is a /30 on the transit link to the Sofia Flint (ADR-0049).
+        _set(el, "subnet", str(fw.get(v4 + "_subnet", "24")))
         _drop(el, "ipaddrv6", "subnetv6")
         if v6:
             addr, prefix = fw[v6].split("/")
