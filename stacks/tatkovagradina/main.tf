@@ -84,6 +84,8 @@ module "app" {
     LISTMONK_API_USER   = "listmonk_api_user"
     LISTMONK_API_TOKEN  = "listmonk_api_token"
     TELEMETRY_SITE_ID   = "rybbit_site_id"
+    # 006 admin: an organisation key limited to analytics:read, for visit counts.
+    RYBBIT_API_KEY = "rybbit_api_key"
   }
 
   extra_env = [
@@ -94,6 +96,7 @@ module "app" {
     { name = "LISTMONK_URL", value = "http://listmonk.tatkovagradina.svc.cluster.local:9000" },
     { name = "LISTMONK_LIST_NAME", value = "Бюлетин" },
     { name = "LISTMONK_ADMIN_URL", value = "https://${local.listmonk_host}/admin" },
+    { name = "RYBBIT_API_URL", value = "http://rybbit.rybbit.svc.cluster.local/api" },
   ]
   # TELEMETRY_WRITE_KEY (telemetry.tf), SMTP_PASSWORD (mail.tf) and S3_*
   # (bucket.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come from the module
