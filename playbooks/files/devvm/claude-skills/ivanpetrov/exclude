@@ -1,0 +1,31 @@
+# Skills from the upstream promoted set that this user does not want installed.
+# One name per line.
+#
+# Ivan Petrov, 2026-12-16 (Viktor): he gets the requirements set only, so his
+# Claude can grill him on a request and keep the shop's glossary and decisions:
+# diagnosing-bugs, domain-modeling, grill-me, grill-with-docs, grilling.
+# Everything else upstream ships today is held back. The shop repo carries the
+# spec-kit skills for the build; matt's implement and code-review would compete
+# with them. A skill upstream adds later is installed unless listed here.
+ask-matt
+code-review
+codebase-design
+handoff
+implement
+implement-spec
+improve-codebase-architecture
+pr
+prototype
+research
+retro
+setup-matt-pocock-skills
+tdd
+teach
+to-questionnaire
+to-spec
+to-tickets
+triage
+wait-what
+wayfinder
+wizard
+writing-for-agents
