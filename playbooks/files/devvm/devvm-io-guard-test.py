@@ -75,6 +75,11 @@ class Box:
         # Bytes per second the whole devvm disk reads; the session stop
         # compares one T3 thread's reads with this.
         self.disk_bytes_rate = 0
+        # Milliseconds each read takes on the devvm disk. 30 ms is a congested
+        # host disk, so a clamp holds unless a test says the disk is fast.
+        self.disk_await_ms = 30
+        self.disk_read_ms = 0.0        # cumulative, grows like the kernel's
+        self.disk_t = 0
         self.units_started = []
         self.scope_rates = {}
         self.disk(0)
@@ -91,10 +96,13 @@ class Box:
                      % (avg10 * 100, avg60 * 100))
 
     def disk(self, t):
+        self.disk_read_ms += self.disk_rate * max(t - self.disk_t, 0) * self.disk_await_ms
+        self.disk_t = t
         with open(os.path.join(self.proc, "diskstats"), "w") as fh:
             fh.write("   8       0 sda 9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
-            fh.write(" 252       0 dm-0 %d 0 %d 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
-                     % (int(self.disk_rate * t), int(self.disk_bytes_rate * t / 512)))
+            fh.write(" 252       0 dm-0 %d 0 %d %d 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+                     % (int(self.disk_rate * t), int(self.disk_bytes_rate * t / 512),
+                        int(self.disk_read_ms)))
         for cgroup, rate in self.scope_rates.items():
             self.scope_rios(cgroup, int(rate * t))
 
@@ -632,6 +640,40 @@ class Stages(unittest.TestCase):
         self.assertEqual(self.box.fairshare_runs, 1)
         self.assertEqual(len(self.box.logged("release")), 1)
 
+    # 2026-12-16: the clamp's own waits kept PSI at 0.6-0.87 while the disk
+    # answered in 9-10 ms, so every clamp ran its full five minutes and the
+    # next burst set it again. Waits in blk-throttle are not in diskstats.
+    def test_release_when_the_disk_answers_fast_though_pressure_stays_high(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.assertTrue(g.clamped)
+        self.box.disk_await_ms = 9
+        self.run_until(g, 22, 78)
+        self.assertTrue(g.clamped)     # under a minute of fast reads
+        self.run_until(g, 80, 84)
+        self.assertFalse(g.clamped)
+        self.assertIn("reason=latency", self.box.logged("release")[0])
+        self.assertIn("read_await_ms=9.0", self.box.logged("release")[0])
+        self.assertEqual(self.box.fairshare_runs, 1)
+
+    def test_a_slow_disk_keeps_the_clamp(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.box.disk_await_ms = 25
+        self.run_until(g, 22, 300)
+        self.assertTrue(g.clamped)
+
+    def test_too_few_reads_give_no_latency_verdict(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.box.disk_rate = 0.5       # 30 reads a minute
+        self.box.disk_await_ms = 5
+        self.run_until(g, 22, 200)
+        self.assertTrue(g.clamped)
+
     def test_dry_run_decides_everything_and_changes_nothing(self):
         self.box.proc_add(401, ["ugrep", "-r", "x", "/"], PANE_SCOPE,
                           start=11, stderr=self.out)
@@ -742,12 +784,24 @@ class SessionStop(unittest.TestCase):
         g.step(142)
         line = self.box.logged("stop-session")[0]
         self.assertIn("link=https://app.t3.codes/threads/env/thread-a", line)
+        self.assertIn("via=t3", line)
         self.assertEqual([(s.user, s.thread_id, s.title) for s in g.session_stops],
                          [("wizard", "thread-a", 'Build "tv" app')])
         text = g.metrics_text(142)
         self.assertIn('devvm_io_guard_session_stop{user="wizard",thread_id="thread-a",'
                       'title="Build \\"tv\\" app",'
                       'link="https://app.t3.codes/threads/env/thread-a"}', text)
+
+    def test_a_stop_by_signal_logs_how_and_the_pids(self):
+        g = self.guard()
+        self.run_until(g, 0, 140)
+        self.box.session_result("wizard", {
+            "id": self.request()["id"], "ok": True, "via": "signal",
+            "pids": [4242, 4243], "title": "", "link": ""})
+        g.step(142)
+        line = self.box.logged("stop-session")[0]
+        self.assertIn("via=signal", line)
+        self.assertIn("pids=4242,4243", line)
 
     def test_a_stop_that_failed_is_logged(self):
         g = self.guard()

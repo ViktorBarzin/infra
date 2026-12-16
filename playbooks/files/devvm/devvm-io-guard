@@ -58,8 +58,14 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
      /run/devvm-session-stop-<user>/result.json. The stop is published as the
      devvm_io_guard_session_stop metric for an hour, which raises the
      DevvmSessionStoppedForDisk notice with the link to resume it.
-  4. Release. avg60 under RELEASE for RELEASE_SECS, or CLAMP_MAX_SECS gone
-     by: the clamp file goes and
+  4. Release. Clamped for RELEASE_SECS and the devvm disk answering reads in
+     RELEASE_AWAIT_MS or less on average over that time (reason=latency), or
+     avg60 under RELEASE for RELEASE_SECS (reason=quiet), or CLAMP_MAX_SECS
+     gone by (reason=max). PSI alone cannot end a clamp: tasks waiting in the
+     clamp's own blk-throttle count as stalled, so on 2026-12-16 PSI sat at
+     0.6-0.87 while reads took 9-10 ms, and every clamp ran its full five
+     minutes. Those waits never reach /proc/diskstats, so read latency does
+     show when the disk is fine. Then the clamp file goes and
      devvm-io-fairshare.service runs once to put back whatever it wants.
 
 WHAT IT WILL KILL. Only a process whose argv0 is a read-only scanner: ugrep,
@@ -166,6 +172,12 @@ class Config:
         self.kill_cooldown = get("KILL_COOLDOWN", 20, float)
         self.release = get("RELEASE", 0.2, float)
         self.release_secs = get("RELEASE_SECS", 60, float)
+        # While clamped, PSI counts the clamp's own waits, so it cannot say
+        # the disk is fine again. The devvm disk's read latency can: waits in
+        # blk-throttle never reach /proc/diskstats. 7 days to 2026-12-16: p50
+        # 10.5 ms, p90 28 ms, and 64% of clamped minutes were under 15 ms.
+        self.release_await_ms = get("RELEASE_AWAIT_MS", 15, float)
+        self.release_min_reads = get("RELEASE_MIN_READS", 60, int)
         self.clamp_riops = get("CLAMP_RIOPS", 100, int)
         # The devvm's own read rate on its root disk, from /proc/diskstats,
         # below which a clamp is skipped: on 2026-10-12 the real scans ran at
@@ -368,6 +380,7 @@ class Guard:
         self.scope_hist = {}         # cgroup -> deque[(t, rios)]
         self.disk_hist = collections.deque()   # [(t, reads completed)]
         self.own = 0.0               # devvm reads/s over RANK_WINDOW
+        self.disk_lat_hist = collections.deque()   # [(t, reads, read ms)]
         self.skip_logged = False
         self.psi = (0.0, 0.0)
         self.counters = collections.Counter()
@@ -585,16 +598,21 @@ class Guard:
     def sample_disk(self, now):
         """The devvm's own read rate on its root disk, from /proc/diskstats."""
         major, _, minor = self.cfg.devnum.partition(":")
-        reads = sectors = None
+        reads = sectors = read_ms = None
         try:
             for line in read_file(os.path.join(self.cfg.proc_root,
                                                "diskstats")).splitlines():
                 f = line.split()
-                if len(f) > 5 and f[0] == major and f[1] == minor:
-                    reads, sectors = int(f[3]), int(f[5])
+                if len(f) > 6 and f[0] == major and f[1] == minor:
+                    reads, sectors, read_ms = int(f[3]), int(f[5]), int(f[6])
                     break
         except (OSError, ValueError):
             pass
+        if read_ms is not None:
+            self.disk_lat_hist.append((now, reads, read_ms))
+            while (self.disk_lat_hist
+                   and self.disk_lat_hist[0][0] < now - self.cfg.release_secs):
+                self.disk_lat_hist.popleft()
         if sectors is not None:
             self.disk_bytes_hist.append((now, sectors * 512))
             while (self.disk_bytes_hist
@@ -610,6 +628,20 @@ class Guard:
             self.disk_hist.popleft()
         (t0, r0), (t1, r1) = self.disk_hist[0], self.disk_hist[-1]
         self.own = (r1 - r0) / (t1 - t0) if t1 > t0 else 0.0
+
+    def read_await_ms(self):
+        """Mean ms per read on the devvm disk over the last RELEASE_SECS.
+
+        None without a full window or with fewer than RELEASE_MIN_READS reads:
+        no evidence either way.
+        """
+        h = self.disk_lat_hist
+        if not h or h[-1][0] - h[0][0] < self.cfg.release_secs * 0.9:
+            return None
+        reads = h[-1][1] - h[0][1]
+        if reads < self.cfg.release_min_reads:
+            return None
+        return (h[-1][2] - h[0][2]) / float(reads)
 
     def slice_rios(self):
         out = {}
@@ -675,11 +707,11 @@ class Guard:
             self.per_slice = per
         self.apply_clamp(per)   # also catches a slice that appeared since
 
-    def release(self, now, reason):
+    def release(self, now, reason, **fields):
         action = "would-release" if self.cfg.dry_run else "release"
         self.counters[action] += 1
         self.log(action, reason=reason,
-                 clamped_for=time_since(self.clamped_at, now))
+                 clamped_for=time_since(self.clamped_at, now), **fields)
         self.clamped = False
         self.clamped_at = self.quiet_since = self.per_slice = None
         self.applied = {}
@@ -877,8 +909,12 @@ class Guard:
                                str(result.get("link") or ""))
             self.session_stops.append(stop)
             self.counters["stop-session"] += 1
-            self.log("stop-session", user=user, thread=thread,
-                     title=stop.title.replace('"', "'"), link=stop.link)
+            fields = dict(user=user, thread=thread,
+                          via=str(result.get("via") or "t3"),
+                          title=stop.title.replace('"', "'"), link=stop.link)
+            if isinstance(result.get("pids"), list):
+                fields["pids"] = ",".join(str(p) for p in result["pids"])
+            self.log("stop-session", **fields)
         else:
             self.counters["stop-session-failed"] += 1
             self.log("stop-session-failed", user=user, thread=thread,
@@ -932,7 +968,13 @@ class Guard:
             self.skip_logged = False
         else:
             self.adjust_clamp()
-            if self.psi[1] < cfg.release:
+            await_ms = self.read_await_ms()
+            if (now - self.clamped_at >= cfg.release_secs and await_ms is not None
+                    and await_ms <= cfg.release_await_ms):
+                self.release(now, "latency", read_await_ms=await_ms)
+                self.above_since = now if high else None
+                self.skip_logged = False
+            elif self.psi[1] < cfg.release:
                 if self.quiet_since is None:
                     self.quiet_since = now
                 if now - self.quiet_since >= cfg.release_secs:

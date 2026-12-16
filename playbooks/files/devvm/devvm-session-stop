@@ -13,25 +13,39 @@ it issues a bearer token for 2 minutes with only the orchestration scopes,
 trades it for a websocket ticket, and sends the thread.stop command through
 orchestration.dispatchCommand on /ws. The token is revoked when it is done.
 Checked against T3 0.1.15 on 2026-12-12: the thread went to "interrupted", its
-agent process exited, and a new message resumes it. A T3 upgrade can change
-this protocol; the stop then fails, the guard logs stop-session-failed, and
-nothing else happens.
+agent process exited, and a new message resumes it. 
+The t3 CLI opens ~/.t3/userdata/statev2.sqlite itself with a fixed 5 s busy
+timeout. During a disk stall t3 serve holds that database for longer, and on
+2026-12-16 every `thread show` and `auth session issue` failed with "database
+is locked", so the stop never happened. Now the title lookup is optional, the
+token is retried for ISSUE_DEADLINE seconds while the database is locked, and
+when T3 still cannot take the stop (locked, refused, or a T3 upgrade changed
+the protocol) this ends the thread's processes instead: every process of this
+user whose environment has T3CODE_THREAD_ID set to the thread, which T3 sets
+for each agent and its commands inherit. SIGTERM first, SIGKILL after
+KILL_GRACE seconds.
 
 The result goes to $RUNTIME_DIRECTORY/result.json for the guard: the request
-id, ok, and the thread's title and link, or the error. The token never leaves
-this process.
+id, ok, via ("t3" or "signal", with the pids for "signal"), and the thread's
+title and link, or the error. The token never leaves this process.
 """
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
+import time
 import urllib.request
 import uuid
 
 T3 = "t3"
 TOKEN_TTL = "2m"
 TIMEOUT = 20
+ISSUE_DEADLINE = 45     # seconds to keep retrying a locked token issue
+ISSUE_RETRY_SECS = 3
+KILL_GRACE = 5          # seconds between SIGTERM and SIGKILL
+LOCKED = "database is locked"
 
 
 class StopError(RuntimeError):
@@ -87,15 +101,71 @@ def dispatch_stop(port, token, thread_id, reason):
                         % (type(exc).__name__, exc)) from None
 
 
-def stop(request, t3=run_t3, dispatch=dispatch_stop):
-    thread_id = request["thread_id"]
-    shown = json.loads(t3(["thread", "show", thread_id, "--json", "--messages", "0"]))
-    thread = shown.get("thread") or {}
-    issued = json.loads(t3(["auth", "session", "issue",
-                            "--scope", "orchestration:read",
-                            "--scope", "orchestration:operate",
-                            "--ttl", TOKEN_TTL, "--label", "devvm-io-guard",
-                            "--json"]))
+def kill_thread(thread_id, proc_root="/proc", own_pid=None, send=os.kill,
+                clock=time.monotonic, sleep=time.sleep):
+    """End every process of this user that belongs to the T3 thread.
+
+    Another user's environ is unreadable, so only our own processes match.
+    Returns the pids that were signalled.
+    """
+    own_pid = os.getpid() if own_pid is None else own_pid
+    want = b"T3CODE_THREAD_ID=" + thread_id.encode()
+    pids = []
+    for name in sorted(os.listdir(proc_root), key=lambda n: (len(n), n)):
+        if not name.isdigit() or int(name) == own_pid:
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "environ"), "rb") as fh:
+                env = fh.read().split(b"\0")
+        except OSError:
+            continue
+        if want in env:
+            pids.append(int(name))
+    signalled = []
+    for pid in pids:
+        try:
+            send(pid, signal.SIGTERM)
+            signalled.append(pid)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = clock() + KILL_GRACE
+    left = list(signalled)
+    while left and clock() < deadline:
+        sleep(0.5)
+        left = [p for p in left if _alive(p, send)]
+    for pid in left:
+        try:
+            send(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return signalled
+
+
+def _alive(pid, send):
+    try:
+        send(pid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def issue_token(t3, clock, sleep):
+    deadline = clock() + ISSUE_DEADLINE
+    while True:
+        try:
+            return json.loads(t3(["auth", "session", "issue",
+                                  "--scope", "orchestration:read",
+                                  "--scope", "orchestration:operate",
+                                  "--ttl", TOKEN_TTL, "--label", "devvm-io-guard",
+                                  "--json"]))
+        except StopError as exc:
+            if LOCKED not in str(exc) or clock() >= deadline:
+                raise
+        sleep(ISSUE_RETRY_SECS)
+
+
+def stop_through_t3(request, thread_id, t3, dispatch, clock, sleep):
+    issued = issue_token(t3, clock, sleep)
     try:
         dispatch(int(request.get("port") or 3773), issued["token"], thread_id,
                  str(request.get("reason") or "devvm-io-guard"))
@@ -104,22 +174,43 @@ def stop(request, t3=run_t3, dispatch=dispatch_stop):
             t3(["auth", "session", "revoke", issued["sessionId"]])
         except StopError:
             pass   # it expires in TOKEN_TTL anyway
-    return {"id": request["id"], "ok": True,
-            "title": str(thread.get("title") or ""),
-            "link": str(thread.get("link") or "")}
 
 
-def run(request, t3=run_t3, dispatch=dispatch_stop):
+def stop(request, t3=run_t3, dispatch=dispatch_stop, kill=kill_thread,
+         clock=time.monotonic, sleep=time.sleep):
+    thread_id = request["thread_id"]
     try:
-        return stop(request, t3=t3, dispatch=dispatch)
+        shown = json.loads(t3(["thread", "show", thread_id, "--json", "--messages", "0"]))
+        thread = shown.get("thread") or {}
+    except (StopError, ValueError):
+        thread = {}   # title and link only label the notice; stop without them
+    result = {"id": request["id"], "ok": True, "via": "t3",
+              "title": str(thread.get("title") or ""),
+              "link": str(thread.get("link") or "")}
+    try:
+        stop_through_t3(request, thread_id, t3, dispatch, clock, sleep)
+    except (StopError, KeyError, ValueError) as exc:
+        pids = kill(thread_id)
+        if not pids:
+            raise StopError("%s; and no process of the thread was found to end"
+                            % exc) from None
+        result.update(via="signal", pids=pids)
+    return result
+
+
+def run(request, t3=run_t3, dispatch=dispatch_stop, kill=kill_thread,
+        clock=time.monotonic, sleep=time.sleep):
+    try:
+        return stop(request, t3=t3, dispatch=dispatch, kill=kill,
+                    clock=clock, sleep=sleep)
     except (StopError, KeyError, ValueError) as exc:
         return {"id": request.get("id"), "ok": False, "error": str(exc)[:300]}
 
 
-def main(argv, env=os.environ, t3=run_t3, dispatch=dispatch_stop):
+def main(argv, env=os.environ, t3=run_t3, dispatch=dispatch_stop, kill=kill_thread):
     with open(argv[0]) as fh:
         request = json.load(fh)
-    result = run(request, t3=t3, dispatch=dispatch)
+    result = run(request, t3=t3, dispatch=dispatch, kill=kill)
     out = os.path.join(env["RUNTIME_DIRECTORY"], "result.json")
     with open(out + ".new", "w") as fh:
         json.dump(result, fh)
