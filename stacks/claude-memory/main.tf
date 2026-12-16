@@ -276,6 +276,18 @@ resource "kubernetes_deployment" "claude-memory" {
             }
           }
           env {
+            # Who reads whose memories (claude-memory ADR-0008, 2026-12-16). A caller
+            # reads own memories, memories shared with them, and memories shared with
+            # group:<name> for a group listed here. Members of "admin" read every
+            # memory; Viktor chose to include muse and codex. A new user needs no
+            # entry: with none they see only their own and what is shared with them.
+            # A malformed value yields no groups, so nobody gains access from a typo.
+            name = "MEMORY_GROUPS"
+            value = jsonencode({
+              admin = ["wizard", "muse", "codex"]
+            })
+          }
+          env {
             # Dense (semantic) recall leg — flipped 2026-07-11 after the pgvector
             # operand swap + full embedding backfill (hybrid-recall promotion
             # runbook Phase 5). Read live by embeddings_enabled(); rollback =

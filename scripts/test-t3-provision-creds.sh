@@ -27,7 +27,7 @@ no() { if "${@:2}"; then fail=$((fail+1)); echo "FAIL: $1"; else pass=$((pass+1)
 extract() {
   awk -v name="$1" '$0 ~ "^"name"\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$SCRIPT"
 }
-for fn in take_admin_vault_token vault_admin mkdir_as write_as repo_url restore_user_credentials install_vault_token_renew install_user_dotfiles dotfiles_apply install_agent_api_keys install_admin_infra_clone stage_shared_auth; do
+for fn in take_admin_vault_token vault_admin mkdir_as write_as repo_url restore_user_credentials install_vault_token_renew install_user_dotfiles dotfiles_apply install_agent_api_keys mint_memory_key install_admin_infra_clone stage_shared_auth; do
   eval "$(extract "$fn")"
   declare -F "$fn" >/dev/null || { echo "FAIL: $fn not found in $SCRIPT"; exit 1; }
 done
@@ -55,6 +55,26 @@ cat > "$tmp/bin/vault" <<'EOF'
 echo "vault $*" >> "$CALLS"
 echo "vault VAULT_TOKEN=${VAULT_TOKEN:-<unset>}" >> "$CALLS.vault"
 [[ -n "${FAKE_VAULT_DENY:-}" ]] && exit 2
+# With FAKE_VAULT_STATE set, secret/claude-memory is a versioned KV v2 secret kept in
+# that directory: kv get -format=json reads it, kv patch -cas=N writes api_keys from
+# stdin only when N is the current version. FAKE_VAULT_RACE makes the first patch lose
+# to a concurrent writer, the way a second provisioner run would.
+if [[ -n "${FAKE_VAULT_STATE:-}" && "$*" == *secret/claude-memory* ]]; then
+  st="$FAKE_VAULT_STATE"
+  [[ "$*" == "kv get -field=api_keys secret/claude-memory" ]] && { cat "$st/api_keys"; exit 0; }
+  if [[ "$*" == "kv get -format=json secret/claude-memory" ]]; then
+    jq -n --rawfile k "$st/api_keys" --argjson v "$(cat "$st/version")" '{data: {data: {api_keys: $k}, metadata: {version: $v}}}'
+    exit 0
+  fi
+  if [[ "$1 $2" == "kv patch" && "$4 $5" == "secret/claude-memory api_keys=-" ]]; then
+    if [[ -n "${FAKE_VAULT_RACE:-}" && ! -e "$st/raced" ]]; then
+      touch "$st/raced"; echo $(( $(cat "$st/version") + 1 )) > "$st/version"
+      echo "check-and-set parameter did not match the current version" >&2; exit 2
+    fi
+    [[ "$3" == "-cas=$(cat "$st/version")" ]] || { echo "cas mismatch" >&2; exit 2; }
+    cat > "$st/api_keys"; echo $(( $(cat "$st/version") + 1 )) > "$st/version"; exit 0
+  fi
+fi
 [[ "$*" == "kv get -field=api_keys secret/claude-memory" ]] && { printf '{"%s":"mem-key-1","other":"x"}' "$(id -un)"; exit 0; }
 [[ "$*" == "kv get -field=api_keys secret/pages-publish" ]] && { printf '{"%s":"pages-key-1"}' "$(id -un)"; exit 0; }
 [[ "$*" == "kv get -field=codex_shared_auth_json secret/workstation" ]] && { printf '{"tokens":"codex-login-1"}\n'; exit 0; }
@@ -284,6 +304,35 @@ eq "a missing settings.json is created with the keys" "mem-key-1" "$(jq -r .env.
 : > "$LOG"
 TEST_HOME="$tmp/nohome" install_agent_api_keys "$me"
 eq "a user without ~/.claude is left alone" "" "$(cat "$LOG")"
+
+# --- mint_memory_key ----------------------------------------------------------
+vs="$tmp/vault-state"; mkdir -p "$vs"
+fresh_vault() { printf '%s' "$1" > "$vs/api_keys"; echo 11 > "$vs/version"; rm -f "$vs/raced"; }
+fresh_vault '{"wizard":"w-key","muse":{"key":"m-key","scope":"external"}}'; : > "$LOG"
+minted="$(FAKE_VAULT_STATE="$vs" mint_memory_key ivan)"
+ok "a minted key is 64 hex characters" grep -qxE '[0-9a-f]{64}' <<< "$minted"
+eq "the key lands in Vault under the user" "$minted" "$(jq -r .ivan "$vs/api_keys")"
+eq "every other entry is kept, scoped ones too" '"w-key" "external"' "$(jq -c '.wizard, .muse.scope' "$vs/api_keys" | paste -sd' ')"
+eq "the write used check-and-set on the version it read" "12" "$(cat "$vs/version")"
+no "the key never reaches the log" grep -qF "$minted" "$LOG"
+ok "the mint is logged by user name" logged "ivan"
+again="$(FAKE_VAULT_STATE="$vs" mint_memory_key ivan)"
+eq "a user who has a key gets it back, not a new one" "$minted" "$again"
+eq "and Vault is not written again" "12" "$(cat "$vs/version")"
+fresh_vault '{"wizard":"w-key"}'
+raced="$(FAKE_VAULT_STATE="$vs" FAKE_VAULT_RACE=1 mint_memory_key ivan)"
+eq "a lost check-and-set is retried on a fresh read" "$raced" "$(jq -r .ivan "$vs/api_keys")"
+ok "a user id the service would refuse is never minted" test -z "$(FAKE_VAULT_STATE="$vs" mint_memory_key group:shop || true)"
+eq "so Vault holds no group: entry" "null" "$(jq -r '."group:shop"' "$vs/api_keys")"
+fresh_vault 'not json'
+ok "a map that is not JSON is left alone" test -z "$(FAKE_VAULT_STATE="$vs" mint_memory_key ivan || true)"
+eq "byte for byte" "not json" "$(cat "$vs/api_keys")"
+
+# install_agent_api_keys mints when Vault has no key for the user
+fresh_vault '{"wizard":"w-key"}'
+printf '{"env":{"PAGES_API_KEY":"p"}}\n' > "$settings"; : > "$LOG"
+FAKE_VAULT_STATE="$vs" install_agent_api_keys "$me"
+eq "a user with no memory key gets a minted one in settings.json" "$(jq -r --arg u "$me" '.[$u]' "$vs/api_keys")" "$(jq -r .env.MEMORY_API_KEY "$settings")"
 
 # --- the admin token reaches only the vault CLI ------------------------------
 ok "the vault CLI was given the admin token" grep -qx "vault VAULT_TOKEN=s.admin-test" "$CALLS.vault"

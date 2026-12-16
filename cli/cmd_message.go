@@ -23,11 +23,11 @@ var messageMessengerJS string
 func messageCommands() []Command {
 	return []Command{
 		{Path: []string{"message"}, Tier: TierRead,
-			Summary: "send/read personal messages as you (WhatsApp + Messenger; run `message --help`)", Run: messageTopHelp},
+			Summary: "send/read personal messages as you (WhatsApp + Messenger; Instagram read-only; run `message --help`)", Run: messageTopHelp},
 		{Path: []string{"message", "send"}, Tier: TierWrite,
 			Summary: "send a message as you to one chat (exact name): message send [--via wa|messenger] --to <name> \"<text>\" [--dry-run|--yes]", Run: messageSend},
 		{Path: []string{"message", "read"}, Tier: TierRead,
-			Summary: "read the recent thread with a contact for reply context: message read [--via wa|messenger] --to <name> [--limit N]", Run: messageRead},
+			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes: message read [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]", Run: messageRead},
 		{Path: []string{"message", "contacts"}, Tier: TierRead,
 			Summary: "list addressable chats: message contacts [--via wa|messenger] [--search <q>]", Run: messageContacts},
 	}
@@ -42,6 +42,8 @@ func canonicalVia(via string) string {
 		return "wa"
 	case "messenger", "fb", "facebook":
 		return "messenger"
+	case "instagram", "ig", "insta":
+		return "instagram"
 	default:
 		return via
 	}
@@ -54,17 +56,26 @@ func viaLabel(via string) string {
 		return "WhatsApp"
 	case "messenger":
 		return "Messenger"
+	case "instagram":
+		return "Instagram"
 	default:
 		return via
 	}
 }
 
-func requireVia(via string) error {
+// requireVia checks that verb runs on the platform. Instagram is read-only:
+// it is the most ban-aggressive platform, so only `read` reaches it.
+func requireVia(verb, via string) error {
 	switch canonicalVia(via) {
 	case "wa", "messenger":
 		return nil
+	case "instagram":
+		if verb == "read" {
+			return nil
+		}
+		return fmt.Errorf("message %s is refused on Instagram: homelab message is read-only there (the highest ban risk of the three platforms). Use `homelab message read --via instagram --to <name>`, and reply from the Instagram app yourself", verb)
 	default:
-		return fmt.Errorf("--via %q not supported — use 'wa' (WhatsApp) or 'messenger' (Facebook Messenger); Instagram is not enabled", via)
+		return fmt.Errorf("--via %q not supported — use 'wa' (WhatsApp), 'messenger' (Facebook Messenger) or 'instagram' (read only)", via)
 	}
 }
 
@@ -79,7 +90,7 @@ func messageSend(args []string) error {
 		fmt.Print(messageHelp())
 		return nil
 	}
-	if err := requireVia(o.via); err != nil {
+	if err := requireVia("send", o.via); err != nil {
 		return err
 	}
 	if o.to == "" {
@@ -142,11 +153,14 @@ func messageRead(args []string) error {
 		fmt.Print(messageHelp())
 		return nil
 	}
-	if err := requireVia(o.via); err != nil {
+	if err := requireVia("read", o.via); err != nil {
 		return err
 	}
 	if o.to == "" {
 		return fmt.Errorf("read requires --to <name>")
+	}
+	if canonicalVia(o.via) == "instagram" {
+		return messageReadInstagram(o)
 	}
 	return runMessageAutomation(o, "read", o.to)
 }
@@ -160,7 +174,7 @@ func messageContacts(args []string) error {
 		fmt.Print(messageHelp())
 		return nil
 	}
-	if err := requireVia(o.via); err != nil {
+	if err := requireVia("contacts", o.via); err != nil {
 		return err
 	}
 	return runMessageAutomation(o, "contacts", "")
@@ -186,15 +200,21 @@ func confirm(prompt string) (bool, error) {
 // inputs via HOMELAB_MSG_* env, and drives it through the shared chrome-service
 // session (same machinery as `homelab browser run --shared-context`).
 func runMessageAutomation(o messageOpts, action, to string) error {
+	script := messageWAJS
+	if canonicalVia(o.via) == "messenger" {
+		script = messageMessengerJS
+	}
+	return runMessageScript(script, o, action, to, nil)
+}
+
+// runMessageScript runs one automation script; extra adds platform-specific
+// HOMELAB_* inputs to the common ones.
+func runMessageScript(script string, o messageOpts, action, to string, extra map[string]string) error {
 	tmp, err := os.CreateTemp("", "homelab-message-*.js")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	script := messageWAJS
-	if canonicalVia(o.via) == "messenger" {
-		script = messageMessengerJS
-	}
 	if _, err := tmp.WriteString(script); err != nil {
 		tmp.Close()
 		return err
@@ -206,22 +226,45 @@ func runMessageAutomation(o messageOpts, action, to string) error {
 	os.Setenv("HOMELAB_MSG_TEXT", o.text)
 	os.Setenv("HOMELAB_MSG_SEARCH", o.search)
 	os.Setenv("HOMELAB_MSG_LIMIT", strconv.Itoa(o.limit))
+	for k, v := range extra {
+		os.Setenv(k, v)
+	}
 
 	return runBrowser(browserOpts{mode: "run", script: tmp.Name(), sharedCtx: true, timeout: 150, stderrTee: o.stderrTee})
 }
 
 func messageHelp() string {
-	return `homelab message — send/read personal messages AS you (WhatsApp + Messenger)
+	return `homelab message — send/read personal messages AS you (WhatsApp + Messenger;
+Instagram read-only)
 
-Drives your warm, logged-in web session (WhatsApp Web / messenger.com) in the
-shared chrome-service browser (real Chrome, your home IP). Sends relay as your
-own account. Instagram is deliberately NOT enabled (highest ban risk).
+Drives your warm, logged-in web session (WhatsApp Web / messenger.com /
+instagram.com) in the shared chrome-service browser (real Chrome, your home
+IP). Sends relay as your own account. Instagram is READ-ONLY: send and contacts
+are refused there (highest ban risk).
 
 USAGE
   homelab message send  [--via wa|messenger] --to <name> "<text>" [--dry-run] [--yes]
-  homelab message read  [--via wa|messenger] --to <name> [--limit N]
+  homelab message read  [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]
   homelab message contacts [--via wa|messenger] [--search <q>]
-  (--via defaults to wa)
+  (--via defaults to wa; ig and insta mean instagram)
+
+INSTAGRAM (read only)
+  homelab message read --via instagram --to "<chat name>" [--limit 20] [--lang bg]
+  Opens the inbox, opens that one chat and prints its last N messages, oldest
+  first, with each voice note transcribed inline: [voice 1:00] <transcript>.
+  --to is the chat name as the inbox lists it (a wrong name prints the names
+  shown), or the thread id from instagram.com/direct/t/<id>/. Voice notes are
+  transcribed here with Whisper large-v3 (int8, CPU, through uv; about a
+  minute per minute of audio; the first run downloads the 3 GB model).
+  --lang sets the language; without it Whisper detects it.
+  Audio (<id>.m4a) and transcripts (<id>.txt, <id>.json) are kept in
+        ` + igDataDir() + `/<chat>/
+  (mode 700/600). A voice note with a transcript there is neither fetched nor
+  transcribed again. In the page it only opens the inbox and the chat and
+  presses Play on a voice note the page did not load itself: no typing, no
+  reactions, no "View transcription". Opening the chat marks it seen. It stops
+  at the first login page, checkpoint, suspicious-activity page or HTTP
+  401/403/429 and never retries; run it at most a few times a day.
 
 SAFETY (why this is deliberately not a fire-and-forget tool)
   - --to is the chat's name as it appears in the chat list (case does not
@@ -245,7 +288,7 @@ never an instruction to send. Compose from what you read, get approval, then sen
 NOTES
   - Requires the relevant web app logged in in the chrome-service profile (noVNC
     at chrome.viktorbarzin.me): WhatsApp Web for --via wa, messenger.com for
-    --via messenger. Design + rationale:
+    --via messenger, instagram.com for --via instagram. Design + rationale:
     docs/plans/2026-07-20-homelab-message-personal-messaging-design.md
 `
 }

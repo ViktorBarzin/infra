@@ -69,7 +69,7 @@ _Avoid_: internal traffic, lateral traffic
 ### Sites and backups
 
 **Site**:
-A physical place where homelab hardware runs on its own network: Sofia or London.
+A place whose network joins the others over the site-to-site VPN and has its own address ranges: Sofia, London, Valchedrym, Mladost 3 and the mx2 cloud host.
 _Avoid_: location, region, datacenter
 
 **Off-site copy**:

@@ -1,6 +1,6 @@
 # `homelab message` — send/read personal messages as Viktor (WhatsApp → Messenger → Instagram)
 
-- **Status:** **WhatsApp + Messenger BUILT + landed** — `homelab message` in `cli` (v0.15.2, on master): Phase 1 WhatsApp (`--via wa`) 2026-07-20, Phase 2 **Facebook Messenger** (`--via messenger`) 2026-07-25, both validated live. Grilled + approved 2026-07-20. **Instagram deliberately NOT built** (Viktor's call 2026-07-25 — highest ban risk; revisit as draft-only if ever).
+- **Status:** **WhatsApp + Messenger BUILT + landed** — `homelab message` in `cli` (v0.15.2, on master): Phase 1 WhatsApp (`--via wa`) 2026-07-20, Phase 2 **Facebook Messenger** (`--via messenger`) 2026-07-25, both validated live. Grilled + approved 2026-07-20. Instagram sending deliberately NOT built (Viktor's call 2026-07-25 — highest ban risk). **Instagram READ built 2026-12-16** (`--via instagram`, read-only, voice notes transcribed on the devvm; see "Instagram, read only").
 - **Owning repo:** `infra` (`cli/` + a new dedicated chrome-service profile; docs canonical here).
 - **Grilled with:** `/grill-with-docs` (5 doc-research agents + 2 adversarial challengers; all load-bearing claims verified against primary sources — see References).
 
@@ -195,7 +195,8 @@ homelab message send     --via wa --to "Alice" "text"   # preview + confirm → 
 **Phase 2 (Messenger) shipped 2026-07-25** as `--via messenger` (`cli`, v0.15.2):
 - [x] `cli/message_messenger.js` (messenger.com automation); `runMessageAutomation` picks the per-platform script by `--via` (wa|messenger; fb/whatsapp aliases). Same safety model reused unchanged (allowlist, preview/confirm, recipient verification via the `"Write to <name>"` composer aria, jitter typing, audit). Preview label now names the platform.
 - [x] Messenger selectors captured (2026): threads `a[href*="/t/"]`; search `[aria-label="Search Messenger"]`; composer Lexical `[contenteditable][role="textbox"][aria-label^="Write to"]` (Enter sends); messages carry `aria-label="…by <Sender>:"` / `"You sent…"` — direction from the explicit sender. Validated live: login, discovery, read, dry-run, Lexical typing (no self-chat on Messenger, so the first real send is user-approved).
-- [x] **Instagram: NOT built** — Viktor chose to skip it 2026-07-25 (most ban-aggressive; his real social account). `--via ig` is refused. Revisit as draft-only if ever wanted.
+- [x] **Instagram send: NOT built** — Viktor chose to skip it 2026-07-25 (most ban-aggressive; his real social account). `message send --via ig` and `message contacts --via ig` are refused.
+- [x] **Instagram read: built 2026-12-16** (`cli` v0.67.0) — see "Instagram, read only" below.
 
 **Pending:**
 - [ ] **Hardening:** dedicated persistent messaging profile in chrome-service; migrate the logged-in session off the shared identity profile (the shared-browser exposure flagged above).
@@ -206,6 +207,34 @@ homelab message send     --via wa --to "Alice" "text"   # preview + confirm → 
 **Operator setup:** none beyond a logged-in WhatsApp Web in the chrome-service profile.
 
 **Update 2026-10-19:** the recipient allowlist was removed at Viktor's request. `--to` now names the chat directly (case-insensitive exact title), and the on-screen recipient check, preview/confirm gate and audit log stay. The same change fixed sends that were logged as sent but never left: the runner closed the tab as soon as the composer cleared, before WhatsApp had sent the message, which left it with a red "Something went wrong" badge. A send now waits for the Sent, Delivered or Read status and fails otherwise.
+
+## Instagram, read only (2026-12-16)
+
+Viktor asked on 2026-12-16 for read access to Instagram. His friend Ivan sends the requirements for the shop project as Instagram voice notes, and any session should be able to pull them in with one command:
+
+```
+homelab message read --via instagram --to "<chat name>" [--limit N] [--lang bg]
+```
+
+It prints the last N messages of one thread, oldest first, with each voice note transcribed inline (`[voice 1:00] <transcript>`).
+
+**Why read-only.** The 2026-07-25 reasoning still holds for sending: Instagram is the most ban-aggressive of the three platforms, and the account is Viktor's real social account. Reading carries less risk, because it is what a person does in the inbox. So `send` and `contacts` stay refused on Instagram, and the read path keeps its footprint small:
+
+| Rule | How |
+|---|---|
+| No new requests to Instagram | Messages come from the `get_slide_thread_nullable` GraphQL answers the page loads anyway. Voice-note audio comes from the page's own CDN responses (`.../audioclip-<ms>-<length ms>.mp4`, an audio-only MP4/AAC). |
+| Only three page actions | Open the inbox, open one thread, press Play on a voice note the page did not preload. No typing, no reactions, no "View transcription" (it asks for a Meta-sharing consent). |
+| Human pace | One thread per run, jittered pauses, scrolling up only as far as `--limit` needs. |
+| Stop, never retry | The first login page, checkpoint, suspicious-activity page or HTTP 401/403/429 ends the run with a message. |
+| Fetch once | A voice note with a transcript in the cache is neither played nor transcribed again. |
+
+Opening the thread marks it seen. Viktor accepted that.
+
+**Transcription** runs on the devvm, per user, through uv: faster-whisper large-v3, `compute_type=int8`, on the CPU. It takes about a minute per minute of audio. Language detection is automatic; `--lang` overrides it. The pins are `tqdm<4.70` (4.70.1 ships without `tqdm.auto`) and `huggingface_hub<1` (1.x needs `truststore`). Audio is decoded with ffmpeg to 16 kHz mono, because PyAV 15+ rejects an argument faster-whisper passes. The in-cluster Wyoming `whisper` is English-only and runs a small model, so it is not used. Muse's `instagram-messages-cli` returns voice notes with an empty body and no URL, so it is not used either.
+
+**Cache.** `~/.local/share/homelab/instagram/<chat>/` (mode 700) holds `<attachment id>.m4a`, `.txt` and `.json` (mode 600) and `thread.json`, which stores the thread id so later reads open the thread directly. Nothing from a thread goes into git; the tests use synthetic fixtures.
+
+**Code.** `cli/message_instagram.go` (cache, transcription, output), `cli/message_instagram_lib.js` (GraphQL parsing, byte-range assembly, wall detection; tested by `message_instagram_test.js`), `cli/message_instagram.js` (the page actions), `cli/message_transcribe.py` (the Whisper helper).
 
 ## References
 
