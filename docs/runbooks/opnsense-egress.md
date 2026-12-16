@@ -14,9 +14,12 @@ memory ids #6715–#6723.
 The edge firewall is OPNsense, Proxmox **VMID 100**, on pfSense's former
 addresses and MACs (`docs/runbooks/opnsense.md`). It is a **single point of
 failure** (no HA): it is the k8s default gateway (`10.0.20.1`), Kea DHCP,
-Unbound DNS, NAT, and the WireGuard hub. WAN is **static** `192.168.1.2/24`,
-upstream gateway `WANGW = 192.168.1.1` (the GL.iNet Flint 4 home router since 2026-12-15; the TP-Link Archer AX6000 before). The sole
-IPv4 default gateway, no gateway group or failover.
+Unbound DNS, and the WireGuard hub. WAN is **static** `172.31.255.2/30` on the
+transit link (ADR-0049, since 2026-12-16; `192.168.1.2/24` before), upstream
+gateway `WANGW = 172.31.255.1`, the GL.iNet Flint 4 home router's end of the
+link. The Flint is the only NAT for internet traffic; OPNsense NATs nothing on
+WAN. The sole IPv4 default gateway, no gateway group or failover. The cluster
+still reaches the Flint's `192.168.1.1`, which `WANGatewayUnreachable` pings.
 
 ## Alerts (all in `stacks/monitoring/modules/monitoring/`)
 

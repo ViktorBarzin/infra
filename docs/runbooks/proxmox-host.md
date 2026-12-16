@@ -11,9 +11,9 @@ configured manually and stays out of the scope of Kea/DHCP-DDNS.
 
 ## DNS configuration
 
-The host uses a plain `/etc/resolv.conf` with two nameservers. No
-`systemd-resolved`, no `resolvconf`, no NetworkManager — nothing
-manages `/etc/resolv.conf`; it is a regular file owned by root.
+The host uses a plain `/etc/resolv.conf` with one nameserver, the Sofia
+Flint. No `systemd-resolved`, no `resolvconf`, no NetworkManager. Since
+2026-12-15 `playbooks/pve-host.yml` (tag `dns`) writes the file, a regular file owned by root.
 
 ### Why plain `/etc/resolv.conf` and not systemd-resolved
 
@@ -38,43 +38,31 @@ during a maintenance window, not reactively.
 
 ```
 # /etc/resolv.conf
+# Managed by playbooks/pve-host.yml (tag dns).
 search viktorbarzin.lan
-nameserver 192.168.1.2
-nameserver 94.140.14.14
+nameserver 192.168.1.1
 options timeout:2 attempts:2
 ```
 
 | Field | Value | Purpose |
 |---|---|---|
-| Primary | `192.168.1.2` | OPNsense WAN address on the Sofia LAN (Unbound; `.viktorbarzin.lan` from its auth-zone copy of Technitium, see `opnsense-unbound.md`); resolves `.viktorbarzin.lan` |
-| Fallback | `94.140.14.14` | AdGuard public DNS, recursive only, used if the firewall's address is unreachable |
+| Nameserver | `192.168.1.1` | The Sofia Flint's dnsmasq, the household resolver: Technitium first, which answers `.viktorbarzin.lan`, Quad9 when Technitium does not answer (`docs/architecture/dns.md`, "LAN client"). Until 2026-12-15 the file listed OPNsense's former `192.168.1.2` and AdGuard's `94.140.14.14`, set by hand |
 | `search` | `viktorbarzin.lan` | Unqualified names (`technitium`, `idrac`, etc.) resolve against the internal zone |
-| `timeout:2 attempts:2` | — | Cap glibc resolver at 2s per server, 2 tries — reasonable fallback latency |
+| `timeout:2 attempts:2` | — | Cap glibc resolver at 2s per server, 2 tries |
+
+The fallback sits in the Flint, not in this file: with Technitium down,
+public names still resolve through Quad9 and `.viktorbarzin.lan` names do
+not.
 
 ### Verification commands
 
 ```sh
 ssh root@192.168.1.127 '
-  cat /etc/resolv.conf                           # should show the two nameservers
+  cat /etc/resolv.conf                           # should show nameserver 192.168.1.1
   dig +short idrac.viktorbarzin.lan              # expect an A record (192.168.1.4)
   dig +short github.com                          # expect an A record
 '
 ```
-
-Simulated failover — force the primary unreachable and verify the
-fallback answers:
-
-```sh
-ssh root@192.168.1.127 '
-  ip route add blackhole 192.168.1.2
-  dig +short +time=3 github.com      # glibc times out on primary, tries 94.140.14.14 → A record returned
-  ip route del blackhole 192.168.1.2 # cleanup
-'
-```
-
-Expected behaviour: the first `dig` prints a warning about the UDP
-setup failing for 192.168.1.2 and then prints the GitHub A record
-(answered by 94.140.14.14).
 
 ## Rollback
 
@@ -115,6 +103,7 @@ ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml
 | THP defrag `never` and `khugepaged/defrag` 0 (`/etc/tmpfiles.d/90-thp-defrag.conf`, tag `thp`), added 2026-12-05, defrag `never` since 2026-12-06; THP `enabled` `never` since 2026-12-11 | THP compaction and KSM undid each other's work: 2.2M compaction stalls in 43 days, 83% failed, and about 10 GiB a day swapped to sdc. The first value, `defer+madvise`, still reclaimed inline for QEMU guest RAM, which is marked `MADV_HUGEPAGE`; swap-out rose to 10.6 GiB in the next 27 h. With `never` a page fault takes a huge page only from a free 2 MB block and never reclaims or compacts for one, and khugepaged no longer compacts. khugepaged still collapsed guest RAM into every free 2 MB block and KSM split it again (1.54M collapses, 1.26M splits in 49 days), so the host kept no free 2 MB block and swapped in bursts with 31 GiB free. KSM saves about 27 GiB, so THP is now off. Check `grep -E 'compact_stall|thp_collapse_alloc|pswpout' /proc/vmstat`. `ProxmoxHostSwapping` fires when page-out passes 200 pages/s for 10 minutes |
 | `vm.watermark_boost_factor` 0 (`/etc/sysctl.d/90-watermark-boost.conf`, tag `thp`), added 2026-12-11 | At the default 15000, every fragmenting allocation made kswapd reclaim extra memory, so the host swapped with RAM free. node_exporter also exports buddyinfo and the reclaim, compaction and THP counters from `/proc/vmstat` (`node_vmstat_*`, `node_buddyinfo_blocks`) to show the next burst's cause |
 | `ksmtuned` with `KSM_NPAGES_MAX=300` (`/etc/ksmtuned.conf`, tag `ksm`), added 2026-12-05 | The default 1250 kept KSM at its fastest scan rate all the time. Check `cat /sys/kernel/mm/ksm/pages_sharing` (6.97M pages, 26.6 GiB, before the change) |
+| Routes to the networks behind OPNsense (`pve_behind_opnsense`: 10.0.0.0/16, 10.3.2.0/24 and the WireGuard site LANs) via `10.0.20.1` on the VLAN 20 leg `vmbr1.20` (10.0.20.3), as `post-up` lines in `/etc/network/interfaces` plus the live routes (tags `routes`, `vlan20`), since 2026-12-16 | OPNsense routes `192.168.1.127/32` back via `10.0.20.3`, so both directions take the same leg (ADR-0049). The host's own connections to the homelab leave from `10.0.20.3`. The old route `10.0.0.0/16 via 192.168.1.2` on `vmbr0` is removed. See `docs/architecture/networking.md`, "Proxmox host to the cluster" |
 | journald in RAM (`Storage=volatile`) | The on-disk journal wrote about 4.5 GB/day to sdc |
 | `xfs_scrub_all.timer` and `xfs_scrub_all.service` masked | The host has no XFS filesystems, and the scrub deadlocks here on its own `lsblk` output, which kept systemd reporting "starting" from 2026-07-18 to 2026-09-24 |
 | Fan actuator (`scripts/fan-control.sh` and its unit) | Replaces the old scp deploy. The script passes the Home Assistant token through a file descriptor, so it no longer appears in the host's command audit |

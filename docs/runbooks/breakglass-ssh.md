@@ -77,7 +77,7 @@ closes (step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`).
 |---|---|
 | Endpoint | `vpn.viktorbarzin.me:51830` (UDP; Cloudflare DNS-only record of the WAN address 176.12.22.76) |
 | Flint side | interface `bgwg`, 172.31.254.1/24, firewall zone `bgwg` (input accept, forward to `lan` only), rule `Allow-Breakglass-WG`; all declared in `scripts/sofia-flint/provision.sh`. Not GL's `wireguard_server`, which owns 51820 and which GL's UI rewrites |
-| Reaches | the Flint (`ssh root@192.168.1.1`) and its `lan` zone: the Proxmox host's SSH on 22 and 52222, the NAS, and while OPNsense is up the networks it routes. No masquerade: LAN hosts send replies to their default route, the Flint |
+| Reaches | the Flint (`ssh root@192.168.1.1`) and its `lan` zone: the Proxmox host's SSH on 22 and 52222, the NAS. Not the networks behind OPNsense: since ADR-0049 its IPv4 WAN rules admit the home LAN `192.168.1.0/24` only. No masquerade: LAN hosts send replies to their default route, the Flint |
 | Peers | `phone` 172.31.254.2 (`BREAKGLASS_PEERS` in `provision.sh`) |
 | Secrets | Vault `secret/viktor`: `sofia_breakglass_wg_flint_private_key`, `sofia_breakglass_wg_flint_public_key`, `sofia_breakglass_wg_<peer>_private_key`, `sofia_breakglass_wg_<peer>_public_key`, `sofia_breakglass_wg_phone_config` (the full client config). Vaultwarden item `sofia-breakglass-wg` holds the phone config in its password field, so its offline cache has it when the cluster is down |
 
@@ -156,7 +156,7 @@ on a port that depends on nothing in the cluster.
 | Host | IP |
 |---|---|
 | Proxmox host | `192.168.1.127` |
-| OPNsense (edge firewall) | `10.0.20.1`, `10.0.10.1` (WAN `192.168.1.2`); GUI `https://10.0.10.1:8443` |
+| OPNsense (edge firewall) | `10.0.20.1`, `10.0.10.1` (WAN `172.31.255.2` on the transit link to the Flint since 2026-12-16); GUI `https://10.0.10.1:8443` |
 | k8s API | `10.0.20.100` |
 | Synology NAS | `192.168.1.13` (reach via `ssh -J breakglass`) |
 | devvm (terminal lobby, tmux sessions) | `10.0.10.10` |
@@ -203,9 +203,11 @@ WantedBy=multi-user.target
 
 ## Edge-router forward (manual — live device, not Terraform)
 
-GL.iNet Flint 4 home router (`192.168.1.1`, since 2026-12-15) → Network →
-Port Forwarding in its web UI (`gw.viktorbarzin.me`), or UCI section
-`firewall.sofia_pf_breakglass_ssh` over SSH as root. Router password: Vault
+GL.iNet Flint 4 home router (`192.168.1.1`, since 2026-12-15), UCI section
+`firewall.sofia_pf_breakglass_ssh`, set by `scripts/sofia-flint/provision.sh`
+since ADR-0049 (2026-12-16); a forward edited in GL's web UI is set back on
+the next run. Step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`
+removes it. Router password: Vault
 `secret/viktor` key `flint_sofia_root_password`, and Vaultwarden item
 `flint-sofia`. The break-glass rule:
 

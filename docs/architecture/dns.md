@@ -134,8 +134,8 @@ counter can regress if the zone is ever recreated, and the failure is silent.
 one resolves only at `10.0.20.201` and NXDOMAINs elsewhere with a fresh negative
 TTL each time — which looks like negative caching and is not. Compare
 `dig +short @10.0.20.201 viktorbarzin.lan SOA` with the serial Unbound returns
-(`dig +short @10.0.10.1 viktorbarzin.lan SOA`; `192.168.1.2` reaches Technitium
-through the NAT rdr, not Unbound); a lower number upstream is the signature.
+(`dig +short @10.0.10.1 viktorbarzin.lan SOA`); a lower number upstream is the
+signature.
 
 ### K8s Pod → Internal Domain (.viktorbarzin.lan)
 
@@ -186,13 +186,15 @@ household lookup. Guests (192.168.11.0/24) get Quad9 directly, because they
 cannot reach the internal addresses the split horizon returns. The Proxmox
 host resolves through the Flint too (`playbooks/pve-host.yml`, tag `dns`, since
 2026-12-15), and rpi-sofia's dnsmasq takes its upstream from the DHCP-supplied
-`192.168.1.1`, so no home-LAN host uses OPNsense's `192.168.1.2` for DNS.
+`192.168.1.1`, so no home-LAN host uses OPNsense for DNS. Since ADR-0049
+(2026-12-16) `192.168.1.2` is not OPNsense's address and answers no DNS.
 
-Checked 2026-11-10: from the devvm, `192.168.1.2` returned Technitium's current
-`viktorbarzin.lan` serial while Unbound on `10.0.10.1` returned its own copy one
-refresh behind. The rdr is `DNS forward to Technitium (preserve client IP)` in
-`playbooks/files/opnsense/nat_port_forwards.yml`, carried over from pfSense. LAN
-DNS therefore depends on Technitium, and the Unbound auth-zone serves the VLANs.
+OPNsense still redirects DNS to its WAN address to Technitium: the rdr is `DNS
+forward to Technitium (preserve client IP)` in
+`playbooks/files/opnsense/nat_port_forwards.yml`, carried over from pfSense. It
+has no `public:` list, so the Flint does not forward it, and its WAN address is
+`172.31.255.2` since ADR-0049. LAN DNS depends on Technitium, and the Unbound
+auth-zone serves the VLANs.
 
 **History**: from 2026-04-19 (Workstream D) pfSense Unbound answered
 192.168.1.2:53 directly with no rdr, which took the Split Horizon translation
@@ -279,7 +281,7 @@ All three pods share the `dns-server=true` label, so the DNS LoadBalancer (10.0.
 | internal-view-sync | `internal-view` (Vault `secret/generated/technitium/internal-view-tsig`, `modules/vault/generated_secret`; Secret `internal-view-tsig`) | the primary, via ClusterIP `technitium-primary` | ANY in `viktorbarzin.me` |
 | Kea DHCP-DDNS | `kea-ddns` (Vault `secret/viktor` `kea_ddns_tsig_secret`) | LB 10.0.20.201, so any instance; a replica checks the signature with its own copy of the key and forwards to the primary | ANY under `*.viktorbarzin.lan` and the three Kea reverse zones |
 
-The update ACL is the firewall addresses (10.0.20.1, 10.0.10.1, 192.168.1.2, OPNsense's since the cutover) plus the pod network 10.10.0.0/16 on the primary (external-dns, and replicas forwarding Kea updates), and the firewall addresses on the replicas. Key policies exist on the primary only, since Technitium accepts them on primary zones only. On the replicas only the zones Kea writes get the firewall ACL; `viktorbarzin.me` stays at `update=Deny` there. Zone options and TSIG keys are per-instance settings that AXFR does not copy, and a replica zone recreated by `technitium-zone-sync` starts at `update=Deny`. The hourly `technitium-dynamic-updates` CronJob therefore sets the full key list and these options on all three instances. When it first ran on 2026-10-14, all three had drifted back to `update=Deny` with no policies, so neither writer could update. Kea itself is also off: pfSense regenerated `kea-dhcp4.conf` on 2026-07-18 without the DDNS settings added by hand on 2026-04-19, and OPNsense's Kea has no DDNS configured (`playbooks/files/opnsense/dhcp.yml` has none, and `kea-dhcp-ddns` was not running on 2026-11-10). Re-enabling it is a separate task; the Technitium side accepts its updates again from 2026-10-14.
+The update ACL is the firewall addresses (10.0.20.1, 10.0.10.1, and 192.168.1.2, which has not been OPNsense's since ADR-0049 and leaves the list in step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`) plus the pod network 10.10.0.0/16 on the primary (external-dns, and replicas forwarding Kea updates), and the firewall addresses on the replicas. Key policies exist on the primary only, since Technitium accepts them on primary zones only. On the replicas only the zones Kea writes get the firewall ACL; `viktorbarzin.me` stays at `update=Deny` there. Zone options and TSIG keys are per-instance settings that AXFR does not copy, and a replica zone recreated by `technitium-zone-sync` starts at `update=Deny`. The hourly `technitium-dynamic-updates` CronJob therefore sets the full key list and these options on all three instances. When it first ran on 2026-10-14, all three had drifted back to `update=Deny` with no policies, so neither writer could update. Kea itself is also off: pfSense regenerated `kea-dhcp4.conf` on 2026-07-18 without the DDNS settings added by hand on 2026-04-19, and OPNsense's Kea has no DDNS configured (`playbooks/files/opnsense/dhcp.yml` has none, and `kea-dhcp-ddns` was not running on 2026-11-10). Re-enabling it is a separate task; the Technitium side accepts its updates again from 2026-10-14.
 
 ### Resolver Settings
 
@@ -690,23 +692,22 @@ Household clients ask the Flint (`192.168.1.1`), which forwards to Technitium (s
 - `ssh root@192.168.1.1 'cat /etc/dnsmasq.servers; logread -e dnsmasq | grep "using nameserver" | tail -5'`: Technitium must come before Quad9. A `server` list in `uci show dhcp` means GL's DNS page was saved; rerun `scripts/sofia-flint/provision.sh`
 - `ssh root@192.168.1.1 'dig +short @127.0.0.1 idrac.viktorbarzin.lan'` must print `192.168.1.4`; NXDOMAIN in 0 ms means the `/viktorbarzin.lan/` line is missing and GL's `local=/lan/` answered
 
-Static clients that still use `192.168.1.2` reach Technitium through the OPNsense NAT rdr; for those check the rdr and Unbound on OPNsense:
+Clients behind OPNsense that query its addresses reach Unbound, or Technitium through the rdr on its WAN address; for those check the rdr and Unbound on OPNsense:
 
 1. Verify the rdr: `ssh root@10.0.10.1 "pfctl -s nat | grep 'port = domain'"`, expect `rdr on vtnet0 ... -> 10.0.20.201 port 53` for TCP and UDP
-2. Verify OPNsense Unbound is running: `ssh root@10.0.10.1 "sockstat -l -4 -p 53 | grep unbound"`, expect listeners on `192.168.1.2:53`, `10.0.10.1:53`, `10.0.20.1:53`, `127.0.0.1:53`
+2. Verify OPNsense Unbound is running: `ssh root@10.0.10.1 "sockstat -l -4 -p 53 | grep unbound"`, expect listeners on `172.31.255.2:53`, `10.0.10.1:53`, `10.0.20.1:53`, `127.0.0.1:53`
 3. Verify the auth-zone is loaded: `ssh root@10.0.10.1 "unbound-control -c /var/unbound/unbound.conf list_auth_zones"`, expect `viktorbarzin.lan. serial N`
-4. Test from the LAN: `dig @192.168.1.2 idrac.viktorbarzin.lan` (should return with `aa` flag)
+4. Test from a VLAN: `dig @10.0.10.1 idrac.viktorbarzin.lan` (should return with `aa` flag)
 5. Test Unbound's public upstream: `dig @10.0.10.1 example.com +dnssec` (should have `ad` flag, DoT via Cloudflare working)
-6. If auth-zone can't AXFR: check Technitium `viktorbarzin.lan` zone options → `zoneTransferNetworkACL` contains `10.0.20.1, 10.0.10.1, 192.168.1.2`
+6. If auth-zone can't AXFR: check Technitium `viktorbarzin.lan` zone options → `zoneTransferNetworkACL` contains `10.0.20.1` and `10.0.10.1`
 7. See `docs/runbooks/opnsense.md` for OPNsense operations; `docs/runbooks/opnsense-unbound.md` has the pfSense-era Unbound history
 
 ### Hairpin NAT Not Working (LAN → *.viktorbarzin.me Fails)
 
 **Since 2026-06-10 this is largely solved at the resolver**: OPNsense Unbound
 carries a domain override forwarding the entire `viktorbarzin.me` zone to
-Technitium, and the NAT rdr sends 192.168.1.x clients pointed at `192.168.1.2`
-to Technitium directly, so ANY client that queries the firewall gets the
-internal Traefik answer. Since 2026-12-15 the Flint's dnsmasq forwards every
+Technitium, so any client that queries the firewall gets the internal Traefik
+answer. Since 2026-12-15 the Flint's dnsmasq forwards every
 household lookup to Technitium from 192.168.1.1, so household clients get it
 too. If hairpin still fails for a client, first check which resolver it
 actually uses: a client with its own static or encrypted DNS bypasses
@@ -719,7 +720,7 @@ restored internal answers at the zone level.)
 
 1. **Switch service to proxied Cloudflare** (preferred) — set `dns_type = "proxied"` in the `ingress_factory` module call; DNS now resolves to Cloudflare edge, hairpin-independent.
 2. **Add a host override on OPNsense Unbound**: an entry in `host_overrides` in `playbooks/files/opnsense/unbound.yml` for `<service>.viktorbarzin.me → 10.0.20.203` (Traefik LB IP), applied with `playbooks/opnsense.yml --tags unbound`. This is equivalent to what Split Horizon does, applied at the resolver.
-3. **Technitium Split Horizon** already applies to clients whose queries reach Technitium, which includes `192.168.1.2` through the NAT rdr; the earlier rdr removal and its rollback are in `docs/runbooks/opnsense-unbound.md`.
+3. **Technitium Split Horizon** already applies to clients whose queries reach Technitium, which includes every household client through the Flint; the earlier rdr removal and its rollback are in `docs/runbooks/opnsense-unbound.md`.
 
 K8s-side Split Horizon is still configured and applies when `*.viktorbarzin.me` queries DO reach Technitium (e.g., from pods that query via CoreDNS → Technitium forwarding for `.viktorbarzin.me` via OPNsense). Verify Technitium split-horizon app:
 
@@ -796,8 +797,8 @@ Both halves are needed, and the internal one is easy to miss:
 
 Without the Override the Address rule would answer Traefik's address on the
 LAN, which does not carry port 22. Path
-from outside: `git.viktorbarzin.me` -> 176.12.22.76 -> ISP router forward
-`ssh-pfense` (22 -> 192.168.1.2:22) -> OPNsense rdr -> `k8s_shared_lb`
+from outside: `git.viktorbarzin.me` -> 176.12.22.76 -> home router (the Flint) forward
+forward 22 -> 172.31.255.2:22 (OPNsense's transit address, ADR-0049) -> OPNsense rdr -> `k8s_shared_lb`
 (10.0.20.200:22) -> `forgejo-ssh` Service -> forgejo pod :2222.
 
 Forgejo's built-in SSH server is public-key only, so there is no password to

@@ -247,7 +247,7 @@ ssh vbarzin@ha-sofia.viktorbarzin.lan "cat /config/configuration.yaml"
 2. **Token must have sufficient permissions** - ensure token has access to all entities
 3. **Some entities require specific data** - use `services` command to see required fields
 4. **Two instances**: ha-london (default, K8s), ha-sofia (SSH + API)
-5. **ha-sofia SSH**: Uses default SSH key, user `vbarzin`, resolve DNS via `192.168.1.2`. Only reachable from local Sofia network (not remotely).
+5. **ha-sofia SSH**: Uses default SSH key, user `vbarzin`, resolve DNS via the Sofia Flint `192.168.1.1`, which asks Technitium. Only reachable from local Sofia network (not remotely).
 
 ---
 

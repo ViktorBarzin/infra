@@ -66,13 +66,14 @@ Script source: `stacks/claude-breakglass/files/breakglass-pve` (deploy via
 ## NAT quirks (why `from=` differs per host)
 
 Discovered during bring-up — both verified from a real in-cluster pod:
-- **pod → PVE (192.168.1.127):** the edge firewall SNATs inter-VLAN traffic to its
-  `192.168.1.2` interface (pfSense at bring-up; OPNsense since 2026-11-10 has the
-  same automatic WAN outbound NAT for `10.0.10.0/24` and `10.0.20.0/24`), so PVE sees `192.168.1.2` for ALL cluster (and devvm)
-  SSH. Hence the PVE key uses `from="192.168.1.2"`. Since 2026-12-15 it also
-  allows `10.0.20.0/24`: once a node routes 192.168.1.127 over the host's own
-  VLAN 20 leg (10.0.20.3), PVE sees the node address. The devvm itself is NOT a
-  permitted source (it's the box being recovered).
+- **pod → PVE (192.168.1.127):** pods arrive as their node's VLAN 20 address,
+  because every node routes 192.168.1.127 over the host's own VLAN 20 leg
+  (10.0.20.3), so the PVE key allows `10.0.20.0/24`. Until ADR-0049
+  (2026-12-16) the edge firewall source-NATed inter-VLAN traffic to the home LAN
+  to `192.168.1.2` (pfSense at bring-up, then OPNsense), so PVE saw that address
+  for all cluster and devvm SSH; the `192.168.1.2` entry goes in step 7 of
+  `docs/plans/2026-12-15-sofia-network-simplification.md`. The devvm itself is
+  NOT a permitted source (it's the box being recovered).
 - **pod → devvm (10.0.10.10):** the devvm sees the Calico-SNAT **node IP**
   (10.0.20.0/24). Hence the devvm key uses `from="10.0.20.0/24"`.
 

@@ -271,8 +271,9 @@ kubectl exec -n crowdsec $L -- cscli decisions delete --id <id>   # unblock one
 
 With no decisions the mirror answers `404 no decisions available`; the Flint
 reads that as an empty list. A blocked connection from a VLAN shows on the
-Flint with source `192.168.1.2`, because OPNsense NATs its VLANs; Suricata's
-EVE on OPNsense has the real host.
+Flint with the real host's address: since ADR-0049 (2026-12-16) OPNsense NATs
+nothing toward the Flint. Tailnet exit-node traffic shows as OPNsense's own
+address, because tailscaled forwards it in user space.
 
 ### A home host hit a malware rule
 

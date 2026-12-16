@@ -101,7 +101,7 @@ file. `/etc/exports` is root-only; read it with sudo.
 
 | Share | Clients | Used by |
 |---|---|---|
-| `/volume1/music` | `192.168.1.2` and `10.0.20.0/24`, rw, root squashed to guest | Navidrome's `navidrome-music` PV (mounted ro). The cluster arrives as OPNsense's `192.168.1.2` while OPNsense source-NATs; once it stops (step 6 of `docs/plans/2026-12-15-sofia-network-simplification.md`), a node arrives as its own VLAN 20 address. Remove `192.168.1.2` at step 7 |
+| `/volume1/music` | `192.168.1.2` and `10.0.20.0/24`, rw, root squashed to guest | Navidrome's `navidrome-music` PV (mounted ro). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs, so a node arrives as its own VLAN 20 address. `192.168.1.2` was OPNsense's SNAT address before that; remove it at step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md` |
 
 Read and write a share's rules (the rule list replaces the old one whole):
 

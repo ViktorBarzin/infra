@@ -30,7 +30,7 @@ Unbound binds on (checked with `sockstat` on 2026-11-10):
 
 | Interface | IP | Purpose |
 |-----------|-----|---------|
-| WAN (`wan`)  | `192.168.1.2:53` | LAN (192.168.1.0/24) clients querying via the firewall's WAN address |
+| WAN (`wan`)  | `172.31.255.2:53` (since 2026-12-16, ADR-0049; `192.168.1.2:53` before) | none in practice: the `rdr` in `nat_port_forwards.yml` sends DNS to the WAN address to Technitium, and household clients ask the Flint |
 | LAN (`lan`)  | `10.0.10.1:53`   | Management VLAN clients |
 | OPT1 (`opt1`) | `10.0.20.1:53`  | K8s VLAN clients (CoreDNS upstream) |
 | lo0          | `127.0.0.1:53`   | the firewall itself |
@@ -108,7 +108,7 @@ from pfSense unchanged:
 
 - `10.0.20.1` (OPT1)
 - `10.0.10.1` (LAN)
-- `192.168.1.2` (WAN)
+- `192.168.1.2`, OPNsense's WAN address until ADR-0049 (2026-12-16); it is no longer OPNsense's, and Unbound transfers from `10.0.20.1`
 
 Verify via the Technitium API:
 
@@ -166,10 +166,10 @@ ssh root@10.0.10.1 "unbound-control -c /var/unbound/unbound.conf list_auth_zones
 # Expected: viktorbarzin.lan.      serial NNNNN
 
 # LAN record via auth-zone? (aa flag = authoritative / from auth-zone)
-dig @192.168.1.2 idrac.viktorbarzin.lan +norec
+dig @10.0.10.1 idrac.viktorbarzin.lan +norec
 
 # Public record via DoT? (ad flag = DNSSEC validated, via 1.1.1.1/1.0.0.1)
-dig @192.168.1.2 example.com +dnssec
+dig @10.0.10.1 example.com +dnssec
 
 # Zonefile has all records?
 ssh root@10.0.10.1 "wc -l /var/unbound/viktorbarzin.lan.zone"
@@ -186,8 +186,8 @@ Tests that `.lan` resolution survives a full Technitium outage:
 # Scale Technitium primary to 0
 kubectl -n technitium scale deploy/technitium --replicas=0
 
-# Wait ~5 seconds, then test from a LAN client
-ssh devvm.viktorbarzin.lan "dig @192.168.1.2 idrac.viktorbarzin.lan +short"
+# Wait ~5 seconds, then test from a VLAN 10 client
+ssh devvm.viktorbarzin.lan "dig @10.0.10.1 idrac.viktorbarzin.lan +short"
 # Expected: 192.168.1.4 (served from Unbound's cached auth-zone)
 
 # Restore immediately

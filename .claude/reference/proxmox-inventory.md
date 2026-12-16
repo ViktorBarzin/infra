@@ -78,21 +78,22 @@ Channel 3:  A4 [32G] ──── A8 [32G]  ──── A12[ 8G ]     = 72 GB  
 ## Network Topology
 ```
 10.0.10.0/24 - Management: Wizard (10.0.10.10)
-10.0.20.0/24 - Kubernetes: pfSense GW (10.0.20.1), Registry (10.0.20.10),
+10.0.20.0/24 - Kubernetes: OPNsense GW (10.0.20.1), Registry (10.0.20.10),
                k8s-master (10.0.20.100), DNS (10.0.20.101), MetalLB (10.0.20.102-200)
 192.168.1.0/24 - Physical: Proxmox (192.168.1.127; also 10.0.20.3 on VLAN 20, the NFS leg)
+172.31.255.0/30 - Transit on the home LAN segment: Flint 172.31.255.1, OPNsense WAN 172.31.255.2 (ADR-0049)
 ```
 
 ## Network Bridges
 - **vmbr0**: Physical bridge on `eno1`, IP `192.168.1.127/24` — physical/home network
 - **vmbr1**: Internal-only bridge, VLAN-aware — VLAN 10 (management) and VLAN 20 (kubernetes)
-- **vmbr1.20**: the host's own VLAN 20 leg, `10.0.20.3/24`, IPv6 off, no gateway (since 2026-12-15, `playbooks/pve-host.yml` tag `vlan20`). Every VLAN 20 host routes `192.168.1.127/32` via it (Kea option 121 for DHCP hosts, `playbooks/vlan20-nfs-route.yml` for node4, node5 and the registry), so NFS does not cross OPNsense
+- **vmbr1.20**: the host's own VLAN 20 leg, `10.0.20.3/24`, IPv6 off, no gateway (since 2026-12-15, `playbooks/pve-host.yml` tag `vlan20`). Every VLAN 20 host routes `192.168.1.127/32` via it (Kea option 121 for DHCP hosts, `playbooks/vlan20-nfs-route.yml` for node4, node5 and the registry), so NFS does not cross OPNsense. Since 2026-12-16 (ADR-0049) the host routes 10.0.0.0/16, 10.3.2.0/24 and the WireGuard site LANs via `10.0.20.1` on this leg (tags `routes`, `vlan20`), and OPNsense routes `192.168.1.127/32` back via `10.0.20.3`
 
 ## VM Inventory
 
 | VMID | Name | Status | CPUs | RAM | Network | Disk | Notes |
 |------|------|--------|------|-----|---------|------|-------|
-| 100 | opnsense | running | 8 | 8GB | vmbr0, vmbr1:vlan10, vmbr1:vlan20, vmbr0:vlan30 | 32G | Gateway/firewall (replaced pfsense) |
+| 100 | opnsense | running | 8 | 8GB | vmbr0, vmbr1:vlan10, vmbr1:vlan20, vmbr0:vlan30 | 32G | Gateway/firewall (replaced pfsense); WAN 172.31.255.2/30 on vmbr0 |
 | 102 | devvm | running | 32 | 32GB | vmbr1:vlan10 | 328G | Development VM + t3code Workstation host. Sizes re-read from `qm config 102` on 2026-11-11; disk grown 228G -> 328G live on 2026-12-05 (`qm resize 102 scsi0 +100G`, then in the guest `growpart /dev/sda 3`, `pvresize /dev/sda3`, `lvextend -r -l +100%FREE ubuntu-vg/ubuntu-lv`, no reboot); the same shape is the default of `modules/proxmox-devvm`, which builds drill copies (`docs/runbooks/devvm-drill.md`). 14G swap (8G /swapfile + 6G /swapfile2, grown 2026-06-10; swappiness=10). Capacity budget: ~4-5G RAM/active user, max ~3-4 concurrent active Claude sessions. NOT Terraform-managed. Disk controller: `virtio-scsi-single` + `scsi0 iothread=1,aio=threads` staged 2026-06-11 after the QEMU I/O stall (was `scsihw: lsi`, the only VM on the legacy path — see `docs/post-mortems/2026-06-11-devvm-qemu-io-stall.md`); applies at next cold stop→start. |
 | 103 | home-assistant | running | 8 | 8GB | vmbr0 | 64G | HA Sofia, disk `ssd:vm-103-disk-0` (Samsung 850 EVO, no RAID) since 2026-11-11, net0(vlan10) disabled, SSH: vbarzin@192.168.1.8 |
 | 105 | pbs | stopped | 16 | 8GB | vmbr1:vlan10 | 32G | Proxmox Backup (unused) |

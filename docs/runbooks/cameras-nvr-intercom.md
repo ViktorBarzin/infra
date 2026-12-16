@@ -27,19 +27,20 @@ Playbook-ът не рестартира `camera-net`: спирането му т
 
 ```mermaid
 flowchart LR
-  D["devvm 10.0.10.10"] --> PF["OPNsense<br/>маршрут през rpi_sofia, без NAT"]
-  PF -->|"източник = devvm"| PI["rpi-sofia eth1<br/>верига VERMONT_NETMAP"]
+  D["devvm 10.0.10.10"] --> PF["OPNsense<br/>без NAT"]
+  PF --> FL["Flint<br/>маршрут през rpi-sofia"]
+  FL -->|"източник = devvm"| PI["rpi-sofia eth1<br/>верига VERMONT_NETMAP"]
   V["VM 300 192.168.1.230"] --> PI
   PI -->|"NETMAP в guestns"| C["комплекс 192.168.1.x"]
 ```
 
 | Къде | Какво | Кой го управлява |
 |---|---|---|
-| OPNsense | gateway `rpi_sofia` = 192.168.1.10 на WAN, без мониторинг; маршрут `10.77.1.0/24` през него | `playbooks/files/opnsense/gateways.yml`, `routes.yml` |
-| OPNsense | без NAT от `vermont_complex_clients` към `10.77.1.0/24`; floating block за всеки друг източник | `aliases.yml`, `nat_outbound.yml`, `filter.yml` |
+| Flint (домашният рутер) | маршрут `10.77.1.0/24` през rpi-sofia 192.168.1.10 (`network.sofia_rt_vermont`); от 16.12.2026 (ADR-0049) OPNsense праща трафика по маршрута си по подразбиране към Flint-а и няма собствен маршрут и gateway `rpi_sofia` | `scripts/sofia-flint/provision.sh` |
+| OPNsense | floating block за всеки източник извън `vermont_complex_clients`; от 16.12.2026 OPNsense не прави NAT към WAN изобщо | `aliases.yml`, `filter.yml` |
 | rpi-sofia, host | маршрут `10.77.1.0/24 via 10.200.1.2 dev veth-host`; `nat PREROUTING -d 10.77.1.0/24 -j ACCEPT` (първо) | `playbooks/rpi-sofia-netmap.yml` |
 | rpi-sofia, host | `FORWARD -i eth1 -o veth-host -d 10.77.1.0/24 -j VERMONT_NETMAP` (първо); веригата пуска изброените източници, другите DROP | същият |
-| rpi-sofia, host | обратен маршрут за devvm през 192.168.1.2 | същият |
+| rpi-sofia, host | отговорите за devvm излизат по маршрута по подразбиране, Flint-а, който праща `10.0.0.0/8` към OPNsense (до 15.12.2026 имаше отделен маршрут през 192.168.1.2) | същият |
 | rpi-sofia, guestns | `nat PREROUTING -i veth-guest -d 10.77.1.0/24 -j NETMAP --to 192.168.1.0/24` (първо) | същият |
 | VM 300 | `route -p add 10.77.1.0 mask 255.255.255.0 192.168.1.10` | на ръка |
 

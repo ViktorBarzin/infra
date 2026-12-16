@@ -21,7 +21,7 @@ flowchart TB
     SENDER[Sending MTA<br/>arbitrary public IP] -->|MX lookup + SMTP<br/>:25| MX[mail.viktorbarzin.me<br/>A 176.12.22.76]
     SENDER -.->|primary unreachable →<br/>MX pri 20| MX2[mx2.viktorbarzin.me<br/>Oracle Always-Free<br/>92.5.132.215<br/>queue ≤30d — ADR-0019]
     MX2 -.->|drain: SMTP in WireGuard<br/>10.3.2.10 → 10.0.20.1:25<br/>UDP :51821| HAP
-    MX --> PF[OPNsense WAN<br/>vtnet0 192.168.1.2]
+    MX --> FL[Sofia Flint<br/>port forward] --> PF[OPNsense WAN<br/>vtnet0 172.31.255.2]
     PF -->|NAT rdr<br/>WAN:25/465/587/993<br/>→ 10.0.20.1:same| HAP
     HAP[OPNsense HAProxy<br/>4 TCP frontends on 10.0.20.1<br/>send-proxy-v2 to backends]
     HAP -->|round-robin<br/>tcp-check inter 120s| KN{k8s worker<br/>node1..6}
@@ -82,12 +82,12 @@ Illustrates the wire-level sequence of a Brevo probe email arriving at our MX. S
 sequenceDiagram
     autonumber
     participant C as External MTA<br/>(e.g. Brevo 77.32.148.26)
-    participant PF as OPNsense WAN<br/>192.168.1.2:25
+    participant PF as OPNsense WAN<br/>172.31.255.2:25
     participant HAP as OPNsense HAProxy<br/>10.0.20.1:25
     participant N as k8s-node:30125<br/>ETP: Cluster
     participant P as Postfix postscreen<br/>pod:2525
 
-    C->>PF: TCP SYN dst=192.168.1.2:25
+    C->>PF: TCP SYN dst=176.12.22.76:25, the Flint forwards to 172.31.255.2:25
     PF->>HAP: NAT rdr rewrites dst → 10.0.20.1:25
     HAP->>N: TCP connect (src=10.0.20.1, dst=k8s-node:30125)
     Note over HAP,N: HAProxy opens a NEW TCP flow<br/>to the backend k8s node.

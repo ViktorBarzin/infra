@@ -6,7 +6,7 @@ OPNsense is the edge firewall since the cutover on 2026-11-10 (ADR-0038, plan `d
 |---|---|
 | VM | 100 `opnsense` on the Proxmox host, 8 vCPU, 8 GB, 32 GB `local-lvm`, `stacks/opnsense` (Terraform, bpg/proxmox) |
 | Version | OPNsense 26.7.8, plugins os-crowdsec, os-haproxy, os-tailscale, os-node_exporter (os-squid was removed on 2026-12-15; the playbook's `squid` area keeps it absent) |
-| Addresses | WAN 192.168.1.2, fdfe:e989:d3ce:1::1 and the link to the Flint 2001:470:5a7f:1::2 (IPv6 gateway `FLINT_GWv6`, 2001:470:5a7f:1::1), VLAN 10 10.0.10.1 and 2001:470:6f:43d::1, VLAN 20 10.0.20.1 and 2001:470:5a7f:20::1, VLAN 30 10.0.30.1, WireGuard 10.3.2.1, tailnet 100.64.0.17 (staging used .250/.2, kept in `addresses.yml`) |
+| Addresses | WAN 172.31.255.2/30 on the transit link to the Sofia Flint (ADR-0049, since 2026-12-16; 192.168.1.2/24 before), fdfe:e989:d3ce:1::1 and the link to the Flint 2001:470:5a7f:1::2 (IPv6 gateway `FLINT_GWv6`, 2001:470:5a7f:1::1), VLAN 10 10.0.10.1 and 2001:470:6f:43d::1, VLAN 20 10.0.20.1 and 2001:470:5a7f:20::1, VLAN 30 10.0.30.1, WireGuard 10.3.2.1, tailnet 100.64.0.17 (staging used .250/.2, kept in `addresses.yml`) |
 | GUI | https://opnsense.viktorbarzin.me (Authentik, then OPNsense login as root); on the LAN `https://10.0.10.1:8443` |
 | SSH | `root@10.0.10.1` with the Ansible key (Vault `secret/opnsense ssh_private_key`, `~/.ssh/opnsense/id_ed25519`) or any key in `authorized_keys.yml` (Ed25519 only since 2026-12-06); root's shell is csh, so pipe scripts to `/bin/sh -s` |
 | Serial console | `qm terminal 100` on the Proxmox host (login prompt on serial since the second reboot after the console change) |
@@ -23,11 +23,30 @@ scripts/opnsense-verify --host 10.0.10.1 --profile production
 python3 -m pytest playbooks/filter_plugins/test_opnsense.py -q
 ```
 
-Each area is tagged (aliases, gateways, routes, filter, nat, unbound, ntp, kea, radvd, netflow, syslog, node_exporter, suricata, netsec_eve, squid, haproxy, users, crowdsec, tailscale). After every area the playbook checks that SSH and the API answer, that no DHCP/RA daemon runs and that there is no gif or wg device in staging. The production profile refuses to run without `-e opnsense_allow_production=true`.
+Each area is tagged (aliases, gateways, routes, filter, nat, interfaces, unbound, ntp, kea, radvd, netflow, syslog, node_exporter, suricata, netsec_eve, squid, haproxy, users, crowdsec, tailscale). After every area the playbook checks that SSH and the API answer, that no DHCP/RA daemon runs and that there is no gif or wg device in staging. The production profile refuses to run without `-e opnsense_allow_production=true`.
 
 Monitoring: Prometheus job `opnsense-node` (10.0.20.1:9100, `ScrapeTargetDown`; `EdgeFirewallVMDown` on qemu/100), Loki `{job="syslog", host="opnsense"}` (filter log, Suricata EVE, system), daily `config.xml` copy by `scripts/daily-backup.sh` to `/mnt/backup/opnsense/`.
 
 Local logs: the box keeps 7 files per log, and rotates a file that grows past 1 GB (`syslog.yml` `local`, area `syslog`; the hourly `syslog archive` cron job prunes). The filter log grows by about 350 MB a day, so `/var/log/filter` stays near 2.5 GB; with the default 31 files it reached 15 GB and the disk 83% (2026-12-15). Loki holds the longer copy. Check: `ssh root@10.0.10.1 'df -h /; du -sh /var/log/filter'`.
+
+## Transit link, routes and NAT (ADR-0049)
+
+Since 2026-12-16 OPNsense is off the home LAN. Its WAN `vtnet0` holds `172.31.255.2/30`, a second subnet on the untagged home LAN segment, and the Sofia Flint holds `172.31.255.1/30` on `br-lan`. Where each piece lives:
+
+| Piece | Value | Source |
+|---|---|---|
+| WAN address | `172.31.255.2/30`. OPNsense 26.7 has no API for it, so `tasks/opnsense/wan_address.php` edits `config.xml` and reconfigures the interface (tag `interfaces`, production only, runs after gateways, routes, filter and NAT) | `addresses.yml` (`wan`, `wan_subnet`) |
+| Default gateway | `WANGW` 172.31.255.1, the Flint | `gateways.yml` |
+| Proxmox host | `192.168.1.127/32` via gateway `pve_vlan20` (10.0.20.3), so the host's traffic takes its VLAN 20 leg both ways | `gateways.yml`, `routes.yml` |
+| Home LAN and Vermont | no route of their own: they follow the default route to the Flint, which delivers 192.168.1.0/24 and routes 10.77.1.0/24 via rpi-sofia | `scripts/sofia-flint/provision.sh` |
+| Outbound NAT | mode advanced. Nothing on WAN: the Flint is the only NAT for the homelab's internet traffic. Left: the opt1 DNS rule, tailnet to the WireGuard sites, and the homelab VLANs `10.0.0.0/16` to the WireGuard sites, both to the opt2 tunnel address, because the London Flint and mx2 admit only `10.3.2.0/24` from the tunnel. Traffic the sites start keeps its own address | `nat_outbound.yml` |
+| WAN rules, IPv4 | the home LAN `192.168.1.0/24` to alias `homelab_nets` (10.0.10.0/24, 10.0.20.0/24, 10.3.2.0/24) and to `wg_site_lans`; the port-forward pass rules; tailscaled UDP 41641; ping from 172.31.255.1. No IPv4 pass-all | `filter.yml`, `aliases.yml` |
+| WAN rules, IPv6 | the pass list from the Flint, then a pass-all for IPv6 | `filter.yml` |
+| Port forwards | the `rdr` rules on the WAN address; the entries with `public:` are also the Flint's forwards | `nat_port_forwards.yml` |
+
+Home hosts reach the VLANs with their own address, through the Flint both ways, so the WAN rules filter them by source. tailscaled forwards subnet-route and exit-node traffic in user space, so that traffic leaves from OPNsense's own address and needs no NAT rule.
+
+OPNsense refuses to delete a gateway a static route still uses, so the playbook imports `gateways.yml` twice: before the routes it adds and updates, after them it prunes. `configctl` exits 0 when configd refuses an action ("Action not allowed or missing"); scripts that call it must read the output. `configctl interface reconfigure` with no interface name reconfigures WAN.
 
 ## Suricata tuning
 
