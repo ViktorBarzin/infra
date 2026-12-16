@@ -120,7 +120,12 @@ one part in a raw table and one in its rollup, and ClickHouse merges small
 parts again soon after, so the flush interval sets most of the PVC's writes:
 at 10 s it wrote 75-95 GB a day for under 1 GB inserted. Rows therefore reach
 ClickHouse up to a minute late, and a Vector crash loses up to a minute held
-in memory; a normal shutdown flushes first. A NetworkPolicy admits only OPNsense on 5140, the goflow2 pod on
+in memory; a normal shutdown flushes first. Each sink sends at most 2
+requests at a time (`request.concurrency: 2`): with adaptive concurrency a
+refused sink kept 6-10 batches in retry, and on 2026-12-16, with the
+`netsec_writer` quota used up by a DNS flood, that took the pod past its
+512Mi limit. The limit is 1Gi; full buffers plus two requests per sink fit
+in about half of it. A NetworkPolicy admits only OPNsense on 5140, the goflow2 pod on
 6000 and the monitoring namespace on 9598 (metrics).
 
 **goflow2.** `stacks/monitoring/modules/monitoring/goflow2.tf`. goflow2 writes

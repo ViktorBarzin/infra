@@ -172,14 +172,19 @@ resource "kubernetes_deployment" "vector" {
             mount_path = "/etc/vector/secrets"
             read_only  = true
           }
-          # Memory buffers hold at most 70,000 events (~70 MB of rows).
+          # Steady state is 130-200 MiB. When ClickHouse refuses writes (an
+          # outage, or netsec_writer's hourly quota) every sink fills its
+          # memory buffer (210,000 events in all; eve rows are ~3 KB in
+          # memory) and holds 2 requests in retry (files/vector.yaml). Measured
+          # 2026-12-16 during a DNS flood: buffers ~150 MB, the pod at 512Mi
+          # with adaptive concurrency, killed. 1Gi leaves room for the cap.
           resources {
             requests = {
               cpu    = "50m"
               memory = "128Mi"
             }
             limits = {
-              memory = "512Mi"
+              memory = "1Gi"
             }
           }
         }
