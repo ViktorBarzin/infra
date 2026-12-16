@@ -925,20 +925,41 @@ resource "kubernetes_config_map" "loki_alert_rules" {
         },
         {
           # Immich worker split (2026-07-12): the job tier (immich-worker) has
-          # no HTTP surface, so its death is invisible to HTTP probes — but the
-          # api pods' checkWorkers() logs this exact warning every interval
-          # while no microservices worker is registered in Redis. Message text
-          # verified at v3.0.2 (server/src/repositories/job.repository.ts:128).
+          # no HTTP surface, so its death is invisible to HTTP probes. Each
+          # api pod's checkWorkers() polls Redis for a registered microservices
+          # worker, but it logs only on a CHANGE of state (immich v3.4.3,
+          # server/src/repositories/job.repository.ts checkWorkers): one
+          # "No microservices worker is connected" line when the worker goes,
+          # one "Microservices worker connected." line when it comes back.
+          #
+          # SHAPE. True while some api pod reported the worker gone in the
+          # last hour and none has reported it back since (no "connected" line
+          # in the same hour); for 5m. The old shape, "any warning in [5m]" for
+          # 5m, held true for 5m after every single one-shot line, so it fired
+          # on any gap at all (Keel's v3.4.3 rollout on 2026-12-16: 2.5 min,
+          # 18:30:18-18:33:06) and cleared itself 5m later however long the
+          # worker stayed away.
+          #
+          # BACKTESTED 2026-12-09..12-16 (Loki, ~20s steps): fires on the two
+          # real gaps, 2026-12-10 03:59-04:20 (20 min) and 07:19-07:28 (8 min);
+          # silent on the 2.5 min rollout of 12-16 and the ~1 min restarts of
+          # 12-13 02:57, 12-13 19:43 and 12-15 04:18.
+          #
+          # LIMITS. The lines age out after 1h, so an outage longer than that
+          # clears the alert; ImmichThumbnailsLagging and the immich-worker
+          # Redis liveness probe (stacks/immich) cover that case. A second
+          # outage within 1h of a reconnect waits for the "connected" line to
+          # age out before it fires.
           name = "Immich"
           rules = [
             {
               alert  = "ImmichNoJobWorker"
-              expr   = "sum(count_over_time({namespace=\"immich\"} |= \"No microservices worker is connected\" [5m])) > 0"
+              expr   = "sum(count_over_time({namespace=\"immich\"} |= \"No microservices worker is connected\" [1h])) unless sum(count_over_time({namespace=\"immich\"} |= \"Microservices worker connected\" [1h]))"
               for    = "5m"
               labels = { severity = "warning", subsystem = "immich" }
               annotations = {
                 summary     = "Immich job tier down — thumbnails/transcodes/ML jobs silently paused"
-                description = "immich-api pods keep logging Immich's 'No microservices worker is connected' warning: the single immich-worker (GPU job tier) is dead or can't reach Redis. Photo viewing keeps working; background jobs buffer in Redis until the worker returns. Check: kubectl -n immich get pods -l app=immich-worker. Design: docs/plans/2026-07-12-immich-horizontal-scaling-design.md §7. Brief flaps during worker deploys (Recreate, ~1 min) stay under the 5m for-window."
+                description = "An immich-api pod logged 'No microservices worker is connected' and no api pod has logged 'Microservices worker connected.' since, for 5m+: the single immich-worker (GPU job tier) is dead or can't reach Redis. Photo viewing keeps working; background jobs buffer in Redis until the worker returns. Check: kubectl -n immich get pods -l app=immich-worker. Design: docs/plans/2026-07-12-immich-horizontal-scaling-design.md §7. Worker gaps under 5m (rollouts, restarts) do not fire it."
               }
             },
           ]
