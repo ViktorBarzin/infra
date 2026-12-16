@@ -185,14 +185,24 @@ apply_patches() {
   done
 }
 
+# ensure_skills_dir USER HOME: make ~/.claude/skills, as the user, when it is
+# missing. A new user on the list has none until something installs a skill,
+# and skipping them meant a user added to CLAUDE_SKILLS_USERS never got one.
+# A symlink (breakglass -> wizard's) is left for the check below.
+ensure_skills_dir() {
+  local user="$1" home="$2"
+  [ -d "$home/.claude/skills" ] || [ -L "$home/.claude/skills" ] && return 0
+  as_user "$user" 'mkdir -p ~/.claude/skills' && [ -d "$home/.claude/skills" ]
+}
+
 process_user() {
   local user="$1" promoted="$2"
   local home; home=$(user_home "$user")
   if [ -z "$home" ] || [ ! -d "$home" ]; then
     problem "$user: no home directory — skipped"; return
   fi
-  if [ ! -d "$home/.claude/skills" ]; then
-    problem "$user: no ~/.claude/skills — skipped"; return
+  if ! ensure_skills_dir "$user" "$home"; then
+    problem "$user: could not make ~/.claude/skills — skipped"; return
   fi
   # A user whose skills dir is a symlink into another user's home (breakglass
   # points at wizard's) is updated when that user is; doing it twice would just

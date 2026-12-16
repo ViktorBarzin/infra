@@ -674,6 +674,38 @@ class Stages(unittest.TestCase):
         self.run_until(g, 22, 200)
         self.assertTrue(g.clamped)
 
+    # 2026-12-16 14:57-15:14: every latency release was followed 20 s later
+    # by a new clamp while reads still took 9-13 ms, so users spent 60 s of
+    # every 80 at 33 reads/s with the disk 13% busy. A disk fast enough to
+    # end a clamp is too fast to start one.
+    def test_a_fast_disk_is_not_clamped_however_high_the_pressure(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.box.disk_await_ms = 9
+        self.run_until(g, 0, 120)
+        self.assertFalse(g.clamped)
+        self.assertEqual(self.box.io_max(1000), "")
+        skips = self.box.logged("skip-clamp")
+        self.assertEqual(len(skips), 1)
+        self.assertIn("reason=fast", skips[0])
+        self.assertIn("read_await_ms=9.0", skips[0])
+
+    def test_after_a_latency_release_only_a_slow_disk_clamps_again(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.assertTrue(g.clamped)
+        self.box.disk_await_ms = 9
+        self.run_until(g, 22, 84)
+        self.assertFalse(g.clamped)
+        self.run_until(g, 86, 200)
+        self.assertFalse(g.clamped)
+        self.assertEqual(len(self.box.logged("clamp")), 1)
+        self.box.disk_await_ms = 40
+        self.run_until(g, 202, 240)
+        self.assertTrue(g.clamped)
+        self.assertEqual(len(self.box.logged("clamp")), 2)
+
     def test_dry_run_decides_everything_and_changes_nothing(self):
         self.box.proc_add(401, ["ugrep", "-r", "x", "/"], PANE_SCOPE,
                           start=11, stderr=self.out)
