@@ -271,6 +271,7 @@ All three pods share the `dns-server=true` label, so the DNS LoadBalancer (10.0.
 | `0.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for Valchedrym site |
 | `8.168.192.in-addr.arpa`, `9.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for the London LAN and guest networks (created and kept by `phpipam-import`, see "London devices"); `0.168.192` and `3.168.192` are kept by it too |
 | `3.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for Mladost 3 site (created and kept by `technitium-static-records`, `static_ptr_records`) |
+| `10.in-addr.arpa` | Primary (empty) | — | Answers NXDOMAIN authoritatively for 10/8 addresses no narrower zone covers, also to non-recursive (RD=0) queries, which Technitium's built-in private reverse zone answers REFUSED. The Sofia Flint's dnsmasq re-sends a REFUSED query ~1,500 times. Created and kept by `technitium-static-records`, `empty_reverse_zones` |
 | `emrsn.org` | Primary (stub) | — | Returns NXDOMAIN locally (avoids 27K+ daily corporate query floods) |
 
 **Dynamic updates** (RFC 2136, TSIG required). Two writers, each with its own HMAC-SHA256 key:

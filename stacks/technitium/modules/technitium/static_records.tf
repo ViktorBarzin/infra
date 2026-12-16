@@ -35,6 +35,19 @@ locals {
   # sets the PTR. Empty since 2026-10-13: the one entry, 192.168.3.1, moved to
   # phpipam-import with the rest of the Mladost 3 site.
   static_ptr_records = {}
+
+  # Reverse zones the primary hosts EMPTY, so that it answers names under them
+  # with an authoritative NXDOMAIN (RFC 6303 locally served zones). Technitium
+  # already answers NXDOMAIN for 10.in-addr.arpa from a built-in zone, but only
+  # to queries with recursion desired; a query with RD=0 gets REFUSED. The
+  # Sofia Flint's dnsmasq forwards 10.in-addr.arpa here and re-sends each
+  # query that comes back REFUSED: on 2026-12-16 an hourly non-recursive PTR
+  # sweep of 10.0.2.0/24 behind it turned 254 lookups into ~280,000 rows an
+  # hour in dns_logs (about 1,500 per name, bursts of ~150,000 in one minute),
+  # which OOMKilled the primary once and left netsec-technitium hours behind
+  # (NetsecTechnitiumStale). The more specific zones the primary already
+  # hosts (10.0.10, 20.0.10, 2.3.10) still answer for their own subnets.
+  empty_reverse_zones = ["10.in-addr.arpa"]
 }
 
 resource "kubernetes_cron_job_v1" "technitium_static_records" {
@@ -92,6 +105,11 @@ resource "kubernetes_cron_job_v1" "technitium_static_records" {
                 name  = "PTRS"
                 value = join("\n", [for ip, target in local.static_ptr_records : "${ip} ${target}"])
               }
+              # One zone name per line, created empty if missing.
+              env {
+                name  = "EMPTY_ZONES"
+                value = join("\n", local.empty_reverse_zones)
+              }
               command = ["/bin/sh", "-c", <<-EOT
                 set -e
                 TECH_API="http://technitium-web:5380"
@@ -102,8 +120,24 @@ resource "kubernetes_cron_job_v1" "technitium_static_records" {
                 # Feed the loop by REDIRECTION, not a pipe: a piped `while` runs
                 # in a subshell, so an RC set inside it would be lost and the job
                 # would report success while failing to write a record.
-                printf '%s\n' "$$RECORDS" > /tmp/records
                 RC=0
+                printf '%s\n' "$$EMPTY_ZONES" > /tmp/empty_zones
+                while read -r Z; do
+                  [ -z "$$Z" ] && continue
+                  if curl -sf -G "$$TECH_API/api/zones/list" --data-urlencode "token=$$TOKEN" | grep -q "\"name\":\"$$Z\""; then
+                    echo "static-records: zone $$Z ok"
+                    continue
+                  fi
+                  R=$$(curl -sf -G "$$TECH_API/api/zones/create" --data-urlencode "token=$$TOKEN" --data-urlencode "zone=$$Z" --data-urlencode "type=Primary") || true
+                  if echo "$$R" | grep -q '"status":"ok"'; then
+                    echo "static-records: created empty zone $$Z"
+                  else
+                    echo "static-records: FAILED zone $$Z -- $$R"
+                    RC=1
+                  fi
+                done < /tmp/empty_zones
+
+                printf '%s\n' "$$RECORDS" > /tmp/records
                 while read -r ZONE NAME IP; do
                   [ -z "$$NAME" ] && continue
                   FQDN="$$NAME.$$ZONE"
