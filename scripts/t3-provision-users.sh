@@ -1409,7 +1409,7 @@ install_browser_bridge_token() {
 # mint_memory_key USER: print USER's key from secret/claude-memory#api_keys,
 # minting one first when the map has none. claude-memory reads that map as
 # API_KEYS, so a new user can use homelab memory once the ExternalSecret syncs
-# (up to 15 min) and Reloader restarts the pod (~80 s, every user's memory is
+# (refreshInterval 1h; force a sync to skip the wait) and Reloader restarts the pod (~80 s, every user's memory is
 # down for it). What a user can read is decided by the service: their own
 # memories and what is shared with them (claude-memory ADR-0008).
 #
