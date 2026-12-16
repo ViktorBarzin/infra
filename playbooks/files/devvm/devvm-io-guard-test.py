@@ -136,6 +136,20 @@ class Box:
         if not os.path.exists(iomax):
             open(iomax, "w").close()
 
+    def t3_split(self, cgroup):
+        """A delegated T3 unit: systemd starts the server in <unit>/server
+        (DelegateSubgroup=server); agents belong in <unit>/agents."""
+        unit = os.path.join(self.cg, cgroup.lstrip("/"))
+        for sub in ("server", "agents"):
+            os.makedirs(os.path.join(unit, sub), exist_ok=True)
+            open(os.path.join(unit, sub, "cgroup.procs"), "a").close()
+            open(os.path.join(unit, sub, "io.max"), "a").close()
+        open(os.path.join(unit, "cgroup.subtree_control"), "a").close()
+
+    def procs_in(self, cgroup):
+        with open(os.path.join(self.cg, cgroup.lstrip("/"), "cgroup.procs")) as fh:
+            return {int(x) for x in fh.read().split()}
+
     def t3_io_max(self, cgroup):
         with open(os.path.join(self.cg, cgroup.lstrip("/"), "io.max")) as fh:
             return fh.read().strip()
@@ -394,6 +408,55 @@ class Stages(unittest.TestCase):
         self.assertEqual(self.box.t3_io_max(T3_UNIT), "252:0 riops=33")
         self.assertEqual(self.box.io_max(1000), "252:0 riops=33")
         self.assertEqual(self.box.io_max(1002), "252:0 riops=33")
+
+    # 2026-12-16: the T3 server shared one io.max with every agent it ran, so
+    # agent builds starved the server's own database and git reads and the T3
+    # UI stalled ("thread list" failed after 10 s). A delegated unit keeps
+    # the server in <unit>/server, uncapped, and the agents in <unit>/agents.
+    def test_a_split_t3_unit_is_clamped_on_its_agents_only(self):
+        self.box.t3(T3_UNIT)
+        self.box.t3_split(T3_UNIT)
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        rios = {"n": 0}
+
+        def before(t):
+            rios["n"] += 50
+            self.box.t3(T3_UNIT, rios=rios["n"])
+        self.run_until(g, 0, 20, before=before)
+        self.assertTrue(g.clamped)
+        self.assertEqual(self.box.t3_io_max(T3_UNIT + "/agents"), "252:0 riops=100")
+        self.assertEqual(self.box.t3_io_max(T3_UNIT + "/server"), "")
+        self.assertEqual(self.box.t3_io_max(T3_UNIT), "")
+
+    def test_agents_are_moved_out_of_the_server_group(self):
+        self.box.t3(T3_UNIT)
+        self.box.t3_split(T3_UNIT)
+        server = T3_UNIT + "/server"
+        agent = {"T3CODE_THREAD_ID": "thread-a", "HOME": "/home/wizard"}
+        self.box.proc_add(500, ["t3", "serve"], server)
+        self.box.proc_add(501, ["claude", "--output-format", "stream-json"],
+                          server, ppid=500, environ=agent)
+        # Playwright starts Chrome with its own environment, so the marker
+        # is gone; its ancestry still says it is agent work.
+        self.box.proc_add(502, ["chrome-headless-shell"], server, ppid=501)
+        # The server's own git calls for checkpoints stay with the server.
+        self.box.proc_add(503, ["git", "status"], server, ppid=500)
+        g = self.box.guard()
+        self.run_until(g, 0, 2)
+        self.assertEqual(self.box.procs_in(T3_UNIT + "/agents"), {501, 502})
+        with open(os.path.join(self.box.cg, T3_UNIT.lstrip("/"),
+                               "cgroup.subtree_control")) as fh:
+            self.assertIn("+io", fh.read())
+
+    def test_an_unsplit_t3_unit_is_left_alone(self):
+        self.box.t3(T3_UNIT)
+        self.box.proc_add(501, ["claude"], T3_UNIT,
+                          environ={"T3CODE_THREAD_ID": "thread-a"})
+        g = self.box.guard()
+        self.run_until(g, 0, 4)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.box.cg, T3_UNIT.lstrip("/"), "agents")))
 
     def test_an_agent_scan_under_t3_is_killed_alone(self):
         # The T3 unit also holds the T3 server and every agent, so only the

@@ -3017,6 +3017,15 @@
             group: root
           notify: reload systemd
 
+        - name: Split the T3 server from its agents
+          ansible.builtin.copy:
+            src: files/devvm/t3-serve-delegate.conf
+            dest: /etc/systemd/system/t3-serve@.service.d/50-delegate.conf
+            mode: "0644"
+            owner: root
+            group: root
+          notify: reload systemd
+
     # The templates (t3-serve@, claude-auth-sync@, playwright-*@) are enabled
     # per user by the provisioner, not here. tmux-persist-restore runs once at
     # boot, so it is enabled and never started from here.

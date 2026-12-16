@@ -174,8 +174,12 @@ n=0
 for user in "${users[@]}"; do (( user_active[$user] == 1 )) && n=$(( n + 1 )); done
 apply() { # label, dir, value
   local f="$2/io.max"
+  # A delegated T3 unit runs the T3 server in <unit>/server and its agents in
+  # <unit>/agents (devvm-io-guard moves them there). Only the agents are
+  # capped, so agent builds cannot starve the server's own reads.
+  [[ -d "$2/server" && -d "$2/agents" ]] && f="$2/agents/io.max"
   [[ -w "$f" ]] || return 0
-  if [[ "$DRY_RUN" == "1" ]]; then echo "  would set $1 io.max: $3"; return 0; fi
+  if [[ "$DRY_RUN" == "1" ]]; then echo "  would set $1 io.max: $3 ($f)"; return 0; fi
   echo "$DEVNUM $3" > "$f" 2>/dev/null || true
 }
 
