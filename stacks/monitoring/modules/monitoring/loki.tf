@@ -1590,9 +1590,11 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # (deployed via stacks/infra/scripts — out of scope until W1.3 host
             # piece lands). Rule is defined so it fires automatically once logs
             # flow with job=sshd-pve.
+            # VLAN 10 (the devvm) is allowed since ADR-0049: until then OPNsense
+            # source-NATed it to 192.168.1.2, inside the 192.168.1. entry.
             {
               alert  = "PVEsshLoginFromUnexpectedIP"
-              expr   = "sum(count_over_time({job=\"sshd-pve\"} |~ \"Accepted (publickey|password|keyboard-interactive)\" | regexp \"Accepted (?P<method>\\\\S+) for (?P<user>\\\\S+) from (?P<ip>\\\\S+) port\" | ip!~\"^(10\\\\.0\\\\.2[0-3]\\\\.|192\\\\.168\\\\.1\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.).*\" [5m])) > 0"
+              expr   = "sum(count_over_time({job=\"sshd-pve\"} |~ \"Accepted (publickey|password|keyboard-interactive)\" | regexp \"Accepted (?P<method>\\\\S+) for (?P<user>\\\\S+) from (?P<ip>\\\\S+) port\" | ip!~\"^(10\\\\.0\\\\.10\\\\.|10\\\\.0\\\\.2[0-3]\\\\.|192\\\\.168\\\\.1\\\\.|100\\\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\\\.).*\" [5m])) > 0"
               for    = "0m"
               labels = { severity = "critical", lane = "security" }
               annotations = {

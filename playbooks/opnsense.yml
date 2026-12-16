@@ -120,6 +120,11 @@
     - name: Static routes
       ansible.builtin.import_tasks: tasks/opnsense/routes.yml
       tags: [routes]
+    - name: Gateways no longer listed
+      ansible.builtin.import_tasks: tasks/opnsense/gateways.yml
+      vars:
+        opn_gateway_prune: true
+      tags: [gateways, routes]
     - name: Safety checks after routes
       ansible.builtin.import_tasks: tasks/opnsense/safety.yml
       tags: [routes]

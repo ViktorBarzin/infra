@@ -57,9 +57,11 @@ foreach ($aliases as $vip) {
 $wan->ipaddr = $addr;
 $wan->subnet = $bits;
 Config::getInstance()->save();
-foreach (['interface reconfigure wan', 'interface vip.configure', 'filter reload'] as $action) {
+// configctl exits 0 even when configd refuses an action, so read its output.
+foreach (['interface reconfigure wan', 'interface vip configure', 'filter reload'] as $action) {
+    $out = [];
     exec('/usr/local/sbin/configctl ' . $action . ' 2>&1', $out, $rc);
-    if ($rc !== 0) {
+    if ($rc !== 0 || strpos(implode(' ', $out), 'Action not allowed') !== false) {
         echo "error: configctl $action failed: " . implode(' ', $out) . "\n";
         exit(1);
     }

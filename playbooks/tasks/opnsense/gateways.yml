@@ -1,10 +1,14 @@
 # Gateways (gateways.yml). Entries with port: false and production-only gateways
 # (WireGuard sites on opt2, the Flint IPv6 gateway) are left out of staging.
-- name: Gateways
+# Imported twice: before the static routes it adds and updates gateways, after
+# them (opn_gateway_prune) it deletes the unlisted ones. OPNsense refuses to
+# delete a gateway a static route still uses, and a new route can need a new
+# gateway, so neither order works in one pass.
+- name: "Gateways{{ ' no longer listed' if opn_gateway_prune | default(false) else '' }}"
   opnsense_mvc:
     controller: routing/settings
     item: gateway
     match_key: name
     items: "{{ (lookup('file', opn_dir + '/gateways.yml') | from_yaml).gateways | opn_active(opnsense_profile) | opn_render(fw) | opn_gateways(opn_ifmap) }}"
-    prune: true
+    prune: "{{ opn_gateway_prune | default(false) }}"
     reconfigure: routing/settings/reconfigure
