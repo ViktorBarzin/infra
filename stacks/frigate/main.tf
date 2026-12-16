@@ -427,7 +427,8 @@ resource "kubernetes_manifest" "lan_role" {
 }
 
 # frigate-london: ha-london only, for its Day timeline poll. London traffic
-# reaches Traefik as 10.3.2.6, which the router and the projector share, so
+# reaches Traefik under each device's own address, or as 10.3.2.6 for every
+# device while the Flint masquerades into the tunnel (2026-12-05 to 12-16), so
 # a password is the gate and the address check is a second fence.
 removed {
   from = kubernetes_secret.london_users

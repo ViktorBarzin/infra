@@ -74,7 +74,7 @@ hardcoded in `/usr/share/gl-ngx/oui-access.lua`). A browser on the LAN using
 | kmwan (multi-WAN watchdog) | unchanged: failover, pings 8.8.8.8 / 9.9.9.9 / 208.67.222.222 | GL → Network → Multi-WAN | Kept pending data; the probe records its state during each drop. Switch its tracking off if drops line up with it. |
 | DPI / per-app stats | on | GL → Network | Viktor uses them. |
 | Wi-Fi networks | `5G-Tower` (rax0, 5 GHz) and `2.4G-Tower` (ra0), both on br-lan; the guest SSIDs (`guest5g`, `guest2g`) are off and `5G-Tower Admin` is gone | GL → Wireless | Since 2026-11-22 (Viktor): one network, so casting works between any two devices. The main 5 GHz SSID took the guest SSID's name and password, so the guest devices stayed connected; devices on `5G-Tower Admin` joined `5G-Tower` once. The guest interface (br-guest, 192.168.9.0/24) still exists with no SSID on it. Backup of the earlier config: `/etc/config/wireless.bak.20261122-roles`. Roles, not SSIDs, decide what reaches Sofia ("Device roles" below). |
-| No masquerade on the tunnel | `firewall.wgclient1.masq '0'` and `wireguard.peer_855.masq '0'` | GL UI, the "IP Masquerading" option of the WireGuard VPN client, off; LuCI → Network → Firewall → zone `wgclient1` shows it. `provision.sh` warns if the zone masquerades | Since 2026-11-22 (Viktor): London traffic reaches Sofia under each device's own address, which also covers the Kubernetes node's need (ADR-0045). Sofia routes 192.168.8.0/24 and 192.168.9.0/24 back through the tunnel. Since ADR-0049 (2026-12-16) traffic to the Sofia home LAN (192.168.1.0/24) keeps its address too: OPNsense routes it to the Sofia Flint over the transit link, and the Flint routes 192.168.8.0/24 and 192.168.9.0/24 back via OPNsense's `172.31.255.2`, so both directions cross the Flint. The Proxmox host is reached over its VLAN 20 leg. Until then OPNsense source-NATed it to 192.168.1.2, because the home router dropped the home hosts' replies it routed back without having seen the opening packet (tested 2026-11-22). Traffic the homelab VLANs start toward London leaves from OPNsense's tunnel address `10.3.2.1` (`nat_outbound.yml`). |
+| No masquerade on the tunnel | `firewall.wgclient1.masq '0'`, `masq6 '0'` and `wireguard.peer_855.masq '0'` | `provision.sh` sets the zone's `masq` and `masq6` to 0 and warns if the NAT table still masquerades; LuCI → Network → Firewall → zone `wgclient1` shows them. GL's "IP Masquerading" option of the WireGuard VPN client is the peer setting only: the 4.11.3 upgrade (2026-12-05) turned the zone's masquerade back on while that toggle still read off, and London traffic reached Sofia as 10.3.2.6 until 2026-12-16 | Since 2026-11-22 (Viktor), and again since 2026-12-16: London traffic reaches Sofia under each device's own address, which also covers the Kubernetes node's need (ADR-0045). Sofia routes 192.168.8.0/24 and 192.168.9.0/24 back through the tunnel. Since ADR-0049 (2026-12-16) traffic to the Sofia home LAN (192.168.1.0/24) keeps its address too: OPNsense routes it to the Sofia Flint over the transit link, and the Flint routes 192.168.8.0/24 and 192.168.9.0/24 back via OPNsense's `172.31.255.2`, so both directions cross the Flint. The Proxmox host is reached over its VLAN 20 leg. Until then OPNsense source-NATed it to 192.168.1.2, because the home router dropped the home hosts' replies it routed back without having seen the opening packet (tested 2026-11-22). Traffic the homelab VLANs start toward London leaves from OPNsense's tunnel address `10.3.2.1` (`nat_outbound.yml`). |
 | Kitchen camera off the internet | traffic rule `kitchen_cam_no_wan` ("Kitchen camera: no internet"): from `lan` to `wan`, MAC 28:ad:40:0a:b9:e1, REJECT, IPv4 and IPv6 | LuCI → Network → Firewall → Traffic Rules; `provision.sh` warns if the rule is missing | The VStarcam C7835WIP (Frigate camera `london_kitchen`, "Day timeline" below) calls its maker's P2P cloud (47.254.27.19 TCP 2999, 119.23.133.106 UDP 32100). Since 2026-12-05 (Viktor) it reaches nothing outside the flat. Frigate in Sofia still opens RTSP to it over the tunnel. Its admin password is in Vault `secret/viktor`, key `london_kitchen_camera_password`. |
 | Dell worker lease | `dell-worker` 48:89:e7:18:0e:66 → 192.168.8.20 | the wifi app (fixed address) | The Ubuntu worker on the Dell Precision registers this address as its node IP (ADR-0045). Fedora and Windows on the same laptop use private Wi-Fi addresses and get ordinary leases. |
 | SSH and admin page on WAN | open to every source; SSH takes keys only (`PasswordAuth` and `RootPasswordAuth` off) | LuCI → System → Administration → SSH Access (password logins off) and SSH-Keys; `provision.sh` warns if SSH offers anything but `publickey` | Open by Viktor's call (2026-09-27) so the router stays reachable over IPv6 when the tunnel is down. Over IPv4 the WAN is behind the ISP's CGNAT, but over IPv6 the whole internet reaches both ports: in the 30 days to 2026-11-22 scanners from DigitalOcean, IONOS and China Telecom connected to SSH, and none got past authentication. Password login went off on 2026-11-22 (Viktor). Until 2026-12-05 `provision.sh` replaced the key list from the repo on every run; the list now lives on the router only. |
@@ -379,8 +379,9 @@ TCP); earlier router lines in Loki are a sample.
 
 ## After a firmware upgrade
 
-A GL firmware upgrade keeps UCI settings (everything in the Intended settings
-table survived 4.9.1 → 4.11.0) but removes every package installed with opkg.
+A GL firmware upgrade keeps most UCI settings (everything in the Intended
+settings table survived 4.9.1 → 4.11.0; 4.11.3 turned the tunnel masquerade
+back on) but removes every package installed with opkg.
 On 2026-10-02 that took out the node exporter and the drop probe. Reinstall
 everything from the devvm:
 
@@ -392,9 +393,9 @@ It builds the probe package, installs whatever is missing, sets the exporter to
 listen on every interface, installs the WAN brute-force bans, the device roles,
 the BitTorrent block and the DPI shipper, and checks from Sofia that the
 exporter answers, the probe runs and the bans are loaded. It also reports the
-UI settings (log ring, SSH login methods, tunnel masquerade, DNS) and prints a
-`WARNING` line for any that differ. It is idempotent, so a second run changes nothing. After an
-upgrade, also check that the tunnel came up (`ifstatus wgclient1` shows
+UI settings (log ring, SSH login methods, DNS) and prints a `WARNING` line for
+any that differ. It sets the tunnel zone's masquerade to off. It is
+idempotent, so a second run changes nothing. After an upgrade, also check that the tunnel came up (`ifstatus wgclient1` shows
 `"up": true`): on 2026-10-02 a network restart left it `pending` with no
 address until `ifup wgclient1`.
 
@@ -404,11 +405,12 @@ off after the 16:17 reboot: the firewall include built the chain with empty
 role sets, and in enforce mode every London device was cut off from Sofia
 (the Portal frame, ha-london's database and NFS, the admin laptops) until
 `provision.sh` ran at 18:26. `LondonRoleSyncStale` and `NetsecLondonStale`
-fired. The same upgrade turned tunnel masquerade back on. Since then the
-include fills new sets from the saved list and starts the agent itself, and
-`provision.sh` keeps the `london-roles` and `london-netify` links in
-`sysupgrade.conf`. Run `provision.sh` after an upgrade all the same: the
-opkg packages still need it.
+fired. Since then the include fills new sets from the saved list and starts
+the agent itself, and `provision.sh` keeps the `london-roles` and
+`london-netify` links in `sysupgrade.conf`. Run `provision.sh` after an
+upgrade all the same: the opkg packages still need it, and it turns the tunnel
+masquerade off again. The same upgrade had turned it back on, and it stayed on
+until 2026-12-16.
 
 ## Rebuilding the probe package
 
