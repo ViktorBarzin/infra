@@ -71,6 +71,127 @@ function audioPathKey(url) {
   }
 }
 
+const CDN_HOST = /(^|\.)(fbcdn\.net|cdninstagram\.com)$/;
+
+// cdnImageURL returns the URL when s is an https image URL on Instagram's CDN:
+// not a voice note, not a video.
+function cdnImageURL(s) {
+  if (typeof s !== 'string' || !s.startsWith('https://')) return null;
+  let u;
+  try {
+    u = new URL(s);
+  } catch (_) {
+    return null;
+  }
+  if (!CDN_HOST.test(u.hostname) || /audioclip-/.test(u.pathname) || /\.(mp4|m4a|mov|webm)$/i.test(u.pathname)) return null;
+  return u;
+}
+
+// imageArea is the pixel count of a URL: the width and height beside it, or
+// the size in its stp parameter (dst-jpg_s1080x1080), else 0.
+function imageArea(u, o) {
+  const w = Number(o.width || o.original_width);
+  const h = Number(o.height || o.original_height);
+  if (w > 0 && h > 0) return w * h;
+  const m = /(\d{2,5})x(\d{2,5})/.exec(u.searchParams.get('stp') || '');
+  return m ? Number(m[1]) * Number(m[2]) : 0;
+}
+
+// imageURLs lists the CDN image URLs anywhere under root, biggest first.
+function imageURLs(root) {
+  const area = new Map();
+  const stack = [root];
+  while (stack.length) {
+    const o = stack.pop();
+    if (!o || typeof o !== 'object') continue;
+    for (const v of Object.values(o)) {
+      const u = cdnImageURL(v);
+      if (u) area.set(u.href, Math.max(area.get(u.href) || 0, imageArea(u, o)));
+      else if (v && typeof v === 'object') stack.push(v);
+    }
+  }
+  return [...area].sort((a, b) => b[1] - a[1]).map(([href]) => href);
+}
+
+function fileSafe(s) {
+  return String(s).replace(/[^A-Za-z0-9_-]/g, '_');
+}
+
+// photoRoots finds the objects that each hold one image of a message, with
+// the id to save it under. The shape of an image message was never captured,
+// so this accepts three forms: objects with an attachment_fbid; else the
+// elements of an array that carry image URLs, by their own id; else the whole
+// content, by the message id.
+function photoRoots(node) {
+  const c = node.content || {};
+  const byFbid = [];
+  const arrays = [];
+  const queue = [c];
+  while (queue.length) {
+    const o = queue.shift();
+    if (!o || typeof o !== 'object') continue;
+    if (!Array.isArray(o) && o.attachment_fbid != null) {
+      byFbid.push({ id: o.attachment_fbid, o });
+      continue;
+    }
+    if (Array.isArray(o)) arrays.push(o);
+    for (const v of Object.values(o)) {
+      if (v && typeof v === 'object') queue.push(v);
+    }
+  }
+  if (byFbid.length) return byFbid;
+  for (const arr of arrays) {
+    const els = arr.filter((e) => e && typeof e === 'object' && !Array.isArray(e) && imageURLs(e).length);
+    if (els.length) return els.map((e, i) => ({ id: e.fbid || e.id || e.pk || e.media_id || `${node.message_id}_${i}`, o: e }));
+  }
+  return [{ id: node.message_id, o: c }];
+}
+
+// photoAttachments returns each image of a message: the id it is saved under,
+// its URLs biggest first, and their URL paths for matching what the page loaded.
+function photoAttachments(node) {
+  const out = [];
+  for (const { id, o } of photoRoots(node)) {
+    const urls = imageURLs(o);
+    if (!urls.length) continue;
+    out.push({ fbid: fileSafe(id), urls, pathKeys: [...new Set(urls.map(audioPathKey))] });
+  }
+  return out;
+}
+
+// isImageResponse says whether a response is an image from Instagram's CDN.
+function isImageResponse(url, contentType) {
+  return !!cdnImageURL(url) && /^image\//i.test(String(contentType || ''));
+}
+
+// imageExt names an image file's type by its first bytes, or null when the
+// bytes are not an image (an error page, say).
+function imageExt(buf) {
+  if (!buf || buf.length < 12) return null;
+  const ascii = (a, b) => buf.toString('latin1', a, b);
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf[0] === 0x89 && ascii(1, 4) === 'PNG') return 'png';
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'webp';
+  if (ascii(0, 4) === 'GIF8') return 'gif';
+  if (ascii(4, 8) === 'ftyp') {
+    const brand = ascii(8, 12);
+    if (/^(heic|heix|heim|heis|mif1)$/.test(brand)) return 'heic';
+    if (/^avi[fs]$/.test(brand)) return 'avif';
+  }
+  return null;
+}
+
+// neededPhotos lists the photos not saved already (`cached`, by id).
+function neededPhotos(messages, cached) {
+  const out = [];
+  for (const m of messages) {
+    for (const p of m.photos) {
+      if (!cached.has(p.fbid)) out.push(p);
+    }
+  }
+  return out;
+}
+
 function messageKind(node) {
   const c = node.content || {};
   if (node.content_type === 'REACTION_LOG_XMAT' || c.is_reaction_action_log) return 'reaction';
@@ -110,6 +231,7 @@ function normalizeMessage(node, viewerFbid) {
       durationMs: Number(a.playable_duration_ms) || 0,
       pathKey: audioPathKey(a.attachment_cdn_url || ''),
     })),
+    photos: messageKind(node) === 'photo' ? photoAttachments(node) : [],
   };
 }
 
@@ -204,6 +326,10 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeMessage,
     recentMessages,
     neededAudio,
+    photoAttachments,
+    neededPhotos,
+    isImageResponse,
+    imageExt,
     audioPathKey,
     parseContentRange,
     assembleChunks,

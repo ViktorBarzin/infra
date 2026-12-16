@@ -1,6 +1,6 @@
 # Networking Architecture
 
-Last updated: 2026-12-08 (new pods wait up to 30 s for Calico to program their network). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall)
+Last updated: 2026-12-16 (Sites and their address ranges, ADR-0050). Previously 2026-12-08 (new pods wait up to 30 s for Calico to program their network) and 2026-11-10 (OPNsense replaced pfSense as the edge firewall)
 
 ## Overview
 
@@ -9,6 +9,25 @@ The homelab network is built on three isolated segments behind OPNsense (managem
 ### Edge firewall: OPNsense since 2026-11-10
 
 OPNsense 26.7.8 is the edge firewall since 2026-11-10 (ADR-0038). It runs as Proxmox VM 100 on the addresses and MACs pfSense had, so no address changed at the cutover. pfSense VM 101, the old rollback, was destroyed on 2026-12-15 (ADR-0038 amendment). The VM is declared in `stacks/opnsense`, the configuration in `playbooks/files/opnsense/` (applied by `playbooks/opnsense.yml`); operations and the cutover steps are in `docs/runbooks/opnsense.md`.
+
+### The Sofia network as a drawing
+
+`https://infra.viktorbarzin.me/network` (Infra's Network view, signed-in Infra Users: Viktor and emo) draws the Sofia Site in 2D, from live data read once a day: every Device, Cable and Wi-Fi link with ports; the switch chips, Bridges and VLANs; both routers with their subnets, routes and NAT; 13 Traffic paths animated along the real Cables; and every address in one table. It reads phpIPAM, the home router, OPNsense and Proxmox with read-only accounts (`.claude/reference/service-catalog.md`, row infra-map). phpIPAM's own drawing stays at `phpipam.viktorbarzin.me/topology/`.
+
+## Sites and their address ranges
+
+Every Site has its own ranges, and traffic between Sites is routed over WireGuard with no NAT, so each device sees the other side's real address (ADR-0050). A new Site or subnet takes the next free `192.168.N.0/24` and goes into this table and phpIPAM (`stacks/phpipam/files/phpipam_import.py`, one section per Site) before it is used; `test_phpipam_import.py` checks that the two agree.
+
+| Site | Ranges | Tunnel address |
+|---|---|---|
+| Sofia | `192.168.1.0/24` home LAN, `192.168.11.0/24` guest Wi-Fi, `192.168.12.0/24` IoT (reserved), `172.31.255.0/30` transit link, `10.0.10.0/24` VLAN 10, `10.0.20.0/24` VLAN 20, `10.0.30.0/24` VLAN 30, `10.3.2.0/24` WireGuard tunnels | `10.3.2.1`, the OPNsense hub |
+| London | `192.168.8.0/24` LAN, `192.168.9.0/24` guest, `192.168.10.0/24` IoT (set up on the Flint, not in use) | `10.3.2.6` |
+| Valchedrym | `192.168.0.0/24` LAN | `10.3.2.5` |
+| Mladost 3 | `192.168.3.0/24` LAN | `10.3.2.7` |
+| mx2 | `10.99.0.0/24` Oracle VCN | `10.3.2.10` |
+| none (roaming) | `100.64.0.0/10` Headscale tailnet | none |
+
+`192.168.2.0/24` is the next free range. Two NATs stay because they hide no Site from another: tailnet traffic leaves OPNsense as `10.3.2.1` (tailscaled forwards in user space), and the Vermont complex keeps its NETMAP to `10.77.1.0/24` on rpi-sofia (ADR-0035). Spoke-to-spoke traffic transits Sofia only where both spokes route the other's range.
 
 ## Architecture Diagram
 
@@ -832,15 +851,16 @@ Containerd on all K8s nodes uses `hosts.toml` to redirect pulls to the local cac
 
 **phpIPAM (IP Address Management)**:
 - Stack: `stacks/phpipam/`
-- Web UI: `phpipam.viktorbarzin.me` (Authentik-protected). Admin is a local phpIPAM login. emo signs in as his Authentik user with no second password: Apache copies `X-authentik-username` into `REMOTE_USER` (ConfigMap `phpipam-authentik-user`) and phpIPAM's Apache authentication trusts it; his group "Sofia household" reads the section and edits every Sofia subnet. People and grants are declared in `EDITORS` in `phpipam_import.py`.
+- Web UI: `phpipam.viktorbarzin.me` (Authentik-protected). Admin is a local phpIPAM login. emo signs in as his Authentik user with no second password: Apache copies `X-authentik-username` into `REMOTE_USER` (ConfigMap `phpipam-authentik-user`) and phpIPAM's Apache authentication trusts it; his group "Sofia household" reads the root section "Home Lab" and the Sofia section, and edits every Sofia subnet. People and grants are declared in `EDITORS` in `phpipam_import.py`.
 - Database: MySQL standalone (`mysql.dbaas.svc.cluster.local`)
 - Role: an auto-filled address inventory (ADR-0032, `docs/plans/2026-10-13-phpipam-inventory.md`). Kea, Terraform and the site routers stay authoritative; nothing assigns addresses from phpIPAM.
 - Import: CronJob `phpipam-import` every 30 min — Kea leases and reservations, OPNsense ARP, the Sofia Flint 4 directly (leases, reservations, ARP after a ping sweep of 192.168.1.0/24, `bridge fdb` and `iwinfo assoclist`, through a key the router pins to the one command in `stacks/phpipam/files/sofia_flint_dump.sh`; the port or SSID goes into the address field `port`, e.g. `LAN6`, `LAN7 > SW2 P3`, `LAN7 > MR200 Wi-Fi`, `Barzini (5 GHz)`, `Barzini2.4 > RE605X`), WireGuard peers, the London/Valchedrym/Mladost 3 routers' leases, static leases and ARP (all via the OPNsense SSH hop), k8s nodes and LoadBalancer IPs, Headscale nodes. DHCP/ARP rows expire 24 h after their device was last seen; declared rows stay while their source lists them; hand rows (description not starting with `-- `) are never touched.
 - DNS: publishes the OpenWrt sites' lease names and hand-row names to Technitium (dns.md, "London devices" and "DHCP → DNS Auto-Registration"); everything else is read from DNS.
 - Enrichment: each row also gets MAC, Vendor, Model and OS (custom fields), a state tag (DHCP / Reserved / Used / Offline) and, for infrastructure, a link to a phpIPAM Device declared in `stacks/phpipam/files/devices.yaml`. Sources: IEEE OUI registry, the Home Assistant device registries (Sofia, London), Proxmox, Kubernetes node info. Hand rows only get empty fields filled.
-- Subnets tracked, with Locations Sofia / London / Valchedrym / Mladost 3 and VLANs 10/20/30: 192.168.1.0/24, 192.168.11.0/24 (Sofia guest Wi-Fi), 192.168.12.0/24 (Sofia IoT, not in use yet), 10.0.10.0/24, 10.0.20.0/24, 10.0.30.0/24, 10.3.2.0/24, 192.168.8.0/24 (London LAN), 192.168.9.0/24 (London Guest), 192.168.0.0/24 (Valchedrym), 192.168.3.0/24 (Mladost 3), 100.64.0.0/10 (Headscale). phpIPAM's own scan agent is off.
+- Sections: one per Site (ADR-0050), each a subsection of "Home Lab", which keeps the tailnet. `phpipam-import` creates them and moves each subnet into its Site's section.
+- Subnets tracked, with Locations Sofia / London / Valchedrym / Mladost 3 / mx2 and VLANs 10/20/30 (the full list per Site is in "Sites and their address ranges" above): 192.168.1.0/24, 192.168.11.0/24 (Sofia guest Wi-Fi), 192.168.12.0/24 (Sofia IoT, not in use yet), 10.0.10.0/24, 10.0.20.0/24, 10.0.30.0/24, 10.3.2.0/24, 192.168.8.0/24 (London LAN), 192.168.9.0/24 (London Guest), 192.168.10.0/24 (London IoT, not in use), 192.168.0.0/24 (Valchedrym), 192.168.3.0/24 (Mladost 3), 10.99.0.0/24 (mx2 Oracle VCN), 100.64.0.0/10 (Headscale). phpIPAM's own scan agent is off.
 - Topology page: `phpipam.viktorbarzin.me/topology/`, a live diagram of sites, subnets and network devices (`stacks/phpipam/files/topology/`), drawn top down from the Internet through the home router (`main-router`) and the 192.168.1.0/24 LAN to OPNsense, with the WireGuard sites below OPNsense. The page polls `data.php` every 30 s while open; `data.php` reads phpIPAM's database and pings every network device address through the blackbox exporter (`BLACKBOX_URL` on phpipam-web), so device status and tunnel round-trip times are seconds old, while subnets and address counts are as fresh as the last import. The files ship in the `phpipam-topology` ConfigMap, mounted into the web pod at `/phpipam/topology`.
-- Locations map: Tools → Locations shows the four sites; `phpipam-import` fills town-level coordinates where a Location has none.
+- Locations map: Tools → Locations shows the five Sites; `phpipam-import` fills town-level coordinates where a Location has none.
 - API: REST API enabled (app `claude`, ssl_token auth), but `/api` sits behind Authentik like the UI, so outside clients get a login redirect; agents read and write through PyMySQL
 
 **Traefik Middleware**:

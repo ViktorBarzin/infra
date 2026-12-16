@@ -1,6 +1,6 @@
 # Runbook: devvm Vault token auto-renewal
 
-**Host:** `devvm` (10.0.10.10), users `wizard` + `emo` (one deployment per user)
+**Host:** `devvm` (10.0.10.10), users `wizard`, `emo` and `ivanpetrov` (one deployment per user)
 **Source of truth:** `infra/scripts/vault-token-renew.{sh,service,timer}`
 **Live paths (per user):** `~/.local/bin/vault-token-renew`, `~/.config/systemd/user/vault-token-renew.{service,timer}`, installed by `t3-provision-users` since 2026-11-11
 
@@ -22,6 +22,7 @@ fails loud rather than minting an unknown scope.
 |---|---|---|---|
 | `wizard` | `token-devvm-wizard` | `default`, `sops-admin`, `vault-admin` | yes — holds orphan-create authority |
 | `emo` | `token-devvm-emo` | `default`, `personal-emo` (own tree `secret/emo/*`), `projects-emo` (`secret/tuya-bridge`, read on `secret/workstation/shared/maps`, `secret/ci/tv-release`, `secret/workstation/shared/app-onboarding` and `secret/workstation/shared/deal-watches`, and all of `ha-fleet-ops`) | no — fails loud; an admin re-mints |
+| `ivanpetrov` | `token-devvm-ivanpetrov` | `default`, `namespace-owner-ivanpetrov` (his namespace-owner policy from `k8s_users`: `secret/ivanpetrov/*`, where the Tatkova Gradina shop's settings and live logins live; added 2026-12-16 because a web-only T3 user cannot finish Vault's OIDC login, whose callback is localhost on the devvm) | no — fails loud; an admin re-mints |
 
 `emo`'s base scope matches emo's OIDC entitlement (entity `emo`, alias
 `emil.barzin@gmail.com`, policy `personal-emo`) made persistent; `projects-emo`

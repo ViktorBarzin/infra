@@ -714,6 +714,42 @@ def test_parking_does_not_touch_the_rest_of_the_account():
     assert a.repos == ("tripit",)
 
 
+def test_t3_serve_defaults_to_true():
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["t3_serve"] is True
+
+
+def test_t3_serve_must_be_a_bool():
+    with pytest.raises(eng.RosterError):
+        _roster(
+            "users: {emo: {authentik_user: e, k8s_user: emo, "
+            "tier: power-user, t3_serve: sometimes}}"
+        )
+
+
+def test_t3_serve_false_stops_only_t3():
+    # emo works in terminal sessions and does not use T3 (Viktor, 2026-12-16).
+    # His T3 server stops; his other daemons keep running, unlike parked.
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, "
+        "tier: power-user, t3_serve: false}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["t3_serve"] is False
+    assert d["accounts"]["emo"]["parked"] is False
+    assert d["accounts"]["emo"]["claude_auth"] is True
+
+
+def test_parked_implies_t3_serve_off():
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, "
+        "tier: power-user, parked: true}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["t3_serve"] is False
+
+
 def test_infra_push_defaults_to_false_so_infra_changes_go_through_a_fork():
     r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
     d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
@@ -1194,6 +1230,44 @@ def test_dispatch_carries_the_host_when_the_row_has_one():
         "emil.barzin": {"os_user": "emo", "port": 3774, "host": "t3-emo"},
         "ancaelena98": {"os_user": "anca", "port": 3775},
     }
+
+
+# t3_guests names other roster rows who may also sign in to this row's T3
+# host. The dispatch keys on Authentik usernames, so the engine resolves each
+# guest to theirs. A guest whose row is gone (the membership sync comments out
+# a non-member) is dropped rather than failing the whole reconcile.
+GUESTS = """
+    users:
+      wizard: {authentik_user: vbarzin,     k8s_user: wizard, tier: admin,      t3_port: 3773, t3_host: t3}
+      emo:    {authentik_user: emil.barzin, k8s_user: emo,    tier: power-user, t3_port: 3774, t3_host: t3-emo, t3_guests: [wizard, gone]}
+"""
+
+
+def test_dispatch_lists_the_guests_of_a_host_by_authentik_user():
+    ds = eng.derive_desired_state(_roster(GUESTS), {})
+    assert ds.dispatch["emil.barzin"]["guests"] == ["vbarzin"]
+    assert "guests" not in ds.dispatch["vbarzin"]
+
+
+def test_guests_need_a_host():
+    with pytest.raises(eng.RosterError, match="t3_guests"):
+        _roster(
+            """
+            users:
+              emo: {authentik_user: emil.barzin, k8s_user: emo, tier: power-user, t3_guests: [wizard]}
+            """
+        )
+
+
+@pytest.mark.parametrize("guests", ["wizard", [1], ["Wiz ard"], ["emo"]])
+def test_guests_must_be_a_list_of_other_os_users(guests):
+    with pytest.raises(eng.RosterError, match="t3_guests"):
+        _roster(
+            f"""
+            users:
+              emo: {{authentik_user: emil.barzin, k8s_user: emo, tier: power-user, t3_port: 3774, t3_host: t3-emo, t3_guests: {json.dumps(guests)}}}
+            """
+        )
 
 
 def test_ttyd_sudoers_lets_the_lobby_mint_t3_pairing_codes():

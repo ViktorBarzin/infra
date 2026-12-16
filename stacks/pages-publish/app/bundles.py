@@ -34,6 +34,7 @@ import shutil
 import tempfile
 
 from . import publisher
+from . import state as link_state
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -481,12 +482,17 @@ def publish(
     attempts: int = publisher.DEFAULT_ATTEMPTS,
     ttl: str | None = None,
     owner_secret: str | None = None,
+    state: bool = False,
 ) -> dict:
     """Publish one HTML file as a page, or several files as a Bundle.
 
     ``owner_secret`` (Bundles only) is stored for the publisher alone; a
     publish without it removes the one stored before, as the Bundle dir is
     rewritten from scratch.
+
+    ``state`` (Bundles only) lets the Bundle's public links keep a saved
+    value (app/state.py). It is a flag in the marker, so a publish without it
+    turns state off; the values themselves live outside the clone and stay.
     """
     source, slug = source_name(name)
     status = publisher.validate_status(status)
@@ -511,6 +517,10 @@ def publish(
                 "an owner secret belongs to a Bundle: publish a directory, not one file"
             )
         check_owner_secret(owner_secret)
+    if state and single:
+        raise publisher.PublishError(
+            "saved state belongs to a Bundle: publish a directory, not one file"
+        )
     if single and kind == "md":
         result = publisher.publish(
             cfg, user=user, content=decoded[0][1].decode("utf-8"),
@@ -603,7 +613,8 @@ def publish(
                 {"cap": cap, "source": source, "title": title, "status": status,
                  "date": _date_of(entry),
                  **({"ttl": bundle_ttl} if bundle_ttl else {}),
-                 **({"expires": expires} if expires else {})},
+                 **({"expires": expires} if expires else {}),
+                 **({"state": True} if state else {})},
                 fh, indent=1,
             )
         if owner_secret is not None:
@@ -683,32 +694,48 @@ def share(cfg: Config, *, user: str, page: str, shared: bool = False,
 def unshare(cfg: Config, *, user: str, page: str, shared: bool = False,
             attempts: int = publisher.DEFAULT_ATTEMPTS) -> dict:
     """Remove the public links of a page, or one link given by its URL."""
-    m = re.search(r"/p/([0-9a-f]{32})/?$", (page or "").split("?", 1)[0])
+    gone: list[str] = []
 
     def step():
-        if m:
-            tok = m.group(1)
-            root = os.path.join(cfg.repo_dir, LINKS_DIR, tok)
-            link = root if os.path.islink(root) else os.path.join(root, "index.html")
-            if not os.path.islink(link):
-                raise LookupError(page)
-            target = os.readlink(link)
-            allowed = {f"{publisher.target_subdir(user, False)}", "shared"}
-            parts = [p for p in target.split("/") if p not in ("..", "")]
-            if not parts or parts[0] not in allowed:
-                raise LookupError(page)
-            tokens = [tok]
-            what = "/".join(parts)
+        link = _own_link(cfg, user, page)
+        if link:
+            tokens = [link[0]]
+            what = "/".join(link[1:])
         else:
             subdir, entry, is_bundle = _resolve(cfg, user, page, shared)
             tokens = find_links(cfg, subdir, entry, is_bundle)
             what = f"{subdir}/{entry}"
         for tok in tokens:
             remove_link(cfg, tok)
+        gone[:] = tokens
         return ({"removed": len(tokens), "page": what}, [LINKS_DIR],
                 f"pages: remove public link to {what} for {user}")
 
-    return _commit_loop(cfg, user, attempts, step)
+    result = _commit_loop(cfg, user, attempts, step)
+    link_state.forget(cfg.state_dir, gone)
+    return result
+
+
+def _own_link(cfg: Config, user: str, page: str) -> tuple[str, str, str] | None:
+    """``(token, subdir, entry)`` when ``page`` is a /p/<token>/ link URL.
+
+    None when it is not a link URL. A link that does not exist, or points
+    outside the caller's Space and shared/, is a LookupError.
+    """
+    m = re.search(r"/p/([0-9a-f]{32})/?$", (page or "").split("?", 1)[0])
+    if not m:
+        return None
+    tok = m.group(1)
+    root = os.path.join(cfg.repo_dir, LINKS_DIR, tok)
+    link = root if os.path.islink(root) else os.path.join(root, "index.html")
+    if not os.path.islink(link):
+        raise LookupError(page)
+    target = os.readlink(link)
+    allowed = {f"{publisher.target_subdir(user, False)}", "shared"}
+    parts = [p for p in target.split("/") if p not in ("..", "")]
+    if len(parts) != 2 or parts[0] not in allowed:
+        raise LookupError(page)
+    return tok, parts[0], parts[1]
 
 
 # ---- unpublish and expiry -----------------------------------------------------
@@ -724,11 +751,11 @@ def _caps_for(cfg: Config, subdir: str, entry: str) -> list[str]:
             and os.readlink(os.path.join(root, c)) == target]
 
 
-def _remove_entry(cfg: Config, subdir: str, entry: str, is_bundle: bool) -> int:
+def _remove_entry(cfg: Config, subdir: str, entry: str, is_bundle: bool) -> list[str]:
     """Delete a page or Bundle with its Bundle URL and public links.
 
-    Returns how many public links went with it. The Space index is rebuilt by
-    the caller once per Space.
+    Returns the tokens of the public links that went with it. The Space index
+    is rebuilt by the caller once per Space.
     """
     tokens = find_links(cfg, subdir, entry, is_bundle)
     for tok in tokens:
@@ -740,7 +767,7 @@ def _remove_entry(cfg: Config, subdir: str, entry: str, is_bundle: bool) -> int:
         shutil.rmtree(path)
     else:
         os.unlink(path)
-    return len(tokens)
+    return tokens
 
 
 def unpublish(cfg: Config, *, user: str, page: str, shared: bool = False,
@@ -750,16 +777,19 @@ def unpublish(cfg: Config, *, user: str, page: str, shared: bool = False,
     Its public links and Bundle URL go with it. git history keeps a copy.
     """
 
+    gone: list[str] = []
+
     def step():
         subdir, entry, is_bundle = _resolve(cfg, user, page, shared)
-        links = len(find_links(cfg, subdir, entry, is_bundle))
-        _remove_entry(cfg, subdir, entry, is_bundle)
+        gone[:] = _remove_entry(cfg, subdir, entry, is_bundle)
         rebuild_index(cfg, os.path.join(cfg.repo_dir, subdir))
-        return ({"removed": f"{subdir}/{entry}", "links": links},
+        return ({"removed": f"{subdir}/{entry}", "links": len(gone)},
                 [subdir, CAPS_DIR, LINKS_DIR],
                 f"pages: unpublish {subdir}/{entry} for {user}")
 
-    return _commit_loop(cfg, user, attempts, step)
+    result = _commit_loop(cfg, user, attempts, step)
+    link_state.forget(cfg.state_dir, gone)
+    return result
 
 
 def _spaces(cfg: Config) -> list[str]:
@@ -781,8 +811,10 @@ def expire(cfg: Config, *, today: str | None = None,
     before 2026-11-12 have none. Runs as the service, a few times a day.
     """
     when = today or globals()["today"]()
+    dead_links: list[str] = []
 
     def step():
+        dead_links.clear()
         pages = links = 0
         touched_spaces = []
         for space in _spaces(cfg):
@@ -795,13 +827,13 @@ def expire(cfg: Config, *, today: str | None = None,
                 if name.endswith(".html") and name != "index.html" and os.path.isfile(path):
                     exp = _head_meta(path).get("expires")
                     if exp and exp < when:
-                        _remove_entry(cfg, space, name, False)
+                        dead_links.extend(_remove_entry(cfg, space, name, False))
                         pages += 1
                         gone = True
                 elif os.path.isdir(path):
                     exp = read_marker(path).get("expires")
                     if isinstance(exp, str) and exp < when:
-                        _remove_entry(cfg, space, name, True)
+                        dead_links.extend(_remove_entry(cfg, space, name, True))
                         pages += 1
                         gone = True
             if gone:
@@ -811,9 +843,65 @@ def expire(cfg: Config, *, today: str | None = None,
             exp = entry.get("expires") if isinstance(entry, dict) else None
             if isinstance(exp, str) and exp < when:
                 remove_link(cfg, tok)
+                dead_links.append(tok)
                 links += 1
         msg = f"pages: expire {pages} page(s) and {links} public link(s) (as of {when})"
         result = {"pages": pages, "links": links}
         return result, touched_spaces + [CAPS_DIR, LINKS_DIR], msg
 
-    return _commit_loop(cfg, "pages-publish", attempts, step)
+    result = _commit_loop(cfg, "pages-publish", attempts, step)
+    link_state.forget(cfg.state_dir, dead_links)
+    return result
+
+
+# ---- per-link saved state (2026-12-16) -------------------------------------------
+
+
+def state_enabled(cfg: Config, token: str) -> bool:
+    """Whether the public link /p/<token>/ may read and write saved state.
+
+    True only for a link to a Bundle whose marker says ``"state": true``,
+    with a state dir configured. Read from the clone without the publish
+    lock: links and markers change only when that Bundle is republished,
+    and a read during that publish answers False for a moment.
+    """
+    if not cfg.state_dir or not CAP_RE.match(token):
+        return False
+    link = os.path.join(cfg.repo_dir, LINKS_DIR, token)
+    if not os.path.islink(link):
+        return False  # a single page's link is a directory, not a symlink
+    target = os.path.realpath(link)
+    if not target.startswith(os.path.realpath(cfg.repo_dir) + os.sep) or not os.path.isdir(target):
+        return False
+    return read_marker(target).get("state") is True
+
+
+def show_state(cfg: Config, *, user: str, page: str, shared: bool = False,
+               clear: bool = False) -> dict:
+    """The saved values of a Bundle's public links, for its publisher.
+
+    ``page`` is what /share takes, or one of the Bundle's /p/<token>/ links.
+    Only the caller's Space and shared/ are reachable, as for every other
+    verb. ``clear`` deletes the values first. Runs under the publish lock.
+    """
+    publisher.ensure_repo(cfg)
+    publisher.sync_to_master(cfg)
+    link = _own_link(cfg, user, page)
+    if link:
+        tok, subdir, entry = link
+        is_bundle = os.path.isdir(os.path.join(cfg.repo_dir, subdir, entry))
+    else:
+        subdir, entry, is_bundle = _resolve(cfg, user, page, shared)
+    if not is_bundle:
+        raise publisher.PublishError(
+            f"{subdir}/{entry} is a single page; only a Bundle has saved state"
+        )
+    tokens = [tok] if link else find_links(cfg, subdir, entry, True)
+    if clear:
+        link_state.forget(cfg.state_dir, tokens)
+    links = []
+    for t in tokens:
+        value = link_state.read(cfg.state_dir, t) if cfg.state_dir else None
+        links.append({"url": _public_url(cfg, t), "value": value})
+    enabled = read_marker(os.path.join(cfg.repo_dir, subdir, entry)).get("state") is True
+    return {"page": f"{subdir}/{entry}", "state": enabled, "links": links}

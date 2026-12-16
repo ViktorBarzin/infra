@@ -51,6 +51,13 @@ vtr_resolve_config() {
       VTR_MINT_POLICIES=(default personal-emo projects-emo)  # own tree (secret/emo/*) + projects (secret/tuya-bridge)
       REQUIRED_POLICY="personal-emo"
       ;;
+    ivanpetrov)
+      # His namespace-owner policy (stacks/vault): secret/ivanpetrov/*, where the
+      # Tatkova Gradina shop's settings and logins live. A web-only T3 user cannot
+      # finish Vault's OIDC login, whose callback is localhost on the devvm.
+      VTR_MINT_POLICIES=(default namespace-owner-ivanpetrov)
+      REQUIRED_POLICY="namespace-owner-ivanpetrov"
+      ;;
     *)
       return 1
       ;;

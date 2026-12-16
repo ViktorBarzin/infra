@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-15
 - Amends: ADR-0048
+- Amended by: ADR-0050 (homelab traffic toward the WireGuard sites is no longer source-NATed)
 - Related: `docs/plans/2026-12-15-sofia-network-simplification.md`, `GLOSSARY.md` (Transit link, Home router, Server firewall)
 
 ## Context

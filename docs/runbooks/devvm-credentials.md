@@ -1,6 +1,6 @@
 # Runbook: devvm credentials and dotfiles on a rebuilt box
 
-**Host:** `devvm` (10.0.10.10), users `wizard`, `emo`, `ancamilea`
+**Host:** `devvm` (10.0.10.10), users `wizard`, `emo`, `ancamilea`, `ivanpetrov`
 **Plan:** [disposable devvm](../plans/2026-11-11-disposable-devvm.md), the "Credentials" and "Dotfiles" kept places
 **Tool:** `scripts/workstation/workstation-creds.sh` (tests: `bash scripts/test-workstation-creds.sh`)
 **Provisioner steps:** `restore_user_credentials`, `stage_shared_auth`, `install_admin_infra_clone`, `unlock_admin_infra_clone`, `install_vault_token_renew`, `install_user_dotfiles`, `install_forgejo_known_hosts`, `install_ios_rig_units`, `install_agent_api_keys`, `install_mcp_tools`, `fill_mcp_secrets` in `scripts/t3-provision-users.sh` (tests: `bash scripts/test-t3-provision-creds.sh`, `bash scripts/test-t3-provision-rebuild.sh`, `bash scripts/test-t3-provision-mcp-secrets.sh`, `bash scripts/test-t3-provision-infra-unlock.sh`)
@@ -22,6 +22,7 @@ live set):
 | wizard | 44 | SSH keys and config (two as refs to `secret/viktor` and `secret/opnsense`), both GPG keys with keyring, trust DB, agent config and revocation certificates, `.gitconfig`, `.git-credentials`, gh, gcloud, docker, the OCI CLI config and API key, the admin `.kube/config`, the zsh secrets file (mode 0600 since 2026-11-11; it was 0664), `~/.venvs/claude/secrets.env`, the lobby-local env file, chezmoi's config, the ADB key `~/.android/adbkey` with its `.pub`, the iOS rig's isideload signing key and anisette state under `~/.local/state/ios-rig/isideload/`, `~/.config/tripit/config.json`, and, until its retirement on 2026-12-07, the SOPS age key (a ref to `secret/recovery/sops-age-automation#age_key`) |
 | emo | 19 | SSH keys, config and authorized_keys, `.gitconfig`, `.git-credentials`, three service token files under `.config/`, the Bambu printer config beside its token, his own ADB key and `milka-adbkey`, each with its `.pub` |
 | ancamilea | 7 | SSH key and authorized_keys, `.gitconfig`, `.git-credentials`, gh |
+| ivanpetrov | 2 | `.gitconfig`, `.git-credentials` (Forgejo PAT `devvm-git`), stored 2026-12-16 before his first sign-in |
 
 Notes on single entries:
 

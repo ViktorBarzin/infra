@@ -301,7 +301,12 @@ from start to finish, so it also counts:
   `HighServiceErrorRate` and `IngressErrorRate5xxHigh` never fired for
   ha-london, because their traffic floors sit above its ~900 requests a day. An
   Alertmanager inhibit rule stops the same service also paging as slow while it
-  is down.
+  is down. `IngressUpstreamDown` excludes streams for the same reason: a
+  stream a client closes ends as 499. WebSocket routes count too, because a
+  session that worked is counted as code 0, never 2xx: the T3 app's `/ws`
+  (`t3code-<host>-native-ws-*`) fired it on 2026-12-16 with 5 x 499 next to 22
+  working sessions. Code 0 is not treated as success in general, since an
+  upstream that dies closes its open WebSockets with code 0 too.
 - **Streams.** `terminal-session-events` (SSE, 220-260s per response),
   `woodpecker` (`/api/stream/events`) and `paperless-mcp` (`GET /mcp`, up to
   1,001s) keep one response open by design, and are excluded. So is

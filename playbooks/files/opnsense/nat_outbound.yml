@@ -12,10 +12,11 @@
 # Vermont complex alias (ADR-0035). tailscaled forwards subnet-route and
 # exit-node traffic in user space, so that traffic leaves from this box's own
 # address and needs no rule.
-# Toward the WireGuard sites the homelab VLANs still leave from the tunnel
-# address: hybrid mode did that automatically on opt2, because opt2 carries
-# the site gateways, and the London Flint and mx2 admit only 10.3.2.0/24
-# from the tunnel. Traffic the sites start keeps its own source address.
+# Toward the WireGuard sites nothing is NATed either (ADR-0050, 2026-12-16):
+# every Site sees the homelab VLANs' own addresses, and the Sites' own
+# addresses arrive here. Until then one rule source-NATed 10.0.0.0/16 to the
+# tunnel address 10.3.2.1 on opt2. The tailnet rule below stays, because
+# tailscaled forwards in user space.
 
 mode: advanced
 rules:
@@ -49,17 +50,3 @@ rules:
   disabled: false
   profile: production
   managed_by: pfsense-tailscale.yml
-- description: 'homelab VLANs -> WG sites: SNAT to tunnel address (hybrid mode did this automatically until ADR-0049)'
-  interface: opt2
-  ipprotocol: inet
-  protocol: any
-  source:
-    address: 10.0.0.0/16
-  destination:
-    any: true
-  target:
-    interface: opt2
-  staticnatport: false
-  nonat: false
-  disabled: false
-  profile: production

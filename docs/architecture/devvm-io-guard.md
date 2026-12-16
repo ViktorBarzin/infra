@@ -17,7 +17,7 @@ The existing limits did not engage for this load:
 | Limit | Why it did not engage |
 |---|---|
 | QEMU read cap on VM 102, 400 IOPS | The spindle sustains about 227 read IOPS, so the cap is above what the disk can deliver |
-| `devvm-io-fairshare`, `io.max` per user | Caps only when two or more users are active, at 200 riops each. A lone user is uncapped |
+| `devvm-io-fairshare`, `io.max` per user | Caps only when two or more users are active and devvm reads averaged over 15 ms in the last interval. Shares divide 400 riops. A lone user is uncapped |
 | `io.latency` | Not compiled into the guest or the Proxmox kernel |
 
 ```mermaid
@@ -25,7 +25,7 @@ flowchart LR
   P["/proc/pressure/io<br/>full avg10"] -->|"> 0.5 for 20 s"| T["Stage 1: clamp<br/>login slices and T3 units<br/>to 100 riops total"]
   T -->|"still > 0.5 after 30 s"| K["Stage 2: stop the top read-only scanner"]
   K --> M["note appended to the command's output<br/>+ journald line"]
-  T -->|"avg60 < 0.2 for 60 s"| R["release; fairshare re-applies its own caps"]
+  T -->|"reads <= 15 ms for 60 s,<br/>or avg60 < 0.2 for 60 s"| R["release; fairshare re-applies its own caps"]
   F["devvm-io-fairshare (2 min timer)"] -.reads /run/devvm-io-guard/clamp.-> T
   H["scan-guard.py PreToolUse hook"] -->|"before the command runs"| X["blocks transcript scans,<br/>du/find/grep -r on / or ~,<br/>NAS walks of /volume1 over ssh,<br/>docker run postgres"]
 ```
@@ -41,11 +41,13 @@ Each user has two cgroups, and both guards treat them as that user's work:
 | Cgroup | What runs there |
 |---|---|
 | `user.slice/user-<uid>.slice`, the login slice | tmux, ssh, agents started in a terminal and their Bash scopes |
-| `system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service`, the T3 unit | The T3 server, every T3 agent, and every command those agents run, in one flat cgroup |
+| `system.slice/system-t3\x2dserve.slice/t3-serve@<user>.service`, the T3 unit | The T3 server in `<unit>/server`, and every T3 agent with the commands it runs in `<unit>/agents` |
 
 The T3 unit was added on 2026-12-11. Before that, both guards saw only login slices. Over the 7 days before, the T3 units made 57% of the devvm's disk reads and the login slices 12%. During two stalls that day, the guard clamped the login slices (`readers=-`), found no victim, and the agents in T3 kept the disk saturated.
 
-The T3 unit also holds the T3 server, so a clamp slows that user's T3 interface as well as their agents.
+Both guards cap only `<unit>/agents`, so a clamp or a share slows a user's agents and leaves their T3 interface alone. Until 2026-12-16 the unit was one flat cgroup with one `io.max`. Agent builds then starved the server's own database and git reads: the T3 UI stalled, and `t3 thread list` failed after 10 s.
+
+The drop-in `t3-serve@.service.d/50-delegate.conf` sets `Delegate=yes` and `DelegateSubgroup=server`, so systemd starts the server in `<unit>/server`. On every 2-second sweep, devvm-io-guard enables `io` in the unit's `cgroup.subtree_control`, creates `<unit>/agents`, and moves each process in `server` whose environment, or an ancestor's, has `T3CODE_THREAD_ID`. The ancestry check is needed because Chrome started by Playwright drops the environment. Each move counts in `devvm_io_guard_decisions_total{action="t3-agent-moved"}`. The server's own git calls have no marker and stay with the server. A unit without a `server` group is capped whole, as before. The drop-in takes effect when an instance next starts. Delegation hands the unit's cgroup to its user, so an agent could move itself back to `server`; nothing does that today.
 
 ### What triggers it
 
@@ -53,16 +55,18 @@ Every 2 s it reads the `full` line of `/proc/pressure/io`: the share of time eve
 
 | Stage | Condition | Action |
 |---|---|---|
-| Clamp | `full avg10` > 0.5 for 20 s, and the devvm's own disk completing at least 150 reads/s over the last 10 s | Every login slice and T3 unit gets `io.max riops` = 100 divided by the number of those cgroups that read in the last 10 s, so the devvm as a whole stays under 100. A lone user is clamped too. When more cgroups start reading, the value drops (`clamp-adjust`); it does not rise again until release, so it doesn't swing each time the reader count changes. The per-cgroup value goes in `/run/devvm-io-guard/clamp`. The `readers=` field names them: `wizard` for a login slice, `t3:wizard` for a T3 unit. If the devvm is reading less than 150 reads/s, the pressure is coming from elsewhere on the host and the clamp is skipped, logged once per episode as `skip-clamp` |
+| Clamp | `full avg10` > 0.5 for 20 s, the devvm's own disk completing at least 150 reads/s over the last 10 s, and its reads taking more than 15 ms on average over the last 20 s | Every login slice and T3 unit gets `io.max riops` = 100 divided by the number of those cgroups that read in the last 10 s, so the devvm as a whole stays under 100. A lone user is clamped too. When more cgroups start reading, the value drops (`clamp-adjust`); it does not rise again until release, so it doesn't swing each time the reader count changes. The per-cgroup value goes in `/run/devvm-io-guard/clamp`. The `readers=` field names them: `wizard` for a login slice, `t3:wizard` for a T3 unit. If the devvm is reading less than 150 reads/s, the pressure is coming from elsewhere on the host and the clamp is skipped, logged once per episode as `skip-clamp reason=host`. If reads take 15 ms or less, the pressure is waits in throttles rather than on the disk, and the clamp is skipped as `skip-clamp reason=fast`. Without this, on 2026-12-16 every latency release was followed 20 s later by a new clamp while reads took 9-13 ms, and users spent 60 s of every 80 at 33 reads/s with the disk 13% busy |
 | Kill | Clamped for 30 s and `full avg10` still > 0.5 | Stop the eligible process with the highest score, if it read at least 20 MB, or its scope made at least 1,000 disk reads, in the last 10 s. At most one decision every 20 s |
 | Stop a session | Clamped for 60 s, `full avg10` still > 0.5, and one T3 thread's processes read at least half of the devvm's disk reads, and at least 60 MB, in the last 60 s | Stop that thread through T3, the same as its stop button. At most one stop every 10 minutes. See "Stopping a T3 thread" |
-| Release | `full avg60` < 0.2 for 60 s (`reason=quiet`), or 5 minutes after the clamp started (`reason=max`) | Remove the clamp file and run `devvm-io-fairshare.service` once to restore its own caps. After a `max` release, a new clamp needs another 20 s of pressure with the devvm reading at least 150 reads/s |
+| Release | Clamped for 60 s and the devvm disk answering reads in 15 ms or less on average over the last 60 s, with at least 60 reads in that time (`reason=latency`, with `read_await_ms`); or `full avg60` < 0.2 for 60 s (`reason=quiet`); or 5 minutes after the clamp started (`reason=max`) | Remove the clamp file and run `devvm-io-fairshare.service` once to restore its own caps. After a `latency` or `max` release, a new clamp needs another 20 s of pressure with the devvm reading at least 150 reads/s. PSI alone cannot end a clamp: tasks waiting in the clamp's own `blk-throttle` count as stalled. On 2026-12-16 PSI stayed at 0.6-0.87 under the clamp while reads took 9-10 ms, so every clamp ran its full 5 minutes. Those waits are not in `/proc/diskstats`, so read latency shows when the disk is fine. Over the 7 days before, devvm read latency was p50 10.5 ms and p90 28 ms, and 64% of clamped minutes were under 15 ms |
 
 The 150 reads/s line comes from the first enforcing hours on 2026-10-12. The real scans ran with the devvm at 202 to 552 reads/s. During the host-driven pressure, which held a clamp on every user for 2 h 40 min and still saw etcd reach 8.2 s, the devvm read 77 to 137 reads/s.
 
 `devvm-io-fairshare.sh` reads the clamp file on every run and uses the lower of its own share and the clamp, including for a lone user. Without that, its 2-minute timer would lift the clamp.
 
 `devvm-io-fairshare.sh` counts a user as active when they have a tmux client attached, or when their login slice or T3 unit moved more than 68 kB/s since the last run. An active user's share is split evenly between those of their two cgroups that moved bytes, so a user working in a terminal and in T3 at once still takes one share. A user active only through an attached terminal has the share on the login slice. Every other cgroup is left uncapped. Over the 7 days to 2026-12-11, emo's T3 unit crossed 68 kB/s in 0.2% of 10-minute windows, so a user alone with emo's T3 open still has the whole disk.
+
+The shares apply only while the disk is slow: devvm reads averaged more than 15 ms over the last interval, with at least 60 reads in it. Otherwise every cgroup is uncapped, as for a lone user, and the log reads `reads took N ms, no caps (disk not slow)`. The first run after a reboot has no earlier disk sample and applies the shares. A share is a fixed number, so without this rule it throttled users while the disk had room. On 2026-12-16 three users counted as active, one only through an attached terminal, and wizard's T3 unit read 60 reads/s against a 66 cap while the disk was 28% busy at 7 ms a read. The rule does not flap under contention: the shares add up to 400 riops, above the about 227 the spindle sustains, so a fast disk under caps means a cap was the limit. Settings: `DEVVM_IO_FAIRSHARE_SLOW_AWAIT_MS` (15) and `DEVVM_IO_FAIRSHARE_MIN_READS` (60). Metric: `devvm_io_fairshare_read_await_ms`.
 
 ### What it stops, and what it never stops
 
@@ -90,10 +94,11 @@ Added on 2026-12-12. That day the guard clamped 6 times and logged `no-victim` 8
 | Attribution | T3 sets `T3CODE_THREAD_ID` and `T3_PORT` in each agent's environment, and every command the agent runs inherits them. While sampling, the guard adds each T3-unit process's `read_bytes` growth to its thread. It compares the thread's total over 60 s with the devvm's own bytes read from `/proc/diskstats`. Work in a login slice, such as a Claude session in tmux, is never attributed or stopped |
 | Request | The guard's sandbox has no network and no home directories. It writes `/run/devvm-io-guard/stop-<user>.json` (request id, thread id, port, reason) and starts `devvm-session-stop@<user>.service` |
 | Stop | `/usr/local/bin/devvm-session-stop` runs as the thread's owner. It issues a T3 bearer token for 2 minutes with only `orchestration:read` and `orchestration:operate`, sends `thread.stop` through `orchestration.dispatchCommand` on T3's `/ws`, then revokes the token. It writes the title, link or error to `/run/devvm-session-stop-<user>/result.json` |
+| Locked database | The `t3` CLI opens `~/.t3/userdata/statev2.sqlite` itself with a fixed 5 s busy timeout. In a disk stall `t3 serve` holds that database longer: on 2026-12-16, while the clamp throttled the T3 unit, every `thread show` and `auth session issue` failed with `database is locked` for over 40 minutes, and both CLI calls worked again as soon as the clamp was gone. So the title lookup is optional (the notice then has no title or link) and a locked token issue is retried for 45 s. Killing the thread's processes is not a fallback: T3 0.1.16 restarts a killed agent at once and the agent resumes its work |
 | Notice | The guard logs `stop-session` and keeps the stop in `devvm_io_guard_session_stop{user,thread_id,title,link}` for an hour. `DevvmSessionStoppedForDisk` (severity info, event lane) posts it once with the link |
 | Resume | By hand: send the thread a message. The guard never resumes anything |
 
-T3 0.1.15 offers no supported way for a program outside T3 to stop a thread. The `t3` CLI has no stop verb, and `/mcp` accepts only the credential T3 gives its own agents. The stop uses the command T3's web UI sends. A T3 upgrade can change that protocol; the stop then fails, the guard logs `stop-session-failed`, and the thread keeps running. Checked against T3 0.1.15 on 2026-12-12: the thread went to `interrupted`, its agent process and the agent's background `sleep` exited, and the thread took new messages.
+T3 0.1.15 offers no supported way for a program outside T3 to stop a thread. The `t3` CLI has no stop verb, and `/mcp` accepts only the credential T3 gives its own agents. The stop uses the command T3's web UI sends. A T3 upgrade can change that protocol; the stop then fails, the guard logs `stop-session-failed`, and the thread keeps running. Checked against T3 0.1.15 on 2026-12-12: the thread went to `interrupted`, its agent process and the agent's background `sleep` exited, and the thread took new messages. Checked again against 0.1.16 on 2026-12-16: the thread went to `completed` and all 9 of its processes exited within 4 s.
 
 Settings in `playbooks/devvm.yml`: `devvm_io_guard_session_stop` (0 turns it off), `_session_after_secs`, `_session_min_share`, `_session_min_mb`, `_session_cooldown`. With `devvm_io_guard_dry_run: 1` it logs `would-stop-session` and starts nothing.
 
@@ -113,7 +118,7 @@ Every decision is one journald line from `devvm-io-guard.service`, as `key=value
 action=kill dry_run=0 psi_full10=0.62 psi_full60=0.55 user=wizard pid=123 target=scope:run-u5001.scope read_mb=812.3 rios=4210 wait_s=7.9 window_s=10.0 cmd="ugrep -r foo /home"
 ```
 
-`action` is one of `start`, `clamp`/`would-clamp`, `skip-clamp`, `clamp-adjust`, `kill`/`would-kill`, `no-victim`, `stop-session-requested`/`would-stop-session`, `stop-session`, `stop-session-failed` (with `err=timeout` when the stopper wrote nothing in 120 s), `no-session`, `release`/`would-release` (with `reason=quiet` or `reason=max`), `stale-clamp-cleared` and `error`. The stopper logs as `devvm-session-stop`. Across the cluster:
+`action` is one of `start`, `clamp`/`would-clamp`, `skip-clamp`, `clamp-adjust`, `kill`/`would-kill`, `no-victim`, `stop-session-requested`/`would-stop-session`, `stop-session`, `stop-session-failed` (with `err=timeout` when the stopper wrote nothing in 120 s), `no-session`, `release`/`would-release` (with `reason=latency`, `reason=quiet` or `reason=max`), `stale-clamp-cleared` and `error`. The stopper logs as `devvm-session-stop`. Across the cluster:
 
 ```sh
 homelab logs query '{job="devvm-journal", unit="devvm-io-guard.service"}' --since 3d

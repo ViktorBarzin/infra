@@ -13,9 +13,18 @@ it issues a bearer token for 2 minutes with only the orchestration scopes,
 trades it for a websocket ticket, and sends the thread.stop command through
 orchestration.dispatchCommand on /ws. The token is revoked when it is done.
 Checked against T3 0.1.15 on 2026-12-12: the thread went to "interrupted", its
-agent process exited, and a new message resumes it. A T3 upgrade can change
-this protocol; the stop then fails, the guard logs stop-session-failed, and
-nothing else happens.
+agent process exited, and a new message resumes it. Checked again against
+0.1.16 on 2026-12-16: the thread went to "completed" and its processes exited.
+A T3 upgrade can change this protocol; the stop then fails, the guard logs
+stop-session-failed, and nothing else happens.
+
+The t3 CLI opens ~/.t3/userdata/statev2.sqlite itself with a fixed 5 s busy
+timeout. During a disk stall t3 serve holds that database for longer, and on
+2026-12-16 every `thread show` and `auth session issue` failed with "database
+is locked", so the stop never happened. Now the title lookup is optional and
+the token is retried for ISSUE_DEADLINE seconds while the database is locked.
+Ending the thread's processes is no substitute: T3 0.1.16 restarts a killed
+agent at once and the agent resumes its work (tried 2026-12-16).
 
 The result goes to $RUNTIME_DIRECTORY/result.json for the guard: the request
 id, ok, and the thread's title and link, or the error. The token never leaves
@@ -26,12 +35,16 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 import uuid
 
 T3 = "t3"
 TOKEN_TTL = "2m"
 TIMEOUT = 20
+ISSUE_DEADLINE = 45     # seconds to keep retrying a locked token issue
+ISSUE_RETRY_SECS = 3
+LOCKED = "database is locked"
 
 
 class StopError(RuntimeError):
@@ -87,15 +100,23 @@ def dispatch_stop(port, token, thread_id, reason):
                         % (type(exc).__name__, exc)) from None
 
 
-def stop(request, t3=run_t3, dispatch=dispatch_stop):
-    thread_id = request["thread_id"]
-    shown = json.loads(t3(["thread", "show", thread_id, "--json", "--messages", "0"]))
-    thread = shown.get("thread") or {}
-    issued = json.loads(t3(["auth", "session", "issue",
-                            "--scope", "orchestration:read",
-                            "--scope", "orchestration:operate",
-                            "--ttl", TOKEN_TTL, "--label", "devvm-io-guard",
-                            "--json"]))
+def issue_token(t3, clock, sleep):
+    deadline = clock() + ISSUE_DEADLINE
+    while True:
+        try:
+            return json.loads(t3(["auth", "session", "issue",
+                                  "--scope", "orchestration:read",
+                                  "--scope", "orchestration:operate",
+                                  "--ttl", TOKEN_TTL, "--label", "devvm-io-guard",
+                                  "--json"]))
+        except StopError as exc:
+            if LOCKED not in str(exc) or clock() >= deadline:
+                raise
+        sleep(ISSUE_RETRY_SECS)
+
+
+def stop_through_t3(request, thread_id, t3, dispatch, clock, sleep):
+    issued = issue_token(t3, clock, sleep)
     try:
         dispatch(int(request.get("port") or 3773), issued["token"], thread_id,
                  str(request.get("reason") or "devvm-io-guard"))
@@ -104,14 +125,26 @@ def stop(request, t3=run_t3, dispatch=dispatch_stop):
             t3(["auth", "session", "revoke", issued["sessionId"]])
         except StopError:
             pass   # it expires in TOKEN_TTL anyway
+
+
+def stop(request, t3=run_t3, dispatch=dispatch_stop,
+         clock=time.monotonic, sleep=time.sleep):
+    thread_id = request["thread_id"]
+    try:
+        shown = json.loads(t3(["thread", "show", thread_id, "--json", "--messages", "0"]))
+        thread = shown.get("thread") or {}
+    except (StopError, ValueError):
+        thread = {}   # title and link only label the notice; stop without them
+    stop_through_t3(request, thread_id, t3, dispatch, clock, sleep)
     return {"id": request["id"], "ok": True,
             "title": str(thread.get("title") or ""),
             "link": str(thread.get("link") or "")}
 
 
-def run(request, t3=run_t3, dispatch=dispatch_stop):
+def run(request, t3=run_t3, dispatch=dispatch_stop,
+        clock=time.monotonic, sleep=time.sleep):
     try:
-        return stop(request, t3=t3, dispatch=dispatch)
+        return stop(request, t3=t3, dispatch=dispatch, clock=clock, sleep=sleep)
     except (StopError, KeyError, ValueError) as exc:
         return {"id": request.get("id"), "ok": False, "error": str(exc)[:300]}
 

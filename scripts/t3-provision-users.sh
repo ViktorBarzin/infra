@@ -1406,6 +1406,43 @@ install_browser_bridge_token() {
 # env values. Fills only keys that are absent, never replacing one, and only
 # when this run holds an admin Vault token. The values reach the user's python
 # on stdin, never in argv or the log.
+# mint_memory_key USER: print USER's key from secret/claude-memory#api_keys,
+# minting one first when the map has none. claude-memory reads that map as
+# API_KEYS, so a new user can use homelab memory once the ExternalSecret syncs
+# (refreshInterval 1h; force a sync to skip the wait) and Reloader restarts the pod (~80 s, every user's memory is
+# down for it). What a user can read is decided by the service: their own
+# memories and what is shared with them (claude-memory ADR-0008).
+#
+# The write is a check-and-set on the version just read, so a concurrent edit
+# of the map is never overwritten; a lost race is retried once on a fresh read.
+# A map that is not a JSON object is left alone. The key reaches jq and vault
+# through the environment and stdin, never argv or the log. stdout carries the
+# key and nothing else, since the caller captures it: every log line in here
+# goes to stderr, where log() would otherwise print to stdout.
+mint_memory_key() {  # mint_memory_key USER
+  local user="$1" doc version keys key
+  # The service refuses these ids (api/auth.py), so a key for one would not work.
+  [[ -n "$user" && "$user" != group:* && "$user" != *,* ]] || return 1
+  for _ in 1 2; do
+    doc="$(vault_admin kv get -format=json secret/claude-memory 2>/dev/null)" || return 1
+    version="$(jq -r '.data.metadata.version // empty' <<< "$doc")"
+    keys="$(jq -r '.data.data.api_keys // "{}"' <<< "$doc")"
+    [[ "$version" =~ ^[0-9]+$ ]] || return 1
+    jq -e 'type == "object"' <<< "$keys" >/dev/null 2>&1 || { log "WARN: secret/claude-memory api_keys is not a JSON object; no memory key minted for $user" >&2; return 1; }
+    key="$(jq -r --arg u "$user" '.[$u] // empty | if type == "object" then .key else . end' <<< "$keys")"
+    if [[ -n "$key" ]]; then printf '%s' "$key"; return 0; fi
+    key="$(openssl rand -hex 32)" || return 1
+    if KEY="$key" jq -c --arg u "$user" '. + {($u): env.KEY}' <<< "$keys" \
+         | vault_admin kv patch -cas="$version" secret/claude-memory api_keys=- >/dev/null 2>&1; then
+      log "minted a memory key for $user in secret/claude-memory; it works once the claude-memory pod restarts on the synced secret" >&2
+      printf '%s' "$key"
+      return 0
+    fi
+  done
+  log "WARN: could not mint a memory key for $user (Vault refused the write twice)" >&2
+  return 1
+}
+
 install_agent_api_keys() {  # install_agent_api_keys USER
   local user="$1" home settings mem pages want added
   home="$(getent passwd "$user" | cut -d: -f6)"
@@ -1418,6 +1455,7 @@ install_agent_api_keys() {  # install_agent_api_keys USER
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent API keys from Vault -> $user"; return 0; fi
   vault_admin token lookup >/dev/null 2>&1 || return 0
   mem="$(vault_admin kv get -field=api_keys secret/claude-memory 2>/dev/null | jq -r --arg u "$user" '.[$u] // empty' 2>/dev/null)" || mem=""
+  [[ -n "$mem" ]] || mem="$(mint_memory_key "$user")" || mem=""
   pages="$(vault_admin kv get -field=api_keys secret/pages-publish 2>/dev/null | jq -r --arg u "$user" '.[$u] // empty' 2>/dev/null)" || pages=""
   want="$(jq -cn --arg m "$mem" --arg p "$pages" --arg url https://claude-memory.viktorbarzin.me \
     '(if $m != "" then {MEMORY_API_KEY: $m, CLAUDE_MEMORY_API_KEY: $m, MEMORY_API_URL: $url, CLAUDE_MEMORY_API_URL: $url} else {} end)
@@ -1479,9 +1517,10 @@ install_memory() {
   # (2a) on a rebuilt box, the user's keys come back from Vault (admin token only).
   install_agent_api_keys "$user"
 
-  # (2b) reuse the user's existing key; warn (do NOT mint — needs an admin vault write) if absent.
+  # (2b) install_agent_api_keys mints a missing key when this run holds the admin
+  #      Vault token; without it the key stays absent until a run that does.
   if [[ -f "$settings" ]] && ! grep -q 'MEMORY_API_KEY' "$settings"; then
-    log "WARN: $user has no MEMORY_API_KEY in settings.json — homelab memory no-ops until an admin mints one"
+    log "WARN: $user has no MEMORY_API_KEY in settings.json — homelab memory no-ops until a run with the admin Vault token mints one"
   fi
 
   # (3) remove the now-superseded claude_memory MCP (AS the user, if-present) + the plugin dir.
@@ -2525,7 +2564,10 @@ while IFS=$'\t' read -r os_user port; do
   # Per-user Enterprise login is authoritative. A legacy shared setup-token has
   # higher credential precedence and would silently defeat user isolation.
   env_unset "$envf" CLAUDE_CODE_OAUTH_TOKEN
-  if [[ "$(jq -r --arg u "$os_user" '.accounts[$u].parked // false' "$desired_file")" == "true" ]]; then
+  # roster `parked: true`, or `t3_serve: false` for a user who works only in
+  # terminal sessions; the engine sets t3_serve false for a parked user too.
+  if [[ "$(jq -r --arg u "$os_user" '.accounts[$u].parked // false' "$desired_file")" == "true" \
+     || "$(jq -r --arg u "$os_user" 'if .accounts[$u].t3_serve == false then "off" else "on" end' "$desired_file")" == "off" ]]; then
     # roster `parked: true` — the T3 Code server is the largest per-user daemon
     # on this shared box; stop it (not just skip) so an already-running instance
     # actually goes away. The .env, sticky port and state are left alone, so
@@ -2535,7 +2577,7 @@ while IFS=$'\t' read -r os_user port; do
     # that as success, so a clean stop still lands the unit in `failed` and
     # shows up red in `systemctl --failed`. Clear it; the stop was deliberate.
     run systemctl reset-failed "t3-serve@$os_user.service" >/dev/null 2>&1 || true
-    log "t3-serve DISABLED for $os_user (roster parked: true)"
+    log "t3-serve DISABLED for $os_user (roster parked: true or t3_serve: false)"
     continue
   fi
   # --- session-store (disposable devvm, 2026-11-11) ---

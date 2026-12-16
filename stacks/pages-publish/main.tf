@@ -115,6 +115,32 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.pages_publish]
 }
 
+# --- Per-link saved state (2026-12-16, ADR-0042 amendment) ---
+#
+# A Bundle published with --state lets whoever holds one of its public links
+# keep up to 4096 bytes of text (app/state.py), read and written through
+# pages.viktorbarzin.me/_state/<token> (module "ingress_state" below). One file
+# per link. It must outlive the pod and stay out of git, so it is not in the
+# /repo emptyDir clone. NFS, like prep-sync's store in stacks/learn: plain
+# files, no locking, a few KB, picked up by the NFS backup chain.
+resource "kubernetes_persistent_volume_claim" "state" {
+  metadata {
+    name      = "pages-publish-state"
+    namespace = local.namespace
+  }
+  spec {
+    access_modes       = ["ReadWriteOnce"]
+    storage_class_name = "nfs-pve"
+    resources {
+      requests = {
+        storage = "1Gi"
+      }
+    }
+  }
+  wait_until_bound = false
+  depends_on       = [kubernetes_namespace.pages_publish]
+}
+
 # --- Deployment ---
 
 resource "kubernetes_deployment" "pages_publish" {
@@ -159,6 +185,32 @@ resource "kubernetes_deployment" "pages_publish" {
           name = "ghcr-credentials"
         }
 
+        # The NFS provisioner makes the volume's dir root-owned 0755, and
+        # fsGroup does not apply to NFS, so uid 10001 could not write it.
+        # The export admits root, so a root init container hands it over.
+        init_container {
+          name    = "state-owner"
+          image   = "busybox:1.38@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4"
+          command = ["sh", "-c", "chown 10001:10001 /state && chmod 0700 /state"]
+          security_context {
+            run_as_user  = 0
+            run_as_group = 0
+          }
+          volume_mount {
+            name       = "state"
+            mount_path = "/state"
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "16Mi"
+            }
+            limits = {
+              memory = "32Mi"
+            }
+          }
+        }
+
         container {
           name  = "pages-publish"
           image = "${local.image}:${local.image_tag}"
@@ -194,6 +246,10 @@ resource "kubernetes_deployment" "pages_publish" {
           env {
             name  = "DEPLOY_KEY_PATH"
             value = "/etc/pages-deploy/id_ed25519"
+          }
+          env {
+            name  = "PAGES_STATE_DIR"
+            value = "/state"
           }
           # If the plans/->pages/ renderer migration is not yet live at deploy,
           # uncomment these to target the current on-disk renderer:
@@ -232,6 +288,10 @@ resource "kubernetes_deployment" "pages_publish" {
             mount_path = "/etc/pages-deploy"
             read_only  = true
           }
+          volume_mount {
+            name       = "state"
+            mount_path = "/state"
+          }
 
           resources {
             requests = {
@@ -253,6 +313,12 @@ resource "kubernetes_deployment" "pages_publish" {
         volume {
           name = "repo"
           empty_dir {}
+        }
+        volume {
+          name = "state"
+          persistent_volume_claim {
+            claim_name = kubernetes_persistent_volume_claim.state.metadata[0].name
+          }
         }
         volume {
           name = "deploy-key"
@@ -321,5 +387,37 @@ module "ingress" {
   tls_secret_name = var.tls_secret_name
   extra_annotations = {
     "gethomepage.dev/description" = "Publishing API behind pages.viktorbarzin.me"
+  }
+}
+
+# --- Ingress: pages.viktorbarzin.me/_state/ ---
+#
+# The pages shell's pages:state bridge (stacks/learn/pages-shell.html) calls
+# GET and PUT /_state/<token> on its own host, so no CORS is needed and the app
+# sends none. A carve-out of the gated host like /p/ in stacks/learn: same
+# host, longer path, explicit priority. dns_type = "none" because
+# pages.viktorbarzin.me already has its record.
+module "ingress_state" {
+  source          = "../../modules/kubernetes/ingress_factory"
+  name            = "pages-state"
+  host            = "pages"
+  ingress_path    = ["/_state/"]
+  service_name    = kubernetes_service.pages_publish.metadata[0].name
+  port            = 8080
+  namespace       = local.namespace
+  tls_secret_name = var.tls_secret_name
+  # auth = "none": a public link's viewer is not signed in; the 128-bit link token in the path is the gate, as for /p/ itself.
+  auth = "none"
+  # Called by fetch() from the shell; a challenge page would only break it.
+  turnstile = false
+  # A JSON endpoint, not a page: the anti-AI middleware inspects user agents.
+  anti_ai_scraping = false
+  dns_type         = "none"
+  external_monitor = false
+  # A value is at most 4096 bytes; the app checks exactly, this stops a flood early.
+  max_body_size = "16k"
+  extra_annotations = {
+    "traefik.ingress.kubernetes.io/router.priority" = "200"
+    "gethomepage.dev/enabled"                       = "false"
   }
 }

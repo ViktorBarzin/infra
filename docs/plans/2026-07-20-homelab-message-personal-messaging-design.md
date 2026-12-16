@@ -222,19 +222,21 @@ It prints the last N messages of one thread, oldest first, with each voice note 
 
 | Rule | How |
 |---|---|
-| No new requests to Instagram | Messages come from the `get_slide_thread_nullable` GraphQL answers the page loads anyway. Voice-note audio comes from the page's own CDN responses (`.../audioclip-<ms>-<length ms>.mp4`, an audio-only MP4/AAC). |
-| Only three page actions | Open the inbox, open one thread, press Play on a voice note the page did not preload. No typing, no reactions, no "View transcription" (it asks for a Meta-sharing consent). |
+| No new requests to Instagram | Messages come from the `get_slide_thread_nullable` GraphQL answers the page loads anyway. Voice-note audio comes from the page's own CDN responses (`.../audioclip-<ms>-<length ms>.mp4`, an audio-only MP4/AAC). Photos (v0.68) come from the page's own CDN image responses; a photo the page did not load is fetched once from its signed CDN URL, outside the page and without Instagram cookies, at most 20 a run. A CDN 401/403/429 stops those fetches. |
+| Only three page actions | Open the inbox, open one thread, press Play on a voice note the page did not preload. No typing, no reactions, no "View transcription" (it asks for a Meta-sharing consent), no opening photos. |
 | Human pace | One thread per run, jittered pauses, scrolling up only as far as `--limit` needs. |
 | Stop, never retry | The first login page, checkpoint, suspicious-activity page or HTTP 401/403/429 ends the run with a message. |
-| Fetch once | A voice note with a transcript in the cache is neither played nor transcribed again. |
+| Fetch once | A voice note with a transcript in the cache is neither played nor transcribed again. A photo in the cache is not fetched again. |
 
 Opening the thread marks it seen. Viktor accepted that.
 
 **Transcription** runs on the devvm, per user, through uv: faster-whisper large-v3, `compute_type=int8`, on the CPU. It takes about a minute per minute of audio. Language detection is automatic; `--lang` overrides it. The pins are `tqdm<4.70` (4.70.1 ships without `tqdm.auto`) and `huggingface_hub<1` (1.x needs `truststore`). Audio is decoded with ffmpeg to 16 kHz mono, because PyAV 15+ rejects an argument faster-whisper passes. The in-cluster Wyoming `whisper` is English-only and runs a small model, so it is not used. Muse's `instagram-messages-cli` returns voice notes with an empty body and no URL, so it is not used either.
 
-**Cache.** `~/.local/share/homelab/instagram/<chat>/` (mode 700) holds `<attachment id>.m4a`, `.txt` and `.json` (mode 600) and `thread.json`, which stores the thread id so later reads open the thread directly. Nothing from a thread goes into git; the tests use synthetic fixtures.
+**Cache.** `~/.local/share/homelab/instagram/<chat>/` (mode 700) holds `<attachment id>.m4a`, `.txt` and `.json`, photos as `<attachment id>.<jpg|png|webp|gif|heic|avif>` (mode 600) and `thread.json`, which stores the thread id so later reads open the thread directly. Nothing from a thread goes into git; the tests use synthetic fixtures.
 
-**Code.** `cli/message_instagram.go` (cache, transcription, output), `cli/message_instagram_lib.js` (GraphQL parsing, byte-range assembly, wall detection; tested by `message_instagram_test.js`), `cli/message_instagram.js` (the page actions), `cli/message_transcribe.py` (the Whisper helper).
+**Photos** print inline as `[photo] /abs/path.jpg`. The shape of an image message in the GraphQL answer was not captured when photos were added, so the parser takes CDN image URLs from three forms: objects with an `attachment_fbid`, array elements with their own id, or the whole content under the message id. A photo is saved only when its bytes are an image. An image message with no URL found prints `[photo] (not saved: ...)`, and its content goes to `photo-unparsed.json` in the cache, so the parser can be fixed without another live read.
+
+**Code.** `cli/message_instagram.go` (cache, transcription, output), `cli/message_instagram_lib.js` (GraphQL parsing, photo URLs, byte-range assembly, wall detection; tested by `message_instagram_test.js`), `cli/message_instagram.js` (the page actions), `cli/message_transcribe.py` (the Whisper helper).
 
 ## References
 

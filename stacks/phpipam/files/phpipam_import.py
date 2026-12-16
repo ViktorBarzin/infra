@@ -73,8 +73,12 @@ NETWORKS = [
     Net("10.3.2.0/24", "WireGuard site tunnels", "Sofia"),
     Net("192.168.8.0/24", "London LAN", "London", publish="london", reverse_zone="8.168.192.in-addr.arpa"),
     Net("192.168.9.0/24", "London Guest", "London", publish="london", reverse_zone="9.168.192.in-addr.arpa"),
+    # GL's IoT network on the London Flint (uci network.iot), set up but not brought up.
+    Net("192.168.10.0/24", "London IoT (set up on the Flint, not in use)", "London"),
     Net("192.168.0.0/24", "Valchedrym LAN", "Valchedrym", publish="valchedrym", reverse_zone="0.168.192.in-addr.arpa"),
     Net("192.168.3.0/24", "Mladost 3 LAN", "Mladost 3", publish="mladost3", reverse_zone="3.168.192.in-addr.arpa"),
+    # mx2's subnet in its Oracle VCN (stacks/backup-mx); its tunnel address is in 10.3.2.0/24.
+    Net("10.99.0.0/24", "mx2 Oracle VCN", "mx2"),
     Net("100.64.0.0/10", "Headscale tailnet", None),
 ]
 _PARSED = [(ipaddress.ip_network(n.cidr), n) for n in NETWORKS]
@@ -86,7 +90,11 @@ LOCATIONS = {
     "London": ("51.5072", "-0.1276"),
     "Valchedrym": ("43.6939", "23.4447"),
     "Mladost 3": ("42.6475", "23.3800"),
+    "mx2": ("50.1109", "8.6821"),
 }
+# phpIPAM holds one section per Site (ADR-0050), each a subsection of the
+# first top-level section, which keeps the networks that belong to no Site.
+ROOT_SECTION = "Home Lab"
 VLANS = {10: "Management", 20: "Kubernetes", 30: "CCTV"}
 DEMO_VLANS = {(2001, "IPv6 private 1"), (4001, "Servers DMZ")}
 SITES = ["london", "valchedrym", "mladost3"]
@@ -131,7 +139,8 @@ EXTENDERS = {
     "8e:90:2d:0c:c3:d2": ("RE305", "192.168.11.9"),
 }
 # Who edits a site's addresses in the phpIPAM UI besides Admin: one group per
-# site, with read on the section and write on the site's subnets. Its members
+# site, with read on the root section and the site's section and write on the
+# site's subnets. Its members
 # sign in as their Authentik user through phpIPAM's Apache authentication
 # (usersAuthMethod 2, which reads REMOTE_USER; main.tf has Apache fill it from
 # X-authentik-username). Site -> (group, {Authentik username: real name}).
@@ -1155,6 +1164,11 @@ def sync_ptrs(tech: Technitium, zones: set[str], rev: str, want: dict[str, str])
     print(f"  PTR {rev}: {len(up)} written, {len(dele)} removed")
 
 
+def section_of(n: Net) -> str:
+    """The phpIPAM section a network belongs in: its Site's, or the root for the tailnet."""
+    return n.location or ROOT_SECTION
+
+
 def location_coordinates(rows: list[tuple]) -> list[tuple[int, str, str]]:
     """(id, lat, long) for each known site whose phpIPAM row has no coordinates."""
     return [(int(i), *LOCATIONS[name]) for i, name, lat, lng in rows
@@ -1163,8 +1177,7 @@ def location_coordinates(rows: list[tuple]) -> list[tuple[int, str, str]]:
 
 def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
     """Subnets, locations and VLANs as NETWORKS describes them; returns CIDR -> subnet id."""
-    cur.execute("SELECT id FROM sections ORDER BY id LIMIT 1")
-    section = int(cur.fetchone()[0])
+    sections = ensure_sections(cur, dry_run)
     cur.execute("SELECT id, name FROM locations")
     locations = {name: int(i) for i, name in cur.fetchall()}
     for name in LOCATIONS:
@@ -1198,12 +1211,13 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
     ids: dict[str, int] = {}
     for n in NETWORKS:
         net = ipaddress.ip_network(n.cidr)
-        cur.execute("SELECT id, location, vlanId, scanAgent, pingSubnet, discoverSubnet, resolveDNS"
+        cur.execute("SELECT id, sectionId, location, vlanId, scanAgent, pingSubnet, discoverSubnet, resolveDNS"
                     " FROM subnets WHERE subnet=%s AND mask=%s",
                     (str(int(net.network_address)), str(net.prefixlen)))
         hit = cur.fetchone()
         loc = locations.get(n.location) if n.location else None
         vlan = vlans.get(n.vlan) if n.vlan else None
+        section = sections[section_of(n)]
         if not hit:
             print(f"  creating subnet {n.cidr} ({n.description})")
             if dry_run:
@@ -1219,20 +1233,41 @@ def ensure_layout(cur, db, dry_run: bool) -> dict[str, int]:
             continue
         sid = int(hit[0])
         ids[n.cidr] = sid
-        want = (loc or 0, vlan or 0, 0, 0, 0, 0)
+        want = (section, loc or 0, vlan or 0, 0, 0, 0, 0)
         have = tuple(int(x or 0) for x in hit[1:])
         if have != want:
-            print(f"  subnet {n.cidr}: location/VLAN/scan flags {have} -> {want}")
+            print(f"  subnet {n.cidr}: section/location/VLAN/scan flags {have} -> {want}")
             if not dry_run:
-                cur.execute("UPDATE subnets SET location=%s, vlanId=%s, scanAgent=0, pingSubnet=0,"
-                            " discoverSubnet=0, resolveDNS=0 WHERE id=%s", (loc or 0, vlan or 0, sid))
-    ensure_access(cur, section, dry_run)
+                cur.execute("UPDATE subnets SET sectionId=%s, location=%s, vlanId=%s, scanAgent=0, pingSubnet=0,"
+                            " discoverSubnet=0, resolveDNS=0 WHERE id=%s", (section, loc or 0, vlan or 0, sid))
+    ensure_access(cur, sections, dry_run)
     if not dry_run:
         db.commit()
     return ids
 
 
-def ensure_access(cur, section: int, dry_run: bool) -> None:
+def ensure_sections(cur, dry_run: bool) -> dict[str, int]:
+    """The root section and one subsection per Site; returns section name -> id (-1 if not yet made)."""
+    cur.execute("SELECT id FROM sections WHERE masterSection=0 ORDER BY id LIMIT 1")
+    root = cur.fetchone()[0]
+    sections = {ROOT_SECTION: int(root)}
+    cur.execute("SELECT id, name FROM sections WHERE masterSection=%s", (root,))
+    sections.update({name: int(i) for i, name in cur.fetchall()})
+    for site in LOCATIONS:
+        if site in sections:
+            continue
+        print(f"  creating section {site}")
+        sections[site] = -1
+        if not dry_run:
+            # No grants: Admin sees every section, and ensure_access grants each
+            # Site's editors their own Site.
+            cur.execute("INSERT INTO sections (name, description, masterSection, showVLAN)"
+                        " VALUES (%s, %s, %s, 1)", (site, f"Site {site} (phpipam-import)", root))
+            sections[site] = int(cur.lastrowid)
+    return sections
+
+
+def ensure_access(cur, sections: dict[str, int], dry_run: bool) -> None:
     """The EDITORS groups, members and grants, Apache authentication on REMOTE_USER, and SHOWN_FIELDS."""
     params = json.dumps({"server_var": "REMOTE_USER"})
     cur.execute("SELECT params FROM usersAuthMethod WHERE id=2 AND type='http'")
@@ -1260,10 +1295,10 @@ def ensure_access(cur, section: int, dry_run: bool) -> None:
             gid = int(cur.lastrowid)
         else:
             gid = int(hit[0])
-        cur.execute("SELECT id, permissions FROM sections WHERE id=%s", (section,))
+        cur.execute("SELECT id, permissions FROM sections WHERE id IN (%s, %s)", (sections[ROOT_SECTION], sections[site]))
         targets = [("sections", int(i), perms, 1) for i, perms in cur.fetchall()]
         cur.execute("SELECT s.id, s.permissions FROM subnets s JOIN locations l ON l.id = s.location"
-                    " WHERE l.name=%s AND s.sectionId=%s", (site, section))
+                    " WHERE l.name=%s AND s.sectionId=%s", (site, sections[site]))
         targets += [("subnets", int(i), perms, 2) for i, perms in cur.fetchall()]
         for table, rid, perms, level in targets:
             new = grant(perms, gid, level)

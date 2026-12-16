@@ -659,7 +659,10 @@ func capabilities() []capability {
 				"ivan", "requirements", "shop"},
 			Detail: []string{
 				"Read only: send and contacts are refused on Instagram (highest ban risk).",
-				"Prints the last N messages, oldest first, each voice note inline as [voice m:ss] <transcript>.",
+				"Prints the last N messages, oldest first, each voice note inline as [voice m:ss] <transcript>",
+				"        and each photo as [photo] <path> (saved in the same cache folder).",
+				"Turning the chat's asks into specs and builds: /chat-requests in ~/code/tatkovagradina,",
+				"        one T3 thread per request, private ledger in the chat's cache folder.",
 				"Transcribes on the devvm with faster-whisper large-v3 int8 through uv, about a minute per",
 				"        minute of audio. Audio and transcripts are cached per chat in",
 				"        ~/.local/share/homelab/instagram/<chat>/; a cached note is not fetched again.",

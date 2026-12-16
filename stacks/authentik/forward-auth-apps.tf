@@ -35,7 +35,8 @@
 # user's T3 host (t3.viktorbarzin.me for wizard, t3-<user> for the rest): every
 # devvm user is in Home Server Admins, so the implied admin binding would let
 # them into each other's hosts. Authentik usernames here are emails. Such a
-# host's ingress declares no allowed_groups beyond the default.
+# host's ingress declares no allowed_groups beyond the default. A T3 host may
+# also list its row's t3_guests (roster.yaml), which t3-dispatch admits too.
 #
 # ORDERING. With `core_default_app_access` off (system-settings.tf), an
 # application with no bindings admits nobody; with it on, it would admit any

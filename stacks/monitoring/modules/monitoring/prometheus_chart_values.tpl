@@ -7040,16 +7040,23 @@ serverFiles:
             # a 30m window alone, 2 with both). The first successful response
             # clears both arms. Streaming services are excluded because a
             # stream a client closes ends as 499, and error-pages because its
-            # job is to answer failures.
+            # job is to answer failures. WebSocket routes are streams too: a
+            # session that worked is counted as code 0, never 2xx, so a few
+            # 499s from clients dropping the upgrade fire the rule. The T3
+            # app's /ws (`t3code-<user>-native-ws-*`, its own IngressRoute so
+            # the name is stable) fired it on 2026-12-16 with 5 x 499 and 22
+            # working sessions in 12h. Code 0 is NOT counted as success in
+            # general: an upstream that dies closes its open WebSockets with
+            # code 0, which would hide an outage like ha-london's.
             expr: |
               (
-                sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*"}[30m])) >= 5
+                sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*"}[30m])) >= 5
                 unless on(service)
                 sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[30m])) > 0
               )
               or
               (
-                sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*"}[12h])) >= 5
+                sum by (service) (increase(traefik_service_requests_total{code=~"5..|499", service!~".*error-pages.*|.*terminal-session-events.*|.*paperless-mcp.*|.*woodpecker.*|t3code-.*-native-ws-.*"}[12h])) >= 5
                 unless on(service)
                 sum by (service) (increase(traefik_service_requests_total{code=~"2..|3.."}[12h])) > 0
               )

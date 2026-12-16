@@ -32,7 +32,9 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
      ceiling instead of undoing it two minutes later.
      Pressure here also rises when other VMs keep the host disk busy; then
      the devvm reads little, the clamp cannot help, and it is skipped
-     (logged once as skip-clamp). A clamp lasts at most CLAMP_MAX_SECS,
+     (logged once as skip-clamp reason=host). Reads averaging RELEASE_AWAIT_MS
+     or less over TRIGGER_SECS also skip it (reason=fast): that pressure is
+     waits in throttles, not on the disk. A clamp lasts at most CLAMP_MAX_SECS,
      after which it is released and has to be earned again.
   2. Kill. Clamped for KILL_AFTER_SECS and pressure still above TRIGGER: the
      read-only scanner with the most disk wait plus bytes read over the last
@@ -58,8 +60,14 @@ alarms and 4 misses (the misses were other VMs, which this cannot fix).
      /run/devvm-session-stop-<user>/result.json. The stop is published as the
      devvm_io_guard_session_stop metric for an hour, which raises the
      DevvmSessionStoppedForDisk notice with the link to resume it.
-  4. Release. avg60 under RELEASE for RELEASE_SECS, or CLAMP_MAX_SECS gone
-     by: the clamp file goes and
+  4. Release. Clamped for RELEASE_SECS and the devvm disk answering reads in
+     RELEASE_AWAIT_MS or less on average over that time (reason=latency), or
+     avg60 under RELEASE for RELEASE_SECS (reason=quiet), or CLAMP_MAX_SECS
+     gone by (reason=max). PSI alone cannot end a clamp: tasks waiting in the
+     clamp's own blk-throttle count as stalled, so on 2026-12-16 PSI sat at
+     0.6-0.87 while reads took 9-10 ms, and every clamp ran its full five
+     minutes. Those waits never reach /proc/diskstats, so read latency does
+     show when the disk is fine. Then the clamp file goes and
      devvm-io-fairshare.service runs once to put back whatever it wants.
 
 WHAT IT WILL KILL. Only a process whose argv0 is a read-only scanner: ugrep,
@@ -166,6 +174,12 @@ class Config:
         self.kill_cooldown = get("KILL_COOLDOWN", 20, float)
         self.release = get("RELEASE", 0.2, float)
         self.release_secs = get("RELEASE_SECS", 60, float)
+        # While clamped, PSI counts the clamp's own waits, so it cannot say
+        # the disk is fine again. The devvm disk's read latency can: waits in
+        # blk-throttle never reach /proc/diskstats. 7 days to 2026-12-16: p50
+        # 10.5 ms, p90 28 ms, and 64% of clamped minutes were under 15 ms.
+        self.release_await_ms = get("RELEASE_AWAIT_MS", 15, float)
+        self.release_min_reads = get("RELEASE_MIN_READS", 60, int)
         self.clamp_riops = get("CLAMP_RIOPS", 100, int)
         # The devvm's own read rate on its root disk, from /proc/diskstats,
         # below which a clamp is skipped: on 2026-10-12 the real scans ran at
@@ -368,6 +382,7 @@ class Guard:
         self.scope_hist = {}         # cgroup -> deque[(t, rios)]
         self.disk_hist = collections.deque()   # [(t, reads completed)]
         self.own = 0.0               # devvm reads/s over RANK_WINDOW
+        self.disk_lat_hist = collections.deque()   # [(t, reads, read ms)]
         self.skip_logged = False
         self.psi = (0.0, 0.0)
         self.counters = collections.Counter()
@@ -562,6 +577,74 @@ class Guard:
                 out.append((name, os.path.join(root, name)))
         return sorted(out)
 
+    # ---- T3 placement ------------------------------------------------------
+    # A T3 unit holds the T3 server and every agent it runs. With one io.max
+    # for all of them, agent builds starved the server's own database and git
+    # reads, and the T3 UI stalled. A delegated unit (Delegate=yes,
+    # DelegateSubgroup=server) starts the server in <unit>/server; agents are
+    # moved here into <unit>/agents, and only that group is capped. A unit
+    # without a server group is left as it is.
+
+    def cap_path(self, path):
+        """Where a cgroup's io.max goes: <unit>/agents for a split T3 unit."""
+        agents = os.path.join(path, "agents")
+        if os.path.isdir(os.path.join(path, "server")) and os.path.isdir(agents):
+            return agents
+        return path
+
+    def is_agent(self, pid):
+        """pid or one of its ancestors carries T3's per-thread marker. Chrome
+        started by Playwright drops the environment, so ancestry decides."""
+        for _ in range(32):
+            try:
+                env = open(os.path.join(self.cfg.proc_root, str(pid), "environ"),
+                           "rb").read()
+            except OSError:
+                return False
+            if env.startswith(b"T3CODE_THREAD_ID=") or b"\0T3CODE_THREAD_ID=" in env:
+                return True
+            try:
+                pid = parse_stat(read_file(os.path.join(
+                    self.cfg.proc_root, str(pid), "stat")))["ppid"]
+            except (OSError, ValueError, KeyError):
+                return False
+            if pid <= 1:
+                return False
+        return False
+
+    def place_t3_agents(self):
+        if self.cfg.dry_run:
+            return
+        try:
+            names = os.listdir(self.cfg.t3_root)
+        except OSError:
+            return
+        for name in names:
+            unit = os.path.join(self.cfg.t3_root, name)
+            server = os.path.join(unit, "server")
+            if not T3_UNIT_DIR.match(name) or not os.path.isdir(server):
+                continue
+            agents = os.path.join(unit, "agents")
+            try:
+                os.makedirs(agents, exist_ok=True)
+                if "io" not in read_file(os.path.join(unit, "cgroup.subtree_control")).split():
+                    with open(os.path.join(unit, "cgroup.subtree_control"), "w") as fh:
+                        fh.write("+io")
+                pids = [int(x) for x in read_file(
+                    os.path.join(server, "cgroup.procs")).split()]
+            except (OSError, ValueError) as exc:
+                self.log("error", stage="place", cgroup=name, err=exc)
+                continue
+            for pid in pids:
+                if not self.is_agent(pid):
+                    continue
+                try:
+                    with open(os.path.join(agents, "cgroup.procs"), "a") as fh:
+                        fh.write("%d\n" % pid)
+                    self.counters["t3-agent-moved"] += 1
+                except OSError:
+                    pass        # exited between the read and the move
+
     def display(self, key):
         """wizard for user-1000.slice, t3:wizard for t3-serve@wizard.service."""
         m = USER_SLICE_DIR.match(key)
@@ -585,16 +668,21 @@ class Guard:
     def sample_disk(self, now):
         """The devvm's own read rate on its root disk, from /proc/diskstats."""
         major, _, minor = self.cfg.devnum.partition(":")
-        reads = sectors = None
+        reads = sectors = read_ms = None
         try:
             for line in read_file(os.path.join(self.cfg.proc_root,
                                                "diskstats")).splitlines():
                 f = line.split()
-                if len(f) > 5 and f[0] == major and f[1] == minor:
-                    reads, sectors = int(f[3]), int(f[5])
+                if len(f) > 6 and f[0] == major and f[1] == minor:
+                    reads, sectors, read_ms = int(f[3]), int(f[5]), int(f[6])
                     break
         except (OSError, ValueError):
             pass
+        if read_ms is not None:
+            self.disk_lat_hist.append((now, reads, read_ms))
+            while (self.disk_lat_hist
+                   and self.disk_lat_hist[0][0] < now - self.cfg.release_secs):
+                self.disk_lat_hist.popleft()
         if sectors is not None:
             self.disk_bytes_hist.append((now, sectors * 512))
             while (self.disk_bytes_hist
@@ -610,6 +698,25 @@ class Guard:
             self.disk_hist.popleft()
         (t0, r0), (t1, r1) = self.disk_hist[0], self.disk_hist[-1]
         self.own = (r1 - r0) / (t1 - t0) if t1 > t0 else 0.0
+
+    def read_await_ms(self, secs=None):
+        """Mean ms per read on the devvm disk over the last secs seconds
+        (RELEASE_SECS by default).
+
+        None without a full window or with fewer reads than RELEASE_MIN_READS
+        scaled to the window: no evidence either way.
+        """
+        secs = secs or self.cfg.release_secs
+        if not self.disk_lat_hist:
+            return None
+        end = self.disk_lat_hist[-1][0]
+        h = [x for x in self.disk_lat_hist if x[0] >= end - secs]
+        if h[-1][0] - h[0][0] < secs * 0.9:
+            return None
+        reads = h[-1][1] - h[0][1]
+        if reads < self.cfg.release_min_reads * secs / self.cfg.release_secs:
+            return None
+        return (h[-1][2] - h[0][2]) / float(reads)
 
     def slice_rios(self):
         out = {}
@@ -647,7 +754,7 @@ class Guard:
             if self.applied.get(key) == per:
                 continue
             try:
-                with open(os.path.join(path, "io.max"), "w") as fh:
+                with open(os.path.join(self.cap_path(path), "io.max"), "w") as fh:
                     fh.write("%s riops=%d" % (self.cfg.devnum, per))
                 self.applied[key] = per
             except OSError as exc:
@@ -675,11 +782,11 @@ class Guard:
             self.per_slice = per
         self.apply_clamp(per)   # also catches a slice that appeared since
 
-    def release(self, now, reason):
+    def release(self, now, reason, **fields):
         action = "would-release" if self.cfg.dry_run else "release"
         self.counters[action] += 1
         self.log(action, reason=reason,
-                 clamped_for=time_since(self.clamped_at, now))
+                 clamped_for=time_since(self.clamped_at, now), **fields)
         self.clamped = False
         self.clamped_at = self.quiet_since = self.per_slice = None
         self.applied = {}
@@ -890,6 +997,7 @@ class Guard:
         cfg = self.cfg
         self.psi = parse_psi(read_file(os.path.join(cfg.proc_root,
                                                     "pressure", "io")))
+        self.place_t3_agents()
         high = self.psi[0] > cfg.trigger
         if high:
             if self.above_since is None:
@@ -916,14 +1024,23 @@ class Guard:
         if not self.clamped:
             if (self.above_since is not None
                     and now - self.above_since >= cfg.trigger_secs):
-                if self.own >= cfg.own_riops:
+                # A disk fast enough to end a clamp is too fast to start one.
+                await_ms = self.read_await_ms(cfg.trigger_secs)
+                fast = await_ms is not None and await_ms <= cfg.release_await_ms
+                if self.own >= cfg.own_riops and not fast:
                     self.clamp_on(now)
                 elif not self.skip_logged:
-                    # The pressure comes from elsewhere on the host.
                     self.skip_logged = True
                     self.counters["skip-clamp"] += 1
-                    self.log("skip-clamp", own_riops="%.0f" % self.own,
-                             min_riops="%.0f" % cfg.own_riops)
+                    if fast:
+                        # The pressure is waits in throttles, not on the disk.
+                        self.log("skip-clamp", reason="fast",
+                                 read_await_ms="%.1f" % await_ms)
+                    else:
+                        # The pressure comes from elsewhere on the host.
+                        self.log("skip-clamp", reason="host",
+                                 own_riops="%.0f" % self.own,
+                                 min_riops="%.0f" % cfg.own_riops)
         elif now - self.clamped_at >= cfg.clamp_max_secs:
             self.release(now, "max")
             # It has to be earned again: TRIGGER_SECS more of pressure with
@@ -932,7 +1049,13 @@ class Guard:
             self.skip_logged = False
         else:
             self.adjust_clamp()
-            if self.psi[1] < cfg.release:
+            await_ms = self.read_await_ms()
+            if (now - self.clamped_at >= cfg.release_secs and await_ms is not None
+                    and await_ms <= cfg.release_await_ms):
+                self.release(now, "latency", read_await_ms=await_ms)
+                self.above_since = now if high else None
+                self.skip_logged = False
+            elif self.psi[1] < cfg.release:
                 if self.quiet_since is None:
                     self.quiet_since = now
                 if now - self.quiet_since >= cfg.release_secs:
@@ -1006,7 +1129,8 @@ class Guard:
         for action in ("clamp", "would-clamp", "release", "would-release",
                        "kill", "would-kill", "no-victim", "skip-clamp",
                        "stop-session-requested", "stop-session",
-                       "stop-session-failed", "would-stop-session", "no-session"):
+                       "stop-session-failed", "would-stop-session", "no-session",
+                       "t3-agent-moved"):
             lines.append('devvm_io_guard_decisions_total{action="%s"} %d'
                          % (action, c[action]))
         lines += [

@@ -102,6 +102,9 @@ def site(tmp_path, monkeypatch):
     cfg.repo_url = str(origin)
     cfg.render_script = str(tmp_path / "clone" / "tools" / "render.py")
     cfg.python_bin = sys.executable
+    # Per-link saved state (tests/test_state.py) lives outside the clone.
+    (tmp_path / "state").mkdir()
+    cfg.state_dir = str(tmp_path / "state")
 
     def view():
         """A fresh checkout of origin/master: what git-sync would serve."""

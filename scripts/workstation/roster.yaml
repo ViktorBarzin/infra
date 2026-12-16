@@ -76,6 +76,13 @@
 #                             instance actually stops. Fully reversible: set back
 #                             to false and the next reconcile restores all of it.
 #
+# Optional T3 server (all tiers, 2026-12-16):
+#   t3_serve: true (default) - t3-serve@<user> runs.
+#   t3_serve: false          - t3-serve@<user> is disabled and stopped; every
+#                              other per-user daemon keeps running. For someone
+#                              who works only in terminal sessions. The .env,
+#                              port, T3 host and state stay, so true restores it.
+#
 # Optional infra push (non-admins, 2026-12-14):
 #   infra_push: false (default) - the user's infra clone pushes to their fork
 #                                 (<forgejo-user>/infra), and changes land as
@@ -108,7 +115,11 @@
 #                        native apps straight to t3_port) and stacks/authentik
 #                        admits only this row's authentik_user to it, both for
 #                        rows that have the two fields. t3-dispatch serves the
-#                        host only to its owner.
+#                        host only to its owner and t3_guests.
+#   t3_guests: [os_user] - other rows who may also sign in to this row's T3
+#                        host and drive its instance. Their Authentik emails
+#                        must be in the host's users list in
+#                        stacks/authentik/forward-auth-apps.json too.
 #   CI applies only the stacks whose own files changed, so a roster edit does
 #   not reach the cluster by itself. After adding or changing these two fields:
 #   add {"users": ["<authentik login>"]} for the host to
@@ -130,7 +141,7 @@
 # 2026-08-17, which its deploy installed over the generated one.
 users:
   wizard:    {authentik_user: vbarzin,     k8s_user: wizard, tier: admin, t3_port: 3773, t3_host: t3, dotfiles: viktor/dot_files}                                          # base config author + cluster-admin
-  emo:       {authentik_user: emil.barzin, k8s_user: emo,    tier: power-user, infra_push: true, code_layout: workspace, repos: [tv, ebarzin/agents, app-kit, ebarzin/vermont-device-configs], agents_repo: ebarzin/agents, dotfiles: ebarzin/dotfiles, t3_port: 3774, t3_host: t3-emo}  # NET-NEW k8s_users entry (add as power-user before provisioning)
+  emo:       {authentik_user: emil.barzin, k8s_user: emo,    tier: power-user, infra_push: true, t3_serve: false, code_layout: workspace, repos: [tv, ebarzin/agents, app-kit, ebarzin/vermont-device-configs], agents_repo: ebarzin/agents, dotfiles: ebarzin/dotfiles, t3_port: 3774, t3_host: t3-emo}  # NET-NEW k8s_users entry (add as power-user before provisioning)
   #  tv (then f1-stream) added 2026-10-18 (Viktor: emo maintains it with him); the
   #  entry follows the 2026-11-01 rename to viktor/tv. He is an admin collaborator
   #  on Forgejo viktor/tv, granted through the API like his infra write access; the
@@ -138,6 +149,18 @@ users:
   #  ebarzin/agents added 2026-11-03, when the ~/code monorepo was dissolved: his
   #  AGENTS.md moved from its docs/agents/users/emo/ to this private repo, which
   #  he owns (Forgejo login ebarzin) and viktor is a collaborator on.
+  ivanpetrov: {authentik_user: vanka7aflamee, k8s_user: ivanpetrov, tier: namespace-owner, namespaces: [ivanpetrov], code_layout: workspace, repos: [tatkovagradina, app-kit, ivanpetrov/agents], agents_repo: ivanpetrov/agents, t3_port: 3776, t3_host: t3-ivanpetrov, t3_guests: [wizard]}
+  #  Ivan Petrov, added 2026-12-16 (Viktor): he runs the Tatkova Gradina shop with
+  #  his father and develops viktor/tatkovagradina from his T3 host, web only.
+  #  His Authentik account was made for him on his email before his first
+  #  sign-in. The shop's secrets live under his Vault path
+  #  (secret/ivanpetrov/tatkovagradina/app and /owner), which his
+  #  namespace-owner policy covers. He pushes straight to the app's master
+  #  (Forgejo write collaborator, no branch protection); app-kit is read only.
+  #  Claude runs on a setup-token from Viktor's seat (Vault
+  #  secret/workstation/claude-users/ivanpetrov). 3775 is still held by
+  #  ancamilea's sticky port file, so he takes 3776. t3_guests: wizard added
+  #  2026-12-16 (Viktor signs in to his host to help him).
   #  app-kit added 2026-11-11 (Viktor: emo builds new apps on the default
   #  stack), so the org policy's ~/code/app-kit/docs/stack.md exists for him.
   #  ebarzin/vermont-device-configs added 2026-11-11 (disposable-devvm plan): his

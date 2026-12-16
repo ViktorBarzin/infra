@@ -27,7 +27,7 @@ func messageCommands() []Command {
 		{Path: []string{"message", "send"}, Tier: TierWrite,
 			Summary: "send a message as you to one chat (exact name): message send [--via wa|messenger] --to <name> \"<text>\" [--dry-run|--yes]", Run: messageSend},
 		{Path: []string{"message", "read"}, Tier: TierRead,
-			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes: message read [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]", Run: messageRead},
+			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes and saves photos: message read [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]", Run: messageRead},
 		{Path: []string{"message", "contacts"}, Tier: TierRead,
 			Summary: "list addressable chats: message contacts [--via wa|messenger] [--search <q>]", Run: messageContacts},
 	}
@@ -251,18 +251,23 @@ USAGE
 INSTAGRAM (read only)
   homelab message read --via instagram --to "<chat name>" [--limit 20] [--lang bg]
   Opens the inbox, opens that one chat and prints its last N messages, oldest
-  first, with each voice note transcribed inline: [voice 1:00] <transcript>.
+  first, with each voice note transcribed inline: [voice 1:00] <transcript>,
+  and each photo saved and printed as its path: [photo] /path/<id>.jpg.
   --to is the chat name as the inbox lists it (a wrong name prints the names
   shown), or the thread id from instagram.com/direct/t/<id>/. Voice notes are
   transcribed here with Whisper large-v3 (int8, CPU, through uv; about a
   minute per minute of audio; the first run downloads the 3 GB model).
   --lang sets the language; without it Whisper detects it.
-  Audio (<id>.m4a) and transcripts (<id>.txt, <id>.json) are kept in
+  Audio (<id>.m4a), transcripts (<id>.txt, <id>.json) and photos
+  (<id>.jpg, .png, .webp, ...) are kept in
         ` + igDataDir() + `/<chat>/
-  (mode 700/600). A voice note with a transcript there is neither fetched nor
-  transcribed again. In the page it only opens the inbox and the chat and
-  presses Play on a voice note the page did not load itself: no typing, no
-  reactions, no "View transcription". Opening the chat marks it seen. It stops
+  (mode 700/600). A voice note with a transcript there, or a photo saved
+  there, is not fetched again. In the page it only opens the inbox and the
+  chat and presses Play on a voice note the page did not load itself: no
+  typing, no reactions, no "View transcription", no opening photos. Photos
+  come from what the page loaded; one it did not load is fetched once from
+  its CDN URL, outside the page (at most 20 a run; a CDN 401/403/429 stops
+  those fetches). Opening the chat marks it seen. It stops
   at the first login page, checkpoint, suspicious-activity page or HTTP
   401/403/429 and never retries; run it at most a few times a day.
 

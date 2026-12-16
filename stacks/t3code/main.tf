@@ -255,24 +255,11 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
             match       = "(Path(`/.well-known/t3/environment`) || Path(`/oauth/token`)) && (!HeaderRegexp(`Cookie`, `authentik_proxy_`) || HeaderRegexp(`User-Agent`, `(?i)^T3Code/`))"
             middlewares = local.t3_native_middlewares
           },
-          # 3. The WebSocket. Its ticket rides the query string, not a header
-          #    (authorization/remote.ts:184-190), so rule 1 cannot catch it.
-          #    The ticket is ALSO the discriminator here, and a better one
-          #    than either signal above: the browser's t3 WebSocket is a bare
-          #    `GET /ws` authenticated by the session cookie, while a native
-          #    client always carries `?wsTicket=<signed, ~5min ticket>`.
-          #    Neither signal from rules 1-2 works for this request: the
-          #    app's WS upgrade sends NO User-Agent (logged as "-" 2026-08-13)
-          #    while still carrying the poisoned Authentik cookie.
-          #    The ticket is DPoP-bound, and t3 serve checks the proof's URL
-          #    as https only when X-Forwarded-Proto is exactly `https`.
-          #    Traefik sets `wss` on a WebSocket it terminates itself (a home
-          #    LAN client), so every LAN upgrade got 401 while the Cloudflare
-          #    path, which sends `https`, worked. t3-ws-https fixes the header.
-          {
-            match       = "Path(`/ws`) && QueryRegexp(`wsTicket`, `.+`)"
-            middlewares = concat(local.t3_native_middlewares, [{ name = "t3-ws-https", namespace = kubernetes_namespace.t3code.metadata[0].name }])
-          },
+          # 3. The WebSocket (`/ws?wsTicket=`) lives in its own IngressRoute,
+          #    kubernetes_manifest.t3_native_ws_ingressroute below, so that
+          #    IngressUpstreamDown can exclude it by name. Do not fold it
+          #    back in here: its service would take this route's hashed
+          #    name and the alert would fire on dropped upgrades again.
           # 4. CORS preflights. T3 desktop's renderer preflights its bearer
           #    calls, and a preflight never carries the Authorization header,
           #    so rule 1 cannot catch it; on the browser route forward-auth
@@ -315,7 +302,57 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
   }
 }
 
-# Sets X-Forwarded-Proto to https on the app's WebSocket route (rule 3 above).
+# The native app's WebSocket, rule 3 of the carve-out above, in its own
+# IngressRoute so that Traefik names its service `t3code-<label>-native-ws-
+# <hash>`. A WebSocket never ends in a 2xx or 3xx: Traefik counts a session
+# that worked as code 0 and one the client drops during the upgrade as 499.
+# IngressUpstreamDown (stacks/monitoring) excludes `-native-ws-` services as
+# streams for that reason. While it was a rule of t3-native, wizard's route
+# fired it on 2026-12-16 with 5 x 499 and 22 working sessions in 12h.
+#
+# The ticket rides the query string, not a header (authorization/remote.ts
+# :184-190), so the carve-out's rule 1 cannot catch it. The ticket is ALSO the
+# discriminator, and a better one than the carve-out's other signals: the
+# browser's t3 WebSocket is a bare `GET /ws` authenticated by the session
+# cookie, while a native client always carries `?wsTicket=<signed, ~5min
+# ticket>`. The cookie and User-Agent signals of rules 1-2 do not work here:
+# the app's WS upgrade sends NO User-Agent (logged as "-" 2026-08-13) while
+# still carrying the poisoned Authentik cookie.
+# The ticket is DPoP-bound, and t3 serve checks the proof's URL as https only
+# when X-Forwarded-Proto is exactly `https`. Traefik sets `wss` on a WebSocket
+# it terminates itself (a home LAN client), so every LAN upgrade got 401 while
+# the Cloudflare path, which sends `https`, worked. t3-ws-https fixes the
+# header.
+resource "kubernetes_manifest" "t3_native_ws_ingressroute" {
+  for_each = local.t3_users
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "${each.value.label}-native-ws" # t3-native-ws for wizard
+      namespace = kubernetes_namespace.t3code.metadata[0].name
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [{
+        kind        = "Rule"
+        match       = "Host(`${each.value.host}`) && Path(`/ws`) && QueryRegexp(`wsTicket`, `.+`)"
+        priority    = 1000
+        middlewares = concat(local.t3_native_middlewares, [{ name = "t3-ws-https", namespace = kubernetes_namespace.t3code.metadata[0].name }])
+        services = [{
+          name = kubernetes_service.t3_serve[each.key].metadata[0].name
+          port = 80
+        }]
+      }]
+      tls = {
+        secretName = var.tls_secret_name
+      }
+    }
+  }
+}
+
+# Sets X-Forwarded-Proto to https on the app's WebSocket route
+# (kubernetes_manifest.t3_native_ws_ingressroute above).
 # Only https reaches t3 serve on this host, so the value is always true.
 resource "kubernetes_manifest" "t3_ws_https_middleware" {
   manifest = {

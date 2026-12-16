@@ -75,6 +75,11 @@ class Box:
         # Bytes per second the whole devvm disk reads; the session stop
         # compares one T3 thread's reads with this.
         self.disk_bytes_rate = 0
+        # Milliseconds each read takes on the devvm disk. 30 ms is a congested
+        # host disk, so a clamp holds unless a test says the disk is fast.
+        self.disk_await_ms = 30
+        self.disk_read_ms = 0.0        # cumulative, grows like the kernel's
+        self.disk_t = 0
         self.units_started = []
         self.scope_rates = {}
         self.disk(0)
@@ -91,10 +96,13 @@ class Box:
                      % (avg10 * 100, avg60 * 100))
 
     def disk(self, t):
+        self.disk_read_ms += self.disk_rate * max(t - self.disk_t, 0) * self.disk_await_ms
+        self.disk_t = t
         with open(os.path.join(self.proc, "diskstats"), "w") as fh:
             fh.write("   8       0 sda 9 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
-            fh.write(" 252       0 dm-0 %d 0 %d 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
-                     % (int(self.disk_rate * t), int(self.disk_bytes_rate * t / 512)))
+            fh.write(" 252       0 dm-0 %d 0 %d %d 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+                     % (int(self.disk_rate * t), int(self.disk_bytes_rate * t / 512),
+                        int(self.disk_read_ms)))
         for cgroup, rate in self.scope_rates.items():
             self.scope_rios(cgroup, int(rate * t))
 
@@ -127,6 +135,20 @@ class Box:
         iomax = os.path.join(self.cg, cgroup.lstrip("/"), "io.max")
         if not os.path.exists(iomax):
             open(iomax, "w").close()
+
+    def t3_split(self, cgroup):
+        """A delegated T3 unit: systemd starts the server in <unit>/server
+        (DelegateSubgroup=server); agents belong in <unit>/agents."""
+        unit = os.path.join(self.cg, cgroup.lstrip("/"))
+        for sub in ("server", "agents"):
+            os.makedirs(os.path.join(unit, sub), exist_ok=True)
+            open(os.path.join(unit, sub, "cgroup.procs"), "a").close()
+            open(os.path.join(unit, sub, "io.max"), "a").close()
+        open(os.path.join(unit, "cgroup.subtree_control"), "a").close()
+
+    def procs_in(self, cgroup):
+        with open(os.path.join(self.cg, cgroup.lstrip("/"), "cgroup.procs")) as fh:
+            return {int(x) for x in fh.read().split()}
 
     def t3_io_max(self, cgroup):
         with open(os.path.join(self.cg, cgroup.lstrip("/"), "io.max")) as fh:
@@ -387,6 +409,55 @@ class Stages(unittest.TestCase):
         self.assertEqual(self.box.io_max(1000), "252:0 riops=33")
         self.assertEqual(self.box.io_max(1002), "252:0 riops=33")
 
+    # 2026-12-16: the T3 server shared one io.max with every agent it ran, so
+    # agent builds starved the server's own database and git reads and the T3
+    # UI stalled ("thread list" failed after 10 s). A delegated unit keeps
+    # the server in <unit>/server, uncapped, and the agents in <unit>/agents.
+    def test_a_split_t3_unit_is_clamped_on_its_agents_only(self):
+        self.box.t3(T3_UNIT)
+        self.box.t3_split(T3_UNIT)
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        rios = {"n": 0}
+
+        def before(t):
+            rios["n"] += 50
+            self.box.t3(T3_UNIT, rios=rios["n"])
+        self.run_until(g, 0, 20, before=before)
+        self.assertTrue(g.clamped)
+        self.assertEqual(self.box.t3_io_max(T3_UNIT + "/agents"), "252:0 riops=100")
+        self.assertEqual(self.box.t3_io_max(T3_UNIT + "/server"), "")
+        self.assertEqual(self.box.t3_io_max(T3_UNIT), "")
+
+    def test_agents_are_moved_out_of_the_server_group(self):
+        self.box.t3(T3_UNIT)
+        self.box.t3_split(T3_UNIT)
+        server = T3_UNIT + "/server"
+        agent = {"T3CODE_THREAD_ID": "thread-a", "HOME": "/home/wizard"}
+        self.box.proc_add(500, ["t3", "serve"], server)
+        self.box.proc_add(501, ["claude", "--output-format", "stream-json"],
+                          server, ppid=500, environ=agent)
+        # Playwright starts Chrome with its own environment, so the marker
+        # is gone; its ancestry still says it is agent work.
+        self.box.proc_add(502, ["chrome-headless-shell"], server, ppid=501)
+        # The server's own git calls for checkpoints stay with the server.
+        self.box.proc_add(503, ["git", "status"], server, ppid=500)
+        g = self.box.guard()
+        self.run_until(g, 0, 2)
+        self.assertEqual(self.box.procs_in(T3_UNIT + "/agents"), {501, 502})
+        with open(os.path.join(self.box.cg, T3_UNIT.lstrip("/"),
+                               "cgroup.subtree_control")) as fh:
+            self.assertIn("+io", fh.read())
+
+    def test_an_unsplit_t3_unit_is_left_alone(self):
+        self.box.t3(T3_UNIT)
+        self.box.proc_add(501, ["claude"], T3_UNIT,
+                          environ={"T3CODE_THREAD_ID": "thread-a"})
+        g = self.box.guard()
+        self.run_until(g, 0, 4)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.box.cg, T3_UNIT.lstrip("/"), "agents")))
+
     def test_an_agent_scan_under_t3_is_killed_alone(self):
         # The T3 unit also holds the T3 server and every agent, so only the
         # scanner goes, never the unit.
@@ -631,6 +702,72 @@ class Stages(unittest.TestCase):
         # Fairshare puts back whatever it wants, rather than the guard guessing.
         self.assertEqual(self.box.fairshare_runs, 1)
         self.assertEqual(len(self.box.logged("release")), 1)
+
+    # 2026-12-16: the clamp's own waits kept PSI at 0.6-0.87 while the disk
+    # answered in 9-10 ms, so every clamp ran its full five minutes and the
+    # next burst set it again. Waits in blk-throttle are not in diskstats.
+    def test_release_when_the_disk_answers_fast_though_pressure_stays_high(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.assertTrue(g.clamped)
+        self.box.disk_await_ms = 9
+        self.run_until(g, 22, 78)
+        self.assertTrue(g.clamped)     # under a minute of fast reads
+        self.run_until(g, 80, 84)
+        self.assertFalse(g.clamped)
+        self.assertIn("reason=latency", self.box.logged("release")[0])
+        self.assertIn("read_await_ms=9.0", self.box.logged("release")[0])
+        self.assertEqual(self.box.fairshare_runs, 1)
+
+    def test_a_slow_disk_keeps_the_clamp(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.box.disk_await_ms = 25
+        self.run_until(g, 22, 300)
+        self.assertTrue(g.clamped)
+
+    def test_too_few_reads_give_no_latency_verdict(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.box.disk_rate = 0.5       # 30 reads a minute
+        self.box.disk_await_ms = 5
+        self.run_until(g, 22, 200)
+        self.assertTrue(g.clamped)
+
+    # 2026-12-16 14:57-15:14: every latency release was followed 20 s later
+    # by a new clamp while reads still took 9-13 ms, so users spent 60 s of
+    # every 80 at 33 reads/s with the disk 13% busy. A disk fast enough to
+    # end a clamp is too fast to start one.
+    def test_a_fast_disk_is_not_clamped_however_high_the_pressure(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.box.disk_await_ms = 9
+        self.run_until(g, 0, 120)
+        self.assertFalse(g.clamped)
+        self.assertEqual(self.box.io_max(1000), "")
+        skips = self.box.logged("skip-clamp")
+        self.assertEqual(len(skips), 1)
+        self.assertIn("reason=fast", skips[0])
+        self.assertIn("read_await_ms=9.0", skips[0])
+
+    def test_after_a_latency_release_only_a_slow_disk_clamps_again(self):
+        g = self.box.guard()
+        self.box.pressure(0.9, 0.9)
+        self.run_until(g, 0, 20)
+        self.assertTrue(g.clamped)
+        self.box.disk_await_ms = 9
+        self.run_until(g, 22, 84)
+        self.assertFalse(g.clamped)
+        self.run_until(g, 86, 200)
+        self.assertFalse(g.clamped)
+        self.assertEqual(len(self.box.logged("clamp")), 1)
+        self.box.disk_await_ms = 40
+        self.run_until(g, 202, 240)
+        self.assertTrue(g.clamped)
+        self.assertEqual(len(self.box.logged("clamp")), 2)
 
     def test_dry_run_decides_everything_and_changes_nothing(self):
         self.box.proc_add(401, ["ugrep", "-r", "x", "/"], PANE_SCOPE,

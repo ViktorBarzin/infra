@@ -146,6 +146,65 @@ iframe { display: block; border: 0; width: 100%; height: 100%; }
     });
   });
 
+  // State bridge (2026-12-16). A Bundle published with --state lets whoever
+  // holds its public link keep up to 4096 bytes of text, the same on every
+  // device: the sandboxed page has no storage of its own. A page asks:
+  //   parent.postMessage({type: "pages:state", op: "get"}, "*")
+  //   parent.postMessage({type: "pages:state", op: "set", value: "<text>"}, "*")
+  // and the shell answers each request once, to its own frame only, with
+  //   {type: "pages:state", op: "get", ok: true, value: "<text>" | null}
+  //   {type: "pages:state", op: "set", ok: true}
+  // or {type: "pages:state", op, ok: false}: not on a /p/<token>/ link, state
+  // off for the Bundle, a value that is not a string or is over 4096 bytes of
+  // UTF-8, or a refusal from the server (rate limit, error). null means
+  // nothing is saved yet. The token comes from this shell's URL, never from
+  // the message. /_state/<token> is pages-publish (stacks/pages-publish); the
+  // shell sends no cookie, as the link is the only key. Requests run one at a
+  // time, so a set followed by a get reads what was set.
+  var STATE_MAX = 4096;
+  var stateQueue = Promise.resolve();
+  function stateCall(d) {
+    var op = d.op;
+    if (!ownerLink || (op !== "get" && op !== "set")) return Promise.resolve({ ok: false });
+    var url = here + "/_state/" + ownerLink[1];
+    var opts = { credentials: "omit", redirect: "manual", cache: "no-store" };
+    if (op === "set") {
+      if (typeof d.value !== "string" ||
+          new TextEncoder().encode(d.value).length > STATE_MAX) {
+        return Promise.resolve({ ok: false });
+      }
+      opts.method = "PUT";
+      opts.headers = { "Content-Type": "text/plain;charset=utf-8" };
+      opts.body = d.value;
+      return fetch(url, opts).then(function (r) {
+        return { ok: r.type === "basic" && r.status === 204 };
+      });
+    }
+    return fetch(url, opts)
+      .then(function (r) {
+        return r.type === "basic" && r.status === 200 ? r.json() : null;
+      })
+      .then(function (j) {
+        return j && (typeof j.value === "string" || j.value === null)
+          ? { ok: true, value: j.value } : { ok: false };
+      });
+  }
+  window.addEventListener("message", function (e) {
+    var d = e.data;
+    if (e.source !== frame.contentWindow || !d || d.type !== "pages:state") return;
+    var win = frame.contentWindow;
+    var op = typeof d.op === "string" ? d.op : "";
+    var value = d.value;
+    stateQueue = stateQueue
+      .then(function () { return stateCall({ op: op, value: value }); })
+      .then(null, function () { return { ok: false }; })
+      .then(function (a) {
+        var reply = { type: "pages:state", op: op, ok: a.ok };
+        if (a.ok && op === "get") reply.value = a.value;
+        win.postMessage(reply, "*");
+      });
+  });
+
   function setTitle(text) {
     // Parsed in an inert document and read back as text: the title is a
     // page author's string and is never put into this document as markup.

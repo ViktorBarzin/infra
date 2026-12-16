@@ -6,14 +6,17 @@
 // READ ONLY. In the page this does three things and nothing else: open the
 // inbox, open one thread, and press Play on a voice note whose audio the page
 // did not load by itself. It never types, reacts, opens Instagram's own
-// transcription (it asks for a Meta-sharing consent) or touches settings.
-// Messages come from the GraphQL answers the page gets anyway; voice-note
-// audio comes from the page's own CDN responses.
+// transcription (it asks for a Meta-sharing consent), opens a photo or
+// touches settings. Messages come from the GraphQL answers the page gets
+// anyway; voice-note audio and photos come from the page's own CDN responses.
+// A photo the page did not load is fetched once from its signed CDN URL,
+// outside the page; a CDN that answers 401/403/429 stops those fetches.
 //
 // Inputs (env): HOMELAB_MSG_TO (chat name), HOMELAB_MSG_LIMIT,
 // HOMELAB_IG_OUT (a private directory for result.json and <fbid>.mp4),
 // HOMELAB_IG_CACHED (comma-separated attachment ids already transcribed),
-// HOMELAB_IG_THREAD_KEY (open this thread directly, skipping the inbox).
+// HOMELAB_IG_THREAD_KEY (open this thread directly, skipping the inbox),
+// HOMELAB_IG_PHOTOS_CACHED (comma-separated photo ids already saved).
 
 const fs = await import('node:fs');
 const nodePath = await import('node:path');
@@ -25,6 +28,9 @@ const CACHED = new Set((process.env.HOMELAB_IG_CACHED || '').split(',').filter(B
 const THREAD_KEY = process.env.HOMELAB_IG_THREAD_KEY || '';
 const MAX_SCROLLS = 8;
 const MAX_PLAYS = 10;
+const PHOTOS_CACHED = new Set((process.env.HOMELAB_IG_PHOTOS_CACHED || '').split(',').filter(Boolean));
+const MAX_PHOTO_FETCHES = 20;
+const MAX_PHOTO_BODIES = 300;
 
 if (!OUT) throw new Error('HOMELAB_IG_OUT not set');
 if (!TO && !THREAD_KEY) throw new Error('read requires --to');
@@ -35,6 +41,7 @@ const pause = (a, b) => sleep(Math.round(a + Math.random() * (b - a)));
 const state = newState();
 const audioChunks = new Map(); // URL path -> [{start, total, buf}]
 const audioDone = new Map(); // URL path -> Buffer
+const photoBodies = new Map(); // URL path -> Buffer, the biggest seen
 const pending = new Set();
 let blocked = '';
 
@@ -56,6 +63,13 @@ async function onResponse(r) {
     if (text.includes('message_id') || text.includes('thread_key')) {
       for (const doc of parseGraphQLBody(text)) collect(state, doc);
     }
+    return;
+  }
+  if (st === 200 && isImageResponse(url, r.headers()['content-type'])) {
+    const key = u.pathname;
+    if (!photoBodies.has(key) && photoBodies.size >= MAX_PHOTO_BODIES) return;
+    const buf = await r.body().catch(() => null);
+    if (buf && buf.length > (photoBodies.get(key) || { length: 0 }).length) photoBodies.set(key, buf);
     return;
   }
   if (/\.fbcdn\.net$/.test(u.hostname) && /\/audioclip-/.test(u.pathname)) {
@@ -221,10 +235,71 @@ for (const m of messages) {
     else missing.push(a.fbid);
   }
 }
-messages = messages.map((m) => ({ ...m, audio: m.audio.map(({ fbid, durationMs }) => ({ fbid, durationMs })) }));
+// Photos: what the page loaded first, by URL path; else one GET of the
+// biggest URL, outside the page. Each body must look like an image by its
+// bytes before it is saved.
+const photoFile = new Map(); // id -> file name in OUT
+const photoError = new Map(); // id -> why it was not saved
+let photoFetches = 0;
+let photoStop = '';
+for (const p of neededPhotos(messages, PHOTOS_CACHED)) {
+  let buf = null;
+  for (const k of p.pathKeys) {
+    const b = photoBodies.get(k);
+    if (b && imageExt(b) && (!buf || b.length > buf.length)) buf = b;
+  }
+  if (!buf && photoStop) {
+    photoError.set(p.fbid, `not fetched: ${photoStop}`);
+    continue;
+  }
+  if (!buf && photoFetches >= MAX_PHOTO_FETCHES) {
+    photoError.set(p.fbid, `not fetched: over ${MAX_PHOTO_FETCHES} photos to fetch in one run`);
+    continue;
+  }
+  if (!buf) {
+    photoFetches++;
+    await pause(300, 900);
+    const resp = await context.request.get(p.urls[0], { timeout: 30000, failOnStatusCode: false }).catch((e) => e);
+    if (resp instanceof Error) {
+      photoError.set(p.fbid, `fetch failed: ${resp.message.split('\n')[0]}`);
+      continue;
+    }
+    const st = resp.status();
+    if (st === 401 || st === 403 || st === 429) {
+      photoStop = `the CDN answered HTTP ${st}; no more photos fetched this run`;
+      photoError.set(p.fbid, photoStop);
+      continue;
+    }
+    if (st !== 200) {
+      photoError.set(p.fbid, `the CDN answered HTTP ${st}`);
+      continue;
+    }
+    buf = await resp.body().catch(() => null);
+  }
+  const ext = buf && imageExt(buf);
+  if (!ext) {
+    photoError.set(p.fbid, 'the answer was not an image');
+    continue;
+  }
+  const name = `${p.fbid}.${ext}`;
+  fs.writeFileSync(nodePath.join(OUT, name), buf, { mode: 0o600 });
+  photoFile.set(p.fbid, name);
+}
+
+// An image message with no image URL in the page's data: keep its content so
+// the parser can be fixed without another live read.
+const unparsedPhotos = messages
+  .filter((m) => m.kind === 'photo' && !m.photos.length)
+  .map((m) => ({ id: m.id, content: (state.messages.get(m.id) || {}).content || null }));
+
+messages = messages.map((m) => ({
+  ...m,
+  audio: m.audio.map(({ fbid, durationMs }) => ({ fbid, durationMs })),
+  photos: m.photos.map(({ fbid }) => ({ fbid, file: photoFile.get(fbid) || '', error: photoError.get(fbid) || '' })),
+}));
 fs.writeFileSync(
   nodePath.join(OUT, 'result.json'),
-  JSON.stringify({ thread: { key: thread.key, title: thread.title }, messages, missingAudio: missing, plays }),
+  JSON.stringify({ thread: { key: thread.key, title: thread.title }, messages, missingAudio: missing, plays, photoFetches, photoStop, unparsedPhotos }),
   { mode: 0o600 },
 );
-log(`instagram: ${messages.length} messages, ${plays} Play press(es), ${missing.length} voice note(s) without audio`);
+log(`instagram: ${messages.length} messages, ${plays} Play press(es), ${missing.length} voice note(s) without audio, ${photoFile.size} photo(s) saved (${photoFetches} fetched outside the page)`);

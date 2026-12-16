@@ -19,7 +19,7 @@
 #
 # One time, after the first start (done 2026-12-15, docs in
 # .claude/reference/service-catalog.md row tatkovagradina): user role
-# `shop-sync`, API user `shop` (token in secret/tatkovagradina
+# `shop-sync`, API user `shop` (token in secret/ivanpetrov/tatkovagradina/app
 # listmonk_api_token) and a Listmonk user for Viktor's Authentik email, which
 # OIDC sign-in needs because auto_create_users is off.
 
@@ -98,8 +98,8 @@ resource "kubernetes_manifest" "listmonk_secrets" {
         name = "listmonk-secrets"
       }
       data = [
-        { secretKey = "admin_user", remoteRef = { key = "tatkovagradina", property = "listmonk_admin_user" } },
-        { secretKey = "admin_password", remoteRef = { key = "tatkovagradina", property = "listmonk_admin_password" } },
+        { secretKey = "admin_user", remoteRef = { key = "ivanpetrov/tatkovagradina/app", property = "listmonk_admin_user" } },
+        { secretKey = "admin_password", remoteRef = { key = "ivanpetrov/tatkovagradina/app", property = "listmonk_admin_password" } },
         { secretKey = "oidc_client_secret", remoteRef = { key = vault_kv_secret_v2.listmonk_oidc.name, property = "client_secret" } },
       ]
     }

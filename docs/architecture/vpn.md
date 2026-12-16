@@ -1,6 +1,14 @@
 # VPN & Remote Access Architecture
 
-Last updated: 2026-12-06
+Last updated: 2026-12-16
+
+> **Amendment (2026-12-16): Sites route to each other without NAT** (ADR-0050).
+> OPNsense no longer source-NATs the homelab VLANs to `10.3.2.1` toward the spokes,
+> and the Mladost 3 and Valchedrym routers no longer masquerade, so every device sees
+> the other side's real address. Each router's setting is kept in its provision script
+> (`scripts/mladost3-openwrt/provision.sh`, `scripts/valchedrym-openwrt/provision.sh`,
+> `scripts/london-flint/provision.sh`). Tailnet traffic to the Sites still leaves as
+> `10.3.2.1`. The Site ranges are in [networking.md](networking.md), "Sites and their address ranges".
 
 > **Amendment (2026-11-10): OPNsense replaced pfSense as the edge firewall** (ADR-0038).
 > It took over pfSense's addresses, MACs and WireGuard key, so the hub address
@@ -177,7 +185,7 @@ Four physical locations are permanently connected via WireGuard in a **hub-and-s
 - **Mladost 3** (spoke, since 2026-10): `10.3.2.7` — OpenWRT router (TP-Link TL-WDR4300 v1), LAN `192.168.3.0/24`
 - **mx2 / backup MX** (road-warrior peer, since 2026-07-08): `10.3.2.10/32` — the Oracle Always-Free backup-MX relay (ADR-0019). Not a site: no LAN behind it; its side allows only `10.0.20.1/32`. The tunnel exists solely so mx2 can drain queued mail to the mailserver HAProxy (Oracle blocks egress TCP 25; the drain is UDP-encapsulated to OPNsense `:51821`). The peer is declared in `playbooks/files/opnsense/wireguard.yml`; on pfSense its reproducer was `scripts/pfsense-backup-mx-wg.sh`, against a hand-configured kernel `wg` in `/usr/local/etc/wireguard/tun_wg0.conf`. Runbook: [`backup-mx.md`](../runbooks/backup-mx.md).
 
-Routes are configured as static routes on OPNsense (`playbooks/files/opnsense/routes.yml`). London, Valchedrym and Mladost 3 route Sofia-bound traffic through their WireGuard tunnels. Traffic between spokes transits through Sofia (no direct tunnels).
+Routes are configured as static routes on OPNsense (`playbooks/files/opnsense/routes.yml`). London, Valchedrym and Mladost 3 route Sofia-bound traffic through their WireGuard tunnels. No NAT on either end since 2026-12-16 (ADR-0050): Sofia sees each spoke device's own address, and each spoke sees the homelab's `10.0.x` addresses. A far side that filters by source must admit `10.0.0.0/8`. Traffic between spokes transits through Sofia (no direct tunnels), and only where both spokes route the other's range; none routes all of them today.
 
 **Use cases**:
 - Replication of Vault data between Sofia and London
@@ -417,7 +425,7 @@ If the second tunnel does not come up, delete it and leave the main tunnel alone
 - Allowed IPs: `10.0.0.0/8, 192.168.1.0/24, 192.168.0.0/24`
 - Keepalive: 25 seconds
 - Policy routing: GL-iNet marks traffic via iptables mangle → routing table 1001 (ipset `dst_net10`)
-- No masquerade since 2026-11-22: London devices reach Sofia under their own addresses (`firewall.wgclient1.masq '0'`, `wireguard.peer_855.masq '0'`, set by `scripts/london-flint/provision.sh`). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs London traffic to the Sofia home LAN either: it reaches home LAN hosts through the Sofia Flint with its own address. Traffic the homelab VLANs start toward London leaves from OPNsense's tunnel address `10.3.2.1`; see `london-site.md`, "No masquerade on the tunnel". Which London devices may open connections to Sofia is decided per device by the `london_roles` chain (`london-site.md`, "Device roles").
+- No masquerade since 2026-11-22: London devices reach Sofia under their own addresses (`firewall.wgclient1.masq '0'`, `wireguard.peer_855.masq '0'`, set by `scripts/london-flint/provision.sh`). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs London traffic to the Sofia home LAN either: it reaches home LAN hosts through the Sofia Flint with its own address. Since ADR-0050 (2026-12-16) traffic the homelab VLANs start toward London keeps its own address too; see `london-site.md`, "No masquerade on the tunnel". Which London devices may open connections to Sofia is decided per device by the `london_roles` chain (`london-site.md`, "Device roles").
 - Persistence: `/etc/firewall.user` injects LOCAL_POLICY mangle rule (GL-iNet's `gl-tertf` creates TUNNEL10_ROUTE_POLICY but not the LOCAL_POLICY rule for router-originated traffic)
 
 **GL-iNet AllowedIPs format**: UCI `list allowed_ips` entries are concatenated by the `wgclient` protocol handler. Use a **single comma-separated entry** (`'10.0.0.0/8,192.168.1.0/24,192.168.0.0/24'`), NOT multiple list entries. Multiple entries cause a parse error like `10.0.0.0/8192.168.1.0/24` (no separator).
@@ -429,7 +437,8 @@ If the second tunnel does not come up, delete it and leave the main tunnel alone
 - WireGuard IP: `10.3.2.5`, interface `WG`
 - Remote endpoint: Sofia public IP
 - LAN: `192.168.0.0/24`
-- Access: the tunnel is the only way in. dropbear listens on `192.168.0.1:22` (LAN instance) and the WAN address, not on `10.3.2.5`, so `ssh root@192.168.0.1` works from Sofia and `ssh root@10.3.2.5` is refused. The PQ SSH server answers on port 2222 of any address the `vpn` zone accepts. The router has about 6 MB of `MemAvailable`; a PQ SSH session takes about 2 MB.
+- Access: dropbear listens on `192.168.0.1:22` (LAN instance) and the WAN address, not on `10.3.2.5`, so `ssh root@192.168.0.1` works from Sofia and `ssh root@10.3.2.5` is refused. The WAN instance (firewall rule `allow ssh`, key login) is the way in when the tunnel is down: `ssh root@valchedrym.ddns.net`, the same host key as over the tunnel.
+- No NAT toward Sofia since 2026-12-16 (ADR-0050): the `vpn` zone (network `WG` and `tailscale0`) and the `lan` zone have `masq '0'`, set by [`scripts/valchedrym-openwrt/provision.sh`](../../scripts/valchedrym-openwrt/provision.sh). Sofia sees Valchedrym devices as `192.168.0.x`, and the alarm (`.10`) and the video recorder (`.11`) see each Sofia client's own address; both take their gateway `192.168.0.1` from DHCP reservations. Traffic out `tailscale0` keeps its own source NAT (`firewall.@nat[0]`, `tailscale snat`, to `100.64.0.13`). The PQ SSH server answers on port 2222 of any address the `vpn` zone accepts. The router has about 6 MB of `MemAvailable`; a PQ SSH session takes about 2 MB.
 - Monitoring: a blackbox ICMP job `valchedrym-icmp` probes 10.3.2.5 every 30 s, and `ValchedrymTunnelDown` posts after 10 minutes, inhibited during Sofia egress outages like `LondonTunnelDown`. An outage at the house (power, or the A1 PPPoE session dropping) cannot be fixed remotely; `ifstatus wan` on the router shows how long the WAN has been up.
 
 #### Valchedrym as a second REALITY entrypoint
@@ -471,7 +480,7 @@ flowchart LR
 - WireGuard IP: `10.3.2.7`, interface `wg0`, peer `vpn.viktorbarzin.me:51821`, keepalive 25s
 - Allowed IPs: `10.0.0.0/8, 192.168.1.0/24, 192.168.8.0/24, 192.168.9.0/24` with `route_allowed_ips=1`. The site's own `192.168.3.0/24` stays out of this list, because routing it into the tunnel cuts the router off from its own LAN (the 2026-04-12 Valchedrym fix). Internet traffic stays on the local ISP.
 - LAN: `192.168.3.0/24`, router `192.168.3.1`. WAN: DHCP with the previous D-Link's MAC `00:18:F3:68:52:92` cloned.
-- Firewall: `lan → vpn` and `vpn → lan` forwarding, `vpn` zone masquerades (Sofia LAN hosts default-route to the Flint, which routes 192.168.3.0/24 to OPNsense too since ADR-0049, so this masquerade is no longer required for the home LAN). SSH (key only, dropbear on 22 and the PQ OpenSSH on 2222) and LuCI answer on the LAN and tunnel addresses for `10.0.0.0/8` sources. Since 2026-10-05 SSH is also open on the public address 77.85.22.145 to any source (firewall rule `mladost3-ssh-wan`, IPv4, key only; Viktor's choice over a Sofia + mx2 allowlist) as the way in when the tunnel is down: `ssh root@77.85.22.145`, or `ssh -J ubuntu@92.5.132.215 root@77.85.22.145` when Sofia's own internet is down (mx2 needs `-i ~/.ssh/backup-mx`). LuCI and everything else stay closed on the WAN.
+- Firewall: `lan → vpn` and `vpn → lan` forwarding. The `vpn` zone does not masquerade since 2026-12-16 (ADR-0050, set by [`scripts/mladost3-openwrt/provision.sh`](../../scripts/mladost3-openwrt/provision.sh)), so Sofia sees Mladost 3 devices as `192.168.3.x`; the Sofia Flint routes `192.168.3.0/24` back through OPNsense (ADR-0049). SSH (key only, dropbear on 22 and the PQ OpenSSH on 2222) and LuCI answer on the LAN and tunnel addresses for `10.0.0.0/8` sources. Since 2026-10-05 SSH is also open on the public address 77.85.22.145 to any source (firewall rule `mladost3-ssh-wan`, IPv4, key only; Viktor's choice over a Sofia + mx2 allowlist) as the way in when the tunnel is down: `ssh root@77.85.22.145`, or `ssh -J ubuntu@92.5.132.215 root@77.85.22.145` when Sofia's own internet is down (mx2 needs `-i ~/.ssh/backup-mx`). LuCI and everything else stay closed on the WAN.
 - banIP 1.0.1 (OpenWrt's nftables ban tool, chosen over fail2ban because Python would take most of the router's ~46 MB spare RAM) guards the WAN: it watches logread for dropbear `Exit before auth from` and LuCI `failed login`, bans an address after 3 hits for 24 h (`ban_logcount=3`, `ban_nftexpiry=24h`), and loads the firehol level 1 blocklist (~3,900 entries). Never banned (`/etc/banip/banip.allowlist`): 10.0.0.0/8, 192.168.0.0/16, Sofia WAN 176.12.22.76, mx2 92.5.132.215 and the router's own address (`ban_autoallowuplink=ip`, not the whole ISP /21). Its events reach Loki as `{job="syslog", host="mladost3-openwrt"} |= "banIP"`. Unban: `nft delete element inet banIP blocklistv4 { <ip> }`, or LuCI → Services → banIP. Verified 2026-10-05: four failed logins from mx2 (before it was allowlisted) banned it within 4 s while key login from Sofia kept working. The address is ISP DHCP and has not changed so far; if it does, the hub's peer endpoint shows the new one once the tunnel is back. uhttpd serves plain HTTP on :80 with `redirect_https=0`, so the reverse-proxy ingress can reach it.
 - DNS: dnsmasq forwards to `9.9.9.9` / `8.8.4.4`, with `rebind_domain viktorbarzin.me` so internal names (A = 10.0.20.203) resolve, as on Valchedrym.
 - Names: `mladost3.viktorbarzin.lan` = 10.3.2.7, `mladost3-openwrt.viktorbarzin.lan` = 192.168.3.1 (PTR in `3.168.192.in-addr.arpa`), all declared in `stacks/technitium/modules/technitium/static_records.tf`. LuCI is public at `mladost3.viktorbarzin.me` behind Authentik.
@@ -631,7 +640,7 @@ Vault versions (below).
 **Common causes**:
 1. **Split DNS working too well**: Client resolves to Cloudflare IP instead of internal LAN IP. Expected for proxied domains — use direct domain (e.g., `immich-direct.viktorbarzin.me`).
 2. **ACL policy**: Headscale ACL blocks client from accessing certain subnets.
-3. **OPNsense NAT rule missing**: Traffic from VPN subnet not routed to VLAN 20. Since ADR-0049 OPNsense NATs nothing on WAN; the rules left are toward the WireGuard sites.
+3. **OPNsense NAT rule missing**: Traffic from VPN subnet not routed to VLAN 20. Since ADR-0049 OPNsense NATs nothing on WAN, and since ADR-0050 nothing toward the WireGuard sites except the tailnet.
 
 **Fix**: For proxied domains, use non-proxied DNS names. Check Headscale ACL policy. Verify OPNsense NAT rules (`playbooks/files/opnsense/nat_outbound.yml`).
 

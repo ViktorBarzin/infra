@@ -370,3 +370,93 @@ func TestPagesPublishOwnerSecretIsRefusedLocally(t *testing.T) {
 		t.Fatal("16 KiB secret not sent")
 	}
 }
+
+// --state (2026-12-16): a Bundle's public links keep a small saved value, read
+// and written by the page through the shell; pages state shows or clears it.
+func TestPagesPublishDirSendsState(t *testing.T) {
+	_, body := recordServer(t, `{"url":"u","path":"wizard/2026-12-16-reader"}`)
+	if _, err := captureStdout(t, func() error {
+		return pagesPublish([]string{ownerSecretDir(t), "--state", "--public"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if (*body)["state"] != true || (*body)["public"] != true {
+		t.Fatalf("body = %v", *body)
+	}
+}
+
+func TestPagesPublishWithoutStateSendsNone(t *testing.T) {
+	_, body := recordServer(t, `{"url":"u","path":"wizard/2026-12-16-reader"}`)
+	if _, err := captureStdout(t, func() error { return pagesPublish([]string{ownerSecretDir(t)}) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := (*body)["state"]; ok {
+		t.Fatalf("body = %v", *body)
+	}
+}
+
+func TestPagesPublishStateIsRefusedForOneFile(t *testing.T) {
+	for _, fp := range []string{writeTempMD(t, "page.html", "<title>P</title>"), writeTempMD(t, "doc.md", "# D")} {
+		p, _ := recordServer(t, `{"url":"u"}`)
+		if err := pagesPublish([]string{fp, "--state"}); err == nil {
+			t.Errorf("%s: no error", fp)
+		}
+		if *p != "" {
+			t.Errorf("%s: sent %s anyway", fp, *p)
+		}
+	}
+}
+
+func TestPagesStatePrintsTheValue(t *testing.T) {
+	p, body := recordServer(t, `{"page":"wizard/2026-12-16-reader","state":true,"links":[{"url":"https://pages.viktorbarzin.me/p/aa/","value":"page 12"}]}`)
+	out, err := captureStdout(t, func() error { return pagesState([]string{"reader"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *p != "/state" || (*body)["page"] != "reader" || (*body)["clear"] != false || (*body)["shared"] != false {
+		t.Fatalf("path = %q body = %v", *p, *body)
+	}
+	if out != "page 12\n" {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestPagesStateClears(t *testing.T) {
+	_, body := recordServer(t, `{"page":"shared/2026-12-16-reader","state":true,"links":[{"url":"https://pages.viktorbarzin.me/p/aa/","value":null}]}`)
+	out, err := captureStdout(t, func() error { return pagesState([]string{"reader", "--clear", "--shared"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if (*body)["clear"] != true || (*body)["shared"] != true {
+		t.Fatalf("body = %v", *body)
+	}
+	if !strings.Contains(out, "cleared") || !strings.Contains(out, "shared/2026-12-16-reader") {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestPagesStateNothingSavedPrintsNothing(t *testing.T) {
+	recordServer(t, `{"page":"wizard/2026-12-16-reader","state":true,"links":[{"url":"https://pages.viktorbarzin.me/p/aa/","value":null}]}`)
+	out, err := captureStdout(t, func() error { return pagesState([]string{"reader"}) })
+	if err != nil || out != "" {
+		t.Fatalf("out = %q err = %v", out, err)
+	}
+}
+
+func TestPagesStateWithSeveralLinksNamesEach(t *testing.T) {
+	recordServer(t, `{"page":"wizard/r","state":true,"links":[{"url":"https://x/p/aa/","value":"one"},{"url":"https://x/p/bb/","value":null}]}`)
+	out, err := captureStdout(t, func() error { return pagesState([]string{"r"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "https://x/p/aa/\tone\nhttps://x/p/bb/\t\n" {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestPagesStateNeedsAPage(t *testing.T) {
+	p, _ := recordServer(t, `{}`)
+	if err := pagesState(nil); err == nil || *p != "" {
+		t.Fatalf("err = %v, sent %q", err, *p)
+	}
+}

@@ -57,3 +57,19 @@ Consequences:
 - The secret is only as private as the pages repo: `viktor/pages` on Forgejo, private, no push mirror, no forks, no collaborators, two deploy keys (learn read-only, pages-publish read-write). It stays in git history after a republish removes it.
 - Anyone who can reach the learn Service inside the cluster can send the header and read it, the same trust class as every private page.
 - The answer goes to whatever document is in the shell's frame at that moment. The shell's `frame-src 'self'` keeps that on this host, so a Bundle that navigates its frame to another page on the site hands that page the secret.
+
+## Amendment 2026-12-16: saved state per public link
+
+Viktor publishes a Bundle with one public link that must remember a reader's progress on every device. A sandboxed page has no storage, so the shell bridges it, as it does for location and the owner secret. The link is the key: anyone holding it may read and write its value, with no sign-in.
+
+- `homelab pages publish <dir>/ --state` writes `"state": true` into the Bundle marker. A publish without the flag turns it off. Bundles only.
+- pages-publish answers `GET` and `PUT /_state/<token>` with no auth, routed on `pages.viktorbarzin.me/_state/` by its own ingress. It answers only when `p/<token>` is a symlink to a Bundle inside its clone whose marker has state on; else 404. A value is at most 4096 bytes of UTF-8; a token gets at most 30 writes a minute (in memory, one replica). Answers carry `Cache-Control: no-store` and no CORS header.
+- Values are files named by token on the NFS volume `pages-publish-state`, outside the clone. A republish keeps them; unpublish, unshare and the expiry sweep delete them; git never holds them. Caddy 404s `/_state/` in case a request reaches the learn pod.
+- A page posts `{type: "pages:state", op: "get"}` or `{type: "pages:state", op: "set", value}`. The shell answers each request once, to its own frame, in order: `{type, op, ok: true, value}` (null when nothing is saved) for get, `{type, op, ok: true}` for set, or `{type, op, ok: false}`. The token comes from the shell's URL, never from the message. The shell refuses a non-string or over-4096-byte value itself.
+- `homelab pages state <page>` prints the value and `--clear` deletes it, through `POST /state` with the publisher's API token.
+
+Consequences:
+
+- Whoever holds a link can overwrite its value. That is the same trust as reading the page, and the value is not private from them.
+- Any document in the shell's frame on that link can use the value, as with the owner secret.
+- A read during a republish of that Bundle can answer 404 for a moment, because the clone's Bundle dir is rewritten then.

@@ -200,6 +200,19 @@ resource "kubernetes_config_map" "caddyfile" {
       	handle @pages_owner_file {
       		respond "Not Found" 404
       	}
+      	# /_state/<token> is a public link's saved value (the shell's
+      	# pages:state bridge). Traefik sends that path to pages-publish
+      	# (stacks/pages-publish, module "ingress_state"), which keeps the values
+      	# on its own volume, outside this tree. Should a request reach this pod
+      	# anyway, it gets a 404 here rather than falling into the identity
+      	# handles' try_files.
+      	@pages_state {
+      		host pages.viktorbarzin.me
+      		path /_state /_state/*
+      	}
+      	handle @pages_state {
+      		respond "Not Found" 404
+      	}
       	# GET /_owner/<token>: the owner secret of the Bundle behind the public
       	# link /p/<token>/, for the pages shell's owner bridge (pages-shell.html).
       	# On the GATED host, so it sits behind forward auth like any private
