@@ -38,8 +38,10 @@ mkt3() { # root, devnum, user:bytes...
   done
 }
 
-run() { # root, state, [clamp file], [t3 root] -> stdout
+run() { # root, state, [clamp file], [t3 root], [diskstats] -> stdout
   local root="$1" state="$2" clamp="${3:-/nonexistent}" t3="${4:-/nonexistent}"
+  local disk="${5:-/nonexistent}"
+  DEVVM_IO_FAIRSHARE_DISKSTATS="$disk" \
   DEVVM_IO_GUARD_CLAMP_FILE="$clamp" \
   DEVVM_IO_FAIRSHARE_CGROUP_ROOT="$root" \
   DEVVM_IO_FAIRSHARE_T3_ROOT="$t3" \
@@ -47,6 +49,12 @@ run() { # root, state, [clamp file], [t3 root] -> stdout
   DEVVM_IO_FAIRSHARE_DRY_RUN=1 \
   DEVVM_TEXTFILE_DIR="" \
   bash "$SCRIPT" 2>/dev/null
+}
+
+# A fake /proc/diskstats line for the root device: cumulative reads completed
+# (field 4) and milliseconds spent reading (field 7).
+mkdisk() { # file, reads, read ms
+  printf '%s %s dm-0 %s 0 0 %s 0 0 0 0 0 0 0\n' "${DN%%:*}" "${DN##*:}" "$2" "$3" > "$1"
 }
 
 DN="$(lsblk -no MAJ:MIN "$(awk '$2=="/"{print $1}' /proc/mounts | head -1)" 2>/dev/null | head -1 | tr -d ' ')"
@@ -197,6 +205,63 @@ else
   fi
   rm -rf "$T6" "$T7"
 fi
+
+# --- caps apply only while the disk is slow --------------------------------
+# A share is a fixed number, so it throttles a user even when the disk is idle.
+# On 2026-12-16 three users counted as active, emo only through an attached
+# terminal, and wizard's T3 unit sat at 60 reads/s against a 66 cap while the
+# disk was 28% busy at 7 ms a read. The caps now apply only when reads took
+# longer than 15 ms on average over the last interval.
+T8=$(mktemp -d); S8="$T8/state"; D8="$T8/diskstats"
+mktree "$T8/cg" "$DN" 1000:0 1002:0
+mkdisk "$D8" 1000 10000
+run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8" >/dev/null
+sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
+mktree "$T8/cg" "$DN" 1000:$((16 * 1024 * 1024)) 1002:$((16 * 1024 * 1024))
+mkdisk "$D8" 2000 18000                     # 1000 reads at 8 ms
+out11="$(run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8")"
+if grep -q '2 active' <<<"$out11" && grep -q 'reads took 8 ms' <<<"$out11" \
+   && [[ "$(grep -c 'io.max: riops=max rbps=max wbps=max' <<<"$out11")" == 2 ]]; then
+  ok "two working users stay uncapped while the disk answers in 8 ms"
+else
+  bad "two working users stay uncapped while the disk answers in 8 ms" "got: $(tr '\n' '|' <<<"$out11")"
+fi
+
+sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
+mktree "$T8/cg" "$DN" 1000:$((32 * 1024 * 1024)) 1002:$((32 * 1024 * 1024))
+mkdisk "$D8" 3000 48000                     # 1000 reads at 30 ms
+out12="$(run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8")"
+if [[ "$(grep -c 'io.max: riops=200 rbps=31457280 wbps=31457280' <<<"$out12")" == 2 ]]; then
+  ok "the shares apply when reads take 30 ms"
+else
+  bad "the shares apply when reads take 30 ms" "got: $(tr '\n' '|' <<<"$out12")"
+fi
+
+# A disk that served only a handful of reads is not contended, whatever they
+# cost: slow reads with nothing queued come from the host, and capping devvm's
+# users cannot speed them up.
+sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
+mktree "$T8/cg" "$DN" 1000:$((48 * 1024 * 1024)) 1002:$((48 * 1024 * 1024))
+mkdisk "$D8" 3010 49000                     # 10 reads at 100 ms
+out13="$(run "$T8/cg" "$S8" /nonexistent /nonexistent "$D8")"
+if [[ "$(grep -c 'io.max: riops=max rbps=max wbps=max' <<<"$out13")" == 2 ]]; then
+  ok "ten slow reads in an interval leave the users uncapped"
+else
+  bad "ten slow reads in an interval leave the users uncapped" "got: $(tr '\n' '|' <<<"$out13")"
+fi
+
+# The guard's clamp still wins over a fast disk.
+C8="$T8/clamp"; echo 50 > "$C8"
+sed -i 's/^__ts .*/__ts '"$(( $(date +%s) - 120 ))"'/' "$S8" 2>/dev/null
+mktree "$T8/cg" "$DN" 1000:$((64 * 1024 * 1024)) 1002:$((64 * 1024 * 1024))
+mkdisk "$D8" 4010 57000                     # 1000 reads at 8 ms
+out14="$(run "$T8/cg" "$S8" "$C8" /nonexistent "$D8")"
+if [[ "$(grep -c 'io.max: riops=50 rbps=max wbps=max' <<<"$out14")" == 2 ]]; then
+  ok "a fast disk does not lift the guard's clamp"
+else
+  bad "a fast disk does not lift the guard's clamp" "got: $(tr '\n' '|' <<<"$out14")"
+fi
+rm -rf "$T8"
 
 rm -rf "$T" "$T2" "$T3" "$T4" "$T5"
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
