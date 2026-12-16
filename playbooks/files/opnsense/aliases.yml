@@ -9,10 +9,6 @@ aliases:
 - name: wg_snat_pending
   type: network
   content:
-  - 10.3.2.6/32
-  - 192.168.8.0/24
-  - 192.168.9.0/24
-  - 192.168.10.0/24
   - 10.3.2.5/32
   - 192.168.0.0/24
   description: Sites still NATed to 10.3.2.1 (ADR-0050, transient)
