@@ -21,6 +21,16 @@ when:
   branch: master
   repo: viktor/infra
 
+# The clone step asks for the apply step's memory. Its pod is the first
+# consumer of the workspace PVC, which is local-path (WaitForFirstConsumer),
+# so the node it lands on is the node every later step must run on. With the
+# plugin-git default request (50Mi), the scheduler picked a CI node that had
+# room for the clone but not for apply's 3Gi, and apply sat Pending with
+# "didn't match PersistentVolume's node affinity" on the other node and
+# "Insufficient memory" on its own: pipeline #5643 waited 2 h on k8s-node2 at
+# 97% of its memory requests on 2026-12-16 after a kured drain of k8s-node3
+# moved two databases onto it (PodUnschedulable). Asking for 3Gi here places
+# the workspace where apply fits; the clone runs for seconds.
 clone:
   git:
     image: woodpeckerci/plugin-git
@@ -29,6 +39,13 @@ clone:
       depth: 2
       attempts: 5
       backoff: 10s
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            memory: 3Gi
+          limits:
+            memory: 6Gi
 
 steps:
   # Audit feed for the allow-then-audit contribution model: any master push by

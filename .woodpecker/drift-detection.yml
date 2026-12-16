@@ -16,6 +16,9 @@ when:
   event: cron
   cron: drift-detection
 
+# The clone step asks for detect-drift's memory so the local-path workspace
+# PVC binds on a node where that step fits (see the clone comment in
+# default.yml).
 clone:
   git:
     image: woodpeckerci/plugin-git
@@ -23,6 +26,13 @@ clone:
       partial: false
       depth: 1
       attempts: 3
+    backend_options:
+      kubernetes:
+        resources:
+          requests:
+            memory: 2Gi
+          limits:
+            memory: 4Gi
 
 steps:
   - name: detect-drift

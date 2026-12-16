@@ -713,7 +713,12 @@ on all three agents as `WOODPECKER_BACKEND_K8S_POD_NODE_SELECTOR`). Each node
 that runs a step unpacks that step's image onto its root disk, and the
 workspace PVC is `local-path` on the same disk, so fewer nodes means fewer
 unpacks on the shared HDD pool. Two nodes, so a drain of one leaves the other.
-When both are full on memory requests, a step pod waits Pending. The
+When both are full on memory requests, a step pod waits Pending. The workspace
+PVC binds on the node of a pipeline's first pod, the clone step, and every later
+step has to follow it there; so in `default.yml` and `drift-detection.yml` the
+clone step requests the same memory as the heavy step after it (3Gi and 2Gi),
+and the workspace lands where that step fits. Without it, the clone took a
+node with room for itself only and the apply step waited there indefinitely. The
 claude-agent-service pods use the same two nodes for the same reason
 (`claude-agent.viktorbarzin.me/image-node`). This stack applies from a
 workstation only (see the `helm_release` comment), so a change to the node
