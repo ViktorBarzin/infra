@@ -258,22 +258,6 @@ port_forwards:
   associated_rule: pass
   public: [49152-49252]
   disabled: false
-- description: Headscale STUN (embedded DERP)
-  interface: wan
-  ipprotocol: inet
-  protocol: udp
-  source:
-    any: true
-  destination:
-    ip: wanip
-    port: '3479'
-  target:
-    alias: k8s_shared_lb
-  local_port: '3479'
-  natreflection: enable
-  associated_rule: pass
-  public: ['3479']
-  disabled: false
 - description: qBittorrent torrenting (TCP)
   interface: wan
   ipprotocol: inet
