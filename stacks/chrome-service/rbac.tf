@@ -5,7 +5,7 @@
 # their own logins (emo's: stacks/chrome-emo), and emo must not reach Viktor's.
 #
 # This ServiceAccount stays here as emo's non-interactive kubectl identity: the
-# devvm provisioner (scripts/t3-provision-users.sh install_browser_kubeconfig)
+# devvm provisioner (scripts/t3-provision-users.sh install_sa_kubeconfig)
 # looks it up in this namespace and installs its token as emo's DEFAULT kubeconfig
 # context, keeping his personal OIDC login as `oidc@homelab`. What it may do:
 # cluster read-only (below), and pods/portforward ONLY in chrome-emo
