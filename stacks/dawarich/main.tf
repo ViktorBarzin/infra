@@ -659,6 +659,12 @@ module "ingress" {
 }
 
 # Paired with DawarichIngestionStale alert in monitoring/prometheus_chart_values.tpl.
+# Runs hourly: the alert reads the pushed gauge, so the gauge can only be as
+# fresh as the last run. When this ran once a day (06:30), a phone that
+# resumed uploading at 18:38 on 2026-12-16 after a 42 h gap still tripped the
+# 48 h alert at 00:45 the next morning from the stale 06:30 snapshot, and it
+# would have kept firing until the next 06:30 run. The query is an index-only
+# scan on index_points_on_user_id_and_created_at (0.1 ms), so hourly is cheap.
 resource "kubernetes_cron_job_v1" "ingestion_freshness_monitor" {
   metadata {
     name      = "ingestion-freshness-monitor"
@@ -667,7 +673,7 @@ resource "kubernetes_cron_job_v1" "ingestion_freshness_monitor" {
   spec {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
-    schedule                      = "30 6 * * *"
+    schedule                      = "17 * * * *"
     starting_deadline_seconds     = 300
     successful_jobs_history_limit = 1
     job_template {

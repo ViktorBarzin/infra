@@ -7895,6 +7895,10 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Privatebin has no available replicas (and is not parked/enrolled)"
+          # The gauges below are pushed by the hourly CronJob
+          # ingestion-freshness-monitor (stacks/dawarich/main.tf), so they lag
+          # the database by up to 1 h. It ran daily until 2026-12-17, which let
+          # a 24 h stale snapshot fire this alert after uploads had resumed.
           - alert: DawarichIngestionStale
             expr: (time() - dawarich_last_point_ingested_timestamp{user="viktor"}) > 172800
             for: 15m
@@ -7902,14 +7906,14 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Dawarich: no points from viktor in >2 days"
-              description: "The iOS Dawarich app likely stopped sending location points. Open the app, verify it's running, and check background location permissions. Server-side is healthy when this alert fires — the issue is client-side."
+              description: "Viktor's phone (Overland, tracker iphone-15pro) likely stopped sending location points. Open the app, verify it's running, and check Location Services is Always and Background App Refresh is on. Server-side is usually healthy when this alert fires; the issue is client-side."
           - alert: DawarichIngestionMonitorStale
             expr: (time() - dawarich_ingestion_monitor_last_push_timestamp{user="viktor"}) > 129600
             for: 15m
             labels:
               severity: warning
             annotations:
-              summary: "Dawarich ingestion freshness monitor hasn't pushed in >36h"
+              summary: "Dawarich ingestion freshness monitor (hourly) hasn't pushed in >36h"
               description: "CronJob ingestion-freshness-monitor in dawarich ns isn't running or failing. Check `kubectl -n dawarich get cronjob ingestion-freshness-monitor` and recent Job logs."
           - alert: DawarichIngestionMonitorNeverRun
             expr: absent(dawarich_ingestion_monitor_last_push_timestamp{user="viktor"})
@@ -7918,7 +7922,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Dawarich ingestion freshness monitor has never pushed"
-              description: "Expected `dawarich_ingestion_monitor_last_push_timestamp` to appear once the daily CronJob runs. Check the CronJob in dawarich namespace."
+              description: "Expected `dawarich_ingestion_monitor_last_push_timestamp` to appear once the hourly CronJob runs. Check the CronJob in dawarich namespace."
           # Camera import (stacks/camera-import): the uploader container pushes
           # these gauges every 30 s round. A photo the camera has sent sits in
           # the inbox until Immich takes it, and the camera already shows it as
