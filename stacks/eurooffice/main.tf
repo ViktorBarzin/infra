@@ -103,7 +103,7 @@ resource "kubernetes_deployment" "eurooffice" {
       spec {
         container {
           name  = "eurooffice"
-          image = "ghcr.io/euro-office/documentserver:v9.3.8"
+          image = "ghcr.io/euro-office/documentserver:v9.3.9"
           # Docservice, converter, nginx and the bundled Postgres, Redis and
           # RabbitMQ share this one container. OnlyOffice with an external
           # database fitted in 1.5Gi; the limit leaves room for converting
