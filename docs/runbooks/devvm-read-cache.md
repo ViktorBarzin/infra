@@ -21,7 +21,7 @@ The devvm may write **22.6 GB a day** to the SSD: what keeps the drive's remaini
 Check the pace:
 
 ```sh
-homelab metrics query 'rate(devvm_cache_ssd_written_bytes_total{instance="devvm"}[7d]) * 86400 / 1e9'   # GB/day
+homelab metrics query 'increase(devvm_cache_ssd_written_bytes_total{instance="devvm"}[7d]) / 7 / 1e9'   # GB/day, 7-day average
 homelab metrics query 'rate(devvm_cache_read_hits_total[1d]) / (rate(devvm_cache_read_hits_total[1d]) + rate(devvm_cache_read_misses_total[1d]))'   # read hit ratio
 ```
 

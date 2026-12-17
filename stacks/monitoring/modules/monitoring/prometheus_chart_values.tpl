@@ -2389,7 +2389,10 @@ serverFiles:
           # DiskSSDWearPace 10-year line leaves after HA Sofia. A smaller cache
           # writes less, so the fix for this alert is to shrink the cache.
           - alert: DevvmReadCacheOverWearBudget
-            expr: rate(devvm_cache_ssd_written_bytes_total{instance="devvm"}[7d]) * 86400 > 22.6e9
+            # increase()/7, not rate(): rate() over a series younger than 7
+            # days is its recent slope, so the one-time fill after a build
+            # would read as a week at that pace.
+            expr: increase(devvm_cache_ssd_written_bytes_total{instance="devvm"}[7d]) / 7 > 22.6e9
             for: 1h
             labels:
               severity: warning
@@ -2400,7 +2403,7 @@ serverFiles:
             # The 7-day alert above sees a runaway writer a week late. This one
             # fires when one day runs at twice the budget. Building or resizing
             # the cache writes its size once (32 GiB), so it can fire on that day.
-            expr: rate(devvm_cache_ssd_written_bytes_total{instance="devvm"}[1d]) * 86400 > 45.2e9
+            expr: increase(devvm_cache_ssd_written_bytes_total{instance="devvm"}[1d]) > 45.2e9
             for: 6h
             labels:
               severity: warning
