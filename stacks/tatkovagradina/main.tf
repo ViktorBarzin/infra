@@ -27,8 +27,8 @@ variable "tls_secret_name" {
 #   better_auth_secret, oidc_client_id   the module's auth ExternalSecret
 #   link_token_secret, client_key_secret, brevo_webhook_token
 #                                        random, signing keys of the shop
-#   smtp_host, smtp_port, smtp_user, mail_from, mail_allowlist,
-#   shop_owner_email                     mail settings (spam@, demo allowlist)
+#   smtp_host, smtp_port, mail_from, mail_allowlist,
+#   shop_owner_email                     mail settings (demo allowlist)
 #   econt_*, speedy_*                    courier logins: Econt's public demo
 #                                        account, Speedy empty until its test
 #                                        account arrives (empty = hidden)
@@ -38,7 +38,7 @@ variable "tls_secret_name" {
 #   listmonk_api_user, listmonk_api_token
 #                                        Listmonk API user `shop` (listmonk.tf)
 #   rybbit_site_id                       the shop's own Analytics site
-# SMTP_PASSWORD is spam@'s password from secret/platform mailserver_accounts
+# SMTP_PASSWORD is tatkovagradina@'s password from secret/platform mailserver_accounts
 # (mail.tf), and the bucket's S3_* come from secret/garage-apps/tatkovagradina
 # (bucket.tf).
 module "app" {
@@ -76,7 +76,6 @@ module "app" {
   app_secret_env = {
     SMTP_HOST           = "smtp_host"
     SMTP_PORT           = "smtp_port"
-    SMTP_USER           = "smtp_user"
     MAIL_FROM           = "mail_from"
     MAIL_ALLOWLIST      = "mail_allowlist"
     SHOP_OWNER_EMAIL    = "shop_owner_email"
@@ -98,6 +97,8 @@ module "app" {
     # Demo mode: noindex, the mail allowlist, courier test accounts and the
     # admin banner. True only when the shop replaces tatkovagradina.com.
     { name = "SHOP_LAUNCHED", value = "false" },
+    # The shop's own sending mailbox; its password is SMTP_PASSWORD (mail.tf).
+    { name = "SMTP_USER", value = "tatkovagradina@viktorbarzin.me" },
     { name = "CATALOG_SOURCE_URL", value = "https://tatkovagradina.com" },
     { name = "LISTMONK_URL", value = "http://listmonk.tatkovagradina.svc.cluster.local:9000" },
     { name = "LISTMONK_LIST_NAME", value = "Бюлетин" },

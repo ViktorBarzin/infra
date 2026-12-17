@@ -1,13 +1,15 @@
 # Mail. The shop and Listmonk submit to the in-cluster mailserver on 587,
-# authenticated as spam@, and send From: tatkovagradina@viktorbarzin.me, which
-# the alias in stacks/mailserver extra/aliases.txt allows. Brevo relays it out
+# authenticated as the shop's own mailbox tatkovagradina@viktorbarzin.me, and
+# send From: that address. Bounces and replies stay in that mailbox (its
+# self-alias is in stacks/mailserver extra/aliases.txt). Brevo relays it out
 # (300 a day, shared). The mailserver's certificate names *.viktorbarzin.me,
 # not mailserver.mailserver.svc, so a client that checks the name fails.
 #
-# spam@'s password comes from its source, secret/platform mailserver_accounts,
+# The password comes from its source, secret/platform mailserver_accounts,
 # the map the mailserver itself reads, so a password change reaches the shop
-# without a copy to update (tripit holds the same value as a copy in
-# secret/tripit PLANS_IMAP_PASSWORD). The template keeps only spam@'s entry.
+# without a copy to update. The template keeps only the shop's entry. A copy
+# for reading the mailbox over IMAP is in secret/ivanpetrov/tatkovagradina/app
+# (smtp_user, smtp_password); the app does not read it.
 locals {
   mail_secret = "tatkovagradina-smtp"
   mail_secret_env = [
@@ -43,7 +45,7 @@ resource "kubernetes_manifest" "mail" {
             }
           }
           data = {
-            password = "{{ .accounts | fromJson | dig \"spam@viktorbarzin.me\" \"\" }}"
+            password = "{{ .accounts | fromJson | dig \"tatkovagradina@viktorbarzin.me\" \"\" }}"
           }
         }
       }

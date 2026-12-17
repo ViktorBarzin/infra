@@ -41,7 +41,7 @@ INSERT INTO desired (key, value) VALUES
     'host', '${smtp_host}',
     'port', 587,
     'auth_protocol', 'login',
-    'username', 'spam@viktorbarzin.me',
+    'username', 'tatkovagradina@viktorbarzin.me',
     'password', :'smtp_password',
     'hello_hostname', '${hello_hostname}',
     'max_conns', 2,
