@@ -232,13 +232,34 @@ resource "kubernetes_cluster_role" "namespace_owner_readonly" {
 
   rule {
     api_groups = [""]
-    resources  = ["pods", "services", "configmaps", "events"]
+    resources  = ["pods", "services", "endpoints", "configmaps", "persistentvolumeclaims", "events"]
     verbs      = ["get", "list", "watch"]
   }
 
   rule {
     api_groups = ["apps"]
-    resources  = ["deployments", "statefulsets", "daemonsets"]
+    resources  = ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    verbs      = ["get", "list", "watch"]
+  }
+
+  # Enough to see where things run and how they are exposed (homelab
+  # services lists ingresses), so a namespace owner's agent can reason about
+  # what to deploy where. No secrets, no pod logs (Loki has those), no writes.
+  rule {
+    api_groups = ["batch"]
+    resources  = ["jobs", "cronjobs"]
+    verbs      = ["get", "list", "watch"]
+  }
+
+  rule {
+    api_groups = ["networking.k8s.io"]
+    resources  = ["ingresses", "networkpolicies"]
+    verbs      = ["get", "list", "watch"]
+  }
+
+  rule {
+    api_groups = ["storage.k8s.io"]
+    resources  = ["storageclasses"]
     verbs      = ["get", "list", "watch"]
   }
 }
