@@ -74,6 +74,13 @@ module "app" {
     limits   = { memory = "512Mi" }
   }
 
+  # tatkovagradina.com and its names reach this app through the tunnel in
+  # Ivan's Cloudflare account (domain.tf). They are trusted origins for CSRF
+  # and sign-in callbacks now; the module host moves to tatkovagradina.com on
+  # launch day, so sign-in and mail links use it.
+  extra_hosts          = local.com_hosts
+  extra_public_origins = [for h in local.com_hosts : "https://${h}"]
+
   postgresql_host  = var.postgresql_host
   tls_secret_name  = var.tls_secret_name
   kube_config_path = var.kube_config_path

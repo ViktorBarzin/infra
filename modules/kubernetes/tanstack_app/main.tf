@@ -512,6 +512,32 @@ module "ingress" {
   }
 }
 
+# One more ingress per var.extra_hosts name, with the same settings as the
+# main one. No DNS record and no monitor or homepage tile: the name's DNS is
+# not in our zone, and the main ingress owns the tile.
+module "ingress_extra" {
+  for_each = toset(var.extra_hosts)
+  source   = "../ingress_factory"
+
+  auth                           = "app"
+  dns_type                       = "none"
+  external_monitor               = false
+  homepage_enabled               = false
+  namespace                      = kubernetes_namespace.this.metadata[0].name
+  name                           = "${var.name}-${replace(each.value, ".", "-")}"
+  service_name                   = kubernetes_service.this.metadata[0].name
+  port                           = var.http_port
+  tls_secret_name                = var.tls_secret_name
+  root_domain                    = var.root_domain
+  full_host                      = each.value
+  skip_default_rate_limit        = var.ingress.rate_limit != null
+  custom_content_security_policy = var.ingress.custom_content_security_policy
+  extra_middlewares              = local.ingress_middlewares
+  anti_ai_scraping               = var.ingress.anti_ai_scraping
+  turnstile                      = var.ingress.turnstile
+  turnstile_strict               = var.ingress.turnstile_strict
+}
+
 # User traffic only from Traefik, /metrics only from Prometheus.
 resource "kubernetes_network_policy_v1" "ingress" {
   metadata {

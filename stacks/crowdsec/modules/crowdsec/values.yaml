@@ -446,7 +446,8 @@ appsec:
     #    detection rules (911100-944999) are removed on that path, as for
     #    session replay; the rest of the host keeps full CRS and every path
     #    keeps virtual patching. The app checks CSRF and validates each input
-    #    with zod. When the shop moves to tatkovagradina.com, add that host.
+    #    with zod. The same holds on tatkovagradina.com, www and new, the
+    #    shop's own names (infra#307).
     #    Host and path both have to match (chained rule).
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
@@ -468,7 +469,7 @@ appsec:
         - SecRule REQUEST_FILENAME "@beginsWith /_t/r/session-replay/" "id:1000105,phase:1,pass,nolog,t:none,ctl:ruleRemoveById=911100-944999"
         - SecRule REQUEST_HEADERS:Host "@streq glitchtip.viktorbarzin.me" "id:1000106,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /api/0/" "t:none,ctl:ruleRemoveById=942100-942999"
-        - SecRule REQUEST_HEADERS:Host "@streq tatkovagradina.viktorbarzin.me" "id:1000107,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_HEADERS:Host "@rx ^(tatkovagradina\.viktorbarzin\.me|(new\.|www\.)?tatkovagradina\.com)$" "id:1000107,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /_serverFn/" "t:none,ctl:ruleRemoveById=911100-944999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which

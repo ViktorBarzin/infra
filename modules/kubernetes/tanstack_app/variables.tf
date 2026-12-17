@@ -212,6 +212,12 @@ variable "host" {
   description = "Full hostname. null means \"<name>.<root_domain>\". Passed to ingress_factory as full_host only when set."
 }
 
+variable "extra_hosts" {
+  type        = list(string)
+  default     = []
+  description = "More hostnames for the same app, each with its own ingress and the same middlewares, and no DNS record in our zone. For a domain whose DNS lives elsewhere, such as a tunnel in its owner's Cloudflare account. List the https:// origins in extra_public_origins as well."
+}
+
 variable "extra_public_origins" {
   type        = list(string)
   default     = []
