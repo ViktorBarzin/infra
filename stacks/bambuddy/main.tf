@@ -332,14 +332,20 @@ resource "kubernetes_deployment" "bambuddy" {
             period_seconds  = 30
             timeout_seconds = 5
           }
-          # A slice of a large multi-part plate peaks around 1-2 GiB.
+          # Idles at 50-150 MiB. A lithophane from the lithophane skill is the
+          # heaviest slice we run: a square 160 mm photo (2.9M faces, 0.12 mm
+          # layers, 100% infill) peaked at 3.41 GiB memory.peak, measured
+          # 2026-12-17 in a scratch pod with this image. Such a slice was
+          # memcg-killed at the old 3Gi limit (KernelOOMKiller, bambustu_main).
+          # 4Gi is the tier-4-aux LimitRange max per container; going higher
+          # needs a custom LimitRange for the namespace.
           resources {
             requests = {
               cpu    = "20m"
               memory = "256Mi"
             }
             limits = {
-              memory = "3Gi"
+              memory = "4Gi"
             }
           }
         }

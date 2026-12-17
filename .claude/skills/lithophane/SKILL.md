@@ -37,7 +37,7 @@ Done when it prints `watertight=True` with 6.0 among the standing sizes (the thi
 <skill>/slice.sh $S/out/lithophane.3mf $S/out/lithophane.gcode.3mf
 ```
 
-The script port-forwards to the `bambu-studio-api` sidecar in the `bambuddy` pod and closes the forward on exit. Done when its output shows `layer_height = 0.12`, `sparse_infill_density = 100%`, `brim_type = outer_only`, `filament_type = PLA`, `curr_bed_type = Textured PEI Plate`, and about 1081 layers. Keep the sliced file out of Bambuddy: files over about 30 MB run its 1 GiB container out of memory.
+The script port-forwards to the `bambu-studio-api` sidecar in the `bambuddy` pod and closes the forward on exit. Done when its output shows `layer_height = 0.12`, `sparse_infill_density = 100%`, `brim_type = outer_only`, `filament_type = PLA`, `curr_bed_type = Textured PEI Plate`, and about 1081 layers. The sidecar has a 4Gi memory limit and a square 160 mm photo peaks at about 3.4 GiB while slicing, so a larger `--long` can get the slicer killed (HTTP error, `signal SIGKILL` in the sidecar log). Keep the sliced file out of Bambuddy: files over about 30 MB run its 1 GiB container out of memory.
 
 ## 4. Check the printer
 
