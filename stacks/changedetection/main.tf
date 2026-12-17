@@ -119,7 +119,7 @@ resource "kubernetes_deployment" "changedetection" {
 
         container {
           name  = "changedetection"
-          image = "ghcr.io/dgtlmoon/changedetection.io:0.71.3@sha256:0f930879aec40b9b9d1d39b07136962393972c434f6b10b9e25046103c522480"
+          image = "ghcr.io/dgtlmoon/changedetection.io:0.71.4@sha256:444db9ddda32fbec09b1026d3f9664367209fa1376b7e4f6cb11660fff45eb05"
           env {
             name  = "PLAYWRIGHT_DRIVER_URL"
             value = "ws://localhost:3000"
