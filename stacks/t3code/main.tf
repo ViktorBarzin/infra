@@ -62,6 +62,21 @@ locals {
       port  = u.t3_port
     } if try(u.t3_host, null) != null && try(u.t3_port, null) != null
   }
+
+  # The Service the native routes below send a user's host to. A user whose
+  # t3 serve is switched off (roster `t3_serve: false` or `parked: true`)
+  # keeps the host, the routes and t3-serve-<user>, so turning it back on is
+  # one roster edit, but the routes go to t3-dispatch instead: it answers
+  # 403 (no proxy secret on these routes) where the stopped server would
+  # leave Traefik answering 502. Those 502s, from the walloff probes in
+  # stacks/monitoring that hit every native host each minute, fired
+  # IngressUpstreamDown on 2026-12-16 after emo's server was switched off.
+  t3_native_backend = {
+    for os_user, u in local.t3_users : os_user => (
+      try(local.roster_users[os_user].t3_serve, true) == false || try(local.roster_users[os_user].parked, false) == true
+      ? "t3-dispatch" : "t3-serve-${os_user}"
+    )
+  }
 }
 
 resource "kubernetes_service" "t3_dispatch" {
@@ -290,7 +305,7 @@ resource "kubernetes_manifest" "t3_native_ingressroute" {
           priority    = 1000
           middlewares = r.middlewares
           services = [{
-            name = kubernetes_service.t3_serve[each.key].metadata[0].name
+            name = local.t3_native_backend[each.key]
             port = 80
           }]
         }
@@ -340,7 +355,7 @@ resource "kubernetes_manifest" "t3_native_ws_ingressroute" {
         priority    = 1000
         middlewares = concat(local.t3_native_middlewares, [{ name = "t3-ws-https", namespace = kubernetes_namespace.t3code.metadata[0].name }])
         services = [{
-          name = kubernetes_service.t3_serve[each.key].metadata[0].name
+          name = local.t3_native_backend[each.key]
           port = 80
         }]
       }]

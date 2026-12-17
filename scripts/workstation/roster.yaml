@@ -86,6 +86,8 @@
 #                              (as a parked user is), so the lobby stops polling
 #                              a server that is not there and t3-dispatch answers
 #                              their host with 403 instead of 502.
+#                              stacks/t3code sends the host's native-app routes
+#                              to t3-dispatch too, for the same 403.
 #
 # Optional infra push (non-admins, 2026-12-14):
 #   infra_push: false (default) - the user's infra clone pushes to their fork

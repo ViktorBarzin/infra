@@ -70,6 +70,8 @@ locals {
     # parse the login HTML as the JSON descriptor and report an invalid
     # response. The probe sends no cookie, which is what the carve-out rule
     # keys on. One per user's T3 host (wizard on t3, emo on t3-emo).
+    # While a user's t3 serve is switched off (roster t3_serve: false) their
+    # native routes go to t3-dispatch and these answer 403, still a pass.
     "t3-native-descriptor"     = "https://t3.viktorbarzin.me/.well-known/t3/environment"
     "t3-emo-native-descriptor" = "https://t3-emo.viktorbarzin.me/.well-known/t3/environment"
     # tasks app root (auth="app", stacks/tasks module.app.module.ingress): the TypeScript
