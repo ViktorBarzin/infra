@@ -5,7 +5,7 @@ variable "redis_host" { type = string }
 locals {
   # Raise by one after changing secret/platform mailserver_accounts: ESO then
   # renders postfix-accounts.cf again and Reloader restarts the mailserver.
-  mailserver_accounts_version = 2
+  mailserver_accounts_version = 3
 }
 
 resource "kubernetes_namespace" "mailserver" {

@@ -35,11 +35,11 @@ docs@viktorbarzin.me docs@viktorbarzin.me
 # exact-match rule as plans@ above. Also routes any reply to f1@ to spam@.
 f1@viktorbarzin.me spam@viktorbarzin.me
 
-# tatkovagradina@ -> spam@: send-as grant for the tatkovagradina shop demo and
-# its Listmonk newsletter (stacks/tatkovagradina). Both authenticate SMTP as
-# spam@ and send From: tatkovagradina@viktorbarzin.me; the same
-# SPOOF_PROTECTION exact-match rule as plans@ above. Replies land in spam@.
-tatkovagradina@viktorbarzin.me spam@viktorbarzin.me
+# tatkovagradina@ -> itself: self-alias for the tatkovagradina shop demo's own
+# mailbox (stacks/tatkovagradina). The shop and its Listmonk authenticate SMTP
+# as tatkovagradina@ and send From: it; bounces and replies stay in it.
+# Without the self-alias the @viktorbarzin.me catch-all sends them to spam@.
+tatkovagradina@viktorbarzin.me tatkovagradina@viktorbarzin.me
 
 # tatkovagradina-payouts@ -> itself: self-alias for the shop's payouts
 # mailbox (a real account, added in c189c7c89). Without it the @domain
