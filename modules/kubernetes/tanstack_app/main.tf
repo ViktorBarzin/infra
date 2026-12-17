@@ -502,6 +502,7 @@ module "ingress" {
   extra_middlewares              = local.ingress_middlewares
   anti_ai_scraping               = var.ingress.anti_ai_scraping
   turnstile                      = var.ingress.turnstile
+  turnstile_strict               = var.ingress.turnstile_strict
   homepage_group                 = var.ingress.homepage_group
   extra_annotations = {
     for k, v in {

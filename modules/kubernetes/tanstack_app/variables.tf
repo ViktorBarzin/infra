@@ -231,6 +231,7 @@ variable "ingress" {
     extra_middlewares              = optional(list(string), ["traefik-strip-auth-headers@kubernetescrd"])
     anti_ai_scraping               = optional(bool, false)
     turnstile                      = optional(bool, false)
+    turnstile_strict               = optional(bool, false)
     homepage_description           = optional(string)
     homepage_icon                  = optional(string)
     homepage_group                 = optional(string)
@@ -258,6 +259,10 @@ variable "ingress" {
                                       the network that solved it, so a phone
                                       changing networks would meet the
                                       challenge page mid-session.
+      turnstile_strict = false        with turnstile on, check every request,
+                                      not only HTML pages, so a script cannot
+                                      skip the check by asking for JSON. Set it
+                                      for an app whose API answers anyone.
       rate_limit = null               the default 10/50 per-client limiter.
                                       Set { average, burst } for an app whose
                                       cold load is over 50 requests: the

@@ -187,5 +187,16 @@ module "wrongmove" {
     # would refuse half of it. 300 holds two cold loads and a fast list
     # scroll; the app's own per-route limits still cap search and detail.
     rate_limit = { average = 100, burst = 300 }
+    # Search and property detail answer anyone since guest access
+    # (realestate-crawler specs/001-guest-access), so a plain HTTP client could
+    # copy every listing. The strict gate checks every request, the API too;
+    # a browser solves Turnstile once per 30 days per network, and trusted
+    # networks skip it. Non-GET requests still pass (the shared Anubis allows
+    # them), so one-click unsubscribe from mail providers keeps working.
+    # Daily caps in the app hold a crawler that drives a real browser
+    # (realestate-crawler specs/002-extraction-limits, edge.*).
+    turnstile        = true
+    turnstile_strict = true
+    anti_ai_scraping = true
   }
 }
