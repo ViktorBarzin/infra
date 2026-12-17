@@ -8991,6 +8991,33 @@ serverFiles:
             annotations:
               summary: "Status/failover page https://status.viktorbarzin.me unreachable for >10m"
               description: "The external status/failover page on mx2 (nginx + gatus, ADR-0020) has failed its in-cluster HTTPS probe for >10m. During a homelab outage the Cloudflare Worker serves this page's /error.html to visitors of all proxied hosts — while it is down, outage error pages degrade to the Worker's inline fallback HTML. Check gatus/nginx on mx2: `ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215` or the OCI console. NOTE: if BackupMxDown (TCP:25, same VM) fires simultaneously, the whole VM — or our own egress (see WANGatewayUnreachable/InternetEgressDown) — is the problem, not nginx. Runbook: docs/runbooks/backup-mx.md."
+      # Tatkova Gradina, the web shop Ivan Petrov runs with his father
+      # (stacks/tatkovagradina; Forgejo viktor/tatkovagradina issue #33). The
+      # shop's owner wants an email at the shop's own address when the shop
+      # is down. `recipient` is the shop's Authentik account
+      # (tatkovabiogradina@gmail.com, the mailbox Ivan's father signs in
+      # with), so the notify pipe sends it to that account's default Channels
+      # and nobody else (docs/runbooks/notify-pipe.md). Probe metrics come
+      # from the tatkovagradina-shop blackbox job (extraScrapeConfigs): the
+      # health check and the home page, one alert per URL. Until launch the
+      # host is the demo; at launch (SHOP_LAUNCHED=true) point the job at
+      # tatkovagradina.com.
+      - name: Tatkova Gradina shop
+        rules:
+          - alert: TatkovaGradinaShopDown
+            expr: probe_success{job="tatkovagradina-shop"} == 0
+            for: 5m
+            labels:
+              severity: warning
+              subsystem: tatkovagradina
+              recipient: "tatkovabiogradina@gmail.com"
+            annotations:
+              summary: "Tatkova Gradina shop {{ $labels.page }} ({{ $labels.instance }}) failing for >5m"
+              description: "The blackbox probe of {{ $labels.instance }} has not answered 2xx over HTTPS for 5 minutes. /healthz failing means the app pod is down or not ready: `kubectl -n tatkovagradina get pods`, `kubectl -n tatkovagradina logs deploy/tatkovagradina`. Only the home page failing means the pod answers but rendering the page fails (the database, or an error in the page): check GlitchTip project tatkovagradina-server. Both failing with other sites down too: Traefik or the cluster. This alert goes only to the shop's mailbox (label recipient)."
+              notification_title: "Магазинът Tatkova Gradina не работи"
+              notification_body: "Проверката на {{ $labels.instance }} не получава отговор от 5 минути. Клиентите вероятно не могат да отворят магазина. Ще получите още един имейл, когато магазинът отново работи. Ако не се оправи скоро, обадете се на Viktor Barzin."
+              notification_resolved_title: "Магазинът Tatkova Gradina отново работи"
+              notification_resolved_body: "{{ $labels.instance }} отново отговаря нормално."
       # pages.viktorbarzin.me login-free paths (job blackbox-pages-public,
       # docs/plans/2026-11-12-pages-public-paths-monitoring-design.md). Per
       # target, so the alert names which path broke.
@@ -11043,6 +11070,39 @@ extraScrapeConfigs: |
       - targets: ["https://status.viktorbarzin.me"]
         labels:
           service: 'status-page'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
+  # --- Tatkova Gradina shop (stacks/tatkovagradina) ---------------------------
+  # HTTPS blackbox probes (http_2xx: 2xx after redirects, valid TLS) of the
+  # shop's health check and its home page. /healthz answers without the
+  # database, so it says the pod is up; the home page renders products from
+  # the database, so it says shoppers can see the shop. In the cluster the
+  # host resolves to Traefik (split-horizon), so this skips Cloudflare and the
+  # tunnel, and an outage of the whole homelab (power, internet) takes this
+  # Prometheus down with it and sends nothing.
+  # Alert: TatkovaGradinaShopDown (group "Tatkova Gradina shop"), which
+  # emails the shop's mailbox. At launch, change the host to
+  # tatkovagradina.com.
+  - job_name: 'tatkovagradina-shop'
+    scrape_interval: 1m
+    scrape_timeout: 15s
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["https://tatkovagradina.viktorbarzin.me/healthz"]
+        labels:
+          service: 'tatkovagradina'
+          page: 'healthz'
+      - targets: ["https://tatkovagradina.viktorbarzin.me/"]
+        labels:
+          service: 'tatkovagradina'
+          page: 'home'
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
