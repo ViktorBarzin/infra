@@ -56,6 +56,11 @@ module "app" {
   image_pull_secrets = ["ghcr-credentials"]
 
   replicas = 1
+  # Rolling, not Recreate: Recreate gave ~25 s of 503s on every deploy (91 in
+  # one day, 2026-12-17). Two pods overlap for about a minute; the jobs worker
+  # claims with SKIP LOCKED and plans schedules under an advisory lock, and the
+  # surge holds 10 database connections while it lasts.
+  strategy = "RollingUpdate"
 
   # The pod resizes product photos with sharp (libvips) for /img/<id>/<width>,
   # two decodes at a time, and caches them in the bucket. The module default
