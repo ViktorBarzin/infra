@@ -175,7 +175,7 @@
     # (docs/runbooks/devvm-read-cache.md). T3's SQLite rewrites the same blocks
     # about 35 GB a day; on the cached root LV they would all be SSD write hits.
     # Each listed user's ~/.t3/userdata is a bind mount of /srv/t3-data/<user>.
-    devvm_t3_data_device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-t3data
+    devvm_t3_data_device: /dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-t3data
     devvm_t3_data_users: [wizard, ivanpetrov]
     # Memory floors, in GiB, that keep each T3 server's database in the page
     # cache. Its reads are small random SQLite pages: on 2026-12-16 wizard's
@@ -3678,7 +3678,9 @@
               community.general.filesystem:
                 dev: "{{ devvm_t3_data_device }}"
                 fstype: ext4
-                opts: -L t3data
+                # nodiscard: QEMU's 60 MB/s write cap counts discarded bytes, so
+                # discarding a fresh 40 GiB thin disk took about 11 minutes.
+                opts: -L t3data -E nodiscard
 
             # nofail: a missing disk must not stop the boot. T3 then waits
             # instead (RequiresMountsFor below) rather than starting on the
@@ -3714,23 +3716,30 @@
               check_mode: false
 
             # A bind over a userdata directory that still holds the data would
-            # hide it from T3, so a user whose data has not moved stops the run.
-            - name: Refuse to hide T3 data that has not moved
-              ansible.builtin.fail:
+            # hide it from T3, so a user whose data has not moved is skipped
+            # until the move is done; the volume is still prepared for them.
+            - name: Report T3 data that has not moved
+              ansible.builtin.debug:
                 msg: >-
-                  {{ item.item }}'s T3 data is still in ~/.t3/userdata. Move it
-                  first: docs/runbooks/devvm-read-cache.md, "Move a user's T3 data".
+                  {{ item.item }}'s T3 data is still in ~/.t3/userdata, so it is
+                  not bound yet. Move it: docs/runbooks/devvm-read-cache.md,
+                  "Move a user's T3 data", then run this again.
               loop: "{{ devvm_t3_data_state.results }}"
+              loop_control:
+                label: "{{ item.item }}"
               when: item.stdout == "unmoved"
 
             - name: Bind each user's T3 data into ~/.t3/userdata
               ansible.posix.mount:
-                src: "/srv/t3-data/{{ item }}"
-                path: "/home/{{ item }}/.t3/userdata"
+                src: "/srv/t3-data/{{ item.item }}"
+                path: "/home/{{ item.item }}/.t3/userdata"
                 fstype: none
                 opts: bind,nofail,x-systemd.requires-mounts-for=/srv/t3-data
                 state: mounted
-              loop: "{{ devvm_t3_data_users }}"
+              loop: "{{ devvm_t3_data_state.results }}"
+              loop_control:
+                label: "{{ item.item }}"
+              when: item.stdout != "unmoved"
 
         - name: Create the T3 memory floor drop-in directories
           ansible.builtin.file:

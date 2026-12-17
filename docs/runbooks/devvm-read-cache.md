@@ -4,7 +4,7 @@ The devvm root LV is cached on the R730's Samsung 850 EVO in **writethrough** mo
 
 | Piece | Where |
 |---|---|
-| Cache disk | VM 102 `scsi1`, storage `ssd`, serial `devvm-cache` (guest `/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-cache`), `backup=0`, `rerror=stop,werror=stop` |
+| Cache disk | VM 102 `scsi1`, storage `ssd`, serial `devvm-cache` (guest `/dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-cache`), `backup=0`, `rerror=stop,werror=stop` |
 | Cache | cachepool `ubuntu-vg/cpool` on that disk, writethrough, smq, 64 KiB chunks, over `ubuntu-vg/ubuntu-lv` |
 | T3 data disk | VM 102 `scsi2`, storage `local-lvm` (HDD), serial `devvm-t3data`, same 60 MB/s caps as `scsi0`, ext4 label `t3data` on the whole disk, mounted at `/srv/t3-data` |
 | T3 data | `/srv/t3-data/<user>`, bind-mounted at `/home/<user>/.t3/userdata` for the users in `devvm_t3_data_users` (`playbooks/devvm.yml`) |
@@ -42,7 +42,7 @@ qm set 102 --scsi1 ssd:36,discard=on,iothread=1,aio=threads,ssd=1,serial=devvm-c
 In the guest, as root:
 
 ```sh
-C=/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-cache
+C=/dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-cache
 pvcreate "$C"
 vgextend ubuntu-vg "$C"
 lvcreate --type cache-pool -L 32G -n cpool ubuntu-vg "$C"
@@ -62,7 +62,7 @@ A cachepool cannot be resized in place. Detach it and build a new one:
 
 ```sh
 lvconvert --uncache ubuntu-vg/ubuntu-lv          # online, about 1.2 s; drops the pool
-lvcreate --type cache-pool -L <size> -n cpool ubuntu-vg /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-cache
+lvcreate --type cache-pool -L <size> -n cpool ubuntu-vg /dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-cache
 lvconvert --yes --type cache --cachemode writethrough --cachepool ubuntu-vg/cpool ubuntu-vg/ubuntu-lv
 ```
 
@@ -74,8 +74,8 @@ LVM prints `WARNING: Data may be lost by detaching writeback cache without flush
 
 ```sh
 lvconvert --uncache ubuntu-vg/ubuntu-lv
-vgreduce ubuntu-vg /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-cache
-pvremove /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-cache
+vgreduce ubuntu-vg /dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-cache
+pvremove /dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-cache
 ```
 
 Then on the host: `qm set 102 --delete scsi1`, which leaves the volume as `unusedN`, and `qm disk unlink 102 --idlist unusedN --force` to delete it from the SSD.
@@ -130,6 +130,6 @@ systemctl start t3-provision-users.timer t3-browser-cookies@$u.timer
 flock -u 9
 ```
 
-Then apply the playbook with the `read-cache` tag. It adds the fstab bind mount and refuses to bind over a userdata directory that still holds data. T3 re-runs interrupted turns a few minutes after it starts. Check with `t3 thread show <id>`, and if a thread stays idle, send it a message with `t3 thread send <id> "<message>"`. Delete `userdata.pre-move-*` once the move has run for a week.
+Then apply the playbook with the `read-cache` tag. It adds the fstab bind mount. It skips a user whose userdata directory still holds data, so it never hides data that has not moved. T3 re-runs interrupted turns a few minutes after it starts. Check with `t3 thread show <id>`, and if a thread stays idle, send it a message with `t3 thread send <id> "<message>"`. Delete `userdata.pre-move-*` once the move has run for a week.
 
 To undo: stop T3, `umount /home/$u/.t3/userdata`, rsync `/srv/t3-data/$u/` back into `~/.t3/userdata`, remove the user from `devvm_t3_data_users` and the fstab line, start T3.

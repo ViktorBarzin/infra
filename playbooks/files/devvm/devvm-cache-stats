@@ -17,7 +17,7 @@ import sys
 import time
 
 # The SSD virtual disk, by the serial Proxmox gives it (qm set ... serial=).
-SSD_SERIAL_LINK = "dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-cache"
+SSD_SERIAL_LINK = "dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-cache"
 OUT = os.environ.get("DEVVM_CACHE_STATS_OUT",
                      "/var/lib/node_exporter/textfile/devvm_cache.prom")
 

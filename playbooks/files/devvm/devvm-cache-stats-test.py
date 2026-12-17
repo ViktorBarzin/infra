@@ -65,7 +65,7 @@ class SsdBytes(unittest.TestCase):
         byid = os.path.join(self.root, "dev", "disk", "by-id")
         os.makedirs(byid)
         os.makedirs(os.path.join(self.root, "dev", "sdc"), exist_ok=True)
-        os.symlink("../../sdc", os.path.join(byid, "scsi-0QEMU_QEMU_HARDDISK_devvm-cache"))
+        os.symlink("../../sdc", os.path.join(byid, "scsi-SQEMU_QEMU_HARDDISK_devvm-cache"))
         blk = os.path.join(self.root, "sys", "block", "sdc")
         os.makedirs(blk)
         # /sys/block/<dev>/stat: field 7 is sectors written.
