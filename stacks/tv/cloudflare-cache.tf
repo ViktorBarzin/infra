@@ -111,6 +111,17 @@
 # the segment rule. Otherwise `/relay?…&download=x` and the library mp4s would
 # fall into the long-TTL rule.
 
+# The shop's cache expression, in one place so the launch build (infra#307)
+# can copy it into Ivan's zone. See rule 6 below.
+locals {
+  tatkovagradina_cache_expression = join(" ", [
+    "(http.host eq \"tatkovagradina.viktorbarzin.me\"",
+    "and not starts_with(http.request.uri.path, \"/_t/\")",
+    "and (starts_with(http.request.uri.path, \"/img/\")",
+    "or not (http.cookie contains \"lang=en\" or http.cookie contains \"session_token\")))",
+  ])
+}
+
 resource "cloudflare_ruleset" "tv_cache" {
   # Source of truth for the id is config.tfvars (cloudflare_zone_id); it is also
   # the default of ingress_factory's own var.cloudflare_zone_id.
@@ -428,6 +439,55 @@ resource "cloudflare_ruleset" "tv_cache" {
               value = 10
             },
           ]
+        }
+
+        browser_ttl = {
+          mode = "respect_origin"
+        }
+      }
+    },
+
+    # 6. TATKOVAGRADINA, the shop (viktor/tatkovagradina, specs/001-catalog
+    #    cache.* and research R27 there). Not a tv rule: it lives here because
+    #    this resource owns the zone's whole cache phase. It is one of the
+    #    three rules the 10-rule Free plan leaves for other hosts.
+    #
+    #    The ORIGIN decides what is kept. This rule only makes the shop's
+    #    requests eligible and follows the answer's Cache-Control: storefront
+    #    pages and their public reads say `public, max-age=0, s-maxage=300`,
+    #    photos `public, max-age=31536000, immutable`, everything else
+    #    (checkout, order lookup, /api, the admin, sign-in, errors, any POST)
+    #    `private, no-store`. The app's tests check those headers.
+    #
+    #    Two carve-outs in the expression, both enforced in the app too:
+    #      - A request with a `lang=en` or `session_token` cookie skips the
+    #        cache. One address serves Bulgarian and English by cookie, and
+    #        Free cannot put a cookie in the cache key, so only the default
+    #        language is kept; an admin's session previews hidden products.
+    #        Photos under /img/ do not vary by cookie and stay eligible.
+    #      - /_t/ is not the app (stacks/rybbit/ingest_path.tf routes it to
+    #        Rybbit and GlitchTip), so it keeps Cloudflare's default handling.
+    #
+    #    AT LAUNCH (infra#307) the shop moves to tatkovagradina.com in Ivan's
+    #    zone: copy local.tatkovagradina_cache_expression there with the host
+    #    changed, with the same action_parameters, and delete this rule.
+    {
+      ref         = "tatkovagradina_cache_by_origin"
+      description = "tatkovagradina: cache what the origin marks public; English and signed-in requests skip"
+      expression  = local.tatkovagradina_cache_expression
+      action      = "set_cache_settings"
+      enabled     = true
+
+      action_parameters = {
+        cache = true
+
+        # bypass_by_default, not respect_origin: an answer with no
+        # Cache-Control is never kept. Under respect_origin Cloudflare would
+        # keep a header-less 200 for its default 2 hours, and an app image
+        # from before 2026-12-17 (a rollback) sends its cookie-dependent
+        # HTML with no header at all.
+        edge_ttl = {
+          mode = "bypass_by_default"
         }
 
         browser_ttl = {
