@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, and borrowing Anca's Codex account; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, and the devvm's SSD read cache; add other areas as their terms settle.
 
 ## Language
 
@@ -366,3 +366,21 @@ _Avoid_: owner absent, vacation mode
 **Ceiling**:
 The account total at which **Borrowers** stop even during an **Override**, so the **Owner** is never fully locked out.
 _Avoid_: hard cap, max
+
+### The devvm's SSD read cache
+
+**Read cache**:
+A writethrough copy of the devvm's hot disk blocks on the host SSD. Every block also lives on the RAID1 HDD, so losing the SSD loses no data.
+_Avoid_: SSD cache, lvmcache, SSD tier
+
+**Write hit**:
+A write to a block the **Read cache** already holds. Only write hits reach the SSD, so they set its wear.
+_Avoid_: cache write, promotion
+
+**Wear budget**:
+The bytes a day the devvm may write to the SSD through the **Read cache**: 22.6 GB, what keeps the drive's remaining rated writes for 10 years.
+_Avoid_: TBW allowance, write quota
+
+**T3 data volume**:
+The devvm volume, on the HDD and outside the **Read cache**, that holds each user's T3 database, so T3's constant rewrites never become **Write hits**.
+_Avoid_: T3 disk, userdata disk

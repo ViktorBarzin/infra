@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Export the devvm read cache's dm-cache counters for node_exporter.
+
+The devvm root LV is cached on the host SSD in writethrough mode
+(docs/runbooks/devvm-read-cache.md). These counters say whether the cache
+delivers: read hits are reads served by the SSD, and write hits are the only
+writes that reach it, so they set its wear. Written to the textfile collector
+by devvm-cache-stats.timer every minute.
+
+Counters are bios as dm-cache counts them, not bytes. A failed cache, or one
+whose metadata went read-only or needs a check, is devvm_cache_failed 1: the
+whole root LV then returns I/O errors, and the runbook's rescue applies.
+"""
+import os
+import subprocess
+import sys
+import time
+
+# The SSD virtual disk, by the serial Proxmox gives it (qm set ... serial=).
+SSD_SERIAL_LINK = "dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-cache"
+OUT = os.environ.get("DEVVM_CACHE_STATS_OUT",
+                     "/var/lib/node_exporter/textfile/devvm_cache.prom")
+
+COUNTERS = (  # status field index after "cache", metric name
+    (4, "read_hits_total"), (5, "read_misses_total"),
+    (6, "write_hits_total"), (7, "write_misses_total"),
+    (8, "demotions_total"), (9, "promotions_total"),
+)
+HELP = {
+    "read_hits_total": "Reads served from the SSD cache.",
+    "read_misses_total": "Reads that went to the HDD.",
+    "write_hits_total": "Writes to blocks the cache holds; the only writes that reach the SSD.",
+    "write_misses_total": "Writes to uncached blocks; they go to the HDD only.",
+    "demotions_total": "Blocks dropped from the cache.",
+    "promotions_total": "Blocks copied into the cache.",
+    "dirty_blocks": "Blocks not yet on the HDD; always 0 in writethrough.",
+    "block_bytes": "Size of one cache block.",
+    "used_blocks": "Cache blocks in use.",
+    "total_blocks": "Cache blocks in all.",
+    "writethrough": "1 when the cache runs in writethrough mode.",
+    "failed": "1 when the cache failed or its metadata needs a check: the root LV returns I/O errors.",
+}
+
+
+def parse(line):
+    """(device, fields after 'cache') or None for a non-cache line."""
+    name, _, rest = line.partition(":")
+    f = rest.split()
+    if len(f) < 3 or f[2] != "cache":
+        return None
+    return name.strip(), f[3:]
+
+
+def device_metrics(f):
+    """{metric: value}; only 'failed' for a failed cache."""
+    if not f or f[0] == "Fail" or len(f) < 11:
+        return {"failed": 1}
+    m = {}
+    for i, name in COUNTERS:
+        m[name] = int(f[i])
+    used, total = f[3].split("/")
+    m["block_bytes"] = int(f[2]) * 512
+    m["used_blocks"], m["total_blocks"] = int(used), int(total)
+    m["dirty_blocks"] = int(f[10])
+    nfeat = int(f[11])
+    feats = f[12:12 + nfeat]
+    m["writethrough"] = int("writethrough" in feats)
+    mode, needs_check = f[-2], f[-1]
+    m["failed"] = int(mode != "rw" or needs_check != "-")
+    return m
+
+
+def ssd_written(root):
+    """(kernel name, bytes written) of the SSD virtual disk, or None."""
+    try:
+        dev = os.path.basename(os.path.realpath(os.path.join(root, SSD_SERIAL_LINK)))
+        with open(os.path.join(root, "sys", "block", dev, "stat")) as fh:
+            return dev, int(fh.read().split()[6]) * 512
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def render(status_text, root="/"):
+    devices = [p for p in map(parse, status_text.splitlines()) if p]
+    lines = ["# HELP devvm_cache_devices dm-cache devices on the devvm.",
+             "# TYPE devvm_cache_devices gauge",
+             "devvm_cache_devices %d" % len(devices)]
+    per = [(dev, device_metrics(f)) for dev, f in devices]
+    for name in list(HELP):
+        rows = [(dev, m[name]) for dev, m in per if name in m]
+        if not rows:
+            continue
+        kind = "counter" if name.endswith("_total") else "gauge"
+        lines += ["# HELP devvm_cache_%s %s" % (name, HELP[name]),
+                  "# TYPE devvm_cache_%s %s" % (name, kind)]
+        lines += ['devvm_cache_%s{device="%s"} %d' % (name, dev, v) for dev, v in rows]
+    ssd = ssd_written(root)
+    if ssd:
+        lines += ["# HELP devvm_cache_ssd_written_bytes_total Bytes written to the SSD virtual disk; the wear budget is 22.6 GB a day.",
+                  "# TYPE devvm_cache_ssd_written_bytes_total counter",
+                  'devvm_cache_ssd_written_bytes_total{disk="%s"} %d' % ssd]
+    lines += ["# HELP devvm_cache_last_run_timestamp_seconds When this exporter last ran.",
+              "# TYPE devvm_cache_last_run_timestamp_seconds gauge",
+              "devvm_cache_last_run_timestamp_seconds %d" % time.time()]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    try:
+        status = subprocess.run(["dmsetup", "status", "--target", "cache"],
+                                capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print("dmsetup failed: %s" % exc, file=sys.stderr)
+        return 1
+    tmp = OUT + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write(render(status))
+    os.replace(tmp, OUT)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

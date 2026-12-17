@@ -1,0 +1,9 @@
+[Unit]
+Description=Export the devvm read cache's dm-cache counters for node_exporter
+Documentation=file:/usr/local/bin/devvm-cache-stats
+After=var-lib-node_exporter-textfile.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/devvm-cache-stats
+Nice=10

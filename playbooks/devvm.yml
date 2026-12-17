@@ -171,6 +171,21 @@
     # The trigger is the "full" IO pressure fraction: above 0.5 matched 25 of
     # 29 etcd stalls over 1 s on 2026-10-11, with 4 false alarms. 100 riops
     # total sits under the ~227 the spindle sustains, leaving room for etcd.
+    # The T3 data volume: an HDD virtual disk outside the read cache
+    # (docs/runbooks/devvm-read-cache.md). T3's SQLite rewrites the same blocks
+    # about 35 GB a day; on the cached root LV they would all be SSD write hits.
+    # Each listed user's ~/.t3/userdata is a bind mount of /srv/t3-data/<user>.
+    devvm_t3_data_device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_devvm-t3data
+    devvm_t3_data_users: [wizard, ivanpetrov]
+    # Memory floors, in GiB, that keep each T3 server's database in the page
+    # cache. Its reads are small random SQLite pages: on 2026-12-16 wizard's
+    # T3 server made 45% of the root disk's reads in 6 h while only 1 GiB of
+    # its 3.4 GiB statev2.sqlite stayed cached. The data volume is outside the
+    # read cache, so RAM is what makes these reads fast. system.slice and the
+    # T3 slice get the sum on top of their own floors, because a child's
+    # MemoryLow is capped by its parent's. Protected total on the 31.3 GiB box:
+    # 2 x 8 GiB users + 2 GiB system + 5 GiB T3, which leaves about 8 GiB.
+    devvm_t3_memory_low: {wizard: 4, ivanpetrov: 1}
     devvm_io_guard_dry_run: 0
     devvm_io_guard_trigger: 0.5
     devvm_io_guard_trigger_secs: 20
@@ -3617,6 +3632,197 @@
         state: started
         daemon_reload: true
       when: not ansible_check_mode
+
+    # ---- the read cache and the T3 data volume -----------------------------
+    # The root LV is cached on the host SSD in writethrough mode; building,
+    # resizing and removing the cache are one-off LVM steps in
+    # docs/runbooks/devvm-read-cache.md. What is declared here is what a boot
+    # needs: root mount options, the T3 data volume and its bind mounts, and
+    # the counters that show whether the cache delivers.
+    - name: Read cache and T3 data volume
+      tags: [read-cache]
+      block:
+        # noatime: reads stop writing inode times. commit=60: the ext4 journal
+        # commits every 60 s instead of 5. Inode tables, bitmaps and directory
+        # blocks are read often, so they sit in the cache, and each commit
+        # rewrites them: a write hit on the SSD. A longer commit batches those
+        # rewrites. On a crash, up to 60 s of writes that were not fsynced can
+        # be lost; fsynced data, such as every database's, is not affected.
+        - name: Mount the root filesystem noatime with a 60 s journal commit
+          ansible.builtin.lineinfile:
+            path: /etc/fstab
+            regexp: '^(\S+\s+/\s+ext4\s+)\S+(\s+\d+\s+\d+\s*)$'
+            line: '\1defaults,noatime,commit=60\2'
+            backrefs: true
+
+        - name: Read the live root mount options
+          ansible.builtin.command: findmnt -no OPTIONS /
+          register: devvm_root_opts
+          changed_when: false
+          check_mode: false
+
+        - name: Apply them to the live root mount
+          ansible.builtin.command: mount -o remount,noatime,commit=60 /
+          when: "'noatime' not in devvm_root_opts.stdout.split(',') or 'commit=60' not in devvm_root_opts.stdout.split(',')"
+          changed_when: true
+
+        - name: Look for the T3 data disk
+          ansible.builtin.stat:
+            path: "{{ devvm_t3_data_device }}"
+          register: devvm_t3_data_disk
+
+        - name: Set up the T3 data volume
+          when: devvm_t3_data_disk.stat.exists
+          block:
+            - name: Make the T3 data filesystem if the disk is blank
+              community.general.filesystem:
+                dev: "{{ devvm_t3_data_device }}"
+                fstype: ext4
+                opts: -L t3data
+
+            # nofail: a missing disk must not stop the boot. T3 then waits
+            # instead (RequiresMountsFor below) rather than starting on the
+            # bare directory of the root disk.
+            - name: Mount the T3 data volume
+              ansible.posix.mount:
+                src: LABEL=t3data
+                path: /srv/t3-data
+                fstype: ext4
+                opts: defaults,noatime,nofail,x-systemd.device-timeout=30s
+                state: mounted
+
+            - name: Give each user a T3 data directory
+              ansible.builtin.file:
+                path: "/srv/t3-data/{{ item }}"
+                state: directory
+                owner: "{{ item }}"
+                group: "{{ item }}"
+                mode: "0700"
+              loop: "{{ devvm_t3_data_users }}"
+
+            - name: Check whose T3 data is on the volume
+              ansible.builtin.shell: |
+                set -eu
+                u="{{ item }}"; d="/home/$u/.t3/userdata"
+                if findmnt -rno TARGET "$d" >/dev/null 2>&1; then echo mounted
+                elif [ -e "/srv/t3-data/$u/statev2.sqlite" ]; then echo moved
+                elif [ ! -d "$d" ] || [ -z "$(ls -A "$d")" ]; then echo empty
+                else echo unmoved; fi
+              loop: "{{ devvm_t3_data_users }}"
+              register: devvm_t3_data_state
+              changed_when: false
+              check_mode: false
+
+            # A bind over a userdata directory that still holds the data would
+            # hide it from T3, so a user whose data has not moved stops the run.
+            - name: Refuse to hide T3 data that has not moved
+              ansible.builtin.fail:
+                msg: >-
+                  {{ item.item }}'s T3 data is still in ~/.t3/userdata. Move it
+                  first: docs/runbooks/devvm-read-cache.md, "Move a user's T3 data".
+              loop: "{{ devvm_t3_data_state.results }}"
+              when: item.stdout == "unmoved"
+
+            - name: Bind each user's T3 data into ~/.t3/userdata
+              ansible.posix.mount:
+                src: "/srv/t3-data/{{ item }}"
+                path: "/home/{{ item }}/.t3/userdata"
+                fstype: none
+                opts: bind,nofail,x-systemd.requires-mounts-for=/srv/t3-data
+                state: mounted
+              loop: "{{ devvm_t3_data_users }}"
+
+        - name: Create the T3 memory floor drop-in directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          # with_items, not loop: it flattens the per-user list into this one.
+          with_items:
+            - /etc/systemd/system/system.slice.d
+            - '/etc/systemd/system/system-t3\x2dserve.slice.d'
+            # one per T3 user below
+            - "{{ devvm_t3_memory_low.keys() | map('regex_replace', '^', '/etc/systemd/system/t3-serve@') | map('regex_replace', '$', '.service.d') | list }}"
+
+        # 60- sorts after 50-devvm-priority.conf, so this MemoryLow replaces its 2G.
+        - name: Raise the system.slice memory floor by the T3 floors
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/system.slice.d/60-devvm-t3-floor.conf
+            content: |
+              # 2 GiB for sshd, tmux and the rest (50-devvm-priority.conf), plus
+              # the T3 floors below it (devvm_t3_memory_low in playbooks/devvm.yml).
+              [Slice]
+              MemoryLow={{ 2 + (devvm_t3_memory_low.values() | sum) }}G
+            mode: "0644"
+          notify: reload systemd
+
+        - name: Give the T3 slice the sum of the T3 floors
+          ansible.builtin.copy:
+            dest: '/etc/systemd/system/system-t3\x2dserve.slice.d/60-devvm-t3-floor.conf'
+            content: |
+              # devvm_t3_memory_low in playbooks/devvm.yml
+              [Slice]
+              MemoryLow={{ devvm_t3_memory_low.values() | sum }}G
+            mode: "0644"
+          notify: reload systemd
+
+        - name: Give each T3 server a memory floor for its database
+          ansible.builtin.copy:
+            dest: "/etc/systemd/system/t3-serve@{{ item.key }}.service.d/60-devvm-t3-floor.conf"
+            content: |
+              # Keeps statev2.sqlite in the page cache (devvm_t3_memory_low in
+              # playbooks/devvm.yml).
+              [Service]
+              MemoryLow={{ item.value }}G
+            mode: "0644"
+          loop: "{{ devvm_t3_memory_low | dict2items }}"
+          notify: reload systemd
+
+        # Ubuntu installed grub to /dev/sda. With the cache and T3 disks added,
+        # sda after a reboot may be another disk, so name the boot disk by id.
+        - name: Point grub at the boot disk by id
+          ansible.builtin.debconf:
+            name: grub-pc
+            question: grub-pc/install_devices
+            value: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0
+            vtype: multiselect
+
+        - name: Keep T3 off the root disk when its data volume is missing
+          ansible.builtin.copy:
+            src: files/devvm/t3-serve-data-mount.conf
+            dest: /etc/systemd/system/t3-serve@.service.d/50-data-mount.conf
+            mode: "0644"
+            owner: root
+            group: root
+          notify: reload systemd
+
+        - name: Install the read cache counters exporter
+          ansible.builtin.copy:
+            src: files/devvm/devvm-cache-stats
+            dest: /usr/local/bin/devvm-cache-stats
+            mode: "0755"
+            owner: root
+            group: root
+
+        - name: Install the read cache counters units
+          ansible.builtin.copy:
+            src: "files/devvm/{{ item }}"
+            dest: "/etc/systemd/system/{{ item }}"
+            mode: "0644"
+            owner: root
+            group: root
+          loop:
+            - devvm-cache-stats.service
+            - devvm-cache-stats.timer
+          notify: reload systemd
+
+        - name: Enable the read cache counters timer
+          ansible.builtin.systemd_service:
+            name: devvm-cache-stats.timer
+            enabled: true
+            state: started
+            daemon_reload: true
+          when: not ansible_check_mode
 
     - name: Enable the pane swap guard timer
       ansible.builtin.systemd_service:
