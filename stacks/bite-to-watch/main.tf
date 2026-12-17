@@ -19,8 +19,8 @@ variable "tls_secret_name" {
 # onnxruntime on CPU and pauses YouTube when the Child stops eating. Viktor and
 # emo use the Control page (/control) from their phones.
 #
-# secret/bite-to-watch holds better_auth_secret and oidc_client_id. Seeded by
-# hand on 2026-12-13.
+# secret/bite-to-watch holds better_auth_secret and oidc_client_id, seeded by
+# hand on 2026-12-13, and mqtt_username and mqtt_password, added 2026-12-17.
 #
 # One replica only: the meal state, the open device socket and the decoder
 # run in the process (plan.md, Complexity Tracking).
@@ -75,7 +75,17 @@ module "app" {
   extra_env = [
     { name = "VIDEO_DIR", value = "/video" },
     { name = "LANDMARKS_DIR", value = "/data/landmarks" },
+    # ha-sofia's Mosquitto broker: the app publishes Home Assistant MQTT
+    # discovery for the Хранене dashboard (bite-to-watch ADR 0001).
+    { name = "MQTT_URL", value = "mqtt://192.168.1.8:1883" },
   ]
+
+  # A non-admin ha-sofia user, bite-to-watch, made on 2026-12-17; the
+  # Mosquitto add-on accepts Home Assistant logins.
+  app_secret_env = {
+    MQTT_USERNAME = "mqtt_username"
+    MQTT_PASSWORD = "mqtt_password" # gitleaks:allow (a Vault property name, not a value)
+  }
 
   volumes = [
     { name = "video", claim_name = "bite-to-watch-video", mount_path = "/video" },
