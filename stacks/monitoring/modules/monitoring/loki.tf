@@ -594,21 +594,33 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             },
             {
               # Volume signal: how much cache actually went. 130 lines in the
-              # 2026-09-01 pass. Threshold 20 in 30m, so this stays quiet for
-              # the handful of images a routine age-based sweep will remove once
-              # Phase 3 sets a finite imageMaximumGCAge, and still catches a
-              # mass eviction. Phase 3's FIRST sweep is expected to clear
-              # 100-170 GiB on node2/node5 and will legitimately fire this once
-              # — that is the alert working, not a false positive.
+              # 2026-09-01 pass. Threshold 20 in 30m.
+              #
+              # Gated on the threshold line (2026-12-17) because kubelet logs
+              # "Removing image to free bytes" on BOTH GC paths, and the
+              # age path (imageMaximumGCAge=168h) is not a "routine handful":
+              # its clock starts at image detection after kubelet start, so
+              # every image unused since a kubelet restart ages out in one
+              # pass exactly 168h later. Measured 2026-11-17..12-17, all six
+              # nodes: 9 passes of 42-462 removals (node1 93 on 11-22 and 89
+              # on 12-17 at 07:16 UTC, kubelet up 168.1h; node4 462, node5
+              # 360, node3 320, node2 304), every one 7 days after a kubelet
+              # restart, and ZERO "over the high threshold" lines on any
+              # node. node1 was at 46% imagefs during its pass. Those are the
+              # declared 7-day retention working, removing images nothing ran
+              # for a week, and they fired this alert each time. The case
+              # this alert exists for — warm cache shed under disk pressure,
+              # as on 2026-09-01 — always logs the threshold line first, so
+              # the `and on(node)` keeps it.
               alert = "NodeImageCacheMassEviction"
-              expr  = "sum by (node) (count_over_time({job=\"node-runtime-journal\", unit=\"kubelet.service\"} |= \"Removing image to free bytes\" [30m])) > 20"
+              expr  = "sum by (node) (count_over_time({job=\"node-runtime-journal\", unit=\"kubelet.service\"} |= \"Removing image to free bytes\" [30m])) > 20 and on(node) sum by (node) (count_over_time({job=\"node-runtime-journal\", unit=\"kubelet.service\"} |= \"Disk usage on image filesystem is over the high threshold\" [30m])) > 0"
               for   = "0m"
               labels = {
                 severity = "warning"
               }
               annotations = {
                 summary     = "{{ $value }} cached images discarded on {{ $labels.node }} in 30m"
-                description = "Every image removed here is a future cold pull. The 2026-09-01 pass on k8s-node1 removed 130 images / 56.8567 GiB in 4m38s and left the node with 52 unique digests, the fewest of any worker. WHICH images: homelab logs query '{job=\"node-runtime-journal\", unit=\"kubelet.service\"} |= \"Removing image to free bytes\"' --since 1h. Pull cost that will be paid back later: kubelet_image_pull_duration_seconds_sum by image_size_in_bytes (restored to Prometheus in the same phase)."
+                description = "Fires only when the removals come with an image-GC high-threshold crossing on the same node; the 168h age sweep that follows every kubelet restart is excluded on purpose. Every image removed here is a future cold pull. The 2026-09-01 pass on k8s-node1 removed 130 images / 56.8567 GiB in 4m38s and left the node with 52 unique digests, the fewest of any worker. WHICH images: homelab logs query '{job=\"node-runtime-journal\", unit=\"kubelet.service\"} |= \"Removing image to free bytes\"' --since 1h. Pull cost that will be paid back later: kubelet_image_pull_duration_seconds_sum by image_size_in_bytes (restored to Prometheus in the same phase)."
               }
             },
             {
