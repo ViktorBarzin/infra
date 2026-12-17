@@ -439,6 +439,15 @@ appsec:
     #    /64 for 4h. Only the SQLi rules (942100-942999) are removed there; the
     #    SDK ingest paths (/api/<project>/envelope/, /store/) keep full CRS.
     #    Host and path both have to match (chained rule).
+    #  - tatkovagradina.viktorbarzin.me/_serverFn/ (the shop's TanStack server
+    #    functions): admin saves carry product descriptions as HTML inside
+    #    seroval JSON ("<" escaped as \x3C), and CRS 403'd Ivan's product save
+    #    on 2026-12-17 (action=appsec-block ruleset=crs). Only the CRS
+    #    detection rules (911100-944999) are removed on that path, as for
+    #    session replay; the rest of the host keeps full CRS and every path
+    #    keeps virtual patching. The app checks CSRF and validates each input
+    #    with zod. When the shop moves to tatkovagradina.com, add that host.
+    #    Host and path both have to match (chained rule).
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
     # URL) is off everywhere. Over the 7 days to 2026-10-03 the only requests
@@ -459,6 +468,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@beginsWith /_t/r/session-replay/" "id:1000105,phase:1,pass,nolog,t:none,ctl:ruleRemoveById=911100-944999"
         - SecRule REQUEST_HEADERS:Host "@streq glitchtip.viktorbarzin.me" "id:1000106,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /api/0/" "t:none,ctl:ruleRemoveById=942100-942999"
+        - SecRule REQUEST_HEADERS:Host "@streq tatkovagradina.viktorbarzin.me" "id:1000107,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@beginsWith /_serverFn/" "t:none,ctl:ruleRemoveById=911100-944999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
