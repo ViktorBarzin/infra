@@ -41,6 +41,12 @@ f1@viktorbarzin.me spam@viktorbarzin.me
 # SPOOF_PROTECTION exact-match rule as plans@ above. Replies land in spam@.
 tatkovagradina@viktorbarzin.me spam@viktorbarzin.me
 
+# tatkovagradina-payouts@ -> itself: self-alias for the shop's payouts
+# mailbox (a real account, added in c189c7c89). Without it the @domain
+# catch-all routes its mail to spam@, so the shop app never sees Speedy's
+# payout emails (viktor/tatkovagradina #19).
+tatkovagradina-payouts@viktorbarzin.me tatkovagradina-payouts@viktorbarzin.me
+
 # Cloud notifications (cloud B04): cloud@ sends Cloud's notification email
 # and receives its bounces; persona@ is the Render-parity test User's
 # mailbox (P67). Each needs a self-alias, or the @viktorbarzin.me catch-all
