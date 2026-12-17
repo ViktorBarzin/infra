@@ -63,6 +63,7 @@ Each user receives:
 6. **TLS Secret**: Wildcard cert for `*.<namespace>.viktorbarzin.me`
 7. **DNS Records**: Cloudflare A/CNAME for user domains
 8. **Woodpecker Admin**: Access to create repos and pipelines
+9. **Agent ServiceAccount** (opt-in, `stacks/rbac/modules/rbac/agent-service-accounts.tf`): `<user>-agent` with the same rights as items 3 and 4. The devvm provisioner installs its token as the user's default kubectl context, because the user's own sign-in needs a browser that an agent session does not have.
 
 ### Onboarding Flow (3 Steps, No Code Changes)
 
