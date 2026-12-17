@@ -218,7 +218,9 @@ def render(ax: dict) -> str:
     w("\n# Wi-Fi: the same names and passwords, so no device needs re-pairing")
     w2, w5, g2, g5 = ax["w2"], ax["w5"], ax["g2"], ax["g5"]
     w("$U set wireless.MT7990_1_1.channel={}".format(q(w2.get("current_channel") or "1")))
-    w("$U set wireless.MT7990_1_1.htmode='EHT20'")
+    # Wi-Fi 6 on 2.4 GHz, as on the AX6000: in Wi-Fi 7 mode (EHT20) the IoT
+    # devices kept leaving the network (docs/runbooks/wifi-coverage-lighting.md).
+    w("$U set wireless.MT7990_1_1.htmode='HE20'")
     w("$U set wireless.MT7990_1_2.channel={}".format(q(w5.get("current_channel") or "44")))
     w("$U set wireless.MT7990_1_2.htmode='EHT80'")
     # A personal-mode password is in psk_key; wpa_key holds the enterprise one and is empty here.
