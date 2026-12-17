@@ -12,7 +12,7 @@ After ADR-0048 the server firewall's outside leg still sat on the home LAN at `1
 
 ## Decision
 
-- **Transit link.** OPNsense's outside leg moves to `172.31.255.0/30` (home router `.1`, OPNsense `.2`), a second subnet on the untagged home LAN segment. The IPv6 link `2001:470:5a7f:1::/64` stays where it is.
+- **Transit link.** OPNsense's outside leg moves to `172.31.255.0/30` (home router `.1`, OPNsense `.2`), a second subnet on the untagged home LAN segment. The IPv6 link `2001:470:5a7f:1::/64` stays where it is (since 2026-12-17 it is link-local next hops with two `/128` addresses).
 - **One forward list.** `provision.sh` renders the home router's forwards from OPNsense's Ansible forward list, so the repo holds the list once.
 - **One NAT.** OPNsense stops source NAT. The home router is the only NAT for the homelab's internet traffic.
 - **Home-to-server filter.** OPNsense filters traffic from the home side by source network, in place of the pass-all WAN rule.

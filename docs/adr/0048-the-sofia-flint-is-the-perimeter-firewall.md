@@ -13,7 +13,7 @@ HE allows one tunnel per client IPv4 address and refused a second test tunnel. A
 ## Decision
 
 - **Roles.** The Flint is the **perimeter firewall** for IPv4 and IPv6. OPNsense is the **server firewall**: VLAN routing, the IDS, and a second IPv6 pass list on its WAN.
-- **Tunnel.** The Flint ends the HE tunnel and routes the HE prefixes to OPNsense over the public link `2001:470:5a7f:1::/64`. A watcher on `ip monitor` repairs the tunnel, addresses and routes, because GL's sysctl restart flushes them.
+- **Tunnel.** The Flint ends the HE tunnel and routes the HE prefixes to OPNsense over the public link `2001:470:5a7f:1::/64`. (Amended 2026-12-17: the link uses link-local next hops and two `/128` addresses, because OPNsense's radvd advertised the `/64` to the household; `docs/architecture/networking.md`, "IPv6 on the perimeter firewall".) A watcher on `ip monitor` repairs the tunnel, addresses and routes, because GL's sysctl restart flushes them.
 - **Filtering.** The Flint drops CrowdSec bans from a second ban mirror in its raw table and rejects household connections to Feodo Tracker's C2 list. OPNsense keeps its CrowdSec agent and loses its bouncer.
 - **Household.** The household stays IPv4 only. The ISP gives no native IPv6.
 - **Configuration.** Shell scripts in `scripts/sofia-flint/`, installed by `provision.sh`, kept by `/etc/sysupgrade.conf`. Recovery is the weekly `sysupgrade -b` archive that `router-config-backup` pulls to the PVE host. There is no Ansible for the Flint.

@@ -20,7 +20,7 @@ Every Site has its own ranges, and traffic between Sites is routed over WireGuar
 
 | Site | IPv4 ranges | IPv6 ranges | Tunnel address |
 |---|---|---|---|
-| Sofia | `192.168.1.0/24` home LAN, `192.168.11.0/24` guest Wi-Fi, `192.168.12.0/24` IoT (reserved), `172.31.255.0/30` transit link, `10.0.10.0/24` VLAN 10, `10.0.20.0/24` VLAN 20, `10.0.30.0/24` VLAN 30, `10.3.2.0/24` WireGuard tunnels, `172.31.254.0/24` break-glass WireGuard on the home router, `10.77.1.0/24` Vermont complex alias, `10.10.0.0/16` Kubernetes pods, `10.96.0.0/12` Kubernetes services | `2001:470:5a7f::/48` HE routed (`2001:470:5a7f:1::/64` link home router to OPNsense, `2001:470:5a7f:20::/64` VLAN 20), `2001:470:6e:43d::/64` HE tunnel, `2001:470:6f:43d::/64` VLAN 10, `fdfe:e989:d3ce:1::/64` home LAN ULA (Matter), `fd62:f088:7d06:100::/56` Kubernetes pods, `fd62:f088:7d06:96::/112` Kubernetes services | `10.3.2.1`, the OPNsense hub |
+| Sofia | `192.168.1.0/24` home LAN, `192.168.11.0/24` guest Wi-Fi, `192.168.12.0/24` IoT (reserved), `172.31.255.0/30` transit link, `10.0.10.0/24` VLAN 10, `10.0.20.0/24` VLAN 20, `10.0.30.0/24` VLAN 30, `10.3.2.0/24` WireGuard tunnels, `172.31.254.0/24` break-glass WireGuard on the home router, `10.77.1.0/24` Vermont complex alias, `10.10.0.0/16` Kubernetes pods, `10.96.0.0/12` Kubernetes services | `2001:470:5a7f::/48` HE routed (`2001:470:5a7f:1::1` and `::2` as `/128`s on the home router and OPNsense, no /64 on the home LAN, `2001:470:5a7f:20::/64` VLAN 20), `2001:470:6e:43d::/64` HE tunnel, `2001:470:6f:43d::/64` VLAN 10, `fdfe:e989:d3ce:1::/64` home LAN ULA (Matter), `fd62:f088:7d06:100::/56` Kubernetes pods, `fd62:f088:7d06:96::/112` Kubernetes services | `10.3.2.1`, the OPNsense hub |
 | London | `192.168.8.0/24` LAN, `192.168.9.0/24` guest, `192.168.10.0/24` IoT (set up on the Flint, not in use) | `2a01:4b00:ab23:1200::/56` native, delegated by Hyperoptic | `10.3.2.6` |
 | Valchedrym | `192.168.0.0/24` LAN | none | `10.3.2.5` |
 | Mladost 3 | `192.168.3.0/24` LAN | none | `10.3.2.7` |
@@ -679,9 +679,11 @@ Since 2026-12-15 the Sofia Flint ends the HE tunnel and is the perimeter firewal
 |---|---|
 | Tunnel | HE tunnel 956057, `he6` (sit), local `eth2`'s DHCP address 176.12.22.76, remote `216.66.86.122`, MTU 1480. There is no endpoint updater: if the WAN address changes, update the client address at tunnelbroker.net |
 | Tunnel /64 | `2001:470:6e:43d::/64`: HE `::1`, the Flint `::2`; IPv6 default route via `::1` |
-| Link to OPNsense | `2001:470:5a7f:1::/64` on the home LAN: the Flint `br-lan` `::1`, OPNsense WAN alias `::2` (`misc.yml`, `virtual_ips`). OPNsense's default IPv6 gateway is `FLINT_GWv6` (`gateways.yml`) |
-| Routes on the Flint | `2001:470:5a7f::/48` and `2001:470:6f:43d::/64` via `2001:470:5a7f:1::2` |
-| Household | No RAs and no DHCPv6 from the Flint, so the household stays IPv4 only; OPNsense's ULA RA for Matter is unchanged |
+| Link to OPNsense | Link-local on the home LAN segment: the Flint `br-lan` `fe80::2aee:52ff:fe56:8344` (MAC `28:ee:52:56:83:44`), OPNsense WAN `fe80::be24:11ff:fed7:3fba` (MAC `bc:24:11:d7:3f:ba`, fixed in VM 100's config). OPNsense's default IPv6 gateway `FLINT_GWv6` (`gateways.yml`) is the Flint's link-local. Each router keeps one public `/128` for its own traffic: the Flint `2001:470:5a7f:1::1`, OPNsense the WAN alias `2001:470:5a7f:1::2` (`misc.yml`, `virtual_ips`) |
+| Routes on the Flint | `2001:470:5a7f::/48` and `2001:470:6f:43d::/64` via OPNsense's link-local on `br-lan` |
+| Household | No RAs and no DHCPv6 from the Flint, and OPNsense advertises only the Matter ULA, so the household has no public IPv6 address |
+
+No public `/64` sits on the home LAN segment. OPNsense's radvd advertises the `/64` of every IPv6 alias on an interface it advertises on, and skips `/128` aliases (`radvd.inc`). From 2026-12-15 to 2026-12-17 the link was `2001:470:5a7f:1::/64` with OPNsense's alias as a `/64`: radvd advertised it next to the ULA, and every household device took a public address with no route out. The Matter front-door lock lost its HA subscription about 50 times a day in that time. FreeBSD drops a neighbour solicitation whose source is not on-link, so with `/128` addresses the two routers must use link-local next hops.
 
 All of it lives in `scripts/sofia-flint/`, installed by `provision.sh` and kept over firmware upgrades through `/etc/sysupgrade.conf`:
 

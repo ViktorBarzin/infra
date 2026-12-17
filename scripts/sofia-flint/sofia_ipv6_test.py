@@ -29,10 +29,10 @@ HEALTHY = {
     "tunnel": "he6: ipv6/ip remote 216.66.86.122 local 176.12.22.76 ttl 255 6rd-prefix 2002::/16\n",
     "link": "38: he6@NONE: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1480 qdisc noqueue state UNKNOWN\n",
     "he6addr": "    inet6 2001:470:6e:43d::2/64 scope global \n    inet6 fe80::b00c:164c/64 scope link \n",
-    "lanaddr": "    inet6 2001:470:5a7f:1::1/64 scope global nodad \n    inet6 fe80::2aee:52ff:fe56:8344/64 scope link \n",
+    "lanaddr": "    inet6 2001:470:5a7f:1::1/128 scope global nodad \n    inet6 fe80::2aee:52ff:fe56:8344/64 scope link \n",
     "default": "default via 2001:470:6e:43d::1 dev he6 metric 1024 pref medium\n",
-    "r48": "2001:470:5a7f::/48 via 2001:470:5a7f:1::2 dev br-lan metric 1024 pref medium\n",
-    "r64": "2001:470:6f:43d::/64 via 2001:470:5a7f:1::2 dev br-lan metric 1024 pref medium\n",
+    "r48": "2001:470:5a7f::/48 via fe80::be24:11ff:fed7:3fba dev br-lan metric 1024 pref medium\n",
+    "r64": "2001:470:6f:43d::/64 via fe80::be24:11ff:fed7:3fba dev br-lan metric 1024 pref medium\n",
 }
 
 # `ip ARGS` -> the state file that answers it. Any other call is a change.
@@ -125,17 +125,36 @@ def test_a_flushed_link_address_and_routes_come_back(router: Router) -> None:
     router.run("check")
     assert router.calls("logger") == ["-t sofia-ipv6 repairing: link address"]
     changes = router.changes()
-    assert "-6 addr replace 2001:470:5a7f:1::1/64 dev br-lan nodad" in changes
-    assert "-6 route replace 2001:470:5a7f::/48 via 2001:470:5a7f:1::2 dev br-lan" in changes
-    assert "-6 route replace 2001:470:6f:43d::/64 via 2001:470:5a7f:1::2 dev br-lan" in changes
+    assert "-6 addr replace 2001:470:5a7f:1::1/128 dev br-lan nodad" in changes
+    assert "-6 route replace 2001:470:5a7f::/48 via fe80::be24:11ff:fed7:3fba dev br-lan" in changes
+    assert "-6 route replace 2001:470:6f:43d::/64 via fe80::be24:11ff:fed7:3fba dev br-lan" in changes
     assert not any(c.startswith("tunnel") for c in changes), "a matching tunnel is kept"
     assert "-w net.ipv6.conf.br-lan.disable_ipv6=0" in [c.replace("-qw", "-w") for c in router.calls("sysctl")]
 
 
 def test_a_tentative_link_address_counts_as_missing(router: Router) -> None:
-    router.set("lanaddr", "    inet6 2001:470:5a7f:1::1/64 scope global tentative \n")
+    router.set("lanaddr", "    inet6 2001:470:5a7f:1::1/128 scope global tentative \n")
     router.run("check")
     assert router.calls("logger") == ["-t sofia-ipv6 repairing: link address"]
+
+
+def test_the_old_link_64_becomes_a_128(router: Router) -> None:
+    # Until 2026-12-17 the link address was a /64, and OPNsense advertised
+    # that /64 to every household device. The /64 goes; the /128 replaces it.
+    router.set("lanaddr", "    inet6 2001:470:5a7f:1::1/64 scope global nodad \n")
+    router.run("check")
+    assert router.calls("logger") == ["-t sofia-ipv6 repairing: link address"]
+    changes = router.changes()
+    assert changes.index("-6 addr del 2001:470:5a7f:1::1/64 dev br-lan") < changes.index(
+        "-6 addr replace 2001:470:5a7f:1::1/128 dev br-lan nodad"
+    )
+
+
+def test_routes_via_the_old_global_next_hop_are_replaced(router: Router) -> None:
+    router.set("r48", "2001:470:5a7f::/48 via 2001:470:5a7f:1::2 dev br-lan metric 1024 pref medium\n")
+    router.run("check")
+    assert router.calls("logger") == ["-t sofia-ipv6 repairing: route 2001:470:5a7f::/48"]
+    assert "-6 route replace 2001:470:5a7f::/48 via fe80::be24:11ff:fed7:3fba dev br-lan" in router.changes()
 
 
 def test_a_lost_default_route_comes_back(router: Router) -> None:

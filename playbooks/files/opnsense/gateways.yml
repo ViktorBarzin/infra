@@ -64,9 +64,11 @@ gateways:
 # 2026-12-15. Not monitored: dpinger would ping from the WAN's ULA address,
 # which the Flint does not route. It is the only IPv6 way out, so a down
 # mark could change nothing; mx2's gatus probes of [::203] watch the path.
+# The Flint's br-lan link-local (MAC 28:ee:52:56:83:44): no public /64 sits on
+# the home LAN for the two routers to share (misc.yml virtual_ips).
 - name: FLINT_GWv6
   interface: wan
-  address: 2001:470:5a7f:1::1
+  address: fe80::2aee:52ff:fe56:8344
   ipprotocol: inet6
   default: true
   monitor: false

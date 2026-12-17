@@ -122,14 +122,17 @@ interface_groups:
   members: []
   description: Tailscale Interface Group (DO NOT EDIT/DELETE!)
 # The HE 6in4 tunnel ends on the Sofia Flint, the perimeter firewall, since
-# 2026-12-15 (scripts/sofia-flint/sofia-ipv6.sh). OPNsense reaches it over this
-# public link /64 on WAN; the Flint is 2001:470:5a7f:1::1 (gateways.yml
-# FLINT_GWv6). WAN keeps the ULA fdfe:e989:d3ce:1::1 as its own address for the
-# household adverts (radvd.yml), so the link address is an IP alias.
+# 2026-12-15 (scripts/sofia-flint/sofia-ipv6.sh). OPNsense reaches it over
+# link-local addresses on WAN (gateways.yml FLINT_GWv6). WAN keeps the ULA
+# fdfe:e989:d3ce:1::1 as its own address for the household adverts
+# (radvd.yml); this alias is OPNsense's public source address on WAN. It is a
+# /128 because radvd advertises the /64 of every other IPv6 alias on the
+# interface (radvd.inc skips /128). As a /64 it put a public HE address with no
+# route out on every household device, 2026-12-15 to 2026-12-17.
 virtual_ips:
 - interface: wan
   mode: ipalias
-  network: 2001:470:5a7f:1::2/64
+  network: 2001:470:5a7f:1::2/128
   description: Link to the perimeter firewall (Flint)
   profile: production
 powerd:

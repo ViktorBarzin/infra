@@ -23,8 +23,14 @@ HE_SERVER=216.66.86.122
 TUN=he6
 TUN_ADDR=2001:470:6e:43d::2/64
 HE_GW=2001:470:6e:43d::1
-LINK_ADDR=2001:470:5a7f:1::1/64
-OPNSENSE=2001:470:5a7f:1::2
+# The Flint and OPNsense reach each other over link-local addresses, and the
+# Flint keeps 2001:470:5a7f:1::1 as a /128 only. A /64 on this link was
+# advertised by OPNsense's radvd to every household device, which then held a
+# public address with no route out (2026-12-17). OPNsense's link-local comes
+# from its WAN MAC bc:24:11:d7:3f:ba, fixed in VM 100's config.
+LINK_ADDR=2001:470:5a7f:1::1/128
+OLD_LINK_ADDR=2001:470:5a7f:1::1/64
+OPNSENSE=fe80::be24:11ff:fed7:3fba
 ROUTED="2001:470:5a7f::/48 2001:470:6f:43d::/64"
 MTU=1480
 WAN=${SOFIA_IPV6_WAN:-eth2}
@@ -79,6 +85,7 @@ apply() {
 	sysctl -qw "net.ipv6.conf.$TUN.forwarding=1"
 	ip link set "$TUN" mtu "$MTU" up
 	ip -6 addr replace "$TUN_ADDR" dev "$TUN"
+	ip -6 addr show dev "$LAN" | grep -q "inet6 $OLD_LINK_ADDR " && ip -6 addr del "$OLD_LINK_ADDR" dev "$LAN"
 	ip -6 addr replace "$LINK_ADDR" dev "$LAN" nodad
 	ip -6 route replace default via "$HE_GW" dev "$TUN"
 	for net in $ROUTED; do
