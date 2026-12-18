@@ -1572,9 +1572,16 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # the driver after every GPU node reboot; 2026-10-24). A human (me@viktorbarzin.me /
             # kubernetes-admin) or an app-namespace SA doing >5 deletes/60s still
             # fires.
+            # chrome-broker deleting its OWN pool pods (chrome-worker-*) is also
+            # excluded (2026-12-18): it deletes one bare worker per session
+            # release, idle-reap and failed acquire, so a hub with several
+            # parallel sessions releases >5 per minute in normal use (emo's pool
+            # did 6 successful releases in 60s on 12-18). The exclusion is the
+            # pair (actor AND name prefix), so the broker deleting anything else,
+            # such as a chrome-hub pod, still fires.
             {
               alert  = "K8sMassDelete"
-              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" [1m])) > 5"
+              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") [1m])) > 5"
               for    = "1m"
               labels = { severity = "critical", lane = "security" }
               annotations = {

@@ -298,6 +298,29 @@ def create_worker(session, owner, purpose, namespace=NS):
     kube("POST", f"/api/v1/namespaces/{namespace}/pods", spec)
 
 
+def create_failure(exc):
+    """(status, discard) for an /acquire whose pod create raised `exc`.
+
+    Only a create with no answer (timeout, connection reset) may have made the
+    pod, so only then is it worth a discard DELETE. When the apiserver answered
+    with an error, the pod does not exist. A DELETE then always 404s, and it
+    still lands in the audit log: on 2026-12-18 a client retrying every 2s
+    against chrome-emo's full ResourceQuota (403 "exceeded quota") made 14 such
+    DELETEs in two minutes and fired K8sMassDelete. A quota refusal is the hub
+    being full, the same as "pool at capacity", so it answers 503 (retry
+    shortly) rather than 500."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return (503 if exc.code == 403 and "exceeded quota" in _http_error_body(exc) else 500), False
+    return 500, True
+
+
+def _http_error_body(exc):
+    try:
+        return exc.read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
 def discard_worker(name, namespace=NS):
     """Delete a worker this broker created for an /acquire that then failed.
 
@@ -782,9 +805,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 create_worker(session, owner, purpose, namespace=hub.namespace)
             except Exception as e:
-                # A POST that timed out can still have created the pod.
-                discard_worker(name, hub.namespace)
-                return self._send(500, {"error": f"create worker: {e}"})
+                status, discard = create_failure(e)
+                if discard:
+                    # A POST that timed out can still have created the pod.
+                    discard_worker(name, hub.namespace)
+                return self._send(status, {"error": f"create worker: {e}"})
         try:
             worker = wait_ready(name)
         except Exception as e:

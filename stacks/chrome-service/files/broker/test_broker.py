@@ -564,3 +564,25 @@ def test_discard_worker_swallows_errors(monkeypatch):
         raise urllib.error.HTTPError(path, 404, "Not Found", {}, None)
     monkeypatch.setattr(broker, "kube", boom)
     broker.discard_worker("chrome-worker-abc")
+
+
+def _http_error(code, body=b""):
+    import io
+    return urllib.error.HTTPError("/api/v1/namespaces/chrome-emo/pods", code, "x", {}, io.BytesIO(body))
+
+
+def test_create_refused_by_quota_is_503_and_not_discarded():
+    # 2026-12-18: a full chrome-emo quota plus a client retrying every 2s made a
+    # 404 DELETE per attempt and fired K8sMassDelete. The pod never existed.
+    err = _http_error(403, b'pods "chrome-worker-x" is forbidden: exceeded quota: chrome-emo')
+    assert broker.create_failure(err) == (503, False)
+
+
+def test_create_rejected_by_apiserver_is_500_and_not_discarded():
+    assert broker.create_failure(_http_error(422, b"invalid")) == (500, False)
+
+
+def test_create_with_no_answer_is_discarded():
+    # A timed-out POST may still have created the pod (2026-12-11 orphans).
+    assert broker.create_failure(TimeoutError("timed out")) == (500, True)
+    assert broker.create_failure(urllib.error.URLError("reset")) == (500, True)

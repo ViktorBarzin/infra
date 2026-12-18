@@ -618,7 +618,13 @@ create/delete/get/list/patch (namespace-scoped; `rbac.tf`).
 out, or the pod was not Ready within `wait_ready`'s 45 s), the broker deletes that
 pod at once (`discard_worker`): the caller never learned the session, so nothing
 would release it, and it would hold 2Gi of requests until the 1h cap (four such
-orphans on 2026-12-11 tipped `WorkerPoolMemoryRequestsHigh`). Both worker kinds set
+orphans on 2026-12-11 tipped `WorkerPoolMemoryRequestsHigh`). When the apiserver
+*answered* the create with an error, there is no pod and no DELETE is sent
+(`create_failure`); a refusal for an exceeded namespace ResourceQuota (a hub's
+namespace full, e.g. `chrome-emo`) returns **503, retry shortly**, like "pool at
+capacity". Sending a DELETE on every refused retry once fired `K8sMassDelete`
+(2026-12-18). The broker's deletes of its own `chrome-worker-*` pods are excluded
+from that rule (K5 in `docs/runbooks/security-incident.md`). Both worker kinds set
 `priorityClassName: tier-4-aux` themselves, because Kyverno's tier injection fails
 open and `post-boot-reconcile` never recycles bare pods. **Warm pod** (`pool.tf`, `chrome-worker-warm` Deployment, replicas=1):
 always-ready standby, claimed by a session-label patch and returned to standby on
