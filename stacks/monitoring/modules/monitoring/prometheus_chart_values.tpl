@@ -7067,11 +7067,23 @@ serverFiles:
             # so only such a run clears the 0.05 floor, and then the cold
             # acquires decide the p95 (8.7s). Still covered: ChromePoolBrokerDown,
             # ChromeWorkerWedged, ChromePoolQuotaExhausted, IngressUpstreamDown.
+            #
+            # 2026-12-18: load-test routes (`*-load-test-*`) excluded. They are
+            # temporary IngressRoutes that let only the devvm bypass a site's
+            # rate limiter for a deliberate load test, e.g.
+            # wrongmove/wrongmove-load-test-devvm
+            # (stacks/real-estate-crawler/wrongmove-load-test-window.tf). Their
+            # only traffic is the test, which drives the app past capacity on
+            # purpose: 18:07-18:18 UTC ~114 req/s, p95 4.8s, mostly 499s; from
+            # 22:28 UTC ~63 req/s. Each run fired this critical alert on its
+            # own traffic, and the person running it is watching the results.
+            # Real users take the site's normal Ingress (e.g.
+            # wrongmove-wrongmove-3000), which stays covered.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 1
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 10m
             # Was 1h, to damp the mean's fire/resolve churn. The p95 doesn't
@@ -7123,9 +7135,9 @@ serverFiles:
             # 2026-12-18: chrome-fleet excluded, see IngressTTFBHigh.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 3
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 5m
             keep_firing_for: 15m

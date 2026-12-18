@@ -328,6 +328,12 @@ from start to finish, so it also counts:
   `ChromePool*` alerts cover the broker), `tv` (replay
   chunks; `TvIngressStalled` is its latency signal) and the error-pages
   service, whose latency is other upstreams' timeouts, are excluded.
+- **Synthetic load tests.** Routes named `*-load-test-*` (since 2026-12-18)
+  are temporary IngressRoutes that let only the devvm skip a site's rate
+  limiter during a deliberate load test (e.g.
+  `stacks/real-estate-crawler/wrongmove-load-test-window.tf`). Their only
+  traffic is the test pushing the app past capacity, so they are excluded;
+  real users take the site's normal Ingress, which stays covered.
 - **Payload transfer on a low-traffic proxy.** `reverse-proxy-ha-london`
   (since 2026-12-10, joining `ha-sofia`): it serves a few requests a minute, so
   one cold load of the HA app (~60 chunks and images fetched at once from a
