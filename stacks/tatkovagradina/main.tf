@@ -116,11 +116,14 @@ module "app" {
     { name = "LISTMONK_LIST_NAME", value = "Бюлетин" },
     { name = "LISTMONK_ADMIN_URL", value = "https://${local.listmonk_host}/admin" },
     { name = "RYBBIT_API_URL", value = "http://rybbit.rybbit.svc.cluster.local/api" },
+    # Zones whose shop pages the app purges after a change (edge-purge.tf).
+    { name = "CLOUDFLARE_PURGE_ZONES", value = join(",", local.purge_zone_ids) },
   ]
-  # TELEMETRY_WRITE_KEY (telemetry.tf), SMTP_PASSWORD (mail.tf) and S3_*
-  # (bucket.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come from the module
+  # TELEMETRY_WRITE_KEY (telemetry.tf), SMTP_PASSWORD (mail.tf), S3_*
+  # (bucket.tf) and CLOUDFLARE_PURGE_TOKEN (edge-purge.tf); SENTRY_DSN and
+  # SENTRY_BROWSER_DSN come from the module
   # (error_reports).
-  secret_env = concat(local.telemetry_secret_env, local.mail_secret_env, local.bucket_secret_env)
+  secret_env = concat(local.telemetry_secret_env, local.mail_secret_env, local.bucket_secret_env, local.edge_purge_secret_env)
 
   initial_user_pks  = [data.authentik_user.viktor.id]
   admin_user_pks    = [data.authentik_user.viktor.id, data.authentik_user.ivan.id, data.authentik_user.shop.id]
