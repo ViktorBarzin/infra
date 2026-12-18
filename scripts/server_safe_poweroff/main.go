@@ -88,7 +88,7 @@ func main() {
 
 func loadConfig() config {
 	idracUsername := flag.String("idracUsername", "root", "iDRAC username (env IDRAC_USERNAME)")
-	idracPassword := flag.String("idracPassword", "calvin", "iDRAC password (env IDRAC_PASSWORD)")
+	idracPassword := flag.String("idracPassword", "", "iDRAC password (env IDRAC_PASSWORD; set in powercheck.env on the NAS)")
 	idracHost := flag.String("idracHost", "192.168.1.4", "iDRAC host (env IDRAC_HOST)")
 	snmpTarget := flag.String("snmpTarget", "192.168.1.5", "UPS SNMP target (env SNMP_TARGET)")
 	snmpCommunity := flag.String("snmpCommunity", "Public0", "UPS SNMP community (env SNMP_COMMUNITY)")

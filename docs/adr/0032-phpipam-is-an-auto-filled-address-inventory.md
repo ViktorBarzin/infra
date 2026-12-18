@@ -73,6 +73,13 @@ configuration; nothing reads phpIPAM to assign an address.
    and `PhpipamImportStale` now fires when no run has started for 90 minutes, so
    the two no longer report the same failure. One unreachable site router is
    reported by that site's tunnel alert.)
+   (Amended 2026-12-18: so a site router that answers neither SSH nor ping
+   from the firewall no longer fails the run. `fetch_sources.sh` marks it
+   `---OFFLINE---` and the importer skips it, leaving its rows as they are.
+   Before, a Valchedrym ISP outage of an hour or two failed three or more
+   runs and kept `CronJobFailingRepeatedly` firing for 6 hours on top of
+   `ValchedrymTunnelDown`. A router that answers ping but not SSH still fails
+   the run.)
 
 ## Consequences
 

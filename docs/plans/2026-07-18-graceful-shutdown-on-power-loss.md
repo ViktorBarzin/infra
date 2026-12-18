@@ -330,6 +330,14 @@ ladder short. Worth folding into `k8s-node-tuning.yml`; not done here.
 
 ## 4. The chain is longer than the margin
 
+> **Update 2026-12-18.** Lever 2 is chosen: `playbooks/reboot-boot-order.yml` gives
+> the five workers one shared order (20) and devvm, Home Assistant and Windows10
+> another (30). Proxmox `stopall` stops one order group at a time and the guests
+> in a group in parallel, up to 8, so the ceiling is 120 + 180 + 180 + 60 + 60 s
+> = 10 min. The playbook is applied in the pre-flight of
+> `docs/runbooks/proxmox-host-restart.md`. The arithmetic below is for the old
+> one-guest-per-order setup.
+
 This is the open technical risk, and it is arithmetic on the numbers above rather
 than an observation.
 
@@ -391,6 +399,18 @@ The work that followed fixed the NAS watchdog instead. Nothing in
 draft described was never written.
 
 ### BIOS AC power recovery stays ON
+
+> **Update 2026-12-18.** iDRAC now publishes the BIOS attributes: Redfish
+> `/Systems/System.Embedded.1/Bios` returned 278 of them, and `AcPwrRcvry` reads
+> **`Last`**, not `On` (`AcPwrRcvryDelay` `Immediate`). `Last` restores the state
+> the host was in when power went. On 2026-07-18 the host was On when the battery
+> died, so it powered on by itself, which matches the evidence below. After a
+> clean watchdog shutdown the last state is Off, so the host stays off until the
+> NAS watchdog powers it on through its UPS-safe gate. Viktor kept `Last` on
+> 2026-12-18 for that reason: the watchdog checks the UPS before it powers on.
+> The cost is the case this section warned about: after a clean shutdown, a dead
+> NAS leaves the host off until someone presses the button. The text below is the
+> 2026-09-04 reasoning, kept as written.
 
 Commit `601614d0`'s message says the NAS watchdog becomes the sole power-on path
 and that `AcPwrRcvry` should be set OFF once that path is validated. **That step
@@ -457,7 +477,7 @@ the binary. Rotating them into Vault remains available and unclaimed.
 | Host power-key policy | yes | `busctl`, `HandlePowerKey = poweroff` |
 | Reset POST actually shuts the host down | **no** | needs the drill |
 | Whole chain completes inside the battery margin | **no**, and §4 argues it may not | needs the drill |
-| `AcPwrRcvry` value | **no**, inferred from 2026-07-18 behaviour | BIOS screen at POST |
+| `AcPwrRcvry` value | yes, `Last` (2026-12-18) | Redfish `/Systems/System.Embedded.1/Bios` |
 
 ---
 
