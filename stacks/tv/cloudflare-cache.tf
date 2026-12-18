@@ -495,6 +495,45 @@ resource "cloudflare_ruleset" "tv_cache" {
         }
       }
     },
+
+    # 7. WRONGMOVE (viktor/realestate-crawler, specs/003-launch-caching
+    #    edge.* and docs/adr/0010 there). Not a tv rule: it lives here because
+    #    this resource owns the zone's whole cache phase. It is the second of
+    #    the three rules the 10-rule Free plan leaves for other hosts, so 9 of
+    #    10 are now used (edge.one-rule).
+    #
+    #    The ORIGIN decides what is kept. This rule only makes the site's
+    #    requests eligible and follows the answer's Cache-Control. Shared data
+    #    (the district list, filter list, market trend, status, icons and
+    #    manifest) says `public, max-age=0, s-maxage=N` on a 200 to a request
+    #    with no credentials; hashed build files say `public, max-age=31536000,
+    #    immutable`; every search, count, card, detail, export, page, server
+    #    function and signed-in or error answer says `private, no-store`. The
+    #    app's tests check those headers. bypass_by_default, as for the shop:
+    #    an answer with no Cache-Control is never kept, so an app image from
+    #    before spec 003 (a rollback) caches nothing but what it marks.
+    #
+    #    /_t/ is not the app (stacks/rybbit/ingest_path.tf routes it to Rybbit
+    #    and GlitchTip), so it keeps Cloudflare's default handling.
+    {
+      ref         = "wrongmove_cache_by_origin"
+      description = "wrongmove: cache what the origin marks public; everything else follows its private, no-store"
+      expression  = "(http.host eq \"wrongmove.viktorbarzin.me\" and not starts_with(http.request.uri.path, \"/_t/\"))"
+      action      = "set_cache_settings"
+      enabled     = true
+
+      action_parameters = {
+        cache = true
+
+        edge_ttl = {
+          mode = "bypass_by_default"
+        }
+
+        browser_ttl = {
+          mode = "respect_origin"
+        }
+      }
+    },
   ]
 }
 
