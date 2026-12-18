@@ -325,6 +325,9 @@
     #           conversations whatever it sends, via TL_CALLER_PINS below.
     #           Any of model, effort, permission_mode; the rest stay its own.
     #           inherit means the box default (managed-settings, or bypass).
+    #   t3_only optional; true means this Caller's new sessions open in its
+    #           user's T3 Code (POST /v1/t3/tools/t3_thread_launch), so
+    #           POST /v1/conversations refuses it, via TL_T3_ONLY_CALLERS.
     #
     # Removing an entry revokes that agent at the next run. For an immediate
     # revoke, scripts/agent-api-kill <name>.
@@ -340,6 +343,9 @@
           model: inherit
           effort: inherit
           permission_mode: bypassPermissions
+        # Viktor, 2026-12-17: Muse opens sessions in his T3 Code directly,
+        # not as tmux conversations in the lobby.
+        t3_only: true
       # The homelab CLI's own credential for `homelab delegate`, used over
       # loopback. A separate Caller from muse so it can be revoked on its own
       # and the trace tells the two apart (design 2026-10-02, phase 5).
@@ -5053,6 +5059,10 @@
           # Launch settings forced on a Caller's new conversations, from pin
           # in devvm_external_agents. A field the pin leaves out stays the
           # Caller's choice.
+          # Callers whose new sessions must open in T3, from t3_only in
+          # devvm_external_agents.
+          TL_T3_ONLY_CALLERS={{ devvm_external_agents | selectattr('t3_only', 'defined') | selectattr('t3_only') | map(attribute='name') | join(',') }}
+
           TL_CALLER_PINS={% for a in devvm_external_agents if a.pin is defined %}{{ a.name }}:{% for k, v in a.pin.items() %}{{ k }}={{ v }}{{ ',' if not loop.last }}{% endfor %}{{ ';' if not loop.last }}{% endfor %}
 
           # Product events, JSON logs and error reports (terminal-lobby

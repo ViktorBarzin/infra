@@ -41,7 +41,7 @@ cluster-admin kubeconfig and a Vault token on the devvm (Viktor's decision, 2026
 
 | Path | Backend | Notes |
 |---|---|---|
-| `/v1/*` | agent-api `10.0.10.10:8710` | conversations, messages, transcripts, tasks, delegation results |
+| `/v1/*` | agent-api `10.0.10.10:8710` | conversations, messages, transcripts, tasks, delegation results, and `/v1/t3/tools[/<name>]`: T3's tools as plain REST, one POST per call (Muse's way into Viktor's T3; `t3_only` in `devvm_external_agents` stops a Caller opening tmux conversations) |
 | `/mcp` (exact path) | agent-api `10.0.10.10:8710` | MCP pass-through to the caller's own T3 (terminal-lobby ADR-0046); bearer token required; long-poll transport, so `t3_thread_wait` can hold up to 300 s |
 | `/openapi.json` (exact path) | agent-api `10.0.10.10:8710` | the API description; served without a token, holds routes and no data |
 | `/api/sessions/*` | tmux-api `:7684` (prefix stripped) | except `/metrics`, `/health`, `/push*`, `/internal/*`, which need no login |
