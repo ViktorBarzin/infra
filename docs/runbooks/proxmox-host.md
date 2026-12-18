@@ -260,27 +260,18 @@ everything was off.
    reset fixed nothing; the router reboot did. If the symptom is
    connectivity, look at the `wan-gateway-icmp` and `internet-egress-icmp`
    probes and the router before touching the host.
-2. **Pick the window.** Not while kured's node lock is held
-   (`kured-lock holder` on the host, or the
-   `weave.works/kured-node-lock` annotation on `kured/kured`): that means a
-   kured reboot, a k8s-version-upgrade drain (Sunday from 21:00 UTC) or the
-   nightly backup chain (from 00:00 UTC, usually 2-3 h;
-   `systemctl status nightly-chain`) is running.
-3. **Claim presence**: `presence claim host:proxmox-1 --purpose "<why>"`.
-4. **Stop the VMs cleanly before the reboot**, so databases shut down
-   cleanly and Prometheus keeps its last samples:
-   `pvesh create /nodes/pve/stopall`, wait until `qm list` shows every VM
-   `stopped`, then `systemctl reboot`. On 2026-10-23 the VMs were killed with
-   no shutdown, all six node journals stop within 6 s of each other, and
-   Prometheus lost 04:00-06:50.
-5. **Watch the return.** VMs start in the order set by
-   `playbooks/reboot-boot-order.yml`. Pods stay on their nodes because the
-   NotReady toleration is 1800 s (commit 863d23065), so they find their
-   images and volumes where they left them; recovery that runs past 30
-   minutes moves pods and needs image pulls, which need internet.
+2. **For the restart itself**, follow `docs/runbooks/proxmox-host-restart.md`:
+   pre-flight, a watcher on the NAS that sees the whole restart, the
+   iDRAC shutdown and power-on, and the done checks. Pods stay on their
+   nodes because the NotReady toleration is 1800 s (commit 863d23065), so
+   they find their images and volumes where they left them; recovery that
+   runs past 30 minutes moves pods and needs image pulls, which need
+   internet.
 
 ## Related docs
 
+- `docs/runbooks/proxmox-host-restart.md` — planned restart of this host,
+  watched from the NAS.
 - `docs/architecture/dns.md` — where each resolver IP lives and which
   subnet it serves.
 - `docs/runbooks/nfs-prerequisites.md` — other operations on this
