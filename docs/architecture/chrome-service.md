@@ -657,7 +657,9 @@ from CDP `/json/list`, age) + best-effort screenshot thumbnails + kill. Promethe
 `browser_active_sessions{owner}`, `browser_pool_workers{state}`,
 `browser_seed_export_seconds/_errors_total`. Alerts (group "Chrome Pool"):
 `ChromePoolBrokerDown`, `ChromeWorkerWedged`, `ChromePoolSeedExportFailing`,
-`ChromePoolQuotaExhausted`.
+`ChromePoolQuotaExhausted`. The broker's service (`chrome-fleet`) is excluded
+from `IngressTTFBHigh`/`IngressTTFBCritical`: a cold `/acquire` holds its
+response for the worker pod's start (5-10s), which is not latency.
 
 **CLI.** `homelab browser` uses the pool by default (acquire → port-forward the
 named worker pod → run → release; falls back to the caller's hub browser if the

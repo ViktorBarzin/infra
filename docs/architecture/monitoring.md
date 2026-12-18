@@ -321,7 +321,11 @@ from start to finish, so it also counts:
   session store's HTTP port carries only `homelab claude-sessions sql` and the
   ingest at ~0.008 req/s, so only a burst of analytical queries clears the
   0.05 req/s floor; p50 0.06s, both 30-day episodes were such bursts,
-  `ClaudeSessionsIngestStale` covers the ingest), `tv` (replay
+  `ClaudeSessionsIngestStale` covers the ingest), `chrome-fleet` (since
+  2026-12-18: the chrome-service broker's `POST /acquire` creates a worker pod
+  and answers once Chrome in it is Ready, 5-10s cold; the service idles at
+  ~0 req/s, so only a burst of cold acquires clears the floor; the
+  `ChromePool*` alerts cover the broker), `tv` (replay
   chunks; `TvIngressStalled` is its latency signal) and the error-pages
   service, whose latency is other upstreams' timeouts, are excluded.
 - **Payload transfer on a low-traffic proxy.** `reverse-proxy-ha-london`
