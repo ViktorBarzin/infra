@@ -9476,6 +9476,24 @@ serverFiles:
             annotations:
               summary: "Wrongmove exports no {{ $labels.listing_site }} freshness"
               description: "No Wrongmove web pod has exported wrongmove_site_newest_seen_timestamp_seconds for {{ $labels.listing_site }} for an hour, so WrongmoveSiteStale cannot fire for it. Either the site has no listings yet, the web server is down or not scraped (up{namespace=\"wrongmove\", service=\"wrongmove\"}), or its database read fails: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"metrics read failed\"'."
+          - alert: WrongmoveCacheFeedStalled
+            # Each web pod keeps its own cache of searches, cards and details
+            # and clears entries from the property_changes feed, which it
+            # reads every 30 s (realestate-crawler spec 003,
+            # monitor.feed-lag-alert). A pod that has not read the feed for
+            # 2 minutes already answers from the database, so nothing stale
+            # is served, but the cache stops saving work. The series carry no
+            # pod label; instance is the pod's address. A pod that is gone has
+            # no series, so only live pods are judged.
+            expr: |
+              max by (instance) (time() - wrongmove_cache_feed_last_read_timestamp_seconds) > 300
+            for: 2m
+            labels:
+              severity: warning
+              subsystem: wrongmove
+            annotations:
+              summary: "A Wrongmove web pod has not read its cache's change feed for over 5 minutes"
+              description: "The Wrongmove web pod at {{ $labels.instance }} last read the property_changes feed {{ $value | humanizeDuration }} ago. It skips its cache until it reads the feed again, so answers stay correct but every search and detail goes to Postgres. Check its logs: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"cache\"', and the feed's newest row: homelab k8s db wrongmove -- \"select max(id), max(changed_at) from property_changes\"."
           # The AI spend cap (launch plan: "hard cap enforced in code with an
           # alert"). Every Anthropic request goes through the budget guard
           # (web/src/server/ai/budget.server.ts), which reserves its cost in
