@@ -100,7 +100,10 @@ setting for the first three days.
 
 FAIL OPEN. An exception in one sweep is logged and the next sweep starts
 fresh. On stop it lifts its own clamp, and systemd removes /run/devvm-io-guard,
-so a dead guard leaves nothing throttled past the next fairshare run.
+so a dead guard leaves nothing throttled past the next fairshare run. The unit
+restarts it whenever it exits (Restart=always, since a SIGTERM exits 0) and
+keeps earlyoom and the kernel OOM killer off it (OOMScoreAdjust=-1000): its
+comm is python3, which earlyoom's --prefer list targets.
 
 Every decision is one journald line from devvm-io-guard.service, as key=value
 pairs. Loki labels them with the unit, so the calibration query is:
@@ -330,8 +333,14 @@ def default_uid_name(uid):
 
 
 def default_fairshare(unit):
+    # restart, not start. Fairshare reads the clamp file when it begins, and
+    # in a stall one run can take minutes. A start while a run is in flight
+    # joins that run, which read the clamp before it was removed and goes on
+    # to apply it. On 2026-12-18 that left 20 riops on every user for 9
+    # minutes after the guard had released, with no guard left to lift it.
+    # A restart kills the stale run and begins one that reads the file now.
     def run():
-        subprocess.run(["systemctl", "start", "--no-block", unit],
+        subprocess.run(["systemctl", "restart", "--no-block", unit],
                        check=False, timeout=10,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return run

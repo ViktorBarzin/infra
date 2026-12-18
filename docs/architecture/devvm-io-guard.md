@@ -132,6 +132,8 @@ Metrics go to `/var/lib/node_exporter/textfile/devvm_io_guard.prom`: `devvm_io_g
 
 An exception in one sweep is logged as `action=error` and the next sweep starts fresh. On stop, the guard removes its clamp file and runs fairshare. systemd removes `/run/devvm-io-guard` when the service stops, so a dead guard leaves no clamp past the next fairshare run (at most 2 minutes). A clamp file found at start is treated as left by a crash and cleared.
 
+The guard asks for fairshare with `systemctl restart`, not `start`. In a stall one fairshare run can take minutes, and a `start` while a run is in flight joins it: that run read the clamp file before the guard removed it and goes on to apply the clamp. The unit runs with `Restart=always`, because the guard exits 0 on SIGTERM and `on-failure` would leave it down, and with `OOMScoreAdjust=-1000`, because its comm is `python3`, which earlyoom's `--prefer` list targets. On 2026-12-18 all three combined: earlyoom stopped the guard 45 s into a clamp, a fairshare run already in flight applied 20 riops to every user for 9 minutes with no guard left to lift it, and Terminal Lobby's tmux-api, which calls into each user's tmux, took up to 508 s to answer `/metrics` (`TerminalLobbyDown`).
+
 ### Tests
 
 ```sh

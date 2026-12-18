@@ -8,8 +8,20 @@ ConditionPathExists=/sys/fs/cgroup/user.slice
 Type=simple
 EnvironmentFile=-/etc/default/devvm-io-guard
 ExecStart=/usr/local/bin/devvm-io-guard
-Restart=on-failure
+# always, not on-failure: the guard catches SIGTERM, lifts its clamp and
+# exits 0, which on-failure does not restart. On 2026-12-18 earlyoom sent it
+# SIGTERM at 19:02:15 in a memory dip and it stayed down, so the 20-riops clamp
+# a fairshare run had already read stayed on every user for 9 minutes and
+# Terminal Lobby's tmux-api stopped answering /metrics (TerminalLobbyDown).
+# `systemctl stop` still stops it; Restart= only covers exits systemd did not ask for.
+Restart=always
 RestartSec=5
+# Keep earlyoom and the kernel OOM killer off the guard. Its comm is python3,
+# which earlyoom's --prefer list gives +300 (files/devvm/earlyoom.default), so
+# at 8 MiB RSS it scored 966 and was picked ahead of multi-GB processes.
+# -1000 makes its oom_score 0 and +300 still leaves it below every
+# tmux-hosted process (baseline about 800). It holds no memory worth freeing.
+OOMScoreAdjust=-1000
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=devvm-io-guard
