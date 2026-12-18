@@ -761,3 +761,18 @@ class AccessTests(unittest.TestCase):
         for ip, want in [("192.168.11.9", "Sofia"), ("192.168.12.100", "Sofia")]:
             with self.subTest(ip=ip):
                 self.assertEqual(pi.network_of(ip).location, want)
+
+
+class OfflineSiteTests(unittest.TestCase):
+    def test_offline_marker_raises_site_offline(self):
+        with self.assertRaises(pi.SiteOffline):
+            pi.read_openwrt("valchedrym", "---OFFLINE---\n")
+
+    def test_empty_dump_is_a_plain_failure(self):
+        with self.assertRaises(RuntimeError) as cm:
+            pi.read_openwrt("valchedrym", "")
+        self.assertNotIsInstance(cm.exception, pi.SiteOffline)
+
+    def test_full_dump_reads(self):
+        leases, hosts, arp = pi.read_openwrt("valchedrym", "\n---UCI---\n\n---ARP---\n")
+        self.assertEqual((leases, hosts, arp), ([], [], []))

@@ -19,7 +19,21 @@ for pair in london=192.168.8.1 valchedrym=192.168.0.1 mladost3=192.168.3.1; do
 	router=${pair#*=}
 	ssh -o ConnectTimeout=10 -o BatchMode=yes "$pf" \
 		"timeout 20 ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes root@$router 'cat /tmp/dhcp.leases; echo; echo ---UCI---; uci -q show dhcp; echo; echo ---ARP---; cat /proc/net/arp'" \
-		>"$dir/$site.txt" 2>"$dir/$site.err" || echo "fetch $site failed: $(tail -1 "$dir/$site.err")"
+		>"$dir/$site.txt" 2>"$dir/$site.err" || {
+		echo "fetch $site failed: $(tail -1 "$dir/$site.err")"
+		# Does the router answer ping from the firewall? "down" means the
+		# site itself is offline (its internet, its tunnel, or its power),
+		# which that site's <Site>TunnelDown alert already reports; the
+		# importer then skips the site without failing the run. Anything
+		# else (ping answers, or the firewall did not answer at all) stays
+		# a failed Source. FreeBSD ping: -t is the overall timeout in s.
+		state=$(ssh -o ConnectTimeout=10 -o BatchMode=yes "$pf" \
+			"ping -c 3 -t 6 $router >/dev/null && echo up || echo down" 2>/dev/null)
+		if [ "$state" = "down" ]; then
+			echo "fetch $site: router $router does not answer ping from the firewall, site offline"
+			echo "---OFFLINE---" >>"$dir/$site.txt"
+		fi
+	}
 done
 
 # The Sofia home router, a GL.iNet Flint 4 (OpenWrt), the home LAN's DHCP

@@ -23,7 +23,9 @@ and STATIC_HOSTS, a few addresses no Source reports, are declared below.
 Then it reconciles phpIPAM rows (hand rows are never touched), publishes the
 OpenWrt sites' lease names and the hand-row names to viktorbarzin.lan, and
 exits non-zero if any Source failed. A failed Source's rows are left as they
-are. DRY_RUN=1 prints every write instead of making it.
+are. A site router that answers neither SSH nor ping from the firewall is
+offline (fetch_sources.sh marks it ---OFFLINE---): it is skipped like a failed
+Source but does not fail the run, because <Site>TunnelDown reports it. DRY_RUN=1 prints every write instead of making it.
 """
 from __future__ import annotations
 
@@ -838,8 +840,14 @@ def read_text(path: str) -> str:
         return f.read()
 
 
+class SiteOffline(RuntimeError):
+    """The site router did not answer SSH nor ping from the firewall (fetch_sources.sh wrote ---OFFLINE---)."""
+
+
 def read_openwrt(site: str, data: str) -> tuple[list[Lease], list[Host], list[tuple[str, str]]]:
     parts = split_sections(data)
+    if "OFFLINE" in parts:
+        raise SiteOffline(f"{site}: router does not answer ping from the firewall (site offline)")
     if "UCI" not in parts or "ARP" not in parts:
         raise RuntimeError(f"{site}: no data from the router (tunnel or SSH down)")
     return parse_leases(parts[""]), parse_uci_hosts(parts["UCI"]), parse_proc_arp(parts["ARP"])
@@ -905,6 +913,7 @@ def main() -> int:
     src_dir = os.environ["SOURCE_DIR"]
     now = dt.datetime.now().replace(microsecond=0)
     failed: set[str] = set()
+    offline: set[str] = set()  # failed sites whose router is offline; their <Site>TunnelDown alert reports it
     obs_raw: list[tuple[str, str, str, str, str | None, str | None, str, int]] = []
     # (ip, kind, mac, desc, reserved_name, lease_name, source, tier)
 
@@ -917,6 +926,11 @@ def main() -> int:
     for site in SITES:
         try:
             leases, hosts, arp = read_openwrt(site, read_text(f"{src_dir}/{site}.txt"))
+        except SiteOffline as e:  # rows kept as for a failed source, but the run does not fail
+            print(f"SITE OFFLINE {site}: {e}; its tunnel alert reports it")
+            failed.add(site)
+            offline.add(site)
+            continue
         except Exception as e:  # one site down must not stop the others
             print(f"SOURCE FAILED {site}: {e}")
             failed.add(site)
@@ -1195,8 +1209,10 @@ def main() -> int:
         # Enrichment owns no rows, so a missing source only leaves its fields stale.
         print(f"enrichment sources skipped this run: {enrich_failed}")
 
-    if failed:
-        print(f"FAILED sources: {sorted(failed)}; their rows were left as they were")
+    if offline:
+        print(f"OFFLINE sites: {sorted(offline)}; their rows were left as they were")
+    if failed - offline:
+        print(f"FAILED sources: {sorted(failed - offline)}; their rows were left as they were")
         return 1
     return 0
 
