@@ -27,19 +27,18 @@ variable "tls_secret_name" {
 #   better_auth_secret, oidc_client_id   the module's auth ExternalSecret
 #   link_token_secret, client_key_secret, brevo_webhook_token
 #                                        random, signing keys of the shop
-#   smtp_host, smtp_port, mail_from, mail_allowlist,
-#   shop_owner_email                     mail settings (demo allowlist)
-#   econt_*, speedy_*                    courier logins: Econt's public demo
-#                                        account, Speedy empty until its test
-#                                        account arrives (empty = hidden)
+#   shop_owner_email                     where new-order mail goes
+#   brevo_smtp_login, brevo_smtp_key     the shop's Brevo SMTP login (mail.tf)
+#   speedy_*                             the shop's Speedy API login (offices,
+#                                        prices, tracking); econt_* unused
 #   listmonk_admin_user, listmonk_admin_password
 #                                        Listmonk's first install and
 #                                        break-glass login (also Vaultwarden)
 #   listmonk_api_user, listmonk_api_token
 #                                        Listmonk API user `shop` (listmonk.tf)
 #   rybbit_site_id                       the shop's own Analytics site
-# SMTP_PASSWORD is tatkovagradina@'s password from secret/platform mailserver_accounts
-# (mail.tf), and the bucket's S3_* come from secret/garage-apps/tatkovagradina
+# SMTP_USER and SMTP_PASSWORD are the Brevo SMTP login and key (mail.tf),
+# and the bucket's S3_* come from secret/garage-apps/tatkovagradina
 # (bucket.tf).
 module "app" {
   source = "../../modules/kubernetes/tanstack_app"
@@ -86,16 +85,10 @@ module "app" {
   kube_config_path = var.kube_config_path
 
   app_secret_env = {
-    SMTP_HOST           = "smtp_host"
-    SMTP_PORT           = "smtp_port"
-    MAIL_FROM           = "mail_from"
-    MAIL_ALLOWLIST      = "mail_allowlist"
     SHOP_OWNER_EMAIL    = "shop_owner_email"
     LINK_TOKEN_SECRET   = "link_token_secret"
     CLIENT_KEY_SECRET   = "client_key_secret"
     BREVO_WEBHOOK_TOKEN = "brevo_webhook_token"
-    ECONT_USERNAME      = "econt_username"
-    ECONT_PASSWORD      = "econt_password" # gitleaks:allow (a Vault property name, not a value)
     SPEEDY_USERNAME     = "speedy_username"
     SPEEDY_PASSWORD     = "speedy_password" # gitleaks:allow (a Vault property name, not a value)
     LISTMONK_API_USER   = "listmonk_api_user"
@@ -106,12 +99,26 @@ module "app" {
   }
 
   extra_env = [
-    # Demo mode: noindex, the mail allowlist, courier test accounts and the
-    # admin banner. True only when the shop replaces tatkovagradina.com.
-    { name = "SHOP_LAUNCHED", value = "false" },
-    # The shop's own sending mailbox; its password is SMTP_PASSWORD (mail.tf).
-    { name = "SMTP_USER", value = "tatkovagradina@viktorbarzin.me" },
-    { name = "CATALOG_SOURCE_URL", value = "https://tatkovagradina.com" },
+    # Launched (infra#307): the shop is tatkovagradina.com, indexed, mailing
+    # every customer. Econt is off (no ECONT_USERNAME, launch plan 4500) and
+    # Speedy waybills stay off (no SPEEDY_WAYBILLS): a Speedy office makes
+    # the waybill when the parcel is handed in.
+    { name = "SHOP_LAUNCHED", value = "true" },
+    { name = "CANONICAL_ORIGIN", value = "https://tatkovagradina.com" },
+    # Mail goes out through the shop's own Brevo account, From: info@ on its
+    # own domain (records in Ivan's zone, infra#307). SMTP_USER and
+    # SMTP_PASSWORD are the Brevo SMTP login and key (mail.tf). No
+    # MAIL_ALLOWLIST: launched, the shop mails every customer.
+    { name = "SMTP_HOST", value = "smtp-relay.brevo.com" },
+    { name = "SMTP_PORT", value = "587" },
+    { name = "MAIL_FROM", value = "Таткова Градина <info@tatkovagradina.com>" },
+    # Required once SHOP_LAUNCHED is true (courier settings): the sender on
+    # Speedy waybills, the company and its contact-page phone.
+    { name = "SHIPPING_SENDER_NAME", value = "Таткова Био Градина ЕООД" },
+    { name = "SHIPPING_SENDER_PHONE", value = "+359899933172" },
+    # The old Shopify store by its own address: tatkovagradina.com is this
+    # shop after the switch, so an import from it would copy from itself.
+    { name = "CATALOG_SOURCE_URL", value = "https://nnjg0i-du.myshopify.com" },
     { name = "LISTMONK_URL", value = "http://listmonk.tatkovagradina.svc.cluster.local:9000" },
     { name = "LISTMONK_LIST_NAME", value = "Бюлетин" },
     { name = "LISTMONK_ADMIN_URL", value = "https://${local.listmonk_host}/admin" },
