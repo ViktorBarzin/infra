@@ -1072,8 +1072,8 @@
 		},
 		{
 			"type": "stat",
-			"title": "Points Cache Hit Rate",
-			"description": "Search streams whose points came from the in-process points cache, over 15 minutes. Replaces the Redis GeoJSON cache hit rate",
+			"title": "Cache Hit Rate",
+			"description": "Reads each cache served from a pod's memory, over 15 minutes, of all it was asked for: hits over hits, misses and bypasses (spec 003-launch-caching, monitor.hit-rates)",
 			"datasource": {
 				"type": "prometheus",
 				"uid": "PBFA97CFB590B2093"
@@ -1120,8 +1120,8 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum(rate(wrongmove_stream_time_to_first_byte_seconds_count{cache=\"hit\"}[15m])) / sum(rate(wrongmove_stream_time_to_first_byte_seconds_count{cache=~\"hit|miss\"}[15m]))",
-					"legendFormat": "Hit rate",
+					"expr": "sum by (cache) (rate(wrongmove_cache_requests_total{outcome=\"hit\"}[15m])) / sum by (cache) (rate(wrongmove_cache_requests_total[15m]))",
+					"legendFormat": "{{cache}}",
 					"range": true,
 					"refId": "A"
 				}
@@ -1129,8 +1129,8 @@
 		},
 		{
 			"type": "timeseries",
-			"title": "Points Cache Results",
-			"description": "Search streams by points cache result: hit, miss, or bypass for per-hunter queries",
+			"title": "Cache Requests by Pod and Outcome",
+			"description": "Reads asked of each cache per pod: hit from memory, miss read from the database for a query the cache keeps, bypass read fresh (a travel query, a stale change feed, RESPONSE_CACHE off)",
 			"datasource": {
 				"type": "prometheus",
 				"uid": "PBFA97CFB590B2093"
@@ -1176,8 +1176,288 @@
 						"uid": "PBFA97CFB590B2093"
 					},
 					"editorMode": "code",
-					"expr": "sum by (cache) (rate(wrongmove_stream_time_to_first_byte_seconds_count[5m]))",
-					"legendFormat": "{{cache}}",
+					"expr": "sum by (instance, cache, outcome) (rate(wrongmove_cache_requests_total[5m]))",
+					"legendFormat": "{{instance}} {{cache}} {{outcome}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Cache Entries per Pod",
+			"description": "Entries each pod's store holds, by cache",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 66,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 0,
+				"y": 56
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (instance, cache) (wrongmove_cache_entries)",
+					"legendFormat": "{{instance}} {{cache}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Cache Bytes per Pod",
+			"description": "Gzipped bytes each pod's store holds, by cache; the store drops the least recently read past CACHE_MAX_MB (200 MiB)",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 67,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 8,
+				"y": 56
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "bytes",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (instance) (wrongmove_cache_bytes)",
+					"legendFormat": "{{instance}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Change Feed Lag per Pod",
+			"description": "Seconds since each pod last read property_changes. A pod past 120 s reads fresh; WrongmoveCacheFeedStalled fires past 300 s (monitor.feed-lag-alert)",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 68,
+			"gridPos": {
+				"h": 8,
+				"w": 8,
+				"x": 16,
+				"y": 56
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "s",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "max by (instance) (wrongmove_cache_feed_lag_seconds)",
+					"legendFormat": "{{instance}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Cache Drops by Reason",
+			"description": "Entries dropped: their property changed, everything changed, a scrape finished (queries that read the clock), evicted by the memory bound, or past 24 hours",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 69,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 0,
+				"y": 64
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (cache, reason) (increase(wrongmove_cache_drops_total[5m]))",
+					"legendFormat": "{{cache}} {{reason}}",
+					"range": true,
+					"refId": "A"
+				}
+			]
+		},
+		{
+			"type": "timeseries",
+			"title": "Search Patches",
+			"description": "Hot searches brought up to date for their changed properties: patched, skipped (more changed meanwhile, or a newer read was stored), failed (an error or its statement timeout) or late (its 30 s passed before it started)",
+			"datasource": {
+				"type": "prometheus",
+				"uid": "PBFA97CFB590B2093"
+			},
+			"id": 70,
+			"gridPos": {
+				"h": 8,
+				"w": 12,
+				"x": 12,
+				"y": 64
+			},
+			"fieldConfig": {
+				"defaults": {
+					"unit": "short",
+					"custom": {
+						"drawStyle": "line",
+						"fillOpacity": 10,
+						"lineWidth": 1,
+						"showPoints": "never",
+						"stacking": {
+							"mode": "none",
+							"group": "A"
+						}
+					}
+				},
+				"overrides": []
+			},
+			"options": {
+				"legend": {
+					"displayMode": "table",
+					"placement": "bottom",
+					"calcs": ["mean", "max"]
+				},
+				"tooltip": {
+					"mode": "multi",
+					"sort": "desc"
+				}
+			},
+			"targets": [
+				{
+					"datasource": {
+						"type": "prometheus",
+						"uid": "PBFA97CFB590B2093"
+					},
+					"editorMode": "code",
+					"expr": "sum by (outcome) (increase(wrongmove_cache_patches_total[5m]))",
+					"legendFormat": "{{outcome}}",
 					"range": true,
 					"refId": "A"
 				}
@@ -1196,7 +1476,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 0,
-				"y": 56
+				"y": 72
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1264,7 +1544,7 @@
 				"h": 8,
 				"w": 4,
 				"x": 8,
-				"y": 56
+				"y": 72
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1321,7 +1601,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 56
+				"y": 72
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1373,7 +1653,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 64
+				"y": 80
 			},
 			"panels": []
 		},
@@ -1390,7 +1670,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 0,
-				"y": 65
+				"y": 81
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1446,7 +1726,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 65
+				"y": 81
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1513,7 +1793,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 0,
-				"y": 73
+				"y": 89
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1569,7 +1849,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 8,
-				"y": 73
+				"y": 89
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1625,7 +1905,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 16,
-				"y": 73
+				"y": 89
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1681,7 +1961,7 @@
 				"h": 8,
 				"w": 24,
 				"x": 0,
-				"y": 81
+				"y": 97
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1744,7 +2024,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 89
+				"y": 105
 			},
 			"panels": []
 		},
@@ -1761,7 +2041,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 0,
-				"y": 90
+				"y": 106
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1817,7 +2097,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 8,
-				"y": 90
+				"y": 106
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1895,7 +2175,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 16,
-				"y": 90
+				"y": 106
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -1947,7 +2227,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 98
+				"y": 114
 			},
 			"panels": []
 		},
@@ -1964,7 +2244,7 @@
 				"h": 8,
 				"w": 6,
 				"x": 0,
-				"y": 99
+				"y": 115
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2021,7 +2301,7 @@
 				"h": 8,
 				"w": 9,
 				"x": 6,
-				"y": 99
+				"y": 115
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2088,7 +2368,7 @@
 				"h": 8,
 				"w": 9,
 				"x": 15,
-				"y": 99
+				"y": 115
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2155,7 +2435,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 0,
-				"y": 107
+				"y": 123
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2222,7 +2502,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 107
+				"y": 123
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2285,7 +2565,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 115
+				"y": 131
 			},
 			"panels": []
 		},
@@ -2302,7 +2582,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 0,
-				"y": 116
+				"y": 132
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2391,7 +2671,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 8,
-				"y": 116
+				"y": 132
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2458,7 +2738,7 @@
 				"h": 8,
 				"w": 8,
 				"x": 16,
-				"y": 116
+				"y": 132
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2517,7 +2797,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 124
+				"y": 140
 			},
 			"panels": []
 		},
@@ -2534,7 +2814,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 0,
-				"y": 125
+				"y": 141
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2601,7 +2881,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 125
+				"y": 141
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2668,7 +2948,7 @@
 				"h": 4,
 				"w": 6,
 				"x": 0,
-				"y": 133
+				"y": 149
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2725,7 +3005,7 @@
 				"h": 4,
 				"w": 6,
 				"x": 6,
-				"y": 133
+				"y": 149
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2782,7 +3062,7 @@
 				"h": 4,
 				"w": 6,
 				"x": 12,
-				"y": 133
+				"y": 149
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2839,7 +3119,7 @@
 				"h": 4,
 				"w": 6,
 				"x": 18,
-				"y": 133
+				"y": 149
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2892,7 +3172,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 137
+				"y": 153
 			},
 			"panels": []
 		},
@@ -2909,7 +3189,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 0,
-				"y": 138
+				"y": 154
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -2976,7 +3256,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 138
+				"y": 154
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -3028,7 +3308,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 146
+				"y": 162
 			},
 			"panels": []
 		},
@@ -3045,7 +3325,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 0,
-				"y": 147
+				"y": 163
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -3112,7 +3392,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 147
+				"y": 163
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -3179,7 +3459,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 0,
-				"y": 155
+				"y": 171
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -3246,7 +3526,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 155
+				"y": 171
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -3299,7 +3579,7 @@
 				"h": 1,
 				"w": 24,
 				"x": 0,
-				"y": 163
+				"y": 179
 			},
 			"panels": []
 		},
@@ -3316,7 +3596,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 0,
-				"y": 164
+				"y": 180
 			},
 			"fieldConfig": {
 				"defaults": {
@@ -3383,7 +3663,7 @@
 				"h": 8,
 				"w": 12,
 				"x": 12,
-				"y": 164
+				"y": 180
 			},
 			"fieldConfig": {
 				"defaults": {
