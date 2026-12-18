@@ -1,18 +1,14 @@
-# Mail. The shop and Listmonk submit to the in-cluster mailserver on 587,
-# authenticated as the shop's own mailbox tatkovagradina@viktorbarzin.me, and
-# send From: that address. Bounces and replies stay in that mailbox (its
-# self-alias is in stacks/mailserver extra/aliases.txt). Brevo relays it out
-# (300 a day, shared). The mailserver's certificate names *.viktorbarzin.me,
-# not mailserver.mailserver.svc, so a client that checks the name fails.
+# Mail. The shop and Listmonk send through the shop's own Brevo account
+# (smtp-relay.brevo.com:587, STARTTLS), From: info@tatkovagradina.com, whose
+# domain is authenticated in Brevo (SPF and DKIM in Ivan's zone, infra#307).
+# Replies to info@ reach the shop's Gmail through Cloudflare Email Routing.
 #
-# The password comes from its source, secret/platform mailserver_accounts,
-# the map the mailserver itself reads, so a password change reaches the shop
-# without a copy to update. The template keeps only the shop's entry. A copy
-# for reading the mailbox over IMAP is in secret/ivanpetrov/tatkovagradina/app
-# (smtp_user, smtp_password); the app does not read it.
+# The Brevo SMTP login and key live in secret/ivanpetrov/tatkovagradina/app
+# (brevo_smtp_login, brevo_smtp_key); this ExternalSecret hands them to both.
 locals {
   mail_secret = "tatkovagradina-smtp"
   mail_secret_env = [
+    { name = "SMTP_USER", secret = local.mail_secret, key = "user" },
     { name = "SMTP_PASSWORD", secret = local.mail_secret, key = "password" },
   ]
 }
@@ -45,12 +41,14 @@ resource "kubernetes_manifest" "mail" {
             }
           }
           data = {
-            password = "{{ .accounts | fromJson | dig \"tatkovagradina@viktorbarzin.me\" \"\" }}"
+            user     = "{{ .user }}"
+            password = "{{ .password }}"
           }
         }
       }
       data = [
-        { secretKey = "accounts", remoteRef = { key = "platform", property = "mailserver_accounts" } },
+        { secretKey = "user", remoteRef = { key = "ivanpetrov/tatkovagradina/app", property = "brevo_smtp_login" } },
+        { secretKey = "password", remoteRef = { key = "ivanpetrov/tatkovagradina/app", property = "brevo_smtp_key" } },
       ]
     }
   }

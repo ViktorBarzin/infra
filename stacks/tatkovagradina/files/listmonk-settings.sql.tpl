@@ -5,6 +5,7 @@
 -- restart. Change them here and apply. Which key serves which requirement:
 -- specs/005-newsletter/contracts/infra-listmonk.md in the app repo.
 \set ON_ERROR_STOP on
+\getenv smtp_user SMTP_USER
 \getenv smtp_password SMTP_PASSWORD
 \getenv oidc_client_secret OIDC_CLIENT_SECRET
 
@@ -41,7 +42,7 @@ INSERT INTO desired (key, value) VALUES
     'host', '${smtp_host}',
     'port', 587,
     'auth_protocol', 'login',
-    'username', 'tatkovagradina@viktorbarzin.me',
+    'username', :'smtp_user',
     'password', :'smtp_password',
     'hello_hostname', '${hello_hostname}',
     'max_conns', 2,
@@ -50,8 +51,7 @@ INSERT INTO desired (key, value) VALUES
     'max_msg_retries', 2,
     'msg_retry_delay', '10ms',
     'tls_type', 'STARTTLS',
-    -- The certificate names *.viktorbarzin.me, not the in-cluster Service.
-    'tls_skip_verify', true,
+    'tls_skip_verify', false,
     'email_headers', '[{"X-Mailin-Tag": "tatkovagradina-newsletter"}]'::jsonb,
     'from_addresses', '[]'::jsonb
   ))),

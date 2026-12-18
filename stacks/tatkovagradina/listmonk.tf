@@ -32,10 +32,10 @@ locals {
 
   listmonk_settings_sql = templatefile("${path.module}/files/listmonk-settings.sql.tpl", {
     root_url          = "https://${local.listmonk_host}"
-    from_email        = "Таткова Градина <tatkovagradina@viktorbarzin.me>"
+    from_email        = "Таткова Градина <info@tatkovagradina.com>"
     notify_email      = "vbarzin@gmail.com"
     daily_limit       = 80 # NEWSLETTER_DAILY_LIMIT: 160 shop mail + 80 = Brevo's 300 with room
-    smtp_host         = "mailserver.mailserver.svc.cluster.local"
+    smtp_host         = "smtp-relay.brevo.com"
     hello_hostname    = module.app.host
     oidc_provider_url = "https://authentik.viktorbarzin.me/application/o/${local.listmonk_oidc_client_id}/"
     oidc_client_id    = local.listmonk_oidc_client_id
@@ -302,6 +302,7 @@ resource "kubernetes_deployment" "listmonk" {
             for_each = {
               PGUSER             = { secret = "listmonk-db", key = "username" }
               PGPASSWORD         = { secret = "listmonk-db", key = "password" }
+              SMTP_USER          = { secret = local.mail_secret, key = "user" }
               SMTP_PASSWORD      = { secret = local.mail_secret, key = "password" }
               OIDC_CLIENT_SECRET = { secret = "listmonk-secrets", key = "oidc_client_secret" }
             }
