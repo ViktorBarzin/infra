@@ -140,7 +140,8 @@ type Config struct {
 	// nothing. A scenario entry matches a decision scenario that equals it or
 	// starts with it followed by a space, which is how `cscli decisions import
 	// --reason` names the static lists. A route is "host/exact-path", matched
-	// on the normalised host and the exact URL path (no prefix, no query).
+	// on the normalised host and the exact URL path (no prefix, no query), or
+	// "host/*", which matches every path on that one host.
 	//
 	// Every other ban on the same address still applies: an Ip-scope decision,
 	// a range from any other scenario, CAPI. The request still goes through
@@ -540,6 +541,7 @@ type Bouncer struct {
 
 	exemptScenarios []string
 	exemptRoutes    map[string]struct{}
+	exemptHosts     map[string]struct{}
 }
 
 // newBouncer validates the configuration and builds the request-path state. It
@@ -638,6 +640,7 @@ func newBouncer(cfg *Config, next http.Handler, name string) (*Bouncer, error) {
 		}
 	}
 	exemptRoutes := map[string]struct{}{}
+	exemptHosts := map[string]struct{}{}
 	for _, r := range cfg.ExemptRoutes {
 		r = strings.TrimSpace(r)
 		if r == "" {
@@ -650,6 +653,10 @@ func newBouncer(cfg *Config, next http.Handler, name string) (*Bouncer, error) {
 		}
 		if host == "" {
 			stdoutLogf(fmt.Sprintf("[crowdsec-bouncer] action=exempt-route-ignored route=%q", r))
+			continue
+		}
+		if r[i:] == "/*" {
+			exemptHosts[host] = struct{}{}
 			continue
 		}
 		exemptRoutes[host+r[i:]] = struct{}{}
@@ -676,6 +683,7 @@ func newBouncer(cfg *Config, next http.Handler, name string) (*Bouncer, error) {
 		dryRunOrigins:   originSet(cfg.DryRunOrigins),
 		exemptScenarios: exemptScenarios,
 		exemptRoutes:    exemptRoutes,
+		exemptHosts:     exemptHosts,
 	}, nil
 }
 
@@ -821,7 +829,9 @@ func (b *Bouncer) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		found, enforce, origin = set.match(ip)
 	}
 	if found && len(b.exemptScenarios) > 0 {
-		if _, ok := b.exemptRoutes[host+req.URL.Path]; ok {
+		_, onRoute := b.exemptRoutes[host+req.URL.Path]
+		_, onHost := b.exemptHosts[host]
+		if onRoute || onHost {
 			if found, enforce, origin = set.matchExcept(ip, b.exemptScenarios); !found {
 				b.logf(fmt.Sprintf("[crowdsec-bouncer] action=exempt-allow ip=%s host=%s method=%s path=%s",
 					ip, host, req.Method, req.URL.Path))

@@ -1027,9 +1027,23 @@ resource "kubectl_manifest" "middleware_crowdsec" {
           # wa-bot service, which does not exist yet; it must serve its Meta
           # callback on exactly that path and check X-Hub-Signature-256 on
           # every POST before it goes live.
+          # tatkovagradina.com and www are exempt on every path ("host/*"),
+          # approved by Viktor on 2026-12-18: since the shop moved there from
+          # Shopify that day, the Meta list refused Meta's link-preview bot
+          # (facebookexternalhit, used by Facebook, Instagram and WhatsApp),
+          # its ads crawler (meta-externalads) and its catalogue crawler, about
+          # 45 requests in the first 45 minutes, so shop links shared on
+          # Instagram showed no preview. The shop sells through Instagram. The
+          # pages are public and mostly served from Cloudflare's cache; AppSec
+          # and the rate limits still apply. Every other host keeps the ban.
           # Allowed requests log `[crowdsec-bouncer] action=exempt-allow`.
           exemptScenarios = ["static-blocklist/meta-asn"]
-          exemptRoutes    = ["webhook.viktorbarzin.me/fb/webhook", "wa.viktorbarzin.me/webhook"]
+          exemptRoutes = [
+            "webhook.viktorbarzin.me/fb/webhook",
+            "wa.viktorbarzin.me/webhook",
+            "tatkovagradina.com/*",
+            "www.tatkovagradina.com/*",
+          ]
           # ENFORCING. It landed as dryRun=true first and the measured window was
           # clean: zero organic would-blocks in an hour, since the enforced set is
           # currently the 4 non-CAPI decisions (cscli-import scanner IPs). The

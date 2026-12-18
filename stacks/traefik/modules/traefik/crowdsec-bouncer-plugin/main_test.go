@@ -898,3 +898,41 @@ func TestExemptRequestStillGoesThroughAppsec(t *testing.T) {
 		t.Errorf("the exemption lifts the ban only; AppSec must still inspect the request, got %d", rec.Code)
 	}
 }
+
+// A route "host/*" lifts the exempt scenarios on every path of that host:
+// Meta's link-preview, ads and catalogue crawlers fetch any shop page
+// (viktor/tatkovagradina, 2026-12-18).
+func metaShopConfig() *Config {
+	cfg := metaWebhookConfig()
+	cfg.ExemptRoutes = append(cfg.ExemptRoutes, "tatkovagradina.com/*")
+	return cfg
+}
+
+func TestExemptWholeHostPassesOnEveryPath(t *testing.T) {
+	for _, path := range []string{"/", "/products/bosilkovo-pesto", "/img/abc/533?w=1", "/robots.txt"} {
+		var hit bool
+		b := testBouncer(t, metaShopConfig(), metaRange(), okNext(&hit))
+		if rec := doPath(b, metaPeer, "TatkovaGradina.com:443", path); rec.Code != http.StatusOK || !hit {
+			t.Errorf("%s: a whole-host exemption must pass every path, got %d", path, rec.Code)
+		}
+	}
+}
+
+func TestExemptWholeHostIsOnlyThatHost(t *testing.T) {
+	for _, host := range []string{"www.tatkovagradina.com", "forgejo.viktorbarzin.me", "evil-tatkovagradina.com"} {
+		var hit bool
+		b := testBouncer(t, metaShopConfig(), metaRange(), okNext(&hit))
+		if rec := doPath(b, metaPeer, host, "/"); rec.Code != http.StatusForbidden || hit {
+			t.Errorf("%s: a whole-host exemption must not reach other hosts, got %d", host, rec.Code)
+		}
+	}
+}
+
+func TestExemptWholeHostDoesNotLiftOtherBans(t *testing.T) {
+	var hit bool
+	ip := decision{Origin: "crowdsec", Type: "ban", Scope: "Ip", Value: "2a03:2880:10ff:52::", Scenario: "crowdsecurity/http-probing"}
+	b := testBouncer(t, metaShopConfig(), append(metaRange(), ip), okNext(&hit))
+	if rec := doPath(b, metaPeer, "tatkovagradina.com", "/"); rec.Code != http.StatusForbidden || hit {
+		t.Errorf("only the exempt scenario is lifted on a whole host, got %d", rec.Code)
+	}
+}

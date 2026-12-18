@@ -449,6 +449,15 @@ appsec:
     #    with zod. The same holds on tatkovagradina.com, www and new, the
     #    shop's own names (infra#307).
     #    Host and path both have to match (chained rule).
+    #  - The same shop hosts, /_t/r/ (Rybbit's tracker calls, small JSON):
+    #    CRS 403'd every pageview sent from the black-garlic pages
+    #    (/collections/cheren-chesun, /products/komplekt-cheren-chesun), 7 of
+    #    7 between 2026-12-18 11:08 and 16:40 UTC, while every other page's
+    #    calls passed, so those pages were never counted. Only the CRS
+    #    detection rules (911100-944999) are removed there, as for session
+    #    replay; the ingest rate limit and virtual patching still apply
+    #    (viktor/tatkovagradina spec 006 traffic.source-order, Viktor
+    #    2026-12-18). Host and path both have to match (chained rule).
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
     # URL) is off everywhere. Over the 7 days to 2026-10-03 the only requests
@@ -471,6 +480,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@beginsWith /api/0/" "t:none,ctl:ruleRemoveById=942100-942999"
         - SecRule REQUEST_HEADERS:Host "@rx ^(tatkovagradina\.viktorbarzin\.me|(new\.|www\.)?tatkovagradina\.com)$" "id:1000107,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /_serverFn/" "t:none,ctl:ruleRemoveById=911100-944999"
+        - SecRule REQUEST_HEADERS:Host "@rx ^(tatkovagradina\.viktorbarzin\.me|(new\.|www\.)?tatkovagradina\.com)$" "id:1000108,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@beginsWith /_t/r/" "t:none,ctl:ruleRemoveById=911100-944999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules

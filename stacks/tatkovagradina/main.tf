@@ -100,7 +100,7 @@ module "app" {
     RYBBIT_API_KEY = "rybbit_api_key"
   }
 
-  extra_env = [
+  extra_env = concat([
     # Launched (infra#307): the shop is tatkovagradina.com, indexed, mailing
     # every customer. Econt is off (no ECONT_USERNAME, launch plan 4500) and
     # Speedy waybills stay off (no SPEEDY_WAYBILLS): a Speedy office makes
@@ -127,12 +127,13 @@ module "app" {
     { name = "RYBBIT_API_URL", value = "http://rybbit.rybbit.svc.cluster.local/api" },
     # Zones whose shop pages the app purges after a change (edge-purge.tf).
     { name = "CLOUDFLARE_PURGE_ZONES", value = join(",", local.purge_zone_ids) },
-  ]
+  ], local.analytics_env)
   # TELEMETRY_WRITE_KEY (telemetry.tf), SMTP_PASSWORD (mail.tf), S3_*
-  # (bucket.tf) and CLOUDFLARE_PURGE_TOKEN (edge-purge.tf); SENTRY_DSN and
+  # (bucket.tf), CLOUDFLARE_PURGE_TOKEN (edge-purge.tf) and
+  # CLOUDFLARE_ANALYTICS_TOKEN (analytics.tf); SENTRY_DSN and
   # SENTRY_BROWSER_DSN come from the module
   # (error_reports).
-  secret_env = concat(local.telemetry_secret_env, local.mail_secret_env, local.bucket_secret_env, local.edge_purge_secret_env)
+  secret_env = concat(local.telemetry_secret_env, local.mail_secret_env, local.bucket_secret_env, local.edge_purge_secret_env, local.analytics_secret_env)
 
   initial_user_pks  = [data.authentik_user.viktor.id]
   admin_user_pks    = [data.authentik_user.viktor.id, data.authentik_user.ivan.id, data.authentik_user.shop.id]
