@@ -233,20 +233,10 @@ resource "cloudflare_zone_setting" "com_min_tls" {
 }
 
 # The launch-day switch replaces the apex record (A to CNAME forces a new
-# record, checked with tofu plan on 2026-12-17). A resolver that asks in that
-# gap of seconds caches "no such record" for the SOA minimum, 1800 s by
-# default. 60 s keeps such a miss short. The other values are the zone's.
-resource "cloudflare_zone_dns_settings" "com" {
-  zone_id = local.com_zone_id
-  soa = {
-    rname   = "dns.cloudflare.com"
-    refresh = 10000
-    retry   = 2400
-    expire  = 604800
-    min_ttl = 60
-    ttl     = 3600
-  }
-}
+# record, checked with tofu plan on 2026-12-17), so the name has no record for
+# a few seconds. A resolver that asks in that gap caches the miss for the SOA
+# minimum, 1800 s, and a custom SOA is not available on the Free plan (API
+# error 1003, 2026-12-18). So the switch runs at a quiet hour.
 
 # One address for the shop: www goes to the same path on the apex.
 resource "cloudflare_ruleset" "com_redirect" {
