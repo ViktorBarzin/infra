@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-12-15
 - Amends: ADR-0048
-- Amended by: ADR-0050 (homelab traffic toward the WireGuard sites is no longer source-NATed)
+- Amended by: ADR-0050 (homelab traffic toward the WireGuard sites is no longer source-NATed); the amendment of 2026-12-18 below (the home router's forwards live in GL's UI)
 - Related: `docs/plans/2026-12-15-sofia-network-simplification.md`, `GLOSSARY.md` (Transit link, Home router, Server firewall)
 
 ## Context
@@ -37,3 +37,7 @@ After ADR-0048 the server firewall's outside leg still sat on the home LAN at `1
 - The transit link gives no L2 isolation: a home device on the same segment can reach `172.31.255.2`. OPNsense filters by source address, as before.
 - The home router's own traffic to the homelab must keep the source `192.168.1.1`, which the ban mirror and Technitium's split horizon expect.
 - A home router outage now also cuts the home LAN off from the servers. It already cut both off from the internet.
+
+## Amendment, 2026-12-18: the forwards live in GL's UI
+
+Viktor wants every home router setting that a web UI can hold to live in that UI (`docs/plans/2026-12-18-sofia-flint-settings-in-ui.md`). The 23 forwards moved from `provision.sh`'s fw3 redirects to GL's page Security > Port Forwarding. OPNsense's forward list stays the reference: `provision.sh` renders it with `forwards.py` and prints a WARNING for each forward the page lacks or adds. A new public forward is entered in both. GL's kernel module does the DNAT; it does not source-NAT a home LAN host's hairpin, so `sofia-perimeter` does that too. The other settings with a UI page also moved: the DNS upstreams to GL's DNS page, and the static routes, UPnP and DDNS to LuCI.

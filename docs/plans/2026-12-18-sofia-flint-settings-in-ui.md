@@ -1,5 +1,5 @@
 ---
-status: draft
+status: done
 plan: true
 ---
 
@@ -17,8 +17,8 @@ Each box owns the settings in it. `provision.sh` keeps files and checks only.
 [
   {"type": "rectangle", "id": "admin", "x": 380, "y": 0, "width": 240, "height": 70, "backgroundColor": "#d0bfff", "label": {"text": "Viktor, emo", "fontSize": 18}},
   {"type": "rectangle", "id": "gl", "x": 0, "y": 160, "width": 300, "height": 260, "backgroundColor": "#b2f2bb", "label": {"text": "GL UI\n\n23 port forwards\nDNS upstreams\nalready: Wi-Fi, 52 reservations,\nDHCP pool, guest net, HW NAT", "fontSize": 16}},
-  {"type": "rectangle", "id": "luci", "x": 350, "y": 160, "width": 300, "height": 260, "backgroundColor": "#b2f2bb", "label": {"text": "LuCI (new, :8443)\n\n7 static routes\ntransit + UPS interfaces\nUPnP, No-IP DDNS\nbreak-glass WireGuard\nand its firewall zone", "fontSize": 16}},
-  {"type": "rectangle", "id": "prov", "x": 700, "y": 160, "width": 300, "height": 260, "backgroundColor": "#e9ecef", "label": {"text": "provision.sh\n\nIPv6 tunnel, perimeter rules,\nbans, sysctls, SSH keys,\nDNS split-domain lines\nchecks: forwards vs yml,\nroutes in kernel, DNS order", "fontSize": 16}},
+  {"type": "rectangle", "id": "luci", "x": 350, "y": 160, "width": 300, "height": 260, "backgroundColor": "#b2f2bb", "label": {"text": "LuCI (new, :8443)\n\n7 static routes\nUPnP\nNo-IP DDNS", "fontSize": 16}},
+  {"type": "rectangle", "id": "prov", "x": 700, "y": 160, "width": 300, "height": 260, "backgroundColor": "#e9ecef", "label": {"text": "provision.sh\n\nIPv6 tunnel, perimeter rules,\nbans, transit + UPS interfaces,\nbreak-glass WireGuard,\nDNS split-domain lines\nchecks: forwards, DNS order", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "admin"}, "end": {"id": "gl"}, "strokeColor": "#6741d9", "label": {"text": "edit", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "admin"}, "end": {"id": "luci"}, "strokeColor": "#6741d9", "label": {"text": "edit", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "prov"}, "end": {"id": "gl"}, "strokeColor": "#495057", "strokeStyle": "dashed", "label": {"text": "WARNING on drift", "fontSize": 16}}
@@ -29,8 +29,9 @@ Each box owns the settings in it. `provision.sh` keeps files and checks only.
 |---|---|---|
 | Port forwards | GL UI | `/etc/config/port_forward`, DNAT by GL's `port_forward.ko`. TURN 49152-49252 is two entries: the form takes at most 100 ports |
 | `nat_port_forwards.yml` `public:` | stays | `provision.sh` warns when the UI list differs; ADR-0049 amended |
-| DNS upstreams | GL DNS page, manual | Technitium `10.0.20.201`, then Quad9 `9.9.9.9` |
-| Routes, interfaces, UPnP, DDNS, `bgwg` | LuCI | Already in uci; `provision.sh` stops writing them |
+| DNS upstreams | GL DNS page, manual | Listed backwards: Server 1 Quad9, Server 2 Technitium. dnsmasq asks the last one first |
+| Routes, UPnP, DDNS | LuCI | Already in uci; `provision.sh` creates a missing route only |
+| Transit and UPS interfaces, `bgwg` | `provision.sh` | LuCI's Interfaces page converts GL's `ifname` options and restarts the network first |
 | Remote access | GL UI, unchanged | SSH stays on; outage path is break-glass WireGuard UDP 51830 |
 
 ## Forward cutover
@@ -84,3 +85,14 @@ GL's DNS code writes `noresolv` and `rebind_protection`, and `gl_dns` runs it ag
 | Docs | `networking.md`, `breakglass-ssh.md`, ADR-0049 amendment |
 
 LuCI comes from GL's Advanced page only, plus `luci-app-upnp`, `luci-app-ddns` and `luci-proto-wireguard` from GL's feed. A firmware upgrade removes them; the config stays, and `provision.sh` warns.
+
+## As built, 2026-12-18
+
+| Step | Result |
+|---|---|
+| DNS page | Done. The right-looking order sent lookups to Quad9 first for 48 s; rolled back, then set backwards |
+| LuCI | Installed. Interfaces page not used (migration prompt) |
+| Forwards | 23 in GL's page, 0 fw3 redirects. Same banners and codes from mx2, the LAN and 10/8 as before |
+| LAN hairpin | GL's module does not source-NAT; `sofia-perimeter` now covers `192.168.1.0/24` |
+| Ban, client address, hardware NAT | Ban blocks a GL forward; OPNsense sees the real source; the chip offloads 443 flows |
+| Route repair | Hotplug script plus a cron run every minute; a deleted route came back in 55 s |

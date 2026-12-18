@@ -22,9 +22,12 @@
 # established flow without these rules, so a new ban stops new connections
 # and lets a running one finish.
 #
-# IPv4 hairpin for the networks behind OPNsense (ADR-0049): fw3 reflects the
-# port forwards for 192.168.1.0/24 only, so a VLAN, site LAN or tailnet host
-# that opened the public address would reach the Flint's own web UI on 443.
+# IPv4 hairpin (ADR-0049). GL's port forward module (GL's page Port
+# Forwarding) DNATs a home LAN host's connection to the public address but
+# does not source-NAT it, so OPNsense would answer the host directly and the
+# connection would hang (2026-12-18). The networks behind OPNsense get neither:
+# a VLAN, site LAN or tailnet host that opened the public address would reach
+# the Flint's own web UI on 443.
 # The forwards are DNATed for those sources too, and the flow is source-NATed
 # to 192.168.1.1, so the reply comes back through here. The forwards live in
 # GL's Port Forwarding page (/etc/config/port_forward); the old script
@@ -45,9 +48,10 @@ sofia_perimeter() {
 	WAN=eth2
 	TUN=he6
 	LAN=br-lan
-	# Networks behind OPNsense: its VLANs and the WireGuard tunnel (10/8), its
-	# own transit address (tailnet traffic leaves from it), the site LANs.
-	HAIRPIN_SRC="10.0.0.0/8 172.31.255.0/30 192.168.0.0/24 192.168.3.0/24 192.168.8.0/24 192.168.9.0/24 192.168.10.0/24"
+	# The home LAN, and the networks behind OPNsense: its VLANs and the
+	# WireGuard tunnel (10/8), its own transit address (tailnet traffic leaves
+	# from it), the site LANs.
+	HAIRPIN_SRC="192.168.1.0/24 10.0.0.0/8 172.31.255.0/30 192.168.0.0/24 192.168.3.0/24 192.168.8.0/24 192.168.9.0/24 192.168.10.0/24"
 	TRAEFIK=2001:470:5a7f:20::203
 	MAIL=2001:470:5a7f:20::204
 	OURS="2001:470:5a7f::/48 2001:470:6f:43d::/64"

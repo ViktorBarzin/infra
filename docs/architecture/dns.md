@@ -166,7 +166,8 @@ Pod → NodeLocal DNSCache (intercepts on kube-dns:10.96.0.10)
 
 ```
 Client gets DNS=192.168.1.1 (the Flint 4) from DHCP
-  → Flint dnsmasq (strict-order, no-resolv, /etc/dnsmasq.servers):
+  → Flint dnsmasq (strict-order, no-resolv; upstreams from GL's DNS page,
+    per-domain servers from /etc/dnsmasq.servers):
     - bare names and <name>.lan → its own leases
     - everything else → Technitium LB 10.0.20.201, from source 192.168.1.1,
       with the client's address as an EDNS Client Subnet /32 (add-subnet=32)
@@ -702,7 +703,7 @@ Since 2026-12-08 the Calico CNI holds a new pod's containers until Felix has pro
 
 Household clients ask the Flint (`192.168.1.1`), which forwards to Technitium (see "LAN Client" above). Start with Technitium (the section above), then the Flint:
 
-- `ssh root@192.168.1.1 'cat /etc/dnsmasq.servers; logread -e dnsmasq | grep "using nameserver" | tail -5'`: Technitium must come before Quad9. A `server` list in `uci show dhcp` means GL's DNS page was saved; rerun `scripts/sofia-flint/provision.sh`
+- `ssh root@192.168.1.1 'uci get dhcp.@dnsmasq[0].server; logread -e dnsmasq | grep "using nameserver" | tail -5'`: the log must list Technitium before Quad9. The uci list must read `9.9.9.9 10.0.20.201`: GL's DNS page, mode Manual, holds them backwards on purpose, because dnsmasq tries the last one first; fix it there, then run `scripts/sofia-flint/provision.sh`, which warns on any other order
 - `ssh root@192.168.1.1 'dig +short @127.0.0.1 idrac.viktorbarzin.lan'` must print `192.168.1.4`; NXDOMAIN in 0 ms means the `/viktorbarzin.lan/` line is missing and GL's `local=/lan/` answered
 
 Clients behind OPNsense that query its addresses reach Unbound, or Technitium through the rdr on its WAN address; for those check the rdr and Unbound on OPNsense:

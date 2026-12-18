@@ -4,8 +4,8 @@
 # edited in LuCI, Network > Routing. When a route's options change, netifd
 # adds the new route before it deletes the old one; the kernel refuses the add
 # as a duplicate, and the delete then removes the route (2026-12-15: 10/8 was
-# gone for a minute). The hotplug script sofia-routes runs this after each
-# interface update, and provision.sh runs it once.
+# gone for a minute). The hotplug script 95-sofia-routes runs this after each
+# interface update, cron runs it every minute, and provision.sh runs it once.
 #
 # provision.sh installs this as /usr/bin/sofia-routes.
 

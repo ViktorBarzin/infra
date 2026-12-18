@@ -24,7 +24,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parent / "sofia-perimeter.firewall"
 DASH = shutil.which("dash")
 WAN_IP = "176.12.22.76"
-HAIRPIN_SRC = ["10.0.0.0/8", "172.31.255.0/30", "192.168.0.0/24", "192.168.3.0/24",
+HAIRPIN_SRC = ["192.168.1.0/24", "10.0.0.0/8", "172.31.255.0/30", "192.168.0.0/24", "192.168.3.0/24",
                "192.168.8.0/24", "192.168.9.0/24", "192.168.10.0/24"]
 
 UCI_FIREWALL = """firewall.sofia_pf_https_tcpudp_443=redirect

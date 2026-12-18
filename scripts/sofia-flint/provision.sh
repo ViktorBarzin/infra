@@ -126,6 +126,14 @@ install /tmp/sofia-bans.init /etc/init.d/sofia-bans
 install /tmp/sofia_blocklists.lua /usr/lib/lua/prometheus-collectors/sofia_blocklists.lua
 install /tmp/sofia-routes.sh /usr/bin/sofia-routes
 install /tmp/sofia-routes.hotplug /etc/hotplug.d/iface/95-sofia-routes
+# The hotplug script repairs at once after an interface event; a plain network
+# reload sends none, so cron runs the repair every minute as well.
+cron_line='* * * * * /usr/bin/sofia-routes >/dev/null 2>&1'
+if ! grep -qxF "$cron_line" /etc/crontabs/root 2>/dev/null; then
+	echo "$cron_line" >>/etc/crontabs/root
+	/etc/init.d/cron restart
+	echo "cron: sofia-routes every minute"
+fi
 
 # missing SECTION: true when uci has no SECTION. The routes are LuCI's to
 # edit; this script creates one only when it is not there.

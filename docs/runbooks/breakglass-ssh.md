@@ -203,10 +203,10 @@ WantedBy=multi-user.target
 
 ## Edge-router forward (manual — live device, not Terraform)
 
-GL.iNet Flint 4 home router (`192.168.1.1`, since 2026-12-15), UCI section
-`firewall.sofia_pf_breakglass_ssh`, set by `scripts/sofia-flint/provision.sh`
-since ADR-0049 (2026-12-16); a forward edited in GL's web UI is set back on
-the next run. Step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`
+GL.iNet Flint 4 home router (`192.168.1.1`, since 2026-12-15), GL's page
+Security > Port Forwarding, rule `breakglass_ssh_52222` (in
+`/etc/config/port_forward` since 2026-12-18; `scripts/sofia-flint/provision.sh`
+warns if it goes missing). Step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`
 removes it. Router password: Vault
 `secret/viktor` key `flint_sofia_root_password`, and Vaultwarden item
 `flint-sofia`. The break-glass rule:
