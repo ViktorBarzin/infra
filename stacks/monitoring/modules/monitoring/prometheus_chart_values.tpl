@@ -1925,25 +1925,50 @@ serverFiles:
               severity: info
             annotations:
               summary: "{{ $labels.node }} 15-minute load is {{ $value | humanizePercentage }} of its CPU threads (threshold: 80%)"
-          # Host swap-out. Until 2026-12-06 THP defrag=defer+madvise let huge-page
-          # faults on QEMU's madvised guest RAM run direct reclaim, which swapped
-          # guest pages to zram and then the sdc spindle: about 10.6 GiB a day,
-          # load 50-75, IO pressure 30-37%. defrag=never (playbooks/pve-host.yml,
-          # tag thp) took page-out to zero. In the 7 days before, the 10m rate
-          # sat above 200 pages/s (about 0.8 MiB/s) 1.7% of the time, and the
-          # night after the change its peak was 0.001. So this fires on real
-          # page-out only. Swap-in alone stays quiet: it is old pages coming
-          # back, not new pressure. Causes to check: THP defrag reverted, a VM
-          # resized past the RAM KSM can cover, KSM stopped.
+          # Host swap-out that reaches the disk. Until 2026-12-06 THP
+          # defrag=defer+madvise let huge-page faults on QEMU's madvised guest
+          # RAM run direct reclaim, which swapped guest pages to zram and then
+          # the sdc spindle: about 10.6 GiB a day, load 50-75, IO pressure
+          # 30-37%. THP off (playbooks/pve-host.yml, tag thp) and MemoryHigh=4G
+          # on the bulk-copy units (2026-12-12) ended that.
+          #
+          # This watches writes to the swap LV pve/swap (on sdc) rather than all
+          # page-out (node_vmstat_pswpout), since 2026-12-18. The two zram
+          # devices (priority 100, 16 GiB) take page-out first, by design: a
+          # zram swap-out costs no disk IO and a swap-in is a RAM copy. Only the
+          # overflow to the LV stalls guests on sdc seeks. 30 days to 2026-12-18
+          # at a 5m step: pswpout > 200 pages/s in 56 episodes (1.48% of the
+          # time); LV writes > 200 pages/s (819200 B/s) in 20 (0.47%), and these
+          # 20 include every harmful burst (12-12 00:49 at 11.2 MB/s, the
+          # nightly 00:10 bursts of 12-02/05/09/10). From 12-13 to 12-18 the LV
+          # wrote 0.0-0.01 GB a day while three zram-only bursts (up to 1294
+          # pages/s, 2 GiB) ran with memory PSI 0 and swap-in ~0, and the old
+          # rule paged for them. The dm-N name of the LV can change at boot, so
+          # the join on node_disk_device_mapper_info picks it by name.
+          # Swap-in alone stays quiet: it is old pages coming back. Causes to
+          # check: zram full (zramctl), THP reverted, a VM added or resized past
+          # the RAM KSM can cover, KSM stopped, a host bulk copy without a
+          # MemoryHigh cap.
           - alert: ProxmoxHostSwapping
-            expr: rate(node_vmstat_pswpout{instance="pve-node-r730"}[10m]) > 200
+            expr: rate(node_disk_written_bytes_total{instance="pve-node-r730"}[10m]) * on(instance, device) group_left() node_disk_device_mapper_info{instance="pve-node-r730", name="pve-swap"} > 819200
             for: 10m
             keep_firing_for: 1h
             labels:
               severity: warning
             annotations:
-              summary: "The Proxmox host is swapping out {{ $value | printf \"%.0f\" }} pages/s (threshold: 200). Normal is 0."
-              description: "Check cat /sys/kernel/mm/transparent_hugepage/defrag on the host (must be [never]), grep -E 'compact_stall|allocstall' /proc/vmstat, and KSM in /sys/kernel/mm/ksm/pages_sharing. Runbook: docs/runbooks/proxmox-host.md, THP row."
+              summary: "The Proxmox host is swapping {{ $value | humanize1024 }}B/s to the disk swap LV on sdc (threshold: 800 KiB/s, 200 pages/s). zram is full or bypassed."
+              description: "Check zramctl and swapon --show on the host, cat /sys/kernel/mm/transparent_hugepage/enabled (must be [never]), grep -E 'compact_stall|allocstall|pswpout' /proc/vmstat, and KSM in /sys/kernel/mm/ksm/pages_sharing. Runbook: docs/runbooks/proxmox-host.md, zram and THP rows."
+          # All host page-out, zram included: the early sign of RAM pressure
+          # that ProxmoxHostSwapping (warning) used to page for. Info only, so
+          # it shows on the alerts page but nobody is paged while zram has room.
+          - alert: ProxmoxHostZramPageOut
+            expr: rate(node_vmstat_pswpout{instance="pve-node-r730"}[10m]) > 200
+            for: 10m
+            keep_firing_for: 1h
+            labels:
+              severity: info
+            annotations:
+              summary: "The Proxmox host is paging out {{ $value | printf \"%.0f\" }} pages/s, into zram while it has room (threshold: 200)."
           # Proxmox host patching (Viktor, 2026-10-21). Debian security updates
           # install themselves; Proxmox packages and kernels wait for a monthly
           # supervised run (playbooks/pve-host.yml --tags pve-upgrade), and the
