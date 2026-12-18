@@ -113,7 +113,7 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
     }
   }
   spec {
-    replicas = 2
+    replicas = 0
     strategy {
       type = "RollingUpdate"
     }
