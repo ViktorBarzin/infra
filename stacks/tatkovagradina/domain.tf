@@ -106,7 +106,8 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
   metadata {
     name      = "cloudflared"
     namespace = module.app.namespace
-    labels    = { app = "cloudflared" }
+    # Kyverno sets tier from the namespace; keep it here so plans stay clean.
+    labels = { app = "cloudflared", tier = local.tiers.aux }
     annotations = {
       "reloader.stakater.com/search" = "true"
     }
