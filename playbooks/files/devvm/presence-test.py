@@ -633,5 +633,63 @@ def test_tag_agent_ignores_an_agent_id_that_is_not_a_plain_token(home):
     assert _tag(home, _bash_payload("presence list", agent_id="x; rm -rf /")) is None
 
 
+# The same hook caps a subagent's Bash timeout at 270 s. A subagent's prompt
+# cache lives 5 minutes; a call that blocks longer makes the next request
+# rewrite the whole context. Claude Code keeps only the LAST hook's
+# updatedInput, so the cap and the presence export must come from this one hook.
+CAP = 270000
+
+
+def _long_bash(command, timeout=600000, agent_id="aaaa1111", **extra):
+    p = _bash_payload(command, agent_id=agent_id)
+    p["tool_input"]["timeout"] = timeout
+    p["tool_input"].update(extra)
+    return p
+
+
+def test_cap_cuts_a_subagents_long_bash_timeout(home):
+    out = _tag(home, _long_bash("until grep -q done /tmp/x; do sleep 10; done"))
+    spec = out["hookSpecificOutput"]
+    assert "permissionDecision" not in spec
+    assert spec["updatedInput"] == {
+        "command": "until grep -q done /tmp/x; do sleep 10; done",
+        "description": "claim it",
+        "timeout": CAP,
+    }
+    assert "270" in spec["additionalContext"] and "5 minutes" in spec["additionalContext"]
+
+
+def test_cap_and_presence_export_arrive_in_one_rewrite(home):
+    out = _tag(home, _long_bash("homelab work land --verify-cmd 'make test'"))
+    ui = out["hookSpecificOutput"]["updatedInput"]
+    assert ui["command"] == "export PRESENCE_AGENT_ID=aaaa1111\nhomelab work land --verify-cmd 'make test'"
+    assert ui["timeout"] == CAP
+
+
+def test_cap_leaves_a_timeout_at_or_under_the_cap_alone(home):
+    assert _tag(home, _long_bash("make test", timeout=CAP)) is None
+
+
+def test_cap_leaves_a_call_without_a_timeout_alone(home):
+    p = _bash_payload("make test")
+    del p["tool_input"]["timeout"]
+    assert _tag(home, p) is None
+
+
+def test_cap_leaves_a_background_command_alone(home):
+    assert _tag(home, _long_bash("make test", timeout=1800000, run_in_background=True)) is None
+
+
+def test_cap_leaves_the_main_agent_alone(home):
+    assert _tag(home, _long_bash("make test", agent_id=None)) is None
+
+
+def test_cap_keeps_presence_export_without_cap_for_short_calls(home):
+    out = _tag(home, _long_bash("presence list", timeout=60000))
+    spec = out["hookSpecificOutput"]
+    assert spec["updatedInput"]["timeout"] == 60000
+    assert "additionalContext" not in spec
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
