@@ -789,7 +789,7 @@ resource "kubernetes_cron_job_v1" "bank-reconfirm" {
             restart_policy = "Never"
             container {
               name    = "bank-reconfirm"
-              image   = "mcr.microsoft.com/playwright/python:v1.66.0-noble"
+              image   = "mcr.microsoft.com/playwright/python:v1.66.1-noble"
               command = ["python3", "/reconfirm/reconfirm.py"]
               env {
                 name  = "USER_NAME"
