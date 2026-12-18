@@ -2,7 +2,7 @@
 // Run: bun test stacks/tatkovagradina/files/edge-fallback.test.js
 import { describe, expect, test } from "bun:test";
 
-import { BANNER_TEXT, handle, lastGoodKey } from "./edge-fallback.js";
+import { BANNER_TEXT, FULL_LOAD_SCRIPT, handle, lastGoodKey } from "./edge-fallback.js";
 
 const SHARED = "public, max-age=0, s-maxage=300";
 
@@ -82,6 +82,16 @@ describe("edge-fallback", () => {
 		const body = await res.text();
 		expect(body).toContain("<h1>Мед</h1>");
 		expect(body).toContain(BANNER_TEXT);
+		// Before the shop's markup, so it is in place before the shop's code runs.
+		expect(body.indexOf(FULL_LOAD_SCRIPT)).toBeGreaterThan(-1);
+		expect(body.indexOf(FULL_LOAD_SCRIPT)).toBeLessThan(body.indexOf("<h1>"));
+	});
+
+	test("the full-load script listens on window in the capture phase for links and GET forms", () => {
+		expect(FULL_LOAD_SCRIPT).toContain('addEventListener("click"');
+		expect(FULL_LOAD_SCRIPT).toContain('addEventListener("submit"');
+		expect(FULL_LOAD_SCRIPT.match(/},true\)/g)?.length).toBe(2);
+		expect(FULL_LOAD_SCRIPT).toContain("location.assign(u.href)");
 	});
 
 	test("every origin failure counts: 5xx from the server or the edge, and a fetch that threw", async () => {

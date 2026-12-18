@@ -20,6 +20,13 @@
  * purge dropped them. Its docs list only an origin 500-504 for
  * stale-if-error, not the 530 a tunnel with no connector gives.
  *
+ * A page served from its copy also gets a small script that turns a click
+ * on a same-site link, and a GET form, into a full page load. A client-side
+ * step would call server functions the Worker may hold no copy of (the
+ * outage test showed one crash the page); a full load asks for a page,
+ * which has a copy or gets the unavailable page. The shop's CSP is only
+ * frame-ancestors, so the inline script runs.
+ *
  * Requests with a personal cookie (English, a signed-in admin or Customer)
  * are never copied nor answered from a copy, as the shop's own edge rules
  * say (cache.personal-requests).
@@ -38,6 +45,12 @@ const UNAVAILABLE_HTML = `<!doctype html>
 <p><a href="/">Към началната страница</a></p></main></body></html>`;
 
 const BANNER_HTML = `<div role="status" style="position:relative;z-index:2147483647;background:#7a4b00;color:#fff;padding:.6rem 1rem;font:600 15px/1.4 system-ui,sans-serif;text-align:center">${BANNER_TEXT}</div>`;
+
+/**
+ * Runs before the shop's own code: a capture listener on window, which an
+ * event reaches before the document React listens on.
+ */
+export const FULL_LOAD_SCRIPT = `<script>(function(){function plain(e){return !(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)}addEventListener("click",function(e){if(!plain(e))return;var a=e.target instanceof Element?e.target.closest("a[href]"):null;if(!a||(a.target&&a.target!=="_self")||a.hasAttribute("download"))return;var u=new URL(a.href,location.href);if(u.origin!==location.origin)return;e.preventDefault();e.stopImmediatePropagation();location.assign(u.href)},true);addEventListener("submit",function(e){var f=e.target;if(!(f instanceof HTMLFormElement)||(f.method||"get").toLowerCase()!=="get")return;var u=new URL(f.action||location.href,location.href);if(u.origin!==location.origin)return;u.search=new URLSearchParams(new FormData(f)).toString();e.preventDefault();e.stopImmediatePropagation();location.assign(u.href)},true)})()</script>`;
 
 /** A shared answer: the server's Cache-Control says public with an s-maxage. */
 function isShared(response) {
@@ -119,7 +132,9 @@ function served(copy) {
 	const response = new Response(copy.body, { status: 200, headers });
 	if (!(headers.get("content-type") ?? "").includes("text/html")) return response;
 	return new HTMLRewriter()
-		.on("body", { element: (el) => el.prepend(BANNER_HTML, { html: true }) })
+		.on("body", {
+			element: (el) => el.prepend(FULL_LOAD_SCRIPT + BANNER_HTML, { html: true }),
+		})
 		.transform(response);
 }
 
