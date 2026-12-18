@@ -1,0 +1,9 @@
+#!/bin/sh
+# After an interface comes up or changes, put back any static route netifd
+# lost (/usr/bin/sofia-routes). provision.sh installs this as
+# /etc/hotplug.d/iface/95-sofia-routes.
+[ "$ACTION" = ifup ] || [ "$ACTION" = ifupdate ] || exit 0
+case "$INTERFACE" in
+lan | sofia_transit) (sleep 3; /usr/bin/sofia-routes >/dev/null) & ;;
+esac
+exit 0

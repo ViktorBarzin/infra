@@ -25,8 +25,10 @@
 # IPv4 hairpin for the networks behind OPNsense (ADR-0049): fw3 reflects the
 # port forwards for 192.168.1.0/24 only, so a VLAN, site LAN or tailnet host
 # that opened the public address would reach the Flint's own web UI on 443.
-# The sofia_pf_ forwards are DNATed for those sources too, and the flow is
-# source-NATed to 192.168.1.1, so the reply comes back through here.
+# The forwards are DNATed for those sources too, and the flow is source-NATed
+# to 192.168.1.1, so the reply comes back through here. The forwards live in
+# GL's Port Forwarding page (/etc/config/port_forward); the old script
+# forwards firewall.sofia_pf_* count too until each one moves there.
 
 # GL runs several firewall reloads at once while it boots, and the firewall
 # sources its includes, so the rules go in a function that runs in a subshell,
@@ -150,11 +152,19 @@ sofia_perimeter() {
 			$IPT -t nat -A sofia_hairpin -s "$net" -d "$wan_ip" -j sofia_hairpin_dnat
 			$IPT -t nat -A sofia_hairpin_snat -s "$net" -m conntrack --ctstate DNAT --ctorigdst "$wan_ip" -j SNAT --to-source 192.168.1.1
 		done
-		for s in $(uci -q show firewall | sed -n 's/^firewall\.\(sofia_pf_[A-Za-z0-9_]*\)=redirect$/\1/p'); do
-			[ "$(uci -q get "firewall.$s.enabled")" = 0 ] && continue
-			port=$(uci -q get "firewall.$s.src_dport" | tr - :)
-			to="$(uci -q get "firewall.$s.dest_ip"):$(uci -q get "firewall.$s.dest_port")"
-			for p in $(uci -q get "firewall.$s.proto"); do
+		# GL's page writes enabled='1' on a live forward; a script forward is live
+		# unless enabled='0'. -X names GL's anonymous sections (cfg0a1b2c).
+		live=
+		for s in $(uci -q -X show port_forward | sed -n 's/^\(port_forward\.[A-Za-z0-9_]*\)=redirect$/\1/p'); do
+			[ "$(uci -q get "$s.enabled")" = 1 ] && live="$live $s"
+		done
+		for s in $(uci -q show firewall | sed -n 's/^\(firewall\.sofia_pf_[A-Za-z0-9_]*\)=redirect$/\1/p'); do
+			[ "$(uci -q get "$s.enabled")" = 0 ] || live="$live $s"
+		done
+		for s in $live; do
+			port=$(uci -q get "$s.src_dport" | tr - :)
+			to="$(uci -q get "$s.dest_ip"):$(uci -q get "$s.dest_port")"
+			for p in $(uci -q get "$s.proto" | tr , ' '); do
 				$IPT -t nat -A sofia_hairpin_dnat -p "$p" --dport "$port" -j DNAT --to-destination "$to"
 			done
 		done

@@ -16,14 +16,22 @@
 #
 #   scripts/sofia-flint/provision.sh
 #
-# Settings that have a page in GL's web UI (Wi-Fi, DHCP reservations) are
-# left to the UI, except the static routes and the port forwards, which are set
-# here: a route added in the UI stays, one edited there is set back, and a port
-# forward added in the UI shows up as a WARNING on the next run. Forwards come
-# from OPNsense's list (playbooks/files/opnsense/nat_port_forwards.yml, entries
-# with public:), rendered by forwards.py. DNS has a page too, but its upstreams
-# and the DHCP DNS option are set here; a save of GL's DNS page shows up as a
-# WARNING on the next run.
+# A setting that a web UI can hold lives in that UI, and this script only
+# checks it (docs/plans/2026-12-18-sofia-flint-settings-in-ui.md):
+# - GL's UI: Wi-Fi, DHCP reservations, the DNS each subnet hands out, the port
+#   forwards (page Port Forwarding, /etc/config/port_forward) and the DNS
+#   upstreams (page DNS, manual). The forwards are checked against OPNsense's
+#   list (playbooks/files/opnsense/nat_port_forwards.yml, entries with
+#   public:), rendered by forwards.py; a difference is a WARNING.
+# - LuCI (https://192.168.1.1:8443, installed from GL's page Advanced
+#   Settings): the static routes (Network > Routing), UPnP and No-IP DDNS.
+#   This script creates a route only when it is missing, as on a reset router,
+#   and never changes one that exists.
+# The rest stays here: the IPv6 tunnel, the perimeter rules, the block lists,
+# the sysctls, the restricted SSH keys, dnsmasq's per-domain servers, and the
+# transit and UPS interfaces and the break-glass WireGuard. LuCI could edit
+# those only on its Interfaces page, which first converts GL's ifname options
+# and restarts the network; never press Continue on that prompt.
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -38,20 +46,18 @@ PVE=${PVE:-root@192.168.1.127}
 backup_key=$(ssh -o BatchMode=yes "$PVE" cat /root/.ssh/id_router_backup.pub)
 ssh -o BatchMode=yes "$PVE" "ssh-keygen -F 192.168.1.1 >/dev/null || ssh-keyscan -t ed25519 192.168.1.1 2>/dev/null >>/root/.ssh/known_hosts"
 
-for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua; do
+# The forwards GL's Port Forwarding page should hold: OPNsense's public
+# entries, each to the same port on its transit address, plus the one that
+# ends on the home LAN. Rendered first, so a broken list stops the run.
+FORWARDS_YML="$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml"
+# Public SSH to the Proxmox host's break-glass sshd, until step 7 of
+# docs/plans/2026-12-15-sofia-network-simplification.md closes it.
+BREAKGLASS_FORWARD="breakglass_ssh tcp 52222 192.168.1.127 52222"
+python3 "$HERE/forwards.py" "$FORWARDS_YML" "$TRANSIT_OPNSENSE" >/dev/null
+
+for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
-
-# Port forwards: OPNsense's public entries, each to the same port on its
-# transit address, then the forwards that end on the home LAN itself. Render
-# first, so a broken list stops the run before anything changes.
-forwards=$(python3 "$HERE/forwards.py" "$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml" "$TRANSIT_OPNSENSE")
-{
-	echo "$forwards"
-	# Public SSH to the Proxmox host's break-glass sshd, until step 7 of
-	# docs/plans/2026-12-15-sofia-network-simplification.md closes it.
-	echo "breakglass_ssh tcp 52222 192.168.1.127 52222"
-} | ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-forwards"
 
 # phpIPAM's importer (stacks/phpipam, ADR-0032) logs in with a key that can
 # only run files/sofia_flint_dump.sh. The public half is derived from the
@@ -118,6 +124,12 @@ install /tmp/sofia-perimeter.firewall /etc/firewall.sofia-perimeter
 install /tmp/sofia-bans.sh /usr/bin/sofia-bans
 install /tmp/sofia-bans.init /etc/init.d/sofia-bans
 install /tmp/sofia_blocklists.lua /usr/lib/lua/prometheus-collectors/sofia_blocklists.lua
+install /tmp/sofia-routes.sh /usr/bin/sofia-routes
+install /tmp/sofia-routes.hotplug /etc/hotplug.d/iface/95-sofia-routes
+
+# missing SECTION: true when uci has no SECTION. The routes are LuCI's to
+# edit; this script creates one only when it is not there.
+missing() { ! uci -q get "$1" >/dev/null; }
 
 # uset FLAG KEY VALUE: set a uci option, or a section type when KEY has no
 # dot after the config name, and note a change in the variable FLAG.
@@ -178,6 +190,7 @@ london_lan 192.168.10.0/24 255.255.255.0 172.31.255.2 sofia_transit
 vermont 10.77.1.0/24 255.255.255.0 192.168.1.10 lan"
 while read -r name net mask gw iface; do
 	s=network.sofia_rt_$name
+	missing "$s" || continue
 	uset net_changed "$s" route
 	uset net_changed "$s.interface" "$iface"
 	uset net_changed "$s.target" "${net%/*}"
@@ -220,15 +233,9 @@ if [ -n "$net_changed" ]; then
 fi
 # netifd installs a changed route before it deletes the old one; the kernel
 # refuses the add as a duplicate, then the delete removes the route
-# (2026-12-15: 10/8 was gone for a minute). Put back any route it lost.
-while read -r name net mask gw iface; do
-	if ! ip route show "$net" | grep -q "via $gw dev br-lan .*src 192.168.1.1"; then
-		ip route replace "$net" via "$gw" dev br-lan proto static src 192.168.1.1
-		echo "route $net: put back"
-	fi
-done <<END
-$ROUTES
-END
+# (2026-12-15: 10/8 was gone for a minute). sofia-routes puts back any uci
+# route the kernel lacks; the hotplug script runs it after a LuCI edit too.
+/usr/bin/sofia-routes
 
 # No ICMP redirects from br-lan. A home host's packet for 10/8 comes in and
 # goes out on br-lan, so Linux would tell the host to send to 172.31.255.2
@@ -265,34 +272,6 @@ uset changed firewall.sofia_bgwg_in.family ipv4
 uset changed firewall.sofia_bgwg_in.proto udp
 uset changed firewall.sofia_bgwg_in.dest_port 51830
 uset changed firewall.sofia_bgwg_in.target ACCEPT
-# Port forwards (ADR-0049): one uci redirect per line of /tmp/sofia-forwards,
-# named sofia_pf_<name>. A sofia_pf_ redirect that is not in the list goes.
-# fw3 reflects each for 192.168.1.0/24; sofia-perimeter reflects them for the
-# networks behind OPNsense.
-while read -r name proto port ip dport; do
-	s=firewall.sofia_pf_$name
-	uset changed "$s" redirect
-	uset changed "$s.name" "$name"
-	uset changed "$s.target" DNAT
-	uset changed "$s.src" wan
-	uset changed "$s.dest" lan
-	uset changed "$s.proto" "$(echo "$proto" | tr + ' ')"
-	uset changed "$s.src_dport" "$port"
-	uset changed "$s.dest_ip" "$ip"
-	uset changed "$s.dest_port" "$dport"
-	uset changed "$s.enabled" 1
-done </tmp/sofia-forwards
-for s in $(uci show firewall | sed -n 's/^firewall\.\(sofia_pf_[A-Za-z0-9_]*\)=redirect$/\1/p'); do
-	if ! grep -q "^${s#sofia_pf_} " /tmp/sofia-forwards; then
-		uci delete "firewall.$s"
-		changed=1
-		echo "forward $s: removed"
-	fi
-done
-rm -f /tmp/sofia-forwards
-for s in $(uci show firewall | sed -n 's/^firewall\.\([^.=]*\)=redirect$/\1/p' | grep -v '^sofia_pf_'); do
-	echo "WARNING forward: $s ($(uci -q get "firewall.$s.name")) was added outside provision.sh; add it to nat_port_forwards.yml or delete it"
-done
 if [ "$(uci -q get firewall.sofia_perimeter.path)" != /etc/firewall.sofia-perimeter ]; then
 	uci set firewall.sofia_perimeter=include
 	uci set firewall.sofia_perimeter.type='script'
@@ -323,15 +302,15 @@ fi
 # viktorbarzin.lan needs its own line, because GL's local=/lan/ would answer
 # it from the leases alone. Reverse lookups of private addresses go to
 # Technitium too: boguspriv would answer them locally otherwise.
-# The servers live in a servers file, because GL's DNS page rewrites dnsmasq's
-# own server list. dnsmasq 2.85 reads the file bottom up, so Quad9 comes
-# first in the file to be tried last; its log line "using nameserver" lists
-# them in the order it tries them.
+# Technitium and Quad9 are GL's DNS page (mode Manual, checked below). The
+# per-domain servers live in a servers file, because GL's page rewrites
+# dnsmasq's own server list. dnsmasq's log line "using nameserver" lists the
+# servers in the order it tries them.
 # Guests get Quad9 directly: they cannot reach the internal addresses that
 # Technitium's split horizon would hand them.
 dhcp_changed=
 servers=/etc/dnsmasq.servers
-printf 'server=%s\n' 9.9.9.9 10.0.20.201 /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201 >/tmp/dnsmasq.servers.new
+printf 'server=%s\n' /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201 >/tmp/dnsmasq.servers.new
 if ! cmp -s /tmp/dnsmasq.servers.new "$servers"; then
 	mv /tmp/dnsmasq.servers.new "$servers"
 	dhcp_changed=1
@@ -359,14 +338,29 @@ dhcp_list() {
 dhcp_set 'dhcp.@dnsmasq[0].serversfile' "$servers"
 dhcp_set 'dhcp.@dnsmasq[0].noresolv' 1
 dhcp_set 'dhcp.@dnsmasq[0].strictorder' 1
-dhcp_list dhcp.lan.dhcp_option 6,192.168.1.1
-dhcp_list dhcp.guest.dhcp_option 6,9.9.9.9,149.112.112.112
 if [ -n "$dhcp_changed" ]; then
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart
 	echo "dnsmasq: restarted"
 fi
-[ -z "$(uci -q get 'dhcp.@dnsmasq[0].server')" ] || echo "WARNING dns: dnsmasq server list is '$(uci -q get 'dhcp.@dnsmasq[0].server')'; GL's DNS page set it, and it bypasses Technitium"
+# GL's UI settings that the household DNS depends on: checked, not set.
+# dnsmasq tries the servers of its config last first, so GL's page lists them
+# backwards: DNS Server 1 Quad9, DNS Server 2 Technitium, and Technitium is
+# asked first. In the right-looking order Quad9 answers first and the
+# household loses Technitium's internal answers (2026-12-18).
+[ "$(uci -q get 'dhcp.@dnsmasq[0].server')" = "9.9.9.9 10.0.20.201" ] || echo "WARNING dns: upstreams are '$(uci -q get 'dhcp.@dnsmasq[0].server')'; in GL's DNS page, mode Manual, set DNS Server 1 9.9.9.9 and DNS Server 2 10.0.20.201 (backwards on purpose: dnsmasq asks the last one first)"
+if [ "$(uci -q get 'dhcp.@dnsmasq[0].rebind_protection')" = 1 ]; then
+	echo "WARNING dns: rebind protection is on in GL's DNS page; it drops Technitium's internal answers"
+fi
+[ "$(uci -q get dhcp.lan.dhcp_option)" = 6,192.168.1.1 ] || echo "WARNING dns: the main subnet hands out '$(uci -q get dhcp.lan.dhcp_option)'; set DNS 192.168.1.1 in GL's page Network > LAN"
+
+# LuCI's packages: a GL firmware upgrade removes them, the config stays.
+for p in luci-base luci-app-upnp luci-app-ddns luci-proto-wireguard; do
+	opkg list-installed | grep -q "^$p " || echo "WARNING luci: $p is not installed; install LuCI from GL's page Advanced Settings, then opkg install luci-app-upnp luci-app-ddns luci-proto-wireguard"
+done
+for svc in miniupnpd ddns; do
+	/etc/init.d/$svc enabled || echo "WARNING $svc: not enabled at boot (/etc/init.d/$svc enable)"
+done
 
 for svc in sofia-ipv6 sofia-bans; do
 	/etc/init.d/$svc enable
@@ -383,7 +377,6 @@ ping6 -c 2 -W 2 2001:470:6e:43d::1 >/dev/null 2>&1 && echo "HE: answers" || echo
 [ "$(wg show bgwg listen-port 2>/dev/null)" = 51830 ] && echo "bgwg: listening on 51830, $(wg show bgwg peers | wc -l) peers" || echo "WARNING: bgwg is not listening on 51830"
 ip route get 10.0.20.1 | grep -q 'via 172.31.255.2 dev br-lan src 192.168.1.1 ' && echo "routes: own traffic to 10/8 goes over the transit link from 192.168.1.1" || echo "WARNING routes: $(ip route get 10.0.20.1 | head -1)"
 ping -c 1 -W 2 172.31.255.2 >/dev/null 2>&1 && echo "transit: OPNsense answers on 172.31.255.2" || echo "WARNING transit: 172.31.255.2 does not answer"
-echo "forwards: $(uci show firewall | grep -c '^firewall\.sofia_pf_[A-Za-z0-9_]*=redirect$') redirects"
 for set in sofia_ban4 sofia_ban6 sofia_c2 sofia_c2_6 sofia_feodo; do
 	echo "$set: $(ipset list -t $set | awk '/^Number of entries:/ { print $4 }') entries"
 done
@@ -394,3 +387,7 @@ else
 	echo "WARNING dnsmasq: idrac.viktorbarzin.lan does not resolve via Technitium"
 fi
 EOF
+
+# Port forwards: GL's Port Forwarding page against the list (ADR-0049).
+ssh -o BatchMode=yes "$ROUTER" 'uci -q show firewall; uci -q -X show port_forward' |
+	python3 "$HERE/forwards.py" check "$FORWARDS_YML" "$TRANSIT_OPNSENSE" "$BREAKGLASS_FORWARD"

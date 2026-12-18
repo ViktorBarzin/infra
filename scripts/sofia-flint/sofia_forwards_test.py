@@ -62,11 +62,20 @@ def test_extra_public_port_lands_on_the_entry_port() -> None:
     assert got == [("25", "25", "tcp"), ("266", "25", "tcp")]
 
 
-def test_port_range_is_kept_whole() -> None:
+def test_port_range_is_kept_whole_up_to_100_ports() -> None:
+    doc = {"port_forwards": [fwd(protocol="udp", destination={"ip": "wanip", "port": "21115-21214"},
+                                 public=["21115-21214"])]}
+    [f] = render(doc)
+    assert (f.public_port, f.dest_port, f.proto) == ("21115-21214", "21115-21214", "udp")
+
+
+def test_port_range_over_100_ports_is_split_as_gl_form_takes_it() -> None:
+    # GL's Port Forwarding form refuses a range of more than 100 ports.
     doc = {"port_forwards": [fwd(protocol="udp", destination={"ip": "wanip", "port": "49152-49252"},
                                  public=["49152-49252"])]}
-    [f] = render(doc)
-    assert (f.public_port, f.dest_port, f.proto) == ("49152-49252", "49152-49252", "udp")
+    got = [(f.public_port, f.dest_port) for f in render(doc)]
+    assert got == [("49152-49251", "49152-49251"), ("49252", "49252")]
+    assert len({f.name for f in render(doc)}) == 2
 
 
 def test_range_cannot_be_moved_to_other_ports() -> None:
@@ -127,6 +136,75 @@ def test_repo_list_keeps_dns_forward_private_and_publishes_the_web() -> None:
     assert ("tcp udp", "443") in got
     assert ("tcp udp", "53") not in got and ("udp", "53") not in got
     assert ("udp", "51821") in got  # the WireGuard hub on OPNsense itself
+
+
+UCI_SHOW = """firewall.sofia_pf_https_tcpudp_443=redirect
+firewall.sofia_pf_https_tcpudp_443.proto='tcp udp'
+firewall.sofia_pf_https_tcpudp_443.src_dport='443'
+firewall.sofia_pf_https_tcpudp_443.dest_ip='172.31.255.2'
+firewall.sofia_pf_https_tcpudp_443.dest_port='443'
+firewall.sofia_pf_https_tcpudp_443.enabled='1'
+firewall.ssh_wan=rule
+firewall.ssh_wan.dest_port='22'
+port_forward.cfg01=redirect
+port_forward.cfg01.name='smtp'
+port_forward.cfg01.proto='tcp'
+port_forward.cfg01.src_dport='25'
+port_forward.cfg01.dest_ip='172.31.255.2'
+port_forward.cfg01.dest_port='25'
+port_forward.cfg01.enabled='1'
+port_forward.cfg02=redirect
+port_forward.cfg02.name='old'
+port_forward.cfg02.proto='tcp'
+port_forward.cfg02.src_dport='8006'
+port_forward.cfg02.dest_ip='192.168.1.127'
+port_forward.cfg02.dest_port='8006'
+port_forward.cfg02.enabled='0'
+port_forward.cfg03=redirect
+port_forward.cfg03.name='extra'
+port_forward.cfg03.proto='udp'
+port_forward.cfg03.src_dport='9999'
+port_forward.cfg03.dest_ip='192.168.1.50'
+port_forward.cfg03.dest_port='9999'
+port_forward.cfg03.enabled='1'
+"""
+
+
+def expected_https_smtp() -> list[forwards.Forward]:
+    return [forwards.Forward("https", "tcp udp", "443", TRANSIT, "443"),
+            forwards.Forward("smtp", "tcp", "25", TRANSIT, "25"),
+            forwards.Forward("imaps", "tcp", "993", TRANSIT, "993")]
+
+
+def test_check_reads_gl_ui_forwards_and_script_forwards() -> None:
+    found = forwards.installed(UCI_SHOW)
+    assert ("tcp", "443", TRANSIT, "443") in found and ("udp", "443", TRANSIT, "443") in found
+    assert ("tcp", "25", TRANSIT, "25") in found
+
+
+def test_disabled_gl_forward_counts_as_missing() -> None:
+    assert ("tcp", "8006", "192.168.1.127", "8006") not in forwards.installed(UCI_SHOW)
+
+
+def test_check_warns_on_missing_and_extra_forwards_and_on_script_leftovers() -> None:
+    out = forwards.check(expected_https_smtp(), UCI_SHOW)
+    assert "WARNING forward: tcp 993 -> 172.31.255.2:993 (imaps) is missing from GL's Port Forwarding page" in out
+    assert "WARNING forward: udp 9999 -> 192.168.1.50:9999 is on the Flint but not in nat_port_forwards.yml" in out
+    assert "forwards: 1 left in firewall.sofia_pf_*; move them to GL's Port Forwarding page" in out
+    assert not [line for line in out if " 443 " in line or " 25 " in line]
+
+
+def test_check_is_quiet_when_the_lists_agree() -> None:
+    uci = "".join(line + "\n" for line in UCI_SHOW.splitlines() if not line.startswith("port_forward.cfg03"))
+    out = forwards.check(expected_https_smtp()[:2], uci)
+    assert [line for line in out if line.startswith("WARNING")] == []
+
+
+def test_cli_check_reads_uci_on_stdin() -> None:
+    out = subprocess.run([sys.executable, str(HERE / "forwards.py"), "check", str(REPO_LIST), TRANSIT,
+                          "breakglass_ssh tcp 52222 192.168.1.127 52222"],
+                         input=UCI_SHOW, check=True, capture_output=True, text=True).stdout
+    assert "WARNING forward: tcp 52222 -> 192.168.1.127:52222 (breakglass_ssh) is missing from GL's Port Forwarding page" in out
 
 
 def test_cli_prints_one_line_per_forward() -> None:

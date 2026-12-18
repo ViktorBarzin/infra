@@ -3,8 +3,9 @@
 These tests cover the IPv4 hairpin of ADR-0049 and the UPS source NAT. fw3
 reflects the port forwards for 192.168.1.0/24 only; the networks behind
 OPNsense reach the public address un-NATed since the transit link, so the
-script DNATs every sofia_pf_ forward for them as well and source-NATs the flow
-to 192.168.1.1.
+script DNATs every forward for them as well and source-NATs the flow to
+192.168.1.1. The forwards are GL's Port Forwarding page (/etc/config/port_forward)
+and, until each moves there, the old script forwards firewall.sofia_pf_*.
 
 They run the real script under dash with stand-ins for `iptables`,
 `ip6tables`, `ipset`, `ip`, `uci` and `flock`. iptables calls are recorded;
@@ -49,6 +50,20 @@ firewall.gl_ui_forward.proto='tcp'
 firewall.gl_ui_forward.src_dport='9999'
 firewall.gl_ui_forward.dest_ip='192.168.1.50'
 firewall.gl_ui_forward.dest_port='9999'
+port_forward.cfg01=redirect
+port_forward.cfg01.name='smtp'
+port_forward.cfg01.proto='tcp'
+port_forward.cfg01.src_dport='25'
+port_forward.cfg01.dest_ip='172.31.255.2'
+port_forward.cfg01.dest_port='25'
+port_forward.cfg01.enabled='1'
+port_forward.cfg02=redirect
+port_forward.cfg02.name='off'
+port_forward.cfg02.proto='tcp udp'
+port_forward.cfg02.src_dport='70'
+port_forward.cfg02.dest_ip='172.31.255.2'
+port_forward.cfg02.dest_port='8388'
+port_forward.cfg02.enabled='0'
 """
 
 STUBS = {
@@ -58,9 +73,9 @@ STUBS = {
     "ipset": "exit 0\n",
     "flock": "exit 0\n",
     "ip": 'case "$*" in "-4 -o addr show dev eth2") cat "$STATE/wan" ;; esac\n',
-    "uci": """[ "$1" = -q ] && shift
+    "uci": """while [ "$1" = -q ] || [ "$1" = -X ]; do shift; done
 case "$1" in
-show) cat "$STATE/uci" ;;
+show) grep "^$2\\." "$STATE/uci" ;;
 get) sed -n "s/^$2='\\(.*\\)'$/\\1/p" "$STATE/uci" ;;
 esac
 """,
@@ -98,10 +113,11 @@ def test_every_network_behind_opnsense_is_reflected(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(DASH is None, reason="needs dash")
-def test_enabled_sofia_forwards_are_dnated_per_protocol(tmp_path: Path) -> None:
+def test_enabled_forwards_are_dnated_per_protocol(tmp_path: Path) -> None:
     nat = run(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
     dnat = [r for r in nat if r.startswith("-t nat -A sofia_hairpin_dnat ")]
     assert dnat == [
+        "-t nat -A sofia_hairpin_dnat -p tcp --dport 25 -j DNAT --to-destination 172.31.255.2:25",
         "-t nat -A sofia_hairpin_dnat -p tcp --dport 443 -j DNAT --to-destination 172.31.255.2:443",
         "-t nat -A sofia_hairpin_dnat -p udp --dport 443 -j DNAT --to-destination 172.31.255.2:443",
         "-t nat -A sofia_hairpin_dnat -p udp --dport 49152:49252 -j DNAT --to-destination 172.31.255.2:49152-49252",
