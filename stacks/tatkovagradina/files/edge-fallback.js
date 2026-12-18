@@ -37,7 +37,7 @@ const UNAVAILABLE_HTML = `<!doctype html>
 <p>Сайтът е временно недостъпен. Моля, опитайте отново след няколко минути.</p>
 <p><a href="/">Към началната страница</a></p></main></body></html>`;
 
-const BANNER_HTML = `<div role="status" style="position:sticky;top:0;z-index:2147483647;background:#7a4b00;color:#fff;padding:.6rem 1rem;font:600 15px/1.4 system-ui,sans-serif;text-align:center">${BANNER_TEXT}</div>`;
+const BANNER_HTML = `<div role="status" style="position:relative;z-index:2147483647;background:#7a4b00;color:#fff;padding:.6rem 1rem;font:600 15px/1.4 system-ui,sans-serif;text-align:center">${BANNER_TEXT}</div>`;
 
 /** A shared answer: the server's Cache-Control says public with an s-maxage. */
 function isShared(response) {
@@ -83,10 +83,31 @@ function keepable(request, response) {
 	);
 }
 
+/**
+ * Headers the copy leaves out: caching and validators (the copy has its
+ * own), Cloudflare's, and the body's encoding and length, which the Worker's
+ * fetch has already undone. The rest stay, such as TanStack Start's
+ * x-tss-serialized, without which the browser cannot read a read's copy.
+ */
+const DROPPED = new Set([
+	"cache-control",
+	"cdn-cache-control",
+	"cloudflare-cdn-cache-control",
+	"cache-tag",
+	"age",
+	"expires",
+	"etag",
+	"last-modified",
+	"set-cookie",
+	"content-encoding",
+	"content-length",
+	"date",
+]);
+
 async function keep(cache, key, response) {
 	const headers = new Headers();
-	const type = response.headers.get("content-type");
-	if (type) headers.set("content-type", type);
+	for (const [name, value] of response.headers)
+		if (!DROPPED.has(name) && !name.startsWith("cf-")) headers.set(name, value);
 	headers.set("cache-control", `public, max-age=${KEEP_SECONDS}`);
 	await cache.put(key, new Response(response.body, { status: 200, headers }));
 }

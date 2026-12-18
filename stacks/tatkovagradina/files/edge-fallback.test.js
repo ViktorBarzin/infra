@@ -100,10 +100,37 @@ describe("edge-fallback", () => {
 		}
 	});
 
+	test("a copy keeps the headers the browser reads, such as x-tss-serialized, and drops caching ones", async () => {
+		const t = setup(() =>
+			page("<html><body></body></html>", {
+				"x-tss-serialized": "true",
+				"x-robots-tag": "noindex, nofollow",
+				etag: 'W/"1"',
+				"content-encoding": "br",
+				"cf-cache-status": "HIT",
+				age: "12",
+			}),
+		);
+		await handle(get("/"), t.deps);
+		await t.settle();
+		const kept = t.store.get(lastGoodKey(new URL("https://tatkovagradina.com/")));
+		expect(kept.headers.get("x-tss-serialized")).toBe("true");
+		expect(kept.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+		expect(kept.headers.get("content-type")).toBe("text/html; charset=utf-8");
+		for (const name of ["etag", "content-encoding", "cf-cache-status", "age"])
+			expect(kept.headers.get(name), name).toBeNull();
+	});
+
 	test("a server-function read is served from its copy too, without the banner", async () => {
 		let down = false;
 		const read = () =>
-			new Response('{"t":1}', { headers: { "content-type": "application/x-tss-framed; v=1", "cache-control": SHARED } });
+			new Response('{"t":1}', {
+				headers: {
+					"content-type": "application/x-tss-framed; v=1",
+					"x-tss-serialized": "true",
+					"cache-control": SHARED,
+				},
+			});
 		const t = setup(() => (down ? new Response("x", { status: 530 }) : read()));
 		const req = () => get("/_serverFn/abc?payload=1", { headers: { accept: "application/x-tss-framed" } });
 		await handle(req(), t.deps);
@@ -111,6 +138,7 @@ describe("edge-fallback", () => {
 		down = true;
 		const res = await handle(req(), t.deps);
 		expect(res.status).toBe(200);
+		expect(res.headers.get("x-tss-serialized")).toBe("true");
 		expect(await res.text()).toBe('{"t":1}');
 	});
 
