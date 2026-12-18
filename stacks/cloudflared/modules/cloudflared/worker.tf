@@ -117,6 +117,10 @@ resource "cloudflare_workers_script" "outage_failover" {
 #   poison, chrome-fleet, flaresolverr,
 #   claude-memory, k8s, docker,
 #   headscale, kms
+#   wrongmove                            launch traffic (5,000 hunters a day)
+#                                        would spend the zone's shared 100k/day
+#                                        Worker allowance; realestate-crawler
+#                                        spec 003 edge.off-failover-worker
 locals {
   # Hosts that get the outage page. This list was seeded from the live ingress
   # inventory (`kubectl get ingress,ingressroute -A`) minus the exclusions above;
@@ -158,7 +162,7 @@ locals {
     "torrserver", "trading", "traefik", "trek",
     "tripit", "tv", "uptime", "url", "valchedrym",
     "vaultwarden", "vpn", "wealth", "wealthfolio", "whisker",
-    "wrongmove", "yotovski-status", "yt", "yt-highlights",
+    "yotovski-status", "yt", "yt-highlights",
   ]
 }
 
