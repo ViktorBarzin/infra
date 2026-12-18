@@ -258,6 +258,20 @@ resource "kubernetes_deployment" "shlink" {
               }
             }
           }
+          # RoadRunner worker pools. The image's .rr.yml defaults both to 0,
+          # which means one PHP worker per node CPU in EACH pool: 32 workers
+          # (~35 MB each) on 16-CPU k8s-node1, which blows the 704Mi limit at
+          # startup (KernelOOMKiller php/rr, 2026-12-18). On 8-CPU nodes the 16
+          # workers peaked at 440-640 MiB. Peak traffic over 14 days was
+          # 0.05 req/s, so a small fixed pool is plenty and node-independent.
+          env {
+            name  = "WEB_WORKER_NUM"
+            value = "4"
+          }
+          env {
+            name  = "TASK_WORKER_NUM"
+            value = "2"
+          }
           # DB config
           env {
             name  = "DB_DRIVER"
