@@ -27,6 +27,13 @@
  * which has a copy or gets the unavailable page. The shop's CSP is only
  * frame-ancestors, so the inline script runs.
  *
+ * Ad-click tags (fbclid, gclid, utm_* and the like) are taken off a GET's
+ * address before the edge and the server see it, and off the copy's key:
+ * each click carries a unique tag, so every ad visitor missed Cloudflare's
+ * cache and had no copy in an outage (measured 2026-12-18). The shop's
+ * server never reads them; the browser keeps its address, so the
+ * analytics and the pixel still read them there.
+ *
  * Requests with a personal cookie (English, a signed-in admin or Customer)
  * are never copied nor answered from a copy, as the shop's own edge rules
  * say (cache.personal-requests).
@@ -77,6 +84,34 @@ function isBrowsable(request) {
 		(request.method === "GET" || request.method === "HEAD") &&
 		(request.headers.get("accept") ?? "").includes("text/html")
 	);
+}
+
+/** Ad and mail click tags; any name starting with utm_ counts too. */
+const AD_TAGS = new Set([
+	"fbclid",
+	"gclid",
+	"gbraid",
+	"wbraid",
+	"dclid",
+	"msclkid",
+	"ttclid",
+	"twclid",
+	"igshid",
+	"li_fat_id",
+	"mc_cid",
+	"mc_eid",
+	"_gl",
+	"yclid",
+]);
+
+/** The address without ad-click tags, the shop's own parameters kept in order. */
+export function withoutAdTags(url) {
+	const clean = new URL(url);
+	for (const name of [...clean.searchParams.keys()]) {
+		const lower = name.toLowerCase();
+		if (AD_TAGS.has(lower) || lower.startsWith("utm_")) clean.searchParams.delete(name);
+	}
+	return clean;
 }
 
 /** The copy's key: the page's own URL with a marker no page uses. */
@@ -139,14 +174,16 @@ function served(copy) {
 }
 
 /** The Worker's logic, with its runtime passed in for tests. */
-export async function handle(request, deps) {
+export async function handle(incoming, deps) {
+	const readOnly = incoming.method === "GET" || incoming.method === "HEAD";
+	const url = readOnly ? withoutAdTags(new URL(incoming.url)) : new URL(incoming.url);
+	const request = url.toString() === incoming.url ? incoming : new Request(url, incoming);
 	let response = null;
 	try {
 		response = await deps.fetch(request);
 	} catch {
 		response = null;
 	}
-	const url = new URL(request.url);
 	if (!isFailure(response)) {
 		if (keepable(request, response))
 			deps.waitUntil(keep(deps.cache, lastGoodKey(url), response.clone()));

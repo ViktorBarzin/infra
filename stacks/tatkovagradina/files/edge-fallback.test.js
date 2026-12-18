@@ -2,7 +2,7 @@
 // Run: bun test stacks/tatkovagradina/files/edge-fallback.test.js
 import { describe, expect, test } from "bun:test";
 
-import { BANNER_TEXT, FULL_LOAD_SCRIPT, handle, lastGoodKey } from "./edge-fallback.js";
+import { BANNER_TEXT, FULL_LOAD_SCRIPT, handle, lastGoodKey, withoutAdTags } from "./edge-fallback.js";
 
 const SHARED = "public, max-age=0, s-maxage=300";
 
@@ -180,5 +180,47 @@ describe("edge-fallback", () => {
 		const res = await handle(get("/nope"), t.deps);
 		expect(res.status).toBe(404);
 		expect(res.headers.get("x-tg-fallback")).toBeNull();
+	});
+
+	test("ad-click tags leave the address the edge and the server see; the shop's own parameters stay", () => {
+		const clean = (u) => withoutAdTags(new URL(u)).toString();
+		expect(clean("https://tatkovagradina.com/products/med?fbclid=IwAR1&utm_source=fb&utm_campaign=x")).toBe(
+			"https://tatkovagradina.com/products/med",
+		);
+		for (const tag of ["gclid", "gbraid", "wbraid", "dclid", "msclkid", "ttclid", "twclid", "igshid", "li_fat_id", "mc_cid", "mc_eid", "_gl", "yclid", "utm_content", "UTM_Medium"])
+			expect(clean(`https://tatkovagradina.com/?${tag}=1`), tag).toBe("https://tatkovagradina.com/");
+		expect(clean("https://tatkovagradina.com/search?q=%D0%BC%D0%B5%D0%B4&gclid=1")).toBe(
+			"https://tatkovagradina.com/search?q=%D0%BC%D0%B5%D0%B4",
+		);
+		expect(clean("https://tatkovagradina.com/collections/meso?sort=price-asc&page=2")).toBe(
+			"https://tatkovagradina.com/collections/meso?sort=price-asc&page=2",
+		);
+	});
+
+	test("two ad clicks with different tags share one edge request and one copy", async () => {
+		const asked = [];
+		let down = false;
+		const t = setup((req) => {
+			asked.push(req.url);
+			return down ? new Response("x", { status: 530 }) : page();
+		});
+		await handle(get("/products/med?fbclid=AAA&utm_source=fb"), t.deps);
+		await handle(get("/products/med?fbclid=BBB"), t.deps);
+		await t.settle();
+		expect(asked).toEqual(["https://tatkovagradina.com/products/med", "https://tatkovagradina.com/products/med"]);
+		expect(t.store.size).toBe(1);
+		down = true;
+		const res = await handle(get("/products/med?gclid=CCC"), t.deps);
+		expect(res.headers.get("x-tg-fallback")).toBe("last-good");
+	});
+
+	test("a POST keeps its address as sent", async () => {
+		const asked = [];
+		const t = setup((req) => {
+			asked.push(req.url);
+			return new Response("ok", { status: 200 });
+		});
+		await handle(get("/_serverFn/x?utm_source=fb", { method: "POST" }), t.deps);
+		expect(asked).toEqual(["https://tatkovagradina.com/_serverFn/x?utm_source=fb"]);
 	});
 });
