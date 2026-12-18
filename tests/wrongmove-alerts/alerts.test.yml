@@ -324,3 +324,23 @@ tests:
       - eval_time: 2h
         alertname: WrongmoveAiRequestsRefused
         exp_alerts: []
+
+  # pod-a's change feed makes its last good read at 0 and stops; pod-b reads
+  # every minute. Nothing at 4m, and pod-a fires at 5m with no wait on top.
+  - interval: 1m
+    input_series:
+      - series: 'wrongmove_cache_feed_last_read_timestamp_seconds{instance="pod-a", table="property_changes"}'
+        values: '0x20'
+      - series: 'wrongmove_cache_feed_last_read_timestamp_seconds{instance="pod-b", table="property_changes"}'
+        values: '0+60x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WrongmoveCacheFeedStalled
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: WrongmoveCacheFeedStalled
+        exp_alerts:
+          - exp_labels: {instance: pod-a, severity: warning, subsystem: wrongmove}
+            exp_annotations:
+              summary: "A Wrongmove web pod has not read its cache's change feed for 5 minutes"
+              description: "The Wrongmove web pod at pod-a last read the property_changes feed 5m 0s ago. It skips its cache until it reads the feed again, so answers stay correct but every search and detail goes to Postgres. Check its logs: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"cache\"', and the feed's newest row: homelab k8s db wrongmove -- \"select max(id), max(changed_at) from property_changes\"."

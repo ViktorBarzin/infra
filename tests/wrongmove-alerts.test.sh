@@ -6,7 +6,8 @@
 # page at once, a due job pages after an hour, and a site with no freshness
 # series after an hour. AI spend warns at 80% of the month's budget and is
 # critical at 100%, a refused AI request pages at once, and a budget of 0
-# (AI off) pages for neither.
+# (AI off) pages for neither. A web pod that has not read its cache feed for
+# 5 minutes pages at 5 minutes.
 #
 # Needs docker with the prom/prometheus image, or PROMTOOL=<path> to a
 # promtool binary of the same version (the release tarball has one).

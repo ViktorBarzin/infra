@@ -9484,15 +9484,16 @@ serverFiles:
             # 2 minutes already answers from the database, so nothing stale
             # is served, but the cache stops saving work. The series carry no
             # pod label; instance is the pod's address. A pod that is gone has
-            # no series, so only live pods are judged.
+            # no series, so only live pods are judged. The expression waits
+            # the whole 5 minutes itself, so the rule has no `for`: a `for`
+            # would add its time to the 5 minutes.
             expr: |
-              max by (instance) (time() - wrongmove_cache_feed_last_read_timestamp_seconds) > 300
-            for: 2m
+              max by (instance) (time() - wrongmove_cache_feed_last_read_timestamp_seconds) >= 300
             labels:
               severity: warning
               subsystem: wrongmove
             annotations:
-              summary: "A Wrongmove web pod has not read its cache's change feed for over 5 minutes"
+              summary: "A Wrongmove web pod has not read its cache's change feed for 5 minutes"
               description: "The Wrongmove web pod at {{ $labels.instance }} last read the property_changes feed {{ $value | humanizeDuration }} ago. It skips its cache until it reads the feed again, so answers stay correct but every search and detail goes to Postgres. Check its logs: homelab logs query '{namespace=\"wrongmove\", container=\"wrongmove\"} |= \"cache\"', and the feed's newest row: homelab k8s db wrongmove -- \"select max(id), max(changed_at) from property_changes\"."
           # The AI spend cap (launch plan: "hard cap enforced in code with an
           # alert"). Every Anthropic request goes through the budget guard
