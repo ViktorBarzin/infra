@@ -139,8 +139,8 @@ locals {
         username: ${var.idrac_username}
         password: {{ .idrac_password }}
       default:
-        username: root
-        password: calvin
+        username: ${var.idrac_username}
+        password: {{ .idrac_password }}
     metrics:
       # SNMP (snmp-idrac job, dell_idrac module) is the FAST primary source
       # for dynamic + health metrics since 2026-06-05. This Redfish exporter
