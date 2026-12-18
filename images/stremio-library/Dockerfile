@@ -4,7 +4,7 @@
 # English subtitles to the sound of the playing file (subtitles.py).
 # Renovate moves the FROM line (digest and patch bumps land; minors and
 # majors open a pull request); other pins change deliberately.
-FROM python:3.14.5-slim-trixie@sha256:c845af9399020c7e562969a13689e929074a10fd057acd1b1fad06a2fb068e97
+FROM python:3.15.3-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 
 # A static ffmpeg (about 80 MB) in place of Debian's, which brings 650 MB of
 # libraries for codecs the addon never uses. Only ffmpeg is needed: ffsubsync
