@@ -22,7 +22,7 @@ locals {
     "priority-pass"   = "priority-pass.viktorbarzin.me"
     "reels"           = "reels.viktorbarzin.me"
     "tasks"           = "tasks.viktorbarzin.me"
-    "tatkovagradina"  = "tatkovagradina.viktorbarzin.me"
+    "tatkovagradina"  = "tatkovagradina.com"
     "terminal-lobby"  = "terminal.viktorbarzin.me"
     "tripit"          = "tripit.viktorbarzin.me"
     "tv"              = "tv.viktorbarzin.me"

@@ -11,9 +11,10 @@
 # Ivan's side owns the mail records in the zone (Brevo, Email Routing); they are
 # not in this file. TLS is the zone's free Universal SSL certificate.
 #
-# Before launch only `new` points at the tunnel, for the dry run. Shopify keeps
-# the apex. On launch day the apex record becomes a CNAME to the tunnel, `www`
-# is added, `new` goes, and the module host moves to tatkovagradina.com.
+# Launched 2026-12-18 (infra#307): the apex is a proxied CNAME to the tunnel,
+# `www` redirects to it, and the module host is tatkovagradina.com. The dry-run
+# name `new` is gone. Shopify answered the apex before (A 23.227.38.65,
+# unproxied); a rollback puts that record back.
 
 data "cloudflare_zone" "com" {
   filter = {
@@ -27,7 +28,7 @@ locals {
 
   # Every name the tunnel and the ingress serve. The DNS records below decide
   # which of them buyers reach.
-  com_hosts = ["new.tatkovagradina.com", "tatkovagradina.com", "www.tatkovagradina.com"]
+  com_hosts = ["tatkovagradina.com", "www.tatkovagradina.com"]
 
   # Cloudflare's cache rule for the shop: the same rule as on the demo host
   # (stacks/tv/cloudflare-cache.tf, rule 6, and its notes), for these names.
@@ -192,31 +193,27 @@ resource "kubernetes_pod_disruption_budget_v1" "com_cloudflared" {
 
 # ---- DNS ----------------------------------------------------------------------
 
-# The dry-run name. Removed on launch day.
-resource "cloudflare_dns_record" "com_new" {
+# The apex, through the tunnel. Rollback to Shopify: type "A", content
+# "23.227.38.65", proxied false, applied by hand together with the settings.
+resource "cloudflare_dns_record" "com_apex" {
   zone_id = local.com_zone_id
-  name    = "new.tatkovagradina.com"
+  name    = "tatkovagradina.com"
   type    = "CNAME"
   content = "${cloudflare_zero_trust_tunnel_cloudflared.com.id}.cfargotunnel.com"
   proxied = true
   ttl     = 1
-  comment = "tatkovagradina shop tunnel, dry run (infra stacks/tatkovagradina)"
+  comment = "tatkovagradina shop tunnel (infra stacks/tatkovagradina)"
 }
 
-# Shopify's apex record, imported unchanged. On launch day it becomes the
-# tunnel CNAME; a rollback puts these values back.
-import {
-  to = cloudflare_dns_record.com_apex
-  id = "${local.com_zone_id}/0da2d7bd0f8772ee72c4be52a5fa04ef"
-}
-
-resource "cloudflare_dns_record" "com_apex" {
+# www only has to reach Cloudflare: com_redirect sends it to the apex.
+resource "cloudflare_dns_record" "com_www" {
   zone_id = local.com_zone_id
-  name    = "tatkovagradina.com"
-  type    = "A"
-  content = "23.227.38.65"
-  proxied = false
+  name    = "www.tatkovagradina.com"
+  type    = "CNAME"
+  content = "${cloudflare_zero_trust_tunnel_cloudflared.com.id}.cfargotunnel.com"
+  proxied = true
   ttl     = 1
+  comment = "tatkovagradina shop tunnel, redirected to the apex (infra stacks/tatkovagradina)"
 }
 
 # ---- zone settings ------------------------------------------------------------

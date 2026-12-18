@@ -19,8 +19,8 @@
 # run scripts/cf-worker-routes-fail-open --zone <com zone id> (ADR-0020).
 
 locals {
-  # The apex route matches nothing until launch day points it at the tunnel.
-  edge_worker_hosts = ["new.tatkovagradina.com", "tatkovagradina.com"]
+  # www needs no route: com_redirect answers it before any Worker runs.
+  edge_worker_hosts = ["tatkovagradina.com"]
   edge_worker_skip  = ["assets", "img", "_t", "api"]
 }
 
