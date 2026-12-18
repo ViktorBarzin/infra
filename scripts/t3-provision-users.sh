@@ -1222,6 +1222,94 @@ retire_legacy_playwright_units() {
   done
 }
 
+# Per-user tl-inbox MCP: the agent inbox from terminal-lobby (specs/001-agent-inbox).
+# Its package installs /usr/local/bin/tl-inbox, a stdio MCP server whose send,
+# reply and contacts tools let one person's agent message another person's agent
+# through agent-api's local socket. It is registered at user scope because
+# user-scope servers load in T3 sessions; /etc/claude-code/managed-mcp.json
+# would take exclusive control and stop the users' own servers (research R6).
+# As the user, in a login shell so the native ~/.local/bin/claude is on PATH.
+# If-absent and clobber-proof via `claude mcp get`: an existing `tl-inbox`
+# entry, ours or the user's own, is never rewritten. It waits for the
+# session-store restore (step 4a), whose --skip-old-files would otherwise keep a
+# ~/.claude.json written before it and drop the store's copy.
+install_inbox() {  # install_inbox USER
+  local user="$1" home entry
+  local bin="${TL_INBOX_BIN:-/usr/local/bin/tl-inbox}"
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" ]] || return 0
+  if [[ ! -x "$bin" ]]; then                  # package not installed yet: say so once per run
+    [[ -n "${INBOX_MISSING_LOGGED:-}" ]] || log "tl-inbox not installed at $bin -> MCP not wired (retries next run)"
+    INBOX_MISSING_LOGGED=1; return 0
+  fi
+  agent_state_restored "$user" || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] wire tl-inbox MCP (stdio $bin) if-absent -> $user"; return 0; fi
+  runuser -u "$user" -- bash -lc 'command -v claude >/dev/null 2>&1' \
+    || { log "WARN: claude not found for $user -> tl-inbox MCP not wired (retries next run)"; return 0; }
+  entry="$(runuser -u "$user" -- bash -lc 'claude mcp get tl-inbox 2>/dev/null')" || entry=""
+  [[ -z "$entry" ]] || return 0
+  runuser -u "$user" -- bash -lc "claude mcp add --scope user tl-inbox -- '$bin' >/dev/null 2>&1" \
+    && log "wired tl-inbox MCP (user scope, stdio $bin) -> $user" \
+    || log "WARN: claude mcp add tl-inbox failed for $user (retries next run)"
+}
+
+# Thread groups on in each inbox member's T3. agent-api files every inbox
+# conversation in the recipient's thread group named "Inbox" with T3's
+# t3_thread_group tool (inbox.new-thread-per-conversation). T3 refuses that tool
+# with capability_denied, and drops the group from a new thread, unless the
+# server setting threadGroupsEnabled is true (Settings > Labs > Thread groups),
+# and it defaults to false (checked in 0.1.17-nightly.20261218). For a machine
+# without the desktop app, T3's own messages say to set such a Labs key in
+# userdata/settings.json in the T3 home; the server watches that file and
+# applies a change live. If-absent: a member who set the key, true or false,
+# keeps their choice. It waits for ~/.t3/userdata, which exists once the T3
+# snapshot restore and the first serve have run, so a restore never finds a
+# file written before it. The write runs as the user and swaps the file in
+# only if it did not change while being rewritten, as `t3 theme set` does.
+install_inbox_thread_groups() {  # install_inbox_thread_groups USER
+  local user="$1" home dir out
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  dir="$home/.t3/userdata"
+  [[ -n "$home" && -d "$dir" ]] || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] turn on T3 thread groups (threadGroupsEnabled) if-absent -> $user"; return 0; fi
+  out="$(runuser -u "$user" -- python3 - "$dir/settings.json" <<'PYEOF' 2>&1
+import json, os, sys, tempfile
+path = sys.argv[1]
+def read():
+    try:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+for _ in range(5):
+    raw = read()
+    settings = json.loads(raw) if raw is not None and raw.strip() else {}
+    if not isinstance(settings, dict):
+        sys.exit("not a JSON object")
+    if "threadGroupsEnabled" in settings:
+        sys.exit(0)
+    settings["threadGroupsEnabled"] = True
+    mode = os.stat(path).st_mode & 0o777 if raw is not None else 0o600
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings.json.")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(settings, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp, mode)
+        if read() == raw:
+            os.replace(tmp, path)
+            print("changed")
+            sys.exit(0)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+sys.exit("kept changing while being rewritten")
+PYEOF
+)" || { log "WARN: could not turn on T3 thread groups for $user: ${out##*$'\n'} (retries next run)"; return 0; }
+  [[ "$out" == changed ]] && log "turned on T3 thread groups for $user (threadGroupsEnabled in $dir/settings.json)"
+  return 0
+}
+
 # Per-user homelab-memory setup — migrate off the claude-memory MCP/plugin to the
 # homelab CLI hooks (auto-recall + auto-learn + compaction backup/recovery).
 # Idempotent, if-absent, ADDITIVE: never clobbers `env` (the per-user
@@ -2610,6 +2698,18 @@ while IFS=$'\t' read -r os_user pw_port; do
   env_set "$ENVDIR/playwright-$os_user.env" PLAYWRIGHT_PORT "$pw_port"
   install_playwright "$os_user" "$(jq -r --arg u "$os_user" '.accounts[$u].parked // false' "$desired_file")"
 done < <(jq -r '.playwright_ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
+
+# 5c-bis) per-user tl-inbox MCP (every user with a T3 server, the dispatch.json
+#     members of terminal-lobby's agent inbox, research R7). If-absent; never
+#     rewrites a `tl-inbox` entry the user owns. Parked users have no T3 server,
+#     so they are not in .dispatch. A user who loses theirs keeps the entry, and
+#     agent-api then answers that they are unknown. install_inbox_thread_groups
+#     turns on T3's thread groups, if-absent, so the "Inbox" group can exist.
+while IFS= read -r os_user; do
+  id "$os_user" >/dev/null 2>&1 || continue
+  install_inbox "$os_user"
+  install_inbox_thread_groups "$os_user"
+done < <(jq -r '.dispatch[].os_user' "$desired_file")
 
 # 5d) per-user homelab-memory (ALL users): replace the claude-memory MCP/plugin with the
 #     homelab CLI memory hooks. Idempotent + additive + if-absent; never touches the

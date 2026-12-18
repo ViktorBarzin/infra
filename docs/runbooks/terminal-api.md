@@ -174,3 +174,17 @@ duration. To lift a ban on a legitimate caller:
   again (infra#123). The three leftover v1alpha1 objects were deleted on 2026-11-11 (infra#124),
   so `kubectl get anp` is empty and `kubectl get clusternetworkpolicies` is the one to read. Verify enforcement with a live probe, not just by checking that the object
   exists: from a pod in any other namespace, `wget -T5 http://10.0.10.10:7681/` must time out.
+
+## Local inbox socket
+
+agent-api also listens on `/run/agent-api/inbox.sock` for terminal-lobby's agent inbox
+(terminal-lobby `specs/001-agent-inbox`, ADR-0051). `/usr/local/bin/tl-inbox`, the stdio MCP server
+the provisioner registers for every user with a T3 server (`install_inbox`), sends each person's
+agent messages over it. The socket is a Unix socket on the devvm, so it is not reachable through
+`terminal-api.viktorbarzin.me`, port 8710 or nftables. It is mode `0666` in a `0755`
+`RuntimeDirectory`: any local user may connect, and agent-api takes the sender from the
+connection's `SO_PEERCRED` uid, never from the request. The HMAC key for reply tokens is
+`inbox.key` (32 bytes, `0600`) in agent-api's `StateDirectory`, `/var/lib/agent-api`. Both
+directories come from `agent-api.service` in the terminal-lobby package, not from
+`playbooks/devvm.yml`. A check that the socket is up: `ls -l /run/agent-api/inbox.sock` shows
+`srw-rw-rw-`.
