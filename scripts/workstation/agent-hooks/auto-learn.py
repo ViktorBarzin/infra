@@ -42,14 +42,13 @@ removed, so the judge never bills an API key or goes to a proxy a Claude env
 block named. A user's own Pi login (auth.json) still comes first in Pi. A
 judge that fails is logged to ERRORS_LOG, without the exchange.
 
+A recall that fails (a 504 or a timeout from the memory API, an unreadable
+answer) stores nothing for that candidate and logs it to ERRORS_LOG without
+the candidate's text: a store with no duplicate check writes duplicates.
+
 ADR-0007: every stored Memory is bounded (1,400 chars) and self-contained;
-oversize knowledge is split by the judge into a hub + part-of details. The
-part-of link rides `homelab memory store --link`, which only v0.13.0+ CLIs
-understand — and hooks deploy hourly while the binary is rebuilt by the same
-reconcile only on a cli/VERSION change — so --link is capability-gated
-(usage-line probe): an older deployed CLI stores parts UNLINKED (they are
-self-contained by contract) instead of silently polluting content with a
-stray "part-of:<id>" suffix.
+oversize knowledge is split by the judge into a hub + part-of details, the
+parts stored with `homelab memory store --link part-of:<hub id>`.
 
 Runs asynchronously — never blocks the session.
 """
@@ -171,44 +170,6 @@ def _homelab_path():
     return path if os.path.exists(path) else None
 
 
-# Memoized result of the --link capability probe (None = not probed yet).
-_LINK_SUPPORT = None
-
-
-def _cli_supports_link():
-    """True iff the DEPLOYED homelab CLI advertises `--link` on memory store.
-
-    Hooks and the CLI deploy on different clocks: the hourly reconcile
-    (t3-provision-users) refreshes the hook scripts every run but rebuilds
-    /usr/local/bin/homelab only on a cli/VERSION change — and not at all when
-    go is absent or the build fails. A pre-v0.13.0 `memory store` treats
-    `--link` as an unknown flag and swallows its VALUE into the stored CONTENT
-    ("<part text> part-of:77", exit 0 — silent durable pollution), so --link
-    must never be passed on faith.
-
-    Probe: `homelab memory store --help` prints the usage line without any
-    network call or API key (the empty-content check precedes the HTTP client);
-    v0.13.0+ usage advertises "[--link type:id ...]". Memoized per process;
-    any probe failure counts as no support (degrade to unlinked, never risk
-    polluting the durable store).
-    """
-    global _LINK_SUPPORT
-    if _LINK_SUPPORT is None:
-        homelab = _homelab_path()
-        if homelab is None:
-            _LINK_SUPPORT = False
-            return _LINK_SUPPORT
-        try:
-            res = subprocess.run(
-                [homelab, "memory", "store", "--help"],
-                capture_output=True, text=True, timeout=10, env=os.environ,
-            )
-            _LINK_SUPPORT = "--link" in ((res.stdout or "") + (res.stderr or ""))
-        except Exception:
-            _LINK_SUPPORT = False
-    return _LINK_SUPPORT
-
-
 def _store_via_homelab_cli(content, category, tags, importance, expanded_keywords, link=None):
     """Store one memory via the homelab CLI — the only sanctioned memory path on
     the devvm (no direct HTTP, no local SQLite). The CLI defaults the API URL and
@@ -279,27 +240,43 @@ def _fold(text):
     return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
 
 
-def _is_near_duplicate(content):
-    """True when `homelab memory recall` returns a memory nearly identical to
-    content. A failed recall counts as no duplicate: the store that follows
-    fails the same way and logs it."""
+def _recall_verdict(content):
+    """"duplicate" when `homelab memory recall` returns a memory nearly
+    identical to content, "new" when it answers with none, "failed" when it
+    cannot answer: a non-zero exit (the API's 503 or 504), a timeout, or JSON it
+    cannot read. A failed recall is logged, without content, and the caller
+    stores nothing: storing without the check writes duplicates."""
     homelab = _homelab_path()
     if homelab is None:
-        return False
+        return "failed"
     try:
         res = subprocess.run(
             [homelab, "memory", "recall", content, "--limit", "5", "--json"],
             capture_output=True, text=True, timeout=15, env=os.environ,
         )
-        memories = json.loads(res.stdout or "{}").get("memories") or []
-    except Exception:
-        return False
+    except subprocess.TimeoutExpired:
+        _log_error("auto-learn: recall failed: timed out after 15s; nothing stored")
+        return "failed"
+    except OSError as e:
+        _log_error(f"auto-learn: recall failed: {e}; nothing stored")
+        return "failed"
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip().splitlines()
+        _log_error(f"auto-learn: recall failed: exit {res.returncode}: "
+                   f"{(detail[-1] if detail else '')[:300]}; nothing stored")
+        return "failed"
+    try:
+        answer = json.loads(res.stdout or "")
+        memories = answer.get("memories") or []
+    except (json.JSONDecodeError, AttributeError):
+        _log_error("auto-learn: recall failed: unreadable answer; nothing stored")
+        return "failed"
     want = _fold(content)
     for m in memories:
-        have = _fold(str((m or {}).get("content") or ""))
+        have = _fold(str((m or {}).get("content") or "") if isinstance(m, dict) else "")
         if have and difflib.SequenceMatcher(None, want, have).ratio() >= DUPLICATE_RATIO:
-            return True
-    return False
+            return "duplicate"
+    return "new"
 
 
 def _store_event(event, category_map):
@@ -325,27 +302,17 @@ def _store_event(event, category_map):
         )
         return
 
-    if _is_near_duplicate(content):
+    if _recall_verdict(content) != "new":
         return
     parts = [p.strip() for p in (event.get("parts") or []) if isinstance(p, str) and p.strip()]
     hub_id = _store_via_homelab_cli(content, category, tags, importance, expanded_keywords)
 
-    # Parts are stored linked part-of the hub ONLY when both halves exist: a
-    # parseable hub id AND a deployed CLI that understands --link (capability
-    # probe — a pre-v0.13.0 CLI would silently store "part-of:<id>" AS content).
-    # Parts are self-contained by the judge contract, so unlinked storage
-    # degrades gracefully: only the graph edge is lost, never the knowledge.
-    link_ok = False
-    if parts:
-        if not hub_id:
-            _log_error("auto-learn: hub id unparseable; storing parts unlinked")
-        elif not _cli_supports_link():
-            _log_error(
-                "auto-learn: deployed homelab CLI lacks --link (pre-v0.13.0) — "
-                "storing parts unlinked until the reconcile rebuilds the CLI"
-            )
-        else:
-            link_ok = True
+    # Parts are linked part-of the hub when its id is known. They are
+    # self-contained by the judge contract, so without an id they are stored
+    # unlinked: only the graph edge is lost, never the knowledge.
+    link_ok = bool(hub_id)
+    if parts and not hub_id:
+        _log_error("auto-learn: hub id unparseable; storing parts unlinked")
     for part in parts:
         if len(part) > MEMORY_BOUND:
             _log_error(
@@ -353,7 +320,7 @@ def _store_event(event, category_map):
                 f"{MEMORY_BOUND}-char Memory bound; skipped, never truncated"
             )
             continue
-        if _is_near_duplicate(part):
+        if _recall_verdict(part) != "new":
             continue
         link = f"part-of:{hub_id}" if link_ok else None
         _store_via_homelab_cli(part, category, tags, importance, expanded_keywords, link=link)

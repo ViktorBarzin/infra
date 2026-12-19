@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for auto-learn.py's store path (Stop hook, ADR-0007).
 
-Focus: the exact argv handed to `homelab memory store` — the fleet deploys
-hooks and the CLI on different clocks (hooks: hourly reconcile; CLI: rebuilt by
-the same reconcile only on a VERSION change, and never when go is absent), so
-a hook newer than the binary is a real state. A pre-v0.13.0 `memory store`
-silently swallows `--link`'s VALUE into the stored CONTENT ("<part> part-of:77"
-— durable pollution, exit 0), which is why --link is capability-gated.
+Focus: the exact argv handed to `homelab memory store`, and the recall
+that decides whether anything is stored: a recall that fails (the memory API
+answered 504 on 2026-12-19, or timed out) stores nothing and is logged, since a
+store without the duplicate check writes duplicates.
 
 Pure python: subprocess is mocked — no network, no real CLI. Run:
 
@@ -34,35 +32,24 @@ CATEGORY_MAP = {
     "fact": "facts",
 }
 
-# Verbatim usage lines: v0.12.0 (deployed today) has no --link; v0.13.0 does.
-V012_STORE_USAGE = (
-    'homelab: usage: homelab memory store "<content>" [--category C] '
-    "[--tags ...] [--keywords ...] [--importance 0.5] [--sensitive]\n"
-)
-V013_STORE_USAGE = (
-    'homelab: usage: homelab memory store "<content>" [--category C] '
-    "[--tags ...] [--keywords ...] [--importance 0.5] [--sensitive] "
-    "[--link type:id ...]\n"
-)
-
-
 class FakeCLI:
-    """Dispatches mocked `homelab memory store [--help]` invocations."""
+    """Dispatches mocked `homelab memory recall|store` invocations."""
 
-    def __init__(self, store_usage=V013_STORE_USAGE, first_id=77, probe_exc=None):
+    def __init__(self, first_id=77):
         self.calls = []
-        self.store_usage = store_usage
         self.next_id = first_id
-        self.probe_exc = probe_exc
         self.recalled = []  # contents `memory recall` answers with
+        # What a failed recall looks like: a namespace to return, or an
+        # exception to raise. None means recall answers normally.
+        self.recall_failure = None
 
     def run(self, cmd, **kwargs):
         self.calls.append(list(cmd))
-        if cmd[1:4] == ["memory", "store", "--help"]:
-            if self.probe_exc is not None:
-                raise self.probe_exc
-            return types.SimpleNamespace(returncode=1, stdout="", stderr=self.store_usage)
         if cmd[1:3] == ["memory", "recall"]:
+            if isinstance(self.recall_failure, BaseException):
+                raise self.recall_failure
+            if self.recall_failure is not None:
+                return self.recall_failure
             memories = [{"id": i, "content": c} for i, c in enumerate(self.recalled, 1)]
             return types.SimpleNamespace(returncode=0, stdout=json.dumps({"memories": memories}) + "\n",
                                          stderr="")
@@ -75,19 +62,12 @@ class FakeCLI:
 
     @property
     def stores(self):
-        """The real store calls (probe --help invocations excluded)."""
-        return [c for c in self.calls
-                if c[1:3] == ["memory", "store"] and c[3:4] != ["--help"]]
-
-    @property
-    def probes(self):
-        return [c for c in self.calls if c[1:4] == ["memory", "store", "--help"]]
+        return [c for c in self.calls if c[1:3] == ["memory", "store"]]
 
 
 @pytest.fixture()
 def cli(monkeypatch, tmp_path):
     fake = FakeCLI()
-    monkeypatch.setattr(hook, "_LINK_SUPPORT", None)  # reset the probe memo
     monkeypatch.setattr(hook, "_homelab_path", lambda: "/usr/local/bin/homelab")
     monkeypatch.setattr(hook, "ERRORS_LOG", str(tmp_path / "errors.log"))
     monkeypatch.setattr(hook.subprocess, "run", fake.run)
@@ -112,7 +92,7 @@ def _event(content="hub summary", parts=(), **extra):
 
 # ------------------------------------------------------------ argv contract
 
-def test_parts_link_to_hub_when_cli_supports_link(cli):
+def test_parts_link_to_hub(cli):
     hook._store_event(_event(parts=["detail one", "detail two"]), CATEGORY_MAP)
     stores = cli.stores
     assert len(stores) == 3
@@ -124,38 +104,47 @@ def test_parts_link_to_hub_when_cli_supports_link(cli):
     assert _errors_log(hook) == ""
 
 
-def test_parts_stored_unlinked_when_cli_lacks_link(cli):
-    # The pollution scenario: a v0.12.0 binary would store "<part> part-of:77"
-    # as content. The gate must keep --link (and the spec) out of the argv
-    # entirely, store the still-self-contained parts, and log the degradation.
-    cli.store_usage = V012_STORE_USAGE
+def test_no_link_probe_runs(cli):
+    # Every deployed homelab has had --link since v0.13.0 (v0.69 on
+    # 2026-12-19), so the old `memory store --help` probe is gone.
     hook._store_event(_event(parts=["detail one"]), CATEGORY_MAP)
-    stores = cli.stores
-    assert len(stores) == 2                          # hub + part still stored
-    for argv in stores:
-        assert "--link" not in argv
-        assert not any("part-of:" in a for a in argv)
-    assert "lacks --link" in _errors_log(hook)
+    assert not any("--help" in c for c in cli.calls)
 
 
-def test_probe_failure_never_passes_link(cli):
-    cli.probe_exc = OSError("boom")
+# ------------------------------------------------------- a failed recall stores nothing
+
+RECALL_504 = types.SimpleNamespace(
+    returncode=1, stdout="",
+    stderr='homelab: memory API POST /api/memories/recall -> 504: {"error": true, "code": 504, '
+           '"message": "Gateway Timeout"}\n')
+
+
+def test_a_504_recall_stores_nothing_and_is_logged(cli):
+    cli.recall_failure = RECALL_504
     hook._store_event(_event(parts=["detail one"]), CATEGORY_MAP)
-    assert len(cli.stores) == 2
-    for argv in cli.stores:
-        assert "--link" not in argv
+    assert cli.stores == []
+    log = _errors_log(hook)
+    assert "recall failed" in log and "504" in log
+    assert "hub summary" not in log                 # never the candidate itself
 
 
-def test_probe_runs_once_per_process(cli):
-    hook._store_event(_event(parts=["p1", "p2"]), CATEGORY_MAP)
-    hook._store_event(_event(content="second hub", parts=["p3"]), CATEGORY_MAP)
-    assert len(cli.probes) == 1
+def test_a_recall_timeout_stores_nothing_and_is_logged(cli):
+    cli.recall_failure = subprocess.TimeoutExpired(["homelab"], 15)
+    hook._store_event(_event(), CATEGORY_MAP)
+    assert cli.stores == []
+    assert "recall failed" in _errors_log(hook)
 
 
-def test_no_parts_means_no_probe(cli):
-    hook._store_event(_event(parts=[]), CATEGORY_MAP)
+def test_an_unreadable_recall_answer_stores_nothing(cli):
+    cli.recall_failure = types.SimpleNamespace(returncode=0, stdout="<html>bad gateway", stderr="")
+    hook._store_event(_event(), CATEGORY_MAP)
+    assert cli.stores == []
+    assert "recall failed" in _errors_log(hook)
+
+
+def test_a_recall_with_no_match_stores_one(cli):
+    hook._store_event(_event(), CATEGORY_MAP)
     assert len(cli.stores) == 1
-    assert cli.probes == []
 
 
 def test_keyless_user_stores_nothing_silently(cli, monkeypatch):
@@ -293,8 +282,9 @@ import json, os, sys
 with open(os.environ["FAKE_LOG"], "a") as fh:
     fh.write(json.dumps({"tool": "homelab", "argv": sys.argv[1:]}) + "\n")
 args = sys.argv[1:]
-if args[:3] == ["memory", "store", "--help"]:
-    sys.stderr.write('usage: homelab memory store "<content>" [--link type:id ...]\n'); sys.exit(1)
+if args[:2] == ["memory", "recall"] and os.environ.get("FAKE_RECALL_STATUS"):
+    sys.stderr.write("homelab: memory API POST /api/memories/recall -> %s: Gateway Timeout\n"
+                     % os.environ["FAKE_RECALL_STATUS"]); sys.exit(1)
 if args[:2] == ["memory", "recall"]:
     print(json.dumps({"memories": [{"id": 1, "content": c}
                                    for c in json.loads(os.environ.get("FAKE_RECALL", "[]"))]}))
@@ -566,6 +556,16 @@ def test_a_near_duplicate_is_recalled_and_not_stored(box):
                      FAKE_RECALL=json.dumps(["Use OpenTofu through scripts/tg; never bare terraform."]))
     assert any(c["argv"][:2] == ["memory", "recall"] for c in calls if c["tool"] == "homelab")
     assert store_calls(calls) == []
+
+
+def test_a_504_recall_end_to_end_stores_nothing_and_logs_it(box):
+    calls = run_hook(box, {"session_id": "s1", "last_user_message": USER_TEXT,
+                           "last_assistant_message": ASSISTANT_TEXT}, FAKE_RECALL_STATUS="504")
+    assert len(judge_calls(calls)) == 1
+    assert store_calls(calls) == []
+    log = (pathlib.Path(box.env["HOME"]) / ".claude" / "tmp" / "memory-recall-errors.log").read_text()
+    assert "recall failed" in log and "504" in log
+    assert USER_TEXT not in log
 
 
 def test_stop_hook_active_is_skipped(box):

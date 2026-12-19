@@ -106,7 +106,15 @@ Claude Code does not run this check; it ran all four scripts that way. The
 deeper cases the source also counts (nested shell -c, more than 8 cds, values
 set by read or eval) are left out.
 
-Exit codes: 0 = allow, 2 = block and return stderr to Claude.
+Which harness: AGENT_HOOKS_HARNESS (claude, pi or codex; unset means claude,
+as a direct call or an old per-user forwarder comes from Claude Code). Shapes
+2-4 exist only because Claude Code's approval card stops on them, so they apply
+only in Claude Code; in Pi and Codex those commands run, and shape 4 once
+blocked a Pi `sudo -n bash -c` with no rm in it. Shape 1 is dangerous in any
+harness and blocks everywhere, and its Pi and Codex message names no Claude
+card (plan P6, docs/plans/2026-12-19-agent-setup-simplify.md).
+
+Exit codes: 0 = allow, 2 = block and return stderr to the agent.
 """
 import json
 import os
@@ -138,6 +146,15 @@ MSG = (
     "the variable is empty:\n"
     "  rm {flags} \"{fixed}\"\n"
     "Claude Code runs that form without asking."
+)
+
+# Shape 1 in Pi and Codex, which have no approval card to mention.
+PLAIN_MSG = (
+    "BLOCKED by rm-guard: `rm {flags} {target}` builds its path from {names}.\n"
+    "If {either} empty, the path becomes `{emptied}` and rm deletes it.\n"
+    "Rewrite the path with ${{VAR:?}}, which stops the shell with an error when\n"
+    "the variable is empty:\n"
+    "  rm {flags} \"{fixed}\""
 )
 
 SHELL_C_MSG = (
@@ -529,8 +546,12 @@ def _cd_glob(rm_args, cd_followed):
     return None
 
 
-def check(cmd):
-    """Return the block message for a command, or None to allow it."""
+def check(cmd, harness="claude"):
+    """Return the block message for a command, or None to allow it.
+
+    Shapes 2-4 count only for harness "claude"; shape 1 counts in every one.
+    """
+    claude = harness == "claude"
     ops = []
     try:
         segs = _segments(cmd, ops)
@@ -551,11 +572,11 @@ def check(cmd):
                 known[name] = value
             else:
                 known.pop(name, None)
-        if chained and rest:
+        if claude and chained and rest:
             hit = _wrapped_shell_c(rest)
             if hit:
                 return hit
-        hit = _unchecked_shell_c(rest)
+        hit = _unchecked_shell_c(rest) if claude else None
         if hit:
             return hit
         if rest and rest[0] in ("cd", "pushd"):
@@ -566,7 +587,7 @@ def check(cmd):
             continue
         if not rest or os.path.basename(rest[0]) != "rm":
             continue
-        hit = _cd_glob(rest[1:], cd_followed)
+        hit = _cd_glob(rest[1:], cd_followed) if claude else None
         recursive, flags, targets = _rm_parts(rest[1:])
         if not recursive:
             if hit:
@@ -577,7 +598,7 @@ def check(cmd):
             path, emptied, fixed = _empty_out(t, visible)
             if emptied and _at_root(path):
                 names = " and ".join("$" + n for n in dict.fromkeys(emptied))
-                return MSG.format(
+                return (MSG if claude else PLAIN_MSG).format(
                     flags=" ".join(flags), target=t, names=names,
                     either="it is" if len(set(emptied)) == 1 else "they are",
                     emptied=re.sub(r"/+", "/", path), fixed=fixed)
@@ -597,8 +618,9 @@ def main():
     cmd = (payload.get("tool_input") or {}).get("command", "")
     if not cmd:
         sys.exit(0)
+    harness = os.environ.get("AGENT_HOOKS_HARNESS") or "claude"
     try:
-        hit = check(cmd)
+        hit = check(cmd, harness)
     except Exception:
         sys.exit(0)                       # a guard bug must never block real work
     if not hit:

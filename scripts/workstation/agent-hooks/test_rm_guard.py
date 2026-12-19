@@ -14,6 +14,9 @@ guard tells the agent to use.
 
 The cd-then-glob cases come from headless `claude -p
 --dangerously-skip-permissions` runs, where an ask comes back as an error.
+
+check() takes the harness: shapes 2-4 count only for "claude" (the default),
+the empty-variable rm -r shape for every harness.
 """
 import importlib.util
 import json
@@ -305,6 +308,55 @@ class RmGuardTest(unittest.TestCase):
         self.assertIn("$S/$b", msg)
         self.assertIn("${S:?}", msg)
         self.assertIn("${b:?}", msg)
+
+    # Shapes 2-4 mirror Claude Code's own approval card, so they apply only in
+    # Claude Code. Pi and Codex have no such card: there the commands are
+    # ordinary, and one blocked a Pi `sudo -n bash -c` that ran no rm
+    # (plan P6). Shape 1, an rm -r that an empty variable turns into /, is
+    # dangerous in any harness.
+    def test_shapes_2_to_4_are_claude_only(self):
+        for cmd in BLOCKED_SHELL_C + BLOCKED_CD_GLOB + BLOCKED_UNCHECKED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(check(cmd, "claude"), "claude should block")
+                for harness in ("pi", "codex"):
+                    self.assertIsNone(check(cmd, harness), f"{harness} should allow")
+
+    def test_shape_1_blocks_in_every_harness(self):
+        for cmd in BLOCKED:
+            for harness in ("claude", "pi", "codex"):
+                with self.subTest(cmd=cmd, harness=harness):
+                    self.assertIsNotNone(check(cmd, harness), "should block")
+
+    def test_default_harness_is_claude(self):
+        self.assertIsNotNone(check("rm -f *"))
+
+    def test_pi_and_codex_message_names_no_claude_card(self):
+        cmd = "S=.; for b in z; do rm -rf $S/$b; done"
+        for harness in ("pi", "codex"):
+            with self.subTest(harness=harness):
+                msg = check(cmd, harness)
+                self.assertIn("${S:?}", msg)
+                self.assertIn("$S/$b", msg)
+                self.assertNotIn("Claude", msg)
+                self.assertNotIn("approval", msg)
+        self.assertIn("Claude Code", check(cmd, "claude"))
+
+    def test_hook_reads_the_harness_from_the_environment(self):
+        def run(cmd, harness):
+            env = {k: v for k, v in os.environ.items() if k != "AGENT_HOOKS_HARNESS"}
+            if harness:
+                env["AGENT_HOOKS_HARNESS"] = harness
+            return subprocess.run([sys.executable, os.path.join(HERE, "rm-guard.py")],
+                                  input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
+                                  capture_output=True, text=True, env=env)
+        shape4 = "sudo bash -c 'g(){ rm -f \"$1\"; }; g x'"
+        self.assertEqual(run(shape4, "claude").returncode, 2)
+        self.assertEqual(run(shape4, None).returncode, 2)
+        self.assertEqual(run(shape4, "pi").returncode, 0)
+        self.assertEqual(run(shape4, "codex").returncode, 0)
+        r = run("rm -rf $X/$Y", "pi")
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("Claude", r.stderr)
 
     def test_hook_exit_codes(self):
         def run(payload):
