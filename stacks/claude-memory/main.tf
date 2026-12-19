@@ -370,13 +370,25 @@ resource "kubernetes_deployment" "claude-memory" {
             failure_threshold = 150
             period_seconds    = 2
           }
+          # Liveness hits /metrics, not /health (infra#311, 2026-12-19). /health is a
+          # bare `return ok` that touches neither the asyncpg pool nor the embedder,
+          # so it stayed green while the pod was dark: recalls held all 10 pooled
+          # connections while their ONNX/CUDA embed_query (no deadline) never
+          # returned, and every store/recall blocked on pool.acquire(). /metrics
+          # acquires a pooled connection and runs two count(*), so it fails on
+          # exactly that wedge. 4 x 30s with a 10s timeout restarts the pod after
+          # about 2 minutes, which outlasts a CNPG switchover (seconds). A longer
+          # Postgres outage will restart the pod too; that is harmless, since a pod
+          # with no database serves nothing anyway. Readiness stays on /health.
           liveness_probe {
             http_get {
-              path = "/health"
+              path = "/metrics"
               port = 8000
             }
             initial_delay_seconds = 5
             period_seconds        = 30
+            timeout_seconds       = 10
+            failure_threshold     = 4
           }
           readiness_probe {
             http_get {
