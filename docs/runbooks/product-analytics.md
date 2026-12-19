@@ -115,11 +115,11 @@ Rybbit and ClickHouse write in batches, so a new event can take a few seconds to
 
 ```sh
 T=$(mktemp -d); mkdir -p $T/keys $T/secrets $T/data
-printf 'write_key,app,hostname,site_id\ntestkey,tv,tv.viktorbarzin.me,1\n' > $T/keys/keys.csv
+printf 'write_key,app,hostname,site_id\ntestkey,tv,tv.viktorbarzin.me,1\nshopkey,shop,shop.example,7\n' > $T/keys/keys.csv
 printf x > $T/secrets/ingest_api_key; printf x > $T/secrets/clickhouse_password
 docker run --rm -v $PWD/stacks/rybbit/files/vector.yaml:/etc/vector/vector.yaml:ro \
   -v $T/keys:/etc/vector/keys:ro -v $T/secrets:/etc/vector/secrets:ro -v $T/data:/var/lib/vector \
-  docker.io/timberio/vector:0.61.0-debian test /etc/vector/vector.yaml
+  docker.io/timberio/vector:0.63.0-debian test /etc/vector/vector.yaml
 ```
 
 ## Replay events into Rybbit

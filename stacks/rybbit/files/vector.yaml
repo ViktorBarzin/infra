@@ -132,7 +132,11 @@ transforms:
           if reason == "" { reason = "page url does not parse" }
         } else {
           host = string(u.host) ?? ""
-          if reason == "" && host != "viktorbarzin.me" && !ends_with(host, ".viktorbarzin.me") {
+          # Production is our domain, or the domain registered for this
+          # app's write key in keys.csv, with or without www (an app on its
+          # own domain, such as tatkovagradina.com).
+          own = .app_hostname != "" && !ends_with(.app_hostname, ".viktorbarzin.me") && (host == .app_hostname || host == "www." + .app_hostname)
+          if reason == "" && !own && host != "viktorbarzin.me" && !ends_with(host, ".viktorbarzin.me") {
             reason = "not a production host: " + host
           }
           .page_host = host
@@ -590,6 +594,47 @@ tests:
           context:
             page:
               url: "http://localhost:5173/"
+    outputs:
+      - extract_from: to_rejected
+        conditions:
+          - type: vrl
+            source: |
+              assert!(contains(string!(.reason), "not a production host"))
+    no_outputs_from: [to_rybbit_track, to_raw]
+
+  - name: a page on the app's own registered domain is a production host
+    inputs:
+      - insert_at: explode
+        type: log
+        log_fields:
+          writeKey: shopkey
+          user-agent: "Mozilla/5.0 test"
+          type: track
+          event: product.viewed
+          context:
+            page:
+              url: "https://www.shop.example/products/honey"
+    outputs:
+      - extract_from: to_rybbit_track
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.event_name, "product.viewed")
+              assert_eq!(.site_id, "7")
+              assert_eq!(.hostname, "www.shop.example")
+    no_outputs_from: [to_rejected]
+
+  - name: another app's domain is not a production host for this key
+    inputs:
+      - insert_at: explode
+        type: log
+        log_fields:
+          writeKey: testkey
+          type: track
+          event: trip.created
+          context:
+            page:
+              url: "https://shop.example/"
     outputs:
       - extract_from: to_rejected
         conditions:
