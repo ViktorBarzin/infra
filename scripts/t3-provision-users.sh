@@ -75,10 +75,10 @@ ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/home/wizard/.kube/config}"
 PI_EXTENSION="${PI_EXTENSION:-/usr/share/terminal-lobby/pi-extension.js}"
 # The shared agent hooks (scripts/workstation/agent-hooks): hooks.json, the one
 # list of which hook runs on which event for Claude Code, Pi and Codex, and the
-# scripts it names. sync_agent_hooks installs them here, as the playbook does.
+# scripts it names. playbooks/devvm.yml installs them here and is the only
+# writer of every machine-wide agent file (2026-12-19); this script links Pi to
+# them and runs mcp_sync.py from here, and writes nothing in the directory.
 AGENT_HOOKS_DIR="${AGENT_HOOKS_DIR:-/usr/local/libexec/agent-hooks}"
-# Where sync_managed_config installs the machine-wide Claude managed settings.
-CLAUDE_MANAGED_SETTINGS="${CLAUDE_MANAGED_SETTINGS:-/etc/claude-code/managed-settings.json}"
 # chezmoi release install_user_dotfiles installs when a user with `dotfiles`
 # has none; the one the live devvm runs.
 CHEZMOI_VERSION="${CHEZMOI_VERSION:-v2.69.3}"
@@ -324,29 +324,10 @@ install_user_repo() {
     || log "WARN: clone of $repo failed for $user (access/offline?) — skipped"
 }
 
-# Machine-wide Claude managed config: the repo file (in the admin tree, like the
-# roster) is the authoring surface; deploying it here means a plain infra commit
-# propagates claudeMd/model edits to /etc — and thus every user's NEXT session —
-# within one reconcile cycle. No manual install step.
-sync_managed_config() {
-  # MANAGED_SRC is origin/master's copy when step 0a could fetch one, and the
-  # working tree otherwise — set there, defaulted here so this stays callable
-  # on its own.
-  local src="${MANAGED_SRC:-$WORKSTATION_DIR/managed-settings.json}" dst="$CLAUDE_MANAGED_SETTINGS"
-  [[ -r "$src" ]] || return 0
-  python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$src" 2>/dev/null \
-    || { log "WARN: $src is invalid JSON — managed-config sync skipped"; return 0; }
-  cmp -s "$src" "$dst" 2>/dev/null && return 0
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] managed-settings.json -> $dst"; return 0; fi
-  install -D -m 0644 "$src" "$dst"
-  log "deployed managed-settings.json -> ${dst%/*} (repo copy changed)"
-}
-
 # tmux-persist (web-terminal session save/restore) is authored in-repo and its
 # units exec /usr/local/bin/tmux-persist. Keep the deployed binary current from the
-# repo each reconcile — same rationale as sync_managed_config: it was previously only
-# ever installed by a manual setup-devvm.sh run, so a committed edit could sit
-# undeployed. bash -n gates a broken script; cmp avoids needless churn.
+# repo each reconcile: it was previously only ever installed by a manual
+# setup-devvm.sh run, so a committed edit could sit undeployed. bash -n gates a broken script; cmp avoids needless churn.
 sync_tmux_persist() {
   local src="${TMUX_PERSIST_SRC:-$WORKSTATION_DIR/../tmux-persist.sh}" dst=/usr/local/bin/tmux-persist
   [[ -r "$src" ]] || return 0
@@ -355,144 +336,6 @@ sync_tmux_persist() {
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] tmux-persist -> $dst"; return 0; fi
   install -m 0755 "$src" "$dst"
   log "deployed tmux-persist -> /usr/local/bin (repo copy changed)"
-}
-
-# The shared agent hooks, machine-wide: every file at the top of the committed
-# scripts/workstation/agent-hooks/ except the tests (test_*), at 0755 when the
-# repo marks it executable and 0644 otherwise, the same set and modes the
-# playbook installs. Runs before sync_managed_config and
-# sync_codex_requirements, so the hooks they render never name a script that is
-# not on the box yet (each rendered command also exits 0 when its script is
-# missing). Gates, like bash -n for tmux-persist: render.py must accept the
-# manifest, and every Python and shell file must parse; otherwise nothing is
-# installed and the deployed set stays. Each changed file is renamed into
-# place on its own, so a hook starting mid-sync reads the old file or the new,
-# and hooks.json goes last, so a new manifest never names a script before it
-# is there. Files the repo no longer carries are left in place.
-# Best-effort tail: must return 0.
-sync_agent_hooks() {
-  local src="${HOOKS_SRC:-$WORKSTATION_DIR/agent-hooks}" dst="$AGENT_HOOKS_DIR" f name mode
-  local files=() changed_files=()
-  [[ -d "$src" ]] || { log "WARN: $src missing -> agent hooks not synced"; return 0; }
-  for f in "$src"/*; do
-    name="${f##*/}"
-    [[ -f "$f" && "$name" != test_* && "$name" != hooks.json ]] && files+=("$name")
-  done
-  [[ -f "$src/hooks.json" ]] && files+=(hooks.json)
-  if ! AGENT_HOOKS_MANIFEST="$src/hooks.json" python3 "$src/render.py" claude >/dev/null 2>&1; then
-    log "WARN: $src/hooks.json does not render -> agent hooks not synced"; return 0
-  fi
-  for name in "${files[@]}"; do
-    f="$src/$name"
-    case "$name" in
-      *.py|agent-shell) python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" 2>/dev/null ;;
-      *.sh) bash -n "$f" 2>/dev/null ;;
-      *.js) node --check "$f" 2>/dev/null ;;
-      *.json) python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f" 2>/dev/null ;;
-      *) true ;;
-    esac || { log "WARN: $f does not parse -> agent hooks not synced"; return 0; }
-    mode=644; [[ -x "$f" ]] && mode=755
-    if ! cmp -s "$f" "$dst/$name" 2>/dev/null || [[ "$(stat -c %a "$dst/$name" 2>/dev/null)" != "$mode" ]]; then
-      changed_files+=("$name")
-    fi
-  done
-  (( ${#changed_files[@]} )) || return 0
-  # agent-shell is every user's Pi shell: a copy that cannot run `true` would
-  # stop every Pi command on the box, so it is tried before it is deployed.
-  if [[ -f "$src/agent-shell" ]] && ! AGENT_HOOKS_MANIFEST="$src/hooks.json" timeout 20 "$src/agent-shell" -c true >/dev/null 2>&1; then
-    log "WARN: $src/agent-shell cannot run a command -> agent hooks not synced"; return 0
-  fi
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent hooks -> $dst (${changed_files[*]})"; return 0; fi
-  install -d -m 0755 "$dst" || { log "WARN: could not create $dst"; return 0; }
-  for name in "${files[@]}"; do
-    [[ " ${changed_files[*]} " == *" $name "* ]] || continue
-    mode=0644; [[ -x "$src/$name" ]] && mode=0755
-    if ! { install -m "$mode" "$src/$name" "$dst/.$name.new" && mv -f "$dst/.$name.new" "$dst/$name"; }; then
-      rm -f "$dst/.$name.new"; log "WARN: could not install $dst/$name"
-    fi
-  done
-  log "deployed agent hooks -> $dst (${changed_files[*]})"
-  return 0
-}
-
-# The org policy for Codex, machine-wide. Codex has no managed CLAUDE.md, but its
-# root-owned requirements.toml (the enforced layer) takes
-# additional_developer_instructions, so the same committed claudeMd text reaches
-# both harnesses. Replaced refresh_codex_mirror on 2026-09-22: that copied the
-# policy into every user's ~/.codex/AGENTS.md, the file each user's own
-# instructions occupy now. Rewritten only when the text changes.
-#
-# The same file carries the managed Codex hooks: the [features] and
-# [[hooks.*]] tables `render.py codex` renders from agent-hooks/hooks.json, the
-# list Claude Code and Pi run their hooks from too. Today they are the Codex
-# budget hooks (specs/001-codex-budget, added 2026-12-12) and the presence
-# heartbeat and release: a managed UserPromptSubmit hook runs `homelab codex
-# budget gate` before every prompt, and Stop and SubagentStop hooks run
-# `homelab codex budget turn-end` (gate.every-prompt, turn.recorded). A
-# subagent's turn ends with SubagentStop, not Stop, so without it every
-# subagent counts as running. Managed requirement hooks need no per-user
-# trust, and features.hooks is pinned on because Codex drops every non-builtin
-# hook, managed ones included, when a user turns the feature off. onFailure is
-# "continue" so a crashed gate never blocks the Owner; the gate fails closed
-# for Borrowers by itself. Each command sends stderr to /dev/null: Codex reads
-# exit code 2 with text on stderr as a deliberate block (a Stop hook turns it
-# into a continuation prompt), and a Go panic exits 2 with its trace on
-# stderr. With stderr empty, exit 2 counts as a failure and onFailure applies.
-# The file is refused, and the deployed one kept, unless the rendered gate and
-# turn-end are in it.
-# The hooks are written only once the playbook has
-# made /var/lib/codex-budget (CODEX_BUDGET_DIR overrides it): before that the
-# gate has nowhere to keep its records and would refuse every Borrower prompt.
-# build_homelab_cli runs earlier in the same run, so the verb exists first, and
-# sync_agent_hooks too, so the render is the installed one and names
-# installed scripts. Before the first install it is the committed copy's.
-sync_codex_requirements() {
-  local dst="${CODEX_REQUIREMENTS:-/etc/codex/requirements.toml}" tmp hooks=0
-  local render="$AGENT_HOOKS_DIR/render.py"
-  [[ -f "$render" ]] || render="${HOOKS_SRC:-$WORKSTATION_DIR/agent-hooks}/render.py"
-  [[ -d "${CODEX_BUDGET_DIR:-/var/lib/codex-budget}" ]] && hooks=1
-  tmp="$(mktemp)"
-  if ! python3 - "$MANAGED_SRC" "$hooks" "$render" > "$tmp" 2>/dev/null <<'PY'
-import json, subprocess, sys, tomllib
-text = json.load(open(sys.argv[1]))["claudeMd"].rstrip("\n")
-hooks = sys.argv[2] == "1"
-if "'''" in text:
-    sys.exit(1)  # cannot be a TOML literal string; keep the deployed file
-out = ("# Deployed by t3-provision-users from infra scripts/workstation/managed-settings.json\n"
-       "# (claudeMd), so Codex reads the same org policy as Claude Code. Edits here are\n"
-       "# overwritten within the hour; change the repo copy instead.\n"
-       "additional_developer_instructions = '''\n" + text + "\n'''\n")
-fragment = ""
-if hooks:
-    # The tables go after the top-level key: TOML reads every key after a
-    # [table] header as part of that table.
-    fragment = subprocess.run([sys.executable, sys.argv[3], "codex"], capture_output=True,
-                              text=True, check=True, timeout=30).stdout
-    out += "\n" + fragment
-parsed = tomllib.loads(out)  # never install a file Codex would fail to parse
-if hooks:
-    if parsed.get("features", {}).get("hooks") is not True:
-        sys.exit(1)
-    if parsed.get("hooks") != tomllib.loads(fragment).get("hooks"):
-        sys.exit(1)
-    def commands(event):
-        return [h["command"] for g in parsed["hooks"].get(event, []) for h in g["hooks"]]
-    if not any("homelab codex budget gate" in c for c in commands("UserPromptSubmit")):
-        sys.exit(1)
-    for event in ("Stop", "SubagentStop"):
-        if not any("homelab codex budget turn-end" in c for c in commands(event)):
-            sys.exit(1)
-sys.stdout.write(out)
-PY
-  then rm -f "$tmp"; log "WARN: codex requirements not generated from $MANAGED_SRC"; return 0; fi
-  if cmp -s "$tmp" "$dst" 2>/dev/null; then rm -f "$tmp"; return 0; fi
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] codex org policy -> $dst"; rm -f "$tmp"; return 0; fi
-  # A file Codex cannot parse makes it exit for every user, so the new copy is
-  # staged next to the old one and renamed into place in one step.
-  install -d -m 0755 "$(dirname "$dst")" && install -m 0644 "$tmp" "$dst.new" && mv -f "$dst.new" "$dst" \
-    && log "deployed codex org policy -> $dst"
-  rm -f "$tmp" "$dst.new"
-  return 0
 }
 
 # Codex runs a hook as `$SHELL -c '<command>'` with the session's environment,
@@ -518,33 +361,6 @@ check_codex_hook_shells() {
       [[ -z "$out" ]] || log "WARN: $u's shell ($sh $flag) prints ${#out} bytes on startup; the Codex budget gate fails open for $u until it is silent"
     done
   done
-  return 0
-}
-
-# The org policy for pi, machine-wide, from the same committed claudeMd. Pi has
-# no managed layer of its own: terminal-lobby's pi extension (PI_EXTENSION)
-# reads this file and appends it to pi's system prompt on every turn. The file
-# is the policy text and nothing else, since every byte in it reaches the model;
-# the provenance note that Codex's copy carries in a TOML comment lives here
-# instead. Rewritten only when the text changes, and renamed into place so a
-# turn starting mid-write reads the old text or the new.
-sync_pi_org_policy() {
-  local dst=/etc/pi/org-policy.md tmp
-  tmp="$(mktemp)"
-  if ! python3 - "$MANAGED_SRC" > "$tmp" 2>/dev/null <<'PY'
-import json, sys
-text = json.load(open(sys.argv[1], encoding="utf-8"))["claudeMd"].rstrip("\n")
-if not text.strip():
-    sys.exit(1)  # an empty policy means a broken source; keep the deployed file
-sys.stdout.buffer.write((text + "\n").encode("utf-8"))
-PY
-  then rm -f "$tmp"; log "WARN: pi org policy not generated from $MANAGED_SRC"; return 0; fi
-  if cmp -s "$tmp" "$dst" 2>/dev/null; then rm -f "$tmp"; return 0; fi
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] pi org policy -> $dst"; rm -f "$tmp"; return 0; fi
-  install -d -m 0755 -o root -g root /etc/pi \
-    && install -m 0644 -o root -g root "$tmp" "$dst.new" && mv -f "$dst.new" "$dst" \
-    && log "deployed pi org policy -> $dst"
-  rm -f "$tmp" "$dst.new"
   return 0
 }
 
@@ -1527,48 +1343,22 @@ print(" ".join(added))
   return 0
 }
 
-# Per-user homelab-memory setup. The memory hooks (auto-learn, compaction
-# backup and recovery) and the guards run machine-wide from agent-hooks/hooks.json
-# (sync_agent_hooks, managed-settings.json); this step retires the per-user copies
-# and settings.json entries they replaced, once those are in force on the box
-# (managed_agent_hooks_live), and puts the per-user MEMORY_API_KEY
-# and PAGES_API_KEY in the settings.json env block (install_agent_api_keys),
-# which Claude Code, the Pi extension and agent-shell all read. Never clobbers
-# `env` or the user's own hooks.
-# The hook scripts a user's own settings.json used to run from ~/.claude/hooks,
-# before they came machine-wide (sync_agent_hooks, managed-settings.json).
-AGENT_HOOKS_FORMER_COPIES="auto-learn.py pre-compact-backup.sh post-compact-recovery.sh zsh-guard.py scan-guard.py rm-guard.py fixer-suggest.py"
-
-# managed_agent_hooks_live: true when Claude runs the moved hooks machine-wide:
-# the installed managed settings name each of them under agent-hooks/, and each
-# script is in $AGENT_HOOKS_DIR. sync_agent_hooks and sync_managed_config skip
-# with a WARN and return 0 (a manifest that does not render, a file that does
-# not parse, invalid JSON), so install_memory checks the result on the box
-# before it retires a user's own copies: otherwise scan-guard and rm-guard
-# would be off for every user.
-managed_agent_hooks_live() {
-  local h
-  for h in $AGENT_HOOKS_FORMER_COPIES; do
-    [[ -f "$AGENT_HOOKS_DIR/$h" ]] || return 1
-    jq -e --arg s "/agent-hooks/$h" 'any(.hooks[]?[]?.hooks[]?.command; type == "string" and contains($s))' \
-      "$CLAUDE_MANAGED_SETTINGS" >/dev/null 2>&1 || return 1
-  done
-}
-
+# Per-user homelab-memory setup. The memory hooks run machine-wide from
+# agent-hooks/hooks.json, which the playbook installs. This step puts the
+# per-user MEMORY_API_KEY and PAGES_API_KEY in the settings.json env block
+# (install_agent_api_keys) and removes the retired claude-memory plugin
+# directory. The one-line forwarders that replaced each user's old hook
+# copies in ~/.claude/hooks on 2026-12-18 stay: a Claude session started
+# before then still calls them, and each exits 0 when its target is gone.
+# Never clobbers `env` or the user's own hooks.
 install_memory() {
   local user="$1" home
   home="$(getent passwd "$user" | cut -d: -f6)"
   [[ -n "$home" && -d "$home" ]] || return 0
-  local src="${HOOKS_SRC:-$WORKSTATION_DIR/agent-hooks}" settings="$home/.claude/settings.json"
-  [[ -d "$src" ]] || { log "WARN: $src missing -> skip memory setup for $user"; return 0; }
+  local settings="$home/.claude/settings.json"
 
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] memory: per-user hook copies -> forwarders, unwire them from settings.json -> $user"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] memory: agent API keys, retired plugin dir -> $user"; return 0; fi
 
-  if managed_agent_hooks_live; then
-    retire_user_hook_copies "$user" "$home" "$src"
-  else
-    log "WARN: the managed agent hooks are not in force ($CLAUDE_MANAGED_SETTINGS, $AGENT_HOOKS_DIR) -> $user keeps the per-user hooks"
-  fi
   [[ -f "$settings" ]] && runuser -u "$user" -- chmod 600 "$settings" || true
 
   # (2a) on a rebuilt box, the user's keys come back from Vault (admin token only).
@@ -1586,56 +1376,6 @@ install_memory() {
     runuser -u "$user" -- rm -rf "$home/.claude/plugins/claude-memory" && log "removed claude-memory plugin dir -> $user"
   fi
   return 0  # best-effort tail must never return non-zero, else set -euo pipefail aborts the whole reconcile
-}
-
-# retire_user_hook_copies <user> <home> <agent-hooks source>: install_memory's
-# steps (1) and (2), run once managed_agent_hooks_live holds.
-retire_user_hook_copies() {
-  local user="$1" home="$2" src="$3"
-  local hooks_dst="$home/.claude/hooks"
-
-  # (1) The hooks run machine-wide from $AGENT_HOOKS_DIR now. A Claude session
-  #     started before this run still runs the per-user copies it read at
-  #     launch, so each copy becomes a forwarder to the machine-wide script,
-  #     with the same arguments and stdin, run by python3 or directly as the
-  #     old entry did. A missing target exits 0, never 2 (a block).
-  #     ~/.claude/hooks itself stays: it holds gitleaks-pre-commit.sh and the
-  #     user's own hooks.
-  local h want
-  for h in $AGENT_HOOKS_FORMER_COPIES; do
-    [[ -f "$hooks_dst/$h" && ! -L "$hooks_dst/$h" ]] || continue
-    if [[ "$h" == *.py ]]; then
-      want="$(printf '%s\n' '#!/usr/bin/env python3' \
-        '# Forwarder to the machine-wide agent hook (t3-provision-users install_memory); remove after 2026-12-26.' \
-        "import os, sys; t = \"$AGENT_HOOKS_DIR/$h\"; os.path.exists(t) or sys.exit(0); os.execv(sys.executable, [sys.executable, t, *sys.argv[1:]])")"
-    else
-      want="$(printf '%s\n' '#!/bin/sh' \
-        '# Forwarder to the machine-wide agent hook (t3-provision-users install_memory); remove after 2026-12-26.' \
-        "[ -e $AGENT_HOOKS_DIR/$h ] || exit 0; exec $AGENT_HOOKS_DIR/$h \"\$@\"")"
-    fi
-    [[ "$(cat "$hooks_dst/$h" 2>/dev/null)" == "$want" ]] && continue
-    if printf '%s\n' "$want" | write_as "$user" 0755 "$hooks_dst/$h"; then
-      log "replaced $user:~/.claude/hooks/$h with a forwarder to $AGENT_HOOKS_DIR/$h"
-    else
-      log "WARN: could not write the $h forwarder for $user"
-    fi
-  done
-  # Retired hooks: unslop-check.py (2026-09-28), homelab-memory-recall.py (2026-11-09).
-  runuser -u "$user" -- rm -f "$hooks_dst/unslop-check.py" "$hooks_dst/homelab-memory-recall.py" || true
-
-  # (2) unwire the per-user hook entries from settings.json: the managed ones
-  #     are in force (managed_agent_hooks_live), and both would run each hook
-  #     twice. The helper may sit under the admin's hardened home (mode
-  #     700), which the user cannot enter, so root opens it and feeds it on
-  #     stdin to a python running AS the user. umask 077 keeps settings.json
-  #     0600 (it holds the per-user MEMORY_API_KEY). Silent when nothing changed.
-  local out
-  if out="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$home" < "$src/unwire-user-hooks.py" 2>&1)"; then
-    [[ -z "$out" ]] || log "$user: $out"
-  else
-    log "WARN: unwiring the per-user hooks failed for $user (retries next reconcile)"
-  fi
-  return 0
 }
 
 # fetch_user_agents <os_user> <owner/name>: refresh $AGENTS_SRC_DIR/<os_user>.md
@@ -2343,22 +2083,11 @@ committed_cli() {  # committed_cli <dest>; 0 when dest now holds origin/master's
   fi
   rm -rf "$tmp"; return 1
 }
-# Any other directory of the repo, the same way: agent-hooks/ for sync_agent_hooks.
-committed_tree() {  # committed_tree <repo-dir> <dest>; 0 when dest now holds origin/master's copy
-  local src="$1" dst="$2" tmp
-  tmp="$(mktemp -d "$dst.XXXXXX")" || return 1
-  if runuser -u "$clone_owner" -- git -C "$clone_root" "${gitc[@]}" archive --format=tar origin/master "$src" 2>/dev/null \
-       | tar -x -C "$tmp" 2>/dev/null && [[ -d "$tmp/$src" ]] && [[ -n "$(ls -A "$tmp/$src")" ]]; then
-    rm -rf "$dst" && mv "$tmp/$src" "$dst" && rm -rf "$tmp" && return 0
-  fi
-  rm -rf "$tmp"; return 1
-}
 if [[ -z "${T3_PROVISION_SELF_DEPLOYED:-}" ]]; then
   if runuser -u "$clone_owner" -- env GIT_TERMINAL_PROMPT=0 git -C "$clone_root" "${gitc[@]}" \
        fetch --quiet origin master 2>/dev/null; then
     committed scripts/t3-provision-users.sh "$STATEDIR/t3-provision-users.committed.sh" || true
     committed scripts/workstation/roster_engine.py "$STATEDIR/roster_engine.committed.py" || true
-    committed scripts/workstation/managed-settings.json "$STATEDIR/managed-settings.committed.json" || true
     if committed scripts/workstation/roster.yaml "$STATEDIR/roster.committed.yaml" &&
        python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])) or {}; sys.exit(0 if d.get("users") else 1)' \
          "$STATEDIR/roster.committed.yaml" 2>/dev/null; then
@@ -2394,22 +2123,15 @@ for f in metadata.json config.yaml gitignore README.md; do
 done
 if [[ "$DRY_RUN" != 1 ]]; then
   committed_cli "$STATEDIR/cli.committed" || log "WARN: could not extract cli/ from origin/master"
-  committed_tree scripts/workstation/agent-hooks "$STATEDIR/agent-hooks.committed" \
-    || log "WARN: could not extract agent-hooks/ from origin/master"
-  rm -rf "$STATEDIR/claude-hooks.committed"   # the tree's name until 2026-12-18
+  # The agent hooks and managed settings came from here until 2026-12-19,
+  # when the playbook became their only installer.
+  rm -rf "$STATEDIR/claude-hooks.committed" "$STATEDIR/agent-hooks.committed" \
+    "$STATEDIR/managed-settings.committed.json"
 fi
 # Point the three inputs at whatever we managed to materialise; each falls back
 # independently, so a partial failure still runs with the rest committed.
 [[ -s "$STATEDIR/roster.committed.yaml" ]] && ROSTER="$STATEDIR/roster.committed.yaml"
 [[ -s "$STATEDIR/roster_engine.committed.py" ]] && ENGINE="$STATEDIR/roster_engine.committed.py"
-# The org-wide Claude config is an input like the others, and it was the one
-# still read from the working tree. On this box that tree carries other people's
-# in-flight edits and sits behind origin/master for days at a time, so a landed
-# rule or hook change reached the repo and stopped there — which is the same gap
-# step 0 closes for this script itself.
-MANAGED_SRC="$WORKSTATION_DIR/managed-settings.json"
-[[ -s "$STATEDIR/managed-settings.committed.json" ]] && MANAGED_SRC="$STATEDIR/managed-settings.committed.json"
-
 # Each user's agent instructions are an input too (fetch_user_agents, step
 # 5d-bis): the last good copy of each is $AGENTS_SRC_DIR/<user>.md, and the
 # bare fetches they come from are under $AGENTS_FETCH_DIR.
@@ -2429,11 +2151,9 @@ TMUX_PERSIST_SRC="$(pick tmux-persist.committed.sh "$WORKSTATION_DIR/../tmux-per
 LAUNCHER_SRC="$(pick start-claude.committed.sh "$WORKSTATION_DIR/skel/start-claude.sh")"
 HUBS_SRC="$(pick stage-chrome-hubs.committed.sh "$WORKSTATION_DIR/stage-chrome-hubs.sh")"
 HUBS_MAP="$(pick chrome-hubs.committed.json "$WORKSTATION_DIR/chrome-hubs.json")"
-HOOKS_SRC="$WORKSTATION_DIR/agent-hooks"
-[[ -d "$STATEDIR/agent-hooks.committed" ]] && HOOKS_SRC="$STATEDIR/agent-hooks.committed"
 
-# 0) self-deploy: the repo is the authoring surface (like sync_managed_config /
-#    deploy_user_launcher below). Historically nothing else redeployed
+# 0) self-deploy: the repo is the authoring surface (like deploy_user_launcher
+#    below). Historically nothing else redeployed
 #    /usr/local/bin (only the manual setup-devvm.sh did) — so a committed edit
 #    silently never reached the daily run (the homelab-memory rollout sat
 #    undeployed for a day); this step + the homelab CLI rebuild in 0b close that.
@@ -2462,7 +2182,7 @@ fi
 
 # 0b) homelab CLI: rebuild /usr/local/bin/homelab from the repo's cli/ when the
 #     deployed binary's stamped version differs from cli/VERSION (or is absent).
-#     The agent hooks sync_agent_hooks installs EVERY run (3b) call this binary
+#     The agent hooks the playbook installs call this binary
 #     with current flags/verbs (recall --json, store --link, get) — hooks and
 #     CLI must ride the SAME daily deploy clock or a newer hook degrades
 #     against an older binary (auto-learn additionally capability-gates --link
@@ -2585,13 +2305,10 @@ desired_file="$(mktemp)"
 python3 "$ENGINE" derive --roster "$ROSTER" --ports-json "$ports_file" --playwright-ports-json "$pw_ports_file" > "$desired_file"
 jq -e . "$desired_file" >/dev/null || { echo "[t3-provision] derive produced invalid JSON" >&2; exit 1; }
 
-# 3b) machine-wide org policy (repo -> /etc), for Claude Code, Codex and pi.
-#     The agent hooks first: the managed Claude and Codex hooks name them.
-sync_agent_hooks
-sync_managed_config
-sync_codex_requirements
+# 3b) the org policy and the agent hooks for Claude Code, Codex and Pi are
+#     playbooks/devvm.yml's (2026-12-19). This only warns about a Borrower
+#     shell that would open the Codex budget gate.
 check_codex_hook_shells
-sync_pi_org_policy
 # 3c) machine-wide tmux-persist binary (repo -> /usr/local/bin; units enabled in step 5b)
 sync_tmux_persist
 
@@ -2925,9 +2642,7 @@ while IFS=$'\t' read -r os_user pw_port; do
   install_playwright "$os_user" "$(jq -r --arg u "$os_user" '.accounts[$u].parked // false' "$desired_file")"
 done < <(jq -r '.playwright_ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
 
-# 5d) per-user homelab-memory (ALL users): the per-user hook copies become
-#     forwarders and their settings.json entries go, in the same run that
-#     installed the managed hooks (3b); the agent API keys come from Vault.
+# 5d) per-user homelab-memory (ALL users): the agent API keys come from Vault.
 while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_memory "$os_user"

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Idempotent machine-wide host base for the devvm Claude Code Workstation.
 # Run as root. Sets up ONLY machine-wide state: the apt toolset, node + claude-code,
-# kubelogin, the ENFORCED managed Claude config, and /etc/skel defaults (launcher,
-# tmux UX, and live config-inheritance symlinks into the shared config base).
+# kubelogin, and /etc/skel defaults (launcher and tmux UX). The enforced agent
+# config (Claude managed settings, the org policy, the agent hooks) is
+# playbooks/devvm.yml's alone since 2026-12-19.
 #
 # PER-USER provisioning (accounts, per-tier groups, kubeconfig, secrets, infra
 # clone) lives in t3-provision-users.sh — NOT here. Safe to re-run.
@@ -177,11 +178,6 @@ if [[ ! -x /usr/local/bin/kubelogin ]]; then
   ln -sf /usr/local/bin/kubelogin /usr/local/bin/kubectl-oidc_login
   rm -rf "$tmp"
 fi
-
-# 4) machine-wide ENFORCED Claude config (org claudeMd; top precedence; NO secrets)
-install -d -m 0755 /etc/claude-code
-install -m 0644 "$HERE/managed-settings.json" /etc/claude-code/managed-settings.json
-log "managed-settings.json -> /etc/claude-code/ (enforced org claudeMd)"
 
 # 5) /etc/skel for NEW accounts: launcher + tmux UX only.
 #    Until 2026-09-22 this also linked ~/.claude/{skills,rules,agents,commands} to

@@ -12,22 +12,25 @@ under rendered/, and test_render.py fails when one differs from its sources:
   codex-requirements.toml  the policy as additional_developer_instructions,
                            and [features] hooks = true
 
+and the fallback the playbook installs with devvm_managed_dropins: false,
+when a harness does not read the files above:
+
+  claude-managed-settings-inline.json  ../managed-settings.json plus claudeMd
+                                       (the policy) and hooks
+  codex-requirements-inline.toml       the policy, [features] and [[hooks.*]]
+
 Pi reads the hooks itself: agent-shell runs the pi="shell" hooks before every
 command, pi-extension.js the pi="extension" ones on Pi's events.
 
 Usage:
   render.py write [DIR]         write every render into DIR (default rendered/)
   render.py check [DIR]         exit 1 when DIR differs from the renders
-  render.py claude              print the Claude hooks object (JSON)
-  render.py check-claude PATH   exit 1 when PATH's "hooks" differs from the manifest
-  render.py write-claude PATH   rewrite only PATH's "hooks" value, leaving the rest
-                                of the file byte for byte
-  render.py codex               print the Codex TOML tables (nothing when no codex hooks)
   render.py pi-shell            print the pi="shell" hooks (JSON list)
   render.py pi-extension        print the pi="extension" hooks (JSON list)
 
-The manifest is hooks.json beside this file and the policy ../org-policy.md;
-AGENT_HOOKS_MANIFEST and AGENT_HOOKS_POLICY override them.
+The manifest is hooks.json beside this file, the policy ../org-policy.md and
+the managed settings ../managed-settings.json; AGENT_HOOKS_MANIFEST,
+AGENT_HOOKS_POLICY and AGENT_HOOKS_MANAGED_SETTINGS override them.
 
 Every native command is rendered behind a guard that exits 0 when the hook's
 `requires` file is missing. Without it a missing `python3 x.py` exits 2, which
@@ -54,7 +57,8 @@ HOOK_KEYS = {"name", "event", "matcher", "command", "requires", "timeout", "asyn
              "harnesses", "when"}
 WHEN_KEYS = {"piProvider"}
 HERE = os.path.dirname(os.path.abspath(__file__))
-RENDERED_FILES = ("claude-hooks.json", "codex-hooks.json", "codex-requirements.toml")
+RENDERED_FILES = ("claude-hooks.json", "codex-hooks.json", "codex-requirements.toml",
+                  "claude-managed-settings-inline.json", "codex-requirements-inline.toml")
 CODEX_HOOKS_DESCRIPTION = ("Rendered from infra scripts/workstation/agent-hooks/hooks.json by "
                            "render.py and installed by playbooks/devvm.yml.")
 REQUIREMENTS_HEADER = (
@@ -72,6 +76,11 @@ def default_manifest_path():
 
 def default_policy_path():
     return os.environ.get("AGENT_HOOKS_POLICY") or os.path.join(HERE, "..", "org-policy.md")
+
+
+def default_managed_settings_path():
+    return os.environ.get("AGENT_HOOKS_MANAGED_SETTINGS") or os.path.join(
+        HERE, "..", "managed-settings.json")
 
 
 def load_manifest(path):
@@ -270,21 +279,32 @@ def _json(value):
     return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
 
-def renders(data, policy):
-    """{file name: text} of every committed render."""
+def renders(data, policy, settings):
+    """{file name: text} of every committed render. settings is the parsed
+    managed-settings.json, which holds neither the policy nor the hooks."""
+    for key in ("claudeMd", "hooks"):
+        if key in settings:
+            raise ManifestError(f"managed-settings.json holds {key}; the renders add it")
+    hooks = claude_hooks(data)
     return {
-        "claude-hooks.json": _json({"hooks": claude_hooks(data)}),
+        "claude-hooks.json": _json({"hooks": hooks}),
         "codex-hooks.json": _json({"description": CODEX_HOOKS_DESCRIPTION,
                                    "hooks": codex_hooks(data)}),
         "codex-requirements.toml": (REQUIREMENTS_HEADER + policy_toml(policy)
                                     + "\n[features]\nhooks = true\n"),
+        "claude-managed-settings-inline.json": _json({"claudeMd": policy, **settings,
+                                                      "hooks": hooks}),
+        "codex-requirements-inline.toml": (REQUIREMENTS_HEADER + policy_toml(policy)
+                                           + "\n" + codex_toml(data)),
     }
 
 
 def _load_renders():
     with open(default_policy_path(), encoding="utf-8") as fh:
         policy = fh.read()
-    return renders(load_manifest(default_manifest_path()), policy)
+    with open(default_managed_settings_path(), encoding="utf-8") as fh:
+        settings = json.load(fh)
+    return renders(load_manifest(default_manifest_path()), policy, settings)
 
 
 def write_renders(out_dir):
@@ -327,59 +347,6 @@ def pi_hooks(data, mode):
     return _for(data, "pi", mode)
 
 
-def _hooks_value_span(text):
-    """(start, end) of the top-level "hooks" value in a JSON object text."""
-    dec = json.JSONDecoder()
-    ws = " \t\r\n"
-    i = len(text) - len(text.lstrip(ws))
-    if text[i:i + 1] != "{":
-        raise ManifestError("settings file is not a JSON object")
-    i += 1
-    while True:
-        while text[i] in ws:
-            i += 1
-        if text[i] == "}":
-            raise ManifestError('settings file has no top-level "hooks" key')
-        key, i = dec.raw_decode(text, i)
-        while text[i] in ws:
-            i += 1
-        i += 1  # the colon
-        while text[i] in ws:
-            i += 1
-        start = i
-        _, i = dec.raw_decode(text, i)
-        if key == "hooks":
-            return start, i
-        while text[i] in ws:
-            i += 1
-        if text[i] == ",":
-            i += 1
-
-
-def write_claude(path, data):
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    start, end = _hooks_value_span(text)
-    block = json.dumps(claude_hooks(data), indent=2, ensure_ascii=False).replace("\n", "\n  ")
-    new = text[:start] + block + text[end:]
-    json.loads(new)
-    if new != text:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(new)
-        os.replace(tmp, path)
-
-
-def check_claude(path, data):
-    with open(path, encoding="utf-8") as fh:
-        current = json.load(fh).get("hooks")
-    if current != claude_hooks(data):
-        print(f"{path}: hooks block differs from hooks.json; run render.py write-claude {path}",
-              file=sys.stderr)
-        return 1
-    return 0
-
-
 def main(argv):
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -393,15 +360,7 @@ def main(argv):
             write_renders(out_dir)
             return 0
         data = load_manifest(default_manifest_path())
-        if verb == "claude" and not args:
-            print(json.dumps(claude_hooks(data), indent=2))
-        elif verb == "check-claude" and len(args) == 1:
-            return check_claude(args[0], data)
-        elif verb == "write-claude" and len(args) == 1:
-            write_claude(args[0], data)
-        elif verb == "codex" and not args:
-            sys.stdout.write(codex_toml(data))
-        elif verb in ("pi-shell", "pi-extension") and not args:
+        if verb in ("pi-shell", "pi-extension") and not args:
             print(json.dumps(pi_hooks(data, verb[3:]), indent=2))
         else:
             print(__doc__, file=sys.stderr)

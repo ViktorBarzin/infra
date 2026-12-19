@@ -1,12 +1,10 @@
 """Tests for render.py, which turns hooks.json and org-policy.md into each
 harness's config.
 
-The committed files under rendered/ are render.py's output, and so is the
-hooks block of scripts/workstation/managed-settings.json; the drift tests
+The committed files under rendered/ are render.py's output; the drift tests
 fail when someone edits a source without its render. Fix them with:
 
     python3 scripts/workstation/agent-hooks/render.py write
-    python3 scripts/workstation/agent-hooks/render.py write-claude scripts/workstation/managed-settings.json
 """
 import importlib.util
 import json
@@ -117,82 +115,12 @@ def test_claude_events_follow_the_canonical_order():
     assert list(render.claude_hooks(render.validate(data))) == ["PreToolUse", "Stop", "PreCompact"]
 
 
-def test_committed_managed_settings_matches_the_manifest():
-    r = run("check-claude", str(MANAGED))
-    assert r.returncode == 0, r.stdout + r.stderr
-
-
-def test_committed_block_has_the_expected_hooks():
-    hooks = json.loads(MANAGED.read_text())["hooks"]
-    commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
-    for script in ("zsh-guard.py", "scan-guard.py", "rm-guard.py", "fixer-suggest.py",
-                   "auto-learn.py", "pre-compact-backup.sh", "post-compact-recovery.sh",
-                   "claude-presence/tag-agent", "claude-presence/heartbeat",
-                   "claude-presence/release", "claude-tmux-state clear"):
-        assert any(script in c for c in commands), script
-    assert not any("codex budget" in c for c in commands)
-    assert not any("~/.claude/hooks" in c or "/.claude/hooks/" in c for c in commands)
-    auto = [h for g in hooks["Stop"] for h in g["hooks"] if "auto-learn" in h["command"]]
-    assert auto[0]["async"] is True
-    presence = [h for groups in hooks.values() for g in groups for h in g["hooks"]
-                if "claude-presence" in h["command"]]
-    assert {h["timeout"] for h in presence} == {3}
-
-
 def test_every_rendered_claude_command_is_guarded():
     data = render.load_manifest(MANIFEST)
     for event, groups in render.claude_hooks(data).items():
         for g in groups:
             for h in g["hooks"]:
                 assert h["command"].startswith("[ -x "), h["command"]
-
-
-def test_check_claude_fails_on_drift(tmp_path):
-    settings = json.loads(MANAGED.read_text())
-    settings["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 99
-    p = tmp_path / "managed-settings.json"
-    p.write_text(json.dumps(settings, indent=2))
-    r = run("check-claude", str(p))
-    assert r.returncode == 1
-    assert "write-claude" in r.stderr
-
-
-def test_write_claude_replaces_only_the_hooks_value(tmp_path):
-    p = tmp_path / "s.json"
-    original = ('{\n  "a": [1, 2],\n  "hooks": {"Old": []},\n'
-                '  "z": { "keep": "this  spacing" }\n}\n')
-    p.write_text(original)
-    data = manifest(hook(name="a"))
-    m = write_manifest(tmp_path, data)
-    r = run("write-claude", str(p), manifest=m)
-    assert r.returncode == 0, r.stderr
-    text = p.read_text()
-    assert text.startswith('{\n  "a": [1, 2],\n  "hooks": {\n    "PreToolUse": [\n')
-    assert text.endswith('  },\n  "z": { "keep": "this  spacing" }\n}\n')
-    assert list(json.loads(text)) == ["a", "hooks", "z"]
-    assert json.loads(text)["hooks"] == render.claude_hooks(render.validate(data))
-    assert run("check-claude", str(p), manifest=m).returncode == 0
-
-
-def test_write_claude_twice_changes_nothing(tmp_path):
-    p = tmp_path / "s.json"
-    p.write_text(MANAGED.read_text())
-    assert run("write-claude", str(p)).returncode == 0
-    assert p.read_text() == MANAGED.read_text()
-
-
-def test_write_claude_refuses_a_file_without_hooks(tmp_path):
-    p = tmp_path / "s.json"
-    p.write_text('{"a": 1}\n')
-    r = run("write-claude", str(p))
-    assert r.returncode == 1
-    assert p.read_text() == '{"a": 1}\n'
-
-
-def test_claude_subcommand_prints_the_block():
-    r = run("claude")
-    assert r.returncode == 0
-    assert json.loads(r.stdout) == json.loads(MANAGED.read_text())["hooks"]
 
 
 # ------------------------------------------------------------- Codex
@@ -250,14 +178,6 @@ def test_codex_matcher_is_rendered_on_the_group():
 
 def test_codex_prints_nothing_without_codex_hooks():
     assert render.codex_toml(render.validate(manifest(hook()))) == ""
-
-
-def test_codex_subcommand_output_parses_after_a_top_level_key():
-    r = run("codex")
-    assert r.returncode == 0, r.stderr
-    parsed = tomllib.loads("additional_developer_instructions = '''\nx\n'''\n\n" + r.stdout)
-    assert parsed["additional_developer_instructions"] == "x\n"
-    assert parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["onFailure"] == "continue"
 
 
 def test_codex_escapes_quotes_and_backslashes():
@@ -330,7 +250,7 @@ def test_presence_tag_agent_is_the_last_claude_pre_tool_use_bash_hook():
 def test_bad_manifests_are_rejected(bad, why, tmp_path):
     with pytest.raises(render.ManifestError, match=why):
         render.validate(bad)
-    r = run("claude", manifest=write_manifest(tmp_path, bad))
+    r = run("pi-shell", manifest=write_manifest(tmp_path, bad))
     assert r.returncode == 1
     assert why in r.stderr
 
@@ -371,12 +291,12 @@ def test_rendered_command_tells_the_hook_its_harness(tmp_path, harness):
 
 # ------------------------------------------------------------- the org policy
 
-def test_org_policy_is_the_managed_claude_md_until_p2():
-    """org-policy.md is the one source; managed-settings.json keeps a copy
-    until the playbook installs /etc/claude-code/CLAUDE.md (plan P2)."""
-    claude_md = json.loads(MANAGED.read_text(encoding="utf-8")).get("claudeMd")
-    if claude_md is not None:
-        assert claude_md == POLICY.read_text(encoding="utf-8")
+def test_managed_settings_hold_neither_the_policy_nor_the_hooks():
+    """org-policy.md and hooks.json are the sources; the playbook installs
+    their renders beside managed-settings.json, or inline in its fallback."""
+    settings = json.loads(MANAGED.read_text(encoding="utf-8"))
+    assert "claudeMd" not in settings
+    assert "hooks" not in settings
 
 
 def test_org_policy_is_not_empty_and_ends_in_one_newline():
@@ -404,7 +324,8 @@ def test_policy_toml_refuses_an_empty_policy():
 # ------------------------------------------------------------- rendered files
 
 def renders():
-    return render.renders(render.load_manifest(MANIFEST), POLICY.read_text(encoding="utf-8"))
+    return render.renders(render.load_manifest(MANIFEST), POLICY.read_text(encoding="utf-8"),
+                          json.loads(MANAGED.read_text(encoding="utf-8")))
 
 
 def test_rendered_dir_holds_exactly_the_renders():
@@ -434,6 +355,21 @@ def test_check_fails_on_drift_and_write_repairs_it(tmp_path):
     assert run("write", str(out)).returncode == 0
     assert run("check", str(out)).returncode == 1
     assert "stray.json" in run("check", str(out)).stderr
+
+
+def test_committed_claude_hooks_name_every_claude_hook():
+    hooks = json.loads((RENDERED / "claude-hooks.json").read_text())["hooks"]
+    commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+    for script in ("zsh-guard.py", "scan-guard.py", "rm-guard.py", "fixer-suggest.py",
+                   "auto-learn.py", "claude-presence/tag-agent", "claude-presence/heartbeat",
+                   "claude-presence/release", "claude-tmux-state clear"):
+        assert any(script in c for c in commands), script
+    assert not any("~/.claude/hooks" in c or "/.claude/hooks/" in c for c in commands)
+    auto = [h for g in hooks["Stop"] for h in g["hooks"] if "auto-learn" in h["command"]]
+    assert auto[0]["async"] is True
+    presence = [h for groups in hooks.values() for g in groups for h in g["hooks"]
+                if "claude-presence" in h["command"]]
+    assert {h["timeout"] for h in presence} == {3}
 
 
 def test_claude_drop_in_is_only_the_hooks_block():
@@ -480,3 +416,35 @@ def test_codex_hooks_and_the_old_toml_tables_list_the_same_hooks():
     from_json = json.loads((RENDERED / "codex-hooks.json").read_text())["hooks"]
     from_toml = tomllib.loads(render.codex_toml(data))["hooks"]
     assert from_json == from_toml
+
+
+# ------------------------------------------------------------- inline fallback
+
+def test_inline_claude_settings_are_the_managed_settings_plus_policy_and_hooks():
+    """devvm_managed_dropins: false installs this as managed-settings.json."""
+    inline = json.loads((RENDERED / "claude-managed-settings-inline.json").read_text())
+    base = json.loads(MANAGED.read_text(encoding="utf-8"))
+    assert inline["claudeMd"] == POLICY.read_text(encoding="utf-8")
+    assert inline["hooks"] == json.loads((RENDERED / "claude-hooks.json").read_text())["hooks"]
+    assert {k: v for k, v in inline.items() if k not in ("claudeMd", "hooks")} == base
+
+
+def test_inline_codex_requirements_carry_policy_and_the_same_hooks():
+    parsed = tomllib.loads((RENDERED / "codex-requirements-inline.toml").read_text())
+    assert parsed["additional_developer_instructions"] == POLICY.read_text(encoding="utf-8")
+    assert parsed["features"] == {"hooks": True}
+    assert parsed["hooks"] == json.loads((RENDERED / "codex-hooks.json").read_text())["hooks"]
+
+
+def test_renders_refuse_a_base_that_already_holds_policy_or_hooks():
+    data = render.validate(manifest(hook()))
+    for key in ("claudeMd", "hooks"):
+        with pytest.raises(render.ManifestError, match=key):
+            render.renders(data, "policy\n", {key: "x"})
+
+
+def test_codex_toml_after_the_policy_parses_as_one_document():
+    data = render.load_manifest(MANIFEST)
+    parsed = tomllib.loads(render.policy_toml("x\n") + "\n" + render.codex_toml(data))
+    assert parsed["additional_developer_instructions"] == "x\n"
+    assert parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["onFailure"] == "continue"

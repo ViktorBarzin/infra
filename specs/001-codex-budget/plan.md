@@ -39,7 +39,7 @@ A gate stops **Borrower** prompts that would eat into the **Owner**'s **Reserve*
 
 | Principle | How this plan meets it |
 |---|---|
-| devvm changes go through Ansible | The systemd units and the state directory are declared in `playbooks/devvm.yml`. The hook goes into `/etc/codex/requirements.toml`, which `sync_codex_requirements` in `scripts/t3-provision-users.sh` already writes. |
+| devvm changes go through Ansible | The systemd units and the state directory are declared in `playbooks/devvm.yml`. The hooks go into `/etc/codex/hooks.json`, rendered from `scripts/workstation/agent-hooks/hooks.json` and installed by the playbook; `requirements.toml` pins `features.hooks` (2026-12-19; until then `sync_codex_requirements` in `scripts/t3-provision-users.sh` wrote them into `requirements.toml`). |
 | No secrets or third-party personal facts in commits | No token values are committed. Anca's email is removed from `stacks/openclaw/main.tf`. |
 | Docs change with the system | Covered by `docs/architecture/codex-budget.md`, `cli/README.md`, `docs/agents/homelab-cli.md`, and the devvm credential runbook. |
 | Test first | The decision function and the reader get tests first, named after the FR and SC IDs. |
@@ -75,7 +75,7 @@ cli/
 └── testdata/codex_budget/       # recorded usage responses, scrubbed of ids
 playbooks/devvm.yml              # /var/lib/codex-budget, codex-budget-read.{service,timer}, auth.json perms fix
 playbooks/files/devvm/           # codex-budget-read.service, .timer; codex-shared-perms.{path,service}
-scripts/t3-provision-users.sh    # sync_codex_requirements: add [hooks] + pin features.hooks
+scripts/workstation/agent-hooks/ # hooks.json entries; render.py writes rendered/codex-hooks.json
 docs/architecture/codex-budget.md
 stacks/openclaw/main.tf          # drop the account email from a comment
 ```

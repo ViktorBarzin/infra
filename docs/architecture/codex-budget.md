@@ -5,7 +5,7 @@ Codex on the devvm, in the CLI and in T3, signs in with one ChatGPT Plus login: 
 The parts:
 
 - A reader: `codex-budget-read.timer` runs `homelab codex budget read` as wizard every 30 minutes. It takes a **Reading** of both **Usage windows** from OpenAI and appends it to the state directory.
-- Two managed Codex hooks in `/etc/codex/requirements.toml`. Before each prompt, `homelab codex budget gate` decides whether the prompt may run. When a turn ends, `homelab codex budget turn-end` records it.
+- Two managed Codex hooks in `/etc/codex/hooks.json`, the system layer. Before each prompt, `homelab codex budget gate` decides whether the prompt may run. When a turn ends, `homelab codex budget turn-end` records it.
 - One pure decision in the CLI. It reads the stored Readings, turns, Overrides, Stops and Owner switches, and returns "open" or "closed: reason until time".
 - `codex-shared-perms.path`, a root unit that keeps the sign-in file readable by the whole `codex-shared` group.
 
@@ -64,7 +64,7 @@ flowchart LR
 | `/var/lib/codex-budget` | root:codex-shared, mode 2770 | | The state directory. Every hook writes here as its own user |
 | `codex-shared-perms.path` and `.service` | root | `/opt/codex-shared/auth.json` changes | Puts group `codex-shared` and mode 0660 back on `auth.json` and `auth.json.lock` (signin.group-readable) |
 
-The units are in `playbooks/files/devvm/` and are declared in `playbooks/devvm.yml`. The hooks are entries of `scripts/workstation/agent-hooks/hooks.json`, the one hook list of Claude Code, Pi and Codex (`docs/architecture/multi-tenancy.md`, "Agent hooks"). `sync_codex_requirements` in `scripts/t3-provision-users.sh` renders them with `[features] hooks = true` into `/etc/codex/requirements.toml`, which already held the org policy, and refuses to write a file without the gate and both turn-ends. The same gate and turn-end also run in Pi, from the agent-hooks Pi extension, for sessions on the `openai-codex` provider; Pi has no turn id, so the extension makes one per run and hands it to both. A pi-subagents child on `openai-codex` is gated too, also under a Claude parent: its turn-end runs on SubagentStop (a foreground child loads `pi-subagent-extension.js` from the user's `subagents.defaultSubagentOnlyExtensions`). A refused Pi prompt shows the reason as a notice and as a message in the transcript. The code is `cli/cmd_codex_budget.go` and the `cli/codex_budget_*.go` files.
+The units are in `playbooks/files/devvm/` and are declared in `playbooks/devvm.yml`. The hooks are entries of `scripts/workstation/agent-hooks/hooks.json`, the one hook list of Claude Code, Pi and Codex (`docs/architecture/multi-tenancy.md`, "Agent hooks"). `agent-hooks/render.py` renders them into `agent-hooks/rendered/codex-hooks.json`, committed, and the playbook installs it as `/etc/codex/hooks.json` after it creates the state directory; `/etc/codex/requirements.toml` holds the org policy and pins `[features] hooks = true`, so a user cannot turn the hooks off. With `devvm_managed_dropins: false` the hooks are `[[hooks.*]]` tables in `requirements.toml` instead. The same gate and turn-end also run in Pi, from the agent-hooks Pi extension, for sessions on the `openai-codex` provider; Pi has no turn id, so the extension makes one per run and hands it to both. A pi-subagents child on `openai-codex` is gated too, also under a Claude parent: its turn-end runs on SubagentStop (a foreground child loads `pi-subagent-extension.js` from the user's `subagents.defaultSubagentOnlyExtensions`). A refused Pi prompt shows the reason as a notice and as a message in the transcript. The code is `cli/cmd_codex_budget.go` and the `cli/codex_budget_*.go` files.
 
 ### The state directory
 
@@ -117,7 +117,7 @@ Every user's `~/.codex/auth.json` is a link to `/opt/codex-shared/auth.json` (se
 | Clear a Stop (admins) | `homelab codex budget --clear-stop` |
 | Anca away or back (admins, or Anca herself) | `homelab codex budget --owner-away` or `--owner-back`. The latest switch wins and is kept whatever its age |
 | Check the sign-in file | `stat -c '%U:%G %a' /opt/codex-shared/auth.json /opt/codex-shared/auth.json.lock` prints `<user>:codex-shared 660` for both |
-| Check the hooks | `grep -c 'homelab codex budget' /etc/codex/requirements.toml` prints `3` (the gate, and turn-end on Stop and on SubagentStop). After a Borrower's next prompt, `tail -n 1 /var/lib/codex-budget/turns.jsonl` shows a `start` for that user. Do not run the gate by hand as the Owner for this check: it prints `{}` before it reads anything, so it passes when no hook is installed |
+| Check the hooks | `grep -c 'homelab codex budget' /etc/codex/hooks.json` prints `3` (`requirements.toml` in the inline mode) (the gate, and turn-end on Stop and on SubagentStop). After a Borrower's next prompt, `tail -n 1 /var/lib/codex-budget/turns.jsonl` shows a `start` for that user. Do not run the gate by hand as the Owner for this check: it prints `{}` before it reads anything, so it passes when no hook is installed |
 
 Verdict lines look like this:
 
@@ -168,7 +168,7 @@ The Loki alert `CodexBudgetReadingsStale` (warning) fires when `codex-budget-rea
 
 ## After a devvm rebuild
 
-The playbook recreates the state directory, the four units and the wrapper. The next daily `t3-provision-users` run (04:30, or a manual `sudo systemctl start t3-provision-users.service`) writes the hooks into `/etc/codex/requirements.toml`, and `stage_shared_auth` writes `auth.json` back from Vault. The provisioner writes the hooks only when `/var/lib/codex-budget` exists, because without it the gate has nowhere to keep records and would refuse every Borrower prompt. No step is manual. If the playbook runs after the provisioner, the hooks appear at the next hourly run. Check them with the "Check the hooks" row above.
+The playbook recreates the state directory, the four units, the wrapper and, after the directory, the hooks in `/etc/codex/hooks.json`: without the directory the gate has nowhere to keep records and would refuse every Borrower prompt. The next daily `t3-provision-users` run (04:30, or a manual `sudo systemctl start t3-provision-users.service`) has `stage_shared_auth` write `auth.json` back from Vault. No step is manual. Check them with the "Check the hooks" row above.
 
 The state directory has no backup of its own. A box built fresh from `stacks/devvm` starts with no Readings, so the starting weekly Reserve is 50% again until 28 days of Readings exist. A box restored from the weekly vzdump image of VM 102 keeps the files as they were at that image.
 

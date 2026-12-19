@@ -457,8 +457,9 @@ provisioner (each deployed file is extracted from it on every pass) and
 `k8s-node-drift-check` (fetches, then runs from an export of it). Anyone
 running a local `homelab tf apply` or the devvm playbook from the main
 checkout pulls first. agentmd's `/etc/agentmd/config.toml` names the
-checkout's `managed-settings.json` only as the file to edit; it deploys
-nothing from it.
+checkout's `org-policy.md` only as the file to edit; it deploys nothing
+from it. The devvm playbook stops unless the checkout contains
+`origin/master`.
 
 ## Open questions
 

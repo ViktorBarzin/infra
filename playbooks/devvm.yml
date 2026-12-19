@@ -259,13 +259,12 @@
     # The one account this playbook owns. Everyone else comes from the roster.
     devvm_admin_user: wizard
     devvm_admin_ssh_key: ""
-    # Users whose mattpocock skill set the nightly timer keeps current. A user
-    # whose ~/.claude/skills is a symlink into someone else's home is updated
-    # with that user and must not be listed here.
-    devvm_skills_users:
-      - wizard
-      - emo
-      - ivanpetrov
+    # Users whose mattpocock skill set the nightly timer keeps current: every
+    # roster user (a commented-out row is no user). Derived since 2026-12-19,
+    # when the hand-kept list had drifted from the roster. A user whose
+    # ~/.claude/skills is a symlink into someone else's home is updated with
+    # that user; nobody has one today.
+    devvm_skills_users: "{{ (lookup('file', workstation_dir ~ '/roster.yaml') | from_yaml).users.keys() | list | sort }}"
     # Pinned on purpose: this npm package runs unattended as each user, so the
     # version is a reviewed choice. Bump it when you mean to.
     devvm_skills_cli: skills@1.5.23
@@ -282,15 +281,24 @@
     # this registry, which serves the package without a login.
     devvm_cloud_cli_version: "0.11.1"
     devvm_cloud_cli_registry: "https://forgejo.viktorbarzin.me/api/packages/viktor/npm/"
-    # Users whose Claude Code the nightly timer keeps current. Claude Code
-    # installs PER USER (~/.local/share/claude/versions), so unlike codex there
-    # is no single binary to swap and every account needs its own update run.
-    # A user with no native install is skipped by the script, so listing one
-    # who does not use Claude Code is harmless rather than an error.
-    devvm_claude_users:
-      - wizard
-      - emo
-      - ancamilea
+    # Users whose Claude Code the nightly timer keeps current: every roster
+    # user, derived since 2026-12-19 (the hand-kept list had ancamilea, whose
+    # row is commented out, and lacked ivanpetrov). Claude Code installs PER
+    # USER (~/.local/share/claude/versions), so unlike codex there is no single
+    # binary to swap and every account needs its own update run. A user with
+    # no native install is skipped by the script.
+    devvm_claude_users: "{{ (lookup('file', workstation_dir ~ '/roster.yaml') | from_yaml).users.keys() | list | sort }}"
+    # Where the org policy and the agent hooks reach Claude Code and Codex.
+    # true: beside the main files, as /etc/claude-code/CLAUDE.md,
+    # /etc/claude-code/managed-settings.d/50-agent-hooks.json and
+    # /etc/codex/hooks.json. false: inside them again, as claudeMd and hooks in
+    # managed-settings.json and [[hooks.*]] in /etc/codex/requirements.toml,
+    # for a harness version that does not read the files beside them. Either
+    # way render.py writes the files (agent-hooks/rendered/), every hook runs
+    # once and the policy loads once (test_playbook_agent_files.py), and the
+    # other mode's files are removed. One apply switches:
+    #   ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml -e devvm_managed_dropins=false
+    devvm_managed_dropins: true
     # The account agent-api runs as (section 15), which is the one account this
     # playbook creates. It owns the trace directory and is the group on the
     # tokens file.
@@ -387,6 +395,38 @@
     devvm_agentmd_users:
       - name: wizard
         port: 7390
+
+  pre_tasks:
+    # The play copies from the checkout it runs in, and it is the only writer
+    # of the machine-wide agent files since 2026-12-19: no daily job puts
+    # origin/master's copies back. An apply from a checkout that lacks a
+    # landed commit would install older files and keep them. So the play stops
+    # unless HEAD contains origin/master, fetched first. Tagged always, so a
+    # --tags run checks too. For a checkout with no origin, such as a drill
+    # VM built from a copy: -e devvm_allow_stale_checkout=true.
+    - name: Check that this checkout contains origin/master
+      ansible.builtin.shell: >-
+        git -C {{ (playbook_dir ~ '/..') | quote }} fetch --quiet origin master &&
+        git -C {{ (playbook_dir ~ '/..') | quote }} merge-base --is-ancestor origin/master HEAD
+      register: devvm_checkout_current
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      when: not (devvm_allow_stale_checkout | default(false) | bool)
+      tags: [always]
+
+    - name: Refuse to apply a checkout that lacks origin/master
+      ansible.builtin.fail:
+        msg: >-
+          {{ playbook_dir }}/.. does not contain origin/master, or origin could
+          not be fetched (git said: {{ devvm_checkout_current.stderr | default('') }}).
+          Pull or rebase onto origin/master and run again.
+      when:
+        - not (devvm_allow_stale_checkout | default(false) | bool)
+        - devvm_checkout_current.rc != 0
+      tags: [always]
 
   tasks:
     # ---- 1) the apt toolset -------------------------------------------------
@@ -1598,6 +1638,9 @@
         mode: "0755"
       loop:
         - /etc/claude-code
+        - /etc/claude-code/managed-settings.d
+        - /etc/codex
+        - /etc/pi
         - /etc/apt/keyrings
         - /etc/apt/sources.list.d
         - /etc/systemd/system/user-.slice.d
@@ -1619,17 +1662,19 @@
     # ---- 4) the shared agent hooks, then the enforced Claude config ---------
     # One copy of each agent hook script for Claude Code, Pi and Codex, and
     # hooks.json, the one list of which hook runs on which event for which
-    # harness: Claude runs the hooks block of managed-settings.json, rendered
-    # from it; Codex the [[hooks.*]] tables of /etc/codex/requirements.toml,
-    # rendered by t3-provision-users; Pi runs agent-shell (its shellPath),
-    # pi-extension.js, and pi-subagent-extension.js in pi-subagents' foreground
-    # children. The set is every file at the top of
-    # scripts/workstation/agent-hooks except the tests, 0755 where the repo marks
-    # it executable, else 0644; the daily t3-provision-users run
-    # (sync_agent_hooks) installs the same set the same way. Installed before the
-    # managed config that names them, though each rendered hook also exits 0
-    # when its script is missing. Tests: python3 -m pytest -q
-    # scripts/workstation/agent-hooks; node --test
+    # harness. render.py turns it into the files each harness reads
+    # (agent-hooks/rendered/, committed and drift-tested): Claude's
+    # managed-settings.d drop-in, below, and Codex's /etc/codex/hooks.json, in
+    # the Codex section. Pi runs agent-shell (its shellPath), pi-extension.js,
+    # and pi-subagent-extension.js in pi-subagents' foreground children. The
+    # set is every file at the top of scripts/workstation/agent-hooks except
+    # the tests, 0755 where the repo marks it executable, else 0644. This
+    # playbook is their only installer since 2026-12-19: a merged change takes
+    # effect at the next apply. Installed before the managed config that names
+    # them, though each rendered hook also exits 0 when its script is missing.
+    # agent-shell is every user's Pi shell, so a copy that cannot run `true`
+    # is refused before it replaces the installed one. Tests: python3 -m
+    # pytest -q scripts/workstation/agent-hooks; node --test
     # scripts/workstation/agent-hooks/test_pi_extension.mjs. The set is listed
     # with find on the controller: a fileglob lookup can come back empty.
     - name: List the agent hook files the repo carries
@@ -1659,6 +1704,7 @@
         mode: "{{ '0755' if item.xusr else '0644' }}"
         owner: root
         group: root
+        validate: "{{ 'timeout 20 python3 %s -c true' if (item.path | basename) == 'agent-shell' else omit }}"
       loop: "{{ devvm_agent_hooks_repo.files | sort(attribute='path') }}"
       loop_control:
         label: "{{ item.path | basename }}"
@@ -1683,14 +1729,66 @@
       notify: reload systemd
       tags: [agent-hooks]
 
-    # Top of the settings precedence chain, and carries no secrets.
+    # Top of the settings precedence chain, and carries no secrets. The org
+    # policy (scripts/workstation/org-policy.md) and the rendered hooks land
+    # beside it as /etc/claude-code/CLAUDE.md, Claude Code's managed policy
+    # file, and managed-settings.d/50-agent-hooks.json, which Claude Code
+    # merges into these settings. devvm_managed_dropins: false installs the
+    # inline render instead, with both inside, and removes the two files.
+    # Copies, not links: a link that leaves /etc/claude-code warns in /status.
+    # A file Claude Code cannot parse stops it for every user, so each is
+    # validated first. Tests: agent-hooks/test_playbook_agent_files.py.
     - name: Deploy the managed Claude config
       ansible.builtin.copy:
-        src: "{{ workstation_dir }}/managed-settings.json"
+        src: "{{ workstation_dir }}/{{ 'managed-settings.json' if devvm_managed_dropins | bool else 'agent-hooks/rendered/claude-managed-settings-inline.json' }}"
         dest: /etc/claude-code/managed-settings.json
         mode: "0644"
         owner: root
         group: root
+        validate: python3 -c "import json, sys; json.load(open(sys.argv[1]))" %s
+      tags: [agent-config]
+
+    - name: Deploy the Claude org policy and hooks beside the managed config
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0644"
+        owner: root
+        group: root
+        validate: "{{ item.validate }}"
+      loop:
+        - src: "{{ workstation_dir }}/org-policy.md"
+          dest: /etc/claude-code/CLAUDE.md
+          validate: test -s %s
+        - src: "{{ workstation_dir }}/agent-hooks/rendered/claude-hooks.json"
+          dest: /etc/claude-code/managed-settings.d/50-agent-hooks.json
+          validate: python3 -c "import json, sys; json.load(open(sys.argv[1]))" %s
+      loop_control:
+        label: "{{ item.dest }}"
+      when: devvm_managed_dropins | bool
+      tags: [agent-config]
+
+    - name: Remove the Claude policy and hooks files in the inline mode
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/claude-code/CLAUDE.md
+        - /etc/claude-code/managed-settings.d/50-agent-hooks.json
+      when: not (devvm_managed_dropins | bool)
+      tags: [agent-config]
+
+    # Pi has no managed layer: terminal-lobby's Pi extension reads this file
+    # and appends it to Pi's system prompt on every turn (TL_PI_ORG_POLICY).
+    - name: Deploy the Pi org policy
+      ansible.builtin.copy:
+        src: "{{ workstation_dir }}/org-policy.md"
+        dest: /etc/pi/org-policy.md
+        mode: "0644"
+        owner: root
+        group: root
+        validate: test -s %s
+      tags: [agent-config]
 
     # The agent presence board (`presence claim <label> --purpose ...`), for
     # every user. It lived in the private monorepo at ~/code/scripts/presence,
@@ -1724,7 +1822,7 @@
         owner: root
         group: root
       tags: [presence]
-    - name: Install the presence hooks named in managed-settings.json
+    - name: Install the presence hooks named in agent-hooks/hooks.json
       ansible.builtin.copy:
         src: "files/devvm/presence-{{ item }}"
         dest: "/usr/local/libexec/claude-presence/{{ item }}"
@@ -2525,6 +2623,47 @@
         owner: root
         group: codex-shared
         mode: "2770"
+
+    # The org policy and the managed hooks for Codex, after the state
+    # directory above: the budget gate keeps its records there and refuses
+    # every Borrower prompt without it. requirements.toml is Codex's enforced
+    # layer: the policy as additional_developer_instructions, and
+    # [features] hooks = true, because Codex drops every non-builtin hook,
+    # managed ones included, when a user turns the feature off. The hooks are
+    # /etc/codex/hooks.json, the system layer, which Codex marks managed and
+    # trusted by policy. devvm_managed_dropins: false puts them back into
+    # requirements.toml as [[hooks.*]] tables and removes hooks.json. Today
+    # they are the presence heartbeat and release and the Codex budget gate
+    # and turn-end (specs/001-codex-budget). A file Codex cannot parse makes
+    # it exit for every user, so each is validated first. Tests:
+    # agent-hooks/test_playbook_agent_files.py.
+    - name: Deploy the Codex requirements
+      ansible.builtin.copy:
+        src: "{{ workstation_dir }}/agent-hooks/rendered/{{ 'codex-requirements.toml' if devvm_managed_dropins | bool else 'codex-requirements-inline.toml' }}"
+        dest: /etc/codex/requirements.toml
+        mode: "0644"
+        owner: root
+        group: root
+        validate: python3 -c "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))" %s
+      tags: [agent-config]
+
+    - name: Deploy the Codex hooks
+      ansible.builtin.copy:
+        src: "{{ workstation_dir }}/agent-hooks/rendered/codex-hooks.json"
+        dest: /etc/codex/hooks.json
+        mode: "0644"
+        owner: root
+        group: root
+        validate: python3 -c "import json, sys; json.load(open(sys.argv[1]))" %s
+      when: devvm_managed_dropins | bool
+      tags: [agent-config]
+
+    - name: Remove the Codex hooks file in the inline mode
+      ansible.builtin.file:
+        path: /etc/codex/hooks.json
+        state: absent
+      when: not (devvm_managed_dropins | bool)
+      tags: [agent-config]
 
     # Codex writes the sign-in 0600 with the renewing user's ownership, and
     # takes auth.json.lock (also 0600) on every save, so after one renewal no

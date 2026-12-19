@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Checks for t3-provision-users.sh's shared agent hooks: the machine-wide
-# install of scripts/workstation/agent-hooks (sync_agent_hooks), the Codex
-# hooks rendered from its hooks.json (sync_codex_requirements), the retired
-# per-user copies (install_memory), the Pi extension link and shellPath
-# (install_pi_agent_hooks), the context7 plugin (disable_context7_plugin) and
-# the per-user MCP sync (sync_user_mcp).
+# Checks for t3-provision-users.sh's part in the shared agent hooks: it writes
+# no machine-wide agent file (the playbook is their only writer since
+# 2026-12-19), it leaves the per-user forwarders alone (install_memory), and
+# it keeps the Pi extension link and shellPath (install_pi_agent_hooks), the
+# context7 plugin (disable_context7_plugin) and the per-user MCP sync
+# (sync_user_mcp).
 #
 # Run: bash scripts/test-t3-provision-agent-hooks.sh
 #
@@ -24,12 +24,11 @@ eq() { if [[ "$2" == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo
 extract() {  # the text of one top-level function, from its name to its closing brace
   awk -v name="$1" '$0 ~ "^"name"\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$SCRIPT"
 }
-for fn in mkdir_as write_as sync_agent_hooks sync_codex_requirements install_memory \
-          managed_agent_hooks_live retire_user_hook_copies install_pi_agent_hooks disable_context7_plugin sync_user_mcp; do
+for fn in mkdir_as write_as install_memory install_pi_agent_hooks disable_context7_plugin sync_user_mcp; do
   eval "$(extract "$fn")"
   declare -F "$fn" >/dev/null || { echo "FAIL: $fn not found in $SCRIPT"; exit 1; }
 done
-eval "$(grep -E '^(AGENT_HOOKS_FORMER_COPIES|PI_CLAUDE_ENV_TS_SHA256)=' "$SCRIPT")"
+eval "$(grep -E '^PI_CLAUDE_ENV_TS_SHA256=' "$SCRIPT")"
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home"
@@ -45,161 +44,51 @@ home="$tmp/home"
 DRY_RUN=0
 WORKSTATION_DIR="$DIR/workstation"
 
-# --- sync_agent_hooks --------------------------------------------------------
+# --- no machine-wide agent file ----------------------------------------------
+# playbooks/devvm.yml installs the hook scripts, the org policy and the
+# rendered hook files; a second writer here once put an older copy back.
+code="$(grep -vE '^[[:space:]]*#' "$SCRIPT")"
+for path in /etc/claude-code /etc/codex /etc/pi; do
+  no "the provisioner names no path under $path" grep -qF "$path" <<<"$code"
+done
+for fn in sync_agent_hooks sync_managed_config sync_codex_requirements sync_pi_org_policy \
+          managed_agent_hooks_live retire_user_hook_copies; do
+  no "the provisioner has no $fn" grep -qE "(^|[^[:alnum:]_])$fn([^[:alnum:]_]|$)" <<<"$code"
+done
+no "the provisioner takes no agent-hooks tree from origin/master" grep -qF 'agent-hooks.committed"' <<<"$(grep -F 'committed' <<<"$code" | grep -v 'rm -rf')"
+
 HOOKS_SRC="$tmp/src"; cp -r "$HOOKS" "$HOOKS_SRC"; rm -rf "$HOOKS_SRC/__pycache__"
-AGENT_HOOKS_DIR="$tmp/libexec/agent-hooks"
-: > "$LOG"
-sync_agent_hooks
-ok "the manifest is installed" cmp -s "$HOOKS_SRC/hooks.json" "$AGENT_HOOKS_DIR/hooks.json"
-ok "agent-shell is installed" cmp -s "$HOOKS_SRC/agent-shell" "$AGENT_HOOKS_DIR/agent-shell"
-ok "the Pi extension is installed" test -f "$AGENT_HOOKS_DIR/pi-extension.js"
-ok "the MCP policy is installed" test -f "$AGENT_HOOKS_DIR/mcp-policy.json"
-eq "an executable is 0755" 755 "$(stat -c %a "$AGENT_HOOKS_DIR/agent-shell")"
-eq "the manifest is 0644" 644 "$(stat -c %a "$AGENT_HOOKS_DIR/hooks.json")"
-no "tests are not installed" compgen -G "$AGENT_HOOKS_DIR/test_*"
-no "fixture directories are not installed" test -e "$AGENT_HOOKS_DIR/pi-fixtures"
-no "no staging file is left" compgen -G "$AGENT_HOOKS_DIR/.*.new"
-ok "the deploy is logged" logged "deployed agent hooks -> $AGENT_HOOKS_DIR"
+AGENT_HOOKS_DIR="$tmp/libexec/agent-hooks"; mkdir -p "$AGENT_HOOKS_DIR"
+for f in "$HOOKS_SRC"/*; do [[ -f "$f" && "${f##*/}" != test_* ]] && cp -p "$f" "$AGENT_HOOKS_DIR/"; done
+snapshot() { (cd "$AGENT_HOOKS_DIR" && find . -printf '%p %m %s\n' | sort && cat ./* 2>/dev/null | sha256sum); }
+hooks_before="$(snapshot)"
 
-: > "$LOG"
-sync_agent_hooks
-no "a second run changes nothing and logs nothing" test -s "$LOG"
-
-chmod 0644 "$AGENT_HOOKS_DIR/scan-guard.py"
-sync_agent_hooks
-eq "a mode drift is repaired" 755 "$(stat -c %a "$AGENT_HOOKS_DIR/scan-guard.py")"
-
-echo '# changed' >> "$HOOKS_SRC/scan-guard.py"
-DRY_RUN=1; out="$(sync_agent_hooks)"; DRY_RUN=0
-ok "dry run: says what it would deploy" grep -qF "[dry-run] agent hooks -> $AGENT_HOOKS_DIR (scan-guard.py)" <<<"$out"
-no "dry run: writes nothing" cmp -s "$HOOKS_SRC/scan-guard.py" "$AGENT_HOOKS_DIR/scan-guard.py"
-
-cp "$AGENT_HOOKS_DIR/hooks.json" "$tmp/hooks.before"
-echo '{"version": 1, "hooks": [{"name": "x"}]}' > "$HOOKS_SRC/hooks.json"
-: > "$LOG"
-sync_agent_hooks
-ok "a manifest render.py refuses: warned" logged "does not render -> agent hooks not synced"
-ok "a manifest render.py refuses: deployed manifest kept" cmp -s "$tmp/hooks.before" "$AGENT_HOOKS_DIR/hooks.json"
-no "a manifest render.py refuses: nothing else deployed either" cmp -s "$HOOKS_SRC/scan-guard.py" "$AGENT_HOOKS_DIR/scan-guard.py"
-cp "$HOOKS/hooks.json" "$HOOKS_SRC/hooks.json"
-
-echo 'def broken(:' >> "$HOOKS_SRC/rm-guard.py"
-: > "$LOG"
-sync_agent_hooks
-ok "a script that does not parse: warned" logged "rm-guard.py does not parse -> agent hooks not synced"
-no "a script that does not parse: not deployed" cmp -s "$HOOKS_SRC/rm-guard.py" "$AGENT_HOOKS_DIR/rm-guard.py"
-cp "$HOOKS/rm-guard.py" "$HOOKS_SRC/rm-guard.py"
-sync_agent_hooks
-ok "fixed sources deploy" cmp -s "$HOOKS_SRC/scan-guard.py" "$AGENT_HOOKS_DIR/scan-guard.py"
-
-# --- sync_codex_requirements -------------------------------------------------
-MANAGED_SRC="$DIR/workstation/managed-settings.json"
-export CODEX_REQUIREMENTS="$tmp/codex/requirements.toml" CODEX_BUDGET_DIR="$tmp/codex-budget"
-cp "$HOOKS/hooks.json" "$AGENT_HOOKS_DIR/hooks.json"
-toml() { python3 -c 'import sys, tomllib, json; print(json.dumps(tomllib.load(open(sys.argv[1], "rb"))))' "$CODEX_REQUIREMENTS"; }
-commands() { toml | jq -r --arg e "$1" '.hooks[$e] // [] | map(.hooks[].command) | join("\n")'; }
-
-: > "$LOG"
-sync_codex_requirements
-ok "no budget dir: the policy is written" grep -q "additional_developer_instructions" "$CODEX_REQUIREMENTS"
-eq "no budget dir: no hooks" "null" "$(toml | jq -c '.hooks')"
-
-mkdir -p "$CODEX_BUDGET_DIR"
-sync_codex_requirements
-eq "hooks: the feature is pinned on" "true" "$(toml | jq -c '.features.hooks')"
-ok "hooks: the policy text stays a top-level key" test "$(toml | jq -r '.additional_developer_instructions | length')" -gt 100
-ok "hooks: the gate runs before every prompt" grep -q "homelab codex budget gate" <<<"$(commands UserPromptSubmit)"
-ok "hooks: turn-end on Stop" grep -q "homelab codex budget turn-end" <<<"$(commands Stop)"
-ok "hooks: turn-end on SubagentStop" grep -q "homelab codex budget turn-end" <<<"$(commands SubagentStop)"
-ok "hooks: the presence heartbeat after a tool" grep -q "claude-presence/heartbeat" <<<"$(commands PostToolUse)"
-eq "hooks: every command sends stderr to /dev/null" "" "$(toml | jq -r '[.hooks[][].hooks[].command | select(startswith("exec 2>/dev/null; ") | not)] | join(",")')"
-eq "hooks: every hook continues on failure" '["continue"]' "$(toml | jq -c '[.hooks[][].hooks[].onFailure] | unique')"
-eq "hooks: the pending guards are not rendered" "" "$(commands PreToolUse)"
-
-cp "$CODEX_REQUIREMENTS" "$tmp/req.before"
-jq '.hooks |= map(select(.name != "codex-budget-gate"))' "$HOOKS/hooks.json" > "$AGENT_HOOKS_DIR/hooks.json"
-: > "$LOG"
-sync_codex_requirements
-ok "a manifest without the gate: the deployed file is kept" cmp -s "$tmp/req.before" "$CODEX_REQUIREMENTS"
-ok "a manifest without the gate: warned" logged "WARN: codex requirements not generated"
-cp "$HOOKS/hooks.json" "$AGENT_HOOKS_DIR/hooks.json"
-unset CODEX_REQUIREMENTS CODEX_BUDGET_DIR
-
-# --- install_memory: per-user copies become forwarders -----------------------
+# --- install_memory: the forwarders and the user's settings stay ------------
+# The 21 one-line forwarders in homes stay (plan D4): a Claude session from
+# before 2026-12-19 still calls them, and each exits 0 when its target is gone.
 install_agent_api_keys() { :; }
-mkdir -p "$home/.claude/hooks"
-for h in scan-guard.py pre-compact-backup.sh; do echo "old copy" > "$home/.claude/hooks/$h"; done
+mkdir -p "$home/.claude/hooks" "$home/.claude/plugins/claude-memory"
+fwd='#!/usr/bin/env python3
+# Forwarder to the machine-wide agent hook (t3-provision-users install_memory); remove after 2026-12-26.'
+printf '%s\n' "$fwd" > "$home/.claude/hooks/scan-guard.py"
 echo "mine" > "$home/.claude/hooks/gitleaks-pre-commit.sh"
 cat > "$home/.claude/settings.json" <<JSON
 {"env": {"MEMORY_API_KEY": "k"},
- "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
-   {"type": "command", "command": "python3 $home/.claude/hooks/scan-guard.py", "timeout": 5},
-   {"type": "command", "command": "my-own-hook"}]}]}}
+ "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "my-own-hook"}]}]}}
 JSON
+chmod 644 "$home/.claude/settings.json"
 cp "$home/.claude/settings.json" "$tmp/user-settings.before"
-
-# The per-user hooks are retired only once the managed ones are in force: the
-# installed managed settings run every moved script from agent-hooks, and each
-# script is on the box. A skipped sync leaves the user's own guards running.
-CLAUDE_MANAGED_SETTINGS="$tmp/etc/managed-settings.json"
 : > "$LOG"
 install_memory alice
-eq "managed settings not installed: the per-user copy stays" "old copy" "$(cat "$home/.claude/hooks/scan-guard.py")"
-ok "managed settings not installed: the per-user entries stay" cmp -s "$tmp/user-settings.before" "$home/.claude/settings.json"
-ok "managed settings not installed: warned" logged "WARN: the managed agent hooks are not in force"
-mkdir -p "$tmp/etc"
-jq '.hooks.PreToolUse |= map(.hooks |= map(select(.command | contains("scan-guard") | not)))' \
-  "$WORKSTATION_DIR/managed-settings.json" > "$CLAUDE_MANAGED_SETTINGS"
-: > "$LOG"
-install_memory alice
-ok "managed settings without scan-guard: the per-user entries stay" cmp -s "$tmp/user-settings.before" "$home/.claude/settings.json"
-ok "managed settings without scan-guard: warned" logged "WARN: the managed agent hooks are not in force"
-cp "$WORKSTATION_DIR/managed-settings.json" "$CLAUDE_MANAGED_SETTINGS"
-mv "$AGENT_HOOKS_DIR/rm-guard.py" "$tmp/rm-guard.away"
-: > "$LOG"
-install_memory alice
-ok "a moved script not installed: the per-user entries stay" cmp -s "$tmp/user-settings.before" "$home/.claude/settings.json"
-mv "$tmp/rm-guard.away" "$AGENT_HOOKS_DIR/rm-guard.py"
-# Stand-in machine-wide hooks that record how they were called.
-cat > "$AGENT_HOOKS_DIR/scan-guard.py" <<'PY'
-import sys
-print("py", sys.argv[1:], sys.stdin.read())
-sys.exit(2)
-PY
-printf '#!/bin/sh\necho "sh $* $(cat)"\nexit 3\n' > "$AGENT_HOOKS_DIR/pre-compact-backup.sh"
-chmod +x "$AGENT_HOOKS_DIR/pre-compact-backup.sh"
-: > "$LOG"
-install_memory alice
-eq "a .py forwarder run by python3 runs the machine-wide script with args and stdin" \
-  "py ['a', 'b'] payload" "$(echo -n payload | python3 "$home/.claude/hooks/scan-guard.py" a b)"
-echo -n payload | python3 "$home/.claude/hooks/scan-guard.py" >/dev/null; rc=$?
-eq "a .py forwarder passes the exit status back" 2 "$rc"
-eq "a .sh forwarder run directly runs the machine-wide script with args and stdin" \
-  "sh x payload" "$(echo -n payload | "$home/.claude/hooks/pre-compact-backup.sh" x)"
-"$home/.claude/hooks/pre-compact-backup.sh" </dev/null >/dev/null; rc=$?
-eq "a .sh forwarder passes the exit status back" 3 "$rc"
-ok "a forwarder names its removal date" grep -q "2026-12-26" "$home/.claude/hooks/scan-guard.py"
-no "a copy the user never had is not created" test -e "$home/.claude/hooks/rm-guard.py"
+eq "a forwarder is left as it is" "$fwd" "$(cat "$home/.claude/hooks/scan-guard.py")"
 eq "the user's own hook files stay" "mine" "$(cat "$home/.claude/hooks/gitleaks-pre-commit.sh")"
-ok "the replacement is logged" logged "replaced alice:~/.claude/hooks/scan-guard.py with a forwarder"
-eq "the per-user entry is unwired, the user's own hook kept" '["my-own-hook"]' \
-  "$(jq -c '[.hooks.PreToolUse[].hooks[].command]' "$home/.claude/settings.json")"
-eq "the env block is kept" '{"MEMORY_API_KEY":"k"}' "$(jq -c '.env' "$home/.claude/settings.json")"
-eq "settings.json stays 600" 600 "$(stat -c %a "$home/.claude/settings.json")"
+ok "the user's settings stay" cmp -s "$tmp/user-settings.before" "$home/.claude/settings.json"
+eq "settings.json becomes 600" 600 "$(stat -c %a "$home/.claude/settings.json")"
+no "the retired claude-memory plugin dir is removed" test -e "$home/.claude/plugins/claude-memory"
+no "no line about the managed hooks" logged "managed agent hooks"
 
-mv "$AGENT_HOOKS_DIR/scan-guard.py" "$tmp/scan-guard.away"
-echo '{}' | python3 "$home/.claude/hooks/scan-guard.py"; rc=$?
-eq "a forwarder whose target is missing exits 0, never 2" 0 "$rc"
-mv "$AGENT_HOOKS_DIR/pre-compact-backup.sh" "$tmp/pcb.away"
-"$home/.claude/hooks/pre-compact-backup.sh" </dev/null; rc=$?
-eq "a .sh forwarder whose target is missing exits 0" 0 "$rc"
-
-: > "$LOG"
-install_memory alice
-no "a second run rewrites nothing" logged "replaced alice"
-
-DRY_RUN=1; echo "old copy" > "$home/.claude/hooks/zsh-guard.py"; out="$(install_memory alice)"; DRY_RUN=0
-eq "dry run: the copy is left" "old copy" "$(cat "$home/.claude/hooks/zsh-guard.py")"
+DRY_RUN=1; mkdir -p "$home/.claude/plugins/claude-memory"; out="$(install_memory alice)"; DRY_RUN=0
+ok "dry run: the plugin dir is left" test -d "$home/.claude/plugins/claude-memory"
 ok "dry run: says what it would do" grep -q "\[dry-run\] memory:" <<<"$out"
 
 # --- install_pi_agent_hooks --------------------------------------------------
@@ -310,6 +199,9 @@ mv "$home/.pi" "$tmp/pi.real"; ln -s "$tmp/pi.real" "$home/.pi"
 install_pi_agent_hooks alice
 ok "a symlinked ~/.pi is refused" logged "is a symlink -> pi agent hooks for alice skipped"
 rm "$home/.pi"; mv "$tmp/pi.real" "$home/.pi"
+
+eq "install_memory and install_pi_agent_hooks write nothing into the agent hooks directory" \
+  "$hooks_before" "$(snapshot)"
 
 # --- disable_context7_plugin -------------------------------------------------
 cat > "$home/.claude/settings.json" <<'JSON'
