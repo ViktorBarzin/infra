@@ -19,6 +19,8 @@ once.
 import importlib.util
 import json
 import pathlib
+import shlex
+import subprocess
 import tomllib
 
 import jinja2
@@ -44,13 +46,17 @@ def play():
 
 
 def agent_tasks():
+    """The agent-config tasks that install the harness files (the roster
+    provisioner's replacement carries the tag too, and writes none)."""
     p = play()
-    return [t for t in p.get("pre_tasks", []) + p["tasks"] if "agent-config" in (t.get("tags") or [])]
+    return [t for t in p.get("pre_tasks", []) + p["tasks"] if "agent-config" in (t.get("tags") or [])
+            and "roster provisioner" not in t.get("name", "")]
 
 
 def env():
     e = jinja2.Environment(undefined=jinja2.StrictUndefined)
     e.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("true", "yes", "1")
+    e.filters["quote"] = lambda v: shlex.quote(str(v))
     return e
 
 
@@ -193,13 +199,97 @@ def test_agent_shell_is_tried_before_install():
     assert "agent-shell" in validate and "-c true" in validate
 
 
-def test_a_stale_checkout_stops_the_play():
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+@pytest.fixture()
+def checkout(tmp_path):
+    """A checkout of a bare origin whose master has one commit, with the
+    playbook at playbooks/ as the play sees it."""
+    origin = tmp_path / "origin.git"
+    git(tmp_path, "init", "-q", "--bare", "-b", "master", str(origin))
+    work = tmp_path / "work"
+    git(tmp_path, "clone", "-q", str(origin), str(work))
+    git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one")
+    git(work, "push", "-q", "origin", "master")
+    (work / "playbooks").mkdir()
+    return work
+
+
+def pre_task_rc(work):
+    """Run the play's checkout pre-task as Ansible would, in work."""
+    [task] = [t for t in play()["pre_tasks"] if "ansible.builtin.shell" in t]
+    cmd = value(env(), task["ansible.builtin.shell"], {"playbook_dir": str(work / "playbooks")})
+    return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=120)
+
+
+def test_the_checkout_check_passes_on_origin_master(checkout):
+    r = pre_task_rc(checkout)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_checkout_behind_origin_master_stops_the_play(checkout, tmp_path):
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    git(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "two")
+    git(other, "push", "-q", "origin", "master")
+    assert pre_task_rc(checkout).returncode != 0
+
+
+def test_a_checkout_ahead_of_origin_master_stops_the_play(checkout):
+    """An unlanded branch would install files no one else can see, and the
+    next apply from master would take them away again (review 1, rollout M1)."""
+    git(checkout, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+        "-m", "local")
+    assert pre_task_rc(checkout).returncode != 0
+
+
+def test_an_unreachable_origin_stops_the_play(checkout, tmp_path):
+    git(checkout, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    assert pre_task_rc(checkout).returncode != 0
+
+
+def test_the_checkout_check_is_bounded_and_can_be_skipped():
+    """git fetch hung past 100 s in the main checkout (review 1, harness N1);
+    a fresh clone (devvm-bootstrap) or a Forgejo outage needs the skip."""
     pre = play()["pre_tasks"]
-    text = " ".join(str(t.get("ansible.builtin.shell", "")) for t in pre)
-    assert "merge-base --is-ancestor origin/master HEAD" in text
-    assert "fetch --quiet origin master" in text
-    assert any("ansible.builtin.fail" in t for t in pre)
-    assert all("always" in (t.get("tags") or []) for t in pre)
+    [shell] = [t for t in pre if "ansible.builtin.shell" in t]
+    assert "timeout 60 " in shell["ansible.builtin.shell"]
+    assert "fetch" not in shell["ansible.builtin.shell"]
+    [fail] = [t for t in pre if "ansible.builtin.fail" in t]
+    assert "devvm_allow_stale_checkout=true" in fail["ansible.builtin.fail"]["msg"]
+    for t in pre:
+        assert "always" in (t.get("tags") or [])
+        assert "devvm_allow_stale_checkout" in str(t.get("when"))
+
+
+def test_a_provisioner_that_writes_machine_files_is_replaced_first():
+    """The provisioner wrote the managed agent files until 2026-12-19. An old
+    copy left on the box (the seed task never overwrites) whose own fetch fails
+    would put its staged copies back over the play's (review 1, rollout M1)."""
+    tasks = play()["tasks"]
+    names = [t.get("name") for t in tasks]
+    check = next(t for t in tasks if "sync_managed_config" in str(t.get("ansible.builtin.command", "")))
+    replace = next(t for t in tasks if t.get("ansible.builtin.copy", {}).get("dest")
+                   == "/usr/local/bin/t3-provision-users" and t.get("when"))
+    assert check["register"] in str(replace["when"]) and "rc == 0" in str(replace["when"])
+    assert replace["ansible.builtin.copy"].get("force", True) is True
+    assert check["check_mode"] is False and check["changed_when"] is False
+    assert names.index(replace["name"]) < names.index("Install the agent hooks")
+    repo = (WORKSTATION.parent / "t3-provision-users.sh").read_text(encoding="utf-8")
+    assert "sync_managed_config" not in repo
+
+
+@pytest.mark.parametrize("text,rc", [("sync_managed_config() {\n", 0), ("install_agent_keys\n", 1)])
+def test_the_old_provisioner_check_tells_old_from_new(tmp_path, text, rc):
+    check = next(t for t in play()["tasks"]
+                 if "sync_managed_config" in str(t.get("ansible.builtin.command", "")))
+    f = tmp_path / "t3-provision-users"
+    f.write_text(text)
+    cmd = check["ansible.builtin.command"].replace("/usr/local/bin/t3-provision-users", str(f))
+    assert subprocess.run(shlex.split(cmd)).returncode == rc
 
 
 def test_user_lists_come_from_the_roster():

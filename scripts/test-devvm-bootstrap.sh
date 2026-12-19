@@ -109,6 +109,9 @@ hasnt "wrapped token never in argv" "$LOG" 'hvs\.wrapped'
 hasnt "inner token never in argv" "$LOG" 'hvs\.inner'
 has "clones the handed-over ref" "$LOG" 'git clone --depth 1 --branch wizard/drill https://forgejo\.viktorbarzin\.me/viktor/infra\.git'
 has "playbook runs locally against this box" "$LOG" 'ansible-playbook -i localhost, -c local -e devvm_target=localhost .*playbooks/devvm\.yml'
+# The clone is single-branch, fresh by construction, and may be a drill branch:
+# the playbook's origin/master pre-task would refuse it.
+has "playbook skips the origin/master check on the fresh clone" "$LOG" 'ansible-playbook .*-e devvm_allow_stale_checkout=true .*playbooks/devvm\.yml'
 has "playbook sees the unwrapped token" "$LOG.env" 'playbook VAULT_TOKEN=hvs\.inner'
 has "playbook gets a HOME under cloud-init (go build needs one)" "$LOG.env" 'playbook .*HOME=/root '
 

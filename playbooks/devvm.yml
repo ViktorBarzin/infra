@@ -388,15 +388,21 @@
   pre_tasks:
     # The play copies from the checkout it runs in, and it is the only writer
     # of the machine-wide agent files since 2026-12-19: no daily job puts
-    # origin/master's copies back. An apply from a checkout that lacks a
-    # landed commit would install older files and keep them. So the play stops
-    # unless HEAD contains origin/master, fetched first. Tagged always, so a
-    # --tags run checks too. For a checkout with no origin, such as a drill
-    # VM built from a copy: -e devvm_allow_stale_checkout=true.
-    - name: Check that this checkout contains origin/master
+    # origin/master's copies back. So the play stops unless HEAD is the
+    # commit origin/master names now. A checkout behind it would install
+    # older files and keep them; one ahead of it would install files no one
+    # else can see, which the next apply from master takes away again.
+    # ls-remote, not fetch: a fetch in the main checkout hung past 100 s, and
+    # timeout bounds the call either way. Tagged always, so a --tags run checks
+    # too. -e devvm_allow_stale_checkout=true skips it: devvm-bootstrap's
+    # fresh single-branch clone, a drill VM, or a Forgejo outage.
+    - name: Check that this checkout is origin/master
       ansible.builtin.shell: >-
-        git -C {{ (playbook_dir ~ '/..') | quote }} fetch --quiet origin master &&
-        git -C {{ (playbook_dir ~ '/..') | quote }} merge-base --is-ancestor origin/master HEAD
+        remote="$(GIT_TERMINAL_PROMPT=0 timeout 60 git -C {{ (playbook_dir ~ '/..') | quote }}
+        ls-remote origin refs/heads/master | cut -f1)" &&
+        head="$(git -C {{ (playbook_dir ~ '/..') | quote }} rev-parse HEAD)" &&
+        if [ -n "$remote" ] && [ "$head" = "$remote" ]; then exit 0; fi;
+        echo "HEAD is ${head:-unknown}, origin/master is ${remote:-unreachable}" >&2; exit 1
       register: devvm_checkout_current
       delegate_to: localhost
       become: false
@@ -406,12 +412,12 @@
       when: not (devvm_allow_stale_checkout | default(false) | bool)
       tags: [always]
 
-    - name: Refuse to apply a checkout that lacks origin/master
+    - name: Refuse to apply a checkout that is not origin/master
       ansible.builtin.fail:
         msg: >-
-          {{ playbook_dir }}/.. does not contain origin/master, or origin could
-          not be fetched (git said: {{ devvm_checkout_current.stderr | default('') }}).
-          Pull or rebase onto origin/master and run again.
+          {{ playbook_dir }}/.. is not origin/master ({{ devvm_checkout_current.stderr | default('') }}).
+          Land the change, check out master, pull, and run again. A fresh
+          clone, or a Forgejo outage: -e devvm_allow_stale_checkout=true.
       when:
         - not (devvm_allow_stale_checkout | default(false) | bool)
         - devvm_checkout_current.rc != 0
@@ -1647,6 +1653,31 @@
         # still reads drop-ins for an implicit slice, which is how the CPU
         # cap below reaches it without this repo owning the slice itself.
         - '/etc/systemd/system/system-playwright\x2dmcp.slice.d'
+
+    # ---- 3b) an old roster provisioner goes first ----------------------------
+    # Until 2026-12-19 t3-provision-users wrote the managed agent files too
+    # (sync_managed_config and its siblings). The seed task in section 7a5
+    # never overwrites, and an old copy whose own git fetch fails skips its
+    # self-deploy and puts its staged copies back over the ones below. So a
+    # copy that still has sync_managed_config is replaced here, before them.
+    - name: Check whether the installed roster provisioner writes agent files
+      ansible.builtin.command: grep -q sync_managed_config /usr/local/bin/t3-provision-users
+      register: devvm_old_provisioner
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      tags: [agent-hooks, agent-config]
+
+    - name: Replace a roster provisioner that writes agent files
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/t3-provision-users.sh"
+        dest: /usr/local/bin/t3-provision-users
+        mode: "0755"
+        owner: root
+        group: root
+        force: true
+      when: devvm_old_provisioner.rc == 0
+      tags: [agent-hooks, agent-config]
 
     # ---- 4) the shared agent hooks, then the enforced Claude config ---------
     # One copy of each agent hook script for Claude Code, Pi and Codex, and

@@ -233,8 +233,12 @@ echo "devvm-bootstrap $(date -u +%FT%TZ): T3 snapshots not copied from the Proxm
 step="playbook (playbooks/devvm.yml)"
 status "running playbook"
 log "running playbooks/devvm.yml"
+# The clone is fresh by construction, single-branch and maybe a drill branch,
+# so the play's origin/master pre-task is skipped: it would find no
+# origin/master, or refuse the branch.
 (cd "$CLONE" && ansible-playbook -i localhost, -c local -e devvm_target=localhost \
-  -e ansible_python_interpreter=/usr/bin/python3 playbooks/devvm.yml)
+  -e ansible_python_interpreter=/usr/bin/python3 -e devvm_allow_stale_checkout=true \
+  playbooks/devvm.yml)
 
 # ---- 4b. terminal-lobby ---------------------------------------------------
 # The playbook declares the apt source; on the live box the lobby's deploy

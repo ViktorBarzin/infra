@@ -92,7 +92,7 @@ Instructions, skills and the MCP list stay in `~/.agents`; agent-tool keys go to
 | Question | Decision | Reason |
 |---|---|---|
 | Writer of machine-wide agent files | playbook only | Org red line; today 3 writers read 3 sources for `managed-settings.json` (audit section 6) |
-| A stale checkout applies old files | pre-task fails the play unless HEAD contains origin/master | The playbook copies from the checkout it runs in; no drift timer covers the devvm |
+| A stale checkout applies old files | pre-task fails the play unless HEAD is origin/master (60 s `ls-remote`); an old provisioner is replaced first | The playbook copies from the checkout it runs in; no drift timer covers the devvm |
 | When a merged change takes effect | at the next playbook apply | Documented in multi-tenancy.md and docs/agents; no new timer |
 | Org policy format | Markdown file; copies for Claude and Pi, TOML render for Codex | 6,015-char JSON string today; two inline renderers (82 lines) re-derive it |
 | Copy or symlink into `/etc/claude-code` | copy | A link that leaves the system dir warns in `/status` (cc-managed-settings) |
@@ -220,7 +220,7 @@ Each phase lands alone and runs the same five steps. Before the P2 apply, G and 
 |---|---|
 | Claude ignores hooks in `managed-settings.d` or `/etc/claude-code/CLAUDE.md` | G and P before the apply, one in T3; revert and apply |
 | Codex ignores `/etc/codex/hooks.json` | `hooks/list` right after the apply shows each hook once; revert and apply |
-| An apply from a stale checkout restores old files | pre-task fails the play unless HEAD contains origin/master |
+| An apply from a stale checkout restores old files | pre-task fails the play unless HEAD is origin/master; `-e devvm_allow_stale_checkout=true` for a fresh clone or a Forgejo outage |
 | A merged change waits for a playbook apply | each phase's rollout runs the apply; `--check --diff` shows anything pending |
 | P3 strips keys with no Vault token | keys.env is filled from settings.json env first and read back before any strip |
 | Codex hooks without a real payload while the budget is closed | unknown payload exits 0; the first open run is the acceptance |
