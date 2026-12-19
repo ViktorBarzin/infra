@@ -122,8 +122,8 @@ them with `ALTER TABLE ... DELETE` as `default`.
 
 A settings file whose secrets were redacted at ingest comes back under its real
 name without the redacted keys; the command lists them. Provisioning step 5d
-then fills the memory and pages keys from Vault (`install_agent_api_keys`, admin
-Vault token only), and step 4a2 the MCP server secrets of `~/.claude.json` and
+then fills the memory and pages keys from Vault into `~/.config/agents/keys.env`
+(`install_agent_keys`, admin Vault token only), and step 4a2 the MCP server secrets of `~/.claude.json` and
 `~/.codex/config.toml` from `secret/workstation/<user>/mcp`
 (`homelab claude-sessions mcp-secrets fill`, admin token only, once per user
 and box; a restored entry that no longer matches the Vault copy, or one Vault

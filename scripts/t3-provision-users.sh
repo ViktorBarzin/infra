@@ -2282,8 +2282,7 @@ fi
 #     The agent hooks the playbook installs call this binary
 #     with current flags/verbs (recall --json, store --link, get) — hooks and
 #     CLI must ride the SAME daily deploy clock or a newer hook degrades
-#     against an older binary (auto-learn additionally capability-gates --link
-#     for the go-absent/build-failed remainder). Before 0b only a manual
+#     against an older binary. Before 0b only a manual
 #     setup-devvm.sh run ever rebuilt the binary. Version-compare keeps the
 #     daily run cheap: no go compile unless cli/VERSION moved. -buildvcs=false:
 #     root building in the admin-owned clone must not depend on git ownership

@@ -208,7 +208,7 @@ Each phase lands alone and runs the same five steps. Before the P2 apply, G and 
 |---|---|
 | P1 | `git revert` (repo only) |
 | P2 | `git revert`, push, then an apply from the new `origin/master`; full revert also needs an admin provisioner run |
-| P3 | revert; keys stay in `keys.env`, and the old `install_agent_api_keys` refills absent env keys on the admin run |
+| P3 | revert, then run the provisioner with an admin Vault token at once: the old `install_agent_api_keys` refills the env keys, and the 04:30 run has no token |
 | P5 | revert; moved skills stay in `~/.agents/skills` with links, so nothing is lost |
 | P6, P8 | revert and apply |
 | P7 | set the 4 entries back to `pending`, render, apply |

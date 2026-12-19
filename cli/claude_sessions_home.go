@@ -397,7 +397,8 @@ func needsRedactRefresh(rel string, prev *fileState) bool {
 // withoutRedacted takes the placeholders out of a stored settings file, so
 // restore can write it under its real name: a JSON key whose value is the
 // placeholder, or a TOML key = value line that holds one, is left out, and
-// provisioning fills the secrets in from Vault (install_agent_api_keys)
+// provisioning fills the secrets in from Vault (install_agent_keys for the
+// agent-tool keys, which live in ~/.config/agents/keys.env since 2026-12-19)
 // instead of finding a "<redacted>" key and leaving it.
 func withoutRedacted(base string, content []byte) []byte {
 	var v any
