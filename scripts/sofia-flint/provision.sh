@@ -28,7 +28,8 @@
 #   This script creates a route only when it is missing, as on a reset router,
 #   and never changes one that exists.
 # The rest stays here: the IPv6 tunnel, the perimeter rules, the block lists,
-# the sysctls, the restricted SSH keys, dnsmasq's per-domain servers, and the
+# the sysctls, the restricted SSH keys, dnsmasq's per-domain servers, the
+# 2.4 GHz broadcast-to-unicast key in the Wi-Fi driver's profile, and the
 # transit and UPS interfaces and the break-glass WireGuard. LuCI could edit
 # those only on its Interfaces page, which first converts GL's ifname options
 # and restarts the network; never press Continue on that prompt.
@@ -260,6 +261,26 @@ else
 fi
 grep -qxF "$sysctl_file" /etc/sysupgrade.conf || echo "$sysctl_file" >>/etc/sysupgrade.conf
 sysctl -q -p "$sysctl_file"
+
+# 2.4 GHz: no broadcast-to-unicast copies (docs/runbooks/wifi-coverage-lighting.md).
+# The driver's default, Bmc2UcEnable=1, copied every LAN broadcast, about 33 a
+# second, into a unicast frame to each 2.4 GHz station. The front door lock
+# then lost its Matter subscription about twice an hour and the ZigBee
+# gateway dropped off Wi-Fi; with 0 on every BSS both ran 17.7 h without a
+# drop (2026-12-18). No GL or LuCI page holds this key. GL keeps keys it does
+# not know when it rewrites the profile, and sysupgrade keeps /etc/wireless/.
+# wifi reload ignores the key: only a radio restart applies it, and that drops
+# the 2.4 GHz clients for a few seconds, so it runs only when the line changes.
+dat=/etc/wireless/mediatek/mt7990.b0.dat
+bmc="Bmc2UcEnable=$(awk -F= '$1 == "BssidNum" { s = "0"; for (i = 1; i < $2; i++) s = s ";0"; print s }' "$dat")"
+if ! grep -qxF "$bmc" "$dat"; then
+	sed -i '/^Bmc2UcEnable=/d' "$dat"
+	echo "$bmc" >>"$dat"
+	wifi down MT7990.1.1
+	sleep 3
+	wifi up MT7990.1.1
+	echo "wifi: 2.4 GHz broadcast-to-unicast off, radio restarted"
+fi
 
 # Firewall: the perimeter include, no IPv6 on the WAN, IPSec over IPv4 only,
 # the break-glass WireGuard zone.
