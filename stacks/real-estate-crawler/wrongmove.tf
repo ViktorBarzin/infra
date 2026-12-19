@@ -86,11 +86,13 @@ module "wrongmove" {
   image_tag          = var.wrongmove_image_tag
   image_pull_secrets = ["ghcr-credentials"]
 
-  # Two pods, rolled one at a time. Each stopping pod keeps serving for 10 s
+  # Pods are rolled one at a time. Each stopping pod keeps serving for 10 s
   # so Traefik drops it first, and a node drain leaves one running. The app
   # keeps no state that only one process may hold: rate-limit windows are per
   # pod, the points cache is per process, and realtime is Postgres NOTIFY.
-  replicas               = 2
+  # Three web pods since 2026-12-19, for the launch load test at twice the
+  # load (spec 003-launch-caching in realestate-crawler).
+  replicas               = 3
   strategy               = "RollingUpdate"
   pre_stop_sleep_seconds = 10
   min_available          = 1
