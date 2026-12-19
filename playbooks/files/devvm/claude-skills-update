@@ -18,7 +18,8 @@
 #   /etc/default/claude-skills-update            CLAUDE_SKILLS_USERS, pinned CLI version
 #   /usr/local/share/claude-skills/<user>/exclude        never install these
 #   /usr/local/share/claude-skills/<user>/patches/*.patch  re-applied after update
-#   /usr/local/share/claude-skills/<user>/agents         harnesses to install for
+#   /usr/local/share/claude-skills/<user>/agents         harnesses to install for, when
+#                                                        not the default claude-code and codex
 #
 # Backups land in /var/backups/claude-skills/<user>/<timestamp>/ (last 5 kept),
 # so any run is revertible by copying a snapshot back.
@@ -97,10 +98,11 @@ reinstall_skill() {
   as_user "$user" "npx --yes $SKILLS_CLI add mattpocock/skills -s $skill$AGENT_ARGS -g -y" >"$TMP/$user.reinstall" 2>&1
 }
 
-# The -a flags for this user's installs. The CLI copies a skill straight into
-# ~/.claude/skills when every target shares that one directory; with a second
-# harness such as codex it keeps the real copy in ~/.agents/skills, which Codex
-# reads directly, and links ~/.claude/skills/<name> to it. Default: claude-code.
+# The -a flags for this user's installs. With two harnesses the CLI keeps the
+# real copy in ~/.agents/skills, which Pi and Codex read directly, and links
+# ~/.claude/skills/<name> to it; with claude-code alone it would copy straight
+# into ~/.claude/skills, where Pi and Codex never look. Default: claude-code
+# and codex, for everyone (plan P5, 2026-12-19); a user's agents file overrides.
 # Sets AGENT_ARGS rather than printing it, so a problem it reports reaches the
 # Slack summary instead of dying in a subshell.
 agent_args() {
@@ -115,7 +117,7 @@ agent_args() {
       esac
     done < "$file"
   fi
-  AGENT_ARGS="${AGENT_ARGS:- -a claude-code}"
+  AGENT_ARGS="${AGENT_ARGS:- -a claude-code -a codex}"
 }
 
 # name<TAB>sha256 for every installed skill, so before/after can be compared.
@@ -181,6 +183,29 @@ apply_patches() {
       note "$user: reinstalled '$skill' from upstream and re-applied the local patch"
     else
       problem "$user: local patch for '$skill' NO LONGER APPLIES, even on a fresh upstream copy — the skill is on upstream text, your edit is not in it. Patch: $p"
+    fi
+  done
+}
+
+# drop_pi_skill_links USER HOME: remove the CLI's links in ~/.pi/agent/skills
+# that point at the same skill in ~/.agents/skills. `skills update` reinstalls
+# with -y and no -a, so the CLI targets every agent it detects, Pi included,
+# and Pi, which reads ~/.agents/skills itself, then loads the skill twice and
+# warns. Only a link resolving to ~/.agents/skills/<same name> goes; a real
+# folder or any other link is the user's. As the user, never through a
+# symlinked ~/.pi, ~/.pi/agent or skills folder.
+drop_pi_skill_links() {
+  local user="$1" home="$2" dir="$2/.pi/agent/skills" path name
+  [ -d "$dir" ] && [ ! -L "$dir" ] && [ ! -L "$home/.pi" ] && [ ! -L "$home/.pi/agent" ] || return 0
+  for path in "$dir"/*; do
+    [ -L "$path" ] || continue
+    name=${path##*/}
+    [ -e "$home/.agents/skills/$name/SKILL.md" ] || continue
+    [ "$(readlink -f "$path")" = "$(readlink -f "$home/.agents/skills/$name")" ] || continue
+    if as_user "$user" "rm -f -- $(printf '%q' "$path")"; then
+      note "$user: dropped Pi's duplicate link to '$name' (Pi reads ~/.agents/skills itself)"
+    else
+      problem "$user: could not remove the duplicate Pi skill link $path"
     fi
   done
 }
@@ -263,8 +288,9 @@ process_user() {
     done <<< "$to_remove"
   fi
 
-  # 3) put our own edits back on top
+  # 3) put our own edits back on top, and drop the duplicate Pi links
   apply_patches "$user" "$home"
+  drop_pi_skill_links "$user" "$home"
 
   # 4) say what actually moved
   local after; after=$(inventory "$home/.claude/skills")

@@ -1710,6 +1710,65 @@ install_pi_links() {
   return 0
 }
 
+# link_claude_skills <user>: one skills folder for every harness. Pi and Codex
+# read ~/.agents/skills themselves; Claude Code reads only ~/.claude/skills, so
+# each skill there gets a link ~/.claude/skills/<name> -> ../../.agents/skills/<name>.
+#
+#   A real skill folder found only in ~/.claude/skills (emo's own, Ivan's
+#     upstream set from before the updater installed for both agents, or a
+#     lobby install) moves into ~/.agents/skills and is linked back. When
+#     ~/.agents/skills already has that name, both stay and the clash is
+#     logged: nothing is overwritten or deleted.
+#   A link of ours (../../.agents/skills/<name>) whose skill is gone is
+#     dropped; any other link or file is the user's and stays.
+#
+# Every write runs as the user, and a symlinked ~/.agents, ~/.agents/skills,
+# ~/.claude or ~/.claude/skills stops it, as in install_user_agents. A user with
+# no ~/.claude has no Claude Code yet and is skipped. Plan P5,
+# docs/plans/2026-12-19-agent-setup-simplify.md.
+# Best-effort tail: must return 0 or set -euo pipefail aborts the whole reconcile.
+link_claude_skills() {
+  local user="$1" home ag cl f path name
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home/.claude" ]] || return 0
+  ag="$home/.agents/skills"; cl="$home/.claude/skills"
+  for f in "$home/.agents" "$ag" "$home/.claude" "$cl"; do
+    [[ -L "$f" ]] && { log "WARN: $f is a symlink -> skill links for $user skipped"; return 0; }
+  done
+  for path in "$cl"/*; do
+    name="${path##*/}"
+    [[ -d "$path" && ! -L "$path" && -f "$path/SKILL.md" ]] || continue
+    if [[ -e "$ag/$name" || -L "$ag/$name" ]]; then
+      log "WARN: $name is in both ~/.claude/skills and ~/.agents/skills for $user; both kept, Pi and Codex read the second"
+      continue
+    fi
+    if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] move ~/.claude/skills/$name to ~/.agents/skills for $user"; continue; fi
+    if runuser -u "$user" -- mkdir -p "$ag" && runuser -u "$user" -- mv -T "$path" "$ag/$name"; then
+      log "moved ~/.claude/skills/$name to ~/.agents/skills for $user"
+    else
+      log "WARN: could not move ~/.claude/skills/$name for $user"
+    fi
+  done
+  for path in "$ag"/*; do
+    name="${path##*/}"
+    [[ -f "$path/SKILL.md" ]] || continue
+    [[ -e "$cl/$name" || -L "$cl/$name" ]] && continue
+    if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] link ~/.claude/skills/$name for $user"; continue; fi
+    if runuser -u "$user" -- mkdir -p "$cl" && runuser -u "$user" -- ln -s "../../.agents/skills/$name" "$cl/$name"; then
+      log "linked ~/.claude/skills/$name for $user"
+    else
+      log "WARN: could not link ~/.claude/skills/$name for $user"
+    fi
+  done
+  for path in "$cl"/*; do
+    name="${path##*/}"
+    [[ -L "$path" && ! -e "$path" && "$(readlink "$path")" == "../../.agents/skills/$name" ]] || continue
+    if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] drop ~/.claude/skills/$name for $user"; continue; fi
+    runuser -u "$user" -- rm -f "$path" && log "dropped ~/.claude/skills/$name for $user (its skill is gone)"
+  done
+  return 0
+}
+
 # Pi's starting model, the same one Claude Code starts every user on: Opus 5.5
 # at high effort (Viktor, 2026-09-25), which pi calls anthropic/claude-opus-5-5
 # at thinking level high. Pi's own default for Anthropic is claude-opus-4-8 at
@@ -2786,7 +2845,8 @@ done < <(jq -r '.accounts[] | [.os_user, (.agents_repo // "-")] | @tsv' "$desire
 # 5d-quinquies) pi's per-user links (ALL users): terminal-lobby's extension in
 #     ~/.pi/agent/extensions, and ~/.pi/agent/AGENTS.md for the users 5d-bis
 #     manages. Runs after 5d-bis so the file that link points at is in place.
-#     Then pi's starting model and thinking level, written once per key, and
+#     Then each skill in ~/.agents/skills gets its ~/.claude/skills link
+#     (link_claude_skills). Then pi's starting model and thinking level, written once per key, and
 #     the shared agent hooks in Pi (the extension link and agent-shell as
 #     shellPath). Then each user's MCP server list: the context7 Claude plugin
 #     goes off (context7 is in the shared list), and ~/.agents/mcp.json is
@@ -2794,6 +2854,7 @@ done < <(jq -r '.accounts[] | [.os_user, (.agents_repo // "-")] | @tsv' "$desire
 while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_pi_links "$os_user"
+  link_claude_skills "$os_user"
   install_pi_defaults "$os_user"
   install_pi_agent_hooks "$os_user"
   disable_context7_plugin "$os_user"

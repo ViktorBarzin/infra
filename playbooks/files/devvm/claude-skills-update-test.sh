@@ -113,4 +113,42 @@ as_user() { HOME="$H10" bash -c "$2"; }
 ensure_skills_dir u "$H10"
 check "a skills symlink is left alone" "$([ -L "$H10/.claude/skills" ] && echo link)" "link"
 
+# --- every user's upstream skills install for Claude Code and Codex ----------
+# With two harnesses the CLI keeps the real copy in ~/.agents/skills, which Pi
+# and Codex read, and links ~/.claude/skills/<name> to it (plan P5). A user's
+# own agents file still overrides the default.
+SHARE="$WORK/share-agents"; mkdir -p "$SHARE/v"
+PROBLEMS=""
+agent_args nobody
+check "the default installs for both agents" "$AGENT_ARGS" " -a claude-code -a codex"
+printf '# only claude\nclaude-code\n' > "$SHARE/v/agents"
+agent_args v
+check "a user's agents file still wins" "$AGENT_ARGS" " -a claude-code"
+
+# --- the CLI's Pi links into ~/.agents/skills are dropped -------------------
+# `skills update` reinstalls with -y and no -a, so the CLI targets every agent
+# it detects, Pi included, and links ~/.pi/agent/skills/<name> into
+# ~/.agents/skills, which Pi already reads: Pi then loads the skill twice.
+H11="$WORK/h11"; mkdir -p "$H11/.agents/skills/grilling" "$H11/.pi/agent/skills" "$H11/elsewhere/mine"
+echo '# g' > "$H11/.agents/skills/grilling/SKILL.md"
+echo '# m' > "$H11/elsewhere/mine/SKILL.md"
+ln -s ../../../.agents/skills/grilling "$H11/.pi/agent/skills/grilling"
+ln -s "$H11/elsewhere/mine" "$H11/.pi/agent/skills/mine"
+mkdir -p "$H11/.pi/agent/skills/own"; echo '# o' > "$H11/.pi/agent/skills/own/SKILL.md"
+ln -s ../../../.agents/skills/gone "$H11/.pi/agent/skills/gone"
+as_user() { HOME="$H11" bash -c "$2"; }
+REPORT=""
+drop_pi_skill_links u "$H11" >/dev/null
+check "a Pi link into ~/.agents/skills is dropped" "$([ -L "$H11/.pi/agent/skills/grilling" ] && echo kept || echo gone)" "gone"
+check "the skill itself stays" "$(cat "$H11/.agents/skills/grilling/SKILL.md")" "# g"
+check "a Pi link elsewhere stays" "$([ -L "$H11/.pi/agent/skills/mine" ] && echo kept)" "kept"
+check "a real Pi skill folder stays" "$([ -d "$H11/.pi/agent/skills/own" ] && echo kept)" "kept"
+check "a dangling link of the CLI's shape stays (no skill to duplicate)" "$([ -L "$H11/.pi/agent/skills/gone" ] && echo kept)" "kept"
+case "$REPORT" in *"u: dropped Pi's duplicate link to 'grilling'"*) got=noted ;; *) got="$REPORT" ;; esac
+check "the drop is noted" "$got" "noted"
+H12="$WORK/h12"; mkdir -p "$H12/.pi/agent" "$WORK/target12"; ln -s "$WORK/target12" "$H12/.pi/agent/skills"
+mkdir -p "$H12/.agents/skills/x"; echo '# x' > "$H12/.agents/skills/x/SKILL.md"; ln -s "$H12/.agents/skills/x" "$WORK/target12/x"
+drop_pi_skill_links u "$H12" >/dev/null
+check "a symlinked ~/.pi/agent/skills is left alone" "$([ -L "$WORK/target12/x" ] && echo kept)" "kept"
+
 [ "$FAILS" -eq 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }
