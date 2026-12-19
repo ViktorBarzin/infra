@@ -131,12 +131,26 @@ def test_codex_renders_only_codex_hook_entries():
     assert parsed["features"]["hooks"] is True
     names = {e: [h["command"] for g in groups for h in g["hooks"]]
              for e, groups in parsed["hooks"].items()}
-    assert set(names) == {"PostToolUse", "Stop", "SubagentStop", "UserPromptSubmit"}
+    assert set(names) == {"PreToolUse", "PostToolUse", "Stop", "SubagentStop", "UserPromptSubmit"}
     flat = " ".join(c for cs in names.values() for c in cs)
     assert "homelab codex budget gate" in " ".join(names["UserPromptSubmit"])
-    assert len(names["Stop"]) == 2 and len(names["SubagentStop"]) == 2
-    for pending in ("scan-guard", "rm-guard", "fixer-suggest", "auto-learn", "zsh-guard"):
-        assert pending not in flat
+    assert "auto-learn.py" in " ".join(names["UserPromptSubmit"])   # saves the prompt
+    assert len(names["Stop"]) == 3 and len(names["SubagentStop"]) == 2
+    for script in ("scan-guard", "rm-guard"):
+        assert script in " ".join(names["PreToolUse"])
+    assert "fixer-suggest" in " ".join(names["PostToolUse"])
+    # Claude-only: zsh-guard, presence tag-agent, claude-tmux-state.
+    for claude_only in ("zsh-guard", "tag-agent", "claude-tmux-state"):
+        assert claude_only not in flat
+
+
+def test_codex_async_hook_renders_async_in_both_files():
+    data = render.validate(manifest(hook(name="a", event="Stop", matcher=None,
+                                         harnesses={"codex": "hook"}, **{"async": True})))
+    [entry] = render.codex_hooks(data)["Stop"][0]["hooks"]
+    assert entry["async"] is True
+    parsed = tomllib.loads(render.codex_toml(data))
+    assert parsed["hooks"]["Stop"][0]["hooks"][0]["async"] is True
 
 
 def test_codex_hook_fields_and_guard():

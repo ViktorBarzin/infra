@@ -144,7 +144,7 @@ bash playbooks/files/devvm/devvm-io-fairshare-test.sh    # includes the clamp ca
 
 ## scan-guard.py
 
-Source: `scripts/workstation/agent-hooks/scan-guard.py`, installed machine-wide to `/usr/local/libexec/agent-hooks/` by `playbooks/devvm.yml`, at each apply. `agent-hooks/hooks.json` runs it before every shell command of Claude Code, as a managed `PreToolUse` hook with `matcher: Bash`, and of Pi, through `agent-shell`, Pi's `shellPath`, which also covers `fabric_exec` commands through the bash tool `pi-extension.js` registers. Codex does not run it yet (`pending` in the manifest). See `docs/architecture/multi-tenancy.md`, "Agent hooks".
+Source: `scripts/workstation/agent-hooks/scan-guard.py`, installed machine-wide to `/usr/local/libexec/agent-hooks/` by `playbooks/devvm.yml`, at each apply. `agent-hooks/hooks.json` runs it before every shell command of Claude Code, as a managed `PreToolUse` hook with `matcher: Bash`, and of Pi, through `agent-shell`, Pi's `shellPath`, which also covers `fabric_exec` commands through the bash tool `pi-extension.js` registers. Codex runs it as a native `PreToolUse` hook from `/etc/codex/hooks.json` since 2026-12-19; there a block is a `permissionDecision: deny` on stdout, since the rendered command sends stderr to `/dev/null`. See `docs/architecture/multi-tenancy.md`, "Agent hooks".
 
 It blocks, with exit code 2 and a message naming the alternative:
 

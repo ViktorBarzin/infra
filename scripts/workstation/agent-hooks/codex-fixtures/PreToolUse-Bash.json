@@ -1,0 +1,14 @@
+{
+  "session_id": "019b3c2e-7d41-7f30-9a7e-5c1f0e2b8a11",
+  "transcript_path": "/home/alice/.codex/sessions/2026/12/19/rollout-2026-12-19T17-00-00-019b3c2e-7d41-7f30-9a7e-5c1f0e2b8a11.jsonl",
+  "cwd": "/home/alice/code",
+  "model": "gpt-5.5",
+  "hook_event_name": "PreToolUse",
+  "turn_id": "019b3c2e-8000-7000-8000-000000000001",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_use_id": "call_7Qx2",
+  "tool_input": {
+    "command": "echo probe-ok"
+  }
+}

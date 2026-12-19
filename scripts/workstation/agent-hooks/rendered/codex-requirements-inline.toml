@@ -43,6 +43,27 @@ Most requests just need doing. Speak up when something looks wrong and being wro
 [features]
 hooks = true
 
+[[hooks.PreToolUse]]
+matcher = "Bash"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/scan-guard.py ] || [ -f /usr/local/libexec/agent-hooks/scan-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/scan-guard.py"
+timeout = 10
+onFailure = "continue"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/rm-guard.py ] || [ -f /usr/local/libexec/agent-hooks/rm-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/rm-guard.py"
+timeout = 10
+onFailure = "continue"
+
+[[hooks.PostToolUse]]
+matcher = "Bash"
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/fixer-suggest.py ] || [ -f /usr/local/libexec/agent-hooks/fixer-suggest.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/fixer-suggest.py"
+timeout = 5
+onFailure = "continue"
+
 [[hooks.PostToolUse]]
 [[hooks.PostToolUse.hooks]]
 type = "command"
@@ -56,6 +77,12 @@ type = "command"
 command = "exec 2>/dev/null; [ -x /usr/local/libexec/claude-presence/release ] || [ -f /usr/local/libexec/claude-presence/release ] || exit 0; export AGENT_HOOKS_HARNESS=codex; /usr/local/libexec/claude-presence/release 2>/dev/null || true"
 timeout = 3
 onFailure = "continue"
+[[hooks.Stop.hooks]]
+type = "command"
+command = "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/auto-learn.py"
+timeout = 300
+onFailure = "continue"
+async = true
 [[hooks.Stop.hooks]]
 type = "command"
 command = "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget turn-end 2>/dev/null"
@@ -75,6 +102,11 @@ timeout = 10
 onFailure = "continue"
 
 [[hooks.UserPromptSubmit]]
+[[hooks.UserPromptSubmit.hooks]]
+type = "command"
+command = "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/auto-learn.py"
+timeout = 5
+onFailure = "continue"
 [[hooks.UserPromptSubmit.hooks]]
 type = "command"
 command = "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget gate 2>/dev/null"

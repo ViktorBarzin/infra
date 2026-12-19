@@ -12,7 +12,10 @@ agent-hooks extension starts it detached on agent_settled.
 
 The exchange comes from the hook input's last_user_message and
 last_assistant_message when present (Pi sends both; newer Claude Code sends
-the second). Otherwise it is read from Claude Code's transcript_path: the last
+the second). Codex (AGENT_HOOKS_HARNESS=codex) sends only the reply at Stop,
+so this hook also runs at its UserPromptSubmit and saves the prompt in a
+per-session file (0600) that Stop reads and removes; the Codex rollout file is
+never read. Otherwise it is read from Claude Code's transcript_path: the last
 real prompt the user typed (type "user", text content, not meta, not a
 compaction summary, not a slash-command echo) and the assistant text after it.
 A turn with no prompt of its own, or whose prompt was already judged in this
@@ -390,8 +393,67 @@ def read_claude_transcript(path):
     return user, "\n".join(replies)
 
 
-def last_exchange(hook_input):
+def _state_dir():
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                        "agent-hooks", "auto-learn")
+
+
+def _codex_prompt_path(session_id):
+    """Where a Codex session's prompt waits for its Stop, or None for an id
+    that is not a plain name."""
+    if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", session_id) \
+            or session_id.startswith("."):
+        return None
+    return os.path.join(_state_dir(), session_id + ".codex-prompt")
+
+
+def save_codex_prompt(hook_input):
+    """Codex UserPromptSubmit: keep the prompt and its turn for the Stop that
+    judges it. Codex's Stop carries only the reply, and its rollout transcript
+    is no stable interface (decision D7). Mode 0600, since a prompt can hold a
+    pasted token; Stop removes the file. A relayed prompt is not kept."""
+    prompt = hook_input.get("prompt")
+    path = _codex_prompt_path(hook_input.get("session_id"))
+    if not isinstance(prompt, str) or path is None or automated(prompt):
+        return
+    turn = hook_input.get("turn_id")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"turn_id": turn if isinstance(turn, str) else None, "prompt": prompt}, fh)
+    os.replace(path + ".tmp", path)
+
+
+def take_codex_prompt(hook_input):
+    """The prompt saved for this Codex turn, removing the file; "" when there
+    is none or it belongs to another turn."""
+    path = _codex_prompt_path(hook_input.get("session_id"))
+    if path is None:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    if not isinstance(saved, dict) or not isinstance(saved.get("prompt"), str):
+        return ""
+    turn, saved_turn = hook_input.get("turn_id"), saved.get("turn_id")
+    if isinstance(turn, str) and isinstance(saved_turn, str) and turn != saved_turn:
+        return ""
+    return saved["prompt"]
+
+
+def last_exchange(hook_input, harness=None):
     """(user message, assistant reply) of the turn that just ended."""
+    if harness == "codex":
+        assistant = hook_input.get("last_assistant_message")
+        user = take_codex_prompt(hook_input)
+        return ("" if automated(user) else user), (assistant if isinstance(assistant, str) else "")
     user = hook_input.get("last_user_message")
     assistant = hook_input.get("last_assistant_message")
     user = user if isinstance(user, str) else ""
@@ -413,8 +475,7 @@ def _first_judging(session_id, user_message):
     """True the first time this session's prompt is seen; records it."""
     if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", session_id):
         return True
-    state_dir = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
-                             "agent-hooks", "auto-learn")
+    state_dir = _state_dir()
     path = os.path.join(state_dir, session_id)
     digest = hashlib.sha256(user_message.encode("utf-8", errors="replace")).hexdigest()
     try:
@@ -512,8 +573,13 @@ def main() -> None:
         return
     if not _memory_wired():
         return
+    harness = os.environ.get("AGENT_HOOKS_HARNESS")
+    if hook_input.get("hook_event_name") == "UserPromptSubmit":
+        if harness == "codex":
+            save_codex_prompt(hook_input)
+        return
 
-    user_message, assistant_response = last_exchange(hook_input)
+    user_message, assistant_response = last_exchange(hook_input, harness)
     if len(user_message.strip()) < 10:
         return
     if not _first_judging(hook_input.get("session_id"), user_message):

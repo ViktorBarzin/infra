@@ -1,7 +1,37 @@
 {
   "description": "Rendered from infra scripts/workstation/agent-hooks/hooks.json by render.py and installed by playbooks/devvm.yml.",
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/scan-guard.py ] || [ -f /usr/local/libexec/agent-hooks/scan-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/scan-guard.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/rm-guard.py ] || [ -f /usr/local/libexec/agent-hooks/rm-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/rm-guard.py",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/fixer-suggest.py ] || [ -f /usr/local/libexec/agent-hooks/fixer-suggest.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/fixer-suggest.py",
+            "timeout": 5,
+            "onFailure": "continue"
+          }
+        ]
+      },
       {
         "hooks": [
           {
@@ -21,6 +51,13 @@
             "command": "exec 2>/dev/null; [ -x /usr/local/libexec/claude-presence/release ] || [ -f /usr/local/libexec/claude-presence/release ] || exit 0; export AGENT_HOOKS_HARNESS=codex; /usr/local/libexec/claude-presence/release 2>/dev/null || true",
             "timeout": 3,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/auto-learn.py",
+            "timeout": 300,
+            "onFailure": "continue",
+            "async": true
           },
           {
             "type": "command",
@@ -52,6 +89,12 @@
     "UserPromptSubmit": [
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/auto-learn.py",
+            "timeout": 5,
+            "onFailure": "continue"
+          },
           {
             "type": "command",
             "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget gate 2>/dev/null",

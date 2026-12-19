@@ -214,7 +214,9 @@ def codex_hooks(data):
     onFailure is "continue" so a crashed hook never blocks a prompt. Each
     command starts with `exec 2>/dev/null`: Codex reads exit 2 with text on
     stderr as a deliberate block, and a crash (a Go panic exits 2) must not
-    look like one.
+    look like one. So a Codex hook that blocks says so on stdout, as JSON
+    (permissionDecision "deny" for PreToolUse). An async hook runs in the
+    background, as Claude's does.
     """
     out = {}
     for event, groups in _grouped(_for(data, "codex", "hook")).items():
@@ -223,10 +225,15 @@ def codex_hooks(data):
             group = {}
             if matcher is not None:
                 group["matcher"] = matcher
-            group["hooks"] = [{"type": "command",
-                               "command": "exec 2>/dev/null; " + native(h, "codex"),
-                               "timeout": h["timeout"],
-                               "onFailure": "continue"} for h in hooks]
+            group["hooks"] = []
+            for h in hooks:
+                entry = {"type": "command",
+                         "command": "exec 2>/dev/null; " + native(h, "codex"),
+                         "timeout": h["timeout"],
+                         "onFailure": "continue"}
+                if h.get("async"):
+                    entry["async"] = True
+                group["hooks"].append(entry)
             rendered.append(group)
         out[event] = rendered
     return out
@@ -254,6 +261,8 @@ def codex_toml(data):
                         f"command = {_toml_string(h['command'])}",
                         f"timeout = {h['timeout']}",
                         'onFailure = "continue"']
+                if h.get("async"):
+                    out.append("async = true")
     text = "\n".join(out) + "\n"
     # Never hand out a file Codex would fail to parse, or one that says less.
     parsed = tomllib.loads(text)

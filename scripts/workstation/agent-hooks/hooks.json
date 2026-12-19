@@ -17,7 +17,7 @@
       "command": "python3 /usr/local/libexec/agent-hooks/scan-guard.py",
       "requires": "/usr/local/libexec/agent-hooks/scan-guard.py",
       "timeout": 10,
-      "harnesses": {"claude": "hook", "pi": "shell", "codex": "pending"}
+      "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
     },
     {
       "name": "rm-guard",
@@ -26,7 +26,7 @@
       "command": "python3 /usr/local/libexec/agent-hooks/rm-guard.py",
       "requires": "/usr/local/libexec/agent-hooks/rm-guard.py",
       "timeout": 10,
-      "harnesses": {"claude": "hook", "pi": "shell", "codex": "pending"}
+      "harnesses": {"claude": "hook", "pi": "shell", "codex": "hook"}
     },
     {
       "name": "presence-tag-agent",
@@ -44,7 +44,7 @@
       "command": "python3 /usr/local/libexec/agent-hooks/fixer-suggest.py",
       "requires": "/usr/local/libexec/agent-hooks/fixer-suggest.py",
       "timeout": 5,
-      "harnesses": {"claude": "hook", "pi": "extension", "codex": "pending"}
+      "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
     },
     {
       "name": "presence-heartbeat",
@@ -69,7 +69,15 @@
       "requires": "/usr/local/libexec/agent-hooks/auto-learn.py",
       "timeout": 300,
       "async": true,
-      "harnesses": {"claude": "hook", "pi": "extension", "codex": "pending"}
+      "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
+    },
+    {
+      "name": "auto-learn-prompt",
+      "event": "UserPromptSubmit",
+      "command": "python3 /usr/local/libexec/agent-hooks/auto-learn.py",
+      "requires": "/usr/local/libexec/agent-hooks/auto-learn.py",
+      "timeout": 5,
+      "harnesses": {"codex": "hook"}
     },
     {
       "name": "codex-budget-turn-end",

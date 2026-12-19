@@ -51,7 +51,8 @@ Matching works on shell tokens, so the same words inside a quoted grep pattern,
 a commit message or a heredoc body never trigger it. devvm-io-guard covers the
 rest at run time, by watching the disk instead of the command text.
 
-Exit codes: 0 = allow, 2 = block and return stderr to Claude.
+Exit codes: 0 = allow, 2 = block and return stderr to the agent; for Codex
+(AGENT_HOOKS_HARNESS=codex) a block is a PreToolUse deny on stdout, exit 0.
 """
 import json
 import os
@@ -601,6 +602,21 @@ def check(cmd):
     return None
 
 
+def block(hit):
+    """Block the command: exit 2 with the reason on stderr, or for Codex, whose
+    rendered hook command sends stderr to /dev/null so a crash never reads as
+    a block, a PreToolUse deny on stdout with exit 0."""
+    if os.environ.get("AGENT_HOOKS_HARNESS") == "codex":
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": hit,
+        }}))
+        sys.exit(0)
+    print(hit, file=sys.stderr)
+    sys.exit(2)
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -618,8 +634,7 @@ def main():
         sys.exit(0)                       # a guard bug must never block real work
     if not hit:
         sys.exit(0)
-    print(hit, file=sys.stderr)
-    sys.exit(2)
+    block(hit)
 
 
 if __name__ == "__main__":
