@@ -1,9 +1,10 @@
-# Weekly curation for Milka's photo frame (see frame-milka.tf).
+# Daily curation for Milka's photo frame (see frame-milka.tf).
 #
 # Her library arrives mostly through Viber, so alongside the photographs it keeps
-# collecting forwarded greeting cards, joke text-images and captures of
-# conversations. The frame excludes one album; this job files the new arrivals of
-# that kind into it so the exclusion does not go stale the moment it is applied.
+# collecting forwarded greeting cards, icons, memes, chess-puzzle screenshots and
+# captures of conversations. She wants only photos of people and places. The
+# frame excludes one album; this job files the new arrivals of that kind into it.
+# How it decides, and the backtest behind it, is in frame_sync_milka.py.
 #
 # Uses its own key rather than the frame's: the frame's key is read-only on
 # purpose (it is what sits on a kiosk), and adding to an album is a write. The
@@ -39,11 +40,12 @@ resource "kubernetes_cron_job_v1" "frame-sync-milka" {
     concurrency_policy            = "Forbid"
     failed_jobs_history_limit     = 3
     successful_jobs_history_limit = 1
-    # Sundays 03:00 UTC — an hour after frame-sync-emo, so the two do not put
+    # Daily 03:00 UTC, so a forwarded card stays on the frame for a day at
+    # most. An hour after frame-sync-emo's Sunday run, so the two do not put
     # their CLIP searches on the shared GPU at the same moment. No time_zone
     # attribute: it is not used anywhere in this repo with this provider and the
     # apply rejects it (2026-07-11).
-    schedule                  = "0 3 * * 0"
+    schedule                  = "0 3 * * *"
     starting_deadline_seconds = 300
     job_template {
       metadata {}
@@ -78,19 +80,11 @@ resource "kubernetes_cron_job_v1" "frame-sync-milka" {
                 value = "0d174625-d279-49dd-a446-0eaeda03d7ff"
               }
               env {
-                # A week's arrivals plus a week of slack, so one skipped run does
-                # not leave a gap that never gets classified.
+                # Arrivals of the last two weeks, so skipped runs leave no gap.
+                # Re-reading a day's arrivals is harmless: what the album holds is
+                # skipped, and a kept photo is judged the same way again.
                 name  = "DAYS"
                 value = "14"
-              }
-              env {
-                # Kept small deliberately. The window holds far fewer assets than
-                # the whole library, so the same size reaches much deeper into the
-                # ranking — and precision falls off the deep end, which is where
-                # the errors that matter live (2026-08-23: at 60 the delivery-app
-                # query returned her own camera photos of people with parcels).
-                name  = "PER_QUERY"
-                value = "60"
               }
               env {
                 name  = "DRY_RUN"
