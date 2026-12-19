@@ -79,15 +79,20 @@ resource "kubernetes_persistent_volume_claim" "data_proxmox" {
     # requests.storage so the next TF apply doesn't try to shrink it back
     # (K8s rejects shrinks → apply fails). To bump the floor manually:
     # temporarily remove this block, apply the new size, re-add the block,
-    # apply again.
-    ignore_changes = [spec[0].resources[0].requests]
+    # apply again. pvc-autoresizer also stamps
+    # resize.topolvm.io/pre_capacity_bytes on its first resize and keeps it;
+    # ignore it too, or every resized PVC plans as drift.
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 ```
 - `wait_until_bound = false` is **required** (WaitForFirstConsumer binding)
 - Deployment strategy **must be Recreate** (RWO volumes)
 - Autoresizer annotations are **required** on all proxmox-lvm PVCs
-- `lifecycle.ignore_changes` on `requests` is **required** to coexist with the autoresizer
+- `lifecycle.ignore_changes` on `requests` and on the `resize.topolvm.io/pre_capacity_bytes` annotation is **required** to coexist with the autoresizer (most existing PVCs carry only `requests`; add the annotation when you touch one, since its first resize otherwise drifts the stack)
 - `PVPredictedFull` compares a volume's 24h projection with the larger of its size and its `storage_limit` (record `pvc:resize_storage_limit:bytes`). That record lists each limit value in use; a new value (say `"70Gi"`) needs a line there in `stacks/monitoring/modules/monitoring/prometheus_chart_values.tpl`, or the PVC falls back to its current size and warns early.
 - Every proxmox-lvm app **MUST** add a backup CronJob writing to NFS `/mnt/main/<app>-backup/`
 
@@ -113,7 +118,10 @@ resource "kubernetes_persistent_volume_claim" "data_encrypted" {
   }
   lifecycle {
     # See data_proxmox above — required for autoresizer coexistence.
-    ignore_changes = [spec[0].resources[0].requests]
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 ```

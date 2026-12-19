@@ -228,7 +228,13 @@ resource "kubernetes_persistent_volume_claim" "cache" {
   }
   lifecycle {
     # pvc-autoresizer grows this PVC; do not shrink it back on apply.
-    ignore_changes = [spec[0].resources[0].requests]
+    # After its first resize pvc-autoresizer also leaves
+    # resize.topolvm.io/pre_capacity_bytes on the PVC for good; Terraform must
+    # not strip it, or every resize shows as drift (DriftUnaddressed).
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 
@@ -401,7 +407,13 @@ resource "kubernetes_persistent_volume_claim" "apps_cache" {
   }
   lifecycle {
     # pvc-autoresizer grows this PVC; do not shrink it back on apply.
-    ignore_changes = [spec[0].resources[0].requests]
+    # After its first resize pvc-autoresizer also leaves
+    # resize.topolvm.io/pre_capacity_bytes on the PVC for good; Terraform must
+    # not strip it, or every resize shows as drift (DriftUnaddressed).
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 
@@ -592,7 +604,13 @@ resource "kubernetes_persistent_volume_claim" "cloud_apps_cache" {
   }
   lifecycle {
     # pvc-autoresizer grows this PVC; do not shrink it back on apply.
-    ignore_changes = [spec[0].resources[0].requests]
+    # After its first resize pvc-autoresizer also leaves
+    # resize.topolvm.io/pre_capacity_bytes on the PVC for good; Terraform must
+    # not strip it, or every resize shows as drift (DriftUnaddressed).
+    ignore_changes = [
+      spec[0].resources[0].requests,
+      metadata[0].annotations["resize.topolvm.io/pre_capacity_bytes"],
+    ]
   }
 }
 

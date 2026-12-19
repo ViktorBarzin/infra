@@ -291,6 +291,46 @@ steps:
             echo "App stacks after module fan-out: $(wc -l < .app_apply | tr -d ' ')"
           fi
 
+          # ── Fan a change to a file OUTSIDE stacks/ and modules/ out to the
+          #    stacks that read it with file()/templatefile() ──
+          #
+          # Some stacks embed repo files such as scripts/kured-lock.sh,
+          # scripts/update_k8s.sh or scripts/workstation/roster.yaml in a
+          # ConfigMap or a local, through a path.module-relative "../../" path.
+          # A push that changed only that file applied none of them, so the
+          # stack sat drifted until DriftUnaddressed fired: 2026-12-15 changed
+          # scripts/kured-lock.sh and k8s-version-upgrade's script ConfigMap
+          # stayed stale for 93h. Match is on the "/../<path>" form only, so a
+          # comment naming the file does not trigger an apply.
+          ROOT_FILES=$(git diff --name-only "$DIFF_BASE" HEAD | grep -vE '^(stacks|modules)/' || true)
+          for rf in $ROOT_FILES; do
+            grep -rlF --include='*.tf' "/../$rf\"" stacks/ 2>/dev/null | cut -d/ -f2 | sort -u | while read -r stack; do
+              [ -f "stacks/$stack/terragrunt.hcl" ] || continue
+              echo "  $rf is read by stacks/$stack"
+              if echo "$PLATFORM_STACKS" | grep -qw "$stack"; then
+                echo "$stack" >> .platform_apply
+              else
+                echo "$stack" >> .app_apply
+              fi
+            done
+          done
+          # De-duplicate keeping order: .platform_apply follows PLATFORM_STACKS.
+          awk '!seen[$0]++' .platform_apply > .dedup && mv .dedup .platform_apply
+          awk '!seen[$0]++' .app_apply > .dedup && mv .dedup .app_apply
+
+          # ── Re-apply k8s-dashboard after rbac ──
+          #
+          # stacks/k8s-dashboard/dashboard_injector.tf reads rbac's k8s-user-roles
+          # ConfigMap and each owner's dashboard SA token Secret at plan time and
+          # writes them into the injector's nginx config. An rbac apply that
+          # changed users or tokens left k8s-dashboard drifted until someone
+          # applied it by hand (DriftUnaddressed, 2026-12-19). Platform stacks
+          # apply before app stacks, so appending it here runs it after rbac.
+          if grep -qx rbac .platform_apply && ! grep -qx k8s-dashboard .app_apply; then
+            echo "rbac is applied: re-applying k8s-dashboard after it"
+            echo k8s-dashboard >> .app_apply
+          fi
+
           # ── Re-apply stacks/cloud LAST when another stack's hosts change ──
           #
           # stacks/cloud/taken_hosts.tf reads every live Ingress and
