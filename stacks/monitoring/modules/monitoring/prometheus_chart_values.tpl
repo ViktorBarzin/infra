@@ -6852,13 +6852,39 @@ serverFiles:
               summary: "authentik '/' router 5xx rate {{ $value | printf \"%.1f\" }}% — episodic backend-unavailable (blank login / 30s hang)"
               description: "The authentik UI '/' router is returning 502/503/504 — all 3 goauthentik-server pods are likely NotReady together during a PG/pgbouncer transient. Check `kubectl -n authentik get endpointslices` (should never be empty) and CNPG health."
           - alert: HighServiceErrorRate
+            # Load-test routes (`*-load-test-*`, a deliberate test from the
+            # devvm, stacks/real-estate-crawler/wrongmove-load-test-window.tf)
+            # are left out, as in ScrapeVolumeAnomaly and IngressTTFB. Their
+            # own service is excluded by name, but every 5xx they return is
+            # ALSO counted on traefik-error-pages-errorpage-service (the errors
+            # middleware fetches the themed page), whose ratio is always ~100%
+            # and which carries no route label. So the load-test routers' 500-504
+            # (traefik_router_requests_total keeps the route) are subtracted
+            # from the error-pages series. error-pages itself stays in: a
+            # backend with no endpoints shows its 503s ONLY there (the frigate
+            # and matrix outages of 2026-12-10/12 did; both still match).
+            # Added 2026-12-19: a Wrongmove load test at 18:30-18:45 UTC put
+            # 0.76 req/s of 503s on the load-test route (1.2% of 63 req/s) and
+            # the same 0.76 req/s on error-pages, which fired both rules.
             expr: |
               (
-                sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*"}[5m])) by (service)
-                / sum(rate(traefik_service_requests_total{service!~".*nextcloud.*"}[5m])) by (service)
+                (
+                  (sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                    - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+                  or sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                )
+                / (
+                  (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                    - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+                  or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                )
                 * 100
               ) > 10
-              and sum(rate(traefik_service_requests_total{service!~".*nextcloud.*"}[5m])) by (service) > 0.1
+              and (
+                (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                  - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+                or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+              ) > 0.1
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 10m
             labels:
@@ -7295,13 +7321,39 @@ serverFiles:
             # Rolling upgrades / pod migrations cause brief 5xx spikes that
             # clear within 1-2 min. Only persistent 5xx indicates a real
             # problem. Raised from 5m to 10m on 2026-05-18.
+            # Load-test routes (`*-load-test-*`, a deliberate test from the
+            # devvm, stacks/real-estate-crawler/wrongmove-load-test-window.tf)
+            # are left out, as in ScrapeVolumeAnomaly and IngressTTFB. Their
+            # own service is excluded by name, but every 5xx they return is
+            # ALSO counted on traefik-error-pages-errorpage-service (the errors
+            # middleware fetches the themed page), whose ratio is always ~100%
+            # and which carries no route label. So the load-test routers' 500-504
+            # (traefik_router_requests_total keeps the route) are subtracted
+            # from the error-pages series. error-pages itself stays in: a
+            # backend with no endpoints shows its 503s ONLY there (the frigate
+            # and matrix outages of 2026-12-10/12 did; both still match).
+            # Added 2026-12-19: a Wrongmove load test at 18:30-18:45 UTC put
+            # 0.76 req/s of 503s on the load-test route (1.2% of 63 req/s) and
+            # the same 0.76 req/s on error-pages, which fired both rules.
             expr: |
               (
-                sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*"}[5m])) by (service)
-                / sum(rate(traefik_service_requests_total{service!~".*nextcloud.*"}[5m])) by (service)
+                (
+                  (sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                    - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+                  or sum(rate(traefik_service_requests_total{code=~"5..", service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                )
+                / (
+                  (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                    - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+                  or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                )
                 * 100
               ) > 5
-              and sum(rate(traefik_service_requests_total{service!~".*nextcloud.*"}[5m])) by (service) > 0.1
+              and (
+                (sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+                  - on(service) label_replace(sum(rate(traefik_router_requests_total{router=~".*-load-test-.*",code=~"50[0-4]"}[5m])), "service", "traefik-error-pages-errorpage-service@kubernetescrd", "", ""))
+                or sum(rate(traefik_service_requests_total{service!~".*nextcloud.*|.*-load-test-.*"}[5m])) by (service)
+              ) > 0.1
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 10m
             labels:

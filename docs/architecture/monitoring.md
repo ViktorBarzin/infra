@@ -337,7 +337,12 @@ from start to finish, so it also counts:
   2026-12-19 the edge-volume alert `ScrapeVolumeAnomaly` leaves them out too,
   together with the error-pages service, whose requests repeat ones already
   counted on their origin service (a test answered with 503s doubled the
-  edge rate through it).
+  edge rate through it). The 5xx ratio alerts `HighServiceErrorRate` and
+  `IngressErrorRate5xxHigh` also leave them out, but they keep the error-pages
+  service, because a backend with no endpoints shows its 503s only there.
+  Instead they subtract the load-test routers' 500-504
+  (`traefik_router_requests_total`, which keeps the route) from the
+  error-pages series.
 - **Payload transfer on a low-traffic proxy.** `reverse-proxy-ha-london`
   (since 2026-12-10, joining `ha-sofia`): it serves a few requests a minute, so
   one cold load of the HA app (~60 chunks and images fetched at once from a
