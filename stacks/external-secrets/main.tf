@@ -11,7 +11,44 @@ resource "kubernetes_namespace" "external_secrets" {
   }
 }
 
+# Storage migration for chart 3.0.0, which drops v1beta1 from the CRDs (infra#310).
+# The 2026-06 0.12->2.x migration rewrote every CR to v1 but left "v1beta1" in each
+# CRD's status.storedVersions, and Kubernetes refuses a CRD update that removes a
+# version still listed there: the first 3.0.0 apply failed on exactly that.
+# This rewrites every object of the four kinds unchanged (so etcd holds them as v1,
+# per the upstream 3.0 migration guide), and only then sets storedVersions to ["v1"].
+# Idempotent: a CRD whose storedVersions no longer lists v1beta1 is skipped.
+resource "terraform_data" "eso_v1beta1_storage_migration" {
+  triggers_replace = { version = 1 }
+
+  provisioner "local-exec" {
+    interpreter = ["bash", "-c"]
+    command     = <<-EOT
+      set -euo pipefail
+      k() { kubectl --kubeconfig ${var.kube_config_path} "$@"; }
+      for kind in externalsecrets secretstores clustersecretstores clusterexternalsecrets; do
+        crd="$kind.external-secrets.io"
+        if ! k get crd "$crd" -o jsonpath='{.status.storedVersions}' | grep -q v1beta1; then
+          echo "$crd: storedVersions has no v1beta1, nothing to migrate"; continue
+        fi
+        n=$(k get "$crd" -A -o json | jq '.items | length')
+        if [ "$n" -gt 0 ]; then
+          # A Conflict means something else wrote the object meanwhile, which
+          # re-encodes it as v1 too; any other error stops before the prune.
+          out=$(k get "$crd" -A -o json | k replace -f - 2>&1) || true
+          bad=$(grep -v ' replaced$' <<<"$out" | grep -v -e 'the object has been modified' -e '^Warning:' || true)
+          if [ -n "$bad" ]; then echo "$bad" >&2; echo "$crd: rewrite failed, storedVersions left as is" >&2; exit 1; fi
+        fi
+        k patch crd "$crd" --subresource=status --type=merge -p '{"status":{"storedVersions":["v1"]}}'
+        echo "$crd: rewrote $n objects, storedVersions now $(k get crd "$crd" -o jsonpath='{.status.storedVersions}')"
+      done
+    EOT
+  }
+}
+
 resource "helm_release" "external_secrets" {
+  depends_on = [terraform_data.eso_v1beta1_storage_migration]
+
   name       = "external-secrets"
   namespace  = kubernetes_namespace.external_secrets.metadata[0].name
   repository = "https://charts.external-secrets.io"
