@@ -86,16 +86,17 @@ PG_URL = os.environ.get("SLEEP_CLEANUP_PG_URL")
 
 
 def ha_mean(timeline, start, length):
-    """Home Assistant's compile: numeric states only, each lasting until the next numeric one."""
-    nums = []
-    for ts, v in timeline:
+    """Home Assistant's compile: the state in effect at the start and the states inside the
+    period, numeric ones only, each lasting until the next numeric one. A non-numeric state in
+    effect at the start hides any older number (ha-london, 2026-12-16 and 2026-12-18)."""
+    end = start + length
+    window = [p for p in timeline if p[0] <= start][-1:] + [p for p in timeline if start < p[0] < end]
+    points = []
+    for ts, v in window:
         try:
-            nums.append((ts, float(v)))
+            points.append((max(ts, start), float(v)))
         except ValueError:
             pass
-    end = start + length
-    carry = [v for ts, v in nums if ts <= start]
-    points = ([(start, carry[-1])] if carry else []) + [(ts, v) for ts, v in nums if start < ts < end]
     if not points:
         return None
     total = 0.0
@@ -146,12 +147,12 @@ class Recorder:
             (self.meta[name],),
         ).fetchall()
 
-    def compile(self, until_hours):
+    def compile(self, until_hours, from_hours=0):
         end = T0 + until_hours * H
         for name, mid in self.meta.items():
             tl = self.timeline(name)
             for table, length in (("statistics", 3600), ("statistics_short_term", 300)):
-                start = T0
+                start = T0 + from_hours * H
                 while start + length <= end:
                     stats = ha_mean(tl, start, length)
                     if stats:
@@ -241,6 +242,21 @@ class CleanupTest(unittest.TestCase):
         # The hour the blank starts keeps the night before for its first minutes only.
         self.assertEqual(self.rec.hourly("core_sleep", 15), (270.0, 270.0, 270.0))
         self.assertEqual(self.rec.hourly("core_sleep", 30), (255.0, 255.0, 255.0))
+
+    def test_the_morning_after_a_blanked_night_passes_the_self_check(self):
+        night(self.rec, 0, 380, 270, 30, 80, 5)           # clean
+        night(self.rec, 30, 380, 300, 40, 115, 25)        # inflated, no clean reading: blanked
+        self.rec.compile(31)
+        self.run_job(31)
+        self.rec.conn.commit()
+        night(self.rec, 54.5, 400, 255, 20, 125, 40)      # next morning, clean
+        # HA compiles these hours after the blank is written: the hour starts at unknown.
+        self.rec.compile(60, from_hours=31)
+
+        out = self.run_job(60)
+
+        self.assertEqual(out["status"], "ok", out.get("mismatches"))
+        self.assertEqual(self.rec.hourly("core_sleep", 54), (255.0, 255.0, 255.0))
 
     def test_new_night_that_is_shorter_is_not_given_the_last_night(self):
         night(self.rec, 0, 480, 300, 60, 120, 10)

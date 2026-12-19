@@ -177,6 +177,20 @@ def carried(points):
     return out
 
 
+def compiled(points, start, length):
+    """The row HA's statistics compiler writes for [start, start+length).
+
+    HA reads the state in effect at the start and the states inside the period, and drops
+    the non-numeric ones. A number carries across an `unknown` inside the period, but an
+    `unknown` in effect at the start hides any older number: the period starts at its
+    first number. Seen on ha-london on 2026-12-16 and 2026-12-18, the mornings after a
+    blanked night.
+    """
+    end = start + length
+    window = [p for p in points if p[0] <= start][-1:] + [p for p in points if start < p[0] < end]
+    return time_weighted(carried(window), start, length)
+
+
 @dataclass
 class Row:
     state_id: int
@@ -318,7 +332,7 @@ def plan_entity(conn, entity_id, rows, new_states, since, now, plan):
                 near_blank = any(start - length <= ts < end + length for ts in blank_stamps)
                 if near_blank:
                     continue
-                expect = time_weighted(carried(old_points), start, length)
+                expect = compiled(old_points, start, length)
                 plan.checked += 1
                 if expect is None or any(not close(a, b) for a, b in zip(expect, (mean, lo, hi))):
                     plan.mismatches.append({"table": table, "entity": entity_id, "start": start,

@@ -514,7 +514,11 @@ the corrected states.
 Before it writes, the job recomputes the statistics rows it does not change.
 It compares them with HA's own. Any difference stops the run with
 `self_check_failed`, because the job's model of HA's statistics compiler no
-longer holds, for example after an HA upgrade. A missing database column stops
+longer holds, for example after an HA upgrade. The model follows HA's compiler:
+a number carries across an `unknown` inside a period, but an `unknown` in effect
+at the start of a period hides any older number. Until 2026-12-19 the model
+carried the older number, so every morning after a blanked night failed the
+check for 72 hours and the job repaired nothing. A missing database column stops
 it with `schema_changed`. Before it went live, a replay of the 2026-11-06 to
 11-12 data gave the same 12 state rows and 2,376 statistics changes as the
 manual repair of 2026-11-12.
