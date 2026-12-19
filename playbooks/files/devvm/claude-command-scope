@@ -32,9 +32,10 @@
 # t3-provision-users writes 0600 from Vault. homelab reads that file itself;
 # the export is for skills and scripts that check the variable, such as a
 # publish-page skill that stops when $PAGES_API_KEY is missing. A variable
-# already set wins; only NAME=value lines with an upper-case NAME count; a
-# file that is not the user's own, or that others can read, is skipped. Pi's
-# shell (agent-shell) does the same.
+# already set wins; only MEMORY_API_KEY, MEMORY_API_URL, PAGES_API_KEY and
+# PAGES_API_URL count, never a name such as ANTHROPIC_API_KEY that a nested
+# harness would pick up; a file that is not the user's own, or that others can
+# read, is skipped. Pi's shell (agent-shell) and homelab read the same set.
 #
 # Installed by playbooks/devvm.yml and set org-wide in
 # scripts/workstation/managed-settings.json.
@@ -52,7 +53,8 @@ if [ -f "$_ccs_keys" ] && [ -O "$_ccs_keys" ] && [ -r "$_ccs_keys" ] \
     _ccs_name="${_ccs_line%%=*}"
     [ "$_ccs_name" != "$_ccs_line" ] || continue
     case "$_ccs_name" in
-      ''|[0-9]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*) continue ;;
+      MEMORY_API_KEY|MEMORY_API_URL|PAGES_API_KEY|PAGES_API_URL) ;;
+      *) continue ;;
     esac
     eval "_ccs_have=\${$_ccs_name:-}"
     [ -n "$_ccs_have" ] || export "$_ccs_name=${_ccs_line#*=}"

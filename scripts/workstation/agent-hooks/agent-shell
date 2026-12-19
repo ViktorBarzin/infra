@@ -33,8 +33,9 @@ The command also gets the user's agent-tool keys from
 t3-provision-users writes 0600 from Vault, as claude-command-scope gives them
 to Claude Code's commands. homelab reads that file itself; the export is for
 skills and scripts that check the variable. A variable already set wins; only
-NAME=value lines with an upper-case NAME count; a file that is not the user's
-own, or that others can read, is skipped. The hooks do not get them.
+MEMORY_API_KEY, MEMORY_API_URL, PAGES_API_KEY and PAGES_API_URL count, so the
+file cannot hand a nested harness ANTHROPIC_API_KEY; a file that is not the
+user's own, or that others can read, is skipped. The hooks do not get them.
 
 The command also gets the environment of the user's login shell, as Claude
 Code's commands get the user's shell snapshot: a variable Pi's environment
@@ -71,7 +72,9 @@ import threading
 BASH = "/bin/bash"
 DEFAULT_MANIFEST = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hooks.json")
 DEFAULT_TIMEOUT_SECONDS = 10
-KEY_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
+# The only names keys.env may export: never ANTHROPIC_API_KEY or a *_BASE_URL,
+# which a nested pi, claude or codex would pick up. homelab reads the same set.
+AGENT_KEY_NAMES = ("MEMORY_API_KEY", "MEMORY_API_URL", "PAGES_API_KEY", "PAGES_API_URL")
 
 
 def shell_hooks():
@@ -261,7 +264,7 @@ def agent_keys():
     keys = {}
     for line in lines:
         name, sep, value = line.strip().partition("=")
-        if sep and KEY_NAME.fullmatch(name):
+        if sep and name in AGENT_KEY_NAMES:
             keys[name] = value
     return keys
 

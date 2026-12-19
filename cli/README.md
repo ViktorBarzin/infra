@@ -110,7 +110,7 @@ memory MCP wraps), authed with `MEMORY_API_KEY` (or `CLAUDE_MEMORY_API_KEY`)
 against `MEMORY_API_URL` (defaults to the ingress). Each is read from the
 environment, else from `~/.config/agents/keys.env`, one `NAME=value` per line,
 which `t3-provision-users` writes 0600 on the devvm; a file others can read is
-refused. `homelab pages` reads `PAGES_API_KEY` and `PAGES_API_URL` the same way. Because it hits the HTTP API directly, it **works even when the MCP
+refused. `homelab pages` reads `PAGES_API_KEY` and `PAGES_API_URL` the same way. From the file only `MEMORY_API_KEY`, `MEMORY_API_URL`, `PAGES_API_KEY` and `PAGES_API_URL` count. Because it hits the HTTP API directly, it **works even when the MCP
 frontend is down**.
 
 | Command | Tier | What it does |

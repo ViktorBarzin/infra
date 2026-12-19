@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 )
@@ -20,9 +19,15 @@ import (
 // in the environment still wins.
 //
 // The file is one NAME=value per line; blank lines and lines starting with #
-// are skipped, and the value is the rest of the line, unquoted.
+// are skipped, and the value is the rest of the line, unquoted. Only the
+// names below count: the file must never hand homelab, or the shells that
+// export it (claude-command-scope, agent-shell), a name such as
+// ANTHROPIC_API_KEY that a nested harness would pick up.
 
-var agentKeyName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+var agentKeyNames = map[string]bool{
+	"MEMORY_API_KEY": true, "MEMORY_API_URL": true,
+	"PAGES_API_KEY": true, "PAGES_API_URL": true,
+}
 
 // agentKeysPath is ~/.config/agents/keys.env, or "" when there is no home.
 func agentKeysPath() string {
@@ -86,7 +91,7 @@ func readAgentKeys(path string) (map[string]string, error) {
 			continue
 		}
 		name, value, ok := strings.Cut(line, "=")
-		if !ok || !agentKeyName.MatchString(name) {
+		if !ok || !agentKeyNames[name] {
 			continue
 		}
 		vals[name] = value

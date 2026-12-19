@@ -378,6 +378,17 @@ def test_the_keys_file_reaches_the_command(box):
     assert r.stdout == "mem-k pages-k\n"
 
 
+def test_only_the_agent_tool_key_names_are_exported(box):
+    """keys.env could hold any name; a nested pi, claude or codex must not get
+    ANTHROPIC_API_KEY or a *_BASE_URL from it."""
+    write_keys(box, "ANTHROPIC_API_KEY=leak\nANTHROPIC_BASE_URL=http://x\nOPENAI_API_KEY=o\n"
+                    "MEMORY_API_KEY=mk\nMEMORY_API_URL=mu\nPAGES_API_KEY=pk\nPAGES_API_URL=pu\n")
+    r = box.run("-c", 'echo "${ANTHROPIC_API_KEY:-unset} ${ANTHROPIC_BASE_URL:-unset} '
+                      '${OPENAI_API_KEY:-unset} $MEMORY_API_KEY $MEMORY_API_URL $PAGES_API_KEY $PAGES_API_URL"',
+                ANTHROPIC_API_KEY="", ANTHROPIC_BASE_URL="", OPENAI_API_KEY="")
+    assert r.stdout == "unset unset unset mk mu pk pu\n"
+
+
 def test_a_variable_already_set_wins_over_the_keys_file(box):
     write_keys(box, "MEMORY_API_KEY=from-file\n")
     r = box.run("-c", 'echo "$MEMORY_API_KEY"', MEMORY_API_KEY="from-env")

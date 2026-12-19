@@ -91,6 +91,29 @@ func TestKeysFileIgnoresLinesThatAreNotAssignments(t *testing.T) {
 	}
 }
 
+func TestKeysFileYieldsOnlyTheAgentToolKeys(t *testing.T) {
+	home := keysHome(t, "ANTHROPIC_API_KEY=leak\nOPENAI_API_KEY=o\nCLAUDE_MEMORY_API_KEY=old\n"+
+		"MEMORY_API_KEY=mk\nMEMORY_API_URL=mu\nPAGES_API_KEY=pk\nPAGES_API_URL=pu\n", 0o600)
+	vals, err := readAgentKeys(filepath.Join(home, ".config", "agents", "keys.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"MEMORY_API_KEY": "mk", "MEMORY_API_URL": "mu",
+		"PAGES_API_KEY": "pk", "PAGES_API_URL": "pu"}
+	if len(vals) != len(want) {
+		t.Fatalf("readAgentKeys = %v, want only %v", vals, want)
+	}
+	for k, v := range want {
+		if vals[k] != v {
+			t.Fatalf("readAgentKeys[%s] = %q, want %q", k, vals[k], v)
+		}
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	if got, _ := agentEnv("ANTHROPIC_API_KEY"); got != "" {
+		t.Fatalf("agentEnv(ANTHROPIC_API_KEY) = %q from keys.env; want empty", got)
+	}
+}
+
 func TestMemoryClientReadsTheKeysFile(t *testing.T) {
 	keysHome(t, "MEMORY_API_KEY=mem-k\n", 0o600)
 	c, err := newMemoryClient()
