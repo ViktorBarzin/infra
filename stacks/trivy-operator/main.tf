@@ -229,6 +229,15 @@ resource "helm_release" "trivy_operator" {
             paths     = ["/root/.npm/**"]
             statement = "Expired read-only Azure SAS URL in the npm cache of the Playwright base image used by chrome-service."
           },
+          {
+            id = "private-key"
+            # Test fixture in the openid_connect gem's spec/ directory, which
+            # the gem package ships. Byte-identical to the file in the public
+            # nov/openid_connect repo at v2.5.0 (checked 2026-12-19, dawarich
+            # 1.26.0). Pinned to that one file, any gem version.
+            paths     = ["/**/gems/openid_connect-*/spec/mock_response/public_keys/private_key.pem"]
+            statement = "Public test-fixture key in the openid_connect Ruby gem's specs, bundled in the dawarich image."
+          },
         ]
       }
 
