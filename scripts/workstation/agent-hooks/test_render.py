@@ -205,7 +205,7 @@ def test_pi_extension_lists_its_hooks_with_when():
                           "presence-release-subagent", "codex-budget-turn-end-subagent"}
     assert hooks["codex-budget-gate"]["when"] == {"piProvider": "openai-codex"}
     assert hooks["codex-budget-turn-end-subagent"]["when"] == {"piProvider": "openai-codex"}
-    assert hooks["auto-learn"]["async"] is True
+    assert "async" not in hooks["auto-learn"]        # it detaches its own worker
 
 
 def test_pi_subagent_stop_is_an_extension_event():
@@ -368,7 +368,7 @@ def test_committed_claude_hooks_name_every_claude_hook():
         assert any(script in c for c in commands), script
     assert not any("~/.claude/hooks" in c or "/.claude/hooks/" in c for c in commands)
     auto = [h for g in hooks["Stop"] for h in g["hooks"] if "auto-learn" in h["command"]]
-    assert auto[0]["async"] is True
+    assert "async" not in auto[0] and auto[0]["timeout"] <= 10
     presence = [h for groups in hooks.values() for g in groups for h in g["hooks"]
                 if "claude-presence" in h["command"]]
     assert {h["timeout"] for h in presence} == {3}

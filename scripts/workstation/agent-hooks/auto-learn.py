@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """
-Stop hook (async): automatic learning extraction via haiku-as-judge.
+Stop hook: automatic learning extraction via haiku-as-judge.
 
 After each reply, sends the turn's user message and the assistant's reply to a
 cheap judge, Haiku through a bare `pi -p`, to detect corrections, preferences,
 decisions, or facts worth storing. If learning events are detected, stores
 them via the `homelab memory` CLI, the only sanctioned memory path on the
 devvm (no direct HTTP, no local SQLite). One copy serves every harness
-(agent-hooks/hooks.json): Claude Code runs it as an async Stop hook, Pi's
-agent-hooks extension starts it detached on agent_settled.
+(agent-hooks/hooks.json) as a short sync Stop hook: it reads the exchange,
+then hands the judge and the store to a worker it detaches (a double fork into
+a session of its own, stdin, stdout and stderr on /dev/null, no other file
+descriptor kept) and exits at once. An async hook does not survive `codex
+exec`, which kills it when it exits (review of 2026-12-19).
 
 The exchange comes from the hook input's last_user_message and
 last_assistant_message when present (Pi sends both; newer Claude Code sends
@@ -24,8 +27,9 @@ session, is skipped.
 Only a person's words are judged. Skipped: a prompt T3 Code relayed from a
 tool (it starts "[T3 Code:": another agent's brief, a thread send, a
 scheduled task), a T3 triage run, every turn of a T3 delegated-task thread
-(T3CODE_THREAD_ID), and headless `claude -p` runs (CLAUDE_CODE_ENTRYPOINT
-sdk-cli). The judge is also told to find nothing in a prompt that reads as
+(T3CODE_THREAD_ID), headless `claude -p` runs (CLAUDE_CODE_ENTRYPOINT
+sdk-cli), and `codex exec` runs (the nearest codex process above the hook
+has `exec` or its alias `e` among its arguments). The judge is also told to find nothing in a prompt that reads as
 written by a program or another agent.
 
 The judge is itself an agent run, so it carries AGENT_HOOKS_CHILD=1 and this
@@ -52,8 +56,6 @@ the candidate's text: a store with no duplicate check writes duplicates.
 ADR-0007: every stored Memory is bounded (1,400 chars) and self-contained;
 oversize knowledge is split by the judge into a hub + part-of details, the
 parts stored with `homelab memory store --link part-of:<hub id>`.
-
-Runs asynchronously — never blocks the session.
 """
 
 import difflib
@@ -110,6 +112,15 @@ AUTOMATED_MARKERS = ("/.t3/userdata/triage/",)
 HEADLESS_ENTRYPOINTS = ("sdk-cli",)
 # The T3 thread id of a delegated task: every prompt in it is an agent's.
 DELEGATED_THREAD_PREFIX = "thread:delegated-task:"
+# Codex's one-shot command and its alias: a script's or an agent's run.
+CODEX_HEADLESS_COMMANDS = ("exec", "e")
+# How a codex process shows in argv[0] or, under a node or shell wrapper,
+# argv[1]: the native binary, /usr/bin/codex (codex.js) and the
+# /usr/local/bin/codex wrapper.
+CODEX_PROGRAMS = ("codex", "codex.js")
+# Codex starts a hook as sh -c "...; python3 auto-learn.py", so its process
+# is the hook's parent or grandparent; a few more levels allow for wrappers.
+CODEX_ANCESTOR_DEPTH = 6
 
 # Shared with the recall hook — one place to look when memory hooks misbehave.
 ERRORS_LOG = os.path.expanduser("~/.claude/tmp/memory-recall-errors.log")
@@ -357,11 +368,46 @@ def automated(text):
     return text.startswith(AUTOMATED_PREFIXES) or any(m in text[:1000] for m in AUTOMATED_MARKERS)
 
 
+def _cmdline(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+            return [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
+    except OSError:
+        return []
+
+
+def _parent(pid):
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            return int(fh.read().rpartition(")")[2].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def codex_args():
+    """The arguments of the nearest codex process above this hook, or None."""
+    pid = os.getppid()
+    for _ in range(CODEX_ANCESTOR_DEPTH):
+        if pid <= 1:
+            return None
+        argv = _cmdline(pid)
+        for i, arg in enumerate(argv[:2]):
+            if os.path.basename(arg) in CODEX_PROGRAMS:
+                return argv[i + 1:]
+        pid = _parent(pid)
+    return None
+
+
 def not_a_person():
     """True when this whole session is run by a program, not a person."""
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "") in HEADLESS_ENTRYPOINTS:
         return True
-    return os.environ.get("T3CODE_THREAD_ID", "").startswith(DELEGATED_THREAD_PREFIX)
+    if os.environ.get("T3CODE_THREAD_ID", "").startswith(DELEGATED_THREAD_PREFIX):
+        return True
+    if os.environ.get("AGENT_HOOKS_HARNESS") == "codex":
+        args = codex_args()
+        return args is not None and any(a in CODEX_HEADLESS_COMMANDS for a in args)
+    return False
 
 
 def read_claude_transcript(path):
@@ -560,6 +606,48 @@ def _judge(user_message, assistant_response):
     return [e for e in events if isinstance(e, dict)] if isinstance(events, list) else []
 
 
+def detach():
+    """Start the worker: True in the worker, False in the hook, which then
+    returns. The worker is the grandchild in a session of its own, so a
+    harness that kills the hook or its process group misses it, and it keeps
+    no pipe to the harness, which would otherwise wait for it. When fork
+    fails, the hook does the work itself."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    try:
+        pid = os.fork()
+    except OSError:
+        return True
+    if pid:
+        os.waitpid(pid, 0)
+        return False
+    try:
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+    except Exception:
+        os._exit(0)
+    return True
+
+
+def judge_and_store(user_message, assistant_response):
+    category_map = {
+        "correction": "preferences",
+        "preference": "preferences",
+        "decision": "decisions",
+        "fact": "facts",
+    }
+    for event in _judge(user_message, assistant_response):
+        try:
+            _store_event(event, category_map)
+        except Exception:
+            pass  # one bad event never stops the rest
+
+
 def main() -> None:
     if os.environ.get(CHILD_ENV) == "1" or os.environ.get(PI_SUBAGENT_CHILD_ENV) == "1":
         return
@@ -584,18 +672,13 @@ def main() -> None:
         return
     if not _first_judging(hook_input.get("session_id"), user_message):
         return
-
-    category_map = {
-        "correction": "preferences",
-        "preference": "preferences",
-        "decision": "decisions",
-        "fact": "facts",
-    }
-    for event in _judge(user_message, assistant_response):
-        try:
-            _store_event(event, category_map)
-        except Exception:
-            pass  # Never crash the async hook
+    if not detach():
+        return
+    try:
+        judge_and_store(user_message, assistant_response)
+    except Exception as e:
+        _log_error(f"auto-learn: {type(e).__name__}: {e}")
+    os._exit(0)
 
 
 if __name__ == "__main__":

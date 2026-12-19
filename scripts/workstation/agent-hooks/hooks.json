@@ -67,8 +67,7 @@
       "event": "Stop",
       "command": "python3 /usr/local/libexec/agent-hooks/auto-learn.py",
       "requires": "/usr/local/libexec/agent-hooks/auto-learn.py",
-      "timeout": 300,
-      "async": true,
+      "timeout": 10,
       "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
     },
     {

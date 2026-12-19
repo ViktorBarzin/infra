@@ -22,6 +22,7 @@ import pathlib
 import stat
 import subprocess
 import sys
+import time
 import types
 
 import pytest
@@ -79,11 +80,33 @@ def box(tmp_path):
                                  state=tmp_path / "cache" / "agent-hooks" / "auto-learn")
 
 
-def run(box, entry, payload):
+def wait_detached(marker, timeout=30):
+    """Wait until no process whose environment holds marker runs: auto-learn
+    judges and stores in a detached worker."""
+    needle, deadline = marker.encode(), time.monotonic() + timeout
+    while True:
+        alive = False
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as fh:
+                    alive = alive or needle in fh.read().split(b"\0")
+            except OSError:
+                continue
+        if not alive:
+            return
+        assert time.monotonic() < deadline, "the detached auto-learn worker did not finish"
+        time.sleep(0.05)
+
+
+def run(box, entry, payload, argv0=()):
+    """Run a rendered hook command as Codex does; argv0 puts a fake codex
+    process, with those arguments, between the test and the hook."""
     cmd = entry["command"].replace(LIBEXEC, str(HERE) + "/")
-    r = subprocess.run(["bash", "-c", cmd], input=json.dumps(payload), capture_output=True,
+    argv = [*argv0, "bash", "-c", cmd] if argv0 else ["bash", "-c", cmd]
+    r = subprocess.run(argv, input=json.dumps(payload), capture_output=True,
                        text=True, timeout=60, env=box.env)
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    wait_detached(f"FAKE_LOG={box.log}")
     return r.stdout.strip()
 
 
@@ -106,8 +129,7 @@ def test_codex_runs_the_four_hooks_once_each():
     rendered("PreToolUse", "scan-guard.py", "Bash")
     rendered("PreToolUse", "rm-guard.py", "Bash")
     rendered("PostToolUse", "fixer-suggest.py", "Bash")
-    stop = rendered("Stop", "auto-learn.py")
-    assert stop.get("async") is True              # the judge takes up to a minute
+    rendered("Stop", "auto-learn.py")
     prompt = rendered("UserPromptSubmit", "auto-learn.py")
     assert "async" not in prompt                  # saved before the turn runs
     assert prompt["timeout"] <= 10
@@ -165,14 +187,52 @@ def save(box, **changes):
                fixture("UserPromptSubmit", **{"prompt": PROMPT, **changes}))
 
 
-def stop(box, **changes):
+def stop(box, argv0=(), **changes):
     transcript = box.tmp / "rollout.jsonl"
     transcript.write_text(json.dumps({"type": "message", "role": "user",
                                       "content": "ROLLOUT-ONLY TEXT"}) + "\n")
     return run(box, rendered("Stop", "auto-learn.py"),
                fixture("Stop", transcript_path=str(transcript),
                        last_assistant_message="Understood, I will check the budget first.",
-                       **changes))
+                       **changes), argv0=argv0)
+
+
+# A stand-in for the native codex binary: it runs the hook command given after
+# its own arguments, as Codex runs a hook.
+FAKE_CODEX = r"""#!/usr/bin/env python3
+import subprocess, sys
+i = sys.argv.index("bash")
+sys.exit(subprocess.run(sys.argv[i:]).returncode)
+"""
+
+
+def fake_codex(box, *args):
+    path = box.tmp / "codex"
+    path.write_text(FAKE_CODEX)
+    path.chmod(0o755)
+    return (str(path), *args)
+
+
+def test_a_codex_exec_run_is_not_judged(box):
+    """codex exec runs a script's or an agent's brief, not a person's words."""
+    codex_exec = fake_codex(box, "exec", "--json", "review this diff")
+    run(box, rendered("UserPromptSubmit", "auto-learn.py"),
+        fixture("UserPromptSubmit", prompt=PROMPT), argv0=codex_exec)
+    assert not box.state.exists() or list(box.state.glob("*.codex-prompt")) == []
+    stop(box, argv0=codex_exec)
+    assert calls(box) == []
+
+
+def test_an_interactive_codex_run_is_judged(box):
+    save(box)
+    stop(box, argv0=fake_codex(box, "--model", "gpt-5.5", "fix the exec flag"))
+    assert len([c for c in calls(box) if c["tool"] == "pi"]) == 1
+
+
+def test_codex_auto_learn_stop_is_sync_with_a_short_timeout():
+    """codex exec kills an async hook when it exits (review of 2026-12-19)."""
+    entry = rendered("Stop", "auto-learn.py")
+    assert "async" not in entry and entry["timeout"] <= 10
 
 
 def test_the_prompt_is_saved_privately_and_nothing_is_printed(box):

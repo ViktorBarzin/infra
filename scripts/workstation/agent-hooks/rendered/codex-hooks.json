@@ -55,9 +55,8 @@
           {
             "type": "command",
             "command": "exec 2>/dev/null; [ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=codex; python3 /usr/local/libexec/agent-hooks/auto-learn.py",
-            "timeout": 300,
-            "onFailure": "continue",
-            "async": true
+            "timeout": 10,
+            "onFailure": "continue"
           },
           {
             "type": "command",

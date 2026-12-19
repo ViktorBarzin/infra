@@ -13,9 +13,11 @@ Pure python: subprocess is mocked — no network, no real CLI. Run:
 
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
+import time
 import types
 
 import pytest
@@ -264,10 +266,12 @@ def test_a_duplicate_part_is_skipped_and_the_rest_stored(cli):
 # `homelab` (memory recall and store) first on PATH. Both log their argv.
 
 FAKE_PI = r"""#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 stdin = "" if sys.stdin.isatty() else sys.stdin.read()
+time.sleep(float(os.environ.get("FAKE_PI_SLEEP", "0")))
 with open(os.environ["FAKE_LOG"], "a") as fh:
     fh.write(json.dumps({"tool": "pi", "argv": sys.argv[1:], "stdin": stdin,
+                         "sid": os.getsid(0),
                          "child": os.environ.get("AGENT_HOOKS_CHILD"),
                          "anthropic_env": {k: v for k, v in os.environ.items()
                                            if k.startswith("ANTHROPIC_")}}) + "\n")
@@ -357,10 +361,35 @@ def box(tmp_path):
     return types.SimpleNamespace(tmp=tmp_path, env=env, log=tmp_path / "log.jsonl")
 
 
+def detached_alive(marker):
+    """True while a process whose environment holds marker still runs: the
+    worker auto-learn detaches, or the fake pi or homelab it started."""
+    needle = marker.encode()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                if needle in fh.read().split(b"\0"):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def wait_detached(marker, timeout=30):
+    deadline = time.monotonic() + timeout
+    while detached_alive(marker):
+        assert time.monotonic() < deadline, "the detached auto-learn worker did not finish"
+        time.sleep(0.05)
+
+
 def run_hook(box, payload, **env):
+    """Run the hook, then wait for the work it detached."""
     proc = subprocess.run([sys.executable, str(_HOOK_PATH)], input=json.dumps(payload),
                           capture_output=True, text=True, timeout=30, env={**box.env, **env})
     assert proc.returncode == 0, proc.stderr
+    wait_detached(f"FAKE_LOG={box.log}")
     calls = []
     if box.log.exists():
         calls = [json.loads(line) for line in box.log.read_text().splitlines()]
@@ -375,6 +404,34 @@ def store_calls(calls):
     return [c["argv"] for c in calls if c["tool"] == "homelab"
             and c["argv"][:2] == ["memory", "store"] and c["argv"][2:3] != ["--help"]]
 
+
+
+def test_the_hook_returns_at_once_and_its_detached_worker_finishes(box):
+    """Every harness runs auto-learn as a short sync hook: the judge and the
+    store run in a worker in a session of its own, with no pipe to the
+    harness, so codex exec exiting or a hook timeout cannot kill it."""
+    payload = {"session_id": "s1", "last_user_message": USER_TEXT,
+               "last_assistant_message": ASSISTANT_TEXT}
+    started = time.monotonic()
+    proc = subprocess.run([sys.executable, str(_HOOK_PATH)], input=json.dumps(payload),
+                          capture_output=True, text=True, timeout=30,
+                          env={**box.env, "FAKE_PI_SLEEP": "3"})
+    took = time.monotonic() - started
+    assert proc.returncode == 0 and (proc.stdout, proc.stderr) == ("", "")
+    assert took < 2, f"the hook took {took:.1f}s; the judge sleeps 3s"
+    assert not box.log.exists()                      # the judge is still running
+    wait_detached(f"FAKE_LOG={box.log}")
+    calls = [json.loads(line) for line in box.log.read_text().splitlines()]
+    [judge] = judge_calls(calls)
+    assert judge["sid"] != os.getsid(0)              # its own session
+    assert len(store_calls(calls)) == 1
+
+
+def test_the_manifest_runs_auto_learn_stop_as_a_short_sync_hook():
+    manifest = json.loads((_HOOK_PATH.parent / "hooks.json").read_text())
+    [entry] = [h for h in manifest["hooks"] if h["name"] == "auto-learn"]
+    assert not entry.get("async")
+    assert entry["timeout"] <= 10
 
 
 def test_a_claude_transcript_exchange_is_judged_and_stored(box):

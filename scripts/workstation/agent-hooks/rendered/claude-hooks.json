@@ -59,8 +59,7 @@
           {
             "type": "command",
             "command": "[ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/auto-learn.py",
-            "timeout": 300,
-            "async": true
+            "timeout": 10
           }
         ]
       }
