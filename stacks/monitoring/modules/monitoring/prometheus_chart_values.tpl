@@ -2931,6 +2931,9 @@ serverFiles:
             # 2026-09-06. pg_prewarm does not descend into TOAST, so warming
             # smart_search warmed a 13MB stub and left ~706MB of vectors cold
             # while immich_clip_index_cached_pct still read 100%.
+            # Despite the name, the gauge covers the smart_search heap AND its
+            # TOAST: Immich v4.0.0 stores the vectors inline as halfvec, the
+            # TOAST is empty, and a TOAST-only gauge read 0% (fired 2026-12-19).
             expr: immich_smart_search_toast_cached_pct{job="immich-search-probe"} >= 0 and immich_smart_search_toast_cached_pct{job="immich-search-probe"} < 50
             for: 15m
             labels:

@@ -1398,9 +1398,11 @@ resource "kubernetes_service" "immich-machine-learning" {
 #         · times a representative random-vector ANN query two ways: what
 #           Postgres says the query took (the alerting series) and how long
 #           the psql process took end to end (context only)
-#         · reads clip_index AND smart_search-TOAST residency from pg_buffercache.
-#           Both matter: clip_index holds the quantized codes vchordrq scans,
-#           the TOAST holds the full-precision vectors it re-ranks with.
+#         · reads clip_index AND smart_search (heap + TOAST) residency from
+#           pg_buffercache. Both matter: clip_index holds the quantized codes
+#           vchordrq scans, smart_search holds the full-precision vectors it
+#           re-ranks with (in the TOAST up to Immich v3.x, inline in the heap
+#           as halfvec from v4.0.0).
 #         · writes Prometheus exposition text to a shared emptyDir
 #   then, in parallel:
 #     push    (curl image) — POSTs those metrics to the Pushgateway
@@ -1557,10 +1559,19 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                 if [ -z "$pct" ]; then pct=-1; fi
                 # The other half of the smart-search read path. vchordrq scans the
                 # quantized codes in clip_index, then RE-RANKS by reading the
-                # full-precision vectors, which live in smart_search's TOAST. Until
-                # 2026-09-06 nothing measured that relation, so clip_index at 100%
-                # was read as "the cache is fine" while the re-rank ran cold.
-                toast_pct=$(psql -tA -c "SELECT COALESCE(round(100.0*count(b.bufferid)*8192/greatest(pg_relation_size(t.oid),1),1),0) FROM pg_class c JOIN pg_class t ON t.oid=c.reltoastrelid LEFT JOIN pg_buffercache b ON b.relfilenode=pg_relation_filenode(t.oid) WHERE c.relname='smart_search' AND c.relnamespace='public'::regnamespace GROUP BY t.oid" 2>/dev/null)
+                # full-precision vectors from smart_search. Until 2026-09-06
+                # nothing measured them, so clip_index at 100% was read as "the
+                # cache is fine" while the re-rank ran cold.
+                # Where the vectors live depends on the schema: up to v3.x they
+                # were vector(768) (3 KB, TOASTed, ~770MB of TOAST and a 13MB
+                # heap stub); from v4.0.0 they are halfvec(768) (1.5 KB, stored
+                # inline, a ~300MB heap and an empty TOAST) and clip_index is
+                # built with rerank_in_table. So this measures the heap and its
+                # TOAST together: measuring the TOAST alone read 0% (0 of 0
+                # bytes) from the v4.0.0 upgrade on, with the heap 100% resident.
+                # relforknumber=0: the sizes are main-fork sizes, so FSM/VM
+                # buffers must not count.
+                toast_pct=$(psql -tA -c "SELECT round(100.0*count(b.bufferid)*8192/greatest(pg_relation_size(c.oid)+COALESCE(pg_relation_size(NULLIF(c.reltoastrelid,0)),0),1),1) FROM pg_class c LEFT JOIN pg_buffercache b ON b.relfilenode IN (pg_relation_filenode(c.oid), pg_relation_filenode(NULLIF(c.reltoastrelid,0))) AND b.relforknumber=0 AND b.reldatabase=(SELECT oid FROM pg_database WHERE datname=current_database()) WHERE c.relname='smart_search' AND c.relnamespace='public'::regnamespace GROUP BY c.oid" 2>/dev/null)
                 if [ -z "$toast_pct" ]; then toast_pct=-1; fi
                 {
                   echo "# HELP immich_smart_search_db_seconds Postgres-reported elapsed time of Immich's ACTUAL searchSmart query (asset join, owner/visibility/deletedAt filters, and the asset.id tiebreaker) against the largest library on the instance."
@@ -1579,7 +1590,7 @@ resource "kubernetes_cron_job_v1" "immich-search-probe" {
                   echo "# HELP immich_smart_search_index_seconds Postgres-reported time of a bare ANN scan that DOES use the vchordrq index (no owner filter, no tiebreaker). Index and cache health only; not what a user waits for. -1 means the query failed."
                   echo "# TYPE immich_smart_search_index_seconds gauge"
                   echo "immich_smart_search_index_seconds $idx"
-                  echo "# HELP immich_smart_search_toast_cached_pct Percent of the smart_search TOAST relation (the full-precision vectors the vchordrq re-rank reads) resident in PG shared_buffers."
+                  echo "# HELP immich_smart_search_toast_cached_pct Percent of smart_search (heap plus its TOAST: the full-precision vectors the vchordrq re-rank reads) resident in PG shared_buffers. The name predates Immich v4, which moved the vectors inline into the heap."
                   echo "# TYPE immich_smart_search_toast_cached_pct gauge"
                   echo "immich_smart_search_toast_cached_pct $toast_pct"
                   echo "# HELP immich_smart_search_probe_success 1 if the probe ANN query succeeded."
