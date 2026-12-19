@@ -127,10 +127,8 @@ def test_every_rendered_claude_command_is_guarded():
 
 def test_codex_renders_only_codex_hook_entries():
     data = render.load_manifest(MANIFEST)
-    parsed = tomllib.loads(render.codex_toml(data))
-    assert parsed["features"]["hooks"] is True
     names = {e: [h["command"] for g in groups for h in g["hooks"]]
-             for e, groups in parsed["hooks"].items()}
+             for e, groups in render.codex_hooks(data).items()}
     assert set(names) == {"PreToolUse", "PostToolUse", "Stop", "SubagentStop", "UserPromptSubmit"}
     flat = " ".join(c for cs in names.values() for c in cs)
     assert "homelab codex budget gate" in " ".join(names["UserPromptSubmit"])
@@ -144,13 +142,11 @@ def test_codex_renders_only_codex_hook_entries():
         assert claude_only not in flat
 
 
-def test_codex_async_hook_renders_async_in_both_files():
+def test_codex_async_hook_renders_async():
     data = render.validate(manifest(hook(name="a", event="Stop", matcher=None,
                                          harnesses={"codex": "hook"}, **{"async": True})))
     [entry] = render.codex_hooks(data)["Stop"][0]["hooks"]
     assert entry["async"] is True
-    parsed = tomllib.loads(render.codex_toml(data))
-    assert parsed["hooks"]["Stop"][0]["hooks"][0]["async"] is True
 
 
 def test_codex_hook_fields_and_guard():
@@ -158,8 +154,7 @@ def test_codex_hook_fields_and_guard():
                                          command='homelab "x" 2>/dev/null',
                                          requires="/usr/local/bin/homelab", timeout=10,
                                          harnesses={"codex": "hook"})))
-    parsed = tomllib.loads(render.codex_toml(data))
-    group = parsed["hooks"]["UserPromptSubmit"][0]
+    group = render.codex_hooks(data)["UserPromptSubmit"][0]
     assert "matcher" not in group
     assert group["hooks"][0] == {
         "type": "command",
@@ -176,7 +171,7 @@ def test_codex_command_is_silent_and_exits_0_when_required_file_is_missing(tmp_p
                                          command="echo oops >&2; exit 2",
                                          requires=str(tmp_path / "gone"),
                                          harnesses={"codex": "hook"})))
-    cmd = tomllib.loads(render.codex_toml(data))["hooks"]["Stop"][0]["hooks"][0]["command"]
+    cmd = render.codex_hooks(data)["Stop"][0]["hooks"][0]["command"]
     r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
     assert (r.returncode, r.stderr) == (0, "")
     (tmp_path / "gone").write_text("")
@@ -186,20 +181,11 @@ def test_codex_command_is_silent_and_exits_0_when_required_file_is_missing(tmp_p
 
 def test_codex_matcher_is_rendered_on_the_group():
     data = render.validate(manifest(hook(name="g", harnesses={"codex": "hook"})))
-    parsed = tomllib.loads(render.codex_toml(data))
-    assert parsed["hooks"]["PreToolUse"][0]["matcher"] == "Bash"
+    assert render.codex_hooks(data)["PreToolUse"][0]["matcher"] == "Bash"
 
 
-def test_codex_prints_nothing_without_codex_hooks():
-    assert render.codex_toml(render.validate(manifest(hook()))) == ""
-
-
-def test_codex_escapes_quotes_and_backslashes():
-    data = render.validate(manifest(hook(name="g", event="Stop", matcher=None,
-                                         command='printf "%s\\n" \'a\'',
-                                         harnesses={"codex": "hook"})))
-    parsed = tomllib.loads(render.codex_toml(data))
-    assert parsed["hooks"]["Stop"][0]["hooks"][0]["command"].endswith('printf "%s\\n" \'a\'')
+def test_codex_renders_nothing_without_codex_hooks():
+    assert render.codex_hooks(render.validate(manifest(hook()))) == {}
 
 
 # ------------------------------------------------------------- Pi
@@ -307,7 +293,9 @@ def test_rendered_command_tells_the_hook_its_harness(tmp_path, harness):
 
 def test_managed_settings_hold_neither_the_policy_nor_the_hooks():
     """org-policy.md and hooks.json are the sources; the playbook installs
-    their renders beside managed-settings.json, or inline in its fallback."""
+    their renders beside managed-settings.json: /etc/claude-code/CLAUDE.md and
+    managed-settings.d/50-agent-hooks.json. Claude 2.1.353 loads both
+    (review of 2026-12-19, claude -p in a private mount namespace)."""
     settings = json.loads(MANAGED.read_text(encoding="utf-8"))
     assert "claudeMd" not in settings
     assert "hooks" not in settings
@@ -425,29 +413,12 @@ def test_codex_requirements_carries_the_policy_and_pins_hooks_on():
     assert "hooks" not in parsed
 
 
-def test_codex_hooks_and_the_old_toml_tables_list_the_same_hooks():
-    data = render.load_manifest(MANIFEST)
-    from_json = json.loads((RENDERED / "codex-hooks.json").read_text())["hooks"]
-    from_toml = tomllib.loads(render.codex_toml(data))["hooks"]
-    assert from_json == from_toml
-
-
-# ------------------------------------------------------------- inline fallback
-
-def test_inline_claude_settings_are_the_managed_settings_plus_policy_and_hooks():
-    """devvm_managed_dropins: false installs this as managed-settings.json."""
-    inline = json.loads((RENDERED / "claude-managed-settings-inline.json").read_text())
-    base = json.loads(MANAGED.read_text(encoding="utf-8"))
-    assert inline["claudeMd"] == POLICY.read_text(encoding="utf-8")
-    assert inline["hooks"] == json.loads((RENDERED / "claude-hooks.json").read_text())["hooks"]
-    assert {k: v for k, v in inline.items() if k not in ("claudeMd", "hooks")} == base
-
-
-def test_inline_codex_requirements_carry_policy_and_the_same_hooks():
-    parsed = tomllib.loads((RENDERED / "codex-requirements-inline.toml").read_text())
-    assert parsed["additional_developer_instructions"] == POLICY.read_text(encoding="utf-8")
-    assert parsed["features"] == {"hooks": True}
-    assert parsed["hooks"] == json.loads((RENDERED / "codex-hooks.json").read_text())["hooks"]
+def test_only_the_three_harness_files_are_rendered():
+    """One place per concern: no second copy of the hooks or the policy
+    inside managed-settings.json or requirements.toml."""
+    assert sorted(render.RENDERED_FILES) == [
+        "claude-hooks.json", "codex-hooks.json", "codex-requirements.toml"]
+    assert not hasattr(render, "codex_toml")
 
 
 def test_renders_refuse_a_base_that_already_holds_policy_or_hooks():
@@ -455,13 +426,6 @@ def test_renders_refuse_a_base_that_already_holds_policy_or_hooks():
     for key in ("claudeMd", "hooks"):
         with pytest.raises(render.ManifestError, match=key):
             render.renders(data, "policy\n", {key: "x"})
-
-
-def test_codex_toml_after_the_policy_parses_as_one_document():
-    data = render.load_manifest(MANIFEST)
-    parsed = tomllib.loads(render.policy_toml("x\n") + "\n" + render.codex_toml(data))
-    assert parsed["additional_developer_instructions"] == "x\n"
-    assert parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["onFailure"] == "continue"
 
 
 def test_the_compaction_pair_is_retired():

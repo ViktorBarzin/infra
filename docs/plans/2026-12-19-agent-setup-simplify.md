@@ -97,7 +97,7 @@ Instructions, skills and the MCP list stay in `~/.agents`; agent-tool keys go to
 | Org policy format | Markdown file; copies for Claude and Pi, TOML render for Codex | 6,015-char JSON string today; two inline renderers (82 lines) re-derive it |
 | Copy or symlink into `/etc/claude-code` | copy | A link that leaves the system dir warns in `/status` (cc-managed-settings) |
 | One hooks file for Claude and Codex | no: two whole files from one manifest | Sets differ (4 Claude-only, 3 Codex-only); rendered commands export `AGENT_HOOKS_HARNESS` |
-| Fallback when Claude skips drop-ins or `/etc/claude-code/CLAUDE.md` | `devvm_managed_dropins: false` renders hooks and policy inline again, for Claude and Codex | One variable and one apply undo the switch; a test checks both modes give one hook set |
+| Fallback when Claude skips drop-ins or `/etc/claude-code/CLAUDE.md` | none: one mode; rollback is `git revert` and an apply | Review 1 saw Claude 2.1.353 load both files (`claude -p`) and Codex 0.179.0 mark `/etc/codex/hooks.json` managed (`hooks/list`) |
 | Where rendered files live | committed in `agent-hooks/rendered/`, drift test | Review sees the output; the box runs no renderer |
 | Agent-tool keys | `~/.config/agents/keys.env`; `homelab` reads env, then the file | Every harness runs `homelab`; Codex had no copy |
 | Key move order | copy settings.json env into keys.env, read it back, then strip | 18 of 18 scheduled runs had no Vault token; a strip without a copy loses the keys |
@@ -176,8 +176,8 @@ Runners: Claude `claude -p --model haiku --allowedTools Bash -- "<prompt>"`; Pi 
 | Phase | Change | Tests first | Claude | Pi | Codex |
 |---|---|---|---|---|---|
 | P0 | Done: paperless bearer and phpIPAM app code rotated, `mcp-secrets capture`, `dot_files` history rewritten | none | M for wizard | M | `codex mcp list` |
-| P1 | `org-policy.md`; render.py writes `rendered/` (Claude drop-in, Codex hooks.json and requirements.toml, inline fallbacks); commands export `AGENT_HOOKS_HARNESS` | `test_render.py`: drift per file, TOML policy equals the Markdown, no cross-harness hook, missing-script guard kept | `--settings rendered/claude-hooks.json`: G | n/a | temp `CODEX_HOME`: `hooks/list` 0 errors |
-| P2 | Playbook installs renders and policy copies, `validate` runs `agent-shell -c true`, ancestry pre-task, `devvm_managed_dropins` fallback; provisioner and setup-devvm.sh lose machine writers and the forwarder code; agentmd points at the Markdown; user lists from the roster | provisioner writes no file under `/etc/claude-code`, `/etc/codex`, `/etc/pi`, `/usr/local/libexec/agent-hooks`; both modes give one hook set | G, P, also in a T3 thread | G, P | `prompt-input` has P; `hooks/list`: each hook once, `source system`, managed. Open: G |
+| P1 | `org-policy.md`; render.py writes `rendered/` (Claude drop-in, Codex hooks.json and requirements.toml); commands export `AGENT_HOOKS_HARNESS` | `test_render.py`: drift per file, TOML policy equals the Markdown, no cross-harness hook, missing-script guard kept | `--settings rendered/claude-hooks.json`: G | n/a | temp `CODEX_HOME`: `hooks/list` 0 errors |
+| P2 | Playbook installs renders and policy copies, `validate` runs `agent-shell -c true`, ancestry pre-task; provisioner and setup-devvm.sh lose machine writers and the forwarder code; agentmd points at the Markdown; user lists from the roster | provisioner writes no file under `/etc/claude-code`, `/etc/codex`, `/etc/pi`, `/usr/local/libexec/agent-hooks`; each harness gets each hook and the policy once | G, P, also in a T3 thread | G, P | `prompt-input` has P; `hooks/list`: each hook once, `source system`, managed. Open: G |
 | P3 | `keys.env` 0600 as the user, filled from settings.json env first, then Vault; read back before the env is stripped; `homelab` reads it; both shell wrappers export it; auto-learn gates on `homelab`; compaction pair deleted; pages key minted | go: env wins, file read, wrong mode refused; provisioner: copy-first order, no strip on a short file, no value in log; auto-learn with empty env | K per user | K per user | open: K; else K from each user's login shell |
 | P4 | Cut | | | | |
 | P5 | Updater default both agents; `link_claude_skills`; one-shot move of real dirs found only in `~/.claude/skills` (clash: keep, log); Pi duplicate links removed; agents-sync skips its link step on `devvm*` | `claude-skills-update-test.sh`: real dir becomes copy plus link; provisioner: move, clash, dangling link | S per user | S per user | `prompt-input` S per user |
@@ -207,7 +207,7 @@ Each phase lands alone and runs the same five steps. Before the P2 apply, G and 
 | Phase | Rollback |
 |---|---|
 | P1 | `git revert` (repo only) |
-| P2 | `-e devvm_managed_dropins=false` apply puts hooks and policy inline again; full revert also needs an admin provisioner run |
+| P2 | `git revert`, push, then an apply from the new `origin/master`; full revert also needs an admin provisioner run |
 | P3 | revert; keys stay in `keys.env`, and the old `install_agent_api_keys` refills absent env keys on the admin run |
 | P5 | revert; moved skills stay in `~/.agents/skills` with links, so nothing is lost |
 | P6, P8 | revert and apply |
@@ -218,8 +218,8 @@ Each phase lands alone and runs the same five steps. Before the P2 apply, G and 
 
 | Risk | Guard |
 |---|---|
-| Claude ignores hooks in `managed-settings.d` or `/etc/claude-code/CLAUDE.md` | G and P before the apply, one in T3; `devvm_managed_dropins: false` is one apply away |
-| Codex ignores `/etc/codex/hooks.json` | `hooks/list` right after the apply shows each hook once; same fallback variable |
+| Claude ignores hooks in `managed-settings.d` or `/etc/claude-code/CLAUDE.md` | G and P before the apply, one in T3; revert and apply |
+| Codex ignores `/etc/codex/hooks.json` | `hooks/list` right after the apply shows each hook once; revert and apply |
 | An apply from a stale checkout restores old files | pre-task fails the play unless HEAD contains origin/master |
 | A merged change waits for a playbook apply | each phase's rollout runs the apply; `--check --diff` shows anything pending |
 | P3 strips keys with no Vault token | keys.env is filled from settings.json env first and read back before any strip |
@@ -256,7 +256,6 @@ ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml --check --diff
 ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml
 sudo VAULT_ADDR=https://vault.viktorbarzin.me bash -c 'VAULT_TOKEN="$(cat "/home/$SUDO_USER/.vault-token")" exec t3-provision-users'
 ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml --check --diff   # must report changed=0
-ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml -e devvm_managed_dropins=false   # P2 fallback only
 homelab codex budget                                                             # Codex run only on "open"
 presence release devvm:agent-setup
 ```

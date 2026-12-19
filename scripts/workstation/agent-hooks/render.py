@@ -12,12 +12,10 @@ under rendered/, and test_render.py fails when one differs from its sources:
   codex-requirements.toml  the policy as additional_developer_instructions,
                            and [features] hooks = true
 
-and the fallback the playbook installs with devvm_managed_dropins: false,
-when a harness does not read the files above:
-
-  claude-managed-settings-inline.json  ../managed-settings.json plus claudeMd
-                                       (the policy) and hooks
-  codex-requirements-inline.toml       the policy, [features] and [[hooks.*]]
+Claude reads the policy from /etc/claude-code/CLAUDE.md, a copy of
+org-policy.md. managed-settings.json holds neither the policy nor the hooks:
+Claude Code 2.1.353 loads the drop-in and CLAUDE.md, and Codex 0.179.0 marks
+/etc/codex/hooks.json managed (review of 2026-12-19).
 
 Pi reads the hooks itself: agent-shell runs the pi="shell" hooks before every
 command, pi-extension.js the pi="extension" ones on Pi's events.
@@ -57,8 +55,7 @@ HOOK_KEYS = {"name", "event", "matcher", "command", "requires", "timeout", "asyn
              "harnesses", "when"}
 WHEN_KEYS = {"piProvider"}
 HERE = os.path.dirname(os.path.abspath(__file__))
-RENDERED_FILES = ("claude-hooks.json", "codex-hooks.json", "codex-requirements.toml",
-                  "claude-managed-settings-inline.json", "codex-requirements-inline.toml")
+RENDERED_FILES = ("claude-hooks.json", "codex-hooks.json", "codex-requirements.toml")
 CODEX_HOOKS_DESCRIPTION = ("Rendered from infra scripts/workstation/agent-hooks/hooks.json by "
                            "render.py and installed by playbooks/devvm.yml.")
 REQUIREMENTS_HEADER = (
@@ -203,11 +200,6 @@ def claude_hooks(data):
     return out
 
 
-def _toml_string(s):
-    # A JSON string with ASCII escapes is a valid TOML basic string.
-    return json.dumps(s, ensure_ascii=True)
-
-
 def codex_hooks(data):
     """The Codex hooks object for codex="hook" entries: {event: [group, ...]}.
 
@@ -216,7 +208,7 @@ def codex_hooks(data):
     stderr as a deliberate block, and a crash (a Go panic exits 2) must not
     look like one. So a Codex hook that blocks says so on stdout, as JSON
     (permissionDecision "deny" for PreToolUse). An async hook runs in the
-    background, as Claude's does.
+    background, as Claude's does, and `codex exec` kills it when it exits.
     """
     out = {}
     for event, groups in _grouped(_for(data, "codex", "hook")).items():
@@ -237,38 +229,6 @@ def codex_hooks(data):
             rendered.append(group)
         out[event] = rendered
     return out
-
-
-def codex_toml(data):
-    """The same Codex hooks as requirements.toml tables, or "".
-
-    features.hooks is pinned on because Codex drops every non-builtin hook,
-    managed ones included, when a user turns the feature off.
-    """
-    hooks = codex_hooks(data)
-    if not hooks:
-        return ""
-    out = ["# Rendered from infra scripts/workstation/agent-hooks/hooks.json by render.py.",
-           "[features]", "hooks = true"]
-    for event, groups in hooks.items():
-        for group in groups:
-            out += ["", f"[[hooks.{event}]]"]
-            if "matcher" in group:
-                out.append(f"matcher = {_toml_string(group['matcher'])}")
-            for h in group["hooks"]:
-                out += [f"[[hooks.{event}.hooks]]",
-                        'type = "command"',
-                        f"command = {_toml_string(h['command'])}",
-                        f"timeout = {h['timeout']}",
-                        'onFailure = "continue"']
-                if h.get("async"):
-                    out.append("async = true")
-    text = "\n".join(out) + "\n"
-    # Never hand out a file Codex would fail to parse, or one that says less.
-    parsed = tomllib.loads(text)
-    if parsed["features"]["hooks"] is not True or parsed["hooks"] != hooks:
-        raise ManifestError("rendered Codex TOML does not round-trip")
-    return text
 
 
 def policy_toml(policy):
@@ -294,17 +254,12 @@ def renders(data, policy, settings):
     for key in ("claudeMd", "hooks"):
         if key in settings:
             raise ManifestError(f"managed-settings.json holds {key}; the renders add it")
-    hooks = claude_hooks(data)
     return {
-        "claude-hooks.json": _json({"hooks": hooks}),
+        "claude-hooks.json": _json({"hooks": claude_hooks(data)}),
         "codex-hooks.json": _json({"description": CODEX_HOOKS_DESCRIPTION,
                                    "hooks": codex_hooks(data)}),
         "codex-requirements.toml": (REQUIREMENTS_HEADER + policy_toml(policy)
                                     + "\n[features]\nhooks = true\n"),
-        "claude-managed-settings-inline.json": _json({"claudeMd": policy, **settings,
-                                                      "hooks": hooks}),
-        "codex-requirements-inline.toml": (REQUIREMENTS_HEADER + policy_toml(policy)
-                                           + "\n" + codex_toml(data)),
     }
 
 

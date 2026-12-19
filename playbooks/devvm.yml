@@ -288,17 +288,6 @@
     # binary to swap and every account needs its own update run. A user with
     # no native install is skipped by the script.
     devvm_claude_users: "{{ (lookup('file', workstation_dir ~ '/roster.yaml') | from_yaml).users.keys() | list | sort }}"
-    # Where the org policy and the agent hooks reach Claude Code and Codex.
-    # true: beside the main files, as /etc/claude-code/CLAUDE.md,
-    # /etc/claude-code/managed-settings.d/50-agent-hooks.json and
-    # /etc/codex/hooks.json. false: inside them again, as claudeMd and hooks in
-    # managed-settings.json and [[hooks.*]] in /etc/codex/requirements.toml,
-    # for a harness version that does not read the files beside them. Either
-    # way render.py writes the files (agent-hooks/rendered/), every hook runs
-    # once and the policy loads once (test_playbook_agent_files.py), and the
-    # other mode's files are removed. One apply switches:
-    #   ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml -e devvm_managed_dropins=false
-    devvm_managed_dropins: true
     # The account agent-api runs as (section 15), which is the one account this
     # playbook creates. It owns the trace directory and is the group on the
     # tokens file.
@@ -1749,14 +1738,15 @@
     # policy (scripts/workstation/org-policy.md) and the rendered hooks land
     # beside it as /etc/claude-code/CLAUDE.md, Claude Code's managed policy
     # file, and managed-settings.d/50-agent-hooks.json, which Claude Code
-    # merges into these settings. devvm_managed_dropins: false installs the
-    # inline render instead, with both inside, and removes the two files.
+    # merges into these settings (Claude 2.1.353 loads both; review of
+    # 2026-12-19). managed-settings.json itself holds neither, so this copy
+    # also removes the claudeMd and hooks the provisioner wrote until then.
     # Copies, not links: a link that leaves /etc/claude-code warns in /status.
     # A file Claude Code cannot parse stops it for every user, so each is
     # validated first. Tests: agent-hooks/test_playbook_agent_files.py.
     - name: Deploy the managed Claude config
       ansible.builtin.copy:
-        src: "{{ workstation_dir }}/{{ 'managed-settings.json' if devvm_managed_dropins | bool else 'agent-hooks/rendered/claude-managed-settings-inline.json' }}"
+        src: "{{ workstation_dir }}/managed-settings.json"
         dest: /etc/claude-code/managed-settings.json
         mode: "0644"
         owner: root
@@ -1781,17 +1771,6 @@
           validate: python3 -c "import json, sys; json.load(open(sys.argv[1]))" %s
       loop_control:
         label: "{{ item.dest }}"
-      when: devvm_managed_dropins | bool
-      tags: [agent-config]
-
-    - name: Remove the Claude policy and hooks files in the inline mode
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /etc/claude-code/CLAUDE.md
-        - /etc/claude-code/managed-settings.d/50-agent-hooks.json
-      when: not (devvm_managed_dropins | bool)
       tags: [agent-config]
 
     # Pi has no managed layer: terminal-lobby's Pi extension reads this file
@@ -2625,9 +2604,9 @@
     # Borrowing Anca's Codex account (specs/001-codex-budget, added 2026-12-12).
     # The shared login above is Anca's (ancamilea, the Owner); wizard and emo
     # borrow it. `homelab codex budget` keeps Borrowers inside an Allowance:
-    # a managed UserPromptSubmit hook (`homelab codex budget gate`, written into
-    # /etc/codex/requirements.toml by t3-provision-users once the state
-    # directory below exists) refuses Borrower prompts over it, and a Reader
+    # a managed UserPromptSubmit hook (`homelab codex budget gate`, in
+    # /etc/codex/hooks.json, installed below after the state directory)
+    # refuses Borrower prompts over it, and a Reader
     # timer reads the account's usage every 30 minutes.
     #
     # The state directory is shared by every user's gate, so it is setgid
@@ -2642,27 +2621,19 @@
 
     # The org policy and the managed hooks for Codex, after the state
     # directory above: the budget gate keeps its records there and refuses
-    # every Borrower prompt without it. requirements.toml is Codex's enforced
-    # layer: the policy as additional_developer_instructions, and
+    # every Borrower prompt without it. The hooks are /etc/codex/hooks.json,
+    # the system layer, which Codex 0.179.0 marks managed (hooks/list
+    # isManaged; review of 2026-12-19): scan-guard, rm-guard, fixer-suggest,
+    # presence, auto-learn and the Codex budget gate and turn-end
+    # (specs/001-codex-budget). requirements.toml is Codex's enforced layer:
+    # the policy as additional_developer_instructions, and
     # [features] hooks = true, because Codex drops every non-builtin hook,
-    # managed ones included, when a user turns the feature off. The hooks are
-    # /etc/codex/hooks.json, the system layer, which Codex marks managed and
-    # trusted by policy. devvm_managed_dropins: false puts them back into
-    # requirements.toml as [[hooks.*]] tables and removes hooks.json. Today
-    # they are the presence heartbeat and release and the Codex budget gate
-    # and turn-end (specs/001-codex-budget). A file Codex cannot parse makes
-    # it exit for every user, so each is validated first. Tests:
+    # managed ones included, when a user turns the feature off. hooks.json
+    # goes first: until 2026-12-19 requirements.toml held the budget gate as
+    # [[hooks.*]] tables, and replacing it first would leave Codex without a
+    # gate until the next task. A file Codex cannot parse makes it exit for
+    # every user, so each is validated first. Tests:
     # agent-hooks/test_playbook_agent_files.py.
-    - name: Deploy the Codex requirements
-      ansible.builtin.copy:
-        src: "{{ workstation_dir }}/agent-hooks/rendered/{{ 'codex-requirements.toml' if devvm_managed_dropins | bool else 'codex-requirements-inline.toml' }}"
-        dest: /etc/codex/requirements.toml
-        mode: "0644"
-        owner: root
-        group: root
-        validate: python3 -c "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))" %s
-      tags: [agent-config]
-
     - name: Deploy the Codex hooks
       ansible.builtin.copy:
         src: "{{ workstation_dir }}/agent-hooks/rendered/codex-hooks.json"
@@ -2671,14 +2642,16 @@
         owner: root
         group: root
         validate: python3 -c "import json, sys; json.load(open(sys.argv[1]))" %s
-      when: devvm_managed_dropins | bool
       tags: [agent-config]
 
-    - name: Remove the Codex hooks file in the inline mode
-      ansible.builtin.file:
-        path: /etc/codex/hooks.json
-        state: absent
-      when: not (devvm_managed_dropins | bool)
+    - name: Deploy the Codex requirements
+      ansible.builtin.copy:
+        src: "{{ workstation_dir }}/agent-hooks/rendered/codex-requirements.toml"
+        dest: /etc/codex/requirements.toml
+        mode: "0644"
+        owner: root
+        group: root
+        validate: python3 -c "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))" %s
       tags: [agent-config]
 
     # Codex writes the sign-in 0600 with the renewing user's ownership, and

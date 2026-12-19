@@ -1,10 +1,11 @@
-"""What playbooks/devvm.yml installs for the agent harnesses, in both modes.
+"""What playbooks/devvm.yml installs for the agent harnesses.
 
 The tasks tagged agent-config install the org policy and the rendered hooks.
 This test reads those tasks, evaluates their `when`, `loop`, `src`, `dest`
 and `state` with Jinja2 the way Ansible would, and applies them to a fake
-file tree that already holds every file of both modes (the box after the
-other mode ran). It then reads the tree the way each harness does:
+file tree: an empty box, and the box as the provisioner left it before
+2026-12-19, with the policy and the hooks inside managed-settings.json and
+requirements.toml. It then reads the tree the way each harness does:
 
   Claude Code  managed-settings.json, then managed-settings.d/*.json merged
                (hook lists combine), and /etc/claude-code/CLAUDE.md
@@ -12,8 +13,8 @@ other mode ran). It then reads the tree the way each harness does:
                requirements.toml
   Pi           /etc/pi/org-policy.md
 
-With devvm_managed_dropins true or false, each harness must get every
-hook of the manifest once and the org policy once.
+Each harness must get every hook of the manifest once and the org policy
+once.
 """
 import importlib.util
 import json
@@ -69,10 +70,10 @@ def truth(e, expr, ctx):
     return all(e.compile_expression(str(x))(**ctx) for x in exprs)
 
 
-def apply(dropins, tree):
+def apply(tree):
     """Apply the agent-config tasks to tree ({dest: source path}) in place."""
     e = env()
-    base = {"workstation_dir": str(WORKSTATION), "devvm_managed_dropins": dropins}
+    base = {"workstation_dir": str(WORKSTATION)}
     for task in agent_tasks():
         module = next(m for m in MODULES if m in task)
         args = task[module]
@@ -88,15 +89,21 @@ def apply(dropins, tree):
     return tree
 
 
-def every_file():
-    """The box after both modes' files were installed at some point."""
-    r = WORKSTATION / "agent-hooks" / "rendered"
+def old_box(tmp_path):
+    """The box as the provisioner left it before 2026-12-19: the policy as
+    claudeMd and the hooks inside managed-settings.json, and [[hooks.*]]
+    tables in requirements.toml."""
+    settings = json.loads((WORKSTATION / "managed-settings.json").read_text(encoding="utf-8"))
+    old_settings = tmp_path / "old-managed-settings.json"
+    old_settings.write_text(json.dumps({"claudeMd": POLICY, **settings,
+                                        "hooks": render.claude_hooks(MANIFEST)}))
+    old_req = tmp_path / "old-requirements.toml"
+    old_req.write_text(render.policy_toml(POLICY) + '\n[features]\nhooks = true\n\n'
+                       '[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = "command"\n'
+                       'command = "homelab codex budget turn-end"\ntimeout = 10\n')
     return {
-        f"{CLAUDE_DIR}/managed-settings.json": str(r / "claude-managed-settings-inline.json"),
-        f"{CLAUDE_DIR}/managed-settings.d/50-agent-hooks.json": str(r / "claude-hooks.json"),
-        f"{CLAUDE_DIR}/CLAUDE.md": str(WORKSTATION / "org-policy.md"),
-        "/etc/codex/hooks.json": str(r / "codex-hooks.json"),
-        "/etc/codex/requirements.toml": str(r / "codex-requirements-inline.toml"),
+        f"{CLAUDE_DIR}/managed-settings.json": str(old_settings),
+        "/etc/codex/requirements.toml": str(old_req),
         "/etc/pi/org-policy.md": str(WORKSTATION / "org-policy.md"),
     }
 
@@ -137,10 +144,9 @@ def flat(hooks):
                   for h in g["hooks"])
 
 
-@pytest.mark.parametrize("dropins", [True, False])
-@pytest.mark.parametrize("start", ["empty", "both"])
-def test_each_harness_gets_every_hook_and_the_policy_once(dropins, start):
-    tree = apply(dropins, {} if start == "empty" else every_file())
+@pytest.mark.parametrize("start", ["empty", "old"])
+def test_each_harness_gets_every_hook_and_the_policy_once(start, tmp_path):
+    tree = apply({} if start == "empty" else old_box(tmp_path))
     hooks, policies = claude_view(tree)
     assert flat(hooks) == flat(render.claude_hooks(MANIFEST))
     assert policies == [POLICY]
@@ -151,20 +157,25 @@ def test_each_harness_gets_every_hook_and_the_policy_once(dropins, start):
     assert read(tree, "/etc/pi/org-policy.md") == POLICY
 
 
-def test_both_modes_give_the_same_hook_set():
-    a, b = apply(True, every_file()), apply(False, every_file())
-    assert flat(claude_view(a)[0]) == flat(claude_view(b)[0])
-    assert flat(codex_view(a)[0]) == flat(codex_view(b)[0])
-
-
-def test_drop_in_mode_is_the_default():
-    assert play()["vars"]["devvm_managed_dropins"] is True
-
-
-def test_drop_in_mode_keeps_policy_and_hooks_out_of_the_main_files():
-    tree = apply(True, every_file())
+def test_policy_and_hooks_stay_out_of_the_main_files(tmp_path):
+    tree = apply(old_box(tmp_path))
     assert "claudeMd" not in json.loads(read(tree, f"{CLAUDE_DIR}/managed-settings.json"))
+    assert "hooks" not in json.loads(read(tree, f"{CLAUDE_DIR}/managed-settings.json"))
     assert "hooks" not in tomllib.loads(read(tree, "/etc/codex/requirements.toml"))
+
+
+def test_there_is_one_mode():
+    """The drop-ins load in Claude 2.1.353 and Codex 0.179.0 marks
+    /etc/codex/hooks.json managed (review of 2026-12-19); a rollback is a
+    revert, not a variable."""
+    assert "devvm_managed_dropins" not in PLAYBOOK.read_text(encoding="utf-8")
+    assert all(not t.get("when") for t in agent_tasks())
+
+
+def test_codex_hooks_land_before_requirements_lose_theirs():
+    """Between the two tasks Codex would run with no budget gate."""
+    names = [t["name"] for t in agent_tasks()]
+    assert names.index("Deploy the Codex hooks") < names.index("Deploy the Codex requirements")
 
 
 def test_structured_files_are_validated_before_install():
