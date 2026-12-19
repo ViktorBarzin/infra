@@ -2,9 +2,9 @@
 # Checks for t3-provision-users.sh's part in the shared agent hooks: it writes
 # no machine-wide agent file (the playbook is their only writer since
 # 2026-12-19), it leaves the per-user forwarders alone (install_memory), and
-# it keeps the Pi extension link and shellPath (install_pi_agent_hooks), the
-# context7 plugin (disable_context7_plugin) and the per-user MCP sync
-# (sync_user_mcp).
+# it keeps the Pi extension link and shellPath (install_pi_agent_hooks) and
+# the per-user MCP sync (sync_user_mcp). The one-shot migrations of 2026-12
+# are gone (plan P8).
 #
 # Run: bash scripts/test-t3-provision-agent-hooks.sh
 #
@@ -24,11 +24,10 @@ eq() { if [[ "$2" == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo
 extract() {  # the text of one top-level function, from its name to its closing brace
   awk -v name="$1" '$0 ~ "^"name"\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$SCRIPT"
 }
-for fn in mkdir_as write_as install_memory install_pi_agent_hooks disable_context7_plugin sync_user_mcp; do
+for fn in mkdir_as write_as install_memory install_pi_agent_hooks sync_user_mcp; do
   eval "$(extract "$fn")"
   declare -F "$fn" >/dev/null || { echo "FAIL: $fn not found in $SCRIPT"; exit 1; }
 done
-eval "$(grep -E '^PI_CLAUDE_ENV_TS_SHA256=' "$SCRIPT")"
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home"
@@ -52,8 +51,12 @@ for path in /etc/claude-code /etc/codex /etc/pi; do
   no "the provisioner names no path under $path" grep -qF "$path" <<<"$code"
 done
 for fn in sync_agent_hooks sync_managed_config sync_codex_requirements sync_pi_org_policy \
-          managed_agent_hooks_live retire_user_hook_copies; do
+          managed_agent_hooks_live retire_user_hook_copies disable_context7_plugin; do
   no "the provisioner has no $fn" grep -qE "(^|[^[:alnum:]_])$fn([^[:alnum:]_]|$)" <<<"$code"
+done
+# One-shot migrations done in every roster home by 2026-12-19 (plan P8).
+for gone in claude-env.ts PI_CLAUDE_ENV_TS_SHA256 plugins/claude-memory "10-homelab 20-execution" "5e) per-user agent skills"; do
+  no "the provisioner no longer carries $gone" grep -qF -- "$gone" "$SCRIPT"
 done
 no "the provisioner takes no agent-hooks tree from origin/master" grep -qF 'agent-hooks.committed"' <<<"$(grep -F 'committed' <<<"$code" | grep -v 'rm -rf')"
 
@@ -67,7 +70,7 @@ hooks_before="$(snapshot)"
 # The 21 one-line forwarders in homes stay (plan D4): a Claude session from
 # before 2026-12-19 still calls them, and each exits 0 when its target is gone.
 install_agent_keys() { :; }
-mkdir -p "$home/.claude/hooks" "$home/.claude/plugins/claude-memory"
+mkdir -p "$home/.claude/hooks" "$home/.claude/plugins/claude-memory"   # left alone now
 fwd='#!/usr/bin/env python3
 # Forwarder to the machine-wide agent hook (t3-provision-users install_memory); remove after 2026-12-26.'
 printf '%s\n' "$fwd" > "$home/.claude/hooks/scan-guard.py"
@@ -84,12 +87,12 @@ eq "a forwarder is left as it is" "$fwd" "$(cat "$home/.claude/hooks/scan-guard.
 eq "the user's own hook files stay" "mine" "$(cat "$home/.claude/hooks/gitleaks-pre-commit.sh")"
 ok "the user's settings stay" cmp -s "$tmp/user-settings.before" "$home/.claude/settings.json"
 eq "settings.json becomes 600" 600 "$(stat -c %a "$home/.claude/settings.json")"
-no "the retired claude-memory plugin dir is removed" test -e "$home/.claude/plugins/claude-memory"
+ok "a plugin dir is not the provisioner's business" test -d "$home/.claude/plugins/claude-memory"
 no "no line about the managed hooks" logged "managed agent hooks"
 
-DRY_RUN=1; mkdir -p "$home/.claude/plugins/claude-memory"; out="$(install_memory alice)"; DRY_RUN=0
-ok "dry run: the plugin dir is left" test -d "$home/.claude/plugins/claude-memory"
+DRY_RUN=1; out="$(install_memory alice)"; DRY_RUN=0
 ok "dry run: says what it would do" grep -q "\[dry-run\] memory:" <<<"$out"
+no "dry run: names no plugin" grep -qi "plugin" <<<"$out"
 
 # --- install_pi_agent_hooks --------------------------------------------------
 pi="$home/.pi/agent"; ext="$pi/extensions/agent-hooks.js"
@@ -150,37 +153,10 @@ install_pi_agent_hooks alice
 eq "no shellPath while agent-shell is not installed" "null" "$(jq -r '.shellPath' "$pi/settings.json")"
 mv "$tmp/agent-shell.away" "$AGENT_HOOKS_DIR/agent-shell"
 
-# wizard's hand-made claude-env.ts, exactly as it was on 2026-12-18.
-cat > "$pi/extensions/claude-env.ts" <<'TS'
-// Gives Pi the same environment Claude Code gets from the "env" block of
-// ~/.claude/settings.json: agent-tool keys such as PAGES_API_KEY (homelab pages
-// publish) and MEMORY_API_KEY (homelab memory). t3-provision-users writes them
-// there, and only Claude Code reads that file, so Pi sessions lacked them.
-// Reads the file once at load; a variable already set in the environment wins.
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-
-export default function claudeEnv(): void {
-  let env: unknown;
-  try {
-    env = (JSON.parse(readFileSync(join(homedir(), ".claude", "settings.json"), "utf8")) as { env?: unknown }).env;
-  } catch {
-    return;
-  }
-  if (typeof env !== "object" || env === null) return;
-  for (const [key, value] of Object.entries(env)) {
-    if (typeof value === "string" && process.env[key] === undefined) process.env[key] = value;
-  }
-}
-TS
-: > "$LOG"
+# A claude-env.ts in Pi's extensions is the user's file now.
+echo "// mine" > "$pi/extensions/claude-env.ts"
 install_pi_agent_hooks alice
-no "the known claude-env.ts is removed" test -e "$pi/extensions/claude-env.ts"
-ok "its removal is logged" logged "removed alice:~/.pi/agent/extensions/claude-env.ts"
-echo "// edited" > "$pi/extensions/claude-env.ts"
-install_pi_agent_hooks alice
-ok "an edited claude-env.ts is the user's and stays" test -e "$pi/extensions/claude-env.ts"
+ok "a claude-env.ts is left alone" test -e "$pi/extensions/claude-env.ts"
 rm -f "$pi/extensions/claude-env.ts"
 
 rm -f "$ext"; jq 'del(.shellPath)' "$pi/settings.json" > "$pi/s.tmp" && mv "$pi/s.tmp" "$pi/settings.json"
@@ -202,26 +178,6 @@ rm "$home/.pi"; mv "$tmp/pi.real" "$home/.pi"
 
 eq "install_memory and install_pi_agent_hooks write nothing into the agent hooks directory" \
   "$hooks_before" "$(snapshot)"
-
-# --- disable_context7_plugin -------------------------------------------------
-cat > "$home/.claude/settings.json" <<'JSON'
-{"env": {"MEMORY_API_KEY": "k"}, "enabledPlugins": {"frontend-design@claude-plugins-official": true, "context7@claude-plugins-official": true}}
-JSON
-chmod 600 "$home/.claude/settings.json"
-: > "$LOG"
-disable_context7_plugin alice
-eq "the context7 plugin is turned off, others kept" '{"frontend-design@claude-plugins-official":true,"context7@claude-plugins-official":false}' \
-  "$(jq -c '.enabledPlugins' "$home/.claude/settings.json")"
-eq "the env block is kept" '{"MEMORY_API_KEY":"k"}' "$(jq -c '.env' "$home/.claude/settings.json")"
-eq "settings.json stays 600" 600 "$(stat -c %a "$home/.claude/settings.json")"
-ok "logged" logged "turned off the context7 Claude plugin for alice"
-: > "$LOG"
-disable_context7_plugin alice
-no "a second run logs nothing" test -s "$LOG"
-echo '{"env": {}}' > "$home/.claude/settings.json"
-before="$(cat "$home/.claude/settings.json")"
-disable_context7_plugin alice
-eq "no enabledPlugins: the file is untouched" "$before" "$(cat "$home/.claude/settings.json")"
 
 # --- sync_user_mcp -----------------------------------------------------------
 cat > "$AGENT_HOOKS_DIR/mcp_sync.py" <<PY

@@ -1464,8 +1464,7 @@ install_agent_keys() {  # install_agent_keys USER
 # Per-user homelab-memory setup. The memory hooks run machine-wide from
 # agent-hooks/hooks.json, which the playbook installs. This step writes the
 # per-user MEMORY_API_KEY and PAGES_API_KEY to ~/.config/agents/keys.env
-# (install_agent_keys) and removes the retired claude-memory plugin
-# directory. The one-line forwarders that replaced each user's old hook
+# (install_agent_keys). The one-line forwarders that replaced each user's old hook
 # copies in ~/.claude/hooks on 2026-12-18 stay: a Claude session started
 # before then still calls them, and each exits 0 when its target is gone.
 # Never clobbers `env` or the user's own hooks.
@@ -1475,19 +1474,13 @@ install_memory() {
   [[ -n "$home" && -d "$home" ]] || return 0
   local settings="$home/.claude/settings.json"
 
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] memory: agent API keys, retired plugin dir -> $user"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] memory: agent API keys -> $user"; return 0; fi
 
   [[ -f "$settings" ]] && runuser -u "$user" -- chmod 600 "$settings" || true
 
   # The agent-tool keys: keys.env, moved out of settings.json, filled from
   # Vault on a run with the admin token (install_agent_keys).
   install_agent_keys "$user"
-
-  # (3) the claude-memory plugin directory, retired with its MCP server
-  #     (claude_memory, now a retired name in agent-hooks/mcp-policy.json).
-  if [[ -d "$home/.claude/plugins/claude-memory" ]]; then
-    runuser -u "$user" -- rm -rf "$home/.claude/plugins/claude-memory" && log "removed claude-memory plugin dir -> $user"
-  fi
   return 0  # best-effort tail must never return non-zero, else set -euo pipefail aborts the whole reconcile
 }
 
@@ -1612,19 +1605,6 @@ reconcile. Your main instructions (~/.agents/AGENTS.md) are written for you
 and WILL be overwritten, so put what you want to keep here.
 PERSONAL
   fi
-
-  # The shared rules (2026-08-15 to 2026-09-22) retire once this user's own
-  # file is provably what Claude Code loads, or the same rules load twice.
-  # "Provably": ~/.claude/CLAUDE.md resolves to the hub and the hub matches the
-  # source. Retiring on the hub merely existing would leave a user with no rules
-  # at all if the link step had failed. (wizard's were retired by hand when his
-  # dotfiles took over; nothing re-creates them.)
-  [[ "$(readlink -f "$home/.claude/CLAUDE.md")" == "$(readlink -f "$hub")" ]] && cmp -s "$src" "$hub" || return 0
-  [[ ! -L "$home/.claude/rules" && "$(readlink -f "$home/.claude/rules")" == "$home/.claude/rules" ]] || return 0
-  for f in 10-homelab 20-execution 30-planning 40-style; do
-    [[ -f "$home/.claude/rules/$f.md" && ! -L "$home/.claude/rules/$f.md" ]] || continue
-    runuser -u "$user" -- rm -f "$home/.claude/rules/$f.md" && log "retired shared rule $f.md -> $user"
-  done
   return 0
 }
 
@@ -1852,12 +1832,7 @@ PYEOF
 #     shared Codex account ungated (pi-extension.js header). Added when absent,
 #     to a list of the user's own too; never removed, and only once the file is
 #     installed: a missing path would fail every child launch.
-#   extensions/claude-env.ts is removed when it is byte for byte the file
-#     wizard wrote by hand on 2026-12-18 (sha256 below), which copied the
-#     keys of the Claude env block into Pi; homelab reads keys.env itself now.
-#     Any other content is the user's and stays.
 # Best-effort tail: must return 0 or set -euo pipefail aborts the whole reconcile.
-PI_CLAUDE_ENV_TS_SHA256=76241dffd769d93bde25e3c1d7c8172a5b9f729a7f39076642cf058957740419
 install_pi_agent_hooks() {
   local user="$1" home pi ext target cur action f shell="$AGENT_HOOKS_DIR/agent-shell" changes line
   local subagent_ext="$AGENT_HOOKS_DIR/pi-subagent-extension.js" want_shell="" want_subagent=""
@@ -1874,9 +1849,6 @@ install_pi_agent_hooks() {
     else action=theirs; fi
   elif [[ -e "$ext" ]]; then action=theirs
   else action=create; fi
-  local claude_env="$pi/extensions/claude-env.ts" drop_claude_env=0
-  [[ -f "$claude_env" && ! -L "$claude_env" ]] \
-    && [[ "$(sha256sum < "$claude_env" | cut -d' ' -f1)" == "$PI_CLAUDE_ENV_TS_SHA256" ]] && drop_claude_env=1
   if [[ "$DRY_RUN" == 1 ]]; then
     case "$action" in
       create|repoint) echo "[dry-run] pi agent-hooks extension link ($action) -> $user:$ext" ;;
@@ -1886,7 +1858,6 @@ install_pi_agent_hooks() {
     [[ -f "$subagent_ext" ]] && ! jq -e --arg p "$subagent_ext" \
       '.subagents.defaultSubagentOnlyExtensions // [] | index($p)' "$pi/settings.json" >/dev/null 2>&1 \
       && echo "[dry-run] pi subagents.defaultSubagentOnlyExtensions += $subagent_ext for $user"
-    (( drop_claude_env )) && echo "[dry-run] remove $user:~/.pi/agent/extensions/claude-env.ts"
     return 0
   fi
   runuser -u "$user" -- sh -c 'umask 077 && mkdir -p "$1"' _ "$pi/extensions" \
@@ -1950,51 +1921,6 @@ PYEOF
       esac
     done <<<"$changes"
   fi
-  if (( drop_claude_env )); then
-    runuser -u "$user" -- rm -f "$claude_env" \
-      && log "removed $user:~/.pi/agent/extensions/claude-env.ts (homelab reads ~/.config/agents/keys.env now)"
-  fi
-  return 0
-}
-
-# context7 reaches every user as an MCP server in their ~/.agents/mcp.json
-# (agent-hooks/mcp-policy.json defaults), for Claude, Codex and Pi alike, so
-# the Claude plugin that served it to Claude alone is turned off where it is
-# on, keeping its entry so the user sees it. Any key named context7@<market>
-# counts. As the user; settings.json stays 0600.
-# Best-effort tail: must return 0.
-disable_context7_plugin() {
-  local user="$1" home settings out
-  home="$(getent passwd "$user" | cut -d: -f6)"
-  settings="$home/.claude/settings.json"
-  [[ -n "$home" && -f "$settings" && ! -L "$settings" ]] || return 0
-  jq -e '.enabledPlugins // {} | to_entries | any((.key | split("@")[0]) == "context7" and .value == true)' \
-    "$settings" >/dev/null 2>&1 || return 0
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] turn off the context7 Claude plugin -> $user"; return 0; fi
-  out="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$settings" <<'PYEOF'
-import json, os, sys
-
-path = sys.argv[1]
-with open(path) as fh:
-    data = json.load(fh)
-plugins = data.get("enabledPlugins")
-if not isinstance(plugins, dict):
-    sys.exit(0)
-off = [k for k, v in plugins.items() if k.split("@")[0] == "context7" and v is True]
-if not off:
-    sys.exit(0)
-for k in off:
-    plugins[k] = False
-tmp = path + ".tmp"
-with open(tmp, "w") as fh:
-    json.dump(data, fh, indent=2)
-    fh.write("\n")
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
-print(" ".join(off))
-PYEOF
-  )" || { log "WARN: could not turn off the context7 Claude plugin for $user"; return 0; }
-  [[ -n "$out" ]] && log "turned off the context7 Claude plugin for $user ($out); context7 comes from ~/.agents/mcp.json"
   return 0
 }
 
@@ -2831,8 +2757,7 @@ done < <(jq -r '.accounts[] | [.os_user, (.authentik_user // "-")] | @tsv' "$des
 # 5d-bis) each user's own agent instructions -> ~/.agents/AGENTS.md + the two
 #     harness links, for users whose roster row names an agents_repo: fetched from
 #     that repo's master first, keeping the last good copy when the fetch fails.
-#     Retires the old shared rules in every home that has its own file. Personal
-#     slot created once, never rewritten. Pruned first, so a user whose
+#     Personal slot created once, never rewritten. Pruned first, so a user whose
 #     agents_repo was removed is not installed again this run.
 agents_owner="$(resolve_agents_owner "$clone_owner" "$(jq -r '.ttyd_admins' "$desired_file")")"
 prune_user_agents "$(jq -r '.accounts[] | select(.agents_repo != null) | .os_user' "$desired_file")"
@@ -2848,8 +2773,7 @@ done < <(jq -r '.accounts[] | [.os_user, (.agents_repo // "-")] | @tsv' "$desire
 #     Then each skill in ~/.agents/skills gets its ~/.claude/skills link
 #     (link_claude_skills). Then pi's starting model and thinking level, written once per key, and
 #     the shared agent hooks in Pi (the extension link and agent-shell as
-#     shellPath). Then each user's MCP server list: the context7 Claude plugin
-#     goes off (context7 is in the shared list), and ~/.agents/mcp.json is
+#     shellPath). Then each user's MCP server list: ~/.agents/mcp.json is
 #     synced to Claude, Codex and Pi.
 while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
@@ -2857,7 +2781,6 @@ while IFS=$'\t' read -r os_user; do
   link_claude_skills "$os_user"
   install_pi_defaults "$os_user"
   install_pi_agent_hooks "$os_user"
-  disable_context7_plugin "$os_user"
   sync_user_mcp "$os_user"
 done < <(jq -r '.accounts[].os_user' "$desired_file")
 
@@ -2868,17 +2791,6 @@ while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_claude_defaults "$os_user"
 done < <(jq -r '.accounts[].os_user' "$desired_file")
-
-# 5e) per-user agent skills: RETIRED 2026-08-19. The reconcile used to vendor a
-#     snapshot from scripts/workstation/claude-skills into ~/.agents/skills plus
-#     ~/.claude/skills symlinks, install-if-absent and allowlisted to one user via
-#     SKILL_USERS. That got a starter set onto the box reliably, and it did two
-#     things we now want differently: a copy never refreshed after its first
-#     install, and the set was chosen centrally rather than by each person.
-#     Distribution is now the lobby's Skills settings group (terminal-lobby
-#     ADR-0011, skills-api :7688), where each user sees every other user's skills
-#     and installs the ones they want. Existing copies on disk were left exactly
-#     as they were, so nobody lost a skill in the switch.
 
 # 5b) machine-wide (once, not per-user): keep the t3 gated nightly TRACKER timer enabled (it
 #     follows t3@nightly daily, gated; see t3-autoupdate.sh / docs/runbooks/t3-version-bump.md).
