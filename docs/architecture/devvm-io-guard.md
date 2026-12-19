@@ -3,7 +3,7 @@
 The devvm's disk is a slice of the Proxmox host's one spinning drive, `sdc`, which also holds etcd for the Kubernetes cluster. Read load from the devvm reaches etcd's write-ahead log directly. Two pieces keep agent disk scans from stalling it:
 
 - `devvm-io-guard`, a root daemon that watches IO pressure and throttles, then stops, read-only scans while the disk is saturated. As a last step it stops the T3 thread that reads most of the disk.
-- `scan-guard.py`, a Claude Code PreToolUse hook that blocks the known whole-disk and whole-transcript scan shapes before they run, and a test Postgres that would keep its data on the disk.
+- `scan-guard.py`, a hook that runs before each shell command of Claude Code and Pi and blocks the known whole-disk and whole-transcript scan shapes before they run, and a test Postgres that would keep its data on the disk.
 - `devpg`, the helper that hook points to: a throwaway Postgres with its data in RAM.
 
 Both were added on 2026-10-11. The guard logged without acting until 2026-10-12, when it was switched to enforcing after about 5 hours of log-only data instead of the three days first planned. Setting `devvm_io_guard_dry_run: 1` in `playbooks/devvm.yml` puts it back in log-only mode.
@@ -144,7 +144,7 @@ bash playbooks/files/devvm/devvm-io-fairshare-test.sh    # includes the clamp ca
 
 ## scan-guard.py
 
-Source: `scripts/workstation/claude-hooks/scan-guard.py`. Installed into every user's `~/.claude/hooks/` and wired as `PreToolUse` with `matcher: Bash` by the hourly `install_memory` reconcile in `scripts/t3-provision-users.sh`, next to `zsh-guard.py`.
+Source: `scripts/workstation/agent-hooks/scan-guard.py`, installed machine-wide to `/usr/local/libexec/agent-hooks/` by `playbooks/devvm.yml` and the daily `t3-provision-users` reconcile (`sync_agent_hooks`). `agent-hooks/hooks.json` runs it before every shell command of Claude Code, as a managed `PreToolUse` hook with `matcher: Bash`, and of Pi, through `agent-shell`, Pi's `shellPath`, which also covers `fabric_exec` commands through the bash tool `pi-extension.js` registers. Codex does not run it yet (`pending` in the manifest). See `docs/architecture/multi-tenancy.md`, "Agent hooks".
 
 It blocks, with exit code 2 and a message naming the alternative:
 
@@ -158,7 +158,7 @@ It follows a path through shell variables. A variable set from tmux's `@claude_t
 
 It works on shell tokens, so the same words inside a quoted pattern, a commit message or a heredoc body do not trigger it. There is no override: the guard daemon already leaves scans alone while the disk is quiet, and a transcript question has a cheaper tool (`homelab claude-usage`). Replayed against 2,854 real Bash commands from 14 recent sessions, it blocked 14 (0.5%): 8 `find /` or `find ~` searches for a screenshot, 5 walks or greps of `~/.claude/projects`, and 1 `find` of the home directory at depth 4. With the variable and `~/.claude` rules, a replay of 3,431 commands from the same sessions blocks the same 14.
 
-Tests: `python3 scripts/workstation/claude-hooks/test_scan_guard.py`.
+Tests: `python3 -m pytest -q scripts/workstation/agent-hooks/test_scan_guard.py`.
 
 ## devpg
 

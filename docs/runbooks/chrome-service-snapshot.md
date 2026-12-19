@@ -42,10 +42,13 @@ Claude sessions per user, isolated by `--isolated`), wired into their Claude in
   reconcile has no Vault token, hence the staging — mirrors the Claude OAuth
   token in §8a). The old single `/etc/t3-serve/chrome-service-token`, which every
   user received, is gone.
-- **MCP wiring + enablement**: `t3-provision-users.sh` `install_playwright()` runs
-  `claude mcp add --scope user … playwright` AS the user (clobber-proof, if-absent)
-  and `systemctl enable --now` the system instances. Idempotent; never restarts a
-  running instance or rewrites an existing `~/.claude.json` entry.
+- **MCP wiring + enablement**: the `playwright` MCP entry (stdio
+  `/usr/local/bin/tl-browser`) is a default of
+  `scripts/workstation/agent-hooks/mcp-policy.json`, added once to each user's
+  `~/.agents/mcp.json` and copied to Claude, Codex and Pi by `mcp_sync.py`.
+  `t3-provision-users.sh` `install_playwright()` only reads it, and
+  `systemctl enable --now`s the system instances. Idempotent; never restarts a
+  running instance.
 - **Legacy-unit retirement**: `install_playwright()` also calls
   `retire_legacy_playwright_units()` — stop + disable + rename any surviving
   `~/.config/systemd/user/playwright-*` unit to `<unit>.superseded-by-system-unit`

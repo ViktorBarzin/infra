@@ -1,0 +1,16 @@
+# Sync one devvm user's MCP server list every hour, so a server added with
+# `claude mcp add` or `codex mcp add`, which changes no file the path unit
+# watches, reaches the other harnesses within the hour. Enabled per roster
+# user by t3-provision-users, with the path unit. Instance = OS user.
+# Managed by playbooks/devvm.yml.
+[Unit]
+Description=Sync the MCP server list of %i every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=agent-mcp-sync@%i.service
+
+[Install]
+WantedBy=timers.target

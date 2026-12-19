@@ -1616,7 +1616,73 @@
         # cap below reaches it without this repo owning the slice itself.
         - '/etc/systemd/system/system-playwright\x2dmcp.slice.d'
 
-    # ---- 4) the enforced machine-wide Claude config -------------------------
+    # ---- 4) the shared agent hooks, then the enforced Claude config ---------
+    # One copy of each agent hook script for Claude Code, Pi and Codex, and
+    # hooks.json, the one list of which hook runs on which event for which
+    # harness: Claude runs the hooks block of managed-settings.json, rendered
+    # from it; Codex the [[hooks.*]] tables of /etc/codex/requirements.toml,
+    # rendered by t3-provision-users; Pi runs agent-shell (its shellPath),
+    # pi-extension.js, and pi-subagent-extension.js in pi-subagents' foreground
+    # children. The set is every file at the top of
+    # scripts/workstation/agent-hooks except the tests, 0755 where the repo marks
+    # it executable, else 0644; the daily t3-provision-users run
+    # (sync_agent_hooks) installs the same set the same way. Installed before the
+    # managed config that names them, though each rendered hook also exits 0
+    # when its script is missing. Tests: python3 -m pytest -q
+    # scripts/workstation/agent-hooks; node --test
+    # scripts/workstation/agent-hooks/test_pi_extension.mjs. The set is listed
+    # with find on the controller: a fileglob lookup can come back empty.
+    - name: List the agent hook files the repo carries
+      ansible.builtin.find:
+        paths: "{{ workstation_dir }}/agent-hooks"
+        file_type: file
+        excludes: ["test_*"]
+      register: devvm_agent_hooks_repo
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      tags: [agent-hooks]
+
+    - name: Create the agent hooks directory
+      ansible.builtin.file:
+        path: /usr/local/libexec/agent-hooks
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+      tags: [agent-hooks]
+
+    - name: Install the agent hooks
+      ansible.builtin.copy:
+        src: "{{ item.path }}"
+        dest: "/usr/local/libexec/agent-hooks/{{ item.path | basename }}"
+        mode: "{{ '0755' if item.xusr else '0644' }}"
+        owner: root
+        group: root
+      loop: "{{ devvm_agent_hooks_repo.files | sort(attribute='path') }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      tags: [agent-hooks]
+
+    # Each user's MCP server list is ~/.agents/mcp.json; the copies in
+    # ~/.claude.json, ~/.codex/config.toml and ~/.pi/agent/mcp.json (a symlink)
+    # are made by agent-hooks/mcp_sync.py. The path unit runs it when the list
+    # changes and the timer every hour; t3-provision-users runs it too and
+    # enables one instance of each per roster user. Needs python3-tomlkit (packages.txt) for the Codex tables.
+    - name: Install the MCP list sync units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - agent-mcp-sync@.path
+        - agent-mcp-sync@.service
+        - agent-mcp-sync@.timer
+      notify: reload systemd
+      tags: [agent-hooks]
+
     # Top of the settings precedence chain, and carries no secrets.
     - name: Deploy the managed Claude config
       ansible.builtin.copy:
@@ -1630,8 +1696,9 @@
     # every user. It lived in the private monorepo at ~/code/scripts/presence,
     # with its hooks in that repo's .claude/settings.json, so it reached only
     # sessions started under /home/wizard/code and only users with that clone
-    # (emo has none). The hooks are in managed-settings.json above; each one
-    # keys on the Claude Code session it runs for, and the heartbeat throttle
+    # (emo has none). The hooks are in agent-hooks/hooks.json above, rendered
+    # for Claude Code, Codex and Pi; each one keys on the session it runs for
+    # (the session_id of its hook input), and the heartbeat throttle
     # stamps live under the calling user's own ~/.cache/claude-presence.
     # tag-agent (PreToolUse, Bash) gives each subagent its own identity under
     # its session, and SubagentStop releases it; see the header of

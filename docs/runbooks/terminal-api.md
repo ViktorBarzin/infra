@@ -179,8 +179,9 @@ duration. To lift a ban on a legitimate caller:
 
 agent-api also listens on `/run/agent-api/inbox.sock` for terminal-lobby's agent inbox
 (terminal-lobby `specs/001-agent-inbox`, ADR-0051). `/usr/local/bin/tl-inbox`, the stdio MCP server
-the provisioner registers for every user with a T3 server (`install_inbox`), sends each person's
-agent messages over it. The socket is a Unix socket on the devvm, so it is not reachable through
+that sends each person's agent messages over it, is not wired into any harness: `tl-inbox` is a
+retired name in infra `scripts/workstation/agent-hooks/mcp-policy.json`, which each user's MCP
+sync removes. The socket is a Unix socket on the devvm, so it is not reachable through
 `terminal-api.viktorbarzin.me`, port 8710 or nftables. It is mode `0666` in a `0755`
 `RuntimeDirectory`: any local user may connect, and agent-api takes the sender from the
 connection's `SO_PEERCRED` uid, never from the request. The HMAC key for reply tokens is

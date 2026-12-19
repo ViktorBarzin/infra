@@ -315,6 +315,11 @@ class RmGuardTest(unittest.TestCase):
         self.assertIn("rm-guard", blocked.stderr)
         self.assertEqual(run({"tool_name": "Bash", "tool_input": {"command": "rm -rf dist"}}).returncode, 0)
         self.assertEqual(run({"tool_name": "Read", "tool_input": {}}).returncode, 0)
+        # Pi's tool is named "bash"; the decision is the same.
+        for name in ("bash", "BASH"):
+            self.assertEqual(run({"tool_name": name, "tool_input": {"command": "rm -rf $X/$Y"}}).returncode, 2)
+            self.assertEqual(run({"tool_name": name, "tool_input": {"command": "rm -rf dist"}}).returncode, 0)
+        self.assertEqual(run({"tool_name": None, "tool_input": {"command": "rm -rf $X/$Y"}}).returncode, 0)
         bad = subprocess.run([sys.executable, os.path.join(HERE, "rm-guard.py")],
                              input="not json", capture_output=True, text=True)
         self.assertEqual(bad.returncode, 0)

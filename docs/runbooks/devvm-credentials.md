@@ -3,7 +3,7 @@
 **Host:** `devvm` (10.0.10.10), users `wizard`, `emo`, `ancamilea`, `ivanpetrov`
 **Plan:** [disposable devvm](../plans/2026-11-11-disposable-devvm.md), the "Credentials" and "Dotfiles" kept places
 **Tool:** `scripts/workstation/workstation-creds.sh` (tests: `bash scripts/test-workstation-creds.sh`)
-**Provisioner steps:** `restore_user_credentials`, `stage_shared_auth`, `install_admin_infra_clone`, `unlock_admin_infra_clone`, `install_vault_token_renew`, `install_user_dotfiles`, `install_forgejo_known_hosts`, `install_ios_rig_units`, `install_agent_api_keys`, `install_mcp_tools`, `fill_mcp_secrets`, `install_inbox`, `install_inbox_thread_groups` in `scripts/t3-provision-users.sh` (tests: `bash scripts/test-t3-provision-creds.sh`, `bash scripts/test-t3-provision-rebuild.sh`, `bash scripts/test-t3-provision-mcp-secrets.sh`, `bash scripts/test-t3-provision-infra-unlock.sh`, `bash scripts/test-t3-provision-inbox.sh`)
+**Provisioner steps:** `restore_user_credentials`, `stage_shared_auth`, `install_admin_infra_clone`, `unlock_admin_infra_clone`, `install_vault_token_renew`, `install_user_dotfiles`, `install_forgejo_known_hosts`, `install_ios_rig_units`, `install_agent_api_keys`, `install_mcp_tools`, `fill_mcp_secrets`, `install_pi_agent_hooks`, `sync_user_mcp` in `scripts/t3-provision-users.sh` (tests: `bash scripts/test-t3-provision-creds.sh`, `bash scripts/test-t3-provision-rebuild.sh`, `bash scripts/test-t3-provision-mcp-secrets.sh`, `bash scripts/test-t3-provision-infra-unlock.sh`, `bash scripts/test-t3-provision-agent-hooks.sh`)
 
 ## What is kept where
 
@@ -69,7 +69,12 @@ Not stored here, because something else already brings them back:
   the maps the two services check. `install_agent_api_keys` writes any that
   are absent, with the memory URL, on a run that holds an admin token.
   chezmoi leaves `settings.json` alone on the devvm and the session store
-  does not keep env values, so nothing else would.
+  does not keep env values, so nothing else would. Pi reads the same `env`
+  block: the agent-hooks Pi extension copies these keys (and the memory
+  URLs, nothing else from the block) into Pi at load and `agent-shell` into
+  each command it runs, so no Pi-side copy of the keys exists
+  (`install_pi_agent_hooks` removes wizard's earlier hand-made
+  `~/.pi/agent/extensions/claude-env.ts` when it is the unedited file).
 
 - `~/.vault-token`: minted by `install_vault_token_renew` (see [vault-token-renew-devvm](vault-token-renew-devvm.md)).
 - `~/.config/claude-auth-sync/vault-token`: minted by `install_claude_auth_sync`; the Claude credential itself is backed up by `claude-auth-sync@` to `secret/workstation/claude-users/<user>`.
@@ -320,6 +325,23 @@ by hand, delete their marker or run `mcp-secrets fill` yourself. Fill prints a
 `WARN` line, by name, for an entry that differs from the Vault copy and for
 one Vault keeps that the file lacks (a server lost to the `~/.claude.json`
 clobber race); both go back by hand.
+
+Each user's MCP server list itself is `~/.agents/mcp.json` (mode 600), and
+the files above are copies of it made by `mcp_sync.py`
+(`docs/architecture/multi-tenancy.md`, "MCP servers — one list per user").
+Nothing keeps the list in Vault: on a rebuilt box, step 5d-quinquies
+(`sync_user_mcp`) runs after the restore and the fill, and a first sync with
+no `~/.agents/.mcp-synced.json` imports every server of the restored
+`~/.claude.json` and `~/.codex/config.toml` that is not retired, secrets
+included. The sync does not run for a user before their session-store
+restore, nor, in a home that restore rebuilt (its marker in
+`/var/lib/claude-sessions-ingest/restored/<user>` reads `restored`), before
+the fill's marker exists: the restored files lack their secrets until then,
+and a sync would import the stripped entries and later write them back over
+the filled ones. The log says `MCP sync waits for an admin pass to fill the
+MCP secrets` until a run with an admin token fills them. Retired names (`tl-inbox`, `ha`, `claude_memory`) are removed from
+the harness files on that first sync, so their Vault entries are no longer
+filled into anything that runs.
 
 Step 4a3 (`install_mcp_tools`) installs the home-local programs a restored
 config starts, as the user, pinned, and only when the config names them and

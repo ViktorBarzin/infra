@@ -53,5 +53,15 @@ out="$(XDG_RUNTIME_DIR="$T/nothere" "$SUT" "$snap")"
 check "$out" $'usershell\nhi' "it runs under the user's shell without a scope"
 check "$(cat "$SR_LOG" 2>/dev/null || echo none)" "none" "and does not try systemd-run"
 
+echo "== with XDG_RUNTIME_DIR unset, the user's own runtime dir is used =="
+if [[ -e "/run/user/$(id -u)/bus" ]]; then
+  rm -f "$SR_LOG"
+  out="$(env -u XDG_RUNTIME_DIR "$SUT" "source /x/.claude/shell-snapshots/snapshot-zsh-1-a.sh 2>/dev/null || true && eval 'echo \$XDG_RUNTIME_DIR'")"
+  check "$out" $'usershell\n'"/run/user/$(id -u)" "the scoped command sees the defaulted runtime dir"
+  check "$(test -s "$SR_LOG" && echo scoped || echo none)" "scoped" "and went through systemd-run"
+else
+  echo "  skip no user manager for this uid"
+fi
+
 echo
 (( fails == 0 )) && echo "all $runs passed" || { echo "$fails/$runs FAILED"; exit 1; }

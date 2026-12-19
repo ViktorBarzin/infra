@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Checks for t3-provision-users.sh's per-user playwright wiring: the switch from
-# the shared playwright-mcp@ http server to terminal-lobby's stdio tl-browser
-# launcher, and when the shared server may be stopped.
+# Checks for t3-provision-users.sh's per-user playwright step: when the shared
+# playwright-mcp@ http server may be stopped once the user's Claude entry is
+# terminal-lobby's stdio tl-browser launcher. The entry itself comes from
+# agent-hooks/mcp-policy.json through mcp_sync.py, so the step only reads it.
 #
 # Run: bash scripts/test-t3-provision-playwright.sh
 #
 # The provisioning script acts on the box when sourced, so this pulls the two
-# functions out of it by name and runs them against stand-ins for claude,
-# runuser, systemctl and ps. The stand-in `claude mcp get` prints the same lines
-# the real CLI printed on the devvm on 2026-10-01.
+# functions out of it by name and runs them against a throwaway ~/.claude.json
+# and stand-ins for systemctl and ps.
 set -uo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPT="$DIR/t3-provision-users.sh"
@@ -27,50 +27,15 @@ declare -F install_playwright >/dev/null || { echo "FAIL: install_playwright not
 declare -F playwright_stdio_settled >/dev/null || { echo "FAIL: playwright_stdio_settled not found"; exit 1; }
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-fakebin="$tmp/bin"; mkdir -p "$fakebin" "$tmp/home" "$tmp/env"
-export MCP_STATE="$tmp/mcp" PATH="$fakebin:$PATH"
+mkdir -p "$tmp/home" "$tmp/env"
+CLAUDE_JSON="$tmp/home/.claude.json"
 
-# claude stand-in. $MCP_STATE holds the user-scope playwright entry as
-# "http <url>" or "stdio <command>"; absent means no entry.
-cat > "$fakebin/claude" <<'FAKE'
-#!/usr/bin/env bash
-[[ "$1" == mcp ]] || exit 1
-case "$2" in
-  get)
-    [[ -s "$MCP_STATE" ]] || { echo "No MCP server named \"$3\"." >&2; exit 1; }
-    read -r kind target < "$MCP_STATE"
-    echo "playwright:"
-    echo "  Scope: User config (available in all your projects)"
-    if [[ "$kind" == http ]]; then
-      printf '  Type: http\n  URL: %s\n' "$target"
-    else
-      printf '  Type: stdio\n  Command: %s\n  Args:\n  Environment:\n' "$target"
-    fi ;;
-  remove) rm -f "$MCP_STATE" ;;
-  add)
-    [[ -s "$MCP_STATE" ]] && exit 1   # the real CLI refuses to clobber
-    shift 2; transport=stdio
-    while [[ $# -gt 0 ]]; do
-      case "$1" in
-        --scope) shift 2 ;;
-        --transport) transport="$2"; shift 2 ;;
-        --) shift; echo "stdio $1" > "$MCP_STATE"; exit 0 ;;
-        playwright) shift ;;
-        *) echo "$transport $1" > "$MCP_STATE"; exit 0 ;;
-      esac
-    done ;;
-esac
-FAKE
-chmod +x "$fakebin/claude"
-
-runuser() { shift 3; bash -c "$3"; }        # runuser -u U -- bash -lc CMD
 getent() { echo "alice:x:1001:1001::$tmp/home:/bin/bash"; }
 id() { echo 1001; }
 log() { echo "$*" >> "$tmp/log"; }
 run() { "$@"; }
 retire_legacy_playwright_units() { :; }
-mkdir_as() { :; }
-write_as() { cat > /dev/null; }
+install_chrome_hub() { :; }
 systemctl() {
   echo "$*" >> "$tmp/systemctl"
   if [[ "$1" == is-enabled ]]; then [[ -e "$tmp/mcp-enabled" ]]; return; fi
@@ -87,26 +52,40 @@ STATEDIR="$tmp/state"; mkdir -p "$STATEDIR"
 echo "PLAYWRIGHT_PORT=8933" > "$ENVDIR/playwright-alice.env"
 export TL_BROWSER_BIN="$tmp/tl-browser"
 since="$STATEDIR/playwright-stdio-alice.since"
-reset() { rm -f "$MCP_STATE" "$since" "$tmp/systemctl" "$tmp/mcp-enabled" "$TL_BROWSER_BIN"; PS_OUT=""; }
-entry() { cat "$MCP_STATE" 2>/dev/null; }
+reset() { rm -f "$CLAUDE_JSON" "$since" "$tmp/systemctl" "$tmp/mcp-enabled" "$TL_BROWSER_BIN"; PS_OUT=""; }
+tl_browser() { printf '#!/bin/sh\n' > "$TL_BROWSER_BIN"; chmod +x "$TL_BROWSER_BIN"; }
+stdio_entry() { jq -n --arg c "$1" '{mcpServers: {playwright: {type: "stdio", command: $c, args: [], env: {}}}}' > "$CLAUDE_JSON"; }
+http_entry() { jq -n '{mcpServers: {playwright: {type: "http", url: "http://localhost:8933/mcp"}}}' > "$CLAUDE_JSON"; }
 called() { grep -qxF "$1" "$tmp/systemctl" 2>/dev/null; }
 
-# --- without tl-browser: the http entry, as before ---------------------------
-reset
+# --- the entry is never written here ------------------------------------------
+reset; tl_browser
 install_playwright alice false
-eq "no tl-browser: wires the http entry" "http http://localhost:8933/mcp" "$(entry)"
-ok "no tl-browser: shared server enabled" called "enable --now playwright-mcp@alice.service"
-ok "no tl-browser: snapshot timer enabled" called "enable --now playwright-snapshot-refresh@alice.timer"
-no "no tl-browser: no switch recorded" test -e "$since"
+no "no entry: none is written (mcp_sync.py adds it)" test -e "$CLAUDE_JSON"
+no "no entry: no switch recorded" test -e "$since"
+ok "no entry: shared server enabled until the switch" called "enable --now playwright-mcp@alice.service"
+ok "no entry: snapshot timer enabled" called "enable --now playwright-snapshot-refresh@alice.timer"
 
-# --- tl-browser installed: replace our http entry, record the switch ---------
-reset
-echo "http http://localhost:8933/mcp" > "$MCP_STATE"; touch "$tmp/mcp-enabled"
-printf '#!/bin/sh\n' > "$TL_BROWSER_BIN"; chmod +x "$TL_BROWSER_BIN"
+# --- without tl-browser: the shared server, as before ------------------------
+reset; stdio_entry "$TL_BROWSER_BIN"
+install_playwright alice false
+no "no tl-browser: no switch recorded" test -e "$since"
+ok "no tl-browser: shared server enabled" called "enable --now playwright-mcp@alice.service"
+
+# --- an old http entry: the shared server stays ------------------------------
+reset; tl_browser; http_entry; touch "$tmp/mcp-enabled"
+before="$(cat "$CLAUDE_JSON")"
+install_playwright alice false
+eq "http entry: left as it is" "$before" "$(cat "$CLAUDE_JSON")"
+no "http entry: no switch recorded" test -e "$since"
+ok "http entry: shared server kept" test -e "$tmp/mcp-enabled"
+
+# --- the tl-browser entry: record the switch ---------------------------------
+reset; tl_browser; stdio_entry "$TL_BROWSER_BIN"; touch "$tmp/mcp-enabled"
 PS_OUT="  99999 claude"   # a session started long before the switch
 install_playwright alice false
-eq "switch: entry is the stdio launcher" "stdio $TL_BROWSER_BIN" "$(entry)"
 ok "switch: time recorded" test -s "$since"
+ok "switch: logged" grep -q "recorded the playwright stdio switch for alice" "$tmp/log"
 ok "switch: snapshot timer still enabled" called "enable --now playwright-snapshot-refresh@alice.timer"
 no "switch: old session keeps the shared server" called "disable --now playwright-mcp@alice.service"
 ok "switch: shared server still enabled" test -e "$tmp/mcp-enabled"
@@ -133,40 +112,24 @@ install_playwright alice false
 no "settled rerun: no second disable" called "disable --now playwright-mcp@alice.service"
 no "settled rerun: not re-enabled" called "enable --now playwright-mcp@alice.service"
 
-# --- an entry the user chose themselves is left alone ------------------------
-reset
-printf '#!/bin/sh\n' > "$TL_BROWSER_BIN"; chmod +x "$TL_BROWSER_BIN"
-echo "stdio npx @playwright/mcp@latest" > "$MCP_STATE"
+# --- an entry the user chose themselves ---------------------------------------
+reset; tl_browser; stdio_entry "npx"
 install_playwright alice false
-eq "own entry: untouched" "stdio npx @playwright/mcp@latest" "$(entry)"
 no "own entry: no switch recorded" test -e "$since"
 ok "own entry: shared server kept" called "enable --now playwright-mcp@alice.service"
 
-# --- no entry at all, tl-browser installed: stdio straight away --------------
-reset
-printf '#!/bin/sh\n' > "$TL_BROWSER_BIN"; chmod +x "$TL_BROWSER_BIN"
-install_playwright alice false
-eq "fresh user: stdio entry" "stdio $TL_BROWSER_BIN" "$(entry)"
-ok "fresh user: switch recorded" test -s "$since"
-ok "fresh user with no sessions: shared server not started" called "is-enabled --quiet playwright-mcp@alice.service"
-no "fresh user with no sessions: no enable" called "enable --now playwright-mcp@alice.service"
-
 # --- parked users keep the existing behaviour --------------------------------
-reset
-printf '#!/bin/sh\n' > "$TL_BROWSER_BIN"; chmod +x "$TL_BROWSER_BIN"
+reset; tl_browser
 install_playwright alice true
 ok "parked: shared server disabled" called "disable --now playwright-mcp@alice.service"
 ok "parked: snapshot timer disabled" called "disable --now playwright-snapshot-refresh@alice.timer"
 no "parked: snapshot timer not enabled" called "enable --now playwright-snapshot-refresh@alice.timer"
 
-# --- dry run mutates nothing --------------------------------------------------
-reset
-echo "http http://localhost:8933/mcp" > "$MCP_STATE"
-printf '#!/bin/sh\n' > "$TL_BROWSER_BIN"; chmod +x "$TL_BROWSER_BIN"
+# --- dry run records nothing -------------------------------------------------
+reset; tl_browser; stdio_entry "$TL_BROWSER_BIN"
 export DRY_RUN=1
 run() { echo "[dry-run] $*" >> "$tmp/log"; }
 install_playwright alice false >/dev/null
-eq "dry run: entry unchanged" "http http://localhost:8933/mcp" "$(entry)"
 no "dry run: no switch recorded" test -e "$since"
 
 # --- playwright_stdio_settled on its own -------------------------------------

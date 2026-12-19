@@ -73,6 +73,12 @@ ADMIN_KUBECONFIG="${ADMIN_KUBECONFIG:-/home/wizard/.kube/config}"
 # terminal-lobby's extension for pi, which the terminal-lobby package installs.
 # Step 5d-quinquies links it into every roster user's ~/.pi/agent/extensions.
 PI_EXTENSION="${PI_EXTENSION:-/usr/share/terminal-lobby/pi-extension.js}"
+# The shared agent hooks (scripts/workstation/agent-hooks): hooks.json, the one
+# list of which hook runs on which event for Claude Code, Pi and Codex, and the
+# scripts it names. sync_agent_hooks installs them here, as the playbook does.
+AGENT_HOOKS_DIR="${AGENT_HOOKS_DIR:-/usr/local/libexec/agent-hooks}"
+# Where sync_managed_config installs the machine-wide Claude managed settings.
+CLAUDE_MANAGED_SETTINGS="${CLAUDE_MANAGED_SETTINGS:-/etc/claude-code/managed-settings.json}"
 # chezmoi release install_user_dotfiles installs when a user with `dotfiles`
 # has none; the one the live devvm runs.
 CHEZMOI_VERSION="${CHEZMOI_VERSION:-v2.69.3}"
@@ -326,14 +332,14 @@ sync_managed_config() {
   # MANAGED_SRC is origin/master's copy when step 0a could fetch one, and the
   # working tree otherwise — set there, defaulted here so this stays callable
   # on its own.
-  local src="${MANAGED_SRC:-$WORKSTATION_DIR/managed-settings.json}" dst=/etc/claude-code/managed-settings.json
+  local src="${MANAGED_SRC:-$WORKSTATION_DIR/managed-settings.json}" dst="$CLAUDE_MANAGED_SETTINGS"
   [[ -r "$src" ]] || return 0
   python3 -c "import json,sys; json.load(open(sys.argv[1]))" "$src" 2>/dev/null \
     || { log "WARN: $src is invalid JSON — managed-config sync skipped"; return 0; }
   cmp -s "$src" "$dst" 2>/dev/null && return 0
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] managed-settings.json -> $dst"; return 0; fi
   install -D -m 0644 "$src" "$dst"
-  log "deployed managed-settings.json -> /etc/claude-code (repo copy changed)"
+  log "deployed managed-settings.json -> ${dst%/*} (repo copy changed)"
 }
 
 # tmux-persist (web-terminal session save/restore) is authored in-repo and its
@@ -351,6 +357,64 @@ sync_tmux_persist() {
   log "deployed tmux-persist -> /usr/local/bin (repo copy changed)"
 }
 
+# The shared agent hooks, machine-wide: every file at the top of the committed
+# scripts/workstation/agent-hooks/ except the tests (test_*), at 0755 when the
+# repo marks it executable and 0644 otherwise, the same set and modes the
+# playbook installs. Runs before sync_managed_config and
+# sync_codex_requirements, so the hooks they render never name a script that is
+# not on the box yet (each rendered command also exits 0 when its script is
+# missing). Gates, like bash -n for tmux-persist: render.py must accept the
+# manifest, and every Python and shell file must parse; otherwise nothing is
+# installed and the deployed set stays. Each changed file is renamed into
+# place on its own, so a hook starting mid-sync reads the old file or the new,
+# and hooks.json goes last, so a new manifest never names a script before it
+# is there. Files the repo no longer carries are left in place.
+# Best-effort tail: must return 0.
+sync_agent_hooks() {
+  local src="${HOOKS_SRC:-$WORKSTATION_DIR/agent-hooks}" dst="$AGENT_HOOKS_DIR" f name mode
+  local files=() changed_files=()
+  [[ -d "$src" ]] || { log "WARN: $src missing -> agent hooks not synced"; return 0; }
+  for f in "$src"/*; do
+    name="${f##*/}"
+    [[ -f "$f" && "$name" != test_* && "$name" != hooks.json ]] && files+=("$name")
+  done
+  [[ -f "$src/hooks.json" ]] && files+=(hooks.json)
+  if ! AGENT_HOOKS_MANIFEST="$src/hooks.json" python3 "$src/render.py" claude >/dev/null 2>&1; then
+    log "WARN: $src/hooks.json does not render -> agent hooks not synced"; return 0
+  fi
+  for name in "${files[@]}"; do
+    f="$src/$name"
+    case "$name" in
+      *.py|agent-shell) python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$f" 2>/dev/null ;;
+      *.sh) bash -n "$f" 2>/dev/null ;;
+      *.js) node --check "$f" 2>/dev/null ;;
+      *.json) python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f" 2>/dev/null ;;
+      *) true ;;
+    esac || { log "WARN: $f does not parse -> agent hooks not synced"; return 0; }
+    mode=644; [[ -x "$f" ]] && mode=755
+    if ! cmp -s "$f" "$dst/$name" 2>/dev/null || [[ "$(stat -c %a "$dst/$name" 2>/dev/null)" != "$mode" ]]; then
+      changed_files+=("$name")
+    fi
+  done
+  (( ${#changed_files[@]} )) || return 0
+  # agent-shell is every user's Pi shell: a copy that cannot run `true` would
+  # stop every Pi command on the box, so it is tried before it is deployed.
+  if [[ -f "$src/agent-shell" ]] && ! AGENT_HOOKS_MANIFEST="$src/hooks.json" timeout 20 "$src/agent-shell" -c true >/dev/null 2>&1; then
+    log "WARN: $src/agent-shell cannot run a command -> agent hooks not synced"; return 0
+  fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent hooks -> $dst (${changed_files[*]})"; return 0; fi
+  install -d -m 0755 "$dst" || { log "WARN: could not create $dst"; return 0; }
+  for name in "${files[@]}"; do
+    [[ " ${changed_files[*]} " == *" $name "* ]] || continue
+    mode=0644; [[ -x "$src/$name" ]] && mode=0755
+    if ! { install -m "$mode" "$src/$name" "$dst/.$name.new" && mv -f "$dst/.$name.new" "$dst/$name"; }; then
+      rm -f "$dst/.$name.new"; log "WARN: could not install $dst/$name"
+    fi
+  done
+  log "deployed agent hooks -> $dst (${changed_files[*]})"
+  return 0
+}
+
 # The org policy for Codex, machine-wide. Codex has no managed CLAUDE.md, but its
 # root-owned requirements.toml (the enforced layer) takes
 # additional_developer_instructions, so the same committed claudeMd text reaches
@@ -358,63 +422,66 @@ sync_tmux_persist() {
 # policy into every user's ~/.codex/AGENTS.md, the file each user's own
 # instructions occupy now. Rewritten only when the text changes.
 #
-# The same file carries the Codex budget hooks (specs/001-codex-budget, added
-# 2026-12-12): a managed UserPromptSubmit hook runs `homelab codex budget gate`
-# before every prompt, and Stop and SubagentStop hooks run `homelab codex budget
-# turn-end` (gate.every-prompt, turn.recorded). A subagent's turn ends with
-# SubagentStop, not Stop, so without it every subagent counts as running.
-# Managed requirement hooks need no per-user trust, and
-# features.hooks is pinned on because Codex drops every non-builtin hook,
-# managed ones included, when a user turns the feature off. onFailure is
+# The same file carries the managed Codex hooks: the [features] and
+# [[hooks.*]] tables `render.py codex` renders from agent-hooks/hooks.json, the
+# list Claude Code and Pi run their hooks from too. Today they are the Codex
+# budget hooks (specs/001-codex-budget, added 2026-12-12) and the presence
+# heartbeat and release: a managed UserPromptSubmit hook runs `homelab codex
+# budget gate` before every prompt, and Stop and SubagentStop hooks run
+# `homelab codex budget turn-end` (gate.every-prompt, turn.recorded). A
+# subagent's turn ends with SubagentStop, not Stop, so without it every
+# subagent counts as running. Managed requirement hooks need no per-user
+# trust, and features.hooks is pinned on because Codex drops every non-builtin
+# hook, managed ones included, when a user turns the feature off. onFailure is
 # "continue" so a crashed gate never blocks the Owner; the gate fails closed
 # for Borrowers by itself. Each command sends stderr to /dev/null: Codex reads
 # exit code 2 with text on stderr as a deliberate block (a Stop hook turns it
 # into a continuation prompt), and a Go panic exits 2 with its trace on
 # stderr. With stderr empty, exit 2 counts as a failure and onFailure applies.
+# The file is refused, and the deployed one kept, unless the rendered gate and
+# turn-end are in it.
 # The hooks are written only once the playbook has
 # made /var/lib/codex-budget (CODEX_BUDGET_DIR overrides it): before that the
 # gate has nowhere to keep its records and would refuse every Borrower prompt.
-# build_homelab_cli runs earlier in the same run, so the verb exists first.
+# build_homelab_cli runs earlier in the same run, so the verb exists first, and
+# sync_agent_hooks too, so the render is the installed one and names
+# installed scripts. Before the first install it is the committed copy's.
 sync_codex_requirements() {
   local dst="${CODEX_REQUIREMENTS:-/etc/codex/requirements.toml}" tmp hooks=0
+  local render="$AGENT_HOOKS_DIR/render.py"
+  [[ -f "$render" ]] || render="${HOOKS_SRC:-$WORKSTATION_DIR/agent-hooks}/render.py"
   [[ -d "${CODEX_BUDGET_DIR:-/var/lib/codex-budget}" ]] && hooks=1
   tmp="$(mktemp)"
-  if ! python3 - "$MANAGED_SRC" "$hooks" > "$tmp" 2>/dev/null <<'PY'
-import json, sys, tomllib
+  if ! python3 - "$MANAGED_SRC" "$hooks" "$render" > "$tmp" 2>/dev/null <<'PY'
+import json, subprocess, sys, tomllib
 text = json.load(open(sys.argv[1]))["claudeMd"].rstrip("\n")
 hooks = sys.argv[2] == "1"
 if "'''" in text:
     sys.exit(1)  # cannot be a TOML literal string; keep the deployed file
-GATE = "homelab codex budget gate 2>/dev/null"
-TURN_END = "homelab codex budget turn-end 2>/dev/null"
 out = ("# Deployed by t3-provision-users from infra scripts/workstation/managed-settings.json\n"
        "# (claudeMd), so Codex reads the same org policy as Claude Code. Edits here are\n"
        "# overwritten within the hour; change the repo copy instead.\n"
        "additional_developer_instructions = '''\n" + text + "\n'''\n")
+fragment = ""
 if hooks:
     # The tables go after the top-level key: TOML reads every key after a
     # [table] header as part of that table.
-    out += ("\n# Codex budget (infra specs/001-codex-budget): every prompt passes the gate,\n"
-            "# and every turn end is recorded. Hooks need the hooks feature, pinned on here.\n"
-            "[features]\n"
-            "hooks = true\n")
-    for event, command in (("UserPromptSubmit", GATE), ("Stop", TURN_END), ("SubagentStop", TURN_END)):
-        out += ("\n[[hooks." + event + "]]\n"
-                "[[hooks." + event + ".hooks]]\n"
-                'type = "command"\n'
-                'command = "' + command + '"\n'
-                "timeout = 10\n"
-                'onFailure = "continue"\n')
+    fragment = subprocess.run([sys.executable, sys.argv[3], "codex"], capture_output=True,
+                              text=True, check=True, timeout=30).stdout
+    out += "\n" + fragment
 parsed = tomllib.loads(out)  # never install a file Codex would fail to parse
 if hooks:
-    if parsed["features"]["hooks"] is not True:
+    if parsed.get("features", {}).get("hooks") is not True:
         sys.exit(1)
-    if parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"] != GATE:
+    if parsed.get("hooks") != tomllib.loads(fragment).get("hooks"):
         sys.exit(1)
-    if parsed["hooks"]["Stop"][0]["hooks"][0]["command"] != TURN_END:
+    def commands(event):
+        return [h["command"] for g in parsed["hooks"].get(event, []) for h in g["hooks"]]
+    if not any("homelab codex budget gate" in c for c in commands("UserPromptSubmit")):
         sys.exit(1)
-    if parsed["hooks"]["SubagentStop"][0]["hooks"][0]["command"] != TURN_END:
-        sys.exit(1)
+    for event in ("Stop", "SubagentStop"):
+        if not any("homelab codex budget turn-end" in c for c in commands(event)):
+            sys.exit(1)
 sys.stdout.write(out)
 PY
   then rm -f "$tmp"; log "WARN: codex requirements not generated from $MANAGED_SRC"; return 0; fi
@@ -1056,24 +1123,26 @@ install_user_claude_native() {
   fi
 }
 
-# Per-user playwright-mcp browser MCP — ALL tiers incl. admin (every user's Claude
-# sessions connect to their OWN isolated server; a user's concurrent sessions are
-# kept apart by the unit's --isolated). Idempotent + if-absent, so a routine
-# reconcile never disturbs a live user: (1) seed the chrome-service snapshot token
-# if the user has none; (2) wire the user-scope `playwright` MCP entry by running
-# `claude mcp add` AS the user (writes THEIR ~/.claude.json, never reads another's;
-# the CLI merges one key and REFUSES to clobber an existing one, so it's safe on a
-# populated config), guarded by `claude mcp get`; (3) `enable --now` the system
-# template instances (idempotent — does NOT restart an already-running server).
-# Needs PLAYWRIGHT_PORT already in the per-user playwright env (written by the
+# Per-user playwright-mcp browser MCP — ALL tiers incl. admin. Idempotent, so a
+# routine reconcile never disturbs a live user: (1) the user's chrome hub config;
+# (2) record when the user's Claude `playwright` entry first names tl-browser;
+# (3) retire the old hand-made user units; (4) `enable --now` the system template
+# instances (idempotent — does NOT restart an already-running server). Needs
+# PLAYWRIGHT_PORT already in the per-user playwright env (written by the
 # section-5c loop) + the token staged by setup-devvm.sh (section 8c).
 #
-# Since 2026-10-01, once terminal-lobby's package has installed
-# /usr/local/bin/tl-browser, step (2) points the entry at it instead: a stdio
-# launcher that gives each Claude session its own browser, which the person can
-# watch and take over from the lobby, and which is shut when the agent is done
-# (terminal-lobby ADR-0035). The shared playwright-mcp@ server then stays up
-# only while a Claude process that read the old http entry is still running,
+# The `playwright` MCP entry itself comes from the `defaults` of
+# agent-hooks/mcp-policy.json: mcp_sync.py (sync_user_mcp) adds it to each
+# user's ~/.agents/mcp.json once, and copies it to Claude, Codex and Pi. It is
+# terminal-lobby's /usr/local/bin/tl-browser, a stdio launcher that gives each
+# session its own browser, which the person can watch and take over from the
+# lobby, and which is shut when the agent is done (terminal-lobby ADR-0035).
+# Until 2026-12-18 this step wrote the entry with `claude mcp add`, and before
+# tl-browser existed it was an http entry for the shared per-user
+# playwright-mcp@ server on PLAYWRIGHT_PORT. That http form has no default:
+# the port differs per user, which a machine-wide policy cannot say, and the
+# playbook installs terminal-lobby on every devvm. The shared server stays up
+# only while a Claude process that read an old http entry is still running,
 # see playwright_stdio_settled.
 install_playwright() {
   local user="$1" home port
@@ -1087,43 +1156,15 @@ install_playwright() {
   # (1) the user's own hub config (snapshot + write-back URLs and tokens)
   install_chrome_hub "$user" "$home"
 
-  # (2) wire user-scope ~/.claude.json (AS the user, login shell so the native
-  #     ~/.local/bin/claude is on PATH; clobber-proof + if-absent via `mcp get`).
-  #     With tl-browser installed the entry is the stdio launcher. An entry this
-  #     script wrote earlier (http to a localhost /mcp URL) is replaced, and the
-  #     moment of the switch is recorded once in a root-owned file. Any other
-  #     `playwright` entry is the user's own choice and is left alone.
-  if [[ "$DRY_RUN" == 1 ]]; then
-    if [[ -x "$tl_browser" ]]; then
-      echo "[dry-run] wire playwright MCP (stdio $tl_browser, replacing the http entry) -> $user"
-    else
-      echo "[dry-run] wire playwright MCP (:$port) if-absent -> $user"
+  # (2) the moment the user's Claude entry first named tl-browser, recorded
+  #     once in a root-owned file. Read as root from ~/.claude.json, which is
+  #     never written here.
+  if [[ "$DRY_RUN" != 1 && -x "$tl_browser" && ! -s "$since_file" ]]; then
+    entry="$(jq -r '.mcpServers.playwright.command // empty' "$home/.claude.json" 2>/dev/null)" || entry=""
+    if [[ "$entry" == "$tl_browser" ]]; then
+      date +%s > "$since_file.tmp" && mv -f "$since_file.tmp" "$since_file" \
+        && log "recorded the playwright stdio switch for $user"
     fi
-  elif runuser -u "$user" -- bash -lc 'command -v claude >/dev/null 2>&1'; then
-    entry="$(runuser -u "$user" -- bash -lc 'claude mcp get playwright 2>/dev/null')" || entry=""
-    if [[ -x "$tl_browser" ]]; then
-      if grep -qE 'URL: http://localhost:[0-9]+/mcp' <<<"$entry"; then
-        runuser -u "$user" -- bash -lc 'claude mcp remove --scope user playwright >/dev/null 2>&1' \
-          || log "WARN: claude mcp remove playwright failed for $user"
-        entry=""
-      fi
-      if [[ -z "$entry" ]]; then
-        runuser -u "$user" -- bash -lc "claude mcp add --scope user playwright -- '$tl_browser' >/dev/null 2>&1" \
-          && entry="$tl_browser" \
-          && log "wired playwright MCP (user scope, stdio $tl_browser) -> $user" \
-          || log "WARN: claude mcp add playwright (stdio) failed for $user (retries next run)"
-      fi
-      if [[ "$entry" == *"$tl_browser"* && ! -s "$since_file" ]]; then
-        date +%s > "$since_file.tmp" && mv -f "$since_file.tmp" "$since_file" \
-          && log "recorded the playwright stdio switch for $user"
-      fi
-    elif [[ -z "$entry" ]]; then
-      runuser -u "$user" -- bash -lc "claude mcp add --scope user --transport http playwright 'http://localhost:$port/mcp' >/dev/null 2>&1" \
-        && log "wired playwright MCP (user scope, :$port) -> $user" \
-        || log "WARN: claude mcp add playwright failed for $user (retries next run)"
-    fi
-  else
-    log "WARN: claude not found for $user -> playwright MCP not wired (retries next run)"
   fi
 
   # (3) retire the hand-made `systemd --user` units the template unit replaced.
@@ -1222,101 +1263,6 @@ retire_legacy_playwright_units() {
   done
 }
 
-# Per-user tl-inbox MCP: the agent inbox from terminal-lobby (specs/001-agent-inbox).
-# Its package installs /usr/local/bin/tl-inbox, a stdio MCP server whose send,
-# reply and contacts tools let one person's agent message another person's agent
-# through agent-api's local socket. It is registered at user scope because
-# user-scope servers load in T3 sessions; /etc/claude-code/managed-mcp.json
-# would take exclusive control and stop the users' own servers (research R6).
-# As the user, in a login shell so the native ~/.local/bin/claude is on PATH.
-# If-absent and clobber-proof via `claude mcp get`: an existing `tl-inbox`
-# entry, ours or the user's own, is never rewritten. It waits for the
-# session-store restore (step 4a), whose --skip-old-files would otherwise keep a
-# ~/.claude.json written before it and drop the store's copy.
-install_inbox() {  # install_inbox USER
-  local user="$1" home entry
-  local bin="${TL_INBOX_BIN:-/usr/local/bin/tl-inbox}"
-  home="$(getent passwd "$user" | cut -d: -f6)"
-  [[ -n "$home" && -d "$home" ]] || return 0
-  if [[ ! -x "$bin" ]]; then                  # package not installed yet: say so once per run
-    [[ -n "${INBOX_MISSING_LOGGED:-}" ]] || log "tl-inbox not installed at $bin -> MCP not wired (retries next run)"
-    INBOX_MISSING_LOGGED=1; return 0
-  fi
-  agent_state_restored "$user" || return 0
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] wire tl-inbox MCP (stdio $bin) if-absent -> $user"; return 0; fi
-  runuser -u "$user" -- bash -lc 'command -v claude >/dev/null 2>&1' \
-    || { log "WARN: claude not found for $user -> tl-inbox MCP not wired (retries next run)"; return 0; }
-  entry="$(runuser -u "$user" -- bash -lc 'claude mcp get tl-inbox 2>/dev/null')" || entry=""
-  [[ -z "$entry" ]] || return 0
-  runuser -u "$user" -- bash -lc "claude mcp add --scope user tl-inbox -- '$bin' >/dev/null 2>&1" \
-    && log "wired tl-inbox MCP (user scope, stdio $bin) -> $user" \
-    || log "WARN: claude mcp add tl-inbox failed for $user (retries next run)"
-}
-
-# Thread groups on in each inbox member's T3. agent-api files every inbox
-# conversation in the recipient's thread group named "Inbox" with T3's
-# t3_thread_group tool (inbox.new-thread-per-conversation). T3 refuses that tool
-# with capability_denied, and drops the group from a new thread, unless the
-# server setting threadGroupsEnabled is true (Settings > Labs > Thread groups),
-# and it defaults to false (checked in 0.1.17-nightly.20261218). For a machine
-# without the desktop app, T3's own messages say to set such a Labs key in
-# userdata/settings.json in the T3 home; the server watches that file and
-# applies a change live. If-absent: a member who set the key, true or false,
-# keeps their choice. It waits for ~/.t3/userdata, which exists once the T3
-# snapshot restore and the first serve have run, so a restore never finds a
-# file written before it. The write runs as the user and swaps the file in
-# only if it did not change while being rewritten, as `t3 theme set` does.
-install_inbox_thread_groups() {  # install_inbox_thread_groups USER
-  local user="$1" home dir out
-  home="$(getent passwd "$user" | cut -d: -f6)"
-  dir="$home/.t3/userdata"
-  [[ -n "$home" && -d "$dir" ]] || return 0
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] turn on T3 thread groups (threadGroupsEnabled) if-absent -> $user"; return 0; fi
-  out="$(runuser -u "$user" -- python3 - "$dir/settings.json" <<'PYEOF' 2>&1
-import json, os, sys, tempfile
-path = sys.argv[1]
-def read():
-    try:
-        with open(path) as f:
-            return f.read()
-    except FileNotFoundError:
-        return None
-for _ in range(5):
-    raw = read()
-    settings = json.loads(raw) if raw is not None and raw.strip() else {}
-    if not isinstance(settings, dict):
-        sys.exit("not a JSON object")
-    if "threadGroupsEnabled" in settings:
-        sys.exit(0)
-    settings["threadGroupsEnabled"] = True
-    mode = os.stat(path).st_mode & 0o777 if raw is not None else 0o600
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".settings.json.")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(settings, f, indent=2)
-            f.write("\n")
-        os.chmod(tmp, mode)
-        if read() == raw:
-            os.replace(tmp, path)
-            print("changed")
-            sys.exit(0)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-sys.exit("kept changing while being rewritten")
-PYEOF
-)" || { log "WARN: could not turn on T3 thread groups for $user: ${out##*$'\n'} (retries next run)"; return 0; }
-  [[ "$out" == changed ]] && log "turned on T3 thread groups for $user (threadGroupsEnabled in $dir/settings.json)"
-  return 0
-}
-
-# Per-user homelab-memory setup — migrate off the claude-memory MCP/plugin to the
-# homelab CLI hooks (auto-recall + auto-learn + compaction backup/recovery).
-# Idempotent, if-absent, ADDITIVE: never clobbers `env` (the per-user
-# MEMORY_API_KEY) or other MCP servers; removes ONLY the `claude_memory` MCP.
-# Reuses the user's existing key — does NOT mint one (per-user isolation stays
-# deferred, design 2026-06-08). The homelab CLI (/usr/local/bin/homelab) hits the
-# same remote HTTP API the MCP used. Hook scripts: $WORKSTATION_DIR/claude-hooks.
 # --- shared beads task DB (all users) ---------------------------------------
 # `bd` in a user's ~/code needs .beads/metadata.json pointing at the SHARED
 # Dolt server, carrying the shared project's identity. Left to itself, `bd`
@@ -1581,33 +1527,47 @@ print(" ".join(added))
   return 0
 }
 
+# Per-user homelab-memory setup. The memory hooks (auto-learn, compaction
+# backup and recovery) and the guards run machine-wide from agent-hooks/hooks.json
+# (sync_agent_hooks, managed-settings.json); this step retires the per-user copies
+# and settings.json entries they replaced, once those are in force on the box
+# (managed_agent_hooks_live), and puts the per-user MEMORY_API_KEY
+# and PAGES_API_KEY in the settings.json env block (install_agent_api_keys),
+# which Claude Code, the Pi extension and agent-shell all read. Never clobbers
+# `env` or the user's own hooks.
+# The hook scripts a user's own settings.json used to run from ~/.claude/hooks,
+# before they came machine-wide (sync_agent_hooks, managed-settings.json).
+AGENT_HOOKS_FORMER_COPIES="auto-learn.py pre-compact-backup.sh post-compact-recovery.sh zsh-guard.py scan-guard.py rm-guard.py fixer-suggest.py"
+
+# managed_agent_hooks_live: true when Claude runs the moved hooks machine-wide:
+# the installed managed settings name each of them under agent-hooks/, and each
+# script is in $AGENT_HOOKS_DIR. sync_agent_hooks and sync_managed_config skip
+# with a WARN and return 0 (a manifest that does not render, a file that does
+# not parse, invalid JSON), so install_memory checks the result on the box
+# before it retires a user's own copies: otherwise scan-guard and rm-guard
+# would be off for every user.
+managed_agent_hooks_live() {
+  local h
+  for h in $AGENT_HOOKS_FORMER_COPIES; do
+    [[ -f "$AGENT_HOOKS_DIR/$h" ]] || return 1
+    jq -e --arg s "/agent-hooks/$h" 'any(.hooks[]?[]?.hooks[]?.command; type == "string" and contains($s))' \
+      "$CLAUDE_MANAGED_SETTINGS" >/dev/null 2>&1 || return 1
+  done
+}
+
 install_memory() {
   local user="$1" home
   home="$(getent passwd "$user" | cut -d: -f6)"
   [[ -n "$home" && -d "$home" ]] || return 0
-  local src="${HOOKS_SRC:-$WORKSTATION_DIR/claude-hooks}" hooks_dst="$home/.claude/hooks" settings="$home/.claude/settings.json"
+  local src="${HOOKS_SRC:-$WORKSTATION_DIR/agent-hooks}" settings="$home/.claude/settings.json"
   [[ -d "$src" ]] || { log "WARN: $src missing -> skip memory setup for $user"; return 0; }
 
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] memory: hooks + settings wire + claude_memory MCP removal -> $user"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] memory: per-user hook copies -> forwarders, unwire them from settings.json -> $user"; return 0; fi
 
-  # (1) (re)install the hook scripts, owned by the user (refreshed each reconcile so fixes land)
-  mkdir_as "$user" 0755 "$hooks_dst" || { log "WARN: could not create $user:~/.claude/hooks"; return 0; }
-  local h
-  for h in auto-learn.py pre-compact-backup.sh post-compact-recovery.sh zsh-guard.py scan-guard.py rm-guard.py fixer-suggest.py; do
-    write_as "$user" 0755 "$hooks_dst/$h" < "$src/$h" || log "WARN: could not install hook $h -> $user"
-  done
-  # Retired hooks: unslop-check.py (2026-09-28), homelab-memory-recall.py (2026-11-09).
-  # wire-memory-hooks.py unwires them below.
-  runuser -u "$user" -- rm -f "$hooks_dst/unslop-check.py" "$hooks_dst/homelab-memory-recall.py" || true
-
-  # (2) wire the hooks in settings.json, if-absent + additive. The helper sits under
-  #     the admin's hardened home (mode 700), which the user cannot enter, so root
-  #     opens it and feeds it on stdin to a python running AS the user. umask 077
-  #     keeps settings.json 0600 (it holds the per-user MEMORY_API_KEY).
-  if runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$home" < "$src/wire-memory-hooks.py" >/dev/null 2>&1; then
-    log "memory hooks wired -> $user"
+  if managed_agent_hooks_live; then
+    retire_user_hook_copies "$user" "$home" "$src"
   else
-    log "WARN: memory hook wiring failed for $user (retries next reconcile)"
+    log "WARN: the managed agent hooks are not in force ($CLAUDE_MANAGED_SETTINGS, $AGENT_HOOKS_DIR) -> $user keeps the per-user hooks"
   fi
   [[ -f "$settings" ]] && runuser -u "$user" -- chmod 600 "$settings" || true
 
@@ -1620,14 +1580,62 @@ install_memory() {
     log "WARN: $user has no MEMORY_API_KEY in settings.json — homelab memory no-ops until a run with the admin Vault token mints one"
   fi
 
-  # (3) remove the now-superseded claude_memory MCP (AS the user, if-present) + the plugin dir.
-  if runuser -u "$user" -- bash -lc 'command -v claude >/dev/null 2>&1 && claude mcp get claude_memory >/dev/null 2>&1'; then
-    runuser -u "$user" -- bash -lc 'claude mcp remove claude_memory >/dev/null 2>&1' && log "removed claude_memory MCP -> $user" || true
-  fi
+  # (3) the claude-memory plugin directory, retired with its MCP server
+  #     (claude_memory, now a retired name in agent-hooks/mcp-policy.json).
   if [[ -d "$home/.claude/plugins/claude-memory" ]]; then
     runuser -u "$user" -- rm -rf "$home/.claude/plugins/claude-memory" && log "removed claude-memory plugin dir -> $user"
   fi
   return 0  # best-effort tail must never return non-zero, else set -euo pipefail aborts the whole reconcile
+}
+
+# retire_user_hook_copies <user> <home> <agent-hooks source>: install_memory's
+# steps (1) and (2), run once managed_agent_hooks_live holds.
+retire_user_hook_copies() {
+  local user="$1" home="$2" src="$3"
+  local hooks_dst="$home/.claude/hooks"
+
+  # (1) The hooks run machine-wide from $AGENT_HOOKS_DIR now. A Claude session
+  #     started before this run still runs the per-user copies it read at
+  #     launch, so each copy becomes a forwarder to the machine-wide script,
+  #     with the same arguments and stdin, run by python3 or directly as the
+  #     old entry did. A missing target exits 0, never 2 (a block).
+  #     ~/.claude/hooks itself stays: it holds gitleaks-pre-commit.sh and the
+  #     user's own hooks.
+  local h want
+  for h in $AGENT_HOOKS_FORMER_COPIES; do
+    [[ -f "$hooks_dst/$h" && ! -L "$hooks_dst/$h" ]] || continue
+    if [[ "$h" == *.py ]]; then
+      want="$(printf '%s\n' '#!/usr/bin/env python3' \
+        '# Forwarder to the machine-wide agent hook (t3-provision-users install_memory); remove after 2026-12-26.' \
+        "import os, sys; t = \"$AGENT_HOOKS_DIR/$h\"; os.path.exists(t) or sys.exit(0); os.execv(sys.executable, [sys.executable, t, *sys.argv[1:]])")"
+    else
+      want="$(printf '%s\n' '#!/bin/sh' \
+        '# Forwarder to the machine-wide agent hook (t3-provision-users install_memory); remove after 2026-12-26.' \
+        "[ -e $AGENT_HOOKS_DIR/$h ] || exit 0; exec $AGENT_HOOKS_DIR/$h \"\$@\"")"
+    fi
+    [[ "$(cat "$hooks_dst/$h" 2>/dev/null)" == "$want" ]] && continue
+    if printf '%s\n' "$want" | write_as "$user" 0755 "$hooks_dst/$h"; then
+      log "replaced $user:~/.claude/hooks/$h with a forwarder to $AGENT_HOOKS_DIR/$h"
+    else
+      log "WARN: could not write the $h forwarder for $user"
+    fi
+  done
+  # Retired hooks: unslop-check.py (2026-09-28), homelab-memory-recall.py (2026-11-09).
+  runuser -u "$user" -- rm -f "$hooks_dst/unslop-check.py" "$hooks_dst/homelab-memory-recall.py" || true
+
+  # (2) unwire the per-user hook entries from settings.json: the managed ones
+  #     are in force (managed_agent_hooks_live), and both would run each hook
+  #     twice. The helper may sit under the admin's hardened home (mode
+  #     700), which the user cannot enter, so root opens it and feeds it on
+  #     stdin to a python running AS the user. umask 077 keeps settings.json
+  #     0600 (it holds the per-user MEMORY_API_KEY). Silent when nothing changed.
+  local out
+  if out="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$home" < "$src/unwire-user-hooks.py" 2>&1)"; then
+    [[ -z "$out" ]] || log "$user: $out"
+  else
+    log "WARN: unwiring the per-user hooks failed for $user (retries next reconcile)"
+  fi
+  return 0
 }
 
 # fetch_user_agents <os_user> <owner/name>: refresh $AGENTS_SRC_DIR/<os_user>.md
@@ -1910,6 +1918,221 @@ PYEOF
   return 0
 }
 
+# The shared agent hooks in Pi, for every roster user. Runs after
+# install_pi_links, which creates ~/.pi/agent/extensions at 0700.
+#
+#   extensions/agent-hooks.js -> $AGENT_HOOKS_DIR/pi-extension.js. It runs the
+#     hooks.json hooks assigned to Pi's extension (the fixer reminder, presence
+#     heartbeat and release, auto-learn, and the Codex budget gate and turn-end
+#     for openai-codex models), and copies the agent-tool keys of the env
+#     block of ~/.claude/settings.json into Pi. Same rule as terminal-lobby's link: a
+#     link into $AGENT_HOOKS_DIR is ours and is repointed; any other link, or a
+#     file, is the user's and is left alone.
+#   "shellPath": "$AGENT_HOOKS_DIR/agent-shell" in ~/.pi/agent/settings.json.
+#     Every Pi shell command then passes scan-guard and rm-guard and runs in
+#     its own 6G scope, Pi subagents and runs without extensions included,
+#     since they read the same settings. Enforced every run like a managed
+#     setting, and logged when changed, but only once agent-shell is
+#     installed: a shellPath naming a missing file would stop every command.
+#   $AGENT_HOOKS_DIR/pi-subagent-extension.js in the same file's
+#     subagents.defaultSubagentOnlyExtensions (pi-subagents' setting). A
+#     foreground child runs inside the parent Pi and loads none of its
+#     extensions, so without it a GPT child of a Claude parent would run on the
+#     shared Codex account ungated (pi-extension.js header). Added when absent,
+#     to a list of the user's own too; never removed, and only once the file is
+#     installed: a missing path would fail every child launch.
+#   extensions/claude-env.ts is removed when it is byte for byte the file
+#     wizard wrote by hand on 2026-12-18 (sha256 below), which did what the
+#     agent-hooks extension now does for everyone. Any other content is the
+#     user's and stays.
+# Best-effort tail: must return 0 or set -euo pipefail aborts the whole reconcile.
+PI_CLAUDE_ENV_TS_SHA256=76241dffd769d93bde25e3c1d7c8172a5b9f729a7f39076642cf058957740419
+install_pi_agent_hooks() {
+  local user="$1" home pi ext target cur action f shell="$AGENT_HOOKS_DIR/agent-shell" changes line
+  local subagent_ext="$AGENT_HOOKS_DIR/pi-subagent-extension.js" want_shell="" want_subagent=""
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" ]] || return 0
+  pi="$home/.pi/agent"; ext="$pi/extensions/agent-hooks.js"; target="$AGENT_HOOKS_DIR/pi-extension.js"
+  for f in "$home/.pi" "$pi" "$pi/extensions"; do
+    [[ -L "$f" ]] && { log "WARN: $f is a symlink -> pi agent hooks for $user skipped"; return 0; }
+  done
+  if [[ -L "$ext" ]]; then
+    cur="$(readlink "$ext")"
+    if [[ "$cur" == "$target" ]]; then action=current
+    elif [[ "$cur" == "$AGENT_HOOKS_DIR/"* ]]; then action=repoint
+    else action=theirs; fi
+  elif [[ -e "$ext" ]]; then action=theirs
+  else action=create; fi
+  local claude_env="$pi/extensions/claude-env.ts" drop_claude_env=0
+  [[ -f "$claude_env" && ! -L "$claude_env" ]] \
+    && [[ "$(sha256sum < "$claude_env" | cut -d' ' -f1)" == "$PI_CLAUDE_ENV_TS_SHA256" ]] && drop_claude_env=1
+  if [[ "$DRY_RUN" == 1 ]]; then
+    case "$action" in
+      create|repoint) echo "[dry-run] pi agent-hooks extension link ($action) -> $user:$ext" ;;
+    esac
+    [[ -x "$shell" && "$(jq -r '.shellPath // empty' "$pi/settings.json" 2>/dev/null)" != "$shell" ]] \
+      && echo "[dry-run] pi shellPath -> $shell for $user"
+    [[ -f "$subagent_ext" ]] && ! jq -e --arg p "$subagent_ext" \
+      '.subagents.defaultSubagentOnlyExtensions // [] | index($p)' "$pi/settings.json" >/dev/null 2>&1 \
+      && echo "[dry-run] pi subagents.defaultSubagentOnlyExtensions += $subagent_ext for $user"
+    (( drop_claude_env )) && echo "[dry-run] remove $user:~/.pi/agent/extensions/claude-env.ts"
+    return 0
+  fi
+  runuser -u "$user" -- sh -c 'umask 077 && mkdir -p "$1"' _ "$pi/extensions" \
+    || { log "WARN: could not create $pi/extensions for $user"; return 0; }
+  case "$action" in
+    create|repoint)
+      if runuser -u "$user" -- ln -sfn "$target" "$ext"; then log "linked $ext -> $target"
+      else log "WARN: could not link $ext for $user"; fi ;;
+  esac
+  [[ -x "$shell" ]] && want_shell="$shell"
+  [[ -f "$subagent_ext" ]] && want_subagent="$subagent_ext"
+  if [[ -n "$want_shell$want_subagent" ]]; then
+    changes="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1" "$2" "$3"' _ "$pi/settings.json" \
+      "$want_shell" "$want_subagent" <<'PYEOF'
+import json, os, sys
+
+path, want_shell, want_subagent = sys.argv[1:4]
+if os.path.islink(path):
+    sys.exit(0)
+data = {}
+if os.path.exists(path) and os.path.getsize(path) > 0:
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"ERROR: cannot read {path}: {e}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(data, dict):
+        sys.exit(0)
+changes = []
+if want_shell and data.get("shellPath") != want_shell:
+    was = data.get("shellPath")
+    data["shellPath"] = want_shell
+    changes.append(f"shellPath {was if isinstance(was, str) and was else 'unset'}")
+if want_subagent:
+    subagents = data.get("subagents")
+    if subagents is None:
+        subagents = data["subagents"] = {}
+    if isinstance(subagents, dict):
+        current = subagents.get("defaultSubagentOnlyExtensions")
+        if current is None:
+            current = subagents["defaultSubagentOnlyExtensions"] = []
+        if isinstance(current, list) and want_subagent not in current:
+            current.append(want_subagent)
+            changes.append("subagents")
+if changes:
+    mode = os.stat(path).st_mode & 0o777 if os.path.exists(path) else 0o600
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+print("\n".join(changes))
+PYEOF
+    )" || { log "WARN: could not update the pi settings for $user (retries next reconcile)"; changes=""; }
+    while IFS= read -r line; do
+      case "$line" in
+        "shellPath "*) log "pi shellPath -> $shell for $user (was ${line#shellPath })" ;;
+        subagents) log "pi subagents.defaultSubagentOnlyExtensions += $subagent_ext for $user" ;;
+      esac
+    done <<<"$changes"
+  fi
+  if (( drop_claude_env )); then
+    runuser -u "$user" -- rm -f "$claude_env" \
+      && log "removed $user:~/.pi/agent/extensions/claude-env.ts (the agent-hooks extension copies the Claude env block's agent-tool keys now)"
+  fi
+  return 0
+}
+
+# context7 reaches every user as an MCP server in their ~/.agents/mcp.json
+# (agent-hooks/mcp-policy.json defaults), for Claude, Codex and Pi alike, so
+# the Claude plugin that served it to Claude alone is turned off where it is
+# on, keeping its entry so the user sees it. Any key named context7@<market>
+# counts. As the user; settings.json stays 0600 (it holds MEMORY_API_KEY).
+# Best-effort tail: must return 0.
+disable_context7_plugin() {
+  local user="$1" home settings out
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  settings="$home/.claude/settings.json"
+  [[ -n "$home" && -f "$settings" && ! -L "$settings" ]] || return 0
+  jq -e '.enabledPlugins // {} | to_entries | any((.key | split("@")[0]) == "context7" and .value == true)' \
+    "$settings" >/dev/null 2>&1 || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] turn off the context7 Claude plugin -> $user"; return 0; fi
+  out="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$settings" <<'PYEOF'
+import json, os, sys
+
+path = sys.argv[1]
+with open(path) as fh:
+    data = json.load(fh)
+plugins = data.get("enabledPlugins")
+if not isinstance(plugins, dict):
+    sys.exit(0)
+off = [k for k, v in plugins.items() if k.split("@")[0] == "context7" and v is True]
+if not off:
+    sys.exit(0)
+for k in off:
+    plugins[k] = False
+tmp = path + ".tmp"
+with open(tmp, "w") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+print(" ".join(off))
+PYEOF
+  )" || { log "WARN: could not turn off the context7 Claude plugin for $user"; return 0; }
+  [[ -n "$out" ]] && log "turned off the context7 Claude plugin for $user ($out); context7 comes from ~/.agents/mcp.json"
+  return 0
+}
+
+# Each user's MCP server list: ~/.agents/mcp.json is the source, and
+# ~/.claude.json, the [mcp_servers.*] tables of ~/.codex/config.toml and the
+# ~/.pi/agent/mcp.json symlink are copies made by
+# $AGENT_HOOKS_DIR/mcp_sync.py, which also imports a server added in a harness
+# and adds the mcp-policy.json defaults once (docs/architecture/multi-tenancy.md).
+# Run here, as the user with an emptied environment (no admin VAULT_TOKEN
+# reaches it), on every change of the source by the agent-mcp-sync@USER.path
+# unit enabled below, and hourly by the agent-mcp-sync@USER.timer enabled with
+# it, which picks up a server added through `claude mcp add` or `codex mcp add`. It waits for the session-store
+# restore (step 4a), whose --skip-old-files would otherwise keep a
+# ~/.claude.json written before it and drop the store's copy, and runs after
+# fill_mcp_secrets (4a2), so the secrets it puts back are imported.
+# A home step 4a rebuilt from the store (its marker says "restored", not
+# "already ingesting") holds those files without their MCP secrets until an
+# admin pass fills them (the 4a2 marker). The sync waits for that, path unit
+# included: run before it, it would import the stripped entries into
+# ~/.agents/mcp.json, and the sync after the fill would then write them back
+# over the filled secrets, which the once-only fill never restores again.
+# Best-effort tail: must return 0.
+sync_user_mcp() {
+  local user="$1" home out rc=0 sync="$AGENT_HOOKS_DIR/mcp_sync.py" line restored_how=""
+  local unit="${AGENT_MCP_SYNC_UNIT:-/etc/systemd/system/agent-mcp-sync@.path}"
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" && -f "$sync" ]] || return 0
+  agent_state_restored "$user" || return 0
+  { [[ -f "$CLAUDE_SESSIONS_RESTORED_DIR/$user" ]] && read -r restored_how _ < "$CLAUDE_SESSIONS_RESTORED_DIR/$user"; } || true
+  if [[ "$restored_how" == restored && ! -e "$CLAUDE_SESSIONS_MCP_FILLED_DIR/$user" ]]; then
+    log "$user: MCP sync waits for an admin pass to fill the MCP secrets of the restored ~/.claude.json and config.toml"
+    return 0
+  fi
+  local args=(--home "$home")
+  [[ "$DRY_RUN" == 1 ]] && args+=(--dry-run)
+  out="$(cd "$home" && timeout 600 runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" \
+    PATH="$home/.local/bin:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 python3 "$sync" "${args[@]}" 2>&1)" || rc=$?
+  while IFS= read -r line; do [[ -n "$line" ]] && log "$user: mcp: $line"; done <<<"$out"
+  (( rc == 0 )) || log "WARN: MCP sync failed for $user (rc=$rc; retries next run)"
+  [[ -f "$unit" ]] || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] enable agent-mcp-sync@$user.path and .timer"; return 0; fi
+  systemctl enable --now "agent-mcp-sync@$user.path" >/dev/null 2>&1 \
+    || log "WARN: could not enable agent-mcp-sync@$user.path"
+  [[ -f "${unit%.path}.timer" ]] || return 0
+  systemctl enable --now "agent-mcp-sync@$user.timer" >/dev/null 2>&1 \
+    || log "WARN: could not enable agent-mcp-sync@$user.timer"
+  return 0
+}
+
 # Claude settings every user should START on, written ONCE per key.
 #
 # Today that is one key: fastMode. Fast mode runs Opus 5 / Opus 4.8 at up to
@@ -2120,7 +2343,7 @@ committed_cli() {  # committed_cli <dest>; 0 when dest now holds origin/master's
   fi
   rm -rf "$tmp"; return 1
 }
-# Any other directory of the repo, the same way: claude-hooks/ for install_memory.
+# Any other directory of the repo, the same way: agent-hooks/ for sync_agent_hooks.
 committed_tree() {  # committed_tree <repo-dir> <dest>; 0 when dest now holds origin/master's copy
   local src="$1" dst="$2" tmp
   tmp="$(mktemp -d "$dst.XXXXXX")" || return 1
@@ -2171,8 +2394,9 @@ for f in metadata.json config.yaml gitignore README.md; do
 done
 if [[ "$DRY_RUN" != 1 ]]; then
   committed_cli "$STATEDIR/cli.committed" || log "WARN: could not extract cli/ from origin/master"
-  committed_tree scripts/workstation/claude-hooks "$STATEDIR/claude-hooks.committed" \
-    || log "WARN: could not extract claude-hooks/ from origin/master"
+  committed_tree scripts/workstation/agent-hooks "$STATEDIR/agent-hooks.committed" \
+    || log "WARN: could not extract agent-hooks/ from origin/master"
+  rm -rf "$STATEDIR/claude-hooks.committed"   # the tree's name until 2026-12-18
 fi
 # Point the three inputs at whatever we managed to materialise; each falls back
 # independently, so a partial failure still runs with the rest committed.
@@ -2205,8 +2429,8 @@ TMUX_PERSIST_SRC="$(pick tmux-persist.committed.sh "$WORKSTATION_DIR/../tmux-per
 LAUNCHER_SRC="$(pick start-claude.committed.sh "$WORKSTATION_DIR/skel/start-claude.sh")"
 HUBS_SRC="$(pick stage-chrome-hubs.committed.sh "$WORKSTATION_DIR/stage-chrome-hubs.sh")"
 HUBS_MAP="$(pick chrome-hubs.committed.json "$WORKSTATION_DIR/chrome-hubs.json")"
-HOOKS_SRC="$WORKSTATION_DIR/claude-hooks"
-[[ -d "$STATEDIR/claude-hooks.committed" ]] && HOOKS_SRC="$STATEDIR/claude-hooks.committed"
+HOOKS_SRC="$WORKSTATION_DIR/agent-hooks"
+[[ -d "$STATEDIR/agent-hooks.committed" ]] && HOOKS_SRC="$STATEDIR/agent-hooks.committed"
 
 # 0) self-deploy: the repo is the authoring surface (like sync_managed_config /
 #    deploy_user_launcher below). Historically nothing else redeployed
@@ -2238,7 +2462,7 @@ fi
 
 # 0b) homelab CLI: rebuild /usr/local/bin/homelab from the repo's cli/ when the
 #     deployed binary's stamped version differs from cli/VERSION (or is absent).
-#     The memory hooks install_memory refreshes EVERY run (5d) call this binary
+#     The agent hooks sync_agent_hooks installs EVERY run (3b) call this binary
 #     with current flags/verbs (recall --json, store --link, get) — hooks and
 #     CLI must ride the SAME daily deploy clock or a newer hook degrades
 #     against an older binary (auto-learn additionally capability-gates --link
@@ -2361,7 +2585,9 @@ desired_file="$(mktemp)"
 python3 "$ENGINE" derive --roster "$ROSTER" --ports-json "$ports_file" --playwright-ports-json "$pw_ports_file" > "$desired_file"
 jq -e . "$desired_file" >/dev/null || { echo "[t3-provision] derive produced invalid JSON" >&2; exit 1; }
 
-# 3b) machine-wide org policy (repo -> /etc), for Claude Code, Codex and pi
+# 3b) machine-wide org policy (repo -> /etc), for Claude Code, Codex and pi.
+#     The agent hooks first: the managed Claude and Codex hooks name them.
+sync_agent_hooks
 sync_managed_config
 sync_codex_requirements
 check_codex_hook_shells
@@ -2699,21 +2925,9 @@ while IFS=$'\t' read -r os_user pw_port; do
   install_playwright "$os_user" "$(jq -r --arg u "$os_user" '.accounts[$u].parked // false' "$desired_file")"
 done < <(jq -r '.playwright_ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
 
-# 5c-bis) per-user tl-inbox MCP (every user with a T3 server, the dispatch.json
-#     members of terminal-lobby's agent inbox, research R7). If-absent; never
-#     rewrites a `tl-inbox` entry the user owns. Parked users have no T3 server,
-#     so they are not in .dispatch. A user who loses theirs keeps the entry, and
-#     agent-api then answers that they are unknown. install_inbox_thread_groups
-#     turns on T3's thread groups, if-absent, so the "Inbox" group can exist.
-while IFS= read -r os_user; do
-  id "$os_user" >/dev/null 2>&1 || continue
-  install_inbox "$os_user"
-  install_inbox_thread_groups "$os_user"
-done < <(jq -r '.dispatch[].os_user' "$desired_file")
-
-# 5d) per-user homelab-memory (ALL users): replace the claude-memory MCP/plugin with the
-#     homelab CLI memory hooks. Idempotent + additive + if-absent; never touches the
-#     per-user MEMORY_API_KEY or other MCP servers (removes ONLY claude_memory).
+# 5d) per-user homelab-memory (ALL users): the per-user hook copies become
+#     forwarders and their settings.json entries go, in the same run that
+#     installed the managed hooks (3b); the agent API keys come from Vault.
 while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_memory "$os_user"
@@ -2745,11 +2959,18 @@ done < <(jq -r '.accounts[] | [.os_user, (.agents_repo // "-")] | @tsv' "$desire
 # 5d-quinquies) pi's per-user links (ALL users): terminal-lobby's extension in
 #     ~/.pi/agent/extensions, and ~/.pi/agent/AGENTS.md for the users 5d-bis
 #     manages. Runs after 5d-bis so the file that link points at is in place.
-#     Then pi's starting model and thinking level, written once per key.
+#     Then pi's starting model and thinking level, written once per key, and
+#     the shared agent hooks in Pi (the extension link and agent-shell as
+#     shellPath). Then each user's MCP server list: the context7 Claude plugin
+#     goes off (context7 is in the shared list), and ~/.agents/mcp.json is
+#     synced to Claude, Codex and Pi.
 while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_pi_links "$os_user"
   install_pi_defaults "$os_user"
+  install_pi_agent_hooks "$os_user"
+  disable_context7_plugin "$os_user"
+  sync_user_mcp "$os_user"
 done < <(jq -r '.accounts[].os_user' "$desired_file")
 
 # 5d-ter) per-user Claude defaults (ALL users): settings.json keys everyone should

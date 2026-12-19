@@ -1,0 +1,21 @@
+# Copy one devvm user's MCP server list (~/.agents/mcp.json) to Claude,
+# Codex and Pi, as that user. Started by agent-mcp-sync@.path and by
+# t3-provision-users. A run that changes the source triggers the path unit
+# once more; that run changes nothing. Instance = OS user. Managed by
+# playbooks/devvm.yml.
+[Unit]
+Description=Sync the MCP server list of %i to Claude, Codex and Pi
+ConditionPathIsDirectory=/home/%i
+
+[Service]
+Type=oneshot
+User=%i
+Group=%i
+# The native claude CLI lives in ~/.local/bin, which a system unit does not see.
+Environment=HOME=/home/%i
+Environment=PATH=/home/%i/.local/bin:/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/%i
+ExecStart=/usr/bin/python3 /usr/local/libexec/agent-hooks/mcp_sync.py --home /home/%i
+TimeoutStartSec=10min
+NoNewPrivileges=true
+PrivateTmp=true

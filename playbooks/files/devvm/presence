@@ -7,10 +7,11 @@ the same thing at the same time.
 
 Installed machine-wide as /usr/local/bin/presence by infra playbooks/devvm.yml
 (source: playbooks/files/devvm/presence; tests: presence-test.py beside it).
-A claim belongs to one Claude Code session: <user>@<host>@<session uuid>,
-from the CLAUDE_CODE_SESSION_ID that Claude Code exports to every command it
-runs. The heartbeat and release hooks in /etc/claude-code/managed-settings.json
-read the same uuid from their hook input, so concurrent sessions of one user
+A claim belongs to one agent session: <user>@<host>@<session uuid>, from the
+session id the harness exports to every command it runs (Claude Code's
+CLAUDE_CODE_SESSION_ID, Pi's PI_SESSION_ID, Codex's CODEX_THREAD_ID). The
+heartbeat and release hooks, wired for all three from agent-hooks/hooks.json,
+read the same id from their hook input, so concurrent sessions of one user
 never extend or release each other's claims.
 
 A subagent runs with its parent's CLAUDE_CODE_SESSION_ID, so on its own it
@@ -26,9 +27,25 @@ reported as a conflict: they work on the same task. Siblings still are.
 Reads from env:
   PRESENCE_DSN            mysql DSN (default: beads@10.0.20.200:3306/beads)
   CLAUDE_SESSION_ID       full session identity, overrides everything below
+  PRESENCE_SESSION_ID     the session a heartbeat or release hook acts for
+                          (the session_id of its hook input)
+  AGENT_SESSION_ID        the session of the innermost harness whose shell runs
+                          this command (agent-shell sets Pi's,
+                          claude-command-scope Claude Code's)
   CLAUDE_CODE_SESSION_ID  the Claude Code session uuid (set by Claude Code)
+  PI_SESSION_ID           the Pi session id (set by Pi's bash tool)
+  CODEX_THREAD_ID         the Codex thread id (set by Codex)
+  CODEX_SESSION_ID        the Codex session id, where a Codex sets this instead
   PRESENCE_AGENT_ID       the subagent's id (set by presence-tag-agent)
-Outside Claude Code, with neither session variable set, every run gets a
+The first one set wins, in that order, with one exception: inside Pi
+(PI_CODING_AGENT=true, which Pi sets in its own process) PI_SESSION_ID comes
+before CLAUDE_CODE_SESSION_ID, which a Pi started from a Claude Code shell
+inherits. That exception is for a Pi without agent-shell; a harness started
+from another one's shell inherits the outer one's variables, and only
+AGENT_SESSION_ID, set again by each shell wrapper, names the inner one. Codex
+has no such wrapper, so a Codex started inside Claude Code or Pi files its
+commands' claims under the outer session (its own hooks still release only
+its own). Outside an agent, with none set, every run gets a
 one-shot id, <user>@<host>@shell-<8 hex>. `release <label>` from such a shell
 drops the same OS user's shell claim on that label on this host; a claim held
 by a Claude session needs that session's id in CLAUDE_SESSION_ID.
@@ -80,30 +97,51 @@ def _agent_id() -> str | None:
     return agent if _TOKEN.match(agent) else None
 
 
+# Set explicitly for this run: by a presence hook, then by the innermost
+# harness's shell wrapper. Both come before any harness's own variable.
+EXPLICIT_SESSION_VARS = ("PRESENCE_SESSION_ID", "AGENT_SESSION_ID")
+# The session id each harness exports to the commands it runs, in precedence order.
+HARNESS_SESSION_VARS = ("CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID")
+
+
+def _harness_session() -> str | None:
+    for var in EXPLICIT_SESSION_VARS:
+        value = os.environ.get(var)
+        if value:
+            return value
+    if os.environ.get("PI_CODING_AGENT") == "true" and os.environ.get("PI_SESSION_ID"):
+        return os.environ["PI_SESSION_ID"]
+    for var in HARNESS_SESSION_VARS:
+        value = os.environ.get(var)
+        if value:
+            return value
+    return None
+
+
 def in_plain_shell() -> bool:
-    return not (os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    return not (os.environ.get("CLAUDE_SESSION_ID") or _harness_session())
 
 
 def get_session_id() -> str:
-    """Return this session's id: <user>@<host>@<Claude Code session uuid>,
+    """Return this session's id: <user>@<host>@<harness session id>,
     with /<agent id> appended inside a subagent."""
     env = os.environ.get("CLAUDE_SESSION_ID")
     if env:
         return env
-    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if claude:
+    session = _harness_session()
+    if session:
         agent = _agent_id()
-        return f"{_prefix()}@{claude}/{agent}" if agent else f"{_prefix()}@{claude}"
-    # Outside Claude Code: a one-shot id, which no hook will heartbeat or release.
+        return f"{_prefix()}@{session}/{agent}" if agent else f"{_prefix()}@{session}"
+    # Outside an agent: a one-shot id, which no hook will heartbeat or release.
     return f"{_prefix()}@{SHELL_ID_MARK}{uuid.uuid4().hex[:8]}"
 
 
 def parent_session_id() -> str | None:
     """The parent session's id when running inside a subagent, else None."""
-    claude = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if os.environ.get("CLAUDE_SESSION_ID") or not claude or not _agent_id():
+    session = _harness_session()
+    if os.environ.get("CLAUDE_SESSION_ID") or not session or not _agent_id():
         return None
-    return f"{_prefix()}@{claude}"
+    return f"{_prefix()}@{session}"
 
 
 def same_session(other: str, session_id: str) -> bool:

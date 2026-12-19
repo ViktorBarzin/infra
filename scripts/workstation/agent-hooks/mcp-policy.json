@@ -1,0 +1,12 @@
+{
+  "defaults": {
+    "playwright": {
+      "type": "stdio",
+      "command": "/usr/local/bin/tl-browser"
+    },
+    "context7": {
+      "url": "https://mcp.context7.com/mcp"
+    }
+  },
+  "retired": ["tl-inbox", "ha", "claude_memory"]
+}

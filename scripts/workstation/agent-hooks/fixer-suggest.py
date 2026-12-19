@@ -151,7 +151,8 @@ def main() -> int:
     except Exception:
         return 0
 
-    if payload.get("tool_name") != "Bash":
+    # "Bash" from Claude, "bash" from Pi's own tool events.
+    if str(payload.get("tool_name") or "").lower() != "bash":
         return 0
 
     command = str((payload.get("tool_input") or {}).get("command") or "")

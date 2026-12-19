@@ -31,7 +31,8 @@ def _no_inherited_identity(monkeypatch):
     """The tests run inside Claude Code sessions, and inside a subagent the
     tag-agent hook exports PRESENCE_AGENT_ID into this very command. Start
     every test without the caller's identity; a test sets what it needs."""
-    for name in ("CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "PRESENCE_AGENT_ID"):
+    for name in ("CLAUDE_SESSION_ID", "PRESENCE_SESSION_ID", "AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
+                 "PI_SESSION_ID", "PI_CODING_AGENT", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "PRESENCE_AGENT_ID"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -293,6 +294,142 @@ def test_explicit_claude_session_id_wins(monkeypatch):
     assert presence.get_session_id() == "wizard@devvm@pinned"
 
 
+@pytest.mark.parametrize("var", ["PI_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"])
+def test_pi_and_codex_sessions_get_their_own_id(monkeypatch, var):
+    """Pi exports PI_SESSION_ID and Codex CODEX_THREAD_ID to the commands
+    they run, and their presence hooks send the same id as session_id, so a
+    claim made in a Pi or Codex session is released when that session's turn
+    ends."""
+    monkeypatch.setenv(var, "019b2c1e-4d5f-7a8b-9c0d-1e2f3a4b5c6d")
+    presence = _load_module()
+    user, host, sid = presence.get_session_id().split("@")
+    assert (user, sid) == (getpass.getuser(), "019b2c1e-4d5f-7a8b-9c0d-1e2f3a4b5c6d")
+    assert not presence.in_plain_shell()
+    assert presence.parent_session_id() is None
+
+
+@pytest.mark.parametrize("present,winner", [
+    (["CLAUDE_SESSION_ID", "PRESENCE_SESSION_ID", "AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID",
+      "CODEX_THREAD_ID", "CODEX_SESSION_ID"], "CLAUDE_SESSION_ID"),
+    (["PRESENCE_SESSION_ID", "AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID",
+      "CODEX_SESSION_ID"], "PRESENCE_SESSION_ID"),
+    (["AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"],
+     "AGENT_SESSION_ID"),
+    (["CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"], "CLAUDE_CODE_SESSION_ID"),
+    (["PI_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID"], "PI_SESSION_ID"),
+    (["CODEX_THREAD_ID", "CODEX_SESSION_ID"], "CODEX_THREAD_ID"),
+    (["CODEX_SESSION_ID"], "CODEX_SESSION_ID"),
+])
+def test_session_identity_precedence(monkeypatch, present, winner):
+    for var in present:
+        monkeypatch.setenv(var, f"id-{var.lower().replace('_', '-')}")
+    presence = _load_module()
+    sid = presence.get_session_id()
+    if winner == "CLAUDE_SESSION_ID":
+        assert sid == "id-claude-session-id"
+    else:
+        assert sid.endswith(f"@id-{winner.lower().replace('_', '-')}")
+
+
+def test_inside_pi_the_pi_session_beats_an_inherited_claude_session(monkeypatch):
+    """A Pi started from a Claude Code shell inherits CLAUDE_CODE_SESSION_ID.
+    Pi sets PI_CODING_AGENT=true in its own process, so its commands carry it,
+    and their claims must belong to the Pi session whose hooks release them."""
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-parent")
+    monkeypatch.setenv("PI_SESSION_ID", "pi-own")
+    monkeypatch.setenv("PI_CODING_AGENT", "true")
+    presence = _load_module()
+    assert presence.get_session_id().endswith("@pi-own")
+
+
+def test_pi_session_id_without_pi_coding_agent_keeps_claude_first(monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-own")
+    monkeypatch.setenv("PI_SESSION_ID", "pi-stale")
+    presence = _load_module()
+    assert presence.get_session_id().endswith("@claude-own")
+
+
+def test_the_explicit_claude_session_id_still_wins_inside_pi(monkeypatch):
+    monkeypatch.setenv("CLAUDE_SESSION_ID", "wizard@devvm@pinned")
+    monkeypatch.setenv("PI_SESSION_ID", "pi-own")
+    monkeypatch.setenv("PI_CODING_AGENT", "true")
+    presence = _load_module()
+    assert presence.get_session_id() == "wizard@devvm@pinned"
+
+
+# ---- nested harnesses ------------------------------------------------------
+# A harness started from another one's shell inherits the outer one's session
+# variables: a claude -p from Pi's bash carries PI_CODING_AGENT=true and Pi's
+# PI_SESSION_ID, a Pi from a Claude shell carries CLAUDE_CODE_SESSION_ID. No
+# order of those names is right for both, so each harness's shell wrapper
+# (agent-shell for Pi, claude-command-scope for Claude Code) exports its own
+# session as AGENT_SESSION_ID, the innermost wrapper last, and presence reads
+# that first. The hooks pass the session of their input as PRESENCE_SESSION_ID,
+# which beats everything a command inherited.
+
+def test_a_claude_inside_pi_files_its_claims_under_its_own_session(monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT", "true")
+    monkeypatch.setenv("PI_SESSION_ID", "pi-outer")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-inner")
+    monkeypatch.setenv("AGENT_SESSION_ID", "claude-inner")   # from claude-command-scope
+    presence = _load_module()
+    assert presence.get_session_id().endswith("@claude-inner")
+
+
+def test_a_pi_inside_claude_files_its_claims_under_its_own_session(monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-outer")
+    monkeypatch.setenv("PI_CODING_AGENT", "true")
+    monkeypatch.setenv("PI_SESSION_ID", "pi-inner")
+    monkeypatch.setenv("AGENT_SESSION_ID", "pi-inner")       # from agent-shell
+    presence = _load_module()
+    assert presence.get_session_id().endswith("@pi-inner")
+
+
+def test_the_hook_session_beats_an_inherited_agent_session(monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT", "true")
+    monkeypatch.setenv("PI_SESSION_ID", "pi-outer")
+    monkeypatch.setenv("AGENT_SESSION_ID", "pi-outer")
+    monkeypatch.setenv("PRESENCE_SESSION_ID", "claude-inner")
+    presence = _load_module()
+    assert presence.get_session_id().endswith("@claude-inner")
+    assert not presence.in_plain_shell()
+
+
+def test_a_subagent_of_a_nested_session_keys_on_the_agent_session(monkeypatch):
+    monkeypatch.setenv("PI_CODING_AGENT", "true")
+    monkeypatch.setenv("PI_SESSION_ID", "pi-outer")
+    monkeypatch.setenv("AGENT_SESSION_ID", "claude-inner")
+    monkeypatch.setenv("PRESENCE_AGENT_ID", "sub1")
+    presence = _load_module()
+    assert presence.get_session_id().endswith("@claude-inner/sub1")
+    assert presence.parent_session_id().endswith("@claude-inner")
+
+
+def test_claude_command_scope_exports_the_claude_session_as_agent_session_id(tmp_path):
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "XDG_RUNTIME_DIR": str(tmp_path / "no-bus"),
+           "CLAUDE_CODE_SESSION_ID": "claude-inner", "AGENT_SESSION_ID": "pi-outer", "SHELL": "/bin/bash"}
+    for command in ('echo "$AGENT_SESSION_ID"',   # a hook or the status line
+                    f'. {tmp_path}/.claude/shell-snapshots/snapshot-x 2>/dev/null; echo "$AGENT_SESSION_ID"'):
+        r = subprocess.run([str(HERE / "claude-command-scope"), command], env=env,
+                           capture_output=True, text=True, timeout=10)
+        assert r.stdout == "claude-inner\n", command
+
+
+def test_claude_command_scope_without_a_claude_session_drops_an_inherited_agent_session(tmp_path):
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "AGENT_SESSION_ID": "pi-outer"}
+    r = subprocess.run([str(HERE / "claude-command-scope"), 'echo "${AGENT_SESSION_ID:-unset}"'], env=env,
+                       capture_output=True, text=True, timeout=10)
+    assert r.stdout == "unset\n"
+
+
+def test_an_agent_id_also_applies_under_pi(monkeypatch):
+    monkeypatch.setenv("PI_SESSION_ID", "pisession")
+    monkeypatch.setenv("PRESENCE_AGENT_ID", "sub1")
+    presence = _load_module()
+    assert presence.get_session_id().endswith("@pisession/sub1")
+    assert presence.parent_session_id().endswith("@pisession")
+
+
 def test_outside_claude_the_id_is_one_shot(monkeypatch):
     monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
@@ -452,7 +589,7 @@ def _stub_presence(tmp_path):
     stub = tmp_path / "presence-stub"
     stub.write_text(
         "#!/bin/sh\n"
-        f'echo "${{CLAUDE_CODE_SESSION_ID:-none}} ${{PRESENCE_AGENT_ID:+agent=$PRESENCE_AGENT_ID }}$*" >> "{log}"\n'
+        f'echo "${{PRESENCE_SESSION_ID:-${{CLAUDE_CODE_SESSION_ID:-none}}}} ${{PRESENCE_AGENT_ID:+agent=$PRESENCE_AGENT_ID }}$*" >> "{log}"\n'
     )
     stub.chmod(0o755)
     return stub, log
@@ -587,8 +724,52 @@ def test_the_main_agents_hooks_ignore_an_inherited_agent_env(tmp_path, home):
     assert _calls(log) == [f"{A} release --all-mine"]
 
 
-def _tag(home, payload):
-    env = {"PATH": os.environ["PATH"], "HOME": str(home)}
+def _identity_stub(tmp_path):
+    """A presence stand-in that records the identity the real presence would
+    compute in its environment, and its arguments."""
+    log = tmp_path / "identity.log"
+    stub = tmp_path / "presence-identity"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import importlib.machinery, importlib.util, sys\n"
+        f"loader = importlib.machinery.SourceFileLoader('presence', {str(SCRIPT)!r})\n"
+        "spec = importlib.util.spec_from_loader('presence', loader)\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "loader.exec_module(mod)\n"
+        f"open({str(log)!r}, 'a').write(mod.get_session_id().split('@', 2)[2] + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+    )
+    stub.chmod(0o755)
+    return stub, log
+
+
+@pytest.mark.parametrize("hook", ["heartbeat", "release"])
+def test_a_nested_claudes_hooks_act_on_its_own_session_not_the_outer_pis(tmp_path, home, hook):
+    """claude -p started from Pi's bash inherits PI_CODING_AGENT=true and the
+    outer Pi's PI_SESSION_ID and AGENT_SESSION_ID. Its Stop hook must release
+    the claude session's claims, not every claim of the Pi session that is
+    still working."""
+    stub, log = _identity_stub(tmp_path)
+    inherited = {"PI_CODING_AGENT": "true", "PI_SESSION_ID": "pi-outer", "AGENT_SESSION_ID": "pi-outer",
+                 "CLAUDE_CODE_SESSION_ID": A}
+    assert _run_hook(hook, home, stub, A, inherited).returncode == 0
+    verb = "heartbeat" if hook == "heartbeat" else "release --all-mine"
+    assert _calls(log) == [f"{A} {verb}"]
+
+
+def test_a_nested_claudes_subagent_release_acts_on_that_subagent(tmp_path, home):
+    stub, log = _identity_stub(tmp_path)
+    inherited = {"PI_CODING_AGENT": "true", "PI_SESSION_ID": "pi-outer", "AGENT_SESSION_ID": "pi-outer"}
+    _run_hook("release", home, stub, A, inherited, agent_id="aaaa1111",
+              payload_extra={"hook_event_name": "SubagentStop"})
+    assert _calls(log) == [f"{A}/aaaa1111 release --all-mine"]
+
+
+ZSH_GUARD = HERE.parents[2] / "scripts" / "workstation" / "agent-hooks" / "zsh-guard.py"
+
+
+def _tag(home, payload, zsh_guard=None, shell="/bin/bash"):
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "SHELL": shell,
+           "AGENT_HOOKS_ZSH_GUARD": str(zsh_guard or home / "no-zsh-guard.py")}
     r = subprocess.run([str(HERE / "presence-tag-agent")], env=env, input=json.dumps(payload),
                        capture_output=True, text=True, timeout=10)
     assert r.returncode == 0, r.stderr
@@ -693,3 +874,47 @@ def test_cap_keeps_presence_export_without_cap_for_short_calls(home):
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# zsh-guard rewrites `$G push` to `${=G} push` for a zsh user and also returns
+# an updatedInput. Claude Code keeps only the last hook's, and tag-agent is the
+# last PreToolUse Bash hook (render.py renders hooks.json in its order), so
+# tag-agent applies zsh-guard's rewrite before its own: both survive.
+ZSH_SPLIT = 'G="git -c core.pager=cat"; $G push'
+
+
+def test_tag_agent_keeps_zsh_guards_rewrite_under_its_export(home):
+    out = _tag(home, _bash_payload(f"{ZSH_SPLIT} && presence list"), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
+    command = out["hookSpecificOutput"]["updatedInput"]["command"]
+    assert command.startswith("export PRESENCE_AGENT_ID=aaaa1111\n")
+    assert "${=G} push" in command
+
+
+def test_tag_agent_keeps_zsh_guards_rewrite_under_its_timeout_cap(home):
+    out = _tag(home, _long_bash(ZSH_SPLIT), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
+    ui = out["hookSpecificOutput"]["updatedInput"]
+    assert ui["timeout"] == CAP
+    assert ui["command"] == 'G="git -c core.pager=cat"; ${=G} push'
+
+
+def test_tag_agent_without_its_own_rewrite_leaves_zsh_guards_answer_alone(home):
+    assert _tag(home, _bash_payload(ZSH_SPLIT), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh") is None
+
+
+def test_tag_agent_under_bash_does_not_rewrite_for_zsh(home):
+    out = _tag(home, _long_bash(ZSH_SPLIT), zsh_guard=ZSH_GUARD, shell="/bin/bash")
+    assert out["hookSpecificOutput"]["updatedInput"]["command"] == ZSH_SPLIT
+
+
+def test_tag_agent_without_zsh_guard_still_rewrites(home):
+    out = _tag(home, _long_bash(ZSH_SPLIT), shell="/usr/bin/zsh")
+    assert out["hookSpecificOutput"]["updatedInput"]["command"] == ZSH_SPLIT
+    assert out["hookSpecificOutput"]["updatedInput"]["timeout"] == CAP
+
+
+def test_tag_agent_leaves_a_command_zsh_guard_blocks_to_zsh_guard(home):
+    """zsh-guard blocks (exit 2) what it cannot rewrite; its block stands
+    whatever tag-agent answers, so tag-agent adds nothing on top."""
+    out = _tag(home, _long_bash('F="-a -b"; ls ${F:-x}'), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
+    assert out["hookSpecificOutput"]["updatedInput"]["timeout"] == CAP
+

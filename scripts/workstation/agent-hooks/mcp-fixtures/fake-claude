@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Stand-in for `claude mcp add-json|remove --scope user` in test_mcp_sync.py.
+
+Accepts only the argv forms mcp_sync.py may use, records every call (argv and
+stdin) to $HOME/.fake-claude-calls.jsonl, and edits mcpServers of
+$HOME/.claude.json the way the real CLI does: add-json reads the entry from
+stdin and refuses a name that exists or a url without a type; remove refuses a
+name that does not exist. FAKE_CLAUDE_FAIL_ADD=NAME makes the add of NAME fail;
+FAKE_CLAUDE_FAIL_ECHO=NAME makes it fail with the entry it read in the error.
+"""
+import json
+import os
+import pathlib
+import sys
+
+home = pathlib.Path(os.environ["HOME"])
+config = home / ".claude.json"
+argv = sys.argv[1:]
+data = sys.stdin.read() if argv[:2] == ["mcp", "add-json"] else ""
+with open(home / ".fake-claude-calls.jsonl", "a") as log:
+    log.write(json.dumps({"argv": argv, "stdin": data}) + "\n")
+
+doc = json.loads(config.read_text()) if config.exists() else {}
+servers = doc.setdefault("mcpServers", {})
+
+if len(argv) == 5 and argv[:4] == ["mcp", "remove", "--scope", "user"]:
+    name = argv[4]
+    if name not in servers:
+        print(f'No MCP server named "{name}" in user scope', file=sys.stderr)
+        sys.exit(1)
+    del servers[name]
+elif len(argv) == 6 and argv[:4] == ["mcp", "add-json", "--scope", "user"] and argv[5] == "-":
+    name = argv[4]
+    entry = json.loads(data)
+    if os.environ.get("FAKE_CLAUDE_FAIL_ADD") == name:
+        print("simulated failure", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("FAKE_CLAUDE_FAIL_ECHO") == name:
+        print(f"Invalid configuration: {data.strip()}", file=sys.stderr)
+        sys.exit(1)
+    if name in servers:
+        print(f"MCP server {name} already exists in user config", file=sys.stderr)
+        sys.exit(1)
+    if "url" in entry and "type" not in entry:
+        print('Invalid configuration: it has a "url" but no "type".', file=sys.stderr)
+        sys.exit(1)
+    servers[name] = entry
+else:
+    print(f"fake-claude: unexpected argv {argv}", file=sys.stderr)
+    sys.exit(2)
+
+config.write_text(json.dumps(doc, indent=2) + "\n")

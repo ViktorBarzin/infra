@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "hooks": [
+    {
+      "name": "zsh-guard",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/zsh-guard.py",
+      "requires": "/usr/local/libexec/agent-hooks/zsh-guard.py",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "scan-guard",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/scan-guard.py",
+      "requires": "/usr/local/libexec/agent-hooks/scan-guard.py",
+      "timeout": 10,
+      "harnesses": {"claude": "hook", "pi": "shell", "codex": "pending"}
+    },
+    {
+      "name": "rm-guard",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/rm-guard.py",
+      "requires": "/usr/local/libexec/agent-hooks/rm-guard.py",
+      "timeout": 10,
+      "harnesses": {"claude": "hook", "pi": "shell", "codex": "pending"}
+    },
+    {
+      "name": "presence-tag-agent",
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "/usr/local/libexec/claude-presence/tag-agent 2>/dev/null || true",
+      "requires": "/usr/local/libexec/claude-presence/tag-agent",
+      "timeout": 3,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "fixer-suggest",
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "command": "python3 /usr/local/libexec/agent-hooks/fixer-suggest.py",
+      "requires": "/usr/local/libexec/agent-hooks/fixer-suggest.py",
+      "timeout": 5,
+      "harnesses": {"claude": "hook", "pi": "extension", "codex": "pending"}
+    },
+    {
+      "name": "presence-heartbeat",
+      "event": "PostToolUse",
+      "command": "/usr/local/libexec/claude-presence/heartbeat 2>/dev/null || true",
+      "requires": "/usr/local/libexec/claude-presence/heartbeat",
+      "timeout": 3,
+      "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
+    },
+    {
+      "name": "presence-release",
+      "event": "Stop",
+      "command": "/usr/local/libexec/claude-presence/release 2>/dev/null || true",
+      "requires": "/usr/local/libexec/claude-presence/release",
+      "timeout": 3,
+      "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
+    },
+    {
+      "name": "auto-learn",
+      "event": "Stop",
+      "command": "python3 /usr/local/libexec/agent-hooks/auto-learn.py",
+      "requires": "/usr/local/libexec/agent-hooks/auto-learn.py",
+      "timeout": 300,
+      "async": true,
+      "harnesses": {"claude": "hook", "pi": "extension", "codex": "pending"}
+    },
+    {
+      "name": "codex-budget-turn-end",
+      "event": "Stop",
+      "command": "homelab codex budget turn-end 2>/dev/null",
+      "requires": "/usr/local/bin/homelab",
+      "timeout": 10,
+      "harnesses": {"pi": "extension", "codex": "hook"},
+      "when": {"piProvider": "openai-codex"}
+    },
+    {
+      "name": "presence-release-subagent",
+      "event": "SubagentStop",
+      "command": "/usr/local/libexec/claude-presence/release 2>/dev/null || true",
+      "requires": "/usr/local/libexec/claude-presence/release",
+      "timeout": 3,
+      "harnesses": {"claude": "hook", "pi": "extension", "codex": "hook"}
+    },
+    {
+      "name": "codex-budget-turn-end-subagent",
+      "event": "SubagentStop",
+      "command": "homelab codex budget turn-end 2>/dev/null",
+      "requires": "/usr/local/bin/homelab",
+      "timeout": 10,
+      "harnesses": {"pi": "extension", "codex": "hook"},
+      "when": {"piProvider": "openai-codex"}
+    },
+    {
+      "name": "codex-budget-gate",
+      "event": "UserPromptSubmit",
+      "command": "homelab codex budget gate 2>/dev/null",
+      "requires": "/usr/local/bin/homelab",
+      "timeout": 10,
+      "harnesses": {"pi": "extension", "codex": "hook"},
+      "when": {"piProvider": "openai-codex"}
+    },
+    {
+      "name": "post-compact-recovery",
+      "event": "UserPromptSubmit",
+      "command": "/usr/local/libexec/agent-hooks/post-compact-recovery.sh",
+      "requires": "/usr/local/libexec/agent-hooks/post-compact-recovery.sh",
+      "timeout": 10,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "claude-tmux-state-clear",
+      "event": "SessionEnd",
+      "command": "/usr/local/bin/claude-tmux-state clear 2>/dev/null || true",
+      "requires": "/usr/local/bin/claude-tmux-state",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "pre-compact-backup",
+      "event": "PreCompact",
+      "command": "/usr/local/libexec/agent-hooks/pre-compact-backup.sh",
+      "requires": "/usr/local/libexec/agent-hooks/pre-compact-backup.sh",
+      "timeout": 30,
+      "harnesses": {"claude": "hook"}
+    }
+  ]
+}

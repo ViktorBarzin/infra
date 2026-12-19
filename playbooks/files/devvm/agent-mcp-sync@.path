@@ -1,0 +1,13 @@
+# Sync one devvm user's MCP server list to Claude, Codex and Pi whenever
+# ~/.agents/mcp.json changes (an edit, `pi mcp add`, or /mcp in Pi, which
+# writes through the ~/.pi/agent/mcp.json symlink). agent-mcp-sync@.timer
+# syncs hourly too, which picks up servers added in Claude or Codex. Instance = OS user. Managed by playbooks/devvm.yml.
+[Unit]
+Description=Watch the MCP server list of %i
+
+[Path]
+PathChanged=/home/%i/.agents/mcp.json
+Unit=agent-mcp-sync@%i.service
+
+[Install]
+WantedBy=paths.target

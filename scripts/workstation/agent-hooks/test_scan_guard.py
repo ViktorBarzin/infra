@@ -278,6 +278,19 @@ class Hook(unittest.TestCase):
                                       "tool_input": {"command": "ls"}}))
         self.assertEqual(r.returncode, 0)
 
+    def test_pi_tool_name_is_checked_the_same_way(self):
+        # Pi's agent-shell sends "Bash"; its extension and other harnesses may
+        # send the tool's own name, "bash". The decision does not change.
+        for name in ("bash", "BASH", "Bash"):
+            with self.subTest(name=name):
+                r = self.run_hook(json.dumps({"tool_name": name,
+                                              "tool_input": {"command": "du -sh ~"}}))
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("BLOCKED by scan-guard", r.stderr)
+                r = self.run_hook(json.dumps({"tool_name": name,
+                                              "tool_input": {"command": "ls"}}))
+                self.assertEqual(r.returncode, 0)
+
     def test_bad_input_is_never_a_block(self):
         self.assertEqual(self.run_hook("not json").returncode, 0)
         self.assertEqual(self.run_hook(json.dumps({"tool_name": "Read"})).returncode, 0)

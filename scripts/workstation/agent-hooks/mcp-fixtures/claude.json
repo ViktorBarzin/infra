@@ -1,0 +1,39 @@
+{
+  "numStartups": 12,
+  "projects": {
+    "/home/u/code": {
+      "allowedTools": [],
+      "mcpServers": {}
+    }
+  },
+  "mcpServers": {
+    "google_workspace": {
+      "type": "stdio",
+      "command": "/home/u/.local/bin/workspace-mcp",
+      "args": ["--tools", "gmail"],
+      "env": {
+        "GOOGLE_CLIENT_SECRET_PATH": "/home/u/.config/gws/client_secret.json",
+        "WORKSPACE_MCP_PORT": "8000"
+      }
+    },
+    "playwright": {
+      "type": "stdio",
+      "command": "/usr/local/bin/tl-browser",
+      "args": [],
+      "env": {}
+    },
+    "tl-inbox": {
+      "type": "stdio",
+      "command": "/usr/local/bin/tl-inbox",
+      "args": [],
+      "env": {}
+    },
+    "notes": {
+      "type": "http",
+      "url": "https://notes.example/mcp",
+      "headers": {
+        "Authorization": "Bearer fake-secret-notes-token"
+      }
+    }
+  }
+}

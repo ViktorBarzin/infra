@@ -1,0 +1,298 @@
+#!/usr/bin/python3 -I
+"""agent-shell: the shell Pi runs every command through on the devvm.
+
+Set as "shellPath" in each user's ~/.pi/agent/settings.json, so it covers the
+bash tool, the user's own `!` commands, Pi subagents and runs without
+extensions alike: they all read the same settings. Pi calls it like bash,
+`agent-shell -c <command> [arg0 args...]` (pi-coding-agent dist/utils/shell.js,
+getBashShellConfig), with PI_SESSION_ID in the environment.
+
+Before the command, it runs the hooks agent-hooks/hooks.json assigns to it
+(harnesses.pi = "shell": scan-guard and rm-guard), all at once, each with a
+Claude-format PreToolUse payload on stdin:
+
+  {"session_id": $PI_SESSION_ID, "hook_event_name": "PreToolUse", "tool_name": "Bash",
+   "tool_input": {"command": <command>}, "cwd": <cwd>, "harness": "pi"}
+
+A hook blocks by exiting 2, or with hookSpecificOutput.permissionDecision
+"deny" on stdout. Then the reason goes to stderr, agent-shell exits 2, and the
+command never runs. A hook that is missing (its `requires` file absent),
+crashes, or outlives its timeout lets the command run: a broken guard must
+never stop the work.
+
+The command then runs under bash in its own systemd scope, as
+claude-command-scope does for Claude Code: `systemd-run --user --scope` when
+the user bus exists (in $XDG_RUNTIME_DIR, else /run/user/<uid>: T3 Code's
+service starts agents without XDG_RUNTIME_DIR), so the user scope drop-in
+(/etc/systemd/user/scope.d/50-devvm-pane-cap.conf) gives it its own 6G cap and
+a command that fills it loses its own processes, not the Pi session. Without a
+user bus it runs plain. Any other invocation (no -c) goes straight to bash.
+
+The command also gets the agent-tool keys of the "env" block of
+~/.claude/settings.json (CLAUDE_ENV_KEYS) that its environment lacks, as Claude
+Code's commands do: t3-provision-users writes MEMORY_API_KEY and PAGES_API_KEY
+there, and homelab memory and pages need them in Pi too. A variable already set
+wins. No other key of that block is copied: an ANTHROPIC_API_KEY or a base URL
+there would make a nested pi, claude or codex bill a pay-per-use key or use a
+proxy. The hooks do not get them.
+
+The command also gets the environment of the user's login shell, as Claude
+Code's commands get the user's shell snapshot: a variable Pi's environment
+lacks (VAULT_ADDR from ~/.zshenv, say) is added, and a PATH entry it lacks is
+appended. Pi itself was not started from a login shell, so without this
+`homelab` asked the vault CLI's default address and the like. The login
+environment is read once with `$SHELL -l -c 'env -0'`, started with a clean
+environment (HOME, USER, LOGNAME, SHELL, LANG and a basic PATH) so that only
+what the startup files set is kept, with stdin closed and 5 s at most, and
+cached in ~/.cache/agent-hooks/login-env-v2.json (mode 600) until a shell
+startup file changes. ANTHROPIC_* and OPENAI_* variables are never
+added, for the reason below. A login shell that fails or hangs adds nothing.
+
+The command gets AGENT_SESSION_ID=$PI_SESSION_ID, and none when Pi set no
+session. presence reads it before any harness's own variable, and each
+harness's shell wrapper sets it (claude-command-scope for Claude Code), so a
+claim belongs to the innermost harness: a claude started from Pi's bash files
+its claims under its own session, and a Pi started from a Claude shell under
+Pi's.
+
+The manifest is hooks.json beside this file; AGENT_HOOKS_MANIFEST overrides it.
+Installed by playbooks/devvm.yml as /usr/local/libexec/agent-hooks/agent-shell.
+"""
+import json
+import os
+import pwd
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+
+BASH = "/bin/bash"
+DEFAULT_MANIFEST = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hooks.json")
+DEFAULT_TIMEOUT_SECONDS = 10
+# The keys of ~/.claude/settings.json's env block that Pi's commands get: the
+# ones t3-provision-users writes for homelab memory and pages. pi-extension.js
+# copies the same list into Pi's own environment.
+CLAUDE_ENV_KEYS = ("MEMORY_API_KEY", "MEMORY_API_URL", "CLAUDE_MEMORY_API_KEY",
+                   "CLAUDE_MEMORY_API_URL", "PAGES_API_KEY")
+
+
+def shell_hooks():
+    path = os.environ.get("AGENT_HOOKS_MANIFEST") or DEFAULT_MANIFEST
+    try:
+        with open(path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(manifest, dict) or manifest.get("version") != 1:
+        return []
+    return [h for h in manifest.get("hooks") or []
+            if isinstance(h, dict) and isinstance(h.get("harnesses"), dict)
+            and h["harnesses"].get("pi") == "shell" and isinstance(h.get("command"), str)]
+
+
+def block_reason(hook, payload):
+    """The reason this hook blocks the command, or None to let it run."""
+    requires = hook.get("requires")
+    if isinstance(requires, str) and requires and not os.path.exists(requires):
+        return None
+    timeout = hook.get("timeout")
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        timeout = DEFAULT_TIMEOUT_SECONDS
+    env = {**os.environ, "AGENT_HOOKS_HARNESS": "pi"}
+    try:
+        proc = subprocess.Popen(["/bin/sh", "-c", hook["command"]], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                start_new_session=True)
+    except OSError:
+        return None
+    try:
+        out, err = proc.communicate(payload, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
+        return None
+    name = hook.get("name") or "a hook"
+    err_text = err.decode("utf-8", errors="replace").strip()
+    if proc.returncode == 2:
+        return err_text or f"BLOCKED by {name}."
+    if proc.returncode != 0:
+        return None
+    try:
+        decision = json.loads(out or b"null")["hookSpecificOutput"]
+        if decision.get("permissionDecision") == "deny":
+            return str(decision.get("permissionDecisionReason") or err_text or f"BLOCKED by {name}.")
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+def check(command):
+    """Every blocking hook's reason for this command, joined; "" when none block."""
+    hooks = shell_hooks()
+    if not hooks:
+        return ""
+    payload = json.dumps({
+        "session_id": os.environ.get("PI_SESSION_ID", ""),
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": os.getcwd(),
+        "harness": "pi",
+    }).encode("utf-8")
+    reasons = [None] * len(hooks)
+
+    def run(i):
+        try:
+            reasons[i] = block_reason(hooks[i], payload)
+        except Exception:
+            reasons[i] = None
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(len(hooks))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return "\n".join(r for r in reasons if r)
+
+
+# What the login environment never adds: per-process state, and variables
+# that would point a nested pi, claude or codex at a pay-per-use key or proxy.
+LOGIN_ENV_SKIP = {"PWD", "OLDPWD", "SHLVL", "_", "SHELL", "TERM", "PS1", "PS2", "COLUMNS",
+                  "LINES", "TMUX", "TMUX_PANE"}
+LOGIN_ENV_SKIP_PREFIXES = ("ANTHROPIC_", "OPENAI_")
+LOGIN_SHELL_TIMEOUT_SECONDS = 5
+# Files whose change makes the cached login environment stale.
+LOGIN_FILES = ("~/.zshenv", "~/.zprofile", "~/.zlogin", "~/.zshrc", "~/.profile",
+               "~/.bash_profile", "~/.bash_login", "~/.bashrc", "/etc/environment",
+               "/etc/profile", "/etc/zsh/zshenv", "/etc/zsh/zprofile")
+
+
+def login_shell():
+    shell = os.environ.get("SHELL")
+    if not shell:
+        try:
+            shell = pwd.getpwuid(os.getuid()).pw_shell
+        except KeyError:
+            shell = ""
+    return shell if shell and os.access(shell, os.X_OK) else ""
+
+
+def login_env():
+    """The user's login-shell environment, from the cache while no startup file
+    changed; {} when the shell cannot tell."""
+    shell = login_shell()
+    if not shell:
+        return {}
+    key = [shell]
+    for name in LOGIN_FILES:
+        try:
+            st = os.stat(os.path.expanduser(name))
+            key.append(f"{name}:{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            key.append(f"{name}:-")
+    cache_dir = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+                             "agent-hooks")
+    cache = os.path.join(cache_dir, "login-env-v2.json")
+    try:
+        with open(cache, encoding="utf-8") as fh:
+            cached = json.load(fh)
+        if cached.get("key") == key and isinstance(cached.get("env"), dict):
+            return cached["env"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    env = {}
+    try:
+        clean = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "LANG") if k in os.environ}
+        clean.update(SHELL=shell, PATH="/usr/local/bin:/usr/bin:/bin")
+        proc = subprocess.Popen([shell, "-l", "-c", "env -0"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=clean, start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=LOGIN_SHELL_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)  # with whatever it started
+            proc.communicate()
+            out = b""
+        for item in out.decode("utf-8", errors="replace").split("\0"):
+            name, sep, value = item.partition("=")
+            if sep and name:
+                env[name] = value
+    except (OSError, subprocess.SubprocessError):
+        env = {}
+    try:  # a failed read is cached too, so a broken shell costs 5 s once
+        os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        tmp = f"{cache}.{os.getpid()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"key": key, "env": env}, fh)
+        os.replace(tmp, cache)
+    except OSError:
+        pass
+    return env
+
+
+def add_login_env(env):
+    """Add the login environment's variables env lacks, and its PATH entries."""
+    for name, value in login_env().items():
+        if not isinstance(value, str) or name in LOGIN_ENV_SKIP or name.startswith(LOGIN_ENV_SKIP_PREFIXES):
+            continue
+        if name == "PATH":
+            have = env.get("PATH", "").split(":") if env.get("PATH") else []
+            extra = [p for p in value.split(":") if p and p not in have]
+            if extra:
+                env["PATH"] = ":".join(have + extra)
+        elif name not in env:
+            env[name] = value
+
+
+def command_env():
+    """This environment with Pi's session as AGENT_SESSION_ID, plus the absent
+    CLAUDE_ENV_KEYS strings of ~/.claude/settings.json's env block."""
+    env = dict(os.environ)
+    try:
+        add_login_env(env)
+    except Exception:  # never stop a command over its environment
+        pass
+    if env.get("PI_SESSION_ID"):
+        env["AGENT_SESSION_ID"] = env["PI_SESSION_ID"]
+    else:
+        env.pop("AGENT_SESSION_ID", None)
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"),
+                  encoding="utf-8") as fh:
+            claude_env = json.load(fh).get("env")
+    except (OSError, ValueError, AttributeError):
+        return env
+    if isinstance(claude_env, dict):
+        for key in CLAUDE_ENV_KEYS:
+            value = claude_env.get(key)
+            if isinstance(value, str) and key not in env:
+                env[key] = value
+    return env
+
+
+def main(argv):
+    env = command_env()
+    if len(argv) >= 2 and argv[0] == "-c":
+        try:
+            reason = check(argv[1])
+        except Exception:
+            reason = ""
+        if reason:
+            print(reason, file=sys.stderr)
+            return 2
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        systemd_run = shutil.which("systemd-run", path=env.get("PATH"))
+        if os.path.exists(os.path.join(runtime, "bus")) and systemd_run:
+            env["XDG_RUNTIME_DIR"] = runtime
+            os.execve(systemd_run, [systemd_run, "--user", "--scope", "--quiet", "--collect",
+                                    "--", BASH, *argv], env)
+    os.execve(BASH, [BASH, *argv], env)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

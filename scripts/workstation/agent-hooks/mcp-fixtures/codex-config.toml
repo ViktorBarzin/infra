@@ -1,0 +1,49 @@
+# Codex config for the test user. Lines outside mcp_servers must survive.
+model = "gpt-5.5"
+model_reasoning_effort = "high"
+
+[projects."/home/u/code"]
+trust_level = "trusted"
+
+# Home Assistant, retired
+[mcp_servers.ha]
+url = "https://ha.example/api/mcp/fake-secret-ha-path"
+
+[mcp_servers.claude_memory]
+url = "https://memory.example/mcp"
+http_headers = { Authorization = "Bearer fake-secret-memory-token" }
+
+[mcp_servers.claude_memory.tools.memory_search]
+approval_mode = "approve"
+
+[mcp_servers.paperless-mcp]
+url = "https://paperless.example/mcp"
+http_headers = { Authorization = "Bearer fake-secret-paperless-token" }
+startup_timeout_sec = 30
+
+# phpipam talks to the IPAM API
+[mcp_servers.phpipam]
+command = "/home/u/.local/share/phpipam-mcp/bin/phpipam-mcp-server"
+env = { PHPIPAM_URL = "https://ipam.example/api", PHPIPAM_TOKEN = "fake-secret-ipam-token" }
+
+[mcp_servers.phpipam.tools.list_subnets]
+approval_mode = "approve"
+
+# The TUI section sits between mcp tables on purpose.
+[tui]
+screen_reader_detection_done = true
+
+[tui.model_availability_nux]
+"gpt-5.5" = 1
+
+[mcp_servers.grafana]
+url = "https://grafana.example/mcp"
+bearer_token_env_var = "GRAFANA_TOKEN"
+env_http_headers = { X-Org = "GRAFANA_ORG" }
+
+[hooks.state]
+
+# hook trust state written by codex
+[hooks.state."/home/u/.codex/hooks.json:stop:0:0"]
+enabled = true
+trusted_hash = "sha256:abc"

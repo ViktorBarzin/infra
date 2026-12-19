@@ -35,10 +35,18 @@ Process substitution, <(...) and >(...), works in zsh the same as in bash. A
 check that blocked it as a glob was removed on 2026-10-15 after it stopped five
 working `diff <(...) <(...)` commands in one workflow.
 
+It acts only for a zsh user. Claude's commands run under $SHELL
+(claude-command-scope, the org-wide shell prefix), and the hook is managed for
+every Claude user since 2026-12-18, including bash users such as breakglass,
+for whom ${=VAR} is a "bad substitution" and word(...) is bash's own business.
+$SHELL decides, and the login shell when $SHELL is unset.
+
 Exit codes: 0 = allow (with updatedInput on stdout when rewritten),
 2 = block and return stderr to Claude.
 """
 import json
+import os
+import pwd
 import re
 import sys
 
@@ -239,7 +247,20 @@ def check(cmd):
     )
 
 
+def runs_under_zsh():
+    """True when this user's commands run under zsh."""
+    shell = os.environ.get("SHELL")
+    if not shell:
+        try:
+            shell = pwd.getpwuid(os.getuid()).pw_shell
+        except KeyError:
+            return False
+    return os.path.basename(shell) == "zsh"
+
+
 def main():
+    if not runs_under_zsh():
+        sys.exit(0)
     try:
         payload = json.load(sys.stdin)
     except Exception:

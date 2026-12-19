@@ -35,5 +35,8 @@ if (( NOW - LAST < 120 )); then
 fi
 touch "$STAMP" 2>/dev/null
 
-CLAUDE_CODE_SESSION_ID="$SID" PRESENCE_AGENT_ID="$AGENT" "$PRESENCE" heartbeat >/dev/null 2>&1 || true
+# PRESENCE_SESSION_ID beats every session variable this hook inherited: a
+# claude started from Pi's bash carries the outer Pi's PI_SESSION_ID and
+# AGENT_SESSION_ID, and must not act on that session's claims.
+PRESENCE_SESSION_ID="$SID" PRESENCE_AGENT_ID="$AGENT" "$PRESENCE" heartbeat >/dev/null 2>&1 || true
 exit 0

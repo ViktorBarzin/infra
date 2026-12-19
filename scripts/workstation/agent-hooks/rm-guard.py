@@ -591,7 +591,8 @@ def main():
         payload = json.load(sys.stdin)
     except Exception:
         sys.exit(0)                       # never break the session on bad input
-    if payload.get("tool_name") != "Bash":
+    # "Bash" from Claude and agent-shell, "bash" from Pi's own tool events.
+    if str(payload.get("tool_name") or "").lower() != "bash":
         sys.exit(0)
     cmd = (payload.get("tool_input") or {}).get("command", "")
     if not cmd:

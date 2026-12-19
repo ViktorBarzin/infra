@@ -33,15 +33,23 @@
 #
 # Both rewrites live in this one hook because Claude Code keeps only the LAST
 # PreToolUse hook's updatedInput (verified 2026-12-18, 2.1.352): a second hook
-# that rewrote the input would silently undo the other's change.
+# that rewrote the input would silently undo the other's change. The one other
+# PreToolUse hook that rewrites is zsh-guard (agent-hooks/zsh-guard.py:
+# `$G push` becomes `${=G} push` for a zsh user). This hook is the last
+# PreToolUse Bash hook in agent-hooks/hooks.json (test_render.py checks), and
+# when it rewrites it starts from zsh-guard's rewrite, so a subagent's
+# `G="git -c ..."; $G push` keeps both. When zsh-guard blocks, its block
+# stands whatever this hook answers.
 set -uo pipefail
+
+ZSH_GUARD="${AGENT_HOOKS_ZSH_GUARD:-/usr/local/libexec/agent-hooks/zsh-guard.py}"
 
 IN="$(cat)"
 # Cheap exits first: this runs before every Bash call of every session.
 case "$IN" in *'"agent_id"'*) ;; *) exit 0 ;; esac
 command -v jq >/dev/null 2>&1 || exit 0
 
-jq -c --argjson cap 270000 '
+rewrite() { jq -c --argjson cap 270000 '
   select(.tool_name == "Bash"
          and (.agent_id | type) == "string"
          and (.agent_id | test("^[A-Za-z0-9._-]+$"))
@@ -65,5 +73,17 @@ jq -c --argjson cap 270000 '
           + "for it in calls that each return within 270 s, for example: "
           + "timeout 260 bash -c '"'"'until grep -q \"exited with code\" <output file>; do sleep 10; done'"'"'; tail -n 30 <output file>. "
           + "Repeat until it ends. Do not wait with no tool call running.")} else {} end))}
-' <<<"$IN" 2>/dev/null
+' 2>/dev/null; }
+
+OUT="$(rewrite <<<"$IN")"
+[[ -n "$OUT" ]] || exit 0
+if [[ -f "$ZSH_GUARD" ]]; then
+    ZSH_INPUT="$(python3 "$ZSH_GUARD" <<<"$IN" 2>/dev/null \
+        | jq -c '.hookSpecificOutput.updatedInput | objects' 2>/dev/null)"
+    if [[ -n "$ZSH_INPUT" ]]; then
+        REWRITTEN="$(jq -c --argjson in "$ZSH_INPUT" '.tool_input = $in' <<<"$IN" 2>/dev/null | rewrite)"
+        [[ -n "$REWRITTEN" ]] && OUT="$REWRITTEN"
+    fi
+fi
+printf '%s\n' "$OUT"
 exit 0

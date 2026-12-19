@@ -114,11 +114,12 @@ class RewriteToExplicitSplit(unittest.TestCase):
 class HookOutput(unittest.TestCase):
     """main() as Claude Code runs it: JSON on stdin, decision on stdout/exit."""
 
-    def run_hook(self, command):
+    def run_hook(self, command, shell="/usr/bin/zsh"):
         payload = {"tool_name": "Bash",
                    "tool_input": {"command": command, "description": "d", "timeout": 5000}}
         return subprocess.run([sys.executable, os.path.join(HERE, "zsh-guard.py")],
-                              input=json.dumps(payload), capture_output=True, text=True)
+                              input=json.dumps(payload), capture_output=True, text=True,
+                              env={**os.environ, "SHELL": shell})
 
     def test_rewrite_is_returned_as_updated_input(self):
         r = self.run_hook('F="-a -b"; cmd $F')
@@ -137,6 +138,23 @@ class HookOutput(unittest.TestCase):
         r = self.run_hook("echo fix(x): y")
         self.assertEqual(r.returncode, 2)
         self.assertIn("BLOCKED by zsh-guard", r.stderr)
+
+    # Claude's commands run under $SHELL (claude-command-scope). bash splits
+    # words and treats word(...) as a syntax error of its own, and rejects
+    # ${=VAR}, so for a bash user the guard stays out of the way.
+    def test_a_bash_user_is_neither_rewritten_nor_blocked(self):
+        for command in ('F="-a -b"; cmd $F', "echo fix(x): y"):
+            r = self.run_hook(command, shell="/bin/bash")
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), command)
+
+    def test_without_shell_the_login_shell_decides(self):
+        import pwd
+        payload = {"tool_name": "Bash", "tool_input": {"command": "echo fix(x): y"}}
+        env = {k: v for k, v in os.environ.items() if k != "SHELL"}
+        r = subprocess.run([sys.executable, os.path.join(HERE, "zsh-guard.py")],
+                           input=json.dumps(payload), capture_output=True, text=True, env=env)
+        login_zsh = os.path.basename(pwd.getpwuid(os.getuid()).pw_shell) == "zsh"
+        self.assertEqual(r.returncode, 2 if login_zsh else 0)
 
 
 class ParenGlobbing(unittest.TestCase):

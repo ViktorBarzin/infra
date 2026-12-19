@@ -64,7 +64,7 @@ flowchart LR
 | `/var/lib/codex-budget` | root:codex-shared, mode 2770 | | The state directory. Every hook writes here as its own user |
 | `codex-shared-perms.path` and `.service` | root | `/opt/codex-shared/auth.json` changes | Puts group `codex-shared` and mode 0660 back on `auth.json` and `auth.json.lock` (signin.group-readable) |
 
-The units are in `playbooks/files/devvm/` and are declared in `playbooks/devvm.yml`. The hooks and `[features] hooks = true` are written to `/etc/codex/requirements.toml` by `sync_codex_requirements` in `scripts/t3-provision-users.sh`, which already wrote the org policy into that file. The code is `cli/cmd_codex_budget.go` and the `cli/codex_budget_*.go` files.
+The units are in `playbooks/files/devvm/` and are declared in `playbooks/devvm.yml`. The hooks are entries of `scripts/workstation/agent-hooks/hooks.json`, the one hook list of Claude Code, Pi and Codex (`docs/architecture/multi-tenancy.md`, "Agent hooks"). `sync_codex_requirements` in `scripts/t3-provision-users.sh` renders them with `[features] hooks = true` into `/etc/codex/requirements.toml`, which already held the org policy, and refuses to write a file without the gate and both turn-ends. The same gate and turn-end also run in Pi, from the agent-hooks Pi extension, for sessions on the `openai-codex` provider; Pi has no turn id, so the extension makes one per run and hands it to both. A pi-subagents child on `openai-codex` is gated too, also under a Claude parent: its turn-end runs on SubagentStop (a foreground child loads `pi-subagent-extension.js` from the user's `subagents.defaultSubagentOnlyExtensions`). A refused Pi prompt shows the reason as a notice and as a message in the transcript. The code is `cli/cmd_codex_budget.go` and the `cli/codex_budget_*.go` files.
 
 ### The state directory
 
@@ -117,7 +117,7 @@ Every user's `~/.codex/auth.json` is a link to `/opt/codex-shared/auth.json` (se
 | Clear a Stop (admins) | `homelab codex budget --clear-stop` |
 | Anca away or back (admins, or Anca herself) | `homelab codex budget --owner-away` or `--owner-back`. The latest switch wins and is kept whatever its age |
 | Check the sign-in file | `stat -c '%U:%G %a' /opt/codex-shared/auth.json /opt/codex-shared/auth.json.lock` prints `<user>:codex-shared 660` for both |
-| Check the hooks | `grep -c '^command = "homelab codex budget' /etc/codex/requirements.toml` prints `2`. After a Borrower's next prompt, `tail -n 1 /var/lib/codex-budget/turns.jsonl` shows a `start` for that user. Do not run the gate by hand as the Owner for this check: it prints `{}` before it reads anything, so it passes when no hook is installed |
+| Check the hooks | `grep -c 'homelab codex budget' /etc/codex/requirements.toml` prints `3` (the gate, and turn-end on Stop and on SubagentStop). After a Borrower's next prompt, `tail -n 1 /var/lib/codex-budget/turns.jsonl` shows a `start` for that user. Do not run the gate by hand as the Owner for this check: it prints `{}` before it reads anything, so it passes when no hook is installed |
 
 Verdict lines look like this:
 

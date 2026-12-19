@@ -20,15 +20,31 @@
 # Claude Code docs specify for a prefix. A Bash tool call runs under the user's
 # own shell, which is what Claude runs it with when no prefix is set.
 #
+# Every command also gets AGENT_SESSION_ID=$CLAUDE_CODE_SESSION_ID, or none
+# outside a session. presence reads it before any harness's own variable, and
+# Pi's shell (agent-shell) sets it the same way, so a claim belongs to the
+# innermost harness: a claude started from Pi's bash inherits Pi's
+# PI_SESSION_ID and PI_CODING_AGENT, and without this its claims would be
+# filed under the Pi session.
+#
 # Installed by playbooks/devvm.yml and set org-wide in
 # scripts/workstation/managed-settings.json.
 
+if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
+  export AGENT_SESSION_ID="$CLAUDE_CODE_SESSION_ID"
+else
+  unset AGENT_SESSION_ID
+fi
+
 case "$1" in
   *"/.claude/shell-snapshots/snapshot-"*)
-    # No user bus (a session started outside the user manager) means no scope,
+    # The user bus is in $XDG_RUNTIME_DIR, else /run/user/<uid>: T3 Code's
+    # service starts claude without XDG_RUNTIME_DIR, and its commands went
+    # uncapped until 2026-12-19. No user bus (no user manager) means no scope,
     # but the command still runs.
-    if [ -e "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ] && command -v systemd-run >/dev/null 2>&1; then
-      exec systemd-run --user --scope --quiet --collect -- "${SHELL:-/bin/bash}" -c "$1"
+    run_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    if [ -e "$run_dir/bus" ] && command -v systemd-run >/dev/null 2>&1; then
+      XDG_RUNTIME_DIR="$run_dir" exec systemd-run --user --scope --quiet --collect -- "${SHELL:-/bin/bash}" -c "$1"
     fi
     exec "${SHELL:-/bin/bash}" -c "$1"
     ;;

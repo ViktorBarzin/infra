@@ -109,6 +109,14 @@ def test_other_tools_are_ignored():
     assert run(payload) == ""
 
 
+@pytest.mark.parametrize("name", ["bash", "BASH"])
+def test_pi_tool_name_fires_the_same_way(name):
+    """Pi's tool is named "bash"; the decision does not depend on the case."""
+    denial = {**bash(stderr="Error from server (Forbidden)"), "tool_name": name}
+    assert "kubectl RBAC" in run(denial)
+    assert run({**bash(stdout="pod/x created"), "tool_name": name}) == ""
+
+
 # --------------------------------------------------------------------------- #
 # Quiet after the first couple.
 # --------------------------------------------------------------------------- #
