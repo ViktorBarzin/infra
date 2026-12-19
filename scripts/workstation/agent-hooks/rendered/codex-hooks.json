@@ -1,0 +1,65 @@
+{
+  "description": "Rendered from infra scripts/workstation/agent-hooks/hooks.json by render.py and installed by playbooks/devvm.yml.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/claude-presence/heartbeat ] || [ -f /usr/local/libexec/claude-presence/heartbeat ] || exit 0; export AGENT_HOOKS_HARNESS=codex; /usr/local/libexec/claude-presence/heartbeat 2>/dev/null || true",
+            "timeout": 3,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/claude-presence/release ] || [ -f /usr/local/libexec/claude-presence/release ] || exit 0; export AGENT_HOOKS_HARNESS=codex; /usr/local/libexec/claude-presence/release 2>/dev/null || true",
+            "timeout": 3,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget turn-end 2>/dev/null",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/libexec/claude-presence/release ] || [ -f /usr/local/libexec/claude-presence/release ] || exit 0; export AGENT_HOOKS_HARNESS=codex; /usr/local/libexec/claude-presence/release 2>/dev/null || true",
+            "timeout": 3,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget turn-end 2>/dev/null",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget gate 2>/dev/null",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ]
+  }
+}

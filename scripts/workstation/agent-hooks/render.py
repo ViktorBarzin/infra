@@ -1,32 +1,40 @@
 #!/usr/bin/env python3
-"""Render hooks.json, the one agent-hooks manifest, into each harness's config.
+"""Render hooks.json and org-policy.md into each harness's config.
 
 hooks.json says which hook script runs on which event for which harness
-(docs/plans/2026-12-18-shared-agent-hooks-and-mcp.md). Each harness reads it
-its own way:
+(docs/plans/2026-12-18-shared-agent-hooks-and-mcp.md), and
+scripts/workstation/org-policy.md is the org policy every harness reads
+(docs/plans/2026-12-19-agent-setup-simplify.md). The renders are committed
+under rendered/, and test_render.py fails when one differs from its sources:
 
-  claude        the whole "hooks" object of scripts/workstation/managed-settings.json,
-                committed as rendered output (test_render.py fails on drift)
-  codex         the [features] and [[hooks.*]] tables of /etc/codex/requirements.toml,
-                appended by t3-provision-users.sh after its top-level key
-  pi-shell      the hooks agent-shell runs before every Pi shell command
-  pi-extension  the hooks pi-extension.js runs on Pi's events
+  claude-hooks.json        Claude's hooks, as a managed-settings.d drop-in
+  codex-hooks.json         Codex's hooks, as /etc/codex/hooks.json
+  codex-requirements.toml  the policy as additional_developer_instructions,
+                           and [features] hooks = true
+
+Pi reads the hooks itself: agent-shell runs the pi="shell" hooks before every
+command, pi-extension.js the pi="extension" ones on Pi's events.
 
 Usage:
+  render.py write [DIR]         write every render into DIR (default rendered/)
+  render.py check [DIR]         exit 1 when DIR differs from the renders
   render.py claude              print the Claude hooks object (JSON)
   render.py check-claude PATH   exit 1 when PATH's "hooks" differs from the manifest
   render.py write-claude PATH   rewrite only PATH's "hooks" value, leaving the rest
                                 of the file byte for byte
-  render.py codex               print the Codex TOML (nothing when no codex hooks)
+  render.py codex               print the Codex TOML tables (nothing when no codex hooks)
   render.py pi-shell            print the pi="shell" hooks (JSON list)
   render.py pi-extension        print the pi="extension" hooks (JSON list)
 
-The manifest is hooks.json beside this file; AGENT_HOOKS_MANIFEST overrides it.
+The manifest is hooks.json beside this file and the policy ../org-policy.md;
+AGENT_HOOKS_MANIFEST and AGENT_HOOKS_POLICY override them.
 
 Every native command is rendered behind a guard that exits 0 when the hook's
 `requires` file is missing. Without it a missing `python3 x.py` exits 2, which
 Claude reads as a block: a missing UserPromptSubmit hook once erased every
-prompt of a session (devvm, 2026-06-22).
+prompt of a session (devvm, 2026-06-22). Each command then exports
+AGENT_HOOKS_HARNESS (claude or codex), as agent-shell and pi-extension.js do
+with pi, so one hook script knows which harness called it.
 """
 import json
 import os
@@ -45,6 +53,13 @@ PI_SHELL_EVENTS = ("PreToolUse",)
 HOOK_KEYS = {"name", "event", "matcher", "command", "requires", "timeout", "async",
              "harnesses", "when"}
 WHEN_KEYS = {"piProvider"}
+HERE = os.path.dirname(os.path.abspath(__file__))
+RENDERED_FILES = ("claude-hooks.json", "codex-hooks.json", "codex-requirements.toml")
+CODEX_HOOKS_DESCRIPTION = ("Rendered from infra scripts/workstation/agent-hooks/hooks.json by "
+                           "render.py and installed by playbooks/devvm.yml.")
+REQUIREMENTS_HEADER = (
+    "# Rendered from infra scripts/workstation/org-policy.md by agent-hooks/render.py,\n"
+    "# installed by playbooks/devvm.yml. Change the repo copy, not this file.\n")
 
 
 class ManifestError(Exception):
@@ -52,8 +67,11 @@ class ManifestError(Exception):
 
 
 def default_manifest_path():
-    return os.environ.get("AGENT_HOOKS_MANIFEST") or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "hooks.json")
+    return os.environ.get("AGENT_HOOKS_MANIFEST") or os.path.join(HERE, "hooks.json")
+
+
+def default_policy_path():
+    return os.environ.get("AGENT_HOOKS_POLICY") or os.path.join(HERE, "..", "org-policy.md")
 
 
 def load_manifest(path):
@@ -137,6 +155,11 @@ def guarded(command, requires):
     return f"[ -x {req} ] || [ -f {req} ] || exit 0; {command}"
 
 
+def native(h, harness):
+    """A hook's rendered command: guarded, then naming its harness."""
+    return guarded(f"export AGENT_HOOKS_HARNESS={harness}; {h['command']}", h["requires"])
+
+
 def _grouped(hooks):
     """{event: [(matcher, [hook, ...]), ...]} in canonical event order, groups
     and hooks in manifest order."""
@@ -161,7 +184,7 @@ def claude_hooks(data):
                 group["matcher"] = matcher
             group["hooks"] = []
             for h in hooks:
-                entry = {"type": "command", "command": guarded(h["command"], h["requires"]),
+                entry = {"type": "command", "command": native(h, "claude"),
                          "timeout": h["timeout"]}
                 if h.get("async"):
                     entry["async"] = True
@@ -176,42 +199,128 @@ def _toml_string(s):
     return json.dumps(s, ensure_ascii=True)
 
 
+def codex_hooks(data):
+    """The Codex hooks object for codex="hook" entries: {event: [group, ...]}.
+
+    onFailure is "continue" so a crashed hook never blocks a prompt. Each
+    command starts with `exec 2>/dev/null`: Codex reads exit 2 with text on
+    stderr as a deliberate block, and a crash (a Go panic exits 2) must not
+    look like one.
+    """
+    out = {}
+    for event, groups in _grouped(_for(data, "codex", "hook")).items():
+        rendered = []
+        for matcher, hooks in groups:
+            group = {}
+            if matcher is not None:
+                group["matcher"] = matcher
+            group["hooks"] = [{"type": "command",
+                               "command": "exec 2>/dev/null; " + native(h, "codex"),
+                               "timeout": h["timeout"],
+                               "onFailure": "continue"} for h in hooks]
+            rendered.append(group)
+        out[event] = rendered
+    return out
+
+
 def codex_toml(data):
-    """The Codex requirements.toml tables for codex="hook" entries, or "".
+    """The same Codex hooks as requirements.toml tables, or "".
 
     features.hooks is pinned on because Codex drops every non-builtin hook,
-    managed ones included, when a user turns the feature off. onFailure is
-    "continue" so a crashed hook never blocks a prompt. Each command starts
-    with `exec 2>/dev/null`: Codex reads exit 2 with text on stderr as a
-    deliberate block, and a crash (a Go panic exits 2) must not look like one.
+    managed ones included, when a user turns the feature off.
     """
-    grouped = _grouped(_for(data, "codex", "hook"))
-    if not grouped:
+    hooks = codex_hooks(data)
+    if not hooks:
         return ""
     out = ["# Rendered from infra scripts/workstation/agent-hooks/hooks.json by render.py.",
            "[features]", "hooks = true"]
-    expected = {}
-    for event, groups in grouped.items():
-        for matcher, hooks in groups:
+    for event, groups in hooks.items():
+        for group in groups:
             out += ["", f"[[hooks.{event}]]"]
-            if matcher is not None:
-                out.append(f"matcher = {_toml_string(matcher)}")
-            for h in hooks:
-                command = "exec 2>/dev/null; " + guarded(h["command"], h["requires"])
-                expected.setdefault(event, []).append(command)
+            if "matcher" in group:
+                out.append(f"matcher = {_toml_string(group['matcher'])}")
+            for h in group["hooks"]:
                 out += [f"[[hooks.{event}.hooks]]",
                         'type = "command"',
-                        f"command = {_toml_string(command)}",
+                        f"command = {_toml_string(h['command'])}",
                         f"timeout = {h['timeout']}",
                         'onFailure = "continue"']
     text = "\n".join(out) + "\n"
     # Never hand out a file Codex would fail to parse, or one that says less.
     parsed = tomllib.loads(text)
-    got = {e: [x["command"] for g in groups for x in g["hooks"]]
-           for e, groups in parsed["hooks"].items()}
-    if parsed["features"]["hooks"] is not True or got != expected:
+    if parsed["features"]["hooks"] is not True or parsed["hooks"] != hooks:
         raise ManifestError("rendered Codex TOML does not round-trip")
     return text
+
+
+def policy_toml(policy):
+    """The org policy as Codex's additional_developer_instructions, one TOML key."""
+    text = policy.rstrip("\n")
+    if not text.strip():
+        raise ManifestError("the org policy is empty")
+    if "'''" in text:
+        raise ManifestError("the org policy holds ''', which a TOML literal string cannot")
+    out = "additional_developer_instructions = '''\n" + text + "\n'''\n"
+    if tomllib.loads(out) != {"additional_developer_instructions": text + "\n"}:
+        raise ManifestError("rendered policy TOML does not round-trip")
+    return out
+
+
+def _json(value):
+    return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
+
+def renders(data, policy):
+    """{file name: text} of every committed render."""
+    return {
+        "claude-hooks.json": _json({"hooks": claude_hooks(data)}),
+        "codex-hooks.json": _json({"description": CODEX_HOOKS_DESCRIPTION,
+                                   "hooks": codex_hooks(data)}),
+        "codex-requirements.toml": (REQUIREMENTS_HEADER + policy_toml(policy)
+                                    + "\n[features]\nhooks = true\n"),
+    }
+
+
+def _load_renders():
+    with open(default_policy_path(), encoding="utf-8") as fh:
+        policy = fh.read()
+    return renders(load_manifest(default_manifest_path()), policy)
+
+
+def write_renders(out_dir):
+    os.makedirs(out_dir, exist_ok=True)
+    for name, text in _load_renders().items():
+        path = os.path.join(out_dir, name)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                if fh.read() == text:
+                    continue
+        except OSError:
+            pass
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(path + ".tmp", path)
+
+
+def check_renders(out_dir):
+    want = _load_renders()
+    bad = []
+    for name, text in want.items():
+        try:
+            with open(os.path.join(out_dir, name), encoding="utf-8") as fh:
+                if fh.read() == text:
+                    continue
+        except OSError:
+            pass
+        bad.append(name)
+    try:
+        bad += sorted(set(os.listdir(out_dir)) - set(want))
+    except OSError:
+        pass
+    for name in bad:
+        print(f"{os.path.join(out_dir, name)}: differs from its sources; run render.py write",
+              file=sys.stderr)
+    return 1 if bad else 0
 
 
 def pi_hooks(data, mode):
@@ -277,6 +386,12 @@ def main(argv):
         return 2
     verb, args = argv[0], argv[1:]
     try:
+        if verb in ("write", "check") and len(args) <= 1:
+            out_dir = args[0] if args else os.path.join(HERE, "rendered")
+            if verb == "check":
+                return check_renders(out_dir)
+            write_renders(out_dir)
+            return 0
         data = load_manifest(default_manifest_path())
         if verb == "claude" and not args:
             print(json.dumps(claude_hooks(data), indent=2))

@@ -1,9 +1,11 @@
-"""Tests for render.py, which turns hooks.json into each harness's hook config.
+"""Tests for render.py, which turns hooks.json and org-policy.md into each
+harness's config.
 
-The committed scripts/workstation/managed-settings.json carries the rendered
-Claude block; test_committed_managed_settings_matches_the_manifest fails when
-someone edits one without the other. Fix it with:
+The committed files under rendered/ are render.py's output, and so is the
+hooks block of scripts/workstation/managed-settings.json; the drift tests
+fail when someone edits a source without its render. Fix them with:
 
+    python3 scripts/workstation/agent-hooks/render.py write
     python3 scripts/workstation/agent-hooks/render.py write-claude scripts/workstation/managed-settings.json
 """
 import importlib.util
@@ -19,6 +21,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 RENDER = HERE / "render.py"
 MANIFEST = HERE / "hooks.json"
 MANAGED = HERE.parent / "managed-settings.json"
+POLICY = HERE.parent / "org-policy.md"
+RENDERED = HERE / "rendered"
 
 _spec = importlib.util.spec_from_file_location("render", RENDER)
 render = importlib.util.module_from_spec(_spec)
@@ -99,7 +103,8 @@ def test_claude_entry_fields():
         hook(name="a", event="Stop", matcher=None, timeout=120, **{"async": True}))))
     entry = out["Stop"][0]["hooks"][0]
     assert entry == {"type": "command",
-                     "command": "[ -x /x/h.py ] || [ -f /x/h.py ] || exit 0; python3 /x/h.py",
+                     "command": ("[ -x /x/h.py ] || [ -f /x/h.py ] || exit 0; "
+                                 "export AGENT_HOOKS_HARNESS=claude; python3 /x/h.py"),
                      "timeout": 120, "async": True}
 
 
@@ -217,7 +222,8 @@ def test_codex_hook_fields_and_guard():
     assert group["hooks"][0] == {
         "type": "command",
         "command": ('exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || '
-                    '[ -f /usr/local/bin/homelab ] || exit 0; homelab "x" 2>/dev/null'),
+                    '[ -f /usr/local/bin/homelab ] || exit 0; '
+                    'export AGENT_HOOKS_HARNESS=codex; homelab "x" 2>/dev/null'),
         "timeout": 10,
         "onFailure": "continue",
     }
@@ -341,3 +347,136 @@ def test_committed_manifest_is_valid():
 
 def test_unknown_subcommand_exits_nonzero():
     assert run("bogus").returncode != 0
+
+
+# ------------------------------------------------------------- the harness
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_rendered_command_tells_the_hook_its_harness(tmp_path, harness):
+    """Pi's agent-shell and pi-extension.js set AGENT_HOOKS_HARNESS=pi; the
+    Claude and Codex renders set it too, so a guard knows who called it."""
+    script = tmp_path / "h.sh"
+    script.write_text('echo "$AGENT_HOOKS_HARNESS"\n')
+    data = render.validate(manifest(hook(name="h", event="Stop", matcher=None,
+                                         command=f"sh {script}", requires=str(script),
+                                         harnesses={harness: "hook"})))
+    if harness == "claude":
+        cmd = render.claude_hooks(data)["Stop"][0]["hooks"][0]["command"]
+    else:
+        cmd = render.codex_hooks(data)["Stop"][0]["hooks"][0]["command"]
+    r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "AGENT_HOOKS_HARNESS": "pi"})
+    assert r.stdout.strip() == harness
+
+
+# ------------------------------------------------------------- the org policy
+
+def test_org_policy_is_the_managed_claude_md_until_p2():
+    """org-policy.md is the one source; managed-settings.json keeps a copy
+    until the playbook installs /etc/claude-code/CLAUDE.md (plan P2)."""
+    claude_md = json.loads(MANAGED.read_text(encoding="utf-8")).get("claudeMd")
+    if claude_md is not None:
+        assert claude_md == POLICY.read_text(encoding="utf-8")
+
+
+def test_org_policy_is_not_empty_and_ends_in_one_newline():
+    text = POLICY.read_text(encoding="utf-8")
+    assert text.strip()
+    assert text.endswith("\n") and not text.endswith("\n\n")
+
+
+def test_policy_toml_round_trips():
+    text = "line 'one'\n\nline \"two\" \\ three\n"
+    parsed = tomllib.loads(render.policy_toml(text))
+    assert parsed == {"additional_developer_instructions": text}
+
+
+def test_policy_toml_refuses_three_single_quotes():
+    with pytest.raises(render.ManifestError, match="'''"):
+        render.policy_toml("a ''' b\n")
+
+
+def test_policy_toml_refuses_an_empty_policy():
+    with pytest.raises(render.ManifestError, match="empty"):
+        render.policy_toml("\n")
+
+
+# ------------------------------------------------------------- rendered files
+
+def renders():
+    return render.renders(render.load_manifest(MANIFEST), POLICY.read_text(encoding="utf-8"))
+
+
+def test_rendered_dir_holds_exactly_the_renders():
+    assert sorted(p.name for p in RENDERED.iterdir()) == sorted(renders())
+
+
+@pytest.mark.parametrize("name", sorted(render.RENDERED_FILES))
+def test_committed_render_matches_its_sources(name):
+    assert (RENDERED / name).read_text(encoding="utf-8") == renders()[name], (
+        "run: python3 scripts/workstation/agent-hooks/render.py write")
+
+
+def test_check_passes_on_the_committed_renders():
+    r = run("check")
+    assert r.returncode == 0, r.stderr
+
+
+def test_check_fails_on_drift_and_write_repairs_it(tmp_path):
+    out = tmp_path / "rendered"
+    assert run("write", str(out)).returncode == 0
+    assert run("check", str(out)).returncode == 0
+    (out / "claude-hooks.json").write_text("{}\n")
+    r = run("check", str(out))
+    assert r.returncode == 1
+    assert "claude-hooks.json" in r.stderr and "render.py write" in r.stderr
+    (out / "stray.json").write_text("{}\n")
+    assert run("write", str(out)).returncode == 0
+    assert run("check", str(out)).returncode == 1
+    assert "stray.json" in run("check", str(out)).stderr
+
+
+def test_claude_drop_in_is_only_the_hooks_block():
+    data = json.loads((RENDERED / "claude-hooks.json").read_text())
+    assert list(data) == ["hooks"]
+    assert data["hooks"] == render.claude_hooks(render.load_manifest(MANIFEST))
+
+
+def test_codex_hooks_file_has_only_codex_hook_entries():
+    data = json.loads((RENDERED / "codex-hooks.json").read_text())
+    assert set(data) == {"description", "hooks"}
+    commands = [(e, h["command"]) for e, groups in data["hooks"].items()
+                for g in groups for h in g["hooks"]]
+    manifest_data = render.load_manifest(MANIFEST)
+    want = [h for h in manifest_data["hooks"] if h["harnesses"].get("codex") == "hook"]
+    assert len(commands) == len(want)
+    for h in manifest_data["hooks"]:
+        hit = [c for e, c in commands if e == h["event"] and c.endswith("; " + h["command"])]
+        assert len(hit) == (1 if h in want else 0), h["name"]
+    for groups in data["hooks"].values():
+        for g in groups:
+            for h in g["hooks"]:
+                assert h["command"].startswith("exec 2>/dev/null; [ -x ")
+                assert "export AGENT_HOOKS_HARNESS=codex; " in h["command"]
+                assert h["onFailure"] == "continue"
+
+
+def test_claude_drop_in_has_no_codex_only_hook():
+    data = json.loads((RENDERED / "claude-hooks.json").read_text())
+    flat = " ".join(h["command"] for gs in data["hooks"].values() for g in gs for h in g["hooks"])
+    assert "codex budget" not in flat
+    assert "AGENT_HOOKS_HARNESS=codex" not in flat
+
+
+def test_codex_requirements_carries_the_policy_and_pins_hooks_on():
+    parsed = tomllib.loads((RENDERED / "codex-requirements.toml").read_text())
+    assert parsed["additional_developer_instructions"] == POLICY.read_text(encoding="utf-8")
+    assert parsed["features"] == {"hooks": True}
+    assert "hooks" not in parsed
+
+
+def test_codex_hooks_and_the_old_toml_tables_list_the_same_hooks():
+    data = render.load_manifest(MANIFEST)
+    from_json = json.loads((RENDERED / "codex-hooks.json").read_text())["hooks"]
+    from_toml = tomllib.loads(render.codex_toml(data))["hooks"]
+    assert from_json == from_toml

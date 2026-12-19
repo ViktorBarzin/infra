@@ -1,0 +1,113 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/zsh-guard.py ] || [ -f /usr/local/libexec/agent-hooks/zsh-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/zsh-guard.py",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/scan-guard.py ] || [ -f /usr/local/libexec/agent-hooks/scan-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/scan-guard.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/rm-guard.py ] || [ -f /usr/local/libexec/agent-hooks/rm-guard.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/rm-guard.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/claude-presence/tag-agent ] || [ -f /usr/local/libexec/claude-presence/tag-agent ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/claude-presence/tag-agent 2>/dev/null || true",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/fixer-suggest.py ] || [ -f /usr/local/libexec/agent-hooks/fixer-suggest.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/fixer-suggest.py",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/claude-presence/heartbeat ] || [ -f /usr/local/libexec/claude-presence/heartbeat ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/claude-presence/heartbeat 2>/dev/null || true",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/claude-presence/release ] || [ -f /usr/local/libexec/claude-presence/release ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/claude-presence/release 2>/dev/null || true",
+            "timeout": 3
+          },
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/auto-learn.py",
+            "timeout": 300,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/claude-presence/release ] || [ -f /usr/local/libexec/claude-presence/release ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/claude-presence/release 2>/dev/null || true",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/post-compact-recovery.sh ] || [ -f /usr/local/libexec/agent-hooks/post-compact-recovery.sh ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/agent-hooks/post-compact-recovery.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/bin/claude-tmux-state ] || [ -f /usr/local/bin/claude-tmux-state ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/bin/claude-tmux-state clear 2>/dev/null || true",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/agent-hooks/pre-compact-backup.sh ] || [ -f /usr/local/libexec/agent-hooks/pre-compact-backup.sh ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/agent-hooks/pre-compact-backup.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
