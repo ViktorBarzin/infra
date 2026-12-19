@@ -384,6 +384,12 @@ state lock` failures and push-supersede "killed" runs.
   **crons** (drift-detection, renew-tls, …), which live on repo 1 — only its
   duplicate push-apply no-ops. (Crons were NOT moved; deactivating repo 1 would
   have killed them.)
+  **A cron created through the API is disabled unless the body says so**:
+  Woodpecker 3.x `POST /api/repos/1/cron` stores `"enabled"` as sent, so a body
+  of only name, schedule and branch makes a cron that never fires (its
+  `next_exec` stays put). Send `"enabled": true`, then `GET` the cron to check.
+  `router-provision` was created that way on 2026-12-19 and raised
+  `RouterProvisionStale` until it was switched on with `PATCH {"enabled":true}`.
 - **Lock-skip matches both tiers**: a stack whose apply hits a lock is SKIPPED,
   not failed. The grep now matches the Tier-0 Vault message (`is locked by`) **and**
   the Tier-1 PG-backend message (`Error acquiring the state lock` / `already

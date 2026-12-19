@@ -20,6 +20,12 @@
 # `router-provision`, `17 * * * *`. Also runnable by hand:
 # POST /api/repos/1/pipelines {"branch":"master","variables":{"PIPELINE":"router-provision"}}.
 #
+# Woodpecker 3.x creates a cron DISABLED unless the POST body carries
+# "enabled": true. This one was created without it on 2026-12-19, ran only when
+# triggered by hand, and RouterProvisionStale fired three hours later; it was
+# switched on with PATCH /api/repos/1/cron/72 {"enabled":true}. GET it and check
+# "enabled" (and that "next_exec" moves) after recreating it.
+#
 # Credentials: Vault through the ci Kubernetes role. The routers accept the
 # key in secret/woodpecker/router_provision_ssh_key (Sofia's script pins it;
 # London's is in LuCI's SSH-Keys page), the Proxmox host accepts
