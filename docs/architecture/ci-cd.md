@@ -263,6 +263,7 @@ Woodpecker is **deploy + cluster-touching steps only**:
 | provision-user | `.woodpecker/provision-user.yml` | Add namespace-owner user from Vault spec |
 | registry-config-sync | `.woodpecker/registry-config-sync.yml` | SCP `modules/docker-registry/*` → `10.0.20.10` on change |
 | pve-nfs-exports-sync | `.woodpecker/pve-nfs-exports-sync.yml` | Sync `scripts/pve-nfs-exports` → `/etc/exports` on PVE |
+| router-provision | `.woodpecker/router-provision.yml` | Runs `scripts/sofia-flint/provision.sh` and `scripts/london-flint/provision.sh` over SSH, hourly (Woodpecker cron `router-provision`, `17 * * * *`, repo 1) and on push to their files, so a GL firmware upgrade or reset is repaired within the hour. Both scripts are idempotent and only warn on settings a web UI owns. `scripts/ci/router-provision.sh` pushes status, `changed:` counts (hourly runs only) and `WARNING` counts to the Pushgateway, job `router-provision`; alerts `RouterProvisionFailing`, `Stale`, `Reverted`, `Warnings`. Since 2026-12-19 |
 | postmortem-todos | `.woodpecker/postmortem-todos.yml` | Auto-resolve safe TODOs from new post-mortems |
 | k8s-portal | `.woodpecker/k8s-portal.yml` | Path-filtered deploy for the portal |
 | breakglass-infra-ci | `.woodpecker/breakglass-infra-ci.yml` | **Manual** ghcr pull-and-save of infra-ci to the registry VM |

@@ -1,0 +1,83 @@
+# Run the site routers' provision scripts: the Sofia Flint 4
+# (scripts/sofia-flint/provision.sh) and the London Flint 2
+# (scripts/london-flint/provision.sh).
+#
+# Why from CI: a GL firmware upgrade drops opkg packages and boot links, and a
+# reset drops everything, and until 2026-12-19 a person had to remember to run
+# these by hand afterwards. The scripts need Vault and the repo, which the
+# routers do not have, so they cannot repair themselves.
+#
+# Both scripts are idempotent and leave alone every setting a web UI owns
+# (they print a WARNING when one differs). An hourly run with nothing to
+# repair changes nothing. A repair prints a "changed:" line;
+# scripts/ci/router-provision.sh counts them on hourly runs and pushes the
+# counts to the Pushgateway (job router-provision), where the alerts
+# RouterProvisionFailing, RouterProvisionStale, RouterProvisionReverted and
+# RouterProvisionWarnings read them.
+#
+# The schedule lives in Woodpecker, not here (`GET/PATCH /api/repos/1/cron`),
+# so it is recorded in this comment to stay findable: cron name
+# `router-provision`, `17 * * * *`. Also runnable by hand:
+# POST /api/repos/1/pipelines {"branch":"master","variables":{"PIPELINE":"router-provision"}}.
+#
+# Credentials: Vault through the ci Kubernetes role. The routers accept the
+# key in secret/woodpecker/router_provision_ssh_key (Sofia's script pins it;
+# London's is in LuCI's SSH-Keys page), the Proxmox host accepts
+# secret/woodpecker/pve_ssh_key. Host keys: scripts/ci/router-known-hosts.
+
+when:
+  - event: push
+    branch: master
+    path:
+      - .woodpecker/router-provision.yml
+      - scripts/ci/router-provision.sh
+      - scripts/ci/router-known-hosts
+      - scripts/sofia-flint/**
+      - scripts/london-flint/**
+      - playbooks/files/opnsense/nat_port_forwards.yml
+      - stacks/phpipam/files/sofia_flint_dump.sh
+      - stacks/infra-map/files/sofia_flint_topology.sh
+  - event: cron
+    cron: router-provision
+    # A bare `event: manual` matches EVERY manual pipeline; same guard as the
+    # sibling pipelines. An undefined variable compares as empty, so a bare
+    # manual run (no variables) still enters here.
+  - event: manual
+    evaluate: 'PIPELINE == "" || PIPELINE == "router-provision"'
+
+clone:
+  git:
+    image: woodpeckerci/plugin-git
+    settings:
+      partial: false
+      depth: 1
+      attempts: 3
+
+steps:
+  # Two steps side by side, so a London tunnel outage does not hold up Sofia.
+  - name: sofia
+    image: ghcr.io/viktorbarzin/infra-ci:latest
+    depends_on: []
+    commands:
+      - sh scripts/ci/router-provision.sh sofia
+
+  - name: london
+    image: ghcr.io/viktorbarzin/infra-ci:latest
+    depends_on: []
+    commands:
+      - sh scripts/ci/router-provision.sh london
+
+  - name: slack
+    image: curlimages/curl:8.11.0
+    depends_on: [sofia, london]
+    environment:
+      SLACK_WEBHOOK:
+        from_secret: slack_webhook
+    commands:
+      - |
+        curl -s -X POST -H 'Content-type: application/json' \
+          --data "{\"channel\":\"general\",\"text\":\":red_circle: Router provision FAILED (pipeline $CI_PIPELINE_NUMBER)\"}" \
+          "$SLACK_WEBHOOK" || true
+    when:
+      # Failure-only (Viktor 2026-07-02): CI notifies on failed runs only.
+      status: [failure]

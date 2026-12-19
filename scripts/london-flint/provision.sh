@@ -7,7 +7,11 @@
 # An upgrade also drops /etc/rc.d boot links (4.11.3, 2026-12-05); this script
 # lists ours in sysupgrade.conf so the next upgrade keeps them.
 # It is idempotent: packages already present at the wanted version are left
-# alone, so a second run changes nothing.
+# alone, so a second run changes nothing. CI runs it every hour and after
+# every push that changes a file it installs (.woodpecker/router-provision.yml),
+# so an upgrade is repaired within the hour. Each line that reports a repair
+# starts with "changed:"; on an hourly run such a line means something on the
+# router had moved, and CI raises RouterProvisionReverted.
 #
 # It also loads the WAN brute-force bans from wan-bruteforce.sh, the device
 # roles, the BitTorrent block and the DPI shipper.
@@ -20,7 +24,11 @@
 # 10.0.0.0/8 rule, and one setting that does: the tunnel zone's masquerade,
 # which a firmware upgrade turned back on without the UI showing it.
 #
-# Run from the devvm, which reaches the router over the WireGuard tunnel:
+# CI logs in as root with its own key, router-provision@ci (private half in
+# Vault secret/woodpecker/router_provision_ssh_key). SSH keys live in LuCI's
+# SSH-Keys page, so that line is added there, not here.
+#
+# By hand, from the devvm, which reaches the router over the WireGuard tunnel:
 #   scripts/london-flint/provision.sh
 # If the tunnel is down, the router answers SSH on its LAN IPv6 address:
 #   ROUTER=root@2a01:4b00:ab23:1200::1 SSH_OPTS="-o HostKeyAlias=10.3.2.6" scripts/london-flint/provision.sh
@@ -37,8 +45,16 @@ PROBE_VERSION=0.6.3
 # no noise, quality or bitrate, so it exports nothing useful.
 EXPORTER_PKGS="prometheus-node-exporter-lua prometheus-node-exporter-lua-wifi_stations prometheus-node-exporter-lua-netstat prometheus-node-exporter-lua-openwrt"
 
+# One run at a time: CI's hourly run, a run after a push and one by hand would
+# otherwise share the files in the router's /tmp. A lock older than 15
+# minutes is left over from a run that died.
+# shellcheck disable=SC2086
+ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'find /tmp/provision.lock -maxdepth 0 -mmin +15 -exec rmdir {} \; 2>/dev/null; mkdir /tmp/provision.lock 2>/dev/null' ||
+	{ echo "skipped: another provision run holds /tmp/provision.lock on the router"; exit 0; }
+
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# shellcheck disable=SC2086
+trap 'rm -rf "$tmp"; ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" rmdir /tmp/provision.lock' EXIT
 
 ipk=$(python3 "$HERE/build-ipk.py" "$PROBE_VERSION" "$tmp")
 # shellcheck disable=SC2086 # SSH_OPTS is a list of options
@@ -61,12 +77,14 @@ set -eu
 want_probe=$1
 pkgs=$2
 
+exporter_changed=0
 missing=""
 for p in $pkgs; do
 	opkg list-installed "$p" | grep -q "^$p " || missing="$missing $p"
 done
 if [ -n "$missing" ]; then
-	echo "installing:$missing"
+	echo "changed: installing$missing"
+	exporter_changed=1
 	# Package lists land in /tmp (RAM); only the packages touch flash.
 	opkg update >/dev/null
 	# shellcheck disable=SC2086
@@ -79,7 +97,7 @@ have=$(opkg list-installed london-drop-probe | awk '{print $3}')
 if [ "$have" = "$want_probe" ]; then
 	echo "london-drop-probe $have present"
 else
-	echo "london-drop-probe: '${have:-none}' -> $want_probe"
+	echo "changed: london-drop-probe '${have:-none}' -> $want_probe"
 	# postinst enables and starts the procd service.
 	opkg install --force-reinstall /tmp/london-drop-probe.ipk
 fi
@@ -91,24 +109,32 @@ rm -f /tmp/london-drop-probe.ipk
 col=/usr/lib/lua/prometheus-collectors/thermal.lua
 if ! cmp -s /tmp/thermal.lua "$col"; then
 	mv /tmp/thermal.lua "$col"
-	echo "installed $col"
+	exporter_changed=1
+	echo "changed: installed $col"
 else
 	rm -f /tmp/thermal.lua
 fi
 
 # Listen on every interface: the WAN zone drops 9100 and the tunnel zone
 # accepts it, which is how Prometheus in Sofia scrapes 10.3.2.6:9100.
-uci set prometheus-node-exporter-lua.main.listen_interface='*'
-uci set prometheus-node-exporter-lua.main.listen_port='9100'
-uci commit prometheus-node-exporter-lua
-/etc/init.d/prometheus-node-exporter-lua enable
-/etc/init.d/prometheus-node-exporter-lua restart
+if [ "$(uci -q get prometheus-node-exporter-lua.main.listen_interface)" != '*' ] ||
+	[ "$(uci -q get prometheus-node-exporter-lua.main.listen_port)" != 9100 ]; then
+	uci set prometheus-node-exporter-lua.main.listen_interface='*'
+	uci set prometheus-node-exporter-lua.main.listen_port='9100'
+	uci commit prometheus-node-exporter-lua
+	exporter_changed=1
+fi
+/etc/init.d/prometheus-node-exporter-lua enabled || { /etc/init.d/prometheus-node-exporter-lua enable; exporter_changed=1; }
+if [ "$exporter_changed" = 1 ] || ! /etc/init.d/prometheus-node-exporter-lua running; then
+	/etc/init.d/prometheus-node-exporter-lua restart
+	echo "changed: node exporter restarted"
+fi
 
 # Silence the Wi-Fi driver's debug logging, now and on every interface add.
 hook=/etc/hotplug.d/net/60-mtk-debug-off
 if ! cmp -s /tmp/60-mtk-debug-off "$hook"; then
 	mv /tmp/60-mtk-debug-off "$hook"
-	echo "installed $hook"
+	echo "changed: installed $hook"
 else
 	rm -f /tmp/60-mtk-debug-off
 fi
@@ -122,7 +148,7 @@ for i in ra0 rax0; do iwpriv "$i" set Debug=0; done
 bf=/etc/firewall.bruteforce
 if ! cmp -s /tmp/firewall.bruteforce "$bf"; then
 	mv /tmp/firewall.bruteforce "$bf"
-	echo "installed $bf"
+	echo "changed: installed $bf"
 else
 	rm -f /tmp/firewall.bruteforce
 fi
@@ -134,7 +160,7 @@ if [ "$(uci -q get firewall.bruteforce.path)" != "$bf" ]; then
 	uci set firewall.bruteforce.path="$bf"
 	uci set firewall.bruteforce.reload='1'
 	uci commit firewall
-	echo "firewall: include $bf"
+	echo "changed: firewall include $bf"
 fi
 sh "$bf"
 echo "firewall: WAN brute-force bans loaded"
@@ -156,7 +182,7 @@ if [ "$(uci -q get network.router_to_sofia_via_tunnel.priority)" != 5990 ] ||
 	uci set network.router_to_sofia_via_tunnel.priority='5990'
 	uci commit network
 	ubus call network reload
-	echo "network: router's 10.0.0.0/8 traffic -> tunnel at priority 5990"
+	echo "changed: network: router's 10.0.0.0/8 traffic -> tunnel at priority 5990"
 else
 	echo "network: router-to-tunnel rule present"
 fi
@@ -172,7 +198,7 @@ if [ "$(uci -q get firewall.wgclient1.masq)" != 0 ] ||
 	uci set firewall.wgclient1.masq6='0'
 	uci commit firewall
 	/etc/init.d/firewall reload >/dev/null 2>&1
-	echo "firewall: tunnel masquerade turned off"
+	echo "changed: firewall tunnel masquerade turned off"
 else
 	echo "firewall: tunnel masquerade off"
 fi
@@ -190,7 +216,7 @@ printf 'server=%s\n' /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.
 if ! cmp -s /tmp/dnsmasq.servers.new "$servers"; then
 	mv /tmp/dnsmasq.servers.new "$servers"
 	dhcp_changed=1
-	echo "dnsmasq: wrote $servers"
+	echo "changed: dnsmasq wrote $servers"
 else
 	rm -f /tmp/dnsmasq.servers.new
 fi
@@ -199,6 +225,7 @@ grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.c
 if [ "$dhcp_changed" = 1 ]; then
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart
+	echo "changed: dnsmasq restarted"
 else
 	echo "dhcp: Technitium forwarding present"
 fi
@@ -256,7 +283,7 @@ place() { # new-file target mode
 	if ! cmp -s "$1" "$2"; then
 		mv "$1" "$2"
 		changed=1
-		echo "london-roles: installed $2"
+		echo "changed: london-roles installed $2"
 	else
 		rm -f "$1"
 	fi
@@ -278,16 +305,16 @@ if [ "$(uci -q get firewall.london_roles.path)" != /etc/firewall.london-roles ];
 	uci set firewall.london_roles.path='/etc/firewall.london-roles'
 	uci set firewall.london_roles.reload='1'
 	uci commit firewall
-	echo "firewall: include /etc/firewall.london-roles"
+	echo "changed: firewall include /etc/firewall.london-roles"
 fi
 /usr/bin/london-roles firewall
-/etc/init.d/london-roles enable
+/etc/init.d/london-roles enabled || { /etc/init.d/london-roles enable; echo "changed: london-roles enabled at boot"; }
 # sysupgrade keeps the init script but not its boot link, so a firmware upgrade
 # left the agent off (infra#253); keep the link too.
 grep -qxF /etc/rc.d/S99london-roles /etc/sysupgrade.conf || echo /etc/rc.d/S99london-roles >>/etc/sysupgrade.conf
 if [ "$changed" = 1 ] || ! pgrep -f '/usr/bin/london-roles run' >/dev/null; then
 	/etc/init.d/london-roles restart
-	echo "london-roles: service (re)started, mode $mode"
+	echo "changed: london-roles service (re)started, mode $mode"
 else
 	echo "london-roles: service running, mode $mode"
 fi
@@ -308,7 +335,7 @@ set -eu
 place() { # new-file target mode
 	if ! cmp -s "$1" "$2"; then
 		mv "$1" "$2"
-		echo "london-bittorrent: installed $2"
+		echo "changed: london-bittorrent installed $2"
 	else
 		rm -f "$1"
 	fi
@@ -353,7 +380,7 @@ then
 fi
 if [ "$dpi" = 1 ]; then
 	/etc/init.d/netifyd restart
-	echo "netifyd: action london-bittorrent set"
+	echo "changed: netifyd action london-bittorrent set"
 fi
 if [ "$(uci -q get firewall.london_bittorrent.path)" != /etc/firewall.london-bittorrent ]; then
 	uci set firewall.london_bittorrent=include
@@ -361,7 +388,7 @@ if [ "$(uci -q get firewall.london_bittorrent.path)" != /etc/firewall.london-bit
 	uci set firewall.london_bittorrent.path='/etc/firewall.london-bittorrent'
 	uci set firewall.london_bittorrent.reload='1'
 	uci commit firewall
-	echo "firewall: include /etc/firewall.london-bittorrent"
+	echo "changed: firewall include /etc/firewall.london-bittorrent"
 fi
 
 /usr/bin/london-bittorrent apply
@@ -385,7 +412,7 @@ place() { # new-file target mode
 	if ! cmp -s "$1" "$2"; then
 		mv "$1" "$2"
 		changed=1
-		echo "london-netify: installed $2"
+		echo "changed: london-netify installed $2"
 	else
 		rm -f "$1"
 	fi
@@ -422,17 +449,17 @@ for f in "$sock" $nd/netify-proc-core.json "$loader"; do
 done
 if [ "$dpi" = 1 ]; then
 	/etc/init.d/netifyd restart
-	echo "netifyd: core plugin streaming flows to 127.0.0.1:1781"
+	echo "changed: netifyd core plugin streaming flows to 127.0.0.1:1781"
 else
 	echo "netifyd: core plugin present"
 fi
 
-/etc/init.d/london-netify enable
+/etc/init.d/london-netify enabled || { /etc/init.d/london-netify enable; echo "changed: london-netify enabled at boot"; }
 grep -qxF /etc/rc.d/S99london-netify /etc/sysupgrade.conf || echo /etc/rc.d/S99london-netify >>/etc/sysupgrade.conf
 running=$(pgrep -f '/usr/bin/london-netify run' | wc -l)
 if [ "$changed" = 1 ] || [ "$running" -lt 3 ]; then
 	/etc/init.d/london-netify restart
-	echo "london-netify: service (re)started"
+	echo "changed: london-netify service (re)started"
 else
 	echo "london-netify: service running"
 fi

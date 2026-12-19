@@ -5287,6 +5287,41 @@ serverFiles:
             annotations:
               summary: "Router config backup for {{ $labels.instance }} failed on its last run"
               description: "router-config-backup on the PVE host could not fetch a valid config archive. Run `systemctl start router-config-backup` and read `journalctl -u router-config-backup`; usually the tunnel to the router is down or the router's pinned key line in /etc/dropbear/authorized_keys is missing. Docs: docs/architecture/backup-dr.md."
+          # Site-router provisioning (.woodpecker/router-provision.yml, hourly
+          # and on push): scripts/sofia-flint and scripts/london-flint
+          # provision.sh. One series per router (instance flint-sofia,
+          # flint-london), pushed by scripts/ci/router-provision.sh.
+          - alert: RouterProvisionFailing
+            expr: router_provision_last_status{job="router-provision"} != 0
+            for: 90m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The provision run for {{ $labels.instance }} has failed for over an hour"
+              description: "Read the latest router-provision pipeline log on ci.viktorbarzin.me (step sofia or london). For flint-london a WireGuard tunnel outage fails it too. The router keeps its last good state; nothing is undone by a failed run."
+          - alert: RouterProvisionStale
+            expr: (time() - router_provision_last_success_timestamp{job="router-provision"}) > 10800
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "No successful provision run for {{ $labels.instance }} in {{ $value | humanizeDuration }}"
+              description: "The hourly Woodpecker cron router-provision (GET /api/repos/1/cron) may be paused or deleted, or every run fails. A firmware upgrade or reset is not repaired until it runs."
+          - alert: RouterProvisionReverted
+            expr: router_provision_changes{job="router-provision"} > 0
+            labels:
+              severity: warning
+            annotations:
+              summary: "The hourly provision run repaired {{ $value }} thing(s) on {{ $labels.instance }}"
+              description: "Something on the router had moved away from the provision script: a GL firmware upgrade, a reset, or a change made on the router. The script has put it back. The changed: lines in the latest router-provision pipeline log say what. If a person changed it on purpose, change the script instead, or the next run reverts it again."
+          - alert: RouterProvisionWarnings
+            expr: router_provision_warnings{job="router-provision"} > 0
+            for: 2h
+            labels:
+              severity: warning
+            annotations:
+              summary: "{{ $labels.instance }}: {{ $value }} provision check(s) warn for over two hours"
+              description: "A setting that a web UI owns differs from the intended value, or a check failed. The script never changes UI settings; the WARNING lines in the latest router-provision pipeline log say which page to fix."
           - alert: OffsiteBackupSyncStale
             expr: (time() - backup_last_success_timestamp{job="offsite-backup-sync"}) > 777600
             for: 30m
@@ -5568,7 +5603,8 @@ serverFiles:
                 that failed, or one refused for holding under half the set);
                 `/etc/init.d/sofia-bans running`; and that
                 `curl http://10.0.20.216:41412/security/blocklist` answers.
-                After a GL firmware upgrade, run scripts/sofia-flint/provision.sh.
+                After a GL firmware upgrade, the hourly router-provision pipeline
+                reinstalls the service (scripts/sofia-flint/provision.sh).
           - alert: FlintSofiaC2ListStale
             expr: ((time() - max(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="c2"})) > 600) or (absent(sofia_blocklist_last_success_timestamp_seconds{job="flint-sofia", list="c2"}) and on() (max(up{job="flint-sofia"}) == 1))
             for: 10m

@@ -8,11 +8,15 @@
 # forwards (ADR-0049), the break-glass WireGuard
 # (docs/runbooks/breakglass-ssh.md) and the three restricted SSH keys.
 #
-# Run it from the devvm after every GL firmware upgrade, and after a change to
-# any file it installs. It is idempotent. An upgrade drops opkg packages and
-# /etc/rc.d boot links; sysupgrade.conf keeps the files listed here, and
-# sofia-ipv6 reinstalls kmod-sit by itself, so the tunnel comes back even
-# before this runs again.
+# CI runs it every hour and after every push that changes a file it installs
+# (.woodpecker/router-provision.yml), so a GL firmware upgrade or a reset is
+# repaired within the hour. It is idempotent: a run with nothing to repair
+# changes nothing and prints its checks. Each line that reports a repair
+# starts with "changed:"; on an hourly run such a line means something on the
+# router had moved, and CI raises RouterProvisionReverted. An upgrade drops
+# opkg packages and /etc/rc.d boot links; sysupgrade.conf keeps the files
+# listed here, and sofia-ipv6 reinstalls kmod-sit by itself, so the tunnel
+# comes back even before this runs again. By hand, from the devvm:
 #
 #   scripts/sofia-flint/provision.sh
 #
@@ -39,6 +43,13 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROUTER=${ROUTER:-root@192.168.1.1}
 # The transit link (ADR-0049): a second subnet on the untagged home LAN segment.
 TRANSIT_OPNSENSE=172.31.255.2
+
+# One run at a time: CI's hourly run, a run after a push and one by hand would
+# otherwise share the files in the router's /tmp. A lock older than 15
+# minutes is left over from a run that died.
+ssh -o BatchMode=yes "$ROUTER" 'find /tmp/provision.lock -maxdepth 0 -mmin +15 -exec rmdir {} \; 2>/dev/null; mkdir /tmp/provision.lock 2>/dev/null' ||
+	{ echo "skipped: another provision run holds /tmp/provision.lock on the router"; exit 0; }
+trap 'ssh -o BatchMode=yes "$ROUTER" rmdir /tmp/provision.lock' EXIT
 
 # The weekly config backup (scripts/router-config-backup.sh on the PVE host)
 # logs in with a key that can only run sysupgrade -b. Pin it here, and record
@@ -76,6 +87,12 @@ inframap_pub=$(vault kv get -field=flint_ssh_key secret/infra-map | ssh-keygen -
 printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s infra-map@k8s\n' "$inframap_cmd" "$inframap_pub" |
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-inframap"
 
+# CI's hourly run of this script (.woodpecker/router-provision.yml) logs in
+# as root with its own key. The private half lives in Vault
+# secret/woodpecker/router_provision_ssh_key; the public half comes from there.
+vault kv get -field=public_key secret/woodpecker/router_provision_ssh_key |
+	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-ci"
+
 # Break-glass WireGuard (docs/runbooks/breakglass-ssh.md, "Break-glass
 # WireGuard on the Flint"): the Flint's private key and each peer's public key
 # live in Vault secret/viktor, fields sofia_breakglass_wg_*. One line per peer:
@@ -96,7 +113,7 @@ pin_key() {
 	if ! grep -qxF "$2" "$keys"; then
 		{ grep -vF "$1" "$keys" || true; echo "$2"; } >"$keys.new"
 		chmod 600 "$keys.new" && mv "$keys.new" "$keys"
-		echo "key $1: pinned"
+		echo "changed: key $1 pinned"
 	fi
 }
 pin_key 'command="sysupgrade -k -b' "command=\"sysupgrade -k -b - 2>/dev/null\",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty $1"
@@ -104,12 +121,17 @@ pin_key 'phpipam-import@k8s' "$(cat /tmp/sofia-key-phpipam)"
 rm -f /tmp/sofia-key-phpipam
 pin_key 'infra-map@k8s' "$(cat /tmp/sofia-key-inframap)"
 rm -f /tmp/sofia-key-inframap
+pin_key 'router-provision@ci' "$(cat /tmp/sofia-key-ci)"
+rm -f /tmp/sofia-key-ci
 
 # install SRC DEST: move SRC into place if it differs, keep DEST over upgrades.
+# installed lists what changed, so only those services restart.
+installed=
 install() {
 	if ! cmp -s "$1" "$2"; then
 		mv "$1" "$2"
-		echo "installed $2"
+		installed="$installed $2"
+		echo "changed: installed $2"
 	else
 		rm -f "$1"
 	fi
@@ -133,7 +155,7 @@ cron_line='* * * * * /usr/bin/sofia-routes >/dev/null 2>&1'
 if ! grep -qxF "$cron_line" /etc/crontabs/root 2>/dev/null; then
 	echo "$cron_line" >>/etc/crontabs/root
 	/etc/init.d/cron restart
-	echo "cron: sofia-routes every minute"
+	echo "changed: cron runs sofia-routes every minute"
 fi
 
 # missing SECTION: true when uci has no SECTION. The routes are LuCI's to
@@ -237,7 +259,7 @@ if [ -n "$net_changed" ]; then
 	uci commit network
 	# Not /etc/init.d/network reload: that also reloads Wi-Fi.
 	ubus call network reload
-	echo "network: reloaded"
+	echo "changed: network reloaded"
 	sleep 2
 fi
 # netifd installs a changed route before it deletes the old one; the kernel
@@ -255,7 +277,7 @@ sysctl_file=/etc/sysctl.d/90-sofia-transit.conf
 printf 'net.ipv4.conf.default.send_redirects=0\nnet.ipv4.conf.br-lan.send_redirects=0\n' >/tmp/sofia-sysctl
 if ! cmp -s /tmp/sofia-sysctl "$sysctl_file"; then
 	mv /tmp/sofia-sysctl "$sysctl_file"
-	echo "installed $sysctl_file"
+	echo "changed: installed $sysctl_file"
 else
 	rm -f /tmp/sofia-sysctl
 fi
@@ -279,7 +301,7 @@ if ! grep -qxF "$bmc" "$dat"; then
 	wifi down MT7990.1.1
 	sleep 3
 	wifi up MT7990.1.1
-	echo "wifi: 2.4 GHz broadcast-to-unicast off, radio restarted"
+	echo "changed: 2.4 GHz broadcast-to-unicast off, radio restarted"
 fi
 
 # Firewall: the perimeter include, no IPv6 on the WAN, IPSec over IPv4 only,
@@ -317,7 +339,7 @@ done
 if [ -n "$changed" ]; then
 	uci commit firewall
 	/etc/init.d/firewall reload >/dev/null 2>&1
-	echo "firewall: reloaded"
+	echo "changed: firewall reloaded"
 else
 	sh /etc/firewall.sofia-perimeter
 fi
@@ -343,7 +365,7 @@ printf 'server=%s\n' /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.
 if ! cmp -s /tmp/dnsmasq.servers.new "$servers"; then
 	mv /tmp/dnsmasq.servers.new "$servers"
 	dhcp_changed=1
-	echo "dnsmasq: wrote $servers"
+	echo "changed: dnsmasq wrote $servers"
 else
 	rm -f /tmp/dnsmasq.servers.new
 fi
@@ -354,7 +376,7 @@ grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.c
 # technitium-password-sync). dnsmasq does not cache these replies; Technitium
 # caches them. IPv6 askers send no address (prefix 0). OpenWrt 21.02's uci has
 # no option for it, and dnsmasq reads /etc/dnsmasq.conf through conf-file=.
-grep -qxF add-subnet=32 /etc/dnsmasq.conf || { echo add-subnet=32 >>/etc/dnsmasq.conf; dhcp_changed=1; echo "dnsmasq: add-subnet=32 added"; }
+grep -qxF add-subnet=32 /etc/dnsmasq.conf || { echo add-subnet=32 >>/etc/dnsmasq.conf; dhcp_changed=1; echo "changed: dnsmasq add-subnet=32 added"; }
 grep -qxF /etc/dnsmasq.conf /etc/sysupgrade.conf || echo /etc/dnsmasq.conf >>/etc/sysupgrade.conf
 # dhcp_set KEY VALUE: set a uci option, noting a change.
 dhcp_set() {
@@ -370,7 +392,7 @@ dhcp_set 'dhcp.@dnsmasq[0].strictorder' 1
 if [ -n "$dhcp_changed" ]; then
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart
-	echo "dnsmasq: restarted"
+	echo "changed: dnsmasq restarted"
 fi
 # GL's UI settings that the household DNS depends on: checked, not set.
 # dnsmasq tries the servers of its config last first, so GL's page lists them
@@ -391,14 +413,29 @@ for svc in miniupnpd ddns; do
 	/etc/init.d/$svc enabled || echo "WARNING $svc: not enabled at boot (/etc/init.d/$svc enable)"
 done
 
+# A service restarts only when one of its files changed, and starts when it
+# is not running, as after a firmware upgrade.
 for svc in sofia-ipv6 sofia-bans; do
-	/etc/init.d/$svc enable
+	/etc/init.d/$svc enabled || { /etc/init.d/$svc enable; echo "changed: $svc enabled at boot"; }
 	grep -qxF /etc/rc.d/S99$svc /etc/sysupgrade.conf || echo /etc/rc.d/S99$svc >>/etc/sysupgrade.conf
-	if /etc/init.d/$svc running; then /etc/init.d/$svc restart; else /etc/init.d/$svc start; fi
+	if ! /etc/init.d/$svc running; then
+		/etc/init.d/$svc start
+		echo "changed: $svc started"
+	else
+		case "$installed" in *"/$svc"*)
+			/etc/init.d/$svc restart
+			echo "changed: $svc restarted"
+			# A stale proto-41 entry from the old tunnel would swallow HE's replies.
+			[ $svc = sofia-ipv6 ] && { conntrack -D -p 41 >/dev/null 2>&1 || true; }
+			;;
+		esac
+	fi
 done
-/etc/init.d/prometheus-node-exporter-lua restart
-# A stale proto-41 entry from the old tunnel would swallow HE's replies.
-conntrack -D -p 41 >/dev/null 2>&1 || true
+case "$installed" in *sofia_blocklists.lua*)
+	/etc/init.d/prometheus-node-exporter-lua restart
+	echo "changed: node exporter restarted"
+	;;
+esac
 
 sleep 3
 ip -6 addr show dev he6 | grep -q 'inet6 2001:470:6e:43d::2/64' && echo "he6: up" || echo "WARNING: he6 has no address"
