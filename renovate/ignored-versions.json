@@ -12,6 +12,17 @@
       ],
       "matchNewValue": "v3.33.1",
       "enabled": false
+    },
+    {
+      "description": "rails revert 2026-12-19 pipeline #5794: stack external-secrets failed after this bump: its terragrunt apply failed (commit ad6b3497)",
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "external-secrets"
+      ],
+      "matchNewValue": "3.0.0",
+      "enabled": false
     }
   ]
 }
