@@ -34,6 +34,7 @@ func wpToken() string {
 	if t := firstEnv("WOODPECKER_TOKEN", "WP_TOKEN"); t != "" {
 		return t
 	}
+	ensureVaultAddr() // a non-login shell (Pi, agent subprocesses) has no VAULT_ADDR
 	out, err := exec.Command("vault", "kv", "get", "-field=woodpecker_api_token", "secret/ci/global").Output()
 	if err != nil {
 		return ""

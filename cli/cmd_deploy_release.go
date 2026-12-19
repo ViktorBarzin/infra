@@ -126,6 +126,7 @@ type releaseCreds struct {
 }
 
 func readReleaseCreds(path string) (releaseCreds, error) {
+	ensureVaultAddr()
 	cmd := exec.Command("vault", "kv", "get", "-format=json", path)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

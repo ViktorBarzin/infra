@@ -53,6 +53,7 @@ type agentCreds struct {
 // readAgentCreds reads svc-agent's credentials from Vault. Values never reach
 // a command line or stdout.
 func readAgentCreds() (agentCreds, error) {
+	ensureVaultAddr()
 	cmd := exec.Command("vault", "kv", "get", "-format=json", agentCredsVaultKV)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

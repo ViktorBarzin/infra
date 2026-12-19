@@ -604,6 +604,7 @@ func iosRestorePairRecords(dir, udid string, fetch func(field string) (string, e
 }
 
 func iosVaultField(field string) (string, error) {
+	ensureVaultAddr()
 	out, err := exec.Command("vault", vaultKVGetFieldArgs("secret/ios-rig", field)...).Output()
 	return string(out), err
 }
