@@ -37,8 +37,11 @@ export VAULT_TOKEN
 mkdir -p ~/.ssh
 chmod 700 ~/.ssh
 umask 077
-vault kv get -field=private_key secret/woodpecker/router_provision_ssh_key >~/.ssh/id_router
-vault kv get -field=private_key secret/woodpecker/pve_ssh_key >~/.ssh/id_pve
+# A key without its final newline fails with "error in libcrypto"; the
+# pve_ssh_key field is stored without one, so add it back.
+for k in router_provision_ssh_key:id_router pve_ssh_key:id_pve; do
+	{ vault kv get -field=private_key "secret/woodpecker/${k%%:*}"; echo; } | sed '/^$/d' >~/.ssh/"${k#*:}"
+done
 cp scripts/ci/router-known-hosts ~/.ssh/known_hosts
 cat >~/.ssh/config <<'CFG'
 Host 192.168.1.127
