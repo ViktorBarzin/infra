@@ -93,6 +93,7 @@ def cli(monkeypatch, tmp_path):
     monkeypatch.setattr(hook.subprocess, "run", fake.run)
     monkeypatch.delenv("CLAUDE_MEMORY_API_KEY", raising=False)
     monkeypatch.setenv("MEMORY_API_KEY", "test-key")
+    monkeypatch.setenv("HOME", str(tmp_path))  # never the real ~/.config/agents/keys.env
     return fake
 
 
@@ -162,6 +163,37 @@ def test_keyless_user_stores_nothing_silently(cli, monkeypatch):
     hook._store_event(_event(parts=["detail one"]), CATEGORY_MAP)
     assert cli.calls == []                           # no store, no probe
     assert _errors_log(hook) == ""
+    assert not hook._memory_wired()
+
+
+def _keys_file(home, text):
+    d = pathlib.Path(home) / ".config" / "agents"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / "keys.env"
+    f.write_text(text)
+    f.chmod(0o600)
+
+
+def test_keys_file_alone_wires_memory(cli, monkeypatch, tmp_path):
+    """Claude Code's env no longer carries the key (t3-provision-users moves it
+    to ~/.config/agents/keys.env, which homelab reads), so an empty env with
+    the file must still store."""
+    monkeypatch.delenv("MEMORY_API_KEY", raising=False)
+    _keys_file(tmp_path, "# t3-provision-users\nMEMORY_API_KEY=k\n")
+    assert hook._memory_wired()
+    hook._store_event(_event(), CATEGORY_MAP)
+    assert len(cli.stores) == 1
+
+
+def test_keys_file_without_a_memory_key_is_not_wired(cli, monkeypatch, tmp_path):
+    monkeypatch.delenv("MEMORY_API_KEY", raising=False)
+    _keys_file(tmp_path, "PAGES_API_KEY=p\nMEMORY_API_KEY=\n")
+    assert not hook._memory_wired()
+
+
+def test_without_homelab_nothing_is_wired(cli, monkeypatch):
+    monkeypatch.setattr(hook, "_homelab_path", lambda: None)
+    assert not hook._memory_wired()
 
 
 # ------------------------------------------------------- ADR-0007 bound guard

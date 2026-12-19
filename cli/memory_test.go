@@ -64,6 +64,7 @@ func TestResolveMemoryBase(t *testing.T) {
 
 	os.Unsetenv("CLAUDE_MEMORY_API_URL")
 	os.Unsetenv("MEMORY_API_URL")
+	t.Setenv("HOME", t.TempDir()) // no keys.env
 	if got := resolveMemoryBase(); got != defaultMemoryURL {
 		t.Errorf("resolveMemoryBase() = %q, want default %q", got, defaultMemoryURL)
 	}

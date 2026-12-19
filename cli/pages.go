@@ -22,7 +22,7 @@ type pagesClient struct {
 }
 
 func resolvePagesBase() string {
-	if b := firstEnv("PAGES_API_URL"); b != "" {
+	if b, _ := agentEnv("PAGES_API_URL"); b != "" {
 		return strings.TrimRight(b, "/")
 	}
 	return defaultPagesURL
@@ -31,9 +31,12 @@ func resolvePagesBase() string {
 // newPagesClient talks straight to the pages-publish HTTP API. The API key is
 // mandatory (the service is owner-only); base is env-overridable for tests.
 func newPagesClient() (*pagesClient, error) {
-	key := firstEnv("PAGES_API_KEY")
+	key, err := agentEnv("PAGES_API_KEY")
+	if err != nil {
+		return nil, err
+	}
 	if key == "" {
-		return nil, fmt.Errorf("no pages API key — set PAGES_API_KEY")
+		return nil, fmt.Errorf("no pages API key — set PAGES_API_KEY, or add it to %s", agentKeysPath())
 	}
 	return &pagesClient{base: resolvePagesBase(), key: key, http: &http.Client{Timeout: 30 * time.Second}}, nil
 }

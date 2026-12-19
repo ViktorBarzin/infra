@@ -4,7 +4,7 @@
 #   restore_user_credentials  the Vault-held credential files (workstation-creds)
 #   install_vault_token_renew the renewer, its user units and a first token
 #   install_user_dotfiles     chezmoi init --apply from the roster's dotfiles repo
-#   install_agent_api_keys    the memory and pages keys in ~/.claude/settings.json
+#   install_agent_keys        the memory and pages keys in ~/.config/agents/keys.env
 #   install_admin_infra_clone the admin's ~/code/infra, which the daily run reads
 #   stage_shared_auth         the shared Codex login and the chrome hub configs
 # and that an admin VAULT_TOKEN the run is given reaches only the vault CLI,
@@ -27,7 +27,7 @@ no() { if "${@:2}"; then fail=$((fail+1)); echo "FAIL: $1"; else pass=$((pass+1)
 extract() {
   awk -v name="$1" '$0 ~ "^"name"\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$SCRIPT"
 }
-for fn in take_admin_vault_token vault_admin mkdir_as write_as repo_url restore_user_credentials install_vault_token_renew install_user_dotfiles dotfiles_apply install_agent_api_keys mint_memory_key install_admin_infra_clone stage_shared_auth; do
+for fn in take_admin_vault_token vault_admin mkdir_as write_as repo_url restore_user_credentials install_vault_token_renew install_user_dotfiles dotfiles_apply install_agent_keys keys_env_readers_live mint_api_key mint_memory_key install_admin_infra_clone stage_shared_auth; do
   eval "$(extract "$fn")"
   declare -F "$fn" >/dev/null || { echo "FAIL: $fn not found in $SCRIPT"; exit 1; }
 done
@@ -59,14 +59,16 @@ echo "vault VAULT_TOKEN=${VAULT_TOKEN:-<unset>}" >> "$CALLS.vault"
 # that directory: kv get -format=json reads it, kv patch -cas=N writes api_keys from
 # stdin only when N is the current version. FAKE_VAULT_RACE makes the first patch lose
 # to a concurrent writer, the way a second provisioner run would.
-if [[ -n "${FAKE_VAULT_STATE:-}" && "$*" == *secret/claude-memory* ]]; then
-  st="$FAKE_VAULT_STATE"
-  [[ "$*" == "kv get -field=api_keys secret/claude-memory" ]] && { cat "$st/api_keys"; exit 0; }
-  if [[ "$*" == "kv get -format=json secret/claude-memory" ]]; then
+# secret/pages-publish works the same way from $FAKE_VAULT_STATE/pages-publish.
+for sp in claude-memory pages-publish; do
+  [[ -n "${FAKE_VAULT_STATE:-}" && "$*" == *secret/$sp* ]] || continue
+  st="$FAKE_VAULT_STATE"; [[ "$sp" == pages-publish ]] && st="$FAKE_VAULT_STATE/pages-publish"
+  [[ "$*" == "kv get -field=api_keys secret/$sp" ]] && { cat "$st/api_keys"; exit 0; }
+  if [[ "$*" == "kv get -format=json secret/$sp" ]]; then
     jq -n --rawfile k "$st/api_keys" --argjson v "$(cat "$st/version")" '{data: {data: {api_keys: $k}, metadata: {version: $v}}}'
     exit 0
   fi
-  if [[ "$1 $2" == "kv patch" && "$4 $5" == "secret/claude-memory api_keys=-" ]]; then
+  if [[ "$1 $2" == "kv patch" && "$4 $5" == "secret/$sp api_keys=-" ]]; then
     if [[ -n "${FAKE_VAULT_RACE:-}" && ! -e "$st/raced" ]]; then
       touch "$st/raced"; echo $(( $(cat "$st/version") + 1 )) > "$st/version"
       echo "check-and-set parameter did not match the current version" >&2; exit 2
@@ -74,7 +76,7 @@ if [[ -n "${FAKE_VAULT_STATE:-}" && "$*" == *secret/claude-memory* ]]; then
     [[ "$3" == "-cas=$(cat "$st/version")" ]] || { echo "cas mismatch" >&2; exit 2; }
     cat > "$st/api_keys"; echo $(( $(cat "$st/version") + 1 )) > "$st/version"; exit 0
   fi
-fi
+done
 [[ "$*" == "kv get -field=api_keys secret/claude-memory" ]] && { printf '{"%s":"mem-key-1","other":"x"}' "$(id -un)"; exit 0; }
 [[ "$*" == "kv get -field=api_keys secret/pages-publish" ]] && { printf '{"%s":"pages-key-1"}' "$(id -un)"; exit 0; }
 [[ "$*" == "kv get -field=codex_shared_auth_json secret/workstation" ]] && { printf '{"tokens":"codex-login-1"}\n'; exit 0; }
@@ -280,30 +282,112 @@ ok "while a missing hub config is still staged" test -s "$ENVDIR/chrome-hub-$me.
 ok "the step runs after the restore and before the account loop" test \
   "$(grep -n '^stage_shared_auth$' "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n '^# 4) per-account' "$SCRIPT" | cut -d: -f1)"
 
-# --- install_agent_api_keys -------------------------------------------------
+# --- keys_env_readers_live ------------------------------------------------------
+# settings.json keeps its keys until everything that used them there reads
+# keys.env instead: the homelab binary, both shell wrappers and auto-learn. The
+# 04:30 run self-deploys the provisioner before an admin applies the playbook.
+readers="$tmp/readers"; mkdir -p "$readers/libexec"
+printf '#!/bin/sh\necho "no memory API key — set MEMORY_API_KEY, or add it to $HOME/.config/agents/keys.env" >&2\nexit 1\n' > "$readers/homelab"
+chmod +x "$readers/homelab"
+for f in "$readers/claude-command-scope" "$readers/libexec/agent-shell" "$readers/libexec/auto-learn.py"; do
+  echo '# reads ~/.config/agents/keys.env' > "$f"
+done
+export HOMELAB_BIN="$readers/homelab" CLAUDE_COMMAND_SCOPE="$readers/claude-command-scope" AGENT_HOOKS_DIR="$readers/libexec"
+ok "every reader is live" keys_env_readers_live
+printf '#!/bin/sh\necho "no memory API key — set CLAUDE_MEMORY_API_KEY (or MEMORY_API_KEY)" >&2\nexit 1\n' > "$readers/homelab"
+no "an old homelab binary is not a reader" keys_env_readers_live
+printf '#!/bin/sh\necho "no memory API key — set MEMORY_API_KEY, or add it to $HOME/.config/agents/keys.env" >&2\nexit 1\n' > "$readers/homelab"
+echo '# old' > "$readers/libexec/agent-shell"
+no "an old agent-shell is not a reader" keys_env_readers_live
+echo '# reads ~/.config/agents/keys.env' > "$readers/libexec/agent-shell"
+mv "$readers/claude-command-scope" "$readers/ccs.away"
+no "a missing claude-command-scope is not a reader" keys_env_readers_live
+mv "$readers/ccs.away" "$readers/claude-command-scope"
+for f in "$DIR/../playbooks/files/devvm/claude-command-scope" "$DIR/workstation/agent-hooks/agent-shell" \
+         "$DIR/workstation/agent-hooks/auto-learn.py"; do
+  ok "the repo's ${f##*/} names keys.env, so the gate can open" grep -qF 'config/agents/keys.env' "$f"
+done
+
+# --- install_agent_keys -----------------------------------------------------
+# The keys live in ~/.config/agents/keys.env (0600, written as the user), which
+# homelab reads. A user's settings.json env block held them until 2026-12-19:
+# its values are copied first and read back, and only then removed from
+# settings.json, never while keys.env lacks one of them (plan P3, D6). The
+# 04:30 run has no Vault token, so the move must work without one.
+keys="$home/.config/agents/keys.env"
 settings="$home/.claude/settings.json"; mkdir -p "$home/.claude"
-printf '{"env":{"MEMORY_API_KEY":"kept-by-hand","STATUSLINE_X":"1"},"fastMode":true}\n' > "$settings"
+printf '{"env":{"MEMORY_API_KEY":"mem-old","CLAUDE_MEMORY_API_KEY":"mem-old","MEMORY_API_URL":"https://claude-memory.viktorbarzin.me","CLAUDE_MEMORY_API_URL":"https://claude-memory.viktorbarzin.me","PAGES_API_KEY":"pages-old","STATUSLINE_X":"1"},"fastMode":true}\n' > "$settings"
+chmod 600 "$settings"
 : > "$CALLS"; : > "$LOG"
-install_agent_api_keys "$me"
-eq "a key already there is never replaced" "kept-by-hand" "$(jq -r .env.MEMORY_API_KEY "$settings")"
-eq "a missing memory key comes from secret/claude-memory" "mem-key-1" "$(jq -r .env.CLAUDE_MEMORY_API_KEY "$settings")"
-eq "a missing pages key comes from secret/pages-publish" "pages-key-1" "$(jq -r .env.PAGES_API_KEY "$settings")"
-eq "the memory URL is filled in with its key" "https://claude-memory.viktorbarzin.me" "$(jq -r .env.CLAUDE_MEMORY_API_URL "$settings")"
-eq "the rest of settings.json is kept" "1 true" "$(jq -r '"\(.env.STATUSLINE_X) \(.fastMode)"' "$settings")"
+FAKE_VAULT_DENY=1 install_agent_keys "$me"
+eq "without Vault: the settings.json keys move to keys.env" \
+  $'MEMORY_API_KEY=mem-old\nMEMORY_API_URL=https://claude-memory.viktorbarzin.me\nPAGES_API_KEY=pages-old' \
+  "$(grep -v '^#' "$keys")"
+eq "keys.env is 0600" "600" "$(stat -c %a "$keys")"
+eq "its directory is 0700" "700" "$(stat -c %a "$home/.config/agents")"
+ok "keys.env holds them before settings.json is touched" grep -q '^PAGES_API_KEY=pages-old$' "$keys"
+eq "the agent-tool keys leave settings.json, the rest stays" '{"STATUSLINE_X":"1"} true' \
+  "$(jq -c '.env' "$settings") $(jq -c '.fastMode' "$settings")"
 eq "settings.json stays private" "600" "$(stat -c %a "$settings")"
-ok "what it filled is logged by name" logged "CLAUDE_MEMORY_API_KEY"
+ok "the move is logged by name" logged "PAGES_API_KEY"
+no "a key value never reaches the log" grep -qE 'mem-old|pages-old' "$LOG"
+no "nothing was asked of Vault" grep -q '^vault kv' "$CALLS"
+
+: > "$LOG"; cp "$keys" "$tmp/keys.before"
+install_agent_keys "$me"
+ok "a second run changes nothing" cmp -s "$tmp/keys.before" "$keys"
+eq "and logs nothing" "" "$(cat "$LOG")"
+
+# Before the playbook installed the readers: copied, never stripped.
+printf '{"env":{"PAGES_API_KEY":"pages-wait"}}\n' > "$settings"; rm -f "$keys"; : > "$LOG"
+echo '# old' > "$readers/libexec/auto-learn.py"
+FAKE_VAULT_DENY=1 install_agent_keys "$me"
+eq "readers not live: the key is copied" "pages-wait" "$(sed -n 's/^PAGES_API_KEY=//p' "$keys")"
+eq "readers not live: settings.json keeps it" '{"PAGES_API_KEY":"pages-wait"}' "$(jq -c .env "$settings")"
+ok "readers not live: says why" logged "until the playbook installs"
+echo '# reads ~/.config/agents/keys.env' > "$readers/libexec/auto-learn.py"
+FAKE_VAULT_DENY=1 install_agent_keys "$me"
+eq "readers live: the next run strips it" '{}' "$(jq -c .env "$settings")"
+
+# A key in settings.json that keys.env holds with another value is not
+# stripped: the file is not complete, so nothing leaves settings.json.
+printf 'MEMORY_API_KEY=mem-new\n' > "$keys"; chmod 600 "$keys"
+printf '{"env":{"MEMORY_API_KEY":"mem-old","PAGES_API_KEY":"pages-old"}}\n' > "$settings"
+: > "$LOG"
+FAKE_VAULT_DENY=1 install_agent_keys "$me"
+eq "a value already in keys.env is never replaced" "mem-new" "$(sed -n 's/^MEMORY_API_KEY=//p' "$keys")"
+eq "a missing one is still copied" "pages-old" "$(sed -n 's/^PAGES_API_KEY=//p' "$keys")"
+eq "a disagreeing key keeps settings.json as it was" '{"MEMORY_API_KEY":"mem-old","PAGES_API_KEY":"pages-old"}' "$(jq -c .env "$settings")"
+ok "and says why" logged "WARN"
+
+# A user with no keys anywhere, and an admin run: keys come from Vault.
+rm -f "$keys" "$settings"
+: > "$CALLS"; : > "$LOG"
+install_agent_keys "$me"
+eq "a missing memory key comes from secret/claude-memory" "mem-key-1" "$(sed -n 's/^MEMORY_API_KEY=//p' "$keys")"
+eq "a missing pages key comes from secret/pages-publish" "pages-key-1" "$(sed -n 's/^PAGES_API_KEY=//p' "$keys")"
+no "no settings.json is made for it" test -e "$settings"
 no "a key value never reaches the log" grep -qE 'mem-key-1|pages-key-1' "$LOG"
 : > "$CALLS"
-install_agent_api_keys "$me"
-no "with every key present Vault is not asked" grep -q '^vault ' "$CALLS"
-rm "$settings"; : > "$CALLS"
-FAKE_VAULT_DENY=1 install_agent_api_keys "$me"
-no "without admin Vault access nothing is written" test -e "$settings"
-install_agent_api_keys "$me"
-eq "a missing settings.json is created with the keys" "mem-key-1" "$(jq -r .env.MEMORY_API_KEY "$settings")"
+install_agent_keys "$me"
+no "with every key present Vault is not asked" grep -q '^vault kv' "$CALLS"
+
+rm -f "$keys"; : > "$LOG"
+FAKE_VAULT_DENY=1 install_agent_keys "$me"
+no "without Vault and without old keys nothing is written" test -e "$keys"
+ok "and the missing key is warned about" logged "WARN: $me has no MEMORY_API_KEY"
+
+chmod 644 "$keys" 2>/dev/null; printf 'MEMORY_API_KEY=m\nPAGES_API_KEY=p\n' > "$keys"; chmod 644 "$keys"
+install_agent_keys "$me"
+eq "a keys.env others can read is made 0600" "600" "$(stat -c %a "$keys")"
+
+DRY_RUN=1; rm -f "$keys"; out="$(install_agent_keys "$me")"; DRY_RUN=0
+no "dry run: nothing is written" test -e "$keys"
+ok "dry run: says what it would do" grep -q '\[dry-run\] agent keys' <<<"$out"
+
 : > "$LOG"
-TEST_HOME="$tmp/nohome" install_agent_api_keys "$me"
-eq "a user without ~/.claude is left alone" "" "$(cat "$LOG")"
+TEST_HOME="$tmp/nohome" install_agent_keys "$me"
+eq "a user without a home is left alone" "" "$(cat "$LOG")"
 
 # --- mint_memory_key ----------------------------------------------------------
 vs="$tmp/vault-state"; mkdir -p "$vs"
@@ -334,15 +418,28 @@ fresh_vault '{"wizard":"w-key"}'
 printed="$(log() { echo "[t3-provision] $*"; }; FAKE_VAULT_STATE="$vs" mint_memory_key ivan 2>/dev/null)"
 is_key() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }  # the whole string, not one line of it
 ok "with the real log, stdout carries only the key" is_key "$printed"
-fresh_vault '{"someone-else":"x"}'; printf '{"env":{"PAGES_API_KEY":"p"}}\n' > "$settings"
-( log() { echo "[t3-provision] $*"; }; FAKE_VAULT_STATE="$vs" install_agent_api_keys "$me" >/dev/null 2>&1 )
-ok "with the real log, settings.json gets a one-line key" is_key "$(jq -r .env.MEMORY_API_KEY "$settings")"
+fresh_vault '{"someone-else":"x"}'; rm -f "$keys"; printf '{"env":{"PAGES_API_KEY":"p"}}\n' > "$settings"
+( log() { echo "[t3-provision] $*"; }; FAKE_VAULT_STATE="$vs" install_agent_keys "$me" >/dev/null 2>&1 )
+ok "with the real log, keys.env gets a one-line key" is_key "$(sed -n 's/^MEMORY_API_KEY=//p' "$keys")"
 
-# install_agent_api_keys mints when Vault has no key for the user
-fresh_vault '{"wizard":"w-key"}'
-printf '{"env":{"PAGES_API_KEY":"p"}}\n' > "$settings"; : > "$LOG"
-FAKE_VAULT_STATE="$vs" install_agent_api_keys "$me"
-eq "a user with no memory key gets a minted one in settings.json" "$(jq -r --arg u "$me" '.[$u]' "$vs/api_keys")" "$(jq -r .env.MEMORY_API_KEY "$settings")"
+# --- mint_api_key for pages ----------------------------------------------------
+mkdir -p "$vs/pages-publish"; printf '{"wizard":"p-w"}' > "$vs/pages-publish/api_keys"; echo 3 > "$vs/pages-publish/version"
+: > "$LOG"
+pk="$(FAKE_VAULT_STATE="$vs" mint_api_key secret/pages-publish ivan)"
+ok "a minted pages key is 64 hex characters" is_key "$pk"
+eq "it lands in secret/pages-publish under the user" "$pk" "$(jq -r .ivan "$vs/pages-publish/api_keys")"
+eq "the other pages keys are kept" "p-w" "$(jq -r .wizard "$vs/pages-publish/api_keys")"
+no "the pages key never reaches the log" grep -qF "$pk" "$LOG"
+
+# install_agent_keys mints when Vault has no key for the user, memory and pages
+fresh_vault '{"someone-else":"w-key"}'; printf '{"someone-else":"p-w"}' > "$vs/pages-publish/api_keys"
+rm -f "$keys" "$settings"; : > "$LOG"
+FAKE_VAULT_STATE="$vs" install_agent_keys "$me"
+eq "a user with no memory key gets a minted one in keys.env" "$(jq -r --arg u "$me" '.[$u]' "$vs/api_keys")" "$(sed -n 's/^MEMORY_API_KEY=//p' "$keys")"
+eq "and a minted pages key (Ivan had none)" "$(jq -r --arg u "$me" '.[$u]' "$vs/pages-publish/api_keys")" "$(sed -n 's/^PAGES_API_KEY=//p' "$keys")"
+ok "both are 64 hex characters" is_key "$(sed -n 's/^PAGES_API_KEY=//p' "$keys")"
+ok "both are 64 hex characters (memory)" is_key "$(sed -n 's/^MEMORY_API_KEY=//p' "$keys")"
+no "neither reaches the log" grep -qE "$(sed -n 's/^[A-Z_]*=//p' "$keys" | paste -sd'|')" "$LOG"
 
 # --- the admin token reaches only the vault CLI ------------------------------
 ok "the vault CLI was given the admin token" grep -qx "vault VAULT_TOKEN=s.admin-test" "$CALLS.vault"

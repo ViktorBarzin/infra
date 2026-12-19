@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// defaultMemoryURL is used when no env override is present (agents normally have
-// CLAUDE_MEMORY_API_URL set by the memory hooks).
+// defaultMemoryURL is used when neither the environment nor keys.env names
+// another (agentEnv).
 const defaultMemoryURL = "https://claude-memory.viktorbarzin.me"
 
 type memoryClient struct {
@@ -31,7 +31,7 @@ func firstEnv(keys ...string) string {
 }
 
 func resolveMemoryBase() string {
-	if b := firstEnv("CLAUDE_MEMORY_API_URL", "MEMORY_API_URL"); b != "" {
+	if b, _ := agentEnv("CLAUDE_MEMORY_API_URL", "MEMORY_API_URL"); b != "" {
 		return strings.TrimRight(b, "/")
 	}
 	return defaultMemoryURL
@@ -40,9 +40,12 @@ func resolveMemoryBase() string {
 // newMemoryClient talks straight to the claude-memory HTTP API (the same backend
 // the MCP wraps), so it works even when the MCP frontend is down.
 func newMemoryClient() (*memoryClient, error) {
-	key := firstEnv("CLAUDE_MEMORY_API_KEY", "MEMORY_API_KEY")
+	key, err := agentEnv("CLAUDE_MEMORY_API_KEY", "MEMORY_API_KEY")
+	if err != nil {
+		return nil, err
+	}
 	if key == "" {
-		return nil, fmt.Errorf("no memory API key — set CLAUDE_MEMORY_API_KEY (or MEMORY_API_KEY)")
+		return nil, fmt.Errorf("no memory API key — set MEMORY_API_KEY, or add it to %s", agentKeysPath())
 	}
 	return &memoryClient{base: resolveMemoryBase(), key: key, http: &http.Client{Timeout: 30 * time.Second}}, nil
 }

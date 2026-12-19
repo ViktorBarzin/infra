@@ -63,18 +63,16 @@ touches them.
 
 Not stored here, because something else already brings them back:
 
-- The agent-tool keys in `~/.claude/settings.json` (`MEMORY_API_KEY`,
-  `CLAUDE_MEMORY_API_KEY`, `PAGES_API_KEY`): each is the user's entry in
+- The agent-tool keys in `~/.config/agents/keys.env` (`MEMORY_API_KEY`,
+  `PAGES_API_KEY`, mode 0600): each is the user's entry in
   `secret/claude-memory` `api_keys` or `secret/pages-publish` `api_keys`,
-  the maps the two services check. `install_agent_api_keys` writes any that
-  are absent, with the memory URL, on a run that holds an admin token.
-  chezmoi leaves `settings.json` alone on the devvm and the session store
-  does not keep env values, so nothing else would. Pi reads the same `env`
-  block: the agent-hooks Pi extension copies these keys (and the memory
-  URLs, nothing else from the block) into Pi at load and `agent-shell` into
-  each command it runs, so no Pi-side copy of the keys exists
-  (`install_pi_agent_hooks` removes wizard's earlier hand-made
-  `~/.pi/agent/extensions/claude-env.ts` when it is the unedited file).
+  the maps the two services check. `install_agent_keys` writes any that are
+  absent on a run that holds an admin token, minting one when the map has
+  none, so nothing else needs to keep them. `homelab` reads the file;
+  `claude-command-scope` and `agent-shell` export it into Claude Code's and
+  Pi's commands. Until 2026-12-19 the keys sat in the `env` block of
+  `~/.claude/settings.json`; `install_agent_keys` moves them out of there
+  without a Vault token, copying and reading back before it removes them.
 
 - `~/.vault-token`: minted by `install_vault_token_renew` (see [vault-token-renew-devvm](vault-token-renew-devvm.md)).
 - `~/.config/claude-auth-sync/vault-token`: minted by `install_claude_auth_sync`; the Claude credential itself is backed up by `claude-auth-sync@` to `secret/workstation/claude-users/<user>`.
@@ -190,7 +188,7 @@ kubeconfigs,
 `vault-token-renew` with a first `~/.vault-token`, and for an admin on the
 live box's address whose token reads `secret/ios-rig`, the iOS rig's user
 units (`homelab ios bootstrap --units-only`, `ios-test-rig.md`); later the
-agent-tool keys in `settings.json`, and once per box, when every user's
+agent-tool keys in `~/.config/agents/keys.env`, and once per box, when every user's
 `~/.claude` is back, a start of `claude-skills-update` (marker
 `/var/lib/t3-provision/skills-update.started`). A file or key that is already
 there is never replaced, so a second run writes only what has gone missing.

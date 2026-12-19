@@ -1256,21 +1256,22 @@ install_browser_bridge_token() {
   return 0  # best-effort tail must never return non-zero under set -euo pipefail
 }
 
-# The agent-tool keys a user's ~/.claude/settings.json carries in env:
-# MEMORY_API_KEY and CLAUDE_MEMORY_API_KEY for homelab memory, PAGES_API_KEY
-# for page publishing. Each is that user's entry in the map its service checks,
-# secret/claude-memory api_keys and secret/pages-publish api_keys, so a rebuilt
-# box takes them from there: nothing else brings them back, since chezmoi
-# leaves settings.json alone on the devvm and the session store does not keep
-# env values. Fills only keys that are absent, never replacing one, and only
-# when this run holds an admin Vault token. The values reach the user's python
-# on stdin, never in argv or the log.
-# mint_memory_key USER: print USER's key from secret/claude-memory#api_keys,
-# minting one first when the map has none. claude-memory reads that map as
-# API_KEYS, so a new user can use homelab memory once the ExternalSecret syncs
-# (refreshInterval 1h; force a sync to skip the wait) and Reloader restarts the pod (~80 s, every user's memory is
-# down for it). What a user can read is decided by the service: their own
-# memories and what is shared with them (claude-memory ADR-0008).
+# The agent-tool keys of each user: MEMORY_API_KEY for homelab memory and
+# PAGES_API_KEY for page publishing, each that user's entry in the map its
+# service checks (secret/claude-memory and secret/pages-publish, api_keys).
+# They live in ~/.config/agents/keys.env, mode 0600, which homelab reads
+# itself, so Claude Code, Pi and Codex find them alike; claude-command-scope
+# and agent-shell also export the file into the commands they run, for
+# skills that check the variable (docs/plans/2026-12-19-agent-setup-simplify.md,
+# P3). The file is one NAME=value per line.
+#
+# mint_api_key PATH USER: print USER's key from PATH#api_keys, minting one
+# first when the map has none. Each service reads its map from an
+# ExternalSecret (refreshInterval 1h; force a sync to skip the wait) and takes
+# a new key once its pod restarts on the synced secret (claude-memory: about
+# 80 s with Reloader, and every user's memory is down for it). What a user
+# can read is decided by the service: for memory, their own memories and what
+# is shared with them (claude-memory ADR-0008).
 #
 # The write is a check-and-set on the version just read, so a concurrent edit
 # of the map is never overwritten; a lost race is retried once on a fresh read.
@@ -1278,75 +1279,192 @@ install_browser_bridge_token() {
 # through the environment and stdin, never argv or the log. stdout carries the
 # key and nothing else, since the caller captures it: every log line in here
 # goes to stderr, where log() would otherwise print to stdout.
-mint_memory_key() {  # mint_memory_key USER
-  local user="$1" doc version keys key
-  # The service refuses these ids (api/auth.py), so a key for one would not work.
+mint_api_key() {  # mint_api_key PATH USER
+  local path="$1" user="$2" doc version keys key
+  # The services refuse these ids (claude-memory api/auth.py), so a key for one would not work.
   [[ -n "$user" && "$user" != group:* && "$user" != *,* ]] || return 1
   for _ in 1 2; do
-    doc="$(vault_admin kv get -format=json secret/claude-memory 2>/dev/null)" || return 1
+    doc="$(vault_admin kv get -format=json "$path" 2>/dev/null)" || return 1
     version="$(jq -r '.data.metadata.version // empty' <<< "$doc")"
     keys="$(jq -r '.data.data.api_keys // "{}"' <<< "$doc")"
     [[ "$version" =~ ^[0-9]+$ ]] || return 1
-    jq -e 'type == "object"' <<< "$keys" >/dev/null 2>&1 || { log "WARN: secret/claude-memory api_keys is not a JSON object; no memory key minted for $user" >&2; return 1; }
+    jq -e 'type == "object"' <<< "$keys" >/dev/null 2>&1 || { log "WARN: $path api_keys is not a JSON object; no key minted for $user" >&2; return 1; }
     key="$(jq -r --arg u "$user" '.[$u] // empty | if type == "object" then .key else . end' <<< "$keys")"
     if [[ -n "$key" ]]; then printf '%s' "$key"; return 0; fi
     key="$(openssl rand -hex 32)" || return 1
     if KEY="$key" jq -c --arg u "$user" '. + {($u): env.KEY}' <<< "$keys" \
-         | vault_admin kv patch -cas="$version" secret/claude-memory api_keys=- >/dev/null 2>&1; then
-      log "minted a memory key for $user in secret/claude-memory; it works once the claude-memory pod restarts on the synced secret" >&2
+         | vault_admin kv patch -cas="$version" "$path" api_keys=- >/dev/null 2>&1; then
+      log "minted a key for $user in $path; it works once the service's pod restarts on the synced secret" >&2
       printf '%s' "$key"
       return 0
     fi
   done
-  log "WARN: could not mint a memory key for $user (Vault refused the write twice)" >&2
+  log "WARN: could not mint a key for $user in $path (Vault refused the write twice)" >&2
   return 1
 }
+mint_memory_key() { mint_api_key secret/claude-memory "$1"; }  # mint_memory_key USER
 
-install_agent_api_keys() {  # install_agent_api_keys USER
-  local user="$1" home settings mem pages want added
+# install_agent_keys USER: fill ~/.config/agents/keys.env and empty the old
+# copies out of ~/.claude/settings.json's env block, which held the keys until
+# 2026-12-19. In this order, all as the user, with no value in argv or the log:
+#   1. copy each key settings.json has and keys.env lacks (MEMORY_API_KEY
+#      from MEMORY_API_KEY or CLAUDE_MEMORY_API_KEY, MEMORY_API_URL likewise,
+#      PAGES_API_KEY), write keys.env 0600 and read it back;
+#   2. only when keys.env then holds every one of those values, and every
+#      reader of the old copies reads keys.env (keys_env_readers_live), remove
+#      the five names from settings.json; a value that differs keeps them all,
+#      with a WARN, so no key is ever lost;
+#   3. with an admin Vault token, fill a key still missing from Vault,
+#      minting it when the map has none. The 04:30 run has no token, so
+#      steps 1 and 2 never need one.
+# A value already in keys.env is never replaced. Best-effort tail: returns 0.
+AGENT_KEYS_PY='
+import json, os, re, sys
+home, strip, add = sys.argv[1], sys.argv[2] == "1", json.load(sys.stdin)
+kpath = os.path.join(home, ".config", "agents", "keys.env")
+spath = os.path.join(home, ".claude", "settings.json")
+OLD = {"MEMORY_API_KEY": "MEMORY_API_KEY", "CLAUDE_MEMORY_API_KEY": "MEMORY_API_KEY",
+       "MEMORY_API_URL": "MEMORY_API_URL", "CLAUDE_MEMORY_API_URL": "MEMORY_API_URL",
+       "PAGES_API_KEY": "PAGES_API_KEY"}
+NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
+def read_keys():
+    if os.path.islink(kpath):
+        sys.exit("keys.env is a symlink")
+    try:
+        lines = open(kpath, encoding="utf-8").read().splitlines()
+    except FileNotFoundError:
+        return [], {}
+    vals = {}
+    for line in lines:
+        n, sep, v = line.strip().partition("=")
+        if sep and NAME.fullmatch(n):
+            vals[n] = v
+    return lines, vals
+lines, keys = read_keys()
+settings, env = None, {}
+if os.path.isfile(spath) and not os.path.islink(spath) and os.path.getsize(spath) > 0:
+    settings = json.load(open(spath, encoding="utf-8"))
+    if isinstance(settings, dict) and isinstance(settings.get("env"), dict):
+        env = settings["env"]
+want = {}
+for old, new in OLD.items():
+    v = env.get(old)
+    if isinstance(v, str) and v and not keys.get(new) and new not in want:
+        want[new] = v
+for n, v in add.items():
+    if NAME.fullmatch(n) and isinstance(v, str) and v and "\n" not in v and not keys.get(n):
+        want.setdefault(n, v)
+if want:
+    os.makedirs(os.path.dirname(kpath), mode=0o700, exist_ok=True)
+    if not lines:
+        lines = ["# Agent-tool keys for homelab, written by t3-provision-users. Keep it 0600."]
+    lines = [l for l in lines if l.strip().partition("=")[0] not in want] + [f"{n}={v}" for n, v in want.items()]
+    tmp = kpath + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, kpath)
+    lines, keys = read_keys()
+    if any(keys.get(n) != v for n, v in want.items()):
+        sys.exit("keys.env did not read back as written")
+    print("added " + " ".join(want))
+if os.path.exists(kpath) and os.stat(kpath).st_mode & 0o077:
+    os.chmod(kpath, 0o600)
+    print("chmod keys.env 600")
+old = [n for n in OLD if n in env]
+if old:
+    short = [n for n in old if keys.get(OLD[n]) != env[n]]
+    if short:
+        print("keep " + " ".join(short))
+    elif not strip:
+        print("wait " + " ".join(old))
+    else:
+        for n in old:
+            del env[n]
+        mode = os.stat(spath).st_mode & 0o777
+        tmp = spath + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(settings, fh, indent=2)
+            fh.write("\n")
+        os.chmod(tmp, mode & 0o700 or 0o600)
+        os.replace(tmp, spath)
+        print("stripped " + " ".join(old))
+missing = [n for n in ("MEMORY_API_KEY", "PAGES_API_KEY") if not keys.get(n)]
+if missing:
+    print("missing " + " ".join(missing))
+'
+
+# agent_keys_step USER HOME STRIP < json: run AGENT_KEYS_PY as the user; prints its lines.
+agent_keys_step() {
+  runuser -u "$1" -- sh -c 'umask 077 && exec python3 -c "$1" "$2" "$3"' _ "$AGENT_KEYS_PY" "$2" "$3"
+}
+
+# keys_env_readers_live: 0 when everything that read the keys from
+# settings.json reads ~/.config/agents/keys.env: the homelab binary (asked with
+# an empty home, it names keys.env in its missing-key error, before any network
+# call), claude-command-scope, agent-shell and auto-learn.py. The playbook
+# installs all but homelab, and the 04:30 run can self-deploy this script before
+# an admin applies the playbook; until then settings.json keeps its keys.
+keys_env_readers_live() {
+  local bin="${HOMELAB_BIN:-/usr/local/bin/homelab}" f out tmp
+  for f in "${CLAUDE_COMMAND_SCOPE:-/usr/local/bin/claude-command-scope}" \
+           "$AGENT_HOOKS_DIR/agent-shell" "$AGENT_HOOKS_DIR/auto-learn.py"; do
+    grep -qF 'config/agents/keys.env' "$f" 2>/dev/null || return 1
+  done
+  [[ -x "$bin" ]] || return 1
+  tmp="$(mktemp -d)" || return 1
+  out="$(timeout 10 env -i HOME="$tmp" PATH=/usr/bin:/bin "$bin" memory recall probe 2>&1 </dev/null)"
+  rm -rf "$tmp"
+  [[ "$out" == *"config/agents/keys.env"* ]]
+}
+
+install_agent_keys() {  # install_agent_keys USER
+  local user="$1" home out line missing="" add mem="" pages=""
   home="$(getent passwd "$user" | cut -d: -f6)"
-  [[ -n "$home" && -d "$home/.claude" ]] || return 0
-  settings="$home/.claude/settings.json"
-  if [[ -f "$settings" ]] && jq -e '.env // {} | has("MEMORY_API_KEY") and has("CLAUDE_MEMORY_API_KEY") and has("PAGES_API_KEY")' \
-       "$settings" >/dev/null 2>&1; then
+  [[ -n "$home" && -d "$home" ]] || return 0
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent keys -> $user (~/.config/agents/keys.env)"; return 0; fi
+  [[ -L "$home/.config" || -L "$home/.config/agents" ]] && { log "WARN: $user's ~/.config/agents is a symlink -> agent keys skipped"; return 0; }
+  # Steps 1 and 2: no Vault.
+  local strip=0
+  keys_env_readers_live && strip=1
+  out="$(echo '{}' | agent_keys_step "$user" "$home" "$strip" 2>&1)" || { log "WARN: agent keys for $user: $(tail -n 1 <<<"$out")"; return 0; }
+  while IFS= read -r line; do
+    case "$line" in
+      "added "*) log "agent keys -> $user:~/.config/agents/keys.env (${line#added })" ;;
+      "stripped "*) log "agent keys moved out of $user:~/.claude/settings.json (${line#stripped })" ;;
+      "keep "*) log "WARN: $user's settings.json and keys.env disagree on ${line#keep }; settings.json keeps its keys" ;;
+      "wait "*) log "$user's settings.json keeps ${line#wait } until the playbook installs the keys.env readers" ;;
+      "chmod "*) log "$user:~/.config/agents/keys.env was readable by others; made 0600" ;;
+      "missing "*) missing="${line#missing }" ;;
+    esac
+  done <<<"$out"
+  [[ -n "$missing" ]] || return 0
+  # Step 3: Vault, admin token only.
+  if ! vault_admin token lookup >/dev/null 2>&1; then
+    for line in $missing; do log "WARN: $user has no $line — it comes on a run with the admin Vault token"; done
     return 0
   fi
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent API keys from Vault -> $user"; return 0; fi
-  vault_admin token lookup >/dev/null 2>&1 || return 0
-  mem="$(vault_admin kv get -field=api_keys secret/claude-memory 2>/dev/null | jq -r --arg u "$user" '.[$u] // empty' 2>/dev/null)" || mem=""
-  [[ -n "$mem" ]] || mem="$(mint_memory_key "$user")" || mem=""
-  pages="$(vault_admin kv get -field=api_keys secret/pages-publish 2>/dev/null | jq -r --arg u "$user" '.[$u] // empty' 2>/dev/null)" || pages=""
-  want="$(jq -cn --arg m "$mem" --arg p "$pages" --arg url https://claude-memory.viktorbarzin.me \
-    '(if $m != "" then {MEMORY_API_KEY: $m, CLAUDE_MEMORY_API_KEY: $m, MEMORY_API_URL: $url, CLAUDE_MEMORY_API_URL: $url} else {} end)
-     + (if $p != "" then {PAGES_API_KEY: $p} else {} end)')"
-  [[ "$want" != "{}" ]] || return 0
-  added="$(printf '%s' "$want" | runuser -u "$user" -- sh -c 'umask 077 && exec python3 -c "$1" "$2"' _ '
-import json, os, sys
-path, want = sys.argv[1], json.load(sys.stdin)
-data = {}
-if os.path.exists(path) and os.path.getsize(path) > 0:
-    with open(path) as fh:
-        data = json.load(fh)
-env = data.setdefault("env", {})
-added = sorted(k for k in want if k not in env)
-if added:
-    env.update({k: want[k] for k in added})
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
-print(" ".join(added))
-' "$settings" 2>/dev/null)" || { log "WARN: could not write the agent API keys for $user"; return 0; }
-  [[ -n "$added" ]] && log "agent API keys from Vault -> $user ($added)"
+  if [[ " $missing " == *" MEMORY_API_KEY "* ]]; then
+    mem="$(vault_admin kv get -field=api_keys secret/claude-memory 2>/dev/null | jq -r --arg u "$user" '.[$u] // empty | if type == "object" then .key else . end' 2>/dev/null)" || mem=""
+    [[ -n "$mem" ]] || mem="$(mint_api_key secret/claude-memory "$user")" || mem=""
+  fi
+  if [[ " $missing " == *" PAGES_API_KEY "* ]]; then
+    pages="$(vault_admin kv get -field=api_keys secret/pages-publish 2>/dev/null | jq -r --arg u "$user" '.[$u] // empty' 2>/dev/null)" || pages=""
+    [[ -n "$pages" ]] || pages="$(mint_api_key secret/pages-publish "$user")" || pages=""
+  fi
+  add="$(jq -cn --arg m "$mem" --arg p "$pages" '(if $m != "" then {MEMORY_API_KEY: $m} else {} end) + (if $p != "" then {PAGES_API_KEY: $p} else {} end)')"
+  [[ "$add" != "{}" ]] || return 0
+  out="$(printf '%s' "$add" | agent_keys_step "$user" "$home" 0 2>&1)" || { log "WARN: agent keys for $user: $(tail -n 1 <<<"$out")"; return 0; }
+  while IFS= read -r line; do
+    case "$line" in "added "*) log "agent keys from Vault -> $user:~/.config/agents/keys.env (${line#added })" ;; esac
+  done <<<"$out"
   return 0
 }
 
 # Per-user homelab-memory setup. The memory hooks run machine-wide from
-# agent-hooks/hooks.json, which the playbook installs. This step puts the
-# per-user MEMORY_API_KEY and PAGES_API_KEY in the settings.json env block
-# (install_agent_api_keys) and removes the retired claude-memory plugin
+# agent-hooks/hooks.json, which the playbook installs. This step writes the
+# per-user MEMORY_API_KEY and PAGES_API_KEY to ~/.config/agents/keys.env
+# (install_agent_keys) and removes the retired claude-memory plugin
 # directory. The one-line forwarders that replaced each user's old hook
 # copies in ~/.claude/hooks on 2026-12-18 stay: a Claude session started
 # before then still calls them, and each exits 0 when its target is gone.
@@ -1361,14 +1479,9 @@ install_memory() {
 
   [[ -f "$settings" ]] && runuser -u "$user" -- chmod 600 "$settings" || true
 
-  # (2a) on a rebuilt box, the user's keys come back from Vault (admin token only).
-  install_agent_api_keys "$user"
-
-  # (2b) install_agent_api_keys mints a missing key when this run holds the admin
-  #      Vault token; without it the key stays absent until a run that does.
-  if [[ -f "$settings" ]] && ! grep -q 'MEMORY_API_KEY' "$settings"; then
-    log "WARN: $user has no MEMORY_API_KEY in settings.json — homelab memory no-ops until a run with the admin Vault token mints one"
-  fi
+  # The agent-tool keys: keys.env, moved out of settings.json, filled from
+  # Vault on a run with the admin token (install_agent_keys).
+  install_agent_keys "$user"
 
   # (3) the claude-memory plugin directory, retired with its MCP server
   #     (claude_memory, now a retired name in agent-hooks/mcp-policy.json).
@@ -1664,8 +1777,7 @@ PYEOF
 #   extensions/agent-hooks.js -> $AGENT_HOOKS_DIR/pi-extension.js. It runs the
 #     hooks.json hooks assigned to Pi's extension (the fixer reminder, presence
 #     heartbeat and release, auto-learn, and the Codex budget gate and turn-end
-#     for openai-codex models), and copies the agent-tool keys of the env
-#     block of ~/.claude/settings.json into Pi. Same rule as terminal-lobby's link: a
+#     for openai-codex models). Same rule as terminal-lobby's link: a
 #     link into $AGENT_HOOKS_DIR is ours and is repointed; any other link, or a
 #     file, is the user's and is left alone.
 #   "shellPath": "$AGENT_HOOKS_DIR/agent-shell" in ~/.pi/agent/settings.json.
@@ -1682,9 +1794,9 @@ PYEOF
 #     to a list of the user's own too; never removed, and only once the file is
 #     installed: a missing path would fail every child launch.
 #   extensions/claude-env.ts is removed when it is byte for byte the file
-#     wizard wrote by hand on 2026-12-18 (sha256 below), which did what the
-#     agent-hooks extension now does for everyone. Any other content is the
-#     user's and stays.
+#     wizard wrote by hand on 2026-12-18 (sha256 below), which copied the
+#     keys of the Claude env block into Pi; homelab reads keys.env itself now.
+#     Any other content is the user's and stays.
 # Best-effort tail: must return 0 or set -euo pipefail aborts the whole reconcile.
 PI_CLAUDE_ENV_TS_SHA256=76241dffd769d93bde25e3c1d7c8172a5b9f729a7f39076642cf058957740419
 install_pi_agent_hooks() {
@@ -1781,7 +1893,7 @@ PYEOF
   fi
   if (( drop_claude_env )); then
     runuser -u "$user" -- rm -f "$claude_env" \
-      && log "removed $user:~/.pi/agent/extensions/claude-env.ts (the agent-hooks extension copies the Claude env block's agent-tool keys now)"
+      && log "removed $user:~/.pi/agent/extensions/claude-env.ts (homelab reads ~/.config/agents/keys.env now)"
   fi
   return 0
 }
@@ -1790,7 +1902,7 @@ PYEOF
 # (agent-hooks/mcp-policy.json defaults), for Claude, Codex and Pi alike, so
 # the Claude plugin that served it to Claude alone is turned off where it is
 # on, keeping its entry so the user sees it. Any key named context7@<market>
-# counts. As the user; settings.json stays 0600 (it holds MEMORY_API_KEY).
+# counts. As the user; settings.json stays 0600.
 # Best-effort tail: must return 0.
 disable_context7_plugin() {
   local user="$1" home settings out
@@ -1897,7 +2009,7 @@ install_claude_defaults() {
   if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] claude defaults (fastMode) -> $user"; return 0; fi
 
   # Runs AS the user, like the memory wiring, so root never writes a file the user
-  # controls; umask 077 keeps it 0600 (it holds the per-user MEMORY_API_KEY).
+  # controls; umask 077 keeps it 0600.
   added="$(runuser -u "$user" -- sh -c 'umask 077 && exec python3 - "$1"' _ "$settings" <<'PYEOF'
 import json, os, sys
 

@@ -76,17 +76,6 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/post-compact-recovery.sh ] || [ -f /usr/local/libexec/agent-hooks/post-compact-recovery.sh ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/agent-hooks/post-compact-recovery.sh",
-            "timeout": 10
-          }
-        ]
-      }
-    ],
     "SessionEnd": [
       {
         "hooks": [
@@ -94,17 +83,6 @@
             "type": "command",
             "command": "[ -x /usr/local/bin/claude-tmux-state ] || [ -f /usr/local/bin/claude-tmux-state ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/bin/claude-tmux-state clear 2>/dev/null || true",
             "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -x /usr/local/libexec/agent-hooks/pre-compact-backup.sh ] || [ -f /usr/local/libexec/agent-hooks/pre-compact-backup.sh ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/libexec/agent-hooks/pre-compact-backup.sh",
-            "timeout": 30
           }
         ]
       }

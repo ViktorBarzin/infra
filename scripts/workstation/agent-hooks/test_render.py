@@ -448,3 +448,13 @@ def test_codex_toml_after_the_policy_parses_as_one_document():
     parsed = tomllib.loads(render.policy_toml("x\n") + "\n" + render.codex_toml(data))
     assert parsed["additional_developer_instructions"] == "x\n"
     assert parsed["hooks"]["UserPromptSubmit"][0]["hooks"][0]["onFailure"] == "continue"
+
+
+def test_the_compaction_pair_is_retired():
+    """It called the memory API with curl and injected the user's newest
+    memories, not the session's; without an env key it fell back to a June
+    memory.db (plan P3)."""
+    names = {h["name"] for h in render.load_manifest(MANIFEST)["hooks"]}
+    assert not names & {"pre-compact-backup", "post-compact-recovery"}
+    assert not (HERE / "pre-compact-backup.sh").exists()
+    assert not (HERE / "post-compact-recovery.sh").exists()

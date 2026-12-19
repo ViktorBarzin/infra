@@ -152,7 +152,8 @@ func TestPagesPublishRequiresAPIKey(t *testing.T) {
 	newPagesTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hit = true
 	}))
-	t.Setenv("PAGES_API_KEY", "") // firstEnv treats "" as unset
+	t.Setenv("PAGES_API_KEY", "") // agentEnv treats "" as unset
+	t.Setenv("HOME", t.TempDir()) // and finds no keys.env there
 	fp := writeTempMD(t, "doc.md", "content")
 	err := pagesPublish([]string{fp})
 	if err == nil || !strings.Contains(err.Error(), "no pages API key") {
@@ -218,6 +219,7 @@ func TestPagesCommandsRegistered(t *testing.T) {
 }
 
 func TestResolvePagesBase(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PAGES_API_URL", "")
 	if got := resolvePagesBase(); got != defaultPagesURL {
 		t.Errorf("resolvePagesBase() = %q, want default %q", got, defaultPagesURL)

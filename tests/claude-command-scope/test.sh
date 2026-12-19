@@ -63,5 +63,21 @@ else
   echo "  skip no user manager for this uid"
 fi
 
+echo "== the user's agent-tool keys reach every command =="
+H="$T/home"; mkdir -p "$H/.config/agents"
+printf '# written by t3-provision-users\nMEMORY_API_KEY=mem-k\nPAGES_API_KEY=a=b\nlower=x\njunk\n' > "$H/.config/agents/keys.env"
+chmod 600 "$H/.config/agents/keys.env"
+out="$(HOME="$H" XDG_RUNTIME_DIR="$T/run" env -u MEMORY_API_KEY -u PAGES_API_KEY "$SUT" "source /x/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null; echo \"\$MEMORY_API_KEY \$PAGES_API_KEY \${lower:-none}\"")"
+check "$out" $'usershell\nmem-k a=b none' "a Bash tool call gets keys.env, assignments only"
+out="$(HOME="$H" env -u MEMORY_API_KEY "$SUT" 'echo "$MEMORY_API_KEY"')"
+check "$out" "mem-k" "a hook gets it too (auto-learn, skills)"
+out="$(HOME="$H" MEMORY_API_KEY=from-env "$SUT" 'echo "$MEMORY_API_KEY"')"
+check "$out" "from-env" "a variable already set wins"
+out="$(HOME="$T/nohome" env -u MEMORY_API_KEY "$SUT" 'echo "${MEMORY_API_KEY:-unset}"')"
+check "$out" "unset" "no keys.env: the command still runs"
+chmod 644 "$H/.config/agents/keys.env"
+out="$(HOME="$H" env -u MEMORY_API_KEY "$SUT" 'echo "${MEMORY_API_KEY:-unset}"')"
+check "$out" "unset" "a keys.env others can read is not used"
+
 echo
 (( fails == 0 )) && echo "all $runs passed" || { echo "$fails/$runs FAILED"; exit 1; }

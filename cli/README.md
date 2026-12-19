@@ -106,9 +106,11 @@ reads / prompt writes; v0.1 allows everything and relies on existing gates
 ### v0.3 verbs — memory
 
 A thin HTTP client over the **claude-memory** service (the same backend the
-memory MCP wraps), authed with `CLAUDE_MEMORY_API_KEY` against
-`CLAUDE_MEMORY_API_URL` (the env the hooks already set; defaults to the
-ingress). Because it hits the HTTP API directly, it **works even when the MCP
+memory MCP wraps), authed with `MEMORY_API_KEY` (or `CLAUDE_MEMORY_API_KEY`)
+against `MEMORY_API_URL` (defaults to the ingress). Each is read from the
+environment, else from `~/.config/agents/keys.env`, one `NAME=value` per line,
+which `t3-provision-users` writes 0600 on the devvm; a file others can read is
+refused. `homelab pages` reads `PAGES_API_KEY` and `PAGES_API_URL` the same way. Because it hits the HTTP API directly, it **works even when the MCP
 frontend is down**.
 
 | Command | Tier | What it does |

@@ -66,7 +66,7 @@ hooks_before="$(snapshot)"
 # --- install_memory: the forwarders and the user's settings stay ------------
 # The 21 one-line forwarders in homes stay (plan D4): a Claude session from
 # before 2026-12-19 still calls them, and each exits 0 when its target is gone.
-install_agent_api_keys() { :; }
+install_agent_keys() { :; }
 mkdir -p "$home/.claude/hooks" "$home/.claude/plugins/claude-memory"
 fwd='#!/usr/bin/env python3
 # Forwarder to the machine-wide agent hook (t3-provision-users install_memory); remove after 2026-12-26.'

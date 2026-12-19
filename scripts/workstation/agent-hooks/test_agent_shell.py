@@ -289,13 +289,12 @@ def test_hooks_do_not_leak_into_the_commands_environment(box):
     assert r.stdout == "unset\n"
 
 
-# --------------------------------------------------------------- the Claude env block
-# Claude Code gives its commands the "env" block of ~/.claude/settings.json,
-# where t3-provision-users writes MEMORY_API_KEY and PAGES_API_KEY. agent-shell
-# gives Pi's commands those variables, so homelab memory and pages work in Pi,
-# its subagents and runs without extensions. Only the agent-tool keys: a
-# model key or base URL in that block must not reach Pi's commands, where a
-# nested pi, claude or codex would bill it or use its proxy.
+# --------------------------------------------------------------- the agent-tool keys
+# t3-provision-users writes each user's agent-tool keys (MEMORY_API_KEY,
+# PAGES_API_KEY) to ~/.config/agents/keys.env, mode 0600. homelab reads that
+# file itself; agent-shell also exports it into Pi's commands, as
+# claude-command-scope does for Claude Code's, so a skill that checks
+# $PAGES_API_KEY still finds it. A variable already set wins.
 
 # --------------------------------------------------------- login environment
 
@@ -364,61 +363,64 @@ def test_without_xdg_runtime_dir_the_scope_still_happens(box):
     assert r.stdout.strip() == f"/run/user/{os.getuid()}"
 
 
-def write_claude_env(box, env):
-    (box.tmp / ".claude").mkdir(exist_ok=True)
-    (box.tmp / ".claude" / "settings.json").write_text(json.dumps({"env": env, "hooks": {}}))
+def write_keys(box, text, mode=0o600):
+    d = box.tmp / ".config" / "agents"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / "keys.env"
+    f.write_text(text)
+    f.chmod(mode)
+    return f
 
 
-def test_the_claude_env_block_reaches_the_command(box):
-    write_claude_env(box, {"MEMORY_API_KEY": "mem-k", "PAGES_API_KEY": "pages-k"})
+def test_the_keys_file_reaches_the_command(box):
+    write_keys(box, "# written by t3-provision-users\nMEMORY_API_KEY=mem-k\nPAGES_API_KEY=pages-k\n")
     r = box.run("-c", 'echo "$MEMORY_API_KEY $PAGES_API_KEY"')
     assert r.stdout == "mem-k pages-k\n"
 
 
-def test_a_variable_already_set_wins_over_the_claude_env_block(box):
-    write_claude_env(box, {"MEMORY_API_KEY": "from-settings"})
+def test_a_variable_already_set_wins_over_the_keys_file(box):
+    write_keys(box, "MEMORY_API_KEY=from-file\n")
     r = box.run("-c", 'echo "$MEMORY_API_KEY"', MEMORY_API_KEY="from-env")
     assert r.stdout == "from-env\n"
 
 
-def test_every_agent_tool_key_of_the_claude_env_block_reaches_the_command(box):
-    keys = ["MEMORY_API_KEY", "MEMORY_API_URL", "CLAUDE_MEMORY_API_KEY", "CLAUDE_MEMORY_API_URL", "PAGES_API_KEY"]
-    write_claude_env(box, {k: f"v-{k}" for k in keys})
-    r = box.run("-c", " ".join(f'echo "${k}";' for k in keys))
-    assert r.stdout.split() == [f"v-{k}" for k in keys]
+def test_a_keys_file_others_can_read_is_not_used(box):
+    write_keys(box, "MEMORY_API_KEY=mem-k\n", mode=0o644)
+    r = box.run("-c", 'echo "${MEMORY_API_KEY:-unset}"')
+    assert (r.returncode, r.stdout) == (0, "unset\n")
 
 
-@pytest.mark.parametrize("key", ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
-                                 "OPENAI_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "GEMINI_API_KEY", "MCP_TIMEOUT"])
-def test_other_keys_of_the_claude_env_block_never_reach_the_command(box, key):
-    write_claude_env(box, {key: "leaked", "MEMORY_API_KEY": "mem-k"})
-    r = box.run("-c", f'echo "${{{key}:-unset}} $MEMORY_API_KEY"')
-    assert r.stdout == "unset mem-k\n"
+@pytest.mark.parametrize("line", ["lower=x", "=x", "junk", "1ABC=x"])
+def test_lines_that_are_not_assignments_are_skipped(box, line):
+    write_keys(box, f"{line}\nPAGES_API_KEY=a=b\n")
+    r = box.run("-c", 'echo "$PAGES_API_KEY"')
+    assert (r.returncode, r.stdout) == (0, "a=b\n")
 
 
-def test_only_string_values_of_the_claude_env_block_are_used(box):
-    write_claude_env(box, {"MEMORY_API_KEY": 3, "PAGES_API_KEY": {"a": 1}})
-    r = box.run("-c", 'echo "${MEMORY_API_KEY:-unset} ${PAGES_API_KEY:-unset}"')
-    assert r.stdout == "unset unset\n"
+def test_the_claude_settings_env_block_is_not_read_any_more(box):
+    (box.tmp / ".claude").mkdir()
+    (box.tmp / ".claude" / "settings.json").write_text(json.dumps({"env": {"MEMORY_API_KEY": "old"}}))
+    r = box.run("-c", 'echo "${MEMORY_API_KEY:-unset}"')
+    assert r.stdout == "unset\n"
 
 
-def test_the_claude_env_block_also_reaches_a_scoped_command(box):
+def test_the_keys_file_also_reaches_a_scoped_command(box):
     box.user_bus()
-    write_claude_env(box, {"MEMORY_API_KEY": "mem-k"})
+    write_keys(box, "MEMORY_API_KEY=mem-k\n")
     assert box.run("-c", 'echo "$MEMORY_API_KEY"').stdout == "mem-k\n"
 
 
-@pytest.mark.parametrize("content", ["{not json", "[]", '{"env": ["x"]}', ""])
-def test_an_unusable_claude_settings_file_changes_nothing(box, content):
-    (box.tmp / ".claude").mkdir()
-    (box.tmp / ".claude" / "settings.json").write_text(content)
-    r = box.run("-c", "echo ok")
-    assert (r.returncode, r.stdout) == (0, "ok\n")
-
-
-def test_without_a_claude_settings_file_the_command_runs(box):
+def test_without_a_keys_file_the_command_runs(box):
     r = box.run("-c", 'echo "${MEMORY_API_KEY:-unset}"')
     assert (r.returncode, r.stdout) == (0, "unset\n")
+
+
+def test_the_hooks_do_not_get_the_keys(box):
+    write_keys(box, "MEMORY_API_KEY=mem-k\n")
+    out = box.tmp / "hook-env"
+    box.hook_script("guard", f'cat >/dev/null; echo "${{MEMORY_API_KEY:-unset}}" > {out}; exit 0')
+    assert box.run("-c", "true").returncode == 0
+    assert out.read_text() == "unset\n"
 
 
 # --------------------------------------------------------------- the session presence uses

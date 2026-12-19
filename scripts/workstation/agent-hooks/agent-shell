@@ -28,13 +28,13 @@ service starts agents without XDG_RUNTIME_DIR), so the user scope drop-in
 a command that fills it loses its own processes, not the Pi session. Without a
 user bus it runs plain. Any other invocation (no -c) goes straight to bash.
 
-The command also gets the agent-tool keys of the "env" block of
-~/.claude/settings.json (CLAUDE_ENV_KEYS) that its environment lacks, as Claude
-Code's commands do: t3-provision-users writes MEMORY_API_KEY and PAGES_API_KEY
-there, and homelab memory and pages need them in Pi too. A variable already set
-wins. No other key of that block is copied: an ANTHROPIC_API_KEY or a base URL
-there would make a nested pi, claude or codex bill a pay-per-use key or use a
-proxy. The hooks do not get them.
+The command also gets the user's agent-tool keys from
+~/.config/agents/keys.env (MEMORY_API_KEY, PAGES_API_KEY), which
+t3-provision-users writes 0600 from Vault, as claude-command-scope gives them
+to Claude Code's commands. homelab reads that file itself; the export is for
+skills and scripts that check the variable. A variable already set wins; only
+NAME=value lines with an upper-case NAME count; a file that is not the user's
+own, or that others can read, is skipped. The hooks do not get them.
 
 The command also gets the environment of the user's login shell, as Claude
 Code's commands get the user's shell snapshot: a variable Pi's environment
@@ -61,6 +61,7 @@ Installed by playbooks/devvm.yml as /usr/local/libexec/agent-hooks/agent-shell.
 import json
 import os
 import pwd
+import re
 import shutil
 import signal
 import subprocess
@@ -70,11 +71,7 @@ import threading
 BASH = "/bin/bash"
 DEFAULT_MANIFEST = os.path.join(os.path.dirname(os.path.realpath(__file__)), "hooks.json")
 DEFAULT_TIMEOUT_SECONDS = 10
-# The keys of ~/.claude/settings.json's env block that Pi's commands get: the
-# ones t3-provision-users writes for homelab memory and pages. pi-extension.js
-# copies the same list into Pi's own environment.
-CLAUDE_ENV_KEYS = ("MEMORY_API_KEY", "MEMORY_API_URL", "CLAUDE_MEMORY_API_KEY",
-                   "CLAUDE_MEMORY_API_URL", "PAGES_API_KEY")
+KEY_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 def shell_hooks():
@@ -249,9 +246,29 @@ def add_login_env(env):
             env[name] = value
 
 
+def agent_keys():
+    """{NAME: value} of ~/.config/agents/keys.env, or {} when it is missing,
+    not the user's own, or readable by others."""
+    path = os.path.join(os.path.expanduser("~"), ".config", "agents", "keys.env")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            st = os.fstat(fh.fileno())
+            if st.st_uid != os.getuid() or st.st_mode & 0o077:
+                return {}
+            lines = fh.read().splitlines()
+    except (OSError, ValueError):
+        return {}
+    keys = {}
+    for line in lines:
+        name, sep, value = line.strip().partition("=")
+        if sep and KEY_NAME.fullmatch(name):
+            keys[name] = value
+    return keys
+
+
 def command_env():
     """This environment with Pi's session as AGENT_SESSION_ID, plus the absent
-    CLAUDE_ENV_KEYS strings of ~/.claude/settings.json's env block."""
+    variables of ~/.config/agents/keys.env."""
     env = dict(os.environ)
     try:
         add_login_env(env)
@@ -261,17 +278,9 @@ def command_env():
         env["AGENT_SESSION_ID"] = env["PI_SESSION_ID"]
     else:
         env.pop("AGENT_SESSION_ID", None)
-    try:
-        with open(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"),
-                  encoding="utf-8") as fh:
-            claude_env = json.load(fh).get("env")
-    except (OSError, ValueError, AttributeError):
-        return env
-    if isinstance(claude_env, dict):
-        for key in CLAUDE_ENV_KEYS:
-            value = claude_env.get(key)
-            if isinstance(value, str) and key not in env:
-                env[key] = value
+    for name, value in agent_keys().items():
+        if not env.get(name):
+            env[name] = value
     return env
 
 

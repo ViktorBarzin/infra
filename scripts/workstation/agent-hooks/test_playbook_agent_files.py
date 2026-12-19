@@ -195,3 +195,11 @@ def test_user_lists_come_from_the_roster():
     v = play()["vars"]
     for key in ("devvm_claude_users", "devvm_skills_users"):
         assert isinstance(v[key], str) and "roster.yaml" in v[key], key
+
+
+def test_retired_hook_scripts_are_removed_from_the_box():
+    """A forwarder in a home exits 0 once its target is gone."""
+    task = next(t for t in play()["tasks"] if t.get("name") == "Remove retired agent hook scripts")
+    assert task["ansible.builtin.file"]["state"] == "absent"
+    assert set(task["loop"]) >= {f"/usr/local/libexec/agent-hooks/{n}" for n in (
+        "pre-compact-backup.sh", "post-compact-recovery.sh", "unwire-user-hooks.py")}

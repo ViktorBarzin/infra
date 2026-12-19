@@ -212,15 +212,13 @@ def _cli_supports_link():
 def _store_via_homelab_cli(content, category, tags, importance, expanded_keywords, link=None):
     """Store one memory via the homelab CLI — the only sanctioned memory path on
     the devvm (no direct HTTP, no local SQLite). The CLI defaults the API URL and
-    reads CLAUDE_MEMORY_API_KEY / MEMORY_API_KEY from the environment; if neither
-    is set (e.g. a user without a minted key) it no-ops silently.
+    reads MEMORY_API_KEY from the environment or ~/.config/agents/keys.env; with
+    neither (a user without a minted key) this no-ops silently.
 
     Returns the new memory id when parseable from the CLI's response JSON
     (needed to link part-of details to their hub), else None."""
     homelab = _homelab_path()
-    if homelab is None:
-        return None
-    if not (os.environ.get("CLAUDE_MEMORY_API_KEY") or os.environ.get("MEMORY_API_KEY")):
+    if homelab is None or not _has_memory_key():
         return None
     cmd = [
         homelab, "memory", "store", content,
@@ -247,13 +245,34 @@ def _store_via_homelab_cli(content, category, tags, importance, expanded_keyword
         return None
 
 
+MEMORY_KEY_NAMES = ("CLAUDE_MEMORY_API_KEY", "MEMORY_API_KEY")
+
+
+def _has_memory_key():
+    """True when homelab will find a memory key: in the environment, or as a
+    non-empty NAME=value line of ~/.config/agents/keys.env, where
+    t3-provision-users writes it (2026-12-19; before, it was in the env block
+    of ~/.claude/settings.json). homelab checks the file's mode itself."""
+    if any(os.environ.get(n) for n in MEMORY_KEY_NAMES):
+        return True
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".config", "agents", "keys.env"),
+                  encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, ValueError):
+        return False
+    for line in lines:
+        name, _, value = line.strip().partition("=")
+        if name in MEMORY_KEY_NAMES and value:
+            return True
+    return False
+
+
 def _memory_wired():
-    """True iff this box can store at all: CLI present + an API key minted.
-    Both absences are documented steady states (multi-tenancy.md), so callers
-    skip SILENTLY — never one error-log line per event, forever."""
-    return _homelab_path() is not None and bool(
-        os.environ.get("CLAUDE_MEMORY_API_KEY") or os.environ.get("MEMORY_API_KEY")
-    )
+    """True iff this box can store at all: the CLI present and a memory key it
+    will find. Both absences are documented steady states (multi-tenancy.md),
+    so callers skip SILENTLY — never one error-log line per event, forever."""
+    return _homelab_path() is not None and _has_memory_key()
 
 
 def _fold(text):

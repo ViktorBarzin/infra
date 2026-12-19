@@ -56,15 +56,9 @@
 // async is started detached and not waited for. A hook whose `requires` file
 // is missing is skipped.
 //
-// At load it also copies the agent-tool keys (CLAUDE_ENV_KEYS) of the "env"
-// block of ~/.claude/settings.json that Pi's environment lacks into
-// process.env, as Claude Code does for its sessions: t3-provision-users writes
-// MEMORY_API_KEY and PAGES_API_KEY there, and homelab memory, pages and
-// auto-learn need them in Pi too. A variable already set wins. No other key is
-// copied: an ANTHROPIC_API_KEY, OPENAI_API_KEY or base URL there would make Pi,
-// and every pi, claude or codex it starts, bill a pay-per-use key or use a
-// proxy. agent-shell copies the same keys for the commands it runs, which
-// covers Pi runs without extensions.
+// The agent-tool keys (MEMORY_API_KEY, PAGES_API_KEY) are not copied into Pi:
+// homelab reads ~/.config/agents/keys.env itself, and agent-shell exports that
+// file into the commands it runs.
 //
 // It also replaces Pi's bash tool with Pi's own, run through agent-shell
 // (AGENT_SHELL), and marks it with pi-fabric's bash middleware so Fabric's
@@ -85,7 +79,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 
 const DEFAULT_MANIFEST = "/usr/local/libexec/agent-hooks/hooks.json";
@@ -100,10 +93,6 @@ const DEFAULT_TIMEOUT_SECONDS = 10;
 // Hook stdout and stderr beyond this are dropped; a hook's answer is short.
 const MAX_OUTPUT_BYTES = 1 << 20;
 
-// The keys of ~/.claude/settings.json's env block that Pi gets: the ones
-// t3-provision-users writes for homelab memory and pages. agent-shell's
-// CLAUDE_ENV_KEYS is the same list.
-const CLAUDE_ENV_KEYS = ["MEMORY_API_KEY", "MEMORY_API_URL", "CLAUDE_MEMORY_API_KEY", "CLAUDE_MEMORY_API_URL", "PAGES_API_KEY"];
 // The customType of the message a refused prompt leaves in the transcript.
 const MESSAGE_TYPE = "agent-hooks";
 
@@ -156,7 +145,6 @@ export async function registerAgentShellBash(pi, { shellPath, createBashToolDefi
 // setupAgentHooks registers the handlers. subagent: this is a pi-subagents
 // child session, whose end runs the SubagentStop hooks instead of Stop.
 export function setupAgentHooks(pi, { subagent }) {
-	copyClaudeEnv();
 	const hooks = loadManifest(process.env.AGENT_HOOKS_MANIFEST || DEFAULT_MANIFEST);
 	if (!hooks) return;
 	const byEvent = (event) => hooks.filter((h) => h.event === event);
@@ -318,23 +306,6 @@ export function setupAgentHooks(pi, { subagent }) {
 				// silent
 			}
 		});
-	}
-}
-
-// copyClaudeEnv sets each absent CLAUDE_ENV_KEYS variable from the env block
-// of ~/.claude/settings.json; a missing or unusable file changes nothing.
-function copyClaudeEnv() {
-	let env;
-	try {
-		const home = process.env.HOME || os.homedir();
-		env = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf8"))?.env;
-	} catch {
-		return;
-	}
-	if (!env || typeof env !== "object" || Array.isArray(env)) return;
-	for (const key of CLAUDE_ENV_KEYS) {
-		const value = env[key];
-		if (typeof value === "string" && process.env[key] === undefined) process.env[key] = value;
 	}
 }
 

@@ -102,7 +102,9 @@ Instructions, skills and the MCP list stay in `~/.agents`; agent-tool keys go to
 | Agent-tool keys | `~/.config/agents/keys.env`; `homelab` reads env, then the file | Every harness runs `homelab`; Codex had no copy |
 | Key move order | copy settings.json env into keys.env, read it back, then strip | 18 of 18 scheduled runs had no Vault token; a strip without a copy loses the keys |
 | `$PAGES_API_KEY` in skills | Claude and Pi shells export keys.env | emo's publish-page skill stops when the variable is missing |
-| auto-learn gate | `homelab` present, not an env key | The env keys leave settings.json in P3 |
+| auto-learn gate | `homelab` present and a memory key it will find, in env or keys.env | The env keys leave settings.json in P3; a keyless user stays silent |
+| When settings.json loses its keys | once homelab, both shell wrappers and auto-learn read keys.env | The 04:30 run can self-deploy the provisioner before the playbook apply |
+| Ivan's pages key | minted into `secret/pages-publish`; works after an ESO sync and a pages-publish restart | pages-publish has no Reloader annotation |
 | Duplicate key names | drop `CLAUDE_MEMORY_*` only where `cli/memory.go` reads the other name | `cli/memory.go:34,43` reads either |
 | Pages key for Ivan | mint it like the memory key | He has none in Vault, so pages fails for him |
 | MCP list | literal values, mode 0600; stays in wizard's `.chezmoiignore` (dotfiles `0d8d7e4`) | The leak path is closed; placeholders broke the ingest alert |

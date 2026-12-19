@@ -27,6 +27,15 @@
 # PI_SESSION_ID and PI_CODING_AGENT, and without this its claims would be
 # filed under the Pi session.
 #
+# Every command also gets the user's agent-tool keys from
+# ~/.config/agents/keys.env (MEMORY_API_KEY, PAGES_API_KEY), which
+# t3-provision-users writes 0600 from Vault. homelab reads that file itself;
+# the export is for skills and scripts that check the variable, such as a
+# publish-page skill that stops when $PAGES_API_KEY is missing. A variable
+# already set wins; only NAME=value lines with an upper-case NAME count; a
+# file that is not the user's own, or that others can read, is skipped. Pi's
+# shell (agent-shell) does the same.
+#
 # Installed by playbooks/devvm.yml and set org-wide in
 # scripts/workstation/managed-settings.json.
 
@@ -35,6 +44,21 @@ if [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then
 else
   unset AGENT_SESSION_ID
 fi
+
+_ccs_keys="${HOME:-/nonexistent}/.config/agents/keys.env"
+if [ -f "$_ccs_keys" ] && [ -O "$_ccs_keys" ] && [ -r "$_ccs_keys" ] \
+   && [ -z "$(find "$_ccs_keys" -prune -perm /077 2>/dev/null)" ]; then
+  while IFS= read -r _ccs_line || [ -n "$_ccs_line" ]; do
+    _ccs_name="${_ccs_line%%=*}"
+    [ "$_ccs_name" != "$_ccs_line" ] || continue
+    case "$_ccs_name" in
+      ''|[0-9]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_]*) continue ;;
+    esac
+    eval "_ccs_have=\${$_ccs_name:-}"
+    [ -n "$_ccs_have" ] || export "$_ccs_name=${_ccs_line#*=}"
+  done < "$_ccs_keys"
+fi
+unset _ccs_keys _ccs_line _ccs_name _ccs_have
 
 case "$1" in
   *"/.claude/shell-snapshots/snapshot-"*)

@@ -32,7 +32,7 @@ beforeEach(() => {
 	logFile = path.join(dir, "hooks.log");
 	savedEnv = { ...process.env };
 	process.env.AGENT_HOOKS_TEST_LOG = logFile;
-	// The extension reads ~/.claude/settings.json; never the real one.
+	// Never the real home.
 	process.env.HOME = dir;
 	savedConsoleError = console.error;
 	errors = [];
@@ -579,72 +579,12 @@ test("a handler never throws into Pi, even with a broken context", async () => {
 	await emit(handlers, "tool_result", null, undefined);
 });
 
-// Claude Code gives its sessions the "env" block of ~/.claude/settings.json,
-// where t3-provision-users writes MEMORY_API_KEY and PAGES_API_KEY. The
-// extension copies it into Pi's environment, so the hooks it runs and Pi's own
-// tools see the same keys.
-function writeClaudeEnv(env) {
-	fs.mkdirSync(path.join(dir, ".claude"), { recursive: true });
-	fs.writeFileSync(path.join(dir, ".claude", "settings.json"), JSON.stringify({ env, hooks: {} }));
-}
-
-const CLAUDE_ENV_KEYS = ["MEMORY_API_KEY", "MEMORY_API_URL", "CLAUDE_MEMORY_API_KEY", "CLAUDE_MEMORY_API_URL", "PAGES_API_KEY"];
-
-test("the agent-tool keys of the Claude env block are copied into Pi's environment at load", () => {
-	for (const key of CLAUDE_ENV_KEYS) delete process.env[key];
-	writeClaudeEnv(Object.fromEntries(CLAUDE_ENV_KEYS.map((key) => [key, `v-${key}`])));
-	load([]);
-	for (const key of CLAUDE_ENV_KEYS) assert.equal(process.env[key], `v-${key}`);
-});
-
-test("a non-string value of the Claude env block is not copied", () => {
+test("the Claude settings env block is not copied into Pi", () => {
+	// homelab reads ~/.config/agents/keys.env itself, and agent-shell exports it
+	// into Pi's commands, so Pi's own environment needs no copy.
 	delete process.env.MEMORY_API_KEY;
-	writeClaudeEnv({ MEMORY_API_KEY: 3 });
+	fs.mkdirSync(path.join(dir, ".claude"), { recursive: true });
+	fs.writeFileSync(path.join(dir, ".claude", "settings.json"), JSON.stringify({ env: { MEMORY_API_KEY: "mem-k" } }));
 	load([]);
 	assert.equal(process.env.MEMORY_API_KEY, undefined);
-});
-
-// A model key or base URL there would make Pi, and every pi, claude or codex
-// it starts, bill a pay-per-use key or go through a proxy.
-for (const key of ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY",
-	"CLAUDE_CODE_USE_BEDROCK", "GEMINI_API_KEY", "MCP_TIMEOUT"]) {
-	test(`${key} in the Claude env block is never copied`, () => {
-		delete process.env[key];
-		writeClaudeEnv({ [key]: "leaked" });
-		load([]);
-		assert.equal(process.env[key], undefined);
-	});
-}
-
-test("a variable already set wins over the Claude env block", () => {
-	process.env.MEMORY_API_KEY = "from-env";
-	writeClaudeEnv({ MEMORY_API_KEY: "from-settings" });
-	load([]);
-	assert.equal(process.env.MEMORY_API_KEY, "from-env");
-});
-
-test("the Claude env block is copied even when the manifest is missing", () => {
-	delete process.env.MEMORY_API_KEY;
-	writeClaudeEnv({ MEMORY_API_KEY: "mem-k" });
-	process.env.AGENT_HOOKS_MANIFEST = path.join(dir, "absent.json");
-	assert.deepEqual(loadFrom(), {});
-	assert.equal(process.env.MEMORY_API_KEY, "mem-k");
-});
-
-test("hooks get the Claude env block", async () => {
-	delete process.env.MEMORY_API_KEY;
-	writeClaudeEnv({ MEMORY_API_KEY: "mem-k" });
-	const out = path.join(dir, "env.out");
-	const handlers = load([hook("presence-release", "Stop", `printf %s "$MEMORY_API_KEY" > ${out}`)]);
-	await emit(handlers, "agent_settled", {}, fakeCtx());
-	assert.equal(fs.readFileSync(out, "utf8"), "mem-k");
-});
-
-test("an unusable Claude settings file is ignored", () => {
-	fs.mkdirSync(path.join(dir, ".claude"), { recursive: true });
-	for (const content of ["{not json", "[]", '{"env": ["x"]}', '{"env": null}', ""]) {
-		fs.writeFileSync(path.join(dir, ".claude", "settings.json"), content);
-		load([]);
-	}
-	assert.deepEqual(errors, []);
 });

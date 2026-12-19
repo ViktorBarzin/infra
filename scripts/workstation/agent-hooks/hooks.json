@@ -107,27 +107,11 @@
       "when": {"piProvider": "openai-codex"}
     },
     {
-      "name": "post-compact-recovery",
-      "event": "UserPromptSubmit",
-      "command": "/usr/local/libexec/agent-hooks/post-compact-recovery.sh",
-      "requires": "/usr/local/libexec/agent-hooks/post-compact-recovery.sh",
-      "timeout": 10,
-      "harnesses": {"claude": "hook"}
-    },
-    {
       "name": "claude-tmux-state-clear",
       "event": "SessionEnd",
       "command": "/usr/local/bin/claude-tmux-state clear 2>/dev/null || true",
       "requires": "/usr/local/bin/claude-tmux-state",
       "timeout": 5,
-      "harnesses": {"claude": "hook"}
-    },
-    {
-      "name": "pre-compact-backup",
-      "event": "PreCompact",
-      "command": "/usr/local/libexec/agent-hooks/pre-compact-backup.sh",
-      "requires": "/usr/local/libexec/agent-hooks/pre-compact-backup.sh",
-      "timeout": 30,
       "harnesses": {"claude": "hook"}
     }
   ]

@@ -1710,6 +1710,22 @@
         label: "{{ item.path | basename }}"
       tags: [agent-hooks]
 
+    # Scripts the repo no longer carries. A forwarder left in a user's
+    # ~/.claude/hooks for one of them exits 0 once its target is gone.
+    #   pre-compact-backup.sh, post-compact-recovery.sh  retired 2026-12-19:
+    #     they called the memory API with curl and, with no env key, fell back
+    #     to a June memory.db
+    #   unwire-user-hooks.py  retired 2026-12-19, its job done in every home
+    - name: Remove retired agent hook scripts
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/libexec/agent-hooks/pre-compact-backup.sh
+        - /usr/local/libexec/agent-hooks/post-compact-recovery.sh
+        - /usr/local/libexec/agent-hooks/unwire-user-hooks.py
+      tags: [agent-hooks]
+
     # Each user's MCP server list is ~/.agents/mcp.json; the copies in
     # ~/.claude.json, ~/.codex/config.toml and ~/.pi/agent/mcp.json (a symlink)
     # are made by agent-hooks/mcp_sync.py. The path unit runs it when the list
