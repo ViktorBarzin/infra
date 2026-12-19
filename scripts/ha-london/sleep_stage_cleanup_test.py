@@ -258,6 +258,16 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(out["status"], "ok", out.get("mismatches"))
         self.assertEqual(self.rec.hourly("core_sleep", 54), (255.0, 255.0, 255.0))
 
+    def test_stages_below_the_total_are_left_alone(self):
+        night(self.rec, 10, 350, 243, 30, 77, 4)          # clean
+        night(self.rec, 12, 449, 243, 30, 77, 6)          # later sync: asleep time with no stage
+        self.rec.compile(20)
+
+        out = self.run_job(20)
+
+        self.assertEqual((out["status"], out["changed_states"]), ("ok", 0))
+        self.assertEqual(self.rec.states("awake"), ["4", "6"])
+
     def test_new_night_that_is_shorter_is_not_given_the_last_night(self):
         night(self.rec, 0, 480, 300, 60, 120, 10)
         night(self.rec, 6, 300, 250, 80, 90, 20)          # shorter total: a different night

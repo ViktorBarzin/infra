@@ -503,7 +503,7 @@ but not submitted: the project's AI policy needs a person to submit it.
 
 How it decides, per phone update:
 
-- **Clean:** core + deep + REM is within 2 min of Sleep Duration, since each sensor is rounded.
+- **Clean:** core + deep + REM is at most 2 min above Sleep Duration, since each sensor is rounded. Stages below the total are clean too: a later sync can add asleep time with no stage, as on 2026-12-15 and 12-18.
 - **Inflated:** the stages of the last clean update of the same night are used. The same night means at most 12 h earlier, with Sleep Duration grown by 0-90 min.
 - **Inflated with no clean update that night:** the stages become `unknown`, because HA never held the right values.
 - **The same inflated values again,** such as after an HA restart: the same answer as before.

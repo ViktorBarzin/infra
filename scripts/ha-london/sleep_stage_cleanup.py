@@ -14,7 +14,9 @@ so core + deep + REM exceeds Sleep Duration (662 vs 488 min on 2026-11-12).
 Sleep Duration merges every asleep stage together and stays right.
 
 What it does, per phone update in the lookback window:
-- clean: |core + deep + REM - Sleep Duration| <= 2 min (each sensor is rounded).
+- clean: core + deep + REM is at most Sleep Duration + 2 min (each sensor is rounded).
+  Stages below the total are clean too: a later sync can add asleep time that has
+  no stage (2026-12-15 and 12-18: +92 and +99 min, stages unchanged).
 - inflated, and the same values as the update before: the same answer as before.
 - inflated: the stages of the last clean update of the same night, meaning at
   most 12 h earlier with Sleep Duration grown by 0 to 90 min; otherwise the
@@ -266,7 +268,7 @@ def decide(rows_by_entity):
             previous = None
             continue
         raw = tuple(snap[s] for s in STAGES)
-        if abs(sum(snap[s] for s in ASLEEP) - total) <= TOLERANCE_MIN:
+        if sum(snap[s] for s in ASLEEP) - total <= TOLERANCE_MIN:
             baseline = (last, total, dict(zip(STAGES, raw)))
             previous = (raw, None)
             continue
