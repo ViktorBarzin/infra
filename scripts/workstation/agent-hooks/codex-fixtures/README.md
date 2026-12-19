@@ -9,8 +9,10 @@ One file per event the Codex hooks in `../hooks.json` receive. Built on
 `stop_hook_active` and `last_assistant_message` for Stop. The ids and paths are
 made up.
 
-No payload has been recorded from a real Codex run yet, because the shared
-account's budget gate was closed. The first run with `homelab codex budget`
-at `open` records the real ones (a hook that runs `cat > file`), and they
-replace these. `test_codex_hooks.py` runs every Codex hook in
-`../rendered/codex-hooks.json` against these files.
+Review 1 of 2026-12-19 recorded real payloads from `codex exec` on Codex
+0.179.0 for two events, and their keys match these files: UserPromptSubmit
+carries `prompt` and `turn_id`, and Stop carries `last_assistant_message`
+and `turn_id`. The PreToolUse and PostToolUse files are still from the
+documentation; a real payload with a `tool_name` other than `Bash` makes the
+guards and fixer-suggest exit 0. `test_codex_hooks.py` runs every Codex hook
+in `../rendered/codex-hooks.json` against these files.
