@@ -207,7 +207,7 @@ Each phase lands alone and runs the same five steps. Before the P2 apply, G and 
 | Phase | Rollback |
 |---|---|
 | P1 | `git revert` (repo only) |
-| P2 | `git revert`, push, then an apply from the new `origin/master`; full revert also needs an admin provisioner run |
+| P2 | `git revert` plus `state: absent` tasks for `/etc/claude-code/CLAUDE.md`, `managed-settings.d/50-agent-hooks.json` and `/etc/codex/hooks.json`, push, apply from the new `origin/master`, admin provisioner run |
 | P3 | revert, then run the provisioner with an admin Vault token at once: the old `install_agent_api_keys` refills the env keys, and the 04:30 run has no token |
 | P5 | revert; moved skills stay in `~/.agents/skills` with links, so nothing is lost |
 | P6, P8 | revert and apply |

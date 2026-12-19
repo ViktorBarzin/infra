@@ -535,6 +535,19 @@ def test_a_t3_relayed_last_user_message_is_not_judged(box):
     assert judge_calls(calls) == []
 
 
+@pytest.mark.parametrize("args,sub", [
+    (["exec", "fix it"], "exec"),
+    (["e", "fix it"], "e"),
+    (["-m", "gpt-6.2-sol", "exec", "x"], "exec"),
+    (["-c", "a=b", "--model", "m", "resume"], "resume"),
+    (["-p", "e"], None),
+    (["--full-auto"], None),
+    ([], None),
+])
+def test_only_the_codex_subcommand_counts_as_exec(args, sub):
+    assert hook.codex_subcommand(args) == sub
+
+
 def test_a_headless_claude_print_run_is_not_judged(box):
     t = claude_transcript(box.tmp / "t.jsonl")
     calls = run_hook(box, {"session_id": "s1", "transcript_path": t}, CLAUDE_CODE_ENTRYPOINT="sdk-cli")

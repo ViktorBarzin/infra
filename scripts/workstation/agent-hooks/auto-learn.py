@@ -114,6 +114,11 @@ HEADLESS_ENTRYPOINTS = ("sdk-cli",)
 DELEGATED_THREAD_PREFIX = "thread:delegated-task:"
 # Codex's one-shot command and its alias: a script's or an agent's run.
 CODEX_HEADLESS_COMMANDS = ("exec", "e")
+# Codex's global options that take a value, so their value is not mistaken
+# for the subcommand (codex --help, 0.179.0).
+CODEX_VALUE_OPTIONS = ("-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox",
+                       "-a", "--ask-for-approval", "-C", "--cd", "-i", "--image", "--enable",
+                       "--disable", "--local-provider")
 # How a codex process shows in argv[0] or, under a node or shell wrapper,
 # argv[1]: the native binary, /usr/bin/codex (codex.js) and the
 # /usr/local/bin/codex wrapper.
@@ -398,6 +403,20 @@ def codex_args():
     return None
 
 
+def codex_subcommand(args):
+    """The subcommand in codex's arguments (the first word that is neither an
+    option nor an option's value), or None for the interactive TUI."""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in CODEX_VALUE_OPTIONS:
+            skip = True
+        elif not arg.startswith("-"):
+            return arg
+    return None
+
+
 def not_a_person():
     """True when this whole session is run by a program, not a person."""
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "") in HEADLESS_ENTRYPOINTS:
@@ -406,7 +425,7 @@ def not_a_person():
         return True
     if os.environ.get("AGENT_HOOKS_HARNESS") == "codex":
         args = codex_args()
-        return args is not None and any(a in CODEX_HEADLESS_COMMANDS for a in args)
+        return args is not None and codex_subcommand(args) in CODEX_HEADLESS_COMMANDS
     return False
 
 
