@@ -128,7 +128,6 @@ module "wrongmove" {
     { SLACK_WEBHOOK_URL = "slack_webhook_url" },
     local.wrongmove_alert_secret_env,
     local.wrongmove_ai_secret_env,
-    local.wrongmove_load_test_secret_env,
   )
 
   extra_env = concat([
