@@ -1613,10 +1613,23 @@ serverFiles:
             # catching a crawl of that size. The >2 req/s floor stops a quiet
             # night (where 3x of almost nothing is still almost nothing) from
             # paging.
+            #
+            # 2026-12-19: load-test routes (`*-load-test-*`) and the
+            # error-pages service excluded. A load-test route admits only the
+            # devvm, for a deliberate test (wrongmove/wrongmove-load-test-devvm,
+            # stacks/real-estate-crawler/wrongmove-load-test-window.tf). The
+            # 05:13 UTC run sent 52-70 req/s to it against an 8.5 req/s 6h
+            # average, half of them 503, and each 503 went through the
+            # error-pages middleware as a second request (39 req/s), so the
+            # edge read 114 req/s and this fired on the test alone. Error-pages
+            # requests always repeat one already counted on its origin
+            # service, so a crawl still shows on that service. Over the 7 days
+            # to 2026-12-19 the unfiltered expression held in 13 five-minute
+            # samples, the filtered one in 5; the filtered peak ratio is 4.6x.
             expr: |
-              sum(rate(traefik_service_requests_total[5m]))
-                > 3 * avg_over_time(sum(rate(traefik_service_requests_total[5m]))[6h:5m])
-              and sum(rate(traefik_service_requests_total[5m])) > 2
+              sum(rate(traefik_service_requests_total{service!~".*-load-test-.*|.*error-pages.*"}[5m]))
+                > 3 * avg_over_time(sum(rate(traefik_service_requests_total{service!~".*-load-test-.*|.*error-pages.*"}[5m]))[6h:5m])
+              and sum(rate(traefik_service_requests_total{service!~".*-load-test-.*|.*error-pages.*"}[5m])) > 2
             for: 15m
             labels:
               severity: warning
