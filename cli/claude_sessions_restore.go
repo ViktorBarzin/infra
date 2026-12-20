@@ -1,11 +1,13 @@
 package main
 
-// `homelab claude-sessions restore`: write a user's ~/.claude and ~/.codex
-// back from the session store, so `claude --resume` (and `codex resume`) work
-// on a rebuilt devvm (docs/plans/2026-11-11-disposable-devvm.md).
+// `homelab claude-sessions restore`: write a user's ~/.claude, ~/.codex and
+// ~/.pi/agent back from the session store, so `claude --resume` (and `codex
+// resume`, and Pi's session picker) work on a rebuilt devvm
+// (docs/plans/2026-11-11-disposable-devvm.md, ADR-0051).
 //
 // It writes transcripts and subagent transcripts (claude.lines), their side
-// files (claude.files), and the rest of the two directories (claude.home_files
+// files (claude.files), Codex rollouts (claude.codex_lines), Pi session files
+// (claude.pi_lines), and the rest of the three directories (claude.home_files
 // and claude.home_lines). Files that already exist are left alone unless
 // --force. A settings file the ingest redacted is written under its real name
 // without the redacted keys (provisioning fills the secrets back in from
@@ -68,7 +70,18 @@ type restoreSource interface {
 	homeFiles(user, session, after string, limit int) ([]storedFile, error)
 	homeLineFiles(user, session string) ([]storedRef, error)
 	homeLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error)
+	agentLineFiles(t agentLinesTable, user, session string) ([]storedRef, error)
+	agentLines(t agentLinesTable, user string, ref storedRef, from uint64, limit int) ([]storedLine, error)
 }
+
+// agentLinesTable is a per-harness line table. sqlSource puts it into the
+// query text, so it only ever holds one of the consts below.
+type agentLinesTable string
+
+const (
+	codexLinesTable agentLinesTable = "claude.codex_lines"
+	piLinesTable    agentLinesTable = "claude.pi_lines"
+)
 
 // restoreSink writes one file; it returns false when the file was left alone
 // because it already exists.
@@ -87,7 +100,7 @@ type restoreStats struct {
 	Written int
 	Skipped int // already there
 	Omitted int // over the ingest size cap, stored without content
-	Refused int // a stored path outside .claude/ or .codex/
+	Refused int // a stored path outside .claude/, .codex/ or .pi/agent/
 	Bytes   int64
 	// Redacted names settings files written without their secret keys.
 	Redacted []string
@@ -106,10 +119,11 @@ type restoredFile struct {
 	Rel   string
 	Size  int64
 	Mtime time.Time
-	Gen   string // the stored generation of a claude.home_lines file
+	Gen   string // the stored generation of a home_lines, codex_lines or pi_lines file
 }
 
-// safeRel accepts only a clean relative path inside .claude/ or .codex/.
+// safeRel accepts only a clean relative path inside .claude/, .codex/ or
+// .pi/agent/ (not the rest of .pi/).
 func safeRel(rel string) bool {
 	if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel {
 		return false
@@ -124,7 +138,7 @@ func safeRel(rel string) bool {
 			return true
 		}
 	}
-	return strings.HasPrefix(rel, ".claude/") || strings.HasPrefix(rel, ".codex/")
+	return strings.HasPrefix(rel, ".claude/") || strings.HasPrefix(rel, ".codex/") || strings.HasPrefix(rel, ".pi/agent/")
 }
 
 // transcriptRel maps a stored absolute transcript path (/home/<user>/.claude/...)
@@ -289,12 +303,37 @@ func runRestore(src restoreSource, user, session string, sink restoreSink, pageR
 			}
 		}
 	}
-	// Append-only home files: history.jsonl, Codex rollouts.
+	// Codex rollouts and Pi session files, each from its own table. A path
+	// written here is skipped in home_lines below: until the backfill's
+	// DELETE has run, a rollout is in both tables.
+	inAgentLines := map[string]bool{}
+	for _, t := range []agentLinesTable{codexLinesTable, piLinesTable} {
+		refs, err := src.agentLineFiles(t, user, session)
+		if err != nil {
+			return st, err
+		}
+		for _, ref := range refs {
+			content, missing, err := collectLines(func(from uint64) ([]storedLine, error) { return src.agentLines(t, user, ref, from, pageRows) })
+			if err != nil {
+				return st, err
+			}
+			st.noteGap(ref.Path, missing)
+			if err := st.putGen(sink, ref.Path, ref.Generation, 0o600, msTime(ref.MtimeMs), content); err != nil {
+				return st, err
+			}
+			inAgentLines[ref.Path] = true
+		}
+	}
+	// Append-only home files: history.jsonl, Codex session_index.jsonl, Pi
+	// subagent-artifacts transcripts.
 	refs, err := src.homeLineFiles(user, session)
 	if err != nil {
 		return st, err
 	}
 	for _, ref := range refs {
+		if inAgentLines[ref.Path] {
+			continue
+		}
 		content, missing, err := collectLines(func(from uint64) ([]storedLine, error) { return src.homeLines(user, ref, from, pageRows) })
 		if err != nil {
 			return st, err
@@ -397,13 +436,22 @@ func (p pathsSource) homeFiles(user, session, after string, limit int) ([]stored
 
 func (p pathsSource) homeLineFiles(user, session string) ([]storedRef, error) {
 	refs, err := p.restoreSource.homeLineFiles(user, session)
+	return p.only(refs), err
+}
+
+func (p pathsSource) agentLineFiles(t agentLinesTable, user, session string) ([]storedRef, error) {
+	refs, err := p.restoreSource.agentLineFiles(t, user, session)
+	return p.only(refs), err
+}
+
+func (p pathsSource) only(refs []storedRef) []storedRef {
 	var out []storedRef
 	for _, r := range refs {
 		if p.paths[r.Path] {
 			out = append(out, r)
 		}
 	}
-	return out, err
+	return out
 }
 
 // ---- sinks -----------------------------------------------------------------
@@ -556,7 +604,7 @@ func (s sqlSource) homeFiles(user, session, after string, limit int) ([]storedFi
 	params := map[string]string{"u": user, "s": session, "a": after}
 	return queryRows[storedFile](s, `SELECT path, toUnixTimestamp64Milli(mtime) AS mtime_ms, mode, encoding, redacted, content
 		FROM claude.home_files FINAL
-		WHERE os_user = {u:String} AND path > {a:String} AND ({s:String} = '' OR position(path, concat('/', {s:String}, '/')) > 0)`+s.pathFilter(params)+`
+		WHERE os_user = {u:String} AND path > {a:String} AND ({s:String} = '' OR position(path, concat('/', {s:String}, '/')) > 0 OR position(path, concat('_', {s:String}, '/')) > 0)`+s.pathFilter(params)+`
 		ORDER BY path LIMIT `+strconv.Itoa(limit), params)
 }
 
@@ -574,6 +622,23 @@ func (s sqlSource) homeLines(user string, ref storedRef, from uint64, limit int)
 		ORDER BY byte_offset LIMIT `+strconv.Itoa(limit), map[string]string{"u": user, "p": ref.Path, "g": ref.Generation})
 }
 
+// agentLineFiles lists the stored files of one agent line table. session_id
+// is grouped, not taken from an aggregate: an aggregate aliased session_id
+// would break the WHERE with ILLEGAL_AGGREGATION.
+func (s sqlSource) agentLineFiles(t agentLinesTable, user, session string) ([]storedRef, error) {
+	params := map[string]string{"u": user, "s": session}
+	return queryRows[storedRef](s, `SELECT path, session_id, argMax(generation, ingested_at) AS generation,
+		toUnixTimestamp64Milli(argMax(mtime, ingested_at)) AS mtime_ms
+		FROM `+string(t)+` WHERE os_user = {u:String} AND ({s:String} = '' OR session_id = {s:String})`+s.pathFilter(params)+`
+		GROUP BY path, session_id ORDER BY path`, params)
+}
+
+func (s sqlSource) agentLines(t agentLinesTable, user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
+	return queryRows[storedLine](s, `SELECT byte_offset, raw FROM `+string(t)+` FINAL
+		WHERE os_user = {u:String} AND session_id = {s:String} AND path = {p:String} AND generation = {g:String} AND byte_offset >= `+strconv.FormatUint(from, 10)+`
+		ORDER BY byte_offset LIMIT `+strconv.Itoa(limit), map[string]string{"u": user, "s": ref.Session, "p": ref.Path, "g": ref.Generation})
+}
+
 // ---- the verb --------------------------------------------------------------
 
 // A Linux user name (emo is three letters) and a session id.
@@ -583,15 +648,18 @@ var (
 )
 
 const restoreUsage = `usage: homelab claude-sessions restore --user <name> (--to <home-dir> | --tar <file|-> | --rebuild) [--session <id>] [--path <rel>]... [--force]
-  --to DIR     write into DIR/.claude and DIR/.codex as yourself; existing files are kept unless --force
+  --to DIR     write into DIR/.claude, DIR/.codex and DIR/.pi/agent as yourself; existing files are kept unless --force
   --tar FILE   write a tar stream instead ("-" for stdout); restore into another user's home with
                homelab claude-sessions restore --user emo --tar - | sudo runuser -u emo -- tar -x --skip-old-files -C /home/emo
   --rebuild    root, run by t3-provision-users on every pass: on a rebuilt devvm, put the user's
                whole state back into their home once, record it in the ingest state as already
                sent, and let the ingest start on that user; a no-op for a user this box already ingests.
                --home DIR and --state FILE replace the user's home and the ingest state, for a drill
-  --session    only that session: its transcript, subagents, tool results, workflows and file-history
-  --path P     only the stored home file P (repeatable), such as .claude.json or .codex/config.toml`
+  --session    only that session: its transcript, subagents, tool results, workflows and file-history; for Pi,
+               its session file, runs, forks and its <ISO>_<id>/ directory (subagent-artifacts are
+               named by run id, so only a full restore brings them back)
+  --path P     only the stored home file P (repeatable), such as .claude.json, .codex/config.toml
+               or .pi/agent/settings.json`
 
 func claudeSessionsRestore(args []string) error {
 	var who, to, tarOut, session, rbHome, rbState string
@@ -619,7 +687,7 @@ func claudeSessionsRestore(args []string) error {
 			var p string
 			if p, err = need(); err == nil {
 				if !safeRel(p) {
-					return fmt.Errorf("--path takes a stored path relative to the home, such as .claude.json or .codex/config.toml")
+					return fmt.Errorf("--path takes a stored path relative to the home, such as .claude.json, .codex/config.toml or .pi/agent/settings.json")
 				}
 				paths = append(paths, p)
 			}

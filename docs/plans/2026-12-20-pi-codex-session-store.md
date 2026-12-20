@@ -1,5 +1,5 @@
 ---
-status: draft
+status: built
 plan: true
 ---
 
@@ -54,11 +54,15 @@ Each new table stores every line, abandoned branches included, as `lines` does. 
 | Under `~/.pi/agent` | On a rebuild |
 |---|---|
 | `sessions/` | restored |
-| `settings.json`, `fabric.json`, `extensions/` | restored |
-| `auth.json`, `mcp-auth.json`, `models.json`, `models-store.json` | never stored: credentials |
+| `settings.json`, `fabric.json`, `trust.json`, `extensions/` | restored |
+| `missions/`, `fabric/`, `skills/`, `pi-subagents/`, `pi-web-access/` | restored: extension state |
+| `auth.json`, `mcp-auth.json`, `models.json`, `models-store.json`, `mcp.json`, `web-search.json` | never stored: credentials |
 | `npm/`, `git/` | never stored: Pi installs packages at start |
+| `pi-blackhole/` | never stored: runtime queue state |
 
-Codex rollouts are restored from `codex_lines`. `safeRel` accepts `.pi/` paths.
+`subagent-artifacts/` transcripts are kept in `home_lines`, and the rest of its files in `home_files`.
+
+Codex rollouts are restored from `codex_lines`. `safeRel` accepts `.pi/agent/` paths.
 
 ## Usage report
 
@@ -81,6 +85,6 @@ Codex rollouts are restored from `codex_lines`. `safeRel` accepts `.pi/` paths.
 ```sh
 homelab tf apply claude-sessions
 sudo systemctl start claude-sessions-ingest.service
-homelab claude-sessions sql "SELECT harness, count() FROM claude.all_sessions GROUP BY harness"
+homelab claude-sessions sql "SELECT 'pi' AS harness, count() FROM claude.pi_sessions UNION ALL SELECT 'codex', count() FROM claude.codex_sessions"
 homelab claude-usage --user wizard
 ```

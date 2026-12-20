@@ -47,6 +47,8 @@
                 <query>GRANT INSERT ON claude.files</query>
                 <query>GRANT INSERT ON claude.home_files</query>
                 <query>GRANT INSERT ON claude.home_lines</query>
+                <query>GRANT INSERT ON claude.pi_lines</query>
+                <query>GRANT INSERT ON claude.codex_lines</query>
             </grants>
         </ingest>
         <reader>

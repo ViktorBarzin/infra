@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS claude.files
 ENGINE = ReplacingMergeTree(mtime)
 ORDER BY (os_user, session_id, path);
 
--- The rest of ~/.claude and ~/.codex (docs/plans/2026-11-11-disposable-devvm.md):
+-- The rest of ~/.claude, ~/.codex and ~/.pi/agent
+-- (docs/plans/2026-11-11-disposable-devvm.md):
 -- what `homelab claude-sessions restore` writes back after a rebuild.
 -- Credentials and caches are never sent; settings files arrive with secret
 -- values replaced (redacted = 1). path is relative to the home directory.
@@ -149,7 +150,8 @@ ENGINE = ReplacingMergeTree(ingested_at)
 ORDER BY (os_user, path);
 
 -- Append-only .jsonl files outside the transcripts (history.jsonl, Codex
--- rollouts and session_index.jsonl), one row per line like claude.lines.
+-- session_index.jsonl, Pi subagent-artifacts transcripts; Codex rollouts
+-- moved to codex_lines on 2026-12-20), one row per line like claude.lines.
 -- generation changes when the file is read again from the start (replaced
 -- or truncated); restore uses the newest generation only.
 CREATE TABLE IF NOT EXISTS claude.home_lines
@@ -273,6 +275,344 @@ SELECT
     JSONExtractUInt(raw, 'messageCount') AS message_count
 FROM claude.lines
 WHERE type = 'system' AND subtype = 'turn_duration';
+
+-- ===== Pi and Codex (ADR-0051) ==============================================
+
+-- Pi session files (~/.pi/agent/sessions), one row per line, abandoned
+-- branches included. The ingester sends where the line came from and the
+-- line; every other column is computed from raw. path is relative to the
+-- home. generation changes when the file is read again from the start;
+-- restore uses the newest generation only. A fork repeats its parent's lines
+-- byte for byte: an oracle fork under the session directory, and a /fork,
+-- /clone or branch to a new file, which is a new main file with a new
+-- session_id. Sum tokens and cost from pi_sessions, or dedupe with
+-- LIMIT 1 BY os_user, cityHash64(raw).
+CREATE TABLE IF NOT EXISTS claude.pi_lines
+(
+    os_user        LowCardinality(String),
+    project        LowCardinality(String),
+    session_id     String,
+    agent_id       String,
+    path           String,
+    generation     String,
+    byte_offset    UInt64,
+    mtime          DateTime64(3, 'UTC'),
+    raw            String CODEC(ZSTD(3)),
+    ingested_at    DateTime64(3, 'UTC') DEFAULT now64(3),
+
+    type           LowCardinality(String) DEFAULT JSONExtractString(raw, 'type'),
+    entry_id       String DEFAULT JSONExtractString(raw, 'id'),
+    parent_id      String DEFAULT JSONExtractString(raw, 'parentId'),
+    ts             DateTime64(3, 'UTC') DEFAULT coalesce(parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'timestamp'), 3, 'UTC'), mtime),
+    role           LowCardinality(String) DEFAULT if(type = 'message', JSONExtractString(raw, 'message', 'role'), ''),
+    cwd            String DEFAULT if(type = 'session', JSONExtractString(raw, 'cwd'), ''),
+    parent_session String DEFAULT if(type = 'session', JSONExtractString(raw, 'parentSession'), ''),
+    name           String DEFAULT if(type = 'session_info', JSONExtractString(raw, 'name'), ''),
+    model          LowCardinality(String) DEFAULT multiIf(type = 'message', JSONExtractString(raw, 'message', 'model'), type = 'model_change', JSONExtractString(raw, 'modelId'), JSONExtractString(raw, 'model')),
+    provider       LowCardinality(String) DEFAULT if(type = 'message', JSONExtractString(raw, 'message', 'provider'), JSONExtractString(raw, 'provider')),
+    -- the usage object that counts toward the session, else '': assistant
+    -- replies, usage entries, compaction and branch summaries (never a
+    -- toolResult's: the subagent tool reports its child's cost, which the
+    -- child's run file already holds)
+    usage_json     String DEFAULT multiIf(type = 'message' AND role = 'assistant', JSONExtractRaw(raw, 'message', 'usage'), type IN ('usage', 'compaction', 'branch_summary'), JSONExtractRaw(raw, 'usage'), ''),
+    input_tokens       UInt64 DEFAULT JSONExtractUInt(usage_json, 'input'),
+    output_tokens      UInt64 DEFAULT JSONExtractUInt(usage_json, 'output'),
+    cache_read_tokens  UInt64 DEFAULT JSONExtractUInt(usage_json, 'cacheRead'),
+    cache_write_tokens UInt64 DEFAULT JSONExtractUInt(usage_json, 'cacheWrite'),
+    reasoning_tokens   UInt64 DEFAULT JSONExtractUInt(usage_json, 'reasoning'),
+    cost_usd           Float64 DEFAULT JSONExtractFloat(usage_json, 'cost', 'total')
+)
+ENGINE = ReplacingMergeTree(ingested_at)
+PARTITION BY toYYYYMM(ts)
+ORDER BY (os_user, session_id, path, generation, byte_offset)
+SETTINGS non_replicated_deduplication_window = 100000;
+
+-- One row per Pi message content block: prompts, replies, thinking, tool
+-- calls and tool results. Filled by pi_blocks_mv; rebuildable from pi_lines.
+CREATE TABLE IF NOT EXISTS claude.pi_blocks
+(
+    os_user      LowCardinality(String),
+    project      LowCardinality(String),
+    session_id   String,
+    agent_id     String,
+    path         String,
+    generation   String,
+    byte_offset  UInt64,
+    block_index  UInt16,
+    ts           DateTime64(3, 'UTC'),
+    role         LowCardinality(String),
+    kind         LowCardinality(String),
+    tool_name    LowCardinality(String),
+    tool_call_id String,
+    is_error     Bool,
+    text         String CODEC(ZSTD(3)),
+    INDEX text_idx text TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(text))
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (os_user, session_id, ts, byte_offset, block_index)
+SETTINGS non_replicated_deduplication_window = 100000;
+
+-- DEFINER as on blocks_mv: ingest holds INSERT on pi_lines only.
+CREATE MATERIALIZED VIEW IF NOT EXISTS claude.pi_blocks_mv TO claude.pi_blocks
+DEFINER = default SQL SECURITY DEFINER
+AS
+WITH
+    JSONType(raw, 'message', 'content') = 'String' AS is_plain,
+    if(is_plain,
+       [concat('{"type":"text","text":', JSONExtractRaw(raw, 'message', 'content'), '}')],
+       JSONExtractArrayRaw(raw, 'message', 'content')) AS content
+SELECT
+    os_user, project, session_id, agent_id, path, generation, byte_offset,
+    toUInt16(idx - 1) AS block_index,
+    ts,
+    role,
+    if(role = 'toolResult', 'toolResult', JSONExtractString(b, 'type')) AS kind,
+    if(role = 'toolResult', JSONExtractString(raw, 'message', 'toolName'), JSONExtractString(b, 'name')) AS tool_name,
+    if(role = 'toolResult', JSONExtractString(raw, 'message', 'toolCallId'), JSONExtractString(b, 'id')) AS tool_call_id,
+    JSONExtractBool(raw, 'message', 'isError') AS is_error,
+    multiIf(
+        JSONExtractString(b, 'type') = 'thinking', JSONExtractString(b, 'thinking'),
+        JSONExtractString(b, 'type') = 'toolCall', JSONExtractRaw(b, 'arguments'),
+        JSONExtractString(b, 'text')) AS text
+FROM claude.pi_lines
+ARRAY JOIN content AS b, arrayEnumerate(content) AS idx
+WHERE type = 'message' AND role IN ('user', 'assistant', 'toolResult');
+
+-- One row per Pi session (main file, subagent runs and forks together). A
+-- line that repeats one already counted, byte for byte, is counted once for
+-- the user, in the session that started first; inside a session the copy in
+-- the main file (agent_id '') is kept. So a /fork or /clone child shows only
+-- its own work, and the inherited spend stays with the parent. cost_usd is
+-- the sum of the cost Pi recorded per reply, per usage entry and per
+-- compaction or branch summary. The dedupe groups by a hash of raw and keeps
+-- only the small columns of the chosen copy, so raw is read once and never
+-- sorted.
+CREATE VIEW IF NOT EXISTS claude.pi_sessions AS
+SELECT
+    os_user,
+    session_id,
+    any(project) AS project,
+    anyIf(cwd, type = 'session' AND agent_id = '') AS cwd,
+    argMaxIf(name, ts, type = 'session_info' AND agent_id = '') AS session_name,
+    min(ts) AS started,
+    max(ts) AS ended,
+    dateDiff('second', started, ended) AS wall_seconds,
+    countIf(role = 'user' AND agent_id = '') AS prompts,
+    uniqExactIf(agent_id, agent_id != '') AS subagents,
+    countIf(type = 'compaction') AS compactions,
+    countIf(role = 'assistant') AS api_requests,
+    sum(input_tokens) AS input_tokens,
+    sum(output_tokens) AS output_tokens,
+    sum(cache_read_tokens) AS cache_read_tokens,
+    sum(cache_write_tokens) AS cache_write_tokens,
+    sum(reasoning_tokens) AS reasoning_tokens,
+    sum(cost_usd) AS cost_usd,
+    groupUniqArrayIf(model, model != '') AS models
+FROM
+(
+    SELECT
+        os_user,
+        k.1 AS session_id, k.2 AS agent_id, k.3 AS project, k.4 AS type, k.5 AS ts,
+        k.6 AS role, k.7 AS cwd, k.8 AS name, k.9 AS model,
+        k.10 AS input_tokens, k.11 AS output_tokens, k.12 AS cache_read_tokens,
+        k.13 AS cache_write_tokens, k.14 AS reasoning_tokens, k.15 AS cost_usd
+    FROM
+    (
+        SELECT
+            l.os_user AS os_user,
+            argMin((l.session_id, l.agent_id, l.project, l.type, l.ts, l.role, l.cwd, l.name, l.model,
+                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_write_tokens,
+                    l.reasoning_tokens, l.cost_usd),
+                   (h.header_ts, l.session_id, l.agent_id, l.path, l.generation, l.byte_offset)) AS k
+        FROM claude.pi_lines AS l
+        INNER JOIN
+        (
+            SELECT os_user, session_id,
+                   ifNull(minIfOrNull(ts, type = 'session' AND agent_id = ''), min(ts)) AS header_ts
+            FROM claude.pi_lines
+            GROUP BY os_user, session_id
+        ) AS h ON l.os_user = h.os_user AND l.session_id = h.session_id
+        GROUP BY l.os_user, cityHash64(l.raw)
+    )
+)
+GROUP BY os_user, session_id;
+
+-- Codex rollouts (~/.codex/sessions and archived_sessions), one row per line.
+-- Moved out of home_lines on 2026-12-20 (ADR-0051). input_tokens etc. are one
+-- API request's usage (token_usage_record lines, newer Codex only); cum_* are
+-- the running totals Codex writes in event_msg token_count. Codex counts
+-- cached tokens inside input_tokens.
+CREATE TABLE IF NOT EXISTS claude.codex_lines
+(
+    os_user        LowCardinality(String),
+    session_id     String,
+    path           String,
+    generation     String,
+    byte_offset    UInt64,
+    mtime          DateTime64(3, 'UTC'),
+    raw            String CODEC(ZSTD(3)),
+    ingested_at    DateTime64(3, 'UTC') DEFAULT now64(3),
+
+    type           LowCardinality(String) DEFAULT JSONExtractString(raw, 'type'),
+    item_type      LowCardinality(String) DEFAULT JSONExtractString(raw, 'payload', 'type'),
+    role           LowCardinality(String) DEFAULT JSONExtractString(raw, 'payload', 'role'),
+    ts             DateTime64(3, 'UTC') DEFAULT coalesce(parseDateTime64BestEffortOrNull(JSONExtractString(raw, 'timestamp'), 3, 'UTC'), mtime),
+    cwd            String DEFAULT if(type IN ('session_meta', 'turn_context'), JSONExtractString(raw, 'payload', 'cwd'), ''),
+    model          LowCardinality(String) DEFAULT if(type IN ('turn_context', 'token_usage_record'), JSONExtractString(raw, 'payload', 'model'), ''),
+    originator     LowCardinality(String) DEFAULT if(type = 'session_meta', JSONExtractString(raw, 'payload', 'originator'), ''),
+    cli_version    LowCardinality(String) DEFAULT if(type = 'session_meta', JSONExtractString(raw, 'payload', 'cli_version'), ''),
+    parent_session String DEFAULT if(type = 'session_meta', JSONExtractString(raw, 'payload', 'source', 'subagent', 'thread_spawn', 'parent_thread_id'), ''),
+    response_id    String DEFAULT if(type = 'token_usage_record', JSONExtractString(raw, 'payload', 'response_id'), ''),
+    input_tokens        UInt64 DEFAULT if(type = 'token_usage_record', JSONExtractUInt(raw, 'payload', 'usage', 'input_tokens'), 0),
+    cached_input_tokens UInt64 DEFAULT if(type = 'token_usage_record', JSONExtractUInt(raw, 'payload', 'usage', 'cached_input_tokens'), 0),
+    output_tokens       UInt64 DEFAULT if(type = 'token_usage_record', JSONExtractUInt(raw, 'payload', 'usage', 'output_tokens'), 0),
+    reasoning_tokens    UInt64 DEFAULT if(type = 'token_usage_record', JSONExtractUInt(raw, 'payload', 'usage', 'reasoning_output_tokens'), 0),
+    cum_input_tokens        UInt64 DEFAULT if(item_type = 'token_count', JSONExtractUInt(raw, 'payload', 'info', 'total_token_usage', 'input_tokens'), 0),
+    cum_cached_input_tokens UInt64 DEFAULT if(item_type = 'token_count', JSONExtractUInt(raw, 'payload', 'info', 'total_token_usage', 'cached_input_tokens'), 0),
+    cum_output_tokens       UInt64 DEFAULT if(item_type = 'token_count', JSONExtractUInt(raw, 'payload', 'info', 'total_token_usage', 'output_tokens'), 0),
+    cum_reasoning_tokens    UInt64 DEFAULT if(item_type = 'token_count', JSONExtractUInt(raw, 'payload', 'info', 'total_token_usage', 'reasoning_output_tokens'), 0)
+)
+ENGINE = ReplacingMergeTree(ingested_at)
+PARTITION BY toYYYYMM(ts)
+ORDER BY (os_user, session_id, path, generation, byte_offset)
+SETTINGS non_replicated_deduplication_window = 100000;
+
+-- One row per Codex message content block, tool call and tool output.
+-- Filled by codex_blocks_mv; rebuildable from codex_lines.
+CREATE TABLE IF NOT EXISTS claude.codex_blocks
+(
+    os_user      LowCardinality(String),
+    session_id   String,
+    path         String,
+    generation   String,
+    byte_offset  UInt64,
+    block_index  UInt16,
+    ts           DateTime64(3, 'UTC'),
+    role         LowCardinality(String),
+    kind         LowCardinality(String),
+    tool_name    LowCardinality(String),
+    call_id      String,
+    text         String CODEC(ZSTD(3)),
+    INDEX text_idx text TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(text))
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (os_user, session_id, ts, byte_offset, block_index)
+SETTINGS non_replicated_deduplication_window = 100000;
+
+-- DEFINER as on blocks_mv: ingest holds INSERT on codex_lines only.
+-- Reasoning items are left out: their summary is empty and their content
+-- encrypted.
+CREATE MATERIALIZED VIEW IF NOT EXISTS claude.codex_blocks_mv TO claude.codex_blocks
+DEFINER = default SQL SECURITY DEFINER
+AS
+WITH if(item_type = 'message', JSONExtractArrayRaw(raw, 'payload', 'content'), [JSONExtractRaw(raw, 'payload')]) AS content
+SELECT
+    os_user, session_id, path, generation, byte_offset,
+    toUInt16(idx - 1) AS block_index,
+    ts,
+    role,
+    if(item_type = 'message', JSONExtractString(b, 'type'), item_type) AS kind,
+    JSONExtractString(b, 'name') AS tool_name,
+    JSONExtractString(b, 'call_id') AS call_id,
+    multiIf(
+        item_type = 'message', JSONExtractString(b, 'text'),
+        item_type = 'function_call', JSONExtractString(b, 'arguments'),
+        item_type = 'custom_tool_call', JSONExtractString(b, 'input'),
+        JSONType(b, 'output') = 'String', JSONExtractString(b, 'output'),
+        arrayStringConcat(arrayMap(x -> JSONExtractString(x, 'text'), JSONExtractArrayRaw(b, 'output')), '\n')) AS text
+FROM claude.codex_lines
+ARRAY JOIN content AS b, arrayEnumerate(content) AS idx
+WHERE type = 'response_item' AND item_type IN ('message', 'function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output');
+
+-- One row per Codex session. A rollout moved to archived_sessions is stored
+-- under both paths; lines are counted once. Tokens are the largest running
+-- total Codex wrote; input_tokens excludes cached tokens, as on the Claude
+-- and Pi views. Codex records no cost. A forked rollout (its first
+-- session_meta has forked_from_id) first repeats the parent's events,
+-- re-stamped, with running totals that go on from the parent's. Its own part
+-- starts at the first task_started whose started_at is at or after the
+-- fork's creation; the view counts prompts, turns and requests from there
+-- and subtracts the largest total written before it.
+CREATE VIEW IF NOT EXISTS claude.codex_sessions AS
+SELECT
+    os_user,
+    session_id,
+    argMinIf(cwd, byte_offset, cwd != '') AS cwd,
+    min(ts) AS started,
+    max(ts) AS ended,
+    dateDiff('second', started, ended) AS wall_seconds,
+    argMinIf(originator, byte_offset, originator != '') AS originator,
+    argMinIf(cli_version, byte_offset, cli_version != '') AS cli_version,
+    anyIf(parent_session, parent_session != '') AS parent_session,
+    -- Codex up to 0.144 writes event_msg user_message for a prompt; 0.153 and
+    -- later write event_msg item_completed with a UserMessage item instead.
+    -- No rollout holds both. An answer typed during a turn is a UserMessage
+    -- too, so prompts can exceed turns.
+    countIf(own AND type = 'event_msg' AND (item_type = 'user_message'
+            OR (item_type = 'item_completed' AND JSONExtractString(raw, 'payload', 'item', 'type') = 'UserMessage'))) AS prompts,
+    countIf(own AND type = 'event_msg' AND item_type = 'task_complete') AS turns,
+    if(countIf(own AND type = 'token_usage_record') > 0, countIf(own AND type = 'token_usage_record'),
+       uniqExactIf((cum_input_tokens, cum_output_tokens), own AND item_type = 'token_count' AND cum_input_tokens > 0)) AS api_requests,
+    toUInt64(greatest(
+        (toInt64(maxIf(cum_input_tokens, own)) - toInt64(maxIf(cum_input_tokens, NOT own)))
+        - (toInt64(maxIf(cum_cached_input_tokens, own)) - toInt64(maxIf(cum_cached_input_tokens, NOT own))), 0)) AS input_tokens,
+    toUInt64(greatest(toInt64(maxIf(cum_cached_input_tokens, own)) - toInt64(maxIf(cum_cached_input_tokens, NOT own)), 0)) AS cache_read_tokens,
+    toUInt64(greatest(toInt64(maxIf(cum_output_tokens, own)) - toInt64(maxIf(cum_output_tokens, NOT own)), 0)) AS output_tokens,
+    toUInt64(greatest(toInt64(maxIf(cum_reasoning_tokens, own)) - toInt64(maxIf(cum_reasoning_tokens, NOT own)), 0)) AS reasoning_tokens,
+    groupUniqArrayIf(model, own AND model != '') AS models,
+    CAST(NULL AS Nullable(Float64)) AS cost_usd
+FROM
+(
+    SELECT l.*,
+           NOT f.forked OR l.byte_offset = f.meta_offset OR l.byte_offset >= f.own_from AS own
+    FROM (SELECT * FROM claude.codex_lines FINAL LIMIT 1 BY os_user, session_id, cityHash64(raw)) AS l
+    INNER JOIN
+    (
+        SELECT os_user, session_id, meta_offset,
+               JSONExtractString(first_meta, 'payload', 'forked_from_id') != '' AS forked,
+               toUInt32(toUnixTimestamp(parseDateTime64BestEffortOrZero(JSONExtractString(first_meta, 'payload', 'timestamp'), 3, 'UTC'))) AS created_s,
+               arrayFirstIndex(x -> x.2 >= created_s, starts) AS own_idx,
+               if(own_idx = 0, toUInt64(18446744073709551615), starts[own_idx].1) AS own_from
+        FROM
+        (
+            SELECT os_user, session_id,
+                   argMinIf(raw, byte_offset, type = 'session_meta') AS first_meta,
+                   minIf(byte_offset, type = 'session_meta') AS meta_offset,
+                   arraySort(groupArrayIf((byte_offset, toUInt32(JSONExtractUInt(raw, 'payload', 'started_at'))),
+                                          type = 'event_msg' AND item_type = 'task_started')) AS starts
+            FROM claude.codex_lines FINAL
+            GROUP BY os_user, session_id
+        )
+    ) AS f USING (os_user, session_id)
+)
+GROUP BY os_user, session_id;
+
+-- Every session of every harness. cost_usd is NULL for Codex. Codex project
+-- is its cwd (Codex has no project slug). Filter by os_user and session_id:
+-- the claude half reads claude.sessions, which aggregates all of claude.lines
+-- and runs past the 30 s gateway timeout without that filter. For counts
+-- across users, query pi_sessions and codex_sessions directly.
+CREATE VIEW IF NOT EXISTS claude.all_sessions AS
+SELECT 'claude' AS harness, os_user, session_id, toString(project) AS project, cwd, started, ended,
+       toUInt64(prompts) AS prompts, toUInt64(api_requests) AS api_requests,
+       toUInt64(input_tokens) AS input_tokens, toUInt64(output_tokens) AS output_tokens,
+       toUInt64(cache_read_tokens) AS cache_read_tokens, toUInt64(cache_creation_tokens) AS cache_write_tokens,
+       CAST(models AS Array(String)) AS models, CAST(cost_usd AS Nullable(Float64)) AS cost_usd
+FROM claude.sessions
+UNION ALL
+SELECT 'pi', os_user, session_id, toString(project), cwd, started, ended,
+       toUInt64(prompts), toUInt64(api_requests), toUInt64(input_tokens), toUInt64(output_tokens),
+       toUInt64(cache_read_tokens), toUInt64(cache_write_tokens),
+       CAST(models AS Array(String)), CAST(cost_usd AS Nullable(Float64))
+FROM claude.pi_sessions
+UNION ALL
+SELECT 'codex', os_user, session_id, cwd, cwd, started, ended,
+       toUInt64(prompts), toUInt64(api_requests), toUInt64(input_tokens), toUInt64(output_tokens),
+       toUInt64(cache_read_tokens), toUInt64(0),
+       CAST(models AS Array(String)), cost_usd
+FROM claude.codex_sessions;
 
 -- ===== netsec ===============================================================
 -- What the network IDS records (docs/plans/2026-11-10-network-ids.md,

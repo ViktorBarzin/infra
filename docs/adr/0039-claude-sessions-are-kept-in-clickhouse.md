@@ -2,6 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-08
+- Extended by: ADR-0051
 - Related: ADR-0025 (amended), `docs/research/2026-11-07-session-transcript-store.md`, `docs/architecture/claude-session-store.md`, `stacks/claude-sessions/`, `cli/cmd_claude_sessions.go`, `cli/claude_sessions_ingest.go`
 
 ## Context
@@ -37,6 +38,8 @@ ADR-0025's statement that the on-disk path has no retention limit is superseded:
 ## Update 2026-11-11: the rest of ~/.claude and ~/.codex
 
 For the disposable devvm (`docs/plans/2026-11-11-disposable-devvm.md`) the ingester now also reads each user's `~/.claude` and `~/.codex` outside `projects/`, into `claude.home_files` and `claude.home_lines`, and `homelab claude-sessions restore` writes them back. The same root, `O_NOFOLLOW` and owner rules apply. Point 6 above changes for these files only: credentials and caches are never read into the store, and settings files are stored with their secret values redacted, because unlike transcripts they hold standing keys rather than incidental tool output.
+
+[ADR-0051](0051-pi-and-codex-sessions-are-kept-in-the-session-store.md) (2026-12-20) extends this store to Pi and Codex sessions, in their own `pi_*` and `codex_*` tables.
 
 ## Open questions
 

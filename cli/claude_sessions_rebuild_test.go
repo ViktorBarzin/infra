@@ -393,3 +393,44 @@ func TestIngestDoesNotCountAnEmptyAgentDirAsWaiting(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
+
+// A rebuild restores Pi session files and Codex rollouts with their stored
+// generation in the ingest state, so the first ingest after it sends nothing.
+func TestRebuildRestoreSeedsPiAndCodexFiles(t *testing.T) {
+	src, _, _ := ingestPiCodexFixture(t)
+	homes := t.TempDir()
+	home := filepath.Join(homes, "emo")
+	os.MkdirAll(home, 0o700)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	res, err := runRebuildRestore(rebuildConfig{User: "emo", Home: home, StatePath: statePath, Src: src,
+		Extract: untarSkipOld(home), PageRows: 2})
+	if err != nil || res.Outcome != "restored" || res.Stats.Refused != 0 {
+		t.Fatalf("result %+v %v", res, err)
+	}
+	state, _ := loadState(statePath)
+	for rel, rows := range map[string][]map[string]any{testPiMain: src.pLines, testPiRun: src.pLines, testPiFork: src.pLines, testRollout: src.cLines} {
+		p := filepath.Join(home, rel)
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("%s not restored: %v", rel, err)
+		}
+		s := state.Files[p]
+		if s == nil || s.Inode != inodeOf(t, p) || s.Size != fi.Size() || s.Offset != fi.Size() || s.Gen == "" || s.Gen != storedGen(rows, rel) {
+			t.Errorf("%s state %+v, stored generation %q", rel, s, storedGen(rows, rel))
+		}
+	}
+
+	fake, url, done := startFake(t)
+	defer done()
+	if _, err := runIngest(ingestConfig{HomesRoot: homes, StatePath: statePath, RequireRestore: true,
+		DB: dbConn{URL: url, User: "ingest", Password: "pw"}, Budget: 1 << 20}); err != nil {
+		t.Fatal(err)
+	}
+	var sent int
+	for _, ins := range fake.inserts {
+		sent += len(ins.Rows)
+	}
+	if sent != 0 {
+		t.Fatalf("restored files were sent again: %+v", fake.inserts)
+	}
+}

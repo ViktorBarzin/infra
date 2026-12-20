@@ -437,11 +437,15 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent:  "see how Claude is used here, or read a past conversation",
+			Intent:  "see how Claude and Pi are used here, or read a past conversation",
 			Use:     "homelab claude-usage [--since 30d]  /  homelab claude-usage --session <id|name>",
-			Instead: "grep/rg/jq over ~/.claude/projects",
+			Instead: "grep/rg/jq over ~/.claude/projects and ~/.pi/agent/sessions",
 			Synonyms: []string{"transcript", "session", "past conversation", "what did we do",
-				"claude usage", "cost", "tokens", "history"},
+				"claude usage", "cost", "tokens", "history", "pi usage", "pi cost"},
+			Detail: []string{
+				"Reads ~/.claude/projects and ~/.pi/agent/sessions; one block per user and harness.",
+				"The Pi block shows the cost Pi recorded per reply. --session reads Claude transcripts only.",
+			},
 		},
 		{
 			Intent:  "run a Codex agent or delegate, or see how much Codex we may use now on Anca's shared account: check the budget first and start Codex only when it is open",
@@ -452,15 +456,16 @@ func capabilities() []capability {
 				"codex agent", "run codex", "delegate to codex", "codex delegate", "gpt agent", "openai model"},
 		},
 		{
-			Intent:  "query or search every past Claude session in bulk: cost, tool failures, slow turns, what was worked on",
+			Intent:  "query or search every past Claude Code, Pi and Codex session in bulk: cost, tool failures, slow turns, what was worked on",
 			Use:     "homelab claude-sessions schema  /  homelab claude-sessions sql \"SELECT ...\"",
 			Instead: "grep/rg/jq over ~/.claude/projects, or claude-usage for anything over the 30-day window",
 			Synonyms: []string{"all sessions", "session history", "how to improve", "trends", "tool errors",
-				"failed commands", "spend over time", "search transcripts", "clickhouse", "evals"},
+				"failed commands", "spend over time", "search transcripts", "clickhouse", "evals",
+				"pi sessions", "codex sessions"},
 			Detail: []string{
-				"Every Claude Code session on the devvm since 2026-10, all users, kept forever (ADR-0039).",
+				"Every Claude Code, Pi and Codex session on the devvm, all users, kept forever (ADR-0039, ADR-0051).",
 				"Run `schema` first: it lists the tables and ten example queries.",
-				"Admins only for now. New lines arrive within 15 minutes.",
+				"Admins only for now. New lines arrive within the hour.",
 			},
 		},
 		{

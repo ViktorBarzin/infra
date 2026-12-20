@@ -5,19 +5,23 @@ package main
 //
 // t3-provision-users runs it as root for every account with a home under
 // /home (the roster users, breakglass) on every pass.
-// Once per user and box it writes the user's stored ~/.claude and ~/.codex
-// into their home (as the user, through runuser and tar --skip-old-files),
-// then records every file it wrote in the ingest state as already sent, and
-// leaves a marker in /var/lib/claude-sessions-ingest/restored/<user>.
+// Once per user and box it writes the user's stored ~/.claude, ~/.codex and
+// ~/.pi/agent into their home (as the user, through runuser and tar
+// --skip-old-files), then records every file it wrote in the ingest state as
+// already sent, and leaves a marker in
+// /var/lib/claude-sessions-ingest/restored/<user>.
 //
 // The ingest leaves a user alone until that marker exists (or its state
 // already lists the user's files, which is the live box). Without the wait, a
-// rebuilt box's first, nearly empty history.jsonl or settings file would be
-// ingested before the restore and become the newest copy in the store, and
-// restore would then hand back that copy. Without the seeded state, the first
+// rebuilt box's first, nearly empty history.jsonl or settings file (Claude's
+// or Pi's) would be ingested before the restore and become the newest copy in
+// the store, and restore would then hand back that copy. Without the seeded state, the first
 // ingest after the restore would read every restored file again from the
-// start: whole-file rows sent twice, line files sent again under a new
-// generation, transcripts inserted a second time.
+// start: whole-file rows sent twice, line files (home_lines, Codex rollouts
+// in codex_lines, Pi session files in pi_lines) sent again under a new
+// generation, transcripts inserted a second time. Restored line files are
+// seeded with their stored generation, so the ingest goes on appending
+// under it.
 
 import (
 	"bytes"

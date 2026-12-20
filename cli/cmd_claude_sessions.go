@@ -1,12 +1,12 @@
 package main
 
-// `homelab claude-sessions`: the long-term store of every Claude Code session
-// on the devvm (stacks/claude-sessions, ADR-0039).
+// `homelab claude-sessions`: the long-term store of every Claude Code, Pi and
+// Codex session on the devvm (stacks/claude-sessions, ADR-0039, ADR-0051).
 //
-//	ingest   root, from claude-sessions-ingest.timer: ship new transcript bytes
+//	ingest   root, from claude-sessions-ingest.timer: ship new session bytes
 //	sql      admins: run a read-only query
 //	schema   admins: tables, columns and example queries
-//	restore  admins: write a user's ~/.claude and ~/.codex back from the store
+//	restore  admins: write a user's ~/.claude, ~/.codex and ~/.pi/agent back from the store
 //	mcp-secrets  admins: the MCP secrets the store leaves out, kept in Vault
 
 import (
@@ -32,16 +32,16 @@ const (
 func claudeSessionsCommands() []Command {
 	return []Command{
 		{Path: []string{"claude-sessions", "sql"}, Tier: TierRead,
-			Summary: "query every stored Claude session (admins): claude-sessions sql \"<SELECT ...>\" [--format TSVWithNames|JSONEachRow|...]  (\"-\" reads the query from stdin)",
+			Summary: "query every stored Claude, Pi and Codex session (admins): claude-sessions sql \"<SELECT ...>\" [--format TSVWithNames|JSONEachRow|...]  (\"-\" reads the query from stdin)",
 			Run:     claudeSessionsSQL},
 		{Path: []string{"claude-sessions", "schema"}, Tier: TierRead,
-			Summary: "tables, columns and example queries for the Claude session store (admins)",
+			Summary: "tables, columns and example queries for the session store of Claude, Pi and Codex (admins)",
 			Run:     claudeSessionsSchema},
 		{Path: []string{"claude-sessions", "ingest"}, Tier: TierWrite,
-			Summary: "ship new transcript bytes and the rest of ~/.claude and ~/.codex into the session store (root; run by claude-sessions-ingest.timer): claude-sessions ingest [--user <name>] [--homes /home]",
+			Summary: "ship new session bytes and the rest of ~/.claude, ~/.codex and ~/.pi/agent into the session store (root; run by claude-sessions-ingest.timer): claude-sessions ingest [--user <name>] [--homes /home]",
 			Run:     claudeSessionsIngest},
 		{Path: []string{"claude-sessions", "restore"}, Tier: TierWrite,
-			Summary: "write a user's ~/.claude and ~/.codex back from the store so claude --resume works after a rebuild (admins): claude-sessions restore --user <name> (--to <home-dir> | --tar <file|-> | --rebuild) [--session <id>] [--path <rel>]... [--force]",
+			Summary: "write a user's ~/.claude, ~/.codex and ~/.pi/agent back from the store so claude --resume works after a rebuild (admins): claude-sessions restore --user <name> (--to <home-dir> | --tar <file|-> | --rebuild) [--session <id>] [--path <rel>]... [--force]",
 			Run:     claudeSessionsRestore},
 		{Path: []string{"claude-sessions", "mcp-secrets"}, Tier: TierWrite,
 			Summary: "keep the MCP server secrets the store leaves out in Vault and put them back after a rebuild (admins): claude-sessions mcp-secrets (capture | fill | list) --user <name> [--home <dir>]",
@@ -140,13 +140,15 @@ How to read it
             A typed prompt: role='user' AND kind='text' AND prompt_origin='human'.
   files     large tool outputs (kind tool-result) and subagent metadata; use
             FROM claude.files FINAL.
-  home_files  the rest of ~/.claude and ~/.codex, one row per file (plans,
-            tasks, teams, todos, file-history, settings with secrets
-            redacted, Codex config). path is relative to the home; kind is
-            tool:top-level-entry (claude:plans, codex:sessions). encoding
-            text|base64|omitted. Use FROM claude.home_files FINAL.
-  home_lines  .jsonl home files line by line: .claude/history.jsonl (every
-            typed prompt), Codex rollouts under .codex/sessions/.
+  home_files  the rest of ~/.claude, ~/.codex and ~/.pi/agent, one row per
+            file (plans, tasks, teams, todos, file-history, settings with
+            secrets redacted, Codex config, Pi extension state). path is
+            relative to the home; kind is tool:top-level-entry (claude:plans,
+            codex:config.toml, pi:extensions). encoding text|base64|omitted.
+            Use FROM claude.home_files FINAL.
+  home_lines  other .jsonl home files line by line: .claude/history.jsonl
+            (every typed prompt), .codex/history.jsonl and
+            session_index.jsonl, Pi subagent-artifacts transcripts.
   sessions  view, one row per session: cost_usd, prompts, human_prompts,
             subagents, compactions, api_requests, tokens, models,
             started/ended. cost_usd sums the last cost-state of each Claude
@@ -156,6 +158,30 @@ How to read it
             Use it for spend per model. Do NOT arrayJoin(sessions.models):
             that credits a session's whole cost to every model it used.
   turns     view, one row per finished turn with duration_ms.
+
+  pi_lines  one row per Pi session line (~/.pi/agent/sessions), abandoned
+            branches included. type session|message|model_change|usage|
+            compaction|...; role user|assistant|toolResult. agent_id '' is
+            the main file, "<runId>/run-N" a subagent run, "forks/..." a
+            fork that repeats its parent's lines. Sum from pi_sessions.
+  pi_blocks  one row per Pi message content block. kind text|thinking|
+            toolCall|toolResult; toolCall text is the arguments JSON. Join on
+            tool_call_id.
+  pi_sessions  view, one row per Pi session (runs and forks included):
+            prompts, subagents, api_requests, tokens, models. cost_usd is the
+            cost Pi recorded.
+  codex_lines  one row per Codex rollout line. type session_meta|
+            response_item|event_msg|turn_context|token_usage_record;
+            item_type is payload.type. Use FROM claude.codex_lines FINAL.
+  codex_blocks  one row per Codex message block or tool item. kind
+            input_text|output_text|function_call|function_call_output|
+            custom_tool_call|custom_tool_call_output. Join on call_id.
+  codex_sessions  view, one row per Codex session: prompts, turns, tokens,
+            models. Codex records no cost.
+  all_sessions  view, every session of every harness: harness
+            claude|pi|codex, tokens, models, cost_usd (NULL for Codex).
+            Filter by os_user and session_id: its claude half reads
+            sessions, which runs past the 30 s limit for a whole user.
 
 Search: hasAnyTokens(text, 'traefik') / hasAllTokens(text, ['git','crypt'])
 use the text index (case-insensitive, whole words). ILIKE '%...%' works but
@@ -198,6 +224,19 @@ Examples
   -- turn time and context compactions per week
   SELECT toStartOfWeek(ts) week, count() turns, round(quantile(0.5)(duration_ms)/1000,1) p50_s
   FROM claude.turns GROUP BY week ORDER BY week
+
+  -- Pi and Codex sessions per user (cost_usd is NULL for Codex)
+  SELECT 'pi' harness, os_user, count() sessions, round(sum(cost_usd),2) usd FROM claude.pi_sessions GROUP BY os_user
+  UNION ALL
+  SELECT 'codex', os_user, count(), NULL FROM claude.codex_sessions GROUP BY os_user
+
+  -- one session, whichever harness ran it
+  SELECT harness, started, prompts, cost_usd FROM claude.all_sessions
+  WHERE os_user='wizard' AND session_id='<id>'
+
+  -- Pi spend per day
+  SELECT toDate(started) day, count() sessions, round(sum(cost_usd),2) usd
+  FROM claude.pi_sessions WHERE os_user='wizard' GROUP BY day ORDER BY day
 `
 
 func claudeSessionsSchema(args []string) error {
@@ -273,8 +312,8 @@ func claudeSessionsIngest(args []string) error {
 		status = "error"
 	}
 	// key=value so Loki can filter it by the unit label (devvm-io-guard.md).
-	fmt.Printf("claude-sessions-ingest status=%s users=%d files_seen=%d files_changed=%d lines=%d bytes=%d side_files=%d home_files=%d home_lines=%d file_errors=%d users_waiting_for_restore=%d mcp_uncaptured=%d mcp_unfilled=%d duration_ms=%d\n",
-		status, st.Users, st.FilesSeen, st.FilesChanged, st.Lines, st.Bytes, st.SideFiles, st.HomeFiles, st.HomeLines, st.FileErrors, st.UsersWaiting, st.MCPUncaptured, st.MCPUnfilled, dur.Milliseconds())
+	fmt.Printf("claude-sessions-ingest status=%s users=%d files_seen=%d files_changed=%d lines=%d bytes=%d side_files=%d home_files=%d home_lines=%d pi_lines=%d codex_lines=%d file_errors=%d users_waiting_for_restore=%d mcp_uncaptured=%d mcp_unfilled=%d duration_ms=%d\n",
+		status, st.Users, st.FilesSeen, st.FilesChanged, st.Lines, st.Bytes, st.SideFiles, st.HomeFiles, st.HomeLines, st.PiLines, st.CodexLines, st.FileErrors, st.UsersWaiting, st.MCPUncaptured, st.MCPUnfilled, dur.Milliseconds())
 	if metrics != "" {
 		writeIngestMetrics(metrics, st, runErr == nil, dur)
 	}

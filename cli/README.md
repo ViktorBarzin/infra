@@ -617,16 +617,24 @@ Both are admin-only: they read `/etc/claude-sessions/reader.env`, which is
 100,000-row limit.
 
 `homelab claude-sessions ingest` is the write half, run as root by
-`claude-sessions-ingest.timer` every 15 minutes. It sends only the bytes
+`claude-sessions-ingest.timer` every hour. It sends only the bytes
 appended to each transcript since the last run, with a dedup token per batch.
 Since 2026-11-11 it also sends the rest of `~/.claude` and `~/.codex`
-(history, plans, tasks, teams, todos, file-history, workflows, Codex sessions,
-settings with secrets redacted, and a reduced `~/.claude.json` with project
-trust, user-scope MCP servers and the onboarding flags) to `claude.home_files`
-and `claude.home_lines`, never credentials or caches.
+(history, plans, tasks, teams, todos, file-history, workflows, settings with
+secrets redacted, and a reduced `~/.claude.json` with project trust,
+user-scope MCP servers and the onboarding flags) to `claude.home_files` and
+`claude.home_lines`, never credentials or caches. Since v0.70 (ADR-0051) it
+walks `~/.pi/agent` too: Pi session files (main sessions, subagent runs and
+forks) go line by line to `claude.pi_lines`, Codex rollouts to
+`claude.codex_lines` instead of `home_lines`, and Pi settings and extension
+state to `home_files`. Pi's `auth.json`, `mcp-auth.json`, `models.json`,
+`models-store.json`, `mcp.json`, `web-search.json`, `npm/`, `git/` and
+`pi-blackhole/` are never sent. Views `pi_sessions`, `codex_sessions` and `all_sessions` (column
+`harness`: claude, pi or codex) sit on top.
 
 `homelab claude-sessions restore --user <name> (--to <home> | --tar -)
-[--session <id>] [--path <rel>]... [--force]` writes it all back (`--path`: only
+[--session <id>] [--path <rel>]... [--force]` writes it all back, `~/.pi/agent`
+included (`--path`: only
 those stored home files), so `claude --resume` works on a
 rebuilt devvm. Existing files are kept unless `--force`; redacted settings come
 back under the real name without the redacted keys (or as `<name>.from-store`
@@ -852,6 +860,23 @@ Rooms come from the `rooms` attribute of `vacuum.yiko`. `photo` and `clean`
 refuse 22:00-08:00 London time, the robot's own do-not-disturb window, unless
 `--night` is set. This is a scoped exception to ADR-0012; see its 2026-11-14
 note. Runbook: `docs/runbooks/london-yiko.md`.
+
+### v0.70: Pi and Codex in the session store; claude-usage counts Pi
+
+- Pi and Codex sessions are stored in `claude.pi_lines`, `pi_blocks`,
+  `pi_sessions` and `claude.codex_lines`, `codex_blocks`, `codex_sessions`.
+  The view `claude.all_sessions` has a `harness` column (claude, pi or codex).
+  The Claude tables and their queries are unchanged. `claude-sessions ingest`
+  prints `pi_lines=` and `codex_lines=` after `home_lines=`.
+- `claude-sessions restore` brings back `~/.pi/agent` as well as `~/.claude`
+  and `~/.codex`.
+- `claude-usage` reads `~/.pi/agent/sessions` too and shows one block per
+  user and harness, with the cost Pi recorded for each reply.
+- Pi subagent runs and forks count toward the parent user's tokens and cost,
+  not as sessions. Claude subagent transcripts are still not counted.
+- `--json` gained a harness level: `Users.<user>.<claude|pi>`.
+
+Design: ADR-0051, `docs/architecture/claude-session-store.md`.
 
 ### v0.69 — pages: saved state per public link
 

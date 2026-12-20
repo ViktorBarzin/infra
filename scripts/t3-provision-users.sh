@@ -2531,7 +2531,7 @@ done < <(jq -r '.accounts[] | [.os_user, .tier, .shell, (if (.groups|length)==0 
 
 # --- session-store (disposable devvm, 2026-11-11) ---
 # 4a) agent state from the session store. On a rebuilt box, each user's
-# ~/.claude and ~/.codex come back from the claude-sessions ClickHouse once,
+# ~/.claude, ~/.codex and ~/.pi/agent come back from the claude-sessions ClickHouse once,
 # here, before step 5 starts their T3 serve and before the ingest takes the
 # user on (it waits for this step's marker). `restore --rebuild` writes as the
 # user through runuser and tar --skip-old-files, then records the restored
@@ -2542,7 +2542,7 @@ done < <(jq -r '.accounts[] | [.os_user, .tier, .shell, (if (.groups|length)==0 
 restore_agent_state() {  # restore_agent_state USER
   local user="$1" out bin="${HOMELAB_BIN:-/usr/local/bin/homelab}"
   [[ -x "$bin" ]] || { log "WARN: no $bin -> agent state restore skipped for $user"; return 0; }
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] restore ~/.claude and ~/.codex from the session store -> $user"; return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] restore ~/.claude, ~/.codex and ~/.pi/agent from the session store -> $user"; return 0; fi
   if out="$("$bin" claude-sessions restore --user "$user" --rebuild 2>&1)"; then
     grep -q 'already restored' <<<"$out" || while IFS= read -r l; do log "$user: $l"; done <<<"$out"
   else

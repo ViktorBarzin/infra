@@ -525,6 +525,8 @@ type ingestStats struct {
 	SideFiles     int
 	HomeFiles     int // whole files sent to claude.home_files
 	HomeLines     int // lines sent to claude.home_lines
+	PiLines       int // lines sent to claude.pi_lines
+	CodexLines    int // lines sent to claude.codex_lines
 	FileErrors    int
 	UsersWaiting  int // users skipped until restore --rebuild has run for them
 	MCPUncaptured int // live MCP server entries with secrets that are new or changed since the last capture (uncapturedMCPEntries)
@@ -552,9 +554,12 @@ type sideFileRow struct {
 	Content   string `json:"content"`
 }
 
-// runIngest does one pass over every user's ~/.claude and ~/.codex. A database error
-// stops the run (the state keeps every batch that was accepted); a problem
-// with one file is counted and the run moves on.
+// runIngest does one pass over every user's ~/.claude, ~/.codex and
+// ~/.pi/agent: Claude transcripts to claude.lines, Pi session files to
+// claude.pi_lines, Codex rollouts to claude.codex_lines, other .jsonl files
+// to claude.home_lines and the rest whole to claude.home_files. A database
+// error stops the run (the state keeps every batch that was accepted); a
+// problem with one file is counted and the run moves on.
 func runIngest(cfg ingestConfig) (ingestStats, error) {
 	var st ingestStats
 	unlock, err := lockIngestState(cfg.StatePath)
@@ -609,7 +614,11 @@ func runIngest(cfg ingestConfig) (ingestStats, error) {
 			case homeTranscript:
 				return ingestOne(cfg, state, &st, user, owner, abs, info)
 			case homeAppend:
-				return ingestHomeAppend(cfg, state, &st, user, owner, abs, rel)
+				return ingestHomeAppend(cfg, state, &st, owner, abs, homeLinesTarget(&st, user, rel))
+			case homePi:
+				return ingestHomeAppend(cfg, state, &st, owner, abs, piLinesTarget(&st, user, rel, info))
+			case homeCodex:
+				return ingestHomeAppend(cfg, state, &st, owner, abs, codexLinesTarget(&st, user, rel, info))
 			}
 			if unchangedSinceLastRun(state.Files[abs], d) && !needsRedactRefresh(rel, state.Files[abs]) {
 				return nil
@@ -657,8 +666,8 @@ func runIngest(cfg ingestConfig) (ingestStats, error) {
 	return st, persistState(cfg.StatePath, state)
 }
 
-// hasAgentDirs reports whether home has a ~/.claude or ~/.codex with
-// anything in it, the users worth counting as waiting.
+// hasAgentDirs reports whether home has a ~/.claude, ~/.codex or ~/.pi/agent
+// with anything in it, the users worth counting as waiting.
 func hasAgentDirs(home string) bool {
 	for _, r := range homeRoots {
 		if d, err := os.Open(filepath.Join(home, r)); err == nil {

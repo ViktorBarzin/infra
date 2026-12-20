@@ -16,11 +16,12 @@ import (
 // memSource serves what the fake ClickHouse recorded, the way the real
 // queries do: newest row per key, sorted, from/after paging.
 type memSource struct {
-	lines, files, hFiles, hLines []map[string]any
+	lines, files, hFiles, hLines, cLines, pLines []map[string]any
 }
 
 func newMemSource(f *fakeClickHouse) *memSource {
-	return &memSource{lines: f.rows("lines"), files: f.rows("files"), hFiles: f.rows("home_files"), hLines: f.rows("home_lines")}
+	return &memSource{lines: f.rows("lines"), files: f.rows("files"), hFiles: f.rows("home_files"), hLines: f.rows("home_lines"),
+		cLines: f.rows("codex_lines"), pLines: f.rows("pi_lines")}
 }
 
 func (m *memSource) transcriptFiles(user, session string) ([]storedRef, error) {
@@ -101,7 +102,8 @@ func (m *memSource) sideFiles(user, session, after string, limit int) ([]storedF
 
 func (m *memSource) homeFiles(user, session, after string, limit int) ([]storedFile, error) {
 	return m.pageFiles(m.hFiles, func(r map[string]any) bool {
-		return r["os_user"] == user && (session == "" || strings.Contains(r["path"].(string), "/"+session+"/"))
+		p := r["path"].(string)
+		return r["os_user"] == user && (session == "" || strings.Contains(p, "/"+session+"/") || strings.Contains(p, "_"+session+"/"))
 	}, after, limit), nil
 }
 
@@ -123,6 +125,37 @@ func (m *memSource) homeLineFiles(user, session string) ([]storedRef, error) {
 func (m *memSource) homeLines(user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
 	return m.linesOf(m.hLines, func(r map[string]any) bool {
 		return r["os_user"] == user && r["path"] == ref.Path && r["generation"] == ref.Generation
+	}, from, limit), nil
+}
+
+func (m *memSource) agentRows(t agentLinesTable) []map[string]any {
+	if t == piLinesTable {
+		return m.pLines
+	}
+	return m.cLines
+}
+
+// agentLineFiles keeps the generation of the newest row per path, as
+// argMax(generation, ingested_at) does.
+func (m *memSource) agentLineFiles(t agentLinesTable, user, session string) ([]storedRef, error) {
+	seen := map[string]storedRef{}
+	for _, r := range m.agentRows(t) {
+		if r["os_user"] != user || (session != "" && r["session_id"] != session) {
+			continue
+		}
+		p := r["path"].(string)
+		seen[p] = storedRef{Path: p, Session: r["session_id"].(string), Generation: r["generation"].(string), MtimeMs: 1_700_000_000_000}
+	}
+	var out []storedRef
+	for _, k := range sortedRefKeys(seen) {
+		out = append(out, seen[k])
+	}
+	return out, nil
+}
+
+func (m *memSource) agentLines(t agentLinesTable, user string, ref storedRef, from uint64, limit int) ([]storedLine, error) {
+	return m.linesOf(m.agentRows(t), func(r map[string]any) bool {
+		return r["os_user"] == user && r["session_id"] == ref.Session && r["path"] == ref.Path && r["generation"] == ref.Generation
 	}, from, limit), nil
 }
 
@@ -342,5 +375,231 @@ func TestSQLSourceUsesParameters(t *testing.T) {
 	}
 	if strings.Contains(queries[0], "DROP") || !strings.Contains(params[0], "DROP") {
 		t.Fatalf("user input must travel as a parameter: %q %q", queries[0], params[0])
+	}
+}
+
+// Synthetic Pi and Codex files: invented ids, paths and text.
+const (
+	testPiSid    = "0a1b2c3d-0000-4000-8000-000000000001"
+	testPiDir    = ".pi/agent/sessions/--home-emo-code--/2026-12-01T10-00-00-000Z_" + testPiSid
+	testPiMain   = testPiDir + ".jsonl"
+	testPiRun    = testPiDir + "/r1a2b3c4/run-0/session.jsonl"
+	testPiFork   = testPiDir + "/forks/r5e6f7a8/2026-12-01T10-05-00-000Z_0a1b2c3d-0000-4000-8000-0000000000f1.jsonl"
+	testPiCtx    = testPiDir + "/context.md"
+	testPiArt    = ".pi/agent/sessions/--home-emo-code--/subagent-artifacts/r1a2b3c4_worker_output.md"
+	testCodexSid = "0f0e0d0c-0000-4000-8000-00000000000a"
+	testRollout  = ".codex/sessions/2026/12/01/rollout-2026-12-01T10-00-00-" + testCodexSid + ".jsonl"
+)
+
+// piCodexHomeFixture adds Pi and Codex session files to agentHomeFixture.
+func piCodexHomeFixture(t *testing.T) (homes string, home string) {
+	t.Helper()
+	homes, home = agentHomeFixture(t)
+	head := `{"type":"session","version":3,"id":"` + testPiSid + `","timestamp":"2026-12-01T10:00:00.000Z","cwd":"/home/emo/code"}` + "\n" +
+		`{"type":"message","id":"a1","parentId":null,"message":{"role":"user","content":"list the files"}}` + "\n"
+	files := map[string]string{
+		testPiMain:             head + `{"type":"message","id":"a2","parentId":"a1","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":3,"output":2,"cost":{"total":0.01}}}}` + "\n",
+		testPiRun:              `{"type":"session","version":3,"id":"run-sid","parentSession":"` + testPiSid + `"}` + "\n" + `{"type":"message","id":"b1","message":{"role":"user","content":"sub task"}}` + "\n",
+		testPiFork:             head + `{"type":"message","id":"c1","parentId":"a1","message":{"role":"user","content":"fork question"}}` + "\n",
+		testPiCtx:              "# context\n",
+		testPiArt:              "worker output\n",
+		".pi/agent/trust.json": `{"/home/emo/code":true}`,
+		".pi/agent/auth.json":  `{"provider":{"key":"never"}}`,
+		testRollout:            `{"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","payload":{"session_id":"` + testCodexSid + `"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n",
+	}
+	for rel, body := range files {
+		p := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return homes, home
+}
+
+func ingestPiCodexFixture(t *testing.T) (*memSource, string, string) {
+	t.Helper()
+	fake, url, done := startFake(t)
+	defer done()
+	homes, home := piCodexHomeFixture(t)
+	cfg := ingestConfig{HomesRoot: homes, StatePath: filepath.Join(t.TempDir(), "state.json"),
+		DB: dbConn{URL: url, User: "ingest", Password: "pw"}, Budget: 1 << 20}
+	if _, err := runIngest(cfg); err != nil {
+		t.Fatal(err)
+	}
+	return newMemSource(fake), homes, home
+}
+
+// storedGen is the generation the store holds for rel in rows.
+func storedGen(rows []map[string]any, rel string) string {
+	for _, r := range rows {
+		if r["path"] == rel {
+			return r["generation"].(string)
+		}
+	}
+	return ""
+}
+
+// Pi session files (main, run, fork) and a Codex rollout come back byte for
+// byte from their own tables, with the stored generation for the ingest state.
+func TestRestorePiAndCodexRoundTrip(t *testing.T) {
+	src, _, home := ingestPiCodexFixture(t)
+	if len(src.pLines) == 0 || len(src.cLines) == 0 {
+		t.Fatalf("the ingest sent pi_lines=%d codex_lines=%d", len(src.pLines), len(src.cLines))
+	}
+	dest := t.TempDir()
+	st, err := runRestore(src, "emo", "", &dirSink{root: dest}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gens := map[string]string{}
+	for _, f := range st.Files {
+		gens[f.Rel] = f.Gen
+	}
+	for rel, rows := range map[string][]map[string]any{testPiMain: src.pLines, testPiRun: src.pLines, testPiFork: src.pLines, testRollout: src.cLines} {
+		want, _ := os.ReadFile(filepath.Join(home, rel))
+		got, err := os.ReadFile(filepath.Join(dest, rel))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: got %q (%v), want %q", rel, got, err, want)
+		}
+		if g := storedGen(rows, rel); g == "" || gens[rel] != g {
+			t.Errorf("%s: restored with generation %q, stored %q", rel, gens[rel], g)
+		}
+	}
+	for _, rel := range []string{testPiCtx, testPiArt, ".pi/agent/trust.json"} {
+		want, _ := os.ReadFile(filepath.Join(home, rel))
+		if got, err := os.ReadFile(filepath.Join(dest, rel)); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s: got %q (%v), want %q", rel, got, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".pi/agent/auth.json")); err == nil {
+		t.Error(".pi/agent/auth.json must not be restored")
+	}
+	if st.Refused != 0 || len(st.Gapped) != 0 {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+func TestSafeRelAcceptsPiAgentOnly(t *testing.T) {
+	for _, ok := range []string{".pi/agent/sessions/x.jsonl", ".pi/agent/settings.json", ".claude/x", ".codex/x"} {
+		if !safeRel(ok) {
+			t.Errorf("%s should be accepted", ok)
+		}
+	}
+	for _, bad := range []string{".pi/other/x", ".pi/agent/../x", "/abs", ".pi/x", ".pi/agent", "../.pi/agent/x"} {
+		if safeRel(bad) {
+			t.Errorf("%s should be refused", bad)
+		}
+	}
+}
+
+// Until the backfill DELETE, a rollout is in home_lines and codex_lines; it
+// goes into the tar once, from codex_lines.
+func TestRestoreWritesARolloutInBothTablesOnce(t *testing.T) {
+	src := &memSource{
+		hLines: []map[string]any{{"os_user": "emo", "path": testRollout, "generation": "1-1", "byte_offset": float64(0), "raw": `{"from":"home_lines"}`}},
+		cLines: []map[string]any{{"os_user": "emo", "session_id": testCodexSid, "path": testRollout, "generation": "1-1", "byte_offset": float64(0), "raw": `{"from":"codex_lines"}`}},
+	}
+	var buf bytes.Buffer
+	sink := newTarSink(&buf)
+	st, err := runRestore(src, "emo", "", sink, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(&buf)
+	var entries []string
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Typeflag == tar.TypeReg {
+			b, _ := io.ReadAll(tr)
+			entries = append(entries, h.Name+" "+string(b))
+		}
+	}
+	if len(entries) != 1 || entries[0] != testRollout+" "+`{"from":"codex_lines"}`+"\n" || st.Written != 1 {
+		t.Fatalf("entries %q, stats %+v", entries, st)
+	}
+}
+
+// --session reaches a Pi session's lines and the files under its
+// "<ISO>_<sid>/" directory, and nothing of another session.
+func TestRestoreOnePiSession(t *testing.T) {
+	src, _, _ := ingestPiCodexFixture(t)
+	dest := t.TempDir()
+	st, err := runRestore(src, "emo", testPiSid, &dirSink{root: dest}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{testPiMain, testPiRun, testPiFork, testPiCtx} {
+		if _, err := os.Stat(filepath.Join(dest, rel)); err != nil {
+			t.Errorf("%s missing: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{testRollout, testPiArt, ".pi/agent/trust.json", ".claude/history.jsonl"} {
+		if _, err := os.Stat(filepath.Join(dest, rel)); err == nil {
+			t.Errorf("%s is not part of the session", rel)
+		}
+	}
+	if st.Written != 4 {
+		t.Errorf("stats %+v", st)
+	}
+}
+
+// --path with a Codex rollout restores it from codex_lines, and nothing else.
+func TestRestorePathTakesACodexRollout(t *testing.T) {
+	src, _, home := ingestPiCodexFixture(t)
+	dest := t.TempDir()
+	st, err := runRestore(onlyPaths(src, []string{testRollout}), "emo", "", &dirSink{root: dest}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(filepath.Join(home, testRollout))
+	if got, err := os.ReadFile(filepath.Join(dest, testRollout)); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("rollout %q (%v), want %q", got, err, want)
+	}
+	if st.Written != 1 {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+// The agent line queries name the table from the typed const only, group by
+// path and session_id, and read one generation with FINAL.
+func TestSQLSourceAgentLineQueries(t *testing.T) {
+	var queries []string
+	var params []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		queries = append(queries, q.Get("query"))
+		params = append(params, q.Get("param_u")+"|"+q.Get("param_s")+"|"+q.Get("param_p")+"|"+q.Get("param_g")+"|"+q.Get("param_only"))
+		if strings.Contains(q.Get("query"), "GROUP BY") {
+			io.WriteString(w, `{"path":"`+testPiMain+`","session_id":"`+testPiSid+`","generation":"7-8","mtime_ms":1700000000000}`+"\n")
+		}
+	}))
+	defer srv.Close()
+	src := sqlSource{db: dbConn{URL: srv.URL, User: "reader", Password: "pw"}, paths: []string{testPiMain}}
+	refs, err := src.agentLineFiles(piLinesTable, "emo", testPiSid)
+	if err != nil || len(refs) != 1 || refs[0].Generation != "7-8" || refs[0].Session != testPiSid {
+		t.Fatalf("refs %+v %v", refs, err)
+	}
+	if _, err := src.agentLines(codexLinesTable, "emo", storedRef{Path: "p'; DROP", Session: "s", Generation: "g"}, 5, 50); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(queries[0], "FROM claude.pi_lines ") || !strings.Contains(queries[0], "GROUP BY path, session_id") ||
+		!strings.Contains(queries[0], "has({only:Array(String)}, path)") || params[0] != "emo|"+testPiSid+"|||['"+testPiMain+"']" {
+		t.Errorf("agentLineFiles query %q params %q", queries[0], params[0])
+	}
+	if !strings.Contains(queries[1], "FROM claude.codex_lines FINAL") || !strings.Contains(queries[1], "generation = {g:String}") ||
+		!strings.Contains(queries[1], "byte_offset >= 5") || strings.Contains(queries[1], "DROP") || params[1] != "emo|s|p'; DROP|g|" {
+		t.Errorf("agentLines query %q params %q", queries[1], params[1])
 	}
 }

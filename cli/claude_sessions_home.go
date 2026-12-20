@@ -1,16 +1,21 @@
 package main
 
-// The rest of ~/.claude and ~/.codex in the session store, beside the
-// transcripts (ADR-0039; extended for docs/plans/2026-11-11-disposable-devvm.md):
-// prompt history, plans, tasks, teams, todos, file-history, remote/, Codex
-// sessions and the settings files, so `homelab claude-sessions restore` can
-// write a user's agent state back after the devvm is rebuilt.
+// The rest of ~/.claude, ~/.codex and ~/.pi/agent in the session store,
+// beside the transcripts (ADR-0039; extended for
+// docs/plans/2026-11-11-disposable-devvm.md and by ADR-0051): prompt history,
+// plans, tasks, teams, todos, file-history, remote/, Codex and Pi sessions,
+// Pi extension state and the settings files, so `homelab claude-sessions
+// restore` can write a user's agent state back after the devvm is rebuilt.
 //
-// Two tables, by how a file changes:
+// By how a file changes and what it is:
 //
-//	claude.home_lines  .jsonl files (history.jsonl, Codex rollouts), sent line
-//	                   by line like transcripts: an append costs one line.
-//	claude.home_files  everything else, sent whole each time it changes.
+//	claude.pi_lines     Pi session files, line by line (claude_sessions_agents.go).
+//	claude.codex_lines  Codex rollouts, line by line.
+//	claude.home_lines   other .jsonl files (history.jsonl, Codex
+//	                    session_index.jsonl, Pi subagent-artifacts
+//	                    transcripts), sent line by line like transcripts: an
+//	                    append costs one line.
+//	claude.home_files   everything else, sent whole each time it changes.
 //
 // Also kept: ~/.agents/.skill-lock.json and a reduced copy of ~/.claude.json
 // (homeExtraFiles; claude_sessions_claudejson.go says what the copy holds).
@@ -39,7 +44,7 @@ import (
 )
 
 // homeRoots are the directories under each home that the store keeps.
-var homeRoots = []string{".claude", ".codex"}
+var homeRoots = []string{".claude", ".codex", ".pi/agent"}
 
 // homeExtraFiles are single files outside homeRoots that the store keeps:
 // the skills CLI's lockfile, from which claude-skills-update reinstalls a
@@ -55,6 +60,8 @@ const (
 	homeTranscript           // ~/.claude/projects files the transcript ingest handles
 	homeWhole                // claude.home_files
 	homeAppend               // claude.home_lines
+	homePi                   // claude.pi_lines
+	homeCodex                // claude.codex_lines
 )
 
 // homeSkipDirs are never walked, relative to the home directory: caches,
@@ -92,6 +99,22 @@ var homeSkipDirs = map[string]bool{
 	".codex/app-server-daemon":     true,
 	".codex/mcp-oauth-locks":       true,
 	".codex/thread-writer-locks":   true,
+	".pi/agent/npm":                true, // package caches Pi reinstalls at start
+	".pi/agent/git":                true,
+	".pi/agent/pi-blackhole":       true, // runtime queue state: *-pending(.stale).json cursors
+}
+
+// piNeverStored are files under ~/.pi/agent that hold credentials. mcp.json
+// is usually a link to ~/.agents/mcp.json, which walkHome skips anyway; it is
+// listed for a user whose copy is a regular file. web-search.json is where
+// pi-web-access keeps its search API keys.
+var piNeverStored = map[string]bool{
+	".pi/agent/auth.json":         true,
+	".pi/agent/mcp-auth.json":     true,
+	".pi/agent/models.json":       true,
+	".pi/agent/models-store.json": true,
+	".pi/agent/mcp.json":          true,
+	".pi/agent/web-search.json":   true,
 }
 
 // skipHomeDir reports whether a directory (relative to the home) is pruned.
@@ -109,6 +132,9 @@ func skipHomeDir(rel string) bool {
 // homeFileExcluded reports whether a file (relative to the home) must never
 // be sent: a credential, a cache or a runtime file.
 func homeFileExcluded(rel string) bool {
+	if piNeverStored[rel] {
+		return true
+	}
 	base := path.Base(rel)
 	lb := strings.ToLower(base)
 	for _, s := range []string{"token", "credential", "secret", "oauth"} {
@@ -137,12 +163,17 @@ func homeFileExcluded(rel string) bool {
 }
 
 // classifyHomeFile decides where a regular file under a home goes. rel is
-// relative to the home directory, abs is its full path.
+// relative to the home directory, abs is its full path. Session files of
+// every harness come before the exclusion rules, because their base names
+// are generated.
 func classifyHomeFile(home, abs, rel string) (homeClass, pathInfo) {
 	if strings.HasPrefix(rel, ".claude/projects/") {
 		if info, ok := classifyTranscriptPath(filepath.Join(home, ".claude", "projects"), abs); ok {
 			return homeTranscript, info
 		}
+	}
+	if class, info, ok := classifyAgentSessionFile(rel); ok {
+		return class, info
 	}
 	if homeFileExcluded(rel) {
 		return homeSkip, pathInfo{}
@@ -154,8 +185,13 @@ func classifyHomeFile(home, abs, rel string) (homeClass, pathInfo) {
 }
 
 // homeKind labels a row by its tool and top-level entry, e.g. claude:plans,
-// codex:sessions, claude:history.jsonl.
+// codex:sessions, claude:history.jsonl, pi:sessions (the entry under
+// ~/.pi/agent).
 func homeKind(rel string) string {
+	if r, ok := strings.CutPrefix(rel, ".pi/agent/"); ok {
+		first, _, _ := strings.Cut(r, "/")
+		return "pi:" + first
+	}
 	p := strings.SplitN(rel, "/", 3)
 	if len(p) < 2 {
 		return strings.TrimPrefix(rel, ".")
@@ -165,9 +201,11 @@ func homeKind(rel string) string {
 
 // walkHome visits every regular file under home/<root> for each homeRoots
 // entry, then each homeExtraFiles entry, pruning skipped directories and
-// never following symlinks. Symlinks are not kept: the ones under ~/.claude
-// and ~/.codex (CLAUDE.md and AGENTS.md links, skill links, Codex's shared
-// auth.json) are made again by t3-provision-users and claude-skills-update.
+// never following symlinks. Symlinks are not kept: the ones under ~/.claude,
+// ~/.codex and ~/.pi/agent (CLAUDE.md and AGENTS.md links, skill links,
+// Codex's shared auth.json, Pi's AGENTS.md, pstack-models.md, mcp.json and
+// extensions/*.js links) are made again by t3-provision-users and
+// claude-skills-update.
 func walkHome(home string, visit func(abs, rel string, d fs.DirEntry) error) (bool, error) {
 	found := false
 	for _, r := range homeRoots {
@@ -618,10 +656,28 @@ func ingestHomeWhole(cfg ingestConfig, state *ingestState, st *ingestStats, batc
 	return batch.add(b, abs, fst)
 }
 
+// homeLineTarget is where ingestHomeAppend sends a file's lines: the INSERT
+// and the row it makes of one line (generation, file mtime as RFC3339Nano,
+// byte offset, line).
+type homeLineTarget struct {
+	Query string
+	Row   func(gen, mtime string, off int64, line []byte) ([]byte, error)
+}
+
+// homeLinesTarget sends a file's lines to claude.home_lines.
+func homeLinesTarget(st *ingestStats, user, rel string) homeLineTarget {
+	return homeLineTarget{Query: insertHomeLines, Row: func(gen, mtime string, off int64, line []byte) ([]byte, error) {
+		st.HomeLines++
+		return json.Marshal(homeLineRow{OsUser: user, Path: rel, Generation: gen, ByteOffset: off, Mtime: mtime, Raw: string(line)})
+	}}
+}
+
 // ingestHomeAppend sends the lines appended to a .jsonl file since the last
-// run. When the file is read from the start (new, truncated or replaced) it
-// gets a new generation, so restore never mixes lines of two versions.
-func ingestHomeAppend(cfg ingestConfig, state *ingestState, st *ingestStats, user string, owner uint32, abs, rel string) error {
+// run, to the target's table. When the file is read from the start (new,
+// truncated or replaced) it gets a new generation, so restore never mixes
+// lines of two versions; otherwise the stored generation carries on, also
+// when the file moved to another table (Codex rollouts left home_lines).
+func ingestHomeAppend(cfg ingestConfig, state *ingestState, st *ingestStats, owner uint32, abs string, to homeLineTarget) error {
 	f, fi, sys, ok := openOwned(abs, owner)
 	if !ok {
 		st.FileErrors++
@@ -644,10 +700,9 @@ func ingestHomeAppend(cfg ingestConfig, state *ingestState, st *ingestStats, use
 		gen = homeGeneration(sys.Ino, mtime)
 	}
 	mt := fi.ModTime().UTC().Format(time.RFC3339Nano)
-	return appendLines(cfg, state, st, abs, f, sys.Ino, size, mtime, offset, hint, gen, insertHomeLines,
+	return appendLines(cfg, state, st, abs, f, sys.Ino, size, mtime, offset, hint, gen, to.Query,
 		func(off int64, line []byte, _ string) ([]byte, error) {
-			st.HomeLines++
-			return json.Marshal(homeLineRow{OsUser: user, Path: rel, Generation: gen, ByteOffset: off, Mtime: mt, Raw: string(line)})
+			return to.Row(gen, mt, off, line)
 		})
 }
 
