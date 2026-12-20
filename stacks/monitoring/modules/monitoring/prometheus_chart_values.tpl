@@ -4018,13 +4018,27 @@ serverFiles:
             # 154->8, crowdsec-lapi-reconcile 71->5, phpipam-import 74->6,
             # technitium-zone-sync 24->2); chesscom-streak (100), acs-archive
             # (24) and k8s-version-check (24) are unchanged.
+            #
+            # RERUNS (2026-12-20): nightly-chain starts suspended CronJobs as
+            # <cronjob>-chain-<YYYYmmddHHMM> and a manual rerun is usually
+            # <cronjob>-manual-<epoch>, so the old `(.+)-[0-9]{8,}` invented
+            # the cronjobs "broker-sync-backup-chain" and "...-manual", and the
+            # successful 00:23 rerun of the failed 00:00 broker-sync-backup
+            # chain run never counted against it. The regex now strips an
+            # optional -chain/-manual. Second gap, same night: that rerun
+            # Completed after one failed pod, which gives kube_job_status_failed
+            # an EMPTY-reason series of 1, and `unless failed > 0` called it
+            # unsuccessful. "Successful" now excludes only Jobs with a terminal
+            # failure reason. 7-day replay at 15 min: 137 matching steps became
+            # 130, the only change broker-sync-backup 8 -> 1; every other
+            # cronjob identical.
             expr: |
               sum by (namespace, cronjob) (
                 label_replace(
                   kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded", job_name=~".+-[0-9]{8,}"} > 0
                   and on(namespace, job_name)
                   (time() - kube_job_status_start_time) < 21600,
-                  "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
                 )
               ) >= 3
               or
@@ -4033,7 +4047,7 @@ serverFiles:
                   kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded", job_name=~".+-[0-9]{8,}"} > 0
                   and on(namespace, job_name)
                   (time() - kube_job_status_start_time) < 21600,
-                  "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
                 )
               ) > 0
               and on(namespace, cronjob)
@@ -4043,7 +4057,7 @@ serverFiles:
                     kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
                     and on(namespace, job_name)
                     (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
-                    "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                    "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
                   )
                 )
                 > on(namespace, cronjob)
@@ -4052,8 +4066,8 @@ serverFiles:
                     label_replace(
                       kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
                       and on(namespace, job_name) (kube_job_status_active == 0)
-                      unless on(namespace, job_name) (kube_job_status_failed > 0),
-                      "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                      unless on(namespace, job_name) (kube_job_status_failed{reason!=""} > 0),
+                      "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
                     )
                   )
                   or on(namespace, cronjob)
@@ -4062,7 +4076,7 @@ serverFiles:
                       kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
                       and on(namespace, job_name)
                       (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
-                      "cronjob", "$1", "job_name", "(.+)-[0-9]{8,}"
+                      "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
                     )
                   ) * 0
                 )
