@@ -19,7 +19,7 @@ The shared Redis (`redis-v2-0` in namespace `redis`, service `redis-master.redis
 
 **Why the sync works over the network.** The data PVC is ReadWriteOnce. A second pod could mount it only on redis-v2-0's node, tied to it by pod affinity, with write access to the AOF and RDB files. `ACL SAVE` makes Redis write the aclfile itself, through a temporary file and a rename. `ACL SETUSER` and `ACL LOAD` do not disconnect the clients of a user that still exists; `ACL DELUSER` does (measured on 8.10.3).
 
-**Fail closed.** The sync changes nothing and exits non-zero when Vault is unreachable, when a Vault key is missing or extra, when a password or name is malformed, or when the render lacks the `default` line or an infra user. When Redis refuses part of a change, the run fails and reports a partial change (see Sync above). The pushgateway then keeps the last `redis_acl_sync_last_success_timestamp_seconds`, and `RedisAclSyncStale` fires after 10 minutes. No client loses access because of a failed run.
+**Fail closed.** The sync changes nothing and exits non-zero when Vault is unreachable, when a Vault key is missing or extra, when a password or name is malformed, or when the render lacks the `default` line or an infra user. When Redis refuses part of a change, the run fails and reports a partial change (see Sync above). The pushgateway then keeps the last `redis_acl_sync_last_success_timestamp_seconds`, and `RedisAclSyncStale` fires after 30 minutes without a success. No client loses access because of a failed run.
 
 ## Metrics
 

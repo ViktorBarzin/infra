@@ -108,7 +108,10 @@ verify_component() {
   check "redis_exporter sees redis up" expect_prom 'max(redis_up{namespace="redis"})' -eq 1
   check "ACL LIST holds default and every user of acl_users.json" _acl_every_user
   check "default user still open (no password, +@all) until B40 R4" _acl_default_open
-  check "redis-acl-sync succeeded in the last 3 minutes" expect_prom 'time() - max(redis_acl_sync_last_success_timestamp_seconds{job="redis-acl-sync"})' -lt 180
+  # The CronJob runs every 10 minutes (acl.tf); 15 minutes allows for one run
+  # plus its start-up and the scrape. 180 s dated from the every-minute
+  # schedule and failed in 7 of every 10 minutes (infra#315).
+  check "redis-acl-sync succeeded in the last 15 minutes" expect_prom 'time() - max(redis_acl_sync_last_success_timestamp_seconds{job="redis-acl-sync"})' -lt 900
   check "every named user can AUTH and PING (redis-acl-sync's last check)" _acl_auth_every_user
   check "an Anubis-fronted site (Redis challenge store) answers" expect_ingress forgejo.viktorbarzin.me /api/healthz '200'
   if [ "${VERIFY_QUICK:-0}" != 1 ]; then
