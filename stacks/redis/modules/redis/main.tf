@@ -355,7 +355,7 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
 
         container {
           name  = "exporter"
-          image = "docker.io/oliver006/redis_exporter:v1.99.0"
+          image = "docker.io/oliver006/redis_exporter:v1.100.0"
 
           port {
             container_port = 9121
