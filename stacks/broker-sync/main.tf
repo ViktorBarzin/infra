@@ -811,7 +811,16 @@ resource "kubernetes_cron_job_v1" "backup" {
     job_template {
       metadata {}
       spec {
-        backoff_limit              = 1
+        # A preempted or evicted pod is not a failed backup, but it counts
+        # against backoff_limit. k8s-node4 runs at its 110-pod cap (109 on
+        # 2026-12-20) and this job is pinned there, so a DaemonSet rollout
+        # (metallb-speaker at 00:02 that night) preempted the tier-4 pod twice
+        # and failed broker-sync-backup-chain-202612200000 (BackupCronJobFailed)
+        # before the script ran. 4 retries absorb a rollout; the script is
+        # idempotent (a new timestamped dir per run). pod_failure_policy with
+        # Ignore on DisruptionTarget would be exact, but the provider forces a
+        # CronJob replacement for it.
+        backoff_limit              = 4
         ttl_seconds_after_finished = 86400
         template {
           metadata {
