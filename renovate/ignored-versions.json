@@ -12,17 +12,6 @@
       ],
       "matchNewValue": "v3.33.1",
       "enabled": false
-    },
-    {
-      "description": "rails revert 2026-12-20 pipeline #5826: stack redis failed after this bump: its verify checks failed (scripts/verify/run exit 1; newly failing: PING as the default user, no password;as the verify user: scratch key written, read, deleted in db 15) (commit 4905bb02)",
-      "matchDatasources": [
-        "docker"
-      ],
-      "matchPackageNames": [
-        "docker.io/oliver006/redis_exporter"
-      ],
-      "matchNewValue": "v1.100.0",
-      "enabled": false
     }
   ]
 }

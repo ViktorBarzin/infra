@@ -444,7 +444,7 @@ def test_a_refused_login_falls_back_to_default_and_the_backup_check_sees_it(box)
 
 @needs_docker
 def test_probe_script_pings_as_the_probe_user(box):
-    # probe.sh is the liveness and readiness command of the redis container
+    # probe.sh is the liveness command (ready.sh, readiness, wraps the same PING) of the redis container
     # (main.tf). It must answer PONG as `probe`, not as `default`, so the R3
     # count sees no default client from the kubelet.
     pw = fake_passwords()
@@ -461,6 +461,28 @@ def test_probe_script_pings_as_the_probe_user(box):
     assert out.stdout.strip() == "PONG"
     assert pw["probe"] not in out.stdout + out.stderr
     assert box.as_user(ADMIN_USER, pw[ADMIN_USER], "ACL", "LOG") == []
+
+
+@pytest.mark.parametrize(
+    "reply,rc,ready",
+    [
+        ("PONG", 0, True),
+        ("LOADING Redis is loading the dataset in memory", 0, False),
+        ("", 1, False),  # connection refused: redis-cli exits non-zero
+    ],
+)
+def test_ready_script_fails_while_loading(tmp_path, reply, rc, ready):
+    # ready.sh is the readiness command (main.tf). redis-cli exits 0 on an
+    # error reply, so ready.sh must read the reply: LOADING is not ready
+    # (infra#315), while probe.sh, the liveness command, passes on it.
+    stub = tmp_path / "redis-cli"
+    stub.write_text(f"#!/bin/sh\necho '{reply}'\nexit {rc}\n")
+    stub.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin", "REDIS_PROBE_PASSWORD": "x"}
+    res = subprocess.run(["sh", "-c", (HERE / "ready.sh").read_text()], env=env, capture_output=True, text=True)
+    assert (res.returncode == 0) is ready
+    live = subprocess.run(["sh", "-c", (HERE / "probe.sh").read_text()], env=env, capture_output=True, text=True)
+    assert (live.returncode == 0) is (rc == 0)
 
 
 @needs_docker

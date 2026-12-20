@@ -48,7 +48,7 @@
 #              SETNAME. No key access, no CLIENT KILL.
 #   backup     the redis-backup job: BGSAVE, then `redis-cli --rdb`, which
 #              sends REPLCONF and SYNC.
-#   probe      PING only, for the liveness and readiness probes (probe.sh).
+#   probe      PING only, for the liveness and readiness probes (probe.sh, ready.sh).
 #   the rest   the same rights as `default` today.
 
 variable "acl_sync_suspended" {

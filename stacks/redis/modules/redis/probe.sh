@@ -1,5 +1,6 @@
-# Liveness and readiness command of the redis container (main.tf), run with
-# sh -c. It logs in as the ACL user probe (+ping only) so that the kubelet's
+# Liveness command of the redis container (main.tf), run with sh -c; the
+# readiness probe is ready.sh, the same PING failing on LOADING (infra#315).
+# It logs in as the ACL user probe (+ping only) so that the kubelet's
 # connections do not count as default clients (B40 R2, R3 count). The
 # password comes from the env REDIS_PROBE_PASSWORD and reaches redis-cli as
 # REDISCLI_AUTH, never in argv. After a refused AUTH (wrong or empty

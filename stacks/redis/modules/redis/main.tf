@@ -341,9 +341,10 @@ resource "kubernetes_stateful_set_v1" "redis_v2" {
             timeout_seconds       = 10
             failure_threshold     = 5
           }
+          # ready.sh: probe.sh that also fails while Redis is LOADING (infra#315).
           readiness_probe {
             exec {
-              command = ["sh", "-c", file("${path.module}/probe.sh")]
+              command = ["sh", "-c", file("${path.module}/ready.sh")]
             }
             initial_delay_seconds = 5
             period_seconds        = 5
