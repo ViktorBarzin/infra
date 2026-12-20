@@ -1593,9 +1593,17 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # visibility. The audit policy file is /etc/kubernetes/policies/audit-policy.yaml
             # on master; changes go via kubeadm reconfig. Detect via API access
             # to apiserver kubeadm-config ConfigMap.
+            # Writes by the kubeadm binary as kubernetes-admin are excluded:
+            # `kubeadm upgrade apply` rewrites the CM on every control-plane
+            # upgrade (stacks/k8s-version-upgrade runs one per patch release),
+            # and `kubeadm init phase upload-config` is how apiserver-oidc.tf
+            # reconciles it. On 2026-12-20 the automated v1.35.12 master upgrade
+            # made the only 3 writes in 7 days (all kubeadm/v1.35.12, 21:05 UTC)
+            # and fired this as critical. Any other client (kubectl edit/patch,
+            # a stolen SA token, a non-admin user) still fires.
             {
               alert  = "K8sAuditPolicyModified"
-              expr   = "sum(count_over_time({job=\"kubernetes-audit\"} | json | verb=~\"update|patch\" | objectRef_resource=\"configmaps\" | objectRef_name=\"kubeadm-config\" | objectRef_namespace=\"kube-system\" [5m])) > 0"
+              expr   = "sum(count_over_time({job=\"kubernetes-audit\"} | json | verb=~\"update|patch\" | objectRef_resource=\"configmaps\" | objectRef_name=\"kubeadm-config\" | objectRef_namespace=\"kube-system\" | userAgent !~ \"kubeadm/.*\" or user_username != \"kubernetes-admin\" [5m])) > 0"
               for    = "0m"
               labels = { severity = "critical", lane = "security" }
               annotations = {

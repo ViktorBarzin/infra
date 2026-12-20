@@ -91,6 +91,8 @@ sum by (user_username) (count_over_time({job="kubernetes-audit"} | json | verb =
 
 **Meaning:** Someone changed the kube-apiserver audit policy. Should only happen via Terraform.
 
+The rule watches writes to the `kube-system/kubeadm-config` ConfigMap. Writes by the kubeadm binary (`userAgent` `kubeadm/*`) as `kubernetes-admin` are excluded, because every automated control-plane upgrade (`stacks/k8s-version-upgrade`, `kubeadm upgrade apply`) and the `apiserver-oidc.tf` reconcile (`kubeadm init phase upload-config`) rewrite it. A firing alert therefore means a write from some other client, such as `kubectl edit`.
+
 **Action:** Verify the change came from a planned Terraform apply (check recent commits to `stacks/infra`). If not, treat as critical compromise — attacker disabling visibility.
 
 ### K7 — New ClusterRole with full wildcards
