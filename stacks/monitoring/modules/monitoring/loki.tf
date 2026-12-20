@@ -1579,9 +1579,18 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # did 6 successful releases in 60s on 12-18). The exclusion is the
             # pair (actor AND name prefix), so the broker deleting anything else,
             # such as a chrome-hub pod, still fires.
+            # The k8s-version-upgrade chain's SA (k8s-upgrade:k8s-upgrade-job)
+            # deleting PODS is also excluded (2026-12-20): drain_node's
+            # predrain_unstick deletes every pod on the node whose PDB allows
+            # 0 disruptions (drain's eviction would loop on them), then repeats
+            # every 60s while the drain runs. The v1.35.12 run on 12-20 deleted
+            # 7, 9 and 11 pods/60s on node1-3 (vault, authentik, coredns,
+            # traefik, immich-api, anubis...) and fired this as critical every
+            # weekly upgrade. The exclusion is the pair (actor AND pods), so the
+            # SA deleting Secrets or ConfigMaps still fires.
             {
               alert  = "K8sMassDelete"
-              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") [1m])) > 5"
+              expr   = "sum by (user_username) (count_over_time({job=\"kubernetes-audit\"} | json | verb=\"delete\" | objectRef_resource=~\"pods|secrets|configmaps\" | user_username!~\"^system:(node:.+|serviceaccount:(kube-system:(generic-garbage-collector|namespace-controller|daemon-set-controller)|woodpecker:.+|local-path-storage:local-path-provisioner-service-account|kyverno:post-boot-reconcile|nvidia:gpu-operator))$\" | (user_username!=\"system:serviceaccount:chrome-service:chrome-broker\" or objectRef_name!~\"chrome-worker-.+\") | (user_username!=\"system:serviceaccount:k8s-upgrade:k8s-upgrade-job\" or objectRef_resource!=\"pods\") [1m])) > 5"
               for    = "1m"
               labels = { severity = "critical", lane = "security" }
               annotations = {
