@@ -4683,10 +4683,20 @@ serverFiles:
           # and 15:45, and 12-12 09:25, +68 each) and the rule fired both times
           # with nothing broken. The node1 reboot that took Frigate down on
           # 12-10 (+126 without the printer) still clears 50 easily.
+          #
+          # THE SMARTMGC BENCH UNIT IS EXCLUDED since 2026-12-20, for the same
+          # reason again. It is a Huawei SmartMGC5000 on loan for a client job,
+          # read over Modbus from the temporary HA package smartmgc_test.yaml
+          # through a runtime-only NAT on the Sofia router. One device, 98
+          # entities (92 sensor, 5 number, 1 button, every one matches
+          # .smartmgc_, checked 2026-12-20). Added 12-18 14:00; whenever it is
+          # unplugged or the NAT goes away they all drop together: 12-18 about
+          # 18:00 (+77, until 12-19 13:00) and 12-20 11:45 (+81). It is not a
+          # home system, so its availability is not this rule's business.
           - alert: HomeAssistantMassUnavailable
             expr: |
-              count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} == 0)
-              - count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} offset 1h == 0)
+              count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|.+\\.smartmgc_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} == 0)
+              - count by (instance) (haos_entity_available{entity!~".+\\.zone_.+|.+\\.p2s_.+|.+\\.smartmgc_.+|binary_sensor\\.vermont_(connectivity|rain_sensor|motor_protection)|sensor\\.vermont_daily_active_watering_time"} offset 1h == 0)
               > 50
             for: 15m
             # The delta returns to zero an hour after the drop even when
