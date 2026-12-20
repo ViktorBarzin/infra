@@ -66,7 +66,7 @@ reference form exists.
 | authentik | `data.vault_kv_secret_v2.terraform_inputs`, `data.http.authentik_applications`, `data.http.authentik_policy_bindings`, `data.http.turnstile_widget(s)`, `authentik_source_oauth.google`, `authentik_property_mapping_notification.tv_access_changed_headers`, `authentik_property_mapping_notification.notify_apprise_auth`, `data.kubernetes_secret.apprise_admin`, `module.authentik.kubernetes_config_map.pgbouncer_config`, `module.authentik.kubernetes_deployment.pgbouncer`, `module.authentik_postgres_password`, `module.cloudflare_api_key` | provider arguments and data sources that need the value at plan time; property mapping expressions and the pgbouncer config are plain arguments with no `existingSecret` | write-only arguments in the authentik and http providers; a pgbouncer image that reads its password from a mounted Secret |
 | authentik | `random_password.wrongmove_persona` (21), `authentik_user.wrongmove_persona` (21) | `authentik_user.password` is a plain argument | a `password_wo` in the authentik provider |
 | actualbudget | `module.{viktor,anca,emo}.random_string.api-key`, and the bank-sync CronJob and http-api Deployment that carry it | `random_string` has no ephemeral form, and the value is written as a literal into the script and env | `modules/vault/generated_secret` plus `secret_key_ref` in both consumers |
-| servarr | `module.aiostreams.random_id.secret_key` and the `SECRET_KEY` env, `random_id.download_row_token` + `kubernetes_secret.download_row`, `random_id.p2p_row_token` + `kubernetes_secret.p2p_row` | `random_id` has no ephemeral form; a new value breaks every installed addon URL | none without breaking installed addons |
+| servarr | `module.aiostreams.random_id.secret_key` and the `SECRET_KEY` env, `random_id.download_row_token` + `kubernetes_secret.download_row`, `random_id.p2p_row_token` + `kubernetes_secret.p2p_row`, `random_id.catalog_marks_token` + `kubernetes_secret.catalog_marks` | `random_id` has no ephemeral form; a new value breaks every installed addon URL | none without breaking installed addons |
 | technitium | `module.technitium.random_id.external_dns_tsig`, `kubernetes_secret_v1.external_dns_tsig` | `random_id` has no ephemeral form; the Secrets copy the same value | `generated_secret` with a seed from the `random_id`, then ExternalSecrets |
 | netbox | `random_string.random`, `random_string.api_token_pepper` | `random_string` has no ephemeral form | `generated_secret` seeded from the current value |
 | wealthfolio | `random_string.random` | same | same |
@@ -132,6 +132,7 @@ stacks/k8s-dashboard:data.vault_kv_secret_v2.k8s_dashboard
 stacks/k8s-dashboard:kubernetes_secret.dashboard_injector_conf
 stacks/notify:kubernetes_secret.ingress_proof
 stacks/notify:random_password.ingress_proof
+stacks/servarr/aiostreams:kubernetes_secret.catalog_marks
 stacks/servarr/aiostreams:kubernetes_secret.download_row
 stacks/servarr/aiostreams:kubernetes_secret.p2p_row
 stacks/technitium/modules/technitium:kubernetes_secret_v1.external_dns_tsig

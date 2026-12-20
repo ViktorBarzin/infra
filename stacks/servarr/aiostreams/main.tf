@@ -86,6 +86,33 @@ resource "kubernetes_config_map" "p2p_row" {
   }
 }
 
+# The catalog-marks addon's install URLs are
+# https://aiostreams-marks.viktorbarzin.me/<token>/w/<base64url upstream manifest URL>/manifest.json.
+# The token is its only gate: whoever has it can read the rows and the queue's results.
+resource "random_id" "catalog_marks_token" {
+  byte_length = 24
+}
+
+resource "kubernetes_secret" "catalog_marks" {
+  metadata {
+    name      = "catalog-marks"
+    namespace = kubernetes_namespace.aiostreams.metadata[0].name
+  }
+  data = {
+    CATALOG_MARKS_TOKEN = random_id.catalog_marks_token.hex
+  }
+}
+
+resource "kubernetes_config_map" "catalog_marks" {
+  metadata {
+    name      = "catalog-marks"
+    namespace = kubernetes_namespace.aiostreams.metadata[0].name
+  }
+  data = {
+    "catalog_marks.py" = file("${path.module}/files/catalog_marks.py")
+  }
+}
+
 # The Sofia streaming server's basic-auth login (stacks/stremio), which the
 # p2p-row sidecar adds to its requests so players never hold it.
 resource "kubernetes_manifest" "stremio_server_login" {
@@ -171,6 +198,7 @@ resource "kubernetes_deployment" "aiostreams" {
           "checksum/rd-blocked-names" = sha1(file("${path.module}/files/rd_blocked_names.py"))
           "checksum/download-row"     = sha1(file("${path.module}/files/download_row.py"))
           "checksum/p2p-row"          = sha1(file("${path.module}/files/p2p_row.py"))
+          "checksum/catalog-marks"    = sha1(file("${path.module}/files/catalog_marks.py"))
           # AIOSTREAMS_AUTH is read only at start: change this when the account
           # list in kubernetes_manifest.auth_secret changes, to roll the pod.
           "aiostreams-auth-users" = "proxy,viktor"
@@ -488,10 +516,81 @@ resource "kubernetes_deployment" "aiostreams" {
             }
           }
         }
+        container {
+          # Catalog rows with marks: the shared account's movie and series rows
+          # come through here, and a title with no Real-Debrid row and no seeded
+          # torrent gets a dimmed "NO SOURCES" poster (Viktor 2026-12-20; spec
+          # specs/002-stremio-unwatchable-marks). It checks one title every 8 s
+          # against AIOStreams on localhost (main config, then variant "p2p")
+          # and scrapes public UDP trackers for torrents without peer counts.
+          # Pillow draws the posters, so it is installed at start.
+          # Tests: cd files && python3 -m unittest test_catalog_marks
+          name    = "catalog-marks"
+          image   = "docker.io/library/python:3.15.3-alpine"
+          command = ["sh", "-c", "pip install --quiet --no-cache-dir --disable-pip-version-check --target /tmp/py pillow==13.0.0 && exec python3 -u /scripts/catalog_marks.py"]
+          port {
+            container_port = 8084
+          }
+          env {
+            name  = "PORT"
+            value = "8084"
+          }
+          env {
+            name  = "PYTHONPATH"
+            value = "/tmp/py"
+          }
+          env {
+            name  = "PUBLIC_URL"
+            value = "https://aiostreams-marks.viktorbarzin.me"
+          }
+          env {
+            # Check results (marks.json) and the rendered posters.
+            name  = "DATA_DIR"
+            value = "/app/data/catalog-marks"
+          }
+          env_from {
+            # AIOSTREAMS_UUID and AIOSTREAMS_PASSWORD.
+            secret_ref { name = "aiostreams-probe-secrets" }
+          }
+          env_from {
+            secret_ref { name = kubernetes_secret.catalog_marks.metadata[0].name }
+          }
+          readiness_probe {
+            http_get {
+              path = "/healthz"
+              port = 8084
+            }
+            period_seconds = 30
+          }
+          volume_mount {
+            name       = "catalog-marks-script"
+            mount_path = "/scripts"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "data"
+            mount_path = "/app/data"
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "48Mi"
+            }
+            limits = {
+              memory = "192Mi"
+            }
+          }
+        }
         volume {
           name = "download-row-script"
           config_map {
             name = kubernetes_config_map.download_row.metadata[0].name
+          }
+        }
+        volume {
+          name = "catalog-marks-script"
+          config_map {
+            name = kubernetes_config_map.catalog_marks.metadata[0].name
           }
         }
         volume {
@@ -1103,3 +1202,39 @@ module "ingress_p2p" {
   tls_secret_name  = var.tls_secret_name
 }
 
+
+resource "kubernetes_service" "catalog_marks" {
+  metadata {
+    name      = "aiostreams-marks"
+    namespace = kubernetes_namespace.aiostreams.metadata[0].name
+    labels = {
+      "app" = "aiostreams"
+    }
+  }
+  spec {
+    selector = {
+      app = "aiostreams"
+    }
+    port {
+      name        = "http"
+      port        = 80
+      target_port = 8084
+    }
+  }
+}
+
+# The catalog-marks addon (container catalog-marks above). JSON and posters
+# only, no video, so this host can sit behind Cloudflare.
+module "ingress_marks" {
+  source = "../../../modules/kubernetes/ingress_factory"
+  # auth = "app": the path token is the gate (see random_id.catalog_marks_token).
+  # Stremio clients cannot follow a sign-in redirect.
+  auth             = "app"
+  dns_type         = "proxied"
+  namespace        = kubernetes_namespace.aiostreams.metadata[0].name
+  name             = "aiostreams-marks"
+  service_name     = kubernetes_service.catalog_marks.metadata[0].name
+  turnstile        = false # Stremio clients, not browsers
+  homepage_enabled = false
+  tls_secret_name  = var.tls_secret_name
+}
