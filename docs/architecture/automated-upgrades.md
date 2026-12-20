@@ -282,6 +282,11 @@ each Job's pod and its drain target are always different nodes.
   loops forever on single-replica deployments like Anubis instances). CNPG
   PDBs are skipped: CNPG switches its primary over once the node is
   unschedulable, and deleting the primary forces a failover (2026-11-02).
+  CNPG looks for a switchover candidate only once, at the cordon, so
+  `drain_node` first waits up to 10 min for every CNPG cluster to have all
+  instances ready (`cnpg_wait_ready`), and its drain watcher restarts the CNPG
+  operator pod when a primary is still on the cordoned node 5 min later with
+  its replicas ready (`cnpg_switchover_nudge`; 2026-12-20).
 - **Job template**: `infra/stacks/k8s-version-upgrade/job-template.yaml`.
   envsubst-rendered at runtime. Mounts a `creds` Secret, a `scripts`
   ConfigMap, and a `template` ConfigMap into each Job pod.
@@ -333,7 +338,7 @@ The cluster has a single control plane (no HA). A failed `kubeadm upgrade apply`
 - **Master upgrade goes first, workers last**. If master breaks, the cluster is already degraded so further worker upgrades would just delay recovery. By upgrading master first, we either succeed (workers can roll afterward) or fail loud (operator triages before any worker is touched).
 - **No auto-rollback**. kubeadm doesn't support clean downgrade; the snapshot + manual apt rollback in the runbook is the recovery path.
 - **Drains share kured's node lock** (2026-11-10). Each master and worker phase holds the `weave.works/kured-node-lock` annotation on `kured/kured` as `k8s-upgrade-chain` from before its drain until after its soak (`scripts/kured-lock.sh`), so a kured reboot or the Proxmox host's nightly backup chain never runs on top of an upgrade drain, whatever the clock says. Holders and TTLs: `docs/runbooks/k8s-node-auto-upgrades.md`.
-- **PDB-blocked pods don't stall the chain**. After cordoning the node, `predrain_unstick` deletes PDB=0 pods on it directly (bypassing the eviction API), so the parent Deployment recreates them elsewhere. CNPG pods are left to CNPG's own switchover. This was the workaround applied manually during the 2026-05-11 recovery for Anubis single-replica instances.
+- **PDB-blocked pods don't stall the chain**. After cordoning the node, `predrain_unstick` deletes PDB=0 pods on it directly (bypassing the eviction API), so the parent Deployment recreates them elsewhere. CNPG pods are left to CNPG's own switchover, with the readiness wait and operator-restart nudge above for the case where CNPG found no ready replica at the cordon (2026-12-20: node3 sat drained 26 min, the four full nodes left rybbit's ClickHouse Pending, and `ClickHouseDown` fired). This was the workaround applied manually during the 2026-05-11 recovery for Anubis single-replica instances.
 
 ### Secrets
 

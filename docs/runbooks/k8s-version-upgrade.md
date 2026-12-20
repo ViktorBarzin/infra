@@ -62,7 +62,7 @@ Job 0 — preflight       (pinned: k8s-node1, +nvidia.com/gpu:NoSchedule tolerat
 
 Job 1 — master upgrade  (pinned: k8s-node1)
   ├── halt-on-alert recheck (no firing alerts)
-  ├── cordon, then drain k8s-master (predrain_unstick deletes PDB-blocked pods; CNPG pods left to switchover)
+  ├── wait for CNPG instances ready, cordon, then drain k8s-master (predrain_unstick deletes PDB-blocked pods; CNPG pods left to switchover, operator restarted if a primary is stuck 5 min)
   ├── ssh wizard@k8s-master 'bash -s' < /scripts/update_k8s.sh -- --role master --release X.Y.Z
   ├── kubectl uncordon k8s-master; wait Ready + version match
   ├── verify control-plane pods Running
@@ -202,7 +202,7 @@ it current**; the gate reads it on every run. Gate logic:
 |---|---|
 | **ConfigMap `k8s-upgrade-scripts`** | Mounts `/scripts/upgrade-step.sh` (universal phase body, dispatches on `$PHASE`) and `/scripts/update_k8s.sh` (per-node kubeadm/kubelet/kubectl upgrade body — same script the old manual loop used) in every Job pod. |
 | **ConfigMap `k8s-upgrade-job-template`** | Mounts `/template/job-template.yaml` — universal Job manifest with envsubst placeholders. Rendered by upgrade-step.sh and the detection CronJob via `envsubst | kubectl apply`. |
-| **ServiceAccount `k8s-upgrade-job`** | Used by both the detection CronJob and every chain Job. ClusterRole binding grants: nodes get/list/patch, pods/eviction create, pods delete, batch/jobs CRUD, PDB list (for predrain_unstick), CronJob get (snapshot trigger), namespaces patch on `k8s-upgrade` only. Namespace-scoped Role binding grants secrets:get on `k8s-upgrade-creds`. |
+| **ServiceAccount `k8s-upgrade-job`** | Used by both the detection CronJob and every chain Job. ClusterRole binding grants: nodes get/list/patch, pods/eviction create, pods delete, batch/jobs CRUD, PDB list (for predrain_unstick), CNPG clusters get/list (cnpg_wait_ready, cnpg_switchover_nudge), CronJob get (snapshot trigger), namespaces patch on `k8s-upgrade` only. Namespace-scoped Role binding grants secrets:get on `k8s-upgrade-creds`. |
 | **ExternalSecret `k8s-upgrade-creds`** | Syncs `secret/k8s-upgrade/{ssh_key, slack_webhook}` from Vault. Mounted into every Job at `/secrets/k8s-upgrade`. |
 | **CronJob `k8s-version-check`** | weekly Sunday 21:00 UTC. Probes apt + pkgs.k8s.io for target. If found, renders Job 0 from `job-template.yaml` and applies it. |
 
@@ -466,6 +466,10 @@ kubectl -n k8s-upgrade logs job/<failed-job-name>
 # 2. Diagnose. Common causes:
 #    - drain stuck on PDB-violating pod (predrain_unstick should handle this;
 #      but a brand-new PDB pattern could escape it — manually delete the pod)
+#    - drain looping on pg-cluster-v18-primary's PDB: CNPG operator logged
+#      "no valid candidates" at the cordon and never retried. The watcher's
+#      cnpg_switchover_nudge restarts the operator after 5 min; by hand:
+#      kubectl -n cnpg-system delete pod -l app.kubernetes.io/name=cloudnative-pg
 #    - SSH from Job pod failing (node restarted? known_hosts mismatch?)
 #    - kubeadm upgrade failed on a node (check journalctl + apt history on that node)
 

@@ -141,3 +141,62 @@ def test_without_the_handoff_library_the_drain_runs_as_before(tmp_path):
     calls = run_drain(tmp_path)
     assert not any(c.startswith("handoff") for c in calls), calls
     assert any(c.startswith("drain k8s-node5 ") for c in calls), calls
+
+
+# 2026-12-20: CNPG looked for a switchover candidate once, at the cordon, while
+# the only replica was still starting, and never looked again; the drain
+# looped on the primary's PDB. drain_node now waits for CNPG to be ready
+# before the cordon, and restarts the operator if a primary stays stuck.
+def cnpg_env(tmp_path, clusters, primary_node):
+    stub = tmp_path / "kubectl"
+    stub.write_text(f"""#!/bin/bash
+echo "$*" >> "$CALLS"
+case "$*" in
+  "get clusters.postgresql.cnpg.io -A -o json") cat "$CNPG_JSON" ;;
+  *"get pod pg-cluster-v18-2 -o jsonpath"*) echo -n "{primary_node}" ;;
+esac
+exit 0
+""")
+    stub.chmod(0o755)
+    (tmp_path / "cnpg.json").write_text(json.dumps({"items": clusters}))
+    calls = tmp_path / "calls"
+    calls.touch()
+    return {"PATH": "/usr/bin:/bin", "KUBECTL": str(stub), "CALLS": str(calls),
+            "CNPG_JSON": str(tmp_path / "cnpg.json"),
+            "CNPG_NUDGE_STAMP": str(tmp_path / "stamp")}, calls
+
+
+def cluster(ready, target="pg-cluster-v18-2"):
+    return {"metadata": {"namespace": "dbaas", "name": "pg-cluster-v18"},
+            "spec": {"instances": 2},
+            "status": {"readyInstances": ready, "currentPrimary": "pg-cluster-v18-2",
+                       "targetPrimary": target}}
+
+
+def run_fn(env, body):
+    funcs = (function("cnpg_clusters_json") + function("cnpg_wait_ready")
+             + function("cnpg_switchover_nudge"))
+    return subprocess.run(["bash", "-c", funcs + body], check=True, timeout=30,
+                          env=env, capture_output=True, text=True).stdout
+
+
+def test_nudge_restarts_operator_when_primary_stuck_on_node(tmp_path):
+    env, calls = cnpg_env(tmp_path, [cluster(2)], "k8s-node3")
+    run_fn(env, "cnpg_switchover_nudge k8s-node3\ncnpg_switchover_nudge k8s-node3\n")
+    deletes = [c for c in calls.read_text().splitlines() if "delete pod" in c]
+    assert deletes == ["-n cnpg-system delete pod -l app.kubernetes.io/name=cloudnative-pg --wait=false"]
+
+
+def test_nudge_waits_for_replica_and_running_switchover(tmp_path):
+    for clusters, node in (([cluster(1)], "k8s-node3"),
+                           ([cluster(2, target="pg-cluster-v18-1")], "k8s-node3"),
+                           ([cluster(2)], "k8s-node4")):
+        env, calls = cnpg_env(tmp_path, clusters, node)
+        run_fn(env, "cnpg_switchover_nudge k8s-node3\n")
+        assert not any("delete" in c for c in calls.read_text().splitlines()), clusters
+        calls.write_text("")
+
+
+def test_wait_ready_returns_once_all_instances_ready(tmp_path):
+    env, _ = cnpg_env(tmp_path, [cluster(2)], "k8s-node3")
+    assert "waiting" not in run_fn(env, "cnpg_wait_ready 30\n")

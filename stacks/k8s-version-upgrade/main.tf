@@ -94,7 +94,15 @@ resource "kubernetes_namespace" "k8s_upgrade" {
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label
-    ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
+    # The chain sets the k8s-upgrade-* annotations while an upgrade runs and
+    # postflight removes them (upgrade-step.sh); an apply mid-chain must not
+    # strip them (seen in a plan on 2026-12-20, during the v1.35.12 run).
+    ignore_changes = [
+      metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"],
+      metadata[0].annotations["viktorbarzin.me/k8s-upgrade-in-flight"],
+      metadata[0].annotations["viktorbarzin.me/k8s-upgrade-target"],
+      metadata[0].annotations["viktorbarzin.me/k8s-upgrade-snapshot-path"],
+    ]
   }
 }
 
@@ -202,6 +210,15 @@ resource "kubernetes_cluster_role" "k8s_upgrade_job" {
     api_groups = [""]
     resources  = ["pods/log"]
     verbs      = ["get"]
+  }
+  # Read CNPG Clusters: drain_node waits for every instance to be ready before
+  # the cordon and checks whether a primary is stuck on the cordoned node
+  # (cnpg_wait_ready / cnpg_switchover_nudge in upgrade-step.sh, 2026-12-20).
+  # The nudge restarts the CNPG operator pod through the `pods` delete above.
+  rule {
+    api_groups = ["postgresql.cnpg.io"]
+    resources  = ["clusters"]
+    verbs      = ["get", "list"]
   }
   # Read PDBs to find drain-blocking pods
   rule {

@@ -376,12 +376,74 @@ predrain_unstick() {
   done
 }
 
+# CNPG and the drain (2026-12-20). CNPG checks for a switchover candidate
+# when the primary's node turns unschedulable, and does not retry on a timer.
+# If the only replica is still starting at the cordon (it was moved by the
+# previous node's drain), it logs "no valid candidates", never looks again,
+# and the drain loops on the primary's PDB with no end: node3 sat drained 26
+# min, and the four full nodes left ClickHouse (rybbit) Pending, which fired
+# ClickHouseDown. Two guards:
+#  - cnpg_wait_ready: before the cordon, wait up to 10 min until every CNPG
+#    cluster has all its instances ready.
+#  - cnpg_switchover_nudge: in the drain watcher, if a primary still sits on
+#    the cordoned node while its replicas are all ready and no switchover is
+#    running, restart the CNPG operator pod (first after 5 min, then at most
+#    every 5 min). Its startup reconcile sees the ready
+#    replica and switches over, the same switchover the cordon should have
+#    started. That is what unstuck it on 2026-12-20.
+cnpg_clusters_json() {
+  $KUBECTL get clusters.postgresql.cnpg.io -A -o json 2>/dev/null || echo '{"items":[]}'
+}
+
+cnpg_wait_ready() {
+  local timeout="${1:-600}" waited=0 notready
+  while :; do
+    notready=$(cnpg_clusters_json | jq -r '.items[]
+      | select((.status.readyInstances // 0) < (.spec.instances // 1))
+      | "\(.metadata.namespace)/\(.metadata.name)"')
+    [ -z "$notready" ] && return 0
+    if [ "$waited" -ge "$timeout" ]; then
+      echo "cnpg_wait_ready: still not ready after ${timeout}s: $notready; draining anyway"
+      return 0
+    fi
+    echo "cnpg_wait_ready: waiting for CNPG instances: $notready"
+    sleep 15
+    waited=$((waited + 15))
+  done
+}
+
+cnpg_switchover_nudge() {
+  local node="$1" stamp="${CNPG_NUDGE_STAMP:-/tmp/cnpg-nudge}" now last stuck
+  stuck=$(cnpg_clusters_json | jq -r '.items[]
+    | select((.spec.instances // 1) > 1)
+    | select((.status.readyInstances // 0) >= (.spec.instances // 1))
+    | select(.status.targetPrimary == .status.currentPrimary)
+    | "\(.metadata.namespace) \(.status.currentPrimary // "")"' \
+    | while read -r ns primary; do
+        [ -z "$primary" ] && continue
+        [ "$($KUBECTL -n "$ns" get pod "$primary" -o jsonpath='{.spec.nodeName}' 2>/dev/null)" = "$node" ] \
+          && echo "$ns/$primary"
+      done)
+  [ -z "$stuck" ] && return 0
+  now=$(date +%s)
+  last=$(cat "$stamp" 2>/dev/null || echo 0)
+  [ $((now - last)) -lt 300 ] && return 0
+  echo "$now" > "$stamp"
+  echo "cnpg_switchover_nudge: primary $stuck still on cordoned $node with ready replicas; restarting the CNPG operator"
+  $KUBECTL -n cnpg-system delete pod -l app.kubernetes.io/name=cloudnative-pg --wait=false || true
+}
+
 # Drain wrapper: hand Cloud's one-pod Deployments off the node, kick
 # predrain_unstick before drain, then again every 60s in the background while
 # drain runs (in case new pods land mid-drain). Drain exits when the node has
 # no non-daemonset workload.
 drain_node() {
   local node="$1"
+  # A replica still starting at the cordon leaves CNPG with no switchover
+  # candidate (see cnpg_wait_ready above).
+  if declare -F cnpg_wait_ready >/dev/null; then
+    cnpg_wait_ready 600
+  fi
   # Cordon first, so pods predrain_unstick deletes, and the new pods of the
   # Cloud handoff, cannot land back here.
   $KUBECTL cordon "$node"
@@ -391,7 +453,16 @@ drain_node() {
     cloud_drain_handoff "$node" 240 || echo "drain_node: Cloud handoff incomplete on $node; draining anyway"
   fi
   predrain_unstick "$node"
-  ( while kill -0 $$ 2>/dev/null; do sleep 60; predrain_unstick "$node"; done ) &
+  # First nudge no sooner than 5 min after the cordon: CNPG's own switchover
+  # normally takes seconds.
+  date +%s > "${CNPG_NUDGE_STAMP:-/tmp/cnpg-nudge}"
+  ( while kill -0 $$ 2>/dev/null; do
+      sleep 60
+      predrain_unstick "$node"
+      if declare -F cnpg_switchover_nudge >/dev/null; then
+        cnpg_switchover_nudge "$node"
+      fi
+    done ) &
   local watcher=$!
   trap "kill $watcher 2>/dev/null || true; release_node_lock" EXIT
   $KUBECTL drain "$node" --ignore-daemonsets --delete-emptydir-data --force --grace-period=300
