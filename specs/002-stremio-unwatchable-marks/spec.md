@@ -54,8 +54,8 @@ A background worker checks each title that a row has shown. A title is watchable
 - **check.series-first-episode**: A series is checked on S1E1.
 - **marks.only-unwatchable**: Only titles recorded as unwatchable get a marked poster; names and order are unchanged.
 - **marks.poster-band**: The marked poster is the original image in dimmed grey with a red "NO SOURCES" band across the middle.
-- **rows.same-titles**: The addon serves the movie and series catalogs of the addon it wraps, without a required extra; the upstream addon keeps the others (Cinemeta "Last videos" and "Calendar videos", AIOStreams "RealDebrid").
-- **rows.queue-shown-titles**: Every IMDb title a row shows joins the check queue; unchecked titles go first.
+- **rows.same-titles**: The addon serves the movie and series catalogs of the addon it wraps, including those with a required extra that offers options (the year of Cinemeta "New"); the upstream addon keeps the others (Cinemeta "Last videos" and "Calendar videos", whose required extra the client fills, and AIOStreams "RealDebrid").
+- **rows.queue-shown-titles**: Every IMDb title a row shows joins the check queue; unchecked titles go first, newest IMDb id first, because new releases most often have no source.
 - **store.recheck**: Watchable titles are re-checked after 7 days, unwatchable after 1 day.
 - **store.forget**: A title no row has shown for 14 days leaves the queue.
 - **store.survives-restart**: Results persist across restarts.

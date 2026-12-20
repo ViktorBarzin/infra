@@ -112,6 +112,11 @@ class Store(unittest.TestCase):
         self.assertEqual(self.store.next_due(now=1001 + cm.RECHECK_S["none"] + 1), ("movie", "tt2"))
         self.assertEqual(self.store.next_due(now=1000 + cm.RECHECK_S["ok"] + 1), ("movie", "tt1"))
 
+    def test_store_checks_newest_titles_first(self):
+        """rows.queue-shown-titles"""
+        self.store.seen([("movie", "tt0020475"), ("movie", "tt31234567"), ("series", "tt9000")], now=1)
+        self.assertEqual(self.store.next_due(now=2), ("movie", "tt31234567"))
+
     def test_store_forgets_titles_no_row_shows(self):
         """store.forget"""
         self.store.seen([("movie", "tt1")], now=0)
@@ -167,6 +172,8 @@ class Manifest(unittest.TestCase):
         "catalogs": [
             {"type": "movie", "id": "top", "name": "Popular", "extra": [{"name": "skip"}]},
             {"type": "series", "id": "top", "name": "Popular"},
+            {"type": "movie", "id": "year", "name": "New",
+             "extra": [{"name": "genre", "isRequired": True, "options": ["2026", "2025"]}]},
             {"type": "series", "id": "last-videos", "extra": [{"name": "lastVideosIds", "isRequired": True}]},
             {"type": "series", "id": "legacy", "extraRequired": ["calendarVideosIds"]},
             {"type": "other", "id": "rd", "name": "RealDebrid"},
@@ -177,7 +184,7 @@ class Manifest(unittest.TestCase):
         """rows.same-titles"""
         out = cm.wrap_manifest(self.UP)
         self.assertEqual(out["resources"], ["catalog"])
-        self.assertEqual([(c["type"], c["id"]) for c in out["catalogs"]], [("movie", "top"), ("series", "top")])
+        self.assertEqual([(c["type"], c["id"]) for c in out["catalogs"]], [("movie", "top"), ("series", "top"), ("movie", "year")])
         self.assertNotEqual(out["id"], self.UP["id"])
         self.assertEqual(out["name"], "Cinemeta")
 

@@ -118,9 +118,14 @@ def catalog_url(upstream: str, kind: str, catalog_id: str, extra: str | None) ->
 
 # ---------------------------------------------------------------- manifest
 def wrappable(catalog: dict) -> bool:
+    """Movie and series catalogs, except those whose required extra has no
+    options: the client fills those itself (Cinemeta's "Last videos" and
+    "Calendar videos" take the library's ids). A required extra with options,
+    such as the year of Cinemeta's "New", is chosen on screen and passes
+    through."""
     if catalog.get("type") not in TYPES or catalog.get("extraRequired"):
         return False
-    return not any(e.get("isRequired") for e in catalog.get("extra") or [])
+    return not any(e.get("isRequired") and not e.get("options") for e in catalog.get("extra") or [])
 
 
 def wrap_manifest(upstream: dict) -> dict:
@@ -269,12 +274,13 @@ class Store:
                 if now - e.get("seen", 0) > FORGET_S:
                     continue
                 if "checked" not in e:
-                    due.append((0, key))
+                    # Newest IMDb ids first: new releases most often have no source.
+                    due.append((0, -int(key.rsplit("tt", 1)[-1] or 0), key))
                 elif now - e["checked"] > RECHECK_S[e["state"]]:
-                    due.append((e["checked"], key))
+                    due.append((e["checked"], 0, key))
         if not due:
             return None
-        kind, media_id = min(due)[1].split("/", 1)
+        kind, media_id = min(due)[2].split("/", 1)
         return kind, media_id
 
     def prune(self, now: float) -> None:
