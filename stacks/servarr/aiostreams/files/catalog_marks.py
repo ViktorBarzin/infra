@@ -166,8 +166,10 @@ def check(kind: str, media_id: str, aio: AioFn, scrape: ScrapeFn) -> tuple[str, 
         main = aio(kind, sid, None)
         if any(is_playable(r) for r in main):
             return "ok", "debrid row"
-        if any(is_error(r) for r in main):
-            return "unknown", "AIOStreams error row"
+        errors = [r for r in main if is_error(r)]
+        if errors:
+            first = errors[0]
+            return "unknown", f"error row: {first.get('name')} {first.get('description') or ''}".strip()
         torrents = [r for r in aio(kind, sid, "p2p") if r.get("infoHash")]
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as e:
         return "unknown", f"AIOStreams: {e!r}"
