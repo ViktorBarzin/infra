@@ -123,9 +123,12 @@ def wrappable(catalog: dict) -> bool:
     "Calendar videos" take the library's ids). A required extra with options,
     such as the year of Cinemeta's "New", is chosen on screen and passes
     through."""
-    if catalog.get("type") not in TYPES or catalog.get("extraRequired"):
+    if catalog.get("type") not in TYPES:
         return False
-    return not any(e.get("isRequired") and not e.get("options") for e in catalog.get("extra") or [])
+    extras = catalog.get("extra") or []
+    required = set(catalog.get("extraRequired") or []) | {e.get("name") for e in extras if e.get("isRequired")}
+    with_options = {e.get("name") for e in extras if e.get("options")}
+    return required <= with_options
 
 
 def wrap_manifest(upstream: dict) -> dict:
