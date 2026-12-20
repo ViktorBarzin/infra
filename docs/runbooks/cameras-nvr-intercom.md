@@ -110,6 +110,10 @@ PGPASSWORD="$(vault read -field=password database/static-creds/pg-vermont-access
     FROM acs_event WHERE card_no = '<номер на карта>' ORDER BY event_time DESC LIMIT 20"
 ```
 
+Неуспешно пускане (изгонен под, устройство не отговаря) се повтаря до 2 пъти
+(`backoff_limit = 2`); повторението е безопасно, защото записът е `ON CONFLICT
+DO NOTHING`. При грешна парола това са до 3 неуспешни входа на панел на ден.
+
 Ръчно пускане: `kubectl -n vermont-access create job --from=cronjob/acs-archive acs-archive-manual`
 (администратор). Emil го пуска от devvm с `python3 acs_archive.py run` и `PG*`,
 `PANEL_PASSWORD` в средата; `load` зарежда копие от файл. Журналът на NVR-а не

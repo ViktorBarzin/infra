@@ -145,7 +145,17 @@ resource "kubernetes_cron_job_v1" "acs_archive" {
     job_template {
       metadata {}
       spec {
-        backoff_limit = 0
+        # A preempted or evicted pod counts against backoff_limit. On
+        # 2026-12-20 k8s-node4 was cordoned and the other nodes were short of
+        # memory; the scheduler preempted this pod on k8s-node2 after it had
+        # copied .111 and .112, and with backoff_limit 0 the whole run failed
+        # (VermontAcsArchiveFailed). Retries are safe: inserts are ON CONFLICT
+        # DO NOTHING. 2 retries, not more: a run that gets 401s (wrong
+        # password) costs each panel one failed login per attempt, so at most
+        # 3 a day, under the panels' login lock. pod_failure_policy with
+        # Ignore on DisruptionTarget would be exact, but the provider forces a
+        # CronJob replacement for it (see stacks/broker-sync).
+        backoff_limit = 2
         # A normal run is about a minute (about 800 requests in sequence,
         # tested from the devvm 2026-11-11).
         active_deadline_seconds    = 1800
