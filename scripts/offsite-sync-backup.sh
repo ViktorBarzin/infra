@@ -165,7 +165,16 @@ elif [ -s "${MANIFEST}" ]; then
     # -H here only links files WITHIN this manifest batch (rsync can't see the
     # generations it isn't transferring), so it limits new breakage rather than
     # repairing old — the full pass above is what actually collapses the farm.
-    rsync -rltH --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r --files-from="${MANIFEST}" \
+    #
+    # --force (added 2026-12-20): when a directory on sda becomes a symlink or
+    # a file, the Synology still holds the old directory, and rsync without
+    # --delete refuses to remove a non-empty one ("cannot delete non-empty
+    # directory", "could not make way for new symlink"), exit 23. The kept
+    # manifest then failed every night until the monthly --delete pass. Seen
+    # when infra's .claude/skills/<name> dirs became links inside the renovate
+    # cache. --force only removes a destination directory that the source has
+    # replaced with a non-directory, which is what a mirror should do.
+    rsync -rltH --force --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r --files-from="${MANIFEST}" \
         --exclude='anca-elements/' \
         --exclude='f1-stream/replays-mp4/' \
         --exclude='tv/replays-mp4/' \
