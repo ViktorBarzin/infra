@@ -209,3 +209,38 @@ def test_an_access_attempt_that_succeeded_does_not_fire():
                "tool_input": {"command": "kubectl get pods"},
                "tool_response": {"stdout": "pod-1  Running"}}
     assert run(payload) == ""
+
+
+# --------------------------------------------------------------------------- #
+# Only a word in command position is an attempt. A word inside quotes or a
+# heredoc body is data: an analysis script whose pattern names vault, run over
+# transcripts that quote "Code: 403. Errors", fired twice on 2026-12-19.
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("command", [
+    "python3 -I - <<'EOF'\nimport re\npat = re.compile(r'vault|kubectl|403')\nEOF",
+    "python3 -I mine.py --match 'sudo: a password is required'",
+    'rg -n "kubectl|vault" ~/.pi/agent/sessions',
+    "jq '.message | select(.text | test(\"gh auth\"))' notes.txt",
+    "cat <<EOF > note.txt\nrun kubectl get pods\nEOF",
+])
+def test_an_access_word_inside_data_does_not_fire(command):
+    payload = {"tool_name": "Bash", "session_id": tempfile.mktemp(prefix="s-d"),
+               "tool_input": {"command": command},
+               "tool_response": {"stdout": "Error making API request. Code: 403. Errors:"}}
+    assert run(payload) == ""
+
+
+@pytest.mark.parametrize("command", [
+    "VAULT_ADDR=https://v.example vault kv get secret/x",
+    "cd /tmp && sudo -n true",
+    "timeout 30 kubectl get secret x",
+    "env FOO=1 helm list",
+    "out=$(kubectl get secret x); echo \"$out\"",
+    "python3 -c 'print(1)' | sudo tee /etc/x",
+    "/usr/local/bin/vault kv get secret/x",
+])
+def test_an_access_word_in_command_position_still_fires(command):
+    payload = {"tool_name": "Bash", "session_id": tempfile.mktemp(prefix="s-c"),
+               "tool_input": {"command": command},
+               "tool_response": {"stderr": "Error from server (Forbidden)"}}
+    assert run(payload) != ""

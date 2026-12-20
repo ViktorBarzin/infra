@@ -79,6 +79,13 @@ PI_EXTENSION="${PI_EXTENSION:-/usr/share/terminal-lobby/pi-extension.js}"
 # writer of every machine-wide agent file (2026-12-19); this script links Pi to
 # them and runs mcp_sync.py from here, and writes nothing in the directory.
 AGENT_HOOKS_DIR="${AGENT_HOOKS_DIR:-/usr/local/libexec/agent-hooks}"
+# Pi packages every roster user gets, as Claude Code users get the same
+# built-in tools. pi-web-access is Pi's web search and fetch (Claude's
+# WebSearch and WebFetch); its default search, Exa's MCP, needs no key.
+# Installed once when absent by install_pi_packages; /usr/local/bin/pi-update
+# keeps them current daily.
+PI_BIN="${PI_BIN:-/usr/bin/pi}"
+PI_SHARED_PACKAGES=(npm:pi-web-access)
 # chezmoi release install_user_dotfiles installs when a user with `dotfiles`
 # has none; the one the live devvm runs.
 CHEZMOI_VERSION="${CHEZMOI_VERSION:-v2.69.3}"
@@ -1810,6 +1817,34 @@ PYEOF
   return 0
 }
 
+# install_pi_packages <user>: each package in PI_SHARED_PACKAGES that the
+# user's ~/.pi/agent/settings.json does not list (as a string or as an object's
+# source) is installed with `pi install`, run as the user in the user's home,
+# which also adds it to that file. A package already listed is left alone, so a
+# user's own filter on it stands. Pi itself installs a listed package that is
+# missing on disk at its next start.
+# Best-effort tail: must return 0 or set -euo pipefail aborts the whole reconcile.
+install_pi_packages() {
+  local user="$1" home pi src f
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" && -x "$PI_BIN" ]] || return 0
+  pi="$home/.pi/agent"
+  for f in "$home/.pi" "$pi" "$pi/settings.json"; do
+    [[ -L "$f" ]] && { log "WARN: $f is a symlink -> pi packages for $user skipped"; return 0; }
+  done
+  for src in "${PI_SHARED_PACKAGES[@]}"; do
+    jq -e --arg s "$src" '(.packages // []) | map(if type == "object" then .source else . end) | index($s) != null' \
+      "$pi/settings.json" >/dev/null 2>&1 && continue
+    if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] pi install $src for $user"; continue; fi
+    if runuser -u "$user" -- env HOME="$home" timeout 300 "$PI_BIN" install "$src" >/dev/null 2>&1; then
+      log "pi package $src installed for $user"
+    else
+      log "WARN: pi install $src failed for $user"
+    fi
+  done
+  return 0
+}
+
 # The shared agent hooks in Pi, for every roster user. Runs after
 # install_pi_links, which creates ~/.pi/agent/extensions at 0700.
 #
@@ -2772,14 +2807,16 @@ done < <(jq -r '.accounts[] | [.os_user, (.agents_repo // "-")] | @tsv' "$desire
 #     Then each skill in ~/.agents/skills gets its ~/.claude/skills link
 #     (link_claude_skills). Then pi's starting model and thinking level, written once per key, and
 #     the shared agent hooks in Pi (the extension link and agent-shell as
-#     shellPath). Then each user's MCP server list: ~/.agents/mcp.json is
-#     synced to Claude, Codex and Pi.
+#     shellPath), and the shared Pi packages (install_pi_packages: the web
+#     tools). Then each user's MCP server list: ~/.agents/mcp.json is synced to
+#     Claude, Codex and Pi.
 while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_pi_links "$os_user"
   link_claude_skills "$os_user"
   install_pi_defaults "$os_user"
   install_pi_agent_hooks "$os_user"
+  install_pi_packages "$os_user"
   sync_user_mcp "$os_user"
 done < <(jq -r '.accounts[].os_user' "$desired_file")
 

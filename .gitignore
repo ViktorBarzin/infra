@@ -146,3 +146,6 @@ __pycache__/
 # Playwright MCP session artifacts (page-*.yml accessibility snapshots,
 # console-*.log browser logs) — written into the CWD on every browser call.
 .playwright-mcp/
+
+# pi-fabric coordination data (peer mesh), per checkout
+.pi/fabric/

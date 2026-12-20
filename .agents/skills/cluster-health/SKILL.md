@@ -435,26 +435,8 @@ Then rank by ROI (saving / effort) and surface the top 3-5. **Hold back the ones
 - **Pod-internal config files** (e.g., Frigate's `/config/config.yml` on a PVC) are not TF-managed — edit in-pod and document in `infra/docs/runbooks/`.
 - **PVE host-level state** (LVM snapshots, pvestatd) — SSH + manual ops; record in memory if the pattern recurs.
 
-## Notes on the canonical / hardlink setup
+## Where this skill lives
 
-The authoritative copy of this SKILL.md lives at
-`/home/wizard/code/.claude/skills/cluster-health/SKILL.md`. A hardlink
-at `/home/wizard/code/infra/.claude/skills/cluster-health/SKILL.md`
-points to the same inode so infra-rooted sessions also discover the
-skill.
-
-To verify the hardlink is intact:
-
-```bash
-stat -c '%i %n' \
-    /home/wizard/code/.claude/skills/cluster-health/SKILL.md \
-    /home/wizard/code/infra/.claude/skills/cluster-health/SKILL.md
-```
-
-Both should print the same inode number. If they diverge (e.g. `git
-checkout` replaced the file rather than updating it), re-link:
-
-```bash
-ln -f /home/wizard/code/.claude/skills/cluster-health/SKILL.md \
-      /home/wizard/code/infra/.claude/skills/cluster-health/SKILL.md
-```
+This SKILL.md lives in `infra/.agents/skills/cluster-health/`, which Pi and
+Codex read. Claude Code reads it through the link
+`infra/.claude/skills/cluster-health`.

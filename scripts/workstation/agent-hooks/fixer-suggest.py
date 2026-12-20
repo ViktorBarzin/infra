@@ -39,10 +39,21 @@ MAX_FIRES_PER_SESSION = 2
 # not enough: text that merely quotes a denial trips every pattern below. This
 # hook fired on `homelab memory list` because a stored memory quoted
 # "Error from server (Forbidden)" — the exact cry-wolf failure it is meant to
-# avoid, so the command is now part of the evidence.
-_ACCESS_ATTEMPT = re.compile(
-    r"\b(kubectl|helm|vault|sudo|terragrunt|terraform|gh|az|aws|docker|"
-    r"systemctl|forgejo|git\s+push)\b", re.IGNORECASE)
+# avoid, so the command is now part of the evidence. Only a program in command
+# position counts: a script whose regex names vault, run over transcripts that
+# quote "Code: 403. Errors", is reading data, not asking Vault for anything.
+_ACCESS_PROGRAMS = frozenset({
+    "kubectl", "helm", "vault", "sudo", "terragrunt", "terraform", "gh", "az",
+    "aws", "docker", "systemctl", "forgejo"})
+
+# Words that run the next word as the command: `timeout 30 kubectl ...`.
+_WRAPPERS = frozenset({"env", "timeout", "nice", "nohup", "time", "command",
+                       "exec", "xargs", "stdbuf", "ionice"})
+
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+_SEPARATORS = re.compile(r"\$\(|[`;&|()\n]+")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 # Reading or searching stored text is never an access attempt, whatever the text
 # happens to contain. Checked before the pattern above, since these commands can
@@ -117,18 +128,57 @@ def find_denial(text: str) -> str | None:
     return None
 
 
+def _without_heredoc_bodies(command: str) -> str:
+    """The command with every heredoc body removed: the body is data."""
+    kept, end = [], None
+    for line in command.split("\n"):
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            continue
+        kept.append(line)
+        match = _HEREDOC.search(line)
+        if match:
+            end = match.group(2)
+    return "\n".join(kept)
+
+
+def command_programs(command: str) -> list[str]:
+    """The program names in command position, in order.
+
+    Heredoc bodies and quoted strings are dropped first, then the rest is split
+    at `;`, `&`, `|`, newlines, parentheses and `$(`. In each piece, leading
+    assignments (`FOO=1`), wrappers (`timeout 30`) and their options are
+    skipped; the next word, without its directory, is the program.
+    """
+    text = _QUOTED.sub(" ", _without_heredoc_bodies(command))
+    programs = []
+    for piece in _SEPARATORS.split(text):
+        words = piece.split()
+        while words and (_ASSIGNMENT.match(words[0]) or words[0] in _WRAPPERS
+                         or words[0].startswith("-") or words[0].isdigit()):
+            words.pop(0)
+        if words:
+            programs.append(os.path.basename(words[0]))
+            if programs[-1] == "git" and len(words) > 1 and words[1] == "push":
+                programs[-1] = "git push"
+    return programs
+
+
 def attempted_access(command: str) -> bool:
     """Whether ``command`` plausibly tried to do something privileged.
 
     A denial signature in output only means something when the command could
     have been denied. Reading memory, logs or a transcript is never that, even
-    when the text it returns is full of past denials.
+    when the text it returns is full of past denials, and neither is a word
+    that only appears inside quotes or a heredoc.
     """
     if not command:
         return False
     if _READS_STORED_TEXT.search(command):
         return False
-    return bool(_ACCESS_ATTEMPT.search(command))
+    return any(p in _ACCESS_PROGRAMS or p == "git push"
+               for p in command_programs(command))
 
 
 def output_text(payload: dict) -> str:

@@ -2,7 +2,8 @@
 # Checks for t3-provision-users.sh's part in the shared agent hooks: it writes
 # no machine-wide agent file (the playbook is their only writer since
 # 2026-12-19), it leaves the per-user forwarders alone (install_memory), and
-# it keeps the Pi extension link and shellPath (install_pi_agent_hooks) and
+# it keeps the Pi extension link and shellPath (install_pi_agent_hooks), the
+# shared Pi packages such as the web tools (install_pi_packages), and
 # the per-user MCP sync (sync_user_mcp). The one-shot migrations of 2026-12
 # are gone (plan P8).
 #
@@ -24,7 +25,7 @@ eq() { if [[ "$2" == "$3" ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo
 extract() {  # the text of one top-level function, from its name to its closing brace
   awk -v name="$1" '$0 ~ "^"name"\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$SCRIPT"
 }
-for fn in mkdir_as write_as install_memory install_pi_agent_hooks sync_user_mcp; do
+for fn in mkdir_as write_as install_memory install_pi_agent_hooks install_pi_packages sync_user_mcp; do
   eval "$(extract "$fn")"
   declare -F "$fn" >/dev/null || { echo "FAIL: $fn not found in $SCRIPT"; exit 1; }
 done
@@ -226,6 +227,51 @@ mkdir -p "$CLAUDE_SESSIONS_MCP_FILLED_DIR"; date > "$CLAUDE_SESSIONS_MCP_FILLED_
 sync_user_mcp alice
 ok "after the fill the rebuilt home syncs" test -e "$tmp/mcp-sync.args"
 rm -f "$CLAUDE_SESSIONS_MCP_FILLED_DIR/alice" "$tmp/mcp-sync.args"
+# --- install_pi_packages -----------------------------------------------------
+# A fake pi that records its arguments and HOME, and adds the source to
+# settings.json as `pi install` does.
+cat > "$tmp/bin/fake-pi" <<'SH'
+#!/usr/bin/env bash
+echo "$HOME $*" >> "$PI_ARGS"
+[[ "$1" == install ]] || exit 0
+[[ -n "${PI_FAIL:-}" ]] && exit 1
+f="$HOME/.pi/agent/settings.json"
+jq --arg s "$2" '.packages = ((.packages // []) + [$s])' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+SH
+chmod +x "$tmp/bin/fake-pi"
+PI_BIN="$tmp/bin/fake-pi"; export PI_ARGS="$tmp/pi.args"
+PI_SHARED_PACKAGES=(npm:pi-web-access)
+echo '{"theme": "dark", "packages": ["npm:pi-fabric"]}' > "$pi/settings.json"
+: > "$LOG"; rm -f "$PI_ARGS"
+install_pi_packages alice
+eq "pi install runs as the user, in the user's home" "$home install npm:pi-web-access" "$(cat "$PI_ARGS")"
+eq "the package joins the user's own" '["npm:pi-fabric","npm:pi-web-access"]' "$(jq -c '.packages' "$pi/settings.json")"
+ok "the install is logged" logged "pi package npm:pi-web-access installed for alice"
+
+: > "$LOG"; rm -f "$PI_ARGS"
+install_pi_packages alice
+no "a package already listed is not installed again" test -e "$PI_ARGS"
+no "and nothing is logged" test -s "$LOG"
+
+echo '{"packages": [{"source": "npm:pi-web-access", "skills": []}]}' > "$pi/settings.json"
+install_pi_packages alice
+no "a package listed in the object form counts as listed" test -e "$PI_ARGS"
+
+echo '{}' > "$pi/settings.json"
+: > "$LOG"
+PI_FAIL=1 install_pi_packages alice; rc=$?
+eq "a failed install still returns 0" 0 "$rc"
+ok "a failed install is warned" logged "WARN: pi install npm:pi-web-access failed for alice"
+
+rm -f "$PI_ARGS"
+out="$(DRY_RUN=1 install_pi_packages alice)"
+ok "dry run: says what it would install" grep -qF "[dry-run] pi install npm:pi-web-access for alice" <<<"$out"
+no "dry run: installs nothing" test -e "$PI_ARGS"
+
+PI_BIN="$tmp/bin/no-such-pi"
+install_pi_packages alice; rc=$?
+eq "without pi on the box it does nothing and returns 0" 0 "$rc"
+
 echo "already ingesting 2026-12-18T10:00:00Z" > "$CLAUDE_SESSIONS_RESTORED_DIR/alice"
 sync_user_mcp alice
 ok "a live home (already ingesting) syncs without a fill" test -e "$tmp/mcp-sync.args"

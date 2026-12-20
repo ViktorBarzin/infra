@@ -14,7 +14,7 @@ import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import agentHooks, { registerAgentShellBash } from "./pi-extension.js";
+import agentHooks, { registerAgentShellBash, setupScratchpad } from "./pi-extension.js";
 import agentHooksForSubagents from "./pi-subagent-extension.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -32,8 +32,9 @@ beforeEach(() => {
 	logFile = path.join(dir, "hooks.log");
 	savedEnv = { ...process.env };
 	process.env.AGENT_HOOKS_TEST_LOG = logFile;
-	// Never the real home.
+	// Never the real home, nor the real scratch root.
 	process.env.HOME = dir;
+	process.env.AGENT_SCRATCH_ROOT = dir;
 	savedConsoleError = console.error;
 	errors = [];
 	console.error = (...args) => errors.push(args.join(" "));
@@ -550,7 +551,7 @@ test("a crashing hook is logged once, however often it runs", async () => {
 test("a missing manifest disables the extension quietly", () => {
 	process.env.AGENT_HOOKS_MANIFEST = path.join(dir, "absent.json");
 	const handlers = loadFrom();
-	assert.deepEqual(handlers, {});
+	assert.deepEqual(Object.keys(handlers), ["before_agent_start"], "only the scratchpad, no hooks");
 	assert.deepEqual(errors, []);
 });
 
@@ -558,7 +559,7 @@ test("a manifest of another version disables the extension", () => {
 	const manifest = path.join(dir, "hooks.json");
 	fs.writeFileSync(manifest, JSON.stringify({ version: 2, hooks: [hook("x", "Stop", "true")] }));
 	process.env.AGENT_HOOKS_MANIFEST = manifest;
-	assert.deepEqual(loadFrom(), {});
+	assert.deepEqual(Object.keys(loadFrom()), ["before_agent_start"], "only the scratchpad, no hooks");
 });
 
 test("a handler never throws into Pi, even with a broken context", async () => {
@@ -587,4 +588,27 @@ test("the Claude settings env block is not copied into Pi", () => {
 	fs.writeFileSync(path.join(dir, ".claude", "settings.json"), JSON.stringify({ env: { MEMORY_API_KEY: "mem-k" } }));
 	load([]);
 	assert.equal(process.env.MEMORY_API_KEY, undefined);
+});
+
+test("each session gets its own scratchpad, named in a scratchpad prompt section", async () => {
+	const handlers = {};
+	setupScratchpad({ on: (event, handler) => (handlers[event] ||= []).push(handler) }, { root: dir });
+	const ctx = { ...fakeCtx(), cwd: "/home/u/code/infra" };
+	const event = { systemPromptOptions: { sections: {} } };
+	await emit(handlers, "before_agent_start", event, ctx);
+	const want = path.join(dir, `pi-${process.getuid()}`, "-home-u-code-infra", "pi-session-1", "scratchpad");
+	assert.ok(fs.statSync(want).isDirectory());
+	assert.equal(fs.statSync(path.join(dir, `pi-${process.getuid()}`)).mode & 0o777, 0o700);
+	assert.match(event.systemPromptOptions.sections.scratchpad, new RegExp(want.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+	assert.match(event.systemPromptOptions.sections.scratchpad, /instead of `\/tmp`/);
+});
+
+test("a scratchpad that cannot be made leaves the prompt alone", async () => {
+	const handlers = {};
+	const blocked = path.join(dir, "file");
+	fs.writeFileSync(blocked, "");
+	setupScratchpad({ on: (event, handler) => (handlers[event] ||= []).push(handler) }, { root: blocked });
+	const event = { systemPromptOptions: { sections: {} } };
+	await emit(handlers, "before_agent_start", event, fakeCtx());
+	assert.equal(event.systemPromptOptions.sections.scratchpad, undefined);
 });

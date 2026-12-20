@@ -68,9 +68,16 @@
 // command a fabric_exec program runs. When agent-shell or Pi's factory is
 // missing, bash stays Pi's own.
 //
+// It also gives each session a scratchpad, as Claude Code does:
+// <root>/pi-<uid>/<cwd with / as ->/<session id>/scratchpad, with root
+// /var/tmp (AGENT_SCRATCH_ROOT in tests) and pi-<uid> at mode 0700. The path
+// goes into a `scratchpad` section of the system prompt on every run, so the
+// model writes its temporary files there instead of /tmp. TMPDIR is left
+// alone, as Claude leaves it.
+//
 // The contract with Pi:
-//   - The factory only reads the manifest and the Claude settings file. A missing or unreadable manifest
-//     registers nothing, so the extension is quietly absent.
+//   - The factory only reads the manifest. A missing or unreadable manifest
+//     registers no hooks, so they are quietly absent; the scratchpad stays.
 //   - No handler ever throws into Pi. A hook that is missing, crashes or times
 //     out changes nothing; it is logged with console.error once per hook.
 //   - Pi has no turn id, so one is made per run and handed to both the gate
@@ -112,6 +119,7 @@ const CLAUDE_TOOL_NAMES = {
 // a background child in pi-subagents' runner.
 export default async function agentHooks(pi) {
 	setupAgentHooks(pi, { subagent: process.env.PI_SUBAGENT_CHILD === "1" });
+	setupScratchpad(pi, { root: process.env.AGENT_SCRATCH_ROOT || "/var/tmp" });
 	let createBashToolDefinition;
 	try {
 		({ createBashToolDefinition } = await import("@earendil-works/pi-coding-agent"));
@@ -119,6 +127,31 @@ export default async function agentHooks(pi) {
 		// outside Pi (tests): bash stays as it is
 	}
 	await registerAgentShellBash(pi, { shellPath: process.env.AGENT_SHELL || AGENT_SHELL, createBashToolDefinition });
+}
+
+// setupScratchpad makes the session's scratchpad on its first run and names it
+// in the system prompt on every run. A folder it cannot make adds nothing.
+export function setupScratchpad(pi, { root }) {
+	pi.on("before_agent_start", (event, ctx) => {
+		try {
+			const sections = event?.systemPromptOptions?.sections;
+			const session = safe(() => ctx.sessionManager.getSessionId());
+			if (!sections || !session) return;
+			const top = path.join(root, `pi-${process.getuid()}`);
+			const dir = path.join(top, String(ctx.cwd || process.cwd()).replace(/\//g, "-"), String(session), "scratchpad");
+			fs.mkdirSync(top, { recursive: true, mode: 0o700 });
+			fs.chmodSync(top, 0o700);
+			fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+			sections.scratchpad = [
+				`Scratchpad directory: ${dir}`,
+				"Use it for temporary files (intermediate results, scripts, outputs that don't belong in the project) instead of `/tmp` or other system temp directories.",
+				"It belongs to this session. A reboot or routine cleanup can clear it, so anything the user will want to keep belongs somewhere durable instead.",
+				"When you name a file in it to the user, write its complete absolute path.",
+			].join("\n");
+		} catch {
+			// no scratchpad: the prompt stays as it was
+		}
+	});
 }
 
 // registerAgentShellBash registers Pi's bash tool with shellPath, marked so
