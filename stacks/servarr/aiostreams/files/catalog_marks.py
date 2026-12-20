@@ -2,24 +2,25 @@
 
 Viktor opened films from the rows and found no sources (2026-12-20). This addon
 serves the same catalog rows as the addons it wraps (MDBList lists, Cinemeta,
-AIOStreams' streaming-service rows), and gives a dimmed poster with a red
-"NO SOURCES" band to each title that has no Real-Debrid stream and no torrent
-with a seeder. Spec: specs/002-stremio-unwatchable-marks/spec.md.
+AIOStreams' streaming-service rows) on both household accounts, and gives a
+dimmed poster with a red "NO SOURCES" band to each title that has no
+Real-Debrid stream and no torrent with a seeder. Spec: specs/002-stremio-unwatchable-marks/spec.md.
 
 Install URL per wrapped addon:
 
     https://<host>/<token>/w/<base64url of the upstream manifest URL>/manifest.json
 
 It wraps only the movie and series catalogs without a required extra; the
-upstream addon keeps the rest (Cinemeta's "Last videos", for example). The
-shared account keeps each upstream addon for its other resources, with those
+upstream addon keeps the rest (Cinemeta's "Last videos", for example). Each
+account keeps each upstream addon for its other resources, with those
 catalogs removed from its stored manifest.
 
 A background worker checks one title at a time, every CHECK_EVERY_S seconds,
 against AIOStreams on localhost: Viktor's main config (Real-Debrid rows), then
 variant "p2p" (torrent rows). Torrent rows that show no peer count (Comet,
-StremThru) are scraped on public UDP trackers (BEP 15). A series is checked on
-its first episode. Titles enter the queue when a row shows them; a row shows
+StremThru) are scraped on public UDP trackers (BEP 15). A title that would be
+marked is first asked of variant "bg-rows" (emo's rows, with the Zamunda BG
+archive). A series is checked on its first episode. Titles enter the queue when a row shows them; a row shows
 a title unmarked until its check finishes.
 
 The poster renderer needs Pillow, which the container installs at start.
@@ -170,6 +171,24 @@ def is_playable(row: dict) -> bool:
 def check(kind: str, media_id: str, aio: AioFn, scrape: ScrapeFn) -> tuple[str, str]:
     """("ok" | "none" | "unknown", why) for one title."""
     sid = f"{media_id}:1:1" if kind == "series" else media_id
+    state, why = debrid_or_torrent(kind, sid, aio, scrape)
+    if state != "none":
+        return state, why
+    # emo's rows (variant bg-rows) add the Zamunda BG archive; ask it only
+    # before marking, so most titles cost no extra lookup.
+    try:
+        rows = aio(kind, sid, "bg-rows")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as e:
+        return "unknown", f"AIOStreams bg-rows: {e!r}"
+    if any(is_playable(r) for r in rows):
+        return "ok", "bulgarian archive row"
+    errors = [r for r in rows if is_error(r)]
+    if errors:
+        return "unknown", f"bg-rows error row: {errors[0].get('name')} {errors[0].get('description') or ''}".strip()
+    return state, why
+
+
+def debrid_or_torrent(kind: str, sid: str, aio: AioFn, scrape: ScrapeFn) -> tuple[str, str]:
     try:
         main = aio(kind, sid, None)
         if any(is_playable(r) for r in main):

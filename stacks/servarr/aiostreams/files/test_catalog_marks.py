@@ -27,8 +27,8 @@ def p2p_row(h, peers=None):
 class FakeAio:
     """Answers stream requests per variant: None is the main config."""
 
-    def __init__(self, main, p2p=None, fail=None):
-        self.rows = {None: main, "p2p": p2p or []}
+    def __init__(self, main, p2p=None, fail=None, bg=None):
+        self.rows = {None: main, "p2p": p2p or [], "bg-rows": bg or []}
         self.fail = fail or set()
         self.asked = []
 
@@ -85,6 +85,23 @@ class Check(unittest.TestCase):
         """check.unsure-stays-unmarked"""
         aio = FakeAio([STAT_ROW], [p2p_row(H1)])
         self.assertEqual(cm.check("movie", "tt1", aio, scrape_with(None))[0], "unknown")
+
+    def test_check_bulgarian_archive_row_is_watchable(self):
+        """check.bulgarian-archive, outcome.marked-on-every-account"""
+        zamunda = {"name": "4K", "description": "🇧🇬 БГ аудио · 12 GB", "url": "https://direct.example/play/z"}
+        aio = FakeAio([STAT_ROW], [], bg=[STAT_ROW, zamunda])
+        self.assertEqual(cm.check("movie", "tt1", aio, scrape_with({}))[0], "ok")
+        self.assertEqual([a[2] for a in aio.asked], [None, "p2p", "bg-rows"])
+
+    def test_check_bulgarian_archive_asked_only_before_marking(self):
+        """check.bulgarian-archive, outcome.marked-on-every-account"""
+        aio = FakeAio([STAT_ROW], [p2p_row(H1, peers=3)])
+        self.assertEqual(cm.check("movie", "tt1", aio, scrape_with({}))[0], "ok")
+        self.assertNotIn("bg-rows", [a[2] for a in aio.asked])
+        failing = FakeAio([STAT_ROW], [], fail={"bg-rows"})
+        self.assertEqual(cm.check("movie", "tt1", failing, scrape_with({}))[0], "unknown")
+        erroring = FakeAio([STAT_ROW], [], bg=[LIMIT_ROW])
+        self.assertEqual(cm.check("movie", "tt1", erroring, scrape_with({}))[0], "unknown")
 
     def test_check_series_asks_for_first_episode(self):
         """check.series-first-episode"""
