@@ -4,6 +4,8 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 import pool_auths  # noqa: E402
@@ -48,3 +50,27 @@ class Restore(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WaitForPool(unittest.TestCase):
+    def _run(self, effects, wait=300):
+        now = [0.0]
+        def sleep(s):
+            now[0] += s
+        with mock.patch.object(pool_auths, "_get", side_effect=effects) as g:
+            return pool_auths._get_when_up("u", "k", wait, sleep=sleep, clock=lambda: now[0]), g.call_count
+
+    def test_retries_while_pool_restarts(self):
+        refused = urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+        out, calls = self._run([refused, refused, "{}"])
+        self.assertEqual((out, calls), ("{}", 3))
+
+    def test_gives_up_after_wait(self):
+        refused = urllib.error.URLError(ConnectionRefusedError(111, "refused"))
+        with self.assertRaises(urllib.error.URLError):
+            self._run([refused] * 100, wait=30)
+
+    def test_http_error_fails_at_once(self):
+        err = urllib.error.HTTPError("u", 401, "unauthorized", {}, None)
+        with self.assertRaises(urllib.error.HTTPError):
+            self._run([err, "{}"])

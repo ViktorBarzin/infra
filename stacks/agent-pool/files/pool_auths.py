@@ -10,12 +10,19 @@ The bundle is base64 of a JSON map {file name: file content}: Kubernetes secret
 keys cannot hold the '@' in CLIProxyAPI's file names. A backup with no files
 never overwrites the last good one, and a restore never touches a volume that
 already holds sign-ins.
+
+The Pool is one Recreate replica that Reloader rolls whenever its config secret
+changes, so a backup can start while it is down. backup() first waits up to
+POOL_WAIT_SECONDS (default 300) for the management API to accept connections;
+an HTTP error (a wrong key, say) still fails at once.
 """
 
 import base64
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -68,11 +75,27 @@ def _post_json(url, body, headers=None):
         return json.loads(r.read() or b"{}")
 
 
+def _get_when_up(url, key, wait, sleep=time.sleep, clock=time.monotonic):
+    """_get, retrying connection errors (the Pool restarting) for up to wait seconds."""
+    deadline = clock() + wait
+    while True:
+        try:
+            return _get(url, key)
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            if clock() >= deadline:
+                raise
+            print(f"pool not reachable ({e}); retrying in 10s", flush=True)
+            sleep(10)
+
+
 def backup():
     pool = os.environ["POOL_URL"]
     key = os.environ["MANAGEMENT_KEY"]
     vault = os.environ["VAULT_ADDR"]
-    listing = json.loads(_get(f"{pool}/v8/management/credentials", key))
+    wait = int(os.environ.get("POOL_WAIT_SECONDS", "300"))
+    listing = json.loads(_get_when_up(f"{pool}/v8/management/credentials", key, wait))
     names = files_to_back_up(listing)
     if not names:
         print("no stored sign-ins; keeping the last backup")
