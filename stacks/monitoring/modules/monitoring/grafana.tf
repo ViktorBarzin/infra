@@ -142,6 +142,7 @@ locals {
     # sat there unseen from 2026-08-03 until 2026-08-15.
     "terminal-lobby-usage.json" = "Applications"
     "claude-usage.json"         = "Applications"
+    "agent-pool-limits.json"    = "Applications"
     "alexa-assistant.json"      = "Applications"
     # tv streaming phases and the Cloudflare cache profile (tv repo,
     # tv/cf_cache.py; stacks/tv/cloudflare-analytics.tf).

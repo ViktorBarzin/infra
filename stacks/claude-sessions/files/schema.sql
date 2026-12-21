@@ -619,7 +619,12 @@ FROM claude.codex_sessions;
 -- collector sidecar in stacks/agent-pool as pool_writer. client is the name in
 -- the caller's Client key, never the key. subscription is CLIProxyAPI's
 -- auth_index of the Agent subscription that served it; account is its label
--- (the sign-in's email, or the config key name). cached_tokens are cache reads.
+-- (the sign-in's email, or a hash of a config-held key). cached_tokens is
+-- CLIProxyAPI's own figure: cache reads, or cache writes when there were no
+-- reads; the cache_* columns split them. list_usd is the request at Anthropic's
+-- list price (0 for an unpriced model); ratelimit holds the upstream's
+-- anthropic-ratelimit-unified-* and x-codex-* response headers, for
+-- calibrating the simulated plan limits (spec 003, limits.*).
 CREATE TABLE IF NOT EXISTS claude.pool_requests
 (
     ts               DateTime64(3, 'UTC'),
@@ -638,7 +643,13 @@ CREATE TABLE IF NOT EXISTS claude.pool_requests
     cached_tokens    UInt64,
     total_tokens     UInt64,
     latency_ms       UInt32,
-    failed           Bool
+    failed           Bool,
+    cache_read_tokens     UInt64,
+    cache_write_5m_tokens UInt64,
+    cache_write_1h_tokens UInt64,
+    speed            LowCardinality(String),
+    list_usd         Float64,
+    ratelimit        Map(LowCardinality(String), String)
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)

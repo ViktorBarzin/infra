@@ -92,6 +92,23 @@ Codex on the devvm goes through the **Pool**, which holds the **Shared Codex acc
 2. **Given** the **Pool** holds the **Shared Codex account**, **When** the reader takes a **Reading**, **Then** it uses the **Pool**'s stored sign-in and never renews it.
 3. **Given** a Codex request from an in-cluster agent raised the account total, **When** the gate looks for **Owner** use, **Then** that rise counts as **Borrower** use, because the **Pool**'s usage records show it.
 
+### User Story 6 - Simulated plan limits show who would be stopped and how many seats the Pool needs (Priority: P2)
+
+Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats the Pool's real traffic needs, and which person or agent would hit a 5-hour or weekly limit on a given plan. Every request is priced at Anthropic's list price; a plan is a list-price limit per rolling window. A Grafana dashboard compares each client with the plan picked in a dropdown, and an info alert says when a client passes the plan it is assigned. Nothing is blocked.
+
+**Why this priority**: The user asked to simulate limits now and to enforce them later. The Meta Enterprise seat reports no 5h or weekly meter, so the limits are estimates until a real Pro, Max or Ultra seat serves through the Pool.
+
+**Independent Test**: Send a known request through the Pool, then read its list price in the table and in `agent_pool_list_usd_total`, and see the client's share of the picked plan on the dashboard.
+
+**Acceptance Scenarios**:
+
+1. **Given** a request with cache reads and 5-minute and 1-hour cache writes, **When** the collector copies it, **Then** the row holds each kind of token on its own and its list price in USD.
+2. **Given** plans in `stacks/agent-pool/main.tf`, **When** Viktor picks one in the dashboard's plan dropdown, **Then** every client's rolling 5h and 7d spend shows as a share of that plan's limits, with the seats the Pool would need.
+3. **Given** a client's rolling spend passes the limit of the plan it is assigned for 10 minutes, **When** Prometheus evaluates the rule, **Then** an info alert names the client, plan and window.
+4. **Given** an upstream sends `anthropic-ratelimit-unified-*` headers, **When** the collector copies the record, **Then** the headers are stored with it, so the estimates can be checked against the real meter.
+
+---
+
 ### Edge Cases
 
 - The **Pool** restarts during a long answer. The stream is cut. The **Pool** waits up to 60 seconds for running requests before it stops.
@@ -99,6 +116,8 @@ Codex on the devvm goes through the **Pool**, which holds the **Shared Codex acc
 - A client sends its own setup-token instead of a **Client key**. The **Pool** refuses it, so a setup-token can never be passed through.
 - A session is bound to an **Agent subscription** that hits its limit mid-session. The **Pool** moves the session to another **Agent subscription** only on a quota refusal, and the prompt cache starts again there.
 - The usage table is down. The collector keeps records in memory and retries. Records older than the **Pool**'s 1-hour retention can be lost, and the collector logs how many.
+- The Meta Enterprise seat sends no 5h or weekly meter (only `anthropic-ratelimit-unified-representative-claim: overage`), so the simulated limits cannot be calibrated on it.
+- A model with no list price (a Codex model) is counted in tokens and priced at 0.
 - The Meta Enterprise seat sets an org policy for Claude Code. Claude Code does not fetch org policy behind a custom base URL, so that policy stops applying to switched users.
 
 ## Requirements *(mandatory)*
@@ -125,6 +144,13 @@ Codex on the devvm goes through the **Pool**, which holds the **Shared Codex acc
 - **net.internal**: The **Pool**'s API MUST be reachable only from the home LANs, the VPN and the cluster.
 - **usage.table**: A collector MUST copy every usage record from the **Pool** into the ClickHouse table `claude.pool_requests`, at least once a minute.
 - **usage.no-secret**: The table MUST hold the client name parsed from the **Client key**, never the key. A record whose source is an upstream key MUST store only a hash of it.
+- **usage.cache-split**: Each row MUST hold cache reads, 5-minute cache writes and 1-hour cache writes in their own columns. Writes the upstream does not split count as 5-minute writes.
+- **usage.list-price**: Each row MUST hold the request's price at Anthropic's list price in USD, with fast mode at twice the rate and Haiku 5.5 prompts over 100k tokens at five times. A model without a list price MUST be priced at 0.
+- **usage.ratelimit-headers**: Each row MUST hold the upstream's `anthropic-ratelimit-unified-*` and `x-codex-*` response headers, and no other header.
+- **limits.plans-config**: Plans and their list-price limits per rolling window, and the plan each client is held to, MUST be set in `stacks/agent-pool/main.tf`. A client with no plan named MUST be held to Max.
+- **limits.metrics**: The collector MUST serve Prometheus counters of list-price USD, tokens and requests per client and model, the plan limits, each client's plan, and the last utilization each upstream sent.
+- **limits.dashboard**: A Grafana dashboard MUST show each client's rolling 5h and 7d spend as a share of the plan picked in a dropdown of every configured plan, and the seats of that plan the **Pool** would need.
+- **limits.alert**: An info-severity alert MUST fire when a client's rolling 5h or 7d spend has been over its plan's limit for 10 minutes. It MUST NOT block any request.
 - **ops.health-alert**: Uptime Kuma MUST alert when the **Pool**'s `/healthz` fails.
 - **ops.drain**: The **Pool** MUST give running requests up to 60 seconds to finish when it stops.
 - **ops.fenced**: Only Traefik, the in-cluster clients and the health monitor MUST reach the **Pool**'s port. The API host MUST serve only `/v1` and `/healthz`.
@@ -136,7 +162,8 @@ Codex on the devvm goes through the **Pool**, which holds the **Shared Codex acc
 
 - **Agent subscription**: vendor, the sign-in or token the **Pool** holds, when it was added, and whether it is enabled.
 - **Client key**: name (OS user or agent), the key, and where it is delivered.
-- **Usage record**: time, client name, **Agent subscription**, vendor, model, input, output, reasoning and cached tokens, latency, and whether it failed.
+- **Usage record**: time, client name, **Agent subscription**, vendor, model, input, output, reasoning and cached tokens, cache reads and writes, speed, list price, rate-limit headers, latency, and whether it failed.
+- **Plan**: name, and a list-price limit in USD per rolling window (5h, 7d). A plan may lack a window.
 
 ## Success Criteria *(mandatory)*
 
@@ -156,4 +183,5 @@ Codex on the devvm goes through the **Pool**, which holds the **Shared Codex acc
 - Phase 1 runs on Viktor's Meta Enterprise seat. More **Agent subscriptions** come later.
 - The **Pool** leaves through the home WAN, the same address the devvm uses today.
 - The **Pool** is CLIProxyAPI v8, image `docker.io/eceasy/cli-proxy-api`.
-- Out of scope: the soonest-reset routing plugin, which waits until there are two **Agent subscriptions** per vendor; paid API fallback; per-client spend caps.
+- The plan limits are community estimates for Opus 5.5 at list price, plus or minus 50%: Pro about $35 per 5h and $280 per week, Max about $175 per 5h and $1,300 per week, Ultra about $2,500 per week with no 5h window. They are replaced by measured values once a real seat sends its meters.
+- Out of scope: the soonest-reset routing plugin, which waits until there are two **Agent subscriptions** per vendor; paid API fallback; enforcing per-client spend caps (the limits are simulated only).

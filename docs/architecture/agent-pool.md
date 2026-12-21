@@ -8,6 +8,7 @@ in-cluster agents ──────────HTTP─────────�
                                                                                ├─> CLIProxyAPI ──> Anthropic, OpenAI
 Viktor ──Authentik + management key──> agent-pool-admin.viktorbarzin.me ──────┘      │
                                                                 usage queue ─> collector sidecar ─> claude.pool_requests
+                                                                                       └─ :9108/metrics ─> Prometheus ─> "Agent pool limits" dashboard, AgentPoolPlanLimit
                                                                 credentials ─> hourly CronJob ─> Vault secret/agent-pool-auths
 ```
 
@@ -22,7 +23,8 @@ Viktor ──Authentik + management key──> agent-pool-admin.viktorbarzin.me 
 | Phase-1 Claude subscription | A setup-token minted for the Pool only on 2026-12-21 (Meta Enterprise seat), `secret/agent-pool#claude_setup_token`, held as `api-keys.claude` in config. Revoke at claude.ai/settings/claude-code. |
 | Client keys | `secret/agent-pool#client_key_<name>`, value `pool-<name>-<40 hex>`, one per OS user (wizard, emo, ivanpetrov) and per agent (claude-agent-service, t3-afk, trading-bot, orchestrator-sandbox). Listed in `local.clients`; the init container refuses to start unless all are in the config, because CLIProxyAPI lets every request through when its key list is empty. |
 | Management key | `secret/agent-pool#management_key`, also in Viktor's Vaultwarden as `agent-pool-admin.viktorbarzin.me` |
-| Usage | ClickHouse `claude.pool_requests` in the session store, written by the `usage-collector` sidecar as `pool_writer` (INSERT only). `client` is the name in the Client key; `account` is the sign-in's email, or `key-<sha256 prefix>` for a config-held key (CLIProxyAPI reports such a key as its own source). Query with `homelab claude-sessions sql`. |
+| Usage | ClickHouse `claude.pool_requests` in the session store, written by the `usage-collector` sidecar as `pool_writer` (INSERT only). `client` is the name in the Client key; `account` is the sign-in's email, or `key-<sha256 prefix>` for a config-held key (CLIProxyAPI reports such a key as its own source). Query with `homelab claude-sessions sql`. Cache reads and 5m and 1h writes have their own columns; `list_usd` is the request at Anthropic's list price (the table in `collector.py`, `PRICES`); `ratelimit` keeps the upstream's `anthropic-ratelimit-unified-*` and `x-codex-*` headers. |
+| Simulated plan limits | `local.plans` (USD per rolling 5h and 7d window) and `local.client_plans` (default Max) in `stacks/agent-pool/main.tf`, served by the collector on `:9108/metrics` with `agent_pool_list_usd_total`. Rule group `Agent pool` in the monitoring stack records `agent_pool:list_usd:window` and `agent_pool:plan_used:ratio`; `AgentPoolPlanLimit` (info) fires past 100% for 10 minutes. Grafana "Agent pool limits" (Applications) has a plan dropdown and the seats the Pool would need. Nothing is enforced. |
 
 ## Routing
 
@@ -52,6 +54,10 @@ The Client key file is written only by a provisioner run with an admin Vault tok
 ## Fence
 
 Port 8317 serves the model API, the management API and the usage queue alike, and the management key opens every stored sign-in. The NetworkPolicy `agent-pool-ingress` admits only Traefik, Uptime Kuma, the namespace itself and the client namespaces. The API host routes only `/v1` and `/healthz`; the management paths are routed only on the admin host, behind Authentik. Five wrong management keys from one address ban it for 30 minutes, and through Traefik that address is Traefik's, so a mistyped key in the panel can lock the panel for everyone until the ban ends.
+
+## Simulated plan limits
+
+Anthropic's plans are not dollar limits, but at one model mix a plan's 5h and weekly meters fill at a steady list-price rate. The limits in `local.plans` are community estimates for Opus 5.5, plus or minus 50%: Pro $35 per 5h and $280 per week, Max $175 and $1,300, Ultra $2,500 per week with no 5h window. The Meta Enterprise seat sends no meter, so they cannot be checked on it. To calibrate once a real seat serves through the Pool: its rows carry `ratelimit['anthropic-ratelimit-unified-7d-utilization']`, and the list price spent between two readings divided by the change in utilization is that seat's weekly limit in USD. Put the measured figure in `local.plans`; the dropdown and the alert follow.
 
 ## Known limits
 

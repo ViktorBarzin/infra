@@ -1,7 +1,5 @@
 """Tests for pool_auths.py. Run: python3 -m unittest stacks/agent-pool/files/pool_auths_test.py"""
 
-import base64
-import json
 import os
 import sys
 import tempfile

@@ -1546,6 +1546,50 @@ serverFiles:
               severity: warning
             annotations:
               summary: "claude-memory recall telemetry absent 30m — the latency and fallback alerts above are blind."
+      # Agent pool simulated plan limits (specs/003-agent-pool, limits.*;
+      # docs/architecture/agent-pool.md). The Pool's collector prices every
+      # request at Anthropic's list price (agent_pool_list_usd_total) and
+      # serves the plan limits and each client's plan from
+      # stacks/agent-pool/main.tf (local.plans, local.client_plans). Nothing
+      # is enforced: the alert only says a client would have hit its plan.
+      # increase() is summed over pod series, so a collector restart loses
+      # nothing already scraped.
+      - name: Agent pool
+        rules:
+          - record: agent_pool:list_usd:window
+            expr: sum by (client) (increase(agent_pool_list_usd_total[5h]))
+            labels:
+              window: 5h
+          - record: agent_pool:list_usd:window
+            expr: sum by (client) (increase(agent_pool_list_usd_total[7d]))
+            labels:
+              window: 7d
+          # The limit each client is held to, per window: its plan's limit.
+          # A plan without a window (Ultra has no 5h) yields no series there.
+          - record: agent_pool:client_limit_usd
+            expr: |
+              (max by (client, plan) (agent_pool_client_plan) * on(plan) group_left(window) max by (plan, window) (agent_pool_plan_limit_usd{window="5h"}))
+              or
+              (max by (client, plan) (agent_pool_client_plan) * on(plan) group_left(window) max by (plan, window) (agent_pool_plan_limit_usd{window="7d"}))
+          - record: agent_pool:plan_used:ratio
+            expr: agent_pool:list_usd:window / on(client, window) group_left(plan) agent_pool:client_limit_usd
+          # info: a simulation, not a fault, so the alert fixer leaves it alone.
+          - alert: AgentPoolPlanLimit
+            expr: agent_pool:plan_used:ratio > 1
+            for: 10m
+            labels:
+              severity: info
+            annotations:
+              summary: "{{ $labels.client }} would have hit a {{ $labels.plan }} plan's {{ $labels.window }} limit: {{ $value | humanizePercentage }} used (simulated)"
+              description: "List-price spend through the Pool over the rolling {{ $labels.window }} window is past the estimated {{ $labels.plan }} limit in stacks/agent-pool/main.tf (local.plans; estimates, +-50%). Nothing was blocked. Per model: homelab claude-sessions sql \"SELECT model, round(sum(list_usd),2) usd FROM claude.pool_requests WHERE client='{{ $labels.client }}' AND ts > now() - INTERVAL {{ if eq $labels.window \"5h\" }}5 HOUR{{ else }}7 DAY{{ end }} GROUP BY model ORDER BY usd DESC\". Dashboard: Grafana, Agent pool limits."
+          - alert: AgentPoolMetricsAbsent
+            expr: absent(up{job="kubernetes-pods", namespace="agent-pool"} == 1)
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Agent pool collector metrics have been missing for 30m: the plan-limit simulation is blind"
+              description: "Prometheus cannot scrape the usage-collector sidecar on :9108. kubectl -n agent-pool logs deploy/agent-pool -c usage-collector; the NetworkPolicy agent-pool-ingress must admit the monitoring namespace on 9108."
       # chrome-service browser pool (broker + FleetView + worker pods). The
       # broker exposes browser_* gauges (job=kubernetes-pods). A CPU-wedged worker
       # is the 6.5h-swiftshader class — the CPU limit caps it at 4 cores and the

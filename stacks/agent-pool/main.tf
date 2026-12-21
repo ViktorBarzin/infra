@@ -29,6 +29,24 @@ locals {
     "wizard", "emo", "ivanpetrov",
     "claude-agent-service", "t3-afk", "trading-bot", "orchestrator-sandbox",
   ]
+  # Simulated subscription limits (spec 003, limits.*): what a client's
+  # requests would cost at Anthropic's list price, per rolling 5h and 7d
+  # window, before the plan stops them. Community estimates for Opus 5.5,
+  # +-50%, not measured: Max is 5x Pro, Ultra 10x Pro on the week and has no
+  # 5h window. Calibrate from the ratelimit headers in claude.pool_requests
+  # once a real Pro, Max or Ultra seat serves through the Pool. A new plan here
+  # shows up in the Grafana plan picker on its own.
+  plans = {
+    pro   = { "5h" = 35, "7d" = 280 }
+    max   = { "5h" = 175, "7d" = 1300 }
+    ultra = { "7d" = 2500 }
+  }
+  # The plan each client is compared against for the AgentPoolPlanLimit
+  # alert: Max for everyone, unless the second map names another plan.
+  client_plans = merge(
+    { for c in local.clients : c => "max" },
+    {}, # e.g. { emo = "pro" }
+  )
   config = yamlencode({
     "config-version" = 8
     server = {
@@ -221,6 +239,13 @@ resource "kubernetes_deployment" "pool" {
         labels = {
           app = "agent-pool"
         }
+        # The collector's counters (limits.metrics), scraped by the
+        # kubernetes-pods job.
+        annotations = {
+          "prometheus.io/scrape" = "true"
+          "prometheus.io/port"   = "9108"
+          "prometheus.io/path"   = "/metrics"
+        }
       }
       spec {
         # ops.drain: 60 s for running requests, then the sidecar.
@@ -319,6 +344,22 @@ resource "kubernetes_deployment" "pool" {
           env {
             name  = "CH_USER"
             value = "pool_writer"
+          }
+          env {
+            name  = "METRICS_PORT"
+            value = "9108"
+          }
+          env {
+            name  = "PLANS_JSON"
+            value = jsonencode(local.plans)
+          }
+          env {
+            name  = "CLIENT_PLANS_JSON"
+            value = jsonencode(local.client_plans)
+          }
+          port {
+            name           = "metrics"
+            container_port = 9108
           }
           env {
             name = "CH_PASSWORD"
@@ -571,6 +612,18 @@ resource "kubernetes_network_policy_v1" "pool_ingress" {
           namespace_selector {
             match_labels = { "kubernetes.io/metadata.name" = from.value }
           }
+        }
+      }
+    }
+    # The collector's /metrics: counters and plan limits, no keys.
+    ingress {
+      ports {
+        port     = 9108
+        protocol = "TCP"
+      }
+      from {
+        namespace_selector {
+          match_labels = { "kubernetes.io/metadata.name" = "monitoring" }
         }
       }
     }

@@ -8,6 +8,11 @@ retries; past the cap the oldest rows are dropped and counted in the log.
 The record carries the caller's Client key, and for a config-held upstream
 key its source is that key. Only the name inside the Client key
 (pool-<name>-<40 hex>) and a hash of a key source are stored.
+
+It also prices each request at Anthropic's list price and serves Prometheus
+counters on METRICS_PORT, with the plan limits from PLANS_JSON and each
+client's plan from CLIENT_PLANS_JSON, so Prometheus can compare a client's
+rolling 5h and 7d spend with a plan (spec 003: limits.*).
 """
 
 import hashlib
@@ -15,9 +20,11 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY_RE = re.compile(r"^pool-(.+)-[0-9a-f]{40}$")
 
@@ -38,8 +45,69 @@ def account_label(source):
     return "key-" + hashlib.sha256(source.encode()).hexdigest()[:12]
 
 
+# List price in USD per million tokens: input, output, cache read, 5m cache
+# write, 1h cache write. Ordered: the first prefix that matches wins, so a
+# point release comes before its family. Source: the Anthropic model table of
+# 2026-11-03 (claude-api skill), checked 2026-12-21.
+PRICES = [
+    ("claude-fable-5-2", (8.0, 40.0, 0.20, 10.0, 16.0)),
+    ("claude-mythos-5-2", (8.0, 40.0, 0.20, 10.0, 16.0)),
+    ("claude-fable-5-1", (10.0, 50.0, 0.25, 12.5, 20.0)),
+    ("claude-mythos-5-1", (10.0, 50.0, 0.25, 12.5, 20.0)),
+    ("claude-fable-5", (10.0, 50.0, 1.00, 12.5, 20.0)),
+    ("claude-mythos-5", (10.0, 50.0, 1.00, 12.5, 20.0)),
+    ("claude-opus-5-5", (4.0, 20.0, 0.20, 5.0, 8.0)),
+    ("claude-opus-", (5.0, 25.0, 0.50, 6.25, 10.0)),
+    ("claude-sonnet-5-5", (2.0, 10.0, 0.10, 2.5, 4.0)),
+    ("claude-sonnet-5", (2.0, 10.0, 0.20, 2.5, 4.0)),
+    ("claude-sonnet-4", (3.0, 15.0, 0.30, 3.75, 6.0)),
+    ("claude-haiku-5-5", (0.10, 0.50, 0.01, 0.125, 0.20)),
+    ("claude-haiku-4", (1.0, 5.0, 0.10, 1.25, 2.0)),
+]
+# Haiku 5.5 bills a prompt over 100k tokens at 5x ($0.50 / $2.50).
+LONG_PROMPT = {"claude-haiku-5-5": (100_000, 5.0)}
+RATELIMIT_PREFIXES = ("anthropic-ratelimit-unified-", "x-codex-")
+UTILIZATION_RE = re.compile(r"^anthropic-ratelimit-unified-(.+)-utilization$")
+
+
+def price_for(model):
+    for prefix, price in PRICES:
+        if (model or "").startswith(prefix):
+            return price
+    return None
+
+
+def list_usd(model, tokens, cache_read, write_5m, write_1h, fast):
+    price = price_for(model)
+    if price is None:
+        return 0.0
+    p_in, p_out, p_read, p_5m, p_1h = price
+    inp = int(tokens.get("input_tokens", 0))
+    out = int(tokens.get("output_tokens", 0))
+    usd = (inp * p_in + out * p_out + cache_read * p_read + write_5m * p_5m + write_1h * p_1h) / 1e6
+    for prefix, (threshold, factor) in LONG_PROMPT.items():
+        if model.startswith(prefix) and inp + cache_read + write_5m + write_1h > threshold:
+            usd *= factor
+    return usd * (2 if fast else 1)
+
+
+def ratelimit_headers(headers):
+    out = {}
+    for name, values in (headers or {}).items():
+        key = name.lower()
+        if key.startswith(RATELIMIT_PREFIXES) and values:
+            out[key] = str(values[0] if isinstance(values, list) else values)
+    return out
+
+
 def to_row(rec):
     tokens = rec.get("tokens") or {}
+    model = rec.get("model", "")
+    cache_read = int(tokens.get("cache_read_tokens", 0))
+    writes = int(tokens.get("cache_creation_tokens", 0))
+    write_1h = int(tokens.get("cache_creation_1h_tokens") or 0)
+    write_5m = max(writes - write_1h, 0)
+    fast = rec.get("speed") == "fast" or rec.get("response_service_tier") == "fast"
     return {
         "ts": rec.get("timestamp", ""),
         "request_id": rec.get("request_id", ""),
@@ -48,7 +116,7 @@ def to_row(rec):
         "account": account_label(rec.get("source", "")),
         "auth_type": rec.get("auth_type", ""),
         "provider": rec.get("provider", ""),
-        "model": rec.get("model", ""),
+        "model": model,
         "alias": rec.get("alias", ""),
         "endpoint": rec.get("endpoint", ""),
         "input_tokens": int(tokens.get("input_tokens", 0)),
@@ -56,9 +124,103 @@ def to_row(rec):
         "reasoning_tokens": int(tokens.get("reasoning_tokens", 0)),
         "cached_tokens": int(tokens.get("cached_tokens", 0)),
         "total_tokens": int(tokens.get("total_tokens", 0)),
+        "cache_read_tokens": cache_read,
+        "cache_write_5m_tokens": write_5m,
+        "cache_write_1h_tokens": write_1h,
+        "speed": "fast" if fast else "standard",
+        "list_usd": list_usd(model, tokens, cache_read, write_5m, write_1h, fast),
+        "ratelimit": ratelimit_headers(rec.get("response_headers")),
         "latency_ms": int(rec.get("latency_ms", 0)),
         "failed": bool(rec.get("failed", False)),
     }
+
+
+def _labels(pairs):
+    def esc(v):
+        return str(v).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    return "{" + ",".join(f'{k}="{esc(v)}"' for k, v in pairs) + "}"
+
+
+def _num(v):
+    return format(v, ".10g")
+
+
+class Metrics:
+    """Prometheus counters over every record the collector reads."""
+
+    TOKEN_KINDS = ("input", "output", "cache_read", "cache_write_5m", "cache_write_1h")
+
+    def __init__(self, plans, client_plans):
+        self.plans = plans
+        self.client_plans = client_plans
+        self.usd = {}
+        self.tokens = {}
+        self.requests = {}
+        self.utilization = {}
+        self.lock = threading.Lock()
+
+    def observe(self, row):
+        c, m = row["client"], row["model"]
+        with self.lock:
+            self.usd[(c, m)] = self.usd.get((c, m), 0.0) + row["list_usd"]
+            for kind in self.TOKEN_KINDS:
+                key = (c, m, kind)
+                self.tokens[key] = self.tokens.get(key, 0) + row[f"{kind}_tokens"]
+            key = (c, m, "true" if row["failed"] else "false")
+            self.requests[key] = self.requests.get(key, 0) + 1
+            for name, value in row["ratelimit"].items():
+                match = UTILIZATION_RE.match(name)
+                if match:
+                    try:
+                        self.utilization[(row["subscription"], match.group(1))] = float(value)
+                    except ValueError:
+                        pass
+
+    def render(self):
+        out = []
+
+        def family(name, kind, help_text, series):
+            out.append(f"# HELP {name} {help_text}")
+            out.append(f"# TYPE {name} {kind}")
+            for labels, value in series:
+                out.append(f"{name}{_labels(labels)} {_num(value)}")
+
+        with self.lock:
+            family("agent_pool_list_usd_total", "counter", "Requests priced at Anthropic list price, USD.",
+                   [((("client", c), ("model", m)), v) for (c, m), v in sorted(self.usd.items())])
+            family("agent_pool_tokens_total", "counter", "Tokens by kind.",
+                   [((("client", c), ("model", m), ("kind", k)), v) for (c, m, k), v in sorted(self.tokens.items())])
+            family("agent_pool_requests_total", "counter", "Requests through the Pool.",
+                   [((("client", c), ("model", m), ("failed", f)), v) for (c, m, f), v in sorted(self.requests.items())])
+            family("agent_pool_ratelimit_utilization", "gauge",
+                   "Last anthropic-ratelimit-unified-<window>-utilization an upstream sent, 0 to 1.",
+                   [((("subscription", s), ("window", w)), v) for (s, w), v in sorted(self.utilization.items())])
+        family("agent_pool_plan_limit_usd", "gauge", "Simulated plan limit per window, list-price USD.",
+               [((("plan", p), ("window", w)), v)
+                for p, windows in sorted(self.plans.items()) for w, v in sorted(windows.items())])
+        family("agent_pool_client_plan", "gauge", "The plan a client is compared against (always 1).",
+               [((("client", c), ("plan", p)), 1) for c, p in sorted(self.client_plans.items())])
+        return "\n".join(out) + "\n"
+
+
+def serve_metrics(metrics, port):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != "/metrics":
+                self.send_error(404)
+                return
+            body = metrics.render().encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
 class Buffer:
@@ -127,13 +289,21 @@ def main():
     send = clickhouse_sender(os.environ["CH_URL"], os.environ["CH_USER"], os.environ["CH_PASSWORD"])
     interval = float(os.environ.get("INTERVAL_SECONDS", "15"))
     buf = Buffer(cap=int(os.environ.get("BUFFER_CAP", "200000")))
+    metrics = Metrics(
+        plans=json.loads(os.environ.get("PLANS_JSON", "{}")),
+        client_plans=json.loads(os.environ.get("CLIENT_PLANS_JSON", "{}")),
+    )
+    serve_metrics(metrics, int(os.environ.get("METRICS_PORT", "9108")))
     reported_drops = 0
     log("collector started")
     while True:
         try:
             while True:
                 recs = pop(pool_url, mgmt_key, 500)
-                buf.add([to_row(r) for r in recs])
+                rows = [to_row(r) for r in recs]
+                for row in rows:
+                    metrics.observe(row)
+                buf.add(rows)
                 if len(recs) < 500:
                     break
         except Exception as e:

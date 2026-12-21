@@ -4,13 +4,13 @@
 
 ## Summary
 
-CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscriptions**. Devvm users are switched one at a time by a roster flag, which points Claude Code and pi at the Pool with a per-user **Client key**. In-cluster agents get their key through ESO. A sidecar copies every usage record into ClickHouse.
+CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscriptions**. Devvm users are switched one at a time by a roster flag, which points Claude Code and pi at the Pool with a per-user **Client key**. In-cluster agents get their key through ESO. A sidecar copies every usage record into ClickHouse, prices it at list price and serves Prometheus counters; recording rules, a Grafana dashboard with a plan dropdown and an info alert simulate Pro, Max and Ultra limits (limits.*).
 
 ## Technical Context
 
 **Language/Version**: HCL (OpenTofu via Terragrunt), Python 3 stdlib (collector, backup, client helper), bash (provisioner)
 
-**Primary Dependencies**: CLIProxyAPI v8 (`docker.io/eceasy/cli-proxy-api`), ESO, ClickHouse (stacks/claude-sessions)
+**Primary Dependencies**: CLIProxyAPI v8 (`docker.io/eceasy/cli-proxy-api`), ESO, ClickHouse (stacks/claude-sessions), Prometheus and Grafana (stacks/monitoring)
 
 **Storage**: PVC `agent-pool-data-encrypted` for stored sign-ins; Vault `secret/agent-pool` (keys, setup-token), `secret/agent-pool-auths` (backup); ClickHouse `claude.pool_requests`
 
@@ -37,15 +37,18 @@ CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscripti
 | 3 | emo, ivanpetrov | the same, as each user |
 | 4 | claude-agent-service, t3-afk, trading-bot | a job of each shows in `claude.pool_requests` under its name |
 | 5 | Codex | held for Viktor's decision: both challengers found the Codex move risky (rotating refresh token, the management key on the devvm, no rollback) |
+| 6 | Simulated plan limits: cache split, list price and rate-limit headers in `claude.pool_requests`; collector `/metrics`; `Agent pool` rule group; `agent-pool-limits` dashboard | a live request's row carries its list price, `agent_pool_list_usd_total` matches the table's sum, the dashboard plan dropdown lists every configured plan, the alert rule evaluates |
 
 ## Project Structure
 
 ```text
 stacks/agent-pool/main.tf                 the Pool, collector sidecar, backup CronJob, ingresses, NetworkPolicy
-stacks/agent-pool/files/collector.py      usage queue -> ClickHouse
+stacks/agent-pool/files/collector.py      usage queue -> ClickHouse, list price, /metrics
 stacks/agent-pool/files/pool_auths.py     sign-in backup and restore
 stacks/vault/agent_pool.tf                backup job's Vault role
 stacks/claude-sessions/files/schema.sql   claude.pool_requests
 scripts/workstation/agent_pool_client.py  per-user Claude Code and pi settings
 scripts/t3-provision-users.sh             install_agent_pool
+stacks/monitoring/.../prometheus_chart_values.tpl   Agent pool recording rules, AgentPoolPlanLimit
+stacks/monitoring/.../dashboards/agent-pool-limits.json   the plan dropdown dashboard
 ```

@@ -110,5 +110,114 @@ class Buffer(unittest.TestCase):
         self.assertEqual(buf.rows, [{"n": 1}])
 
 
+CACHED = {
+    **RECORD,
+    "speed": "standard",
+    "tokens": {
+        "input_tokens": 1_000_000,
+        "output_tokens": 1_000_000,
+        "reasoning_tokens": 0,
+        "cached_tokens": 1_000_000,
+        "cache_read_tokens": 1_000_000,
+        "cache_creation_tokens": 3_000_000,
+        "cache_creation_1h_tokens": 2_000_000,
+        "total_tokens": 6_000_000,
+    },
+    "response_headers": {
+        "Anthropic-Ratelimit-Unified-5h-Utilization": ["0.25"],
+        "Anthropic-Ratelimit-Unified-7d-Utilization": ["0.031"],
+        "Anthropic-Ratelimit-Unified-Status": ["allowed"],
+        "Set-Cookie": ["secret=1"],
+        "Request-Id": ["req_x"],
+    },
+}
+
+
+class CacheSplit(unittest.TestCase):
+    def test_usage_cache_split(self):
+        row = collector.to_row(CACHED)
+        self.assertEqual(row["cache_read_tokens"], 1_000_000)
+        self.assertEqual(row["cache_write_1h_tokens"], 2_000_000)
+        self.assertEqual(row["cache_write_5m_tokens"], 1_000_000)
+
+    def test_unsplit_writes_count_as_5m(self):
+        tokens = {**CACHED["tokens"]}
+        del tokens["cache_creation_1h_tokens"]
+        row = collector.to_row({**CACHED, "tokens": tokens})
+        self.assertEqual(row["cache_write_5m_tokens"], 3_000_000)
+        self.assertEqual(row["cache_write_1h_tokens"], 0)
+
+
+class ListPrice(unittest.TestCase):
+    def test_usage_list_price_opus_5_5(self):
+        # 1M each: input 4 + output 20 + read 0.20 + 5m write 5 + 2M 1h writes at 8
+        row = collector.to_row(CACHED)
+        self.assertAlmostEqual(row["list_usd"], 4 + 20 + 0.20 + 5 + 16)
+
+    def test_fast_mode_doubles(self):
+        row = collector.to_row({**CACHED, "speed": "fast"})
+        self.assertAlmostEqual(row["list_usd"], 2 * (4 + 20 + 0.20 + 5 + 16))
+
+    def test_most_specific_model_wins(self):
+        self.assertEqual(collector.price_for("claude-fable-5-2")[0], 8)
+        self.assertEqual(collector.price_for("claude-fable-5-1")[0], 10)
+        self.assertEqual(collector.price_for("claude-opus-4-8")[2], 0.50)
+        self.assertEqual(collector.price_for("claude-sonnet-5-5")[2], 0.10)
+
+    def test_haiku_5_5_long_prompt_tier(self):
+        short = {"input_tokens": 50_000, "output_tokens": 0}
+        self.assertAlmostEqual(collector.list_usd("claude-haiku-5-5", short, 0, 0, 0, False), 0.10 * 0.05)
+        # one 200k-token prompt is past the 100k threshold: 5x
+        long = {"input_tokens": 200_000, "output_tokens": 0}
+        self.assertAlmostEqual(collector.list_usd("claude-haiku-5-5", long, 0, 0, 0, False), 0.50 * 0.2)
+
+    def test_unknown_model_is_unpriced(self):
+        self.assertIsNone(collector.price_for("gpt-5.5-codex"))
+        row = collector.to_row({**CACHED, "model": "gpt-5.5-codex", "provider": "codex"})
+        self.assertEqual(row["list_usd"], 0)
+
+
+class RateLimitHeaders(unittest.TestCase):
+    def test_usage_ratelimit_headers_kept_others_dropped(self):
+        row = collector.to_row(CACHED)
+        self.assertEqual(row["ratelimit"], {
+            "anthropic-ratelimit-unified-5h-utilization": "0.25",
+            "anthropic-ratelimit-unified-7d-utilization": "0.031",
+            "anthropic-ratelimit-unified-status": "allowed",
+        })
+        self.assertNotIn("secret", json.dumps(row))
+
+    def test_codex_headers_kept(self):
+        row = collector.to_row({**CACHED, "response_headers": {"X-Codex-Primary-Used-Percent": ["12"]}})
+        self.assertEqual(row["ratelimit"], {"x-codex-primary-used-percent": "12"})
+
+
+class Metrics(unittest.TestCase):
+    def test_limits_metrics(self):
+        m = collector.Metrics(
+            plans={"max": {"5h": 175, "7d": 1300}, "ultra": {"7d": 2500}},
+            client_plans={"wizard": "max", "emo": "ultra"},
+        )
+        m.observe(collector.to_row(CACHED))
+        m.observe(collector.to_row({**CACHED, "failed": True}))
+        text = m.render()
+        self.assertIn('agent_pool_list_usd_total{client="wizard",model="claude-opus-5-5"} 90.4', text)
+        self.assertIn('agent_pool_tokens_total{client="wizard",model="claude-opus-5-5",kind="cache_write_1h"} 4000000', text)
+        self.assertIn('agent_pool_requests_total{client="wizard",model="claude-opus-5-5",failed="true"} 1', text)
+        self.assertIn('agent_pool_requests_total{client="wizard",model="claude-opus-5-5",failed="false"} 1', text)
+        self.assertIn('agent_pool_plan_limit_usd{plan="max",window="5h"} 175', text)
+        self.assertIn('agent_pool_plan_limit_usd{plan="ultra",window="7d"} 2500', text)
+        self.assertNotIn('plan="ultra",window="5h"', text)
+        self.assertIn('agent_pool_client_plan{client="emo",plan="ultra"} 1', text)
+        self.assertIn('agent_pool_ratelimit_utilization{subscription="3",window="5h"} 0.25', text)
+        self.assertIn('agent_pool_ratelimit_utilization{subscription="3",window="7d"} 0.031', text)
+        self.assertIn("# TYPE agent_pool_list_usd_total counter", text)
+
+    def test_label_values_escaped(self):
+        m = collector.Metrics(plans={}, client_plans={})
+        m.observe({**collector.to_row(CACHED), "model": 'a"b\\c'})
+        self.assertIn('model="a\\"b\\\\c"', m.render())
+
+
 if __name__ == "__main__":
     unittest.main()
