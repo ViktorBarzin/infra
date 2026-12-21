@@ -1,6 +1,6 @@
 # Data model: Viber messaging
 
-The reader owns no data. It reads Viber's store, read-only, from a copy taken at each call.
+The helper owns no data. Reads query a copy of Viber's store taken at each call; sends go through Viber's window.
 
 ## Account (CLI map, `cli/message_viber.go`)
 
