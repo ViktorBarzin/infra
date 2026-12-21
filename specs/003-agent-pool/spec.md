@@ -130,7 +130,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **pool.single-entry**: Every devvm harness (Claude Code, T3, pi, Codex), the auto-learn judge, claude-agent-service, t3-afk and trading-bot MUST reach Anthropic and OpenAI models only through the **Pool** once switched.
 - **pool.breakglass-direct**: claude-breakglass MUST NOT use the **Pool**. It keeps its own direct setup-token.
 - **pool.client-key-required**: The **Pool** MUST refuse with 401 every model request that does not carry a known **Client key**.
-- **pool.no-fast-mode**: The **Pool** MUST remove fast mode from every Claude request, so each runs at standard speed and price.
+- **pool.client-speed**: The **Pool** MUST pass a client's fast-mode choice upstream unchanged. Each user turns fast mode on or off in their own client.
 - **pool.no-passthrough**: The **Pool** MUST send each request upstream with an **Agent subscription** it holds, never with a credential the client sent.
 - **key.per-principal**: Each devvm user and each in-cluster agent MUST have its own **Client key**, stored in Vault at `secret/agent-pool`.
 - **key.names-principal**: Each **Client key** MUST start with `pool-<name>-`, where name is the OS user or the agent.

@@ -129,14 +129,6 @@ locals {
         "redis-usage-queue-retention-seconds" = 3600
       }
     }
-    # pool.no-fast-mode: drop Claude's fast-mode flag from every request, so
-    # each runs at standard speed and price whatever the client asked for.
-    payload = {
-      filter = [{
-        models = [{ name = "*", protocol = "claude" }]
-        params = ["speed"]
-      }]
-    }
     # sub.phase1-claude: a setup-token minted only for the Pool.
     "api-keys" = {
       claude = [{
