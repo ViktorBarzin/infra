@@ -135,6 +135,9 @@ module "ingress" {
   auth = "required"
   extra_middlewares = [
     "terminal-tl-proxy-secret@kubernetescrd",
+    # Named through the resource so the Middleware exists before a router
+    # points at it (Traefik disables a router whose middleware is missing).
+    "t3code-${kubernetes_manifest.t3_frame_headers.manifest.metadata.name}@kubernetescrd",
   ]
   # A cold load of T3's client fetches 286 files, 155 of them in the first
   # second (measured 2026-10-12 against the pinned build), and the
@@ -142,10 +145,12 @@ module "ingress" {
   # The route is behind Authentik and admits one user.
   skip_default_rate_limit = true
   anti_ai_scraping        = false # behind Authentik
-  # Framing stays narrowed to the lobby. The factory's default (frame-ancestors
-  # *.viktorbarzin.me) would let any page on the site frame a signed-in T3
-  # client, including pages other users publish on pages.viktorbarzin.me.
-  custom_content_security_policy = "frame-ancestors https://terminal.viktorbarzin.me"
+  # The CSP comes from t3-frame-headers in extra_middlewares (see that
+  # resource), so both factory CSP middlewares stay off. The factory's default
+  # (frame-ancestors *.viktorbarzin.me) would let any page on the site frame a
+  # signed-in T3 client, including pages other users publish on
+  # pages.viktorbarzin.me.
+  skip_default_csp = true
   # One tile for the app: wizard's host carries it.
   homepage_enabled = each.key == "wizard"
   extra_annotations = each.key == "wizard" ? {
@@ -174,6 +179,12 @@ module "ingress" {
 #   * Anyone can reach t3 serve's token check by attaching an
 #     `Authorization: Bearer` header; an invalid token gets a 401. The default
 #     rate-limit middleware stays attached to slow credential guessing.
+#   * The guest-share carve-out (kubernetes_manifest.t3_guest_ingressroute
+#     below) admits anyone to `/guest`, `/api/guest/*` and `/assets/*`. T3
+#     checks the share id, its expiry and the guest name on every
+#     `/api/guest/*` call (an unknown share gets 403). The `/guest` page and
+#     `/assets/*` are T3's public open-source client build, with no user
+#     data in them.
 resource "kubernetes_service" "t3_serve" {
   for_each = local.t3_users
   metadata {
@@ -361,6 +372,141 @@ resource "kubernetes_manifest" "t3_native_ws_ingressroute" {
       }]
       tls = {
         secretName = var.tls_secret_name
+      }
+    }
+  }
+}
+
+# === Guest share links ========================================================
+# T3 shares a thread read-only as https://<host>/guest?share=<id>
+# (terminal-lobby spec 002-t3-mode, guest.t3-reachable). A guest has no
+# Authentik account, so these paths skip Authentik and go straight to the
+# host owner's t3 serve. See the SECURITY note above for why that is safe.
+# The guest page calls only `/api/guest/*` (session, render, item, history,
+# command-output, attachment, media, and an EventSource on stream), checked
+# against T3 v0.1.17-nightly.20261218 in a signed-out browser on
+# 2026-12-21: no `/ws`, no other API (guest.t3-only-guest-paths). Its HTML
+# also links /favicon.ico, /apple-touch-icon.png and /manifest.webmanifest,
+# which stay behind Authentik, so a guest sees no icon.
+#
+# Each rule sits at the native routes' priority, above the catch-all
+# Ingress, and uses local.t3_native_backend, so a user whose t3 serve is off
+# answers t3-dispatch's 403 here too.
+#   * `/guest` and `/api/guest/` keep the rate limit against share-id
+#     guessing. `/guest` also gets the lobby's framing headers, so an owner
+#     who opens a guest link inside the lobby pane can see it.
+#   * `/api/guest/media` and `/api/guest/attachment` skip the rate limit: the
+#     page fetches one per image or file, and T3 still checks the share on
+#     each. Share-id guessing there is slowed only by CrowdSec.
+#   * `/assets/` skips the rate limit: a cold load fetches 286 files, 155 in
+#     the first second (see module.ingress). This route now carries every
+#     asset request, the owner's too, past t3-dispatch, whose cache.go marked
+#     hashed Vite chunks immutable. t3-immutable-assets does the same here for
+#     the same file names. (t3 serve sends that header itself since at least
+#     v0.1.17; the middleware keeps the 2026-11-07 fix if a release drops it.)
+resource "kubernetes_manifest" "t3_guest_ingressroute" {
+  for_each = local.t3_users
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "IngressRoute"
+    metadata = {
+      name      = "${each.value.label}-guest" # t3-guest for wizard
+      namespace = kubernetes_namespace.t3code.metadata[0].name
+    }
+    spec = {
+      entryPoints = ["websecure"]
+      routes = [
+        for r in [
+          {
+            match    = "Path(`/guest`)"
+            priority = 1000
+            middlewares = concat(local.t3_native_middlewares, [
+              { name = kubernetes_manifest.t3_frame_headers.manifest.metadata.name, namespace = kubernetes_namespace.t3code.metadata[0].name },
+            ])
+          },
+          {
+            match       = "PathPrefix(`/api/guest/`)"
+            priority    = 1000
+            middlewares = local.t3_native_middlewares
+          },
+          # One request per image or file in the thread, so a thread with many
+          # tool images would load into 429s, as /api/assets/ would on the
+          # native route. One step above the `/api/guest/` prefix rule.
+          {
+            match       = "PathPrefix(`/api/guest/media`) || PathPrefix(`/api/guest/attachment`)"
+            priority    = 1001
+            middlewares = local.t3_signed_url_middlewares
+          },
+          # Same pattern as hashedAssetRe in scripts/t3-dispatch/cache.go.
+          # One step above the `/assets/` prefix rule so it wins for chunks.
+          {
+            priority    = 1001
+            match       = "PathRegexp(`^/assets/[^/]+-[A-Za-z0-9_-]{8}\\.[A-Za-z0-9]+$`)"
+            middlewares = concat(local.t3_signed_url_middlewares, [{ name = kubernetes_manifest.t3_immutable_assets.manifest.metadata.name, namespace = kubernetes_namespace.t3code.metadata[0].name }])
+          },
+          {
+            match       = "PathPrefix(`/assets/`)"
+            priority    = 1000
+            middlewares = local.t3_signed_url_middlewares
+          },
+          ] : {
+          kind        = "Rule"
+          match       = "Host(`${each.value.host}`) && ${r.match}"
+          priority    = r.priority
+          middlewares = r.middlewares
+          services = [{
+            name = local.t3_native_backend[each.key]
+            port = 80
+          }]
+        }
+      ]
+      tls = {
+        secretName = var.tls_secret_name
+      }
+    }
+  }
+}
+
+# Lets the lobby frame the host (terminal-lobby spec 002-t3-mode,
+# adapter.frame-allowed), on module.ingress and the guest route's `/guest`.
+# t3 serve sends `Content-Security-Policy: frame-ancestors 'none'` and
+# `X-Frame-Options: DENY` on every HTML path. contentSecurityPolicy replaces
+# T3's CSP, so only the lobby can frame the host. The empty X-Frame-Options
+# tells Traefik to delete T3's header, which a browser that does not apply
+# CSP frame-ancestors would still obey. One middleware for both routes, named
+# through this resource, so a rename cannot leave a router pointing at a
+# missing middleware (Traefik disables such a router). t3-probe's
+# t3probe_framing_contract_ok shows when a T3 release changes its own CSP.
+resource "kubernetes_manifest" "t3_frame_headers" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "t3-frame-headers"
+      namespace = kubernetes_namespace.t3code.metadata[0].name
+    }
+    spec = {
+      headers = {
+        contentSecurityPolicy = "frame-ancestors https://terminal.viktorbarzin.me"
+        customResponseHeaders = { "X-Frame-Options" = "" }
+      }
+    }
+  }
+}
+
+# Marks hashed Vite chunks immutable on the guest route's assets rule, as
+# scripts/t3-dispatch/cache.go does for requests that pass t3-dispatch.
+resource "kubernetes_manifest" "t3_immutable_assets" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "t3-immutable-assets"
+      namespace = kubernetes_namespace.t3code.metadata[0].name
+    }
+    spec = {
+      headers = {
+        customResponseHeaders = { "Cache-Control" = "public, max-age=31536000, immutable" }
       }
     }
   }

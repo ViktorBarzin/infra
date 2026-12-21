@@ -45,6 +45,56 @@ Attribution table:
 
 Alerts `T3ProbeLegDown` / `T3ProbeDropBurst` fire on sustained breakage.
 
+## 1a. The lobby's T3 pane does not open
+
+The lobby's T3 mode (terminal-lobby spec `002-t3-mode`) shows T3 inside the
+lobby pane, in an iframe, and opens a thread at `/<environmentId>/<threadId>`.
+Two things in each T3 release must hold for that, and `t3-probe` checks both
+against wizard's `t3 serve` (`:3773`) every 5 minutes:
+
+| gauge | 1 means | 0 means |
+|---|---|---|
+| `t3probe_framing_contract_ok` | T3's own CSP is exactly `frame-ancestors 'none'` | the release changed its CSP; the ingress replaces that header, so new directives are lost, or framing is blocked another way |
+| `t3probe_deep_link_route_ok` | T3's main client chunk still has the route `/$environmentId/$threadId` | the release moved or renamed the thread route; lobby deep links open T3's home page |
+
+`t3probe_t3_build_info{server_version}` names the T3 build checked, and
+`t3probe_contract_check_errors_total{check}` counts checks that could not run.
+An HTTP check on a deep link cannot replace the route gauge: T3 answers every
+unknown path with `index.html` and status 200.
+
+Both gauges are NaN until the probe's first check completes, and keep their
+last value while `t3 serve` does not answer, so a 0 is a measured change.
+`T3PaneContractChanged` fires when either gauge stays at 0 for 15 minutes.
+
+`T3PaneOpensFailing` fires when one user's pane fails to open 3 times for one
+cause in 30 minutes (`tl_t3_open_failures_total{user,cause}`). A series exists
+only from its first failure, so the rule counts a series born in the window by
+its value, not by `increase()`. The lobby frontend sets the cause; the first
+row that matches wins:
+
+| cause | set when | check |
+|---|---|---|
+| `error` | the owner's row has no `t3.url` (tmux-api and the frontend from different installs), or the frame fired `error`, which browsers rarely do for a cross-origin frame | `dpkg -s terminal-lobby`, the browser console in the lobby |
+| `timeout` | the frame did not fire `load` within 10 s: the request hung | `t3-serve@<user>`, `t3-dispatch`, `T3ProbeLegDown`, then the user's network |
+
+A row whose tmux-api MCP poll failed (`t3.stale`) counts nothing here: the pane
+shows a note with Retry above a frame that still works, and
+`T3LobbyCallsFailing` covers the failed polls.
+
+A cross-origin frame fires `load` for any page that arrives, so
+the browser's own DNS or TLS error page, a 502, Authentik's denial and a
+CrowdSec 403 count nothing. A frame that T3's headers block, or that shows
+T3's home page after a moved route, also fires `load`. Only the probe gauges
+and `T3PaneContractChanged` show those.
+
+When `T3PaneContractChanged` fires after a T3 release:
+
+1. Open T3 in the lobby pane and check what fails.
+2. Stop further T3 releases: `sudo touch /etc/t3-autoupdate.freeze`
+   (`t3-version-bump.md`).
+3. Roll back or adapt the ingress (`stacks/t3code`, the `t3-frame-headers`
+   middleware) or the lobby's deep link to the new release.
+
 ## 1b. Connection logs in Loki (passive, always-on — catch a real drop)
 
 Three layers of the real path log every t3 `/ws` connection to Loki, so a drop
@@ -150,8 +200,11 @@ the WS server with it. Post-mortem addendum:
    VLESS-REALITY endpoint on the Oracle box. Since then `t3-dispatch` marks
    content-hashed build files (`/assets/<name>-<8-char hash>.<ext>`) as
    `public, max-age=31536000, immutable` (`scripts/t3-dispatch/cache.go`), so
-   after one good load a browser stops revalidating them. `t3 serve` itself
-   still sends `no-cache`. For a client in China, the home REALITY endpoint
+   after one good load a browser stops revalidating them. Since 2026-12-21
+   every `/assets/*` request goes past `t3-dispatch` on the `<host>-guest`
+   IngressRoute (`stacks/t3code`), whose `t3-immutable-assets` middleware sets
+   the same header on those file names. `t3 serve` v0.1.17 sends it itself
+   too; earlier versions sent `no-cache`. For a client in China, the home REALITY endpoint
    (176.12.22.76:8080) avoids Cloudflare for `t3.viktorbarzin.me`: the xray
    pod resolves the name through cluster DNS to the internal Traefik LB
    10.0.20.203.

@@ -19,11 +19,26 @@ the serve process (memory/IO stalls); all legs clean while a human drops ->
 their last mile, infra exonerated. Mirrors the real t3 client's resilience
 protocol (10s heartbeat, ~20s watchdog) so probe drops mean a real client
 would have dropped too.
+
+A slower loop checks the two things the lobby's T3 mode (terminal-lobby spec
+002-t3-mode) assumes about each T3 release, against the same t3 serve:
+
+  t3probe_framing_contract_ok  T3's own CSP is exactly frame-ancestors 'none'.
+                               The ingress replaces that header with one that
+                               admits the lobby; a release that adds other
+                               directives would lose them silently.
+  t3probe_deep_link_route_ok   T3's client still has the route
+                               /$environmentId/$threadId the lobby opens.
+                               An HTTP 200 on a deep link proves nothing: T3
+                               answers every unknown path with index.html.
+                               So the probe reads the route table in the
+                               client's main chunk, and only when the entry
+                               chunk's hashed name changes.
 """
 
 import asyncio
-import json
 import logging
+import re
 import time
 
 import aiohttp
@@ -35,6 +50,7 @@ TRAEFIK_LB = "10.0.20.203"
 DEVVM = "10.0.10.10"
 T3_SERVE_PORT = 3773
 DOH_URL = "https://1.1.1.1/dns-query"
+CONTRACT_CHECK_SECONDS = 300
 HEARTBEAT_SECONDS = 10
 RTT_TIMEOUT_SECONDS = 20  # mirror the t3 client watchdog
 METRICS_PORT = 9108
@@ -60,6 +76,82 @@ CONNECTION_AGE = Histogram(
 LAST_DISCONNECT = Gauge(
     "t3probe_last_disconnect_timestamp", "Unix time of the leg's last death", ["leg"]
 )
+
+
+FRAMING_OK = Gauge(
+    "t3probe_framing_contract_ok",
+    "1 while t3 serve's own CSP is exactly frame-ancestors 'none'",
+)
+DEEP_LINK_ROUTE_OK = Gauge(
+    "t3probe_deep_link_route_ok",
+    "1 while T3's client bundle has the /$environmentId/$threadId route",
+)
+# NaN until the first check completes: a probe that cannot reach T3 must not
+# read as a changed contract (the T3PaneContractChanged alert fires on 0).
+FRAMING_OK.set(float("nan"))
+DEEP_LINK_ROUTE_OK.set(float("nan"))
+T3_BUILD = Gauge("t3probe_t3_build_info", "The t3 serve version the probe checks", ["server_version"])
+CONTRACT_ERRORS = Counter(
+    "t3probe_contract_check_errors_total", "Contract checks that could not run", ["check"]
+)
+
+EXPECTED_CSP = "frame-ancestors 'none'"
+DEEP_LINK_ROUTE = b"path:`/$environmentId/$threadId`"
+ENTRY_RE = re.compile(r'src="(/assets/index-[A-Za-z0-9_-]+\.js)"')
+MAIN_RE = re.compile(r'"assets/(main-[A-Za-z0-9_-]+\.js)"')
+
+
+def framing_ok(headers):
+    """True when the response carries exactly one CSP, frame-ancestors 'none'.
+
+    headers: a mapping or a list of (name, value) pairs; names in any case.
+    """
+    pairs = headers.items() if hasattr(headers, "items") else headers
+    csp = [v.strip().rstrip(";").strip() for k, v in pairs if k.lower() == "content-security-policy"]
+    return csp == [EXPECTED_CSP]
+
+
+def deep_link_route_present(js_text):
+    return DEEP_LINK_ROUTE.decode() in js_text
+
+
+def route_scanner():
+    """deep_link_route_present over a byte stream, fed one chunk at a time.
+
+    Holds only the last len(route)-1 bytes between chunks, so the main chunk
+    (1.4 MB in v0.1.17) never sits in memory whole.
+    """
+    keep = len(DEEP_LINK_ROUTE) - 1
+    tail = b""
+
+    def feed(chunk):
+        nonlocal tail
+        buf = tail + chunk
+        if DEEP_LINK_ROUTE in buf:
+            return True
+        tail = buf[-keep:]
+        return False
+
+    return feed
+
+
+def route_in_chunks(chunks):
+    feed = route_scanner()
+    return any(feed(c) for c in chunks)
+
+
+def entry_chunk(index_html):
+    m = ENTRY_RE.search(index_html)
+    return m.group(1) if m else None
+
+
+def main_chunk(entry_js):
+    """The first main-*.js in the entry chunk's __vite__mapDeps list."""
+    start = entry_js.find("__vite__mapDeps")
+    if start < 0:
+        return None
+    m = MAIN_RE.search(entry_js, start)
+    return "/assets/" + m.group(1) if m else None
 
 
 class PinnedResolver(AbstractResolver):
@@ -190,6 +282,67 @@ async def t3serve_leg():
             await asyncio.sleep(HEARTBEAT_SECONDS)
 
 
+async def route_in_stream(resp):
+    feed = route_scanner()
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        if feed(chunk):
+            return True
+    return False
+
+
+async def check_contract(session, base, checked_entry):
+    """One run of the contract check. Returns the entry chunk now checked.
+
+    A response other than 200 raises, so a T3 that is restarting or failing
+    leaves both gauges at their last measured value instead of reading as a
+    changed contract, and the route is checked again on the next run.
+    """
+    async with session.get(f"{base}/") as resp:
+        resp.raise_for_status()
+        FRAMING_OK.set(1 if framing_ok(resp.headers) else 0)
+        index_html = await resp.text()
+    entry = entry_chunk(index_html)
+    if entry is None:
+        DEEP_LINK_ROUTE_OK.set(0)
+        return None
+    if entry == checked_entry:
+        return entry
+    async with session.get(base + entry) as resp:
+        resp.raise_for_status()
+        main = main_chunk(await resp.text())
+    found = False
+    if main is not None:
+        async with session.get(base + main) as resp:
+            resp.raise_for_status()
+            found = await route_in_stream(resp)
+    DEEP_LINK_ROUTE_OK.set(1 if found else 0)
+    log.info("contract: entry=%s main=%s deep_link_route=%s", entry, main, found)
+    return entry
+
+
+async def contract_leg():
+    base = f"http://{DEVVM}:{T3_SERVE_PORT}"
+    checked_entry = None
+    timeout = aiohttp.ClientTimeout(total=120)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        while True:
+            try:
+                async with session.get(f"{base}/.well-known/t3/environment") as resp:
+                    resp.raise_for_status()
+                    env = await resp.json(content_type=None)
+                T3_BUILD.clear()
+                T3_BUILD.labels(str(env.get("serverVersion", "unknown"))).set(1)
+            except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError) as e:
+                CONTRACT_ERRORS.labels("environment").inc()
+                log.warning("contract: environment: %s", e)
+            try:
+                checked_entry = await check_contract(session, base, checked_entry)
+            except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as e:
+                CONTRACT_ERRORS.labels("bundle").inc()
+                log.warning("contract: bundle: %s", e)
+            await asyncio.sleep(CONTRACT_CHECK_SECONDS)
+
+
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     start_http_server(METRICS_PORT)
@@ -197,6 +350,7 @@ async def main():
         ws_leg("cloudflare", DoHResolver()),
         ws_leg("internal", PinnedResolver(TRAEFIK_LB)),
         t3serve_leg(),
+        contract_leg(),
     )
 
 
