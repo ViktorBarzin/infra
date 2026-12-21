@@ -212,6 +212,37 @@ listed for that app. Details and the per-app table:
 `docs/architecture/automated-upgrades.md`, "First-party images Keel used to
 deploy".
 
+**Maintenance gate (2026-12-21, ADR-0053).** During a Maintenance window the
+Listed apps run as Twins on the Precision, so nothing may deploy over them.
+`scripts/maintenance-gate.py` reads the window marker in Vault
+`secret/maintenance` and in Workers KV, namespace `maintenance-marker`, key
+`active`. It refuses a listed target with exit 3 when either store says a
+window is open, or when either cannot be read. It fails closed. An unlisted
+target passes at once with no outside call. Two callers use it:
+
+- `scripts/tg`, before `plan`, `apply`, `destroy`, `refresh`, `import` and
+  `state` on the listed apps' stacks (today `vaultwarden` and
+  `tatkovagradina`) and on `cloudflared`. This covers the `default.yml`
+  apply, drift detection and every local run.
+- `.woodpecker/first-party-deploy.yml`, whose first step, `maintenance-gate`,
+  runs in `infra-ci`. It takes the targets that
+  `TARGETS_ONLY=1 sh scripts/first-party-deploy.sh` prints and asks
+  `maintenance-gate.py listed deploy` which are listed. That reads only the
+  file. With no listed target the step passes with no unlock, no Vault login
+  and no outside call, so a sealed Vault does not block other apps. For a
+  listed target it unlocks git-crypt and logs in to Vault as `default.yml`
+  does, because the gate reads `cloudflare_email` from `config.tfvars`, then
+  runs the full gate. The deploy step runs only after it passes.
+
+If `maintenance-apps.yaml` cannot be parsed, the gate refuses `cloudflared`
+and every stack or namespace its raw text names, and passes the rest with a
+warning. A missing file refuses only `cloudflared`.
+
+The shop's own `.woodpecker/deploy.yml` in `viktor/tatkovagradina` is not
+gated; the runbook `docs/runbooks/maintenance-window.md` lists it as an
+accepted limit. The list of gated stacks and Deployments is
+`maintenance-apps.yaml`.
+
 **`infra-ci`** is the image the `.woodpecker/default.yml` apply step and
 `drift-detection.yml` run in (proven by pipelines 165/166). `chatterbox-tts` is
 already built by tripit's GHA → ghcr.

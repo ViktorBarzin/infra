@@ -8,7 +8,7 @@ import os
 
 import agent_pool_client as apc
 
-URL = "https://agent-pool.viktorbarzin.me"
+URL = "https://ai.viktorbarzin.me"
 
 
 def _home(tmp_path, settings=None, pi_auth=None, pi_models=None):
@@ -44,7 +44,8 @@ def test_key_delivery_points_pi_at_the_pool(tmp_path):
                  pi_models={"providers": {"openai-codex": {"apiKey": "x"}}})
     apc.apply(home, URL)
     auth = _read(home, ".pi", "agent", "auth.json")
-    assert auth["anthropic"] == {"type": "api_key", "key": f"!cat {home}/.config/agent-pool/client-key"}
+    assert auth["anthropic"] == {"type": "api_key", "key": f"!cat {home}/.config/agent-pool/client-key",
+                                 "env": {"PI_CACHE_RETENTION": "long"}}
     assert auth["other"] == {"type": "api_key", "key": "k"}
     models = _read(home, ".pi", "agent", "models.json")
     assert models["providers"]["anthropic"] == {"baseUrl": URL}
@@ -99,3 +100,26 @@ def test_missing_files_are_created_on_apply_and_ignored_on_remove(tmp_path):
     assert not os.path.exists(os.path.join(home, ".claude", "settings.json"))
     apc.apply(home, URL)
     assert _read(home, ".claude", "settings.json")["env"]["ANTHROPIC_BASE_URL"] == URL
+
+
+def test_cache_one_hour_pi_asks_for_the_long_cache(tmp_path):
+    # Claude Code and pi pick a 5-minute cache on API-key sign-in; the Pool is
+    # one, so pi asks for the 1-hour cache itself (lobby spec 002 cache.one-hour).
+    home = _home(tmp_path, pi_auth={})
+    apc.apply(home, URL)
+    assert _read(home, ".pi", "agent", "auth.json")["anthropic"]["env"] == {"PI_CACHE_RETENTION": "long"}
+
+
+def test_apply_over_an_older_pool_entry_keeps_the_real_old_sign_in(tmp_path):
+    old = {"type": "api_key", "key": "!sed -n 's/^X=//p' f"}
+    home = _home(tmp_path, pi_auth={"anthropic": old})
+    apc.apply(home, URL)
+    auth_p = os.path.join(home, ".pi", "agent", "auth.json")
+    auth = _read(home, ".pi", "agent", "auth.json")
+    del auth["anthropic"]["env"]  # the entry an earlier apply wrote
+    with open(auth_p, "w") as f:
+        json.dump(auth, f)
+    apc.apply(home, URL)
+    assert _read(home, ".pi", "agent", "auth.json")["anthropic"]["env"] == {"PI_CACHE_RETENTION": "long"}
+    apc.remove(home, URL)
+    assert _read(home, ".pi", "agent", "auth.json") == {"anthropic": old}

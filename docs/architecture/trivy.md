@@ -117,7 +117,7 @@ The weekly section is the Monday `alert-digest` post (`TRIVY_WEEKDAY` in `alert_
 
 The daily digest collapses more than five firing instances of one alertname into a single line, so the per-namespace alerts take one line there instead of one per namespace.
 
-Findings decide the order of upgrades but do not start them: Renovate (Phase 3 of the design) gives the pending updates of images with the most fixable CVEs the highest priority (`cve-priority.js`) and lands one bump per run.
+Findings decide the order of upgrades but do not start them: Renovate (Phase 3 of the design) gives the pending updates of images with the most fixable CVEs the highest priority (`cve-priority.js`) and lands one bump per run. Images carrying a CVE on CISA's known-exploited list go ahead of all of them (since 2026-12-21).
 
 ## Upgrades
 

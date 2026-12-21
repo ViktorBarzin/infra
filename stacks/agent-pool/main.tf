@@ -3,9 +3,9 @@
 # every person and agent reaches Anthropic and OpenAI through it with its own
 # Client key. claude-breakglass does not.
 #
-#   devvm Claude Code / T3 / pi / Codex --HTTPS (LAN, VPN)--> agent-pool.viktorbarzin.me/v1
+#   devvm Claude Code / T3 / pi / Codex --HTTPS (LAN, VPN)--> ai.viktorbarzin.me/v1
 #   in-cluster agents -------------------HTTP---------------> agent-pool.agent-pool.svc:8317/v1
-#   Viktor's browser --HTTPS + Authentik + management key---> agent-pool-admin.viktorbarzin.me
+#   Viktor's browser --HTTPS + Authentik + management key---> ai.viktorbarzin.me (panel)
 #   collector sidecar --usage queue--> claude-sessions ClickHouse claude.pool_requests
 #   backup CronJob --credentials API--> Vault secret/agent-pool-auths (hourly)
 #
@@ -99,6 +99,14 @@ locals {
         "usage-statistics-enabled"            = true
         "redis-usage-queue-retention-seconds" = 3600
       }
+    }
+    # pool.no-fast-mode: drop Claude's fast-mode flag from every request, so
+    # each runs at standard speed and price whatever the client asked for.
+    payload = {
+      filter = [{
+        models = [{ name = "*", protocol = "claude" }]
+        params = ["speed"]
+      }]
     }
     # sub.phase1-claude: a setup-token minted only for the Pool.
     "api-keys" = {
@@ -458,9 +466,79 @@ resource "kubernetes_service" "pool" {
   }
 }
 
+# ai.viktorbarzin.me (net.one-host) is the Pool's one host: the model API on
+# /v1 and /healthz with no SSO, and the admin panel on every other path behind
+# Authentik. Traefik picks the longer path, so /v1 never reaches the panel's
+# router. The agent-pool and agent-pool-admin hosts below are the old names,
+# kept so a client still holding them keeps working.
+
 # The model API for the devvm (net.internal). Only the model routes and
 # /healthz: the management API is not on this host. Clients are CLIs, not
 # browsers, so no SSO; the Client key is the gate.
+module "ingress_ai" {
+  source = "../../modules/kubernetes/ingress_factory"
+  # auth = "none": the clients are CLIs and pods with no SSO cookie; the Client
+  # key gates every model request and allow_local_access_only keeps it on the LAN and VPN.
+  auth                    = "none"
+  namespace               = kubernetes_namespace.agent_pool.metadata[0].name
+  name                    = "ai"
+  service_name            = kubernetes_service.pool.metadata[0].name
+  port                    = 8317
+  ingress_path            = ["/v1", "/healthz"]
+  root_domain             = "viktorbarzin.me"
+  tls_secret_name         = var.tls_secret_name
+  allow_local_access_only = true
+  dns_type                = "internal"
+  external_monitor        = false
+  skip_default_rate_limit = true
+  skip_error_pages        = true
+  homepage_enabled        = false
+}
+
+# The admin page (admin.sso): Authentik in front, the management key
+# inside. "/" opens the panel; CLIProxyAPI serves it at /management.html and
+# its API under /v0 and /v8/management. The DNS record comes from ingress_ai.
+module "ingress_ai_admin" {
+  source                  = "../../modules/kubernetes/ingress_factory"
+  auth                    = "required"
+  namespace               = kubernetes_namespace.agent_pool.metadata[0].name
+  name                    = "ai-admin"
+  full_host               = "ai.viktorbarzin.me"
+  service_name            = kubernetes_service.pool.metadata[0].name
+  port                    = 8317
+  ingress_path            = ["/"]
+  root_domain             = "viktorbarzin.me"
+  tls_secret_name         = var.tls_secret_name
+  allow_local_access_only = true
+  dns_type                = "none"
+  external_monitor        = false
+  skip_default_rate_limit = true
+  extra_middlewares       = ["${kubernetes_namespace.agent_pool.metadata[0].name}-ai-root-to-panel@kubernetescrd"]
+  extra_annotations = {
+    "gethomepage.dev/name"        = "Agent pool"
+    "gethomepage.dev/description" = "Agent pool: CLIProxyAPI in front of every AI agent, and its admin panel (LAN only)"
+  }
+  depends_on = [kubernetes_manifest.ai_root_to_panel]
+}
+
+resource "kubernetes_manifest" "ai_root_to_panel" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "ai-root-to-panel"
+      namespace = kubernetes_namespace.agent_pool.metadata[0].name
+    }
+    spec = {
+      redirectRegex = {
+        regex       = "^https://ai\\.viktorbarzin\\.me/?$"
+        replacement = "https://ai.viktorbarzin.me/management.html"
+      }
+    }
+  }
+}
+
+# Old API host, kept for clients that still hold it.
 module "ingress_api" {
   source = "../../modules/kubernetes/ingress_factory"
   # auth = "none": the clients are CLIs and pods, not browsers, so there is no
@@ -481,14 +559,10 @@ module "ingress_api" {
   skip_default_rate_limit = true
   # Clients need the upstream error body (a 429 with its reset time).
   skip_error_pages = true
-  extra_annotations = {
-    "gethomepage.dev/description" = "Agent pool: CLIProxyAPI in front of every AI agent (LAN only)"
-  }
+  homepage_enabled = false
 }
 
-# The admin page (admin.authentik): Authentik in front, the management key
-# inside. CLIProxyAPI serves the panel at /management.html and its API under
-# /v8/management.
+# Old admin host, kept for bookmarks.
 module "ingress_admin" {
   source                  = "../../modules/kubernetes/ingress_factory"
   auth                    = "required"
@@ -503,9 +577,7 @@ module "ingress_admin" {
   dns_type                = "internal"
   external_monitor        = false
   skip_default_rate_limit = true
-  extra_annotations = {
-    "gethomepage.dev/description" = "Agent pool admin: add and remove Agent subscriptions"
-  }
+  homepage_enabled        = false
 }
 
 resource "kubernetes_service_account" "backup" {

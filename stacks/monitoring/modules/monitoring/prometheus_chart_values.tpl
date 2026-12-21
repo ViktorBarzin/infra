@@ -2779,6 +2779,66 @@ serverFiles:
             annotations:
               summary: "{{ $labels.service }} cannot reach {{ $labels.user }}'s T3: every call in the last 15m failed"
               description: "The lobby (tmux-api) or agent-api is calling {{ $labels.user }}'s T3 MCP endpoint and getting no answer, so the lobby's T3 thread list and Muse or WhatsApp T3 calls fail for that user. Check the server: systemctl status t3-serve@{{ $labels.user }} on the devvm. If it is running, check the service's token for that user in its state dir (an auth_error result means the token was refused). Which results: homelab metrics query 'sum by (result, tool) (increase(tl_t3_calls_total{service=\"{{ $labels.service }}\",user=\"{{ $labels.user }}\"}[15m]))'. Last success: tl_t3_last_success_timestamp_seconds."
+          # The lobby's T3 mode (terminal-lobby spec 002-t3-mode) shows a
+          # user's T3 inside the lobby pane, in an iframe. When the pane does
+          # not load, the browser reports it and tmux-api counts it as
+          # tl_t3_open_failures_total{user,cause}. cause is set by the
+          # frontend (frontend-v2 t3pane.logic.ts t3OpenFailure), first match
+          # wins: error when the owner's row has no t3.url or the frame fired
+          # an error event; timeout when the frame did not fire load within
+          # 10s. A row whose MCP poll failed (t3.stale) counts nothing:
+          # T3LobbyCallsFailing covers it. A cross-origin frame fires load for
+          # any page, so the browser's own error page (DNS, TLS, refused), an HTTP error page,
+          # Authentik's denial and a frame that T3's headers block or that
+          # shows T3's home page all count nothing: T3PaneContractChanged
+          # below covers the T3 ones. There is no count of opens that worked,
+          # so a failure ratio cannot be computed; the rule counts failures.
+          #
+          # Three in 30m: one failure is a user on a bad link or a T3 that
+          # was restarting, and the pane offers a retry. Three for the same
+          # user and cause means a person kept trying and kept failing.
+          # A (user, cause) series exists only from its first failure, and
+          # increase() does not count a series' first sample, so for a series
+          # born inside the window the rule takes its value instead (all of
+          # it is failures from that window). A tmux-api restart resets the
+          # counter under the same labels, which increase() absorbs.
+          - alert: T3PaneOpensFailing
+            expr: |
+              sum by (user, cause) (
+                  (increase(tl_t3_open_failures_total[30m]) and tl_t3_open_failures_total offset 30m)
+                or
+                  tl_t3_open_failures_total
+              ) >= 3
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "{{ $labels.user }}'s T3 does not open in the lobby pane ({{ $labels.cause }}): {{ $value | humanize }} failures in 30m"
+              description: "The lobby could not show {{ $labels.user }}'s T3 in the pane. timeout means the frame did not load within 10s: the request hung on the way to T3 or in it. Check t3-serve@{{ $labels.user }}, then t3-dispatch (systemctl status t3-dispatch) and the T3ProbeLegDown legs, then the user's own network. error means the owner's row came without a t3.url, or the frame raised an error event, which browsers rarely do for a cross-origin frame. tmux-api sets t3.url on every row it lists for the owner, so check that tmux-api and the lobby frontend come from the same install (dpkg -s terminal-lobby) and the browser console in the lobby. Not counted at all: a page that answered, even with an error (the browser's DNS or TLS error page, a 502, Authentik's denial, a CrowdSec 403), and a row whose tmux-api MCP poll failed (t3.stale), which T3LobbyCallsFailing covers; the pane shows that as a note above a frame that still works. A T3 release that blocks framing or moves the thread route does not raise this alert; T3PaneContractChanged covers it. Runbook: docs/runbooks/t3-drop-attribution.md section 1a. Trend: homelab metrics query 'sum by (cause) (increase(tl_t3_open_failures_total{user=\"{{ $labels.user }}\"}[1d]))'."
+          # t3-probe (stacks/t3code probe.py) checks wizard's t3 serve every
+          # 5m for the two things the lobby's T3 pane assumes of each T3
+          # release: T3's own CSP is exactly frame-ancestors 'none' (the
+          # ingress replaces it, so any other directive would be lost), and
+          # T3's client still has the route /$environmentId/$threadId the
+          # lobby's deep links open. A broken one makes the pane show a
+          # blocked frame or T3's home page; both fire the frame's load
+          # event, so T3PaneOpensFailing never sees them.
+          #
+          # Both gauges are NaN until the first check completes and keep
+          # their last value while t3 serve does not answer, so == 0 is a
+          # measured change, never an outage (T3ProbeLegDown covers that).
+          # 15m is three checks: one release that is still settling is not
+          # an alert.
+          - alert: T3PaneContractChanged
+            expr: |
+              t3probe_framing_contract_ok{job="t3-probe"} == 0
+              or t3probe_deep_link_route_ok{job="t3-probe"} == 0
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "A T3 release broke what the lobby's T3 pane needs: {{ $labels.__name__ }} is 0"
+              description: "t3probe_framing_contract_ok at 0 means T3's own Content-Security-Policy is no longer exactly frame-ancestors 'none': the ingress override would drop the new directives, or framing is blocked another way. t3probe_deep_link_route_ok at 0 means T3's client no longer has the /$environmentId/$threadId route, so lobby deep links open T3's home page. Which build: t3probe_t3_build_info. Hold further T3 releases with sudo touch /etc/t3-autoupdate.freeze, open a T3 thread in the lobby pane to see the failure, then adapt stacks/t3code (t3-frame-headers) or the lobby's deep link. Runbook: docs/runbooks/t3-drop-attribution.md section 1a."
           # The agent inbox (terminal-lobby spec 001-agent-inbox, ADR-0052):
           # agent-api stores agent messages in the inbox database on the shared
           # Postgres (stacks/dbaas inbox_db.tf, through postgresql-lb) and

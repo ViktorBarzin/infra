@@ -58,5 +58,49 @@ class NodesToCheck(unittest.TestCase):
         self.assertEqual(tune.nodes_to_check([n]), ([], ["dell-worker"]))
 
 
+
+def full_cfg(eviction):
+    """A kubelet config that passes every row except what eviction decides."""
+    return {
+        "allowedUnsafeSysctls": ["net.ipv4.ip_forward"],
+        "memorySwap": {"swapBehavior": "LimitedSwap"},
+        "serializeImagePulls": True,
+        "imageMaximumGCAge": "168h",
+        "shutdownGracePeriodByPodPriority": [
+            {"priority": p, "shutdownGracePeriodSeconds": s} for p, s in tune.SHUTDOWN_LADDER
+        ],
+        "imageGCHighThresholdPercent": 85,
+        "imageGCLowThresholdPercent": 80,
+        "evictionHard": eviction,
+    }
+
+
+class PerNodeEvictionHard(unittest.TestCase):
+    """twin.placement / design section 2: dell-worker carries its own evictionHard
+    (playbooks/host_vars/dell-worker.yml, kubelet_node_overrides), so the checker
+    must expect that on dell-worker and the cluster values everywhere else."""
+
+    def test_dell_worker_with_override_is_ok(self):
+        cfg = full_cfg(dict(tune.NODE_EVICTION_HARD["dell-worker"]))
+        self.assertEqual(tune.missing_keys("dell-worker", cfg), [])
+
+    def test_dell_worker_with_cluster_defaults_is_drifted(self):
+        cfg = full_cfg(dict(tune.EVICTION_HARD))
+        self.assertEqual(tune.missing_keys("dell-worker", cfg), ["evictionHard"])
+
+    def test_ordinary_node_keeps_cluster_values(self):
+        self.assertEqual(tune.missing_keys("k8s-node1", full_cfg(dict(tune.EVICTION_HARD))), [])
+        cfg = full_cfg(dict(tune.NODE_EVICTION_HARD["dell-worker"]))
+        self.assertEqual(tune.missing_keys("k8s-node1", cfg), ["evictionHard"])
+
+    def test_override_table_matches_host_vars(self):
+        import yaml  # devvm has PyYAML; the checker itself stays stdlib-only
+        for name, want in tune.NODE_EVICTION_HARD.items():
+            path = os.path.join(_HERE, "..", "playbooks", "host_vars", "%s.yml" % name)
+            with open(path) as f:
+                hv = yaml.safe_load(f)
+            got = {**tune.EVICTION_HARD, **hv["kubelet_node_overrides"]["evictionHard"]}
+            self.assertEqual(got, want, name)
+
 if __name__ == "__main__":
     unittest.main()

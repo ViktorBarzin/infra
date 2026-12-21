@@ -726,11 +726,18 @@
           is not provably valid. kubelet would refuse to start.
       tags: kubelet
 
+    # kubelet_node_overrides holds per-host keys from host_vars, such as the
+    # evictionHard of dell-worker. Play vars outrank host_vars, so the key is
+    # never declared in the play: it is read with default() instead, which
+    # lets the host_vars value win and gives other hosts an empty map. The cluster
+    # ConfigMap (stacks/rbac kubelet-config-tuning.tf) stays cluster-wide, so a
+    # kubeadm upgrade drops the override until this playbook runs again.
     - name: Merge the declared keys over it
       ansible.builtin.set_fact:
         kubelet_config_merged: >-
           {{ kubelet_config_current
              | combine(kubelet_declared)
+             | combine(kubelet_node_overrides | default({}))
              | combine({'allowedUnsafeSysctls':
                  ((kubelet_config_current.allowedUnsafeSysctls | default([]))
                   + kubelet_allowed_unsafe_sysctls) | unique | sort}) }}

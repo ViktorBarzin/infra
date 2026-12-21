@@ -144,6 +144,7 @@ type inboxMessage struct {
 	Topic         string          `json:"topic"`
 	Sender        string          `json:"sender"`
 	SenderDisplay string          `json:"sender_display"`
+	SenderTool    string          `json:"sender_tool"` // where it was sent from: "lobby" is the bell panel
 	Recipient     string          `json:"recipient"`
 	Hop           int             `json:"hop"`
 	ByPerson      bool            `json:"by_person"`

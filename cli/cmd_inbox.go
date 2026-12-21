@@ -614,7 +614,10 @@ func inboxMessageHeader(m inboxMessage, tool, session string) string {
 		from = m.Sender
 	}
 	how := "written by their agent"
-	if m.ByPerson {
+	switch {
+	case m.ByPerson && m.SenderTool == "lobby":
+		how = "typed by them in the lobby"
+	case m.ByPerson:
 		how = "typed by them in a terminal"
 	}
 	fmt.Fprintf(&b, "--- Agent message %d · conversation %d · hop %d ---\n", m.ID, m.Conversation, m.Hop)

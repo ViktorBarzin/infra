@@ -192,19 +192,48 @@ func sessionValid(e entry, c *http.Cookie) bool {
 	return s.Authenticated
 }
 
-// isDocumentNav reports whether r is a top-level browser document navigation, as
-// opposed to an XHR/fetch/asset/WebSocket sub-request. Only such requests are
-// safe to answer with a re-pair 302 — redirecting a sub-resource would corrupt
-// the SPA's fetch/WebSocket contract. Trust Sec-Fetch-Dest when present (all
-// modern browsers send it); fall back to the Accept header otherwise.
+// isDocumentNav reports whether r is a browser document navigation, top-level
+// or inside a frame, as opposed to an XHR/fetch/asset/WebSocket sub-request.
+// Only such requests are safe to answer with a re-pair 302 — redirecting a
+// sub-resource would corrupt the SPA's fetch/WebSocket contract. The lobby's
+// T3 mode loads T3 in an iframe (Sec-Fetch-Dest: iframe), and that navigation
+// must re-pair like a top-level one (mode.sign-in-in-pane). Trust
+// Sec-Fetch-Dest when present; fall back to the Accept header otherwise
+// (iPadOS 15 Safari sends no Sec-Fetch-* at all, and its document and iframe
+// navigations both ask for text/html).
 func isDocumentNav(r *http.Request) bool {
 	if r.Method != http.MethodGet {
 		return false
 	}
 	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" {
-		return dest == "document"
+		switch dest {
+		case "document", "iframe", "frame":
+			return true
+		}
+		return false
 	}
 	return strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+// pairRedirectTarget is where autoPair sends the browser once the session
+// cookie is set: back to the URI it asked for, so a lobby deep link
+// /<environmentId>/<threadId> opens that thread on the first pairing too
+// (mode.deep-link). Only GET and HEAD are replayed; any other method gets "/",
+// because a 302 turns it into a GET of a URL that may not exist as a page.
+// The path is collapsed to start with exactly one "/": a request path of
+// "//host/x" (or "/\host/x", which browsers read the same way) would otherwise
+// become a protocol-relative Location, an open redirect to another host.
+// ServeMux already cleans "//" in production; this guard keeps the handler
+// safe on its own.
+func pairRedirectTarget(r *http.Request) string {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return "/"
+	}
+	target := "/" + strings.TrimLeft(r.URL.EscapedPath(), "/\\")
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	return target
 }
 
 // pairEndpoints are the instance's session-bootstrap paths in preference order.
@@ -313,7 +342,7 @@ func autoPair(e entry, w http.ResponseWriter, r *http.Request) {
 	// fallback=true iff we fell back off the first-preference endpoint (running
 	// t3 build moved the pairing API). t3-probe / Loki alert on the fallback rate.
 	log.Printf("paired user=%s endpoint=%s fallback=%t", e.OsUser, ep, ep != pairEndpoints[0])
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, pairRedirectTarget(r), http.StatusFound)
 }
 
 func handler(w http.ResponseWriter, r *http.Request) {
@@ -349,9 +378,10 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A present cookie can still be server-side-invalid (sessions wiped/expired
-	// while the 30-day cookie lingers). On a top-level navigation, verify it and
-	// re-pair if dead — otherwise the instance just renders its pair page. Gated
-	// to document navs so we never 302 an XHR/asset/WebSocket sub-request.
+	// while the 30-day cookie lingers). On a document navigation (top-level or
+	// the lobby's iframe), verify it and re-pair if dead — otherwise the instance
+	// just renders its pair page. Gated to document navs so we never 302 an
+	// XHR/asset/WebSocket sub-request.
 	if isDocumentNav(r) && !sessionValid(e, c) {
 		autoPair(e, w, r)
 		return

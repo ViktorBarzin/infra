@@ -1,0 +1,62 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "annotations": {
+          "cloudflare.viktorbarzin.me/dns-type": "proxied",
+          "gethomepage.dev/description": "Password manager",
+          "gethomepage.dev/enabled": "true",
+          "gethomepage.dev/group": "Identity & Security",
+          "gethomepage.dev/href": "https://vaultwarden.viktorbarzin.me",
+          "gethomepage.dev/icon": "vaultwarden.png",
+          "gethomepage.dev/name": "Vaultwarden",
+          "gethomepage.dev/pod-selector": "",
+          "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+          "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-ai-bot-block@kubernetescrd,traefik-anti-ai-headers@kubernetescrd",
+          "uptime.viktorbarzin.me/external-monitor": "true"
+        },
+        "name": "vaultwarden",
+        "namespace": "vaultwarden"
+      },
+      "spec": {
+        "ingressClassName": "traefik",
+        "rules": [
+          {
+            "host": "vaultwarden.viktorbarzin.me",
+            "http": {
+              "paths": [
+                {
+                  "backend": {
+                    "service": {
+                      "name": "vaultwarden",
+                      "port": {
+                        "number": 80
+                      }
+                    }
+                  },
+                  "path": "/",
+                  "pathType": "ImplementationSpecific"
+                }
+              ]
+            }
+          }
+        ],
+        "tls": [
+          {
+            "hosts": [
+              "vaultwarden.viktorbarzin.me"
+            ],
+            "secretName": "tls-secret"
+          }
+        ]
+      }
+    }
+  ],
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  }
+}

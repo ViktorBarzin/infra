@@ -1334,6 +1334,23 @@ def test_ttyd_sudoers_lets_the_lobby_mint_t3_pairing_codes():
     assert "/usr/local/bin/t3-mint" in root[0]
 
 
+def test_ttyd_sudoers_lets_tmux_api_reach_the_inbox_as_each_user():
+    # terminal-lobby spec 001 US8 (lobby.as-the-person): the lobby bell reads
+    # and answers a person's inbox through a child "tmux-api -privop
+    # inbox-bridge" run as that person, because agent-api takes the sender from
+    # the socket's SO_PEERCRED uid. The service user needs tmux-api in each
+    # per-user grant, and never as root.
+    ds = eng.derive_desired_state(_roster(THREE), LIVE_PORTS)
+    body = _sudoers_body(ds)
+    per_user = [l for l in body if not l.startswith("wizard ALL=(root)")]
+    assert per_user
+    for line in per_user:
+        cmds = [c.strip() for c in line.split("NOPASSWD:", 1)[1].split(",")]
+        assert "/usr/local/bin/tmux-api" in cmds
+    root = [l for l in body if l.startswith("wizard ALL=(root)")]
+    assert "/usr/local/bin/tmux-api" not in root[0]
+
+
 def test_agent_pool_defaults_to_off():
     # spec 003 switch.per-user: users move to the Pool one at a time.
     r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")

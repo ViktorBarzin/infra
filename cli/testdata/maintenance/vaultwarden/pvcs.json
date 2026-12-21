@@ -1,0 +1,70 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "pv.kubernetes.io/bind-completed": "yes"
+        },
+        "finalizers": [
+          "kubernetes.io/pvc-protection"
+        ],
+        "name": "vaultwarden-backup-host",
+        "namespace": "vaultwarden"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteMany"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "10Gi"
+          }
+        },
+        "storageClassName": "nfs-pve",
+        "volumeMode": "Filesystem",
+        "volumeName": "vaultwarden-backup-host"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "pv.kubernetes.io/bind-completed": "yes",
+          "pv.kubernetes.io/bound-by-controller": "yes",
+          "resize.topolvm.io/increase": "100%",
+          "resize.topolvm.io/storage_limit": "5Gi",
+          "resize.topolvm.io/threshold": "10%",
+          "volume.beta.kubernetes.io/storage-provisioner": "csi.proxmox.sinextra.dev",
+          "volume.kubernetes.io/selected-node": "k8s-node3",
+          "volume.kubernetes.io/storage-provisioner": "csi.proxmox.sinextra.dev"
+        },
+        "finalizers": [
+          "kubernetes.io/pvc-protection"
+        ],
+        "name": "vaultwarden-data-encrypted",
+        "namespace": "vaultwarden"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "1Gi"
+          }
+        },
+        "storageClassName": "proxmox-lvm-encrypted",
+        "volumeMode": "Filesystem",
+        "volumeName": "pvc-c85281b1-0189-4163-91f3-27717bc64fad"
+      }
+    }
+  ],
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  }
+}

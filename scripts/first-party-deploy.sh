@@ -7,6 +7,8 @@
 #   APP           one of the apps in the table below
 #   IMAGE_TAG     the tag the build pushed
 #   IMAGE_DIGEST  optional sha256:<64 hex>; the image becomes tag@digest
+#   TARGETS_ONLY  1 prints the <namespace>/<deployment> targets and stops
+#                 before kubectl (the maintenance-gate step reads them)
 #
 # The caller picks the app and the tag. Namespace, Deployment, containers and
 # image repository come from the table, so a trigger can only move a listed
@@ -56,12 +58,25 @@ trading-bot trading-bot-workers signal-generator=$s learning-engine=$s market-da
     exit 1 ;;
 esac
 
+nl='
+'
+
+# TARGETS_ONLY=1 prints one <namespace>/<deployment> per target and stops
+# before kubectl. The maintenance-gate step reads it (spec 005
+# marker.fail-closed), so this table stays the one list of targets.
+if [ "${TARGETS_ONLY:-}" = 1 ]; then
+  IFS="$nl"
+  for line in $targets; do
+    rest=${line#* }
+    echo "${line%% *}/${rest%% *}"
+  done
+  exit 0
+fi
+
 # Set every Deployment first, then wait on each, so a slow rollout does not
 # hold back the next one. A Deployment scaled to 0 (Sablier idle, or parked)
 # reports success at once and starts on the new image when it next scales up.
 rollouts=""
-nl='
-'
 IFS="$nl"
 for line in $targets; do
   IFS=' '

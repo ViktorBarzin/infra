@@ -8,13 +8,13 @@ DNS is served by a split architecture: **Technitium DNS** handles internal resol
 
 ## Architecture Diagram
 
-The public edge + offsite failover picture (steady-state, outage, mail and monitoring paths) is also drawn in [`public-edge-failover.svg`](public-edge-failover.svg) (as-built 2026-07-08, ADR-0019/0020). The mermaid below focuses on DNS resolution paths:
+The public edge + offsite failover picture (steady-state, outage, mail and monitoring paths) is also drawn in [`public-edge-failover.svg`](public-edge-failover.svg) (as-built 2026-07-08, ADR-0019/0020). Its Worker labels show the 2026-07 coverage and the mx2 `/error.html` fetch; the current Worker is under "Outage behaviour" below. The mermaid below focuses on DNS resolution paths:
 
 ```mermaid
 graph TB
     subgraph "External"
         Internet[Internet Clients]
-        CF[Cloudflare DNS + edge<br/>viktorbarzin.me, 185/200 records<br/>outage-failover Worker on *.viktorbarzin.me]
+        CF[Cloudflare DNS + edge<br/>viktorbarzin.me, 185/200 records<br/>outage-failover Worker on every public ingress host]
         CFTunnel[Cloudflared Tunnel<br/>3 replicas]
     end
 
@@ -497,7 +497,7 @@ The free plan hard-caps the zone at **200 records** (error 81045 on overflow —
 
 - **Proxied (orange cloud)**: Traffic routes through Cloudflare CDN → Cloudflared tunnel → Traefik. Benefits: DDoS protection, caching, no public IP exposure.
 - **Non-proxied (grey cloud)**: DNS resolves directly to public IP. Required for services needing direct connections (mail, VPN, WebSocket-heavy apps).
-- **Outage behaviour (ADR-0020, since 2026-07-08)**: during a homelab outage, proxied hosts no longer show Cloudflare's raw 530/1033 — a free-plan Worker on `*.viktorbarzin.me/*` + apex intercepts origin-down errors (fetch-error/530/521–523, browser GET/HEAD HTML only) and serves a branded **503 + Retry-After** from mx2's self-contained `/error.html`. It deliberately does NOT touch 502/504 (in-cluster error-pages owns app errors). Grey-cloud hosts still time out — automatic DNS flip to mx2 was rejected (see the ADR); their story is MX pri 20 for mail + status-page visibility.
+- **Outage behaviour (ADR-0020, since 2026-07-08; Saved pages since 2026-12-21, spec 004)**: during a homelab outage, proxied hosts no longer show Cloudflare's raw 530/1033. The `outage-failover` Worker runs on a route per public ingress host plus the apex, generated from the live Ingresses and IngressRoutes; made-up names and Cloud `p-*` hosts have no route. For browser GET/HEAD HTML requests it serves the **Saved page** of the URL on a failed fetch, 530, 521-523 or 502-504. With no copy, 530 and 521-523 get the site's outage page, inlined in the script and named from the ingress homepage annotations. A 502-504 with no copy passes through to the in-cluster error pages, except during a **Maintenance window**, when it also gets the outage page. Heavy sync, API and asset paths have routes with no script and are never touched. Grey-cloud hosts still time out. Automatic DNS flip to mx2 was rejected (see the ADR). Their story is MX pri 20 for mail + status-page visibility.
 
 ### Which names stay grey, and why (2026-09-04, code-6m20)
 
