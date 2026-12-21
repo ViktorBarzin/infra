@@ -90,8 +90,31 @@ EXPECTED = {
     # PASS on all six nodes while the values it claimed to check were absent.
     "imageGCHighThresholdPercent": lambda c: c.get("imageGCHighThresholdPercent") == 85,
     "imageGCLowThresholdPercent": lambda c: c.get("imageGCLowThresholdPercent") == 80,
-    "evictionHard": lambda c: (c.get("evictionHard") or {}) == EVICTION_HARD,
 }
+
+# Per-node evictionHard, from kubelet_node_overrides in playbooks/host_vars/<node>.yml,
+# merged over EVICTION_HARD the way playbooks/k8s-node-tuning.yml merges it.
+# dell-worker holds Twins during a Maintenance window, so node-pressure eviction
+# must not fire there (docs/plans/2026-12-21-planned-maintenance-failover-design.md,
+# section 2). Kept as data so this script stays stdlib-only; the test compares it
+# with the host_vars file.
+NODE_EVICTION_HARD = {
+    "dell-worker": {
+        "memory.available": "100Mi",
+        "nodefs.available": "1%",
+        "nodefs.inodesFree": "1%",
+        "imagefs.available": "1%",
+        "imagefs.inodesFree": "1%",
+    },
+}
+
+
+def missing_keys(node, cfg):
+    """Names of the declared settings this node's live config lacks."""
+    missing = [k for k, ok in EXPECTED.items() if not ok(cfg)]
+    if (cfg.get("evictionHard") or {}) != NODE_EVICTION_HARD.get(node, EVICTION_HARD):
+        missing.append("evictionHard")
+    return sorted(missing)
 
 
 # NOT checked, deliberately, because the playbook does not declare them:
@@ -160,7 +183,7 @@ def main():
             unreachable.append(node)
             report[node] = {"reachable": False, "missing": []}
             continue
-        missing = sorted(k for k, ok in EXPECTED.items() if not ok(cfg))
+        missing = missing_keys(node, cfg)
         report[node] = {"reachable": True, "missing": missing}
         if missing:
             drifted.append(node)

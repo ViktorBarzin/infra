@@ -80,10 +80,18 @@ resource "kubernetes_config_map" "local_path_config" {
   }
   data = {
     "config.json" = jsonencode({
-      nodePathMap = [{
-        node  = "DEFAULT_PATH_FOR_NON_LISTED_NODES"
-        paths = ["/opt/local-path-provisioner"]
-      }]
+      nodePathMap = [
+        # Twin volume copies for a Maintenance window live on the encrypted
+        # State volume of dell-worker, not on its plain root disk (ADR-0053).
+        {
+          node  = "dell-worker"
+          paths = ["/var/lib/state/local-path"]
+        },
+        {
+          node  = "DEFAULT_PATH_FOR_NON_LISTED_NODES"
+          paths = ["/opt/local-path-provisioner"]
+        },
+      ]
     })
     "helperPod.yaml" = <<-EOT
       apiVersion: v1
@@ -94,6 +102,11 @@ resource "kubernetes_config_map" "local_path_config" {
         priorityClassName: system-node-critical
         tolerations:
           - key: node.kubernetes.io/disk-pressure
+            operator: Exists
+            effect: NoSchedule
+          # dell-worker carries this taint. The helper pod must run there to
+          # create and delete Twin volume directories (ADR-0053).
+          - key: node-role.viktorbarzin.me/opportunistic
             operator: Exists
             effect: NoSchedule
         containers:

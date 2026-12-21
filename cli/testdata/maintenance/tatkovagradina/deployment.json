@@ -1,0 +1,432 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "annotations": {
+      "deployment.kubernetes.io/revision": "101",
+      "secret.reloader.stakater.com/reload": "tatkovagradina-secrets,tatkovagradina-auth,tatkovagradina-authentik-approver,tatkovagradina-authentik-reader,tatkovagradina-telemetry,tatkovagradina-smtp,tatkovagradina-bucket,tatkovagradina-edge-purge,tatkovagradina-cloudflare-analytics,tatkovagradina-errors"
+    },
+    "creationTimestamp": "2026-12-15T08:32:27Z",
+    "generation": 107,
+    "labels": {
+      "app": "tatkovagradina",
+      "tier": "4-aux"
+    },
+    "name": "tatkovagradina",
+    "namespace": "tatkovagradina",
+    "resourceVersion": "435353783",
+    "uid": "6153080d-80b7-44b8-b4d9-91fbd5be43d1"
+  },
+  "spec": {
+    "progressDeadlineSeconds": 600,
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+      "matchLabels": {
+        "app": "tatkovagradina"
+      }
+    },
+    "strategy": {
+      "rollingUpdate": {
+        "maxSurge": 1,
+        "maxUnavailable": 0
+      },
+      "type": "RollingUpdate"
+    },
+    "template": {
+      "metadata": {
+        "annotations": {
+          "reloader.stakater.com/last-reloaded-from": "{\"type\":\"SECRET\",\"name\":\"tatkovagradina-secrets\",\"namespace\":\"tatkovagradina\",\"hash\":\"eacfb42c7ec7cb213b5fd1d9e2aa6144203fa34a\",\"containerRefs\":[\"tatkovagradina\"],\"observedAt\":1797811983}"
+        },
+        "labels": {
+          "app": "tatkovagradina"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": true,
+        "containers": [
+          {
+            "env": [
+              {
+                "name": "DATABASE_URL",
+                "value": "postgres://tatkovagradina@pg-cluster-rw.dbaas.svc.cluster.local:5432/tatkovagradina"
+              },
+              {
+                "name": "DATABASE_PASSWORD_FILE",
+                "value": "/secrets/db/password"
+              },
+              {
+                "name": "NODE_ENV",
+                "value": "production"
+              },
+              {
+                "name": "PUBLIC_ORIGINS",
+                "value": "https://tatkovagradina.com,https://www.tatkovagradina.com"
+              },
+              {
+                "name": "OIDC_DISCOVERY_URL",
+                "value": "https://authentik.viktorbarzin.me/application/o/tatkovagradina/.well-known/openid-configuration"
+              },
+              {
+                "name": "AUTHENTIK_API_URL",
+                "value": "https://authentik.viktorbarzin.me"
+              },
+              {
+                "name": "AUTH_USERS_GROUP",
+                "value": "Tatkova Gradina Users"
+              },
+              {
+                "name": "AUTH_ADMINS_GROUP",
+                "value": "Tatkova Gradina Admins"
+              },
+              {
+                "name": "SHOP_LAUNCHED",
+                "value": "true"
+              },
+              {
+                "name": "CANONICAL_ORIGIN",
+                "value": "https://tatkovagradina.com"
+              },
+              {
+                "name": "SMTP_HOST",
+                "value": "smtp-relay.brevo.com"
+              },
+              {
+                "name": "SMTP_PORT",
+                "value": "587"
+              },
+              {
+                "name": "MAIL_FROM",
+                "value": "Таткова Градина <info@tatkovagradina.com>"
+              },
+              {
+                "name": "SHIPPING_SENDER_NAME",
+                "value": "Таткова Био Градина ЕООД"
+              },
+              {
+                "name": "SHIPPING_SENDER_PHONE",
+                "value": "+359899933172"
+              },
+              {
+                "name": "CATALOG_SOURCE_URL",
+                "value": "https://nnjg0i-du.myshopify.com"
+              },
+              {
+                "name": "LISTMONK_URL",
+                "value": "http://listmonk.tatkovagradina.svc.cluster.local:9000"
+              },
+              {
+                "name": "LISTMONK_LIST_NAME",
+                "value": "Бюлетин"
+              },
+              {
+                "name": "LISTMONK_ADMIN_URL",
+                "value": "https://newsletter-tatkovagradina.viktorbarzin.me/admin"
+              },
+              {
+                "name": "RYBBIT_API_URL",
+                "value": "http://rybbit.rybbit.svc.cluster.local/api"
+              },
+              {
+                "name": "CLOUDFLARE_PURGE_ZONES",
+                "value": "fd2c5dd4efe8fe38958944e74d0ced6d,543e33c48b3c23d3b3ef151358533bc2"
+              },
+              {
+                "name": "CLOUDFLARE_ZONE_ID",
+                "value": "543e33c48b3c23d3b3ef151358533bc2"
+              },
+              {
+                "name": "CLOUDFLARE_ACCOUNT_ID",
+                "value": "def0b17f603285ef4336f6e3e3dcd43c"
+              },
+              {
+                "name": "CLOUDFLARE_WEB_ANALYTICS_SITE_TAG",
+                "value": "02649ce3874e4df2d7c334ea4d1a1519"
+              },
+              {
+                "name": "CLOUDFLARE_WEB_ANALYTICS_TOKEN",
+                "value": "f00a787f7492a95e165b470702f4fe93"
+              },
+              {
+                "name": "TELEMETRY_WRITE_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "write_key",
+                    "name": "tatkovagradina-telemetry",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "SMTP_USER",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "user",
+                    "name": "tatkovagradina-smtp",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "SMTP_PASSWORD",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "password",
+                    "name": "tatkovagradina-smtp",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "S3_ACCESS_KEY_ID",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "S3_ACCESS_KEY_ID",
+                    "name": "tatkovagradina-bucket",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "S3_BUCKET",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "S3_BUCKET",
+                    "name": "tatkovagradina-bucket",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "S3_ENDPOINT",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "S3_ENDPOINT",
+                    "name": "tatkovagradina-bucket",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "S3_REGION",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "S3_REGION",
+                    "name": "tatkovagradina-bucket",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "S3_SECRET_ACCESS_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "S3_SECRET_ACCESS_KEY",
+                    "name": "tatkovagradina-bucket",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "CLOUDFLARE_PURGE_TOKEN",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "token",
+                    "name": "tatkovagradina-edge-purge",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "CLOUDFLARE_ANALYTICS_TOKEN",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "token",
+                    "name": "tatkovagradina-cloudflare-analytics",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "SENTRY_DSN",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "SENTRY_DSN",
+                    "name": "tatkovagradina-errors",
+                    "optional": true
+                  }
+                }
+              },
+              {
+                "name": "SENTRY_BROWSER_DSN",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "SENTRY_BROWSER_DSN",
+                    "name": "tatkovagradina-errors",
+                    "optional": true
+                  }
+                }
+              }
+            ],
+            "envFrom": [
+              {
+                "secretRef": {
+                  "name": "tatkovagradina-secrets",
+                  "optional": false
+                }
+              },
+              {
+                "secretRef": {
+                  "name": "tatkovagradina-auth",
+                  "optional": false
+                }
+              },
+              {
+                "secretRef": {
+                  "name": "tatkovagradina-authentik-approver",
+                  "optional": false
+                }
+              },
+              {
+                "secretRef": {
+                  "name": "tatkovagradina-authentik-reader",
+                  "optional": false
+                }
+              }
+            ],
+            "image": "ghcr.io/viktorbarzin/tatkovagradina:51ad9bd5",
+            "imagePullPolicy": "IfNotPresent",
+            "livenessProbe": {
+              "failureThreshold": 3,
+              "httpGet": {
+                "path": "/healthz",
+                "port": 3000,
+                "scheme": "HTTP"
+              },
+              "initialDelaySeconds": 15,
+              "periodSeconds": 30,
+              "successThreshold": 1,
+              "timeoutSeconds": 1
+            },
+            "name": "tatkovagradina",
+            "ports": [
+              {
+                "containerPort": 3000,
+                "name": "http",
+                "protocol": "TCP"
+              },
+              {
+                "containerPort": 9090,
+                "name": "metrics",
+                "protocol": "TCP"
+              }
+            ],
+            "readinessProbe": {
+              "failureThreshold": 3,
+              "httpGet": {
+                "path": "/healthz",
+                "port": 3000,
+                "scheme": "HTTP"
+              },
+              "initialDelaySeconds": 3,
+              "periodSeconds": 10,
+              "successThreshold": 1,
+              "timeoutSeconds": 1
+            },
+            "resources": {
+              "limits": {
+                "memory": "512Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "192Mi"
+              }
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/secrets/db",
+                "mountPropagation": "None",
+                "name": "db-password",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "enableServiceLinks": true,
+        "imagePullSecrets": [
+          {
+            "name": "ghcr-credentials"
+          }
+        ],
+        "initContainers": [
+          {
+            "args": [
+              "entrypoints/migrate.js"
+            ],
+            "env": [
+              {
+                "name": "DATABASE_URL",
+                "value": "postgres://tatkovagradina@pg-cluster-rw.dbaas.svc.cluster.local:5432/tatkovagradina"
+              },
+              {
+                "name": "DATABASE_PASSWORD_FILE",
+                "value": "/secrets/db/password"
+              }
+            ],
+            "image": "ghcr.io/viktorbarzin/tatkovagradina:51ad9bd5",
+            "imagePullPolicy": "Always",
+            "name": "migrate",
+            "resources": {
+              "limits": {
+                "memory": "256Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/secrets/db",
+                "mountPropagation": "None",
+                "name": "db-password",
+                "readOnly": true
+              }
+            ]
+          }
+        ],
+        "restartPolicy": "Always",
+        "schedulerName": "default-scheduler",
+        "securityContext": {
+          "fsGroup": 10001,
+          "runAsGroup": 10001,
+          "runAsNonRoot": true,
+          "runAsUser": 10001
+        },
+        "shareProcessNamespace": false,
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+          {
+            "name": "db-password",
+            "secret": {
+              "defaultMode": 288,
+              "items": [
+                {
+                  "key": "DB_PASSWORD",
+                  "path": "password"
+                }
+              ],
+              "optional": false,
+              "secretName": "tatkovagradina-db-creds"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -148,6 +148,7 @@ graph TB
 | StorageClass `nfs-synology` | RWX, soft mount | Cluster-wide | Synology NAS at 192.168.1.13. Added 2026-08-31; 1 PV on 2026-09-03. |
 | StorageClass `nfs-truenas` | RWX, soft mount | Cluster-wide | **Historical name**, points to the Proxmox host. 8 PVs on 2026-09-03, down from 59 on 09-01, migrating to `nfs-pve` per stack. (Sibling `nfs-proxmox` SC removed 2026-04-25, commit 484b4c71.) |
 | TF module `nfs_volume` | `modules/kubernetes/nfs_volume/` | Infra repo | Static NFS PV/PVC factory |
+| StorageClass `local-path` | RWO, WaitForFirstConsumer, reclaim Delete, the default class | Cluster-wide, `stacks/local-path` | Node-local volumes under `/opt/local-path-provisioner`. `dell-worker` maps to `/var/lib/state/local-path` on its encrypted State volume, for Twin volume copies in a Maintenance window (ADR-0053). The helper pod tolerates the Opportunistic worker taint so it can run there. |
 | ~~TrueNAS VM~~ | **DECOMMISSIONED 2026-04-13** | Was VM 9000 at 10.0.10.15 | Replaced by Proxmox NFS. VM still in stopped state pending deletion. |
 | ~~democratic-csi-iscsi~~ | **REMOVED** | Was namespace: iscsi-csi | Replaced by Proxmox CSI (2026-04-02) |
 | ~~StorageClass `iscsi-truenas`~~ | **REMOVED** | Was cluster-wide | Replaced by `proxmox-lvm` |
@@ -296,6 +297,7 @@ copy-on-write constraints in `docs/research/2026-11-09-block-storage-without-slo
 | `/etc/exports` (on Proxmox host) | NFS export configuration for all service shares |
 | `stacks/proxmox-csi/` | Terraform stack for Proxmox CSI plugin + StorageClass |
 | `stacks/nfs-csi/` | NFS CSI driver + StorageClasses (`nfs-pve`, `nfs-synology`, legacy `nfs-truenas`) |
+| `stacks/local-path/` | local-path provisioner, StorageClass `local-path` and its `nodePathMap` in ConfigMap `local-path-config` |
 | `modules/kubernetes/nfs_volume/` | Reusable module for static NFS PV/PVC creation |
 | `config.tfvars` | Variable `nfs_server = "192.168.1.127"` shared by all stacks |
 

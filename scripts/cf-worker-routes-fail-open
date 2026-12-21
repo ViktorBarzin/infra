@@ -12,9 +12,12 @@ daily request quota is exhausted:
 With the outage-failover Worker the answer must always be `true`: a quota
 exhaustion should cost the friendly outage page, never turn every covered host
 into a hard 1027. The field IS exposed by the routes API but is NOT implemented
-by the cloudflare Terraform provider (v4), so Terraform recreates routes with
-the API default (`false`) and cannot be told otherwise. This script is the
-reconciler for that gap — run it after any change to the route list.
+by the cloudflare Terraform provider (still missing in v5.30), so Terraform
+creates routes with the API default (`false`) and cannot be told otherwise.
+This script is the reconciler for that gap. An after_hook in
+stacks/cloudflared/terragrunt.hcl runs it after every apply of that stack, in
+CI and locally (specs/004-saved-pages coverage.fail-open); run it by hand only
+after a route change made outside that stack.
 
 It is idempotent and read-only unless a route is actually wrong.
 
@@ -22,6 +25,9 @@ Usage:
     scripts/cf-worker-routes-fail-open [--check] [--zone ZONE_ID]
 
     --check   report drift and exit 1 if any route needs fixing; change nothing.
+
+Exit 2 at the first HTTP 401, 403 or 429 from Cloudflare, with no retry. The
+message says how many routes are still wrong.
 
 Credentials come from Vault (`secret/platform` -> `cloudflare_api_key`) using the
 ambient ~/.vault-token, matching the rest of the cloudflared tooling.
@@ -38,6 +44,16 @@ import urllib.request
 ZONE_DEFAULT = "fd2c5dd4efe8fe38958944e74d0ced6d"  # viktorbarzin.me
 AUTH_EMAIL = "vbarzin@gmail.com"
 API = "https://api.cloudflare.com/client/v4"
+REFUSED = (401, 403, 429)  # stop at once, never send again
+RETRIED = (500, 502, 503, 504)
+
+
+class Refused(Exception):
+    """Cloudflare refused a call with 401, 403 or 429."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def api_key() -> str:
@@ -65,10 +81,10 @@ def request(method: str, path: str, key: str, body: dict | None = None) -> dict:
             "X-Auth-Key": key,
         },
     )
-    # Reconciling the whole route list is ~117 calls back-to-back, which reliably
-    # trips Cloudflare's API rate limit (HTTP 429) partway through — and a reset
-    # connection is common from here too. Both are retried with a widening
-    # backoff; other HTTP errors are real failures and stop the run.
+    # 5xx answers and reset connections are retried with a widening backoff.
+    # 401, 403 and 429 are not: the run stops at the first one and reports it
+    # (constitution V), because sending again after a refusal is how an
+    # account gets locked out. Other HTTP errors stop the run too.
     payload = None
     for attempt in range(6):
         try:
@@ -76,8 +92,11 @@ def request(method: str, path: str, key: str, body: dict | None = None) -> dict:
                 payload = json.load(resp)
             break
         except urllib.error.HTTPError as exc:
-            if exc.code not in (429, 500, 502, 503, 504) or attempt == 5:
-                sys.exit(f"{method} {path} failed: HTTP {exc.code} {exc.read().decode()[:300]}")
+            detail = exc.read().decode()[:300]
+            if exc.code in REFUSED:
+                raise Refused(exc.code, f"{method} {path}: HTTP {exc.code} {detail}") from exc
+            if exc.code not in RETRIED or attempt == 5:
+                sys.exit(f"{method} {path} failed: HTTP {exc.code} {detail}")
             time.sleep(min(60, 5 * 2**attempt))
         except (urllib.error.URLError, ConnectionError, TimeoutError) as exc:
             if attempt == 5:
@@ -95,7 +114,11 @@ def main() -> int:
     args = ap.parse_args()
 
     key = api_key()
-    routes = request("GET", f"/zones/{args.zone}/workers/routes", key)["result"]
+    try:
+        routes = request("GET", f"/zones/{args.zone}/workers/routes", key)["result"]
+    except Refused as exc:
+        print(f"STOPPED: {exc}", file=sys.stderr)
+        return 2
 
     # A route with no script runs no Worker, so the failure mode is meaningless
     # there — only worker-bearing routes are reconciled.
@@ -113,20 +136,29 @@ def main() -> int:
             print(f"  DRIFT {r['pattern']} -> {r['script']}")
         return 1
 
-    # Pace the writes. Cloudflare rate-limits this API, and a tight loop of ~117
-    # PUTs trips it partway through; a short gap costs under a minute in total
-    # and keeps the run from spending minutes in backoff instead.
-    for r in drifted:
+    # Pace the writes, about 2 a second, well under Cloudflare's API limit.
+    # A refusal stops the run and names how many routes are still wrong; the
+    # non-zero exit fails the apply that ran this hook.
+    for done, r in enumerate(drifted):
         time.sleep(0.5)
-        request(
-            "PUT",
-            f"/zones/{args.zone}/workers/routes/{r['id']}",
-            key,
-            {"pattern": r["pattern"], "script": r["script"], "request_limit_fail_open": True},
-        )
+        try:
+            request(
+                "PUT",
+                f"/zones/{args.zone}/workers/routes/{r['id']}",
+                key,
+                {"pattern": r["pattern"], "script": r["script"], "request_limit_fail_open": True},
+            )
+        except Refused as exc:
+            print(f"STOPPED: {exc}", file=sys.stderr)
+            print(f"{len(drifted) - done} routes still need fail-open; re-run this script later", file=sys.stderr)
+            return 2
         print(f"  fixed {r['pattern']}")
 
-    after = request("GET", f"/zones/{args.zone}/workers/routes", key)["result"]
+    try:
+        after = request("GET", f"/zones/{args.zone}/workers/routes", key)["result"]
+    except Refused as exc:
+        print(f"STOPPED before the final check: {exc}", file=sys.stderr)
+        return 2
     still = [r for r in after if r.get("script") and not r.get("request_limit_fail_open", False)]
     if still:
         print(f"WARNING: {len(still)} routes still not failing open", file=sys.stderr)

@@ -519,6 +519,26 @@ write_files:
           alerts:
             - type: slack
           %{ endif }
+        # ---- maintenance: a window left open (ADR-0053, ops.window-alert) ----
+        # The outage Worker answers this path on the test-failover canary from
+        # the maintenance marker in Workers KV: 404 when no window is open,
+        # 200 while one is, 503 when KV cannot be read. Anything but 404 is a
+        # failure, and 48 failures at 15 min is 12 h. It reads the marker, so a
+        # start that stopped before the Island served anything is seen too.
+        - name: "maintenance window open over 12 h"
+          group: maintenance
+          url: "https://test-failover.viktorbarzin.me/.well-known/maintenance-window"
+          interval: 15m
+          client:
+            ignore-redirect: true
+          conditions:
+            - "[STATUS] == 404"
+          %{ if alertmanager_slack_api_url != "" }
+          alerts:
+            - type: slack
+              failure-threshold: 48
+              send-on-resolved: true
+          %{ endif }
       # Gatus has no QUIC client, so HTTP/3 over IPv6 is checked by
       # edge-h3-probe.timer (curl --http3-only) and pushed here.
       external-endpoints:

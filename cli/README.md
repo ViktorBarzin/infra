@@ -56,6 +56,9 @@ ambient kubeconfig.
 
 Config-mutation verbs (`apply`/`edit`/`patch`/`scale`/`create`) are intentionally
 **not** exposed — they stay raw `kubectl`, per the Terraform-only policy.
+One exception since v0.74: `maintenance start|end|abort|purge` create, scale,
+patch and delete the transient objects of a Maintenance window (ADR-0053).
+See "v0.74 verbs: maintenance".
 
 `tf` resolves the stack dir by walking up from cwd to the infra root and
 delegates to `scripts/tg` (which owns state decrypt/encrypt, the Vault lock, and
@@ -804,6 +807,37 @@ later]. A turn with no end counts for 2 h at most. The Yield lasts until the
 
 `gate` and `turn-end` send no usage telemetry: Codex waits for the process to
 exit, and the Loki push could take 800 ms.
+
+### v0.74 verbs: maintenance
+
+A **Maintenance window** keeps each **Listed app** running read-write on the
+**Island**, the Dell Precision in London, while the Sofia R730 is off (spec
+`specs/005-maintenance-window`, ADR-0053, terms in `GLOSSARY.md` under "Sites
+and backups"). The verbs read the list from `maintenance-apps.yaml` at the root
+of the infra checkout found from the working directory, then `~/code/infra` or
+`~/code`. The Cloudflare account email comes from `config.tfvars`
+(`cloudflare_email`), so the checkout must be plaintext. Kubernetes goes
+through `kubectl` and your kubeconfig, Vault through the `vault` CLI and your
+token. Each write verb holds the presence claim `infra:maintenance-window`
+for its run. No verb takes a flag other than `-h`/`--help`.
+
+| Command | Tier | What it does |
+|---|---|---|
+| `maintenance check` | read | builds each **Twin** from the live cluster without creating it. Prints the Twin's Deployment as YAML, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then lists every blocker: the plug entity, `dell-worker` missing from the cluster, each marker store, the list rules, scan findings. Exits non-zero on any blocker. A Precision that is only not Ready, or an open window, prints a note. |
+| `maintenance start` | write | on a new window, runs `check` first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, builds the Island, then per app copies Secrets, suspends CronJobs, scales Sofia to 0, copies the database, PVCs and buckets and creates the Twin. Then starts the island proxy and connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the list saved at its start and skips steps already done. |
+| `maintenance end` | write | closes a window: Sofia connectors back, then per app the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted. Then deletes the Island base, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
+| `maintenance abort` | write | undoes a started window. Sofia connectors come back first; then, in reverse list order, an app before `copy-db` is put back and an app at `copy-db` or later runs `end`'s steps. Then `end`'s window-wide steps run. Clears a marker that has no window record. |
+| `maintenance purge` | write | wipes `/var/lib/state/island` on the Precision over SSH and drops every `<db>_prewindow_*` database of the listed apps. Refuses while a window is open. |
+
+Writes go through `kubectl apply --server-side --field-manager=homelab-maintenance`,
+`kubectl scale`, `kubectl patch --type=merge` and `kubectl delete`. This is the
+ADR-0053 exception to the Terraform-only rule above: it covers only the objects
+a window creates, scales or suspends, and `end` returns each to its declared
+state. Each created object carries `app.kubernetes.io/managed-by=homelab-maintenance`.
+Commands on the Precision run over `ssh -o BatchMode=yes <precision.ssh> sudo -n`.
+Cloudflare calls stop at the first 401, 403 or 429. Design:
+`docs/architecture/maintenance-window.md`; operator steps:
+`docs/runbooks/maintenance-window.md`.
 
 ## Build / install
 

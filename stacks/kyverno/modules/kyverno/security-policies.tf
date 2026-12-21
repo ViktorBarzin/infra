@@ -101,8 +101,12 @@ resource "kubectl_manifest" "policy_deny_privileged" {
   depends_on = [helm_release.kyverno]
 }
 
+# `island` is excluded from this policy only. island-postgres, island-garage,
+# island-proxy and the tunnel connectors use hostNetwork on dell-worker during
+# a Maintenance window (ADR-0053). The privileged, sys-admin and registry
+# policies keep the shared list, so island pods stay under them.
 resource "kubectl_manifest" "policy_deny_host_namespaces" {
-  yaml_body = templatefile("${path.module}/policies/deny-host-namespaces.yaml", { exclude = jsonencode(local.security_policy_exclude_namespaces) })
+  yaml_body = templatefile("${path.module}/policies/deny-host-namespaces.yaml", { exclude = jsonencode(concat(local.security_policy_exclude_namespaces, ["island"])) })
 
   # Kind changed from the kyverno.io ClusterPolicy types: create the CEL
   # policy before deleting the old one, so admission is never uncovered.

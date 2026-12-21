@@ -109,6 +109,7 @@ applied before the command runs. Details: `docs/architecture/devvm-io-guard.md`.
 
 ## Common Operations
 - **`homelab` CLI** (`/usr/local/bin/homelab`, source `cli/`): unified infra-ops verbs — run `homelab manifest` to discover the surface (each verb tagged read/write). Infra loop: `homelab tf plan|fmt|apply <stack>` (wraps `scripts/tg`; `apply` auto-claims presence + releases on exit, warns out-of-band), `homelab claim|release <kind>:<name>`, `homelab work start|land|clean <topic>` (worktree lifecycle; `land` gates on verification, `--verify-cmd`/`--no-verify`). Full docs: `cli/README.md`.
+- **Maintenance window**: `homelab maintenance check|start|end|abort|purge` moves the Listed apps to the Precision while the Sofia R730 is off. Steps: `docs/runbooks/maintenance-window.md`. While a window is open, `scripts/tg` refuses the listed stacks and `cloudflared`.
 - **Fix crashed pods**: Run healthcheck first. Safe to delete evicted/failed pods and CrashLoopBackOff pods with >10 restarts.
 - **OOMKilled**: Check `kubectl describe limitrange tier-defaults -n <ns>`. Increase `resources.limits.memory` in the stack's main.tf.
 
