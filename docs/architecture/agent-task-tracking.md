@@ -101,7 +101,7 @@ Two layers prevent agents from using built-in task tools:
 
 ### Client Configuration
 
-The source is `scripts/workstation/beads/` in this repo (`metadata.json`, `config.yaml`, and the `.gitignore` and `README.md` that `bd init` wrote, the first kept as `gitignore`). The hourly provisioner reads them from origin/master and writes them into wizard's `~/code/.beads/` when they differ (`install_admin_beads`), and points each non-admin's `~/code/.beads/metadata.json` at the same server and project identity (`install_beads`). Until 2026-11-03 wizard's copy was tracked by the ~/code monorepo, which was dissolved. None of the files holds a secret; `.beads-credential-key` stays local to `~/code/.beads/` and is not in git.
+The source is `scripts/workstation/beads/` in this repo (`metadata.json`, `config.yaml`, and the `.gitignore` and `README.md` that `bd init` wrote, the first kept as `gitignore`). The daily provisioner (04:30 UTC) reads them from origin/master and writes them into wizard's `~/code/.beads/` when they differ (`install_admin_beads`), and points each non-admin's `~/code/.beads/metadata.json` at the same server and project identity (`install_beads`). Until 2026-11-03 wizard's copy was tracked by the ~/code monorepo, which was dissolved. None of the files holds a secret; `.beads-credential-key` stays local to `~/code/.beads/` and is not in git.
 
 The root `.beads/metadata.json`:
 ```json

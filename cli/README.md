@@ -841,11 +841,11 @@ Cloudflare calls stop at the first 401, 403 or 429. Design:
 
 ## Build / install
 
-Built from source to `/usr/local/bin/homelab` by the hourly devvm provisioner
+Built from source to `/usr/local/bin/homelab` by the daily devvm provisioner (04:30 UTC)
 (`scripts/t3-provision-users.sh`, step 0b). It builds origin/master's `cli/`,
 which step 0a extracts to `/var/lib/t3-provision/cli.committed`, and rebuilds
 whenever a hash of that source differs from the deployed binary's version
-(`vX.Y.Z+<hash>`). So a change reaches every user within the hour after it
+(`vX.Y.Z+<hash>`). So a change reaches every user by the next 04:30 run after it
 lands, whatever state the shared main checkout is in. To deploy right away,
 `sudo systemctl start t3-provision-users.service`. Manual build:
 
