@@ -29,8 +29,9 @@ async with async_playwright() as p:
 
 NetworkPolicy is the only gate on the CDP endpoint — labelled client
 namespaces or explicit fallback (`tv`, and `f1-stream` until that
-namespace is removed after the rename). `wealth` carries no label: it is
-admitted by name, and only for pods with `app=wealth-worker`. No bearer token is
+namespace is removed after the rename). `wealth` and `basket` carry no label: each is
+admitted by name, and only for pods with `app=wealth-worker` or
+`app=basket-worker`. No bearer token is
 required for the connection itself.
 
 ## Snapshot endpoint (external callers)
