@@ -1,4 +1,4 @@
-# Data model: Viber reader
+# Data model: Viber messaging
 
 The reader owns no data. It reads Viber's store, read-only, from a copy taken at each call.
 
@@ -10,6 +10,8 @@ The reader owns no data. It reads Viber's store, read-only, from a copy taken at
 | namespace | `viber` | the user must hold `pods/exec` there |
 | pod | `viber-viktor-0` | StatefulSet pod, stable name |
 | time zone | `Europe/London` | used for printed times |
+
+Pod state: `asleep` (0 replicas) → `waking` → `awake` → `asleep` after 30 idle minutes.
 
 Link state: `starting` → `qr` → `linked`; `linked` → `logged_out` when the phone removes the device; `qr` → `no_qr` when Viber shows anything else.
 
@@ -28,7 +30,9 @@ Link state: `starting` → `qr` → `linked`; `linked` → `logged_out` when the
 
 `media` when present: `{"kind":"photo","path":"/data/.ViberPC/<n>/...","downloaded":true,"name":"IMG_1.jpg","duration":0}`. `path` is a path inside the pod; the CLI copies the file out.
 
-`status`: `{"state":"qr","qr":"viber://auth?..."}`, `{"state":"linked"}`, `{"state":"no_qr","screenshot":"/run/viber/screen.png"}` or `{"state":"starting"}`.
+`send` (stdin: JSON `{"chat_id":12,"text":"..."}`): `{"result":"sent","event_id":483}` or `{"result":"wrong_chat","open":"<title>"}` or `{"result":"not_confirmed"}`.
+
+`status`: `{"newest_event":482,"state":"qr","qr":"viber://auth?..."}`, `{"state":"linked"}`, `{"state":"no_qr","screenshot":"/run/viber/screen.png"}` or `{"state":"starting"}`.
 
 ## Validation
 

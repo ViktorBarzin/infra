@@ -1,4 +1,4 @@
-# Feature Specification: Viber reader
+# Feature Specification: Viber messaging
 
 **Feature Branch**: `wizard/viber-reader`
 
@@ -6,7 +6,7 @@
 
 **Status**: Draft
 
-**Input**: User description: "Let's set up Viber on the Windows VM. Test it first for my user, with my account, then we'll copy the setup over to emo." Then: "The goal is to allow forwarding messages from emo's Viber for you to process." Then: "Let's build the flow first, test using my account, and once emo's account is unblocked we'll migrate." Settled in chat on 2026-12-21: Viber runs in a Linux pod in the cluster, reads are on demand, and any chat can be read by name.
+**Input**: User description: "Let's set up Viber on the Windows VM. Test it first for my user, with my account, then we'll copy the setup over to emo." Then: "The goal is to allow forwarding messages from emo's Viber for you to process." Then: "Let's build the flow first, test using my account, and once emo's account is unblocked we'll migrate." Then: "The goal is to be able to read and send messages over Viber using the least amount of resources." Settled in chat on 2026-12-21: Viber runs in a Linux pod in the cluster, reads are on demand, any chat can be read by name, and the pod sleeps when idle.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -14,7 +14,7 @@
 
 Viktor forwards one or more Viber messages to a chat, for example his own notes chat, and asks his Claude session to process them. The session runs `homelab message read --via viber --to "<chat name>"` and gets the last messages of that chat, oldest first. Each line shows the time, the sender and the text. A forwarded message is marked as forwarded. A photo, file or voice note is saved as a file and printed as its path.
 
-**Why this priority**: This is the whole feature. Linking and access exist to make this read possible.
+**Why this priority**: Reading is half of the goal. Linking and access exist to make reads and sends possible.
 
 **Independent Test**: Give the reader a saved Viber message store with known chats and messages. Run the read and compare the printed lines.
 
@@ -49,7 +49,43 @@ The account owner runs `homelab message link --via viber`. The command shows the
 
 ---
 
-### User Story 3 - Each user reads only their own account (Priority: P2)
+### User Story 3 - Claude sends a message as the owner (Priority: P1)
+
+The owner asks Claude to reply in a Viber chat. The session runs `homelab message send --via viber --to "<chat>" "<text>"`. The command shows a preview and asks for confirmation, as the WhatsApp send does. After the owner approves, the message goes out from the owner's account. The command reports success only when Viber has recorded the message as sent.
+
+**Why this priority**: Viktor named reading and sending as the goal.
+
+**Independent Test**: Send to a test chat with a fake pod that records the typed text and adds an outgoing message to the store.
+
+**Acceptance Scenarios**:
+
+1. **Given** a chat named exactly "Notes", **When** the owner runs send without `--yes`, **Then** the command prints the chat and the text and sends only after "y".
+2. **Given** `--dry-run`, **When** the owner runs send, **Then** the chat is resolved and printed and nothing is sent.
+3. **Given** the text was typed and Enter pressed, **When** an outgoing message with the same text appears in that chat in the store within 30 seconds, **Then** send prints "sent" and exits 0; otherwise it exits non-zero with "not confirmed".
+4. **Given** `--to` matches no chat exactly, **When** the owner runs send, **Then** nothing is sent and the close matches print.
+5. **Given** the chat that Viber opened is not the chat that was named, **When** the command checks it before typing, **Then** nothing is typed and the command exits non-zero.
+6. **Given** any send attempt, **When** it ends, **Then** one line is appended to the message audit log with the channel, chat, text and result.
+
+---
+
+### User Story 4 - Viber sleeps when nobody uses it (Priority: P2)
+
+The pod runs only while someone reads or sends. A call to read, send, contacts or link wakes it. Thirty minutes after the last call it stops again. While it is stopped it uses no memory or CPU.
+
+**Why this priority**: Viktor asked for the least resources. A linked Viber uses about 300 MB of memory while it runs.
+
+**Independent Test**: Stop the pod, run read, and check that the pod starts and the read succeeds. Leave it idle and check that it stops.
+
+**Acceptance Scenarios**:
+
+1. **Given** the pod is stopped, **When** the owner runs read, **Then** the command starts it, prints "waking Viber", waits until Viber is linked and its message list stops changing, and then reads.
+2. **Given** the pod has had no call for 30 minutes, **When** the idle check runs, **Then** the pod stops.
+3. **Given** a message arrived while the pod was stopped, **When** the pod wakes, **Then** the message is in the store before the read runs.
+4. **Given** the pod is running, **When** any call runs, **Then** the 30-minute idle timer restarts.
+
+---
+
+### User Story 5 - Each user reads only their own account (Priority: P2)
 
 Each Viber account has its own pod. A user reads and links only the pod of their own account. The first account is Viktor's. A second account, emo's, is added later as one more entry with its own access.
 
@@ -60,18 +96,18 @@ Each Viber account has its own pod. A user reads and links only the pod of their
 **Acceptance Scenarios**:
 
 1. **Given** a user with no Viber account, **When** they run read or link, **Then** it fails with "no Viber account for <user>".
-2. **Given** two accounts, **When** user A runs read, **Then** the command reads only A's pod, and A has no access to B's pod or its stored data.
+2. **Given** two accounts, **When** user A runs read or send, **Then** the command uses only A's pod, and A has no access to B's pod or its stored data.
 
 ---
 
 ### Edge Cases
 
 - The pod is not linked yet: read fails with "Viber is not linked; run homelab message link --via viber".
-- Viber restarted and has not opened its message store yet: read waits up to 60 seconds, then fails with "Viber is starting".
 - The message store cannot be opened with the captured key: read fails with "cannot open the Viber message store" and names no key material.
 - Viber was unlinked from the phone: read and link report that the device is logged out.
 - `--limit` is missing: 20 messages print. `--limit` above 500 is refused.
-- `send` or `contacts` with `--via viber`: refused with "Viber is read-only".
+- Viber does not settle within 90 seconds of a wake: the command fails with "Viber is starting".
+- A send while another send to the same account runs: the second waits for the first.
 - A message deleted for everyone prints as "[deleted]".
 
 ## Requirements *(mandatory)*
@@ -87,7 +123,18 @@ Each Viber account has its own pod. A user reads and links only the pod of their
 - **read.chat-by-name**: `--to` matches a 1:1 contact name or a group name, case-insensitive. An exact match wins over a partial match.
 - **read.unknown-chat-lists-names**: No match fails and prints the chat names that exist, newest activity first.
 - **read.ambiguous-chat**: More than one partial match and no exact match fails and prints the matching names.
-- **read.read-only**: The reader never sends, reacts, marks as read, or changes Viber's data. `send` and `contacts` with `--via viber` are refused.
+- **read.no-writes**: A read never changes Viber's data. It does not mark messages as read and does not open chats in Viber.
+- **contacts.lists-chats**: `contacts --via viber [--search q]` prints the chat names, newest activity first, filtered by `q` case-insensitively.
+- **send.preview-confirm**: Send prints the chat and the text and sends only after confirmation. `--yes` skips the prompt. `--dry-run` resolves the chat and sends nothing.
+- **send.exact-chat**: Send needs `--to` to match exactly one chat name, case-insensitive. A partial match is not enough; close matches print.
+- **send.checks-open-chat**: Before it types, send checks that the chat open in Viber is the named chat. If it is not, nothing is typed.
+- **send.confirmed-in-store**: Send succeeds only when an outgoing message with the same text appears in that chat in the store within 30 seconds.
+- **send.text-only**: Send sends text, including Cyrillic, emoji and line breaks. Sending media is out of scope.
+- **send.audit**: Every send attempt appends one line to the message audit log: time, channel `viber`, chat, text, result.
+- **send.one-at-a-time**: Sends to one account run one after another, never at the same time.
+- **sleep.idle-stop**: The pod stops after 30 minutes with no read, send, contacts or link call.
+- **sleep.wake-on-call**: Read, send, contacts and link start a stopped pod and wait until Viber is linked and has finished syncing: no new message in the store for 5 seconds, at most 90 seconds after start.
+- **sleep.no-cost-stopped**: A stopped account holds only its volume; no container runs.
 - **read.not-linked**: A read on an unlinked pod fails and tells the user to run link.
 - **link.shows-qr**: Link prints the pod's current login QR code in the terminal and saves it as a PNG under the caller's Viber folder.
 - **link.follows-qr-change**: While waiting, link shows each new QR code that the pod displays.
@@ -96,7 +143,7 @@ Each Viber account has its own pod. A user reads and links only the pod of their
 - **link.wait-limit**: Link waits at most 10 minutes for a scan, then exits non-zero.
 - **key.memory-only**: The message store key is captured from the running Viber process. It is kept only in memory or in a memory-backed file inside the pod. It is never written to a persistent volume, a log, Vault, or the repo, and no command prints it.
 - **profile.survives-restart**: The Viber profile lives on a persistent encrypted volume, so a restart keeps the account linked.
-- **access.own-account-only**: A user reads and links only the pod mapped to their own OS user. A user with no mapping is refused.
+- **access.own-account-only**: A user reads, sends and links only through the pod mapped to their own OS user. A user with no mapping is refused.
 - **access.one-pod-per-account**: Each account runs in its own pod with its own volume. A new account is one new entry in the account map.
 - **build.pinned-viber**: The pod runs one pinned Viber build, checked against its SHA-256. A build with another checksum fails.
 - **state.declared**: The pod, its volume and its access rules are declared in OpenTofu.
@@ -107,12 +154,17 @@ Each Viber account has its own pod. A user reads and links only the pod of their
 - **Chat**: A 1:1 conversation or a group. Has a name and a time of last activity.
 - **Message**: Belongs to a chat. Has a time, a sender, a direction (received or sent), text, a forwarded flag, and an optional media item.
 - **Media item**: A photo, video, file or voice note. Has a kind, a downloaded flag and, when saved, a path.
+- **Send attempt**: Chat, text, time, result (sent, not confirmed, refused). Kept in the audit log.
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
-- **outcome.read-under-10s**: A read of 20 messages from a linked pod returns in under 10 seconds.
+- **outcome.read-awake-under-10s**: A read of 20 messages from a running pod returns in under 10 seconds.
+- **outcome.read-asleep-under-120s**: A read from a stopped pod returns in under 2 minutes, wake included.
+- **outcome.send-under-30s**: A confirmed send to a running pod finishes in under 30 seconds.
+- **outcome.wake-syncs-missed**: A message sent to the owner while the pod was stopped for an hour appears in the first read after the wake.
+- **outcome.idle-memory-zero**: Outside calls and their 30-minute tail, the account uses 0 MB of memory.
 - **outcome.forwarded-text-intact**: A message forwarded to a chat reads back with the same text, character for character, including Cyrillic and emoji.
 - **outcome.link-one-scan**: The owner links an account with one scan of the QR code.
 - **outcome.restart-no-rescan**: After 3 pod restarts in a row, reads still work with no new scan.
@@ -125,4 +177,6 @@ Each Viber account has its own pod. A user reads and links only the pod of their
 - The phone stays the primary device. If it removes the desktop device, the owner links again.
 - Media appears in the store only after Viber Desktop downloads it. The reader does not ask Viber to download media.
 - Voice notes are not transcribed in this version.
+- Viber delivers to a linked desktop the messages that arrived while it was offline. outcome.wake-syncs-missed checks this. If it fails, the idle time is revisited.
+- Sending works by driving Viber's window on the pod's virtual screen. Viber has no free sending API for personal accounts.
 - The pod leaves the cluster through the home internet connection, the same address Viber already sees from the owner's other desktops.

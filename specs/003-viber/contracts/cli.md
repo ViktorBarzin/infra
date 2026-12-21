@@ -37,6 +37,22 @@ homelab message link --via viber
 
 Prints the QR code (UTF-8 blocks) and `saved: ~/.local/share/homelab/viber/qr.png`. Polls every 3 s for up to 10 minutes. Prints a new code when the payload changes. Ends with `linked` (exit 0), `already linked` (exit 0), `no QR code on screen; screenshot: <path>` (exit 1) or `timed out` (exit 1).
 
-## send, contacts
+## send
 
-Exit 2, `Viber is read-only`.
+```
+homelab message send --via viber --to "<exact chat name>" "<text>" [--dry-run] [--yes]
+```
+
+Prints `to: <chat>` and the text, then `send? [y/N]` unless `--yes`. Ends with `sent` (exit 0). Errors, exit 1: `no chat named exactly "<x>"; close matches:` + names; `wrong chat open in Viber ("<title>"); nothing typed`; `not confirmed within 30 s`. Every attempt appends a line with `via: viber` to the message audit log.
+
+## contacts
+
+```
+homelab message contacts --via viber [--search q]
+```
+
+One chat name per line, newest activity first.
+
+## Waking
+
+Any verb on a stopped pod prints `waking Viber` to stderr, then waits up to 90 s for Viber to settle. On timeout: `Viber is starting`, exit 1.

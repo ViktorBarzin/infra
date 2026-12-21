@@ -1,4 +1,4 @@
-# Research: Viber reader
+# Research: Viber messaging
 
 All findings were checked on 2026-12-21 against Viktor's linked account (Windows VM 300 desktop, Viber 29.9.2.0) and the Linux package 29.7.0.15.
 
@@ -47,6 +47,19 @@ Other message types print as `[type N]`. File messages get their type number whe
 - **Decision**: The CLI runs `kubectl exec` into the account's pod with the caller's own kubeconfig. Namespace RBAC gives each user only their own account. Viktor's pod lives in the new admin-only namespace `viber`. emo's pod goes in his namespace `emo` later, where he is already admin (`stacks/emo`).
 - **Rationale**: This reuses the cluster's existing per-namespace rights. It needs no new service, token or port.
 - **Meets**: access.own-account-only, access.one-pod-per-account.
+
+## R8. Resources and sleep
+
+- **Measured**: the linked Windows client used a 280 MB working set (352 MB private) and 123 CPU-seconds in its first 30 minutes, most of it the history sync (2026-12-21).
+- **Decision** (Viktor, 2026-12-21): sleep when idle. The CLI wakes the pod; a watchdog inside the pod stops it after 30 idle minutes.
+- **Rationale**: A watchdog in the pod needs no extra pod runs. The android-emulator stack's idle sleeper is a CronJob that runs a pod every hour (`stacks/android-emulator/gate.tf`); here a per-minute check would start 1,440 pods a day.
+- **Risk**: Viber is assumed to deliver missed messages when the desktop reconnects. outcome.wake-syncs-missed checks this during the build.
+
+## R9. Sending
+
+- **Decision**: Drive the Viber window on Xvfb with `xdotool` and `xclip`. Check the open chat's title through AT-SPI before typing. Confirm the send in the store.
+- **Rationale**: Viber has no free API for personal accounts (its bot API costs about EUR 100 a month per bot and cannot act as a person). The store shows each sent message as an outgoing event, so the result is checked against data, not against the screen.
+- **Fallback for the title check**: if Viber's QML exposes no accessible title, compare a screenshot crop of the chat header with a crop taken from a known chat; if neither works, send only to chats opened by number through `viber://chat?number=` and say so in the spec.
 
 ## R7. Network
 
