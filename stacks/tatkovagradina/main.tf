@@ -25,8 +25,8 @@ variable "tls_secret_name" {
 # secret/ivanpetrov/tatkovagradina/owner. The store reads it through vault-kv
 # as before; the tatkovagradina namespace is not a tenant namespace.
 #   better_auth_secret, oidc_client_id   the module's auth ExternalSecret
-#   link_token_secret, client_key_secret, brevo_webhook_token
-#                                        random, signing keys of the shop
+#   link_token_secret, client_key_secret, brevo_webhook_token,
+#   payout_email_token                   random, signing keys of the shop
 #   shop_owner_email                     where new-order mail goes
 #   brevo_smtp_login, brevo_smtp_key     the shop's Brevo SMTP login (mail.tf)
 #   speedy_*                             the shop's Speedy API login (offices,
@@ -98,6 +98,8 @@ module "app" {
     TELEMETRY_SITE_ID   = "rybbit_site_id"
     # 006 admin: an organisation key limited to analytics:read, for visit counts.
     RYBBIT_API_KEY = "rybbit_api_key"
+    # 006 payouts.email-auth: the payout Email Worker's secret (payout-email.tf).
+    PAYOUT_EMAIL_TOKEN = "payout_email_token"
   }
 
   extra_env = concat([
