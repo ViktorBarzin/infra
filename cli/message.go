@@ -165,13 +165,14 @@ type auditRecord struct {
 	Action  string `json:"action"` // send | dry-run | delegate
 	To      string `json:"to"`
 	Chars   int    `json:"chars"`
-	SHA8    string `json:"sha8"`    // sha256(text)[:8] — correlate without storing full text everywhere
-	Preview string `json:"preview"` // first 60 runes, for human review
-	Result  string `json:"result"`  // sent | dry-run | error: <msg>
+	SHA8    string `json:"sha8"`           // sha256(text)[:8] — correlate without storing full text everywhere
+	Preview string `json:"preview"`        // first 60 runes, for human review
+	File    string `json:"file,omitempty"` // attachment path (viber send)
+	Result  string `json:"result"`         // sent | dry-run | error: <msg>
 }
 
 // buildAuditRecord captures one send attempt. now is injected for testability.
-func buildAuditRecord(now, via, action, to, text, result string) auditRecord {
+func buildAuditRecord(now, via, action, to, text, file, result string) auditRecord {
 	sum := sha256.Sum256([]byte(text))
 	runes := []rune(text)
 	preview := string(runes)
@@ -186,6 +187,7 @@ func buildAuditRecord(now, via, action, to, text, result string) auditRecord {
 		Chars:   len(runes),
 		SHA8:    hex.EncodeToString(sum[:])[:8],
 		Preview: preview,
+		File:    file,
 		Result:  result,
 	}
 }

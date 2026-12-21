@@ -696,6 +696,25 @@ func viberChatDirName(name string) string {
 
 // --- send -------------------------------------------------------------------
 
+// viberCheckFile validates a send attachment path and size, so --dry-run and the
+// preview catch a bad file before the real send runs.
+func viberCheckFile(filePath string) error {
+	if filePath == "" {
+		return nil
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("no such file: %s", filePath)
+		}
+		return err
+	}
+	if info.Size() > viberMaxFileBytes {
+		return errors.New("file too large (max 200 MB)")
+	}
+	return nil
+}
+
 // viberSendBody builds the multipart body for POST /send: chat_id, text, and
 // optionally a file. A missing or oversized file is reported before any call.
 func viberSendBody(chatID int64, text, filePath string) ([]byte, string, error) {
@@ -771,6 +790,8 @@ func (c *viberClient) send(chat viberChat, text, filePath string) error {
 		// Enter may have been pressed: a retry could send it twice.
 		return errors.New("not confirmed within 30 s; it may still have been sent: read the chat before sending again")
 	case "refused":
+		// The contract (contracts/cli.md) prescribes this exact message; the
+		// relay's reason is for the server log, not the user.
 		return errors.New("group sends need the draft check, which this Viber does not support")
 	default:
 		return fmt.Errorf("the Viber relay answered an unknown send result %q", r.Result)
@@ -975,6 +996,9 @@ func prepareViberSend(to, filePath string) (string, func(text string) error, err
 	}
 	chat, err := viberResolveSend(chats, to)
 	if err != nil {
+		return "", nil, err
+	}
+	if err := viberCheckFile(filePath); err != nil {
 		return "", nil, err
 	}
 	return chat.Name, func(text string) error { return c.send(chat, text, filePath) }, nil
