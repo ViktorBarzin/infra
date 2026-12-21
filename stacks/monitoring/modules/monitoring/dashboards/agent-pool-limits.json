@@ -1,0 +1,741 @@
+{
+  "uid": "agent-pool-limits",
+  "title": "Agent pool limits",
+  "tags": [
+    "agent-pool",
+    "claude"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "refresh": "5m",
+  "editable": true,
+  "description": "Simulated subscription limits for the Pool (specs/003-agent-pool, limits.*). Pick a plan; limits live in stacks/agent-pool/main.tf. Spend comes from claude.pool_requests in the claude-sessions ClickHouse, history from 2026-08 included; the alert's view and the upstream meters come from Prometheus.",
+  "templating": {
+    "list": [
+      {
+        "name": "plan",
+        "label": "Plan",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "PBFA97CFB590B2093"
+        },
+        "query": {
+          "query": "label_values(agent_pool_plan_limit_usd, plan)",
+          "refId": "plan"
+        },
+        "definition": "label_values(agent_pool_plan_limit_usd, plan)",
+        "refresh": 1,
+        "current": {
+          "text": "max",
+          "value": "max"
+        },
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "name": "limit_5h",
+        "label": "$plan 5h limit (USD)",
+        "type": "query",
+        "hide": 2,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "PBFA97CFB590B2093"
+        },
+        "query": {
+          "query": "query_result(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"5h\"}))",
+          "refId": "limit_5h"
+        },
+        "definition": "query_result(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"5h\"}))",
+        "regex": "/^\\{\\} ([0-9.eE+-]+)/",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false
+      },
+      {
+        "name": "limit_7d",
+        "label": "$plan 7d limit (USD)",
+        "type": "query",
+        "hide": 2,
+        "datasource": {
+          "type": "prometheus",
+          "uid": "PBFA97CFB590B2093"
+        },
+        "query": {
+          "query": "query_result(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"7d\"}))",
+          "refId": "limit_7d"
+        },
+        "definition": "query_result(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"7d\"}))",
+        "regex": "/^\\{\\} ([0-9.eE+-]+)/",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Pool, rolling 5h",
+      "description": "Every client's requests at Anthropic list price over the last 5 hours.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT sum(list_usd) AS usd FROM claude.pool_requests WHERE ts > now() - INTERVAL 5 HOUR"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "Pool, rolling 7d",
+      "description": "Every client's requests at Anthropic list price over the last 7 days. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT sum(list_usd) AS usd FROM claude.pool_requests WHERE ts > now() - INTERVAL 7 DAY"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 2
+    },
+    {
+      "type": "stat",
+      "title": "$plan seats needed, by the busiest week",
+      "description": "The busiest rolling 7 days of the dashboard range divided by one $plan seat's weekly limit, rounded up. Limits are estimates (+-50%) from stacks/agent-pool/main.tf. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "-- The busiest rolling 7d of the dashboard range, in seats: 5-minute buckets, rounded up.\nSELECT ceil(max(r) / nullIf(toFloat64OrZero('${limit_7d}'), 0)) AS seats FROM (\n  SELECT t, sum(usd) OVER (ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) AS r\n  FROM (SELECT intDiv(toUInt32(ts), 300) * 300 AS t, sum(list_usd) AS usd FROM claude.pool_requests\n        WHERE ts >= $__fromTime - INTERVAL 604800 SECOND AND ts <= $__toTime GROUP BY t)\n)\nWHERE t >= toUInt32($__fromTime) - 300"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 3
+    },
+    {
+      "type": "stat",
+      "title": "$plan seats needed, by the busiest 5h",
+      "description": "The busiest rolling 5 hours of the dashboard range divided by one $plan seat's 5h limit, rounded up. Empty for a plan without a 5h window (Ultra). Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "-- The busiest rolling 5h of the dashboard range, in seats: 5-minute buckets, rounded up.\nSELECT ceil(max(r) / nullIf(toFloat64OrZero('${limit_5h}'), 0)) AS seats FROM (\n  SELECT t, sum(usd) OVER (ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) AS r\n  FROM (SELECT intDiv(toUInt32(ts), 300) * 300 AS t, sum(list_usd) AS usd FROM claude.pool_requests\n        WHERE ts >= $__fromTime - INTERVAL 18000 SECOND AND ts <= $__toTime GROUP BY t)\n)\nWHERE t >= toUInt32($__fromTime) - 300"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 4
+    },
+    {
+      "type": "timeseries",
+      "title": "Share of a $plan seat's 5h limit, per client",
+      "description": "Rolling 5h list-price spend over the $plan 5h limit. Over 100% means this client alone would have been stopped on one $plan seat. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "-- Rolling 5h list-price spend per client over one seat's 5h limit, on a full time grid\n-- so the line falls back to 0 when a client goes quiet.\nWITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 18000, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, client, share FROM (\n  SELECT toDateTime(t) AS time, client,\n         sum(usd) OVER (PARTITION BY client ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_5h}'), 0) AS share\n  FROM (\n    SELECT c.client AS client, g.t AS t, b.usd AS usd\n    FROM (SELECT DISTINCT client FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime) AS c\n    CROSS JOIN (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT client, intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY client, t) AS b\n      ON b.client = c.client AND b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "displayName": "${__field.labels.client}"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "Share of a $plan seat's weekly limit, per client",
+      "description": "Rolling 7d list-price spend over the $plan weekly limit. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "-- Rolling 7d list-price spend per client over one seat's 7d limit, on a full time grid\n-- so the line falls back to 0 when a client goes quiet.\nWITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 604800, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, client, share FROM (\n  SELECT toDateTime(t) AS time, client,\n         sum(usd) OVER (PARTITION BY client ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_7d}'), 0) AS share\n  FROM (\n    SELECT c.client AS client, g.t AS t, b.usd AS usd\n    FROM (SELECT DISTINCT client FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime) AS c\n    CROSS JOIN (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT client, intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY client, t) AS b\n      ON b.client = c.client AND b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "displayName": "${__field.labels.client}"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "$plan seats needed over time",
+      "description": "Pool spend per rolling window over one $plan seat's limit for that window. The higher line is the number of seats the Pool would need. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "WITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 18000, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, seats AS \"5h window\" FROM (\n  SELECT toDateTime(t) AS time,\n         sum(usd) OVER (ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_5h}'), 0) AS seats\n  FROM (\n    SELECT g.t AS t, b.usd AS usd\n    FROM (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY t) AS b\n      ON b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "WITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 604800, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, seats AS \"7d window\" FROM (\n  SELECT toDateTime(t) AS time,\n         sum(usd) OVER (ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_7d}'), 0) AS seats\n  FROM (\n    SELECT g.t AS t, b.usd AS usd\n    FROM (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY t) AS b\n      ON b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "5h window"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "7d window"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 7
+    },
+    {
+      "type": "timeseries",
+      "title": "List-price spend per hour, per client",
+      "description": "List-price USD per hour from claude.pool_requests. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "-- List-price USD per hour; on a long range each bar covers several hours and shows their hourly average.\nWITH greatest(3600, toUInt32($__interval_s)) AS step\nSELECT toDateTime(intDiv(toUInt32(ts), step) * step) AS time, client AS series, sum(list_usd) * 3600 / step AS usd_per_hour\nFROM claude.pool_requests\nWHERE $__timeFilter(ts)\nGROUP BY time, series\nORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0,
+          "displayName": "${__field.labels.series}",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 8
+    },
+    {
+      "type": "table",
+      "title": "Last 7 days per client and model",
+      "description": "List-price USD. Models without a price (Codex, Gemini) show 0. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT client, model, sum(list_usd) AS \"USD, 7d\", count() AS requests\nFROM claude.pool_requests WHERE ts > now() - INTERVAL 7 DAY\nGROUP BY client, model ORDER BY \"USD, 7d\" DESC"
+        }
+      ],
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "USD, 7d",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "requests"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "id": 9
+    },
+    {
+      "type": "table",
+      "title": "Assigned plans (the alert's view)",
+      "description": "Each client against the plan local.client_plans gives it. AgentPoolPlanLimit (info) fires past 100% for 10 minutes.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_pool:plan_used:ratio",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "client": 0,
+              "plan": 1,
+              "window": 2,
+              "Value": 3
+            },
+            "renameByName": {
+              "Value": "used"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Real meters from the upstream",
+      "description": "anthropic-ratelimit-unified-<window>-utilization as last sent for each Agent subscription. The Meta Enterprise seat sends none; a Pro, Max or Ultra seat does, and is what calibrates the estimates.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_pool_ratelimit_utilization",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "legendFormat": "sub {{subscription}} {{window}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 11
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Rolling spend per user and project",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "description": "List-price USD over the rolling 5h and 7d windows, per client and project. Project comes from the session's transcript folder in claude.files: a T3 worktree counts as its repo, ~/code/<repo> as <repo>, the home dir as ~. Sessions not yet ingested (up to an hour) and pi show as unknown.",
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "max by (client, project) (agent_pool_project_usd{window=\"5h\"})",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "max by (client, project) (agent_pool_project_usd{window=\"7d\"})",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "window": true,
+              "instance": true,
+              "job": true,
+              "namespace": true,
+              "pod": true,
+              "app": true,
+              "pod_template_hash": true,
+              "node": true
+            },
+            "indexByName": {
+              "client": 0,
+              "project": 1,
+              "Value #A": 2,
+              "Value #B": 3
+            },
+            "renameByName": {
+              "Value #A": "USD, 5h",
+              "Value #B": "USD, 7d"
+            }
+          }
+        }
+      ],
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "USD, 7d",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "List-price spend per hour, per user and program",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "claude-sessions-ch"
+      },
+      "description": "Program: t3, claude-code (terminal and Terminal Lobby), claude-sdk (other SDK hosts), pi, codex. Pool rows take it from the User-Agent, history rows from the transcript's entrypoint.",
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "claude-sessions-ch"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "-- List-price USD per hour; on a long range each bar covers several hours and shows their hourly average.\nWITH greatest(3600, toUInt32($__interval_s)) AS step\nSELECT toDateTime(intDiv(toUInt32(ts), step) * step) AS time, concat(client, ' ', harness) AS series, sum(list_usd) * 3600 / step AS usd_per_hour\nFROM claude.pool_requests\nWHERE $__timeFilter(ts)\nGROUP BY time, series\nORDER BY time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2,
+          "displayName": "${__field.labels.series}",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 80,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

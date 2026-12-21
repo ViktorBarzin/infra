@@ -68,8 +68,14 @@ cat > /etc/profile.d/25-claude-oauth-token.sh <<'PROFILE_EOF'
 # Load the per-user long-lived Claude setup-token so interactive `claude` uses it.
 # Guarded, per-user, no-op without a token. Sourced by bash login (/etc/profile)
 # and by zsh via /etc/zsh/zshenv (Debian's zsh zprofile does NOT source /etc/profile).
+# A user switched to the agent pool (roster agent_pool; the key file below)
+# signs in through the Pool's apiKeyHelper. With the setup-token also set, every
+# new Claude Code session warns that both are set, so it is left out, and one
+# inherited from a parent is dropped. Switching back removes the key file.
 _cc_oauth_env="$HOME/.config/claude-auth-sync/claude-oauth.env"
-if [ -r "$_cc_oauth_env" ]; then
+if [ -r "$HOME/.config/agent-pool/client-key" ]; then
+  unset CLAUDE_CODE_OAUTH_TOKEN
+elif [ -r "$_cc_oauth_env" ]; then
   set -a; . "$_cc_oauth_env"; set +a
 fi
 unset _cc_oauth_env
@@ -114,6 +120,12 @@ if [ -n "${TMUX:-}" ] && command -v tmux >/dev/null 2>&1; then
   _tl_sess="$(tmux display-message -p '#S' 2>/dev/null | tr -d ',=' )"
 fi
 export OTEL_RESOURCE_ATTRIBUTES="host.name=devvm,deployment.environment=homelab,os.user=$(id -un)${_tl_sess:+,tmux.session=$_tl_sess}"
+# Keep the attributes for the rest of this tmux session: Terminal Lobby
+# restarts and resumes Claude with respawn-pane, which runs claude with no
+# shell, so without this the new process reports no os.user.
+if [ -n "$_tl_sess" ]; then
+  tmux set-environment OTEL_RESOURCE_ATTRIBUTES "$OTEL_RESOURCE_ATTRIBUTES" 2>/dev/null
+fi
 unset _tl_sess
 PROFILE_EOF
 chmod 0644 /etc/profile.d/26-claude-otel-attrs.sh

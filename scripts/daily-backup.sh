@@ -288,6 +288,14 @@ else
                 # garage-meta stays in this backup.
                 log "  skip ${ns_pvc} (covered by garage/garage-backup)"
                 continue ;;
+            agent-pool/agent-pool-data-encrypted)
+                # agent-pool/agent-pool-auths-backup: the Pool's sign-ins go to
+                # Vault secret/agent-pool-auths every hour. A plaintext copy on
+                # sda and the Synology would hold live refresh tokens, and a
+                # restored stale Codex token signs the account out (spec 003,
+                # sub.backup). The config is rebuilt from Vault on each start.
+                log "  skip ${ns_pvc} (covered by agent-pool/agent-pool-auths-backup to Vault)"
+                continue ;;
             claude-sessions/claude-sessions-data-encrypted)
                 # claude-sessions/clickhouse-backup: ClickHouse native BACKUP,
                 # weekly full plus daily incrementals, to

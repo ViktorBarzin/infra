@@ -288,6 +288,11 @@
       versioning: "regex:^(?<compatibility>\\d+)-vectorchord(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?<build>-.+)?$",
     },
     {
+      description: "CLIProxyAPI (stacks/agent-pool) ships several releases a week, and each bump restarts the one Pool pod in front of every agent, cutting running answers. Bumps land once a week, early Monday, when nobody is working (spec 003, ops.drain)",
+      matchPackageNames: ["docker.io/eceasy/cli-proxy-api"],
+      schedule: ["* 3-5 * * 1"],
+    },
+    {
       description: "coturn tags end in an Alpine package revision (-r0, -r1). Docker versioning treats that suffix as a compatibility string, so 4.10.0-r1 was never offered 4.18.0-r0 (dry run 2026-10-10)",
       matchPackageNames: ["coturn/coturn", "docker.io/coturn/coturn"],
       versioning: "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-r(?<build>\\d+)$",

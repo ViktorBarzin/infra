@@ -1546,6 +1546,50 @@ serverFiles:
               severity: warning
             annotations:
               summary: "claude-memory recall telemetry absent 30m — the latency and fallback alerts above are blind."
+      # Agent pool simulated plan limits (specs/003-agent-pool, limits.*;
+      # docs/architecture/agent-pool.md). The Pool's collector prices every
+      # request at Anthropic's list price (agent_pool_list_usd_total) and
+      # serves the plan limits and each client's plan from
+      # stacks/agent-pool/main.tf (local.plans, local.client_plans). Nothing
+      # is enforced: the alert only says a client would have hit its plan.
+      # increase() is summed over pod series, so a collector restart loses
+      # nothing already scraped.
+      - name: Agent pool
+        rules:
+          - record: agent_pool:list_usd:window
+            expr: sum by (client) (increase(agent_pool_list_usd_total[5h]))
+            labels:
+              window: 5h
+          - record: agent_pool:list_usd:window
+            expr: sum by (client) (increase(agent_pool_list_usd_total[7d]))
+            labels:
+              window: 7d
+          # The limit each client is held to, per window: its plan's limit.
+          # A plan without a window (Ultra has no 5h) yields no series there.
+          - record: agent_pool:client_limit_usd
+            expr: |
+              (max by (client, plan) (agent_pool_client_plan) * on(plan) group_left(window) max by (plan, window) (agent_pool_plan_limit_usd{window="5h"}))
+              or
+              (max by (client, plan) (agent_pool_client_plan) * on(plan) group_left(window) max by (plan, window) (agent_pool_plan_limit_usd{window="7d"}))
+          - record: agent_pool:plan_used:ratio
+            expr: agent_pool:list_usd:window / on(client, window) group_left(plan) agent_pool:client_limit_usd
+          # info: a simulation, not a fault, so the alert fixer leaves it alone.
+          - alert: AgentPoolPlanLimit
+            expr: agent_pool:plan_used:ratio > 1
+            for: 10m
+            labels:
+              severity: info
+            annotations:
+              summary: "{{ $labels.client }} would have hit a {{ $labels.plan }} plan's {{ $labels.window }} limit: {{ $value | humanizePercentage }} used (simulated)"
+              description: "List-price spend through the Pool over the rolling {{ $labels.window }} window is past the estimated {{ $labels.plan }} limit in stacks/agent-pool/main.tf (local.plans; estimates, +-50%). Nothing was blocked. Per model: homelab claude-sessions sql \"SELECT model, round(sum(list_usd),2) usd FROM claude.pool_requests WHERE client='{{ $labels.client }}' AND ts > now() - INTERVAL {{ if eq $labels.window \"5h\" }}5 HOUR{{ else }}7 DAY{{ end }} GROUP BY model ORDER BY usd DESC\". Dashboard: Grafana, Agent pool limits."
+          - alert: AgentPoolMetricsAbsent
+            expr: absent(up{job="kubernetes-pods", namespace="agent-pool"} == 1)
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Agent pool collector metrics have been missing for 30m: the plan-limit simulation is blind"
+              description: "Prometheus cannot scrape the usage-collector sidecar on :9108. kubectl -n agent-pool logs deploy/agent-pool -c usage-collector; the NetworkPolicy agent-pool-ingress must admit the monitoring namespace on 9108."
       # chrome-service browser pool (broker + FleetView + worker pods). The
       # broker exposes browser_* gauges (job=kubernetes-pods). A CPU-wedged worker
       # is the 6.5h-swiftshader class — the CPU limit caps it at 4 cores and the
@@ -2735,10 +2779,13 @@ serverFiles:
             annotations:
               summary: "{{ $labels.service }} cannot reach {{ $labels.user }}'s T3: every call in the last 15m failed"
               description: "The lobby (tmux-api) or agent-api is calling {{ $labels.user }}'s T3 MCP endpoint and getting no answer, so the lobby's T3 thread list and Muse or WhatsApp T3 calls fail for that user. Check the server: systemctl status t3-serve@{{ $labels.user }} on the devvm. If it is running, check the service's token for that user in its state dir (an auth_error result means the token was refused). Which results: homelab metrics query 'sum by (result, tool) (increase(tl_t3_calls_total{service=\"{{ $labels.service }}\",user=\"{{ $labels.user }}\"}[15m]))'. Last success: tl_t3_last_success_timestamp_seconds."
-          # The agent inbox (terminal-lobby spec 001-agent-inbox, ADR-0051):
-          # agent-api serves /run/agent-api/inbox.sock for tl-inbox. A socket
-          # that failed to start leaves /v1 serving, so only this gauge shows
-          # it. Its T3 delivery calls already count in T3LobbyCallsFailing.
+          # The agent inbox (terminal-lobby spec 001-agent-inbox, ADR-0052):
+          # agent-api stores agent messages in the inbox database on the shared
+          # Postgres (stacks/dbaas inbox_db.tf, through postgresql-lb) and
+          # serves them on /run/agent-api/inbox.sock to `homelab inbox`.
+          # tl_inbox_up is 1 while the socket serves and agent-api's last ping
+          # of the database succeeded. A socket that failed to start leaves /v1
+          # serving, so only this gauge shows it.
           - alert: TLInboxDown
             expr: tl_inbox_up{job="agent-api"} == 0
             for: 10m
@@ -2746,7 +2793,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Agent inbox is down: agents cannot message other people's agents"
-              description: "agent-api is running but its inbox socket /run/agent-api/inbox.sock did not start, so tl-inbox send, reply and contacts fail for every user. Check the start error: journalctl -u agent-api | grep inbox on the devvm (a socket path in use, or the state dir's inbox.key unreadable). Restart with sudo systemctl restart agent-api."
+              description: "agent-api is running but its inbox is not working: either the socket /run/agent-api/inbox.sock is not serving, or the inbox database does not answer. While it lasts every homelab inbox command fails (exit 3, or store_unavailable for a send). Check agent-api first: journalctl -u agent-api | grep inbox on the devvm (TL_INBOX_DATABASE_URL missing from /etc/terminal-lobby.local.conf, a socket path in use, or a database error). Then the database: the pg-cluster-v18 primary, postgresql-lb 10.0.20.200:5432 from the devvm, and role inbox (password Vault secret/viktor pg_inbox_password, docs/agents/databases.md). Restart with sudo systemctl restart agent-api."
           # NOT ADDED YET, deliberately: error-rate and latency rules on
           # tl_http_requests_total and tl_http_request_duration_ms. Both series
           # start today, so there is no history to set a threshold against, and
@@ -6927,12 +6974,18 @@ serverFiles:
             annotations:
               summary: "4xx rate on {{ $labels.service }}: {{ $value | printf \"%.1f\" }}% (threshold: 30%)"
           - alert: HighServiceLatency
+            # 2026-12-21: agent-pool (CLIProxyAPI, ADR-0052) excluded, as in
+            # IngressTTFB*. Its requests are model calls, so the mean is
+            # generation time: in the 12h to 2026-12-21 ~19:00 UTC (8.5k
+            # requests) the 5m mean had median 6.1s, max 28.8s, and sat over
+            # 10s in 39 of 720 minutes. Availability is covered by
+            # IngressUpstreamDown and Uptime Kuma `[Internal] agent-pool`.
             expr: |
               (
-                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
-                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
+                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service)
+                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service)
               ) > 10
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 5m
             labels:
@@ -7153,11 +7206,21 @@ serverFiles:
             # own traffic, and the person running it is watching the results.
             # Real users take the site's normal Ingress (e.g.
             # wrongmove-wrongmove-3000), which stays covered.
+            #
+            # 2026-12-21: agent-pool (CLIProxyAPI, ADR-0052) excluded. Every
+            # devvm harness and in-cluster agent sends its model calls through
+            # it, so a request lasts as long as the model takes to answer:
+            # POST /v1/messages from Claude Code, 1.5-18s per call in the
+            # Traefik log. The day to 2026-12-21 14:50 UTC: 379 requests,
+            # p50 4.3s, p95 28.9s, only 38 under 1s. That is generation time,
+            # not slowness, so it fired the critical alert the day the Pool
+            # took traffic. Still covered: IngressUpstreamDown (availability)
+            # and Uptime Kuma `[Internal] agent-pool` (/healthz).
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 1
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 10m
             # Was 1h, to damp the mean's fire/resolve churn. The p95 doesn't
@@ -7209,9 +7272,9 @@ serverFiles:
             # 2026-12-18: chrome-fleet excluded, see IngressTTFBHigh.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 3
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 5m
             keep_firing_for: 15m

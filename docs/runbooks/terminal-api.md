@@ -175,17 +175,36 @@ duration. To lift a ban on a legitimate caller:
   so `kubectl get anp` is empty and `kubectl get clusternetworkpolicies` is the one to read. Verify enforcement with a live probe, not just by checking that the object
   exists: from a pod in any other namespace, `wget -T5 http://10.0.10.10:7681/` must time out.
 
-## Local inbox socket
+## Agent inbox
 
-agent-api also listens on `/run/agent-api/inbox.sock` for terminal-lobby's agent inbox
-(terminal-lobby `specs/001-agent-inbox`, ADR-0051). `/usr/local/bin/tl-inbox`, the stdio MCP server
-that sends each person's agent messages over it, is not wired into any harness: `tl-inbox` is a
-retired name in infra `scripts/workstation/agent-hooks/mcp-policy.json`, which each user's MCP
-sync removes. The socket is a Unix socket on the devvm, so it is not reachable through
-`terminal-api.viktorbarzin.me`, port 8710 or nftables. It is mode `0666` in a `0755`
-`RuntimeDirectory`: any local user may connect, and agent-api takes the sender from the
-connection's `SO_PEERCRED` uid, never from the request. The HMAC key for reply tokens is
-`inbox.key` (32 bytes, `0600`) in agent-api's `StateDirectory`, `/var/lib/agent-api`. Both
-directories come from `agent-api.service` in the terminal-lobby package, not from
-`playbooks/devvm.yml`. A check that the socket is up: `ls -l /run/agent-api/inbox.sock` shows
-`srw-rw-rw-`.
+agent-api also keeps terminal-lobby's agent inbox (terminal-lobby `specs/001-agent-inbox`,
+ADR-0052): messages, conversations, read state and files that people's agents send each other.
+It stores them in the `inbox` database on the shared Postgres (role `inbox`,
+`stacks/dbaas/modules/dbaas/inbox_db.tf`, `docs/agents/databases.md`), reached through
+`postgresql-lb` 10.0.20.200:5432, and it is that database's only client. The connection string is
+`TL_INBOX_DATABASE_URL` in `/etc/terminal-lobby.local.conf`, which `playbooks/devvm.yml` renders
+from Vault `secret/viktor` `pg_inbox_password`. Without it agent-api serves no inbox.
+
+People and agents use `homelab inbox` (`contacts`, `send`, `reply`, `list`, `read`, `watch`),
+which talks HTTP over the Unix socket `/run/agent-api/inbox.sock`. The socket exists only when
+`TL_INBOX_DATABASE_URL` is set and the database answered at start. It is on the devvm only, so it
+is not reachable through `terminal-api.viktorbarzin.me`, port 8710 or nftables. It is mode `0666`
+in a `0755` `RuntimeDirectory`: any local user may connect, and agent-api takes the sender from
+the connection's `SO_PEERCRED` uid, never from the request. Members are the users in
+`/etc/ttyd-user-map`. Nothing delivers messages into T3 any more: a session that wants to wait for
+a reply runs `homelab inbox watch` itself. The managed Claude settings allow
+`Bash(homelab inbox:*)`, so no inbox command asks for permission. Two shapes still ask in Claude
+2.1.353, and no prefix rule can allow them: text from a command substitution
+(`reply 42 "$(cat <<'EOF' ...)"`) and a `cd <dir> && ...` prefix. Multi-line text goes on stdin
+with `-`. `scripts/workstation/test_managed_settings_inbox.py` checks the rule offline, and with
+`INBOX_REPLAY=1` replays the shapes and a watching agent against `claude -p`. `tl-inbox`, the first version's MCP
+server, has left the package; its name stays retired in
+`scripts/workstation/agent-hooks/mcp-policy.json`, so each user's MCP sync removes leftovers.
+
+Checks, on the devvm: `ls -l /run/agent-api/inbox.sock` shows `srw-rw-rw-`, and
+`homelab inbox contacts` lists the other members. Each display name is the first word of the
+account's full name (GECOS), which the provisioner sets from the roster's `full_name`; a member
+without one shows the account name, and `getent passwd <user>` shows the field. `tl_inbox_up` on agent-api's `/metrics` is 1
+while the socket serves and the last database ping succeeded; alert `TLInboxDown` fires after 10
+minutes at 0. Then read `journalctl -u agent-api | grep inbox`, and check that the devvm reaches
+`10.0.20.200:5432` and that role `inbox` can log in to database `inbox`.

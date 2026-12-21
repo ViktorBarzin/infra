@@ -10,6 +10,8 @@
 #   backup CronJob ------------------native-----> default (admin)
 #   stacks/netsec Vector ------------HTTP-------> netsec_writer (INSERT netsec.*)
 #   homelab netsec sql --------------HTTPS------> netsec_reader (SELECT netsec.*)
+#   stacks/agent-pool collector -----HTTP-------> pool_writer (INSERT claude.pool_requests)
+#   Grafana (stacks/monitoring) -----HTTP-------> grafana_reader (SELECT claude.pool_requests)
 #
 # The netsec database (network IDS data) shares this server but not its
 # backup: backup.sh saves DATABASE claude and the netsec *_hourly rollups; the raw
@@ -44,7 +46,8 @@ resource "kubernetes_namespace" "claude_sessions" {
 
 # Vault secret/claude-sessions: clickhouse_password (default/admin),
 # ingest_password, reader_password, netsec_writer_password,
-# netsec_reader_password, netsec_alerts_password. The devvm playbook reads the same keys
+# netsec_reader_password, netsec_alerts_password, pool_writer_password,
+# grafana_reader_password. The devvm playbook reads the same keys
 # into /etc/claude-sessions/{ingest,reader}.env.
 resource "kubernetes_manifest" "external_secret" {
   field_manager {
@@ -236,6 +239,27 @@ resource "kubernetes_deployment" "clickhouse" {
               secret_key_ref {
                 name = "claude-sessions-secrets"
                 key  = "netsec_alerts_password"
+              }
+            }
+          }
+          # agent-pool usage collector (stacks/agent-pool).
+          env {
+            name = "POOL_WRITER_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "claude-sessions-secrets"
+                key  = "pool_writer_password"
+              }
+            }
+          }
+          # Grafana's datasource for the Agent pool limits dashboard
+          # (stacks/monitoring, claude_sessions_datasource.tf).
+          env {
+            name = "GRAFANA_READER_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "claude-sessions-secrets"
+                key  = "grafana_reader_password"
               }
             }
           }

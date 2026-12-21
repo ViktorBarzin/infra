@@ -774,6 +774,38 @@ def test_parked_implies_t3_serve_off():
     assert d["accounts"]["emo"]["t3_serve"] is False
 
 
+def test_full_name_reaches_the_desired_account():
+    # contacts.every-member: agent-api shows the first word of the account's
+    # full name (GECOS), so "ask Viktor" maps to wizard (spec 001-agent-inbox).
+    r = _roster(
+        'users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, '
+        'full_name: "Emil Barzin"}}'
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["full_name"] == "Emil Barzin"
+
+
+def test_full_name_is_optional():
+    # contacts.every-member: no full name, and agent-api shows the account name.
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["full_name"] is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ['""', '"  "', '"Emil:Barzin"', '"Emil, Room 1"', '"Emil\\nBarzin"', "42"],
+)
+def test_full_name_rejects_what_breaks_the_gecos_field(bad):
+    # contacts.every-member: a colon or newline corrupts /etc/passwd and a
+    # comma starts the next GECOS subfield, which agent-api cuts off.
+    with pytest.raises(eng.RosterError, match="full_name"):
+        _roster(
+            "users: {emo: {authentik_user: e, k8s_user: emo, "
+            f"tier: power-user, full_name: {bad}}}}}"
+        )
+
+
 def test_infra_push_defaults_to_false_so_infra_changes_go_through_a_fork():
     r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
     d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
@@ -1300,3 +1332,20 @@ def test_ttyd_sudoers_lets_the_lobby_mint_t3_pairing_codes():
     ds = eng.derive_desired_state(_roster(PINNED), {})
     root = [l for l in _sudoers_body(ds) if l.startswith("wizard ALL=(root)")]
     assert "/usr/local/bin/t3-mint" in root[0]
+
+
+def test_agent_pool_defaults_to_off():
+    # spec 003 switch.per-user: users move to the Pool one at a time.
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    assert r.users["emo"].agent_pool is False
+
+
+def test_agent_pool_reaches_the_desired_state():
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, agent_pool: true}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["agent_pool"] is True
+
+
+def test_agent_pool_must_be_a_bool():
+    with pytest.raises(eng.RosterError, match="agent_pool"):
+        _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, agent_pool: yes-please}}")

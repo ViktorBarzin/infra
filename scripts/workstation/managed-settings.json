@@ -1,6 +1,7 @@
 {
   "model": "claude-opus-5-5",
   "permissions": {
+    "allow": ["Bash(homelab inbox:*)"],
     "deny": ["Artifact", "ArtifactComments", "ArtifactData"]
   },
   "effortLevel": "high",

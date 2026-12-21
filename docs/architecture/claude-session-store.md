@@ -100,6 +100,9 @@ Capture also writes `~/.claude/mcp-captured.json`, a SHA-256 of each secret-bear
 | `reader` | `homelab claude-sessions sql/schema/restore` | `SELECT` on `claude.*`, `readonly=2`, 120 s, 2 GB memory, 100,000 rows |
 | `netsec_writer` | `stacks/netsec` Vector | `INSERT` on `netsec.*`, hourly quota |
 | `netsec_reader` | `homelab netsec sql/schema` (Viktor only) | `SELECT` on `netsec.*`, same limits as `reader` |
+| `netsec_alerts` | `stacks/netsec` CronJob `netsec-alerts` | `SELECT` on `netsec.eve` |
+| `pool_writer` | agent-pool usage collector | `INSERT` on `claude.pool_requests`; `SELECT` on four of its columns and on `session_id`, `project` of `claude.files` |
+| `grafana_reader` | Grafana datasource `claude-sessions-ch` (Agent pool limits dashboard) | `SELECT` on `claude.pool_requests` and on `session_id`, `project` of `claude.files`, same limits as `reader` |
 
 The server also hosts the `netsec` database of the network IDS since 2026-11-10 ([network-security-monitoring.md](network-security-monitoring.md)). Its raw tables are not in the backup; its `*_hourly` rollups are.
 

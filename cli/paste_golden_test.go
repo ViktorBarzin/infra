@@ -17,7 +17,7 @@ import (
 // raw DEFLATE (the adata field is labelled "zlib" either way). This vector is
 // what makes that class of mistake fail in CI instead of in the browser.
 const (
-	goldenPasteKey58 = "4KRWtGCXTBYTDC3EefTM7B5CxtFjvGcHRr7aiJnow9Jz"
+	goldenPasteKey58  = "4KRWtGCXTBYTDC3EefTM7B5CxtFjvGcHRr7aiJnow9Jz"
 	goldenPasteADdata = `[["y/CKDt99aGLYMgI1cqeRzw==","Q1iCv7OyUpg=",100000,256,128,"aes","gcm","zlib"],"plaintext",0,0]`
 	goldenPasteCT     = "CxUqMp6Q2Bm4eANC5X9SLwZJVs4c5XkyDQH1hRGnZACf80tR4VzpnlxLsO6dxYYqRRhc4CF5u77NqfJevKAqipFl1IQalfrhqIpwby8="
 	goldenPasteText   = "REFERENCE PASTE from the real UI\nsecond line\n"

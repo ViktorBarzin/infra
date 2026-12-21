@@ -30,10 +30,10 @@ func TestGenInviteCode(t *testing.T) {
 
 func TestNormalizeCode(t *testing.T) {
 	cases := map[string]string{
-		"r7k-m4q":  "R7KM4Q", // lower-case + dash
-		"R7K M4Q":  "R7KM4Q", // internal space
-		" r7km4q ": "R7KM4Q", // surrounding whitespace
-		"R7KM4Q":   "R7KM4Q", // already canonical
+		"r7k-m4q":   "R7KM4Q",   // lower-case + dash
+		"R7K M4Q":   "R7KM4Q",   // internal space
+		" r7km4q ":  "R7KM4Q",   // surrounding whitespace
+		"R7KM4Q":    "R7KM4Q",   // already canonical
 		"p8m8-y4xw": "P8M8Y4XW", // legacy 8-char still normalizes
 	}
 	for in, want := range cases {

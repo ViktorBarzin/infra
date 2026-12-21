@@ -156,6 +156,14 @@ class User:
     # every other per-user daemon, for someone who works only in terminal
     # sessions. Reversible like parked: the .env, port and state stay.
     t3_serve: bool = True
+    # The person's name, which the provisioner writes to the account's GECOS
+    # field. agent-api's inbox shows its first word as the display name, so an
+    # agent told "ask Viktor" finds wizard in `homelab inbox contacts`.
+    full_name: str | None = None
+    # Whether this user's Claude Code and pi go through the agent pool
+    # (specs/003-agent-pool, switch.per-user). False takes the Pool settings
+    # out again, so the user's own setup-token signs in as before.
+    agent_pool: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,6 +184,7 @@ class Account:
     parked: bool = False
     infra_push: bool = False
     t3_serve: bool = True
+    agent_pool: bool = False
     # PRIVILEGED_GROUPS this account must not hold; the provisioner removes it
     # from any of them it is in.
     revoked_groups: tuple[str, ...] = ()
@@ -187,6 +196,7 @@ class Account:
     authentik_user: str = ""
     agents_repo: str | None = None
     dotfiles: str | None = None
+    full_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -283,6 +293,11 @@ def _parse_user(os_user: str, spec: dict) -> User:
         raise RosterError(
             f"user {os_user!r}: parked must be true or false, got {parked!r}"
         )
+    agent_pool = spec.get("agent_pool", False)
+    if not isinstance(agent_pool, bool):
+        raise RosterError(
+            f"user {os_user!r}: agent_pool must be true or false, got {agent_pool!r}"
+        )
     t3_serve = spec.get("t3_serve", True)
     if not isinstance(t3_serve, bool):
         raise RosterError(
@@ -324,6 +339,16 @@ def _parse_user(os_user: str, spec: dict) -> User:
         )
     if t3_guests and t3_host is None:
         raise RosterError(f"user {os_user!r}: t3_guests needs a t3_host to admit them to")
+    full_name = spec.get("full_name")
+    if full_name is not None and (
+        not isinstance(full_name, str)
+        or not full_name.strip()
+        or any(c in full_name for c in ":,") or not full_name.isprintable()
+    ):
+        raise RosterError(
+            f"user {os_user!r}: full_name must be a non-empty name without a colon, "
+            f"comma or control character (it goes in the GECOS field), got {full_name!r}"
+        )
     return User(
         os_user,
         spec["authentik_user"],
@@ -342,6 +367,8 @@ def _parse_user(os_user: str, spec: dict) -> User:
         infra_push,
         tuple(sorted(set(t3_guests))),
         t3_serve=t3_serve,
+        full_name=full_name,
+        agent_pool=agent_pool,
     )
 
 
@@ -594,9 +621,11 @@ def derive_desired_state(
             parked=u.parked,
             infra_push=u.infra_push,
             t3_serve=u.t3_serve and not u.parked,
+            agent_pool=u.agent_pool and not u.parked,
             authentik_user=u.authentik_user,
             agents_repo=u.agents_repo,
             dotfiles=u.dotfiles,
+            full_name=u.full_name,
         )
         for u in roster.users.values()
     }
@@ -852,9 +881,11 @@ def _desired_state_to_dict(ds: DesiredState) -> dict:
                 "parked": a.parked,
                 "infra_push": a.infra_push,
                 "t3_serve": a.t3_serve,
+                "agent_pool": a.agent_pool,
                 "authentik_user": a.authentik_user,
                 "agents_repo": a.agents_repo,
                 "dotfiles": a.dotfiles,
+                "full_name": a.full_name,
             }
             for name, a in ds.accounts.items()
         },

@@ -96,6 +96,26 @@ _Avoid_: kill switch, dead man's switch
 Work that normally runs in the Sofia cluster or on hosted CI and moves to an Opportunistic worker while one is online.
 _Avoid_: offload, overflow, burst
 
+**Maintenance window**:
+A planned period when the Sofia R730 is off, opened and closed by command.
+_Avoid_: downtime, outage (an outage is unplanned)
+
+**Listed app**:
+An app named in the maintenance list that keeps running read-write on the **Island** during a **Maintenance window**.
+_Avoid_: critical app, tagged app, tier-1 app
+
+**Island**:
+The set of services on the Dell Precision that serves the **Listed apps** without anything from Sofia during a **Maintenance window**.
+_Avoid_: standby cluster, DR site, failover cluster
+
+**Twin**:
+The copy of a **Listed app** that runs on the **Island**, generated from that app's live Deployment.
+_Avoid_: replica, clone, shadow
+
+**Saved page**:
+A copy of a site's HTML page that the outage Worker keeps at Cloudflare and serves when the origin does not answer.
+_Avoid_: cached page, snapshot, mirror
+
 ### Deal watches
 
 **Deal watch**:
@@ -325,7 +345,7 @@ _Avoid_: LTS, statistics (alone)
 ### Borrowing Anca's Codex account
 
 **Shared Codex account**:
-Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user.
+Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user. It is one **Agent subscription** in the **Pool**.
 _Avoid_: Codex subscription, Viktor's Codex login
 
 **Owner**:
@@ -366,6 +386,20 @@ _Avoid_: owner absent, vacation mode
 **Ceiling**:
 The account total at which **Borrowers** stop even during an **Override**, so the **Owner** is never fully locked out.
 _Avoid_: hard cap, max
+
+### The agent pool
+
+**Agent subscription**:
+One paid plan login with an AI vendor, such as a Claude Enterprise seat, a Claude Ultra plan or a ChatGPT Plus plan, held by the **Pool**. It is not an alert **Subscription**.
+_Avoid_: sub, plan, account, seat (alone)
+
+**Pool**:
+The proxy and the **Agent subscriptions** it holds. Every person and agent reaches an AI model through it, except claude-breakglass, and no person or agent holds an **Agent subscription** itself.
+_Avoid_: proxy (alone), CLIProxy, gateway
+
+**Client key**:
+The key one person or one agent uses to reach the **Pool**. It names who made each request, never which **Agent subscription** served it.
+_Avoid_: API key, token, proxy key
 
 ### The devvm's T3 data
 
