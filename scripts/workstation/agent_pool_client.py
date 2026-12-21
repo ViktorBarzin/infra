@@ -30,7 +30,18 @@ def _helper(home):
 
 
 def _pi_entry(home):
-    return {"type": "api_key", "key": f"!cat {_key_file(home)}"}
+    # The Pool is an API-key sign-in, on which pi writes a 5-minute prompt
+    # cache; ask for the 1-hour one, as Claude Code's managed settings do.
+    return {
+        "type": "api_key",
+        "key": f"!cat {_key_file(home)}",
+        "env": {"PI_CACHE_RETENTION": "long"},
+    }
+
+
+def _is_pool_entry(home, entry):
+    # Any entry apply ever wrote, including one from before the env was added.
+    return isinstance(entry, dict) and entry.get("key") == _pi_entry(home)["key"]
 
 
 def _load(path):
@@ -72,7 +83,7 @@ def apply(home, url):
     auth = _load(auth_p) or {}
     entry = _pi_entry(home)
     if auth.get("anthropic") != entry:
-        if "anthropic" in auth:
+        if "anthropic" in auth and not _is_pool_entry(home, auth["anthropic"]):
             _save(prev_p, {"anthropic": auth["anthropic"]})
         auth["anthropic"] = entry
         _save(auth_p, auth)
@@ -99,7 +110,7 @@ def remove(home, url):
         _save(settings_p, s)
 
     auth = _load(auth_p)
-    if auth is not None and auth.get("anthropic") == _pi_entry(home):
+    if auth is not None and _is_pool_entry(home, auth.get("anthropic")):
         prev = _load(prev_p)
         if prev and "anthropic" in prev:
             auth["anthropic"] = prev["anthropic"]

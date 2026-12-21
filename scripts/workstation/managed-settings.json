@@ -8,6 +8,8 @@
   "showThinkingSummaries": true,
   "autoMemoryEnabled": false,
   "cleanupPeriodDays": 180,
+  "promptCacheTtl": "1h",
+  "subagentPromptCacheTtl": "1h",
   "modelPicker": {
     "replaceBuiltInOptions": true,
     "options": [
