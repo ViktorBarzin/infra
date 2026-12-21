@@ -47,6 +47,35 @@ locals {
     { for c in local.clients : c => "max" },
     {}, # e.g. { emo = "pro" }
   )
+  # The models the config-held Claude key serves. A `models` list REPLACES
+  # CLIProxyAPI's built-in Claude catalogue for that key, so it names every
+  # model the catalogue had (v8.1.34) plus the ones it does not know yet.
+  # Known models keep the catalogue's thinking metadata; a new one needs its
+  # own `thinking` block. Drop a row once the image's catalogue has it.
+  claude_models = concat(
+    [for m in [
+      "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5",
+      "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+      "claude-opus-4-6", "claude-opus-4-5-20251101", "claude-opus-4-1-20250805",
+      "claude-opus-4-20250514",
+      "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+      "claude-sonnet-4-5-20250929", "claude-sonnet-4-20250514",
+      "claude-3-7-sonnet-20250219",
+      "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022",
+    ] : { name = m }],
+    [
+      # Released 2026-12-21, not in the catalogue of v8.1.35. Same thinking
+      # shape as claude-opus-5-5: adaptive only, cannot be turned off.
+      {
+        name           = "claude-opus-5-6"
+        "display-name" = "Claude Opus 5.6"
+        thinking = {
+          "dynamic-allowed" = true
+          levels            = ["low", "medium", "high", "xhigh", "max"]
+        }
+      },
+    ],
+  )
   config = yamlencode({
     "config-version" = 8
     server = {
@@ -111,8 +140,9 @@ locals {
     # sub.phase1-claude: a setup-token minted only for the Pool.
     "api-keys" = {
       claude = [{
-        name = "claude-setup-token-pool"
-        keys = [{ "api-key" = "{{ .claude_setup_token }}" }]
+        name   = "claude-setup-token-pool"
+        keys   = [{ "api-key" = "{{ .claude_setup_token }}" }]
+        models = local.claude_models
       }]
     }
   })

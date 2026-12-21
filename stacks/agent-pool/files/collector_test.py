@@ -164,6 +164,10 @@ class ListPrice(unittest.TestCase):
         self.assertEqual(collector.price_for("claude-opus-4-8")[2], 0.50)
         self.assertEqual(collector.price_for("claude-sonnet-5-5")[2], 0.10)
 
+    def test_5_6_models_priced_like_5_5(self):
+        self.assertEqual(collector.price_for("claude-opus-5-6"), (4.0, 20.0, 0.20, 5.0, 8.0))
+        self.assertEqual(collector.price_for("claude-sonnet-5-6"), (2.0, 10.0, 0.10, 2.5, 4.0))
+
     def test_haiku_5_5_long_prompt_tier(self):
         short = {"input_tokens": 50_000, "output_tokens": 0}
         self.assertAlmostEqual(collector.list_usd("claude-haiku-5-5", short, 0, 0, 0, False), 0.10 * 0.05)
