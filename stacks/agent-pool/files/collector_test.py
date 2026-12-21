@@ -241,6 +241,8 @@ class Attribution(unittest.TestCase):
         self.assertEqual(p("-home-ivanpetrov--t3-worktrees-tatkovagradina-t3-ef531a97-0f98e507932dda50"), "tatkovagradina")
         self.assertEqual(p("-home-wizard-code-infra"), "infra")
         self.assertEqual(p("-home-wizard-code-terminal-lobby"), "terminal-lobby")
+        self.assertEqual(p("-home-wizard-code-infra--worktrees-viber-reader"), "infra")
+        self.assertEqual(p("-home-wizard-code-infra--claude-worktrees-fix-x"), "infra")
         self.assertEqual(p("-home-emo"), "~")
         self.assertEqual(p("-home-emo-Documents-notes"), "Documents-notes")
         self.assertEqual(p("-tmp"), "tmp")

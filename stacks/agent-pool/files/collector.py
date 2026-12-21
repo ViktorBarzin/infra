@@ -72,6 +72,8 @@ UTILIZATION_RE = re.compile(r"^anthropic-ratelimit-unified-(.+)-utilization$")
 
 T3_WORKTREE_RE = re.compile(r"-t3-worktrees-(.+?)-t3-[0-9a-f]+(?:-[0-9a-f]+)?$")
 HOME_RE = re.compile(r"^-home-[a-z0-9_]+(?:-code)?(?:-(.*))?$")
+# A worktree inside the repo: <repo>/.worktrees/<topic> or <repo>/.claude/worktrees/<topic>.
+REPO_WORKTREE_RE = re.compile(r"--(?:claude-)?worktrees-.*$")
 
 
 def harness(user_agent):
@@ -92,13 +94,13 @@ def harness(user_agent):
 
 def project_from_slug(slug):
     """A project name from Claude Code's transcript folder (the cwd with / as -):
-    a T3 worktree counts as its repo, ~/code/<repo> as <repo>, the home dir as ~."""
+    a worktree counts as its repo, ~/code/<repo> as <repo>, the home dir as ~."""
     if not slug:
         return "unknown"
     m = T3_WORKTREE_RE.search(slug)
     if m:
         return m.group(1)
-    m = HOME_RE.match(slug)
+    m = HOME_RE.match(REPO_WORKTREE_RE.sub("", slug))
     if m:
         return m.group(1) or "~"
     return slug.lstrip("-") or "unknown"

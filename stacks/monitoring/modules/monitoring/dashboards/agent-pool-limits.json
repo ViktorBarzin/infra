@@ -536,7 +536,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "agent_pool_project_usd{window=\"5h\"}",
+          "expr": "max by (client, project) (agent_pool_project_usd{window=\"5h\"})",
           "instant": true,
           "range": false,
           "format": "table"
@@ -547,7 +547,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "agent_pool_project_usd{window=\"7d\"}",
+          "expr": "max by (client, project) (agent_pool_project_usd{window=\"7d\"})",
           "instant": true,
           "range": false,
           "format": "table"
