@@ -130,6 +130,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **pool.single-entry**: Every devvm harness (Claude Code, T3, pi, Codex), the auto-learn judge, claude-agent-service, t3-afk and trading-bot MUST reach Anthropic and OpenAI models only through the **Pool** once switched.
 - **pool.breakglass-direct**: claude-breakglass MUST NOT use the **Pool**. It keeps its own direct setup-token.
 - **pool.client-key-required**: The **Pool** MUST refuse with 401 every model request that does not carry a known **Client key**.
+- **pool.no-fast-mode**: The **Pool** MUST remove fast mode from every Claude request, so each runs at standard speed and price.
 - **pool.no-passthrough**: The **Pool** MUST send each request upstream with an **Agent subscription** it holds, never with a credential the client sent.
 - **key.per-principal**: Each devvm user and each in-cluster agent MUST have its own **Client key**, stored in Vault at `secret/agent-pool`.
 - **key.names-principal**: Each **Client key** MUST start with `pool-<name>-`, where name is the OS user or the agent.
@@ -144,7 +145,8 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **route.affinity**: The **Pool** MUST keep a session on one **Agent subscription** for 1 hour after its last request. Subagents MUST use their parent's **Agent subscription**.
 - **route.rebind-on-quota**: The **Pool** MUST move a session to another **Agent subscription** only after a quota or sign-in refusal.
 - **route.fill-first**: New sessions MUST go to the first **Agent subscription** that has room.
-- **admin.authentik**: The admin page MUST sit on its own host behind Authentik, and MUST also ask for the management key.
+- **admin.sso**: The admin page MUST be behind Authentik, and MUST also ask for the management key. The model API paths MUST NOT need Authentik.
+- **net.one-host**: The model API and the admin page MUST share one host, `ai.viktorbarzin.me`. Its root MUST open the admin page.
 - **net.internal**: The **Pool**'s API MUST be reachable only from the home LANs, the VPN and the cluster.
 - **usage.table**: A collector MUST copy every usage record from the **Pool** into the ClickHouse table `claude.pool_requests`, at least once a minute.
 - **usage.no-secret**: The table MUST hold the client name parsed from the **Client key**, never the key. A record whose source is an upstream key MUST store only a hash of it.

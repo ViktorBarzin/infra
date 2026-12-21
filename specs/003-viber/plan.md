@@ -6,7 +6,7 @@
 
 ## Summary
 
-A small compiled Windows program, **viber-relay**, runs in the account's Windows user on VM 300. It answers an HTTP API on the LAN, checks a per-account token, starts Viber Desktop on the first call and quits it after 30 idle minutes. Reads open a copy of Viber's store through Viber's own Qt sqlite plugin with a key the relay captures from Viber's memory. Sends operate Viber's window through Windows UI Automation and are checked in the store before and after Send. `homelab message read|send|contacts|link --via viber` becomes an HTTP client of the relay. `homelab viber deploy` installs or upgrades the relay over the Proxmox guest agent. The Linux pod, its image and its stack are removed. Research: [research.md](research.md).
+A small compiled Windows program, **viber-relay**, runs in the account's Windows user on VM 300. It answers an HTTP API on the LAN, checks a per-account token, starts Viber Desktop on the first call and quits it after 30 idle minutes. Reads open a copy of Viber's store through Viber's own Qt sqlite plugin with a key the relay captures from Viber's memory. Sends operate Viber's window through Windows UI Automation and are checked in the store before and after Send. `homelab message read|send|contacts|link --via viber` becomes an HTTP client of the relay. `scripts/viber-relay-deploy.py` installs or upgrades the relay over the Proxmox guest agent. The Linux pod, its image and its stack are removed. Research: [research.md](research.md).
 
 ## Technical Context
 
@@ -32,7 +32,7 @@ A small compiled Windows program, **viber-relay**, runs in the account's Windows
 
 | Principle | Status |
 |---|---|
-| I. Declared state only | Pass with a note. VM 300 has no declarative tool in this repo today. The relay release, port, account map and auto sign-in live in `cli/viber_deploy.go`; `homelab viber deploy` converges the VM to them and is a no-op on a second run (state.declared). Removing `stacks/viber` goes through `homelab tf destroy viber` before the directory is deleted. |
+| I. Declared state only | Pass with a note. VM 300 has no declarative tool in this repo today. The relay release, port, account map and auto sign-in live in `scripts/viber-relay-deploy.py`; it converges the VM to them and each step checks current state first (state.declared). Removing `stacks/viber` goes through `homelab tf destroy viber` before the directory is deleted. |
 | II. Public repo | Pass. Tokens at `secret/viber/<account>` and the Windows password at `secret/vm300-windows`; the commit names the paths. No key, phone number or chat content in either repo; examples use invented names. |
 | III. Docs move with the system | Pass. `docs/architecture/viber.md` is rewritten; ADR-0054 supersedes the Linux ADR; service catalogue, CLI help, capabilities, `docs/agents/homelab-cli.md`, `service-notes.md` and `ci-cd.md` change in the same commit. |
 | IV. Test first | Pass. CLI and relay tests come before their code and name spec IDs. |
@@ -73,8 +73,7 @@ viber-relay/                      # new repo viktor/viber-relay (Forgejo, mirror
 infra/
 ├── cli/message_viber.go          # rewritten: HTTP client, account map, media save, link render
 ├── cli/message_viber_test.go
-├── cli/viber_deploy.go           # homelab viber deploy: release pin, guest-agent push, autologon, task, urlacl, firewall
-├── cli/viber_deploy_test.go
+scripts/viber-relay-deploy.py     # setup|update|status: release pull, guest-agent push, autologon, task, urlacl, firewall
 ├── docs/architecture/viber.md
 └── docs/adr/0054-viber-runs-on-the-windows-vm.md
 removed: stacks/viber, images/viber-session, .github/workflows/build-viber-session.yml, "viber" in kyverno ghcr_private_namespaces
@@ -94,7 +93,7 @@ removed: stacks/viber, images/viber-session, .github/workflows/build-viber-sessi
 - **Send** (R14): lock per account (send.one-at-a-time). Open the chat: 1:1 with a number through `viber://chat?number=%2B<n>` (send.opens-by-number); a group through the search box (`ValuePattern.SetValue`, then Enter). Set the composer with `ValuePattern.SetValue(text)`. Wait 1 s, read the store copy and require the draft of the named ChatID to equal the text (send.draft-check); else clear the composer and return `wrong_chat`. For a file, `Clipboard.SetFileDropList` and paste into the composer, then Send. Press Send with `InvokePattern` on the send button, else `SendInput` Enter. Poll the store for a new outgoing event in that ChatID, up to 30 s (send.confirmed-in-store).
 - **Link** (R15): `PrintWindow` with `PW_RENDERFULLCONTENT` on Viber's window, ZXing decode; return the payload, or the PNG when there is no code. No clicks.
 - **Auto sign-in** (host.auto-signin): `viber-relay.exe install-autologon` runs as SYSTEM through the guest agent, reads the password on stdin and stores it as the LSA secret `DefaultPassword` with `AutoAdminLogon=1`, `DefaultUserName=<user>`. The password is not written to the registry in clear.
-- **Deploy** (state.declared): `homelab viber deploy` reads the pinned release (version, URL, SHA-256) from `cli/viber_deploy.go`, downloads and checks it, pushes it in 400 KB chunks through the guest agent to `C:\Program Files\viber-relay\<version>\`, writes the config, sets URL ACL, an inbound firewall rule for the port on the Private profile, the scheduled task and auto sign-in, and restarts the relay. Each step checks the current state first. Needs Viktor's Proxmox token and Vault.
+- **Deploy** (state.declared): `scripts/viber-relay-deploy.py` reads the latest release (version, URL, SHA-256) from the GitHub build mirror, downloads and checks it, pushes it in 400 KB chunks through the guest agent to `C:\Program Files\viber-relay\<version>\`, writes the config, sets URL ACL, an inbound firewall rule for the port on the Private profile, the scheduled task and auto sign-in, and restarts the relay. Each step checks the current state first. Needs Viktor's Proxmox token and Vault.
 - **CLI** (contracts/cli.md): account map `wizard → {host 192.168.1.230, port 8765, vault secret/viber/viktor, tz Europe/London}`. 10 s connect timeout, 150 s call timeout. Prints `waking Viber` when the relay answers 202 `starting`. Send drops the preview and `--yes`; `--dry-run` stays; `--file` added; audit line gains the file name.
 - **Removal**: `homelab tf destroy viber` (presence claim `stack:viber`), then delete `stacks/viber`, `images/viber-session`, the build workflow and the kyverno allowlist entry; delete the private ghcr package `viber-session`.
 - **ADR-0054** supersedes the Linux ADR, which is renumbered 0053 because master already holds an ADR-0052. It records: Linux Viber does not link; Windows host; compiled relay because Defender blocks scripts; key capture by memory scan.

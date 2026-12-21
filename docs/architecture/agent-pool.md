@@ -3,10 +3,10 @@
 The **Pool** is one CLIProxyAPI pod that holds the **Agent subscriptions** (paid AI plan logins). People and agents reach Anthropic and OpenAI through it with their own **Client key**, so adding or cancelling a plan changes nothing on any client. Spec: `specs/003-agent-pool/spec.md`. Decision: ADR-0052. Terms: `GLOSSARY.md`, "The agent pool".
 
 ```
-devvm Claude Code, T3, pi ──HTTPS, LAN/VPN──> agent-pool.viktorbarzin.me/v1 ─┐
+devvm Claude Code, T3, pi ──HTTPS, LAN/VPN──> ai.viktorbarzin.me/v1 ───────┐
 in-cluster agents ──────────HTTP───────────> agent-pool.agent-pool.svc:8317 ─┤
                                                                                ├─> CLIProxyAPI ──> Anthropic, OpenAI
-Viktor ──Authentik + management key──> agent-pool-admin.viktorbarzin.me ──────┘      │
+Viktor ──Authentik + management key──> ai.viktorbarzin.me (panel) ───────────┘      │
                                                                 usage queue ─> collector sidecar ─> claude.pool_requests
                                                                                        └─ :9108/metrics ─> Prometheus ─> "Agent pool limits" dashboard, AgentPoolPlanLimit
                                                                 credentials ─> hourly CronJob ─> Vault secret/agent-pool-auths
@@ -23,6 +23,8 @@ Viktor ──Authentik + management key──> agent-pool-admin.viktorbarzin.me 
 | Phase-1 Claude subscription | A setup-token minted for the Pool only on 2026-12-21 (Meta Enterprise seat), `secret/agent-pool#claude_setup_token`, held as `api-keys.claude` in config. Revoke at claude.ai/settings/claude-code. |
 | Client keys | `secret/agent-pool#client_key_<name>`, value `pool-<name>-<40 hex>`, one per OS user (wizard, emo, ivanpetrov) and per agent (claude-agent-service, t3-afk, trading-bot, orchestrator-sandbox). Listed in `local.clients`; the init container refuses to start unless all are in the config, because CLIProxyAPI lets every request through when its key list is empty. |
 | Management key | `secret/agent-pool#management_key`, also in Viktor's Vaultwarden as `agent-pool-admin.viktorbarzin.me` |
+| Hosts | `ai.viktorbarzin.me`: `/v1` and `/healthz` are the model API with no SSO; every other path is the admin panel behind Authentik, and `/` redirects to `/management.html`. The old names `agent-pool.viktorbarzin.me` (API) and `agent-pool-admin.viktorbarzin.me` (panel) still route, for clients started before 2026-12-21. |
+| Fast mode | Off (pool.no-fast-mode). The Pool drops `speed` from every Claude request (`payload.filter` in config), so a request runs at standard speed and price whatever the client sent. The managed settings set `CLAUDE_CODE_DISABLE_FAST_MODE=1`, so Claude Code does not offer `/fast`. |
 | Usage | ClickHouse `claude.pool_requests` in the session store, written by the `usage-collector` sidecar as `pool_writer` (INSERT only). `client` is the name in the Client key; `account` is the sign-in's email, or `key-<sha256 prefix>` for a config-held key (CLIProxyAPI reports such a key as its own source). Query with `homelab claude-sessions sql`. Cache reads and 5m and 1h writes have their own columns; `list_usd` is the request at Anthropic's list price (the table in `collector.py`, `PRICES`); `ratelimit` keeps the upstream's `anthropic-ratelimit-unified-*` and `x-codex-*` headers. `session_id`, `user_agent` and `harness` (t3, claude-code for a terminal or Terminal Lobby session, claude-sdk for other SDK hosts, pi, codex) say which session and program sent it. `source` is `pool` for these rows and `transcript` for the history below. |
 | History | On 2026-12-21 each user's Claude Code and pi requests from before their first Pool request were loaded once from `claude.lines` and `claude.pi_lines` (from 2026-08-06), priced with `collector.py`'s `PRICES`, with `source = 'transcript'`, `request_id` = Anthropic's `requestId` (pi: `pi-<entry id>`), and `harness` from the transcript's entrypoint (limits.history). In-cluster agents have no transcripts, so their history starts when they joined. |
 | Spend per project | Every 5 minutes the collector joins `pool_requests.session_id` to `claude.files` (granted only `session_id` and `project` there) and serves `agent_pool_project_usd{client,project,window}`. A T3 worktree counts as its repo, `~/code/<repo>` as `<repo>`, the home dir as `~`. A session shows as `unknown` until its transcript is ingested (up to an hour), and pi always does. |
@@ -53,7 +55,7 @@ The Client key file is written only by a provisioner run with an admin Vault tok
 
 ## Operate
 
-- **Add an Agent subscription**: open `https://agent-pool-admin.viktorbarzin.me/management.html`, sign in with Authentik, enter the management key, and use the OAuth login for the vendor. It serves from the next request. The next hourly backup copies it to Vault.
+- **Add an Agent subscription**: open `https://ai.viktorbarzin.me`, sign in with Authentik, enter the management key, and use the OAuth login for the vendor. It serves from the next request. The next hourly backup copies it to Vault.
 - **Remove one**: delete it in the same page. Run the backup job by hand (`kubectl -n agent-pool create job --from=cronjob/agent-pool-auths-backup <name>`) so a restore does not bring it back.
 - **Switch a user**: set `agent_pool: true` on their roster row and run the provisioner (`sudo systemctl start t3-provision-users.service`). Then restart each of their idle terminal sessions whose transcript's last `api-request-route` is `anthropic/login`, skipping any that is running, waiting on a question or open on screen: `POST http://127.0.0.1:7684/sessions/<name>/restart?as=<user>` with `X-Authentik-Username: vbarzin` and `X-TL-Proxy-Secret` from `/etc/terminal-lobby.local.conf`, the same call as the lobby menu's Restart. Leave the rest for the user's next idle moment.
 - **Roll a user back to direct**: set `agent_pool: false` on their roster row and run the provisioner, or by hand remove `apiKeyHelper` and `env.ANTHROPIC_BASE_URL` from their `~/.claude/settings.json`. Their own setup-token signs in on the next request.
@@ -63,7 +65,7 @@ The Client key file is written only by a provisioner run with an admin Vault tok
 
 ## Fence
 
-Port 8317 serves the model API, the management API and the usage queue alike, and the management key opens every stored sign-in. The NetworkPolicy `agent-pool-ingress` admits only Traefik, Uptime Kuma, the namespace itself and the client namespaces. The API host routes only `/v1` and `/healthz`; the management paths are routed only on the admin host, behind Authentik. Five wrong management keys from one address ban it for 30 minutes, and through Traefik that address is Traefik's, so a mistyped key in the panel can lock the panel for everyone until the ban ends.
+Port 8317 serves the model API, the management API and the usage queue alike, and the management key opens every stored sign-in. The NetworkPolicy `agent-pool-ingress` admits only Traefik, Uptime Kuma, the namespace itself and the client namespaces. On `ai.viktorbarzin.me` only `/v1` and `/healthz` skip Authentik; every other path, the management API included, is behind it. The old API host routes only `/v1` and `/healthz`, and the old admin host only the management paths, behind Authentik. Five wrong management keys from one address ban it for 30 minutes, and through Traefik that address is Traefik's, so a mistyped key in the panel can lock the panel for everyone until the ban ends.
 
 ## Simulated plan limits
 

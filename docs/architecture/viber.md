@@ -7,23 +7,37 @@ The behaviour is specified in `specs/003-viber/spec.md`; the requirement IDs bel
 | Part | Where |
 |---|---|
 | CLI verbs | `cli/message_viber.go` (an HTTP client of the relay) |
-| The relay, `viber-store`, `hook.js`, the deployer | repo `ViktorBarzin/viber-relay` (mirror `forgejo viktor/viber-relay`) |
+| The relay, `viber-store`, `hook.js` | repo `viber-relay`: **canonical on Forgejo `viktor/viber-relay`**, push-mirrored to GitHub `ViktorBarzin/viber-relay` |
+| The deployer | `scripts/viber-relay-deploy.py` (this repo) |
 | Account map (OS user → relay host, Vault token, time zone) | `cli/message_viber.go` |
 | Per-account token | Vault `secret/viber/<account>` (the relay keeps only its sha256) |
+
+The `viber-relay` repo is **canonical on Forgejo** and push-mirrors to GitHub (`sync_on_commit`, 8 h fallback), where GitHub Actions runs the Windows build (net48 + Qt 6 on `windows-latest`) and publishes the release zip. The build stays on GitHub because the cluster CI (Woodpecker) is Linux-only and cannot build the Windows relay (ADR-0002). The deployer that configures the VM is infra-side (`scripts/viber-relay-deploy.py`): it carries this homelab's hosts, Proxmox node and Vault paths, which do not belong in a generic, published bridge repo.
 
 Today one account: `wizard` → `192.168.1.230:8765` (VM 300), token `secret/viber/viktor`, `Europe/London`. A second account (emo) is a second relay on its own Windows user with its own token; emo's number is Viber-side blocked from new-device links for now, so that migration is deferred.
 
 ## How it works
 
+A Claude session calls the relay over HTTP; the relay drives one linked Viber Desktop to read the store and send. Rendered diagrams: <https://pages.viktorbarzin.me/wizard/2026-12-21-viber.html>.
+
+```excalidraw
+[
+  {"type": "rectangle", "id": "zone", "x": -20, "y": 0, "width": 700, "height": 320, "strokeStyle": "dashed", "strokeColor": "#868e96", "strokeWidth": 1, "backgroundColor": "transparent"},
+  {"type": "text", "x": -8, "y": 8, "text": "Home LAN", "fontSize": 20, "strokeColor": "#495057"},
+  {"type": "rectangle", "id": "cli", "x": 0, "y": 120, "width": 220, "height": 95, "backgroundColor": "#d0bfff", "label": {"text": "devvm\nhomelab message\n--via viber", "fontSize": 15}},
+  {"type": "rectangle", "id": "relay", "x": 330, "y": 50, "width": 330, "height": 245, "backgroundColor": "#b2f2bb"},
+  {"type": "text", "x": 346, "y": 60, "text": "viber-relay  (Windows, VM 300)", "fontSize": 15, "strokeColor": "#2b8a3e"},
+  {"type": "rectangle", "id": "key", "x": 350, "y": 92, "width": 290, "height": 48, "backgroundColor": "#d3f9d8", "label": {"text": "frida + hook.js  →  store key", "fontSize": 14}},
+  {"type": "rectangle", "id": "read", "x": 350, "y": 150, "width": 290, "height": 48, "backgroundColor": "#d3f9d8", "label": {"text": "viber-store.exe  →  read store", "fontSize": 14}},
+  {"type": "rectangle", "id": "send", "x": 350, "y": 208, "width": 290, "height": 48, "backgroundColor": "#d3f9d8", "label": {"text": "Viber Desktop  →  send (type)", "fontSize": 14}},
+  {"type": "text", "x": 350, "y": 266, "text": "key stays in RAM, never a file", "fontSize": 13, "strokeColor": "#495057"},
+  {"type": "rectangle", "id": "phone", "x": 770, "y": 120, "width": 190, "height": 95, "backgroundColor": "#ffd8a8", "label": {"text": "your phone +\nViber servers", "fontSize": 15}},
+  {"type": "arrow", "start": {"id": "cli"}, "end": {"id": "relay"}, "strokeColor": "#1971c2", "label": {"text": "HTTP + token", "fontSize": 14}},
+  {"type": "arrow", "start": {"id": "send"}, "end": {"id": "phone"}, "strokeColor": "#495057", "startArrowhead": "arrow", "label": {"text": "linked device", "fontSize": 13}}
+]
 ```
-devvm: homelab message ... --via viber
-   |  HTTP + bearer token (from Vault), JSON
-   v
-viber-relay  (Windows service, runs as the account's user, VM 300)
-   ├─ frida-inject + hook.js   → store key, deterministic (see below)
-   ├─ viber-store.exe (Qt)     → read a copy of the encrypted store
-   └─ Viber Desktop window     → send: open chat by number, paste, Enter, confirm
-```
+
+<p class="swatches"><span style="--c:#d0bfff">our side</span> <span style="--c:#b2f2bb">the relay</span> <span style="--c:#d3f9d8">a part of it</span> <span style="--c:#ffd8a8">outside service</span></p>
 
 The relay serves `http://<host>:<port>` behind a bearer token (`api.token-required`). It never returns the store key, phone numbers or VM file paths. Endpoints: `GET /status`, `GET /chats`, `GET /messages`, `GET /media/<id>`, `POST /send`, `GET /link` (full table in the contract).
 
@@ -40,6 +54,22 @@ Stock SQLCipher cannot open the store. The relay opens a copy through Viber's ow
 ### Sending
 
 Viber has no free send API, so the relay drives the window (`send.opens-by-number`, `send.draft-check`):
+
+```excalidraw
+[
+  {"type": "rectangle", "id": "s1", "x": 0, "y": 0, "width": 175, "height": 90, "backgroundColor": "#a5d8ff", "label": {"text": "1. start Viber,\nwait ~20 s", "fontSize": 14}},
+  {"type": "rectangle", "id": "s2", "x": 205, "y": 0, "width": 175, "height": 90, "backgroundColor": "#d0bfff", "label": {"text": "2. open chat by\nnumber", "fontSize": 14}},
+  {"type": "rectangle", "id": "s3", "x": 410, "y": 0, "width": 175, "height": 90, "backgroundColor": "#b2f2bb", "label": {"text": "3. force frontmost,\nrefuse if not", "fontSize": 14}},
+  {"type": "rectangle", "id": "s4", "x": 615, "y": 0, "width": 175, "height": 90, "backgroundColor": "#d3f9d8", "label": {"text": "4. paste text\n+ Enter", "fontSize": 14}},
+  {"type": "rectangle", "id": "s5", "x": 820, "y": 0, "width": 175, "height": 90, "backgroundColor": "#ffd8a8", "label": {"text": "5. confirm new\nrow in store", "fontSize": 14}},
+  {"type": "arrow", "start": {"id": "s1"}, "end": {"id": "s2"}, "strokeColor": "#495057"},
+  {"type": "arrow", "start": {"id": "s2"}, "end": {"id": "s3"}, "strokeColor": "#495057"},
+  {"type": "arrow", "start": {"id": "s3"}, "end": {"id": "s4"}, "strokeColor": "#495057"},
+  {"type": "arrow", "start": {"id": "s4"}, "end": {"id": "s5"}, "strokeColor": "#495057"},
+  {"type": "text", "x": 820, "y": 100, "text": "→ sent / wrong_chat / not_confirmed", "fontSize": 12, "strokeColor": "#495057"},
+  {"type": "text", "x": 410, "y": 100, "text": "groups refused: no draft check", "fontSize": 13, "strokeColor": "#e03131"}
+]
+```
 
 1. Start Viber if closed, and wait until it has run ~20 s — a `viber://` link in Viber's first seconds is dropped.
 2. Open the 1:1 chat with `viber://chat?number=<bare digits>` (a `+`/`%2B` opens nothing).
@@ -67,16 +97,16 @@ The relay refuses a Viber build not in `tested_versions` (config), returning 409
 | List chats | `homelab message contacts --via viber [--search q]` |
 | Send text/file | `homelab message send --via viber --to "<exact chat name>" "<text>" [--file <path>]` |
 | Link the account | `homelab message link --via viber` |
-| Relay status | `python deploy/deploy.py status` (in the viber-relay repo), or `curl -H "Authorization: Bearer $(vault kv get -field=token secret/viber/viktor)" http://192.168.1.230:8765/status` |
+| Relay status | `python scripts/viber-relay-deploy.py status`, or `curl -H "Authorization: Bearer $(vault kv get -field=token secret/viber/viktor)" http://192.168.1.230:8765/status` |
 
 ### Deploy / update the relay
 
-In the `viber-relay` repo, `python deploy/deploy.py`:
+`python scripts/viber-relay-deploy.py` (this repo):
 - `setup` — first time: push the release, write config (port, token sha256, time zone, tested versions), add the URL ACL and firewall rule, install auto sign-in and the serve task; the VM pulls the 100 MB `frida-inject.exe` from the devvm over HTTP.
 - `update` — push the latest release build and restart serve.
 - `status` — curl the relay.
 
-A `vX.Y.Z` tag builds the release zip (relay + `viber-store` + `hook.js` + a pinned, checksum-verified `frida-inject.exe`) and publishes a GitHub release.
+A `vX.Y.Z` tag pushed to Forgejo mirrors to GitHub, where the CI builds the release zip (relay + `viber-store` + `hook.js` + a pinned, checksum-verified `frida-inject.exe`) and publishes a GitHub release. The deployer pulls that release by tag. For the host-side manual steps (no deployer), the repo ships `INSTALL.md`.
 
 ### Link the first time / re-link
 
