@@ -849,7 +849,7 @@ What landed:
 | `kubernetes-agent` Authentik app + public PKCE provider | `stacks/rbac/authentik-kubernetes.tf` | created on apply. No issuer list names it, so its tokens are rejected until the flag below is set |
 | A third apiserver issuer mapping username and groups under the `agent:` prefix | `apiserver-oidc.tf`, `var.agent_oidc_enabled` | **default false.** With it off the rendered config is byte-identical to the live file (sha256 `bdefc260…97e16`), so the SSH provisioner's trigger does not move and an apply leaves the control plane alone |
 | Group-keyed ClusterRoleBindings for `kubernetes-*` and `agent:kubernetes-*` | `oidc-group-bindings.tf` | created on apply; granted nobody anything new on the day they landed |
-| The live `kubernetes` OIDC app described in Terraform with `import` blocks | `authentik-kubernetes.tf`, `var.manage_kubernetes_oidc_app` | **default false.** Adoption plans `2 to import, 0 to change` (verified 2026-09-01) |
+| The live `kubernetes` OIDC app, adopted into Terraform | `authentik-kubernetes.tf`, `var.manage_kubernetes_oidc_app` | **default true since 2026-12-21.** Adopted with a plan of `2 to import, 0 to change`; the same apply added `offline_access`, so kubelogin gets a 30-day rotating refresh token |
 
 Why a separate issuer rather than a second client: the audit event records
 `user.username` and `user.groups` and not the issuer, so two clients on one

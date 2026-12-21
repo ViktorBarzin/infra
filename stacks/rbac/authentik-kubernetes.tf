@@ -176,21 +176,6 @@ resource "authentik_application" "kubernetes" {
   policy_engine_mode = "any"
 }
 
-# Adoption stanzas. Inert while `manage_kubernetes_oidc_app` is false; remove
-# both once the import has landed, per AGENTS.md -> "Adopting Existing
-# Resources". IDs are the live primary keys (provider pk, application slug).
-import {
-  for_each = local.adopt_kubernetes_app
-  to       = authentik_provider_oauth2.kubernetes[each.key]
-  id       = "19"
-}
-
-import {
-  for_each = local.adopt_kubernetes_app
-  to       = authentik_application.kubernetes[each.key]
-  id       = "kubernetes"
-}
-
 # --- The agent client: new, created on apply --------------------------------
 #
 # Created unconditionally, because creating it changes nothing: no issuer list

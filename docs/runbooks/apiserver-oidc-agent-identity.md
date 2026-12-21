@@ -296,29 +296,21 @@ use a mutating call or search for the denial:
 homelab logs query '{job="kubernetes-audit"} |= "agent:"' --since 15m --limit 5
 ```
 
-## Step 5, optional: adopt the `kubernetes` app into Terraform
+## Step 5: the `kubernetes` app is in Terraform
 
-Independent of everything above. The live `kubernetes` OIDC provider and
-application were created in the Authentik UI in February 2026 and Terraform does
-not own them, which means the credential path every human's kubectl depends on is
-described nowhere in the repo.
+Done on 2026-12-21. The live `kubernetes` OIDC provider and application were
+created in the Authentik UI in February 2026. They were adopted with `import`
+blocks: the plan read `2 to import, 0 to change`, and the blocks were then
+removed. `stacks/rbac/authentik-kubernetes.tf` now owns them, and
+`manage_kubernetes_oidc_app` defaults to true. Do not set it false: the next
+apply would remove both resources from state.
 
-`stacks/rbac/authentik-kubernetes.tf` describes it field-for-field with `import`
-blocks, gated off by `manage_kubernetes_oidc_app`. Adopt it as a two-step:
-
-```sh
-cd ~/code/infra/stacks/rbac
-TF_VAR_manage_kubernetes_oidc_app=true homelab tf plan rbac
-```
-
-**The plan must read `2 to import, 0 to change`, and both imported resources must
-show `no-op`.** Anything else means a field in the file no longer matches the
-live provider, and applying it would write that difference back to the client
-every human logs in with. Verified on 2026-09-01: the plan was
-`2 to import, 0 to change, 0 to destroy`, both `no-op`.
-
-Only then set the variable in the stack, apply, and delete both `import` blocks
-per `AGENTS.md` → "Adopting Existing Resources".
+The adoption also added the `offline_access` scope to both providers. Before
+it, Authentik issued no refresh token on this client, so kubelogin kept only a
+1-hour id_token and every expiry needed a new browser or device-code login.
+Every kubeconfig that `scripts/t3-provision-users.sh` writes now requests
+`--oidc-extra-scope=offline_access`. The refresh token rotates on each use and
+lasts 30 days from the last use.
 
 ## Step 6: rollback
 

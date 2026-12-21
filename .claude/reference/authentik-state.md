@@ -73,10 +73,10 @@ pages, which is the signal to add pages.
 
 > **Kubernetes** (public client `kubernetes`, UI-created Feb 2026): what every
 > user's kubelogin kubeconfig authenticates with
-> (`scripts/t3-provision-users.sh`). **Described in Terraform since 2026-09-01**
-> (`stacks/rbac/authentik-kubernetes.tf`) with `import` blocks gated off by
-> `manage_kubernetes_oidc_app`; adoption plans `2 to import, 0 to change`, so it
-> is a deliberate human step rather than something a CI apply performs.
+> (`scripts/t3-provision-users.sh`). **TF-managed since 2026-12-21**
+> (`stacks/rbac/authentik-kubernetes.tf`). It has the `offline_access` scope and
+> every provisioned kubeconfig requests it, so kubelogin renews with a 30-day
+> refresh token that rotates on each use.
 >
 > **Kubernetes (agent sessions)** (public client `kubernetes-agent`, TF-managed in
 > the same file, 2026-09-01): the separate identity for agent contexts, design
