@@ -4,7 +4,7 @@ Prerequisites: Viktor's Vault login, the Proxmox token in `secret/viktor`, VM 30
 
 | Step | Command | Expect |
 |---|---|---|
-| Install or upgrade the relay | `homelab viber deploy` | each step `ok` or `already`; a second run prints only `already` |
+| Install or upgrade the relay | `python scripts/viber-relay-deploy.py setup` / `update` | prints each step's result; re-runs skip steps already in place |
 | Read | `homelab message read --via viber --to "<notes chat>" --limit 5` | 5 lines, oldest first; `waking Viber` first when Viber was closed |
 | Chats | `homelab message contacts --via viber --search ta` | matching chat names |
 | Send text | `homelab message send --via viber --to "<test chat>" "test from the relay"` | `sent to <test chat>`; the message shows on the phone |

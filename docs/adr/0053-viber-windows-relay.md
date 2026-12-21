@@ -22,7 +22,7 @@ Claude sessions read and send Viber as the account owner. Viber has no free pers
 
 4. **Send by driving the window, confirmed in the store.** Open the 1:1 chat with `viber://chat?number=<digits>`, force Viber frontmost (refusing to type otherwise), paste, Enter, then confirm a new outbound row in the intended chat. Groups are refused: the store has no draft columns, so the open chat cannot be checked first. Auto sign-in (LSA secret + Winlogon) gives the relay an active desktop after a reboot.
 
-5. **Package as GitHub releases, deploy with `deploy/deploy.py`.** A `vX.Y.Z` tag builds a zip (relay + `viber-store` + `hook.js` + a pinned, checksum-verified `frida-inject.exe`). The deployer pushes it to the Windows host over the Proxmox guest agent and configures the service. Mirrored to Forgejo `viktor/viber-relay`.
+5. **Canonical on Forgejo, built and released on the GitHub mirror, deployed from infra.** The `viber-relay` repo is canonical on Forgejo `viktor/viber-relay` and push-mirrors to GitHub `ViktorBarzin/viber-relay`, where GitHub Actions runs the Windows build (the cluster CI is Linux-only, ADR-0002). A `vX.Y.Z` tag builds a zip (relay + `viber-store` + `hook.js` + a pinned, checksum-verified `frida-inject.exe`) and publishes a GitHub release. The public repo stays generic; the deployer that carries this homelab's hosts, Proxmox node and Vault paths lives infra-side as `scripts/viber-relay-deploy.py` and pushes the release to the Windows host over the Proxmox guest agent.
 
 ## Consequences
 
