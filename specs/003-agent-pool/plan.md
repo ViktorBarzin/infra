@@ -4,7 +4,7 @@
 
 ## Summary
 
-CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscriptions**. Devvm users are switched one at a time by a roster flag, which points Claude Code and pi at the Pool with a per-user **Client key**. In-cluster agents get their key through ESO. A sidecar copies every usage record into ClickHouse, prices it at list price and serves Prometheus counters; recording rules, a Grafana dashboard with a plan dropdown and an info alert simulate Pro, Max and Ultra limits (limits.*).
+CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscriptions**. Devvm users are switched one at a time by a roster flag, which points Claude Code and pi at the Pool with a per-user **Client key**. In-cluster agents get their key through ESO. A sidecar copies every usage record into ClickHouse, prices it at list price and serves Prometheus counters; recording rules and an info alert simulate Pro, Max and Ultra limits, and a Grafana dashboard with a plan dropdown reads the priced rows from ClickHouse, which also hold each user's pre-Pool usage from the session store (limits.*).
 
 ## Technical Context
 

@@ -25,6 +25,8 @@ image:
   tag: "{{ .Chart.AppVersion }}"
 plugins:
   - netsage-sankey-panel
+  # The agent pool dashboard's datasource (claude_sessions_datasource.tf).
+  - grafana-clickhouse-datasource@4.26.0
 # Limit 1Gi, request unchanged. At 512Mi the container sat at its limit
 # (536.7M of 536.9M on 2026-10-19: 266M anon, 259M page cache), so the
 # kernel kept evicting the grafana binary and the bundled datasource plugin
@@ -122,6 +124,8 @@ envFromSecrets:
   - name: grafana-job-hunter-pg-creds
     optional: true
   - name: grafana-wealth-app-pg-creds
+    optional: true
+  - name: grafana-claude-sessions-creds
     optional: true
   - name: grafana-goldmane-edges-pg-creds
     optional: true

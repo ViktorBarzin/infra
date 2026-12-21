@@ -107,6 +107,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 3. **Given** requests from T3 and terminal sessions in several projects, **When** Viktor opens the dashboard, **Then** each user's spend shows per project and per program.
 4. **Given** a client's rolling spend passes the limit of the plan it is assigned for 10 minutes, **When** Prometheus evaluates the rule, **Then** an info alert names the client, plan and window.
 5. **Given** an upstream sends `anthropic-ratelimit-unified-*` headers, **When** the collector copies the record, **Then** the headers are stored with it, so the estimates can be checked against the real meter.
+6. **Given** a user's Claude Code and pi sessions from before they joined the **Pool**, **When** Viktor opens the dashboard over a range before that day, **Then** that user's rolling 5h and 7d spend shows there, priced as Pool requests are.
 
 ---
 
@@ -154,6 +155,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **limits.plans-config**: Plans and their list-price limits per rolling window, and the plan each client is held to, MUST be set in `stacks/agent-pool/main.tf`. A client with no plan named MUST be held to Max.
 - **limits.metrics**: The collector MUST serve Prometheus counters of list-price USD, tokens and requests per client and model, the plan limits, each client's plan, and the last utilization each upstream sent.
 - **limits.dashboard**: A Grafana dashboard MUST show each client's rolling 5h and 7d spend as a share of the plan picked in a dropdown of every configured plan, and the seats of that plan the **Pool** would need.
+- **limits.history**: `claude.pool_requests` MUST also hold each user's Claude Code and pi requests from before that user's first **Pool** request, priced the same way and marked `source = 'transcript'`, and the dashboard MUST read its spend from that table, so its rolling windows reach back to the start of the session store.
 - **limits.alert**: An info-severity alert MUST fire when a client's rolling 5h or 7d spend has been over its plan's limit for 10 minutes. It MUST NOT block any request.
 - **ops.health-alert**: Uptime Kuma MUST alert when the **Pool**'s `/healthz` fails.
 - **ops.drain**: The **Pool** MUST give running requests up to 60 seconds to finish when it stops.
