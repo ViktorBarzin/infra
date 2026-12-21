@@ -1,0 +1,86 @@
+# Basket
+
+Basket collects a daily Price for groceries from UK Chains (London) and Bulgarian Chains (Sofia), reads paper Receipts with Claude, and splits a shared shop. Invited Shoppers use it at `https://basket.viktorbarzin.me`; agents use its API and MCP server. Code: Forgejo `viktor/basket` (public), with the specs in `specs/001-prices` to `specs/004-explore` there. Stack: `stacks/basket`, a `modules/kubernetes/tanstack_app` call plus a worker.
+
+## Shape
+
+```mermaid
+flowchart LR
+  B[Shopper, browser] -->|Authentik OIDC| W
+  A[Agent] -->|"Bearer JWT, /api/v1 and /api/mcp"| W
+  subgraph ns[namespace basket]
+    W["Deployment basket<br/>web, :3000, /metrics :9090"]
+    subgraph wp[Deployment basket-worker]
+      K["worker<br/>pg-boss, :9090"]
+      F["fetch sidecar<br/>curl_cffi, 127.0.0.1:8081"]
+    end
+  end
+  W --> PG[(CNPG Postgres, database basket)]
+  K --> PG
+  W --> S3[(Garage bucket basket, 20 GiB)]
+  K --> S3
+  K -->|"/v1/chat/completions, no_tools"| C[claude-agent-restricted]
+  K -->|CDP :9222, Ocado| CH[chrome-service]
+  K --> F -->|Chrome TLS fingerprint| UK[Tesco, Sainsbury's, Waitrose, M&S]
+  K -->|plain fetch| O[Other Chains, the Bulgarian gov file]
+  P[Prometheus] -->|basket_source_* gauges| W
+```
+
+| Piece | Value |
+|---|---|
+| Images | `ghcr.io/viktorbarzin/basket` (web, migrate init container, worker) and `ghcr.io/viktorbarzin/basket-fetch` (sidecar), public packages built by GitHub Actions on the mirror `ViktorBarzin/basket` |
+| Web | Deployment `basket`, 1 replica, `Recreate`. `auth = "app"`, sign-up by request: Viktor approves at `/admin/requests`. Groups Basket Users, Basket Admins and Basket Agents |
+| Worker | Deployment `basket-worker`, 1 replica, `Recreate`, `entrypoints/worker.js` from the app image. pg-boss schedules in the app's database run each Source once a day, so turning a Source off is a row change in the app, not an apply. Metrics Service `basket-worker-metrics` |
+| Fetch sidecar | Container `fetch` in the worker pod, on `127.0.0.1:8081` only, so it needs no Service or NetworkPolicy. One upstream request per call, never a retry. Liveness probe runs `python3` inside the container, because the kubelet's httpGet cannot reach a loopback-only port |
+| Database | `basket` on the shared CNPG cluster, `connection_limit = 10` (`stacks/dbaas` `app_databases`). Peak 9: web 5, migrate 1, worker 3 (`JOB_POOL_MAX`). Password from Vault static role `pg-basket`, rotated Tuesdays at 10:05 UTC |
+| Bucket | Garage `basket`, 20 GiB (`stacks/garage` `app_buckets`): `kzp/` the Bulgarian government's daily ZIPs, `leaflets/` Lidl UK PDFs, `receipts/<sub>/` photo tiles. Both pods read it through the ExternalSecret `basket-bucket` |
+| Claude | claude-agent-service's restricted pod, `http://claude-agent-restricted.claude-agent.svc.cluster.local:8080`, chat completions with `no_tools`. No new spend |
+| Chrome | chrome-service on 9222 for Ocado. Its NetworkPolicy admits namespace `basket` for pods labelled `app=basket-worker` only; the web pod faces the internet and CDP has no password |
+| London egress | None. A Source set to egress `london` ends `failed` with `egress_unavailable`; `LONDON_PROXY_URL` waits on a proxy that needs Viktor's go |
+
+## Secrets
+
+| Vault path | Keys | Read by |
+|---|---|---|
+| `secret/basket` | `better_auth_secret`, `oidc_client_id`, `claude_agent_token` | the module's ExternalSecrets `basket-auth` and `basket-secrets` |
+| `secret/generated/basket/oidc` | `client_secret` | written by the module from Authentik |
+| `secret/garage-apps/basket` | `S3_*` | ExternalSecret `basket-bucket` |
+| `database/static-creds/pg-basket` | password | ExternalSecret `basket-db-creds` |
+
+`claude_agent_token` is a copy of `secret/claude-agent-service` `api_bearer_token`, the one caller token the restricted pod accepts (`stacks/claude-agent-service/restricted.tf`). The service has no per-caller tokens for chat completions. After that token rotates, copy it again:
+
+```sh
+vault kv patch secret/basket claude_agent_token="$(vault kv get -field=api_bearer_token secret/claude-agent-service)"
+```
+
+## Alerts
+
+`basket_.+` is on the `kubernetes-service-endpoints` keep allowlist. The web pod reads the Source gauges from Postgres at scrape time, so they hold across restarts. Rule group `Basket` (`prometheus_chart_values.tpl`), both `warning`:
+
+| Alert | Fires when |
+|---|---|
+| `BasketSourceStopped` | an active Source's newest Run ended `blocked` (401, 403 or 429), `failed` or `empty`; at once, and until its next Run ends |
+| `BasketSourceStale` | an active Source's newest `ok` Run is older than its freshness limit, for 30 minutes |
+
+A Source's last Runs:
+
+```sh
+homelab k8s db basket -- "select r.started_at, r.outcome, r.stop_status, r.stop_reason, r.requests_by_status from run r join source s on s.id = r.source_id where s.slug = '<source>' order by r.started_at desc limit 5"
+```
+
+Do not retry a blocked site by hand from the devvm: it shares the home address. Viktor switches the group on at notify.viktorbarzin.me. `tests/basket-alerts.test.sh` runs promtool unit tests on the group.
+
+## Agents
+
+`homelab how` sends grocery price questions here: the API at `https://basket.viktorbarzin.me/api/v1`, the MCP server at `/api/mcp` and the guide at `/agents`. An agent sends an Authentik JWT of a service account in Basket Agents as a Bearer token (app-kit `docs/stack.md`, "API clients").
+
+## CI and deploy
+
+Woodpecker repo 619 (`ViktorBarzin/basket`) is in `woodpecker_api_token` of `ci_repo_secrets`, so a push to Forgejo `master` starts the GitHub build. Its deploy sets the images of Deployments `basket` and `basket-worker`.
+
+The stack and the deploy rights (`"619" = "basket"` in `stacks/woodpecker/repo-accounts.tf`) wait on infra branch `wizard/basket-stack` until the first images exist, because a push to infra `master` applies every changed stack. To go live, from that branch:
+
+1. Check `ghcr.io/viktorbarzin/basket:latest` and `ghcr.io/viktorbarzin/basket-fetch:latest` exist.
+2. `homelab tf apply basket` from a worktree of that branch. Its first apply creates the namespace, the GlitchTip projects and the Authentik application.
+3. Land the branch. CI's apply of `basket` is then a no-op, and its apply of `woodpecker` adds the RoleBinding, which needs the namespace from step 2. Check that pipeline went green.
+4. `homelab deploy wait basket/basket`, then sign in.
