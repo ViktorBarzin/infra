@@ -145,3 +145,28 @@ func TestHowRoutesByChannelNotTopic(t *testing.T) {
 		}
 	}
 }
+
+// WhatsApp and Messenger requests reach homelab message with the right
+// --via. They used to fall to the Viber, Instagram or vault rows.
+func TestHowRoutesWhatsAppAndMessengerToMessage(t *testing.T) {
+	for task, via := range map[string]string{
+		"send a whatsapp to emo":           "--via wa",
+		"send a WhatsApp message":          "--via wa",
+		"read my whatsapp chat with mum":   "--via wa",
+		"list my whatsapp contacts":        "--via wa",
+		"message my mum on messenger":      "--via messenger",
+		"read the facebook messenger chat": "--via messenger",
+	} {
+		if got := topUse(task); !strings.Contains(got, "homelab message") || !strings.Contains(got, via) {
+			t.Errorf("homelab how %q: top hit %q, want homelab message %s", task, got, via)
+		}
+	}
+}
+
+// The message help points agents that want another person's agent at the
+// inbox, so the two verbs are not confused.
+func TestMessageHelpPointsAtTheInbox(t *testing.T) {
+	if h := messageHelp(); !strings.Contains(h, "homelab inbox") {
+		t.Errorf("message help does not mention homelab inbox:\n%s", h)
+	}
+}
