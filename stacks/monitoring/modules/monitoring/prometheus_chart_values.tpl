@@ -3931,9 +3931,19 @@ serverFiles:
           # upgrade is the last thing this rule should do. Verified against all
           # 188 live Jobs: `[0-9]{8,}` matches every CronJob-owned one and no
           # standalone one, where `[0-9]+` wrongly claimed those two.
+          #
+          # TERMINAL FAILURES ONLY, since 2026-12-21: `reason!=""`. A Job that
+          # Completed after one failed pod has kube_job_status_failed=1 with an
+          # EMPTY reason; a Job that really failed has its series under a
+          # reason (BackoffLimitExceeded, DeadlineExceeded). The k8s-node2
+          # worker of the 2026-12-20 upgrade (its first pod aborted, its retry
+          # succeeded) fired this for 3 h while the Job showed Complete.
+          # 7-day replay at 15 min: 16 matching steps became 7, only
+          # k8s-upgrade-worker-1-35-12-k8s-node2 (9) dropped; all seven failed
+          # verify-redis Jobs still match.
           - alert: JobFailed
             expr: |
-              kube_job_status_failed{job_name!~".+-[0-9]{8,}"} > 0
+              kube_job_status_failed{reason!="", job_name!~".+-[0-9]{8,}"} > 0
               and on(namespace, job_name)
               (time() - kube_job_status_start_time) < 21600
             for: 2h
@@ -4032,13 +4042,18 @@ serverFiles:
             # failure reason. 7-day replay at 15 min: 137 matching steps became
             # 130, the only change broker-sync-backup 8 -> 1; every other
             # cronjob identical.
+            # `-rerun` added 2026-12-21: a hand rerun of the preempted 00:00
+            # Sofia acs-archive run was named acs-archive-rerun-20261220, which
+            # the regex turned into cronjob "acs-archive-rerun", so its success
+            # never cleared vermont-access/acs-archive. No CronJob name ends in
+            # -chain, -manual or -rerun (checked on all live CronJobs).
             expr: |
               sum by (namespace, cronjob) (
                 label_replace(
                   kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded", job_name=~".+-[0-9]{8,}"} > 0
                   and on(namespace, job_name)
                   (time() - kube_job_status_start_time) < 21600,
-                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
+                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
                 )
               ) >= 3
               or
@@ -4047,7 +4062,7 @@ serverFiles:
                   kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded", job_name=~".+-[0-9]{8,}"} > 0
                   and on(namespace, job_name)
                   (time() - kube_job_status_start_time) < 21600,
-                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
+                  "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
                 )
               ) > 0
               and on(namespace, cronjob)
@@ -4057,7 +4072,7 @@ serverFiles:
                     kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
                     and on(namespace, job_name)
                     (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
-                    "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
+                    "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
                   )
                 )
                 > on(namespace, cronjob)
@@ -4067,7 +4082,7 @@ serverFiles:
                       kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
                       and on(namespace, job_name) (kube_job_status_active == 0)
                       unless on(namespace, job_name) (kube_job_status_failed{reason!=""} > 0),
-                      "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
+                      "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
                     )
                   )
                   or on(namespace, cronjob)
@@ -4076,7 +4091,7 @@ serverFiles:
                       kube_job_status_start_time{job_name=~".+-[0-9]{8,}"}
                       and on(namespace, job_name)
                       (kube_job_status_failed{reason=~"BackoffLimitExceeded|DeadlineExceeded"} > 0),
-                      "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual)?-[0-9]{8,}"
+                      "cronjob", "$1", "job_name", "(.+?)(?:-chain|-manual|-rerun)?-[0-9]{8,}"
                     )
                   ) * 0
                 )
