@@ -523,6 +523,9 @@ _TTYD_USER_COMMANDS = (
     "/usr/local/bin/file-api",
     "/usr/local/bin/session-events",
     "/usr/local/bin/skills-api",
+    # "tmux-api -privop inbox-bridge": the lobby bell reaches a person's inbox
+    # socket as that person, since agent-api takes the sender from SO_PEERCRED.
+    "/usr/local/bin/tmux-api",
 )
 
 # What it may run as root: the wrappers that need privilege of their own.

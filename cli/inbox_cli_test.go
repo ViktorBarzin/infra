@@ -476,6 +476,19 @@ func TestInboxReadHeaderIsTheSystemsOwn(t *testing.T) {
 	}
 }
 
+// trust.header, lobby.reply-as-person: a reply the person typed in the
+// lobby's bell panel says so, not "in a terminal".
+func TestInboxReadHeaderNamesTheLobby(t *testing.T) {
+	f := newFakeInbox(t, routes(map[string]string{"POST /inbox/read": `{"messages":[{"id":8,"conversation":2,"sender":"emo","sender_display":"Emil","sender_tool":"lobby","recipient":"wizard","hop":1,"by_person":true,"created_at":"2026-12-21T09:00:00Z","body":"yes","read":{"first":true},"files":[]}]}`}))
+	h := newInboxHarness(t, f.socket, nil)
+	if code := inboxRun(h.env, inboxReadVerb, nil); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if want := "From: Emil (emo), typed by them in the lobby, 2026-12-21 09:00 UTC\n"; !strings.Contains(h.stdout.String(), want) {
+		t.Errorf("header %q, want %q", h.stdout.String(), want)
+	}
+}
+
 // read.saves-files with --json: the socket JSON, each file's bytes replaced
 // by the path it was saved to.
 func TestInboxReadJSONReplacesBytesWithPath(t *testing.T) {

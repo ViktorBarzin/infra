@@ -201,6 +201,15 @@ with `-`. `scripts/workstation/test_managed_settings_inbox.py` checks the rule o
 server, has left the package; its name stays retired in
 `scripts/workstation/agent-hooks/mcp-policy.json`, so each user's MCP sync removes leftovers.
 
+The lobby's sidebar bell shows the same inbox (terminal-lobby spec 001, User Story 8): an unread
+count, the conversations, a reply box and "Pass to session". tmux-api serves it under
+`/api/sessions/inbox/` and reaches the socket as the signed-in person through a child
+`sudo -n -u <user> tmux-api -privop inbox-bridge`, so agent-api sees that person's uid. tmux-api also
+keeps one `watch` per member open and sends a web push of kind `inbox` for each new message. The
+grant comes from `/etc/sudoers.d/ttyd-users`, which `roster_engine.py` generates: each per-user
+line names `/usr/local/bin/tmux-api` beside file-api, session-events and skills-api. Without that
+binary in the grant the bell shows no inbox for anyone except the service user.
+
 Checks, on the devvm: `ls -l /run/agent-api/inbox.sock` shows `srw-rw-rw-`, and
 `homelab inbox contacts` lists the other members. Each display name is the first word of the
 account's full name (GECOS), which the provisioner sets from the roster's `full_name`; a member
