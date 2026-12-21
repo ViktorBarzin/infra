@@ -1,5 +1,8 @@
 locals {
   namespace = "claude-agent"
+  # The agent pool (stacks/agent-pool, specs/003-agent-pool): every agent here
+  # reaches Claude through it with this service's own Client key.
+  agent_pool_url = "http://agent-pool.agent-pool.svc.cluster.local:8317"
   # Phase 3 cutover 2026-05-07 — see infra/docs/plans/2026-05-07-forgejo-registry-consolidation-plan.md.
   image     = "ghcr.io/viktorbarzin/claude-agent-service"
   image_tag = "latest"
@@ -76,8 +79,19 @@ resource "kubernetes_manifest" "external_secret" {
       }
       target = {
         name = "claude-agent-secrets"
+        # Merge keeps every key below and adds the agent pool's address
+        # (specs/003-agent-pool). engineVersion and mergePolicy are set because
+        # the kubernetes provider fails the update when ESO fills them in.
+        template = {
+          engineVersion = "v2"
+          mergePolicy   = "Merge"
+          data          = { ANTHROPIC_BASE_URL = local.agent_pool_url }
+        }
       }
       data = [
+        # This service's own Client key to the agent pool. Claude Code prefers
+        # it over CLAUDE_CODE_OAUTH_TOKEN, which stays for rollback.
+        { secretKey = "ANTHROPIC_AUTH_TOKEN", remoteRef = { key = "agent-pool", property = "client_key_claude_agent_service" } },
         {
           secretKey = "GITHUB_TOKEN"
           remoteRef = {
@@ -556,6 +570,9 @@ resource "kubernetes_deployment" "claude_agent" {
     template {
       metadata {
         labels = local.labels
+        # Env from the Secret is read at start only; this rolls the pod onto
+        # the agent pool key once.
+        annotations = { "agent-pool/client" = "claude-agent-service" }
       }
 
       spec {
