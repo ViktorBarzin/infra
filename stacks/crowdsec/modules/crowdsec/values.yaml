@@ -458,6 +458,18 @@ appsec:
     #    replay; the ingest rate limit and virtual patching still apply
     #    (viktor/tatkovagradina spec 006 traffic.source-order, Viktor
     #    2026-12-18). Host and path both have to match (chained rule).
+    #  - fleet-boot.viktorbarzin.me/api/report (HA fleet Boxes' event
+    #    reports): the JSON detail carries command and failure text from the
+    #    Box, which trips the Unix shell rule 932160. A Box's fleet-report
+    #    curl retries 3 times, so one such report is 4 CRS blocks in a few
+    #    seconds, and appsec-native then bans the client Site's whole public
+    #    address for 4h. On 2026-12-20 22:47 UTC that ban made a Site's
+    #    Home Assistant backup to ha-fleet-backups fail with "No connection"
+    #    (HAFleetSiteBackupStale). Each report is signed with the
+    #    Box's own secret, which fleet-boot checks. Only the CRS detection
+    #    rules (911100-944999) are removed there, as for session replay; the
+    #    boot server's other paths (/ipxe, /nocloud, /api/claim) keep full
+    #    CRS. Host and path both have to match (chained rule).
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
     # URL) is off everywhere. Over the 7 days to 2026-10-03 the only requests
@@ -482,6 +494,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@beginsWith /_serverFn/" "t:none,ctl:ruleRemoveById=911100-944999"
         - SecRule REQUEST_HEADERS:Host "@rx ^(tatkovagradina\.viktorbarzin\.me|(new\.|www\.)?tatkovagradina\.com)$" "id:1000108,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /_t/r/" "t:none,ctl:ruleRemoveById=911100-944999"
+        - SecRule REQUEST_HEADERS:Host "@streq fleet-boot.viktorbarzin.me" "id:1000109,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@streq /api/report" "t:none,ctl:ruleRemoveById=911100-944999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
