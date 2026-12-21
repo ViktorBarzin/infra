@@ -2023,6 +2023,51 @@ sync_user_mcp() {
 # opinion and we leave it alone. Same contract as the 99-personal.md slot above.
 #
 # Best-effort tail: must return 0 or set -euo pipefail aborts the whole reconcile.
+# install_agent_pool USER true|false (specs/003-agent-pool, key.delivery and
+# switch.per-user; docs/architecture/agent-pool.md). On: the user's Client key
+# goes to ~/.config/agent-pool/client-key (0600), read from Vault
+# secret/agent-pool#client_key_<user> only when the file is missing and the
+# run has an admin token, so the scheduled run never needs one; then
+# agent_pool_client.py points Claude Code (settings.json env + apiKeyHelper)
+# and pi (models.json baseUrl + auth.json key) at the Pool. Off: the helper
+# takes out only what it wrote and the key file goes, so the user's own
+# setup-token (CLAUDE_CODE_OAUTH_TOKEN) signs in again. Claude Code reloads
+# settings.json while it runs, so running sessions follow on their next
+# request either way; nothing is restarted. All as the user.
+AGENT_POOL_URL="${AGENT_POOL_URL:-https://agent-pool.viktorbarzin.me}"
+install_agent_pool() {
+  local user="$1" on="$2" home keyfile key helper
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" ]] || return 0
+  helper="$STATEDIR/agent_pool_client.committed.py"
+  [[ -s "$helper" ]] || helper="$WORKSTATION_DIR/agent_pool_client.py"
+  keyfile="$home/.config/agent-pool/client-key"
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent pool $on -> $user"; return 0; fi
+  if [[ "$on" != true ]]; then
+    runuser -u "$user" -- python3 "$helper" remove "$home" "$AGENT_POOL_URL" \
+      || log "WARN: agent pool settings removal failed for $user (retries next reconcile)"
+    if [[ -e "$keyfile" ]]; then
+      runuser -u "$user" -- rm -f "$keyfile" && log "agent pool OFF -> $user (Client key removed)"
+    fi
+    return 0
+  fi
+  if [[ ! -s "$keyfile" ]]; then
+    export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
+    if ! key="$(vault_admin kv get -field="client_key_${user//-/_}" secret/agent-pool 2>/dev/null)" || [[ -z "$key" ]]; then
+      log "agent pool for $user waits for an admin run: no Client key on disk and none readable from Vault"
+      return 0
+    fi
+    mkdir_as "$user" 0700 "$home/.config/agent-pool" || { log "WARN: cannot create $user:~/.config/agent-pool"; return 0; }
+    printf '%s\n' "$key" | write_as "$user" 0600 "$keyfile" || { log "WARN: cannot write $user's Client key"; return 0; }
+    log "agent pool Client key written -> $user"
+  fi
+  if runuser -u "$user" -- python3 "$helper" apply "$home" "$AGENT_POOL_URL"; then
+    return 0
+  fi
+  log "WARN: agent pool settings failed for $user (retries next reconcile)"
+  return 0
+}
+
 install_claude_defaults() {
   local user="$1" home settings added
   home="$(getent passwd "$user" | cut -d: -f6)"
@@ -2251,6 +2296,7 @@ committed scripts/tmux-persist.sh "$STATEDIR/tmux-persist.committed.sh" || true
 committed scripts/workstation/skel/start-claude.sh "$STATEDIR/start-claude.committed.sh" || true
 committed scripts/workstation/stage-chrome-hubs.sh "$STATEDIR/stage-chrome-hubs.committed.sh" || true
 committed scripts/workstation/chrome-hubs.json "$STATEDIR/chrome-hubs.committed.json" || true
+committed scripts/workstation/agent_pool_client.py "$STATEDIR/agent_pool_client.committed.py" || true
 [[ "$DRY_RUN" == 1 ]] || install -d -m 0755 "$STATEDIR/beads.committed"
 for f in metadata.json config.yaml gitignore README.md; do
   committed "scripts/workstation/beads/$f" "$STATEDIR/beads.committed/$f" || true
@@ -2829,6 +2875,15 @@ while IFS=$'\t' read -r os_user; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_claude_defaults "$os_user"
 done < <(jq -r '.accounts[].os_user' "$desired_file")
+
+# 5d-sexies) the agent pool switch (ALL users): roster agent_pool: true points
+#     the user's Claude Code and pi at the Pool, false takes that out again
+#     (install_agent_pool). After 5d-ter and 5d-quinquies, which create
+#     ~/.claude and ~/.pi/agent.
+while IFS=$'\t' read -r os_user agent_pool; do
+  id "$os_user" >/dev/null 2>&1 || continue
+  install_agent_pool "$os_user" "$agent_pool"
+done < <(jq -r '.accounts[] | [.os_user, (.agent_pool|tostring)] | @tsv' "$desired_file")
 
 # 5b) machine-wide (once, not per-user): keep the t3 gated nightly TRACKER timer enabled (it
 #     follows t3@nightly daily, gated; see t3-autoupdate.sh / docs/runbooks/t3-version-bump.md).

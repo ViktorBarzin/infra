@@ -325,7 +325,7 @@ _Avoid_: LTS, statistics (alone)
 ### Borrowing Anca's Codex account
 
 **Shared Codex account**:
-Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user.
+Anca's ChatGPT Plus account, the one login that Codex on the devvm uses for every user. It is one **Agent subscription** in the **Pool**.
 _Avoid_: Codex subscription, Viktor's Codex login
 
 **Owner**:
@@ -366,6 +366,20 @@ _Avoid_: owner absent, vacation mode
 **Ceiling**:
 The account total at which **Borrowers** stop even during an **Override**, so the **Owner** is never fully locked out.
 _Avoid_: hard cap, max
+
+### The agent pool
+
+**Agent subscription**:
+One paid plan login with an AI vendor, such as a Claude Enterprise seat, a Claude Ultra plan or a ChatGPT Plus plan, held by the **Pool**. It is not an alert **Subscription**.
+_Avoid_: sub, plan, account, seat (alone)
+
+**Pool**:
+The proxy and the **Agent subscriptions** it holds. Every person and agent reaches an AI model through it, except claude-breakglass, and no person or agent holds an **Agent subscription** itself.
+_Avoid_: proxy (alone), CLIProxy, gateway
+
+**Client key**:
+The key one person or one agent uses to reach the **Pool**. It names who made each request, never which **Agent subscription** served it.
+_Avoid_: API key, token, proxy key
 
 ### The devvm's T3 data
 

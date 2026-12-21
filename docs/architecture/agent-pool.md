@@ -1,0 +1,60 @@
+# Agent pool
+
+The **Pool** is one CLIProxyAPI pod that holds the **Agent subscriptions** (paid AI plan logins). People and agents reach Anthropic and OpenAI through it with their own **Client key**, so adding or cancelling a plan changes nothing on any client. Spec: `specs/003-agent-pool/spec.md`. Decision: ADR-0052. Terms: `GLOSSARY.md`, "The agent pool".
+
+```
+devvm Claude Code, T3, pi ──HTTPS, LAN/VPN──> agent-pool.viktorbarzin.me/v1 ─┐
+in-cluster agents ──────────HTTP───────────> agent-pool.agent-pool.svc:8317 ─┤
+                                                                               ├─> CLIProxyAPI ──> Anthropic, OpenAI
+Viktor ──Authentik + management key──> agent-pool-admin.viktorbarzin.me ──────┘      │
+                                                                usage queue ─> collector sidecar ─> claude.pool_requests
+                                                                credentials ─> hourly CronJob ─> Vault secret/agent-pool-auths
+```
+
+## Where things are
+
+| What | Where |
+|---|---|
+| Stack | `stacks/agent-pool` (namespace `agent-pool`), image `docker.io/eceasy/cli-proxy-api`, 1 replica, Recreate |
+| Config | Rendered by ESO from Vault `secret/agent-pool` into Secret `agent-pool-config`, copied to `/data/config.yaml` by the `prepare` init container at every start. Terraform owns it: a config edit in the panel is lost at the next restart. |
+| Sign-ins added in the panel | `/data/auths` on PVC `agent-pool-data-encrypted` (`proxmox-lvm-encrypted`). Runtime state, like Cloud's invite codes: not in Terraform. |
+| Backup | CronJob `agent-pool-auths-backup`, hourly at :17, writes every stored sign-in to Vault `secret/agent-pool-auths#auths_json_b64` (Vault role `agent-pool-backup`, `stacks/vault/agent_pool.tf`). An empty volume is refilled from it at start. A run with no stored sign-ins keeps the last backup. `daily-backup` skips the volume, so no plaintext copy of a refresh token lands on sda or the Synology. |
+| Phase-1 Claude subscription | A setup-token minted for the Pool only on 2026-12-21 (Meta Enterprise seat), `secret/agent-pool#claude_setup_token`, held as `api-keys.claude` in config. Revoke at claude.ai/settings/claude-code. |
+| Client keys | `secret/agent-pool#client_key_<name>`, value `pool-<name>-<40 hex>`, one per OS user (wizard, emo, ivanpetrov) and per agent (claude-agent-service, t3-afk, trading-bot, orchestrator-sandbox). Listed in `local.clients`; the init container refuses to start unless all are in the config, because CLIProxyAPI lets every request through when its key list is empty. |
+| Management key | `secret/agent-pool#management_key`, also in Viktor's Vaultwarden as `agent-pool-admin.viktorbarzin.me` |
+| Usage | ClickHouse `claude.pool_requests` in the session store, written by the `usage-collector` sidecar as `pool_writer` (INSERT only). `client` is the name in the Client key; `account` is the sign-in's email, or `key-<sha256 prefix>` for a config-held key (CLIProxyAPI reports such a key as its own source). Query with `homelab claude-sessions sql`. |
+
+## Routing
+
+Fill-first: new sessions go to the first Agent subscription with room. Session affinity is on for 1 hour (the prompt-cache TTL), keyed on Claude Code's `X-Claude-Code-Session-Id`, and subagents follow their parent. A session moves to another Agent subscription only after a quota or sign-in refusal (`rebind-on: quota`). One upstream 5xx does not cool a subscription down (`transient-error-cooldown-seconds: -1`); a quota 429 cools it until the reset it names. When every subscription of a vendor is cooling, the client gets 429 `model_cooldown` with the reset time.
+
+## Who goes through it
+
+| Client | How it is pointed at the Pool | Switch |
+|---|---|---|
+| Claude Code CLI, T3, agentmd, the lobby's agent-api (as each devvm user) | `~/.claude/settings.json`: `env.ANTHROPIC_BASE_URL` and `apiKeyHelper: cat ~/.config/agent-pool/client-key`. The helper outranks the `CLAUDE_CODE_OAUTH_TOKEN` setup-token that stays in the environment. | roster `agent_pool: true`, applied by `install_agent_pool` in `t3-provision-users` |
+| pi, and the auto-learn judge (which runs pi) | `~/.pi/agent/models.json` `providers.anthropic.baseUrl`, `auth.json` `anthropic` key `!cat ~/.config/agent-pool/client-key`. pi's stored key outranks the `ANTHROPIC_OAUTH_TOKEN` the judge injects. | same |
+| claude-breakglass | never: it keeps its own direct setup-token, so a broken Pool can still be repaired with Claude | – |
+
+Claude Code reloads `settings.json` while it runs, so a running session follows a switch on its next request, in both directions. Nothing restarts. The prompt cache survives the move while the Pool's Agent subscription is on the same Anthropic org as the user's setup-token.
+
+The Client key file is written only by a provisioner run with an admin Vault token (`docs/runbooks/devvm-credentials.md`), and only when missing. The scheduled 04:30 run applies and removes settings but never reads Vault.
+
+## Operate
+
+- **Add an Agent subscription**: open `https://agent-pool-admin.viktorbarzin.me/management.html`, sign in with Authentik, enter the management key, and use the OAuth login for the vendor. It serves from the next request. The next hourly backup copies it to Vault.
+- **Remove one**: delete it in the same page. Run the backup job by hand (`kubectl -n agent-pool create job --from=cronjob/agent-pool-auths-backup <name>`) so a restore does not bring it back.
+- **Roll a user back to direct**: set `agent_pool: false` on their roster row and run the provisioner, or by hand remove `apiKeyHelper` and `env.ANTHROPIC_BASE_URL` from their `~/.claude/settings.json`. Their own setup-token signs in on the next request.
+- **Pool down**: Uptime Kuma `[Internal] agent-pool` checks `/healthz`. It only proves the process is up: an expired or held sign-in shows as 401/403 or `account_on_hold` in the pod log and as `failed` rows in `claude.pool_requests`.
+- **Upgrade**: Renovate bumps the image once a week, Monday 03:00-05:00, because each bump restarts the one pod in front of every agent. The pod drains running requests for 60 s.
+
+## Fence
+
+Port 8317 serves the model API, the management API and the usage queue alike, and the management key opens every stored sign-in. The NetworkPolicy `agent-pool-ingress` admits only Traefik, Uptime Kuma, the namespace itself and the client namespaces. The API host routes only `/v1` and `/healthz`; the management paths are routed only on the admin host, behind Authentik. Five wrong management keys from one address ban it for 30 minutes, and through Traefik that address is Traefik's, so a mistyped key in the panel can lock the panel for everyone until the ban ends.
+
+## Known limits
+
+- One replica: a restart or a node loss stops every switched client until the pod is back.
+- Claude Code does not fetch the Meta org's policy limits behind a custom base URL.
+- CLIProxyAPI treats Claude Code as native only within the minor version line it was measured on. A Claude Code minor release that CLIProxyAPI has not measured yet is handled as a foreign client, which rewrites its betas and system prompt, until the image catches up.
+- The admin panel's JavaScript is downloaded from GitHub on first use (`disable-auto-update-panel: true` stops later updates).
