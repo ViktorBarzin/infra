@@ -1,0 +1,113 @@
+# promtool unit tests for the Basket alert group (stacks/monitoring
+# prometheus_chart_values.tpl, "- name: Basket"). tests/basket-alerts.test.sh
+# cuts the group out into basket.rules.yml and runs these with promtool.
+# Every web pod exports the same gauges, read from Postgres; promtool starts
+# time() at 0. Gauges per basket specs/001-prices/contracts/metrics-and-alerts.md.
+rule_files:
+  - basket.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  # tesco-xapi's Run at 30m ends blocked (a 403); its next Run, at 2h, ends
+  # ok. The alert holds from the blocked Run until the ok one. asda-algolia's
+  # newest Run failed, but the Source is switched off, so it never pages.
+  # aldi-search keeps ending ok.
+  - interval: 1m
+    input_series:
+      - series: 'basket_source_active{instance="pod-a", source="tesco-xapi", country="GB"}'
+        values: '1x180'
+      - series: 'basket_source_last_run_outcome{instance="pod-a", source="tesco-xapi", outcome="blocked"}'
+        values: '0x29 1x90 0x60'
+      - series: 'basket_source_last_run_outcome{instance="pod-a", source="tesco-xapi", outcome="ok"}'
+        values: '1x29 0x90 1x60'
+      - series: 'basket_source_active{instance="pod-a", source="asda-algolia", country="GB"}'
+        values: '0x180'
+      - series: 'basket_source_last_run_outcome{instance="pod-a", source="asda-algolia", outcome="failed"}'
+        values: '1x180'
+      - series: 'basket_source_active{instance="pod-a", source="aldi-search", country="GB"}'
+        values: '1x180'
+      - series: 'basket_source_last_run_outcome{instance="pod-a", source="aldi-search", outcome="ok"}'
+        values: '1x180'
+      - series: 'basket_source_last_run_outcome{instance="pod-a", source="aldi-search", outcome="empty"}'
+        values: '0x180'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: BasketSourceStopped
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: BasketSourceStopped
+        exp_alerts:
+          - exp_labels: {source: tesco-xapi, severity: warning, subsystem: basket}
+            exp_annotations:
+              summary: "Basket's last tesco-xapi run stopped without Prices"
+              description: "The newest finished Run of Basket Source tesco-xapi ended blocked, failed or empty. Read its last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_status, r.stop_reason, r.prices_seen, r.requests_by_status from run r join source s on s.id = r.source_id where s.slug = 'tesco-xapi' order by r.started_at desc limit 5\". stop_status 401, 403 or 429 is a real block by the site; stop_reason transport_unavailable or egress_unavailable means the fetch sidecar, chrome-service or the London proxy was missing, not the site; parse_error means the site changed its answer. Worker logs: homelab logs query '{namespace=\"basket\", container=\"worker\"}'. Do not retry the site by hand from the devvm, which shares the home address: the Source runs again on its own schedule."
+      - eval_time: 2h30m
+        alertname: BasketSourceStopped
+        exp_alerts: []
+
+  # kzp-file's Run at 2h ends empty, and morrisons-ws's at 2h fails; both
+  # page at once.
+  - interval: 1m
+    input_series:
+      - series: 'basket_source_active{instance="pod-a", source="kzp-file", country="BG"}'
+        values: '1x180'
+      - series: 'basket_source_last_run_outcome{instance="pod-a", source="kzp-file", outcome="empty"}'
+        values: '0x119 1x60'
+      - series: 'basket_source_active{instance="pod-a", source="morrisons-ws", country="GB"}'
+        values: '1x180'
+      - series: 'basket_source_last_run_outcome{instance="pod-a", source="morrisons-ws", outcome="failed"}'
+        values: '0x119 1x60'
+    alert_rule_test:
+      - eval_time: 2h1m
+        alertname: BasketSourceStopped
+        exp_alerts:
+          - exp_labels: {source: kzp-file, severity: warning, subsystem: basket}
+            exp_annotations:
+              summary: "Basket's last kzp-file run stopped without Prices"
+              description: "The newest finished Run of Basket Source kzp-file ended blocked, failed or empty. Read its last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_status, r.stop_reason, r.prices_seen, r.requests_by_status from run r join source s on s.id = r.source_id where s.slug = 'kzp-file' order by r.started_at desc limit 5\". stop_status 401, 403 or 429 is a real block by the site; stop_reason transport_unavailable or egress_unavailable means the fetch sidecar, chrome-service or the London proxy was missing, not the site; parse_error means the site changed its answer. Worker logs: homelab logs query '{namespace=\"basket\", container=\"worker\"}'. Do not retry the site by hand from the devvm, which shares the home address: the Source runs again on its own schedule."
+          - exp_labels: {source: morrisons-ws, severity: warning, subsystem: basket}
+            exp_annotations:
+              summary: "Basket's last morrisons-ws run stopped without Prices"
+              description: "The newest finished Run of Basket Source morrisons-ws ended blocked, failed or empty. Read its last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_status, r.stop_reason, r.prices_seen, r.requests_by_status from run r join source s on s.id = r.source_id where s.slug = 'morrisons-ws' order by r.started_at desc limit 5\". stop_status 401, 403 or 429 is a real block by the site; stop_reason transport_unavailable or egress_unavailable means the fetch sidecar, chrome-service or the London proxy was missing, not the site; parse_error means the site changed its answer. Worker logs: homelab logs query '{namespace=\"basket\", container=\"worker\"}'. Do not retry the site by hand from the devvm, which shares the home address: the Source runs again on its own schedule."
+
+  # tesco-xapi's newest ok Run ended at 0, by pod-a's read, and at 1h, by
+  # pod-b's; the newest decides. Its freshness limit is 2 days, so it is
+  # stale from 49h and pages 30 minutes later. iceland-algolia is as stale
+  # but inactive; aldi-search ends a Run every hour.
+  - interval: 1m
+    input_series:
+      - series: 'basket_source_active{instance="pod-a", source="tesco-xapi", country="GB"}'
+        values: '1x3000'
+      - series: 'basket_source_last_good_run_timestamp_seconds{instance="pod-a", source="tesco-xapi"}'
+        values: '0x3000'
+      - series: 'basket_source_last_good_run_timestamp_seconds{instance="pod-b", source="tesco-xapi"}'
+        values: '3600x3000'
+      - series: 'basket_source_freshness_seconds{instance="pod-a", source="tesco-xapi"}'
+        values: '172800x3000'
+      - series: 'basket_source_active{instance="pod-a", source="iceland-algolia", country="GB"}'
+        values: '0x3000'
+      - series: 'basket_source_last_good_run_timestamp_seconds{instance="pod-a", source="iceland-algolia"}'
+        values: '0x3000'
+      - series: 'basket_source_freshness_seconds{instance="pod-a", source="iceland-algolia"}'
+        values: '172800x3000'
+      - series: 'basket_source_active{instance="pod-a", source="aldi-search", country="GB"}'
+        values: '1x3000'
+      - series: 'basket_source_last_good_run_timestamp_seconds{instance="pod-a", source="aldi-search"}'
+        values: '0+60x3000'
+      - series: 'basket_source_freshness_seconds{instance="pod-a", source="aldi-search"}'
+        values: '172800x3000'
+    alert_rule_test:
+      - eval_time: 48h
+        alertname: BasketSourceStale
+        exp_alerts: []
+      - eval_time: 49h20m
+        alertname: BasketSourceStale
+        exp_alerts: []
+      - eval_time: 49h40m
+        alertname: BasketSourceStale
+        exp_alerts:
+          - exp_labels: {source: tesco-xapi, severity: warning, subsystem: basket}
+            exp_annotations:
+              summary: "Basket has no fresh tesco-xapi Prices"
+              description: "The newest ok Run of Basket Source tesco-xapi is older than its freshness limit, so its Prices show as stale and are not ranked. If BasketSourceStopped also fires for it, start there. Otherwise its Runs did not happen: check the worker is up (kubectl -n basket get pods) and read the Source's last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_reason from run r join source s on s.id = r.source_id where s.slug = 'tesco-xapi' order by r.started_at desc limit 5\". Do not retry the site by hand from the devvm, which shares the home address."

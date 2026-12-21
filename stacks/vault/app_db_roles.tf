@@ -43,6 +43,7 @@ variable "pg_app_roles" {
     listmonk-tatkovagradina = { username = "listmonk_tatkovagradina", rotation_schedule = "3 10 * * TUE", rotation_window = 3600 }
     # Same slot as mysql-wrongmove (main.tf): one consumer, one restart.
     wrongmove = { username = "wrongmove", rotation_schedule = "18 10 * * TUE", rotation_window = 3600 }
+    basket    = { username = "basket", rotation_schedule = "5 10 * * TUE", rotation_window = 3600 }
     # Not an app_databases entry: the read-only login on the wrongmove
     # database for Wrongmove's gate checks (stacks/dbaas wrongmove_readonly.tf).
     # Wrongmove's slot; no pod reads it, so its rotation restarts nothing.

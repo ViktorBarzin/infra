@@ -33,7 +33,10 @@ serves two distinct populations:
    `chrome_browser.py` tree that once sat under
    `stacks/f1-stream/files/backend/` was a vestigial design — the deployed
    tv image (built from `github.com/ViktorBarzin/tv`) does not use this
-   code path.
+   code path. **basket's worker** (`stacks/basket` `worker.tf`) drives it
+   for one grocery Source, Ocado, whose prices need a real browser: a
+   fresh context per run with `playwright-core` `connectOverCDP`, once a
+   day.
 2. **External dev-box Claude Code sessions** — pull an hourly snapshot
    of cookies + localStorage from `chrome.viktorbarzin.me/api/snapshot`
    (bearer-gated) and seed local `@playwright/mcp` instances in
@@ -270,9 +273,10 @@ Playwright 1.65's bundled node needs `libatomic1` installed on that base.
     fallback for `tv`, and `f1-stream` until that namespace is removed,
     by `kubernetes.io/metadata.name`, plus
     `chrome-service`'s own namespace for the harvester CronJob). `wealth`
-    carries no label and is admitted by name for pods labelled
-    `app=wealth-worker` only; the label rule excludes `wealth`, so a label
-    added there later does not open CDP to its other pods.
+    and `basket` carry no label and are admitted by name for pods labelled
+    `app=wealth-worker` and `app=basket-worker` only; the label rule
+    excludes both, so a label added there later does not open CDP to their
+    other pods.
   - **TCP/8080** (neko UI + WS signaling): only the `traefik` namespace.
   - **TCP/8088** (snapshot-server): only the `traefik` namespace
     (bearer-token check happens in `snapshot_server.py`).

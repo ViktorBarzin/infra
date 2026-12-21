@@ -745,6 +745,30 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// Viktor, 2026-12-21: grocery price questions go to basket, his app
+			// that collects daily Prices from UK and Bulgarian Chains (Forgejo
+			// viktor/basket, specs/004-explore). One product's price drop is
+			// the deals row.
+			Intent:  "compare grocery prices: cheapest chain or supermarket for a product or basket, price index, UK or Bulgarian grocery prices",
+			Use:     "basket's agent API https://basket.viktorbarzin.me/api/v1 or its MCP server https://basket.viktorbarzin.me/api/mcp (guide: https://basket.viktorbarzin.me/agents)",
+			Instead: "searching supermarket websites, scraping a chain yourself, or guessing from memory",
+			Synonyms: []string{"grocery", "groceries", "supermarket", "supermarkets",
+				"shop", "weekly shop", "how much", "costs", "unit price", "category", "basket",
+				"tesco", "sainsbury", "sainsburys", "asda", "aldi", "lidl", "morrisons", "waitrose",
+				"iceland", "ocado", "co-op", "kaufland", "billa", "fantastico", "ebag", "glovo", "kzp",
+				"bulgaria", "sofia", "milk", "bread", "eggs", "butter", "cheese", "dairy", "meat",
+				"vegetables", "fruit", "receipt", "receipts"},
+			Detail: []string{
+				"data:   daily Prices per Chain and Product type, London and Sofia; the Price index ranks",
+				"        Chains per Category, Country and day. Stale Prices are labelled, never ranked.",
+				"auth:   Authorization: Bearer <Authentik JWT> of a service account in group Basket Agents.",
+				"        The guide at /agents lists the queries and tools with one worked example each.",
+				"NOT:    sending requests to the chains' own sites: basket collects once a day and stops",
+				"        a source at its first 401, 403 or 429. Ask basket instead.",
+				"Docs:   infra docs/architecture/basket.md; app: Forgejo viktor/basket.",
+			},
+		},
+		{
 			Intent:   "see everything we self-host",
 			Use:      "homelab services [--search X]",
 			Synonyms: []string{"what do we run", "inventory", "services", "catalog", "self-hosted"},

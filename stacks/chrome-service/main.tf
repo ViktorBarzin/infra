@@ -992,8 +992,8 @@ module "ingress_hub" {
 }
 
 # --- NetworkPolicy: scoped ingress.
-# - TCP/9222 (Chromium CDP): only from labelled client namespaces; in wealth,
-#   only the wealth-worker pods.
+# - TCP/9222 (Chromium CDP): only from labelled client namespaces; in wealth
+#   and basket, only their worker pods.
 # - TCP/8080 (neko UI + WS signaling): only from the traefik namespace (public
 #   path is chrome.viktorbarzin.me → Traefik → neko; Authentik forward-auth
 #   gates external access at the Traefik layer, and neko's own admin password
@@ -1016,9 +1016,10 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
     }
     policy_types = ["Ingress"]
     ingress {
-      # Every labelled client namespace except wealth, which is admitted below
-      # for its worker pod only. wealth carries no label; the NotIn keeps a
-      # label added there later from opening CDP to every wealth pod.
+      # Every labelled client namespace except wealth and basket, which are
+      # admitted below for their worker pods only. Neither carries the label;
+      # the NotIn keeps a label added there later from opening CDP to every
+      # pod in them.
       from {
         namespace_selector {
           match_labels = {
@@ -1027,7 +1028,7 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
           match_expressions {
             key      = "kubernetes.io/metadata.name"
             operator = "NotIn"
-            values   = ["wealth"]
+            values   = ["wealth", "basket"]
           }
         }
       }
@@ -1043,6 +1044,21 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
         pod_selector {
           match_labels = {
             app = "wealth-worker"
+          }
+        }
+      }
+      # basket: only basket-worker drives Chrome (the Ocado source, over
+      # CDP). The web pod is internet-facing and CDP has no authentication,
+      # so it gets no access (stacks/basket worker.tf).
+      from {
+        namespace_selector {
+          match_labels = {
+            "kubernetes.io/metadata.name" = "basket"
+          }
+        }
+        pod_selector {
+          match_labels = {
+            app = "basket-worker"
           }
         }
       }

@@ -994,6 +994,9 @@ serverFiles:
           # serves them, and admitting them for all would add each app's
           # per-route histograms. So the keep reads "<name>;<namespace>", and
           # every other name is kept whatever its namespace.
+          # basket_.+ is the Basket app's (stacks/basket): each price Source's last
+          # Run outcome, last good Run and freshness limit, read by the Basket
+          # alert group.
           # NB the realtime_* and tasks_ops_total names are the tasks app's (TypeScript
           # build); listed by full name because realtime_ is a generic prefix.
           # NB kube_cronjob_spec_suspend is required by RenovateNotSucceeding (quiet
@@ -1009,7 +1012,7 @@ serverFiles:
           # (allowlisted on kube-state-metrics above), which every node-down and
           # capacity rule uses to leave Opportunistic workers out.
           - source_labels: [__name__, namespace]
-            regex: '(?:http_requests_total|http_request_duration_seconds_(?:bucket|sum|count));wrongmove|(?:memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|alert_fixer_.+|wrongmove_.+|ha_fleet_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_status_last_schedule_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_persistentvolumeclaim_annotations|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_unschedulable|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*);.*'
+            regex: '(?:http_requests_total|http_request_duration_seconds_(?:bucket|sum|count));wrongmove|(?:memory_.+|tripit_.+|reels_.+|wealth_.+|wifi_.+|cloud_.+|notify_.+|alert_fixer_.+|wrongmove_.+|basket_.+|ha_fleet_.+|realtime_listen_connected|realtime_last_notify_age_seconds|tasks_ops_total|sablier_.+|qbittorrent_.+|trivy_.+|kube_ingress_annotations|kube_deployment_annotations|kube_replicaset_annotations|kube_cronjob_status_last_successful_time|kube_cronjob_status_last_schedule_time|kube_cronjob_spec_suspend|kube_deployment_labels|kube_deployment_spec_replicas|kube_deployment_status_replicas_available|kube_deployment_status_replicas_unavailable|kube_job_status_active|kube_job_status_failed|kube_job_status_start_time|kube_node_info|kube_node_labels|kube_node_status_allocatable|kube_node_status_capacity|kube_node_status_condition|kube_persistentvolumeclaim_status_phase|kube_persistentvolumeclaim_annotations|kube_volumeattachment_info|kube_pod_container_resource_limits|kube_pod_container_resource_requests|kube_pod_container_status_restarts_total|kube_pod_container_status_last_terminated_reason|kube_pod_container_status_running|kube_pod_container_status_waiting_reason|kube_pod_info|kube_pod_status_phase|kube_pod_status_ready|kube_pod_status_reason|kube_pod_status_unschedulable|kube_resourcequota|kube_statefulset_replicas|kube_statefulset_status_replicas_ready|kube_daemonset_status_desired_number_scheduled|kube_daemonset_status_number_ready|kube_node_spec_unschedulable|node_cpu_seconds_total|node_disk_io_time_seconds_total|node_disk_read_bytes_total|node_disk_written_bytes_total|node_disk_reads_completed_total|node_disk_writes_completed_total|node_disk_discards_completed_total|node_disk_discarded_sectors_total|node_disk_read_time_seconds_total|node_disk_write_time_seconds_total|node_filesystem_avail_bytes|node_filesystem_size_bytes|node_filesystem_device_error|node_filesystem_readonly|node_hwmon_chip_names|node_hwmon_temp_celsius|node_load1|node_load15|node_load5|node_memory_MemAvailable_bytes|node_memory_MemTotal_bytes|node_memory_Buffers_bytes|node_memory_Cached_bytes|node_memory_MemFree_bytes|node_memory_SwapTotal_bytes|node_memory_SwapFree_bytes|node_network_receive_bytes_total|node_network_transmit_bytes_total|node_nfs_requests_total|node_uname_info|node_vmstat_oom_kill|coredns_cache_entries|coredns_cache_hits_total|coredns_cache_misses_total|coredns_dns_requests_total|coredns_dns_responses_total|coredns_forward_requests_total|coredns_forward_responses_total|coredns_build_info|process_cpu_seconds_total|process_resident_memory_bytes|process_start_time_seconds|up|pve_.*|node_netstat_Udp_.*);.*'
             action: keep
       - job_name: kubernetes-service-endpoints-slow
         honor_labels: true
@@ -9785,6 +9788,45 @@ serverFiles:
             annotations:
               summary: "Wrongmove's AI budget refused a {{ $labels.purpose }} request"
               description: "The budget guard (realestate-crawler web/src/server/ai/budget.server.ts) refused an Anthropic request for {{ $labels.purpose }} in the last hour before sending it, because this month's spend plus the request's cost would pass AI_MONTHLY_BUDGET_USD. Nothing was spent on it. The alert holds for an hour after the last refusal. Refusals by pod: homelab metrics query 'wrongmove_ai_requests_refused_total > 0'. Spend by purpose: homelab k8s db wrongmove -- \"select purpose, state, count(*), sum(coalesce(actual_usd, reserved_usd)) from ai_spend_ledger where month = date_trunc('month', now() at time zone 'UTC')::date group by purpose, state\"."
+      - name: Basket
+        # The Basket app (Forgejo viktor/basket, stacks/basket): daily grocery
+        # Prices from UK and Bulgarian Chains, one Source per Chain route. The
+        # web pod reads these gauges from Postgres when Prometheus scrapes it
+        # (basket specs/001-prices/contracts/metrics-and-alerts.md), so they
+        # hold across restarts; each rule takes the max over pods. A Source
+        # counts only while basket_source_active is 1: enabled, not retired,
+        # and with a route. Viktor switches this group on at
+        # notify.viktorbarzin.me; until then it reaches no one.
+        rules:
+          - alert: BasketSourceStopped
+            # The newest finished Run of an active Source ended blocked (the
+            # site answered 401, 403 or 429 and the Run sent nothing more),
+            # failed, or empty (no Price seen). The value holds until that
+            # Source's next Run finishes, so a daily Source that keeps
+            # stopping is one alert, raised the day it stops.
+            expr: |
+              max by (source) (basket_source_last_run_outcome{outcome=~"blocked|failed|empty"}) == 1
+                and on (source) max by (source) (basket_source_active) == 1
+            labels:
+              severity: warning
+              subsystem: basket
+            annotations:
+              summary: "Basket's last {{ $labels.source }} run stopped without Prices"
+              description: "The newest finished Run of Basket Source {{ $labels.source }} ended blocked, failed or empty. Read its last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_status, r.stop_reason, r.prices_seen, r.requests_by_status from run r join source s on s.id = r.source_id where s.slug = '{{ $labels.source }}' order by r.started_at desc limit 5\". stop_status 401, 403 or 429 is a real block by the site; stop_reason transport_unavailable or egress_unavailable means the fetch sidecar, chrome-service or the London proxy was missing, not the site; parse_error means the site changed its answer. Worker logs: homelab logs query '{namespace=\"basket\", container=\"worker\"}'. Do not retry the site by hand from the devvm, which shares the home address: the Source runs again on its own schedule."
+          - alert: BasketSourceStale
+            # The newest ok Run of an active Source is older than that
+            # Source's freshness limit (freshness_days, 2 for most), so its
+            # Prices no longer count as current in comparisons.
+            expr: |
+              time() - max by (source) (basket_source_last_good_run_timestamp_seconds) > max by (source) (basket_source_freshness_seconds)
+                and on (source) max by (source) (basket_source_active) == 1
+            for: 30m
+            labels:
+              severity: warning
+              subsystem: basket
+            annotations:
+              summary: "Basket has no fresh {{ $labels.source }} Prices"
+              description: "The newest ok Run of Basket Source {{ $labels.source }} is older than its freshness limit, so its Prices show as stale and are not ranked. If BasketSourceStopped also fires for it, start there. Otherwise its Runs did not happen: check the worker is up (kubectl -n basket get pods) and read the Source's last Runs: homelab k8s db basket -- \"select r.started_at, r.finished_at, r.outcome, r.stop_reason from run r join source s on s.id = r.source_id where s.slug = '{{ $labels.source }}' order by r.started_at desc limit 5\". Do not retry the site by hand from the devvm, which shares the home address."
       - name: Vermont access archive
         # stacks/vermont-access (infra#176): every day at 00:00 Sofia the
         # acs-archive CronJob copies the Vermont complex access-control events
