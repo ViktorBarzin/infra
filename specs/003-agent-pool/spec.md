@@ -116,6 +116,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - A client sends its own setup-token instead of a **Client key**. The **Pool** refuses it, so a setup-token can never be passed through.
 - A session is bound to an **Agent subscription** that hits its limit mid-session. The **Pool** moves the session to another **Agent subscription** only on a quota refusal, and the prompt cache starts again there.
 - The usage table is down. The collector keeps records in memory and retries. Records older than the **Pool**'s 1-hour retention can be lost, and the collector logs how many.
+- A running terminal session whose sign-in changes refuses its next send once ("This session belongs to another account, so nothing was sent"), because Claude Code records each session's route. A new process resuming the same conversation is not refused. T3 sessions moved without it.
 - The Meta Enterprise seat sends no 5h or weekly meter (only `anthropic-ratelimit-unified-representative-claim: overage`), so the simulated limits cannot be calibrated on it.
 - A model with no list price (a Codex model) is counted in tokens and priced at 0.
 - The Meta Enterprise seat sets an org policy for Claude Code. Claude Code does not fetch org policy behind a custom base URL, so that policy stops applying to switched users.
@@ -132,7 +133,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **key.names-principal**: Each **Client key** MUST start with `pool-<name>-`, where name is the OS user or the agent.
 - **key.delivery**: The provisioner MUST write each switched user's **Client key** to `~/.config/agent-pool/client-key`, mode 0600, and point that user's Claude Code and pi at the **Pool**. In-cluster agents MUST get their key through ESO.
 - **switch.per-user**: The roster key `agent_pool` MUST switch one devvm user to the **Pool** or back. Turning it off MUST remove the **Pool** settings, so the user's own setup-token signs in again.
-- **switch.no-restart**: A switch MUST NOT restart a running session or service. Claude Code reloads its settings while it runs, so a running session follows the switch on its next request, both ways.
+- **switch.no-notice**: A switch MUST NOT make a user re-send a prompt or answer a question. Claude Code refuses the first send of a running session whose sign-in changed, so a switch MUST restart each of the user's idle terminal sessions on the same conversation (Terminal Lobby's Restart). Sessions started while a user is switched MUST NOT be given the user's setup-token.
 - **sub.runtime**: **Agent subscriptions** MUST be added and removed in the **Pool**'s admin page, with no Terraform change and no client change.
 - **sub.phase1-claude**: The **Pool** MUST start with one Claude **Agent subscription**: a setup-token minted only for it, read from Vault.
 - **sub.phase1-codex**: The **Pool** MUST hold the **Shared Codex account** sign-in. The devvm copy in `/opt/codex-shared/auth.json` and its backup unit MUST be retired.

@@ -7,6 +7,9 @@
 #   - on, key already on disk: Vault is not asked again
 #   - off: the Pool settings come out, pi gets its old sign-in back, and the
 #     key file goes
+#   - the shell loaders (profile.d and start-claude.sh) skip the user's
+#     setup-token while the key file exists, so a new session does not warn
+#     that both it and apiKeyHelper are set (switch.no-notice)
 #
 # Run: bash scripts/test-t3-provision-agent-pool.sh
 set -uo pipefail
@@ -83,6 +86,20 @@ ok "off is logged" grep -q "agent pool OFF -> alice" "$CALLS"
 : > "$CALLS"
 install_agent_pool alice false
 no "a second off logs nothing" grep -q "OFF" "$CALLS"
+
+# 6. the setup-token loaders: skipped while switched, loaded again after off
+LOADER="$DIR/../playbooks/files/devvm/25-claude-oauth-token.sh"
+LAUNCHER="$DIR/workstation/skel/start-claude.sh"
+mkdir -p "$HOME_DIR/.config/claude-auth-sync"
+echo "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-test" > "$HOME_DIR/.config/claude-auth-sync/claude-oauth.env"
+loaded() { HOME="$HOME_DIR" CLAUDE_CODE_OAUTH_TOKEN="${1:-}" sh -c '. "$0"; echo "${CLAUDE_CODE_OAUTH_TOKEN:-}"' "$LOADER"; }
+ok "off: profile.d loads the setup-token" test "$(loaded)" = sk-ant-oat01-test
+mkdir -p "$HOME_DIR/.config/agent-pool"; echo "$KEY" > "$HOME_DIR/.config/agent-pool/client-key"
+ok "on: profile.d leaves the setup-token out" test -z "$(loaded)"
+ok "on: profile.d drops an inherited setup-token" test -z "$(loaded sk-ant-oat01-inherited)"
+ok "start-claude.sh checks the key file before loading the token" \
+  grep -q 'agent-pool/client-key' "$LAUNCHER"
+rm -f "$HOME_DIR/.config/agent-pool/client-key"
 
 echo "agent-pool provisioning: $pass passed, $fail failed"
 (( fail == 0 ))

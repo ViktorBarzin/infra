@@ -16,7 +16,7 @@ CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscripti
 
 **Testing**: `python3 -m unittest stacks/agent-pool/files/*_test.py`; `cd scripts/workstation && python3 -m pytest test_agent_pool_client.py test_roster_engine.py`; `bash scripts/test-t3-provision-agent-pool.sh`. Live checks per stage on new sessions in each harness.
 
-**Constraints**: No switch restarts a running session (switch.no-restart). The management API is never reachable without Authentik or from outside the fence (ops.fenced). No secret reaches the usage table (usage.no-secret).
+**Constraints**: A switch never makes a user re-send: idle terminal sessions are restarted on the same conversation (switch.no-notice). The management API is never reachable without Authentik or from outside the fence (ops.fenced). No secret reaches the usage table (usage.no-secret).
 
 ## Constitution Check
 
