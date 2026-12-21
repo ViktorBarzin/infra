@@ -1,6 +1,6 @@
 # `homelab message` — send/read personal messages as Viktor (WhatsApp → Messenger → Instagram)
 
-- **Status:** **WhatsApp + Messenger BUILT + landed** — `homelab message` in `cli` (v0.15.2, on master): Phase 1 WhatsApp (`--via wa`) 2026-07-20, Phase 2 **Facebook Messenger** (`--via messenger`) 2026-07-25, both validated live. Grilled + approved 2026-07-20. Instagram sending deliberately NOT built (Viktor's call 2026-07-25 — highest ban risk). **Instagram READ built 2026-12-16** (`--via instagram`, read-only, voice notes transcribed on the devvm; see "Instagram, read only").
+- **Status:** **WhatsApp + Messenger BUILT + landed** — `homelab message` in `cli` (v0.15.2, on master): Phase 1 WhatsApp (`--via wa`) 2026-07-20, Phase 2 **Facebook Messenger** (`--via messenger`) 2026-07-25, both validated live. Grilled + approved 2026-07-20. Instagram sending deliberately NOT built (Viktor's call 2026-07-25 — highest ban risk). **Instagram READ built 2026-12-16** (`--via instagram`, read-only, voice notes transcribed on the devvm; see "Instagram, read only"). **Viber read and send built 2026-12-21** (`--via viber`; not a browser automation: Viber Desktop for Linux in a per-account pod that sleeps when idle; see `docs/architecture/viber.md` and `specs/003-viber/`).
 - **Owning repo:** `infra` (`cli/` + a new dedicated chrome-service profile; docs canonical here).
 - **Grilled with:** `/grill-with-docs` (5 doc-research agents + 2 adversarial challengers; all load-bearing claims verified against primary sources — see References).
 

@@ -26,7 +26,7 @@ NoNewPrivileges=yes
 # The devvm disk shares a spindle with etcd, and the IO guard only throttles
 # user slices, so this unit limits itself. scheduler is "none" on the root LV, so
 # IOSchedulingClass would do nothing; the IOPS cap is the real limit.
-# By name: with the read cache, the root LV is not always dm-0 after a reboot.
+# By name: dm numbers can change after a reboot.
 IOReadIOPSMax=/dev/mapper/ubuntu--vg-ubuntu--lv 60
 Nice=15
 MemoryMax=512M

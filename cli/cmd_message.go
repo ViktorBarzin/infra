@@ -46,7 +46,7 @@ func canonicalVia(via string) string {
 		return "messenger"
 	case "instagram", "ig", "insta":
 		return "instagram"
-	case "viber":
+	case "viber", "vb":
 		return "viber"
 	default:
 		return via
@@ -284,7 +284,7 @@ USAGE
   homelab message read  [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L]
   homelab message contacts [--via wa|messenger|viber] [--search <q>]
   homelab message link --via viber
-  (--via defaults to wa; ig and insta mean instagram)
+  (--via defaults to wa; ig and insta mean instagram; vb means viber)
 
 VIBER
   Viber runs as a linked desktop device of your phone, in your own pod in the

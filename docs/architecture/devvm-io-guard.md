@@ -20,7 +20,7 @@ The existing limits did not engage for this load:
 | `devvm-io-fairshare`, `io.max` per user | Caps only when two or more users are active and devvm reads averaged over 15 ms in the last interval. Shares divide 400 riops. A lone user is uncapped |
 | `io.latency` | Not compiled into the guest or the Proxmox kernel |
 
-Since 2026-12-17 the devvm root LV has a writethrough read cache on the SSD, and T3's databases sit on their own HDD volume (`docs/runbooks/devvm-read-cache.md`). Cache hits return in about 0.2 ms, so the root LV's read await and io PSI fall when the cache is warm, and both guards then trigger less often. Their thresholds are unchanged: a cache miss still waits on `sdc`.
+Since 2026-12-17 T3's databases sit on their own HDD volume (`docs/runbooks/devvm-t3-data.md`). Every root LV read waits on `sdc`: the SSD read cache that ran from 2026-12-17 to 2026-12-19 was removed on 2026-12-21.
 
 ```mermaid
 flowchart LR

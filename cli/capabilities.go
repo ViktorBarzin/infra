@@ -676,6 +676,22 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// Viktor, 2026-12-21: read and send on Viber with the least resources;
+			// spec specs/003-viber, ADR-0052.
+			Intent:  "read, send or list Viber chats as yourself (e.g. a family group or a 1:1), or link your Viber account",
+			Use:     "homelab message read --via viber --to \"<chat name>\" [--limit N]  /  homelab message send --via viber --to \"<exact chat>\" \"<text>\"  /  homelab message contacts --via viber  /  homelab message link --via viber",
+			Instead: "the Viber bot API (EUR 100/mo, sees only its own chat) or Viber Desktop on the Windows VM",
+			Synonyms: []string{"viber", "vb", "rakuten viber", "family group",
+				"viber message", "viber chat", "viber messages", "read viber", "send viber"},
+			Detail: []string{
+				"Viber Desktop for Linux runs as a linked device of your phone in your own pod (stacks/viber,",
+				"        ns viber). The pod sleeps after 30 idle minutes; any verb wakes it (up to 90 s).",
+				"Send is text only, previews first and needs --yes; it is 'sent' only once Viber's store has it.",
+				"First use or a lost link: 'homelab message link --via viber' prints the QR code to scan.",
+				"        Design and recovery: docs/architecture/viber.md",
+			},
+		},
+		{
 			Intent:  "hand Muse a task only it can do (reach Viktor on WhatsApp, its own connectors, a multi-day errand)",
 			Use:     "homelab delegate muse \"<task>\" [--wait] [--expires 24h]",
 			Instead: "telling the user to ask Muse themselves, or a hand-typed homelab message send",

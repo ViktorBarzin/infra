@@ -352,7 +352,7 @@ resource "cloudflare_dns_record" "mail_mta_sts" {
 }
 
 resource "cloudflare_dns_record" "mail_dmarc" {
-  content = "\"v=DMARC1; p=quarantine; pct=100; fo=1; ri=3600; sp=quarantine; adkim=r; aspf=r; rua=mailto:dmarc@viktorbarzin.me,mailto:adb84997@inbox.ondmarc.com; ruf=mailto:dmarc@viktorbarzin.me,mailto:adb84997@inbox.ondmarc.com,mailto:postmaster@viktorbarzin.me;\""
+  content = "\"v=DMARC1; p=quarantine; pct=100; sp=quarantine; adkim=r; aspf=r\"" # no rua/ruf: the daily reports were noise
   name    = "_dmarc.viktorbarzin.me"
   proxied = false
   ttl     = 1
