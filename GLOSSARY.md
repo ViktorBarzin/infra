@@ -96,6 +96,26 @@ _Avoid_: kill switch, dead man's switch
 Work that normally runs in the Sofia cluster or on hosted CI and moves to an Opportunistic worker while one is online.
 _Avoid_: offload, overflow, burst
 
+**Maintenance window**:
+A planned period when the Sofia R730 is off, opened and closed by command.
+_Avoid_: downtime, outage (an outage is unplanned)
+
+**Listed app**:
+An app named in the maintenance list that keeps running read-write on the **Island** during a **Maintenance window**.
+_Avoid_: critical app, tagged app, tier-1 app
+
+**Island**:
+The set of services on the Dell Precision that serves the **Listed apps** without anything from Sofia during a **Maintenance window**.
+_Avoid_: standby cluster, DR site, failover cluster
+
+**Twin**:
+The copy of a **Listed app** that runs on the **Island**, generated from that app's live Deployment.
+_Avoid_: replica, clone, shadow
+
+**Saved page**:
+A copy of a site's HTML page that the outage Worker keeps at Cloudflare and serves when the origin does not answer.
+_Avoid_: cached page, snapshot, mirror
+
 ### Deal watches
 
 **Deal watch**:
