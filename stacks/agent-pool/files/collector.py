@@ -80,6 +80,8 @@ def harness(user_agent):
     if not ua:
         return "unknown"
     if ua.startswith("claude-cli/"):
+        if "t3-code" in ua:
+            return "t3"
         return "claude-sdk" if "sdk" in ua else "claude-code"
     if ua.startswith("pi"):
         return "pi"

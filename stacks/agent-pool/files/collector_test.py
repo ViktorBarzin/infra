@@ -230,6 +230,7 @@ class Attribution(unittest.TestCase):
         h = collector.harness
         self.assertEqual(h("claude-cli/2.1.353 (external, cli)"), "claude-code")
         self.assertEqual(h("claude-cli/2.1.353 (external, sdk-ts, agent-sdk/0.9)"), "claude-sdk")
+        self.assertEqual(h("claude-cli/2.1.353 (external, t3-code, agent-sdk/0.3.321)"), "t3")
         self.assertEqual(h("pi-coding-agent/0.40.1"), "pi")
         self.assertEqual(h("codex_cli_rs/0.128.0"), "codex")
         self.assertEqual(h("python-requests/2.32"), "python-requests")

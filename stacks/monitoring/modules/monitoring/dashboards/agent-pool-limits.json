@@ -610,7 +610,7 @@
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
       },
-      "description": "Program from the request's User-Agent: claude-code (terminal), claude-sdk (T3 and other SDK hosts), pi, codex.",
+      "description": "Program from the request's User-Agent: t3, claude-code (terminal and Terminal Lobby), claude-sdk (other SDK hosts), pi, codex.",
       "gridPos": {
         "x": 12,
         "y": 30,
