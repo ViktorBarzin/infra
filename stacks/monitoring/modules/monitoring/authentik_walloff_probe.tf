@@ -94,11 +94,16 @@ locals {
     # pages.viktorbarzin.me login-free paths (stacks/learn, ADR-0042, added
     # 2026-11-12): the stylesheet and vendored libraries, Bundle URLs and
     # public links. A sandboxed page loads all three without the sign-in
-    # cookie, so an Authentik 302 on any of them blanks every page. The all-zero
-    # cap and token answer 404 from Caddy when the carve-out is intact.
+    # cookie, so an Authentik 302 on any of them blanks every page. The Bundle
+    # and public-link targets are the canary below (answers 200). They were
+    # an all-zero cap and token that answered 404, once a minute each: on a
+    # service that idles at ~0.11 req/s those two probes alone made ~30.6% of
+    # its traffic 4xx (30-day daily mean), so HighService4xxRate (> 30%) sat on
+    # its threshold for learn-learn-80 and fired on 1589 of the 5-minute samples
+    # in the 14 days to 2026-12-21.
     "pages-assets"  = "https://pages.viktorbarzin.me/assets/page.css"
-    "pages-bundles" = "https://pages.viktorbarzin.me/c/00000000000000000000000000000000/"
-    "pages-public"  = "https://pages.viktorbarzin.me/p/00000000000000000000000000000000/"
+    "pages-bundles" = "https://pages.viktorbarzin.me/c/${local.pages_canary_cap}/canary.json"
+    "pages-public"  = "https://pages.viktorbarzin.me/p/${local.pages_canary_link_id}/"
   }
 
   # Carve-outs keyed on the request METHOD rather than the path, probed with an
