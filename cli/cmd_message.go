@@ -27,9 +27,11 @@ func messageCommands() []Command {
 		{Path: []string{"message", "send"}, Tier: TierWrite,
 			Summary: "send a message as you to one chat (exact name): message send [--via wa|messenger] --to <name> \"<text>\" [--dry-run|--yes]", Run: messageSend},
 		{Path: []string{"message", "read"}, Tier: TierRead,
-			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes and saves photos: message read [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]", Run: messageRead},
+			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes and saves photos: message read [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L] [--cached]", Run: messageRead},
 		{Path: []string{"message", "contacts"}, Tier: TierRead,
-			Summary: "list addressable chats: message contacts [--via wa|messenger] [--search <q>]", Run: messageContacts},
+			Summary: "list addressable chats: message contacts [--via wa|messenger|viber] [--search <q>] [--cached]", Run: messageContacts},
+		{Path: []string{"message", "viber-sync"}, Tier: TierRead,
+			Summary: "refresh the local Viber export from the Viber host (read-only copy of your Viber Desktop DB): message viber-sync", Run: messageViberSync},
 	}
 }
 
@@ -44,6 +46,8 @@ func canonicalVia(via string) string {
 		return "messenger"
 	case "instagram", "ig", "insta":
 		return "instagram"
+	case "viber", "vb":
+		return "viber"
 	default:
 		return via
 	}
@@ -58,6 +62,8 @@ func viaLabel(via string) string {
 		return "Messenger"
 	case "instagram":
 		return "Instagram"
+	case "viber":
+		return "Viber"
 	default:
 		return via
 	}
@@ -74,8 +80,13 @@ func requireVia(verb, via string) error {
 			return nil
 		}
 		return fmt.Errorf("message %s is refused on Instagram: homelab message is read-only there (the highest ban risk of the three platforms). Use `homelab message read --via instagram --to <name>`, and reply from the Instagram app yourself", verb)
+	case "viber":
+		if verb == "read" || verb == "contacts" {
+			return nil
+		}
+		return fmt.Errorf("message %s is refused on Viber: homelab message is read-only there (it reads an exported copy of your Viber Desktop database; there is no supported send path). Reply from Viber on your phone or desktop yourself", verb)
 	default:
-		return fmt.Errorf("--via %q not supported — use 'wa' (WhatsApp), 'messenger' (Facebook Messenger) or 'instagram' (read only)", via)
+		return fmt.Errorf("--via %q not supported — use 'wa' (WhatsApp), 'messenger' (Facebook Messenger), 'instagram' (read only) or 'viber' (read only)", via)
 	}
 }
 
@@ -162,6 +173,9 @@ func messageRead(args []string) error {
 	if canonicalVia(o.via) == "instagram" {
 		return messageReadInstagram(o)
 	}
+	if canonicalVia(o.via) == "viber" {
+		return messageReadViber(o)
+	}
 	return runMessageAutomation(o, "read", o.to)
 }
 
@@ -176,6 +190,9 @@ func messageContacts(args []string) error {
 	}
 	if err := requireVia("contacts", o.via); err != nil {
 		return err
+	}
+	if canonicalVia(o.via) == "viber" {
+		return messageContactsViber(o)
 	}
 	return runMessageAutomation(o, "contacts", "")
 }
@@ -244,9 +261,10 @@ are refused there (highest ban risk).
 
 USAGE
   homelab message send  [--via wa|messenger] --to <name> "<text>" [--dry-run] [--yes]
-  homelab message read  [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]
-  homelab message contacts [--via wa|messenger] [--search <q>]
-  (--via defaults to wa; ig and insta mean instagram)
+  homelab message read  [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L] [--cached]
+  homelab message contacts [--via wa|messenger|viber] [--search <q>] [--cached]
+  homelab message viber-sync
+  (--via defaults to wa; ig and insta mean instagram; vb means viber)
 
 INSTAGRAM (read only)
   homelab message read --via instagram --to "<chat name>" [--limit 20] [--lang bg]
@@ -270,6 +288,19 @@ INSTAGRAM (read only)
   those fetches). Opening the chat marks it seen. It stops
   at the first login page, checkpoint, suspicious-activity page or HTTP
   401/403/429 and never retries; run it at most a few times a day.
+
+VIBER (read only)
+  homelab message contacts --via viber [--search <q>]
+  homelab message read --via viber --to "<chat name>" [--limit 20] [--cached]
+  Viber has no web client, so this does not drive a browser. A Windows host
+  (Proxmox VM 300) keeps Viber Desktop signed in; a frida live-export copies
+  Viber's own unlocked database to a plaintext SQLite file, which is synced
+  here. read/contacts parse that file. By default each call first refreshes it
+  from the host (a few seconds); --cached skips the refresh and reads the last
+  sync. 'viber-sync' refreshes without reading. There is NO send on Viber.
+  --to is the chat name as 'contacts' lists it (1:1 shows the contact, groups
+  show the group name); a substring also matches when unambiguous. Host setup
+  and the ban/consent rationale: docs/runbooks/viber-read.md.
 
 SAFETY (why this is deliberately not a fire-and-forget tool)
   - --to is the chat's name as it appears in the chat list (case does not
