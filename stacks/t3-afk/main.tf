@@ -74,11 +74,25 @@ resource "kubernetes_manifest" "external_secret" {
         name = "vault-kv"
         kind = "ClusterSecretStore"
       }
-      target = { name = "t3-afk-secrets" }
+      target = {
+        name = "t3-afk-secrets"
+        # Merge keeps every key below and adds the agent pool's address.
+        template = {
+          engineVersion = "v2"
+          mergePolicy   = "Merge"
+          data          = { ANTHROPIC_BASE_URL = "http://agent-pool.agent-pool.svc.cluster.local:8317" }
+        }
+      }
       data = [
         {
           secretKey = "CLAUDE_CODE_OAUTH_TOKEN"
           remoteRef = { key = "claude-agent-service", property = "claude_oauth_token" }
+        },
+        {
+          # Its own Client key to the agent pool (specs/003-agent-pool). Claude
+          # Code prefers it over CLAUDE_CODE_OAUTH_TOKEN, which stays for rollback.
+          secretKey = "ANTHROPIC_AUTH_TOKEN"
+          remoteRef = { key = "agent-pool", property = "client_key_t3_afk" }
         },
         {
           secretKey = "GITHUB_TOKEN"

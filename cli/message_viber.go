@@ -1,14 +1,19 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"image/color"
 	"image/png"
 	"io"
+	"mime"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -20,23 +25,23 @@ import (
 )
 
 // `homelab message read|send|contacts|link --via viber` talks to one Viber
-// Desktop pod per account through `kubectl exec ... viber-helper`, with the
-// caller's own kubeconfig. Spec: specs/003-viber/spec.md; the fixed seam with
-// the pod is specs/003-viber/contracts/pod-helper.md. The pod sleeps at 0
-// replicas; every verb wakes it first (sleep.wake-on-call).
+// relay per account over HTTP. The relay is a Windows app that drives a linked
+// Viber Desktop and exposes a small JSON API (GET /status, /chats, /messages,
+// /media/<id>, /link, /link/window.png; POST /send). Every request carries a
+// bearer token; the relay keeps only its sha256 and the real token is in Vault.
+// Spec: specs/003-viber/spec.md.
 
-// viberAccount is one entry of the account map (access.one-pod-per-account).
+// viberAccount is one entry of the account map (access.one-relay-per-account).
 type viberAccount struct {
-	namespace   string
-	statefulSet string
-	pod         string
-	tz          string
+	baseURL   string
+	vaultPath string
+	tz        string
 }
 
-// viberAccounts maps an OS user to the one Viber pod it may use
+// viberAccounts maps an OS user to the one Viber relay it may use
 // (access.own-account-only). A new account is one new entry.
 var viberAccounts = map[string]viberAccount{
-	"wizard": {namespace: "viber", statefulSet: "viber-viktor", pod: "viber-viktor-0", tz: "Europe/London"},
+	"wizard": {baseURL: "http://192.168.1.230:8765", vaultPath: "secret/viber/viktor", tz: "Europe/London"},
 }
 
 func viberAccountFor(osUser string) (viberAccount, error) {
@@ -47,53 +52,74 @@ func viberAccountFor(osUser string) (viberAccount, error) {
 	return a, nil
 }
 
-const (
-	viberContainer    = "viber"
-	viberPoll         = 3 * time.Second
-	viberWakeLimit    = 90 * time.Second // from the scale (sleep.wake-on-call)
-	viberStartLimit   = 60 * time.Second // a running pod still reporting "starting"
-	viberSettle       = 5 * time.Second  // newest event unchanged this long
-	viberLinkLimit    = 10 * time.Minute // link.wait-limit
-	viberLinkSettle   = 2 * time.Minute  // no_qr after a shown code before link gives up
-	viberMaxLimit     = 500
-	viberNotLinkedMsg = "Viber is not linked; run homelab message link --via viber"
-	viberStoreMsg     = "cannot open the Viber message store"
-	viberLoggedOutMsg = "Viber is logged out on this device (removed from the phone); run homelab message link --via viber"
+// Poll cadences and limits. The fake clock in tests makes the sleeps instant,
+// so these stay at their production values; they are vars so a test may shrink
+// them if it ever needs real time.
+var (
+	viberWakePoll  = 2 * time.Second  // retry a 202 this often
+	viberWakeLimit = 90 * time.Second // give up on a starting Viber after this
+	viberLinkPoll  = 3 * time.Second  // re-check the link state this often
+	viberLinkLimit = 10 * time.Minute // link.wait-limit
 )
 
-// viberRunner runs kubectl with args and returns its stdout, also when it
-// fails: the helper prints its error object on stdout and exits 1.
-type viberRunner interface {
-	Run(stdin []byte, args ...string) ([]byte, error)
+// viberRequestTimeout bounds one HTTP round-trip; a relay that does not answer
+// within it is reported as unreachable. Injected per client as reqTimeout.
+var viberRequestTimeout = 10 * time.Second
+
+// viberSendTimeout bounds POST /send, which blocks while the relay settles
+// Viber, opens the chat, types and confirms in the store (up to ~55 s).
+var viberSendTimeout = 120 * time.Second
+
+const (
+	viberMaxLimit     = 500
+	viberMaxFileBytes = 200 << 20 // 200 MB
+	viberNotLinkedMsg = "Viber is not linked; run homelab message link --via viber"
+	viberLoggedOutMsg = "Viber is logged out; run homelab message link --via viber"
+	viberStoreMsg     = "cannot open the Viber message store"
+	viberStartingMsg  = "Viber is starting"
+	viberNoAnswerMsg  = "the Viber app on the VM does not answer"
+	viberUnauthMsg    = "the Viber relay rejected the token"
+)
+
+// viberToken reads the bearer token from Vault, the way other homelab Vault
+// reads do. Tests stub it.
+var viberToken = func(vaultPath string) (string, error) {
+	out, err := exec.Command("vault", "kv", "get", "-field=token", vaultPath).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
-type kubectlViberRunner struct{}
-
-func (kubectlViberRunner) Run(stdin []byte, args ...string) ([]byte, error) {
-	cmd := exec.Command("kubectl", args...)
-	if stdin != nil {
-		cmd.Stdin = bytes.NewReader(stdin)
-	}
+// viberQREncode renders a payload string to a QR-code PNG. The relay sends the
+// login code as a payload (viber://auth?...), so the CLI draws the code itself;
+// qrencode is the same tool the pod backend used. Tests stub it.
+var viberQREncode = func(payload string) ([]byte, error) {
+	cmd := exec.Command("qrencode", "-t", "PNG", "-s", "8", "-o", "-", payload)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			err = fmt.Errorf("%w: %s", err, msg)
+			return nil, fmt.Errorf("qrencode: %s", msg)
 		}
+		return nil, fmt.Errorf("qrencode: %w", err)
 	}
-	return out, err
+	return out, nil
 }
 
-// viberClient is one caller's handle on their account's pod.
+// viberClient is one caller's handle on their account's relay.
 type viberClient struct {
-	acct    viberAccount
-	run     viberRunner
-	stdout  io.Writer
-	stderr  io.Writer
-	now     func() time.Time
-	sleep   func(time.Duration)
-	dataDir string
+	baseURL    string
+	token      string
+	http       *http.Client
+	tz         string
+	stdout     io.Writer
+	stderr     io.Writer
+	now        func() time.Time
+	sleep      func(time.Duration)
+	dataDir    string
+	reqTimeout time.Duration
 }
 
 // newViberClient builds the client for the calling OS user. Tests replace it.
@@ -106,14 +132,21 @@ var newViberClient = func() (*viberClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	token, err := viberToken(acct.vaultPath)
+	if err != nil {
+		return nil, fmt.Errorf("no Viber token for %s", u.Username)
+	}
 	return &viberClient{
-		acct:    acct,
-		run:     kubectlViberRunner{},
-		stdout:  os.Stdout,
-		stderr:  os.Stderr,
-		now:     time.Now,
-		sleep:   time.Sleep,
-		dataDir: viberDataDir(),
+		baseURL:    acct.baseURL,
+		token:      token,
+		http:       &http.Client{},
+		tz:         acct.tz,
+		stdout:     os.Stdout,
+		stderr:     os.Stderr,
+		now:        time.Now,
+		sleep:      time.Sleep,
+		dataDir:    viberDataDir(),
+		reqTimeout: viberRequestTimeout,
 	}, nil
 }
 
@@ -135,191 +168,143 @@ func viberCheckLimit(n int) error {
 	return nil
 }
 
-// --- pod helper -------------------------------------------------------------
+// --- transport --------------------------------------------------------------
 
-// viberHelperError is the helper's one-line error object.
-type viberHelperError struct {
-	Code       string   `json:"error"`
-	Message    string   `json:"message"`
-	Candidates []string `json:"candidates"`
-	Open       string   `json:"open"`
+// viberResp is one relay response: its status, headers and body bytes.
+type viberResp struct {
+	status int
+	header http.Header
+	body   []byte
 }
 
-func (e *viberHelperError) Error() string {
-	return "viber-helper: " + e.Code + ": " + e.Message
+// do runs one relay call, carrying the bearer. It handles the states that may
+// answer any call: 202 (Viber starting) is retried every viberWakePoll up to
+// viberWakeLimit, printing "waking Viber" once; 401 and 409 become the
+// contract's errors. Every other status is handed back for the caller to read.
+func (c *viberClient) do(method, path string, body []byte, contentType string) (*viberResp, error) {
+	deadline := c.now().Add(viberWakeLimit)
+	woke := false
+	for {
+		resp, err := c.once(method, path, body, contentType)
+		if err != nil {
+			return nil, err
+		}
+		if resp.status == http.StatusAccepted {
+			if !woke {
+				fmt.Fprintln(c.stderr, "waking Viber")
+				woke = true
+			}
+			if !c.now().Before(deadline) {
+				return nil, errors.New(viberStartingMsg)
+			}
+			c.sleep(viberWakePoll)
+			continue
+		}
+		switch resp.status {
+		case http.StatusUnauthorized:
+			return nil, errors.New(viberUnauthMsg)
+		case http.StatusConflict:
+			return nil, viberConflictError(resp.body)
+		}
+		return resp, nil
+	}
 }
 
-func (c *viberClient) kubectl(stdin []byte, args ...string) ([]byte, error) {
-	return c.run.Run(stdin, kubectlBase(c.acct.namespace, args...)...)
+// once runs a single HTTP round-trip, bounded by reqTimeout.
+func (c *viberClient) once(method, path string, body []byte, contentType string) (*viberResp, error) {
+	timeout := c.reqTimeout
+	if timeout <= 0 {
+		timeout = viberRequestTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	var r io.Reader
+	if body != nil {
+		r = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, r)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if viberIsTimeout(err) {
+			return nil, errors.New(viberNoAnswerMsg)
+		}
+		return nil, fmt.Errorf("cannot reach the Viber relay at %s: %w", c.baseURL, err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		if viberIsTimeout(err) {
+			return nil, errors.New(viberNoAnswerMsg)
+		}
+		return nil, fmt.Errorf("cannot read the Viber relay response: %w", err)
+	}
+	return &viberResp{status: resp.StatusCode, header: resp.Header, body: b}, nil
 }
 
-// helper runs `viber-helper <sub...>` in the account's pod. A failure that
-// carries the helper's error object comes back as *viberHelperError.
-func (c *viberClient) helper(stdin []byte, sub ...string) ([]byte, error) {
-	args := []string{"exec"}
-	if stdin != nil {
-		args = append(args, "-i")
+func viberIsTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
 	}
-	args = append(args, c.acct.pod, "-c", viberContainer, "--", "viber-helper")
-	out, err := c.kubectl(stdin, append(args, sub...)...)
-	if err == nil {
-		return out, nil
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
 	}
-	line, _, _ := bytes.Cut(bytes.TrimSpace(out), []byte("\n"))
-	var he viberHelperError
-	if json.Unmarshal(line, &he) == nil && he.Code != "" {
-		return out, &he
-	}
-	return out, fmt.Errorf("viber-helper %s in %s/%s: %w", sub[0], c.acct.namespace, c.acct.pod, err)
+	return false
 }
 
-// viberCommonError turns the helper's shared error codes into the contract's
-// messages; other errors pass through.
-func viberCommonError(err error) error {
-	var he *viberHelperError
-	if !errors.As(err, &he) {
-		return err
+// viberConflictError turns a 409 into the contract's message.
+func viberConflictError(body []byte) error {
+	var e struct {
+		Error   string `json:"error"`
+		Version string `json:"version"`
 	}
-	switch he.Code {
-	case "starting":
-		return errors.New("Viber is starting")
+	_ = json.Unmarshal(body, &e)
+	switch e.Error {
+	case "untested_version":
+		return fmt.Errorf("Viber %s is not tested with this app", e.Version)
 	case "not_linked":
 		return errors.New(viberNotLinkedMsg)
 	case "logged_out":
 		return errors.New(viberLoggedOutMsg)
-	case "store_unavailable":
-		// The helper's message names the cause (a full /run/viber, a store
-		// that kept changing); keep it.
-		if strings.HasPrefix(he.Message, viberStoreMsg+": ") {
-			return errors.New(he.Message)
+	case "":
+		return errors.New("the Viber relay refused the request")
+	default:
+		return fmt.Errorf("the Viber relay refused the request: %s", e.Error)
+	}
+}
+
+// viberUnexpected turns a non-200 relay response a caller did not expect into
+// an error, recognising the store-unavailable 500.
+func viberUnexpected(resp *viberResp) error {
+	var e struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(resp.body, &e)
+	if resp.status == http.StatusInternalServerError && e.Error == "internal" && strings.Contains(strings.ToLower(e.Message), "store") {
+		// The relay's message may name the cause (a full disk, a store that
+		// kept changing); keep it when it reads as the store message.
+		if strings.HasPrefix(e.Message, viberStoreMsg+": ") {
+			return errors.New(e.Message)
 		}
 		return errors.New(viberStoreMsg)
 	}
-	return err
-}
-
-// viberLines decodes the helper's JSON-lines output.
-func viberLines[T any](out []byte) ([]T, error) {
-	var items []T
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var v T
-		if err := json.Unmarshal(line, &v); err != nil {
-			return nil, fmt.Errorf("viber-helper printed a line that is not JSON: %w", err)
-		}
-		items = append(items, v)
+	detail := e.Error
+	if detail == "" {
+		detail = strings.TrimSpace(string(resp.body))
 	}
-	return items, sc.Err()
-}
-
-func viberOne[T any](out []byte) (T, error) {
-	var zero T
-	items, err := viberLines[T](out)
-	if err != nil {
-		return zero, err
+	if detail == "" {
+		detail = http.StatusText(resp.status)
 	}
-	if len(items) != 1 {
-		return zero, fmt.Errorf("viber-helper printed %d objects, want 1", len(items))
-	}
-	return items[0], nil
-}
-
-type viberStatus struct {
-	State       string `json:"state"`
-	QR          string `json:"qr"`
-	QRUTF8      string `json:"qr_utf8"`
-	NewestEvent int64  `json:"newest_event"`
-}
-
-func (c *viberClient) status() (viberStatus, error) {
-	out, err := c.helper(nil, "status")
-	if err != nil {
-		return viberStatus{}, viberCommonError(err)
-	}
-	return viberOne[viberStatus](out)
-}
-
-// --- wake -------------------------------------------------------------------
-
-type viberWaitMode int
-
-const (
-	viberWaitSettled     viberWaitMode = iota // read, send, contacts
-	viberWaitNotStarting                      // link
-)
-
-// ensureAwake wakes a sleeping pod and waits for Viber (sleep.wake-on-call).
-// In viberWaitSettled mode it returns once Viber is linked and, after a wake,
-// its newest event held still for 5 s; any other state is an error. In
-// viberWaitNotStarting mode it returns the first state that is not starting.
-func (c *viberClient) ensureAwake(mode viberWaitMode) (viberStatus, error) {
-	out, err := c.kubectl(nil, "get", "statefulset", c.acct.statefulSet, "-o", "jsonpath={.spec.replicas}")
-	if err != nil {
-		return viberStatus{}, fmt.Errorf("cannot read StatefulSet %s/%s: %w", c.acct.namespace, c.acct.statefulSet, err)
-	}
-	woke := strings.TrimSpace(string(out)) == "0"
-	deadline := c.now().Add(viberStartLimit)
-	if woke {
-		fmt.Fprintln(c.stderr, "waking Viber")
-		if _, err := c.kubectl(nil, "scale", "statefulset", c.acct.statefulSet, "--replicas=1"); err != nil {
-			return viberStatus{}, fmt.Errorf("cannot wake Viber: %w", err)
-		}
-		deadline = c.now().Add(viberWakeLimit)
-	}
-	starting := errors.New("Viber is starting")
-
-	for {
-		out, err := c.kubectl(nil, "get", "pod", c.acct.pod, "-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
-		if err == nil && strings.TrimSpace(string(out)) == "True" {
-			break
-		}
-		if err != nil && !strings.Contains(err.Error(), "NotFound") {
-			return viberStatus{}, fmt.Errorf("cannot read pod %s/%s: %w", c.acct.namespace, c.acct.pod, err)
-		}
-		if !c.now().Before(deadline) {
-			return viberStatus{}, starting
-		}
-		c.sleep(viberPoll)
-	}
-
-	var lastEvent int64
-	var lastChange time.Time
-	seen := false
-	for {
-		st, err := c.status()
-		if err != nil {
-			return viberStatus{}, err
-		}
-		switch {
-		case st.State == "starting":
-		case mode == viberWaitNotStarting:
-			return st, nil
-		case st.State == "linked":
-			if !woke {
-				return st, nil
-			}
-			if !seen || st.NewestEvent != lastEvent {
-				seen, lastEvent, lastChange = true, st.NewestEvent, c.now()
-			} else if c.now().Sub(lastChange) >= viberSettle {
-				return st, nil
-			}
-		case st.State == "logged_out":
-			return st, errors.New(viberLoggedOutMsg)
-		case st.State == "qr" || st.State == "no_qr":
-			return st, errors.New(viberNotLinkedMsg)
-		default:
-			return st, fmt.Errorf("Viber reports an unknown state %q", st.State)
-		}
-		if !c.now().Before(deadline) {
-			return viberStatus{}, starting
-		}
-		c.sleep(viberPoll)
-	}
+	return fmt.Errorf("the Viber relay answered %d: %s", resp.status, detail)
 }
 
 // --- chats ------------------------------------------------------------------
@@ -328,53 +313,97 @@ type viberChat struct {
 	ID   int64  `json:"chat_id"`
 	Name string `json:"name"`
 	Last int64  `json:"last"`
+	Kind string `json:"kind"`
 }
 
 func viberNameList(names []string) string {
 	return "\n  " + strings.Join(names, "\n  ")
 }
 
-func (c *viberClient) resolve(name string, exact bool) (viberChat, error) {
-	sub := []string{"resolve", "--name", name}
-	if exact {
-		sub = append(sub, "--exact")
+func viberChatNames(chats []viberChat) []string {
+	names := make([]string, len(chats))
+	for i, ch := range chats {
+		names[i] = ch.Name
 	}
-	out, err := c.helper(nil, sub...)
+	return names
+}
+
+// getChats fetches the chat list (newest first), optionally filtered by search.
+func (c *viberClient) getChats(search string) ([]viberChat, error) {
+	path := "/chats"
+	if search != "" {
+		path += "?search=" + url.QueryEscape(search)
+	}
+	resp, err := c.do("GET", path, nil, "")
 	if err != nil {
-		var he *viberHelperError
-		if errors.As(err, &he) {
-			switch {
-			case he.Code == "ambiguous":
-				return viberChat{}, fmt.Errorf("%q matches several chats:%s", name, viberNameList(he.Candidates))
-			case he.Code == "no_chat" && exact:
-				// The helper picks the close matches (partial matches, else every chat).
-				if len(he.Candidates) == 0 {
-					return viberChat{}, fmt.Errorf("no chat named exactly %q; close matches: none (homelab message contacts --via viber lists the chats)", name)
-				}
-				return viberChat{}, fmt.Errorf("no chat named exactly %q; close matches:%s", name, viberNameList(he.Candidates))
-			case he.Code == "no_chat":
-				return viberChat{}, fmt.Errorf("no Viber chat named %q; chats:%s", name, viberNameList(he.Candidates))
-			}
-		}
-		return viberChat{}, viberCommonError(err)
+		return nil, err
 	}
-	return viberOne[viberChat](out)
+	if resp.status != http.StatusOK {
+		return nil, viberUnexpected(resp)
+	}
+	var chats []viberChat
+	if err := json.Unmarshal(resp.body, &chats); err != nil {
+		return nil, fmt.Errorf("the Viber relay sent an unreadable chat list: %w", err)
+	}
+	return chats, nil
+}
+
+// viberResolveRead picks the chat for `read` by case-insensitive substring; an
+// exact name wins outright (read.chat-by-name). Zero or several matches error.
+func viberResolveRead(chats []viberChat, name string) (viberChat, error) {
+	lname := strings.ToLower(strings.TrimSpace(name))
+	var exact, subs []viberChat
+	for _, ch := range chats {
+		l := strings.ToLower(ch.Name)
+		if l == lname {
+			exact = append(exact, ch)
+		}
+		if strings.Contains(l, lname) {
+			subs = append(subs, ch)
+		}
+	}
+	if len(exact) == 1 {
+		return exact[0], nil
+	}
+	switch len(subs) {
+	case 1:
+		return subs[0], nil
+	case 0:
+		return viberChat{}, fmt.Errorf("no Viber chat named %q; chats:%s", name, viberNameList(viberChatNames(chats)))
+	default:
+		return viberChat{}, fmt.Errorf("%q matches several chats:%s", name, viberNameList(viberChatNames(subs)))
+	}
+}
+
+// viberResolveSend picks the chat for `send` by case-insensitive EXACT name
+// (send.exact-chat). No exact match lists the close (substring) names.
+func viberResolveSend(chats []viberChat, name string) (viberChat, error) {
+	lname := strings.ToLower(strings.TrimSpace(name))
+	var exact, subs []viberChat
+	for _, ch := range chats {
+		l := strings.ToLower(ch.Name)
+		switch {
+		case l == lname:
+			exact = append(exact, ch)
+		case strings.Contains(l, lname):
+			subs = append(subs, ch)
+		}
+	}
+	if len(exact) == 1 {
+		return exact[0], nil
+	}
+	if len(exact) > 1 {
+		return viberChat{}, fmt.Errorf("%q matches several chats:%s", name, viberNameList(viberChatNames(exact)))
+	}
+	if len(subs) == 0 {
+		return viberChat{}, fmt.Errorf("no chat named exactly %q; close matches: none (homelab message contacts --via viber lists the chats)", name)
+	}
+	return viberChat{}, fmt.Errorf("no chat named exactly %q; close matches:%s", name, viberNameList(viberChatNames(subs)))
 }
 
 // contacts prints the chat names, newest activity first (contacts.lists-chats).
 func (c *viberClient) contacts(search string) error {
-	if _, err := c.ensureAwake(viberWaitSettled); err != nil {
-		return err
-	}
-	sub := []string{"chats"}
-	if search != "" {
-		sub = append(sub, "--search", search)
-	}
-	out, err := c.helper(nil, sub...)
-	if err != nil {
-		return viberCommonError(err)
-	}
-	chats, err := viberLines[viberChat](out)
+	chats, err := c.getChats(search)
 	if err != nil {
 		return err
 	}
@@ -390,8 +419,7 @@ type viberMedia struct {
 	Kind       string `json:"kind"`
 	Downloaded bool   `json:"downloaded"`
 	Name       string `json:"name"`
-	Ext        string `json:"ext"`
-	Duration   int64  `json:"duration"` // seconds
+	Duration   int64  `json:"duration"` // milliseconds
 }
 
 type viberMessage struct {
@@ -405,26 +433,40 @@ type viberMessage struct {
 	Media     *viberMedia `json:"media"`
 }
 
+// getMessages fetches the last limit messages of a chat, oldest first.
+func (c *viberClient) getMessages(chatID int64, limit int) ([]viberMessage, error) {
+	path := fmt.Sprintf("/messages?chat_id=%d&limit=%d", chatID, limit)
+	resp, err := c.do("GET", path, nil, "")
+	if err != nil {
+		return nil, err
+	}
+	if resp.status != http.StatusOK {
+		return nil, viberUnexpected(resp)
+	}
+	var msgs []viberMessage
+	if err := json.Unmarshal(resp.body, &msgs); err != nil {
+		return nil, fmt.Errorf("the Viber relay sent an unreadable message list: %w", err)
+	}
+	return msgs, nil
+}
+
 // read prints the last limit messages of the chat named to, oldest first
-// (read.last-n-oldest-first, read.line-format). It runs only read-only helper
-// subcommands (read.no-writes).
+// (read.last-n-oldest-first, read.line-format). It only reads: resolve, fetch
+// and media download, never a write (read.no-writes).
 func (c *viberClient) read(to string, limit int) error {
-	loc, err := time.LoadLocation(c.acct.tz)
+	loc, err := time.LoadLocation(c.tz)
 	if err != nil {
-		return fmt.Errorf("time zone %s: %w", c.acct.tz, err)
+		return fmt.Errorf("time zone %s: %w", c.tz, err)
 	}
-	if _, err := c.ensureAwake(viberWaitSettled); err != nil {
-		return err
-	}
-	chat, err := c.resolve(to, false)
+	chats, err := c.getChats("")
 	if err != nil {
 		return err
 	}
-	out, err := c.helper(nil, "read", "--chat-id", strconv.FormatInt(chat.ID, 10), "--limit", strconv.Itoa(limit))
+	chat, err := viberResolveRead(chats, to)
 	if err != nil {
-		return viberCommonError(err)
+		return err
 	}
-	msgs, err := viberLines[viberMessage](out)
+	msgs, err := c.getMessages(chat.ID, limit)
 	if err != nil {
 		return err
 	}
@@ -469,11 +511,10 @@ func formatViberLine(m viberMessage, media string, loc *time.Location) string {
 var viberLineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\u2028", "\n", "\u2029", "\n", "\u0085", "\n", "\v", "\n", "\f", "\n")
 
 // viberSenderLabel is the sender column of a read line (read.line-format).
-// Only the owner's own messages print a bare "me". A remote sender picks
-// their own name, so it is flattened to one line and quoted whenever it
-// could pass for "me", a lookalike of it, or a forward mark; read output
-// goes to a Claude session that must not mistake a stranger's line for the
-// owner's.
+// Only the owner's own messages print a bare "me". A remote sender picks their
+// own name, so it is flattened to one line and quoted whenever it could pass
+// for "me", a lookalike of it, or a forward mark; read output goes to a Claude
+// session that must not mistake a stranger's line for the owner's.
 func viberSenderLabel(m viberMessage) string {
 	if m.Dir == "out" {
 		return "me"
@@ -498,9 +539,9 @@ func viberSenderLabel(m viberMessage) string {
 // viberBlankLetters are letters that draw as nothing.
 const viberBlankLetters = "\u115f\u1160\u3164\uffa0\u2800"
 
-// viberNameNeedsQuotes: a first word of at most two visible characters
-// catches "me" in any case or script lookalike; marks the read format uses
-// and characters that draw as blank are quoted too.
+// viberNameNeedsQuotes: a first word of at most two visible characters catches
+// "me" in any case or script lookalike; marks the read format uses and
+// characters that draw as blank are quoted too.
 func viberNameNeedsQuotes(name string) bool {
 	if name == "" || strings.ContainsAny(name, `:"[]\`+viberBlankLetters) {
 		return true
@@ -517,43 +558,80 @@ func viberNameNeedsQuotes(name string) bool {
 
 func viberMediaLabel(md viberMedia) string {
 	if md.Kind == "voice" {
-		return fmt.Sprintf("voice %d:%02d", md.Duration/60, md.Duration%60)
+		sec := md.Duration / 1000
+		return fmt.Sprintf("voice %d:%02d", sec/60, sec%60)
 	}
 	return md.Kind
 }
 
-// mediaToken copies a message's media file out of the pod once and returns
-// "[kind] <path>", or "[kind not downloaded]" (read.media-saved,
-// read.media-missing). A failed copy keeps the read going.
+// mediaToken downloads a message's media file once and returns "[kind] <path>",
+// or "[kind not downloaded]" (read.media-saved, read.media-missing). A failed
+// download keeps the read going.
 //
-// Event IDs are rowids of one viber.db and start again when the store is
-// recreated, so the copy carries the message time as its mtime and an
-// existing file is reused only when its mtime matches.
+// Event IDs are relay-local and start again when the store is recreated, so the
+// copy carries the message time as its mtime and an existing file is reused
+// only when its mtime matches.
 func (c *viberClient) mediaToken(m viberMessage, chatDir string) string {
 	label := viberMediaLabel(*m.Media)
 	if !m.Media.Downloaded {
 		return "[" + label + " not downloaded]"
 	}
-	dst := filepath.Join(chatDir, strconv.FormatInt(m.ID, 10)+"."+viberExt(m.Media.Ext))
-	sent := time.UnixMilli(m.TS)
-	if st, err := os.Stat(dst); err == nil && st.ModTime().UnixMilli() == m.TS {
-		return "[" + label + "] " + dst
+	if p := viberCachedMedia(chatDir, m.ID, m.TS); p != "" {
+		return "[" + label + "] " + p
 	}
-	data, err := c.helper(nil, "media", "--event-id", strconv.FormatInt(m.ID, 10))
+	resp, err := c.do("GET", "/media/"+strconv.FormatInt(m.ID, 10), nil, "")
 	if err != nil {
-		var he *viberHelperError
-		if errors.As(err, &he) && he.Code == "not_downloaded" {
-			return "[" + label + " not downloaded]"
-		}
-		return "[" + label + " not saved: " + viberCommonError(err).Error() + "]"
-	}
-	if err := viberWritePrivate(c.dataDir, chatDir, dst, data); err != nil {
 		return "[" + label + " not saved: " + err.Error() + "]"
 	}
+	if resp.status == http.StatusNotFound {
+		return "[" + label + " not downloaded]"
+	}
+	if resp.status != http.StatusOK {
+		return "[" + label + " not saved: " + viberUnexpected(resp).Error() + "]"
+	}
+	ext := viberExt(strings.TrimPrefix(filepath.Ext(viberDispositionFilename(resp.header.Get("Content-Disposition"))), "."))
+	dst := filepath.Join(chatDir, strconv.FormatInt(m.ID, 10)+"."+ext)
+	if err := viberWritePrivate(c.dataDir, chatDir, dst, resp.body); err != nil {
+		return "[" + label + " not saved: " + err.Error() + "]"
+	}
+	sent := time.UnixMilli(m.TS)
 	if err := os.Chtimes(dst, sent, sent); err != nil {
 		return "[" + label + " not saved: " + err.Error() + "]"
 	}
 	return "[" + label + "] " + dst
+}
+
+// viberCachedMedia returns an already-saved <id>.* whose mtime is the message
+// time, or "" when none exists (so it must be fetched again).
+func viberCachedMedia(chatDir string, id, tsMs int64) string {
+	entries, err := os.ReadDir(chatDir)
+	if err != nil {
+		return ""
+	}
+	prefix := strconv.FormatInt(id, 10) + "."
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		p := filepath.Join(chatDir, e.Name())
+		if st, err := os.Stat(p); err == nil && st.ModTime().UnixMilli() == tsMs {
+			return p
+		}
+	}
+	return ""
+}
+
+// viberDispositionFilename pulls the filename out of a Content-Disposition header.
+func viberDispositionFilename(cd string) string {
+	if cd == "" {
+		return ""
+	}
+	if _, params, err := mime.ParseMediaType(cd); err == nil {
+		if fn := params["filename"]; fn != "" {
+			return fn
+		}
+	}
+	return ""
 }
 
 // viberWritePrivate writes data to dst through a temp file, mode 600, with
@@ -583,7 +661,7 @@ func viberWritePrivate(base, dir, dst string, data []byte) error {
 	return os.Rename(tmp, dst)
 }
 
-// viberExt keeps letters and digits of the helper's extension.
+// viberExt keeps letters and digits of a file extension.
 func viberExt(ext string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(ext) {
@@ -618,76 +696,134 @@ func viberChatDirName(name string) string {
 
 // --- send -------------------------------------------------------------------
 
-// resolveForSend wakes the pod and resolves to as one exact chat name
-// (send.exact-chat).
-func (c *viberClient) resolveForSend(to string) (viberChat, error) {
-	if _, err := c.ensureAwake(viberWaitSettled); err != nil {
-		return viberChat{}, err
+// viberCheckFile validates a send attachment path and size, so --dry-run and the
+// preview catch a bad file before the real send runs.
+func viberCheckFile(filePath string) error {
+	if filePath == "" {
+		return nil
 	}
-	return c.resolve(to, true)
-}
-
-// send hands the text to the pod, which checks the open chat, types, and
-// waits for the outgoing event in the store (send.checks-open-chat,
-// send.confirmed-in-store, send.text-only).
-func (c *viberClient) send(chat viberChat, text string) error {
-	in, err := json.Marshal(struct {
-		ChatID int64  `json:"chat_id"`
-		Text   string `json:"text"`
-	}{chat.ID, text})
+	info, err := os.Stat(filePath)
 	if err != nil {
-		return err
-	}
-	out, err := c.helper(in, "send")
-	if err != nil {
-		var he *viberHelperError
-		if errors.As(err, &he) {
-			switch he.Code {
-			case "wrong_chat":
-				// The helper also uses wrong_chat for a left-over draft, a
-				// missing window or a failed keystroke; its message says which.
-				if he.Message != "" {
-					return fmt.Errorf("wrong chat open in Viber (%q); nothing typed; viber-helper: %s", he.Open, he.Message)
-				}
-				return fmt.Errorf("wrong chat open in Viber (%q); nothing typed", he.Open)
-			case "not_confirmed":
-				// Enter may have been pressed: a retry could send it twice.
-				return errors.New("not confirmed within 30 s; it may still have been sent: read the chat before sending again")
-			}
+		if os.IsNotExist(err) {
+			return fmt.Errorf("no such file: %s", filePath)
 		}
-		return viberCommonError(err)
-	}
-	res, err := viberOne[struct {
-		Result string `json:"result"`
-	}](out)
-	if err != nil {
 		return err
 	}
-	if res.Result != "sent" {
-		return fmt.Errorf("viber-helper send answered %q", res.Result)
+	if info.Size() > viberMaxFileBytes {
+		return errors.New("file too large (max 200 MB)")
 	}
 	return nil
 }
 
-// --- link -------------------------------------------------------------------
+// viberSendBody builds the multipart body for POST /send: chat_id, text, and
+// optionally a file. A missing or oversized file is reported before any call.
+func viberSendBody(chatID int64, text, filePath string) ([]byte, string, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("chat_id", strconv.FormatInt(chatID, 10)); err != nil {
+		return nil, "", err
+	}
+	if err := w.WriteField("text", text); err != nil {
+		return nil, "", err
+	}
+	if filePath != "" {
+		info, err := os.Stat(filePath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, "", fmt.Errorf("no such file: %s", filePath)
+			}
+			return nil, "", err
+		}
+		if info.Size() > viberMaxFileBytes {
+			return nil, "", errors.New("file too large (max 200 MB)")
+		}
+		f, err := os.Open(filePath)
+		if err != nil {
+			return nil, "", err
+		}
+		defer f.Close()
+		fw, err := w.CreateFormFile("file", filepath.Base(filePath))
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := io.Copy(fw, f); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := w.Close(); err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), w.FormDataContentType(), nil
+}
 
-// link shows the pod's login QR code until the account links
-// (link.shows-qr, link.follows-qr-change, link.reports-linked,
-// link.wait-limit). It never presses anything in Viber: with no QR code on
-// screen it saves a screenshot and stops (link.no-auto-refresh). After a code
-// has been shown, no_qr is also the state between a scan and Viber writing
-// its profile, so link waits viberLinkSettle before it gives up.
-func (c *viberClient) link() error {
-	st, err := c.ensureAwake(viberWaitNotStarting)
+// send hands the text (and an optional file) to the relay, which checks the
+// open chat, types, and waits for the outgoing event (send.checks-open-chat,
+// send.confirmed-in-store).
+func (c *viberClient) send(chat viberChat, text, filePath string) error {
+	body, ctype, err := viberSendBody(chat.ID, text, filePath)
 	if err != nil {
 		return err
 	}
+	prev := c.reqTimeout
+	c.reqTimeout = viberSendTimeout
+	resp, err := c.do("POST", "/send", body, ctype)
+	c.reqTimeout = prev
+	if err != nil {
+		return err
+	}
+	if resp.status != http.StatusOK {
+		return viberUnexpected(resp)
+	}
+	var r struct {
+		Result string `json:"result"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(resp.body, &r); err != nil {
+		return fmt.Errorf("the Viber relay sent an unreadable send result: %w", err)
+	}
+	switch r.Result {
+	case "sent":
+		return nil
+	case "wrong_chat":
+		return errors.New("the typed text landed in another chat; nothing sent")
+	case "not_confirmed":
+		// Enter may have been pressed: a retry could send it twice.
+		return errors.New("not confirmed within 30 s; it may still have been sent: read the chat before sending again")
+	case "refused":
+		// The contract (contracts/cli.md) prescribes this exact message; the
+		// relay's reason is for the server log, not the user.
+		return errors.New("group sends need the draft check, which this Viber does not support")
+	default:
+		return fmt.Errorf("the Viber relay answered an unknown send result %q", r.Result)
+	}
+}
+
+// --- link -------------------------------------------------------------------
+
+// link shows the relay's login QR code until the account links (link.shows-qr,
+// link.follows-qr-change, link.reports-linked, link.wait-limit). It never
+// presses anything in Viber: with no QR code on screen it saves the relay's
+// window picture and stops (link.no-auto-refresh).
+func (c *viberClient) link() error {
 	deadline := c.now().Add(viberLinkLimit)
-	first, lastQR, toldLoggedOut := true, "", false
-	var lastPNG []byte
-	var noQRSince time.Time
+	first := true
+	lastPayload := ""
 	for {
-		switch st.State {
+		resp, err := c.do("GET", "/link", nil, "")
+		if err != nil {
+			return err
+		}
+		if resp.status != http.StatusOK {
+			return viberUnexpected(resp)
+		}
+		var lk struct {
+			Link    string `json:"link"`
+			Payload string `json:"payload"`
+		}
+		if err := json.Unmarshal(resp.body, &lk); err != nil {
+			return fmt.Errorf("the Viber relay sent an unreadable link state: %w", err)
+		}
+		switch lk.Link {
 		case "linked":
 			if first {
 				fmt.Fprintln(c.stdout, "already linked")
@@ -696,91 +832,66 @@ func (c *viberClient) link() error {
 			}
 			return nil
 		case "qr":
-			if st.QR != lastQR {
-				png, err := c.helper(nil, "qr-png")
-				if err != nil {
-					return viberCommonError(err)
-				}
-				if err := c.showQR(st.QRUTF8, png); err != nil {
+			if lk.Payload != lastPayload {
+				if err := c.showQR(lk.Payload); err != nil {
 					return err
 				}
-				lastQR = st.QR
-			}
-		case "logged_out":
-			// The phone removed this device and Viber shows its login code
-			// again. status carries no payload in this state, so the code
-			// comes from qr-png and a change shows as different PNG bytes.
-			if !toldLoggedOut {
-				fmt.Fprintln(c.stderr, "Viber is logged out on this device (removed from the phone); scan the new code to link again")
-				toldLoggedOut = true
-			}
-			png, err := c.helper(nil, "qr-png")
-			var he *viberHelperError
-			switch {
-			case errors.As(err, &he) && he.Code == "bad_request":
-				// The code left the screen between status and qr-png.
-			case err != nil:
-				return viberCommonError(err)
-			case !bytes.Equal(png, lastPNG):
-				text, _ := viberQRText(png)
-				if err := c.showQR(text, png); err != nil {
-					return err
-				}
-				lastPNG = png
+				lastPayload = lk.Payload
 			}
 		case "no_qr":
-			shown := lastQR != "" || lastPNG != nil
-			if noQRSince.IsZero() {
-				noQRSince = c.now()
-				if shown {
-					fmt.Fprintln(c.stderr, "the code left the screen; waiting for Viber to finish linking")
-				}
-			}
-			if shown && c.now().Sub(noQRSince) < viberLinkSettle {
-				break
-			}
-			png, err := c.helper(nil, "screenshot")
-			if err != nil {
-				return viberCommonError(err)
-			}
-			path := filepath.Join(c.dataDir, "screen.png")
-			if err := viberWritePrivate(c.dataDir, c.dataDir, path, png); err != nil {
-				return err
-			}
-			return fmt.Errorf("no QR code on screen; screenshot: %s", path)
-		}
-		if st.State != "no_qr" {
-			noQRSince = time.Time{}
+			return c.saveLinkWindow()
+		default:
+			return fmt.Errorf("the Viber relay reported an unknown link state %q", lk.Link)
 		}
 		first = false
 		if !c.now().Before(deadline) {
 			return errors.New("timed out")
 		}
-		c.sleep(viberPoll)
-		if st, err = c.status(); err != nil {
-			return err
-		}
+		c.sleep(viberLinkPoll)
 	}
 }
 
-// showQR prints the code as text, when there is text, and saves the PNG to
-// qr.png (link.shows-qr).
-func (c *viberClient) showQR(text string, png []byte) error {
-	if text = strings.TrimRight(text, "\n"); text != "" {
-		fmt.Fprintln(c.stdout, text)
+// showQR renders the login payload as a QR code: UTF-8 blocks to stdout and a
+// PNG saved to qr.png (link.shows-qr).
+func (c *viberClient) showQR(payload string) error {
+	pngBytes, err := viberQREncode(payload)
+	if err != nil {
+		return fmt.Errorf("cannot render the Viber login code: %w", err)
 	}
 	path := filepath.Join(c.dataDir, "qr.png")
-	if err := viberWritePrivate(c.dataDir, c.dataDir, path, png); err != nil {
+	if err := viberWritePrivate(c.dataDir, c.dataDir, path, pngBytes); err != nil {
 		return err
+	}
+	if text, ok := viberQRText(pngBytes); ok {
+		if text = strings.TrimRight(text, "\n"); text != "" {
+			fmt.Fprintln(c.stdout, text)
+		}
 	}
 	fmt.Fprintln(c.stdout, "saved: "+path)
 	return nil
 }
 
+// saveLinkWindow saves the relay's window picture when no QR code is on screen
+// and stops (link.no-auto-refresh).
+func (c *viberClient) saveLinkWindow() error {
+	resp, err := c.do("GET", "/link/window.png", nil, "")
+	if err != nil {
+		return err
+	}
+	if resp.status != http.StatusOK {
+		return viberUnexpected(resp)
+	}
+	path := filepath.Join(c.dataDir, "window.png")
+	if err := viberWritePrivate(c.dataDir, c.dataDir, path, resp.body); err != nil {
+		return err
+	}
+	return fmt.Errorf("no QR code on screen; picture: %s", path)
+}
+
 // viberQRText draws a `qrencode -t PNG` image as UTF-8 half blocks, the way
-// `qrencode -t UTF8` does: light modules are blocks, two module rows to a
-// text line. The module size comes from the top-left finder square, whose
-// top edge is 7 dark modules. ok is false for anything else.
+// `qrencode -t UTF8` does: light modules are blocks, two module rows to a text
+// line. The module size comes from the top-left finder square, whose top edge
+// is 7 dark modules. ok is false for anything else.
 func viberQRText(data []byte) (string, bool) {
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -872,16 +983,23 @@ func messageLink(args []string) error {
 	return c.link()
 }
 
-// prepareViberSend resolves the chat for `message send --via viber` and
-// returns its exact name and the transport for the shared send path.
-func prepareViberSend(to string) (string, func(text string) error, error) {
+// prepareViberSend resolves the chat for `message send --via viber` and returns
+// its exact name and the transport for the shared send path.
+func prepareViberSend(to, filePath string) (string, func(text string) error, error) {
 	c, err := newViberClient()
 	if err != nil {
 		return "", nil, err
 	}
-	chat, err := c.resolveForSend(to)
+	chats, err := c.getChats("")
 	if err != nil {
 		return "", nil, err
 	}
-	return chat.Name, func(text string) error { return c.send(chat, text) }, nil
+	chat, err := viberResolveSend(chats, to)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := viberCheckFile(filePath); err != nil {
+		return "", nil, err
+	}
+	return chat.Name, func(text string) error { return c.send(chat, text, filePath) }, nil
 }

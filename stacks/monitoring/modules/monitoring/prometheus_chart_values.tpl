@@ -6974,12 +6974,18 @@ serverFiles:
             annotations:
               summary: "4xx rate on {{ $labels.service }}: {{ $value | printf \"%.1f\" }}% (threshold: 30%)"
           - alert: HighServiceLatency
+            # 2026-12-21: agent-pool (CLIProxyAPI, ADR-0052) excluded, as in
+            # IngressTTFB*. Its requests are model calls, so the mean is
+            # generation time: in the 12h to 2026-12-21 ~19:00 UTC (8.5k
+            # requests) the 5m mean had median 6.1s, max 28.8s, and sat over
+            # 10s in 39 of 720 minutes. Availability is covered by
+            # IngressUpstreamDown and Uptime Kuma `[Internal] agent-pool`.
             expr: |
               (
-                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
-                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service)
+                sum(rate(traefik_service_request_duration_seconds_sum{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service)
+                / sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service)
               ) > 10
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*",protocol!~"websocket|sse"}[5m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|agent-pool-.*",protocol!~"websocket|sse"}[5m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 900
             for: 5m
             labels:

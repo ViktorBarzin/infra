@@ -66,7 +66,7 @@ func TestParseMessageArgs(t *testing.T) {
 }
 
 func TestBuildAuditRecord(t *testing.T) {
-	r := buildAuditRecord("2026-07-20T19:00:00Z", "wa", "send", "Anca Milea", "hello there", "sent")
+	r := buildAuditRecord("2026-07-20T19:00:00Z", "wa", "send", "Anca Milea", "hello there", "", "sent")
 	if r.Chars != 11 {
 		t.Errorf("chars = %d, want 11", r.Chars)
 	}
@@ -77,13 +77,13 @@ func TestBuildAuditRecord(t *testing.T) {
 		t.Errorf("preview = %q", r.Preview)
 	}
 	// determinism of the hash
-	r2 := buildAuditRecord("later", "wa", "send", "X", "hello there", "sent")
+	r2 := buildAuditRecord("later", "wa", "send", "X", "hello there", "", "sent")
 	if r.SHA8 != r2.SHA8 {
 		t.Errorf("sha8 not deterministic on text: %q vs %q", r.SHA8, r2.SHA8)
 	}
 	// long preview truncates with ellipsis
 	long := strings.Repeat("x", 100)
-	rl := buildAuditRecord("t", "wa", "send", "X", long, "sent")
+	rl := buildAuditRecord("t", "wa", "send", "X", long, "", "sent")
 	if !strings.HasSuffix(rl.Preview, "…") || len([]rune(rl.Preview)) != 61 {
 		t.Errorf("preview truncation wrong: %d runes", len([]rune(rl.Preview)))
 	}

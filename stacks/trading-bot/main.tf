@@ -79,7 +79,10 @@ resource "kubernetes_manifest" "external_secret" {
             TRADING_ALPHA_VANTAGE_API_KEY = "{{ .alpha_vantage_api_key }}"
             TRADING_FMP_API_KEY           = "{{ .fmp_api_key }}"
             DBAAS_ROOT_PASSWORD           = "{{ .dbaas_root_password }}"
-            TRADING_ANTHROPIC_OAUTH_TOKEN = "{{ .anthropic_oauth_token }}"
+            # The agent pool (specs/003-agent-pool): the Anthropic SDK sends this
+            # Client key as its bearer token to ANTHROPIC_BASE_URL.
+            TRADING_ANTHROPIC_OAUTH_TOKEN = "{{ .agent_pool_key }}"
+            ANTHROPIC_BASE_URL            = "http://agent-pool.agent-pool.svc.cluster.local:8317"
             TRADING_MEET_KEVIN_CHANNEL_ID = "{{ .meet_kevin_channel_id }}"
             TRADING_SLACK_WEBHOOK_URL     = "{{ .slack_webhook_url }}"
             TRADING_SLACK_BOT_TOKEN       = "{{ .slack_bot_token }}"
@@ -99,7 +102,7 @@ resource "kubernetes_manifest" "external_secret" {
         { secretKey = "alpha_vantage_api_key", remoteRef = { key = "trading-bot", property = "alpha_vantage_api_key" } },
         { secretKey = "fmp_api_key", remoteRef = { key = "trading-bot", property = "fmp_api_key" } },
         { secretKey = "dbaas_root_password", remoteRef = { key = "trading-bot", property = "dbaas_root_password" } },
-        { secretKey = "anthropic_oauth_token", remoteRef = { key = "trading-bot", property = "anthropic_oauth_token" } },
+        { secretKey = "agent_pool_key", remoteRef = { key = "agent-pool", property = "client_key_trading_bot" } },
         { secretKey = "meet_kevin_channel_id", remoteRef = { key = "trading-bot", property = "meet_kevin_channel_id" } },
         { secretKey = "slack_webhook_url", remoteRef = { key = "trading-bot", property = "slack_webhook_url" } },
         # slack_bot_token is sourced from secret/viktor (shared bot identity), NOT secret/trading-bot.

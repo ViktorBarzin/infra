@@ -46,8 +46,19 @@ resource "kubernetes_manifest" "error_runner_external_secret" {
       }
       target = {
         name = "claude-agent-error-runner-secrets"
+        # Merge keeps every key below and adds the agent pool's address
+        # (specs/003-agent-pool). engineVersion and mergePolicy are set because
+        # the kubernetes provider fails the update when ESO fills them in.
+        template = {
+          engineVersion = "v2"
+          mergePolicy   = "Merge"
+          data          = { ANTHROPIC_BASE_URL = local.agent_pool_url }
+        }
       }
       data = [
+        # This service's own Client key to the agent pool. Claude Code prefers
+        # it over CLAUDE_CODE_OAUTH_TOKEN, which stays for rollback.
+        { secretKey = "ANTHROPIC_AUTH_TOKEN", remoteRef = { key = "agent-pool", property = "client_key_claude_agent_service" } },
         { secretKey = "API_BEARER_TOKEN", remoteRef = { key = "error-fixer", property = "api_bearer_token" } },
         { secretKey = "ERROR_FIXER_FORGEJO_TOKEN", remoteRef = { key = "error-fixer", property = "forgejo_token" } },
         { secretKey = "GLITCHTIP_TOKEN", remoteRef = { key = "error-fixer", property = "glitchtip_token" } },
@@ -84,6 +95,9 @@ resource "kubernetes_deployment" "claude_agent_error_runner" {
     template {
       metadata {
         labels = local.error_runner_labels
+        # Env from the Secret is read at start only; this rolls the pod onto
+        # the agent pool key once.
+        annotations = { "agent-pool/client" = "claude-agent-service" }
       }
 
       spec {

@@ -732,6 +732,58 @@ resource "kubernetes_manifest" "middleware_nextcloud_rate_limit_per_client" {
   depends_on = [helm_release.traefik]
 }
 
+# Grafana-specific rate limit. A dashboard load fires one query per panel and
+# per variable on top of Grafana's JS chunks and icons, so the default 10/50
+# limiter 429s the tail and those panels show an error. Measured 2026-12-21:
+# one cold load of the 13-panel "Agent pool limits" dashboard drew 50 429s,
+# including the dashboard itself. Per client (real-ip first, keyed on
+# X-Client-Prefix) at the 100/1000 the other app carve-outs use; Authentik
+# forward-auth still gates every request.
+resource "kubernetes_manifest" "middleware_grafana_rate_limit" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "grafana-rate-limit"
+      namespace = kubernetes_namespace.traefik.metadata[0].name
+    }
+    spec = {
+      chain = {
+        middlewares = [
+          { name = kubectl_manifest.middleware_real_ip.name },
+          { name = kubernetes_manifest.middleware_grafana_rate_limit_per_client.manifest.metadata.name },
+        ]
+      }
+    }
+  }
+
+  depends_on = [helm_release.traefik]
+}
+
+# The limiter behind grafana-rate-limit. Reference the chain above, never this
+# one directly, or real-ip will not have run and the key will be empty.
+resource "kubernetes_manifest" "middleware_grafana_rate_limit_per_client" {
+  manifest = {
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata = {
+      name      = "grafana-rate-limit-per-client"
+      namespace = kubernetes_namespace.traefik.metadata[0].name
+    }
+    spec = {
+      rateLimit = {
+        average = 100
+        burst   = 1000
+        sourceCriterion = {
+          requestHeaderName = "X-Client-Prefix"
+        }
+      }
+    }
+  }
+
+  depends_on = [helm_release.traefik]
+}
+
 # Compress responses to clients at the entrypoint level (outermost).
 # Applied at websecure entrypoint so all responses get compressed.
 # Uses includedContentTypes (whitelist) instead of excludedContentTypes:

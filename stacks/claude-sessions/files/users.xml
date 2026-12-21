@@ -88,6 +88,19 @@
                 <query>GRANT SELECT(session_id, project) ON claude.files</query>
             </grants>
         </pool_writer>
+        <!-- Grafana's "Claude sessions" datasource (stacks/monitoring) for the
+             Agent pool limits dashboard: the Pool usage table and the
+             session-to-folder map, never transcript content. -->
+        <grafana_reader>
+            <password from_env="GRAFANA_READER_PASSWORD"/>
+            <profile>reader</profile>
+            <quota>default</quota>
+            <networks><ip>::/0</ip></networks>
+            <grants>
+                <query>GRANT SELECT ON claude.pool_requests</query>
+                <query>GRANT SELECT(session_id, project) ON claude.files</query>
+            </grants>
+        </grafana_reader>
         <!-- Viktor only: /etc/netsec/reader.env on the devvm is root:sudo 0640
              and he is the only member of sudo (playbooks/devvm.yml). -->
         <netsec_reader>

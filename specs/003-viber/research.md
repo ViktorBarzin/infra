@@ -1,26 +1,25 @@
 # Research: Viber messaging
 
-All findings were checked on 2026-12-21 against Viktor's linked account (Windows VM 300 desktop, Viber 29.9.2.0) and the Linux package 29.7.0.15.
+Findings were checked on 2026-12-21 against Viktor's linked account (Windows VM 300, Viber 29.9.2.0) and the Linux package 29.7.0.15.
 
 ## R1. Reading the message store
 
-- **Decision**: Open `viber.db` through Viber's own Qt sqlite plugin (`/opt/viber/plugins/sqldrivers`) from a small Qt harness, after `PRAGMA hexkey='<64 hex>'`.
-- **Rationale**: Stock SQLCipher 4 fails the HMAC check on page 1 for every `cipher_compatibility` 2 to 4 with the right key. The plugin applies Viber's own key transform. Through the plugin, the Linux 29.7.0.15 build opened a database written by the Windows 29.9.2.0 build: 15 tables, 482 events, 142 text messages.
-- **Alternatives**: stock `sqlcipher` (fails, above); driving the UI and reading the screen (slow, fragile, and loses media).
+- **Decision**: Open `viber.db` through Viber's own Qt sqlite plugin from a small Qt program, after `PRAGMA hexkey='<64 hex>'`.
+- **Rationale**: Stock SQLCipher 4 fails the HMAC check on page 1 for every `cipher_compatibility` 2 to 4 with the right key. The plugin is SQLite with the SEE codec (`CODEC=see`) and applies Viber's own key transform. Through the Linux 29.7.0.15 plugin, a database written by Windows 29.9.2.0 opened: 15 tables, 482 events, 142 text messages.
+- **Windows facts**: `%LOCALAPPDATA%\Viber\plugins\sqldrivers\qsqlite.dll` exports only the two Qt plugin entry points, so it is used through `QSqlDatabase`, not called directly. Viber ships Qt 6.11.3 DLLs (`Qt6Core`, `Qt6Sql`, MSVC runtime) without a Qt namespace. A program built against Qt 6.8 or later runs on Viber's 6.11 DLLs, by Qt 6's binary compatibility within the major version.
+- **Alternatives**: stock SQLCipher (fails); a frida live export inside Viber (worked for read on 2026-12-21, but injects into Viber and needs a Python runtime and scripts on the VM).
 
 ## R2. Capturing the key
 
-- **Decision**: An `LD_PRELOAD` shim interposes libc `memcpy`. The first buffer that holds `PRAGMA` and `hexkey` is written once to a file on a memory-backed volume (`/run/viber/key`). The shim then forwards every call unchanged.
-- **Rationale**: Viber issues `PRAGMA hexkey='<hex>'` when it opens the store, and its sqlite is linked statically, so `sqlite3_key` cannot be interposed. The same `PRAGMA hexkey='<HEX64>'` string was found in the Windows client's memory as UTF-16. The memcpy method is the one the public viber-bridge project uses on Linux 29.4. viber-bridge has no license file, so this repo writes its own shim and harness and copies no code.
-- **Fallback**: If the shim catches nothing on 29.7, scan `/proc/<viber pid>/mem` for the UTF-16 and ASCII forms of `PRAGMA hexkey=`, from the entrypoint (the parent of Viber). This found the key on Windows in one pass.
-- **Meets**: key.memory-only.
+- **Decision**: The relay scans Viber's private memory with `ReadProcessMemory` for `PRAGMA hexkey='<64 hex>'` in UTF-16 and ASCII, after Viber has opened the store.
+- **Rationale**: This found the key in the Windows client in one pass on 2026-12-21 (then from a script as SYSTEM). The relay runs as the same user as Viber, which needs no admin right. The key stays in the relay's memory and goes to the store reader on stdin.
+- **Risk**: Defender may flag a program that reads another process's memory. The spike checks this with the compiled relay before anything else is built. If it is flagged, the fallback is the frida live export (R1 alternative), with its own decision put to Viktor.
+- **Meets**: key.stays-in-app.
 
-## R3. Shipping Viber
+## R3. Viber for Linux does not link
 
-- **Decision**: The image holds no Viber binary. On first start the entrypoint downloads the pinned `.deb` from Viber's CDN, checks its SHA-256 (`74024c7f1becba6f0d838641eb94289b3cdc4e840b4cb583a6f4ec5e95825bcb`, 29.7.0.15), unpacks it with `dpkg -x` onto the volume, and reuses it on later starts. A mismatch stops the pod.
-- **Rationale**: Images built here are built in public CI from a public repo, and many ghcr packages here are public. Viber's licence does not allow redistribution, so the image must not carry it. The package is private all the same, pulled with `ghcr-credentials`. The CDN serves only the newest build; once it moves, a fresh volume fails the checksum until the pin is bumped on purpose. The Internet Archive holds older builds (29.4.0.7 was fetched from it on 2026-12-20) and is the source for a re-pin.
-- **Alternatives**: a private ghcr image with a pull secret (more machinery for the same result); the linuxserver webtop image with an apt install at start, as the 2026-12-20 test pod did (installs the newest build, not a pinned one, and carries a full desktop).
-- **Meets**: build.pinned-viber.
+- **Finding**: Viber Desktop for Linux 29.4 (Emo's account, 2026-12-20) and 29.7.0.15, the newest Linux build on Viber's CDN (Viktor's account, 2026-12-21), both showed a valid `viber://auth?...` code. The phone scanned it and nothing happened: no error on the phone, no new device, the code unchanged. The pod held a live connection to Viber (TCP 5242). Windows Viber 29.9.2 linked Viktor's account in seconds the same morning, from the same home address. Viber states there is no limit on linked computers.
+- **Decision**: Host Viber on Windows. Do not retry Linux linking: Linux Viber registers a new code with Viber's servers about every 10 minutes, and Emo's number was refused new devices after a day of such attempts.
 
 ## R4. Message shape in the store
 
@@ -28,39 +27,59 @@ All findings were checked on 2026-12-21 against Viktor's linked account (Windows
 |---|---|
 | `Events.TimeStamp` is Unix milliseconds, UTC | rows match the phone |
 | `Direction` 1 = sent by the owner, 0 = received | rows |
-| `MessageType` 1 text, 2 photo, 3 video, 4 sticker, 9 link, 10 shared contact, 11 voice, 15 formatted text, 72 deleted for everyone | rows (1, 2, 3, 4, 9); viber-bridge notes (10, 11, 15, 72) |
+| `MessageType` 1 text, 2 photo, 3 video, 4 sticker, 9 link, 10 shared contact, 11 voice, 15 formatted text, 72 deleted for everyone | rows (1, 2, 3, 4, 9); public notes (10, 11, 15, 72) |
 | Forwarded: `Info.generalFwdInfo` is present with `num_forwards` ≥ 1 | 69 rows |
 | Group name: `ChatInfo.Name`; a 1:1 chat has no name, so the reader takes the contact's `Name` (else `ClientName`) through `ChatRelation` | rows |
 | Sender: `Events.ContactID` → `Contact.Name`, else `ClientName` | rows |
 | Media file: `Events.PayloadPath`, empty until Viber Desktop downloads it | 0 of 333 media rows had a path after the history sync |
 
-Other message types print as `[type N]`. File messages get their type number when the first one is seen; until then they print as `[type N]` with the file name from `Info.fileInfo` when present.
+Other message types print as `[type N]`.
 
-## R5. Link state and QR code
+## R5. Resources
 
-- **Linked**: a folder named by the phone number holds `viber.db` under `~/.ViberPC/`. This was checked on Windows (`%APPDATA%\ViberPC\<number>\viber.db`) and in the 2026-12-20 Linux test pod.
-- **QR code**: screenshot the virtual screen (`import -window root`) and decode it with `zbarimg`. The payload is `viber://auth?u=<id>&k=<key>&r=1&v=2` on both platforms. The CLI re-renders the payload, so the terminal gets a clean code.
-- **No QR and not linked**: the screenshot itself goes back to the caller (link.no-auto-refresh).
+- **Measured**: linked Windows Viber 29.9.2: 280 MB working set and 123 CPU-seconds in its first 30 minutes, most of it the history sync; 315 MB right after a start in a disconnected session. VM 300 has 8 GB and about 2 GB free.
+- **Decision** (Viktor, 2026-12-21): Viber runs only while used; the relay quits it after 30 idle minutes. Closing Viber does not unlink it.
 
-## R6. Cluster access
+## R6. Disconnected session
 
-- **Decision**: The CLI runs `kubectl exec` into the account's pod with the caller's own kubeconfig. Namespace RBAC gives each user only their own account. Viktor's pod lives in the new admin-only namespace `viber`. emo's pod goes in his namespace `emo` later, where he is already admin (`stacks/emo`).
-- **Rationale**: This reuses the cluster's existing per-namespace rights. It needs no new service, token or port.
-- **Meets**: access.own-account-only, access.one-pod-per-account.
-
-## R8. Resources and sleep
-
-- **Measured**: the linked Windows client used a 280 MB working set (352 MB private) and 123 CPU-seconds in its first 30 minutes, most of it the history sync (2026-12-21).
-- **Decision** (Viktor, 2026-12-21): sleep when idle. The CLI wakes the pod; a watchdog inside the pod stops it after 30 idle minutes.
-- **Rationale**: A watchdog in the pod needs no extra pod runs. The android-emulator stack's idle sleeper is a CronJob that runs a pod every hour (`stacks/android-emulator/gate.tf`); here a per-minute check would start 1,440 pods a day.
-- **Risk**: Viber is assumed to deliver missed messages when the desktop reconnects. outcome.wake-syncs-missed checks this during the build.
-
-## R9. Sending
-
-- **Decision**: Drive the Viber window on Xvfb with `xdotool` and `xclip`. Check the open chat's title through AT-SPI before typing. Confirm the send in the store.
-- **Rationale**: Viber has no free API for personal accounts (its bot API costs about EUR 100 a month per bot and cannot act as a person). The store shows each sent message as an outgoing event, so the result is checked against data, not against the screen.
-- **Fallback for the title check**: if Viber's QML exposes no accessible title, compare a screenshot crop of the chat header with a crop taken from a known chat; if neither works, send only to chats opened by number through `viber://chat?number=` and say so in the spec.
+- **Finding**: With the wizard session disconnected (no console), a scheduled task in that user started `Viber.exe`, and its window answered UI Automation: the search box took text through `ValuePattern`, and the composer is an `Edit` with `ValuePattern` and `TextPattern`.
+- **Consequence**: Neither the console nor Viktor is needed for reads or sends. Emo's session can stay on the console.
 
 ## R7. Network
 
-Viber reached its servers from the devvm and from the 2026-12-20 test pod in namespace `emo` (TCP 5242 to 52.0.252.x). The Windows client used TCP 4244 and 443. Namespace `viber` gets no NetworkPolicy, the same as namespace `emo` today.
+The relay listens on 192.168.1.230. The Windows firewall is off on the VM's Private profile today; deploy adds an inbound rule for the relay's port so the API keeps working if the firewall is turned on. Viber used TCP 4244 and 443 outbound.
+
+## R8. Access
+
+- **Decision** (Viktor, 2026-12-21): any LAN host may call the relay; the per-account token is the guard. Each account has its own Windows user, relay port and token, so one account's token never reaches another account's store.
+- **Token path**: `secret/viber/<account>`; Viktor's is admin-only. emo's path and Vault policy come with the migration.
+
+## R9. Auto sign-in
+
+- **Decision**: Windows auto sign-in for the account's user with the password held as the LSA secret `DefaultPassword`, not as a registry value in clear. The password lives in Vault `secret/vm300-windows` and in Viktor's Vaultwarden (item `192.168.1.230`), stored and read back on 2026-12-21.
+- **Note**: Windows auto sign-in covers one user. emo's session starts on his own sign-in; his relay is unavailable until then. The migration revisits this.
+
+## R10. Viber updates
+
+- **Decision** (Viktor, 2026-12-21): let Viber update itself. The relay checks Viber's file version and refuses untested versions, naming the version, until it is added to the tested list.
+- **Rationale**: Updates keep the link working and carry security fixes. A UI or schema change after an update would otherwise fail silently.
+
+## R11. Why a compiled relay
+
+- **Finding**: Windows Defender (real-time protection on) blocks PowerShell that drives the UI through P/Invoke (`ScriptContainedMaliciousContent`, 2026-12-21), and blocked a plain `taskkill` line inside a script the same day. Compiled programs are not scanned by AMSI that way.
+- **Decision**: All VM-side logic is the compiled relay and its store reader. Deploy uses `cmd.exe` and the relay's own subcommands, not PowerShell.
+
+## R12. Sending
+
+- **Decision**: UI Automation from the relay. 1:1 chats open through `viber://chat?number=`; groups through search. Before Send, the store must show the typed text as the named chat's draft. After Send, the store must show the outgoing event.
+- **Finding**: Viber's chat list items have no accessible names, so the relay cannot read which chat is open from the window (checked 2026-12-21).
+- **Open in the spike**: whether Viber writes drafts to the store, and when. If it does not, groups are refused (send.draft-check) and only 1:1 sends by number remain.
+
+## R13. Quitting Viber
+
+`taskkill` without `/F` fails on Viber ("can only be terminated forcefully"). The relay kills the process. SQLite with a WAL keeps every committed transaction across a kill.
+
+## R14. Link
+
+- **Decision**: Capture Viber's window with `PrintWindow(PW_RENDERFULLCONTENT)` and decode with ZXing.Net. The CLI re-renders the payload, so the terminal gets a clean code.
+- **Open in the spike**: whether `PrintWindow` draws in a disconnected session. If not, link first attaches the session to the console through the guest agent (Viktor only), as on 2026-12-21.

@@ -25,6 +25,8 @@ image:
   tag: "{{ .Chart.AppVersion }}"
 plugins:
   - netsage-sankey-panel
+  # The agent pool dashboard's datasource (claude_sessions_datasource.tf).
+  - grafana-clickhouse-datasource@4.26.0
 # Limit 1Gi, request unchanged. At 512Mi the container sat at its limit
 # (536.7M of 536.9M on 2026-10-19: 266M anon, 259M page cache), so the
 # kernel kept evicting the grafana binary and the bundled datasource plugin
@@ -63,7 +65,9 @@ ingress:
   enabled: true
   ingressClassName: "traefik"
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: "traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd"
+    # Grafana has its own limiter: one dashboard load fires a query per panel,
+    # which the shared 10/50 limiter 429s (stacks/traefik middleware.tf).
+    traefik.ingress.kubernetes.io/router.middlewares: "traefik-grafana-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd"
     traefik.ingress.kubernetes.io/router.entrypoints: "websecure"
     gethomepage.dev/enabled: "true"
     gethomepage.dev/name: "Grafana"
@@ -120,6 +124,8 @@ envFromSecrets:
   - name: grafana-job-hunter-pg-creds
     optional: true
   - name: grafana-wealth-app-pg-creds
+    optional: true
+  - name: grafana-claude-sessions-creds
     optional: true
   - name: grafana-goldmane-edges-pg-creds
     optional: true
