@@ -20,7 +20,7 @@ variable "postgresql_host" { type = string }
 locals {
   namespace = "glitchtip"
   host      = "glitchtip.viktorbarzin.me"
-  image     = "docker.io/glitchtip/glitchtip:7.0.1"
+  image     = "docker.io/glitchtip/glitchtip:7.0.2"
 
   oidc_client_id   = "glitchtip"
   oidc_provider_id = "authentik"
