@@ -113,7 +113,7 @@ func messageSend(args []string) error {
 	if canonicalVia(o.via) == "viber" {
 		// Viber resolves the exact chat before the preview, so --dry-run and the
 		// prompt show the chat that will get the message (send.exact-chat).
-		name, deliver, err := prepareViberSend(to)
+		name, deliver, err := prepareViberSend(to, o.file)
 		if err != nil {
 			_ = deliverAudited("viber", to, o.text, "send", func() error { return err })
 			return err
@@ -280,18 +280,18 @@ IP). Sends relay as your own account. Instagram is READ-ONLY: send and contacts
 are refused there (highest ban risk).
 
 USAGE
-  homelab message send  [--via wa|messenger|viber] --to <name> "<text>" [--dry-run] [--yes]
+  homelab message send  [--via wa|messenger|viber] --to <name> "<text>" [--file <path>] [--dry-run] [--yes]
   homelab message read  [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L]
   homelab message contacts [--via wa|messenger|viber] [--search <q>]
   homelab message link --via viber
   (--via defaults to wa; ig and insta mean instagram; vb means viber)
 
 VIBER
-  Viber runs as a linked desktop device of your phone, in your own pod in the
-  cluster (one pod per account; a user with no account is refused). The pod
-  sleeps after 30 idle minutes. Any verb wakes it: "waking Viber" goes to
-  stderr, and the verb waits until Viber is linked and its message list holds
-  still for 5 s, at most 90 s ("Viber is starting" after that).
+  Viber runs as a linked desktop device of your phone, driven by a small relay
+  on a Windows machine (one relay per account; a user with no account is
+  refused). Viber starts on demand and quits after 30 idle minutes. Any verb
+  wakes it: "waking Viber" goes to stderr, and the verb waits up to 90 s
+  ("Viber is starting" after that).
   homelab message link --via viber
       Prints the login QR code and saves it as
       ` + viberDataDir() + `/qr.png.
@@ -309,10 +309,12 @@ VIBER
       (mode 700/600) and print as [photo] <path>; one Viber has not
       downloaded prints [photo not downloaded]. Reads never mark messages
       read.
-  homelab message send --via viber --to "<exact chat name>" "<text>"
-      --to must match one chat name exactly (close matches print). The pod
-      checks the open chat before it types and reports "sent" only when the
-      message is in Viber's store within 30 s.
+  homelab message send --via viber --to "<exact chat name>" "<text>" [--file <path>]
+      --to must match one chat name exactly (close matches print). The relay
+      opens that chat by number, types the text (and attaches --file, up to
+      200 MB) and reports "sent" only when the message lands in that chat in
+      Viber's store within 30 s. Group sends are refused (no safe open-chat
+      check). 1:1 chats only.
   homelab message contacts --via viber [--search q]
       Chat names, newest activity first.
 

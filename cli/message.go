@@ -35,6 +35,7 @@ type messageOpts struct {
 	lang   string // instagram read: transcription language; empty = detect
 	search string
 	text   string
+	file   string // send --file <path> (viber)
 	limit  int
 	dryRun bool
 	yes    bool
@@ -89,6 +90,14 @@ func parseMessageArgs(verb string, args []string) (messageOpts, error) {
 			o.lang = v
 		case strings.HasPrefix(a, "--lang="):
 			o.lang = strings.TrimPrefix(a, "--lang=")
+		case a == "--file":
+			v, err := takeVal("--file")
+			if err != nil {
+				return o, err
+			}
+			o.file = v
+		case strings.HasPrefix(a, "--file="):
+			o.file = strings.TrimPrefix(a, "--file=")
 		case a == "--search":
 			v, err := takeVal("--search")
 			if err != nil {
