@@ -3182,6 +3182,24 @@
         - { src: t3-mint, dest: t3-mint }
         - { src: workstation/claude-auth-sync.sh, dest: claude-auth-sync }
 
+    # needrestart (restart mode 'a') restarts a service whose processes run a
+    # deleted binary after any apt install. Each user's T3 server holds the
+    # Claude sessions it runs and what they start, including the lobby's
+    # tl-browser, so every terminal-lobby release replaced that binary and
+    # needrestart restarted t3-serve@<user>, killing every running T3 turn
+    # (five times on 2026-12-21). A stale tl-browser keeps running until its
+    # session ends; T3 restarts only when a person or the T3 updater asks.
+    - name: Keep needrestart from restarting the per-user T3 servers
+      ansible.builtin.copy:
+        dest: /etc/needrestart/conf.d/50-t3-serve.conf
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by infra playbooks/devvm.yml. Never restart a user's T3
+          # server after an apt install: it would end every running T3 turn.
+          $nrconf{override_rc}{qr(^t3-serve@.+\.service$)} = 0;
+
     # Seeded only when absent. Once on the box, the provisioner deploys itself
     # from infra's origin/master at every hourly run, and a copy from whatever
     # checkout runs this playbook would fight that.

@@ -114,6 +114,18 @@ Step 5 DEFERS any instance with an active agent, recording `/var/lib/t3-autoupda
   ```
 - **Rare-tail failure:** if a deferred user's forward migration fails at idle restart (already gated against a copy of their real DB at install), `safe_restart_unit` restores their DB + freezes + alerts. The binary rollback is a no-op (the build was already accepted, so other users are unaffected), but that user's serve may crashloop on the restored DB until the freeze is cleared and the build investigated (manual rollback below).
 
+## What else may restart `t3-serve@`
+
+Only the tracker, the idle migrator, the watchdog and a person restart a
+user's T3 server. `needrestart` may not: its automatic mode restarts any
+service whose processes run a deleted binary after an apt install, and a T3
+server's cgroup holds the Claude sessions it runs and what they start,
+including the lobby's `tl-browser`. Every terminal-lobby release replaced that
+binary, so needrestart restarted `t3-serve@<user>` and ended every running T3
+turn. `/etc/needrestart/conf.d/50-t3-serve.conf` (playbooks/devvm.yml) turns
+that off. Check it with `sudo needrestart -b -r l`: no `t3-serve@` line should
+appear, even while a stale `tl-browser` runs.
+
 ## Operations
 
 **Freeze / revert (stop tracking right now — the fast "make it stop"):**
