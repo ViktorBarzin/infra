@@ -51,13 +51,10 @@ locals {
   # which pushes :<commit sha> and :latest. The stack runs the full 40-char
   # sha tag, never latest, so a push to master changes nothing until this line
   # changes, and a bad build is rolled back here.
-  # Until the first build exists there is no sha to pin. The placeholder is a
-  # tag that is never pushed, so a wake before the pin fails closed with
-  # ImagePullBackOff instead of running whatever master last built. Replace it
-  # with the commit sha of the first green build; that commit touches only
-  # this stack, so it does not start another build. The check block below
-  # warns on every plan until then.
-  image_tag = "unpinned"
+  # To upgrade, set this to the commit sha of a green build-viber-session run.
+  # A commit that touches only this stack does not start another build. The
+  # check block below rejects anything that is not a 40-char sha.
+  image_tag = "0a5f58d5b3db0bad1f77f8a40bcd35fc016d9fae"
 }
 
 check "viber_image_pinned" {
