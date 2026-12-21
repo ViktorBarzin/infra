@@ -139,7 +139,8 @@ fi
 # from Prometheus and prints packageRules that give each affected image (and
 # Helm charts in the affected namespaces' stacks) a prPriority equal to its
 # CVE count, so the pending patch or minor update with the most fixable CVEs
-# lands first. Still one bump per run. When Prometheus does not answer it
+# lands first. Images with a CVE on CISA's known-exploited list go ahead of
+# every count (2026-12-21). Still one bump per run. When Prometheus does not answer it
 # prints nothing and Renovate keeps its usual order.
 if [ "${CVE_PRIORITY:-0}" = 1 ]; then
   cve_rules=$(node "$(dirname "$0")/cve-priority.js" "${PROMETHEUS_URL:-http://prometheus-server.monitoring}")

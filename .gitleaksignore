@@ -49,3 +49,27 @@ playbooks/files/opnsense/wireguard.yml:generic-api-key:61
 
 # Fake JWTs (sub "fake-subject", zero account id) for the codex budget tests.
 cli/testdata/codex_budget/auth.json:jwt:1
+
+# False positives: Secret fixtures for homelab maintenance tests. Every value is a
+# base64 'fake-<key>' placeholder (decode to check); base64 trips the entropy rule.
+# The ExternalSecret line is a Vault path, not a value.
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-edge-purge.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-cloudflare-analytics.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-db-creds.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-smtp.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-telemetry.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-authentik-reader.json:generic-api-key:4
+cli/testdata/maintenance/vaultwarden/secrets/vaultwarden-secrets.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-auth.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-auth.json:generic-api-key:6
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-authentik-approver.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-authentik-approver.json:generic-api-key:5
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:4
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:5
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:6
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:7
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:8
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:9
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:10
+cli/testdata/maintenance/tatkovagradina/secrets/tatkovagradina-secrets.json:generic-api-key:12
+cli/testdata/maintenance/tatkovagradina/externalsecrets.json:generic-api-key:123

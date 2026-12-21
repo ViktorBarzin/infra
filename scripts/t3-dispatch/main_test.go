@@ -41,6 +41,9 @@ func TestIsDocumentNav(t *testing.T) {
 		{"GET json", "GET", map[string]string{"Accept": "application/json"}, false},
 		{"POST html", "POST", map[string]string{"Accept": "text/html"}, false},
 		{"GET no headers", "GET", map[string]string{}, false},
+		{"mode.sign-in-in-pane: GET sec-fetch-dest iframe", "GET", map[string]string{"Sec-Fetch-Dest": "iframe"}, true},
+		{"mode.sign-in-in-pane: GET sec-fetch-dest image", "GET", map[string]string{"Sec-Fetch-Dest": "image"}, false},
+		{"mode.sign-in-in-pane: GET sec-fetch-dest script", "GET", map[string]string{"Sec-Fetch-Dest": "script"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -173,6 +176,134 @@ func TestHandlerRepairsOnInvalidCookieDocNav(t *testing.T) {
 	cookies := w.Result().Cookies()
 	if len(cookies) == 0 || cookies[0].Value != "fresh" {
 		t.Fatalf("expected fresh t3_session relayed, got %+v", cookies)
+	}
+}
+
+// mode.sign-in-in-pane: the lobby frames T3 in an iframe, so a lapsed T3
+// session is first seen on an iframe navigation. It must re-pair as a
+// top-level navigation does, not fall through to T3's own pairing page.
+func TestHandlerRepairsOnInvalidCookieIframeNav(t *testing.T) {
+	called := false
+	ts := fakeInstance(false, &called)
+	defer ts.Close()
+	setTable(portOf(t, ts))
+
+	orig := mintToken
+	mintToken = func(string) ([]byte, error) { return []byte(`{"credential":"tok"}`), nil }
+	defer func() { mintToken = orig }()
+
+	r := httptest.NewRequest("GET", "/", nil)
+	asOwner(r)
+	r.Header.Set("Sec-Fetch-Dest", "iframe")
+	r.AddCookie(&http.Cookie{Name: cookieName, Value: "stale"})
+	w := httptest.NewRecorder()
+
+	handler(w, r)
+
+	if w.Code != http.StatusFound {
+		t.Fatalf("mode.sign-in-in-pane: a stale T3 cookie on an iframe navigation should re-pair (302), got %d body=%q", w.Code, w.Body.String())
+	}
+	if !called {
+		t.Fatal("expected bootstrap to be called during re-pair")
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) == 0 || cookies[0].Value != "fresh" {
+		t.Fatalf("expected fresh t3_session relayed, got %+v", cookies)
+	}
+}
+
+const deepLink = "/797957f3-ab93-4bfd-a303-75756df3472b/thread-1"
+
+// mode.deep-link: the lobby opens a thread as /<environmentId>/<threadId>.
+// When that first request has to pair, the 302 must return the browser to
+// the thread it asked for, not to T3's home page.
+func TestAutoPairRedirectsToRequestedURI(t *testing.T) {
+	orig := mintToken
+	mintToken = func(string) ([]byte, error) { return []byte(`{"credential":"tok"}`), nil }
+	defer func() { mintToken = orig }()
+
+	for _, tc := range []struct {
+		name, method, target, want string
+	}{
+		{"mode.deep-link: first pairing lands on the requested thread", "GET", deepLink, deepLink},
+		{"mode.deep-link: query string survives", "GET", "/a/b?x=1", "/a/b?x=1"},
+		{"mode.deep-link: root stays root", "GET", "/", "/"},
+		{"mode.deep-link: HEAD keeps the URI", "HEAD", deepLink, deepLink},
+		{"mode.deep-link: POST goes to root", "POST", "/api/x", "/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := pairInstance("/api/auth/browser-session", nil)
+			defer ts.Close()
+			setTable(portOf(t, ts))
+
+			r := httptest.NewRequest(tc.method, tc.target, nil)
+			asOwner(r) // no cookie -> autoPair
+			w := httptest.NewRecorder()
+			handler(w, r)
+
+			if w.Code != http.StatusFound {
+				t.Fatalf("want 302, got %d body=%q", w.Code, w.Body.String())
+			}
+			if got := w.Header().Get("Location"); got != tc.want {
+				t.Fatalf("Location = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// A path that starts with "//" must not become a protocol-relative
+	// Location (an open redirect to another host).
+	for _, p := range []string{"//evil.example/x", "/\\evil.example/x"} {
+		t.Run("mode.deep-link: no open redirect for "+p, func(t *testing.T) {
+			ts := pairInstance("/api/auth/browser-session", nil)
+			defer ts.Close()
+			setTable(portOf(t, ts))
+
+			r := httptest.NewRequest("GET", "/", nil)
+			r.URL.Path = p
+			r.URL.RawPath = ""
+			asOwner(r)
+			w := httptest.NewRecorder()
+			handler(w, r)
+
+			loc := w.Header().Get("Location")
+			if w.Code != http.StatusFound {
+				t.Fatalf("want 302, got %d", w.Code)
+			}
+			if !strings.HasPrefix(loc, "/") || strings.HasPrefix(loc, "//") || strings.HasPrefix(loc, "/\\") {
+				t.Fatalf("Location %q must be a single-slash local path", loc)
+			}
+			u, err := url.Parse(loc)
+			if err != nil || u.Host != "" {
+				t.Fatalf("Location %q must carry no host (parsed host %q, err %v)", loc, u.Host, err)
+			}
+		})
+	}
+}
+
+// mode.deep-link + mode.sign-in-in-pane: a re-pair on an iframe navigation of
+// a deep link returns to that deep link.
+func TestHandlerRepairRedirectsToRequestedURI(t *testing.T) {
+	ts := fakeInstance(false, nil)
+	defer ts.Close()
+	setTable(portOf(t, ts))
+
+	orig := mintToken
+	mintToken = func(string) ([]byte, error) { return []byte(`{"credential":"tok"}`), nil }
+	defer func() { mintToken = orig }()
+
+	r := httptest.NewRequest("GET", deepLink, nil)
+	asOwner(r)
+	r.Header.Set("Sec-Fetch-Dest", "iframe")
+	r.AddCookie(&http.Cookie{Name: cookieName, Value: "stale"})
+	w := httptest.NewRecorder()
+
+	handler(w, r)
+
+	if w.Code != http.StatusFound {
+		t.Fatalf("want 302 re-pair, got %d body=%q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Location"); got != deepLink {
+		t.Fatalf("Location = %q, want %q", got, deepLink)
 	}
 }
 

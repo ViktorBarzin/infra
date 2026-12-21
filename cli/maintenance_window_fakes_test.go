@@ -1,0 +1,828 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	sigsyaml "sigs.k8s.io/yaml"
+)
+
+// A simulated world for the window verbs: a cluster that keeps the objects
+// the verbs write, the two Postgres servers, island-garage, the Precision
+// over ssh, HA, the marker and the public edge. Every write lands in one
+// ordered log, so tests assert order and the absence of writes. No test
+// makes a live call.
+
+const wfListYAML = `marker:
+  vault_path: secret/maintenance
+  kv_namespace_title: maintenance-marker
+  kv_key: active
+  cloudflare_account_id: acct
+precision:
+  node: dell-worker
+  node_ip: 192.168.8.20
+  ssh: wizard@192.168.8.20
+  ha_url: https://ha-london.example
+  ha_instance: london
+  plug_entity: switch.precision
+  resolvers: [1.1.1.1]
+  sofia_traefik: 10.0.20.203:443
+  unlisted_probe: https://pages.viktorbarzin.me/assets/page.css
+tunnels:
+  sof: {namespace: cloudflared, deployment: cloudflared, secret: cloudflared-tunnel, key: TUNNEL_TOKEN, metrics_port: 14401}
+  com: {namespace: tatkovagradina, deployment: cloudflared, secret: tatkovagradina-tunnel, key: TUNNEL_TOKEN, metrics_port: 14402}
+apps:
+  - namespace: vaultwarden
+    deployment: vaultwarden
+    stack: vaultwarden
+    tunnel: sof
+    hosts: [vaultwarden.viktorbarzin.me]
+    host_port: 18081
+    allow: [mail.viktorbarzin.me]
+  - namespace: tatkovagradina
+    deployment: tatkovagradina
+    stack: tatkovagradina
+    tunnel: com
+    hosts: [tatkovagradina.com, www.tatkovagradina.com]
+    host_port: 18082
+    allow: []
+`
+
+const (
+	wfPrimary = "pg-cluster-v18-1"
+	wfKeyID   = "GK0123456789abcdef01234567"
+	wfKeySec  = "0000000000000000000000000000000000000000000000000000000000000002"
+)
+
+type wfWorld struct {
+	t   *testing.T
+	mu  sync.Mutex
+	log []string // every call that changes something, in order
+	all []string // every call, in order
+
+	objects map[string][]byte // "ns/resource/name" -> JSON
+	applied []wfApplied       // every manifest applied, in order
+
+	comments  map[string]string // "<server>/<db>" -> COMMENT ON DATABASE
+	databases map[string]bool   // "<server>/<db>"
+	counts    map[string]string // "<server>/<db>" -> counts output; default wfCounts
+	keys      map[string]bool   // island-garage keys
+	buckets   map[string]bool   // island-garage buckets
+	prewindow []string          // Sofia _prewindow_ databases
+
+	// node
+	joined      bool // dell-worker is in the cluster
+	nodeUp      bool
+	tetherOn    bool
+	stamp       string
+	metrics     map[string]float64
+	nodeWakes   bool // HA turn_on brings dell-worker into the cluster
+	plug        string
+	markerState mtMarkerState
+	// closing is the Vault note of a window whose marker is clear but whose
+	// tail has not finished. Save drops it, as the real Save writes only its
+	// own keys; Clear keeps it.
+	closing *mtWindow
+	// dbProblems is what the Sofia database preflight query prints.
+	dbProblems string
+	now        time.Time
+
+	// codes are the HTTP answers by host, for the public edge and for curl
+	// on the Precision; a host not in it answers 200.
+	codes map[string]int
+
+	// fault injection: a non-nil error from fail makes that call fail.
+	fail func(call string) error
+}
+
+type wfApplied struct{ name, yaml string }
+
+const wfCounts = "public.items|5\ndrizzle.migrations|3\n"
+
+func newWfWorld(t *testing.T) *wfWorld {
+	w := &wfWorld{
+		t: t, objects: map[string][]byte{}, comments: map[string]string{}, databases: map[string]bool{},
+		counts: map[string]string{}, keys: map[string]bool{}, buckets: map[string]bool{}, metrics: map[string]float64{}, codes: map[string]int{},
+		tetherOn: true, nodeWakes: true, plug: "off",
+		now: time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC),
+	}
+	w.databases["sofia/tatkovagradina"] = true
+	one, two, three := int32(1), int32(2), int32(3)
+	w.putDeploy("vaultwarden", "vaultwarden", one, "vaultwarden", "vaultwarden/server:1.38.0")
+	w.putDeploy("tatkovagradina", "tatkovagradina", two, "tatkovagradina", "ghcr.io/viktorbarzin/tatkovagradina:1")
+	w.putDeploy("cloudflared", "cloudflared", three, "cloudflared", "cloudflare/cloudflared:2026.12.0")
+	w.putDeploy("tatkovagradina", "cloudflared", two, "cloudflared", "cloudflare/cloudflared:2026.12.0")
+	w.putDeploy("garage", "garage", one, "garage", "docker.io/dxflrs/garage:v2.6.0@sha256:bb")
+	f := false
+	for _, cj := range []string{"vaultwarden-backup", "vaultwarden-integrity-check"} {
+		w.put("vaultwarden", "cronjobs", cj, &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: cj, Namespace: "vaultwarden"}, Spec: batchv1.CronJobSpec{Suspend: &f}})
+	}
+	w.putSecret("tatkovagradina", "tatkovagradina-db-creds", map[string]string{"DB_PASSWORD": "pw-live"})
+	w.putSecret("tatkovagradina", "tatkovagradina-bucket", map[string]string{"S3_ACCESS_KEY_ID": wfKeyID, "S3_SECRET_ACCESS_KEY": wfKeySec})
+	w.putSecret("vaultwarden", "vaultwarden-secrets", map[string]string{"smtp_password": "x"})
+	w.putSecret("cloudflared", "cloudflared-tunnel", map[string]string{"TUNNEL_TOKEN": "tok-sof"})
+	w.putSecret("tatkovagradina", "tatkovagradina-tunnel", map[string]string{"TUNNEL_TOKEN": "tok-com"})
+	w.put("dbaas", "services", "postgresql", &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "postgresql", Namespace: "dbaas"},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"cnpg.io/instanceName": wfPrimary}}})
+	return w
+}
+
+func (w *wfWorld) key(ns, resource, name string) string { return ns + "/" + resource + "/" + name }
+
+func (w *wfWorld) put(ns, resource, name string, obj interface{ GetName() string }) {
+	b, err := json.Marshal(obj)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.objects[w.key(ns, resource, name)] = b
+}
+
+func (w *wfWorld) putDeploy(ns, name string, replicas int32, container, image string) {
+	d := appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec: appsv1.DeploymentSpec{Replicas: &replicas, Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: container, Image: image}},
+		}}},
+	}
+	wfSettle(&d)
+	w.put(ns, "deployments", name, &d)
+}
+
+func (w *wfWorld) putSecret(ns, name string, data map[string]string) {
+	s := corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Data: map[string][]byte{}}
+	for k, v := range data {
+		s.Data[k] = []byte(v)
+	}
+	w.put(ns, "secrets", name, &s)
+}
+
+func wfSettle(d *appsv1.Deployment) {
+	r := int32(1)
+	if d.Spec.Replicas != nil {
+		r = *d.Spec.Replicas
+	}
+	d.Status = appsv1.DeploymentStatus{Replicas: r, AvailableReplicas: r, UpdatedReplicas: r}
+}
+
+func (w *wfWorld) note(call string, write bool) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.all = append(w.all, call)
+	if write {
+		w.log = append(w.log, call)
+	}
+	if w.fail != nil {
+		return w.fail(call)
+	}
+	return nil
+}
+
+func wfGet[T any](w *wfWorld, ns, resource, name string) (T, bool) {
+	var obj T
+	b, ok := w.objects[w.key(ns, resource, name)]
+	if !ok {
+		return obj, false
+	}
+	if err := json.Unmarshal(b, &obj); err != nil {
+		w.t.Fatal(err)
+	}
+	return obj, true
+}
+
+// ---- mtKube ----------------------------------------------------------------
+
+type wfKube struct{ w *wfWorld }
+
+func (k wfKube) Get(_ context.Context, ns, resource, name string) ([]byte, error) {
+	if err := k.w.note(fmt.Sprintf("get %s %s/%s", resource, ns, name), false); err != nil {
+		return nil, err
+	}
+	if resource == "nodes" && name == "dell-worker" {
+		return k.w.nodeJSON()
+	}
+	if b, ok := k.w.objects[k.w.key(ns, resource, name)]; ok {
+		return b, nil
+	}
+	return nil, fmt.Errorf("%s %s/%s: %w", resource, ns, name, errMtNotFound)
+}
+
+func (w *wfWorld) nodeJSON() ([]byte, error) {
+	if !w.joined {
+		return nil, fmt.Errorf("node dell-worker: %w", errMtNotFound)
+	}
+	ready := corev1.ConditionFalse
+	if w.nodeUp && w.plug == "on" {
+		ready = corev1.ConditionTrue
+	}
+	n := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "dell-worker"}, Status: corev1.NodeStatus{
+		Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}},
+	}}
+	return json.Marshal(n)
+}
+
+func (k wfKube) List(_ context.Context, ns, resource, selector string) ([]byte, error) {
+	if err := k.w.note(fmt.Sprintf("list %s %s %s", resource, ns, selector), false); err != nil {
+		return nil, err
+	}
+	switch resource {
+	case "pods":
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: wfPrimary, Namespace: "dbaas"}, Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "postgres", Image: "ghcr.io/viktorbarzin/cnpg-postgis-pgvector:18@sha256:aa"}},
+		}}
+		return json.Marshal(mtObjList[corev1.Pod]{Items: []corev1.Pod{p}})
+	case "blockaffinities.crd.projectcalico.org":
+		return []byte(`{"items":[{"spec":{"node":"dell-worker","cidr":"10.10.12.0/26"}}]}`), nil
+	}
+	return []byte(`{"items":[]}`), nil
+}
+
+var wfSQLComment = regexp.MustCompile(`COMMENT ON DATABASE "([^"]+)" IS '([^']*)'`)
+var wfSQLLit = regexp.MustCompile(`datname = '([^']+)'`)
+var wfSQLCreate = regexp.MustCompile(`CREATE DATABASE "([^"]+)"`)
+var wfSQLRename = regexp.MustCompile(`ALTER DATABASE "([^"]+)" RENAME TO "([^"]+)"`)
+var wfSQLDrop = regexp.MustCompile(`DROP DATABASE (?:IF EXISTS )?"([^"]+)"`)
+var wfSQLPrefix = regexp.MustCompile(`starts_with\(datname, '([^']+)'\)`)
+var wfSQLUncomment = regexp.MustCompile(`datname = '([^']+)' AND shobj_description\(oid, 'pg_database'\) = '([^']*)'`)
+
+func (k wfKube) Exec(_ context.Context, ns, pod, container string, argv []string, stdin io.Reader, stdout io.Writer) error {
+	w := k.w
+	in := ""
+	if stdin != nil {
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			return err
+		}
+		in = string(b)
+	}
+	joined := strings.Join(argv, " ")
+	write := regexp.MustCompile(`CREATE|DROP|ALTER|COMMENT ON`).MatchString(in) ||
+		strings.Contains(joined, "-xpf") || strings.Contains(joined, "-delete") ||
+		regexp.MustCompile(`/garage (key import|bucket create|bucket allow)`).MatchString(joined)
+	call := fmt.Sprintf("exec %s/%s: %s", ns, pod, joined)
+	if in != "" {
+		call += " <<< " + in
+	}
+	if err := w.note(call, write); err != nil {
+		return err
+	}
+	server := ""
+	switch {
+	case ns == mtIslandNamespace && pod == mtIslandPostgresName:
+		server = "island"
+	case ns == "dbaas" && pod == wfPrimary:
+		server = "sofia"
+	}
+	if server != "" {
+		db := argv[mtArgAfter(argv, "-d")]
+		switch {
+		case strings.Contains(in, mtDBPreflightTag):
+			fmt.Fprint(stdout, w.dbProblems)
+		case strings.Contains(in, "IS NULL', datname)"):
+			m := wfSQLUncomment.FindStringSubmatch(in)
+			if w.comments[server+"/"+m[1]] == m[2] {
+				delete(w.comments, server+"/"+m[1])
+			}
+		case strings.Contains(in, "shobj_description"):
+			m := wfSQLLit.FindStringSubmatch(in)
+			fmt.Fprintln(stdout, w.comments[server+"/"+m[1]])
+		case strings.Contains(in, "query_to_xml"):
+			out, ok := w.counts[server+"/"+db]
+			if !ok {
+				out = wfCounts
+			}
+			fmt.Fprint(stdout, out)
+		case strings.Contains(in, "starts_with(datname"):
+			prefix := wfSQLPrefix.FindStringSubmatch(in)[1]
+			var names []string
+			for _, n := range w.prewindow {
+				if strings.HasPrefix(n, prefix) {
+					names = append(names, n)
+				}
+			}
+			for k := range w.databases {
+				if n, ok := strings.CutPrefix(k, server+"/"); ok && strings.HasPrefix(n, prefix) {
+					names = append(names, n)
+				}
+			}
+			sort.Strings(names)
+			fmt.Fprint(stdout, strings.Join(names, "\n"))
+		default:
+			// One statement per line, applied in order.
+			for _, line := range strings.Split(in, "\n") {
+				if m := wfSQLDrop.FindStringSubmatch(line); m != nil {
+					delete(w.databases, server+"/"+m[1])
+					delete(w.comments, server+"/"+m[1])
+				}
+				if m := wfSQLCreate.FindStringSubmatch(line); m != nil {
+					w.databases[server+"/"+m[1]] = true
+				}
+				if m := wfSQLRename.FindStringSubmatch(line); m != nil {
+					if w.databases[server+"/"+m[2]] {
+						return fmt.Errorf("ERROR:  database %q already exists", m[2])
+					}
+					delete(w.databases, server+"/"+m[1])
+					w.databases[server+"/"+m[2]] = true
+					w.comments[server+"/"+m[2]] = w.comments[server+"/"+m[1]]
+				}
+				if m := wfSQLComment.FindStringSubmatch(line); m != nil {
+					w.comments[server+"/"+m[1]] = m[2]
+				}
+			}
+		}
+		return nil
+	}
+	switch {
+	case len(argv) > 2 && argv[0] == "/garage" && argv[1] == "key" && argv[2] == "info":
+		if !w.keys[argv[3]] {
+			return errors.New("key not found")
+		}
+	case len(argv) > 2 && argv[0] == "/garage" && argv[1] == "key" && argv[2] == "import":
+		w.keys[argv[len(argv)-2]] = true
+	case len(argv) > 2 && argv[0] == "/garage" && argv[1] == "bucket" && argv[2] == "info":
+		if !w.buckets[argv[3]] {
+			return errors.New("bucket not found")
+		}
+	case len(argv) > 2 && argv[0] == "/garage" && argv[1] == "bucket" && argv[2] == "create":
+		w.buckets[argv[3]] = true
+	case argv[0] == "tar" && argv[3] == "-cf":
+		fmt.Fprint(stdout, "TAR")
+	case argv[0] == "tar":
+		if _, err := io.Copy(io.Discard, stdin); err != nil {
+			return err
+		}
+	case joined == "sh -c "+mtSumScript:
+		fmt.Fprintln(stdout, "abc  ./db.sqlite3")
+	case joined == "sh -c "+mtIntegrityScript, joined == "sh -c "+mtIntegrityScriptRO:
+		fmt.Fprintln(stdout, "./db.sqlite3: ok")
+	}
+	return nil
+}
+
+func mtArgAfter(argv []string, flag string) int {
+	for i, a := range argv {
+		if a == flag {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func (k wfKube) Apply(_ context.Context, manifest []byte) error {
+	var tm struct {
+		metav1.TypeMeta   `json:",inline"`
+		metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := sigsyaml.Unmarshal(manifest, &tm); err != nil {
+		return err
+	}
+	if err := k.w.note(fmt.Sprintf("apply %s %s/%s", tm.Kind, tm.Namespace, tm.Name), true); err != nil {
+		return err
+	}
+	k.w.applied = append(k.w.applied, wfApplied{tm.Namespace + "/" + tm.Name, string(manifest)})
+	switch tm.Kind {
+	case "Pod":
+		var p corev1.Pod
+		if err := sigsyaml.Unmarshal(manifest, &p); err != nil {
+			return err
+		}
+		if p.Spec.RestartPolicy == corev1.RestartPolicyNever && strings.HasPrefix(p.Name, "mt-job-") {
+			p.Status.Phase = corev1.PodSucceeded
+		} else {
+			p.Status.Phase = corev1.PodRunning
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		}
+		k.w.put(p.Namespace, "pods", p.Name, &p)
+	case "Deployment":
+		var d appsv1.Deployment
+		if err := sigsyaml.Unmarshal(manifest, &d); err != nil {
+			return err
+		}
+		wfSettle(&d)
+		k.w.put(d.Namespace, "deployments", d.Name, &d)
+	default:
+		js, err := sigsyaml.YAMLToJSON(manifest)
+		if err != nil {
+			return err
+		}
+		res := map[string]string{"Secret": "secrets", "ConfigMap": "configmaps", "PersistentVolumeClaim": "persistentvolumeclaims", "NetworkPolicy": "networkpolicies"}[tm.Kind]
+		if res == "" {
+			return fmt.Errorf("fake: cannot apply kind %s", tm.Kind)
+		}
+		if tm.Kind == "Secret" {
+			var s corev1.Secret
+			if err := json.Unmarshal(js, &s); err != nil {
+				return err
+			}
+			if s.Data == nil {
+				s.Data = map[string][]byte{}
+			}
+			for k2, v := range s.StringData {
+				s.Data[k2] = []byte(v)
+			}
+			s.StringData = nil
+			k.w.put(s.Namespace, res, s.Name, &s)
+			return nil
+		}
+		k.w.objects[k.w.key(tm.Namespace, res, tm.Name)] = js
+	}
+	return nil
+}
+
+func (k wfKube) Delete(_ context.Context, ns, resource, name string) error {
+	if err := k.w.note(fmt.Sprintf("delete %s %s/%s", resource, ns, name), true); err != nil {
+		return err
+	}
+	delete(k.w.objects, k.w.key(ns, resource, name))
+	return nil
+}
+
+func (k wfKube) Scale(_ context.Context, ns, resource, name string, replicas int32) error {
+	if err := k.w.note(fmt.Sprintf("scale %s/%s %d", ns, name, replicas), true); err != nil {
+		return err
+	}
+	d, ok := wfGet[appsv1.Deployment](k.w, ns, resource, name)
+	if !ok {
+		return fmt.Errorf("deployment %s/%s: %w", ns, name, errMtNotFound)
+	}
+	d.Spec.Replicas = &replicas
+	wfSettle(&d)
+	k.w.put(ns, resource, name, &d)
+	return nil
+}
+
+func (k wfKube) Patch(_ context.Context, ns, resource, name string, patch []byte) error {
+	if err := k.w.note(fmt.Sprintf("patch %s %s/%s %s", resource, ns, name, patch), true); err != nil {
+		return err
+	}
+	switch resource {
+	case "cronjobs":
+		cj, ok := wfGet[batchv1.CronJob](k.w, ns, resource, name)
+		if !ok {
+			return errMtNotFound
+		}
+		var p struct {
+			Spec struct {
+				Suspend bool `json:"suspend"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(patch, &p); err != nil {
+			return err
+		}
+		cj.Spec.Suspend = &p.Spec.Suspend
+		k.w.put(ns, resource, name, &cj)
+	case "secrets", "persistentvolumeclaims":
+		var p struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(patch, &p); err != nil {
+			return err
+		}
+		var meta struct {
+			metav1.TypeMeta `json:",inline"`
+			Metadata        metav1.ObjectMeta `json:"metadata"`
+			Spec            json.RawMessage   `json:"spec,omitempty"`
+			Data            json.RawMessage   `json:"data,omitempty"`
+		}
+		b, ok := k.w.objects[k.w.key(ns, resource, name)]
+		if !ok {
+			return errMtNotFound
+		}
+		if err := json.Unmarshal(b, &meta); err != nil {
+			return err
+		}
+		if meta.Metadata.Annotations == nil {
+			meta.Metadata.Annotations = map[string]string{}
+		}
+		for a, v := range p.Metadata.Annotations {
+			meta.Metadata.Annotations[a] = v
+		}
+		out, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		k.w.objects[k.w.key(ns, resource, name)] = out
+	default:
+		return fmt.Errorf("fake: cannot patch %s", resource)
+	}
+	return nil
+}
+
+// ---- the Precision, HA, the marker, the public edge -------------------------
+
+type wfNode struct{ w *wfWorld }
+
+func (n wfNode) Run(_ context.Context, argv ...string) (string, error) {
+	w := n.w
+	joined := strings.Join(argv, " ")
+	write := !(argv[0] == "curl" || argv[0] == "true" || strings.Contains(joined, "is-active") || strings.HasPrefix(joined, "sh -c cat "))
+	if err := w.note("node "+joined, write); err != nil {
+		return "", err
+	}
+	if !w.nodeUp || w.plug != "on" {
+		return "", &mtNodeUnreachable{errors.New("ssh: connect to host 192.168.8.20 port 22: No route to host")}
+	}
+	switch {
+	case strings.Contains(joined, "is-active"):
+		if w.tetherOn {
+			return "active\n", nil
+		}
+		return "inactive\n", nil
+	case joined == "systemctl stop "+mtTetherTimer:
+		w.tetherOn = false
+	case joined == "systemctl start "+mtTetherTimer:
+		w.tetherOn = true
+	case strings.HasPrefix(joined, "sh -c cat "):
+		return w.stamp + "\n", nil
+	case argv[0] == "sh" && strings.Contains(argv[2], "printf"):
+		w.stamp = argv[len(argv)-1]
+	case joined == "systemctl poweroff":
+		w.nodeUp = false
+	case argv[0] == "curl" && strings.Contains(joined, "/metrics"):
+		port := argv[len(argv)-1]
+		w.metrics[port]++
+		return fmt.Sprintf("# HELP x\ncloudflared_tunnel_total_requests %.0f\n", w.metrics[port]), nil
+	case argv[0] == "curl":
+		for _, a := range argv {
+			if h, ok := strings.CutPrefix(a, "Host: "); ok {
+				return fmt.Sprint(w.code(h)), nil
+			}
+		}
+		return "200", nil
+	}
+	return "", nil
+}
+
+func (w *wfWorld) code(host string) int {
+	if c, ok := w.codes[host]; ok {
+		return c
+	}
+	return 200
+}
+
+type wfHA struct{ w *wfWorld }
+
+func (h wfHA) State(_ context.Context, entity string) (string, error) {
+	if err := h.w.note("ha state "+entity, false); err != nil {
+		return "", err
+	}
+	return h.w.plug, nil
+}
+
+func (h wfHA) Call(_ context.Context, service, entity string) error {
+	if err := h.w.note("ha "+service+" "+entity, true); err != nil {
+		return err
+	}
+	switch service {
+	case "switch.turn_on":
+		h.w.plug = "on"
+		h.w.nodeUp = true
+		h.w.joined = h.w.joined || h.w.nodeWakes
+	case "switch.turn_off":
+		h.w.plug = "off"
+	}
+	return nil
+}
+
+type wfMarker struct{ w *wfWorld }
+
+func (m wfMarker) Read(context.Context) (mtMarkerState, error) {
+	if err := m.w.note("marker read", false); err != nil {
+		return mtMarkerState{}, err
+	}
+	st := m.w.markerState
+	if st.Window != nil {
+		cp := wfCopyWindow(*st.Window)
+		st.Window = &cp
+	}
+	return st, nil
+}
+
+func wfCopyWindow(w mtWindow) mtWindow {
+	b, _ := json.Marshal(w)
+	var out mtWindow
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+func (m wfMarker) Set(_ context.Context, win mtWindow) error {
+	if err := m.w.note("marker set", true); err != nil {
+		return err
+	}
+	cp := wfCopyWindow(win)
+	m.w.markerState = mtMarkerState{VaultActive: true, KVActive: true, Window: &cp}
+	m.w.closing = nil
+	return nil
+}
+
+// Save follows the real store: it writes the record with active=true.
+func (m wfMarker) Save(_ context.Context, win mtWindow) error {
+	if err := m.w.note("marker save", true); err != nil {
+		return err
+	}
+	cp := wfCopyWindow(win)
+	m.w.markerState.VaultActive = true
+	m.w.markerState.Window = &cp
+	m.w.closing = nil
+	return nil
+}
+
+func (m wfMarker) Clear(context.Context) error {
+	if err := m.w.note("marker clear", true); err != nil {
+		return err
+	}
+	m.w.markerState.VaultActive, m.w.markerState.KVActive = false, false
+	m.w.markerState.Window = nil // the real Read returns no record once active=false
+	return nil
+}
+
+type wfClosing struct{ w *wfWorld }
+
+func (c wfClosing) Read(context.Context) (*mtWindow, error) {
+	if err := c.w.note("closing read", false); err != nil {
+		return nil, err
+	}
+	if c.w.closing == nil {
+		return nil, nil
+	}
+	cp := wfCopyWindow(*c.w.closing)
+	return &cp, nil
+}
+
+func (c wfClosing) Write(_ context.Context, win mtWindow) error {
+	if err := c.w.note("closing write", true); err != nil {
+		return err
+	}
+	cp := wfCopyWindow(win)
+	c.w.closing = &cp
+	return nil
+}
+
+func (c wfClosing) Clear(context.Context) error {
+	if c.w.closing == nil {
+		return c.w.note("closing clear (absent)", false)
+	}
+	if err := c.w.note("closing clear", true); err != nil {
+		return err
+	}
+	c.w.closing = nil
+	return nil
+}
+
+// ---- the env ---------------------------------------------------------------
+
+func wfTwins() map[string]mtTwin {
+	vw := mtApp{Namespace: "vaultwarden", Deployment: "vaultwarden"}
+	shop := mtApp{Namespace: "tatkovagradina", Deployment: "tatkovagradina"}
+	secretCopy := func(a mtApp, name string, data map[string]string) corev1.Secret {
+		s := corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{Name: name + mtTwinSuffix, Namespace: a.Namespace, Labels: mtCopyLabels(a)}, Data: map[string][]byte{}}
+		for k, v := range data {
+			s.Data[k] = []byte(v)
+		}
+		return s
+	}
+	twinDeploy := func(a mtApp) appsv1.Deployment {
+		one := int32(1)
+		return appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+			ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + mtTwinSuffix, Namespace: a.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one}}
+	}
+	netpol := func(a mtApp) networkingv1.NetworkPolicy {
+		return networkingv1.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+			ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + mtTwinSuffix, Namespace: a.Namespace}}
+	}
+	return map[string]mtTwin{
+		vw.key(): {
+			App: vw, Deployment: twinDeploy(vw), NetworkPolicy: netpol(vw),
+			SecretCopies: []corev1.Secret{secretCopy(vw, "vaultwarden-secrets", map[string]string{"smtp_password": "x"})},
+			PVCCopies: []corev1.PersistentVolumeClaim{{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"},
+				ObjectMeta: metav1.ObjectMeta{Name: "vaultwarden-data-encrypted" + mtTwinSuffix, Namespace: "vaultwarden"}}},
+			CronJobs: []string{"vaultwarden-backup", "vaultwarden-integrity-check"},
+		},
+		shop.key(): {
+			App: shop, Deployment: twinDeploy(shop), NetworkPolicy: netpol(shop),
+			SecretCopies: []corev1.Secret{
+				secretCopy(shop, "tatkovagradina-db-creds", map[string]string{"DB_PASSWORD": "pw-live"}),
+				secretCopy(shop, "tatkovagradina-bucket", map[string]string{"S3_ACCESS_KEY_ID": wfKeyID, "S3_SECRET_ACCESS_KEY": wfKeySec}),
+			},
+			Databases:  []mtDatabase{{Name: "tatkovagradina", Owner: "tatkovagradina", Secret: "tatkovagradina-db-creds"}},
+			BucketKeys: []mtBucketKey{{Secret: "tatkovagradina-bucket", IDKey: "S3_ACCESS_KEY_ID", SecretKey: "S3_SECRET_ACCESS_KEY", AccessKeyID: wfKeyID}},
+		},
+	}
+}
+
+func (w *wfWorld) env(out *bytes.Buffer) mtWindowEnv {
+	list, err := parseMtList([]byte(wfListYAML))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	twins := wfTwins()
+	return mtWindowEnv{
+		List: list, ListYAML: []byte(wfListYAML),
+		Kube: wfKube{w}, Marker: wfMarker{w}, HA: wfHA{w}, Node: wfNode{w}, Closing: wfClosing{w},
+		Public: func(_ context.Context, raw string) (int, string, error) {
+			u, err := url.Parse(raw)
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			return w.code(u.Host), "", w.note("public GET "+raw, false)
+		},
+		Now:   func() time.Time { return w.now },
+		Sleep: func(d time.Duration) { w.now = w.now.Add(d) },
+		Out:   out,
+		Preflight: func(context.Context) error {
+			return w.note("preflight", false)
+		},
+		Twin: func(_ context.Context, _ mtList, app mtApp) (mtTwin, []mtBlocker, error) {
+			return twins[app.key()], nil, w.note("twin "+app.key(), false)
+		},
+		Buckets: func(context.Context, string) ([]string, error) { return []string{"tatkovagradina"}, nil },
+	}
+}
+
+// ---- assertions ------------------------------------------------------------
+
+// wfIndex is the index of the first log line at or after from that
+// contains want, or -1.
+func wfIndex(log []string, from int, want string) int {
+	for i := from; i < len(log); i++ {
+		if strings.Contains(log[i], want) {
+			return i
+		}
+	}
+	return -1
+}
+
+// wfAssertOrder checks that each want appears in log after the previous one.
+func wfAssertOrder(t *testing.T, log []string, wants ...string) {
+	t.Helper()
+	at := 0
+	for _, want := range wants {
+		i := wfIndex(log, at, want)
+		if i < 0 {
+			if j := wfIndex(log, 0, want); j >= 0 {
+				t.Fatalf("%q is at %d, before an earlier expected call (position %d)\nlog:\n%s", want, j, at, wfDump(log))
+			}
+			t.Fatalf("%q never happens\nlog:\n%s", want, wfDump(log))
+		}
+		at = i + 1
+	}
+}
+
+func wfDump(log []string) string {
+	var b strings.Builder
+	for i, l := range log {
+		if len(l) > 160 {
+			l = l[:160] + "..."
+		}
+		fmt.Fprintf(&b, "%3d %s\n", i, l)
+	}
+	return b.String()
+}
+
+func wfNone(t *testing.T, log []string, unwanted string) {
+	t.Helper()
+	if i := wfIndex(log, 0, unwanted); i >= 0 {
+		t.Fatalf("%q happened at %d\nlog:\n%s", unwanted, i, wfDump(log))
+	}
+}
+
+func wfSortedKeys(m map[string]bool) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// wfStarted runs start to the end on a fresh world and resets the log.
+func wfStarted(t *testing.T) (*wfWorld, mtWindowEnv, *bytes.Buffer) {
+	t.Helper()
+	w := newWfWorld(t)
+	var out bytes.Buffer
+	env := w.env(&out)
+	if err := mtStart(context.Background(), env); err != nil {
+		t.Fatalf("start: %v\nlog:\n%s", err, wfDump(w.log))
+	}
+	w.log, w.all = nil, nil
+	out.Reset()
+	return w, env, &out
+}

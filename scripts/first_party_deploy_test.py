@@ -57,15 +57,6 @@ class SingleContainerApps(unittest.TestCase):
 
 
 class MultiContainerApps(unittest.TestCase):
-    def test_repowise_sets_init_and_all_containers_with_digest(self):
-        rc, calls, out = run({"APP": "repowise", "IMAGE_TAG": "0.55.0", "IMAGE_DIGEST": DIGEST})
-        self.assertEqual(rc, 0, out)
-        ref = f"{G}/repowise:0.55.0@{DIGEST}"
-        self.assertEqual(calls, [
-            f"-n repowise set image deployment/repowise cross-repo={ref} api={ref} web={ref} sync={ref}",
-            "-n repowise rollout status deployment/repowise --timeout=300s",
-        ])
-
     def test_trading_bot_moves_both_deployments_together(self):
         rc, calls, out = run({"APP": "trading-bot", "IMAGE_TAG": "0.1.109"})
         self.assertEqual(rc, 0, out)
@@ -80,6 +71,32 @@ class MultiContainerApps(unittest.TestCase):
             "-n trading-bot rollout status deployment/trading-bot-frontend --timeout=300s",
             "-n trading-bot rollout status deployment/trading-bot-workers --timeout=300s",
         ])
+
+
+class TargetsOnly(unittest.TestCase):
+    """TARGETS_ONLY=1 feeds the maintenance gate (spec 005 marker.fail-closed)."""
+
+    def test_prints_each_target_and_calls_no_kubectl(self):
+        """marker.fail-closed: one <ns>/<deploy> line per Deployment, no kubectl call."""
+        rc, calls, out = run({"APP": "trading-bot", "IMAGE_TAG": "0.1.109", "TARGETS_ONLY": "1"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, [])
+        self.assertEqual(out.splitlines(), ["trading-bot/trading-bot-frontend", "trading-bot/trading-bot-workers"])
+
+    def test_single_target(self):
+        """marker.fail-closed: a one-Deployment app prints one target."""
+        rc, calls, out = run({"APP": "k8s-portal", "IMAGE_TAG": "abc", "TARGETS_ONLY": "1"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(calls, [])
+        self.assertEqual(out.splitlines(), ["k8s-portal/k8s-portal"])
+
+    def test_validates_input_first(self):
+        """marker.fail-closed: a bad trigger fails the gate step too, so it never passes silently."""
+        for env in ({"APP": "keel", "IMAGE_TAG": "abc"}, {"APP": "learning", "IMAGE_TAG": "$(id)"}):
+            with self.subTest(env=env):
+                rc, calls, out = run(dict(env, TARGETS_ONLY="1"))
+                self.assertNotEqual(rc, 0, out)
+                self.assertEqual(calls, [])
 
 
 class Refusals(unittest.TestCase):

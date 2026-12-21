@@ -152,10 +152,12 @@ The status page at [status.viktorbarzin.me](https://status.viktorbarzin.me) is
 served from **mx2**, the offsite OCI VM (ADR-0020): gatus probes the public
 services every 60s from outside the homelab, so the page shows live up/down
 state and stays reachable even when the cluster, its WAN, or the Cloudflare
-tunnel are down. During such an outage the outage-failover Cloudflare Worker
-serves this page's `/error.html` to visitors of every proxied host except the
-carve-out hosts (terminal, matrix, vault, t3, xray-*, rybbit — quota/non-browsable,
-see `stacks/cloudflared/.../worker.tf`), which show the raw Cloudflare error.
+tunnel are down. During such an outage the `outage-failover` Cloudflare Worker
+covers every public ingress host. A visitor gets the **Saved page** of the URL
+if one exists, or else that site's outage page, which links here. The Worker
+no longer fetches anything from mx2: the page is inlined in the script. Heavy
+sync, API and asset paths have routes with no script and show the raw error.
+Details: ADR-0020 (update of 2026-12-21) and `specs/004-saved-pages/spec.md`.
 
 (The previous GitHub-Pages implementation — Uptime-Kuma snapshots pushed every
 5 minutes by the status-page CronJob — was disabled 2026-05-26 and superseded

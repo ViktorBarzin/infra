@@ -31,7 +31,7 @@ func messageCommands() []Command {
 		{Path: []string{"message", "contacts"}, Tier: TierRead,
 			Summary: "list addressable chats: message contacts [--via wa|messenger|viber] [--search <q>]", Run: messageContacts},
 		{Path: []string{"message", "link"}, Tier: TierWrite,
-			Summary: "link your Viber account to its pod: shows the login QR code until you scan it: message link --via viber", Run: messageLink},
+			Summary: "link your Viber account to its relay: shows the login QR code until you scan it: message link --via viber", Run: messageLink},
 	}
 }
 
@@ -108,28 +108,36 @@ func messageSend(args []string) error {
 	if o.text == "" {
 		return fmt.Errorf("send requires message text: homelab message send --to <name> \"<text>\"")
 	}
+	if o.file != "" && canonicalVia(o.via) != "viber" {
+		return fmt.Errorf("--file is only supported for --via viber")
+	}
 	to := strings.TrimSpace(o.to)
 	send := func() error { return sendMessageAs(o.via, to, o.text, "send", nil) }
 	if canonicalVia(o.via) == "viber" {
 		// Viber resolves the exact chat before the preview, so --dry-run and the
 		// prompt show the chat that will get the message (send.exact-chat).
-		name, deliver, err := prepareViberSend(to)
+		name, deliver, err := prepareViberSend(to, o.file)
 		if err != nil {
-			_ = deliverAudited("viber", to, o.text, "send", func() error { return err })
+			_ = deliverAudited("viber", to, o.text, "send", o.file, func() error { return err })
 			return err
 		}
 		to = name
 		send = func() error {
-			return deliverAudited("viber", to, o.text, "send", func() error { return deliver(o.text) })
+			return deliverAudited("viber", to, o.text, "send", o.file, func() error { return deliver(o.text) })
 		}
 	}
 
-	// Preview — the human-approval gate. Show the exact resolved recipient + text.
-	fmt.Printf("\n  → %s (as you): %s\n    %s\n\n", viaLabel(o.via), to, o.text)
+	// Preview — the human-approval gate. Show the exact resolved recipient, text
+	// and any attachment.
+	fmt.Printf("\n  → %s (as you): %s\n    %s\n", viaLabel(o.via), to, o.text)
+	if o.file != "" {
+		fmt.Printf("    [file] %s\n", o.file)
+	}
+	fmt.Println()
 
 	if o.dryRun {
 		fmt.Println("[dry-run] resolved + previewed; nothing sent.")
-		_ = appendAudit(auditPath(), buildAuditRecord(nowRFC3339(), o.via, "dry-run", to, o.text, "dry-run"))
+		_ = appendAudit(auditPath(), buildAuditRecord(nowRFC3339(), o.via, "dry-run", to, o.text, o.file, "dry-run"))
 		return nil
 	}
 	if !o.yes {
@@ -156,20 +164,20 @@ func messageSend(args []string) error {
 // stderrTee, when set, also receives the automation's stderr so a caller can
 // say why a send failed.
 func sendMessageAs(via, to, text, action string, stderrTee io.Writer) error {
-	return deliverAudited(via, to, text, action, func() error {
+	return deliverAudited(via, to, text, action, "", func() error {
 		return runMessageAutomation(messageOpts{via: via, text: text, stderrTee: stderrTee}, "send", to)
 	})
 }
 
 // deliverAudited runs one send attempt and appends its audit line
-// (send.audit): the browser automation, or the Viber pod.
-func deliverAudited(via, to, text, action string, deliver func() error) error {
+// (send.audit): the browser automation, or the Viber relay.
+func deliverAudited(via, to, text, action, file string, deliver func() error) error {
 	runErr := deliver()
 	result := "sent"
 	if runErr != nil {
 		result = "error: " + runErr.Error()
 	}
-	if aerr := appendAudit(auditPath(), buildAuditRecord(nowRFC3339(), via, action, to, text, result)); aerr != nil {
+	if aerr := appendAudit(auditPath(), buildAuditRecord(nowRFC3339(), via, action, to, text, file, result)); aerr != nil {
 		fmt.Fprintf(os.Stderr, "homelab message: audit-log write failed: %v\n", aerr)
 	}
 	return runErr
@@ -280,26 +288,25 @@ IP). Sends relay as your own account. Instagram is READ-ONLY: send and contacts
 are refused there (highest ban risk).
 
 USAGE
-  homelab message send  [--via wa|messenger|viber] --to <name> "<text>" [--dry-run] [--yes]
+  homelab message send  [--via wa|messenger|viber] --to <name> "<text>" [--file <path>] [--dry-run] [--yes]
   homelab message read  [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L]
   homelab message contacts [--via wa|messenger|viber] [--search <q>]
   homelab message link --via viber
   (--via defaults to wa; ig and insta mean instagram; vb means viber)
 
 VIBER
-  Viber runs as a linked desktop device of your phone, in your own pod in the
-  cluster (one pod per account; a user with no account is refused). The pod
-  sleeps after 30 idle minutes. Any verb wakes it: "waking Viber" goes to
-  stderr, and the verb waits until Viber is linked and its message list holds
-  still for 5 s, at most 90 s ("Viber is starting" after that).
+  Viber runs as a linked desktop device of your phone, driven by a small relay
+  on a Windows machine (one relay per account; a user with no account is
+  refused). Viber starts on demand and quits after 30 idle minutes. Any verb
+  wakes it: "waking Viber" goes to stderr, and the verb waits up to 90 s
+  ("Viber is starting" after that).
   homelab message link --via viber
       Prints the login QR code and saves it as
       ` + viberDataDir() + `/qr.png.
-      Scan it with Viber on the phone. Prints "linked" or "already
-      linked". A new code prints when it changes. With no code on screen
-      it saves screen.png there, prints its path and stops; once a code
-      was shown it first waits 2 minutes, while Viber finishes a scan. It
-      never presses a button in Viber. Gives up after 10 minutes.
+      Scan it with Viber on the phone. Prints "already linked", or polls
+      until it reads "linked", printing each new code as it changes. With
+      no code on screen it saves window.png there, prints its path and
+      stops. It never presses a button in Viber. Gives up after 10 minutes.
   homelab message read --via viber --to "<chat>" [--limit 20]
       The last N (1..500) messages, oldest first, in the account's time zone:
       2026-12-21 14:05  Anna [fwd]: text. Your own messages show "me".
@@ -309,10 +316,12 @@ VIBER
       (mode 700/600) and print as [photo] <path>; one Viber has not
       downloaded prints [photo not downloaded]. Reads never mark messages
       read.
-  homelab message send --via viber --to "<exact chat name>" "<text>"
-      --to must match one chat name exactly (close matches print). The pod
-      checks the open chat before it types and reports "sent" only when the
-      message is in Viber's store within 30 s.
+  homelab message send --via viber --to "<exact chat name>" "<text>" [--file <path>]
+      --to must match one chat name exactly (close matches print). The relay
+      opens that chat by number, types the text (and attaches --file, up to
+      200 MB) and reports "sent" only when the message lands in that chat in
+      Viber's store within 30 s. Group sends are refused (no safe open-chat
+      check). 1:1 chats only.
   homelab message contacts --via viber [--search q]
       Chat names, newest activity first.
 

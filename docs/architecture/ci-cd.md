@@ -106,7 +106,7 @@ it by hand on 2026-11-10.
 | Visibility | Packages | Pull mechanism |
 |------------|----------|----------------|
 | **Public** | beadboard, nextcloud-todos, claude-agent-service, claude-memory-mcp, kms-website, freedify, tuya_bridge, x402-gateway, android-emulator, wine-app | Anonymous |
-| **Private** | viber-session, tv, tv-android, tv-tracker, job-hunter, instagram-poster, payslip-ingest, wealthfolio-sync, recruiter-responder, tripit, infra-cli, infra-ci, k8s-portal, excalidraw-library | `ghcr-credentials` dockerconfigjson |
+| **Private** | tv, tv-android, tv-tracker, job-hunter, instagram-poster, payslip-ingest, wealthfolio-sync, recruiter-responder, tripit, infra-cli, infra-ci, k8s-portal, excalidraw-library | `ghcr-credentials` dockerconfigjson |
 
 Private-image pulls use the `ghcr-credentials` dockerconfigjson, cloned by the
 kyverno stack's `sync-ghcr-credentials` ClusterPolicy to an explicit
@@ -197,7 +197,6 @@ reconciled — the workflows were added to the GitHub lineage via PR):
 |-------|----------|-------------|
 | android-emulator | `build-android-emulator.yml` | public `ghcr.io/viktorbarzin/android-emulator` |
 | wine-app (base for Windows apps, ADR-0035) | `build-wine-app.yml` | public `ghcr.io/viktorbarzin/wine-app` |
-| viber-session (Viber messaging pod, specs/003-viber) | `build-viber-session.yml` | private `ghcr.io/viktorbarzin/viber-session` |
 | infra CLI | `build-cli.yml` | DockerHub `viktorbarzin/infra` (kept) + `ghcr.io/viktorbarzin/infra-cli` |
 | infra-ci | `build-infra-ci.yml` | private `ghcr.io/viktorbarzin/infra-ci` |
 | k8s-portal | `build-k8s-portal.yml` | private `ghcr.io/viktorbarzin/k8s-portal`, deployed by `.woodpecker/first-party-deploy.yml` |
@@ -212,6 +211,37 @@ shared manual pipeline on Woodpecker repo 1: the build POSTs
 listed for that app. Details and the per-app table:
 `docs/architecture/automated-upgrades.md`, "First-party images Keel used to
 deploy".
+
+**Maintenance gate (2026-12-21, ADR-0053).** During a Maintenance window the
+Listed apps run as Twins on the Precision, so nothing may deploy over them.
+`scripts/maintenance-gate.py` reads the window marker in Vault
+`secret/maintenance` and in Workers KV, namespace `maintenance-marker`, key
+`active`. It refuses a listed target with exit 3 when either store says a
+window is open, or when either cannot be read. It fails closed. An unlisted
+target passes at once with no outside call. Two callers use it:
+
+- `scripts/tg`, before `plan`, `apply`, `destroy`, `refresh`, `import` and
+  `state` on the listed apps' stacks (today `vaultwarden` and
+  `tatkovagradina`) and on `cloudflared`. This covers the `default.yml`
+  apply, drift detection and every local run.
+- `.woodpecker/first-party-deploy.yml`, whose first step, `maintenance-gate`,
+  runs in `infra-ci`. It takes the targets that
+  `TARGETS_ONLY=1 sh scripts/first-party-deploy.sh` prints and asks
+  `maintenance-gate.py listed deploy` which are listed. That reads only the
+  file. With no listed target the step passes with no unlock, no Vault login
+  and no outside call, so a sealed Vault does not block other apps. For a
+  listed target it unlocks git-crypt and logs in to Vault as `default.yml`
+  does, because the gate reads `cloudflare_email` from `config.tfvars`, then
+  runs the full gate. The deploy step runs only after it passes.
+
+If `maintenance-apps.yaml` cannot be parsed, the gate refuses `cloudflared`
+and every stack or namespace its raw text names, and passes the rest with a
+warning. A missing file refuses only `cloudflared`.
+
+The shop's own `.woodpecker/deploy.yml` in `viktor/tatkovagradina` is not
+gated; the runbook `docs/runbooks/maintenance-window.md` lists it as an
+accepted limit. The list of gated stacks and Deployments is
+`maintenance-apps.yaml`.
 
 **`infra-ci`** is the image the `.woodpecker/default.yml` apply step and
 `drift-detection.yml` run in (proven by pipelines 165/166). `chatterbox-tts` is

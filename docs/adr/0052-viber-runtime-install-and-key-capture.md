@@ -1,6 +1,6 @@
 # ADR-0052: Viber runtime install and key capture
 
-- Status: accepted
+- Status: Superseded by ADR-0053 (2026-12-21) — the Linux-pod + `.deb` + memory-scan design never linked (Viber for Linux would not link any account), and memory key capture proved unreliable. Viber now runs as a Windows relay with a deterministic frida/Qt key hook.
 - Date: 2026-12-21
 - Related: `specs/003-viber/spec.md`, `specs/003-viber/research.md`, `specs/003-viber/contracts/pod-helper.md`, `docs/architecture/viber.md`, `stacks/viber/`, `images/viber-session/`
 

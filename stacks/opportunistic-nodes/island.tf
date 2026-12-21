@@ -1,0 +1,33 @@
+# The Island for a Maintenance window (ADR-0053, specs/005-maintenance-window).
+# During a window the Listed apps run as Twins on dell-worker, next to
+# island-postgres, island-garage, island-proxy and the tunnel connectors.
+#
+# Terraform owns only the namespace and the priority class below. The
+# `homelab maintenance start` command creates the objects inside the
+# namespace, and `end` deletes them. Do not add those objects here.
+
+resource "kubernetes_namespace" "island" {
+  metadata {
+    name = "island"
+    labels = {
+      tier = local.tiers.cluster
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
+    ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
+  }
+}
+
+# Twins in their app namespaces and the island pods use this class. It sits
+# above gpu-workload-first (1300000), so a GPU pod on dell-worker gives way.
+# It sits far below the system-* classes (about 2e9).
+resource "kubernetes_priority_class" "maintenance_island" {
+  metadata {
+    name = "maintenance-island"
+  }
+  value             = 1500000
+  global_default    = false
+  preemption_policy = "PreemptLowerPriority"
+  description       = "Twins and island pods on dell-worker during a Maintenance window, above GPU workloads and below system classes"
+}

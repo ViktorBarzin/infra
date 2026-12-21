@@ -1,0 +1,272 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "annotations": {
+          "authentik.viktorbarzin.me/allowed-groups": "Home Server Admins",
+          "cloudflare.viktorbarzin.me/dns-type": "proxied",
+          "gethomepage.dev/description": "Listmonk for the Tatkova Gradina shop demo's newsletter",
+          "gethomepage.dev/enabled": "true",
+          "gethomepage.dev/group": "Productivity",
+          "gethomepage.dev/href": "https://newsletter-tatkovagradina.viktorbarzin.me",
+          "gethomepage.dev/icon": "listmonk.png",
+          "gethomepage.dev/name": "Tatkova Gradina Newsletter",
+          "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+          "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd",
+          "uptime.viktorbarzin.me/external-monitor": "false"
+        },
+        "name": "listmonk",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "ingressClassName": "traefik",
+        "rules": [
+          {
+            "host": "newsletter-tatkovagradina.viktorbarzin.me",
+            "http": {
+              "paths": [
+                {
+                  "backend": {
+                    "service": {
+                      "name": "listmonk",
+                      "port": {
+                        "number": 9000
+                      }
+                    }
+                  },
+                  "path": "/",
+                  "pathType": "ImplementationSpecific"
+                }
+              ]
+            }
+          }
+        ],
+        "tls": [
+          {
+            "hosts": [
+              "newsletter-tatkovagradina.viktorbarzin.me"
+            ],
+            "secretName": "tls-secret"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "annotations": {
+          "cloudflare.viktorbarzin.me/dns-type": "proxied",
+          "gethomepage.dev/enabled": "false",
+          "gethomepage.dev/group": "Other",
+          "gethomepage.dev/href": "https://newsletter-tatkovagradina.viktorbarzin.me",
+          "gethomepage.dev/icon": "listmonkpublic.png",
+          "gethomepage.dev/name": "listmonk public",
+          "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+          "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-strip-auth-headers@kubernetescrd",
+          "uptime.viktorbarzin.me/external-monitor": "true",
+          "uptime.viktorbarzin.me/external-monitor-name": "newsletter-tatkovagradina",
+          "uptime.viktorbarzin.me/external-monitor-path": "/health"
+        },
+        "name": "listmonk-public",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "ingressClassName": "traefik",
+        "rules": [
+          {
+            "host": "newsletter-tatkovagradina.viktorbarzin.me",
+            "http": {
+              "paths": [
+                {
+                  "backend": {
+                    "service": {
+                      "name": "listmonk",
+                      "port": {
+                        "number": 9000
+                      }
+                    }
+                  },
+                  "path": "/subscription/",
+                  "pathType": "ImplementationSpecific"
+                },
+                {
+                  "backend": {
+                    "service": {
+                      "name": "listmonk",
+                      "port": {
+                        "number": 9000
+                      }
+                    }
+                  },
+                  "path": "/link/",
+                  "pathType": "ImplementationSpecific"
+                },
+                {
+                  "backend": {
+                    "service": {
+                      "name": "listmonk",
+                      "port": {
+                        "number": 9000
+                      }
+                    }
+                  },
+                  "path": "/campaign/",
+                  "pathType": "ImplementationSpecific"
+                },
+                {
+                  "backend": {
+                    "service": {
+                      "name": "listmonk",
+                      "port": {
+                        "number": 9000
+                      }
+                    }
+                  },
+                  "path": "/public/",
+                  "pathType": "ImplementationSpecific"
+                },
+                {
+                  "backend": {
+                    "service": {
+                      "name": "listmonk",
+                      "port": {
+                        "number": 9000
+                      }
+                    }
+                  },
+                  "path": "/uploads/",
+                  "pathType": "ImplementationSpecific"
+                },
+                {
+                  "backend": {
+                    "service": {
+                      "name": "listmonk",
+                      "port": {
+                        "number": 9000
+                      }
+                    }
+                  },
+                  "path": "/health",
+                  "pathType": "ImplementationSpecific"
+                }
+              ]
+            }
+          }
+        ],
+        "tls": [
+          {
+            "hosts": [
+              "newsletter-tatkovagradina.viktorbarzin.me"
+            ],
+            "secretName": "tls-secret"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "annotations": {
+          "cloudflare.viktorbarzin.me/dns-type": "proxied",
+          "gethomepage.dev/description": "Demo of the Tatkova Gradina web shop",
+          "gethomepage.dev/enabled": "true",
+          "gethomepage.dev/group": "Productivity",
+          "gethomepage.dev/href": "https://tatkovagradina.com",
+          "gethomepage.dev/icon": "mdi-storefront-outline",
+          "gethomepage.dev/name": "tatkovagradina",
+          "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+          "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,tatkovagradina-custom-csp-tatkovagradina@kubernetescrd,traefik-real-ip@kubernetescrd,tatkovagradina-tatkovagradina-rate-limit@kubernetescrd,traefik-strip-auth-headers@kubernetescrd",
+          "uptime.viktorbarzin.me/external-monitor": "true"
+        },
+        "name": "tatkovagradina",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "ingressClassName": "traefik",
+        "rules": [
+          {
+            "host": "tatkovagradina.com",
+            "http": {
+              "paths": [
+                {
+                  "backend": {
+                    "service": {
+                      "name": "tatkovagradina",
+                      "port": {
+                        "number": 3000
+                      }
+                    }
+                  },
+                  "path": "/",
+                  "pathType": "ImplementationSpecific"
+                }
+              ]
+            }
+          }
+        ],
+        "tls": [
+          {
+            "hosts": [
+              "tatkovagradina.com"
+            ],
+            "secretName": "tls-secret"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "annotations": {
+          "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+          "traefik.ingress.kubernetes.io/router.middlewares": "traefik-retry@kubernetescrd,traefik-error-pages@kubernetescrd,tatkovagradina-custom-csp-tatkovagradina-www-tatkovagradina-com@kubernetescrd,traefik-real-ip@kubernetescrd,tatkovagradina-tatkovagradina-rate-limit@kubernetescrd,traefik-strip-auth-headers@kubernetescrd",
+          "uptime.viktorbarzin.me/external-monitor": "false"
+        },
+        "name": "tatkovagradina-www-tatkovagradina-com",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "ingressClassName": "traefik",
+        "rules": [
+          {
+            "host": "www.tatkovagradina.com",
+            "http": {
+              "paths": [
+                {
+                  "backend": {
+                    "service": {
+                      "name": "tatkovagradina",
+                      "port": {
+                        "number": 3000
+                      }
+                    }
+                  },
+                  "path": "/",
+                  "pathType": "ImplementationSpecific"
+                }
+              ]
+            }
+          }
+        ],
+        "tls": [
+          {
+            "hosts": [
+              "www.tatkovagradina.com"
+            ],
+            "secretName": "tls-secret"
+          }
+        ]
+      }
+    }
+  ],
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  }
+}

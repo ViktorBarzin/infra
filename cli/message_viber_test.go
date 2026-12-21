@@ -3,11 +3,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,98 +19,123 @@ import (
 	"time"
 )
 
-// --- fakes ------------------------------------------------------------------
+// --- fake relay -------------------------------------------------------------
 
-type viberFakeResp struct {
-	out string
-	err error
+// viberStub is one canned relay response.
+type viberStub struct {
+	status int
+	body   string
+	disp   string        // Content-Disposition, for media downloads
+	delay  time.Duration // for the no-answer path
 }
 
-type viberFakeCall struct {
-	key   string
-	args  []string
-	stdin string
+func jsonStub(body string) viberStub { return viberStub{status: 200, body: body} }
+func statusStub(code int, body string) viberStub {
+	return viberStub{status: code, body: body}
+}
+func fileStub(body, filename string) viberStub {
+	return viberStub{status: 200, body: body, disp: `attachment; filename="` + filename + `"`}
 }
 
-// viberFake stands in for kubectl. Each key holds a queue of answers; the
-// last answer repeats once the queue is down to one.
+// viberReq is a recorded relay request.
+type viberReq struct {
+	method string
+	path   string
+	query  url.Values
+	auth   string
+	ctype  string
+	body   []byte
+	form   *multipart.Form
+}
+
+// viberFake is an in-process relay. Each route key ("GET /chats") holds a queue
+// of responses; the last one repeats once the queue is down to one.
 type viberFake struct {
-	resp  map[string][]viberFakeResp
-	calls []viberFakeCall
+	token  string
+	routes map[string][]viberStub
+	reqs   []viberReq
 }
 
-func viberFakeKey(args []string) string {
-	for i, a := range args {
-		if a == "viber-helper" && i+1 < len(args) {
-			return "helper:" + args[i+1]
+func newFake() *viberFake {
+	return &viberFake{token: "test-token", routes: map[string][]viberStub{}}
+}
+
+func (f *viberFake) on(key string, stubs ...viberStub) *viberFake {
+	f.routes[key] = stubs
+	return f
+}
+
+func fakeRouteKey(method, path string) string {
+	if strings.HasPrefix(path, "/media/") {
+		return method + " /media"
+	}
+	return method + " " + path
+}
+
+func (f *viberFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	rec := viberReq{
+		method: r.Method,
+		path:   r.URL.Path,
+		query:  r.URL.Query(),
+		auth:   r.Header.Get("Authorization"),
+		ctype:  r.Header.Get("Content-Type"),
+		body:   body,
+	}
+	if strings.HasPrefix(rec.ctype, "multipart/") {
+		r2 := &http.Request{
+			Method: r.Method,
+			Header: http.Header{"Content-Type": {rec.ctype}},
+			Body:   io.NopCloser(bytes.NewReader(body)),
+		}
+		if err := r2.ParseMultipartForm(8 << 20); err == nil {
+			rec.form = r2.MultipartForm
 		}
 	}
-	if len(args) >= 4 && args[2] == "get" && args[3] == "statefulset" {
-		return "replicas"
-	}
-	if len(args) >= 4 && args[2] == "get" && args[3] == "pod" {
-		return "ready"
-	}
-	if len(args) >= 3 && args[2] == "scale" {
-		return "scale"
-	}
-	return strings.Join(args, " ")
-}
+	f.reqs = append(f.reqs, rec)
 
-func (f *viberFake) Run(stdin []byte, args ...string) ([]byte, error) {
-	key := viberFakeKey(args)
-	f.calls = append(f.calls, viberFakeCall{key: key, args: args, stdin: string(stdin)})
-	q := f.resp[key]
+	if rec.auth != "Bearer "+f.token {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+		return
+	}
+	key := fakeRouteKey(r.Method, r.URL.Path)
+	q := f.routes[key]
 	if len(q) == 0 {
-		return nil, fmt.Errorf("fake kubectl: no answer for %s", key)
+		http.Error(w, "fake relay: no stub for "+key, http.StatusTeapot)
+		return
 	}
-	r := q[0]
+	s := q[0]
 	if len(q) > 1 {
-		f.resp[key] = q[1:]
+		f.routes[key] = q[1:]
 	}
-	return []byte(r.out), r.err
-}
-
-func (f *viberFake) keys() []string {
-	var ks []string
-	for _, c := range f.calls {
-		ks = append(ks, c.key)
+	if s.delay > 0 {
+		time.Sleep(s.delay)
 	}
-	return ks
+	if s.disp != "" {
+		w.Header().Set("Content-Disposition", s.disp)
+	}
+	w.WriteHeader(s.status)
+	_, _ = w.Write([]byte(s.body))
 }
 
 func (f *viberFake) count(key string) int {
 	n := 0
-	for _, c := range f.calls {
-		if c.key == key {
+	for _, r := range f.reqs {
+		if fakeRouteKey(r.method, r.path) == key {
 			n++
 		}
 	}
 	return n
 }
 
-func (f *viberFake) call(key string) (viberFakeCall, bool) {
-	for _, c := range f.calls {
-		if c.key == key {
-			return c, true
+func (f *viberFake) last(key string) (viberReq, bool) {
+	for i := len(f.reqs) - 1; i >= 0; i-- {
+		if fakeRouteKey(f.reqs[i].method, f.reqs[i].path) == key {
+			return f.reqs[i], true
 		}
 	}
-	return viberFakeCall{}, false
-}
-
-func ok(out string) viberFakeResp { return viberFakeResp{out: out} }
-
-func helperErr(js string) viberFakeResp {
-	return viberFakeResp{out: js + "\n", err: errors.New("exit status 1")}
-}
-
-// awakeFake is a running, linked pod; tests add or replace answers.
-func awakeFake() *viberFake {
-	return &viberFake{resp: map[string][]viberFakeResp{
-		"replicas":      {ok("1")},
-		"ready":         {ok("True")},
-		"helper:status": {ok(`{"state":"linked","newest_event":482}`)},
-	}}
+	return viberReq{}, false
 }
 
 type fakeClock struct{ t time.Time }
@@ -118,6 +147,7 @@ func (c *fakeClock) since(t0 time.Time) time.Duration { return c.t.Sub(t0) }
 type viberTestEnv struct {
 	c      *viberClient
 	fake   *viberFake
+	srv    *httptest.Server
 	clock  *fakeClock
 	stdout *bytes.Buffer
 	stderr *bytes.Buffer
@@ -125,37 +155,38 @@ type viberTestEnv struct {
 
 func newViberTestEnv(t *testing.T, f *viberFake) viberTestEnv {
 	t.Helper()
-	acct, err := viberAccountFor("wizard")
-	if err != nil {
-		t.Fatal(err)
-	}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
 	clock := &fakeClock{t: time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)}
 	var stdout, stderr bytes.Buffer
 	c := &viberClient{
-		acct:    acct,
-		run:     f,
-		stdout:  &stdout,
-		stderr:  &stderr,
-		now:     clock.now,
-		sleep:   clock.sleep,
-		dataDir: filepath.Join(t.TempDir(), "viber"),
+		baseURL:    srv.URL,
+		token:      "test-token",
+		http:       srv.Client(),
+		tz:         "Europe/London",
+		stdout:     &stdout,
+		stderr:     &stderr,
+		now:        clock.now,
+		sleep:      clock.sleep,
+		dataDir:    filepath.Join(t.TempDir(), "viber"),
+		reqTimeout: 10 * time.Second,
 	}
-	return viberTestEnv{c: c, fake: f, clock: clock, stdout: &stdout, stderr: &stderr}
+	return viberTestEnv{c: c, fake: f, srv: srv, clock: clock, stdout: &stdout, stderr: &stderr}
 }
 
 func msJSON(t time.Time) int64 { return t.UnixMilli() }
 
 // --- access ----------------------------------------------------------------
 
-// access.own-account-only, access.one-pod-per-account: the caller's OS user
-// picks the pod; a user with no entry is refused.
+// access.own-account-only: the caller's OS user picks the relay; a user with no
+// entry is refused.
 func TestViberAccountFor(t *testing.T) {
-	t.Run("access.own-account-only/wizard maps to viber-viktor", func(t *testing.T) {
+	t.Run("access.own-account-only/wizard maps to its relay", func(t *testing.T) {
 		a, err := viberAccountFor("wizard")
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := viberAccount{namespace: "viber", statefulSet: "viber-viktor", pod: "viber-viktor-0", tz: "Europe/London"}
+		want := viberAccount{baseURL: "http://192.168.1.230:8765", vaultPath: "secret/viber/viktor", tz: "Europe/London"}
 		if a != want {
 			t.Errorf("got %+v, want %+v", a, want)
 		}
@@ -166,24 +197,22 @@ func TestViberAccountFor(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 	})
-	t.Run("access.one-pod-per-account/exec targets the account pod and container", func(t *testing.T) {
-		env := newViberTestEnv(t, awakeFake())
-		env.fake.resp["helper:chats"] = []viberFakeResp{ok(`{"chat_id":12,"name":"Notes","last":1}` + "\n")}
+	t.Run("access.own-account-only/every request carries the bearer", func(t *testing.T) {
+		f := newFake().on("GET /chats", jsonStub(`[]`))
+		env := newViberTestEnv(t, f)
 		if err := env.c.contacts(""); err != nil {
 			t.Fatal(err)
 		}
-		c, _ := env.fake.call("helper:chats")
-		got := strings.Join(c.args, " ")
-		if got != "-n viber exec viber-viktor-0 -c viber -- viber-helper chats" {
-			t.Errorf("exec args = %q", got)
+		r, _ := f.last("GET /chats")
+		if r.auth != "Bearer test-token" {
+			t.Errorf("Authorization = %q", r.auth)
 		}
 	})
 }
 
 // --- via routing -----------------------------------------------------------
 
-// link.shows-qr, send.preview-confirm: viber is a --via for every verb, and
-// link is refused on every other platform.
+// viber is a --via for every verb, and link is refused on every other platform.
 func TestViberRequireVia(t *testing.T) {
 	for _, verb := range []string{"read", "send", "contacts", "link"} {
 		if err := requireVia(verb, "viber"); err != nil {
@@ -218,23 +247,23 @@ func TestViberCheckLimit(t *testing.T) {
 }
 
 // read.line-format, read.forwarded-mark, read.deleted, read.media-saved,
-// read.media-missing, read.last-n-oldest-first: one line per message, in the
-// helper's order (oldest first), times in the account's zone.
+// read.media-missing, read.last-n-oldest-first: one line per message, oldest
+// first, times in the account's zone, media saved once.
 func TestViberReadFormatsLines(t *testing.T) {
 	summer := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC) // 13:00 in London (BST)
-	lines := []string{
+	msgs := []string{
 		fmt.Sprintf(`{"id":101,"ts":%d,"sender":"me","dir":"out","kind":"text","text":"Напомняне 🙂","forwarded":false,"media":null}`, msJSON(summer)),
 		fmt.Sprintf(`{"id":102,"ts":%d,"sender":"Anna","dir":"in","kind":"text","text":"Снимки","forwarded":true,"media":null}`, msJSON(summer.Add(3*time.Minute))),
-		fmt.Sprintf(`{"id":103,"ts":%d,"sender":"Anna","dir":"in","kind":"photo","text":"","forwarded":false,"media":{"kind":"photo","downloaded":true,"name":"IMG_1.jpg","ext":"jpg","duration":0}}`, msJSON(summer.Add(4*time.Minute))),
-		fmt.Sprintf(`{"id":104,"ts":%d,"sender":"Ivan","dir":"in","kind":"voice","text":"","forwarded":false,"media":{"kind":"voice","downloaded":false,"name":"","ext":"","duration":12}}`, msJSON(summer.Add(5*time.Minute))),
+		fmt.Sprintf(`{"id":103,"ts":%d,"sender":"Anna","dir":"in","kind":"photo","text":"","forwarded":false,"media":{"kind":"photo","downloaded":true,"name":"IMG_1.jpg","duration":0}}`, msJSON(summer.Add(4*time.Minute))),
+		fmt.Sprintf(`{"id":104,"ts":%d,"sender":"Ivan","dir":"in","kind":"voice","text":"","forwarded":false,"media":{"kind":"voice","downloaded":false,"name":"","duration":12000}}`, msJSON(summer.Add(5*time.Minute))),
 		fmt.Sprintf(`{"id":105,"ts":%d,"sender":"Ivan","dir":"in","kind":"deleted","text":"","forwarded":false,"media":null}`, msJSON(summer.Add(6*time.Minute))),
 		fmt.Sprintf(`{"id":106,"ts":%d,"sender":"Ivan","dir":"in","kind":"type17","text":"","forwarded":false,"media":null}`, msJSON(summer.Add(7*time.Minute))),
 		fmt.Sprintf(`{"id":107,"ts":%d,"sender":"me","dir":"out","kind":"text","text":"line one\nline two","forwarded":false,"media":null}`, msJSON(summer.Add(8*time.Minute))),
 	}
-	f := awakeFake()
-	f.resp["helper:resolve"] = []viberFakeResp{ok(`{"chat_id":12,"name":"Notes"}` + "\n")}
-	f.resp["helper:read"] = []viberFakeResp{ok(strings.Join(lines, "\n") + "\n")}
-	f.resp["helper:media"] = []viberFakeResp{ok("JPEGBYTES")}
+	f := newFake()
+	f.on("GET /chats", jsonStub(`[{"chat_id":12,"name":"Notes","last":1,"kind":"1:1"}]`))
+	f.on("GET /messages", jsonStub("["+strings.Join(msgs, ",")+"]"))
+	f.on("GET /media", fileStub("JPEGBYTES", "IMG_1.jpg"))
 	env := newViberTestEnv(t, f)
 
 	if err := env.c.read("notes", 7); err != nil {
@@ -254,16 +283,13 @@ func TestViberReadFormatsLines(t *testing.T) {
 		t.Errorf("read.line-format output:\n%s\nwant:\n%s", got, want)
 	}
 
-	t.Run("read.last-n-oldest-first/limit reaches the helper", func(t *testing.T) {
-		c, _ := env.fake.call("helper:read")
-		if got := strings.Join(c.args, " "); !strings.HasSuffix(got, "viber-helper read --chat-id 12 --limit 7") {
-			t.Errorf("read args = %q", got)
+	t.Run("read.last-n-oldest-first/limit and chat_id reach the relay", func(t *testing.T) {
+		r, _ := env.fake.last("GET /messages")
+		if got := r.query.Get("chat_id"); got != "12" {
+			t.Errorf("chat_id = %q", got)
 		}
-	})
-	t.Run("read.chat-by-name/resolve without --exact", func(t *testing.T) {
-		c, _ := env.fake.call("helper:resolve")
-		if got := strings.Join(c.args, " "); !strings.HasSuffix(got, "viber-helper resolve --name notes") {
-			t.Errorf("resolve args = %q", got)
+		if got := r.query.Get("limit"); got != "7" {
+			t.Errorf("limit = %q", got)
 		}
 	})
 	t.Run("read.media-saved/folder 700 file 600 bytes copied", func(t *testing.T) {
@@ -280,27 +306,25 @@ func TestViberReadFormatsLines(t *testing.T) {
 				t.Errorf("%s mode = %o, want %o", path, st.Mode().Perm(), mode)
 			}
 		}
-		c, _ := env.fake.call("helper:media")
-		if got := strings.Join(c.args, " "); !strings.HasSuffix(got, "viber-helper media --event-id 103") {
-			t.Errorf("media args = %q", got)
+		if r, _ := env.fake.last("GET /media"); r.path != "/media/103" {
+			t.Errorf("media path = %q", r.path)
 		}
 	})
 	t.Run("read.media-saved/second read does not copy again", func(t *testing.T) {
-		env.fake.resp["helper:read"] = []viberFakeResp{ok(lines[2] + "\n")}
+		env.fake.on("GET /messages", jsonStub("["+msgs[2]+"]"))
 		env.stdout.Reset()
+		before := env.fake.count("GET /media")
 		if err := env.c.read("notes", 1); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.fake.count("helper:media"); n != 1 {
-			t.Errorf("media fetched %d times, want 1", n)
+		if n := env.fake.count("GET /media") - before; n != 0 {
+			t.Errorf("media fetched %d more times, want 0", n)
 		}
 		if !strings.Contains(env.stdout.String(), "[photo] "+photo) {
 			t.Errorf("second read = %q", env.stdout.String())
 		}
 	})
 	t.Run("read.media-saved/a file left from an older store is copied again", func(t *testing.T) {
-		// Event IDs restart when the store is recreated (relink, lost volume),
-		// so an existing <id>.<ext> counts only if its mtime is the message time.
 		if err := os.WriteFile(photo, []byte("OLD STORE"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -308,13 +332,14 @@ func TestViberReadFormatsLines(t *testing.T) {
 		if err := os.Chtimes(photo, old, old); err != nil {
 			t.Fatal(err)
 		}
-		before := env.fake.count("helper:media")
-		env.fake.resp["helper:read"] = []viberFakeResp{ok(lines[2] + "\n")}
+		env.fake.on("GET /media", fileStub("JPEGBYTES", "IMG_1.jpg"))
+		env.fake.on("GET /messages", jsonStub("["+msgs[2]+"]"))
 		env.stdout.Reset()
+		before := env.fake.count("GET /media")
 		if err := env.c.read("notes", 1); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.fake.count("helper:media") - before; n != 1 {
+		if n := env.fake.count("GET /media") - before; n != 1 {
 			t.Errorf("media fetched %d times, want 1", n)
 		}
 		if b, _ := os.ReadFile(photo); string(b) != "JPEGBYTES" {
@@ -328,24 +353,15 @@ func TestViberReadFormatsLines(t *testing.T) {
 			t.Errorf("mtime = %d, want the message time %d", got, want)
 		}
 	})
-	t.Run("read.no-writes/only resolve, read and media run in the pod", func(t *testing.T) {
-		for _, k := range env.fake.keys() {
-			switch k {
-			case "replicas", "ready", "helper:status", "helper:resolve", "helper:read", "helper:media":
-			default:
-				t.Errorf("read ran %s", k)
-			}
-		}
-	})
 }
 
-// read.media-missing: the helper says the file is not downloaded; the line
-// says so and the read succeeds.
+// read.media-missing: the relay has not downloaded the file (404 on /media);
+// the line says so and the read succeeds.
 func TestViberReadMediaNotDownloaded(t *testing.T) {
-	f := awakeFake()
-	f.resp["helper:resolve"] = []viberFakeResp{ok(`{"chat_id":12,"name":"Notes"}`)}
-	f.resp["helper:read"] = []viberFakeResp{ok(`{"id":9,"ts":0,"sender":"Anna","dir":"in","kind":"file","text":"","forwarded":false,"media":{"kind":"file","downloaded":true,"name":"a.pdf","ext":"pdf","duration":0}}`)}
-	f.resp["helper:media"] = []viberFakeResp{helperErr(`{"error":"not_downloaded","message":"no file"}`)}
+	f := newFake()
+	f.on("GET /chats", jsonStub(`[{"chat_id":12,"name":"Notes","last":1}]`))
+	f.on("GET /messages", jsonStub(`[{"id":9,"ts":0,"sender":"Anna","dir":"in","kind":"file","text":"","forwarded":false,"media":{"kind":"file","downloaded":true,"name":"a.pdf","duration":0}}]`))
+	f.on("GET /media", statusStub(404, ""))
 	env := newViberTestEnv(t, f)
 	if err := env.c.read("Notes", 20); err != nil {
 		t.Fatal(err)
@@ -358,66 +374,105 @@ func TestViberReadMediaNotDownloaded(t *testing.T) {
 	}
 }
 
-// read.unknown-chat-lists-names, read.ambiguous-chat, read.not-linked and the
-// edge cases: helper errors become the contract's messages.
+// read.media-missing/not-downloaded-in-json: media.downloaded false never hits
+// /media at all.
+func TestViberReadMediaFlagFalse(t *testing.T) {
+	f := newFake()
+	f.on("GET /chats", jsonStub(`[{"chat_id":12,"name":"Notes","last":1}]`))
+	f.on("GET /messages", jsonStub(`[{"id":9,"ts":0,"sender":"Anna","dir":"in","kind":"photo","text":"","forwarded":false,"media":{"kind":"photo","downloaded":false,"name":"","duration":0}}]`))
+	env := newViberTestEnv(t, f)
+	if err := env.c.read("Notes", 20); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(env.stdout.String(), "Anna: [photo not downloaded]\n") {
+		t.Errorf("line = %q", env.stdout.String())
+	}
+	if env.fake.count("GET /media") != 0 {
+		t.Error("fetched media for a not-downloaded flag")
+	}
+}
+
+// read chat resolution: zero, several and the error messages.
+func TestViberResolveRead(t *testing.T) {
+	chats := []viberChat{{ID: 1, Name: "Work A"}, {ID: 2, Name: "Work B"}, {ID: 3, Name: "Notes"}}
+	t.Run("read.chat-by-name/exact wins over substrings", func(t *testing.T) {
+		got, err := viberResolveRead([]viberChat{{Name: "Notes"}, {Name: "My notes old"}}, "notes")
+		if err != nil || got.Name != "Notes" {
+			t.Errorf("got %q, %v", got.Name, err)
+		}
+	})
+	t.Run("read.chat-by-name/one substring match", func(t *testing.T) {
+		got, err := viberResolveRead(chats, "ote")
+		if err != nil || got.Name != "Notes" {
+			t.Errorf("got %q, %v", got.Name, err)
+		}
+	})
+	t.Run("read.unknown-chat-lists-names", func(t *testing.T) {
+		_, err := viberResolveRead(chats, "Family")
+		want := "no Viber chat named \"Family\"; chats:\n  Work A\n  Work B\n  Notes"
+		if err == nil || err.Error() != want {
+			t.Errorf("err = %v\nwant %s", err, want)
+		}
+	})
+	t.Run("read.ambiguous-chat", func(t *testing.T) {
+		_, err := viberResolveRead(chats, "Work")
+		want := "\"Work\" matches several chats:\n  Work A\n  Work B"
+		if err == nil || err.Error() != want {
+			t.Errorf("err = %v\nwant %s", err, want)
+		}
+	})
+}
+
+// read errors from the relay become the contract's messages, and nothing is
+// read after a failed resolve.
 func TestViberReadErrors(t *testing.T) {
 	cases := []struct {
-		id      string
-		resolve viberFakeResp
-		status  viberFakeResp
-		want    string
+		id       string
+		chats    viberStub
+		messages viberStub
+		token    string
+		want     string
 	}{
-		{"read.unknown-chat-lists-names", helperErr(`{"error":"no_chat","message":"no chat","candidates":["Family","Notes"]}`), ok(`{"state":"linked","newest_event":1}`),
-			"no Viber chat named \"Work\"; chats:\n  Family\n  Notes"},
-		{"read.ambiguous-chat", helperErr(`{"error":"ambiguous","message":"several","candidates":["Work A","Work B"]}`), ok(`{"state":"linked","newest_event":1}`),
-			"\"Work\" matches several chats:\n  Work A\n  Work B"},
-		{"read.not-linked/status qr", ok(""), ok(`{"state":"qr","qr":"viber://auth?u=x","qr_utf8":"##"}`),
+		{"read.not-linked/409 not_linked", statusStub(409, `{"error":"not_linked"}`), jsonStub("[]"), "test-token",
 			"Viber is not linked; run homelab message link --via viber"},
-		{"read.not-linked/helper not_linked", helperErr(`{"error":"not_linked","message":"x"}`), ok(`{"state":"linked","newest_event":1}`),
-			"Viber is not linked; run homelab message link --via viber"},
-		{"read.not-linked/logged out", ok(""), ok(`{"state":"logged_out"}`),
-			"Viber is logged out on this device (removed from the phone); run homelab message link --via viber"},
-		{"store will not open", helperErr(`{"error":"store_unavailable","message":"cannot open the Viber message store"}`), ok(`{"state":"linked","newest_event":1}`),
+		{"read.logged-out/409 logged_out", statusStub(409, `{"error":"logged_out"}`), jsonStub("[]"), "test-token",
+			"Viber is logged out; run homelab message link --via viber"},
+		{"read.untested/409 untested_version", statusStub(409, `{"error":"untested_version","version":"29.10.0"}`), jsonStub("[]"), "test-token",
+			"Viber 29.10.0 is not tested with this app"},
+		{"read.unauthorized/401", statusStub(401, `{"error":"unauthorized"}`), jsonStub("[]"), "bad-token",
+			"the Viber relay rejected the token"},
+		{"store will not open/500 internal", jsonStub(`[{"chat_id":12,"name":"Notes","last":1}]`), statusStub(500, `{"error":"internal","message":"cannot open the Viber message store"}`), "test-token",
 			"cannot open the Viber message store"},
-		{"store will not open/helper reason is kept", helperErr(`{"error":"store_unavailable","message":"cannot open the Viber message store: no room in /run/viber to copy it"}`), ok(`{"state":"linked","newest_event":1}`),
-			"cannot open the Viber message store: no room in /run/viber to copy it"},
+		{"store will not open/relay reason is kept", jsonStub(`[{"chat_id":12,"name":"Notes","last":1}]`), statusStub(500, `{"error":"internal","message":"cannot open the Viber message store: no room to copy it"}`), "test-token",
+			"cannot open the Viber message store: no room to copy it"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.id, func(t *testing.T) {
-			f := awakeFake()
-			f.resp["helper:status"] = []viberFakeResp{tc.status}
-			f.resp["helper:resolve"] = []viberFakeResp{tc.resolve}
+			f := newFake()
+			f.on("GET /chats", tc.chats)
+			f.on("GET /messages", tc.messages)
 			env := newViberTestEnv(t, f)
-			err := env.c.read("Work", 20)
+			env.c.token = tc.token
+			err := env.c.read("Notes", 20)
 			if err == nil || err.Error() != tc.want {
 				t.Errorf("err = %v\nwant %s", err, tc.want)
-			}
-			if f.count("helper:read") != 0 {
-				t.Error("read ran after a failed resolve")
 			}
 		})
 	}
 }
 
-// --- wake ------------------------------------------------------------------
+// --- wake (202) -------------------------------------------------------------
 
-// sleep.wake-on-call: a stopped pod is scaled to 1, waited for, and read only
-// after Viber is linked and its newest event held still for 5 s.
+// A relay that answers 202 (Viber starting) is retried until it is ready;
+// "waking Viber" is printed once.
 func TestViberWake(t *testing.T) {
-	t.Run("sleep.wake-on-call/scales, waits ready, waits for a still store", func(t *testing.T) {
-		f := &viberFake{resp: map[string][]viberFakeResp{
-			"replicas": {ok("0")},
-			"scale":    {ok("statefulset.apps/viber-viktor scaled")},
-			"ready":    {viberFakeResp{err: errors.New("NotFound")}, ok("False"), ok("True")},
-			"helper:status": {
-				ok(`{"state":"starting"}`),
-				ok(`{"state":"linked","newest_event":480}`),
-				ok(`{"state":"linked","newest_event":482}`),
-				ok(`{"state":"linked","newest_event":482}`),
-				ok(`{"state":"linked","newest_event":482}`),
-			},
-			"helper:chats": {ok(`{"chat_id":1,"name":"Notes","last":2}`)},
-		}}
+	t.Run("202 is retried until ready, waking Viber printed once", func(t *testing.T) {
+		f := newFake()
+		f.on("GET /chats",
+			statusStub(202, `{"state":"starting"}`),
+			statusStub(202, `{"state":"starting"}`),
+			jsonStub(`[{"chat_id":1,"name":"Notes","last":2}]`),
+		)
 		env := newViberTestEnv(t, f)
 		t0 := env.clock.now()
 		if err := env.c.contacts(""); err != nil {
@@ -426,61 +481,60 @@ func TestViberWake(t *testing.T) {
 		if env.stderr.String() != "waking Viber\n" {
 			t.Errorf("stderr = %q", env.stderr.String())
 		}
-		sc, _ := f.call("scale")
-		if got := strings.Join(sc.args, " "); got != "-n viber scale statefulset viber-viktor --replicas=1" {
-			t.Errorf("scale args = %q", got)
+		if n := env.fake.count("GET /chats"); n != 3 {
+			t.Errorf("GET /chats = %d, want 3", n)
 		}
-		if n := f.count("helper:status"); n != 5 {
-			t.Errorf("status polled %d times, want 5", n)
+		if d := env.clock.since(t0); d != 2*viberWakePoll {
+			t.Errorf("waited %s, want %s", d, 2*viberWakePoll)
 		}
-		keys := f.keys()
-		if keys[len(keys)-1] != "helper:chats" {
-			t.Errorf("chats did not run last: %v", keys)
-		}
-		// 2 ready polls + 4 status polls, 3 s apart.
-		if d := env.clock.since(t0); d != 18*time.Second {
-			t.Errorf("waited %s, want 18s", d)
+		if env.stdout.String() != "Notes\n" {
+			t.Errorf("stdout = %q", env.stdout.String())
 		}
 	})
-	t.Run("sleep.wake-on-call/gives up 90 s after the scale", func(t *testing.T) {
-		f := &viberFake{resp: map[string][]viberFakeResp{
-			"replicas":      {ok("0")},
-			"scale":         {ok("")},
-			"ready":         {ok("True")},
-			"helper:status": {ok(`{"state":"starting"}`)},
-		}}
+	t.Run("202 gives up after the wake limit", func(t *testing.T) {
+		f := newFake().on("GET /chats", statusStub(202, `{"state":"starting"}`))
 		env := newViberTestEnv(t, f)
 		t0 := env.clock.now()
 		err := env.c.read("Notes", 20)
 		if err == nil || err.Error() != "Viber is starting" {
 			t.Fatalf("err = %v", err)
 		}
-		if d := env.clock.since(t0); d < 90*time.Second || d > 93*time.Second {
-			t.Errorf("gave up after %s", d)
+		if d := env.clock.since(t0); d < viberWakeLimit || d > viberWakeLimit+viberWakePoll {
+			t.Errorf("gave up after %s, want about %s", d, viberWakeLimit)
 		}
 	})
-	t.Run("sleep.wake-on-call/a running pod is not scaled", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:chats"] = []viberFakeResp{ok("")}
+	t.Run("a ready relay is not woken", func(t *testing.T) {
+		f := newFake().on("GET /chats", jsonStub(`[]`))
 		env := newViberTestEnv(t, f)
 		if err := env.c.contacts(""); err != nil {
 			t.Fatal(err)
 		}
-		if f.count("scale") != 0 || env.stderr.Len() != 0 {
-			t.Errorf("scaled a running pod; stderr %q", env.stderr.String())
+		if env.stderr.Len() != 0 {
+			t.Errorf("stderr = %q", env.stderr.String())
 		}
-		if f.count("helper:status") != 1 {
-			t.Errorf("status polled %d times on a running pod", f.count("helper:status"))
+		if env.fake.count("GET /chats") != 1 {
+			t.Errorf("GET /chats = %d, want 1", env.fake.count("GET /chats"))
 		}
 	})
 }
 
+// A relay that does not answer within the request timeout is reported as
+// unreachable.
+func TestViberNoAnswer(t *testing.T) {
+	f := newFake().on("GET /chats", viberStub{status: 200, body: `[]`, delay: 150 * time.Millisecond})
+	env := newViberTestEnv(t, f)
+	env.c.reqTimeout = 20 * time.Millisecond
+	err := env.c.contacts("")
+	if err == nil || err.Error() != "the Viber app on the VM does not answer" {
+		t.Errorf("err = %v", err)
+	}
+}
+
 // --- contacts --------------------------------------------------------------
 
-// contacts.lists-chats: names in the helper's order, --search passed through.
+// contacts.lists-chats: names in the relay's order, --search passed through.
 func TestViberContacts(t *testing.T) {
-	f := awakeFake()
-	f.resp["helper:chats"] = []viberFakeResp{ok(`{"chat_id":12,"name":"Notes","last":3}` + "\n" + `{"chat_id":7,"name":"Семейство","last":2}` + "\n")}
+	f := newFake().on("GET /chats", jsonStub(`[{"chat_id":12,"name":"Notes","last":3},{"chat_id":7,"name":"Семейство","last":2}]`))
 	env := newViberTestEnv(t, f)
 	if err := env.c.contacts("no"); err != nil {
 		t.Fatal(err)
@@ -488,9 +542,9 @@ func TestViberContacts(t *testing.T) {
 	if got := env.stdout.String(); got != "Notes\nСемейство\n" {
 		t.Errorf("contacts.lists-chats output = %q", got)
 	}
-	c, _ := f.call("helper:chats")
-	if got := strings.Join(c.args, " "); !strings.HasSuffix(got, "viber-helper chats --search no") {
-		t.Errorf("chats args = %q", got)
+	r, _ := f.last("GET /chats")
+	if got := r.query.Get("search"); got != "no" {
+		t.Errorf("search = %q", got)
 	}
 }
 
@@ -513,7 +567,7 @@ func readAudit(t *testing.T, path string) []auditRecord {
 	return out
 }
 
-// useViberFake points messageSend at a fake pod and a temp audit log.
+// useViberFake points messageSend at a fake relay and a temp audit log.
 func useViberFake(t *testing.T, f *viberFake) (viberTestEnv, string) {
 	t.Helper()
 	env := newViberTestEnv(t, f)
@@ -525,51 +579,43 @@ func useViberFake(t *testing.T, f *viberFake) (viberTestEnv, string) {
 	return env, audit
 }
 
-// send.exact-chat, send.preview-confirm, send.text-only, send.audit: the
-// shared send path resolves with --exact, sends the text unchanged and
-// audits the attempt as via viber.
+// send.exact-chat, send.text-only, send.audit: the shared send path resolves
+// with an exact name, sends the text unchanged and audits the attempt.
 func TestViberSend(t *testing.T) {
 	text := "Здравей 👋\nвтори ред & <ok>"
-	t.Run("send.preview-confirm/--yes sends and audits", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:resolve"] = []viberFakeResp{ok(`{"chat_id":12,"name":"Notes"}`)}
-		f.resp["helper:send"] = []viberFakeResp{ok(`{"result":"sent","event_id":483}`)}
+	t.Run("--yes sends and audits", func(t *testing.T) {
+		f := newFake()
+		f.on("GET /chats", jsonStub(`[{"chat_id":12,"name":"Notes","last":1}]`))
+		f.on("POST /send", jsonStub(`{"result":"sent","event_id":483}`))
 		_, audit := useViberFake(t, f)
 		if err := messageSend([]string{"--via", "viber", "--to", "notes", "--yes", text}); err != nil {
 			t.Fatal(err)
 		}
-		rc, _ := f.call("helper:resolve")
-		if got := strings.Join(rc.args, " "); !strings.HasSuffix(got, "viber-helper resolve --name notes --exact") {
-			t.Errorf("send.exact-chat: resolve args = %q", got)
+		r, _ := f.last("POST /send")
+		if r.form == nil {
+			t.Fatal("send was not multipart")
 		}
-		sc, _ := f.call("helper:send")
-		if got := strings.Join(sc.args, " "); got != "-n viber exec -i viber-viktor-0 -c viber -- viber-helper send" {
-			t.Errorf("send args = %q", got)
+		if got := r.form.Value["chat_id"]; len(got) != 1 || got[0] != "12" {
+			t.Errorf("send.exact-chat: chat_id = %v", got)
 		}
-		var in struct {
-			ChatID int64  `json:"chat_id"`
-			Text   string `json:"text"`
-		}
-		if err := json.Unmarshal([]byte(sc.stdin), &in); err != nil {
-			t.Fatal(err)
-		}
-		if in.ChatID != 12 || in.Text != text {
-			t.Errorf("send.text-only: stdin = %+v", in)
+		if got := r.form.Value["text"]; len(got) != 1 || got[0] != text {
+			t.Errorf("send.text-only: text = %v", got)
 		}
 		recs := readAudit(t, audit)
 		if len(recs) != 1 || recs[0].Via != "viber" || recs[0].To != "Notes" || recs[0].Result != "sent" || recs[0].Action != "send" {
 			t.Errorf("send.audit: %+v", recs)
 		}
 	})
-	t.Run("send.preview-confirm/--dry-run resolves, sends nothing", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:resolve"] = []viberFakeResp{ok(`{"chat_id":12,"name":"Notes"}`)}
+	t.Run("--dry-run resolves, sends nothing", func(t *testing.T) {
+		f := newFake()
+		f.on("GET /chats", jsonStub(`[{"chat_id":12,"name":"Notes","last":1}]`))
+		f.on("POST /send", jsonStub(`{"result":"sent"}`))
 		_, audit := useViberFake(t, f)
 		if err := messageSend([]string{"--via", "viber", "--to", "Notes", "--dry-run", "hi"}); err != nil {
 			t.Fatal(err)
 		}
-		if f.count("helper:resolve") != 1 || f.count("helper:send") != 0 {
-			t.Errorf("calls = %v", f.keys())
+		if f.count("GET /chats") != 1 || f.count("POST /send") != 0 {
+			t.Errorf("chats=%d send=%d", f.count("GET /chats"), f.count("POST /send"))
 		}
 		recs := readAudit(t, audit)
 		if len(recs) != 1 || recs[0].Result != "dry-run" || recs[0].Via != "viber" {
@@ -577,29 +623,27 @@ func TestViberSend(t *testing.T) {
 		}
 	})
 	errCases := []struct {
-		id      string
-		resolve viberFakeResp
-		send    viberFakeResp
-		want    string
+		id    string
+		chats viberStub
+		send  viberStub
+		want  string
 	}{
-		{"send.exact-chat/no exact match lists close names", helperErr(`{"error":"no_chat","message":"x","candidates":["Notes old","My notes"]}`), ok(""),
+		{"send.exact-chat/no exact match lists close names", jsonStub(`[{"chat_id":1,"name":"Notes old","last":2},{"chat_id":2,"name":"My notes","last":1}]`), jsonStub(""),
 			"no chat named exactly \"notes\"; close matches:\n  Notes old\n  My notes"},
-		{"send.exact-chat/no candidates", helperErr(`{"error":"no_chat","message":"x","candidates":[]}`), ok(""),
+		{"send.exact-chat/no candidates", jsonStub(`[{"chat_id":1,"name":"Family","last":1}]`), jsonStub(""),
 			"no chat named exactly \"notes\"; close matches: none (homelab message contacts --via viber lists the chats)"},
-		{"send.checks-open-chat/wrong chat", ok(`{"chat_id":12,"name":"Notes"}`), helperErr(`{"error":"wrong_chat","message":"open chat is Family","open":"Family"}`),
-			"wrong chat open in Viber (\"Family\"); nothing typed; viber-helper: open chat is Family"},
-		{"send.checks-open-chat/helper reason is kept for a left-over draft", ok(`{"chat_id":12,"name":"Notes"}`), helperErr(`{"error":"wrong_chat","message":"the message box still holds a draft after clearing; nothing typed","open":"Notes"}`),
-			"wrong chat open in Viber (\"Notes\"); nothing typed; viber-helper: the message box still holds a draft after clearing; nothing typed"},
-		{"send.checks-open-chat/helper reason is kept when the window is missing", ok(`{"chat_id":12,"name":"Notes"}`), helperErr(`{"error":"wrong_chat","message":"no Viber window","open":""}`),
-			"nothing typed; viber-helper: no Viber window"},
-		{"send.confirmed-in-store/not confirmed warns it may have gone out", ok(`{"chat_id":12,"name":"Notes"}`), helperErr(`{"error":"not_confirmed","message":"x"}`),
+		{"send.checks-open-chat/wrong chat", jsonStub(`[{"chat_id":12,"name":"notes","last":1}]`), jsonStub(`{"result":"wrong_chat"}`),
+			"the typed text landed in another chat; nothing sent"},
+		{"send.confirmed-in-store/not confirmed", jsonStub(`[{"chat_id":12,"name":"notes","last":1}]`), jsonStub(`{"result":"not_confirmed"}`),
 			"not confirmed within 30 s; it may still have been sent: read the chat before sending again"},
+		{"send.groups/refused", jsonStub(`[{"chat_id":12,"name":"notes","last":1}]`), jsonStub(`{"result":"refused","reason":"groups need the draft check"}`),
+			"group sends need the draft check, which this Viber does not support"},
 	}
 	for _, tc := range errCases {
 		t.Run(tc.id, func(t *testing.T) {
-			f := awakeFake()
-			f.resp["helper:resolve"] = []viberFakeResp{tc.resolve}
-			f.resp["helper:send"] = []viberFakeResp{tc.send}
+			f := newFake()
+			f.on("GET /chats", tc.chats)
+			f.on("POST /send", tc.send)
 			_, audit := useViberFake(t, f)
 			err := messageSend([]string{"--via", "viber", "--to", "notes", "--yes", "hi"})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -611,27 +655,62 @@ func TestViberSend(t *testing.T) {
 			}
 		})
 	}
-	t.Run("send.exact-chat/nothing sent when resolve fails", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:resolve"] = []viberFakeResp{helperErr(`{"error":"ambiguous","message":"x","candidates":["Notes","notes"]}`)}
+	t.Run("send.exact-chat/nothing sent when resolve is ambiguous", func(t *testing.T) {
+		f := newFake()
+		f.on("GET /chats", jsonStub(`[{"chat_id":1,"name":"Notes","last":2},{"chat_id":2,"name":"notes","last":1}]`))
+		f.on("POST /send", jsonStub(`{"result":"sent"}`))
 		useViberFake(t, f)
 		err := messageSend([]string{"--via", "viber", "--to", "notes", "--yes", "hi"})
 		if err == nil || err.Error() != "\"notes\" matches several chats:\n  Notes\n  notes" {
 			t.Errorf("err = %v", err)
 		}
-		if f.count("helper:send") != 0 {
-			t.Error("sent after a failed resolve")
+		if f.count("POST /send") != 0 {
+			t.Error("sent after an ambiguous resolve")
+		}
+	})
+}
+
+// send file validation happens before any relay call.
+func TestViberSendFile(t *testing.T) {
+	f := newFake().on("POST /send", jsonStub(`{"result":"sent"}`))
+	env := newViberTestEnv(t, f)
+	chat := viberChat{ID: 12, Name: "Notes"}
+	t.Run("missing file is refused", func(t *testing.T) {
+		missing := filepath.Join(t.TempDir(), "nope.jpg")
+		err := env.c.send(chat, "hi", missing)
+		if err == nil || err.Error() != "no such file: "+missing {
+			t.Errorf("err = %v", err)
+		}
+		if f.count("POST /send") != 0 {
+			t.Error("called the relay for a missing file")
+		}
+	})
+	t.Run("a present file is attached", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "a.txt")
+		if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.c.send(chat, "caption", p); err != nil {
+			t.Fatal(err)
+		}
+		r, _ := f.last("POST /send")
+		if r.form == nil || len(r.form.File["file"]) != 1 {
+			t.Fatalf("file not attached: %+v", r.form)
+		}
+		if got := r.form.File["file"][0].Filename; got != "a.txt" {
+			t.Errorf("filename = %q", got)
 		}
 	})
 }
 
 // --- link ------------------------------------------------------------------
 
-// link.reports-linked, link.shows-qr, link.follows-qr-change,
-// link.no-auto-refresh, link.wait-limit.
 func TestViberLink(t *testing.T) {
+	gridA, gridB := testQRGrid(5), testQRGrid(7)
+
 	t.Run("link.reports-linked/already linked", func(t *testing.T) {
-		env := newViberTestEnv(t, awakeFake())
+		f := newFake().on("GET /link", jsonStub(`{"link":"linked"}`))
+		env := newViberTestEnv(t, f)
 		if err := env.c.link(); err != nil {
 			t.Fatal(err)
 		}
@@ -639,133 +718,73 @@ func TestViberLink(t *testing.T) {
 			t.Errorf("stdout = %q", env.stdout.String())
 		}
 	})
+
 	t.Run("link.shows-qr+link.follows-qr-change+link.reports-linked", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:status"] = []viberFakeResp{
-			ok(`{"state":"qr","qr":"viber://auth?u=A","qr_utf8":"QR-A"}`),
-			ok(`{"state":"qr","qr":"viber://auth?u=A","qr_utf8":"QR-A"}`),
-			ok(`{"state":"qr","qr":"viber://auth?u=B","qr_utf8":"QR-B"}`),
-			ok(`{"state":"linked","newest_event":3}`),
+		a, b := testQRPNG(t, gridA), testQRPNG(t, gridB)
+		old := viberQREncode
+		viberQREncode = func(p string) ([]byte, error) {
+			if strings.Contains(p, "B") {
+				return b, nil
+			}
+			return a, nil
 		}
-		f.resp["helper:qr-png"] = []viberFakeResp{ok("PNG-A"), ok("PNG-B")}
+		t.Cleanup(func() { viberQREncode = old })
+
+		f := newFake().on("GET /link",
+			jsonStub(`{"link":"qr","payload":"viber://auth?u=A"}`),
+			jsonStub(`{"link":"qr","payload":"viber://auth?u=A"}`),
+			jsonStub(`{"link":"qr","payload":"viber://auth?u=B"}`),
+			jsonStub(`{"link":"linked"}`),
+		)
 		env := newViberTestEnv(t, f)
 		if err := env.c.link(); err != nil {
 			t.Fatal(err)
 		}
 		png := filepath.Join(env.c.dataDir, "qr.png")
-		want := "QR-A\nsaved: " + png + "\nQR-B\nsaved: " + png + "\nlinked\n"
+		want := wantQRText(gridA) + "\nsaved: " + png + "\n" + wantQRText(gridB) + "\nsaved: " + png + "\nlinked\n"
 		if env.stdout.String() != want {
 			t.Errorf("stdout = %q\nwant %q", env.stdout.String(), want)
 		}
 		if strings.Contains(env.stdout.String(), "viber://") {
 			t.Error("the raw QR payload was printed")
 		}
-		b, _ := os.ReadFile(png)
-		if string(b) != "PNG-B" {
-			t.Errorf("qr.png = %q", b)
+		if b2, _ := os.ReadFile(png); !bytes.Equal(b2, b) {
+			t.Error("qr.png is not the newest code")
 		}
 		if st, _ := os.Stat(png); st.Mode().Perm() != 0o600 {
 			t.Errorf("qr.png mode %o", st.Mode().Perm())
 		}
-		if f.count("helper:qr-png") != 2 {
-			t.Errorf("qr-png called %d times, want 2", f.count("helper:qr-png"))
-		}
 	})
-	t.Run("link.no-auto-refresh/no QR saves a screenshot and presses nothing", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:status"] = []viberFakeResp{ok(`{"state":"no_qr"}`)}
-		f.resp["helper:screenshot"] = []viberFakeResp{ok("SCREEN")}
+
+	t.Run("link.no-auto-refresh/no QR saves the window picture and stops", func(t *testing.T) {
+		f := newFake()
+		f.on("GET /link", jsonStub(`{"link":"no_qr"}`))
+		f.on("GET /link/window.png", fileStub("SCREEN", "window.png"))
 		env := newViberTestEnv(t, f)
 		err := env.c.link()
-		shot := filepath.Join(env.c.dataDir, "screen.png")
-		if err == nil || err.Error() != "no QR code on screen; screenshot: "+shot {
+		shot := filepath.Join(env.c.dataDir, "window.png")
+		if err == nil || err.Error() != "no QR code on screen; picture: "+shot {
 			t.Fatalf("err = %v", err)
 		}
 		if b, _ := os.ReadFile(shot); string(b) != "SCREEN" {
-			t.Errorf("screen.png = %q", b)
-		}
-		for _, k := range f.keys() {
-			if k != "replicas" && k != "ready" && k != "helper:status" && k != "helper:screenshot" {
-				t.Errorf("link ran %s", k)
-			}
+			t.Errorf("window.png = %q", b)
 		}
 	})
-	t.Run("link.reports-linked/no QR after a scan keeps waiting for linked", func(t *testing.T) {
-		// After a scan the code leaves the screen before Viber writes its
-		// profile, so status reads no_qr for a while.
-		f := awakeFake()
-		f.resp["helper:status"] = []viberFakeResp{
-			ok(`{"state":"qr","qr":"viber://auth?u=A","qr_utf8":"QR-A"}`),
-			ok(`{"state":"no_qr"}`),
-			ok(`{"state":"no_qr"}`),
-			ok(`{"state":"linked","newest_event":3}`),
-		}
-		f.resp["helper:qr-png"] = []viberFakeResp{ok("PNG-A")}
-		env := newViberTestEnv(t, f)
-		if err := env.c.link(); err != nil {
-			t.Fatal(err)
-		}
-		png := filepath.Join(env.c.dataDir, "qr.png")
-		if want := "QR-A\nsaved: " + png + "\nlinked\n"; env.stdout.String() != want {
-			t.Errorf("stdout = %q\nwant %q", env.stdout.String(), want)
-		}
-		if f.count("helper:screenshot") != 0 {
-			t.Error("took a screenshot while the scan was completing")
-		}
-	})
-	t.Run("link.no-auto-refresh/no QR for 2 minutes after a code saves a screenshot", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:status"] = []viberFakeResp{
-			ok(`{"state":"qr","qr":"viber://auth?u=A","qr_utf8":"QR-A"}`),
-			ok(`{"state":"no_qr"}`),
-		}
-		f.resp["helper:qr-png"] = []viberFakeResp{ok("PNG-A")}
-		f.resp["helper:screenshot"] = []viberFakeResp{ok("SCREEN")}
-		env := newViberTestEnv(t, f)
-		t0 := env.clock.now()
-		err := env.c.link()
-		shot := filepath.Join(env.c.dataDir, "screen.png")
-		if err == nil || err.Error() != "no QR code on screen; screenshot: "+shot {
-			t.Fatalf("err = %v", err)
-		}
-		if d := env.clock.since(t0); d < 2*time.Minute || d > 2*time.Minute+6*time.Second {
-			t.Errorf("waited %s, want about 2 minutes", d)
-		}
-		for _, k := range f.keys() {
-			switch k {
-			case "replicas", "ready", "helper:status", "helper:qr-png", "helper:screenshot":
-			default:
-				t.Errorf("link ran %s", k)
-			}
-		}
-	})
-	t.Run("link.wait-limit/times out after 10 minutes", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:status"] = []viberFakeResp{ok(`{"state":"qr","qr":"viber://auth?u=A","qr_utf8":"QR-A"}`)}
-		f.resp["helper:qr-png"] = []viberFakeResp{ok("PNG")}
+
+	t.Run("link.wait-limit/times out after the limit", func(t *testing.T) {
+		a := testQRPNG(t, gridA)
+		old := viberQREncode
+		viberQREncode = func(string) ([]byte, error) { return a, nil }
+		t.Cleanup(func() { viberQREncode = old })
+		f := newFake().on("GET /link", jsonStub(`{"link":"qr","payload":"viber://auth?u=A"}`))
 		env := newViberTestEnv(t, f)
 		t0 := env.clock.now()
 		err := env.c.link()
 		if err == nil || err.Error() != "timed out" {
 			t.Fatalf("err = %v", err)
 		}
-		if d := env.clock.since(t0); d < 10*time.Minute || d > 10*time.Minute+3*time.Second {
-			t.Errorf("waited %s", d)
-		}
-	})
-	t.Run("sleep.wake-on-call/link waits only until not starting", func(t *testing.T) {
-		f := &viberFake{resp: map[string][]viberFakeResp{
-			"replicas":      {ok("0")},
-			"scale":         {ok("")},
-			"ready":         {ok("True")},
-			"helper:status": {ok(`{"state":"starting"}`), ok(`{"state":"linked","newest_event":5}`), ok(`{"state":"linked","newest_event":6}`)},
-		}}
-		env := newViberTestEnv(t, f)
-		if err := env.c.link(); err != nil {
-			t.Fatal(err)
-		}
-		if f.count("helper:status") != 2 || env.stdout.String() != "already linked\n" {
-			t.Errorf("status polls %d, stdout %q", f.count("helper:status"), env.stdout.String())
+		if d := env.clock.since(t0); d < viberLinkLimit || d > viberLinkLimit+viberLinkPoll {
+			t.Errorf("waited %s, want about %s", d, viberLinkLimit)
 		}
 	})
 }
@@ -788,10 +807,10 @@ func TestViberChatDirName(t *testing.T) {
 	}
 }
 
-// --- review round 2 ---------------------------------------------------------
+// --- QR rendering (reused from the pod backend) -----------------------------
 
-// testQRGrid is a 21x21 module pattern with the three finder squares a QR
-// code has, plus a few other dark modules; true is dark.
+// testQRGrid is a 21x21 module pattern with the three finder squares a QR code
+// has, plus a few other dark modules; true is dark.
 func testQRGrid(seed int) [][]bool {
 	const n = 21
 	g := make([][]bool, n)
@@ -816,8 +835,8 @@ func testQRGrid(seed int) [][]bool {
 	return g
 }
 
-// testQRPNG draws grid the way `qrencode -t PNG -s 8` does: 8 px modules and
-// a 4-module light margin.
+// testQRPNG draws grid the way `qrencode -t PNG -s 8` does: 8 px modules and a
+// 4-module light margin.
 func testQRPNG(t *testing.T, grid [][]bool) []byte {
 	t.Helper()
 	const s, margin = 8, 4
@@ -886,59 +905,6 @@ func TestViberQRText(t *testing.T) {
 	t.Run("link.shows-qr/not a PNG gives no text", func(t *testing.T) {
 		if _, ok := viberQRText([]byte("PNG-A")); ok {
 			t.Error("accepted bytes that are not a PNG")
-		}
-	})
-}
-
-func TestViberLinkLoggedOut(t *testing.T) {
-	t.Run("link.shows-qr+link.follows-qr-change+link.reports-linked/logged out shows the new code", func(t *testing.T) {
-		gridA, gridB := testQRGrid(5), testQRGrid(7)
-		pngA, pngB := testQRPNG(t, gridA), testQRPNG(t, gridB)
-		f := awakeFake()
-		f.resp["helper:status"] = []viberFakeResp{
-			ok(`{"state":"logged_out"}`),
-			ok(`{"state":"logged_out"}`),
-			ok(`{"state":"logged_out"}`),
-			ok(`{"state":"linked","newest_event":3}`),
-		}
-		f.resp["helper:qr-png"] = []viberFakeResp{ok(string(pngA)), ok(string(pngA)), ok(string(pngB))}
-		env := newViberTestEnv(t, f)
-		if err := env.c.link(); err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(env.c.dataDir, "qr.png")
-		want := wantQRText(gridA) + "\nsaved: " + path + "\n" + wantQRText(gridB) + "\nsaved: " + path + "\nlinked\n"
-		if env.stdout.String() != want {
-			t.Errorf("stdout = %q\nwant %q", env.stdout.String(), want)
-		}
-		if b, _ := os.ReadFile(path); !bytes.Equal(b, pngB) {
-			t.Error("qr.png is not the newest code")
-		}
-		if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
-			t.Errorf("qr.png mode %o", st.Mode().Perm())
-		}
-		if strings.Count(env.stderr.String(), "logged out") != 1 {
-			t.Errorf("stderr = %q, want one logged-out note", env.stderr.String())
-		}
-		for _, k := range f.keys() {
-			if k != "replicas" && k != "ready" && k != "helper:status" && k != "helper:qr-png" {
-				t.Errorf("link ran %s (link.no-auto-refresh)", k)
-			}
-		}
-	})
-	t.Run("link.wait-limit/logged out with no code yet keeps waiting", func(t *testing.T) {
-		f := awakeFake()
-		f.resp["helper:status"] = []viberFakeResp{
-			ok(`{"state":"logged_out"}`),
-			ok(`{"state":"linked","newest_event":3}`),
-		}
-		f.resp["helper:qr-png"] = []viberFakeResp{helperErr(`{"error":"bad_request","message":"no Viber login QR code on screen"}`)}
-		env := newViberTestEnv(t, f)
-		if err := env.c.link(); err != nil {
-			t.Fatal(err)
-		}
-		if env.stdout.String() != "linked\n" {
-			t.Errorf("stdout = %q", env.stdout.String())
 		}
 	})
 }

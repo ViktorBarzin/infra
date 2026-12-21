@@ -1,0 +1,84 @@
+# Listed apps for a Maintenance window.
+#
+# `homelab maintenance check|start|end|abort|purge` and scripts/maintenance-gate.py
+# read this file. What it does: specs/005-maintenance-window/spec.md (list.file,
+# list.rules). Why: docs/adr/0053-planned-maintenance-runs-listed-apps-on-an-island.md.
+# How to run a window: docs/runbooks/maintenance-window.md.
+#
+# Keep `marker` and `apps` in block style, one key per line. The gate reads
+# them with a line reader, because claude-agent-service has no PyYAML.
+#
+# The Cloudflare account email is not kept here. The CLI reads it from
+# config.tfvars (cloudflare_email) when it needs it.
+#
+# `allow` lists the names a Twin may lose during a window. Each one is a
+# Sofia service the Island does not run:
+#   vaultwarden
+#     mail.viktorbarzin.me: the Sofia mail server. Email 2FA codes, invites
+#       and new-device mail fail during a window.
+#   tatkovagradina
+#     authentik.viktorbarzin.me: admin and customer sign-in (OIDC).
+#     newsletter-tatkovagradina.viktorbarzin.me: the Listmonk admin link.
+#     listmonk.tatkovagradina.svc.cluster.local: newsletter sign-ups.
+#     rybbit.rybbit.svc.cluster.local: the telemetry pipeline.
+#     glitchtip.glitchtip.svc.cluster.local: error reports.
+
+marker:
+  vault_path: secret/maintenance
+  kv_namespace_title: maintenance-marker
+  kv_key: active
+  cloudflare_account_id: 02e035473cfc4834fb10c5d35470d8b4
+
+precision:
+  node: dell-worker
+  node_ip: 192.168.8.20
+  ssh: wizard@192.168.8.20
+  ha_url: https://ha-london.viktorbarzin.me
+  ha_instance: london
+  # Empty until build step 0 picks the HA London plug. check reports it as a
+  # blocker and start refuses until it is set.
+  plug_entity: ""
+  resolvers:
+    - 1.1.1.1
+    - 8.8.8.8
+  sofia_traefik: 10.0.20.203:443
+  unlisted_probe: https://pages.viktorbarzin.me/assets/page.css
+
+tunnels:
+  sof:
+    namespace: cloudflared
+    deployment: cloudflared
+    secret: cloudflared-tunnel
+    key: TUNNEL_TOKEN
+    metrics_port: 14401
+  com:
+    namespace: tatkovagradina
+    deployment: cloudflared
+    secret: tatkovagradina-tunnel
+    key: TUNNEL_TOKEN
+    metrics_port: 14402
+
+apps:
+  - namespace: vaultwarden
+    deployment: vaultwarden
+    stack: vaultwarden
+    tunnel: sof
+    hosts:
+      - vaultwarden.viktorbarzin.me
+    host_port: 18081
+    allow:
+      - mail.viktorbarzin.me
+  - namespace: tatkovagradina
+    deployment: tatkovagradina
+    stack: tatkovagradina
+    tunnel: com
+    hosts:
+      - tatkovagradina.com
+      - www.tatkovagradina.com
+    host_port: 18082
+    allow:
+      - authentik.viktorbarzin.me
+      - newsletter-tatkovagradina.viktorbarzin.me
+      - listmonk.tatkovagradina.svc.cluster.local
+      - rybbit.rybbit.svc.cluster.local
+      - glitchtip.glitchtip.svc.cluster.local

@@ -144,6 +144,20 @@ sudo systemctl start containerd kubelet
 
 The Tether closes the volume again after 10 minutes without Tang. Stop it first: `sudo systemctl stop physical-node-tether.timer`. Start it again when Tang is back.
 
+## During a Maintenance window
+
+`dell-worker` hosts the **Island** in a **Maintenance window** (`docs/runbooks/maintenance-window.md`). Three settings exist for it.
+
+- **The Tether pauses.** `homelab maintenance start` runs `systemctl stop physical-node-tether.timer` on the node over SSH. Tang in Sofia goes off with the R730, and the State volume must stay open. `homelab maintenance end` starts the timer again. Keep the recovery passphrase offline before a window: if the volume closes, Vault is off and cannot give it to you.
+- **Eviction is near zero.** `kubelet_node_overrides` in `playbooks/host_vars/dell-worker.yml` sets `evictionHard` to `memory.available: 100Mi` and 1% for `nodefs.available`, `nodefs.inodesFree`, `imagefs.available` and `imagefs.inodesFree`. Node-pressure eviction then does not remove a **Twin**, which cannot be recreated while the API is off. All five signals are set, because a partial `evictionHard` sets the missing signals to zero. `playbooks/k8s-node-tuning.yml` merges the override after the cluster-wide keys. The cluster ConfigMap stays cluster-wide, so a kubeadm upgrade drops the override. Run the physical-node playbook again after every upgrade of the node.
+- **local-path volumes live on the State volume.** The `local-path-config` ConfigMap maps `dell-worker` to `/var/lib/state/local-path`, not `/opt/local-path-provisioner`. Twin volume copies are then encrypted at rest. Its helper pod tolerates the Opportunistic worker taint.
+
+Check the override on the node:
+
+```sh
+ssh wizard@192.168.8.20 'sudo grep -A6 evictionHard /var/lib/kubelet/config.yaml'
+```
+
 ## Rotate the Tang keys
 
 Tang keeps a key whose file name starts with `.` for unlocks, but does not advertise it. Use this to move a node to new keys without downtime.
@@ -194,7 +208,7 @@ If the machine comes back, do not trust its OS. Install Ubuntu again and follow 
 
 ## Known limits
 
-- **Versions.** The playbook installs containerd and kubeadm at the cluster's versions only on a new node. It does not upgrade a node. A node that was off during a `k8s-version-upgrade` run keeps its old kubelet; the playbook reports it.
+- **Versions.** The playbook installs containerd and kubeadm at the cluster's versions only on a new node. It does not upgrade a node. A node that was off during a `k8s-version-upgrade` run keeps its old kubelet; the playbook reports it. After an upgrade, run the playbook again to restore `kubelet_node_overrides`.
 - **Labels and taints** apply at registration. The playbook reports a difference and changes nothing. A label added with `kubectl label` is lost when `remove-offline` deletes the node; put it in `node_labels` in `host_vars` and join again.
 - **A node deleted under a running kubelet.** If the apiserver is unreachable for 15 minutes while Tang still answers, the Tether keeps kubelet running and the CronJob deletes the node. kubelet then reports `nodes "<node>" not found` and does not register again. Fix: `systemctl restart kubelet` on the machine.
 - **GPU.** The node keeps a host NVIDIA driver (`gpu_driver`) and the labels `nvidia.com/gpu.deploy.driver=false` and `nvidia.com/gpu.deploy.container-toolkit=false`. The GPU Operator's DaemonSets tolerate only `nvidia.com/gpu`, so its device plugin does not run on a node with the Opportunistic worker taint.

@@ -1,0 +1,158 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "annotations": {
+      "deployment.kubernetes.io/revision": "37",
+      "kubernetes.io/change-cause": "keel automated update, version 1.37.3 -> 1.37.4 [2026-10-06T00:35:55Z]",
+      "reloader.stakater.com/search": "true"
+    },
+    "creationTimestamp": "2025-12-27T21:59:17Z",
+    "generation": 73,
+    "labels": {
+      "app": "vaultwarden",
+      "tier": "3-edge"
+    },
+    "name": "vaultwarden",
+    "namespace": "vaultwarden",
+    "resourceVersion": "435051512",
+    "uid": "cc490a7c-fbc0-4ea4-99d0-424542daf1ec"
+  },
+  "spec": {
+    "progressDeadlineSeconds": 600,
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+      "matchLabels": {
+        "app": "vaultwarden"
+      }
+    },
+    "strategy": {
+      "type": "Recreate"
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app": "vaultwarden"
+        }
+      },
+      "spec": {
+        "automountServiceAccountToken": true,
+        "containers": [
+          {
+            "env": [
+              {
+                "name": "DOMAIN",
+                "value": "https://vaultwarden.viktorbarzin.me"
+              },
+              {
+                "name": "SMTP_HOST",
+                "value": "mail.viktorbarzin.me"
+              },
+              {
+                "name": "SMTP_FROM",
+                "value": "vaultwarden@viktorbarzin.me"
+              },
+              {
+                "name": "SMTP_PORT",
+                "value": "587"
+              },
+              {
+                "name": "SMTP_SECURITY",
+                "value": "starttls"
+              },
+              {
+                "name": "SMTP_USERNAME",
+                "value": "vaultwarden@viktorbarzin.me"
+              },
+              {
+                "name": "SMTP_PASSWORD",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "key": "smtp_password",
+                    "name": "vaultwarden-secrets",
+                    "optional": false
+                  }
+                }
+              }
+            ],
+            "image": "vaultwarden/server:1.38.0",
+            "imagePullPolicy": "IfNotPresent",
+            "livenessProbe": {
+              "failureThreshold": 5,
+              "httpGet": {
+                "path": "/alive",
+                "port": 80,
+                "scheme": "HTTP"
+              },
+              "initialDelaySeconds": 15,
+              "periodSeconds": 30,
+              "successThreshold": 1,
+              "timeoutSeconds": 5
+            },
+            "name": "vaultwarden",
+            "ports": [
+              {
+                "containerPort": 80,
+                "protocol": "TCP"
+              }
+            ],
+            "readinessProbe": {
+              "failureThreshold": 3,
+              "httpGet": {
+                "path": "/alive",
+                "port": 80,
+                "scheme": "HTTP"
+              },
+              "initialDelaySeconds": 5,
+              "periodSeconds": 30,
+              "successThreshold": 1,
+              "timeoutSeconds": 5
+            },
+            "resources": {
+              "limits": {
+                "memory": "512Mi"
+              },
+              "requests": {
+                "cpu": "10m",
+                "memory": "256Mi"
+              }
+            },
+            "terminationMessagePath": "/dev/termination-log",
+            "terminationMessagePolicy": "File",
+            "volumeMounts": [
+              {
+                "mountPath": "/data",
+                "mountPropagation": "None",
+                "name": "data"
+              }
+            ]
+          }
+        ],
+        "dnsConfig": {
+          "options": [
+            {
+              "name": "ndots",
+              "value": "2"
+            }
+          ]
+        },
+        "dnsPolicy": "ClusterFirst",
+        "enableServiceLinks": true,
+        "restartPolicy": "Always",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "shareProcessNamespace": false,
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+          {
+            "name": "data",
+            "persistentVolumeClaim": {
+              "claimName": "vaultwarden-data-encrypted"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

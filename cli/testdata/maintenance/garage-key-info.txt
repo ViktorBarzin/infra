@@ -1,0 +1,13 @@
+==== ACCESS KEY INFORMATION ====
+Key ID:              GKa39b32492df35396c54ba940
+Key name:            app:tatkovagradina
+Secret key:          (redacted)
+Created:             2026-12-15 08:28:35.257 +00:00
+Validity:            valid
+Expiration:          never
+
+Can create buckets:  false
+
+==== BUCKETS FOR THIS KEY ====
+Permissions  ID                Global aliases  Local aliases
+RW           c5879b8d250ca6e7  tatkovagradina  

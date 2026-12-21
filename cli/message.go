@@ -35,6 +35,7 @@ type messageOpts struct {
 	lang   string // instagram read: transcription language; empty = detect
 	search string
 	text   string
+	file   string // send --file <path> (viber)
 	limit  int
 	dryRun bool
 	yes    bool
@@ -89,6 +90,14 @@ func parseMessageArgs(verb string, args []string) (messageOpts, error) {
 			o.lang = v
 		case strings.HasPrefix(a, "--lang="):
 			o.lang = strings.TrimPrefix(a, "--lang=")
+		case a == "--file":
+			v, err := takeVal("--file")
+			if err != nil {
+				return o, err
+			}
+			o.file = v
+		case strings.HasPrefix(a, "--file="):
+			o.file = strings.TrimPrefix(a, "--file=")
 		case a == "--search":
 			v, err := takeVal("--search")
 			if err != nil {
@@ -156,13 +165,14 @@ type auditRecord struct {
 	Action  string `json:"action"` // send | dry-run | delegate
 	To      string `json:"to"`
 	Chars   int    `json:"chars"`
-	SHA8    string `json:"sha8"`    // sha256(text)[:8] — correlate without storing full text everywhere
-	Preview string `json:"preview"` // first 60 runes, for human review
-	Result  string `json:"result"`  // sent | dry-run | error: <msg>
+	SHA8    string `json:"sha8"`           // sha256(text)[:8] — correlate without storing full text everywhere
+	Preview string `json:"preview"`        // first 60 runes, for human review
+	File    string `json:"file,omitempty"` // attachment path (viber send)
+	Result  string `json:"result"`         // sent | dry-run | error: <msg>
 }
 
 // buildAuditRecord captures one send attempt. now is injected for testability.
-func buildAuditRecord(now, via, action, to, text, result string) auditRecord {
+func buildAuditRecord(now, via, action, to, text, file, result string) auditRecord {
 	sum := sha256.Sum256([]byte(text))
 	runes := []rune(text)
 	preview := string(runes)
@@ -177,6 +187,7 @@ func buildAuditRecord(now, via, action, to, text, result string) auditRecord {
 		Chars:   len(runes),
 		SHA8:    hex.EncodeToString(sum[:])[:8],
 		Preview: preview,
+		File:    file,
 		Result:  result,
 	}
 }

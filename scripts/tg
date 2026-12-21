@@ -187,6 +187,20 @@ for arg in "$@"; do
   esac
 done
 
+# Maintenance gate (spec 005 marker.fail-closed, ADR-0053): while a
+# maintenance window is open, a listed app runs on the island, and a plan or
+# apply here would act on the Sofia copy that the window replaces. Every op
+# that reads or writes state is refused for a listed app's stack and for
+# cloudflared when either marker (Vault secret/maintenance, Workers KV) is
+# set or cannot be read. init, validate and fmt still run. An unlisted stack
+# passes at once with no outside call. The list is maintenance-apps.yaml.
+if { $is_tf_op || $is_mutating; } && [ -n "$STACK_NAME" ]; then
+  if ! "$REPO_ROOT/scripts/maintenance-gate.py" stack "$STACK_NAME"; then
+    echo "ERROR: stack '$STACK_NAME' is held by the maintenance gate (docs/runbooks/maintenance-window.md)." >&2
+    exit 1
+  fi
+fi
+
 # Anti-exposure guard: every `auth = "app"` or `auth = "none"` in this stack
 # must have a preceding `# auth = "<tier>":` comment documenting what gates
 # the app or why the endpoint is intentionally public. See:

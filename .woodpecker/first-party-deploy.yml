@@ -15,9 +15,20 @@
 # (# CI_SETS_IMAGE), so an apply does not put the seed tag back.
 #
 # IMAGE_DIGEST is optional. Pass it when the tag can be re-pushed with new
-# content (repowise rebuilds a version tag on a forced run): Kyverno sets
+# content, such as a version tag rebuilt on a forced run: Kyverno sets
 # IfNotPresent on pinned tags, so only a tag@digest reference makes the node
 # pull the new bytes.
+#
+# The maintenance-gate step runs first (spec 005 marker.fail-closed,
+# ADR-0053). It asks the deploy script for its targets (TARGETS_ONLY=1) and
+# asks scripts/maintenance-gate.py which of them are in maintenance-apps.yaml.
+# That check reads only the list. When no target is listed, the step passes
+# with no git-crypt unlock, no Vault login and no outside call, so a sealed
+# Vault does not block an unlisted app. When a target is listed, the step
+# unlocks git-crypt (the gate reads cloudflare_email from config.tfvars),
+# logs in to Vault the way .woodpecker/default.yml does, and runs the full
+# gate. The gate refuses while a maintenance window is open or a marker
+# cannot be read. The deploy step runs only when the gate passes.
 #
 # Steps of this repo run as ci-infra (cluster-admin, stacks/woodpecker/
 # repo-accounts.tf), so the kubectl step needs no kubeconfig. Same mechanism as each app repo's .woodpecker/deploy.yml
@@ -37,6 +48,35 @@ clone:
       attempts: 3
 
 steps:
+  - name: maintenance-gate
+    image: ghcr.io/viktorbarzin/infra-ci:latest
+    pull: true
+    environment:
+      VAULT_ADDR: http://vault-active.vault.svc.cluster.local:8200
+    commands:
+      # One block, so the early exit for an unlisted app ends the step.
+      # The unlock and the Vault login are copied from .woodpecker/default.yml.
+      - |
+        set -e
+        targets=$(TARGETS_ONLY=1 sh scripts/first-party-deploy.sh)
+        listed=$(python3 scripts/maintenance-gate.py listed deploy $targets)
+        if [ -z "$listed" ]; then
+          echo "maintenance-gate: no listed app among" $targets "- passing"
+          exit 0
+        fi
+        SA_TOKEN=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+        curl -sk "https://10.0.20.100:6443/api/v1/namespaces/woodpecker/secrets/git-crypt-key" \
+          -H "Authorization:Bearer $SA_TOKEN" | jq -r .data.key | base64 -d > /tmp/key
+        git-crypt unlock /tmp/key && rm /tmp/key
+        VAULT_TOKEN=$(curl -s -X POST "$VAULT_ADDR/v1/auth/kubernetes/login" \
+          -d "{\"role\":\"ci\",\"jwt\":\"$SA_TOKEN\"}" | jq -r .auth.client_token)
+        if [ -z "$VAULT_TOKEN" ] || [ "$VAULT_TOKEN" = "null" ]; then
+          echo "ERROR: Vault K8s auth failed (role=ci, ns=woodpecker)" >&2
+          exit 1
+        fi
+        (umask 077; printf '%s' "$VAULT_TOKEN" > "$HOME/.vault-token")
+        python3 scripts/maintenance-gate.py deploy $listed
+
   - name: deploy
     image: bitnami/kubectl:latest
     # The logic is a script in the repo rather than inline, so Woodpecker's

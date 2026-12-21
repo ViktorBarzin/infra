@@ -200,6 +200,53 @@ All verified as-of 2026-07-08:
     HTMLRewriter were stripped → `outage-failover` is now pure failover. To restore
     analytics: create Rybbit sites (dashboard) → numeric IDs → re-add injection +
     fix the HTMLRewriter no-op. `compatibility_date=2024-01-01` kept as hygiene.
+- **UPDATE 2026-12-21: saved pages and generated coverage (spec 004, ADR-0053).**
+  The Worker now keeps a **Saved page** of each HTML page load and serves it
+  when the origin fails. Requirements: `specs/004-saved-pages/spec.md`; build
+  stages: `specs/004-saved-pages/plan.md`.
+  - **Routes are generated from live ingresses.** The hand-kept allow-list is
+    gone. At plan time the `cloudflared` module reads every Ingress and
+    IngressRoute whose host ends in `viktorbarzin.me`, plus the apex. It leaves
+    out non-proxied and internal hosts and the Cloud-owned `p-*` namespaces.
+    `worker_opt_out_hosts` leaves out `wrongmove` (its launch traffic would
+    spend the shared quota) and `xray-grpc` and `xray-ws` (VPN transports, not
+    pages). It adds the `test-failover` canary, a DNS record with no ingress.
+    The `failover-canary` host in `stacks/echo`, a fixed nginx page, gets its
+    route like any other host. A made-up scan name
+    still has no route and costs nothing, so the 2026-08-16 lesson holds.
+    CI re-applies `cloudflared` when a push changes host or ingress lines in
+    another stack, so a new host gets its route in the same pipeline.
+  - **Heavy paths get bypass routes with no script.** `_t/*` on every covered
+    host, plus per-host sync, API and asset paths (tv, terminal, nextcloud,
+    authentik, vault, grafana and others; the map is in `worker.tf`). A route
+    with no Worker overrides the less specific `host/*` route, so these paths
+    are never billed.
+  - **Replay figures.** 30 days of `httpRequestsAdaptiveGroups` by host,
+    2026-11-21 to 2026-12-21. Replaying the old allow-list matched the measured
+    invocations within 0.90 to 1.05 on every day. Measured worst day before the
+    change: 62,540 on 2026-12-06, mostly `tv`. Every public host without bypass
+    routes: 171,950. With bypass routes: 25,450 on 2026-12-18, 25.5% of the
+    quota. The ~7,800/day figure from 2026-08-17 was stale by December.
+  - **Fail-open runs on every apply.** Provider 5.30.0 still has no
+    `request_limit_fail_open`. A Terragrunt `after_hook` in
+    `stacks/cloudflared/terragrunt.hcl` runs `scripts/cf-worker-routes-fail-open`
+    after every apply of the stack, in CI and locally. A failing hook turns the
+    apply red. A manual run is no longer needed after a route change.
+  - **502-504 are covered now.** The Worker serves a **Saved page** on a failed
+    fetch, 530, 521-523 and 502-504. With no copy, 530 and 521-523 get the
+    outage page. A 502-504 with no copy passes through unchanged, so the
+    in-cluster error pages still own app errors, except during a
+    **Maintenance window**, when it gets the outage page. The Worker reads the
+    window marker (Workers KV namespace `maintenance-marker`, key `active`) only
+    on that path.
+  - **The mx2 page is no longer fetched.** The `/error.html` subrequest to
+    `status.viktorbarzin.me` is gone. The outage page is `error_page.html`,
+    inlined into the script and filled per site from the ingress's
+    `gethomepage.dev/name` and `gethomepage.dev/description` annotations. A
+    host without them gets the shared wording. mx2 still serves its own copy
+    for its status site, and tearing mx2 down no longer affects the Worker.
+    The `x-failover` header is `saved` or `outage`. A machine request whose
+    origin cannot be reached gets a plain 530 with `x-failover: none`.
 - **mx2 gains ~140 MB of tenants** (gatus under `MemoryMax=128M` + nginx)
   under the ADR-0019 mail-priority rule: the mail queue always wins.
 - **Port 443 opens to the world** on mx2 — OCI security list + OS iptables —

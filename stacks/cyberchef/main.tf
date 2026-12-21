@@ -54,11 +54,16 @@ resource "kubernetes_deployment" "cyberchef" {
       }
       spec {
         container {
-          image = "mpepping/cyberchef:v11.6.0"
+          # GCHQ's own image (2026-12-21). mpepping/cyberchef, used before,
+          # builds on nginx:alpine 3.24.2 and still ships brotli-libs 1.2.0-r1
+          # (CVE-2026-111497, on CISA's known-exploited list) in every tag up to
+          # latest; GCHQ's 11.7.0 builds on nginx-unprivileged with Alpine
+          # 3.24.4 and brotli-libs 1.2.1-r0. It listens on 8080 as uid 101.
+          image = "ghcr.io/gchq/cyberchef:11.7.0"
           name  = "cyberchef"
 
           port {
-            container_port = 8000
+            container_port = 8080
           }
           resources {
             requests = {
@@ -99,7 +104,7 @@ resource "kubernetes_service" "cyberchef" {
     }
     port {
       name        = "http"
-      target_port = 8000
+      target_port = 8080
       port        = 80
     }
   }

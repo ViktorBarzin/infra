@@ -1,0 +1,36 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "pv.kubernetes.io/bind-completed": "yes"
+        },
+        "finalizers": [
+          "kubernetes.io/pvc-protection"
+        ],
+        "name": "listmonk-uploads",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteMany"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "1Gi"
+          }
+        },
+        "storageClassName": "nfs-pve",
+        "volumeMode": "Filesystem",
+        "volumeName": "listmonk-uploads"
+      }
+    }
+  ],
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  }
+}

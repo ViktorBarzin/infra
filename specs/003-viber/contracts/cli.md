@@ -22,7 +22,10 @@ stdout, one line per message, oldest first:
 | no chat matches | 1 | `no Viber chat named "<x>"; chats:` + names, newest first |
 | several partial matches | 1 | `"<x>" matches several chats:` + names |
 | not linked | 1 | `Viber is not linked; run homelab message link --via viber` |
-| still starting after 60 s | 1 | `Viber is starting` |
+| logged out | 1 | `Viber is logged out; run homelab message link --via viber` |
+| still starting after 90 s | 1 | `Viber is starting` |
+| untested Viber | 1 | `Viber <version> is not tested with this app` |
+| relay does not answer in 10 s | 1 | `the Viber app on the VM does not answer` |
 | store will not open | 1 | `cannot open the Viber message store` |
 | no account for user | 1 | `no Viber account for <user>` |
 | `--limit` < 1 or > 500 | 2 | `--limit must be 1..500` |
@@ -35,15 +38,15 @@ Media files: `~/.local/share/homelab/viber/<chat>/<event id>.<ext>`, folders 700
 homelab message link --via viber
 ```
 
-Prints the QR code (UTF-8 blocks) and `saved: ~/.local/share/homelab/viber/qr.png`. Polls every 3 s for up to 10 minutes. Prints a new code when the payload changes. Ends with `linked` (exit 0), `already linked` (exit 0), `no QR code on screen; screenshot: <path>` (exit 1) or `timed out` (exit 1).
+Prints the QR code (UTF-8 blocks) and `saved: ~/.local/share/homelab/viber/qr.png`. Polls every 3 s for up to 10 minutes. Prints a new code when the payload changes. Ends with `linked` (exit 0), `already linked` (exit 0), `no QR code on screen; picture: <path>` (exit 1) or `timed out` (exit 1).
 
 ## send
 
 ```
-homelab message send --via viber --to "<exact chat name>" "<text>" [--dry-run] [--yes]
+homelab message send --via viber --to "<exact chat name>" "<text>" [--file <path>] [--dry-run]
 ```
 
-Prints `to: <chat>` and the text, then `send? [y/N]` unless `--yes`. Ends with `sent` (exit 0). Errors, exit 1: `no chat named exactly "<x>"; close matches:` + names; `wrong chat open in Viber ("<title>"); nothing typed`; `not confirmed within 30 s`. Every attempt appends a line with `via: viber` to the message audit log.
+Sends at once, no prompt. Prints `sent to <chat>` (exit 0). `--dry-run` prints `to: <chat>` and the text and sends nothing. Errors, exit 1: `no chat named exactly "<x>"; close matches:` + names; `the typed text landed in another chat; nothing sent`; `not confirmed within 30 s; it may still have been sent: read the chat before sending again`; `group sends need the draft check, which this Viber does not support`; `file too large (max 200 MB)`; `no such file: <path>`. Every attempt appends a line with `via: viber` and the file name to the message audit log.
 
 ## contacts
 
@@ -55,4 +58,4 @@ One chat name per line, newest activity first.
 
 ## Waking
 
-Any verb on a stopped pod prints `waking Viber` to stderr, then waits up to 90 s for Viber to settle. On timeout: `Viber is starting`, exit 1.
+Any verb while Viber is closed prints `waking Viber` to stderr, then waits up to 90 s for Viber to settle. On timeout: `Viber is starting`, exit 1.

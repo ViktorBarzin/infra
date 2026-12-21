@@ -331,6 +331,47 @@ steps:
             echo k8s-dashboard >> .app_apply
           fi
 
+          # ── Apply stacks/cloudflared after the app stacks when routing changes ──
+          #
+          # The outage Worker's routes and host classes
+          # (stacks/cloudflared/modules/cloudflared/host_classes.tf) come from
+          # the live Ingresses, IngressRoutes and Middlewares at plan time. A
+          # class that lags behind the cluster can store a page it must not
+          # (save.allowlist-never), and a new host stays uncovered until
+          # DriftUnaddressed fires, as cloud did on 2026-12-13. So cloudflared
+          # moves out of the platform list to the end of the app list, after
+          # the stacks that create the routes and before cloud, when a line
+          # that adds or removes a route or changes its class changed outside
+          # stacks/cloudflared: an ingress_factory call or its auth, dns_type
+          # or allow_local_access_only argument, a raw Ingress, an IngressRoute,
+          # a Middleware, or a host argument. The match is narrow on purpose:
+          # each cloudflared apply refreshes about 330 Cloudflare routes, so it
+          # must not run on every push.
+          CF_REASON=""
+          if git diff "$DIFF_BASE" HEAD -- 'stacks/*.tf' 'stacks/**/*.tf' 'stacks/**/*.yaml' 'stacks/**/*.tftpl' ':(exclude)stacks/cloudflared/**' \
+              | grep -qE '^[+-][^+-].*(ingress_factory|kubernetes_ingress|IngressRoute|Middleware|[^a-z_]auth[[:space:]]*=|dns_type|allow_local_access_only|[^a-z_](host|hosts|host_name)[[:space:]]*=)'; then
+            CF_REASON="routing lines changed"
+          fi
+          # While a Maintenance window is open, scripts/tg refuses cloudflared
+          # (marker.fail-closed). Skip it here instead of failing the
+          # pipeline; the runbook applies cloudflared after end.
+          if [ -n "$CF_REASON" ] && ! python3 scripts/maintenance-gate.py stack cloudflared >/dev/null 2>&1; then
+            echo "cloudflared held by the maintenance gate: not applying it this push"
+            grep -vx cloudflared .platform_apply > .platform_apply.tmp || true
+            mv .platform_apply.tmp .platform_apply
+            grep -vx cloudflared .app_apply > .app_apply.tmp || true
+            mv .app_apply.tmp .app_apply
+            CF_REASON=""
+          fi
+          if [ -n "$CF_REASON" ]; then
+            echo "$CF_REASON: applying cloudflared after the app stacks"
+            grep -vx cloudflared .platform_apply > .platform_apply.tmp || true
+            mv .platform_apply.tmp .platform_apply
+            grep -vx cloudflared .app_apply > .app_apply.tmp || true
+            echo cloudflared >> .app_apply.tmp
+            mv .app_apply.tmp .app_apply
+          fi
+
           # ── Re-apply stacks/cloud LAST when another stack's hosts change ──
           #
           # stacks/cloud/taken_hosts.tf reads every live Ingress and

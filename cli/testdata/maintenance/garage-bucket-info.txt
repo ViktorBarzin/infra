@@ -1,0 +1,18 @@
+==== BUCKET INFORMATION ====
+Bucket:          c5879b8d250ca6e74ca6bba56d9d89d3902cdc521520c040f051f7893d9555ac
+Created:         2026-12-15 08:28:35.047 +00:00
+
+Size:            105.2 MB (100.4 MiB)
+Objects:         3658
+
+Website access:  false
+
+Quotas:          enabled
+  maximum size:  10.7 GB (10.0 GiB)
+
+Global alias:    tatkovagradina
+
+==== KEYS FOR THIS BUCKET ====
+Permissions  Access key                                      Local aliases
+RW           GKa39b32492df35396c54ba940  app:tatkovagradina  
+R            GKf616a5464694c0f6ff5c5873  cloud-backup        

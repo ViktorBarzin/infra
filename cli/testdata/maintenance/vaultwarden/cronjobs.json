@@ -1,0 +1,204 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "batch/v1",
+      "kind": "CronJob",
+      "metadata": {
+        "name": "vaultwarden-backup",
+        "namespace": "vaultwarden"
+      },
+      "spec": {
+        "concurrencyPolicy": "Replace",
+        "failedJobsHistoryLimit": 5,
+        "jobTemplate": {
+          "metadata": {},
+          "spec": {
+            "backoffLimit": 3,
+            "completions": 1,
+            "manualSelector": false,
+            "parallelism": 1,
+            "template": {
+              "metadata": {},
+              "spec": {
+                "affinity": {
+                  "podAffinity": {
+                    "requiredDuringSchedulingIgnoredDuringExecution": [
+                      {
+                        "labelSelector": {
+                          "matchLabels": {
+                            "app": "vaultwarden"
+                          }
+                        },
+                        "topologyKey": "kubernetes.io/hostname"
+                      }
+                    ]
+                  }
+                },
+                "automountServiceAccountToken": true,
+                "containers": [
+                  {
+                    "command": [
+                      "/bin/sh",
+                      "-c",
+                      "set -euxo pipefail\napk add --no-cache sqlite\n_t0=$(date +%s)\n_rb0=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)\n_wb0=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)\n\nnow=$(date +\"%Y_%m_%d_%H_%M\")\n# Pre-flight: verify source DB is healthy before backing up\nif ! sqlite3 /data/db.sqlite3 \"PRAGMA integrity_check;\" | grep -q \"^ok$\"; then\n  echo \"ERROR: source database failed integrity check, skipping backup\"\n  exit 1\nfi\nmkdir -p /backup/$now\n# Safe SQLite backup (handles WAL/locks)\nsqlite3 /data/db.sqlite3 \".backup /backup/$now/db.sqlite3\"\n# Verify the backup copy is also healthy\nif ! sqlite3 /backup/$now/db.sqlite3 \"PRAGMA integrity_check;\" | grep -q \"^ok$\"; then\n  echo \"ERROR: backup copy failed integrity check, removing\"\n  rm -rf /backup/$now\n  exit 1\nfi\n# Copy RSA keys, attachments, sends, config\ncp -a /data/rsa_key.pem /data/rsa_key.pub.pem /backup/$now/ 2>/dev/null || true\ncp -a /data/attachments /backup/$now/ 2>/dev/null || true\ncp -a /data/sends /backup/$now/ 2>/dev/null || true\ncp -a /data/config.json /backup/$now/ 2>/dev/null || true\n# Rotate — 30 day retention\nfind /backup -maxdepth 1 -mindepth 1 -type d -mtime +30 -exec rm -rf {} +\n\n_dur=$(($(date +%s) - _t0))\n_rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)\n_wb1=$(awk '/^write_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)\necho \"=== Backup IO Stats ===\"\necho \"duration: ${_dur}s\"\necho \"read:    $(( (_rb1 - _rb0) / 1048576 )) MiB\"\necho \"written: $(( (_wb1 - _wb0) / 1048576 )) MiB\"\necho \"output:  $(du -sh /backup/$$now | awk '{print $$1}')\"\n\n_out_bytes=$(du -sb /backup/$now | awk '{print $1}')\nwget -qO- --post-data \"backup_duration_seconds ${_dur}\nbackup_read_bytes $(( _rb1 - _rb0 ))\nbackup_written_bytes $(( _wb1 - _wb0 ))\nbackup_output_bytes ${_out_bytes}\nbackup_last_success_timestamp $(date +%s)\n\" \"http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/vaultwarden-backup\" || true\n"
+                    ],
+                    "image": "docker.io/library/alpine",
+                    "imagePullPolicy": "Always",
+                    "name": "vaultwarden-backup",
+                    "resources": {},
+                    "terminationMessagePath": "/dev/termination-log",
+                    "terminationMessagePolicy": "File",
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/data",
+                        "mountPropagation": "None",
+                        "name": "data",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/backup",
+                        "mountPropagation": "None",
+                        "name": "backup"
+                      }
+                    ]
+                  }
+                ],
+                "dnsConfig": {
+                  "options": [
+                    {
+                      "name": "ndots",
+                      "value": "2"
+                    }
+                  ]
+                },
+                "dnsPolicy": "ClusterFirst",
+                "enableServiceLinks": true,
+                "restartPolicy": "Never",
+                "schedulerName": "default-scheduler",
+                "securityContext": {},
+                "shareProcessNamespace": false,
+                "terminationGracePeriodSeconds": 30,
+                "volumes": [
+                  {
+                    "name": "data",
+                    "persistentVolumeClaim": {
+                      "claimName": "vaultwarden-data-encrypted"
+                    }
+                  },
+                  {
+                    "name": "backup",
+                    "persistentVolumeClaim": {
+                      "claimName": "vaultwarden-backup-host"
+                    }
+                  }
+                ]
+              }
+            },
+            "ttlSecondsAfterFinished": 10
+          }
+        },
+        "schedule": "0 */6 * * *",
+        "startingDeadlineSeconds": 10,
+        "successfulJobsHistoryLimit": 10,
+        "suspend": false
+      }
+    },
+    {
+      "apiVersion": "batch/v1",
+      "kind": "CronJob",
+      "metadata": {
+        "name": "vaultwarden-integrity-check",
+        "namespace": "vaultwarden"
+      },
+      "spec": {
+        "concurrencyPolicy": "Replace",
+        "failedJobsHistoryLimit": 5,
+        "jobTemplate": {
+          "metadata": {},
+          "spec": {
+            "backoffLimit": 1,
+            "completions": 1,
+            "manualSelector": false,
+            "parallelism": 1,
+            "template": {
+              "metadata": {},
+              "spec": {
+                "affinity": {
+                  "podAffinity": {
+                    "requiredDuringSchedulingIgnoredDuringExecution": [
+                      {
+                        "labelSelector": {
+                          "matchLabels": {
+                            "app": "vaultwarden"
+                          }
+                        },
+                        "topologyKey": "kubernetes.io/hostname"
+                      }
+                    ]
+                  }
+                },
+                "automountServiceAccountToken": true,
+                "containers": [
+                  {
+                    "command": [
+                      "/bin/sh",
+                      "-c",
+                      "                set -euo pipefail\n                PUSHGW=\"http://prometheus-prometheus-pushgateway.monitoring.svc.cluster.local:9091\"\n                result=$(sqlite3 /data/db.sqlite3 \"PRAGMA integrity_check;\" 2>&1)\n                if echo \"$$result\" | grep -q \"^ok$$\"; then\n                  echo \"SQLite integrity check passed\"\n                  cat <<METRICS | curl -s --data-binary @- \"$$PUSHGW/metrics/job/vaultwarden-integrity/instance/vaultwarden\"\nvaultwarden_sqlite_integrity_ok 1\nvaultwarden_sqlite_integrity_check_timestamp $(date +%s)\nMETRICS\n                else\n                  echo \"ERROR: SQLite integrity check FAILED: $$result\"\n                  cat <<METRICS | curl -s --data-binary @- \"$$PUSHGW/metrics/job/vaultwarden-integrity/instance/vaultwarden\"\nvaultwarden_sqlite_integrity_ok 0\nvaultwarden_sqlite_integrity_check_timestamp $(date +%s)\nMETRICS\n                  exit 1\n                fi\n"
+                    ],
+                    "image": "ghcr.io/viktorbarzin/job-runtime:latest",
+                    "imagePullPolicy": "Always",
+                    "name": "integrity-check",
+                    "resources": {},
+                    "terminationMessagePath": "/dev/termination-log",
+                    "terminationMessagePolicy": "File",
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/data",
+                        "mountPropagation": "None",
+                        "name": "data",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "dnsConfig": {
+                  "options": [
+                    {
+                      "name": "ndots",
+                      "value": "2"
+                    }
+                  ]
+                },
+                "dnsPolicy": "ClusterFirst",
+                "enableServiceLinks": true,
+                "restartPolicy": "Never",
+                "schedulerName": "default-scheduler",
+                "securityContext": {},
+                "shareProcessNamespace": false,
+                "terminationGracePeriodSeconds": 30,
+                "volumes": [
+                  {
+                    "name": "data",
+                    "persistentVolumeClaim": {
+                      "claimName": "vaultwarden-data-encrypted"
+                    }
+                  }
+                ]
+              }
+            },
+            "ttlSecondsAfterFinished": 10
+          }
+        },
+        "schedule": "30 * * * *",
+        "startingDeadlineSeconds": 10,
+        "successfulJobsHistoryLimit": 3,
+        "suspend": false
+      }
+    }
+  ],
+  "kind": "List",
+  "metadata": {
+    "resourceVersion": ""
+  }
+}
