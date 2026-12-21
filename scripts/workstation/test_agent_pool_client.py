@@ -8,7 +8,7 @@ import os
 
 import agent_pool_client as apc
 
-URL = "https://agent-pool.viktorbarzin.me"
+URL = "https://ai.viktorbarzin.me"
 
 
 def _home(tmp_path, settings=None, pi_auth=None, pi_models=None):
