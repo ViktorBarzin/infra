@@ -1332,3 +1332,20 @@ def test_ttyd_sudoers_lets_the_lobby_mint_t3_pairing_codes():
     ds = eng.derive_desired_state(_roster(PINNED), {})
     root = [l for l in _sudoers_body(ds) if l.startswith("wizard ALL=(root)")]
     assert "/usr/local/bin/t3-mint" in root[0]
+
+
+def test_agent_pool_defaults_to_off():
+    # spec 003 switch.per-user: users move to the Pool one at a time.
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    assert r.users["emo"].agent_pool is False
+
+
+def test_agent_pool_reaches_the_desired_state():
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, agent_pool: true}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["agent_pool"] is True
+
+
+def test_agent_pool_must_be_a_bool():
+    with pytest.raises(eng.RosterError, match="agent_pool"):
+        _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, agent_pool: yes-please}}")

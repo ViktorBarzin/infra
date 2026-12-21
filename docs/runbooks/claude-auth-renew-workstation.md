@@ -102,6 +102,12 @@ outrank per-user login and would silently collapse all users onto one identity.
 (A **per-user**, non-rotating setup-token tied to the user's OWN Enterprise
 identity is a different, sanctioned thing — see "Long-lived per-user token" below.)
 
+A user with roster `agent_pool: true` does not sign in with this token: Claude
+Code's `apiKeyHelper` hands it their Pool Client key, which outranks it
+(ADR-0052, `docs/architecture/agent-pool.md`). Their setup-token is still
+renewed here, because it is the rollback path when the user is switched off
+the Pool.
+
 ## Long-lived per-user token (heavy concurrent-agent users)
 
 The six-hourly renewal above assumes Claude owns refresh-token rotation in a

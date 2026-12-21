@@ -109,8 +109,15 @@ ensure_onboarding
 # logs out users running many concurrent agents (interactive + t3 + always-on).
 # Absent file -> no-op (normal per-user Enterprise-SSO flow). The user's OWN
 # token; never shared between OS users.
+# Not for a user switched to the agent pool: Claude Code signs in through the
+# Pool's apiKeyHelper, and the token alongside makes every session warn that
+# both are set (specs/003-agent-pool, switch.no-notice).
 _oauth_env="$HOME/.config/claude-auth-sync/claude-oauth.env"
-if [ -r "$_oauth_env" ]; then set -a; . "$_oauth_env"; set +a; fi
+if [ -r "$HOME/.config/agent-pool/client-key" ]; then
+  unset CLAUDE_CODE_OAUTH_TOKEN
+elif [ -r "$_oauth_env" ]; then
+  set -a; . "$_oauth_env"; set +a
+fi
 
 # Deliberately not `exec` so we can branch on the exit code: clean quit ends the
 # pane (ttyd closes the terminal); a crash drops to a shell so the tmux session

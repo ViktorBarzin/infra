@@ -109,6 +109,13 @@
 #                                 same person, or the push is refused.
 #
 # Optional per-user Claude auth (all tiers):
+#   agent_pool: false (default) - true points the user's Claude Code and pi
+#                              at the agent pool with their own Client key
+#                              (specs/003-agent-pool, docs/architecture/agent-pool.md);
+#                              false takes that out again, so their own
+#                              setup-token signs in. Running sessions follow on
+#                              their next request. The Client key file needs an
+#                              admin run (a Vault token) the first time.
 #   claude_auth: true (default) - enable claude-auth-sync@<user>.timer, which
 #                                 validates the user's own Claude credential
 #                                 every ~6h and backs it up to their Vault path
@@ -155,8 +162,8 @@
 # here and from nowhere else: terminal-lobby carried a second copy until
 # 2026-08-17, which its deploy installed over the generated one.
 users:
-  wizard:    {authentik_user: vbarzin,     k8s_user: wizard, full_name: Viktor Barzin, tier: admin, t3_port: 3773, t3_host: t3, dotfiles: viktor/dot_files}                                          # base config author + cluster-admin
-  emo:       {authentik_user: emil.barzin, k8s_user: emo,    full_name: Emil Barzin, tier: power-user, infra_push: true, t3_serve: false, code_layout: workspace, repos: [tv, ebarzin/agents, app-kit, ebarzin/vermont-device-configs], agents_repo: ebarzin/agents, dotfiles: ebarzin/dotfiles, t3_port: 3774, t3_host: t3-emo}  # NET-NEW k8s_users entry (add as power-user before provisioning)
+  wizard:    {authentik_user: vbarzin,     k8s_user: wizard, full_name: Viktor Barzin, tier: admin, t3_port: 3773, t3_host: t3, dotfiles: viktor/dot_files, agent_pool: true}                                          # base config author + cluster-admin
+  emo:       {authentik_user: emil.barzin, k8s_user: emo, full_name: Emil Barzin,    tier: power-user, infra_push: true, t3_serve: false, code_layout: workspace, repos: [tv, ebarzin/agents, app-kit, ebarzin/vermont-device-configs], agents_repo: ebarzin/agents, dotfiles: ebarzin/dotfiles, t3_port: 3774, t3_host: t3-emo, agent_pool: true}  # NET-NEW k8s_users entry (add as power-user before provisioning)
   #  tv (then f1-stream) added 2026-10-18 (Viktor: emo maintains it with him); the
   #  entry follows the 2026-11-01 rename to viktor/tv. He is an admin collaborator
   #  on Forgejo viktor/tv, granted through the API like his infra write access; the
@@ -164,7 +171,7 @@ users:
   #  ebarzin/agents added 2026-11-03, when the ~/code monorepo was dissolved: his
   #  AGENTS.md moved from its docs/agents/users/emo/ to this private repo, which
   #  he owns (Forgejo login ebarzin) and viktor is a collaborator on.
-  ivanpetrov: {authentik_user: vanka7aflamee, k8s_user: ivanpetrov, full_name: Ivan Petrov, tier: namespace-owner, namespaces: [ivanpetrov], code_layout: workspace, repos: [tatkovagradina, app-kit, ivanpetrov/agents], agents_repo: ivanpetrov/agents, t3_port: 3776, t3_host: t3-ivanpetrov, t3_guests: [wizard]}
+  ivanpetrov: {authentik_user: vanka7aflamee, k8s_user: ivanpetrov, full_name: Ivan Petrov, tier: namespace-owner, namespaces: [ivanpetrov], code_layout: workspace, repos: [tatkovagradina, app-kit, ivanpetrov/agents], agents_repo: ivanpetrov/agents, t3_port: 3776, t3_host: t3-ivanpetrov, t3_guests: [wizard], agent_pool: true}
   #  Ivan Petrov, added 2026-12-16 (Viktor): he runs the Tatkova Gradina shop with
   #  his father and develops viktor/tatkovagradina from his T3 host, web only.
   #  His Authentik account was made for him on his email before his first

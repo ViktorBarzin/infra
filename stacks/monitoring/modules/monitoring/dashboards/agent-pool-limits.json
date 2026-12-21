@@ -1,0 +1,518 @@
+{
+  "uid": "agent-pool-limits",
+  "title": "Agent pool limits",
+  "tags": [
+    "agent-pool",
+    "claude"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "refresh": "5m",
+  "editable": true,
+  "description": "Simulated subscription limits for the Pool (specs/003-agent-pool, limits.*). Pick a plan; limits live in stacks/agent-pool/main.tf.",
+  "templating": {
+    "list": [
+      {
+        "name": "plan",
+        "label": "Plan",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "PBFA97CFB590B2093"
+        },
+        "query": {
+          "query": "label_values(agent_pool_plan_limit_usd, plan)",
+          "refId": "plan"
+        },
+        "definition": "label_values(agent_pool_plan_limit_usd, plan)",
+        "refresh": 1,
+        "current": {
+          "text": "max",
+          "value": "max"
+        },
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Pool, rolling 5h",
+      "description": "Every client's requests at Anthropic list price over the last 5 hours.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(agent_pool:list_usd:window{window=\"5h\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 1
+    },
+    {
+      "type": "stat",
+      "title": "Pool, rolling 7d",
+      "description": "Every client's requests at Anthropic list price over the last 7 days.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(agent_pool:list_usd:window{window=\"7d\"})",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 2
+    },
+    {
+      "type": "stat",
+      "title": "$plan seats needed, by the week",
+      "description": "Pool 7-day spend divided by one $plan seat's weekly limit, rounded up. Limits are estimates (+-50%) from stacks/agent-pool/main.tf.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ceil(sum(agent_pool:list_usd:window{window=\"7d\"}) / scalar(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"7d\"})))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 3
+    },
+    {
+      "type": "stat",
+      "title": "$plan seats needed, by the busiest 5h",
+      "description": "The busiest rolling 5 hours of the dashboard range divided by one $plan seat's 5h limit, rounded up. Empty for a plan without a 5h window (Ultra).",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "ceil(max_over_time(sum(agent_pool:list_usd:window{window=\"5h\"})[$__range:5m]) / scalar(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"5h\"})))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 4
+    },
+    {
+      "type": "timeseries",
+      "title": "Share of a $plan seat's 5h limit, per client",
+      "description": "Rolling 5h list-price spend over the $plan 5h limit. Over 100% means this client alone would have been stopped on one $plan seat.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_pool:list_usd:window{window=\"5h\"} / scalar(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"5h\"}))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "legendFormat": "{{client}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "Share of a $plan seat's weekly limit, per client",
+      "description": "Rolling 7d list-price spend over the $plan weekly limit.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_pool:list_usd:window{window=\"7d\"} / scalar(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"7d\"}))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "legendFormat": "{{client}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "$plan seats needed over time",
+      "description": "Pool spend per window over one $plan seat's limit for that window. The higher line is the number of seats the Pool would need.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(agent_pool:list_usd:window{window=\"5h\"}) / scalar(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"5h\"}))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "legendFormat": "5h window"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(agent_pool:list_usd:window{window=\"7d\"}) / scalar(max(agent_pool_plan_limit_usd{plan=\"$plan\",window=\"7d\"}))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "legendFormat": "7d window"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 7
+    },
+    {
+      "type": "timeseries",
+      "title": "List-price spend per hour, per client",
+      "description": "increase of agent_pool_list_usd_total per hour.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (client) (increase(agent_pool_list_usd_total[1h]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "legendFormat": "{{client}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 8
+    },
+    {
+      "type": "table",
+      "title": "Last 7 days per client and model",
+      "description": "List-price USD. Models without a price (Codex) show 0 here; their tokens are in agent_pool_tokens_total.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (client, model) (increase(agent_pool_list_usd_total[7d]))",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "Value": "USD, 7d"
+            }
+          }
+        }
+      ],
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "USD, 7d",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 9
+    },
+    {
+      "type": "table",
+      "title": "Assigned plans (the alert's view)",
+      "description": "Each client against the plan local.client_plans gives it. AgentPoolPlanLimit (info) fires past 100% for 10 minutes.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_pool:plan_used:ratio",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "client": 0,
+              "plan": 1,
+              "window": 2,
+              "Value": 3
+            },
+            "renameByName": {
+              "Value": "used"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Real meters from the upstream",
+      "description": "anthropic-ratelimit-unified-<window>-utilization as last sent for each Agent subscription. The Meta Enterprise seat sends none; a Pro, Max or Ultra seat does, and is what calibrates the estimates.",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "agent_pool_ratelimit_utilization",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "legendFormat": "sub {{subscription}} {{window}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "id": 11
+    }
+  ]
+}

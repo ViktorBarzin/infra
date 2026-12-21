@@ -614,6 +614,47 @@ SELECT 'codex', os_user, session_id, cwd, cwd, started, ended,
        CAST(models AS Array(String)), cost_usd
 FROM claude.codex_sessions;
 
+-- Agent pool (specs/003-agent-pool, usage.table): one row per request that
+-- went through the Pool (CLIProxyAPI), copied from its usage queue by the
+-- collector sidecar in stacks/agent-pool as pool_writer. client is the name in
+-- the caller's Client key, never the key. subscription is CLIProxyAPI's
+-- auth_index of the Agent subscription that served it; account is its label
+-- (the sign-in's email, or a hash of a config-held key). cached_tokens is
+-- CLIProxyAPI's own figure: cache reads, or cache writes when there were no
+-- reads; the cache_* columns split them. list_usd is the request at Anthropic's
+-- list price (0 for an unpriced model); ratelimit holds the upstream's
+-- anthropic-ratelimit-unified-* and x-codex-* response headers, for
+-- calibrating the simulated plan limits (spec 003, limits.*).
+CREATE TABLE IF NOT EXISTS claude.pool_requests
+(
+    ts               DateTime64(3, 'UTC'),
+    request_id       String,
+    client           LowCardinality(String),
+    subscription     LowCardinality(String),
+    account          LowCardinality(String),
+    auth_type        LowCardinality(String),
+    provider         LowCardinality(String),
+    model            LowCardinality(String),
+    alias            LowCardinality(String),
+    endpoint         LowCardinality(String),
+    input_tokens     UInt64,
+    output_tokens    UInt64,
+    reasoning_tokens UInt64,
+    cached_tokens    UInt64,
+    total_tokens     UInt64,
+    latency_ms       UInt32,
+    failed           Bool,
+    cache_read_tokens     UInt64,
+    cache_write_5m_tokens UInt64,
+    cache_write_1h_tokens UInt64,
+    speed            LowCardinality(String),
+    list_usd         Float64,
+    ratelimit        Map(LowCardinality(String), String)
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(ts)
+ORDER BY (client, ts);
+
 -- ===== netsec ===============================================================
 -- What the network IDS records (docs/plans/2026-11-10-network-ids.md,
 -- docs/architecture/network-security-monitoring.md). Written by the netsec

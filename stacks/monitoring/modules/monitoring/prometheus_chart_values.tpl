@@ -1546,6 +1546,50 @@ serverFiles:
               severity: warning
             annotations:
               summary: "claude-memory recall telemetry absent 30m — the latency and fallback alerts above are blind."
+      # Agent pool simulated plan limits (specs/003-agent-pool, limits.*;
+      # docs/architecture/agent-pool.md). The Pool's collector prices every
+      # request at Anthropic's list price (agent_pool_list_usd_total) and
+      # serves the plan limits and each client's plan from
+      # stacks/agent-pool/main.tf (local.plans, local.client_plans). Nothing
+      # is enforced: the alert only says a client would have hit its plan.
+      # increase() is summed over pod series, so a collector restart loses
+      # nothing already scraped.
+      - name: Agent pool
+        rules:
+          - record: agent_pool:list_usd:window
+            expr: sum by (client) (increase(agent_pool_list_usd_total[5h]))
+            labels:
+              window: 5h
+          - record: agent_pool:list_usd:window
+            expr: sum by (client) (increase(agent_pool_list_usd_total[7d]))
+            labels:
+              window: 7d
+          # The limit each client is held to, per window: its plan's limit.
+          # A plan without a window (Ultra has no 5h) yields no series there.
+          - record: agent_pool:client_limit_usd
+            expr: |
+              (max by (client, plan) (agent_pool_client_plan) * on(plan) group_left(window) max by (plan, window) (agent_pool_plan_limit_usd{window="5h"}))
+              or
+              (max by (client, plan) (agent_pool_client_plan) * on(plan) group_left(window) max by (plan, window) (agent_pool_plan_limit_usd{window="7d"}))
+          - record: agent_pool:plan_used:ratio
+            expr: agent_pool:list_usd:window / on(client, window) group_left(plan) agent_pool:client_limit_usd
+          # info: a simulation, not a fault, so the alert fixer leaves it alone.
+          - alert: AgentPoolPlanLimit
+            expr: agent_pool:plan_used:ratio > 1
+            for: 10m
+            labels:
+              severity: info
+            annotations:
+              summary: "{{ $labels.client }} would have hit a {{ $labels.plan }} plan's {{ $labels.window }} limit: {{ $value | humanizePercentage }} used (simulated)"
+              description: "List-price spend through the Pool over the rolling {{ $labels.window }} window is past the estimated {{ $labels.plan }} limit in stacks/agent-pool/main.tf (local.plans; estimates, +-50%). Nothing was blocked. Per model: homelab claude-sessions sql \"SELECT model, round(sum(list_usd),2) usd FROM claude.pool_requests WHERE client='{{ $labels.client }}' AND ts > now() - INTERVAL {{ if eq $labels.window \"5h\" }}5 HOUR{{ else }}7 DAY{{ end }} GROUP BY model ORDER BY usd DESC\". Dashboard: Grafana, Agent pool limits."
+          - alert: AgentPoolMetricsAbsent
+            expr: absent(up{job="kubernetes-pods", namespace="agent-pool"} == 1)
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Agent pool collector metrics have been missing for 30m: the plan-limit simulation is blind"
+              description: "Prometheus cannot scrape the usage-collector sidecar on :9108. kubectl -n agent-pool logs deploy/agent-pool -c usage-collector; the NetworkPolicy agent-pool-ingress must admit the monitoring namespace on 9108."
       # chrome-service browser pool (broker + FleetView + worker pods). The
       # broker exposes browser_* gauges (job=kubernetes-pods). A CPU-wedged worker
       # is the 6.5h-swiftshader class — the CPU limit caps it at 4 cores and the
@@ -7156,11 +7200,21 @@ serverFiles:
             # own traffic, and the person running it is watching the results.
             # Real users take the site's normal Ingress (e.g.
             # wrongmove-wrongmove-3000), which stays covered.
+            #
+            # 2026-12-21: agent-pool (CLIProxyAPI, ADR-0052) excluded. Every
+            # devvm harness and in-cluster agent sends its model calls through
+            # it, so a request lasts as long as the model takes to answer:
+            # POST /v1/messages from Claude Code, 1.5-18s per call in the
+            # Traefik log. The day to 2026-12-21 14:50 UTC: 379 requests,
+            # p50 4.3s, p95 28.9s, only 38 under 1s. That is generation time,
+            # not slowness, so it fired the critical alert the day the Pool
+            # took traffic. Still covered: IngressUpstreamDown (availability)
+            # and Uptime Kuma `[Internal] agent-pool` (/healthz).
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 1
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 10m
             # Was 1h, to damp the mean's fire/resolve churn. The p95 doesn't
@@ -7212,9 +7266,9 @@ serverFiles:
             # 2026-12-18: chrome-fleet excluded, see IngressTTFBHigh.
             expr: |
               histogram_quantile(0.95,
-                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
+                sum(rate(traefik_service_request_duration_seconds_bucket{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service, le)
               ) > 3
-              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
+              and sum(rate(traefik_service_request_duration_seconds_count{service!~".*idrac.*|.*headscale.*|.*nextcloud.*|.*immich.*|.*ha-sofia.*|.*ha-london.*|tv-.*|.*terminal-session-events.*|.*paperless-mcp.*|.*browser-bridge.*|.*woodpecker.*|.*loki.*|.*prometheus-server.*|.*claude-sessions-clickhouse.*|.*chrome-fleet.*|agent-pool-.*|.*-load-test-.*|.*learn-learn-.*|.*error-pages.*",protocol!~"websocket|sse",code!~"5.."}[30m])) by (service) > 0.05
               and on() (time() - process_start_time_seconds{job="prometheus"}) > 1800
             for: 5m
             keep_firing_for: 15m
