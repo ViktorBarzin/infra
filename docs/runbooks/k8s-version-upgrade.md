@@ -74,6 +74,7 @@ Job 2 — worker k8s-node4 (pinned: k8s-node1)
 Job 3 — worker k8s-node3 (pinned: k8s-node1)
 Job 4 — worker k8s-node2 (pinned: k8s-node1)
   (identical pattern: halt-on-alert wait 30m → drain → ssh script → uncordon → 10-min soak → spawn_next)
+  (the soak ignores KubeletRunningContainersDrop for the node it just drained, nothing else; docs/architecture/automated-upgrades.md)
   ▼
 
 Job 5 — worker k8s-node1 (pinned: k8s-master + control-plane toleration)

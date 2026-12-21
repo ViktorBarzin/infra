@@ -297,6 +297,16 @@ record_deferred() {
 
 halt_on_alert_query() {
   local gate_regex_src="${1:-}"
+  # Optional 2nd arg: the node this phase drained. Its own
+  # KubeletRunningContainersDrop is the drain, not a fault, and is dropped.
+  # That rule fires on a >50% fall in running containers vs 10 min earlier,
+  # held 5 min, so it fires on every node whose drain plus kubelet bump ends
+  # within ~10 min of the evictions. On 2026-12-20 it did exactly that on
+  # k8s-node2 (drain 21:29, uncordon 21:40:08, abort on the first soak check
+  # at 21:40:58); the Job's retry then found the node on v1.35.12 and skipped
+  # the soak, and the failed first pod kept JobFailed up for 3 h. A drop on
+  # any OTHER node still blocks, and nothing else is filtered.
+  local drained_node="${2:-}"
   # ALLOWLIST GATE. Blocks only on alertnames named in UPGRADE_GATE_ALERTS,
   # intersected with severity=critical. See that variable for the reasoning and
   # for the 34-of-120 review behind it.
@@ -321,8 +331,11 @@ halt_on_alert_query() {
   # Trailing `|| true` on each grep handles the no-matches case.
   local critical_firing
   critical_firing=$(curl -sf "$PROM/api/v1/alerts" \
-    | jq -r '.data.alerts[]
+    | jq -r --arg drained "$drained_node" '.data.alerts[]
               | select(.state == "firing" and .labels.severity == "critical")
+              | select(($drained == "")
+                       or (.labels.alertname != "KubeletRunningContainersDrop")
+                       or (.labels.instance != $drained))
               | .labels.alertname' 2>/dev/null \
     | sort -u || true)
 
@@ -913,7 +926,7 @@ phase_master() {
     exit 1
   fi
 
-  alerts=$(halt_on_alert_query "$UPGRADE_GATE_ALERTS")
+  alerts=$(halt_on_alert_query "$UPGRADE_GATE_ALERTS" k8s-master)
   [ -n "$alerts" ] && abort "master — alerts firing post-upgrade: $alerts"
 
   # Re-apply apiserver OIDC. `kubeadm upgrade apply` regenerates the apiserver
@@ -1002,7 +1015,7 @@ phase_worker() {
   # 10-min soak with halt-on-alert (RecentNodeReboot ignored — we know we restarted it)
   echo "Soaking $TARGET_NODE for 10 min..."
   for i in $(seq 1 10); do
-    alerts=$(halt_on_alert_query "$UPGRADE_GATE_ALERTS")
+    alerts=$(halt_on_alert_query "$UPGRADE_GATE_ALERTS" "$TARGET_NODE")
     [ -n "$alerts" ] && abort "$TARGET_NODE mid-soak — alerts: $alerts"
     sleep 60
   done

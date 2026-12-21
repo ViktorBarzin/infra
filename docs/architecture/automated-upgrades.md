@@ -212,6 +212,8 @@ The 26h cluster outage on 2026-03-16 was triggered by an unattended-upgrades ker
 
   **The pipeline's own alerts are absent by design.** `K8sUpgradeStalled` and `EtcdPreUpgradeSnapshotMissing` are driven by this pipeline's own Pushgateway gauges, and preflight's gate runs before `in_flight` is refreshed, so counting them would let a stale gauge abort every preflight before it could clear anything (RC3, 2026-07-25). An allowlist expresses that by omission.
 
+  **One per-node exception (2026-12-21).** The master post-upgrade check and the worker soak pass the node they drained to `halt_on_alert_query`, which then ignores `KubeletRunningContainersDrop` for that node only. That rule fires on a >50% fall in running containers against 10 minutes earlier, so a drain whose kubelet bump finishes inside that window trips it on the drained node itself: on 2026-12-20 the k8s-node2 soak aborted on its first check, and the Job's retry found the node already upgraded and skipped the soak. A drop on any other node, and every other gate alert on the drained node, still blocks. `scripts/test_upgrade_step_gate.py` covers it.
+
   Still true and still unused: `halt_on_alert_query` reads Prometheus `/api/v1/alerts` directly, so Alertmanager **silences do not affect whether the chain blocks**. Silencing a gate alert will not let an upgrade proceed. Honouring silences was considered as a cheaper alternative and rejected, because a silence is a notification preference that can be set for reasons unrelated to whether a reboot is safe.
 - Package-Blacklist on runtime components prevents the exact failure mode (containerd/runc auto-bumps).
 - `Automatic-Reboot=false` keeps reboot policy in kured (window, ordering, gating), not in apt.
