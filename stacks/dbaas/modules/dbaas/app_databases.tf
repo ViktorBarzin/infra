@@ -106,6 +106,12 @@ locals {
     # listmonk.tf). Listmonk installs and upgrades its own schema; its
     # schema.sql runs CREATE EXTENSION pgcrypto, made here first as superuser.
     listmonk_tatkovagradina = { extensions = ["pgcrypto"] }
+    # basket (TanStack Start, Forgejo viktor/basket): grocery Prices from UK
+    # and Bulgarian Chains, Receipts and the split, with a pg-boss worker
+    # (stacks/basket worker.tf). connection_limit 10 covers the peak of 9:
+    # the app pod 5 (pool 4 + LISTEN), the migrate init container 1 and the
+    # worker 3 (JOB_POOL_MAX).
+    basket = { connection_limit = 10 }
   }
 
   # Per-database parameter defaults: ALTER DATABASE <db> SET <parameter> =
