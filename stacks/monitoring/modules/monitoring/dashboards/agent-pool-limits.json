@@ -316,7 +316,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "decimals": 1,
+          "decimals": 2,
           "min": 0
         },
         "overrides": []
@@ -446,7 +446,14 @@
           "id": "organize",
           "options": {
             "excludeByName": {
-              "Time": true
+              "Time": true,
+              "__name__": true
+            },
+            "indexByName": {
+              "client": 0,
+              "plan": 1,
+              "window": 2,
+              "Value": 3
             },
             "renameByName": {
               "Value": "used"
@@ -491,28 +498,7 @@
         "defaults": {
           "unit": "percentunit",
           "min": 0,
-          "custom": {
-            "thresholdsStyle": {
-              "mode": "line"
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 0.8
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          }
+          "max": 1
         },
         "overrides": []
       },
