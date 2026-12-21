@@ -243,7 +243,7 @@ journalctl -u gatus -e                # the new endpoint shows in the probe resu
 Copy the endpoint with its `alerts` block, and leave out the `%{ if }` and `%{ endif }` template lines. Check the result from the devvm:
 
 ```sh
-ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215 'grep -n maintenance-window /etc/gatus/config.yaml'
+ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215 'sudo grep -n maintenance-window /etc/gatus/config.yaml'
 ```
 
 `docs/runbooks/backup-mx.md`, "Maintenance window alert" and "LIVE-CONVERGE vs REBUILD", describes the rest.

@@ -270,10 +270,8 @@ lives on mx2 because Sofia's Prometheus and Alertmanager are off during a
 window, and mx2 already holds the Slack webhook, so it needs no new secret.
 The resolved message arrives when the window closes.
 
-The endpoint was added to `cloud-init.yaml.tftpl` on 2026-12-21. Until the
-live box gets the same edit over SSH (LIVE-CONVERGE below), the running gatus
-does not have it. Check with
-`ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215 'grep -n maintenance-window /etc/gatus/config.yaml'`.
+The endpoint is in `cloud-init.yaml.tftpl` and, by the SSH edit in LIVE-CONVERGE below, in the live `/etc/gatus/config.yaml`. A template change reaches the box only that way. Check with
+`ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215 'sudo grep -n maintenance-window /etc/gatus/config.yaml'`.
 
 **Quick health checks:**
 
