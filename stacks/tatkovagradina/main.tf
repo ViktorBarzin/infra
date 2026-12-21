@@ -54,7 +54,7 @@ module "app" {
   image_tag          = var.image_tag
   image_pull_secrets = ["ghcr-credentials"]
 
-  replicas = 1
+  replicas = local.serve_from_mx2 ? 0 : 1 # standby.tf
   # Rolling, not Recreate: Recreate gave ~25 s of 503s on every deploy (91 in
   # one day, 2026-12-17). Two pods overlap for about a minute; the jobs worker
   # claims with SKIP LOCKED and plans schedules under an advisory lock, and the
