@@ -336,7 +336,11 @@ records since the 2026-07-09 wildcard consolidation (ADR-0021):
   Traefik, which routes by Host header. Only the apex `viktorbarzin.me`
   keeps an explicit proxied CNAME (a DNS wildcard never covers the apex;
   record owned by `stacks/blog` via the `ingress_factory` "@" carve-out),
-  plus the permanent `test-failover` canary (ADR-0020).
+  plus the permanent `test-failover` canary (ADR-0020), a CNAME to an
+  all-zeros tunnel that always answers 530. Its sibling `failover-canary`
+  (spec 004) has no record of its own: it is an ingress in `stacks/echo`
+  reached through the wildcard, and it proves the Worker serves a **Saved
+  page** when the origin answers 502.
   **Consequence: every recordless `.me` name resolves and reaches Traefik —
   "dark by missing DNS" is dead.** Internal-only ingresses must use
   `dns_type = "internal"` (below) or live on `viktorbarzin.lan`.

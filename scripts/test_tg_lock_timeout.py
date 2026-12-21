@@ -12,7 +12,9 @@ contended lock waits rather than fails.
 
 Hermetic: a stub `terragrunt` on PATH records the args tg forwards; PG_CONN_STR
 is pre-set so the Tier-1 Vault credential fetch is skipped (no network/Vault).
-A stub `tofu` satisfies tg's OpenTofu check (ADR-0046).
+A stub `tofu` satisfies tg's OpenTofu check (ADR-0046). A stub `vault` logs
+every call, and a copy of scripts/maintenance-gate.py with a small list fixture
+backs the maintenance gate (spec 005 marker.fail-closed).
 """
 import os
 import shutil
@@ -25,15 +27,30 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 TG = SCRIPTS_DIR / "tg"
 # Every pre-flight check tg runs before a plan or apply.
 CHECKS = sorted(SCRIPTS_DIR.glob("check-*.py"))
+GATE = SCRIPTS_DIR / "maintenance-gate.py"
+
+# A maintenance list naming one app, in the shape of maintenance-apps.yaml.
+LIST_FIXTURE = """\
+marker:
+  vault_path: secret/maintenance
+  kv_namespace_title: maintenance-marker
+  kv_key: active
+  cloudflare_account_id: acct0123
+apps:
+  - namespace: listedapp
+    deployment: listedapp
+    stack: listedapp
+"""
 
 
 def _setup(tmp_path, stack_name="faketest"):
     """Build an isolated fake repo with a copy of scripts/tg and stub tools."""
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
-    for src in [TG, *CHECKS]:
+    for src in [TG, GATE, *CHECKS]:
         shutil.copy(src, repo / "scripts" / src.name)
         os.chmod(repo / "scripts" / src.name, 0o755)
+    (repo / "maintenance-apps.yaml").write_text(LIST_FIXTURE)
 
     # "faketest" is NOT in TIER0_STACKS; no ingress auth lines.
     stack = repo / "stacks" / stack_name
@@ -62,6 +79,17 @@ def _setup(tmp_path, stack_name="faketest"):
     tofu = bindir / "tofu"
     tofu.write_text("#!/usr/bin/env bash\nexit 0\n")
     os.chmod(tofu, 0o755)
+    # Stub vault: logs every call; the maintenance marker reads as set.
+    vault = bindir / "vault"
+    vault.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{tmp_path}/vault_calls.txt"\n'
+        'case "$*" in\n'
+        '  *secret/maintenance) echo \'{"data": {"data": {"active": "true"}}}\' ;;\n'
+        "  *) exit 1 ;;\n"
+        "esac\n"
+    )
+    os.chmod(vault, 0o755)
     return repo, stack, bindir, capture
 
 
@@ -242,3 +270,38 @@ def test_no_kubeconfig_is_written_outside_a_pod(tmp_path):
         if saved is not None:
             os.environ["KUBERNETES_SERVICE_HOST"] = saved
     assert not (tmp_path / "repo" / "config").exists()
+
+
+def _vault_calls(tmp_path):
+    log = tmp_path / "vault_calls.txt"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def test_unlisted_stack_plan_reads_no_marker(tmp_path):
+    """marker.fail-closed: a plan of an unlisted stack makes no Vault call for the gate."""
+    args = _run(tmp_path, "plan")
+    assert "plan" in args
+    assert _vault_calls(tmp_path) == []
+
+
+@pytest.mark.parametrize("stack_name", ["listedapp", "cloudflared"])
+@pytest.mark.parametrize("verb", ["plan", "apply", "destroy", "refresh", "import", "state"])
+def test_listed_stack_refused_while_marker_set(tmp_path, stack_name, verb):
+    """marker.fail-closed (US4 scenario 1): tg refuses a listed stack, or cloudflared,
+    before terragrunt runs while the maintenance marker is set."""
+    repo, stack, bindir, capture = _setup(tmp_path, stack_name)
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", PG_CONN_STR="postgres://stub",
+               TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"))
+    proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), verb], cwd=str(stack),
+                          env=env, capture_output=True, text=True)
+    assert proc.returncode != 0, proc.stderr
+    assert "maintenance-gate: refused stack" in proc.stderr
+    assert "secret/maintenance" in _vault_calls(tmp_path)[0]
+    assert not capture.exists(), "terragrunt must not run while the marker is set"
+
+
+def test_listed_stack_init_is_not_gated(tmp_path):
+    """marker.fail-closed: init, validate and fmt touch no state, so the gate skips them."""
+    args = _run(tmp_path, "validate", stack_name="listedapp")
+    assert "validate" in args
+    assert _vault_calls(tmp_path) == []

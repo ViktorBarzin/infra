@@ -8,6 +8,8 @@
 # the node when it is not Ready and kubelet has not renewed its Lease for 15
 # minutes. On boot kubelet registers the node again with the label and taint
 # from its kubeadm flags. docs/runbooks/physical-node.md, "Offline and back".
+#
+# island.tf holds the namespace and priority class for a Maintenance window.
 
 locals {
   name = "opportunistic-nodes"

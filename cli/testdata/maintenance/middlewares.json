@@ -1,0 +1,428 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/instance": "authentik-embedded-outpost",
+          "app.kubernetes.io/managed-by": "goauthentik.io",
+          "app.kubernetes.io/name": "authentik-proxy",
+          "app.kubernetes.io/version": "2026.11.1",
+          "goauthentik.io/outpost-name": "authentik-embedded-outpost",
+          "goauthentik.io/outpost-type": "proxy",
+          "goauthentik.io/outpost-uuid": "0eecac0797c7443c892505f2f4fe3e47"
+        },
+        "name": "ak-outpost-authentik-embedded-outpost",
+        "namespace": "authentik"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://ak-outpost-authentik-embedded-outpost.authentik:9000/outpost.goauthentik.io/auth/traefik",
+          "authResponseHeaders": [
+            "X-authentik-username",
+            "X-authentik-groups",
+            "X-authentik-entitlements",
+            "X-authentik-email",
+            "X-authentik-name",
+            "X-authentik-uid",
+            "X-authentik-jwt",
+            "X-authentik-meta-jwks",
+            "X-authentik-meta-outpost",
+            "X-authentik-meta-provider",
+            "X-authentik-meta-app",
+            "X-authentik-meta-version"
+          ],
+          "authResponseHeadersRegex": "",
+          "maxResponseBodySize": 4194304,
+          "trustForwardHeader": true
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "labels": {
+          "app.kubernetes.io/instance": "public",
+          "app.kubernetes.io/managed-by": "goauthentik.io",
+          "app.kubernetes.io/name": "authentik-proxy",
+          "app.kubernetes.io/version": "2026.11.1",
+          "goauthentik.io/outpost-name": "public",
+          "goauthentik.io/outpost-type": "proxy",
+          "goauthentik.io/outpost-uuid": "ed15b3d8172445a6bddea7e80605e370"
+        },
+        "name": "ak-outpost-public",
+        "namespace": "authentik"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://ak-outpost-public.authentik:9000/outpost.goauthentik.io/auth/traefik",
+          "authResponseHeaders": [
+            "X-authentik-username",
+            "X-authentik-groups",
+            "X-authentik-entitlements",
+            "X-authentik-email",
+            "X-authentik-name",
+            "X-authentik-uid",
+            "X-authentik-jwt",
+            "X-authentik-meta-jwks",
+            "X-authentik-meta-outpost",
+            "X-authentik-meta-provider",
+            "X-authentik-meta-app",
+            "X-authentik-meta-version"
+          ],
+          "authResponseHeadersRegex": "",
+          "maxResponseBodySize": 4194304,
+          "trustForwardHeader": true
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "custom-csp-tatkovagradina",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "headers": {
+          "contentSecurityPolicy": "frame-ancestors 'none'"
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "custom-csp-tatkovagradina-www-tatkovagradina-com",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "headers": {
+          "contentSecurityPolicy": "frame-ancestors 'none'"
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "tatkovagradina-rate-limit",
+        "namespace": "tatkovagradina"
+      },
+      "spec": {
+        "rateLimit": {
+          "average": 100,
+          "burst": 500,
+          "sourceCriterion": {
+            "requestHeaderName": "X-Client-Prefix"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "ai-bot-block",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://bot-block-proxy.traefik.svc.cluster.local:8080/auth",
+          "maxResponseBodySize": 1048576,
+          "trustForwardHeader": true
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "anti-ai-headers",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "headers": {
+          "customResponseHeaders": {
+            "X-Robots-Tag": "noai, noimageai"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "authentik-forward-auth",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://auth-proxy.traefik.svc.cluster.local:9000/outpost.goauthentik.io/auth/traefik",
+          "authResponseHeaders": [
+            "X-authentik-username",
+            "X-authentik-uid",
+            "X-authentik-email",
+            "X-authentik-name",
+            "X-authentik-groups",
+            "X-Auth-Fallback",
+            "Set-Cookie"
+          ],
+          "maxResponseBodySize": 1048576,
+          "trustForwardHeader": true
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "authentik-forward-auth-public",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://ak-outpost-public.authentik.svc.cluster.local:9000/outpost.goauthentik.io/auth/traefik",
+          "authResponseHeaders": [
+            "X-authentik-username",
+            "X-authentik-uid",
+            "X-authentik-email",
+            "X-authentik-name",
+            "X-authentik-groups",
+            "X-Auth-Fallback",
+            "Set-Cookie"
+          ],
+          "maxResponseBodySize": 1048576,
+          "trustForwardHeader": true
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "csp-headers",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "headers": {
+          "contentSecurityPolicy": "frame-ancestors 'self' *.viktorbarzin.me viktorbarzin.me"
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "error-pages",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "errors": {
+          "query": "/{status}",
+          "service": {
+            "name": "error-pages",
+            "namespace": "traefik",
+            "port": 8080
+          },
+          "status": [
+            "500-504"
+          ]
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "nextcloud-rate-limit",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "chain": {
+          "middlewares": [
+            {
+              "name": "real-ip"
+            },
+            {
+              "name": "nextcloud-rate-limit-per-client"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "rate-limit",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "chain": {
+          "middlewares": [
+            {
+              "name": "real-ip"
+            },
+            {
+              "name": "rate-limit-per-client"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "rate-limit-per-client",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "rateLimit": {
+          "average": 10,
+          "burst": 50,
+          "sourceCriterion": {
+            "requestHeaderName": "X-Client-Prefix"
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "real-ip",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "plugin": {
+          "realip": {
+            "trustedProxyCIDRs": [
+              "10.10.0.0/16",
+              "fd62:f088:7d06:100::/56"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "retry",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "retry": {
+          "attempts": 2,
+          "initialInterval": "100ms"
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "strip-auth-headers",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "headers": {
+          "customRequestHeaders": {
+            "X-Auth-Fallback": "",
+            "X-authentik-email": "",
+            "X-authentik-groups": "",
+            "X-authentik-name": "",
+            "X-authentik-uid": "",
+            "X-authentik-username": ""
+          }
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "x402",
+        "namespace": "traefik"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://x402-gateway.traefik.svc.cluster.local:8080/auth",
+          "maxResponseBodySize": 1048576,
+          "trustForwardHeader": true
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "anubis",
+        "namespace": "turnstile-gate"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://turnstile-gate-shim.turnstile-gate.svc.cluster.local:8080/anubis",
+          "maxResponseBodySize": 1048576
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "auth",
+        "namespace": "turnstile-gate"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://turnstile-gate-shim.turnstile-gate.svc.cluster.local:8080/auth?variant=strict",
+          "authResponseHeaders": [
+            "X-Turnstile-Pass"
+          ],
+          "maxResponseBodySize": 1048576
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "auth-forgejo",
+        "namespace": "turnstile-gate"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://turnstile-gate-shim.turnstile-gate.svc.cluster.local:8080/auth?variant=strict&site=forgejo",
+          "authResponseHeaders": [
+            "X-Turnstile-Pass"
+          ],
+          "maxResponseBodySize": 1048576
+        }
+      }
+    },
+    {
+      "apiVersion": "traefik.io/v1alpha1",
+      "kind": "Middleware",
+      "metadata": {
+        "name": "auth-standard",
+        "namespace": "turnstile-gate"
+      },
+      "spec": {
+        "forwardAuth": {
+          "address": "http://turnstile-gate-shim.turnstile-gate.svc.cluster.local:8080/auth",
+          "authResponseHeaders": [
+            "X-Turnstile-Pass"
+          ],
+          "maxResponseBodySize": 1048576
+        }
+      }
+    }
+  ],
+  "kind": "List"
+}

@@ -45,3 +45,16 @@ battery_charge:
 
 # Quadro P2000 (Pascal): the proprietary 580 branch, not the cluster's 595 open.
 gpu_driver: 580
+
+# Per-host kubelet keys, merged last by playbooks/k8s-node-tuning.yml.
+# Node-pressure eviction must not fire on Twins during a Maintenance window
+# (docs/plans/2026-12-21-planned-maintenance-failover-design.md, section 2).
+# All five signals are listed because a partly given evictionHard sets the
+# signals it leaves out to zero.
+kubelet_node_overrides:
+  evictionHard:
+    memory.available: 100Mi
+    nodefs.available: 1%
+    nodefs.inodesFree: 1%
+    imagefs.available: 1%
+    imagefs.inodesFree: 1%

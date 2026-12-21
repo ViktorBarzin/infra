@@ -3,8 +3,8 @@
 Backup MX for `viktorbarzin.me` per [ADR-0019](../adr/0019-backup-mx-self-hosted-oracle-relay.md).
 Design: [plan](../plans/2026-07-04-backup-mx-design.md). Built + all gates passed 2026-07-08.
 Since [ADR-0020](../adr/0020-mx2-outage-failover-and-external-vantage.md) (2026-07-08) the
-VM also carries the **failover tenants** — status page, edge error page, edge-unreachable
-alerting — see [§ Status page / failover tenants](#status-page--failover-tenants-adr-0020).
+VM also carries the **failover tenants**: the status page, edge-unreachable alerting
+and the **Maintenance window** alert. See [§ Status page / failover tenants](#status-page--failover-tenants-adr-0020).
 
 ## What it is
 
@@ -39,9 +39,10 @@ sender ─MX─┬─ pri 1  mail.viktorbarzin.me → OPNsense HAProxy → mails
   bar. Quarterly: log into the OCI console once (30-day account-abandonment
   clause).
 - **Not just mail anymore (ADR-0020, 2026-07-08)**: mx2 is also the homelab's
-  external vantage — it serves `status.viktorbarzin.me`, hosts the `/error.html`
-  the edge failover Worker serves for proxied hosts, and fires edge-unreachable
-  Slack alerts. **Mail keeps priority** on the 1 GB box; the tenants are capped
+  external vantage. It serves `status.viktorbarzin.me` and fires edge-unreachable
+  Slack alerts. Since 2026-12-21 the edge Worker no longer fetches mx2's
+  `/error.html`: its outage page is inlined in the script (ADR-0020 update).
+  **Mail keeps priority** on the 1 GB box; the tenants are capped
   (gatus `MemoryMax=128M`). Details + drill in the dedicated section below.
 
 ## Secrets (Vault — `secret/viktor` unless noted)
@@ -85,8 +86,7 @@ LIVE-CONVERGE vs REBUILD below).
 Full teardown: `../../scripts/tg destroy` on `backup-mx`, then remove the
 Cloudflare state that keys on mx2 in `stacks/cloudflared` — `backup_mx_a`,
 `backup_mx_mx`, and since ADR-0020 the `status` A record (the status page dies
-with the VM) plus the failover Worker's error-page source (the Worker then
-degrades to its inline-HTML fallback), and the firewall's WireGuard peer
+with the VM), and the firewall's WireGuard peer
 (delete the `backup-mx (Oracle mx2, ADR-0019)` entry from
 `playbooks/files/opnsense/wireguard.yml`, then run the OPNsense playbook with
 `--tags wireguard`; the task prunes peers that are not in the YAML).
@@ -235,19 +235,45 @@ the Mladost 3 router is a second, residential one, see
 `status.viktorbarzin.me` is a **grey-cloud A → 92.5.132.215**, so it resolves
 and serves through a homelab + tunnel outage. Everything below is codified in
 `stacks/backup-mx/cloud-init.yaml.tftpl` — the single source of truth for
-on-box config; the edge Worker lives in
-`stacks/cloudflared/modules/cloudflared/worker_failover.js`.
+on-box config. The edge Worker lives in
+`stacks/cloudflared/modules/cloudflared/worker_failover.js` and does not
+depend on mx2: tearing mx2 down leaves it working.
 
 | Tenant | Unit(s) | What / where |
 |--------|---------|--------------|
-| gatus | `gatus.service` (`MemoryMax=128M`) | Status page + edge sentinels + Slack alerting. YAML config under `/etc/gatus/` (exact files: cloud-init). Probes public hostnames, plus the public IPv6 ingress by literal address; sentinel group = tunnel path (proxied host ⇔ cloudflared CONNECTED) + direct path (`mail…:993` TCP) + one direct HTTPS host + IPv6 (`tcp://[2001:470:6e:43d::2]:443` and `:993`, 2026-11-02), failure-threshold 3. IPv6 is outbound only: DHCPv6 on `ens3` from `/etc/netplan/60-ipv6.yaml`, address `oci_core_ipv6.mx2`, no IPv6 ingress in the security list. Per-service alerting stays with in-cluster Alertmanager — mx2 pages ONLY for "homelab unreachable from the internet", plus group `pages` (2026-11-12): the pages.viktorbarzin.me `/assets/`, `/p/` and `/c/` paths through Cloudflare, which in-cluster probes cannot see. Live config change = edit `/etc/gatus/config.yaml` over SSH (backup first) and mirror it into `cloud-init.yaml.tftpl` the same day. |
-| nginx | `nginx.service` | TLS for `status.viktorbarzin.me` (cert SANs `mx2`+`status`, certbot **webroot** mode) + serves the self-contained `/error.html` the failover Worker fetches (edge-cached 60 s). Port 443 world-open (OCI seclist + OS iptables). |
+| gatus | `gatus.service` (`MemoryMax=128M`) | Status page + edge sentinels + Slack alerting. YAML config under `/etc/gatus/` (exact files: cloud-init). Probes public hostnames, plus the public IPv6 ingress by literal address; sentinel group = tunnel path (proxied host ⇔ cloudflared CONNECTED) + direct path (`mail…:993` TCP) + one direct HTTPS host + IPv6 (`tcp://[2001:470:6e:43d::2]:443` and `:993`, 2026-11-02), failure-threshold 3. IPv6 is outbound only: DHCPv6 on `ens3` from `/etc/netplan/60-ipv6.yaml`, address `oci_core_ipv6.mx2`, no IPv6 ingress in the security list. Per-service alerting stays with in-cluster Alertmanager. mx2 pages ONLY for "homelab unreachable from the internet", plus group `pages` (2026-11-12): the pages.viktorbarzin.me `/assets/`, `/p/` and `/c/` paths through Cloudflare, which in-cluster probes cannot see, and group `maintenance` (2026-12-21, below). Live config change = edit `/etc/gatus/config.yaml` over SSH (backup first) and mirror it into `cloud-init.yaml.tftpl` the same day. |
+| nginx | `nginx.service` | TLS for `status.viktorbarzin.me` (cert SANs `mx2`+`status`, certbot **webroot** mode) + serves its own copy of the outage page at `/error.html`. The edge Worker no longer fetches it (2026-12-21). Port 443 world-open (OCI seclist + OS iptables). |
 | WG re-resolve | timer + oneshot pair (names: cloud-init) | Re-resolves `vpn.viktorbarzin.me` and re-sets the `wg0` peer endpoint — WireGuard resolves `Endpoint=` once, so a homelab WAN renumber would otherwise strand the drain forever. The DNS record itself is refreshed homelab-side (bead `code-dvla`); the CF token is never on mx2. |
 | certbot renew | `certbot-bootstrap.timer` + stock renew timer | Webroot renewals through nginx; port 80 stays open (LE is multi-perspective, unscopeable). |
 
 The Slack webhook is baked into the gatus config **at provision** from Vault
 `secret/platform` — mx2 cannot reach Vault mid-outage, so there is no runtime
 lookup; webhook rotation = re-converge (or rebuild).
+
+### Maintenance window alert (group `maintenance`)
+
+One gatus endpoint covers `ops.window-alert` in `specs/005-maintenance-window/spec.md`:
+a **Maintenance window** left open for over 12 hours (ADR-0053).
+
+| Field | Value |
+|---|---|
+| URL | `https://test-failover.viktorbarzin.me/.well-known/maintenance-window` |
+| Interval | 15 min |
+| Condition | `[STATUS] == 404` |
+| Slack | `failure-threshold: 48`, `send-on-resolved: true` |
+
+The outage Worker answers this path on the test-failover canary from the
+maintenance marker in Workers KV: 404 when no window is open, 200 while one is,
+503 when KV cannot be read. Anything but 404 counts as a failure, so a window
+that `start` left half done is seen too. 48 failures at 15 min is 12 hours. The alert
+lives on mx2 because Sofia's Prometheus and Alertmanager are off during a
+window, and mx2 already holds the Slack webhook, so it needs no new secret.
+The resolved message arrives when the window closes.
+
+The endpoint was added to `cloud-init.yaml.tftpl` on 2026-12-21. Until the
+live box gets the same edit over SSH (LIVE-CONVERGE below), the running gatus
+does not have it. Check with
+`ssh -i ~/.ssh/backup-mx ubuntu@92.5.132.215 'grep -n maintenance-window /etc/gatus/config.yaml'`.
 
 **Quick health checks:**
 
@@ -273,27 +299,67 @@ wouldn't, the cloud-init mirror has drifted and that is the bug to fix.
 
 ### Verification drill
 
-- **Cheap (any time, zero impact):** a permanent synthetic proxied host
-  (CNAME → all-zeros tunnel UUID) is ALWAYS 530 at the edge. From OUTSIDE the
-  homelab: `curl -i https://test-failover.viktorbarzin.me -H 'Accept: text/html'`.
-  From the LAN/devvm the name deliberately has NO internal record (an internal
-  CNAME-to-apex would hit Traefik instead of the Cloudflare edge and test
-  nothing), so pin the edge IP via public DNS:
-  `curl -i --resolve test-failover.viktorbarzin.me:443:$(dig +short @1.1.1.1 test-failover.viktorbarzin.me | head -1) https://test-failover.viktorbarzin.me/ -H 'Accept: text/html'`.
-  Expect **HTTP 503** + an `x-failover` header + `Retry-After` + the branded
-  page body (`Accept: text/html` is required — machine clients get the raw
-  530 by design). This exercises DNS → Worker intercept → outage page without
-  touching any real service. NOTE the ADR-0020 coverage gap: hosts with
-  per-host rybbit-analytics routes (apex, www, immich, …) bypass the failover
-  Worker until the two Workers are consolidated.
-- **Full (deliberate outage — requires explicit human OK + a presence claim
+The edge Worker is checked through two canary hosts. From the LAN or the
+devvm, `*.viktorbarzin.me` resolves to Traefik through the Internal view, so
+every check pins the Cloudflare edge address found through public DNS. A check
+without the pin tests Traefik, not the Worker. Each check is one request to
+Cloudflare; stop at the first 401, 403 or 429.
+
+- **Outage page, any time, zero impact: `test-failover`.** A proxied CNAME to
+  an all-zeros tunnel UUID, so the edge always answers 530 for it.
+
+  ```sh
+  edge=$(dig +short @1.1.1.1 test-failover.viktorbarzin.me | head -1)
+  curl -si --resolve test-failover.viktorbarzin.me:443:$edge \
+    https://test-failover.viktorbarzin.me/ -H 'Accept: text/html' | head -20
+  ```
+
+  Expect HTTP 503 with `x-failover: outage`, `Retry-After` and the outage
+  page body. `Accept: text/html` is required: a machine client gets the raw
+  530 by design.
+
+- **Saved page, any time, zero impact: `failover-canary`** (spec 004,
+  `outcome.canary-proves-serve`). A small nginx in `stacks/echo` with one
+  fixed page at `/saved-canary`, behind an ingress with no forward auth, so
+  its class is anonymous. The header `x-set-response-status-code: 502` makes
+  the same URL answer 502; nothing else in the request changes the answer.
+  The page is fixed on purpose: a canary that echoed the request could plant
+  HTML as a shared **Saved page**. The Worker keys a copy on the full URL, so
+  a fresh query string gives a URL with no copy.
+
+  ```sh
+  edge=$(dig +short @1.1.1.1 failover-canary.viktorbarzin.me | head -1)
+  pin="--resolve failover-canary.viktorbarzin.me:443:$edge"
+  url="https://failover-canary.viktorbarzin.me/saved-canary?run=$(date +%s)"
+  # 1. Prime: a 200 text/html load is stored as a Saved page.
+  curl -si $pin "$url" -H 'Accept: text/html' | head -5
+  # 2. Fail the same URL: expect 200 and x-failover: saved.
+  curl -si $pin "$url" -H 'Accept: text/html' -H 'x-set-response-status-code: 502' | head -10
+  # 3. Fail a URL with no copy: expect the 502 to pass through unchanged.
+  curl -si $pin "$url-fresh" -H 'Accept: text/html' -H 'x-set-response-status-code: 502' | head -5
+  ```
+
+  Run all three from the same machine, so they reach the same Cloudflare colo:
+  a **Saved page** lives in one colo only. Step 3 returns the outage page
+  instead when a **Maintenance window** is open. Every other path on the host
+  answers 404, which is never stored.
+
+- **Fail-open check.** Every apply of `stacks/cloudflared` runs
+  `scripts/cf-worker-routes-fail-open` as a Terragrunt `after_hook`, in CI and
+  locally, and a failing hook fails the apply. To check by hand without
+  changing anything: `scripts/cf-worker-routes-fail-open --check`. It reads
+  the routes once and exits 1 if any Worker route would answer 1027 when the
+  quota runs out.
+
+- **Full (deliberate outage, needs explicit human OK and a presence claim
   first):** scale the cloudflared deployment (`stacks/cloudflared`) to 0 for
-  ~2 min; confirm real proxied hosts serve the failover page (503 + branded
-  body, NOT raw 530/1033) and `status.viktorbarzin.me` stays up; then scale
-  back to the Terraform replica count (3) and confirm normal service. The
-  gatus tunnel-path sentinel goes red during the window; Slack fires only if
-  the outage outlives failure-threshold 3. Inbound mail caught in the window
-  queues on mx2 and drains — expected, not a failure.
+  about 2 min. Confirm that pages loaded before show as **Saved pages**
+  (`x-failover: saved`), other pages show the outage page and not a raw
+  530/1033, and `status.viktorbarzin.me` stays up. Then scale back to the
+  Terraform replica count (3) and confirm normal service. The gatus
+  tunnel-path sentinel goes red during the drill; Slack fires only if the
+  outage outlives failure-threshold 3. Inbound mail caught in the drill
+  queues on mx2 and drains. That is expected, not a failure.
 
 ## VPN OCI PoP-2 (config portal, added 2026-07-13)
 

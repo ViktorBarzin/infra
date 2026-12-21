@@ -60,15 +60,22 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 ### Edge Cases
 
 - The plug is not chosen yet. `start` refuses until the config names it.
-- `dell-worker` is not in the cluster. `start` stops at step 2 with that message.
+- `dell-worker` is not in the cluster. `start` refuses in its preflight, before it sets the marker, with that message. A node that is in the cluster but not Ready does not block `start`, because the wake step brings it up.
 - Vault rotates DB passwords on its return. **Twins** use Secret copies taken at `start`.
 - A CronJob that mounts an app's PVC is suspended for the window and resumed by `end`.
+- A PVC of exactly 1 GiB passes **list.rules**. "Under 1 GiB" means at most 1 GiB, and Vaultwarden's PVC is exactly 1Gi.
+- A Garage bucket counts as small at 1 GiB used or less. The bucket quota does not count.
+- A Vault token that is missing or expired makes the marker unreadable, so the gate refuses the listed stacks (**marker.fail-closed**).
+- The shop also deploys from its own repo. That pipeline is not gated during a window; the runbook lists it as an accepted limit.
+- `maintenance-apps.yaml` cannot be parsed. The gate cannot tell listed from unlisted, so it refuses `cloudflared` and every stack or namespace the raw text names, and passes the rest with a warning. One style mistake in the list does not block every stack.
+- The Workers KV namespace does not exist yet, because `cloudflared` creates it and the gate guards that stack. When Vault reads clear, the gate counts the missing namespace as clear: `start` sets Vault before KV, so no window can be open then. `check` still reports the missing namespace as a blocker for `start`.
+- The Precision is in the cluster but not Ready, as it is between windows. `check` prints a note, not a blocker.
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **list.file**: `maintenance-apps.yaml` MUST name each **Listed app** by namespace and Deployment, with its public hosts, a hostPort and the names it may lose.
+- **list.file**: `maintenance-apps.yaml` MUST name each **Listed app** by namespace and Deployment, with its public hosts, a hostPort and the names it may lose. Each entry MUST also name its Terraform stack and the tunnel that serves its hosts.
 - **list.rules**: An entry MUST be refused if its state is outside the shared Postgres, PVCs under 1 GiB and Garage buckets, or if a host has Authentik forward auth.
 - **check.read-only**: `homelab maintenance check` MUST change nothing, and MUST exit non-zero on any blocker.
 - **twin.generated**: A **Twin** MUST be generated from the live Deployment with the same image, env, Secrets, ConfigMaps and init containers, and only the changes in design section 4.
@@ -108,5 +115,10 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 
 ## Assumptions
 
-- The Precision has to be set up once in London (plug, power button, Ubuntu boot entry). Until then `start` stops at the wake step.
+- The Precision has to be set up once in London (plug, power button, Ubuntu boot entry). Until then `start` refuses before it sets the marker, because the plug is not named or `dell-worker` is not in the cluster.
 - The drill and the first real window wait for that visit.
+- The Vault marker is the path `secret/maintenance` with keys `active` (`"true"` or `"false"`), `started_at` (RFC 3339) and `state` (JSON: the list as `start` read it, each app's last step, recorded replicas, suspended CronJobs and Sofia connector replicas). `end` writes `active=false` and keeps the path.
+- The Workers KV marker is the key `active` in the namespace titled `maintenance-marker`, which `stacks/cloudflared` creates. The value is `true` while a window is open, and the key is absent otherwise. The outage Worker of spec 004 reads the same key.
+- **marker.fail-closed** covers every Terraform verb that reads state: `scripts/tg` refuses `plan`, `apply`, `destroy`, `refresh`, `import` and `state` on a listed stack and on `cloudflared`. `init`, `validate` and `fmt` pass.
+- The Cloudflare account email is not in `maintenance-apps.yaml`. The CLI and the gate read `cloudflare_email` from `config.tfvars` at run time.
+- **ops.window-alert** runs on mx2's gatus, outside Sofia, because Sofia Prometheus is off during a window.

@@ -1,175 +1,146 @@
-# Outage-failover Worker (ADR-0020). When the homelab or its tunnel dies, every
-# proxied hostname would show a bare Cloudflare 530/1033 (or 521-523) page. On the
-# Free plan a Worker is the ONLY replacement (Snippets are paid-only; Custom Error
-# Pages for origin 5xx are Enterprise-only AND exclude 521/522). It swaps
-# origin-unreachable errors for a friendly 503 pointing at status.viktorbarzin.me
-# (mx2, grey-cloud, so it survives the same outage); everything else passes through
-# untouched. Logic: worker_failover.js.
-#
-# (The retired rybbit-analytics injection was folded in here 2026-07-17 then
-# removed the same day — Rybbit is unconfigured, 0 sites, analytics dead since
-# ~2026-04-13, so injection did nothing. Pure failover now.)
+# Outage-failover Worker (ADR-0020, ADR-0053, specs/004-saved-pages). On the
+# Free plan a Worker is the only way to replace Cloudflare's bare 530/1033 and
+# 521-523 pages (Snippets are paid-only; Custom Error Pages for origin 5xx are
+# Enterprise-only and exclude 521/522). It keeps a Saved page of each HTML
+# page load for 30 days and serves it when the origin fails, or the site's
+# outage page when it has none. Logic and rules: worker_failover.js, tests in
+# worker_failover.test.js (bun test). Host classes: host_classes.tf.
 resource "cloudflare_workers_script" "outage_failover" {
   # nonsensitive(): the account id is not a secret (stacks/valia-sites keeps it
   # in plain text), and a sensitive value here makes v5 plan an update.
   account_id  = nonsensitive(var.cloudflare_account_id)
   script_name = "outage-failover"
-  # The self-contained outage page (error_page.html — same content mx2 serves
-  # at /error.html) is baked into the script as a JSON string literal:
-  # Worker fetch() to a same-zone grey-cloud hostname was observed failing
-  # (2026-07-08), so the page must not depend on a runtime subrequest to mx2.
+  # Two values are baked into the script as JSON literals: the outage page
+  # template (error_page.html; Worker fetch() to a same-zone grey-cloud
+  # hostname was seen failing on 2026-07-08, so the page must not depend on a
+  # runtime subrequest to mx2) and the host classes from the live ingresses.
   content = replace(
-    file("${path.module}/worker_failover.js"),
-    "\"__INLINE_PAGE_JSON__\"",
-    jsonencode(file("${path.module}/error_page.html")),
+    replace(
+      file("${path.module}/worker_failover.js"),
+      "\"__INLINE_PAGE_JSON__\"",
+      jsonencode(file("${path.module}/error_page.html")),
+    ),
+    "\"__HOST_CLASSES_JSON__\"",
+    jsonencode(local.host_classes),
   )
   # ES module Worker (export default { fetch }). v4 said `module = true`; v5
   # names the entry module instead.
   main_module = "worker.mjs"
-  # Pin the runtime compatibility date (good hygiene — an empty value lets Worker
+  # Pin the runtime compatibility date (good hygiene: an empty value lets Worker
   # runtime behaviour drift). Matches the retired rybbit-analytics wrangler.toml.
   compatibility_date = "2024-01-01"
+  # The Maintenance window marker (maintenance_kv.tf). The Worker reads the
+  # "active" key only for a 502-504 with no Saved page (serve.5xx-passthrough).
+  bindings = [{
+    type         = "kv_namespace"
+    name         = "MAINTENANCE"
+    namespace_id = cloudflare_workers_kv_namespace.maintenance.id
+  }]
 }
 
-# Zone routes — coverage model "explicit allow-list" (Viktor's call, 2026-08-16,
-# replacing the 2026-07-17 "wildcard minus carve-outs" model). The Worker runs
-# ONLY on the hosts named in local.worker_covered_hosts, plus the apex.
+# Zone routes: every proxied host the cluster routes (coverage.rule), from
+# host_classes.tf, plus the apex and the test-failover canary.
 #
-# Why the model changed. Cloudflare bills a Worker invocation on ROUTE MATCH,
-# before the script runs, and DNS is a single proxied wildcard CNAME
-# (*.viktorbarzin.me → tunnel, ADR-0021). Under a wildcard ROUTE that combination
-# makes quota consumption track total zone traffic, with two consequences the
-# carve-out list could not cover:
+# Why every host now. The 2026-08-16 allow-list replaced a wildcard route,
+# because Cloudflare bills a Worker invocation on route match, before the
+# script runs, and DNS is one proxied wildcard CNAME (ADR-0021). Under a
+# wildcard route, new hosts and made-up scan names were billed too (121,128
+# invocations on 2026-08-15, 121% of the quota). Generating the hosts from the
+# live Ingresses and IngressRoutes keeps that lesson: a made-up name still
+# has no route and costs nothing. The no-script bypass routes below take the
+# heavy sync, API and asset paths off the bill (coverage.heavy-paths-bypass).
 #
-#   1. A new host is billed the moment it exists. terminal-dev.viktorbarzin.me
-#      (a second ttyd terminal, added 2026-07-21 — four days after the July quota
-#      fix) reached 70,899 requests on 2026-08-15 without ever being considered
-#      for a carve-out — under a wildcard route there is no point at which a
-#      new host has to declare itself, so nothing surfaced it until the alert.
-#   2. Hostnames that do not exist are billed too. Every invented subdomain
-#      resolves through the wildcard, so a routine subdomain scan on 2026-08-15
-#      hit 34 non-existent hosts (legacy, jobs, careers, old, frontend, …) for
-#      37,304 requests. Baseline scan traffic is ~11k/day across ~57 such names.
+# Replay of 2026-12-21 (coverage.measured-first). Window 2026-11-21T00:00Z to
+# 2026-12-21T00:00Z, a full 30 days (Free plan retention: 31 days for
+# httpRequestsAdaptiveGroups, 90 for workersInvocationsAdaptive). Method:
+# daily sums of eyeball requests per host from httpRequestsAdaptiveGroups
+# (sampled 1:10), matched against each candidate route set and its bypass
+# paths; 5 GraphQL calls. Calibration: replaying the old allow-list plus the
+# apex matched the measured outage-failover invocations within 0.90 to 1.05
+# on every one of the 30 days.
+#   measured, old allow-list, no bypass     worst 62,540 (2026-12-06), median
+#                                           ~24k; mostly tv, 42,300/day peak
+#   every public host, no bypass            worst 171,950 (2026-12-07): fails
+#   every public host, with bypass          worst 25,450 (2026-12-18) = 25.5%
+#                                           of 100k, median 19,870
+#   old allow-list, with bypass             worst 15,230
+# 25.5% is under 70%, so coverage.rule gives every public host a route.
+# The replay counted 167 hosts; the rules in host_classes.tf leave out
+# non-proxied and internal hosts, so the live set is smaller and the worst
+# day can only be lower. On the 2026-12-21 cluster, after the opt-outs
+# below, that is about 136 host routes plus the apex and about 192 bypass
+# routes, against 1,000 routes per zone.
+# outcome.quota-headroom: check the worst day of workersInvocationsAdaptive
+# for 7 days after a route change; read the per-hour series, because the day
+# a change lands is a mixed day.
 #
-# Together with nextcloud (67,384/day, mostly DAV sync) and a linkwarden client
-# retry-looping on 401 (16,656/day), that drove 121,128 invocations on 2026-08-15
-# — 121% of the free plan's 100k/day. Fail-open meant passthrough, not an outage.
+# Canary (outcome.canary-proves-serve): failover-canary.viktorbarzin.me, a
+# fixed nginx page in the echo namespace (stacks/echo/main.tf has the curl
+# steps). test-failover stays for the 530 path.
 #
-# An allow-list inverts both failure modes: a new host and a made-up host alike
-# default to no route, so they cost nothing and cannot regress the quota. The
-# trade-off is that outage coverage is now opt-in — a host absent from the list
-# shows Cloudflare's raw error during an outage instead of the friendly page.
-# That is the intended direction: the quota is a hard daily cliff, whereas
-# missing the styled page on a rarely-browsed host is cosmetic.
-#
-# MEASURED effect (2026-08-17, workersInvocationsAdaptive by datetimeHour).
-# Hourly invocations fell from ~4,700/h to ~320/h in the hour the allow-list was
-# applied (2026-08-16 11:25 UTC) and have held there since: ~324 req/h, i.e.
-# ~7,800/day or 7.8% of the 100k quota. That is well under the ~25%-of-prior-volume
-# this change was projected to reach — the projection replayed per-host REQUEST
-# counts, which for the excluded hosts overcounted what the invocation dataset
-# actually bills.
-#
-# Read the per-hour series, not daily totals, when checking this: the day a route
-# change lands is a mixed day and understates it (2026-08-16 totalled 41,613,
-# which is neither the pre- nor the post-change rate).
-#
-# Grey-cloud names (status, mx2, keyserver, turn, …) never hit any route at all —
-# routes only see proxied traffic.
-#
-# The out-of-band rybbit-analytics Worker + its ~25 per-host routes were retired
-# 2026-07-17 (folded here, then the injection was stripped — Rybbit unconfigured;
-# docs/adr/0020).
-#
-# FAIL-OPEN: the per-route "request limit failure mode" (request_limit_fail_open)
-# IS exposed by the CF routes API, but is NOT in the cloudflare v4 provider — so
-# it is set OUT-OF-BAND via API and is drift the provider does not manage. It
-# MUST be true on every worker-bearing route so a quota exhaustion degrades to
-# passthrough (raw 530s), never a 1027 error. Re-assert after any route change:
-#   scripts/cf-worker-routes-fail-open        (idempotent; verifies + fixes)
-#
-# TO ADD OUTAGE COVERAGE for a new host: add its subdomain to the list below.
-# TO DELIBERATELY EXCLUDE one, leave it out and note it in the exclusion list.
-#
-# Deliberately NOT covered (and why):
-#   terminal                             ttyd web terminal — WebSocket + a
-#                                        ~2.7s session/layout poll per open tab
-#                                        (terminal-dev retired 2026-08-16,
-#                                        terminal-ro removed 2026-08-29)
-#   nextcloud                            DAV/sync clients; ~37-67k req/day
-#   authentik                            forward-auth checks for every gated
-#                                        request; a login host's outage page
-#                                        adds nothing
-#   linkwarden, proxmox                  JSON APIs polled by clients
-#   matrix                               federation / client API / WS
-#   vault                                API + CLI + agents
-#   t3, t3-afk                           T3 Code sync (WS / API)
-#   xray-grpc, xray-ws                   Xray VPN transports (not HTTP pages)
-#   rybbit                               analytics JS + event POSTs
-#   cinemeta                             Stremio JSON API (in-cluster nginx,
-#                                        infra#80) — a JSON client cannot read
-#                                        an HTML outage page
-#   loki-otlp, prometheus-otlp,          telemetry ingest + machine endpoints:
-#   webhook, health-api, tripit-api,     no human ever types these
-#   paperless-mcp,
-#   pages-publish, public-auth,
-#   tuya-bridge, owntracks, echo,
-#   poison, chrome-fleet, flaresolverr,
-#   claude-memory, k8s, docker,
-#   headscale, kms
-#   wrongmove                            launch traffic (5,000 hunters a day)
-#                                        would spend the zone's shared 100k/day
-#                                        Worker allowance; realestate-crawler
-#                                        spec 003 edge.off-failover-worker
+# FAIL-OPEN (coverage.fail-open): the per-route request_limit_fail_open is in
+# the routes API but not in the cloudflare provider (still missing in 5.30),
+# so stacks/cloudflared/terragrunt.hcl runs scripts/cf-worker-routes-fail-open
+# after every apply of this stack, in CI and locally. It must be true on every
+# script route so a spent quota passes requests to the origin, never a 1027.
 locals {
-  # Hosts that get the outage page. This list was seeded from the live ingress
-  # inventory (`kubectl get ingress,ingressroute -A`) minus the exclusions above;
-  # reconcile it the same way when hosts are added or removed. Full analysis:
-  # docs/adr/0020-mx2-outage-failover-and-external-vantage.md (UPDATE 2026-08-16).
-  #
-  # One entry is NOT an ingress and must stay regardless of that reconcile:
-  # `test-failover` is the ADR-0020 canary (a proxied CNAME to an all-zeros
-  # tunnel UUID in cloudflare.tf, so the edge answers 530 for it always). It is
-  # how the drill in runbooks/backup-mx.md verifies the Worker end-to-end, which
-  # only works while the Worker actually runs on it. Removing it turns the drill
-  # into a silent no-op that reports a raw 530 as if the Worker were broken.
-  worker_covered_hosts = [
-    "ac", "affine", "aiostreams", "alertmanager",
-    "android-emulator", "audiblez", "audiobookshelf", "beadboard",
-    "book-search", "breakglass", "budget-anca", "budget-viktor",
-    "calibre", "cc", "changedetection", "chrome",
-    "ci", "city-guesser", "crowdsec-web", "dashy",
-    "dawarich", "dolt-workbench", "draw", "dronelog",
-    "ebook2audiobook", "family", "files",
-    "forgejo", "frigate", "grafana",
-    "gw", "ha-london", "ha-sofia", "hackmd",
-    "health", "highlights-immich", "highlights-immich-emo", "home",
-    "idrac", "immich", "insta2spotify",
-    "interview-prep", "json", "k8s-portal", "learn",
-    "lesson-harvester", "listenarr", "london", "mail",
-    "mbp14", "meshcentral", "mladost3", "music-assistant",
-    "music-emo", "music-viktor", "nas",
-    "navidrome", "netbox", "networking-toolbox", "nextcloud-todos",
-    "novelapp", "ntfy", "offline-reader", "openclaw",
-    "openlobster", "pages", "pb",
-    "pdf", "pfsense", "pgadmin", "phpipam",
-    "pi", "plans", "plotting-book", "pma",
-    "priority-pass", "prometheus", "prowlarr",
-    "proxy", "qbittorrent", "recruiter-responder",
-    "resume", "rss", "send", "shlink",
-    "speedtest", "stacks", "stirling-pdf", "stremio",
-    "tandoor", "tasks", "technitium", "test-failover",
-    "torrserver", "trading", "traefik", "trek",
-    "tripit", "tv", "uptime", "url", "valchedrym",
-    "vaultwarden", "vpn", "wealth", "wealthfolio", "whisker",
-    "yotovski-status", "yt", "yt-highlights",
+  # Hosts left out of the route set on purpose, with the reason.
+  #   wrongmove  launch traffic (5,000 hunters a day) would spend the zone's
+  #              shared 100k/day Worker allowance; realestate-crawler spec
+  #              003 edge.off-failover-worker
+  #   xray-grpc  Xray VPN transports, not pages. A Worker's fetch() may not
+  #   xray-ws    carry gRPC trailers, and a VPN tunnel through the Worker
+  #              costs invocations for no outage page
+  worker_opt_out_hosts = [
+    "wrongmove.viktorbarzin.me",
+    "xray-grpc.viktorbarzin.me",
+    "xray-ws.viktorbarzin.me",
   ]
+
+  worker_script_hosts = setsubtract(local.worker_route_hosts, local.worker_opt_out_hosts)
+
+  # Heavy paths with a no-script route, per host label, from the replay:
+  # sync and API clients, assets, sockets and the beacon. A route with no
+  # Worker negates any less specific pattern. The paths are per host because
+  # Cloudflare does not document how *.viktorbarzin.me/_t/* ranks against
+  # host/*.
+  worker_bypass_paths = {
+    tv             = ["relay*", "feed/*", "api/*", "transcode/*", "recordings/*", "logos/*", "replays/*", "tv.v1.*"]
+    terminal       = ["api/*", "pane*", "token*", "events*", "build-id*", "ws*"]
+    nextcloud      = ["ocs/*", "remote.php*", "index.php/*", "csrftoken*", "status.php*"]
+    authentik      = ["if/*", "application/*", "flows/*", "static/*", "api/*", "ws/*"]
+    anubis         = [".within.website/*"]
+    t3             = ["api/*", ".well-known/*", "ws*", "assets/*"]
+    t3-ivanpetrov  = ["api/*", ".well-known/*", "ws*", "assets/*"]
+    proxmox        = ["api2/*"]
+    pages          = ["assets/*", "c/*"]
+    tasks          = ["api/*"]
+    tripit         = ["api/*", "_app/*"]
+    grafana        = ["api/*", "apis/*", "public/*"]
+    vaultwarden    = ["api/*", "notifications/*", "identity/*", "icons/*"]
+    tatkovagradina = ["_serverFn/*", "assets/*", "img/*"]
+    tuya-bridge    = ["json*", "devices*"]
+    challenge      = ["verify*", "fallback*"]
+    vault          = ["v1/*"]
+  }
+
+  # The telemetry beacon _t/* on every script host and the apex, plus the
+  # per-host paths of hosts that have a script route.
+  worker_bypass_patterns = toset(concat(
+    [for h in concat(tolist(local.worker_script_hosts), ["viktorbarzin.me"]) : "${h}/_t/*"],
+    flatten([
+      for label, paths in local.worker_bypass_paths : [for p in paths : "${label}.viktorbarzin.me/${p}"]
+      if contains(local.worker_script_hosts, "${label}.viktorbarzin.me")
+    ]),
+  ))
 }
 
+# Keyed by the host label (the host without .viktorbarzin.me), the keys the
+# 2026-08-16 allow-list used, so hosts that keep their route plan no change.
 resource "cloudflare_workers_route" "outage_failover_host" {
-  for_each = toset(local.worker_covered_hosts)
+  for_each = { for h in local.worker_script_hosts : trimsuffix(h, ".viktorbarzin.me") => h }
   zone_id  = var.cloudflare_zone_id
-  pattern  = "${each.value}.viktorbarzin.me/*"
+  pattern  = "${each.value}/*"
   script   = cloudflare_workers_script.outage_failover.script_name
 }
 
@@ -181,9 +152,16 @@ resource "cloudflare_workers_route" "outage_failover_apex" {
   script  = cloudflare_workers_script.outage_failover.script_name
 }
 
+# No script: requests on these paths skip the Worker and cost no invocation.
+resource "cloudflare_workers_route" "outage_failover_bypass" {
+  for_each = local.worker_bypass_patterns
+  zone_id  = var.cloudflare_zone_id
+  pattern  = each.value
+}
+
 # NOTE: the Cinemeta reverse-proxy moved from a CF Worker to an in-cluster nginx
 # (stacks/stremio, cinemeta-nginx.conf) on 2026-07-22 so cinemeta.viktorbarzin.me
 # resolves BOTH publicly and on the home LAN (a Worker only lives at the edge, so
-# Technitium/internal clients got NXDOMAIN). cinemeta is absent from the
-# allow-list above, so the public path flows CF wildcard DNS -> tunnel -> Traefik
-# -> nginx with no Worker invocation.
+# Technitium/internal clients got NXDOMAIN). Since 2026-12-21 its public host
+# gets the outage Worker route like every other ingress host; its JSON
+# clients never send Accept: text/html, so the Worker only passes them through.

@@ -1,0 +1,470 @@
+// Tests for worker_failover.js, the outage Worker (worker.tf, spec
+// specs/004-saved-pages). Each test name starts with the requirement ID it
+// covers.
+// Run: bun test stacks/cloudflared/modules/cloudflared/worker_failover.test.js
+//
+// The module is loaded the way worker.tf builds it: the outage page and the
+// host classes replace their two quoted placeholders, so a renamed
+// placeholder fails here and not in production.
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const HOSTS = {
+	"anon.viktorbarzin.me": { class: "anonymous", name: "Recipes <Tandoor>", description: 'Cook & "eat" $& more' },
+	"plain.viktorbarzin.me": { class: "anonymous", name: "", description: "" },
+	"fa.viktorbarzin.me": { class: "forward-auth", name: "Files", description: "Private files" },
+	"never.viktorbarzin.me": { class: "never", name: "NAS", description: "LAN only" },
+	"sablier.viktorbarzin.me": { class: "anonymous", name: "", description: "", waiting_page: true },
+};
+
+const dir = mkdtempSync(join(tmpdir(), "worker-failover-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+const source = readFileSync(new URL("./worker_failover.js", import.meta.url), "utf8");
+const page = readFileSync(new URL("./error_page.html", import.meta.url), "utf8");
+const built = source
+	.replace('"__INLINE_PAGE_JSON__"', () => JSON.stringify(page))
+	.replace('"__HOST_CLASSES_JSON__"', () => JSON.stringify(HOSTS));
+const builtPath = join(dir, "worker.mjs");
+writeFileSync(builtPath, built);
+const worker = await import(builtPath);
+const { handle } = worker;
+
+const TEN_MB = 10 * 1024 * 1024;
+
+function html(body = "<html><body><h1>Hello</h1></body></html>", headers = {}) {
+	return new Response(body, { status: 200, headers: { "content-type": "text/html; charset=utf-8", ...headers } });
+}
+
+function setup(origin, { marker = null, markerThrows = false } = {}) {
+	const store = new Map();
+	const pending = [];
+	const calls = { marker: 0 };
+	const deps = {
+		fetch: async (req) => origin(req),
+		cache: {
+			match: async (key) => store.get(String(key.url ?? key))?.clone(),
+			put: async (key, res) => {
+				store.set(String(key.url ?? key), res);
+			},
+		},
+		waitUntil: (p) => pending.push(p),
+		marker: async () => {
+			calls.marker += 1;
+			if (markerThrows) throw new Error("kv down");
+			return marker;
+		},
+		hosts: HOSTS,
+	};
+	return { deps, store, calls, settle: () => Promise.all(pending) };
+}
+
+const req = (host, path = "/x", init = {}) =>
+	new Request(`https://${host}${path}`, {
+		method: init.method ?? "GET",
+		headers: { accept: "text/html,application/xhtml+xml", ...init.headers },
+	});
+
+/** Origin that is up until `down` is set, then answers `fail` (or throws). */
+function switchable(fail, up = () => html()) {
+	const state = { down: false };
+	const origin = (r) => {
+		if (!state.down) return up(r);
+		if (fail === "throw") throw new Error("network");
+		return new Response(`origin ${fail}`, { status: fail });
+	};
+	return { state, origin };
+}
+
+describe("saving copies", () => {
+	test("save.html-only: a healthy GET page is stored once and passes through untouched", async () => {
+		const t = setup(() => html());
+		const res = await handle(req("anon.viktorbarzin.me"), t.deps);
+		await t.settle();
+		expect(res.status).toBe(200);
+		expect(await res.text()).toContain("<h1>Hello</h1>");
+		expect(t.store.size).toBe(1);
+	});
+
+	test("save.html-only: POST, no text/html Accept, Range, WebSocket, non-200, non-HTML and over 10 MB are not stored", async () => {
+		const cases = [
+			[req("anon.viktorbarzin.me", "/x", { method: "POST" }), () => html()],
+			[req("anon.viktorbarzin.me", "/x", { headers: { accept: "application/json" } }), () => html()],
+			[req("anon.viktorbarzin.me", "/x", { headers: { range: "bytes=0-10" } }), () => html()],
+			[req("anon.viktorbarzin.me", "/x", { headers: { upgrade: "websocket" } }), () => html()],
+			[req("anon.viktorbarzin.me"), () => new Response("<p>moved</p>", { status: 301, headers: { "content-type": "text/html", location: "/y" } })],
+			[req("anon.viktorbarzin.me"), () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } })],
+			[req("anon.viktorbarzin.me"), () => html("a".repeat(TEN_MB + 1))],
+			[req("anon.viktorbarzin.me"), () => html("<p>big</p>", { "content-length": String(TEN_MB + 1) })],
+		];
+		for (const [request, origin] of cases) {
+			const t = setup(origin);
+			await handle(request, t.deps);
+			await t.settle();
+			expect(t.store.size, `${request.method} ${[...request.headers].join(" ")}`).toBe(0);
+		}
+	});
+
+	test("save.html-only: HEAD is never stored", async () => {
+		const t = setup(() => html());
+		await handle(req("anon.viktorbarzin.me", "/x", { method: "HEAD" }), t.deps);
+		await t.settle();
+		expect(t.store.size).toBe(0);
+	});
+
+	test("save.no-cookies: the origin's Set-Cookie is absent from the stored copy", async () => {
+		const t = setup(() => html(undefined, { "set-cookie": "sid=abc; Path=/", "x-app": "kept" }));
+		const res = await handle(req("anon.viktorbarzin.me"), t.deps);
+		await t.settle();
+		expect(res.headers.get("set-cookie")).toBe("sid=abc; Path=/");
+		const [copy] = [...t.store.values()];
+		expect(copy.headers.get("set-cookie")).toBeNull();
+		expect(copy.headers.get("x-app")).toBe("kept");
+	});
+
+	test("save.ttl: the stored copy is kept 30 days and records when it was stored", async () => {
+		const t = setup(() => html(undefined, { "cache-control": "no-store", etag: '"1"' }));
+		await handle(req("anon.viktorbarzin.me"), t.deps);
+		await t.settle();
+		const [copy] = [...t.store.values()];
+		expect(copy.headers.get("cache-control")).toBe("public, max-age=2592000");
+		expect(copy.headers.get("etag")).toBeNull();
+		expect(Number.isNaN(Date.parse(copy.headers.get("x-saved-at") ?? ""))).toBe(false);
+	});
+
+	test("save.anonymous-shared: a request with no cookie is stored under the shared key", async () => {
+		const t = setup(() => html());
+		await handle(req("anon.viktorbarzin.me", "/a?b=1"), t.deps);
+		await t.settle();
+		expect([...t.store.keys()]).toEqual(["https://anon.viktorbarzin.me/a?b=1&__saved=shared"]);
+	});
+
+	test("save.anonymous-shared: an Authorization header or a personal cookie stores nothing", async () => {
+		for (const headers of [
+			{ authorization: "Bearer x" },
+			{ cookie: "sid=1" },
+			{ cookie: "tsgate=ok; authentik_proxy_abc=1" },
+		]) {
+			const t = setup(() => html());
+			await handle(req("anon.viktorbarzin.me", "/x", { headers }), t.deps);
+			await t.settle();
+			expect(t.store.size, JSON.stringify(headers)).toBe(0);
+		}
+	});
+
+	test("save.anonymous-shared: a request with headers that can change the page for others stores nothing", async () => {
+		for (const headers of [
+			{ "x-forwarded-host": "evil.example" },
+			{ "x-original-url": "/admin" },
+			{ "x-rewrite-url": "/admin" },
+			{ forwarded: "host=evil.example" },
+			{ "x-forwarded-proto": "http" },
+		]) {
+			const t = setup(() => html());
+			await handle(req("anon.viktorbarzin.me", "/x", { headers }), t.deps);
+			await t.settle();
+			expect(t.store.size, JSON.stringify(headers)).toBe(0);
+		}
+	});
+
+	test("save.anonymous-shared: x-forwarded-proto matching the URL scheme still counts as anonymous", async () => {
+		const t = setup(() => html());
+		await handle(req("anon.viktorbarzin.me", "/x", { headers: { "x-forwarded-proto": "https" } }), t.deps);
+		await t.settle();
+		expect([...t.store.keys()]).toEqual(["https://anon.viktorbarzin.me/x?__saved=shared"]);
+	});
+
+	test("save.html-only: a Sablier waiting page (no-store on a scale-to-zero host) is not stored", async () => {
+		const t = setup(() => html("<p>starting...</p>", { "cache-control": "no-store" }));
+		await handle(req("sablier.viktorbarzin.me"), t.deps);
+		await t.settle();
+		expect(t.store.size).toBe(0);
+	});
+
+	test("save.html-only: a scale-to-zero host still stores its real pages", async () => {
+		const t = setup(() => html(undefined, { "cache-control": "private, max-age=0" }));
+		await handle(req("sablier.viktorbarzin.me"), t.deps);
+		await t.settle();
+		expect(t.store.size).toBe(1);
+	});
+
+	test("save.anonymous-shared: gate and Cloudflare cookies alone still count as anonymous", async () => {
+		const t = setup(() => html());
+		const cookie = "tsgate=1; tsgate_fb=2; techaro.lol-anubis-auth=3; cf_clearance=4; __cf_bm=5; _cfuvid=6";
+		await handle(req("anon.viktorbarzin.me", "/x", { headers: { cookie } }), t.deps);
+		await t.settle();
+		expect([...t.store.keys()]).toEqual(["https://anon.viktorbarzin.me/x?__saved=shared"]);
+	});
+
+	test("save.forward-auth-keyed: the key is the sha256 of the sorted authentik_proxy_* cookies", async () => {
+		const t = setup(() => html());
+		const cookie = "authentik_proxy_b=2; other=x; authentik_proxy_a=1";
+		await handle(req("fa.viktorbarzin.me", "/x", { headers: { cookie } }), t.deps);
+		await t.settle();
+		const digest = new Bun.CryptoHasher("sha256").update("authentik_proxy_a=1;authentik_proxy_b=2").digest("hex");
+		expect([...t.store.keys()]).toEqual([`https://fa.viktorbarzin.me/x?__saved=${digest}`]);
+	});
+
+	test("save.forward-auth-keyed: nothing is stored without an authentik_proxy_* cookie", async () => {
+		for (const headers of [{}, { cookie: "tsgate=1" }]) {
+			const t = setup(() => html());
+			await handle(req("fa.viktorbarzin.me", "/x", { headers }), t.deps);
+			await t.settle();
+			expect(t.store.size).toBe(0);
+		}
+	});
+
+	test("save.allowlist-never: a never-class host stores nothing", async () => {
+		const t = setup(() => html());
+		await handle(req("never.viktorbarzin.me"), t.deps);
+		await t.settle();
+		expect(t.store.size).toBe(0);
+	});
+
+	test("save.host-classes: a host missing from the map is treated as never", async () => {
+		const t = setup(() => html());
+		await handle(req("missing.viktorbarzin.me"), t.deps);
+		await handle(req("constructor"), t.deps);
+		await t.settle();
+		expect(t.store.size).toBe(0);
+	});
+
+	test("save.host-classes: the built module carries the host map from Terraform", async () => {
+		expect(built).not.toContain("__HOST_CLASSES_JSON__");
+		expect(built).not.toContain("__INLINE_PAGE_JSON__");
+		const store = new Map();
+		const pending = [];
+		const original = { fetch: globalThis.fetch, caches: globalThis.caches };
+		globalThis.fetch = async () => html();
+		globalThis.caches = {
+			default: {
+				match: async (key) => store.get(String(key.url ?? key))?.clone(),
+				put: async (key, res) => {
+					store.set(String(key.url ?? key), res);
+				},
+			},
+		};
+		try {
+			const env = { MAINTENANCE: { get: async () => null } };
+			const ctx = { waitUntil: (p) => pending.push(p) };
+			await worker.default.fetch(req("anon.viktorbarzin.me"), env, ctx);
+			await worker.default.fetch(req("missing.viktorbarzin.me"), env, ctx);
+			await Promise.all(pending);
+		} finally {
+			globalThis.fetch = original.fetch;
+			globalThis.caches = original.caches;
+		}
+		expect([...store.keys()]).toEqual(["https://anon.viktorbarzin.me/x?__saved=shared"]);
+	});
+});
+
+describe("serving copies", () => {
+	for (const fail of [530, 521, 522, 523, 502, 503, 504, "throw"]) {
+		test(`serve.statuses: a stored copy answers ${fail} as 200 with x-failover: saved`, async () => {
+			const s = switchable(fail);
+			const t = setup(s.origin);
+			await handle(req("anon.viktorbarzin.me"), t.deps);
+			await t.settle();
+			s.state.down = true;
+			const res = await handle(req("anon.viktorbarzin.me", "/x", { headers: { cookie: "sid=1" } }), t.deps);
+			expect(res.status).toBe(200);
+			expect(res.headers.get("x-failover")).toBe("saved");
+			expect(res.headers.get("cache-control")).toBe("no-store");
+			expect(await res.text()).toContain("<h1>Hello</h1>");
+			expect(t.calls.marker).toBe(0);
+		});
+	}
+
+	test("serve.statuses: HEAD gets the copy's headers with no body and stores nothing", async () => {
+		const s = switchable(530);
+		const t = setup(s.origin);
+		await handle(req("anon.viktorbarzin.me"), t.deps);
+		await t.settle();
+		s.state.down = true;
+		const before = t.store.size;
+		const res = await handle(req("anon.viktorbarzin.me", "/x", { method: "HEAD" }), t.deps);
+		await t.settle();
+		expect(res.status).toBe(200);
+		expect(res.headers.get("x-failover")).toBe("saved");
+		expect(res.body).toBeNull();
+		expect(t.store.size).toBe(before);
+	});
+
+	test("serve.outage-page: unreachable with no copy gives 503 with the site's name and description, escaped", async () => {
+		for (const fail of [530, 521, 522, 523, "throw"]) {
+			const s = switchable(fail);
+			s.state.down = true;
+			const t = setup(s.origin);
+			const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
+			expect(res.status, String(fail)).toBe(503);
+			expect(res.headers.get("x-failover")).toBe("outage");
+			expect(res.headers.get("retry-after")).toBe("120");
+			expect(res.headers.get("content-type")).toContain("text/html");
+			const body = await res.text();
+			expect(body).toContain("Recipes &lt;Tandoor&gt;");
+			expect(body).toContain("Cook &amp; &quot;eat&quot; $&amp; more");
+			expect(body).not.toContain("<Tandoor>");
+			expect(body).not.toContain("{{");
+			expect(t.calls.marker).toBe(0);
+		}
+	});
+
+	test("serve.outage-page: a host without a name gets the shared page", async () => {
+		const t = setup(() => new Response("x", { status: 530 }));
+		const res = await handle(req("plain.viktorbarzin.me"), t.deps);
+		expect(res.status).toBe(503);
+		const body = await res.text();
+		expect(body).toContain("viktorbarzin.me");
+		expect(body).not.toContain("{{");
+		expect(body).not.toContain("mx2");
+	});
+
+	test("serve.outage-page: the page keeps the live status script from mx2's gatus", async () => {
+		const t = setup(() => new Response("x", { status: 530 }));
+		const body = await (await handle(req("plain.viktorbarzin.me"), t.deps)).text();
+		expect(body).toContain("https://status.viktorbarzin.me/api/v1/endpoints/statuses");
+	});
+
+	test("serve.outage-page: HEAD gets the outage status with no body", async () => {
+		const t = setup(() => new Response("x", { status: 530 }));
+		const res = await handle(req("anon.viktorbarzin.me", "/x", { method: "HEAD" }), t.deps);
+		expect(res.status).toBe(503);
+		expect(res.body).toBeNull();
+	});
+
+	test("serve.5xx-passthrough: 502-504 with no copy pass through when no window is open", async () => {
+		for (const status of [502, 503, 504]) {
+			const t = setup(() => new Response("app error", { status, headers: { "x-app": "1" } }));
+			const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
+			expect(res.status).toBe(status);
+			expect(res.headers.get("x-app")).toBe("1");
+			expect(await res.text()).toBe("app error");
+			expect(t.calls.marker).toBe(1);
+		}
+	});
+
+	test("serve.5xx-passthrough: 502-504 with no copy give the outage page while the marker is set", async () => {
+		for (const status of [502, 503, 504]) {
+			const t = setup(() => new Response("app error", { status }), { marker: "true" });
+			const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
+			expect(res.status).toBe(503);
+			expect(res.headers.get("x-failover")).toBe("outage");
+			expect(t.calls.marker).toBe(1);
+		}
+	});
+
+	test("serve.5xx-passthrough: a failed marker read passes the origin response through", async () => {
+		const t = setup(() => new Response("app error", { status: 502 }), { markerThrows: true });
+		const res = await handle(req("anon.viktorbarzin.me", "/never-seen"), t.deps);
+		expect(res.status).toBe(502);
+		expect(await res.text()).toBe("app error");
+	});
+
+	test("serve.5xx-passthrough: the marker is read on no other path", async () => {
+		const paths = [
+			[() => html(), req("anon.viktorbarzin.me")],
+			[() => new Response("x", { status: 500 }), req("anon.viktorbarzin.me")],
+			[() => new Response("x", { status: 404 }), req("anon.viktorbarzin.me")],
+			[() => new Response("x", { status: 530 }), req("anon.viktorbarzin.me")],
+			[() => new Response("x", { status: 502 }), req("anon.viktorbarzin.me", "/x", { headers: { accept: "application/json" } })],
+			[() => new Response("x", { status: 502 }), req("anon.viktorbarzin.me", "/x", { method: "POST" })],
+		];
+		for (const [origin, request] of paths) {
+			const t = setup(origin, { marker: "true" });
+			await handle(request, t.deps);
+			await t.settle();
+			expect(t.calls.marker).toBe(0);
+		}
+	});
+
+	test("serve.machine-passthrough: non-browsable failures get the origin response or a synthesized 530", async () => {
+		const t = setup(() => new Response("tunnel down", { status: 530 }));
+		const api = await handle(req("anon.viktorbarzin.me", "/api", { headers: { accept: "application/json" } }), t.deps);
+		expect(api.status).toBe(530);
+		expect(await api.text()).toBe("tunnel down");
+		const post = await handle(req("anon.viktorbarzin.me", "/x", { method: "POST" }), t.deps);
+		expect(post.status).toBe(530);
+		const ws = await handle(req("anon.viktorbarzin.me", "/x", { headers: { upgrade: "websocket" } }), t.deps);
+		expect(ws.status).toBe(530);
+
+		const thrown = setup(() => {
+			throw new Error("network");
+		});
+		const res = await handle(req("anon.viktorbarzin.me", "/api", { headers: { accept: "*/*" } }), thrown.deps);
+		expect(res.status).toBe(530);
+		expect(res.headers.get("x-failover")).toBe("none");
+	});
+
+	test("serve.machine-passthrough: healthy and app-error responses pass through untouched", async () => {
+		for (const status of [200, 404, 500]) {
+			const t = setup(() => new Response("body", { status, headers: { "content-type": "application/json" } }));
+			const res = await handle(req("anon.viktorbarzin.me", "/x", { headers: { accept: "application/json" } }), t.deps);
+			expect(res.status).toBe(status);
+			expect(res.headers.get("x-failover")).toBeNull();
+		}
+	});
+});
+
+describe("privacy", () => {
+	test("outcome.no-private-leak: a forward-auth copy is served only to the same cookie value", async () => {
+		const s = switchable(530, () => html("<p>secret of alice</p>"));
+		const t = setup(s.origin);
+		await handle(req("fa.viktorbarzin.me", "/me", { headers: { cookie: "authentik_proxy_x=alice" } }), t.deps);
+		await t.settle();
+		s.state.down = true;
+
+		const same = await handle(req("fa.viktorbarzin.me", "/me", { headers: { cookie: "authentik_proxy_x=alice; tsgate=1" } }), t.deps);
+		expect(same.headers.get("x-failover")).toBe("saved");
+		expect(await same.text()).toContain("secret of alice");
+
+		for (const headers of [{ cookie: "authentik_proxy_x=bob" }, {}, { cookie: "tsgate=1" }]) {
+			const res = await handle(req("fa.viktorbarzin.me", "/me", { headers }), t.deps);
+			expect(res.headers.get("x-failover"), JSON.stringify(headers)).toBe("outage");
+			expect(await res.text()).not.toContain("secret of alice");
+		}
+	});
+
+	test("outcome.no-private-leak: a forward-auth host never reads the shared key", async () => {
+		const t = setup(() => new Response("x", { status: 530 }));
+		t.store.set("https://fa.viktorbarzin.me/me?__saved=shared", html("<p>planted</p>"));
+		const res = await handle(req("fa.viktorbarzin.me", "/me?__saved=shared"), t.deps);
+		expect(res.headers.get("x-failover")).toBe("outage");
+	});
+});
+
+describe("maintenance marker probe", () => {
+	const probe = (host = "test-failover.viktorbarzin.me") =>
+		new Request(`https://${host}/.well-known/maintenance-window`, { headers: { accept: "*/*" } });
+
+	test("ops.window-alert: 200 while the marker is set, without calling the origin", async () => {
+		const { deps, calls } = setup(() => {
+			throw new Error("origin must not be called");
+		}, { marker: "true" });
+		const res = await handle(probe(), deps);
+		expect(res.status).toBe(200);
+		expect(await res.text()).toContain("open");
+		expect(calls.marker).toBe(1);
+	});
+
+	test("ops.window-alert: 404 while the marker is absent", async () => {
+		const { deps } = setup(() => html(), { marker: null });
+		const res = await handle(probe(), deps);
+		expect(res.status).toBe(404);
+	});
+
+	test("ops.window-alert: 503 when Workers KV cannot be read", async () => {
+		const { deps } = setup(() => html(), { markerThrows: true });
+		const res = await handle(probe(), deps);
+		expect(res.status).toBe(503);
+	});
+
+	test("serve.5xx-passthrough: the probe path on any other host goes to the origin and reads no marker", async () => {
+		const { deps, calls } = setup(() => html("<p>app</p>"), { marker: "true" });
+		const res = await handle(probe("anon.viktorbarzin.me"), deps);
+		expect(res.status).toBe(200);
+		expect(await res.text()).toBe("<p>app</p>");
+		expect(calls.marker).toBe(0);
+	});
+});
