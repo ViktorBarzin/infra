@@ -676,25 +676,6 @@ func capabilities() []capability {
 			},
 		},
 		{
-			// Viktor, 2026-12-21: Viber has no web client and the Desktop DB is
-			// encrypted, so this reads a frida live-export synced off VM 300.
-			Intent:  "read a Viber chat or list Viber chats (Viktor's own Viber messages, e.g. the family group or a 1:1)",
-			Use:     "homelab message read --via viber --to \"<chat name>\" [--limit N] [--cached]  /  homelab message contacts --via viber",
-			Instead: "the Viber bot API (EUR 100/mo, sees only its own chat), trying to decrypt viber.db offline (the key is transformed on modern Viber), or re-linking Viber Desktop as a new device",
-			Synonyms: []string{"viber", "vb", "rakuten viber", "family group", "колеви", "барзини",
-				"viber message", "viber chat", "viber messages", "read viber"},
-			Detail: []string{
-				"Read only: there is NO send on Viber (no supported path; highest ban/consent risk).",
-				"Viber has no web client, so this is not a browser automation. VM 300 (Windows) keeps",
-				"        Viber Desktop signed in; a frida live-export copies Viber's own unlocked DB to a",
-				"        plaintext SQLite file (ViberPC-Export method), synced to the devvm.",
-				"Each read/contacts first refreshes from the host (a few seconds); --cached reads the",
-				"        last sync. 'homelab message viber-sync' refreshes without reading.",
-				"Needs Viber running + signed in and the wizard session active on VM 300.",
-				"        Host setup + rationale: docs/runbooks/viber-read.md",
-			},
-		},
-		{
 			Intent:  "hand Muse a task only it can do (reach Viktor on WhatsApp, its own connectors, a multi-day errand)",
 			Use:     "homelab delegate muse \"<task>\" [--wait] [--expires 24h]",
 			Instead: "telling the user to ask Muse themselves, or a hand-typed homelab message send",

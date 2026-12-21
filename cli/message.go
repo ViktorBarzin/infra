@@ -38,7 +38,6 @@ type messageOpts struct {
 	limit  int
 	dryRun bool
 	yes    bool
-	cached bool // viber: read the last synced export without refreshing from the host
 	help   bool
 	// stderrTee also receives the automation's stderr (delegate uses it to
 	// name a failure); nil leaves stderr going only to the terminal.
@@ -66,8 +65,6 @@ func parseMessageArgs(verb string, args []string) (messageOpts, error) {
 			o.dryRun = true
 		case a == "--yes" || a == "-y":
 			o.yes = true
-		case a == "--cached":
-			o.cached = true
 		case a == "--via":
 			v, err := takeVal("--via")
 			if err != nil {
