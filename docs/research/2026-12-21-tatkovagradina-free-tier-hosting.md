@@ -55,6 +55,11 @@ Read-only research. I signed up for nothing and changed nothing. App facts come 
 | Woodpecker `kubectl set image` | GitHub Actions in Ivan's GitHub builds to his ghcr; Podman auto-update on the VM pulls it; migrate runs before start | Workflow only. GitHub Free private repos get $12 of compute (about 2,000 min) and 500 MB package storage, blocked at the cap without a card ([GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions)) |
 | Forgejo npm registry | Copy the 8 `@viktorbarzin/*` packages into the repo | Yes, about half a day |
 | Prometheus, Uptime Kuma, daily pg_dump | Nightly `pg_dump` to OCI Object Storage, plus a copy off Oracle; OCI gives 5 free volume backups; one external uptime check | Ops scripts |
+| Listmonk admin sign-in through Authentik (`listmonk.tf`) | Listmonk's own password login | Config only |
+| Vault `secret/ivanpetrov/tatkovagradina/app` (Brevo, Speedy, payout token, others) and ESO | An env file on the VM, mode 600, with a copy in Ivan's password manager | No |
+| `stacks/tatkovagradina` Terraform for Cloudflare objects in Ivan's account: tunnel, outage Worker, payout-email Worker and its routing rule, purge and analytics tokens, Web Analytics site | These keep running on Cloudflare with no homelab. Changes need a new home: a small Terraform repo with state in Ivan's account, or the dashboard | Move the files; import into a new state |
+| Source `viktor/tatkovagradina` and image `ghcr.io/viktorbarzin/tatkovagradina` | A repo and ghcr package in Ivan's GitHub | No |
+| `tatkovagradina.viktorbarzin.me` redirect (`demo-redirect.tf`) | Drop it, or keep it on Viktor's side; it is the only part that stays | No |
 
 ## Recommendation
 
