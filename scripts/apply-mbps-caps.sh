@@ -144,10 +144,10 @@ TARGETS=(
 # keeps etcd on mirrored spinning disk, and on 2026-11-04 a two-reviewer pass
 # also held moving it to the SAS pair (sdd) until a 7-day re-baseline.
 #
-# This is an interim unblock. The intended fix is an SSD read cache in front of
-# the guest's root LV, which removes the reason for a read cap on this VM at
-# all. Measured on a loop-device rig: 73.6% hit rate after 60 s of warming, and
-# 394 MB written to cache a 400 MB working set at a 32 KiB block size.
+# This was meant as an interim unblock until an SSD read cache in front of the
+# guest's root LV. That cache ran from 2026-12-17 and was removed on 2026-12-21
+# (docs/runbooks/devvm-t3-data.md): it wore the SSD at 51 GB a day, and the
+# uncached devvm was fine in daily use. The read cap stays.
 #
 # k8s-master (200) is deliberately left without an IOPS cap: it holds etcd, it
 # reads 0.28/s, and it is the workload being protected.

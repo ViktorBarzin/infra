@@ -171,17 +171,17 @@
     # The trigger is the "full" IO pressure fraction: above 0.5 matched 25 of
     # 29 etcd stalls over 1 s on 2026-10-11, with 4 false alarms. 100 riops
     # total sits under the ~227 the spindle sustains, leaving room for etcd.
-    # The T3 data volume: an HDD virtual disk outside the read cache
-    # (docs/runbooks/devvm-read-cache.md). T3's SQLite rewrites the same blocks
-    # about 35 GB a day; on the cached root LV they would all be SSD write hits.
+    # The T3 data volume: an HDD virtual disk of its own
+    # (docs/runbooks/devvm-t3-data.md). T3's SQLite rewrites the same blocks
+    # about 35 GB a day, which stay off the root LV.
     # Each listed user's ~/.t3/userdata is a bind mount of /srv/t3-data/<user>.
     devvm_t3_data_device: /dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_devvm-t3data
     devvm_t3_data_users: [wizard, ivanpetrov]
     # Memory floors, in GiB, that keep each T3 server's database in the page
     # cache. Its reads are small random SQLite pages: on 2026-12-16 wizard's
     # T3 server made 45% of the root disk's reads in 6 h while only 1 GiB of
-    # its 3.4 GiB statev2.sqlite stayed cached. The data volume is outside the
-    # read cache, so RAM is what makes these reads fast. system.slice and the
+    # its 3.4 GiB statev2.sqlite stayed cached. The data volume is on the HDD,
+    # so RAM is what makes these reads fast. system.slice and the
     # T3 slice get the sum on top of their own floors, because a child's
     # MemoryLow is capped by its parent's. Protected total on the 31.3 GiB box:
     # 2 x 8 GiB users + 2 GiB system + 5 GiB T3, which leaves about 8 GiB.
@@ -3869,20 +3869,18 @@
         daemon_reload: true
       when: not ansible_check_mode
 
-    # ---- the read cache and the T3 data volume -----------------------------
-    # The root LV is cached on the host SSD in writethrough mode; building,
-    # resizing and removing the cache are one-off LVM steps in
-    # docs/runbooks/devvm-read-cache.md. What is declared here is what a boot
-    # needs: root mount options, the T3 data volume and its bind mounts, and
-    # the counters that show whether the cache delivers.
-    - name: Read cache and T3 data volume
-      tags: [read-cache]
+    # ---- root mount options and the T3 data volume -------------------------
+    # Adding the disk and moving a user's data are one-off steps in
+    # docs/runbooks/devvm-t3-data.md. What is declared here is what a boot
+    # needs: root mount options, the T3 data volume and its bind mounts.
+    - name: Root mount options and T3 data volume
+      tags: [t3-data]
       block:
         # noatime: reads stop writing inode times. commit=60: the ext4 journal
-        # commits every 60 s instead of 5. Inode tables, bitmaps and directory
-        # blocks are read often, so they sit in the cache, and each commit
-        # rewrites them: a write hit on the SSD. A longer commit batches those
-        # rewrites. On a crash, up to 60 s of writes that were not fsynced can
+        # commits every 60 s instead of 5, which batches the rewrites of inode
+        # tables, bitmaps and directory blocks on the shared HDD. Added for the
+        # SSD read cache (removed 2026-12-21), kept for the HDD. On a crash, up
+        # to 60 s of writes that were not fsynced can
         # be lost; fsynced data, such as every database's, is not affected.
         - name: Mount the root filesystem noatime with a 60 s journal commit
           ansible.builtin.lineinfile:
@@ -3958,7 +3956,7 @@
               ansible.builtin.debug:
                 msg: >-
                   {{ item.item }}'s T3 data is still in ~/.t3/userdata, so it is
-                  not bound yet. Move it: docs/runbooks/devvm-read-cache.md,
+                  not bound yet. Move it: docs/runbooks/devvm-t3-data.md,
                   "Move a user's T3 data", then run this again.
               loop: "{{ devvm_t3_data_state.results }}"
               loop_control:
@@ -4023,7 +4021,7 @@
           loop: "{{ devvm_t3_memory_low | dict2items }}"
           notify: reload systemd
 
-        # Ubuntu installed grub to /dev/sda. With the cache and T3 disks added,
+        # Ubuntu installed grub to /dev/sda. With the T3 disk added,
         # sda after a reboot may be another disk, so name the boot disk by id.
         - name: Point grub at the boot disk by id
           ansible.builtin.debconf:
@@ -4041,33 +4039,25 @@
             group: root
           notify: reload systemd
 
-        - name: Install the read cache counters exporter
-          ansible.builtin.copy:
-            src: files/devvm/devvm-cache-stats
-            dest: /usr/local/bin/devvm-cache-stats
-            mode: "0755"
-            owner: root
-            group: root
-
-        - name: Install the read cache counters units
-          ansible.builtin.copy:
-            src: "files/devvm/{{ item }}"
-            dest: "/etc/systemd/system/{{ item }}"
-            mode: "0644"
-            owner: root
-            group: root
-          loop:
-            - devvm-cache-stats.service
-            - devvm-cache-stats.timer
-          notify: reload systemd
-
-        - name: Enable the read cache counters timer
+        # The SSD read cache was removed on 2026-12-21
+        # (docs/runbooks/devvm-t3-data.md), and its counters with it.
+        - name: Stop the retired read cache counters timer
           ansible.builtin.systemd_service:
             name: devvm-cache-stats.timer
-            enabled: true
-            state: started
-            daemon_reload: true
-          when: not ansible_check_mode
+            enabled: false
+            state: stopped
+          failed_when: false
+
+        - name: Remove the read cache counters
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /usr/local/bin/devvm-cache-stats
+            - /etc/systemd/system/devvm-cache-stats.service
+            - /etc/systemd/system/devvm-cache-stats.timer
+            - /var/lib/node_exporter/textfile/devvm_cache.prom
+          notify: reload systemd
 
     - name: Enable the pane swap guard timer
       ansible.builtin.systemd_service:

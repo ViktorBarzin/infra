@@ -2421,49 +2421,6 @@ serverFiles:
             annotations:
               summary: "devvm fairness guard has not run for {{ $value | humanizeDuration }}"
               description: "devvm-pane-swap-guard.timer runs every 5 minutes and does two jobs: it keeps recently used tmux panes out of swap, and it is the only thing exporting the per-slice floor, pressure and swap-failure metrics the other rules in this group depend on. While it is stale those metrics are frozen, so absence of an alert stops meaning anything. Check it: systemctl status devvm-pane-swap-guard.timer and journalctl -u devvm-pane-swap-guard.service -n 20. Run it by hand with DEVVM_PANE_GUARD_DRY_RUN=1 to see what it would do without writing."
-          # The devvm read cache: a writethrough dm-cache of the root LV on the
-          # host's 850 EVO (docs/runbooks/devvm-read-cache.md). Only write hits
-          # reach the SSD, and the wear budget is 22.6 GB a day: what the
-          # DiskSSDWearPace 10-year line leaves after HA Sofia. A smaller cache
-          # writes less, so the fix for this alert is to shrink the cache.
-          - alert: DevvmReadCacheOverWearBudget
-            # increase()/7, not rate(): rate() over a series younger than 7
-            # days is its recent slope, so the one-time fill after a build
-            # would read as a week at that pace.
-            expr: increase(devvm_cache_ssd_written_bytes_total{instance="devvm"}[7d]) / 7 > 22.6e9
-            for: 1h
-            labels:
-              severity: warning
-            annotations:
-              summary: "devvm read cache writes {{ $value | humanize }}B/day to the SSD, over its 22.6 GB/day wear budget"
-              description: "At this week's pace the devvm read cache eats into the SSD's remaining rated writes faster than the 10-year plan. Shrink the cache (runbook: docs/runbooks/devvm-read-cache.md, Grow or shrink the cache), or find a new hot writer on the root LV: rate(devvm_cache_write_hits_total[1h]) against rate(devvm_cache_write_misses_total[1h])."
-          - alert: DevvmReadCacheWearFast
-            # The 7-day alert above sees a runaway writer a week late. This one
-            # fires when one day runs at twice the budget. Building or resizing
-            # the cache writes its size once (32 GiB), so it can fire on that day.
-            expr: increase(devvm_cache_ssd_written_bytes_total{instance="devvm"}[1d]) > 45.2e9
-            for: 6h
-            labels:
-              severity: warning
-            annotations:
-              summary: "devvm read cache wrote {{ $value | humanize }}B to the SSD in the last day, twice its 22.6 GB/day wear budget"
-              description: "Something on the devvm root LV rewrites blocks the cache holds. Find the writer: topk(5, rate(cgroup_io_written_bytes_total{instance=\"devvm\",live=\"1\"}[1h])). If it cannot move off the root LV, shrink or remove the cache: docs/runbooks/devvm-read-cache.md. Ignore it on the day the cache was built or resized."
-          - alert: DevvmReadCacheFailed
-            expr: devvm_cache_failed{instance="devvm"} == 1
-            for: 2m
-            labels:
-              severity: critical
-            annotations:
-              summary: "devvm read cache {{ $labels.device }} failed: the devvm root disk returns I/O errors"
-              description: "dm-cache fails the whole cached LV when it cannot use its SSD, including blocks it never cached. No data is lost (writethrough), but the devvm needs the rescue steps in docs/runbooks/devvm-read-cache.md, SSD failure, from the Proxmox console."
-          - alert: DevvmReadCacheStatsStale
-            expr: time() - devvm_cache_last_run_timestamp_seconds{instance="devvm"} > 900
-            for: 10m
-            labels:
-              severity: warning
-            annotations:
-              summary: "devvm read cache counters have not updated for {{ $value | humanizeDuration }}"
-              description: "devvm-cache-stats.timer runs every minute. While it is stale, DevvmReadCacheOverWearBudget and DevvmReadCacheFailed cannot fire. Check systemctl status devvm-cache-stats.timer and journalctl -u devvm-cache-stats -n 20."
           - alert: DevvmIOStalled
             # The alert that was missing on 2026-09-12, when emo could not use
             # his sessions for about three hours and nothing fired. The only
