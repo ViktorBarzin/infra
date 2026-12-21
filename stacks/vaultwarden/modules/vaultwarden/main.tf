@@ -106,7 +106,7 @@ resource "kubernetes_deployment" "vaultwarden" {
       }
       spec {
         container {
-          image = "vaultwarden/server:1.37.5"
+          image = "vaultwarden/server:1.38.0"
           name  = "vaultwarden"
 
           resources {
