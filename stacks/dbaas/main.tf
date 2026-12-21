@@ -42,6 +42,7 @@ module "dbaas" {
   mysql_roundcubemail_password = local.viktor["mysql_roundcubemail_password"]
   mysql_freshrss_password      = local.viktor["mysql_freshrss_password"]
   pg_ha_london_password        = local.viktor["pg_ha_london_password"]
+  pg_inbox_password            = local.viktor["pg_inbox_password"]
   kube_config_path             = var.kube_config_path
   tier                         = local.tiers.cluster
 }

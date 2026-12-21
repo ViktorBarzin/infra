@@ -127,10 +127,10 @@ func buildInvitePayload(code, group string, singleUse bool, expiresAt time.Time)
 
 // akInvite is the slice of an authentik Invitation we care about.
 type akInvite struct {
-	PK        string         `json:"pk"`
-	Name      string         `json:"name"`
-	Expires   string         `json:"expires"`
-	SingleUse bool           `json:"single_use"`
+	PK        string                 `json:"pk"`
+	Name      string                 `json:"name"`
+	Expires   string                 `json:"expires"`
+	SingleUse bool                   `json:"single_use"`
 	FixedData map[string]interface{} `json:"fixed_data"`
 }
 

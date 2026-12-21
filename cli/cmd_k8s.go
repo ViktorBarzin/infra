@@ -103,7 +103,7 @@ func k8sDebug(args []string) error {
 	_ = kubectlStream(ns, "get", "pods", "-o", "wide")
 	sec("workloads")
 	_ = kubectlStream(ns, "get", "deploy,sts,ds", "-o", "wide")
-	sec("describe "+t.objectRef())
+	sec("describe " + t.objectRef())
 	_ = kubectlStream(ns, "describe", t.objectRef())
 	sec("recent logs (--tail=50)")
 	_ = kubectlStream(ns, "logs", t.objectRef(), "--tail=50")

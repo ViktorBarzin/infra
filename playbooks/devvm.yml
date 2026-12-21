@@ -5236,6 +5236,23 @@
         devvm_tl_sentry_dsn.rc != 0 or
         not (devvm_tl_sentry_dsn.stdout | trim).startswith('https://')
 
+    # The agent inbox's database login (terminal-lobby ADR-0052, spec
+    # 001-agent-inbox). agent-api holds no Vault token, so the box renders the
+    # static role's password from Vault into the env file below; the role and
+    # database are stacks/dbaas/modules/dbaas/inbox_db.tf. After a password
+    # change there, re-run this play so the URL follows.
+    - name: Read the agent inbox's database password
+      ansible.builtin.command: vault kv get -field=pg_inbox_password secret/viktor
+      delegate_to: localhost
+      become: false
+      register: devvm_tl_inbox_db_password
+      changed_when: false
+      check_mode: false
+      no_log: true
+      failed_when: >-
+        devvm_tl_inbox_db_password.rc != 0 or
+        (devvm_tl_inbox_db_password.stdout | trim | length) < 16
+
     # Replaces the file wholesale rather than editing a line into it: the
     # package owns /etc/terminal-lobby.conf and never touches this one, so this
     # is the whole of what the box overrides, and a rebuilt machine gets it.
@@ -5302,6 +5319,12 @@
           TELEMETRY_ENVIRONMENT=production
           TELEMETRY_WRITE_KEY={{ (devvm_tl_write_keys.stdout | from_json)['terminal-lobby'] }}
           SENTRY_DSN={{ devvm_tl_sentry_dsn.stdout | trim }}
+
+          # The agent inbox's store (terminal-lobby ADR-0052): agent-api is the
+          # only client of the inbox database on the shared Postgres, reached
+          # through postgresql-lb. Without this line agent-api serves no
+          # inbox socket.
+          TL_INBOX_DATABASE_URL=postgres://inbox:{{ devvm_tl_inbox_db_password.stdout | trim | urlencode | replace('/', '%2F') }}@10.0.20.200:5432/inbox?sslmode=require
 
       no_log: true
       notify: restart lobby services

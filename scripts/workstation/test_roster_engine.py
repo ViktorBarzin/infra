@@ -774,6 +774,38 @@ def test_parked_implies_t3_serve_off():
     assert d["accounts"]["emo"]["t3_serve"] is False
 
 
+def test_full_name_reaches_the_desired_account():
+    # contacts.every-member: agent-api shows the first word of the account's
+    # full name (GECOS), so "ask Viktor" maps to wizard (spec 001-agent-inbox).
+    r = _roster(
+        'users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, '
+        'full_name: "Emil Barzin"}}'
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["full_name"] == "Emil Barzin"
+
+
+def test_full_name_is_optional():
+    # contacts.every-member: no full name, and agent-api shows the account name.
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["full_name"] is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ['""', '"  "', '"Emil:Barzin"', '"Emil, Room 1"', '"Emil\\nBarzin"', "42"],
+)
+def test_full_name_rejects_what_breaks_the_gecos_field(bad):
+    # contacts.every-member: a colon or newline corrupts /etc/passwd and a
+    # comma starts the next GECOS subfield, which agent-api cuts off.
+    with pytest.raises(eng.RosterError, match="full_name"):
+        _roster(
+            "users: {emo: {authentik_user: e, k8s_user: emo, "
+            f"tier: power-user, full_name: {bad}}}}}"
+        )
+
+
 def test_infra_push_defaults_to_false_so_infra_changes_go_through_a_fork():
     r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
     d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))

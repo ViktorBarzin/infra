@@ -2779,10 +2779,13 @@ serverFiles:
             annotations:
               summary: "{{ $labels.service }} cannot reach {{ $labels.user }}'s T3: every call in the last 15m failed"
               description: "The lobby (tmux-api) or agent-api is calling {{ $labels.user }}'s T3 MCP endpoint and getting no answer, so the lobby's T3 thread list and Muse or WhatsApp T3 calls fail for that user. Check the server: systemctl status t3-serve@{{ $labels.user }} on the devvm. If it is running, check the service's token for that user in its state dir (an auth_error result means the token was refused). Which results: homelab metrics query 'sum by (result, tool) (increase(tl_t3_calls_total{service=\"{{ $labels.service }}\",user=\"{{ $labels.user }}\"}[15m]))'. Last success: tl_t3_last_success_timestamp_seconds."
-          # The agent inbox (terminal-lobby spec 001-agent-inbox, ADR-0051):
-          # agent-api serves /run/agent-api/inbox.sock for tl-inbox. A socket
-          # that failed to start leaves /v1 serving, so only this gauge shows
-          # it. Its T3 delivery calls already count in T3LobbyCallsFailing.
+          # The agent inbox (terminal-lobby spec 001-agent-inbox, ADR-0052):
+          # agent-api stores agent messages in the inbox database on the shared
+          # Postgres (stacks/dbaas inbox_db.tf, through postgresql-lb) and
+          # serves them on /run/agent-api/inbox.sock to `homelab inbox`.
+          # tl_inbox_up is 1 while the socket serves and agent-api's last ping
+          # of the database succeeded. A socket that failed to start leaves /v1
+          # serving, so only this gauge shows it.
           - alert: TLInboxDown
             expr: tl_inbox_up{job="agent-api"} == 0
             for: 10m
@@ -2790,7 +2793,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Agent inbox is down: agents cannot message other people's agents"
-              description: "agent-api is running but its inbox socket /run/agent-api/inbox.sock did not start, so tl-inbox send, reply and contacts fail for every user. Check the start error: journalctl -u agent-api | grep inbox on the devvm (a socket path in use, or the state dir's inbox.key unreadable). Restart with sudo systemctl restart agent-api."
+              description: "agent-api is running but its inbox is not working: either the socket /run/agent-api/inbox.sock is not serving, or the inbox database does not answer. While it lasts every homelab inbox command fails (exit 3, or store_unavailable for a send). Check agent-api first: journalctl -u agent-api | grep inbox on the devvm (TL_INBOX_DATABASE_URL missing from /etc/terminal-lobby.local.conf, a socket path in use, or a database error). Then the database: the pg-cluster-v18 primary, postgresql-lb 10.0.20.200:5432 from the devvm, and role inbox (password Vault secret/viktor pg_inbox_password, docs/agents/databases.md). Restart with sudo systemctl restart agent-api."
           # NOT ADDED YET, deliberately: error-rate and latency rules on
           # tl_http_requests_total and tl_http_request_duration_ms. Both series
           # start today, so there is no history to set a threshold against, and
