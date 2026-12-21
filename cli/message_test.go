@@ -41,6 +41,18 @@ func TestParseMessageArgs(t *testing.T) {
 			t.Errorf("limit = %d, want 5", o.limit)
 		}
 	})
+	// sleep.wake-on-call, link.shows-qr: viber and the link verb parse like
+	// the other platforms and verbs.
+	t.Run("viber link and read", func(t *testing.T) {
+		o, err := parseMessageArgs("link", []string{"--via", "viber"})
+		if err != nil || o.verb != "link" || canonicalVia(o.via) != "viber" {
+			t.Errorf("link: %+v, %v", o, err)
+		}
+		o, err = parseMessageArgs("read", []string{"--via=viber", "--to", "Notes", "--limit", "500"})
+		if err != nil || o.to != "Notes" || o.limit != 500 || canonicalVia(o.via) != "viber" {
+			t.Errorf("read: %+v, %v", o, err)
+		}
+	})
 	t.Run("unknown flag errors", func(t *testing.T) {
 		if _, err := parseMessageArgs("send", []string{"--nope"}); err == nil {
 			t.Error("expected error for --nope")

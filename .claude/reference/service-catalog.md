@@ -54,6 +54,7 @@
 | vpn-portal | VPN config-distribution portal (vpn.viktorbarzin.me) | vpn-portal |
 | webhook_handler | Webhook processing | webhook_handler |
 | wa-bot | WhatsApp access to Terminal Lobby sessions (Meta Cloud API), `wa.viktorbarzin.me` | wa-bot |
+| viber | Viber read and send for Claude sessions as the account owner, through `homelab message read\|send\|contacts\|link --via viber`. One Viber Desktop pod per account, linked to the owner's phone: StatefulSet `viber-viktor` in admin-only namespace `viber`, 5 Gi `proxmox-lvm-encrypted` profile volume, image `viber-session` with no Viber binary (the pinned `.deb` is fetched and checked at first start, ADR-0052). 0 replicas while idle: the CLI wakes it, an in-pod watchdog stops it after 30 idle minutes. Store key kept in memory only (`docs/architecture/viber.md`) | viber |
 | tuya-bridge | Smart home bridge | tuya-bridge |
 | ecovacs-video-proxy | On-demand camera of the London robot vacuum Yiko for HA London (RTSP 10.0.20.200:8554, 0 replicas until HA turns it on; runbook london-yiko.md) | ecovacs-video-proxy |
 | projector-logcat | Streams the London projector's logcat over adb to stdout, so Loki keeps it: `{namespace="projector-logcat"}`. One pod, job-runtime image, own adb key in Vault `secret/projector-logcat`. Details: `docs/architecture/london-site.md`, "Logs in Loki" | projector-logcat |

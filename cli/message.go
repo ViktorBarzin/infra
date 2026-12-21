@@ -29,8 +29,8 @@ import (
 //     incoming text is never fed into a send in the same step.
 
 type messageOpts struct {
-	verb   string // send | read | contacts
-	via    string // wa | messenger | instagram (read only)
+	verb   string // send | read | contacts | link
+	via    string // wa | messenger | viber | instagram (read only)
 	to     string
 	lang   string // instagram read: transcription language; empty = detect
 	search string

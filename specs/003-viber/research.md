@@ -18,7 +18,7 @@ All findings were checked on 2026-12-21 against Viktor's linked account (Windows
 ## R3. Shipping Viber
 
 - **Decision**: The image holds no Viber binary. On first start the entrypoint downloads the pinned `.deb` from Viber's CDN, checks its SHA-256 (`74024c7f1becba6f0d838641eb94289b3cdc4e840b4cb583a6f4ec5e95825bcb`, 29.7.0.15), unpacks it with `dpkg -x` onto the volume, and reuses it on later starts. A mismatch stops the pod.
-- **Rationale**: Images built here are public on ghcr. Viber's licence does not allow redistribution, so a public image must not carry it. The CDN serves only the newest build; once it moves, a fresh volume fails the checksum until the pin is bumped on purpose. The Internet Archive holds older builds (29.4.0.7 was fetched from it on 2026-12-20) and is the source for a re-pin.
+- **Rationale**: Images built here are built in public CI from a public repo, and many ghcr packages here are public. Viber's licence does not allow redistribution, so the image must not carry it. The package is private all the same, pulled with `ghcr-credentials`. The CDN serves only the newest build; once it moves, a fresh volume fails the checksum until the pin is bumped on purpose. The Internet Archive holds older builds (29.4.0.7 was fetched from it on 2026-12-20) and is the source for a re-pin.
 - **Alternatives**: a private ghcr image with a pull secret (more machinery for the same result); the linuxserver webtop image with an apt install at start, as the 2026-12-20 test pod did (installs the newest build, not a pinned one, and carries a full desktop).
 - **Meets**: build.pinned-viber.
 

@@ -106,7 +106,7 @@ it by hand on 2026-11-10.
 | Visibility | Packages | Pull mechanism |
 |------------|----------|----------------|
 | **Public** | beadboard, nextcloud-todos, claude-agent-service, claude-memory-mcp, kms-website, freedify, tuya_bridge, x402-gateway, android-emulator, wine-app | Anonymous |
-| **Private** | tv, tv-android, tv-tracker, job-hunter, instagram-poster, payslip-ingest, wealthfolio-sync, recruiter-responder, tripit, infra-cli, infra-ci, k8s-portal, excalidraw-library | `ghcr-credentials` dockerconfigjson |
+| **Private** | viber-session, tv, tv-android, tv-tracker, job-hunter, instagram-poster, payslip-ingest, wealthfolio-sync, recruiter-responder, tripit, infra-cli, infra-ci, k8s-portal, excalidraw-library | `ghcr-credentials` dockerconfigjson |
 
 Private-image pulls use the `ghcr-credentials` dockerconfigjson, cloned by the
 kyverno stack's `sync-ghcr-credentials` ClusterPolicy to an explicit
@@ -197,6 +197,7 @@ reconciled — the workflows were added to the GitHub lineage via PR):
 |-------|----------|-------------|
 | android-emulator | `build-android-emulator.yml` | public `ghcr.io/viktorbarzin/android-emulator` |
 | wine-app (base for Windows apps, ADR-0035) | `build-wine-app.yml` | public `ghcr.io/viktorbarzin/wine-app` |
+| viber-session (Viber messaging pod, specs/003-viber) | `build-viber-session.yml` | private `ghcr.io/viktorbarzin/viber-session` |
 | infra CLI | `build-cli.yml` | DockerHub `viktorbarzin/infra` (kept) + `ghcr.io/viktorbarzin/infra-cli` |
 | infra-ci | `build-infra-ci.yml` | private `ghcr.io/viktorbarzin/infra-ci` |
 | k8s-portal | `build-k8s-portal.yml` | private `ghcr.io/viktorbarzin/k8s-portal`, deployed by `.woodpecker/first-party-deploy.yml` |

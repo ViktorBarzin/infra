@@ -11,7 +11,7 @@ The CLI talks to the pod only through `kubectl exec -n <ns> <pod> -c viber -- vi
 | Container | `viber` |
 | Labels | `app=viber`, `viber-account=viktor` |
 | ServiceAccount | `viber-viktor` |
-| Role / RoleBinding | `viber-viktor-self`: `get, patch` on `statefulsets` and `statefulsets/scale`, `resourceNames = ["viber-viktor"]` |
+| Role / RoleBinding | `viber-viktor-self`: `get, patch` on `statefulsets/scale` only, `resourceNames = ["viber-viktor"]` |
 | Volume claim template | `data`, 5 Gi, `proxmox-lvm-encrypted`, mounted at `/data` |
 
 ## Environment in the container

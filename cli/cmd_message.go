@@ -23,13 +23,15 @@ var messageMessengerJS string
 func messageCommands() []Command {
 	return []Command{
 		{Path: []string{"message"}, Tier: TierRead,
-			Summary: "send/read personal messages as you (WhatsApp + Messenger; Instagram read-only; run `message --help`)", Run: messageTopHelp},
+			Summary: "send/read personal messages as you (WhatsApp, Messenger, Viber; Instagram read-only; run `message --help`)", Run: messageTopHelp},
 		{Path: []string{"message", "send"}, Tier: TierWrite,
-			Summary: "send a message as you to one chat (exact name): message send [--via wa|messenger] --to <name> \"<text>\" [--dry-run|--yes]", Run: messageSend},
+			Summary: "send a message as you to one chat (exact name): message send [--via wa|messenger|viber] --to <name> \"<text>\" [--dry-run|--yes]", Run: messageSend},
 		{Path: []string{"message", "read"}, Tier: TierRead,
-			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes and saves photos: message read [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]", Run: messageRead},
+			Summary: "read the recent thread with a contact; on Instagram also transcribes voice notes and saves photos; on Viber saves media: message read [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L]", Run: messageRead},
 		{Path: []string{"message", "contacts"}, Tier: TierRead,
-			Summary: "list addressable chats: message contacts [--via wa|messenger] [--search <q>]", Run: messageContacts},
+			Summary: "list addressable chats: message contacts [--via wa|messenger|viber] [--search <q>]", Run: messageContacts},
+		{Path: []string{"message", "link"}, Tier: TierWrite,
+			Summary: "link your Viber account to its pod: shows the login QR code until you scan it: message link --via viber", Run: messageLink},
 	}
 }
 
@@ -44,6 +46,8 @@ func canonicalVia(via string) string {
 		return "messenger"
 	case "instagram", "ig", "insta":
 		return "instagram"
+	case "viber":
+		return "viber"
 	default:
 		return via
 	}
@@ -58,6 +62,8 @@ func viaLabel(via string) string {
 		return "Messenger"
 	case "instagram":
 		return "Instagram"
+	case "viber":
+		return "Viber"
 	default:
 		return via
 	}
@@ -66,8 +72,11 @@ func viaLabel(via string) string {
 // requireVia checks that verb runs on the platform. Instagram is read-only:
 // it is the most ban-aggressive platform, so only `read` reaches it.
 func requireVia(verb, via string) error {
+	if verb == "link" && canonicalVia(via) != "viber" {
+		return fmt.Errorf("message link is only for Viber: homelab message link --via viber")
+	}
 	switch canonicalVia(via) {
-	case "wa", "messenger":
+	case "wa", "messenger", "viber":
 		return nil
 	case "instagram":
 		if verb == "read" {
@@ -75,7 +84,7 @@ func requireVia(verb, via string) error {
 		}
 		return fmt.Errorf("message %s is refused on Instagram: homelab message is read-only there (the highest ban risk of the three platforms). Use `homelab message read --via instagram --to <name>`, and reply from the Instagram app yourself", verb)
 	default:
-		return fmt.Errorf("--via %q not supported — use 'wa' (WhatsApp), 'messenger' (Facebook Messenger) or 'instagram' (read only)", via)
+		return fmt.Errorf("--via %q not supported — use 'wa' (WhatsApp), 'messenger' (Facebook Messenger), 'viber' or 'instagram' (read only)", via)
 	}
 }
 
@@ -100,6 +109,20 @@ func messageSend(args []string) error {
 		return fmt.Errorf("send requires message text: homelab message send --to <name> \"<text>\"")
 	}
 	to := strings.TrimSpace(o.to)
+	send := func() error { return sendMessageAs(o.via, to, o.text, "send", nil) }
+	if canonicalVia(o.via) == "viber" {
+		// Viber resolves the exact chat before the preview, so --dry-run and the
+		// prompt show the chat that will get the message (send.exact-chat).
+		name, deliver, err := prepareViberSend(to)
+		if err != nil {
+			_ = deliverAudited("viber", to, o.text, "send", func() error { return err })
+			return err
+		}
+		to = name
+		send = func() error {
+			return deliverAudited("viber", to, o.text, "send", func() error { return deliver(o.text) })
+		}
+	}
 
 	// Preview — the human-approval gate. Show the exact resolved recipient + text.
 	fmt.Printf("\n  → %s (as you): %s\n    %s\n\n", viaLabel(o.via), to, o.text)
@@ -120,7 +143,7 @@ func messageSend(args []string) error {
 		}
 	}
 
-	if err := sendMessageAs(o.via, to, o.text, "send", nil); err != nil {
+	if err := send(); err != nil {
 		return fmt.Errorf("send failed: %w", err)
 	}
 	fmt.Printf("✓ sent to %s (logged to %s)\n", to, auditPath())
@@ -133,7 +156,15 @@ func messageSend(args []string) error {
 // stderrTee, when set, also receives the automation's stderr so a caller can
 // say why a send failed.
 func sendMessageAs(via, to, text, action string, stderrTee io.Writer) error {
-	runErr := runMessageAutomation(messageOpts{via: via, text: text, stderrTee: stderrTee}, "send", to)
+	return deliverAudited(via, to, text, action, func() error {
+		return runMessageAutomation(messageOpts{via: via, text: text, stderrTee: stderrTee}, "send", to)
+	})
+}
+
+// deliverAudited runs one send attempt and appends its audit line
+// (send.audit): the browser automation, or the Viber pod.
+func deliverAudited(via, to, text, action string, deliver func() error) error {
+	runErr := deliver()
 	result := "sent"
 	if runErr != nil {
 		result = "error: " + runErr.Error()
@@ -159,8 +190,11 @@ func messageRead(args []string) error {
 	if o.to == "" {
 		return fmt.Errorf("read requires --to <name>")
 	}
-	if canonicalVia(o.via) == "instagram" {
+	switch canonicalVia(o.via) {
+	case "instagram":
 		return messageReadInstagram(o)
+	case "viber":
+		return messageReadViber(o)
 	}
 	return runMessageAutomation(o, "read", o.to)
 }
@@ -176,6 +210,9 @@ func messageContacts(args []string) error {
 	}
 	if err := requireVia("contacts", o.via); err != nil {
 		return err
+	}
+	if canonicalVia(o.via) == "viber" {
+		return messageContactsViber(o)
 	}
 	return runMessageAutomation(o, "contacts", "")
 }
@@ -234,8 +271,8 @@ func runMessageScript(script string, o messageOpts, action, to string, extra map
 }
 
 func messageHelp() string {
-	return `homelab message — send/read personal messages AS you (WhatsApp + Messenger;
-Instagram read-only)
+	return `homelab message — send/read personal messages AS you (WhatsApp, Messenger,
+Viber; Instagram read-only)
 
 Drives your warm, logged-in web session (WhatsApp Web / messenger.com /
 instagram.com) in the shared chrome-service browser (real Chrome, your home
@@ -243,10 +280,41 @@ IP). Sends relay as your own account. Instagram is READ-ONLY: send and contacts
 are refused there (highest ban risk).
 
 USAGE
-  homelab message send  [--via wa|messenger] --to <name> "<text>" [--dry-run] [--yes]
-  homelab message read  [--via wa|messenger|instagram] --to <name> [--limit N] [--lang L]
-  homelab message contacts [--via wa|messenger] [--search <q>]
+  homelab message send  [--via wa|messenger|viber] --to <name> "<text>" [--dry-run] [--yes]
+  homelab message read  [--via wa|messenger|instagram|viber] --to <name> [--limit N] [--lang L]
+  homelab message contacts [--via wa|messenger|viber] [--search <q>]
+  homelab message link --via viber
   (--via defaults to wa; ig and insta mean instagram)
+
+VIBER
+  Viber runs as a linked desktop device of your phone, in your own pod in the
+  cluster (one pod per account; a user with no account is refused). The pod
+  sleeps after 30 idle minutes. Any verb wakes it: "waking Viber" goes to
+  stderr, and the verb waits until Viber is linked and its message list holds
+  still for 5 s, at most 90 s ("Viber is starting" after that).
+  homelab message link --via viber
+      Prints the login QR code and saves it as
+      ` + viberDataDir() + `/qr.png.
+      Scan it with Viber on the phone. Prints "linked" or "already
+      linked". A new code prints when it changes. With no code on screen
+      it saves screen.png there, prints its path and stops; once a code
+      was shown it first waits 2 minutes, while Viber finishes a scan. It
+      never presses a button in Viber. Gives up after 10 minutes.
+  homelab message read --via viber --to "<chat>" [--limit 20]
+      The last N (1..500) messages, oldest first, in the account's time zone:
+      2026-12-21 14:05  Anna [fwd]: text. Your own messages show "me".
+      --to matches a contact or group name, case-insensitive; an exact name
+      wins, else one partial match. Photos, videos, files and voice notes are
+      saved once as ` + viberDataDir() + `/<chat>/<id>.<ext>
+      (mode 700/600) and print as [photo] <path>; one Viber has not
+      downloaded prints [photo not downloaded]. Reads never mark messages
+      read.
+  homelab message send --via viber --to "<exact chat name>" "<text>"
+      --to must match one chat name exactly (close matches print). The pod
+      checks the open chat before it types and reports "sent" only when the
+      message is in Viber's store within 30 s.
+  homelab message contacts --via viber [--search q]
+      Chat names, newest activity first.
 
 INSTAGRAM (read only)
   homelab message read --via instagram --to "<chat name>" [--limit 20] [--lang bg]

@@ -24,7 +24,7 @@ Viber Desktop for Linux runs headless in one StatefulSet pod per account. The po
 
 **Performance Goals**: read under 10 s awake, under 2 min from sleep; send under 30 s awake
 
-**Constraints**: key never at rest (key.memory-only); no Viber binary in a public image (R3); reads never write (read.no-writes); 0 MB while asleep (sleep.no-cost-stopped)
+**Constraints**: key never at rest (key.memory-only); no Viber binary in the image (R3); reads never write (read.no-writes); 0 MB while asleep (sleep.no-cost-stopped)
 
 **Scale/Scope**: 1 account now, 2 after the migration
 
