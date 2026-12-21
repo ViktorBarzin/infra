@@ -63,7 +63,9 @@ ingress:
   enabled: true
   ingressClassName: "traefik"
   annotations:
-    traefik.ingress.kubernetes.io/router.middlewares: "traefik-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd"
+    # Grafana has its own limiter: one dashboard load fires a query per panel,
+    # which the shared 10/50 limiter 429s (stacks/traefik middleware.tf).
+    traefik.ingress.kubernetes.io/router.middlewares: "traefik-grafana-rate-limit@kubernetescrd,traefik-csp-headers@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd"
     traefik.ingress.kubernetes.io/router.entrypoints: "websecure"
     gethomepage.dev/enabled: "true"
     gethomepage.dev/name: "Grafana"
