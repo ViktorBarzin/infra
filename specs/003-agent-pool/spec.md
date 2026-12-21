@@ -104,8 +104,9 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 
 1. **Given** a request with cache reads and 5-minute and 1-hour cache writes, **When** the collector copies it, **Then** the row holds each kind of token on its own and its list price in USD.
 2. **Given** plans in `stacks/agent-pool/main.tf`, **When** Viktor picks one in the dashboard's plan dropdown, **Then** every client's rolling 5h and 7d spend shows as a share of that plan's limits, with the seats the Pool would need.
-3. **Given** a client's rolling spend passes the limit of the plan it is assigned for 10 minutes, **When** Prometheus evaluates the rule, **Then** an info alert names the client, plan and window.
-4. **Given** an upstream sends `anthropic-ratelimit-unified-*` headers, **When** the collector copies the record, **Then** the headers are stored with it, so the estimates can be checked against the real meter.
+3. **Given** requests from T3 and terminal sessions in several projects, **When** Viktor opens the dashboard, **Then** each user's spend shows per project and per program.
+4. **Given** a client's rolling spend passes the limit of the plan it is assigned for 10 minutes, **When** Prometheus evaluates the rule, **Then** an info alert names the client, plan and window.
+5. **Given** an upstream sends `anthropic-ratelimit-unified-*` headers, **When** the collector copies the record, **Then** the headers are stored with it, so the estimates can be checked against the real meter.
 
 ---
 
@@ -134,6 +135,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **key.delivery**: The provisioner MUST write each switched user's **Client key** to `~/.config/agent-pool/client-key`, mode 0600, and point that user's Claude Code and pi at the **Pool**. In-cluster agents MUST get their key through ESO.
 - **switch.per-user**: The roster key `agent_pool` MUST switch one devvm user to the **Pool** or back. Turning it off MUST remove the **Pool** settings, so the user's own setup-token signs in again.
 - **switch.no-notice**: A switch MUST NOT make a user re-send a prompt or answer a question. Claude Code refuses the first send of a running session whose sign-in changed, so a switch MUST restart each of the user's idle terminal sessions on the same conversation (Terminal Lobby's Restart). Sessions started while a user is switched MUST NOT be given the user's setup-token.
+- **switch.telemetry-user**: Claude Code telemetry from a switched user MUST still name the OS user, in terminal sessions the lobby restarts or resumes and in T3 sessions. Through the **Pool**, Claude Code sends no account email or organization.
 - **sub.runtime**: **Agent subscriptions** MUST be added and removed in the **Pool**'s admin page, with no Terraform change and no client change.
 - **sub.phase1-claude**: The **Pool** MUST start with one Claude **Agent subscription**: a setup-token minted only for it, read from Vault.
 - **sub.phase1-codex**: The **Pool** MUST hold the **Shared Codex account** sign-in. The devvm copy in `/opt/codex-shared/auth.json` and its backup unit MUST be retired.
@@ -148,6 +150,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **usage.cache-split**: Each row MUST hold cache reads, 5-minute cache writes and 1-hour cache writes in their own columns. Writes the upstream does not split count as 5-minute writes.
 - **usage.list-price**: Each row MUST hold the request's price at Anthropic's list price in USD, with fast mode at twice the rate and Haiku 5.5 prompts over 100k tokens at five times. A model without a list price MUST be priced at 0.
 - **usage.ratelimit-headers**: Each row MUST hold the upstream's `anthropic-ratelimit-unified-*` and `x-codex-*` response headers, and no other header.
+- **usage.by-project**: Each row MUST hold the client's session id and User-Agent, and the program it names (claude-code, claude-sdk, pi, codex). The collector MUST serve each client's rolling 5h and 7d list-price spend per project, the project taken from the session's transcript folder (a T3 worktree counts as its repo), and spend per client and program.
 - **limits.plans-config**: Plans and their list-price limits per rolling window, and the plan each client is held to, MUST be set in `stacks/agent-pool/main.tf`. A client with no plan named MUST be held to Max.
 - **limits.metrics**: The collector MUST serve Prometheus counters of list-price USD, tokens and requests per client and model, the plan limits, each client's plan, and the last utilization each upstream sent.
 - **limits.dashboard**: A Grafana dashboard MUST show each client's rolling 5h and 7d spend as a share of the plan picked in a dropdown of every configured plan, and the seats of that plan the **Pool** would need.

@@ -74,7 +74,9 @@
             </grants>
         </netsec_writer>
         <!-- The agent-pool usage collector (stacks/agent-pool) appends
-             Pool usage records; it reads nothing. -->
+             Pool usage records. It reads back only what it needs for spend per
+             project: four columns of its own table and the session-to-folder
+             map in claude.files, never transcript content. -->
         <pool_writer>
             <password from_env="POOL_WRITER_PASSWORD"/>
             <profile>ingest</profile>
@@ -82,6 +84,8 @@
             <networks><ip>::/0</ip></networks>
             <grants>
                 <query>GRANT INSERT ON claude.pool_requests</query>
+                <query>GRANT SELECT(ts, client, session_id, list_usd) ON claude.pool_requests</query>
+                <query>GRANT SELECT(session_id, project) ON claude.files</query>
             </grants>
         </pool_writer>
         <!-- Viktor only: /etc/netsec/reader.env on the devvm is root:sudo 0640

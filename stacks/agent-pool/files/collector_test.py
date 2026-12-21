@@ -219,5 +219,52 @@ class Metrics(unittest.TestCase):
         self.assertIn('model="a\\"b\\\\c"', m.render())
 
 
+class Attribution(unittest.TestCase):
+    def test_usage_session_and_user_agent_stored(self):
+        row = collector.to_row({**RECORD, "session_id": "sess-1", "user_agent": "claude-cli/2.1.353 (external, cli)"})
+        self.assertEqual(row["session_id"], "sess-1")
+        self.assertEqual(row["user_agent"], "claude-cli/2.1.353 (external, cli)")
+        self.assertEqual(row["harness"], "claude-code")
+
+    def test_harness_from_user_agent(self):
+        h = collector.harness
+        self.assertEqual(h("claude-cli/2.1.353 (external, cli)"), "claude-code")
+        self.assertEqual(h("claude-cli/2.1.353 (external, sdk-ts, agent-sdk/0.9)"), "claude-sdk")
+        self.assertEqual(h("pi-coding-agent/0.40.1"), "pi")
+        self.assertEqual(h("codex_cli_rs/0.128.0"), "codex")
+        self.assertEqual(h("python-requests/2.32"), "python-requests")
+        self.assertEqual(h(""), "unknown")
+
+    def test_project_from_transcript_folder(self):
+        p = collector.project_from_slug
+        self.assertEqual(p("-home-ivanpetrov--t3-worktrees-tatkovagradina-t3-ef531a97-0f98e507932dda50"), "tatkovagradina")
+        self.assertEqual(p("-home-wizard-code-infra"), "infra")
+        self.assertEqual(p("-home-wizard-code-terminal-lobby"), "terminal-lobby")
+        self.assertEqual(p("-home-emo"), "~")
+        self.assertEqual(p("-home-emo-Documents-notes"), "Documents-notes")
+        self.assertEqual(p("-tmp"), "tmp")
+        self.assertEqual(p(""), "unknown")
+
+    def test_usage_by_project_metrics(self):
+        m = collector.Metrics(plans={}, client_plans={})
+        m.set_projects([
+            {"client": "emo", "slug": "-home-emo", "usd_5h": 1.5, "usd_7d": 9.25},
+            {"client": "emo", "slug": "", "usd_5h": 0, "usd_7d": 2},
+            {"client": "wizard", "slug": "-home-wizard-code-infra", "usd_5h": 3, "usd_7d": 4},
+            {"client": "wizard", "slug": "-home-wizard--t3-worktrees-infra-t3-aa-bb", "usd_5h": 1, "usd_7d": 1},
+        ])
+        text = m.render()
+        self.assertIn('agent_pool_project_usd{client="emo",project="~",window="5h"} 1.5', text)
+        self.assertIn('agent_pool_project_usd{client="emo",project="~",window="7d"} 9.25', text)
+        self.assertIn('agent_pool_project_usd{client="emo",project="unknown",window="7d"} 2', text)
+        # a T3 worktree and the repo itself are one project
+        self.assertIn('agent_pool_project_usd{client="wizard",project="infra",window="5h"} 4', text)
+
+    def test_harness_label_on_counters(self):
+        m = collector.Metrics(plans={}, client_plans={})
+        m.observe(collector.to_row({**CACHED, "user_agent": "claude-cli/2.1.353 (external, cli)"}))
+        self.assertIn('agent_pool_harness_usd_total{client="wizard",harness="claude-code"} 45.2', m.render())
+
+
 if __name__ == "__main__":
     unittest.main()

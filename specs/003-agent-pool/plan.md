@@ -38,6 +38,7 @@ CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscripti
 | 4 | claude-agent-service, t3-afk, trading-bot | a job of each shows in `claude.pool_requests` under its name |
 | 5 | Codex | held for Viktor's decision: both challengers found the Codex move risky (rotating refresh token, the management key on the devvm, no rollback) |
 | 6 | Simulated plan limits: cache split, list price and rate-limit headers in `claude.pool_requests`; collector `/metrics`; `Agent pool` rule group; `agent-pool-limits` dashboard | a live request's row carries its list price, `agent_pool_list_usd_total` matches the table's sum, the dashboard plan dropdown lists every configured plan, the alert rule evaluates |
+| 7 | Attribution: session id, User-Agent and program per row; spend per user and project; `os.user` kept in lobby restarts and T3 | the dashboard shows emo's and wizard's spend per project and program; `claude_code_*` series from a restarted lobby session carry `os_user` |
 
 ## Project Structure
 

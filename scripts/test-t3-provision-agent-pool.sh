@@ -10,6 +10,8 @@
 #   - the shell loaders (profile.d and start-claude.sh) skip the user's
 #     setup-token while the key file exists, so a new session does not warn
 #     that both it and apiKeyHelper are set (switch.no-notice)
+#   - the telemetry attribute script copies its value into the tmux session,
+#     so a lobby restart or resume keeps os.user (switch.telemetry-user)
 #
 # Run: bash scripts/test-t3-provision-agent-pool.sh
 set -uo pipefail
@@ -100,6 +102,27 @@ ok "on: profile.d drops an inherited setup-token" test -z "$(loaded sk-ant-oat01
 ok "start-claude.sh checks the key file before loading the token" \
   grep -q 'agent-pool/client-key' "$LAUNCHER"
 rm -f "$HOME_DIR/.config/agent-pool/client-key"
+
+# 7. telemetry attributes survive a respawn: the script stores them in the
+#    tmux session's environment, which respawn-pane hands to the new process
+ATTRS="$DIR/../playbooks/files/devvm/26-claude-otel-attrs.sh"
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/tmux" <<'TMUX'
+#!/bin/sh
+case "$1" in
+  display-message) echo "Hunter" ;;
+  set-environment) echo "$*" >> "$TMUX_LOG" ;;
+esac
+TMUX
+chmod +x "$tmp/bin/tmux"
+TMUX_LOG="$tmp/tmux.log"; : > "$TMUX_LOG"
+attrs="$(PATH="$tmp/bin:$PATH" TMUX=/tmp/fake,1,0 TMUX_LOG="$TMUX_LOG" sh -c '. "$0"; echo "$OTEL_RESOURCE_ATTRIBUTES"' "$ATTRS")"
+ok "attributes name the OS user and the session" test "$attrs" = "host.name=devvm,deployment.environment=homelab,os.user=$(id -un),tmux.session=Hunter"
+ok "attributes are copied into the tmux session" grep -qx "set-environment OTEL_RESOURCE_ATTRIBUTES $attrs" "$TMUX_LOG"
+: > "$TMUX_LOG"
+PATH="$tmp/bin:$PATH" TMUX_LOG="$TMUX_LOG" sh -c 'unset TMUX; . "$0"' "$ATTRS"
+no "outside tmux nothing is copied" test -s "$TMUX_LOG"
+ok "T3 sessions carry the OS user" grep -q 'OTEL_RESOURCE_ATTRIBUTES=.*os.user=%i' "$DIR/../playbooks/files/devvm/t3-serve-otel.conf"
 
 echo "agent-pool provisioning: $pass passed, $fail failed"
 (( fail == 0 ))

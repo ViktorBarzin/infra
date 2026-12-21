@@ -3276,6 +3276,15 @@
             group: root
           notify: reload systemd
 
+        - name: Name the OS user in T3's Claude telemetry
+          ansible.builtin.copy:
+            src: files/devvm/t3-serve-otel.conf
+            dest: /etc/systemd/system/t3-serve@.service.d/50-otel.conf
+            mode: "0644"
+            owner: root
+            group: root
+          notify: reload systemd
+
     # The templates (t3-serve@, claude-auth-sync@, playwright-*@) are enabled
     # per user by the provisioner, not here. tmux-persist-restore runs once at
     # boot, so it is enabled and never started from here.

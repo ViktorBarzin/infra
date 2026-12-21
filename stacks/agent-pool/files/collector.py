@@ -70,6 +70,38 @@ RATELIMIT_PREFIXES = ("anthropic-ratelimit-unified-", "x-codex-")
 UTILIZATION_RE = re.compile(r"^anthropic-ratelimit-unified-(.+)-utilization$")
 
 
+T3_WORKTREE_RE = re.compile(r"-t3-worktrees-(.+?)-t3-[0-9a-f]+(?:-[0-9a-f]+)?$")
+HOME_RE = re.compile(r"^-home-[a-z0-9_]+(?:-code)?(?:-(.*))?$")
+
+
+def harness(user_agent):
+    """The client program, from its User-Agent."""
+    ua = (user_agent or "").strip()
+    if not ua:
+        return "unknown"
+    if ua.startswith("claude-cli/"):
+        return "claude-sdk" if "sdk" in ua else "claude-code"
+    if ua.startswith("pi"):
+        return "pi"
+    if "codex" in ua.lower():
+        return "codex"
+    return ua.split("/")[0].split(" ")[0] or "unknown"
+
+
+def project_from_slug(slug):
+    """A project name from Claude Code's transcript folder (the cwd with / as -):
+    a T3 worktree counts as its repo, ~/code/<repo> as <repo>, the home dir as ~."""
+    if not slug:
+        return "unknown"
+    m = T3_WORKTREE_RE.search(slug)
+    if m:
+        return m.group(1)
+    m = HOME_RE.match(slug)
+    if m:
+        return m.group(1) or "~"
+    return slug.lstrip("-") or "unknown"
+
+
 def price_for(model):
     for prefix, price in PRICES:
         if (model or "").startswith(prefix):
@@ -130,6 +162,9 @@ def to_row(rec):
         "speed": "fast" if fast else "standard",
         "list_usd": list_usd(model, tokens, cache_read, write_5m, write_1h, fast),
         "ratelimit": ratelimit_headers(rec.get("response_headers")),
+        "session_id": rec.get("session_id", ""),
+        "user_agent": (rec.get("user_agent") or "")[:200],
+        "harness": harness(rec.get("user_agent")),
         "latency_ms": int(rec.get("latency_ms", 0)),
         "failed": bool(rec.get("failed", False)),
     }
@@ -157,6 +192,8 @@ class Metrics:
         self.tokens = {}
         self.requests = {}
         self.utilization = {}
+        self.harness_usd = {}
+        self.projects = {}
         self.lock = threading.Lock()
 
     def observe(self, row):
@@ -166,6 +203,8 @@ class Metrics:
             for kind in self.TOKEN_KINDS:
                 key = (c, m, kind)
                 self.tokens[key] = self.tokens.get(key, 0) + row[f"{kind}_tokens"]
+            hk = (c, row["harness"])
+            self.harness_usd[hk] = self.harness_usd.get(hk, 0.0) + row["list_usd"]
             key = (c, m, "true" if row["failed"] else "false")
             self.requests[key] = self.requests.get(key, 0) + 1
             for name, value in row["ratelimit"].items():
@@ -175,6 +214,17 @@ class Metrics:
                         self.utilization[(row["subscription"], match.group(1))] = float(value)
                     except ValueError:
                         pass
+
+    def set_projects(self, rows):
+        """Replace the per-project rolling spend with a fresh ClickHouse answer."""
+        projects = {}
+        for r in rows:
+            name = project_from_slug(r.get("slug", ""))
+            for window in ("5h", "7d"):
+                key = (r["client"], name, window)
+                projects[key] = projects.get(key, 0.0) + float(r.get(f"usd_{window}", 0))
+        with self.lock:
+            self.projects = projects
 
     def render(self):
         out = []
@@ -192,6 +242,11 @@ class Metrics:
                    [((("client", c), ("model", m), ("kind", k)), v) for (c, m, k), v in sorted(self.tokens.items())])
             family("agent_pool_requests_total", "counter", "Requests through the Pool.",
                    [((("client", c), ("model", m), ("failed", f)), v) for (c, m, f), v in sorted(self.requests.items())])
+            family("agent_pool_harness_usd_total", "counter", "List-price USD by client program.",
+                   [((("client", c), ("harness", h)), v) for (c, h), v in sorted(self.harness_usd.items())])
+            family("agent_pool_project_usd", "gauge",
+                   "Rolling list-price USD per project, from claude.files (lags transcript ingest by up to an hour).",
+                   [((("client", c), ("project", p), ("window", w)), v) for (c, p, w), v in sorted(self.projects.items())])
             family("agent_pool_ratelimit_utilization", "gauge",
                    "Last anthropic-ratelimit-unified-<window>-utilization an upstream sent, 0 to 1.",
                    [((("subscription", s), ("window", w)), v) for (s, w), v in sorted(self.utilization.items())])
@@ -263,6 +318,39 @@ def pop(pool_url, mgmt_key, count):
     return data if isinstance(data, list) else []
 
 
+PROJECT_QUERY = """
+SELECT p.client AS client, f.project AS slug,
+       sumIf(p.list_usd, p.ts > now() - INTERVAL 5 HOUR) AS usd_5h,
+       sum(p.list_usd) AS usd_7d
+FROM claude.pool_requests AS p
+LEFT JOIN (SELECT session_id, any(project) AS project FROM claude.files
+           WHERE session_id != '' GROUP BY session_id) AS f ON p.session_id = f.session_id
+WHERE p.ts > now() - INTERVAL 7 DAY
+GROUP BY client, slug
+FORMAT JSONEachRow
+"""
+
+
+def clickhouse_query(ch_url, user, password, sql):
+    req = urllib.request.Request(
+        f"{ch_url}/?{urllib.parse.urlencode({'join_use_nulls': '0'})}",
+        data=sql.encode(),
+        headers={"X-ClickHouse-User": user, "X-ClickHouse-Key": password},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return [json.loads(line) for line in r.read().decode().splitlines() if line]
+
+
+def project_loop(metrics, ch_url, user, password, interval):
+    while True:
+        try:
+            metrics.set_projects(clickhouse_query(ch_url, user, password, PROJECT_QUERY))
+        except Exception as e:  # keep the last answer; try again next round
+            log(f"project query failed: {e}")
+        time.sleep(interval)
+
+
 def clickhouse_sender(ch_url, user, password):
     query = urllib.parse.urlencode({
         "query": "INSERT INTO claude.pool_requests FORMAT JSONEachRow",
@@ -294,6 +382,12 @@ def main():
         client_plans=json.loads(os.environ.get("CLIENT_PLANS_JSON", "{}")),
     )
     serve_metrics(metrics, int(os.environ.get("METRICS_PORT", "9108")))
+    threading.Thread(
+        target=project_loop,
+        args=(metrics, os.environ["CH_URL"], os.environ["CH_USER"], os.environ["CH_PASSWORD"],
+              float(os.environ.get("PROJECT_INTERVAL_SECONDS", "300"))),
+        daemon=True,
+    ).start()
     reported_drops = 0
     log("collector started")
     while True:

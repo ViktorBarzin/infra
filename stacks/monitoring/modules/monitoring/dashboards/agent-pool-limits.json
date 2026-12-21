@@ -504,7 +504,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 40,
         "w": 24,
         "h": 8
       },
@@ -513,6 +513,128 @@
         "uid": "PBFA97CFB590B2093"
       },
       "id": 11
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Rolling spend per user and project",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "description": "List-price USD over the rolling 5h and 7d windows, per client and project. Project comes from the session's transcript folder in claude.files: a T3 worktree counts as its repo, ~/code/<repo> as <repo>, the home dir as ~. Sessions not yet ingested (up to an hour) and pi show as unknown.",
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "agent_pool_project_usd{window=\"5h\"}",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "agent_pool_project_usd{window=\"7d\"}",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "window": true,
+              "instance": true,
+              "job": true,
+              "namespace": true,
+              "pod": true,
+              "app": true,
+              "pod_template_hash": true,
+              "node": true
+            },
+            "indexByName": {
+              "client": 0,
+              "project": 1,
+              "Value #A": 2,
+              "Value #B": 3
+            },
+            "renameByName": {
+              "Value #A": "USD, 5h",
+              "Value #B": "USD, 7d"
+            }
+          }
+        }
+      ],
+      "options": {
+        "sortBy": [
+          {
+            "displayName": "USD, 7d",
+            "desc": true
+          }
+        ]
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "List-price spend per hour, per user and program",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "description": "Program from the request's User-Agent: claude-code (terminal), claude-sdk (T3 and other SDK hosts), pi, codex.",
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 10
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "expr": "sum by (client, harness) (increase(agent_pool_harness_usd_total[1h]))",
+          "legendFormat": "{{client}} {{harness}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2
+        },
+        "overrides": []
+      }
     }
   ]
 }

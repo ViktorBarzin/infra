@@ -624,7 +624,10 @@ FROM claude.codex_sessions;
 -- reads; the cache_* columns split them. list_usd is the request at Anthropic's
 -- list price (0 for an unpriced model); ratelimit holds the upstream's
 -- anthropic-ratelimit-unified-* and x-codex-* response headers, for
--- calibrating the simulated plan limits (spec 003, limits.*).
+-- calibrating the simulated plan limits (spec 003, limits.*). session_id is
+-- the client's session (Claude Code's X-Claude-Code-Session-Id) and joins
+-- claude.files for the project; harness is the client program, from
+-- user_agent (usage.by-project).
 CREATE TABLE IF NOT EXISTS claude.pool_requests
 (
     ts               DateTime64(3, 'UTC'),
@@ -649,7 +652,10 @@ CREATE TABLE IF NOT EXISTS claude.pool_requests
     cache_write_1h_tokens UInt64,
     speed            LowCardinality(String),
     list_usd         Float64,
-    ratelimit        Map(LowCardinality(String), String)
+    ratelimit        Map(LowCardinality(String), String),
+    session_id       String,
+    user_agent       String,
+    harness          LowCardinality(String)
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
