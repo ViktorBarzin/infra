@@ -177,6 +177,20 @@ refresh_user_clone() {
     || log "WARN: $user:$sub master not fast-forwardable (local commits?) — left as-is"
 }
 
+# The account's full name (GECOS) follows roster.yaml's full_name, existing
+# accounts included. agent-api's inbox shows its first word as the display
+# name, so an agent told "ask Viktor" finds wizard in `homelab inbox contacts`
+# (terminal-lobby spec 001-agent-inbox). A row without full_name ("-") leaves
+# the field alone. getent finds no account on a dry run's new user.
+sync_full_name() {  # sync_full_name USER FULL_NAME
+  local user="$1" want="$2" have
+  [[ -z "$want" || "$want" == "-" ]] && return 0
+  have="$(getent passwd "$user" | cut -d: -f5)" || true
+  [[ "$have" == "$want" ]] && return 0
+  log "full name: $user -> $want"
+  run usermod -c "$want" "$user"
+}
+
 # Every infra clone runs the tracked hooks in .githooks: the pre-commit refuses
 # a git-crypt file staged unencrypted or encrypted twice, then each hook hands
 # over to the clone's own .git/hooks (wizard's gitleaks shim, beads). The path
@@ -2461,7 +2475,7 @@ stage_shared_auth
 # 4) per-account: create-if-absent + ADDITIVE tier groups (never strip) + locked clone
 # NB: empty @tsv fields collapse under tab-IFS read (tab is IFS whitespace), so
 # the jq below emits "-" for empty groups/repos and we map it back here.
-while IFS=$'\t' read -r os_user tier shell groups_csv code_layout repos_csv claude_auth dotfiles revoked_csv rootless_docker; do
+while IFS=$'\t' read -r os_user tier shell groups_csv code_layout repos_csv claude_auth dotfiles revoked_csv rootless_docker full_name; do
   [[ "$groups_csv" == "-" ]] && groups_csv=""
   [[ "$revoked_csv" == "-" ]] && revoked_csv=""
   [[ "$repos_csv" == "-" ]] && repos_csv=""
@@ -2472,6 +2486,7 @@ while IFS=$'\t' read -r os_user tier shell groups_csv code_layout repos_csv clau
     run chmod 700 "/home/$os_user"
     restore_user_credentials "$os_user"    # an existing account was done in 3d
   fi
+  sync_full_name "$os_user" "$full_name"
   install_user_dotfiles "$os_user" "$dotfiles"
   install_forgejo_known_hosts "$os_user"
   [[ "$tier" == admin ]] && install_admin_infra_clone "$os_user"
@@ -2529,7 +2544,7 @@ while IFS=$'\t' read -r os_user tier shell groups_csv code_layout repos_csv clau
   install_claude_auth_sync "$os_user" "$claude_auth"   # all tiers unless roster claude_auth: false
   install_vault_token_renew "$os_user"       # every user vault-token-renew.sh has a token scope for
   install_ios_rig_units "$os_user" "$tier"   # admins, live box only, when the rig is configured
-done < <(jq -r '.accounts[] | [.os_user, .tier, .shell, (if (.groups|length)==0 then "-" else (.groups|join(",")) end), .code_layout, (if (.repos|length)==0 then "-" else (.repos|join(",")) end), (.claude_auth|tostring), (.dotfiles // "-"), (if (.revoked_groups|length)==0 then "-" else (.revoked_groups|join(",")) end), (.rootless_docker|tostring)] | @tsv' "$desired_file")
+done < <(jq -r '.accounts[] | [.os_user, .tier, .shell, (if (.groups|length)==0 then "-" else (.groups|join(",")) end), .code_layout, (if (.repos|length)==0 then "-" else (.repos|join(",")) end), (.claude_auth|tostring), (.dotfiles // "-"), (if (.revoked_groups|length)==0 then "-" else (.revoked_groups|join(",")) end), (.rootless_docker|tostring), (.full_name // "-")] | @tsv' "$desired_file")
 
 # --- session-store (disposable devvm, 2026-11-11) ---
 # 4a) agent state from the session store. On a rebuilt box, each user's

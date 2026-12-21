@@ -77,6 +77,7 @@ Not stored here, because something else already brings them back:
 - `~/.vault-token`: minted by `install_vault_token_renew` (see [vault-token-renew-devvm](vault-token-renew-devvm.md)).
 - `~/.config/claude-auth-sync/vault-token`: minted by `install_claude_auth_sync`; the Claude credential itself is backed up by `claude-auth-sync@` to `secret/workstation/claude-users/<user>`.
 - wizard's `~/.ssh/authorized_keys`: the playbook writes it from `secret/devvm-authorized-keys`.
+- `/etc/terminal-lobby.local.conf`: the playbook writes it, with agent-api's `TL_INBOX_DATABASE_URL` built from `secret/viktor` `pg_inbox_password` (the agent inbox's database login, `docs/agents/databases.md`).
 - The Bitwarden CLI login in `~/.config/Bitwarden CLI/data.json`: its server, account and API key are the `vaultwarden_*` keys in `secret/workstation/claude-users/wizard`, which `homelab vault` logs in with on its own. The 1.9 MB file is the CLI's encrypted cache. emo's copy holds no account.
 - rclone: no config exists on the box and the binary is not installed.
 - The shared ChatGPT login for codex, `/opt/codex-shared/auth.json`: every

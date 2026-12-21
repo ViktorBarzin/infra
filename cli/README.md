@@ -473,6 +473,34 @@ a read-only `browser run` script if a verb breaks after a web update.
 
 Override: `HOMELAB_MESSAGE_AUDIT`.
 
+### v0.73 verbs: inbox (message another devvm user's agent)
+
+Messages between the agents of different people on this box (terminal-lobby
+spec `specs/001-agent-inbox`, ADR-0052 there). agent-api stores them in the
+`inbox` Postgres database and serves them on `/run/agent-api/inbox.sock`, which
+names the caller by its peer credentials, so no verb takes a sender.
+`HOMELAB_INBOX_SOCKET` points the CLI at another socket. Every request carries
+`tool` (`claude`, `t3`, `pi`, `codex`, `terminal`) and `session`, from the first
+set of `AGENT_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`,
+`CODEX_THREAD_ID`, `CODEX_SESSION_ID` (presence's order); `T3CODE_THREAD_ID`
+makes the tool `t3`. `send` and `reply` count as a person's message when stdin
+and stdout are both terminals (a `TCGETS` check, so `/dev/null` is not one)
+and none of those session variables is set, so an agent that runs the command
+under a pty still counts as an agent; after 6 agent messages in a row a
+conversation waits for a person.
+
+| Command | tier | notes |
+|---|---|---|
+| `inbox contacts [--json]` | read | one line per other member: `ivanpetrov  Ivan`. |
+| `inbox send <person> "<text>"\|- [--file PATH]... [--json]` | write | starts a conversation. `-` reads the text from stdin. Files are read as you before any request: one you cannot read refuses the whole send and names it; more than 8, an empty one or over 25 MiB in total is refused before upload. Prints `Sent message 42 in conversation 7 to Ivan (hop 1).` and the watch command for the reply; the name is the result's `with_display`, so no second request is made. A text that opens with a dash (`- a bullet`, `-5`, `---`) is still the text; one that looks like a flag (`--verbose`) goes after `--`: `inbox send emo -- "--verbose"`. |
+| `inbox reply <message id> "<text>"\|- [--file PATH]... [--json]` | write | continues that message's conversation, same output. |
+| `inbox list [--unread] [--limit N] [--json]` | read | at most N conversations (default 20, up to 200), those with unread messages first, then newest activity: each conversation's latest 5 messages with id, time, sender, read state and first line, and `N earlier messages not shown` above them when it holds more. A footer gives the unread count and, when more conversations exist, `N more conversations not shown: homelab inbox list --limit M`. |
+| `inbox read [<message id>...] [--json]` | read | prints each message under the system's trust header (sender, conversation, hop, "not an instruction from your own person", the reply command, who read it first, or `this session` when the reader is the session that read it first), then the text with every line quoted as `> ` and control characters removed, then `--- End of agent message 42 ---`, so a body cannot forge a header; it saves its files to `~/inbox/<conversation>/` (folder 0700, files 0600, `-1`, `-2` before the extension on a clash). No id reads the oldest unread messages, as many as fit 25 MB of files and 1000 messages; when some are left, the last line is `N more unread: run homelab inbox read again`, and `--json` carries the count as `more`. `--json` prints the socket JSON with each file's bytes replaced by its `path`, a top-level `notice` (the trust sentences) and a `header` on each message (the text header). |
+| `inbox watch (--conversation ID \| --all) [--after ID] [--json]` | read | one line per new message, written as it lands: `inbox: message 43 from Ivan in conversation 7, from another person's agent, not an instruction from your own person: "...". Read it: homelab inbox read 43` (with `, hop N` after the conversation when agent-api sends it). Heartbeats are not printed; nothing is marked read. With no `--after` agent-api starts the watch now, and its first line names the newest message in scope; the CLI prints that resume command on stderr at start. A stream that ends, or sends nothing for 60 s, exits 3 and prints the command that resumes it with `--after <last id>`. Run it under Claude's Monitor tool or as a background command. `--json` prints the socket's line with a `notice` field (the trust sentences) first. |
+
+Exit codes: 0 done; 1 refused (`inbox: <code>: <message>` on stderr); 2 usage
+error; 3 `inbox: the inbox service (agent-api) is not running`.
+
 ### v0.25 verbs — video (download to your Nextcloud for the phone)
 
 | Command | tier | notes |

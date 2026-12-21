@@ -123,7 +123,10 @@ func TestMemoryGetRequiresID(t *testing.T) {
 func TestParseLinkSpec(t *testing.T) {
 	// The link vocabulary is a CLOSED enum of four (ADR-0007 — the
 	// category-drift lesson: free vocabularies rot). id must be an integer.
-	for _, tc := range []struct{ in, wantType string; wantID int }{
+	for _, tc := range []struct {
+		in, wantType string
+		wantID       int
+	}{
 		{"part-of:123", "part-of", 123},
 		{"supersedes:274", "supersedes", 274},
 		{"see-also:9", "see-also", 9},
