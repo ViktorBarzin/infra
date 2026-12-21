@@ -325,7 +325,10 @@ from start to finish, so it also counts:
   2026-12-18: the chrome-service broker's `POST /acquire` creates a worker pod
   and answers once Chrome in it is Ready, 5-10s cold; the service idles at
   ~0 req/s, so only a burst of cold acquires clears the floor; the
-  `ChromePool*` alerts cover the broker), `tv` (replay
+  `ChromePool*` alerts cover the broker), `agent-pool` (since 2026-12-21:
+  the model Pool of ADR-0052; each request lasts as long as the model's
+  answer, p50 4.3s and p95 29s on its first day; `IngressUpstreamDown` and
+  Uptime Kuma `[Internal] agent-pool` cover it), `tv` (replay
   chunks; `TvIngressStalled` is its latency signal) and the error-pages
   service, whose latency is other upstreams' timeouts, are excluded.
 - **Synthetic load tests.** Routes named `*-load-test-*` (since 2026-12-18)

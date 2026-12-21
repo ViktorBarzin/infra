@@ -46,6 +46,7 @@ The Client key file is written only by a provisioner run with an admin Vault tok
 - **Remove one**: delete it in the same page. Run the backup job by hand (`kubectl -n agent-pool create job --from=cronjob/agent-pool-auths-backup <name>`) so a restore does not bring it back.
 - **Roll a user back to direct**: set `agent_pool: false` on their roster row and run the provisioner, or by hand remove `apiKeyHelper` and `env.ANTHROPIC_BASE_URL` from their `~/.claude/settings.json`. Their own setup-token signs in on the next request.
 - **Pool down**: Uptime Kuma `[Internal] agent-pool` checks `/healthz`. It only proves the process is up: an expired or held sign-in shows as 401/403 or `account_on_hold` in the pod log and as `failed` rows in `claude.pool_requests`.
+- **Latency is not alerted on.** The `IngressTTFB*` rules exclude `agent-pool-*` (2026-12-21): a request lasts as long as the model's answer (p50 4.3s), so its p95 is generation time. A total outage still raises `IngressUpstreamDown`.
 - **Upgrade**: Renovate bumps the image once a week, Monday 03:00-05:00, because each bump restarts the one pod in front of every agent. The pod drains running requests for 60 s.
 
 ## Fence
