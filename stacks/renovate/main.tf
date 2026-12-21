@@ -305,14 +305,16 @@ resource "kubernetes_cron_job_v1" "renovate" {
               }
               env {
                 # Order pending updates by fixable Critical/High CVE count
-                # from Trivy (files/cve-priority.js, 2026-11-04), and after a
+                # from Trivy (files/cve-priority.js, 2026-11-04; known-exploited
+                # CVEs first since 2026-12-21), and after a
                 # successful run push the pending fixes for images with CVEs
                 # (files/cve-fix-pending.js, 2026-11-10).
                 name  = "CVE_PRIORITY"
                 value = "1"
               }
               env {
-                # Saturday (UTC): pending majors go ahead of everything else, so
+                # Saturday (UTC): pending majors go ahead of everything but fixes
+                # for known-exploited CVEs (2026-12-21), so
                 # they do not wait behind a queue that never empties
                 # (files/cve-priority.js, 2026-11-05). 0 = Sunday ... 6 = Saturday.
                 name  = "MAJORS_FIRST_WEEKDAY"
