@@ -561,6 +561,17 @@ resource "kubernetes_deployment" "claude_agent" {
       spec {
         service_account_name = kubernetes_service_account.claude_agent.metadata[0].name
         node_selector        = local.image_node_selector
+        # Above the namespace's tier-4-aux. This pod runs the fixer and alert
+        # fixer jobs as child processes, and it may run on k8s-node2 and
+        # k8s-node4 only, the same two nodes as the Woodpecker step pods,
+        # which run at tier-3-edge (400000). At tier-4-aux (200000) every CI
+        # step that needed room preempted it: on 2026-12-20 23:40, 23:59 and
+        # 00:00 UTC three pods were preempted by wp-* step pods on k8s-node4,
+        # each killing any run in flight, and node2 (99% of memory requested)
+        # had no room for the replacement, so it sat Pending 1h and fired
+        # DeploymentReplicasMismatch. At equal priority CI cannot preempt it.
+        # The restricted and error-runner pods stay tier-4-aux.
+        priority_class_name = "tier-3-edge"
 
         image_pull_secrets {
           name = "registry-credentials"
