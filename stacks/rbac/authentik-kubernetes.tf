@@ -6,9 +6,7 @@
 #   `kubernetes`        the human CLI client. Live and in daily use by kubelogin
 #                       (scripts/t3-provision-users.sh writes every user's
 #                       kubeconfig against it). Created in the Authentik UI in
-#                       Feb 2026, so Terraform does not own it yet — the
-#                       resources below describe it exactly as it runs and are
-#                       adopted via the `import` blocks, gated OFF by default.
+#                       Feb 2026 and adopted into Terraform on 2026-12-21.
 #
 #   `kubernetes-agent`  new. Same Authentik users, same groups, but a separate
 #                       issuer whose claims the apiserver maps under the
@@ -90,6 +88,16 @@ data "authentik_property_mapping_provider_scope" "groups" {
   name = "Kubernetes Groups"
 }
 
+# offline_access is what makes Authentik issue a refresh token (as in
+# stacks/tripit and stacks/cloud/cli_sign_in.tf). Without it in a provider's
+# mappings Authentik drops the scope and issues none, so kubelogin holds only a
+# 1-hour id_token and every expiry needs a fresh browser or device-code login.
+# The client must also request it: t3-provision-users.sh writes
+# `--oidc-extra-scope=offline_access` into every kubeconfig.
+data "authentik_property_mapping_provider_scope" "offline_access" {
+  scope_name = "offline_access"
+}
+
 # kubelogin drives the PKCE loopback flow, so both clients are public (no
 # secret) and both accept only a loopback redirect on an arbitrary port.
 locals {
@@ -107,20 +115,16 @@ locals {
   ]
 }
 
-# --- The human CLI client: describe-and-adopt, gated off ---------------------
+# --- The human CLI client ----------------------------------------------------
 
 variable "manage_kubernetes_oidc_app" {
   type        = bool
-  default     = false
+  default     = true
   description = <<-DESC
-    Bring the live, UI-created `kubernetes` OIDC provider and application under
-    Terraform. Default false so a plain apply touches neither: this client is
-    what every human's kubectl authenticates with, and a field this config got
-    wrong would be written back to it.
-
-    Adoption is a two-command human step, not something to flip and push. Set it
-    true, run a plan, confirm the plan is import-only with zero changes, then
-    apply. Procedure: docs/runbooks/apiserver-oidc-agent-identity.md.
+    Terraform owns the `kubernetes` OIDC provider and application, which every
+    human's kubectl authenticates with. Adopted 2026-12-21 after a plan that
+    read `2 to import, 0 to change`. Setting this false drops both resources
+    from state on the next apply plan as a destroy; do not.
   DESC
 }
 
@@ -130,7 +134,7 @@ locals {
 }
 
 # Field-for-field the live provider, read from the Authentik API on 2026-09-01
-# (provider pk 19). Change nothing here without knowing why: a diff on apply is
+# (provider pk 19), plus offline_access (2026-12-21). Change nothing here without knowing why: a diff on apply is
 # a change to the credential path every human uses to reach the cluster.
 resource "authentik_provider_oauth2" "kubernetes" {
   for_each = local.adopt_kubernetes_app
@@ -152,12 +156,13 @@ resource "authentik_provider_oauth2" "kubernetes" {
 
   allowed_redirect_uris = local.kubelogin_redirect_uris
 
-  # Order matches the live provider, so adoption plans to zero.
+  # The first four are the mappings the provider was created with in the UI.
   property_mappings = [
     data.authentik_property_mapping_provider_scope.groups.id,
     data.authentik_property_mapping_provider_scope.email_verified.id,
     data.authentik_property_mapping_provider_scope.openid.id,
     data.authentik_property_mapping_provider_scope.profile.id,
+    data.authentik_property_mapping_provider_scope.offline_access.id,
   ]
 }
 
@@ -228,7 +233,7 @@ resource "authentik_provider_oauth2" "kubernetes_agent" {
   # needs the code flow plus refresh tokens (refresh_token_validity above).
   grant_types = ["authorization_code", "refresh_token"]
 
-  # Same four mappings as the human client. The `agent:` prefix that separates
+  # Same mappings as the human client. The `agent:` prefix that separates
   # the two is applied by the apiserver, not here — Authentik emits the plain
   # email and group names for both clients.
   property_mappings = [
@@ -236,6 +241,7 @@ resource "authentik_provider_oauth2" "kubernetes_agent" {
     data.authentik_property_mapping_provider_scope.email_verified.id,
     data.authentik_property_mapping_provider_scope.openid.id,
     data.authentik_property_mapping_provider_scope.profile.id,
+    data.authentik_property_mapping_provider_scope.offline_access.id,
   ]
 }
 

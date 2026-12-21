@@ -415,6 +415,7 @@ users:
       - --oidc-extra-scope=email
       - --oidc-extra-scope=profile
       - --oidc-extra-scope=groups
+      - --oidc-extra-scope=offline_access
       interactiveMode: IfAvailable
 EOF
   log "wrote OIDC kubeconfig -> $user:~/.kube/config"
@@ -491,6 +492,7 @@ users:
       - --oidc-extra-scope=email
       - --oidc-extra-scope=profile
       - --oidc-extra-scope=groups
+      - --oidc-extra-scope=offline_access
       interactiveMode: IfAvailable
 EOF
   if cmp -s "$tmp" "$kc" 2>/dev/null; then rm -f "$tmp"; return 0; fi   # already current -> no churn
