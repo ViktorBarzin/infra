@@ -294,6 +294,27 @@ var readyClient = &http.Client{Timeout: 3 * time.Second}
 // the devvm disk. One mint per user at a time, and none until the instance is up.
 var minting sync.Map
 
+// pairWait is how long a request that finds a pairing in flight for its user
+// waits for it before answering 503. The lobby's T3 pane opens a new frame for
+// each row a person selects, so a browser with no T3 session yet that selects
+// two rows in a second sent two pairings; the second got a 503 page the pane
+// showed until something reloaded it (terminal-lobby spec 002-t3-mode).
+var pairWait = 10 * time.Second
+
+// waitForMint reports whether the user's mint in flight ended within d.
+func waitForMint(user string, d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for {
+		if _, busy := minting.Load(user); !busy {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func autoPair(e entry, w http.ResponseWriter, r *http.Request) {
 	if !instanceUp(e) {
 		log.Printf("pair for %s deferred: instance on port %d not answering yet", e.OsUser, e.Port)
@@ -302,6 +323,12 @@ func autoPair(e entry, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, busy := minting.LoadOrStore(e.OsUser, struct{}{}); busy {
+		// Back to the page asked for once the other pairing ends: its cookie
+		// lets this browser in, or the next load pairs on its own.
+		if waitForMint(e.OsUser, pairWait) {
+			http.Redirect(w, r, pairRedirectTarget(r), http.StatusFound)
+			return
+		}
 		w.Header().Set("Retry-After", "5")
 		http.Error(w, "pairing already in progress; retry shortly", http.StatusServiceUnavailable)
 		return

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -880,22 +881,54 @@ func TestAutoPairOneMintPerUser(t *testing.T) {
 	}()
 	<-started
 
-	r := httptest.NewRequest("GET", "/", nil)
+	// A second frame opened while the first pairs waits for that pairing,
+	// then goes back to its own page, where the new cookie lets it in. It
+	// used to get a 503 page, which a lobby pane shows until something
+	// reloads it (terminal-lobby spec 002-t3-mode, mode.sign-in-in-pane).
+	r := httptest.NewRequest("GET", "/env-1/thread-b?x=1", nil)
 	asOwner(r)
 	second := httptest.NewRecorder()
-	handler(second, r)
-	if second.Code != http.StatusServiceUnavailable {
-		t.Fatalf("second concurrent pair should get 503, got %d", second.Code)
+	secondDone := make(chan struct{})
+	go func() {
+		handler(second, r)
+		close(secondDone)
+	}()
+	select {
+	case <-secondDone:
+		t.Fatalf("second concurrent pair answered %d before the first pairing ended", second.Code)
+	case <-time.After(300 * time.Millisecond):
 	}
 
 	close(release)
 	<-done
+	<-secondDone
 	if first.Code != http.StatusFound {
 		t.Fatalf("first pair should complete with 302, got %d", first.Code)
+	}
+	if second.Code != http.StatusFound || second.Header().Get("Location") != "/env-1/thread-b?x=1" {
+		t.Fatalf("second pair: want 302 to its own page, got %d %q", second.Code, second.Header().Get("Location"))
 	}
 	mu2.Lock()
 	defer mu2.Unlock()
 	if minted != 1 {
 		t.Fatalf("want exactly one mint, got %d", minted)
+	}
+}
+
+func TestAutoPairBusyTooLongIs503(t *testing.T) {
+	ts := pairInstance("/api/auth/browser-session", nil)
+	defer ts.Close()
+	setTable(portOf(t, ts))
+	origWait := pairWait
+	pairWait = 50 * time.Millisecond
+	defer func() { pairWait = origWait }()
+	minting.Store("wizard", struct{}{})
+	defer minting.Delete("wizard")
+	r := httptest.NewRequest("GET", "/", nil)
+	asOwner(r)
+	w := httptest.NewRecorder()
+	handler(w, r)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a pairing that outlasts the wait should still answer 503, got %d", w.Code)
 	}
 }
