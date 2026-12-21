@@ -241,7 +241,7 @@ All managed in Terraform at `stacks/cloudflared/modules/cloudflared/cloudflare.t
 | CNAME (DKIM) | `brevo1._domainkey` | b1.viktorbarzin-me.dkim.brevo.com | Brevo outbound DKIM (delegated) |
 | CNAME (DKIM) | `brevo2._domainkey` | b2.viktorbarzin-me.dkim.brevo.com | Brevo outbound DKIM (delegated) |
 | TXT | `viktorbarzin.me` | `brevo-code:a6ef1dd9...` | Brevo domain verification |
-| TXT (DMARC) | `_dmarc` | `p=quarantine; pct=100; rua=mailto:dmarc@viktorbarzin.me` | DMARC enforcement; aggregate reports land in-domain at `dmarc@viktorbarzin.me` (tracked under code-569; current live record still points at `e21c0ff8@dmarc.mailgun.org` pending cutover) |
+| TXT (DMARC) | `_dmarc` | `p=quarantine; pct=100; sp=quarantine; adkim=r; aspf=r` | DMARC enforcement. The record asks for no reports (no `rua`/`ruf`) since 2026-12-21: Google's daily aggregate reports were noise. Add `rua=mailto:dmarc@viktorbarzin.me` back to debug delivery |
 | TXT (MTA-STS) | `_mta-sts` | `v=STSv1; id=20261031` | Points senders at the MTA-STS policy (served by the `mta-sts` Worker) |
 
 ### Known Limitation: PTR Mismatch
