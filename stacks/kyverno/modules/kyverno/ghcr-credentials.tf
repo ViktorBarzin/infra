@@ -87,9 +87,6 @@ locals {
     # namespaces (p-*): Cloud makes their pull secret from its own
     # read:packages token.
     "cloud",
-    # viber: PRIVATE ghcr.io/viktorbarzin/viber-session (Viber messaging,
-    # specs/003-viber). The StatefulSet references the cloned secret.
-    "viber",
     # stremio: PRIVATE ghcr.io/viktorbarzin/stremio-nvenc (NVENC Stremio server,
     # infra#80). Deployment references the cloned ghcr-credentials secret.
     "stremio",
