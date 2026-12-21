@@ -17,8 +17,15 @@
 // 2026-09-01, DSCF3872.jpg passes every cheap check — it exists, it is 1.9 MB,
 // it is not zero-filled, it ends in a proper ffd9 EOI marker — and libvips still
 // refuses it with "Incomplete scan detected". The only honest test is the one
-// thumbnail generation itself performs, so this asks sharp/libvips for images
-// and ffprobe for videos, which is exactly what the real job would do.
+// thumbnail generation itself performs, so this asks Immich's own image decoder
+// for images and ffprobe for videos, which is exactly what the real job would do.
+//
+// Immich v4.0.0 dropped sharp: images now go through @immich/native-core (a
+// napi binding over libvips, decodeImage + Bitmap) and require('sharp') fails
+// with MODULE_NOT_FOUND, which killed every run from 2026-12-20 and fired
+// ImmichThumbnailReconcileStale. The package is ESM, so it is loaded with
+// import(). If an Immich bump moves it again this step fails loudly, the push
+// step ships nothing, and the staleness alert fires; it never guesses.
 //
 // Order matters for IO: stat, then the NUL check on the first 64 KiB, and only
 // then a full decode. Files that are obviously destroyed are never read past
@@ -27,7 +34,8 @@
 
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
-const sharp = require('/usr/src/app/server/node_modules/sharp');
+const NATIVE_CORE = '/usr/src/app/server/node_modules/@immich/native-core/dist/index.js';
+let nativeCore;
 
 const STUCK = '/shared/stuck.tsv';
 const REPAIR = '/shared/repair.tsv';
@@ -57,7 +65,7 @@ const isZeroFilled = (path) => {
 
 const decodes = async (path, type) => {
   if (type === 'VIDEO') {
-    // sharp cannot read a container; thumbnails for video come out of ffmpeg, so
+    // libvips cannot read a container; thumbnails for video come out of ffmpeg, so
     // ask ffprobe whether a video stream is actually readable.
     execFileSync(
       'ffprobe',
@@ -66,13 +74,20 @@ const decodes = async (path, type) => {
     );
     return true;
   }
-  // A full resize, not just metadata(): a truncated or corrupt scan only throws
-  // once the decoder walks the entropy-coded data.
-  await sharp(path, { failOn: 'error' }).resize(250).webp().toBuffer();
+  // Same options media.service passes for a thumbnail (strict, because
+  // IMMICH_PROCESS_INVALID_IMAGES is unset), then pixels() so the decoder walks
+  // the entropy-coded data: a truncated or corrupt scan only throws there.
+  const bitmap = await nativeCore.decodeImage(path, { profile: 'srgb', strict: true, size: 250 });
+  try {
+    await bitmap.pixels({ steps: [], size: 250, fit: 'outside' });
+  } finally {
+    bitmap.close();
+  }
   return true;
 };
 
 const main = async () => {
+  nativeCore = await import(NATIVE_CORE);
   const lines = fs.existsSync(STUCK)
     ? fs.readFileSync(STUCK, 'utf8').split('\n').filter((l) => l.trim() !== '')
     : [];

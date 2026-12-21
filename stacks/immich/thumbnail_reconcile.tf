@@ -195,7 +195,8 @@ resource "kubernetes_cron_job_v1" "immich_thumbnail_reconcile" {
             }
 
             # 2. Can each one still be decoded? Runs on the immich image because
-            #    that is where sharp/libvips and ffprobe live — the same decoders
+            #    that is where Immich's libvips decoder (@immich/native-core since
+            #    v4.0.0, sharp before) and ffprobe live — the same decoders
             #    thumbnail generation itself uses, so the answer is the real one.
             init_container {
               name    = "classify"
