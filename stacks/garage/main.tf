@@ -530,6 +530,11 @@ locals {
     # photos at full size and their resized WebP copies, served through the
     # app's /img route, never public.
     tatkovagradina = { namespace = "tatkovagradina", quota_gib = 10, key_version = 1 }
+    # basket (stacks/basket): the Bulgarian government's daily price ZIPs
+    # (kzp/), Lidl UK leaflet PDFs (leaflets/) and Receipt photo tiles
+    # (receipts/<sub>/). 20 GiB holds the gov archive to its sunset (about
+    # 5.5 GB by August 2027) plus receipts.
+    basket = { namespace = "basket", quota_gib = 20, key_version = 1 }
   }
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }
