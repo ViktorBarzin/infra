@@ -8417,8 +8417,18 @@ serverFiles:
               severity: warning
             annotations:
               summary: "Sofia DNS answered {{ $value | printf \"%.0f\" }} queries in the last hour, under 10% of normal. Clients may not be reaching Technitium"
+          # DNSHighErrorRate needs both a count and a share of the hour's queries.
+          # SERVFAIL also comes back when one client looks up domains whose own
+          # name servers are dead (Cloudflare answers SERVFAIL too, EDE 22): on
+          # 2026-12-21 22:51-23:04 the devvm retried 11 such names, 107 SERVFAIL
+          # in 20740 queries (0.52%), and the count-only rule fired with DNS
+          # healthy. Measured over 47 days (dns_logs and this series): every
+          # real event ran at 4.4% or more (WAN outage 2026-12-15: 4.4%, 14.5%,
+          # 11%; 2026-11-25 23:00, 21 clients: 5.6%; 2026-11-10, one client in
+          # a retry loop: 6.8-7.7%), and other hours peaked at 0.52%. The 2%
+          # guard sits between the two.
           - alert: DNSHighErrorRate
-            expr: dns_anomaly_server_failure > 100
+            expr: dns_anomaly_server_failure > 100 and dns_anomaly_server_failure > 0.02 * dns_anomaly_total_queries
             for: 5m
             labels:
               severity: warning
