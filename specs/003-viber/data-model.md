@@ -1,40 +1,35 @@
 # Data model: Viber messaging
 
-The helper owns no data. Reads query a copy of Viber's store taken at each call; sends go through Viber's window.
+The relay owns no data. Reads query a copy of Viber's store taken at each call; sends go through Viber's window.
 
 ## Account (CLI map, `cli/message_viber.go`)
 
 | Field | Example | Rule |
 |---|---|---|
 | OS user | `wizard` | key of the map |
-| namespace | `viber` | the user must hold `pods/exec` there |
-| pod | `viber-viktor-0` | StatefulSet pod, stable name |
+| host | `192.168.1.230` | VM 300 |
+| port | `8765` | one per account |
+| token | Vault `secret/viber/viktor` key `token` | the caller must be able to read it |
 | time zone | `Europe/London` | used for printed times |
 
-Pod state: `asleep` (0 replicas) → `waking` → `awake` → `asleep` after 30 idle minutes.
+Viber state: `closed` → `starting` → `ready` → `closed` after 30 idle minutes.
 
-Link state: `starting` → `qr` → `linked`; `linked` → `logged_out` when the phone removes the device; `qr` → `no_qr` when Viber shows anything else.
+Link state: `qr` → `linked`; `linked` → `logged_out` when the phone removes the device; `no_qr` when Viber shows anything else.
+
+## Relay config (`%LOCALAPPDATA%\viber-relay\config.json`, written by deploy)
+
+`{"port":8765,"token_sha256":"<hex>","time_zone":"Europe/London","tested_versions":["29.9.2"]}`
 
 ## Store tables used (Viber's schema)
 
 - `ChatInfo(ChatID, Name, TimeStamp)`: a chat. `Name` is empty for 1:1 chats.
 - `ChatRelation(ChatID, ContactID)`: members.
-- `Contact(ContactID, Name, ClientName)`: people. `Number` is never printed.
+- `Contact(ContactID, Name, ClientName, Number)`: people. `Number` is used only to open a 1:1 chat and is never returned.
 - `Events(EventID, TimeStamp, Direction, ChatID, ContactID, MessageType, Body, PayloadPath, Duration, Info)`: messages.
-
-## Reader output (JSON lines, pod → CLI)
-
-`chats`: `{"chat_id":12,"name":"Notes","last":1766312083000}`
-
-`read`: `{"id":482,"ts":1766312083000,"chat":"Notes","sender":"me","dir":"out","kind":"text","text":"...","forwarded":true,"media":null}`
-
-`media` when present: `{"kind":"photo","path":"/data/.ViberPC/<n>/...","downloaded":true,"name":"IMG_1.jpg","duration":0}`. `path` is a path inside the pod; the CLI copies the file out.
-
-`send` (stdin: JSON `{"chat_id":12,"text":"..."}`): `{"result":"sent","event_id":483}` or `{"result":"wrong_chat","open":"<title>"}` or `{"result":"not_confirmed"}`.
-
-`status`: `{"newest_event":482,"state":"qr","qr":"viber://auth?..."}`, `{"state":"linked"}`, `{"state":"no_qr","screenshot":"/run/viber/screen.png"}` or `{"state":"starting"}`.
+- Draft location: found in the spike (R12).
 
 ## Validation
 
 - `--limit` is 1 to 500 (read.last-n-oldest-first).
-- A chat name matches case-insensitively; an exact match wins; two or more partial matches are an error (read.chat-by-name, read.ambiguous-chat).
+- A chat name matches case-insensitively; an exact match wins; two or more partial matches are an error (read.chat-by-name, read.ambiguous-chat). Send needs an exact match (send.exact-chat).
+- A file is at most 200 MB and must exist on the devvm (send.text-and-files).
