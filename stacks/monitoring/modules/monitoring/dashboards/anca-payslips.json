@@ -670,7 +670,9 @@
         "tooltip": {
           "mode": "multi",
           "sort": "none"
-        }
+        },
+        "xTickLabelRotation": -30,
+        "xTickLabelSpacing": 0
       },
       "id": 8,
       "datasource": {
@@ -796,7 +798,9 @@
         "tooltip": {
           "mode": "multi",
           "sort": "none"
-        }
+        },
+        "xTickLabelRotation": -30,
+        "xTickLabelSpacing": 0
       },
       "id": 9,
       "datasource": {
@@ -936,7 +940,7 @@
             "fillOpacity": 0,
             "showPoints": "always",
             "pointSize": 5,
-            "spanNulls": false
+            "spanNulls": true
           }
         },
         "overrides": []
@@ -1005,7 +1009,7 @@
     {
       "type": "table",
       "title": "Payslips found and missing",
-      "description": "Every month from the first payslip to this month. MISSING means no payslip for that month yet. UNCHECKED means the payslip's figures did not add up when it was read (gross minus deductions is not net pay), so check it against the PDF. TWO PAYSLIPS can be a duplicate upload.",
+      "description": "Every month from the first payslip to this month. MISSING means no payslip for that month yet. A run of six or more months without payslips shows as a gap instead, such as time between jobs. UNCHECKED means the payslip's figures did not add up when it was read (gross minus deductions is not net pay), so check it against the PDF. TWO PAYSLIPS can be a duplicate upload.",
       "targets": [
         {
           "refId": "A",
@@ -1016,7 +1020,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH months AS (SELECT generate_series(DATE_TRUNC('month', MIN(pay_date)), DATE_TRUNC('month', CURRENT_DATE), INTERVAL '1 month')::date AS month FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r), per AS (SELECT DATE_TRUNC('month', pay_date)::date AS month, COUNT(*) AS n, BOOL_AND(validated) AS ok, STRING_AGG(paperless_doc_id::text, ', ') AS docs FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY 1) SELECT to_char(m.month, 'YYYY-MM') AS month, CASE WHEN p.n IS NULL THEN 'MISSING' WHEN p.n > 1 THEN 'TWO PAYSLIPS' WHEN NOT p.ok THEN 'UNCHECKED' ELSE 'ok' END AS status, p.docs AS paperless_docs FROM months m LEFT JOIN per p USING (month) ORDER BY m.month DESC"
+          "rawSql": "WITH months AS (SELECT generate_series(DATE_TRUNC('month', MIN(pay_date)), DATE_TRUNC('month', CURRENT_DATE), INTERVAL '1 month')::date AS month FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r), per AS (SELECT DATE_TRUNC('month', pay_date)::date AS month, COUNT(*) AS n, BOOL_AND(validated) AS ok, STRING_AGG(paperless_doc_id::text, ', ') AS docs FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY 1), j AS (SELECT m.month, p.n, p.ok, p.docs, p.n IS NULL AS miss FROM months m LEFT JOIN per p USING (month)), g AS (SELECT *, SUM(CASE WHEN miss THEN 0 ELSE 1 END) OVER (ORDER BY month) AS grp FROM j), runs AS (SELECT *, COUNT(*) FILTER (WHERE miss) OVER (PARTITION BY grp) AS gap_len FROM g) SELECT to_char(month, 'YYYY-MM') AS month, CASE WHEN n IS NULL AND gap_len >= 6 THEN 'GAP' WHEN n IS NULL THEN 'MISSING' WHEN n > 1 THEN 'TWO PAYSLIPS' WHEN NOT ok THEN 'UNCHECKED' ELSE 'ok' END AS status, docs AS paperless_docs FROM runs ORDER BY month DESC"
         }
       ],
       "fieldConfig": {
@@ -1065,6 +1069,11 @@
                         "color": "orange",
                         "index": 3,
                         "text": "⚠ TWO PAYSLIPS"
+                      },
+                      "GAP": {
+                        "color": "text",
+                        "index": 4,
+                        "text": "gap of 6+ months"
                       }
                     }
                   }
