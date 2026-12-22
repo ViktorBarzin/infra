@@ -13,7 +13,16 @@ ntfy (stacks/ntfy): topic sms, message cache in Postgres, 12h
    -> homelab sms wait | recent   (reader token from Vault)
 ```
 
-Scope is **every** text, by Viktor's choice on 2026-12-22, not only texts that look like a code. iMessages trigger the same automation, so they arrive too.
+## Decisions (Viktor, 2026-12-22)
+
+| decision | choice |
+|---|---|
+| what is forwarded | every text, not only ones that look like a code. iMessages trigger the same automation, so they arrive too |
+| who may read | any task of Viktor's, unattended agents included: his own sessions and the main claude-agent-service pod, whose Vault token reads `secret/*`. Not `claude-agent-restricted`, which holds none of his rights by design |
+| untrusted words | anyone can text him, so `sms wait` prints the code and sender only; `sms recent` prints the words under a header naming them as data |
+| retention | ntfy's default 12h, a server-wide setting |
+| alerts | none: no push to Viktor per text, no alert on a quiet topic (he gets few texts) |
+| token file | the signed shortcut stays in his iCloud Drive for reinstalls |
 
 ## Pieces
 
@@ -22,7 +31,7 @@ Scope is **every** text, by Viktor's choice on 2026-12-22, not only texts that l
 | ntfy users | `sms-phone`: write-only on `sms`. `sms-reader`: read-only on `sms`. Created with `ntfy user add` and `ntfy access` in the pod, like `fixer`; they live in ntfy's Postgres tables, not in Terraform. |
 | tokens | Vault `secret/sms-forward`: `phone_token`, `reader_token`, `topic`, `url`. |
 | shortcut | `scripts/sms-forward-shortcut.py` builds it with the phone token baked in, signs it on the Mac (`shortcuts sign` is macOS-only) and saves it to iCloud Drive as `SMS to lab.shortcut`. It is never served from a URL, because it holds the token. |
-| reader | `homelab sms wait [--from X] [--timeout 3m] [--lookback 2m]` prints the code on line 1. `homelab sms recent [--since 1h]` lists texts. Source `cli/cmd_sms.go`. |
+| reader | `homelab sms wait [--from X] [--timeout 3m] [--lookback 2m]` prints the code, then the sender. `homelab sms recent [--since 1h]` lists texts with their words. Source `cli/cmd_sms.go`; claude-agent-service gets it through the `infra-cli` image it copies. |
 
 The shortcut puts the token in the URL and the sender in the only header because of two format limits found in book-search (`tools/build_shortcut.py`): a variable inside a text string arrives empty, and only the first header's variable resolves.
 

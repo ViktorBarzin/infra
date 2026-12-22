@@ -168,7 +168,7 @@ ingresses through the Traefik LB (the Go form of `curl --resolve host:443:10.0.2
 | Command | Tier | What it does |
 |---|---|---|
 | `net check <host> [path]` | read | probes the host two ways — external (public DNS → Cloudflare) vs internal (Traefik LB) — with status + latency, so you can tell *where* a break is (CF? app? the LB path?) |
-| `sms wait [--from X] [--timeout 3m] [--lookback 2m]` | read | waits for a text from Viktor's iPhone that holds a one-time code and prints the code; `sms recent [--since 1h]` lists texts. Reads ntfy topic `sms` (docs/architecture/sms-forward.md) |
+| `sms wait [--from X] [--timeout 3m] [--lookback 2m]` | read | waits for a text from Viktor's iPhone that holds a one-time code and prints the code and sender, never the words; `sms recent [--since 1h]` lists texts, words marked untrusted. Reads ntfy topic `sms` (docs/architecture/sms-forward.md) |
 | `dns lookup <name> [type]` | read | resolves via Technitium (`10.0.20.201`) and public (`1.1.1.1`), diffed — surfaces split-horizon vs propagation gaps |
 | `metrics query "<promql>"` | read | Prometheus instant query (`prometheus-query.viktorbarzin.lan`); prints `value {labels}` or `--json` |
 | `metrics alerts` | read | currently-firing alerts (via the synthetic `ALERTS` series — the query frontend has no `/api/v1/alerts`) |
