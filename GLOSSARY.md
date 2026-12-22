@@ -100,17 +100,29 @@ _Avoid_: offload, overflow, burst
 A planned period when the Sofia R730 is off, opened and closed by command.
 _Avoid_: downtime, outage (an outage is unplanned)
 
-**Listed app**:
-An app named in the maintenance list that keeps running read-write on the **Island** during a **Maintenance window**.
-_Avoid_: critical app, tagged app, tier-1 app
+**Moved app**:
+An app namespace that keeps running read-write on the **Island** during a **Maintenance window**. Every app namespace that meets the rules moves, unless the maintenance list excludes it.
+_Avoid_: listed app (retired), critical app, tagged app
 
 **Island**:
-The set of services on the Dell Precision that serves the **Listed apps** without anything from Sofia during a **Maintenance window**.
+The set of services on the Dell Precision that serves the **Moved apps** without anything from Sofia during a **Maintenance window**.
 _Avoid_: standby cluster, DR site, failover cluster
 
+**Island service**:
+A service on the **Island** that **Moved apps** cannot run without, such as sign-in, the database or the cache. It has the highest **Island tier**.
+_Avoid_: platform app, core app
+
+**Island tier**:
+The rank that decides which **Twins** keep their place on the **Island** when it runs out of room. From highest: **Island services**, user-facing apps, internal apps.
+_Avoid_: priority level, class, tier-1
+
 **Twin**:
-The copy of a **Listed app** that runs on the **Island**, generated from that app's live Deployment.
+The copy of one Deployment of a **Moved app** that runs on the **Island**, generated from that Deployment.
 _Avoid_: replica, clone, shadow
+
+**Absent service**:
+A Sofia service that the **Island** does not run and that a **Moved app** works without during a **Maintenance window**, such as mail or error reporting.
+_Avoid_: allowed failure, optional dependency, soft dependency
 
 **Saved page**:
 A copy of a site's HTML page that the outage Worker keeps at Cloudflare and serves when the origin does not answer.
