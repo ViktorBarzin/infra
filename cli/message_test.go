@@ -122,3 +122,49 @@ func TestMessageWAReadKeepsRowsWithoutCopyableText(t *testing.T) {
 		t.Error("message_wa.js read no longer takes direction from the WhatsApp store")
 	}
 }
+
+// dismissPopupsSource returns the body of message_wa.js's dismissPopups.
+func dismissPopupsSource(t *testing.T) string {
+	t.Helper()
+	start := strings.Index(messageWAJS, "async function dismissPopups()")
+	if start < 0 {
+		t.Fatal("message_wa.js has no dismissPopups()")
+	}
+	end := strings.Index(messageWAJS[start:], "\n}\n")
+	if end < 0 {
+		t.Fatal("dismissPopups() has no closing brace at column 0")
+	}
+	return messageWAJS[start : start+end]
+}
+
+// WhatsApp's newer announcement dialogs ("What's new on WhatsApp Web",
+// "Manage your groups ...") sit in a data-wds-dialog-overlay that takes every
+// click on the chat list, so read, contacts and send timed out after 30 s
+// (infra#318). On 2026-12-22 getByRole found no button in them and only
+// Escape closed them, so dismissPopups must look for these dialogs and fall
+// back to Escape.
+func TestMessageWADismissesOverlayDialogs(t *testing.T) {
+	src := dismissPopupsSource(t)
+	for _, want := range []string{
+		`[data-testid="confirm-popup"]`,
+		`[data-wds-dialog-overlay="true"]`,
+		`[role="dialog"]`,
+		`page.keyboard.press('Escape')`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("dismissPopups() no longer handles %s", want)
+		}
+	}
+	if strings.Contains(src, "getByRole(") {
+		t.Error("dismissPopups() finds buttons with getByRole, which saw no button in WhatsApp's overlay dialogs (infra#318)")
+	}
+}
+
+// Only a button with a harmless label may be clicked: the dialogs sit over
+// Viktor's real account, and a wrong click could leave a group or block a chat.
+func TestMessageWADismissClicksOnlyHarmlessLabels(t *testing.T) {
+	src := dismissPopupsSource(t)
+	if !strings.Contains(src, `/^(continue|dismiss|ok|got it|close|not now)$/i`) {
+		t.Error("dismissPopups() lost its harmless-label allowlist")
+	}
+}

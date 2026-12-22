@@ -50,21 +50,53 @@ async function ensureLoggedIn() {
   await dismissPopups();
 }
 
-// dismissPopups clears an announcement dialog ("What's new on WhatsApp Web" /
-// Continue, "Start Dogfooding on Web" / Dismiss) that WhatsApp shows after a
-// re-link or an update. It covers the chat list, so every later click times
-// out after 30s. Only a button with a harmless label is clicked.
+// dismissPopups clears the announcement dialogs WhatsApp shows after a re-link
+// or an update ("What's new on WhatsApp Web" / Continue, "Start Dogfooding on
+// Web" / Dismiss, "Manage your groups, invites and join requests" / Close).
+// They cover the chat list, so every later click times out after 30s. There
+// are two kinds: the older confirm-popup, and a role=dialog inside a
+// data-wds-dialog-overlay that takes every click on the page (infra#318).
+// Only a visible button with a harmless label is clicked, topmost dialog
+// first. Escape closes a dialog that has no such button, or that a click did
+// not close. getByRole saw no button in the newer dialogs on 2026-12-22, so a
+// button's label is read from the DOM: its text or its aria-label.
 async function dismissPopups() {
-  for (let i = 0; i < 3; i++) {
-    const popup = page.locator('[data-testid="confirm-popup"]').first();
-    if (await popup.count() === 0) return;
-    const btn = popup.getByRole('button', { name: /^(continue|dismiss|ok|got it|close|not now)$/i }).first();
-    if (await btn.count() === 0) return;
-    const label = ((await btn.innerText().catch(() => '')) || '').trim();
-    await btn.click({ timeout: 5000 }).catch(() => {});
-    log(`dismissed a WhatsApp popup (${JSON.stringify(label)})`);
+  const popups = page.locator('[data-testid="confirm-popup"], [data-wds-dialog-overlay="true"], [role="dialog"]');
+  const visible = async (loc) => {
+    const out = [];
+    for (let i = (await loc.count()) - 1; i >= 0; i--) {
+      if (await loc.nth(i).isVisible().catch(() => false)) out.push(loc.nth(i));
+    }
+    return out; // last in the DOM first: the topmost dialog, and a dialog before its overlay
+  };
+  // A button's harmless label, from its text or its aria-label; '' if neither is.
+  const harmless = (b) => b.evaluate((e) => [e.innerText, e.getAttribute('aria-label')]
+    .map((s) => (s || '').trim())
+    .find((s) => /^(continue|dismiss|ok|got it|close|not now)$/i.test(s)) || '').catch(() => '');
+  for (let round = 0; round < 6; round++) {
+    const open = await visible(popups);
+    if (open.length === 0) return;
+    let btn = null;
+    let text = '';
+    for (const b of await visible(open[0].locator('button, [role="button"]'))) {
+      text = await harmless(b);
+      if (text) { btn = b; break; }
+    }
+    if (btn) {
+      if (await btn.click({ timeout: 3000 }).then(() => true, () => false)) {
+        await sleep(800);
+        if ((await visible(popups)).length < open.length) {
+          log(`dismissed a WhatsApp popup (${JSON.stringify(text)})`);
+          continue;
+        }
+      }
+    }
+    await page.keyboard.press('Escape');
+    log('pressed Escape on a WhatsApp popup');
     await sleep(800);
   }
+  const left = await visible(popups);
+  if (left.length) log(`a WhatsApp popup is still open: ${JSON.stringify((await left[0].innerText().catch(() => '')).slice(0, 120))}`);
 }
 
 // openExact opens the chat whose row title is `title`, ignoring case, and
