@@ -44,7 +44,11 @@ mx2 holds the units and secrets in `/srv/shop` (mode 700). SSH:
 4. Push the commit with `[ci skip]`.
 5. Place no test order. Check a product page and the cart in a browser.
 
-Orders pause for about 5 minutes; the edge Worker shows saved pages meanwhile.
+Orders pause from the moment the apply stops the Sofia pod until the mx2
+connector is up. The edge Worker shows saved pages in that time. The steps
+in the pause, timed on a copy: pod stop up to 30 s, final bucket pass 5-8 s,
+database copy 10-14 s (one outlier took 4 min), shop start 11 s. Expect about
+2 minutes. The apply's refresh, about 100 s, runs before the pod stops.
 
 ## Failback, after the R730 is back
 
