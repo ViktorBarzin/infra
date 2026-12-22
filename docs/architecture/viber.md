@@ -110,6 +110,10 @@ The relay refuses a Viber build not in `tested_versions` (config), returning 409
 
 A `vX.Y.Z` tag pushed to Forgejo mirrors to GitHub, where the CI builds the release zip (relay + `viber-store` + `hook.js` + a pinned, checksum-verified `frida-inject.exe`) and publishes a GitHub release. The deployer pulls that release by tag. For the host-side manual steps (no deployer), the repo ships `INSTALL.md`.
 
+### After a VM 300 reboot
+
+`wizard` signs in by itself, and its relay starts. emo's relay (`viber-relay-emo`, at his logon) and his Viber (his startup list) start only once emo is signed in again; see `docs/architecture/t3-windows.md` for the sign-in steps. The first read after a start captures the key again, which can take over 90 s; retry if the CLI reports `Viber is starting`.
+
 ### Link the first time / re-link
 
 `homelab message link --via viber` returns `already linked`, or a QR payload it renders in the terminal and saves as `qr.png`, or `no_qr` with a screenshot (`/link/window.png`) to scan. It polls up to 10 minutes and never presses a button in Viber. When the phone removes the device, reads fail `logged_out`; re-link the same way.
