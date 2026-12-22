@@ -47,6 +47,7 @@ ACCOUNTS = {
     },
 }
 TESTED_VERSIONS = ["29.9.2"]
+SCREEN_LOCK = r"C:\ProgramData\t3-windows\console.ps1"
 FRIDA_SHA = "ba6e3dd09ffebe30fc46ac03c40341bcb2691e16ba7de43030d8c2e100619c24"
 DEVVM_IP = "10.0.10.10"  # reachable from the VM; used to serve frida-inject
 REPO = "ViktorBarzin/viber-relay"
@@ -136,8 +137,11 @@ def ensure_frida(g, acct, zip_bytes):
 def write_config(g, acct):
     token = vault(acct["vault_token"], "token")
     sha = hashlib.sha256(token.encode()).hexdigest()
+    # screen_lock (relay v0.1.2+): VM 300 shares one screen between Emo, GUI
+    # agents and both relays, so sends take the console lock (ADR-0054).
     cfg = json.dumps({"port": acct["port"], "token_sha256": sha,
-                      "time_zone": acct["tz"], "tested_versions": TESTED_VERSIONS}, indent=2)
+                      "time_zone": acct["tz"], "tested_versions": TESTED_VERSIONS,
+                      "screen_lock": SCREEN_LOCK}, indent=2)
     g.exec_ps(f"New-Item -ItemType Directory -Force -Path '{acct['cfgdir']}' | Out-Null", 20)
     g.write(cfg.encode(), acct["cfgdir"] + r"\config.json")
     print("  config.json written (token sha256 only)")
@@ -179,7 +183,7 @@ def start_serve(g, acct):
     # session to the console if it is detached (autologon does this after a boot).
     # The console lock (ADR-0054) keeps this off the screen while a GUI agent or
     # Emo uses it; then the session stays detached until the holder is done.
-    lock = r"C:\ProgramData\t3-windows\console.ps1"
+    lock = SCREEN_LOCK
     console = (
         f"$lk = Test-Path '{lock}'; $ok = $true;"
         f"if($lk){{ & powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{lock}' take -Owner viber-deploy -NoSwitch -WaitSeconds 60 | Out-Null; $ok = ($LASTEXITCODE -eq 0) }};"

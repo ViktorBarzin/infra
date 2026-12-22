@@ -795,6 +795,11 @@ func (c *viberClient) send(chat viberChat, text, filePath string) error {
 		// The contract (contracts/cli.md) prescribes this exact message; the
 		// relay's reason is for the server log, not the user.
 		return errors.New("group sends need the draft check, which this Viber does not support")
+	case "screen_busy":
+		// The relay could not take the shared Windows screen (VM 300's console
+		// lock, ADR-0054); nothing was typed.
+		return fmt.Errorf("the Windows screen is busy (%s); nothing sent, try again in a few minutes",
+			strings.TrimPrefix(r.Reason, "screen busy: "))
 	default:
 		return fmt.Errorf("the Viber relay answered an unknown send result %q", r.Result)
 	}
