@@ -93,7 +93,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT SUM(gross_pay) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+          "rawSql": "SELECT SUM(gross_pay) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
         }
       ],
       "fieldConfig": {
@@ -148,7 +148,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT SUM(income_tax) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+          "rawSql": "SELECT SUM(income_tax) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
         }
       ],
       "fieldConfig": {
@@ -203,7 +203,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT SUM(national_insurance) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+          "rawSql": "SELECT SUM(national_insurance) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
         }
       ],
       "fieldConfig": {
@@ -258,7 +258,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT SUM(net_pay) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+          "rawSql": "SELECT SUM(net_pay) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
         }
       ],
       "fieldConfig": {
@@ -313,7 +313,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT ROUND(100 * SUM(income_tax + national_insurance) / NULLIF(SUM(gross_pay), 0), 1) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+          "rawSql": "SELECT ROUND(100 * SUM(income_tax + national_insurance) / NULLIF(SUM(gross_pay), 0), 1) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
         }
       ],
       "fieldConfig": {
@@ -357,7 +357,7 @@
     {
       "type": "barchart",
       "title": "Each payslip: where the gross went",
-      "description": "One stacked bar per payslip, labelled with the month it was paid. The bar's height is gross pay. Other deductions are gross minus take-home, tax and NI: medical cover, gym and similar. Months with no payslip are left out; the table at the bottom lists them.",
+      "description": "One stacked bar per payslip, labelled with the month it was paid. The bar's height is gross pay. Other deductions are gross minus take-home, tax, NI and student loan: medical cover, gym and similar. Months with no payslip are left out; the table at the bottom lists them. The label under each bar, and the tooltip's title, carry the bar's total: gross pay.",
       "targets": [
         {
           "refId": "A",
@@ -368,7 +368,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT to_char(pay_date, 'YYYY-MM') AS month, net_pay AS take_home, income_tax, national_insurance AS ni, deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date"
+          "rawSql": "SELECT to_char(pay_date, 'YYYY-MM') || ' · ' || '£' || to_char((gross_pay) / 1000.0, 'FM999990.0') || 'K' AS month, net_pay AS take_home, income_tax, national_insurance AS ni, student_loan AS loan, deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date"
         }
       ],
       "fieldConfig": {
@@ -380,6 +380,18 @@
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "month"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Paid"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -434,6 +446,25 @@
               {
                 "id": "displayName",
                 "value": "National Insurance"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "loan"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#eb6263"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Student loan"
               }
             ]
           },
@@ -492,7 +523,7 @@
     {
       "type": "barchart",
       "title": "Per tax year: where the gross went",
-      "description": "Payslip totals per UK tax year, stacked to gross pay. The current year is partial. A year with missing payslips reads low: check the table at the bottom.",
+      "description": "Payslip totals per UK tax year, stacked to gross pay. The current year is partial. A year with missing payslips reads low: check the table at the bottom. The label under each bar, and the tooltip's title, carry the bar's total: gross pay.",
       "targets": [
         {
           "refId": "A",
@@ -503,7 +534,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT tax_year, SUM(net_pay) AS take_home, SUM(income_tax) AS income_tax, SUM(national_insurance) AS ni, SUM(deductions_other) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
+          "rawSql": "SELECT tax_year || ' · ' || '£' || to_char((SUM(gross_pay)) / 1000.0, 'FM999990.0') || 'K' AS tax_year, SUM(net_pay) AS take_home, SUM(income_tax) AS income_tax, SUM(national_insurance) AS ni, SUM(student_loan) AS loan, SUM(deductions_other) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
         }
       ],
       "fieldConfig": {
@@ -515,6 +546,18 @@
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_year"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tax year"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -575,6 +618,25 @@
           {
             "matcher": {
               "id": "byName",
+              "options": "loan"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#eb6263"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Student loan"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
               "options": "deductions_other"
             },
             "properties": [
@@ -625,7 +687,7 @@
     {
       "type": "barchart",
       "title": "Per tax year: what the gross was made of",
-      "description": "Salary, bonus and other pay (back pay, allowances) per UK tax year.",
+      "description": "Salary, bonus and other pay (back pay, allowances) per UK tax year. The label under each bar, and the tooltip's title, carry the bar's total: gross pay.",
       "targets": [
         {
           "refId": "A",
@@ -636,7 +698,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT tax_year, SUM(salary) AS salary, SUM(bonus) AS bonus, SUM(income_other) AS income_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
+          "rawSql": "SELECT tax_year || ' · ' || '£' || to_char((SUM(gross_pay)) / 1000.0, 'FM999990.0') || 'K' AS tax_year, SUM(salary) AS salary, SUM(bonus) AS bonus, SUM(income_other) AS income_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
         }
       ],
       "fieldConfig": {
@@ -648,6 +710,18 @@
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_year"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tax year"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -750,7 +824,7 @@
           "editorMode": "code",
           "format": "time_series",
           "rawQuery": true,
-          "rawSql": "SELECT pay_date AS \"time\", ROUND(100 * SUM(income_tax) OVER w / NULLIF(SUM(gross_pay) OVER w, 0), 2) AS tax_pct, ROUND(100 * SUM(income_tax + national_insurance) OVER w / NULLIF(SUM(gross_pay) OVER w, 0), 2) AS tax_ni_pct FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) WINDOW w AS (PARTITION BY tax_year ORDER BY pay_date) ORDER BY pay_date"
+          "rawSql": "SELECT pay_date AS \"time\", ROUND(100 * SUM(income_tax) OVER w / NULLIF(SUM(gross_pay) OVER w, 0), 2) AS tax_pct, ROUND(100 * SUM(income_tax + national_insurance) OVER w / NULLIF(SUM(gross_pay) OVER w, 0), 2) AS tax_ni_pct FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) WINDOW w AS (PARTITION BY tax_year ORDER BY pay_date) ORDER BY pay_date"
         }
       ],
       "fieldConfig": {
@@ -893,7 +967,7 @@
     {
       "type": "netsage-sankey-panel",
       "title": "Where the money went",
-      "description": "Pay sources flow into gross pay, then out to take-home, tax, NI and other deductions. Each source is split across the outflows in proportion. Totals over the selected time range: pick one tax year in the time picker to see that year.",
+      "description": "Pay sources flow into gross pay, then out to take-home, tax, NI, student loan and other deductions. Each source is split across the outflows in proportion. Totals over the selected time range: pick one tax year in the time picker to see that year.",
       "targets": [
         {
           "refId": "A",
@@ -904,7 +978,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH agg AS (SELECT COALESCE(SUM(salary), 0) AS salary, COALESCE(SUM(bonus), 0) AS bonus, COALESCE(SUM(GREATEST(income_other, 0)), 0) AS income_other, COALESCE(SUM(net_pay), 0) AS take_home, COALESCE(SUM(income_tax), 0) AS income_tax, COALESCE(SUM(national_insurance), 0) AS ni, COALESCE(SUM(GREATEST(deductions_other, 0)), 0) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date)), src AS (SELECT 'Salary' AS source, salary AS v FROM agg UNION ALL SELECT 'Bonus', bonus FROM agg UNION ALL SELECT 'Other pay', income_other FROM agg), dst AS (SELECT 'Take-home' AS target, take_home AS v FROM agg UNION ALL SELECT 'Income tax', income_tax FROM agg UNION ALL SELECT 'National Insurance', ni FROM agg UNION ALL SELECT 'Other deductions', deductions_other FROM agg), tot AS (SELECT SUM(v) AS t FROM src) SELECT src.source, 'Gross pay' AS gross, dst.target, ROUND(src.v * dst.v / tot.t, 2) AS value FROM src, dst, tot WHERE src.v > 0 AND dst.v > 0 AND tot.t > 0"
+          "rawSql": "WITH agg AS (SELECT COALESCE(SUM(salary), 0) AS salary, COALESCE(SUM(bonus), 0) AS bonus, COALESCE(SUM(GREATEST(income_other, 0)), 0) AS income_other, COALESCE(SUM(net_pay), 0) AS take_home, COALESCE(SUM(income_tax), 0) AS income_tax, COALESCE(SUM(national_insurance), 0) AS ni, COALESCE(SUM(student_loan), 0) AS loan, COALESCE(SUM(GREATEST(deductions_other, 0)), 0) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date)), src AS (SELECT 'Salary' AS source, salary AS v FROM agg UNION ALL SELECT 'Bonus', bonus FROM agg UNION ALL SELECT 'Other pay', income_other FROM agg), dst AS (SELECT 'Take-home' AS target, take_home AS v FROM agg UNION ALL SELECT 'Income tax', income_tax FROM agg UNION ALL SELECT 'National Insurance', ni FROM agg UNION ALL SELECT 'Student loan', loan FROM agg UNION ALL SELECT 'Other deductions', deductions_other FROM agg), tot AS (SELECT SUM(v) AS t FROM src) SELECT src.source, 'Gross pay' AS gross, dst.target, ROUND(src.v * dst.v / tot.t, 2) AS value FROM src, dst, tot WHERE src.v > 0 AND dst.v > 0 AND tot.t > 0"
         }
       ],
       "options": {
@@ -942,7 +1016,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH months AS (SELECT generate_series(DATE_TRUNC('month', MIN(pay_date)), DATE_TRUNC('month', CURRENT_DATE), INTERVAL '1 month')::date AS month FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r), per AS (SELECT DATE_TRUNC('month', pay_date)::date AS month, COUNT(*) AS n, BOOL_AND(validated) AS ok, STRING_AGG(paperless_doc_id::text, ', ') AS docs FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY 1) SELECT to_char(m.month, 'YYYY-MM') AS month, CASE WHEN p.n IS NULL THEN 'MISSING' WHEN p.n > 1 THEN 'TWO PAYSLIPS' WHEN NOT p.ok THEN 'UNCHECKED' ELSE 'ok' END AS status, p.docs AS paperless_docs FROM months m LEFT JOIN per p USING (month) ORDER BY m.month DESC"
+          "rawSql": "WITH months AS (SELECT generate_series(DATE_TRUNC('month', MIN(pay_date)), DATE_TRUNC('month', CURRENT_DATE), INTERVAL '1 month')::date AS month FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r), per AS (SELECT DATE_TRUNC('month', pay_date)::date AS month, COUNT(*) AS n, BOOL_AND(validated) AS ok, STRING_AGG(paperless_doc_id::text, ', ') AS docs FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY 1) SELECT to_char(m.month, 'YYYY-MM') AS month, CASE WHEN p.n IS NULL THEN 'MISSING' WHEN p.n > 1 THEN 'TWO PAYSLIPS' WHEN NOT p.ok THEN 'UNCHECKED' ELSE 'ok' END AS status, p.docs AS paperless_docs FROM months m LEFT JOIN per p USING (month) ORDER BY m.month DESC"
         }
       ],
       "fieldConfig": {
@@ -1030,7 +1104,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT to_char(pay_date, 'YYYY-MM-DD') AS pay_date, gross_pay, net_pay, income_tax, national_insurance, deductions_other, salary, bonus, income_other, CASE WHEN taxable_pay IS NOT NULL THEN taxable_pay - gross_pay END AS taxable_benefits, tax_year, paperless_doc_id FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date DESC"
+          "rawSql": "SELECT to_char(pay_date, 'YYYY-MM-DD') AS pay_date, gross_pay, net_pay, income_tax, national_insurance, student_loan, deductions_other, salary, bonus, income_other, CASE WHEN taxable_pay IS NOT NULL THEN taxable_pay - gross_pay END AS taxable_benefits, tax_year, paperless_doc_id FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance - student_loan AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date DESC"
         }
       ],
       "fieldConfig": {
@@ -1176,6 +1250,26 @@
               {
                 "id": "displayName",
                 "value": "NI"
+              },
+              {
+                "id": "unit",
+                "value": "prefix:£"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "student_loan"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Student loan"
               },
               {
                 "id": "unit",
