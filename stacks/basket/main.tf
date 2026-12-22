@@ -20,7 +20,8 @@ variable "tls_secret_name" {
 # The module owns the namespace basket, the web Deployment with its
 # `migrate` init container, the Service, the ingress, the NetworkPolicy, the
 # ExternalSecrets and the Authentik application and groups. worker.tf adds
-# the pg-boss worker with its fetch sidecar and the Bucket's ExternalSecret.
+# the pg-boss worker with its fetch sidecar and the Bucket's ExternalSecret;
+# authentik.tf adds the first agent account.
 #
 # Prerequisites, all in place on 2026-12-21:
 # - Vault KV secret/basket: better_auth_secret, oidc_client_id (= basket)
@@ -90,6 +91,9 @@ module "app" {
   agents_group     = "Basket Agents"
   initial_user_pks = [data.authentik_user.viktor.id]
   admin_user_pks   = [data.authentik_user.viktor.id]
+  # client_credentials lets a service account in Basket Agents get a JWT with
+  # its username and app password (authentik.tf, agent).
+  grant_types = ["authorization_code", "client_credentials"]
 
   ingress = {
     homepage_description = "Grocery prices, receipts and the split"

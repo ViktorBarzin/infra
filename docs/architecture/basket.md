@@ -11,7 +11,7 @@ flowchart LR
   subgraph ns[namespace basket]
     W["Deployment basket<br/>web, :3000, /metrics :9090"]
     subgraph wp[Deployment basket-worker]
-      K["worker<br/>pg-boss, :9090"]
+      K["worker<br/>pg-boss"]
       F["fetch sidecar<br/>curl_cffi, 127.0.0.1:8081"]
     end
   end
@@ -30,7 +30,7 @@ flowchart LR
 |---|---|
 | Images | `ghcr.io/viktorbarzin/basket` (web, migrate init container, worker) and `ghcr.io/viktorbarzin/basket-fetch` (sidecar), public packages built by GitHub Actions on the mirror `ViktorBarzin/basket` |
 | Web | Deployment `basket`, 1 replica, `Recreate`. `auth = "app"`, sign-up by request: Viktor approves at `/admin/requests`. Groups Basket Users, Basket Admins and Basket Agents |
-| Worker | Deployment `basket-worker`, 1 replica, `Recreate`, `entrypoints/worker.js` from the app image. pg-boss schedules in the app's database run each Source once a day, so turning a Source off is a row change in the app, not an apply. Metrics Service `basket-worker-metrics` |
+| Worker | Deployment `basket-worker`, 1 replica, `Recreate`, `entrypoints/worker.js` from the app image. pg-boss schedules in the app's database run each Source once a day, so turning a Source off is a row change in the app, not an apply. It serves no `/metrics`; the Source gauges come from the web pod |
 | Fetch sidecar | Container `fetch` in the worker pod, on `127.0.0.1:8081` only, so it needs no Service or NetworkPolicy. One upstream request per call, never a retry. Liveness probe runs `python3` inside the container, because the kubelet's httpGet cannot reach a loopback-only port |
 | Database | `basket` on the shared CNPG cluster, `connection_limit = 10` (`stacks/dbaas` `app_databases`). Peak 9: web 5, migrate 1, worker 3 (`JOB_POOL_MAX`). Password from Vault static role `pg-basket`, rotated Tuesdays at 10:05 UTC |
 | Bucket | Garage `basket`, 20 GiB (`stacks/garage` `app_buckets`): `kzp/` the Bulgarian government's daily ZIPs, `leaflets/` Lidl UK PDFs, `receipts/<sub>/` photo tiles. Both pods read it through the ExternalSecret `basket-bucket` |
@@ -46,6 +46,7 @@ flowchart LR
 | `secret/generated/basket/oidc` | `client_secret` | written by the module from Authentik |
 | `secret/garage-apps/basket` | `S3_*` | ExternalSecret `basket-bucket` |
 | `database/static-creds/pg-basket` | password | ExternalSecret `basket-db-creds` |
+| `secret/basket-agent` | `app_password` | the first agent account, `svc-basket-agent`; written by `module.agent_token` in `stacks/basket/authentik.tf` |
 
 `claude_agent_token` is a copy of `secret/claude-agent-service` `api_bearer_token`, the one caller token the restricted pod accepts (`stacks/claude-agent-service/restricted.tf`). The service has no per-caller tokens for chat completions. After that token rotates, copy it again:
 
@@ -74,8 +75,19 @@ Do not retry a blocked site by hand from the devvm: it shares the home address. 
 
 `homelab how` sends grocery price questions here: the API at `https://basket.viktorbarzin.me/api/v1`, the MCP server at `/api/mcp` and the guide at `/agents`. An agent sends an Authentik JWT of a service account in Basket Agents as a Bearer token (app-kit `docs/stack.md`, "API clients").
 
+The provider allows the `client_credentials` grant. The first agent account is `svc-basket-agent` in Basket Agents (`stacks/basket/authentik.tf`), with its app password in Vault `secret/basket-agent` `app_password`. A token lasts 15 minutes:
+
+```sh
+curl -s https://authentik.viktorbarzin.me/application/o/token/ \
+  -d grant_type=client_credentials -d client_id=basket -d username=svc-basket-agent \
+  --data-urlencode password="$(vault kv get -mount=secret -field=app_password basket-agent)" \
+  -d scope='openid profile' | jq -r .access_token
+```
+
+An unlinked agent sees shared data only. A Shopper links it on `/agents` to share their own data. Another agent gets its own account: copy `authentik_user.agent` and `module.agent_token` with a new name and Vault path.
+
 ## CI and deploy
 
 Woodpecker repo 619 (`ViktorBarzin/basket`) is in `woodpecker_api_token` of `ci_repo_secrets`, so a push to Forgejo `master` starts the GitHub build. Its deploy sets the images of Deployments `basket` and `basket-worker`.
 
-The deploy role `ci-deploy-basket` comes from `"619" = "basket"` in `ci_deploy_repos` (`stacks/woodpecker/repo-accounts.tf`); its RoleBinding lives in namespace `basket`, so it was applied after the stack's first apply.
+The deploy role `ci-deploy-basket` comes from `"619" = "basket"` in `ci_deploy_repos` (`stacks/woodpecker/repo-accounts.tf`); its RoleBinding lives in namespace `basket`, so it was applied after the stack's first apply (2026-12-22).

@@ -18,6 +18,10 @@
 # and it sends exactly one upstream request with Chrome's TLS fingerprint
 # (curl_cffi), never retrying. It listens on 127.0.0.1:8081, so nothing
 # outside the pod reaches it and it needs no Service or NetworkPolicy.
+#
+# The worker serves no /metrics (basket src/entrypoints/worker.ts). The
+# Source gauges the Basket alert group reads come from the web pod, which
+# reads them from Postgres at each scrape (contracts/metrics-and-alerts.md).
 
 variable "fetch_image_tag" {
   type        = string
@@ -81,11 +85,6 @@ resource "kubernetes_deployment_v1" "worker" {
           # The image's entrypoint is bun, in /app, as for the module's
           # migrate init container.
           args = ["entrypoints/worker.js"]
-
-          port {
-            name           = "metrics"
-            container_port = 9090
-          }
 
           dynamic "env" {
             for_each = concat([
@@ -254,32 +253,6 @@ resource "kubernetes_manifest" "bucket" {
           remoteRef = { key = "garage-apps/basket", property = name }
         }
       ]
-    }
-  }
-}
-
-# The worker's /metrics: pg-boss queue and job series. The Source gauges the
-# Basket alert group reads come from the web pod (module Service). The
-# module's NetworkPolicy selects only the web pods, so Prometheus reaches
-# this port.
-resource "kubernetes_service_v1" "worker_metrics" {
-  metadata {
-    name      = "basket-worker-metrics"
-    namespace = module.app.namespace
-    labels    = local.worker_labels
-    annotations = {
-      "prometheus.io/scrape" = "true"
-      "prometheus.io/path"   = "/metrics"
-      "prometheus.io/port"   = "9090"
-    }
-  }
-  spec {
-    type     = "ClusterIP"
-    selector = local.worker_labels
-    port {
-      name        = "metrics"
-      port        = 9090
-      target_port = 9090
     }
   }
 }
