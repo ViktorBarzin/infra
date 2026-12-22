@@ -112,7 +112,7 @@
       "id": 14,
       "type": "table",
       "title": "Plans for reference",
-      "description": "Each plan's simulated limit: what its requests may cost at Anthropic's list price in a rolling 5 hours and in a rolling week before the plan stops them. Read from local.plans in stacks/agent-pool through Prometheus, the same numbers the Plan dropdown and the AgentPoolPlanLimit alert use.",
+      "description": "Each plan's simulated limit: what its requests may cost at Anthropic's list price in a rolling 5 hours and in a rolling week before the plan stops them. Read from local.plans in stacks/agent-pool through Prometheus, the same numbers the Plan dropdown and the AgentPoolPlanLimit alert use. Prices are per month with VAT, billed monthly, as of 2026-12-22. UK: Anthropic's UK price in pounds, 20% VAT included. Bulgaria: the EU price in euros (Pro 18, Max 90, Ultra 180 before VAT) plus Bulgaria's 20% VAT. US list price: Pro $20, Max $100, Ultra $200 before tax. Anthropic's own help pages confirm local-currency pricing but not these numbers; they come from UK and EU pricing write-ups. App-store prices are higher.",
       "datasource": {
         "type": "prometheus",
         "uid": "PBFA97CFB590B2093"
@@ -120,8 +120,8 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 12,
-        "h": 7
+        "w": 14,
+        "h": 8
       },
       "targets": [
         {
@@ -133,7 +133,7 @@
           "instant": true,
           "range": false,
           "format": "table",
-          "expr": "max by (plan, window) (agent_pool_plan_limit_usd)\nor\nlabel_replace(max by (plan) (agent_pool_plan_limit_usd{window=\"7d\"}) / scalar(max(agent_pool_plan_limit_usd{plan=\"pro\",window=\"7d\"})), \"window\", \"xpro\", \"\", \"\")"
+          "expr": "max by (plan, window) (agent_pool_plan_limit_usd)\nor\nlabel_replace(max by (plan) (agent_pool_plan_limit_usd{window=\"7d\"}) / scalar(max(agent_pool_plan_limit_usd{plan=\"pro\",window=\"7d\"})), \"window\", \"xpro\", \"\", \"\")\nor\nlabel_replace(label_replace(vector(18), \"plan\", \"pro\", \"\", \"\"), \"window\", \"uk\", \"\", \"\")\nor\nlabel_replace(label_replace(vector(90), \"plan\", \"max\", \"\", \"\"), \"window\", \"uk\", \"\", \"\")\nor\nlabel_replace(label_replace(vector(180), \"plan\", \"ultra\", \"\", \"\"), \"window\", \"uk\", \"\", \"\")\nor\nlabel_replace(label_replace(vector(21.6), \"plan\", \"pro\", \"\", \"\"), \"window\", \"bg\", \"\", \"\")\nor\nlabel_replace(label_replace(vector(108), \"plan\", \"max\", \"\", \"\"), \"window\", \"bg\", \"\", \"\")\nor\nlabel_replace(label_replace(vector(216), \"plan\", \"ultra\", \"\", \"\"), \"window\", \"bg\", \"\", \"\")"
         }
       ],
       "transformations": [
@@ -151,15 +151,19 @@
           "options": {
             "indexByName": {
               "plan\\window": 0,
-              "5h": 1,
-              "7d": 2,
-              "xpro": 3
+              "uk": 1,
+              "bg": 2,
+              "5h": 3,
+              "7d": 4,
+              "xpro": 5
             },
             "renameByName": {
               "plan\\window": "Plan",
               "5h": "Per 5 hours",
               "7d": "Per week",
-              "xpro": "Weekly, x Pro"
+              "xpro": "Weekly, x Pro",
+              "uk": "Price, UK",
+              "bg": "Price, BG"
             }
           }
         },
@@ -229,6 +233,34 @@
                 ]
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Price, UK"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "prefix:\u00a3"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Price, BG"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "prefix:\u20ac"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
           }
         ]
       },
@@ -242,14 +274,14 @@
       "type": "text",
       "title": "What the names mean",
       "gridPos": {
-        "x": 12,
+        "x": 14,
         "y": 0,
-        "w": 12,
-        "h": 7
+        "w": 10,
+        "h": 8
       },
       "options": {
         "mode": "markdown",
-        "content": "**Pro, Max, Ultra** are Anthropic's personal Claude plans, smallest to largest. A **seat** is one subscription to a plan.\n\n- **Plan** dropdown: the plan every panel below compares spend against.\n- **Share of a seat's limit**: 100% means one seat of that plan would be stopped.\n- **Seats needed**: how many seats of that plan the selected users would need.\n\nThe limits are community estimates for Opus 5.5, give or take 50%. Fast mode counts at twice the price. Nothing is enforced."
+        "content": "**Pro, Max, Ultra** are Anthropic's personal Claude plans, smallest to largest. A **seat** is one subscription.\n\n- **Share of a seat's limit**: 100% means one seat of the chosen plan would be stopped.\n- **Seats needed**: how many seats of the chosen plan the selected users need.\n\nLimits are estimates for Opus 5.5, give or take 50%. Fast mode counts double. Nothing is enforced. Prices: hover the table's info icon."
       }
     },
     {
@@ -278,7 +310,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 7,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -314,7 +346,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 7,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -349,7 +381,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 7,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -384,7 +416,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 7,
+        "y": 8,
         "w": 6,
         "h": 4
       },
@@ -443,7 +475,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 11,
+        "y": 12,
         "w": 12,
         "h": 9
       },
@@ -502,7 +534,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 11,
+        "y": 12,
         "w": 12,
         "h": 9
       },
@@ -574,7 +606,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 21,
         "w": 12,
         "h": 8
       },
@@ -620,7 +652,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 21,
         "w": 12,
         "h": 8
       },
@@ -677,7 +709,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 29,
         "w": 12,
         "h": 9
       },
@@ -732,7 +764,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 29,
         "w": 12,
         "h": 9
       },
@@ -767,7 +799,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 47,
+        "y": 48,
         "w": 24,
         "h": 8
       },
@@ -788,7 +820,7 @@
       "description": "List-price USD over the rolling 5h and 7d windows, per client and project. Project comes from the session's transcript folder in claude.files: a T3 worktree counts as its repo, ~/code/<repo> as <repo>, the home dir as ~. Sessions not yet ingested (up to an hour) and pi show as unknown.",
       "gridPos": {
         "x": 0,
-        "y": 37,
+        "y": 38,
         "w": 12,
         "h": 10
       },
@@ -876,7 +908,7 @@
       "description": "Program: t3, claude-code (terminal and Terminal Lobby), claude-sdk (other SDK hosts), pi, codex. Pool rows take it from the User-Agent, history rows from the transcript's entrypoint.",
       "gridPos": {
         "x": 12,
-        "y": 37,
+        "y": 38,
         "w": 12,
         "h": 10
       },
