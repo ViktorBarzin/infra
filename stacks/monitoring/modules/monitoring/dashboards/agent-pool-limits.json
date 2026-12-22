@@ -13,9 +13,39 @@
   },
   "refresh": "5m",
   "editable": true,
-  "description": "Simulated subscription limits for the Pool (specs/003-agent-pool, limits.*). Pick a plan; limits live in stacks/agent-pool/main.tf. Spend comes from claude.pool_requests in the claude-sessions ClickHouse, history from 2026-08 included; the alert's view and the upstream meters come from Prometheus.",
+  "description": "Simulated subscription limits for the Pool (specs/003-agent-pool, limits.*). Pick a plan; limits live in stacks/agent-pool/main.tf. Spend comes from claude.pool_requests in the claude-sessions ClickHouse, history from 2026-08 included; the alert's view and the upstream meters come from Prometheus. The User dropdown filters every panel except the upstream meters, which are per sign-in.",
   "templating": {
     "list": [
+      {
+        "name": "user",
+        "label": "User",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "claude-sessions-ch"
+        },
+        "query": {
+          "refId": "user",
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT DISTINCT client FROM claude.pool_requests ORDER BY client"
+        },
+        "definition": "SELECT DISTINCT client FROM claude.pool_requests ORDER BY client",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "sort": 0
+      },
       {
         "name": "plan",
         "label": "Plan",
@@ -92,7 +122,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 1,
-          "rawSql": "SELECT sum(list_usd) AS usd FROM claude.pool_requests WHERE ts > now() - INTERVAL 5 HOUR"
+          "rawSql": "SELECT sum(list_usd) AS usd FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts > now() - INTERVAL 5 HOUR"
         }
       ],
       "fieldConfig": {
@@ -128,7 +158,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 1,
-          "rawSql": "SELECT sum(list_usd) AS usd FROM claude.pool_requests WHERE ts > now() - INTERVAL 7 DAY"
+          "rawSql": "SELECT sum(list_usd) AS usd FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts > now() - INTERVAL 7 DAY"
         }
       ],
       "fieldConfig": {
@@ -164,7 +194,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 1,
-          "rawSql": "-- The busiest rolling 7d of the dashboard range, in seats: 5-minute buckets, rounded up.\nSELECT ceil(max(r) / nullIf(toFloat64OrZero('${limit_7d}'), 0)) AS seats FROM (\n  SELECT t, sum(usd) OVER (ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) AS r\n  FROM (SELECT intDiv(toUInt32(ts), 300) * 300 AS t, sum(list_usd) AS usd FROM claude.pool_requests\n        WHERE ts >= $__fromTime - INTERVAL 604800 SECOND AND ts <= $__toTime GROUP BY t)\n)\nWHERE t >= toUInt32($__fromTime) - 300"
+          "rawSql": "-- The busiest rolling 7d of the dashboard range, in seats: 5-minute buckets, rounded up.\nSELECT ceil(max(r) / nullIf(toFloat64OrZero('${limit_7d}'), 0)) AS seats FROM (\n  SELECT t, sum(usd) OVER (ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) AS r\n  FROM (SELECT intDiv(toUInt32(ts), 300) * 300 AS t, sum(list_usd) AS usd FROM claude.pool_requests\n        WHERE client IN (${user:singlequote}) AND ts >= $__fromTime - INTERVAL 604800 SECOND AND ts <= $__toTime GROUP BY t)\n)\nWHERE t >= toUInt32($__fromTime) - 300"
         }
       ],
       "fieldConfig": {
@@ -199,7 +229,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 1,
-          "rawSql": "-- The busiest rolling 5h of the dashboard range, in seats: 5-minute buckets, rounded up.\nSELECT ceil(max(r) / nullIf(toFloat64OrZero('${limit_5h}'), 0)) AS seats FROM (\n  SELECT t, sum(usd) OVER (ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) AS r\n  FROM (SELECT intDiv(toUInt32(ts), 300) * 300 AS t, sum(list_usd) AS usd FROM claude.pool_requests\n        WHERE ts >= $__fromTime - INTERVAL 18000 SECOND AND ts <= $__toTime GROUP BY t)\n)\nWHERE t >= toUInt32($__fromTime) - 300"
+          "rawSql": "-- The busiest rolling 5h of the dashboard range, in seats: 5-minute buckets, rounded up.\nSELECT ceil(max(r) / nullIf(toFloat64OrZero('${limit_5h}'), 0)) AS seats FROM (\n  SELECT t, sum(usd) OVER (ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) AS r\n  FROM (SELECT intDiv(toUInt32(ts), 300) * 300 AS t, sum(list_usd) AS usd FROM claude.pool_requests\n        WHERE client IN (${user:singlequote}) AND ts >= $__fromTime - INTERVAL 18000 SECOND AND ts <= $__toTime GROUP BY t)\n)\nWHERE t >= toUInt32($__fromTime) - 300"
         }
       ],
       "fieldConfig": {
@@ -234,7 +264,7 @@
           "editorType": "sql",
           "queryType": "timeseries",
           "format": 0,
-          "rawSql": "-- Rolling 5h list-price spend per client over one seat's 5h limit, on a full time grid\n-- so the line falls back to 0 when a client goes quiet.\nWITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 18000, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, client, share FROM (\n  SELECT toDateTime(t) AS time, client,\n         sum(usd) OVER (PARTITION BY client ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_5h}'), 0) AS share\n  FROM (\n    SELECT c.client AS client, g.t AS t, b.usd AS usd\n    FROM (SELECT DISTINCT client FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime) AS c\n    CROSS JOIN (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT client, intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY client, t) AS b\n      ON b.client = c.client AND b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+          "rawSql": "-- Rolling 5h list-price spend per client over one seat's 5h limit, on a full time grid\n-- so the line falls back to 0 when a client goes quiet.\nWITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 18000, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, client, share FROM (\n  SELECT toDateTime(t) AS time, client,\n         sum(usd) OVER (PARTITION BY client ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_5h}'), 0) AS share\n  FROM (\n    SELECT c.client AS client, g.t AS t, b.usd AS usd\n    FROM (SELECT DISTINCT client FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts >= toDateTime(t0) AND ts <= $__toTime) AS c\n    CROSS JOIN (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT client, intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY client, t) AS b\n      ON b.client = c.client AND b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
         }
       ],
       "fieldConfig": {
@@ -293,7 +323,7 @@
           "editorType": "sql",
           "queryType": "timeseries",
           "format": 0,
-          "rawSql": "-- Rolling 7d list-price spend per client over one seat's 7d limit, on a full time grid\n-- so the line falls back to 0 when a client goes quiet.\nWITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 604800, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, client, share FROM (\n  SELECT toDateTime(t) AS time, client,\n         sum(usd) OVER (PARTITION BY client ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_7d}'), 0) AS share\n  FROM (\n    SELECT c.client AS client, g.t AS t, b.usd AS usd\n    FROM (SELECT DISTINCT client FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime) AS c\n    CROSS JOIN (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT client, intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY client, t) AS b\n      ON b.client = c.client AND b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+          "rawSql": "-- Rolling 7d list-price spend per client over one seat's 7d limit, on a full time grid\n-- so the line falls back to 0 when a client goes quiet.\nWITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 604800, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, client, share FROM (\n  SELECT toDateTime(t) AS time, client,\n         sum(usd) OVER (PARTITION BY client ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_7d}'), 0) AS share\n  FROM (\n    SELECT c.client AS client, g.t AS t, b.usd AS usd\n    FROM (SELECT DISTINCT client FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts >= toDateTime(t0) AND ts <= $__toTime) AS c\n    CROSS JOIN (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT client, intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY client, t) AS b\n      ON b.client = c.client AND b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
         }
       ],
       "fieldConfig": {
@@ -352,7 +382,7 @@
           "editorType": "sql",
           "queryType": "timeseries",
           "format": 0,
-          "rawSql": "WITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 18000, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, seats AS \"5h window\" FROM (\n  SELECT toDateTime(t) AS time,\n         sum(usd) OVER (ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_5h}'), 0) AS seats\n  FROM (\n    SELECT g.t AS t, b.usd AS usd\n    FROM (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY t) AS b\n      ON b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+          "rawSql": "WITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 18000, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, seats AS \"5h window\" FROM (\n  SELECT toDateTime(t) AS time,\n         sum(usd) OVER (ORDER BY t RANGE BETWEEN 17999 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_5h}'), 0) AS seats\n  FROM (\n    SELECT g.t AS t, b.usd AS usd\n    FROM (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY t) AS b\n      ON b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
         },
         {
           "refId": "B",
@@ -363,7 +393,7 @@
           "editorType": "sql",
           "queryType": "timeseries",
           "format": 0,
-          "rawSql": "WITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 604800, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, seats AS \"7d window\" FROM (\n  SELECT toDateTime(t) AS time,\n         sum(usd) OVER (ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_7d}'), 0) AS seats\n  FROM (\n    SELECT g.t AS t, b.usd AS usd\n    FROM (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY t) AS b\n      ON b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
+          "rawSql": "WITH toInt64(greatest(300, $__interval_s)) AS step,\n     intDiv(toInt64(toUnixTimestamp($__fromTime)) - 604800, step) * step AS t0,\n     intDiv(toInt64(toUnixTimestamp($__toTime)), step) * step AS t1\nSELECT time, seats AS \"7d window\" FROM (\n  SELECT toDateTime(t) AS time,\n         sum(usd) OVER (ORDER BY t RANGE BETWEEN 604799 PRECEDING AND CURRENT ROW) / nullIf(toFloat64OrZero('${limit_7d}'), 0) AS seats\n  FROM (\n    SELECT g.t AS t, b.usd AS usd\n    FROM (SELECT arrayJoin(range(t0, t1 + step, step)) AS t) AS g\n    LEFT JOIN (SELECT intDiv(toInt64(toUnixTimestamp(ts)), step) * step AS t, sum(list_usd) AS usd\n               FROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts >= toDateTime(t0) AND ts <= $__toTime GROUP BY t) AS b\n      ON b.t = g.t\n  )\n)\nWHERE time >= $__fromTime\nORDER BY time\nSETTINGS join_use_nulls = 0"
         }
       ],
       "fieldConfig": {
@@ -424,7 +454,7 @@
           "editorType": "sql",
           "queryType": "timeseries",
           "format": 0,
-          "rawSql": "-- List-price USD per hour; on a long range each bar covers several hours and shows their hourly average.\nWITH greatest(3600, toUInt32($__interval_s)) AS step\nSELECT toDateTime(intDiv(toUInt32(ts), step) * step) AS time, client AS series, sum(list_usd) * 3600 / step AS usd_per_hour\nFROM claude.pool_requests\nWHERE $__timeFilter(ts)\nGROUP BY time, series\nORDER BY time"
+          "rawSql": "-- List-price USD per hour; on a long range each bar covers several hours and shows their hourly average.\nWITH greatest(3600, toUInt32($__interval_s)) AS step\nSELECT toDateTime(intDiv(toUInt32(ts), step) * step) AS time, client AS series, sum(list_usd) * 3600 / step AS usd_per_hour\nFROM claude.pool_requests\nWHERE client IN (${user:singlequote}) AND $__timeFilter(ts)\nGROUP BY time, series\nORDER BY time"
         }
       ],
       "fieldConfig": {
@@ -470,7 +500,7 @@
           "editorType": "sql",
           "queryType": "table",
           "format": 1,
-          "rawSql": "SELECT client, model, sum(list_usd) AS \"USD, 7d\", count() AS requests\nFROM claude.pool_requests WHERE ts > now() - INTERVAL 7 DAY\nGROUP BY client, model ORDER BY \"USD, 7d\" DESC"
+          "rawSql": "SELECT client, model, sum(list_usd) AS \"USD, 7d\", count() AS requests\nFROM claude.pool_requests WHERE client IN (${user:singlequote}) AND ts > now() - INTERVAL 7 DAY\nGROUP BY client, model ORDER BY \"USD, 7d\" DESC"
         }
       ],
       "options": {
@@ -520,7 +550,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "agent_pool:plan_used:ratio",
+          "expr": "agent_pool:plan_used:ratio{client=~\"$user\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
@@ -625,7 +655,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "max by (client, project) (agent_pool_project_usd{window=\"5h\"})",
+          "expr": "max by (client, project) (agent_pool_project_usd{client=~\"$user\",window=\"5h\"})",
           "instant": true,
           "range": false,
           "format": "table"
@@ -636,7 +666,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "max by (client, project) (agent_pool_project_usd{window=\"7d\"})",
+          "expr": "max by (client, project) (agent_pool_project_usd{client=~\"$user\",window=\"7d\"})",
           "instant": true,
           "range": false,
           "format": "table"
@@ -716,7 +746,7 @@
           "editorType": "sql",
           "queryType": "timeseries",
           "format": 0,
-          "rawSql": "-- List-price USD per hour; on a long range each bar covers several hours and shows their hourly average.\nWITH greatest(3600, toUInt32($__interval_s)) AS step\nSELECT toDateTime(intDiv(toUInt32(ts), step) * step) AS time, concat(client, ' ', harness) AS series, sum(list_usd) * 3600 / step AS usd_per_hour\nFROM claude.pool_requests\nWHERE $__timeFilter(ts)\nGROUP BY time, series\nORDER BY time"
+          "rawSql": "-- List-price USD per hour; on a long range each bar covers several hours and shows their hourly average.\nWITH greatest(3600, toUInt32($__interval_s)) AS step\nSELECT toDateTime(intDiv(toUInt32(ts), step) * step) AS time, concat(client, ' ', harness) AS series, sum(list_usd) * 3600 / step AS usd_per_hour\nFROM claude.pool_requests\nWHERE client IN (${user:singlequote}) AND $__timeFilter(ts)\nGROUP BY time, series\nORDER BY time"
         }
       ],
       "fieldConfig": {
