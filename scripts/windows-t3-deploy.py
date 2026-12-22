@@ -4,6 +4,15 @@
   windows-t3-deploy.py setup  [--account wizard|emo|all]   # machine + per-user install, start T3
   windows-t3-deploy.py link   [--account wizard|emo|all]   # link the devvm user's T3 to its Windows T3
   windows-t3-deploy.py status                              # each Windows T3's descriptor, via its route
+  windows-t3-deploy.py before-restart                      # set VM 300's RAM (pending), record each user's apps
+  windows-t3-deploy.py after-restart                       # sign Emo back in, restart missing apps, check T3
+
+A VM 300 restart must be a Proxmox stop/start (`qm reboot 300` or the API's
+status/reboot): a restart from inside Windows does not apply pending changes.
+After it only wizard signs in by itself (the Viber relay's autologon), so
+after-restart signs the other accounts in over RDP (xvfb-run xfreerdp3, the
+password on stdin), hands the console back to wizard, and starts any app that
+ran in a user's session before the restart and is missing now.
 
 Each devvm user gets their own T3 server on VM 300 under their own Windows
 account, reached from the devvm at https://<host> (stacks/t3code/windows.tf).
@@ -20,10 +29,10 @@ Talks to the VM only through the Proxmox guest agent (scripts/pve_guest.py).
 Secrets come from Vault and the devvm user's ~/.git-credentials; they reach the
 VM as a file in the user's own profile that the user-side step reads and deletes.
 """
-import argparse, hashlib, json, os, subprocess, sys, time, urllib.request
+import argparse, hashlib, json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pve_guest import Guest, vault
+from pve_guest import CTX, PVE_API, Guest, vault
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "windows-t3")
@@ -33,10 +42,13 @@ CLUSTER_NODES = "10.0.20.0/24"  # Traefik's backend traffic leaves from the node
 
 ACCOUNTS = {
     "wizard": {"winuser": "wizard", "port": 3773, "host": "t3-windows.viktorbarzin.me",
-               "pool_key": "client_key_wizard"},
+               "pool_key": "client_key_wizard", "vault_winpw": None},  # autologon signs wizard in
     "emo": {"winuser": "Emo", "port": 3774, "host": "t3-windows-emo.viktorbarzin.me",
-            "pool_key": "client_key_emo"},
+            "pool_key": "client_key_emo", "vault_winpw": "secret/emo/vm300-windows-emo"},
 }
+CONSOLE_USER = "wizard"   # holds the console after a restart (autologon)
+VM_MEMORY_MB = 12288
+VM_IP = "192.168.1.230"
 POOL_URL = "https://ai.viktorbarzin.me"
 GIT_HOSTS = ("forgejo.viktorbarzin.me", "github.com")
 
@@ -353,15 +365,156 @@ def status():
             print(f"{name}: {a['host']} DOWN ({e})")
 
 
+# --- restarts --------------------------------------------------------------------
+
+SESSIONS_PS = r"""
+function Get-Sessions {
+  foreach ($line in ((& query.exe user 2>$null) | Select-Object -Skip 1)) {
+    $t = $line.Substring(1).Trim() -split '\s+'
+    if ($t[1] -match '^\d+$') { $id = $t[1] } else { $id = $t[2] }
+    [pscustomobject]@{ User = $t[0].ToLower(); Id = [int]$id; Console = ($line -match '\sconsole\s') }
+  }
+}
+"""
+
+
+def pve(g, method, path, data=None):
+    body = urllib.parse.urlencode(data).encode() if data else None
+    req = urllib.request.Request(f"{PVE_API}/nodes/{NODE}/qemu/{VMID}{path}", data=body, method=method, headers=g.h)
+    return json.load(urllib.request.urlopen(req, context=CTX, timeout=30))["data"]
+
+
+def before_restart(g):
+    cfg = pve(g, "GET", "/config")
+    if int(cfg.get("memory", 0)) != VM_MEMORY_MB:
+        pve(g, "PUT", "/config", {"memory": VM_MEMORY_MB})
+    pending = {p["key"]: p.get("pending") for p in pve(g, "GET", "/pending") if "pending" in p}
+    print(f"VM 300 memory: {cfg.get('memory')} MB now, pending {pending.get('memory', 'none')}")
+    # The apps each user launched or auto-started: processes in their session whose
+    # parent is explorer.exe, outside Windows and our own tooling.
+    out = check(g, SESSIONS_PS + f"""
+$users = @({", ".join(ps_str(a["winuser"].lower()) for a in ACCOUNTS.values())})
+$procs = Get-CimInstance Win32_Process
+$explorer = @($procs | Where-Object Name -eq 'explorer.exe' | ForEach-Object ProcessId)
+$apps = @{{}}
+foreach ($s in Get-Sessions | Where-Object {{ $users -contains $_.User }}) {{
+  $apps[$s.User] = @($procs | Where-Object {{ $_.SessionId -eq $s.Id -and $explorer -contains $_.ParentProcessId -and $_.ExecutablePath -and
+      $_.ExecutablePath -notlike 'C:\\Windows\\*' -and $_.ExecutablePath -notlike '{ROOT}\\*' -and $_.ExecutablePath -notlike '*\\.local\\*' }} |
+    ForEach-Object ExecutablePath | Sort-Object -Unique)
+}}
+$json = $apps | ConvertTo-Json -Depth 3
+[IO.File]::WriteAllText('{ROOT}\\session-apps.json', $json)
+$json
+""", "record session apps")
+    print("recorded apps per user (started again by after-restart if missing):")
+    print(out.strip())
+    print("Next: restart with a Proxmox stop/start (qm reboot 300), then run after-restart.")
+
+
+def sessions(g):
+    out = check(g, SESSIONS_PS + "@(Get-Sessions) | ConvertTo-Json -Compress", "list sessions")
+    js = json.loads(out.strip() or "[]")
+    return js if isinstance(js, list) else [js]
+
+
+def rdp_sign_in(g, name):
+    a = ACCOUNTS[name]
+    user = vault(a["vault_winpw"], "username") or a["winuser"]
+    pw = vault(a["vault_winpw"], "password")
+    print(f"{name}: signing {user} in over RDP")
+    args = "\n".join([f"/v:{VM_IP}", f"/u:{user}", f"/p:{pw}", "/cert:ignore", "/size:1280x800", "/log-level:ERROR"]) + "\n"
+    rdp = subprocess.Popen(["xvfb-run", "-a", "xfreerdp3", "/args-from:stdin"], stdin=subprocess.PIPE,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    rdp.stdin.write(args); rdp.stdin.close()
+    try:
+        # Win10 Pro shows one desktop: the console user is asked to give way and is
+        # disconnected after 30 s, then the new session starts its explorer.
+        for _ in range(60):
+            time.sleep(5)
+            mine = [s for s in sessions(g) if s["User"] == a["winuser"].lower()]
+            if mine and check(g, f"@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq {mine[0]['Id']}).Count",
+                              "explorer check").strip() not in ("", "0"):
+                break
+        else:
+            sys.exit(f"{name}: no session after 5 minutes of RDP sign-in")
+        time.sleep(60)  # let the session's startup apps start
+    finally:
+        rdp.terminate()   # leaves the session signed in, disconnected
+        try:
+            rdp.wait(15)
+        except subprocess.TimeoutExpired:
+            rdp.kill()
+
+
+def console_back(g):
+    time.sleep(5)
+    cons = [s for s in sessions(g) if s["User"] == CONSOLE_USER]
+    if cons and not cons[0]["Console"]:
+        check(g, f"tscon.exe {cons[0]['Id']} /dest:console", "console back to wizard")
+    print(f"console: {CONSOLE_USER}")
+
+
+def start_missing_apps(g):
+    out = check(g, f"""
+$want = Get-Content '{ROOT}\\session-apps.json' -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+$sess = @{{}}; (& query.exe user 2>$null) | Select-Object -Skip 1 | ForEach-Object {{
+  $t = $_.Substring(1).Trim() -split '\\s+'; $sess[$t[0].ToLower()] = [int]$(if ($t[1] -match '^\\d+$') {{ $t[1] }} else {{ $t[2] }}) }}
+$procs = Get-CimInstance Win32_Process
+$miss = @{{}}
+if ($want) {{ foreach ($u in $want.PSObject.Properties.Name) {{
+  $have = @($procs | Where-Object SessionId -eq $sess[$u] | ForEach-Object ExecutablePath)
+  $miss[$u] = @($want.$u | Where-Object {{ $have -notcontains $_ }})
+}} }}
+$miss | ConvertTo-Json -Compress -Depth 3
+""", "missing apps")
+    miss = json.loads(out.strip() or "{}")
+    for name, a in ACCOUNTS.items():
+        if not a["vault_winpw"]:
+            continue  # the autologon account starts its own apps
+        paths = miss.get(a["winuser"].lower()) or []
+        if isinstance(paths, str):
+            paths = [paths]
+        if paths:
+            print(f"{name}: starting {', '.join(os.path.basename(p) for p in paths)}")
+            run_as_user(g, a["winuser"], "\n".join(f"Start-Process {ps_str(p)}" for p in paths))
+        else:
+            print(f"{name}: every recorded app is running")
+
+
+def after_restart(g):
+    for _ in range(120):
+        try:
+            pve(g, "POST", "/agent/ping")
+            break
+        except urllib.error.HTTPError:
+            time.sleep(5)
+    else:
+        sys.exit("guest agent did not answer within 10 minutes")
+    mem = check(g, "[math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize/1MB,1)", "memory").strip()
+    print(f"VM 300 memory: {mem} GB")
+    present = {s["User"] for s in sessions(g)}
+    for name, a in ACCOUNTS.items():
+        if a["vault_winpw"] and a["winuser"].lower() not in present:
+            rdp_sign_in(g, name)
+    console_back(g)
+    start_missing_apps(g)
+    start(g)
+    status()
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["setup", "link", "status"])
+    ap.add_argument("cmd", choices=["setup", "link", "status", "before-restart", "after-restart"])
     ap.add_argument("--account", default="all", choices=["all", *ACCOUNTS])
     args = ap.parse_args()
     names = list(ACCOUNTS) if args.account == "all" else [args.account]
     if args.cmd == "status":
         return status()
     g = Guest(NODE, VMID)
+    if args.cmd == "before-restart":
+        return before_restart(g)
+    if args.cmd == "after-restart":
+        return after_restart(g)
     if args.cmd == "setup":
         machine(g)
         for n in names:

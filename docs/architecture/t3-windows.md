@@ -31,5 +31,8 @@ The Viber relay does not take the lock yet. It still needs `wizard` on the conso
 | Is each server up, which version | `python3 scripts/windows-t3-deploy.py status` |
 | Who holds the screen | on VM 300: `powershell -File C:\ProgramData\t3-windows\console.ps1 status` |
 | Unlink | in the devvm user's T3: Settings, Sharing & access, or on Windows under Authorized clients |
+| Before a VM 300 restart | `python3 scripts/windows-t3-deploy.py before-restart`: sets the RAM (`VM_MEMORY_MB`) as a pending change and records the apps in each user's session to `C:\ProgramData\t3-windows\session-apps.json` |
+| Restart | a Proxmox stop/start: `qm reboot 300` or `POST /nodes/pve/qemu/300/status/reboot`. A restart from inside Windows does not apply pending changes |
+| After the restart | `python3 scripts/windows-t3-deploy.py after-restart`: waits for the guest agent, signs Emo in over RDP (`xvfb-run xfreerdp3 /args-from:stdin`, password from `secret/emo/vm300-windows-emo`, never on the command line), hands the console back to `wizard`, starts Emo's recorded apps that are missing (iVMS-4200), then checks both T3 servers |
 
-After a VM 300 restart only `wizard` signs in automatically (the Viber relay's autologon), so Emo's T3 stays down until Emo signs in.
+After a VM 300 restart only `wizard` signs in automatically (the Viber relay's autologon). Until `after-restart` signs Emo in, his T3 and his apps stay down. Never restart the QEMU guest agent through a guest exec: the restart runs as the agent's child and dies with it, which leaves the agent stopped.
