@@ -1827,9 +1827,6 @@
     # tag-agent (PreToolUse, Bash) gives each subagent its own identity under
     # its session, and SubagentStop releases it; see the header of
     # files/devvm/presence-tag-agent for how and what it costs.
-    # The same hook caps a subagent's Bash timeout at 270 s so its 5-minute
-    # prompt cache does not expire during a long wait; it lives in this hook
-    # because Claude Code keeps only the last PreToolUse hook's updatedInput.
     # pymysql comes from packages.txt (python3-pymysql). Tests:
     # python3 -m pytest -q playbooks/files/devvm/presence-test.py
     - name: Install presence

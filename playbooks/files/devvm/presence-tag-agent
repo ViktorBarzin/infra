@@ -21,17 +21,11 @@
 # homelab command now also asks about the export line; bypass and auto mode
 # are unaffected. Tested 2026-10-30 against Claude Code 2.1.314.
 #
-# It also caps a subagent's Bash timeout at 270 s (CAP_MS). Claude Code
-# caches a subagent's prompt for 5 minutes only (the main thread gets 1 hour).
-# A subagent that blocks longer, in an until/while/sleep loop on CI, a land or
-# a build, makes its next request rewrite the whole context at the write price:
-# 6,503 times and $7,588 from 2026-09 to 2026-12-18
-# (~/code/docs/reference/claude-token-usage-2026-12-18.md). At the cap the
-# command is not killed: Claude Code moves it to the background, where it keeps
-# running, and additionalContext tells the subagent to wait in steps of at
-# most 270 s. Commands started with run_in_background keep their timeout.
+# Until 2026-12-22 it also cut a subagent's Bash timeout to 270 s, while a
+# subagent's prompt cache lived 5 minutes. managed-settings.json now sets
+# subagentPromptCacheTtl to 1h, so the cap is gone.
 #
-# Both rewrites live in this one hook because Claude Code keeps only the LAST
+# This hook rewrites last because Claude Code keeps only the LAST
 # PreToolUse hook's updatedInput (verified 2026-12-18, 2.1.352): a second hook
 # that rewrote the input would silently undo the other's change. The one other
 # PreToolUse hook that rewrites is zsh-guard (agent-hooks/zsh-guard.py:
@@ -49,30 +43,14 @@ IN="$(cat)"
 case "$IN" in *'"agent_id"'*) ;; *) exit 0 ;; esac
 command -v jq >/dev/null 2>&1 || exit 0
 
-rewrite() { jq -c --argjson cap 270000 '
+rewrite() { jq -c '
   select(.tool_name == "Bash"
          and (.agent_id | type) == "string"
          and (.agent_id | test("^[A-Za-z0-9._-]+$"))
-         and (.tool_input.command | type) == "string")
-  | (.tool_input.command | test("presence|(^|[^A-Za-z0-9_-])homelab([^A-Za-z0-9_-]|$)")) as $tag
-  | ((.tool_input.run_in_background != true)
-     and ((.tool_input.timeout | type) == "number")
-     and (.tool_input.timeout > $cap)) as $capit
-  | select($tag or $capit)
-  | .tool_input as $in
-  | ($in
-     + (if $tag then {command: ("export PRESENCE_AGENT_ID=" + .agent_id + "\n" + $in.command)} else {} end)
-     + (if $capit then {timeout: $cap} else {} end)) as $out
-  | {hookSpecificOutput: (
-      {hookEventName: "PreToolUse", updatedInput: $out}
-      + (if $capit then {additionalContext: (
-          "This Bash timeout was cut from \($in.timeout / 1000 | floor) s to 270 s. "
-          + "A subagent'"'"'s prompt cache expires 5 minutes after its last request, and "
-          + "rebuilding it costs about 25 times a normal step. If the command is still "
-          + "running at 270 s it moves to the background and keeps running. Then wait "
-          + "for it in calls that each return within 270 s, for example: "
-          + "timeout 260 bash -c '"'"'until grep -q \"exited with code\" <output file>; do sleep 10; done'"'"'; tail -n 30 <output file>. "
-          + "Repeat until it ends. Do not wait with no tool call running.")} else {} end))}
+         and (.tool_input.command | type) == "string"
+         and (.tool_input.command | test("presence|(^|[^A-Za-z0-9_-])homelab([^A-Za-z0-9_-]|$)")))
+  | {hookSpecificOutput: {hookEventName: "PreToolUse",
+      updatedInput: (.tool_input + {command: ("export PRESENCE_AGENT_ID=" + .agent_id + "\n" + .tool_input.command)})}}
 ' 2>/dev/null; }
 
 OUT="$(rewrite <<<"$IN")"

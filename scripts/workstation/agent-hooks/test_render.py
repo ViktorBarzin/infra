@@ -217,8 +217,7 @@ def test_presence_tag_agent_is_the_last_claude_pre_tool_use_bash_hook():
     """Claude Code keeps only the last PreToolUse hook's updatedInput, so the
     hook that rewrites last must carry every rewrite: tag-agent applies
     zsh-guard's rewrite under its own (presence-tag-agent), and must come
-    after zsh-guard, or zsh-guard's input would drop tag-agent's export and
-    timeout cap."""
+    after zsh-guard, or zsh-guard's input would drop tag-agent's export."""
     groups = render.claude_hooks(render.load_manifest(MANIFEST))["PreToolUse"]
     bash = [h["command"] for g in groups if g.get("matcher") == "Bash" for h in g["hooks"]]
     assert "zsh-guard.py" in bash[0]
