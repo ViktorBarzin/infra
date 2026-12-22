@@ -662,6 +662,34 @@ func TestHandlerInjectsPWATagsIntoHTML(t *testing.T) {
 	}
 }
 
+// t3 serve compresses its page whenever the request accepts it (gzip or zstd
+// on v0.1.17), and every browser accepts it. The tags must still go in.
+func TestHandlerInjectsPWATagsIntoAPageTheBrowserAcceptsCompressed(t *testing.T) {
+	page := `<!doctype html><html><head><title>t3</title></head><body>app</body></html>`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			_, _ = w.Write([]byte(page))
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		zw := gzip.NewWriter(w)
+		_, _ = zw.Write([]byte(page))
+		_ = zw.Close()
+	}))
+	defer ts.Close()
+
+	w := proxyThrough(t, ts, "gzip, deflate, br, zstd")
+	body := w.Body.String()
+
+	if !strings.Contains(body, `rel="manifest"`) {
+		t.Errorf("no PWA tags in a page the browser accepts compressed:\n%q", body)
+	}
+	if enc := w.Header().Get("Content-Encoding"); enc != "" {
+		t.Errorf("Content-Encoding = %q on a body sent plain", enc)
+	}
+}
+
 func TestHandlerLeavesNonHTMLUntouched(t *testing.T) {
 	payload := `{"threads":["</head>"]}` // marker inside JSON must not attract injection
 	ts := appInstance("application/json", "", []byte(payload))
@@ -674,22 +702,20 @@ func TestHandlerLeavesNonHTMLUntouched(t *testing.T) {
 }
 
 func TestHandlerLeavesEncodedHTMLUntouched(t *testing.T) {
-	page := `<!doctype html><html><head></head><body>app</body></html>`
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, _ = zw.Write([]byte(page))
-	_ = zw.Close()
-	gz := buf.Bytes()
+	// Brotli bytes stand in for any encoding Go's transport does not decode.
+	// An upstream that sends one regardless of the request must reach the
+	// browser byte-identical: the hook must not garble a body it cannot parse.
+	br := []byte{0x1b, 0x2f, 0x00, 0xf8, 0x25, 0x82, 0x82, 0x34, 0x1d, 0x00}
 
-	ts := appInstance("text/html", "gzip", gz)
+	ts := appInstance("text/html", "br", br)
 	defer ts.Close()
 
-	// Client advertises gzip (as real browsers do), so the transport passes the
-	// compressed body + Content-Encoding through to the proxy untouched — the
-	// hook must not garble a body it cannot parse.
-	w := proxyThrough(t, ts, "gzip")
-	if !bytes.Equal(w.Body.Bytes(), gz) {
-		t.Errorf("compressed body must pass through byte-identical (len %d -> %d)", len(gz), w.Body.Len())
+	w := proxyThrough(t, ts, "gzip, deflate, br")
+	if !bytes.Equal(w.Body.Bytes(), br) {
+		t.Errorf("encoded body must pass through byte-identical (len %d -> %d)", len(br), w.Body.Len())
+	}
+	if enc := w.Header().Get("Content-Encoding"); enc != "br" {
+		t.Errorf("Content-Encoding = %q, want br kept with its body", enc)
 	}
 }
 
