@@ -69,7 +69,7 @@ Each row's **Test** button sends the signed-in person one Notification built lik
 
 ## Check it
 
-- Metrics: `notify_notifications_total{result}`, `notify_deliveries_total{channel,result}` (channel push, email, slack, unrouted; result sent, failed, unavailable, skipped), `notify_snapshot_in_use`.
+- Metrics: `notify_notifications_total{result}` (result sent, failed, retry, no_recipients, rejected; `retry` is a 503 that Alertmanager sends again, `failed` a Channel refusal or an adapter crash), `notify_deliveries_total{channel,result}` (channel push, email, slack, unrouted; result sent, failed, unavailable, skipped), `notify_snapshot_in_use`.
 - Logs: `kubectl -n notify logs deploy/notify-adapter` prints one line per alert group with its targets, and one per Slack, Apprise or Authentik problem.
 - What Apprise holds (tags only): `kubectl -n notify exec deploy/apprise -- sh -c 'curl -s -u "$APPRISE_USER:$APPRISE_PASSWORD" "http://localhost:8000/json/urls/notify?privacy=1"'`.
 - Before a risky change, set `slack_live = "false"` in `stacks/notify/main.tf`: the adapter then logs `slack shadow: would post ...` and posts nothing to Slack.

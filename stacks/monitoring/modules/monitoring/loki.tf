@@ -799,7 +799,7 @@ resource "kubernetes_config_map" "loki_alert_rules" {
         },
         {
           # Site routers (2026-10-16). Every OpenWrt router shipping syslog to
-          # Loki: today flint-london and mladost3-openwrt.
+          # Loki: today flint-london, flint-sofia and mladost3-openwrt.
           name = "Site routers"
           rules = [
             {
@@ -837,6 +837,25 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               labels = { severity = "warning", host = "mladost3-openwrt" }
               annotations = {
                 summary = "mladost3-openwrt: router-watchdog has logged nothing for 3h while the router's other logs arrive. Check it: ssh root@10.3.2.7 'pgrep -fl router-watchdog; logread -e router-watchdog | tail'; restart with /etc/init.d/router-watchdog restart. docs/architecture/vpn.md, Mladost 3 self-heal."
+              }
+            },
+            {
+              # A CPU stuck in the kernel on a GL Flint (2026-12-22). On the
+              # Sofia Flint a CPU hung for 21 minutes in GL's closed module
+              # gl_sdk4_tertf; flows on that CPU died, about 30% of new
+              # connections. The kernel reports such a stall every 3 minutes.
+              # The Sofia Flint's sofia-stall-watchdog reboots it after two
+              # reports and logs "stall reboot: ..." or, within 10 minutes of
+              # boot, "stall reboot held back: ...". The London Flint 2 runs the
+              # same module without a watchdog. Replayed 2026-12-22 09:00-09:23
+              # UTC: fires 09:01:48-09:37 on flint-sofia. No report before it on
+              # flint-sofia (installed 2026-12-15) or in 14 days of flint-london.
+              alert  = "FlintKernelStall"
+              expr   = "sum by (host) (count_over_time({job=\"syslog\", host=~\"flint-sofia|flint-london\"} |~ \"self-detected stall on CPU|^stall reboot\" [15m])) > 0"
+              for    = "0s"
+              labels = { severity = "warning" }
+              annotations = {
+                summary = "{{ $labels.host }}: a CPU is stuck in the kernel, so a share of the router's traffic is dropped ({{ $value | printf \"%.0f\" }} lines in 15m). Read them: {job=\"syslog\", host=\"{{ $labels.host }}\"} |= \"stall\". On flint-sofia, sofia-stall-watchdog reboots it; reboot flint-london by hand. docs/architecture/networking.md, Sofia home router."
               }
             },
           ]

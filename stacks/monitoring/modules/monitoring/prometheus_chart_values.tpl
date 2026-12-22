@@ -7668,8 +7668,13 @@ serverFiles:
           - alert: NotifyDeliveryFailing
             # result="failed": a Channel refused the Notification (a wrong HA
             # notify service, an expired HA token, SMTP refused, a Slack error)
-            # or a send kept failing. The second half catches Alertmanager's
-            # own failed posts to the adapter, which never reach its counter.
+            # or the adapter crashed. A send that may work later (Slack timeout,
+            # Apprise or Authentik down) answers 503 and counts as
+            # result="retry", not "failed": until 2026-12-22 it counted as
+            # failed, and one Slack timeout during a WAN blip that Alertmanager's
+            # retry delivered 3 s later fired this alert. A send that keeps
+            # failing until Alertmanager gives up lands in the second half,
+            # Alertmanager's own failed posts to the adapter.
             # Runbook: docs/runbooks/notify-pipe.md.
             expr: |
               sum(increase(notify_notifications_total{result="failed"}[30m])) > 0

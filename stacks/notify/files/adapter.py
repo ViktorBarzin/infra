@@ -17,7 +17,11 @@ in claude-agent-service reads it before each run.
 
 Retries: a send that may work later (Slack rate limit, Apprise or Authentik
 down) answers 503, and Alertmanager sends the group again. Channels that
-already got this exact notification are skipped on the retry.
+already got this exact notification are skipped on the retry. Such an
+answer counts as notify_notifications_total{result="retry"}, not "failed":
+a send that works on Alertmanager's next attempt is not a delivery failure,
+and one that never works shows up as alertmanager_notifications_failed_total.
+"failed" is kept for a Channel that refused the Notification and for a crash.
 
 Environment:
   APPRISE_URL         base URL of apprise-api, e.g. http://apprise.notify.svc:8000
@@ -58,7 +62,7 @@ from subs import Unavailable
 
 log = logging.getLogger("notify-adapter")
 
-RESULTS = ("sent", "failed", "no_recipients", "rejected")
+RESULTS = ("sent", "failed", "retry", "no_recipients", "rejected")
 CHANNEL_NAMES = ("push", "email", "slack", "unrouted")
 METRICS: dict = {}
 DELIVERIES: dict = {}
@@ -294,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                 targets, subscribed = subs.targets_for_alert(people, name, srv.rules.groups_of(name)), True
         except Unavailable as e:
             log.error("cannot route %s: %s", name, e)
-            return 503, "failed"
+            return 503, "retry"
 
         jobs = []
         slack_body = slack.message(payload, srv.page_url)
@@ -345,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
                 if channel == "unrouted":
                     srv.unrouted.mark(name)
         if retry:
-            return 503, "failed"
+            return 503, "retry"
         result = "failed" if "failed" in results else "sent" if "sent" in results else "no_recipients"
         log.info("%s alertname=%s targets=%s title=%r", result, name, targets, notification["title"])
         return 200, result
