@@ -5,29 +5,16 @@
   windows-t3-deploy.py link   [--account wizard|emo|all]   # link the devvm user's T3 to its Windows T3
   windows-t3-deploy.py status                              # each Windows T3's descriptor, via its route
   windows-t3-deploy.py before-restart                      # set VM 300's RAM (pending), record each user's apps
-  windows-t3-deploy.py after-restart                       # sign Emo back in, restart missing apps, check T3
+  windows-t3-deploy.py after-restart                       # check Emo is back, restart missing apps, check T3
 
 A VM 300 restart must be a Proxmox stop/start (`qm reboot 300` or the API's
 status/reboot): a restart from inside Windows does not apply pending changes.
-After it only wizard signs in by itself (the Viber relay's autologon), so
-after-restart signs the other accounts in over RDP (xvfb-run xfreerdp3, the
-password on stdin), hands the console back to wizard, and starts any app that
-ran in a user's session before the restart and is missing now.
-
-Each devvm user gets their own T3 server on VM 300 under their own Windows
-account, reached from the devvm at https://<host> (stacks/t3code/windows.tf).
-`setup` is safe to re-run: it installs what is missing and rewrites the config.
-
-Machine-wide (as SYSTEM): Node 24 LTS, Git for Windows, the firewall rule, the
-console lock (scripts/windows-t3/console*.ps1), the hourly self-update task
-(update.ps1, which keeps T3 on the devvm's version) and one T3 logon task per
-account. Per account (as that Windows user): Claude Code with the user's Pool
-Client key, uv, Windows-MCP, the agent instructions, and the user's devvm git
-identity and Forgejo/GitHub credentials (never the gh CLI token).
-
-Talks to the VM only through the Proxmox guest agent (scripts/pve_guest.py).
-Secrets come from Vault and the devvm user's ~/.git-credentials; they reach the
-VM as a file in the user's own profile that the user-side step reads and deletes.
+After it Windows signs only wizard in (autologon); the SYSTEM boot task
+second-signin (scripts/vm300/second-signin.ps1, installed by
+`viber-relay-deploy.py signin --account emo`) signs Emo in and hands the console
+back. after-restart waits for that, runs the task once more if Emo is still
+missing, starts any app that ran in Emo's session before and is missing now,
+and checks both T3 servers.
 """
 import argparse, hashlib, json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -42,13 +29,11 @@ CLUSTER_NODES = "10.0.20.0/24"  # Traefik's backend traffic leaves from the node
 
 ACCOUNTS = {
     "wizard": {"winuser": "wizard", "port": 3773, "host": "t3-windows.viktorbarzin.me",
-               "pool_key": "client_key_wizard", "vault_winpw": None},  # autologon signs wizard in
+               "pool_key": "client_key_wizard", "second_signin": False},  # autologon signs wizard in
     "emo": {"winuser": "Emo", "port": 3774, "host": "t3-windows-emo.viktorbarzin.me",
-            "pool_key": "client_key_emo", "vault_winpw": "secret/emo/vm300-windows-emo"},
+            "pool_key": "client_key_emo", "second_signin": True},  # the second-signin boot task
 }
-CONSOLE_USER = "wizard"   # holds the console after a restart (autologon)
 VM_MEMORY_MB = 12288
-VM_IP = "192.168.1.230"
 POOL_URL = "https://ai.viktorbarzin.me"
 GIT_HOSTS = ("forgejo.viktorbarzin.me", "github.com")
 
@@ -417,41 +402,8 @@ def sessions(g):
     return js if isinstance(js, list) else [js]
 
 
-def rdp_sign_in(g, name):
-    a = ACCOUNTS[name]
-    user = vault(a["vault_winpw"], "username") or a["winuser"]
-    pw = vault(a["vault_winpw"], "password")
-    print(f"{name}: signing {user} in over RDP")
-    args = "\n".join([f"/v:{VM_IP}", f"/u:{user}", f"/p:{pw}", "/cert:ignore", "/size:1280x800", "/log-level:ERROR"]) + "\n"
-    rdp = subprocess.Popen(["xvfb-run", "-a", "xfreerdp3", "/args-from:stdin"], stdin=subprocess.PIPE,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
-    rdp.stdin.write(args); rdp.stdin.close()
-    try:
-        # Win10 Pro shows one desktop: the console user is asked to give way and is
-        # disconnected after 30 s, then the new session starts its explorer.
-        for _ in range(60):
-            time.sleep(5)
-            mine = [s for s in sessions(g) if s["User"] == a["winuser"].lower()]
-            if mine and check(g, f"@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq {mine[0]['Id']}).Count",
-                              "explorer check").strip() not in ("", "0"):
-                break
-        else:
-            sys.exit(f"{name}: no session after 5 minutes of RDP sign-in")
-        time.sleep(60)  # let the session's startup apps start
-    finally:
-        rdp.terminate()   # leaves the session signed in, disconnected
-        try:
-            rdp.wait(15)
-        except subprocess.TimeoutExpired:
-            rdp.kill()
-
-
-def console_back(g):
-    time.sleep(5)
-    cons = [s for s in sessions(g) if s["User"] == CONSOLE_USER]
-    if cons and not cons[0]["Console"]:
-        check(g, f"tscon.exe {cons[0]['Id']} /dest:console", "console back to wizard")
-    print(f"console: {CONSOLE_USER}")
+def has_session(g, winuser):
+    return any(x["User"] == winuser.lower() for x in sessions(g))
 
 
 def start_missing_apps(g):
@@ -469,7 +421,7 @@ $miss | ConvertTo-Json -Compress -Depth 3
 """, "missing apps")
     miss = json.loads(out.strip() or "{}")
     for name, a in ACCOUNTS.items():
-        if not a["vault_winpw"]:
+        if not a["second_signin"]:
             continue  # the autologon account starts its own apps
         paths = miss.get(a["winuser"].lower()) or []
         if isinstance(paths, str):
@@ -492,11 +444,25 @@ def after_restart(g):
         sys.exit("guest agent did not answer within 10 minutes")
     mem = check(g, "[math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize/1MB,1)", "memory").strip()
     print(f"VM 300 memory: {mem} GB")
-    present = {s["User"] for s in sessions(g)}
     for name, a in ACCOUNTS.items():
-        if a["vault_winpw"] and a["winuser"].lower() not in present:
-            rdp_sign_in(g, name)
-    console_back(g)
+        if not a["second_signin"]:
+            continue
+        # second-signin waits for wizard's desktop, then about 3 minutes more
+        for _ in range(72):
+            if has_session(g, a["winuser"]):
+                break
+            time.sleep(10)
+        else:
+            print(f"{name}: not signed in after 12 minutes; running the second-signin task again")
+            check(g, "Start-ScheduledTask -TaskName second-signin", "run second-signin")
+            for _ in range(48):
+                time.sleep(10)
+                if has_session(g, a["winuser"]):
+                    break
+            else:
+                sys.exit(f"{name}: still not signed in; see C:\\ProgramData\\second-signin\\signin.log")
+        print(f"{name}: signed in")
+        time.sleep(60)  # let the session's startup apps start
     start_missing_apps(g)
     start(g)
     status()

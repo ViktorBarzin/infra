@@ -3,21 +3,25 @@ Console lock for VM 300 (ADR-0054). Win10 Pro shows one desktop at a time, so
 every GUI user of the screen takes this lock first: agents in a Windows T3
 (through Windows-MCP) and the Viber relay when it sends.
 
-  console.ps1 take    -Owner <name> [-WaitSeconds 600] [-LeaseMinutes 30]
-  console.ps1 release -Owner <name>
+  console.ps1 take    -Owner <name> [-WaitSeconds 600] [-LeaseMinutes 30] [-NoSwitch]
+  console.ps1 release -Owner <name> [-NoSwitch]
   console.ps1 status
 
 take    waits for the lock, refuses while Emo has used his session in the last
         30 minutes, then moves the caller's session to the console.
 release gives the console back to the session that had it before take, and
         frees the lock. Run it when the GUI work is done, also after a failure.
+-NoSwitch takes or frees only the lock and leaves the console where it is: for
+        SYSTEM callers that move the console themselves (the second-signin
+        boot task, the Viber deployer).
 Exit codes: 0 done, 2 timed out waiting (message says who holds the screen).
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)][ValidateSet('take', 'release', 'status')][string]$Action,
     [string]$Owner = $env:USERNAME,
     [int]$WaitSeconds = 600,
-    [int]$LeaseMinutes = 30
+    [int]$LeaseMinutes = 30,
+    [switch]$NoSwitch
 )
 $ErrorActionPreference = 'Stop'
 $Root = 'C:\ProgramData\t3-windows\console'
@@ -90,7 +94,10 @@ switch ($Action) {
         while ($true) {
             $l = Read-Lock
             if ($l -and $l.owner -eq $Owner -and $l.session -eq $me) { break }   # already ours
-            if ($l -and [datetime]$l.expires -lt (Get-Date)) { Remove-Item $Lock -Force -ErrorAction SilentlyContinue; $l = $null }
+            # stale: the lease ran out, or the holder's session is gone (signed out, rebooted)
+            if ($l -and ([datetime]$l.expires -lt (Get-Date) -or
+                    ([int]$l.session -ne 0 -and -not (Get-Sessions | Where-Object Id -eq ([int]$l.session))))) {
+                Remove-Item $Lock -Force -ErrorAction SilentlyContinue; $l = $null }
             if (-not $l -and -not (Human-Busy)) {
                 $console = Get-Sessions | Where-Object { $_.Name -eq 'console' } | Select-Object -First 1
                 $obj = @{ owner = $Owner; session = $me; previous = $(if ($console) { $console.Id } else { $null });
@@ -105,7 +112,7 @@ switch ($Action) {
             Start-Sleep -Seconds 5
         }
         $cur = Get-Sessions | Where-Object Id -eq $me
-        if ($cur.Name -ne 'console' -or $cur.State -ne 'Active') { Switch-Console $me }
+        if (-not $NoSwitch -and ($cur.Name -ne 'console' -or $cur.State -ne 'Active')) { Switch-Console $me }
         "screen taken by $Owner (session $me)"
         exit 0
     }
@@ -114,7 +121,7 @@ switch ($Action) {
         if (-not $l) { 'lock already free'; exit 0 }
         if ($l.owner -ne $Owner) { "lock is held by $($l.owner), not $Owner; nothing released"; exit 0 }
         $prev = Get-Sessions | Where-Object Id -eq $l.previous
-        if ($prev -and $l.previous -ne $l.session) { try { Switch-Console $l.previous } catch { Write-Output "could not hand the screen back: $_" } }
+        if (-not $NoSwitch -and $prev -and $l.previous -ne $l.session) { try { Switch-Console $l.previous } catch { Write-Output "could not hand the screen back: $_" } }
         Remove-Item $Lock -Force
         "screen released by $Owner"
         exit 0

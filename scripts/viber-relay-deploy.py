@@ -25,6 +25,9 @@ signs in one user by itself, and sends need the active console.
 """
 import argparse, base64, hashlib, http.server, io, json, os, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.request, urllib.parse, zipfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pve_guest import CTX, PVE_API, Guest, vault
+
 ACCOUNTS = {
     "wizard": {
         "node": "pve", "vmid": 300, "winuser": "wizard",
@@ -46,87 +49,7 @@ ACCOUNTS = {
 TESTED_VERSIONS = ["29.9.2"]
 FRIDA_SHA = "ba6e3dd09ffebe30fc46ac03c40341bcb2691e16ba7de43030d8c2e100619c24"
 DEVVM_IP = "10.0.10.10"  # reachable from the VM; used to serve frida-inject
-PVE_API = "https://192.168.1.127:8006/api2/json"
 REPO = "ViktorBarzin/viber-relay"
-CTX = ssl.create_default_context(); CTX.check_hostname = False; CTX.verify_mode = ssl.CERT_NONE
-
-
-def vault(path, field):
-    r = subprocess.run(["vault", "kv", "get", "-field=" + field, path], capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(f"vault read {path}#{field} failed: {r.stderr.strip()}")
-    return r.stdout.strip()
-
-
-class Guest:
-    def __init__(self, node, vmid):
-        tid = vault("secret/viktor", "proxmox_pm_api_token_id")
-        sec = vault("secret/viktor", "proxmox_pm_api_token_secret")
-        self.h = {"Authorization": f"PVEAPIToken={tid}={sec}"}
-        self.base = f"{PVE_API}/nodes/{node}/qemu/{vmid}/agent"
-
-    def _req(self, method, path, data=None):
-        body = urllib.parse.urlencode(data, doseq=True).encode() if data is not None else None
-        for i in range(5):
-            try:
-                req = urllib.request.Request(self.base + path, data=body, method=method, headers=self.h)
-                return json.load(urllib.request.urlopen(req, context=CTX, timeout=90))["data"]
-            except urllib.error.HTTPError as e:
-                if e.code != 500 or i == 4:
-                    raise
-                time.sleep(2)
-
-    def exec_ps(self, script, timeout=120):
-        enc = base64.b64encode(script.encode("utf-16-le")).decode()
-        pid = self._req("POST", "/exec", {"command": ["powershell.exe", "-NoProfile", "-NonInteractive",
-                                                       "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc]})["pid"]
-        return self._wait(pid, timeout)
-
-    def exec_cmd(self, cmdline, timeout=120):
-        pid = self._req("POST", "/exec", {"command": ["cmd.exe", "/c", cmdline]})["pid"]
-        return self._wait(pid, timeout)
-
-    def _wait(self, pid, timeout):
-        for _ in range(timeout):
-            s = self._req("GET", f"/exec-status?pid={pid}")
-            if s.get("exited"):
-                return s.get("exitcode", 0), s.get("out-data", ""), s.get("err-data", "")
-            time.sleep(1)
-        raise TimeoutError("guest exec timed out")
-
-    def _write_once(self, file, content):
-        for attempt in range(6):
-            try:
-                self._req("POST", "/file-write", {"file": file, "content": content, "encode": 0})
-                return
-            except urllib.error.HTTPError as e:
-                if e.code == 500 and attempt < 5:
-                    time.sleep(1.5); continue
-                raise
-
-    def write(self, data: bytes, dst: str):
-        """Write a file, splitting large ones through base64 text parts + certutil.
-        Real-time AV can briefly lock a freshly written part, so each write retries."""
-        N = 40000
-        if len(data) <= N:
-            self._write_once(dst, base64.b64encode(data).decode())
-            return
-        b64 = base64.b64encode(data).decode()
-        nonce = int(time.time())
-        parts = []
-        for k, i in enumerate(range(0, len(b64), N)):
-            pp = f"{dst}.{nonce}.b{k}.txt"
-            parts.append(pp)
-            self._write_once(pp, base64.b64encode(b64[i:i + N].encode()).decode())
-        joined = f"{dst}.{nonce}.all.txt"
-        cmd = (f'copy /b /y {"+".join(parts)} {joined} >nul && '
-               f'certutil -f -decode {joined} {dst} >nul && del {" ".join(parts)} {joined}')
-        for attempt in range(6):
-            rc, out, err = self.exec_cmd(cmd, 90)
-            if rc == 0:
-                return
-            time.sleep(1.5)
-        sys.exit(f"host join failed for {dst}: {out} {err}")
 
 
 def latest_release_zip():
@@ -254,17 +177,24 @@ def serve_task(g, acct):
 def start_serve(g, acct):
     # The relay needs an active input desktop for sends; reconnect the account's
     # session to the console if it is detached (autologon does this after a boot).
+    # The console lock (ADR-0054) keeps this off the screen while a GUI agent or
+    # Emo uses it; then the session stays detached until the holder is done.
+    lock = r"C:\ProgramData\t3-windows\console.ps1"
     console = (
+        f"$lk = Test-Path '{lock}'; $ok = $true;"
+        f"if($lk){{ & powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{lock}' take -Owner viber-deploy -NoSwitch -WaitSeconds 60 | Out-Null; $ok = ($LASTEXITCODE -eq 0) }};"
         "$q = qwinsta 2>&1 | Out-String;"
-        f"if($q -notmatch 'console\\s+{acct['winuser']}\\s+\\d+\\s+Active'){{"
+        f"if($ok -and $q -notmatch 'console\\s+{acct['winuser']}\\s+\\d+\\s+Active'){{"
         f" $id = ($q -split \"`n\" | ? {{ $_ -match '\\s{acct['winuser']}\\s+(\\d+)\\s' }} | % {{ $Matches[1] }} | Select -First 1);"
-        " tscon $id /dest:console 2>&1 | Out-Null; Start-Sleep 2 };") if acct["console"] else ""
+        " tscon $id /dest:console 2>&1 | Out-Null; Start-Sleep 2 };"
+        f"if($lk -and $ok){{ & powershell.exe -NoProfile -ExecutionPolicy Bypass -File '{lock}' release -Owner viber-deploy -NoSwitch | Out-Null }};"
+        "if(-not $ok){ 'console busy (lock): left the session detached;' };") if acct["console"] else ""
     rc, out, err = g.exec_ps(
         console +
         f"{_own(acct, 'viber-relay')} | Stop-Process -Force;"
         f"schtasks /Run /TN {acct['task']} | Out-Null; Start-Sleep 5;"
         f"'relay=' + [bool]({_own(acct, 'viber-relay')}) + "
-        "' listen=' + ((Get-NetTCPConnection -LocalPort " + str(acct['port']) + " -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count)", 40)
+        "' listen=' + ((Get-NetTCPConnection -LocalPort " + str(acct['port']) + " -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count)", 100)
     print("  " + (out or err).strip())
 
 

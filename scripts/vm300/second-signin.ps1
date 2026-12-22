@@ -47,6 +47,14 @@ if (-not (DesktopUp $Primary)) { Log "no $Primary desktop after 10 minutes"; exi
 if ((SessionOf $Second) -and -not $Force) { Log "$Second already signed in"; exit 0 }
 Start-Sleep 30  # let the primary user's startup apps settle
 
+# The console lock (ADR-0054, C:\ProgramData\t3-windows\console.ps1) keeps GUI
+# agents off the screen while the console moves. After 5 minutes it goes ahead
+# anyway: Emo's apps need his session more than an agent needs the screen.
+$lock = 'C:\ProgramData\t3-windows\console.ps1'
+if (Test-Path $lock) {
+    $r = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $lock take -Owner second-signin -NoSwitch -WaitSeconds 300
+    Log "console lock: $r"
+}
 try {
     SetAutologon $Second
     & tsdiscon.exe (SessionOf $Primary).Id
@@ -59,4 +67,5 @@ finally {
     $p = SessionOf $Primary
     if ($p) { & tscon.exe $p.Id /dest:console }
     Log "autologon and console back to $Primary"
+    if (Test-Path $lock) { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $lock release -Owner second-signin -NoSwitch | Out-Null }
 }

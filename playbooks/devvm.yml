@@ -698,6 +698,9 @@
               - tigervnc-xorg-extension
               - python-mysqldb
               - libssl1.1
+              # installed 2026-12-22 for an RDP sign-in on VM 300 that Win10 Pro
+              # refuses; the second-signin boot task replaced it the same day
+              - freerdp3-x11
               - python
               - python2
               - python2-minimal

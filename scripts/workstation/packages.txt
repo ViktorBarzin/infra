@@ -190,6 +190,3 @@ xfonts-cyrillic
 xfonts-scalable
 xvfb
 xauth
-# Headless RDP client: scripts/windows-t3-deploy.py after-restart signs Emo back in
-# on VM 300 after a restart (xvfb-run xfreerdp3), so his session's apps start again.
-freerdp3-x11
