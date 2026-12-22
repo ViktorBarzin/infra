@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-21. **Amended**: 2026-12-22 (default move, Island tiers, Authentik and Redis on the Island)
 
-**Status**: Draft (amendment awaiting approval)
+**Status**: Approved (amendment of 2026-12-22, approved by Viktor the same day)
 
 **Input**: User description: "I want a generic solution that can move the apps without per-app handling ... on-demand machine. By default off, and when planned maintenance windows happen then I can turn on the Dell machine, and then failover." Settled in the grilling session of 2026-12-19 to 2026-12-21 and in `docs/plans/2026-12-21-planned-maintenance-failover-design.md`, sections 1 to 7 and 9. Amended in the grilling session of 2026-12-22: "we should move as much as we can ... the goal is to have the infra working as much as possible in degraded mode", "instead of an allow list, to have a block list so that by default we move everything and only exclude certain apps", and "we should have a prioritized list so the scheduler can try to move things". Decision records: ADR-0053, ADR-0054.
 

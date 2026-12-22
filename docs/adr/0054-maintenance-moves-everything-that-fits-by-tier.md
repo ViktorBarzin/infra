@@ -1,6 +1,6 @@
 # ADR-0054: A maintenance window moves every app that fits, by tier, with Authentik on the island
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Amends: ADR-0053 ("One list" and the Island's parts)
 - Related: `specs/005-maintenance-window/spec.md` (list.excludes, move.default, move.rules, move.siblings, tier.classes, tier.placement, island.services, island.forward-auth, island.authentik-no-worker, gate.window-wide), `GLOSSARY.md` (Moved app, Island service, Island tier, Absent service)
