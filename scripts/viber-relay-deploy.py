@@ -18,8 +18,10 @@ account password (setup only) from Vault (secret/vm300-windows). Nothing secret
 is written to disk on the host: the Windows password is piped to the installer's
 stdin, and only the token's sha256 goes into the host config.
 
-One account today (wizard on VM 300). A second account is one more ACCOUNTS entry
-plus its own relay host and Vault token.
+Two accounts share VM 300, each in its own Windows user with its own relay
+dir, port, scheduled task, firewall rule and Vault token. Only the account that
+owns the console (wizard) gets Windows auto sign-in and the console: Windows
+signs in one user by itself, and sends need the active console.
 """
 import argparse, base64, hashlib, http.server, io, json, os, socket, ssl, subprocess, sys, tempfile, threading, time, urllib.request, urllib.parse, zipfile
 
@@ -30,6 +32,15 @@ ACCOUNTS = {
         "cfgdir":   r"C:\Users\wizard\AppData\Local\viber-relay",
         "host": "192.168.1.230", "port": 8765, "tz": "Europe/London",
         "vault_token": "secret/viber/viktor", "vault_winpw": "secret/vm300-windows",
+        "task": "viber-relay", "console": True,
+    },
+    "emo": {
+        "node": "pve", "vmid": 300, "winuser": "emo",
+        "relaydir": r"C:\ProgramData\emo-viber\relay",
+        "cfgdir":   r"C:\Users\emo\AppData\Local\viber-relay",
+        "host": "192.168.1.230", "port": 8766, "tz": "Europe/Sofia",
+        "vault_token": "secret/emo/viber", "vault_winpw": "secret/emo/vm300-windows-emo",
+        "task": "viber-relay-emo", "console": False,
     },
 }
 TESTED_VERSIONS = ["29.9.2"]
@@ -215,9 +226,13 @@ def setup(g, acct):
     g.exec_ps(
         f"netsh http delete urlacl url=http://+:{p}/ 2>&1 | Out-Null;"
         f"netsh http add urlacl url=http://+:{p}/ user={acct['winuser']} | Out-Null;"
-        f"netsh advfirewall firewall delete rule name='viber-relay' 2>&1 | Out-Null;"
-        f"netsh advfirewall firewall add rule name='viber-relay' dir=in action=allow protocol=TCP localport={p} | Out-Null;"
+        f"netsh advfirewall firewall delete rule name='{acct['task']}' 2>&1 | Out-Null;"
+        f"netsh advfirewall firewall add rule name='{acct['task']}' dir=in action=allow protocol=TCP localport={p} | Out-Null;"
         "'url-acl + firewall set'", 40)
+    serve_task(g, acct)
+    if not acct["console"]:
+        print("  serve task installed (no autologon: another account owns the console)")
+        return
     # autologon: password piped to the installer's stdin, never on disk
     pw = vault(acct["vault_winpw"], "password")
     g.exec_ps(
@@ -226,28 +241,29 @@ def setup(g, acct):
         "$psi.RedirectStandardInput=$true; $psi.UseShellExecute=$false;"
         "$p=[System.Diagnostics.Process]::Start($psi);"
         f"$p.StandardInput.Write('{pw}'); $p.StandardInput.Close(); $p.WaitForExit()", 40)
-    serve_task(g, acct)
     print("  autologon + serve task installed")
 
 
 def serve_task(g, acct):
     g.exec_ps(
-        "schtasks /Delete /TN viber-relay /F 2>&1 | Out-Null;"
-        f"schtasks /Create /TN viber-relay /TR '{acct['relaydir']}\\viber-relay.exe serve' "
+        f"schtasks /Delete /TN {acct['task']} /F 2>&1 | Out-Null;"
+        f"schtasks /Create /TN {acct['task']} /TR '{acct['relaydir']}\\viber-relay.exe serve' "
         f"/SC ONLOGON /RU {acct['winuser']} /IT /RL HIGHEST /F | Out-Null; 'serve task set'", 30)
 
 
 def start_serve(g, acct):
     # The relay needs an active input desktop for sends; reconnect the account's
     # session to the console if it is detached (autologon does this after a boot).
-    rc, out, err = g.exec_ps(
+    console = (
         "$q = qwinsta 2>&1 | Out-String;"
         f"if($q -notmatch 'console\\s+{acct['winuser']}\\s+\\d+\\s+Active'){{"
         f" $id = ($q -split \"`n\" | ? {{ $_ -match '\\s{acct['winuser']}\\s+(\\d+)\\s' }} | % {{ $Matches[1] }} | Select -First 1);"
-        " tscon $id /dest:console 2>&1 | Out-Null; Start-Sleep 2 };"
+        " tscon $id /dest:console 2>&1 | Out-Null; Start-Sleep 2 };") if acct["console"] else ""
+    rc, out, err = g.exec_ps(
+        console +
         f"{_own(acct, 'viber-relay')} | Stop-Process -Force;"
-        "schtasks /Run /TN viber-relay | Out-Null; Start-Sleep 5;"
-        "'relay=' + [bool](Get-Process viber-relay -ErrorAction SilentlyContinue) + "
+        f"schtasks /Run /TN {acct['task']} | Out-Null; Start-Sleep 5;"
+        f"'relay=' + [bool]({_own(acct, 'viber-relay')}) + "
         "' listen=' + ((Get-NetTCPConnection -LocalPort " + str(acct['port']) + " -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count)", 40)
     print("  " + (out or err).strip())
 

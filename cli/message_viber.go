@@ -42,6 +42,8 @@ type viberAccount struct {
 // (access.own-account-only). A new account is one new entry.
 var viberAccounts = map[string]viberAccount{
 	"wizard": {baseURL: "http://192.168.1.230:8765", vaultPath: "secret/viber/viktor", tz: "Europe/London"},
+	// emo's token sits in his own Vault tree, which his OIDC identity can read.
+	"emo": {baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia"},
 }
 
 func viberAccountFor(osUser string) (viberAccount, error) {

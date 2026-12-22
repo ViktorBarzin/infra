@@ -191,6 +191,16 @@ func TestViberAccountFor(t *testing.T) {
 			t.Errorf("got %+v, want %+v", a, want)
 		}
 	})
+	t.Run("access.own-account-only/emo maps to his own relay", func(t *testing.T) {
+		a, err := viberAccountFor("emo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := viberAccount{baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia"}
+		if a != want {
+			t.Errorf("got %+v, want %+v", a, want)
+		}
+	})
 	t.Run("access.own-account-only/unknown user is refused", func(t *testing.T) {
 		_, err := viberAccountFor("someone")
 		if err == nil || err.Error() != "no Viber account for someone" {
