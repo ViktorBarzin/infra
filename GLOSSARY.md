@@ -401,6 +401,12 @@ _Avoid_: proxy (alone), CLIProxy, gateway
 The key one person or one agent uses to reach the **Pool**. It names who made each request, never which **Agent subscription** served it.
 _Avoid_: API key, token, proxy key
 
+### T3 environments
+
+**Linked environment**:
+A T3 server on another machine that a devvm user's T3 is linked to, so that user's agents can run threads there.
+_Avoid_: native node, T3 node, remote node
+
 ### The devvm's T3 data
 
 **T3 data volume**:
