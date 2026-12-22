@@ -109,6 +109,150 @@
   },
   "panels": [
     {
+      "id": 14,
+      "type": "table",
+      "title": "Plans for reference",
+      "description": "Each plan's simulated limit: what its requests may cost at Anthropic's list price in a rolling 5 hours and in a rolling week before the plan stops them. Read from local.plans in stacks/agent-pool through Prometheus, the same numbers the Plan dropdown and the AgentPoolPlanLimit alert use.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "PBFA97CFB590B2093"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "PBFA97CFB590B2093"
+          },
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "max by (plan, window) (agent_pool_plan_limit_usd)\nor\nlabel_replace(max by (plan) (agent_pool_plan_limit_usd{window=\"7d\"}) / scalar(max(agent_pool_plan_limit_usd{plan=\"pro\",window=\"7d\"})), \"window\", \"xpro\", \"\", \"\")"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "rowField": "plan",
+            "columnField": "window",
+            "valueField": "Value",
+            "emptyValue": "null"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "plan\\window": 0,
+              "5h": 1,
+              "7d": 2,
+              "xpro": 3
+            },
+            "renameByName": {
+              "plan\\window": "Plan",
+              "5h": "Per 5 hours",
+              "7d": "Per week",
+              "xpro": "Weekly, x Pro"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Per week"
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "prefix:$",
+          "decimals": 0,
+          "noValue": "no 5h limit",
+          "custom": {
+            "minWidth": 80
+          }
+        },
+        "overrides": [
+          {
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix:x"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ],
+            "matcher": {
+              "id": "byName",
+              "options": "Weekly, x Pro"
+            }
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Plan"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "pro": {
+                        "text": "Pro",
+                        "index": 0
+                      },
+                      "max": {
+                        "text": "Max",
+                        "index": 1
+                      },
+                      "ultra": {
+                        "text": "Ultra",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 15,
+      "type": "text",
+      "title": "What the names mean",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Pro, Max, Ultra** are Anthropic's personal Claude plans, smallest to largest. A **seat** is one subscription to a plan.\n\n- **Plan** dropdown: the plan every panel below compares spend against.\n- **Share of a seat's limit**: 100% means one seat of that plan would be stopped.\n- **Seats needed**: how many seats of that plan the selected users would need.\n\nThe limits are community estimates for Opus 5.5, give or take 50%. Fast mode counts at twice the price. Nothing is enforced."
+      }
+    },
+    {
       "type": "stat",
       "title": "Pool, rolling 5h",
       "description": "Every client's requests at Anthropic list price over the last 5 hours.",
@@ -134,7 +278,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 7,
         "w": 6,
         "h": 4
       },
@@ -170,7 +314,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 0,
+        "y": 7,
         "w": 6,
         "h": 4
       },
@@ -205,7 +349,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 0,
+        "y": 7,
         "w": 6,
         "h": 4
       },
@@ -240,7 +384,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 0,
+        "y": 7,
         "w": 6,
         "h": 4
       },
@@ -299,7 +443,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 11,
         "w": 12,
         "h": 9
       },
@@ -358,7 +502,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 4,
+        "y": 11,
         "w": 12,
         "h": 9
       },
@@ -430,7 +574,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -476,7 +620,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 13,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -533,7 +677,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 21,
+        "y": 28,
         "w": 12,
         "h": 9
       },
@@ -588,7 +732,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 21,
+        "y": 28,
         "w": 12,
         "h": 9
       },
@@ -623,7 +767,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 47,
         "w": 24,
         "h": 8
       },
@@ -644,7 +788,7 @@
       "description": "List-price USD over the rolling 5h and 7d windows, per client and project. Project comes from the session's transcript folder in claude.files: a T3 worktree counts as its repo, ~/code/<repo> as <repo>, the home dir as ~. Sessions not yet ingested (up to an hour) and pi show as unknown.",
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 37,
         "w": 12,
         "h": 10
       },
@@ -732,7 +876,7 @@
       "description": "Program: t3, claude-code (terminal and Terminal Lobby), claude-sdk (other SDK hosts), pi, codex. Pool rows take it from the User-Agent, history rows from the transcript's entrypoint.",
       "gridPos": {
         "x": 12,
-        "y": 30,
+        "y": 37,
         "w": 12,
         "h": 10
       },
