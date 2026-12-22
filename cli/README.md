@@ -510,12 +510,16 @@ error; 3 `inbox: the inbox service (agent-api) is not running`.
 |---|---|---|
 | `video get <url>... [--quality 1080\|720\|480\|best] [--expire DAYS] [--no-link] [--force]` | write | yt-dlp downloads an H.264 MP4 that plays in a phone's own player, uploads it to `Videos/` in the caller's Nextcloud (`secret/<user>/nextcloud`, the same credential as `share`) with chunked upload v2 in 100 MB pieces, confirms the size with PROPFIND, and prints `path:` plus a public `link:` (30 days by default). YouTube links first fetch visitor cookies through `browser run`. Several URLs run in turn; a failed one does not stop the rest. Before downloading it asks yt-dlp for the link's id, title and length and compares them with `Videos/`: the same id, or a length within 2% (5 s floor) plus two shared title words, counts as already there, so nothing downloads and the existing file's `path:` and a fresh `link:` are printed. That second rule catches a repost of one video by another account, which has a different id and title. Each upload stores its id and length as WebDAV properties (namespace `https://viktorbarzin.me/ns/homelab-video`); an older file without them is probed once with ffprobe over HTTP and tagged. `--force` skips the check. |
 
+| `video transcript <url> [--lang L] [--whisper] [--model M] [--force]` | read | prints one video's transcript as Markdown to paste into a model: `# title`, then `- Channel:`, `- Link:`, `- Length:`, `- Transcript:` (where it came from), then paragraphs of about a minute, each opened by `[m:ss]`. It asks yt-dlp for the site's captions in one language (`--lang`, default `en`; one request, because YouTube rate-limits each language) and drops the rolling repeats of YouTube's auto captions. With no captions, a refusal, or `--whisper`, it downloads the best audio-only format and runs faster-whisper (`--model`, default large-v3, int8 on CPU) through the same uv helper as `message read --via instagram`, printing progress every 5 minutes of audio. The result is saved to `~/.local/share/homelab/transcripts/<id>.md`; a later run for a YouTube link reads the id from the URL and prints that copy without contacting YouTube (`--force` fetches again). Measured 2026-12-22: a 41-minute video took 30 s from captions; the first whisper run took 8 minutes for a 19-second clip, nearly all of it setting up the uv environment and loading the model. |
+
 yt-dlp and ffmpeg come from `playbooks/devvm.yml`, which also runs `yt-dlp -U`
 daily through the `yt-dlp-update` timer. YouTube still refuses some videos from
 our address at random (memory #13410), so a YouTube failure is reported with
 that hint rather than retried.
-The YouTube recipe passes visitor cookies, `--remote-components ejs:github` and
-node as the JS runtime, and deliberately pins **no** player client: the
+The YouTube recipe passes `-4`, visitor cookies, `--remote-components ejs:github` and
+node as the JS runtime. `-4` matters most: the devvm prefers IPv6, which leaves
+through the Hurricane Electric tunnel, and YouTube answers that range with "Sign
+in to confirm you're not a bot" on every client (memory #17494). The recipe and deliberately pins **no** player client: the
 `web_safari` pin from memory #12269 stopped working in 2026-11 (infra#177),
 while the clients yt-dlp chooses itself kept working.
 

@@ -587,6 +587,19 @@ func capabilities() []capability {
 			},
 		},
 		{
+			Intent:  "get the transcript of a YouTube video (or any video link) to read or paste into a model",
+			Use:     "homelab video transcript <url> [--lang L] [--whisper]",
+			Instead: "lesson-harvester's submit endpoint, transcript websites, or yt-dlp by hand",
+			Synonyms: []string{"transcribe", "transcription", "captions", "subtitles", "youtube transcript",
+				"talk", "theo", "whisper", "summarise video", "what does this video say"},
+			Detail: []string{
+				"Prints Markdown with the title, channel and a [m:ss] time per paragraph.",
+				"        Captions take seconds; with none it runs faster-whisper here,",
+				"        about a minute per minute of audio. Saved in",
+				"        ~/.local/share/homelab/transcripts/<id>.md, reused on the next run.",
+			},
+		},
+		{
 			Intent:  "share a 3D model or part you designed so people can preview, slice and print it",
 			Use:     "homelab print publish --project \"<name>\" [--description D] [--cover render.png] <file|dir>...",
 			Instead: "a three.js page on the pages site, NAS folders and Nextcloud share links",

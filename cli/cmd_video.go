@@ -24,6 +24,9 @@ func videoCommands() []Command {
 		{Path: []string{"video", "get"}, Tier: TierWrite,
 			Summary: "download videos (X, YouTube, any yt-dlp site) to Videos/ in your Nextcloud with a phone link, skipping ones already there: video get <url>... [--quality Q] [--expire DAYS] [--no-link] [--force]",
 			Run:     videoGet},
+		{Path: []string{"video", "transcript"}, Tier: TierRead,
+			Summary: "print a video's transcript (YouTube or any yt-dlp site) as Markdown to paste into a model; captions first, faster-whisper on the devvm when there are none: video transcript <url> [--lang L] [--whisper] [--model M] [--force]",
+			Run:     videoTranscript},
 	}
 }
 

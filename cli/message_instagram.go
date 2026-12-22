@@ -364,10 +364,15 @@ func uvPath() (string, error) {
 	return "", errors.New("uv not found (install it: curl -LsSf https://astral.sh/uv/install.sh | sh)")
 }
 
-// igTranscribe runs faster-whisper large-v3 (int8, CPU) over the files in one
-// process, so the model loads once. It runs per user through uv, with no
-// machine-wide install.
+// igTranscribe runs faster-whisper large-v3 over the voice notes.
 func igTranscribe(files []string, lang string) (map[string]igTranscript, error) {
+	return runWhisper(files, lang, "")
+}
+
+// runWhisper runs faster-whisper (int8, CPU; model "" means large-v3) over the
+// files in one process, so the model loads once. It runs per user through uv,
+// with no machine-wide install. `video transcript` shares it.
+func runWhisper(files []string, lang, model string) (map[string]igTranscript, error) {
 	uv, err := uvPath()
 	if err != nil {
 		return nil, err
@@ -390,6 +395,9 @@ func igTranscribe(files []string, lang string) (map[string]igTranscript, error) 
 	args = append(args, "--", "python", "-I", helper.Name())
 	if lang != "" {
 		args = append(args, "--lang", lang)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
 	}
 	args = append(args, files...)
 	cmd := exec.Command(uv, args...)
