@@ -268,6 +268,42 @@ def start_serve(g, acct):
     print("  " + (out or err).strip())
 
 
+SIGNIN_DIR = r"C:\ProgramData\second-signin"
+SIGNIN_PS1 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vm300", "second-signin.ps1")
+
+
+def signin(g, primary, second, test=False):
+    """Install the SYSTEM startup task that signs the second account in after a
+    boot (Windows signs only the console account in by itself), and with test,
+    run it once now with -Force: the second account's session is reconnected to
+    the console and given back, which proves the hand-over without signing out."""
+    d = SIGNIN_DIR
+    g.exec_ps(f"New-Item -ItemType Directory -Force -Path '{d}' | Out-Null;"
+              f"icacls '{d}' /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null", 30)
+    g.write(open(SIGNIN_PS1, "rb").read(), d + r"\second-signin.ps1")
+    for acct in (primary, second):
+        u = acct["winuser"].lower()
+        # The plaintext reaches the VM as a file, not a command line, and is
+        # replaced at once by a DPAPI blob only SYSTEM on this machine can read.
+        g.write(vault(acct["vault_winpw"], "password").encode(), d + f"\\{u}.tmp")
+        rc, out, err = g.exec_ps(
+            f"Get-Content '{d}\\{u}.tmp' -Raw | ForEach-Object {{ $_.TrimEnd() }} | ConvertTo-SecureString -AsPlainText -Force |"
+            f" ConvertFrom-SecureString | Set-Content '{d}\\{u}.dat'; Remove-Item -Force '{d}\\{u}.tmp'; 'ok'", 30)
+        if "ok" not in (out or ""):
+            sys.exit(f"storing the {u} password failed: {err}")
+    args = f"-NoProfile -ExecutionPolicy Bypass -File {d}\\second-signin.ps1 -Second {second['winuser']} -Primary {primary['winuser']}"
+    g.exec_ps(
+        f"$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '{args}';"
+        "$t = New-ScheduledTaskTrigger -AtStartup;"
+        "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest;"
+        "$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries;"
+        "Register-ScheduledTask -TaskName second-signin -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null", 30)
+    print("  startup task second-signin installed")
+    if test:
+        rc, out, err = g.exec_ps(f"powershell.exe {args} -Force; Get-Content '{d}\\signin.log' -Tail 3", 600)
+        print("  " + (out or err).strip())
+
+
 def status(acct):
     token = vault(acct["vault_token"], "token")
     req = urllib.request.Request(f"http://{acct['host']}:{acct['port']}/status",
@@ -281,14 +317,20 @@ def status(acct):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=["update", "setup", "status"])
+    ap.add_argument("action", choices=["update", "setup", "status", "signin"])
     ap.add_argument("--account", default="wizard")
     ap.add_argument("--zip", help="local release zip instead of the latest GitHub release")
+    ap.add_argument("--test", action="store_true", help="signin: run the hand-over once now")
     a = ap.parse_args()
     acct = ACCOUNTS.get(a.account) or sys.exit(f"no account {a.account}")
 
     if a.action == "status":
         return status(acct)
+    if a.action == "signin":
+        if acct["console"]:
+            sys.exit("signin is for an account without the console, e.g. --account emo")
+        primary = next(x for x in ACCOUNTS.values() if x["console"])
+        return signin(Guest(acct["node"], acct["vmid"]), primary, acct, a.test)
 
     g = Guest(acct["node"], acct["vmid"])
     zip_bytes = open(a.zip, "rb").read() if a.zip else latest_release_zip()
