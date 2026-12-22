@@ -14,7 +14,9 @@ The behaviour is specified in `specs/003-viber/spec.md`; the requirement IDs bel
 
 The `viber-relay` repo is **canonical on Forgejo** and push-mirrors to GitHub (`sync_on_commit`, 8 h fallback), where GitHub Actions runs the Windows build (net48 + Qt 6 on `windows-latest`) and publishes the release zip. The build stays on GitHub because the cluster CI (Woodpecker) is Linux-only and cannot build the Windows relay (ADR-0002). The deployer that configures the VM is infra-side (`scripts/viber-relay-deploy.py`): it carries this homelab's hosts, Proxmox node and Vault paths, which do not belong in a generic, published bridge repo.
 
-Today one account: `wizard` → `192.168.1.230:8765` (VM 300), token `secret/viber/viktor`, `Europe/London`. A second account (emo) is a second relay on its own Windows user with its own token; emo's number is Viber-side blocked from new-device links for now, so that migration is deferred.
+Today one account: `wizard` → `192.168.1.230:8765` (VM 300), token `secret/viber/viktor`, `Europe/London`. A second account (emo) is a second relay on its own Windows user with its own token. emo's Viber Desktop is linked on VM 300 in the `emo` Windows user (session 2, since 2026-12-22); his relay is not set up yet, so no `homelab` verb reaches his account.
+
+Accounts share the VM, so each relay sees and stops only the Viber and `frida-inject` processes in its own Windows session (relay v0.1.1), and the deployer stops only the account's own processes. Never relink or log out an account to fix a fault: killing or restarting Viber keeps the link; a new link counts against Viber's activation limit, which blocked emo's number for two days in 2026-12.
 
 ## How it works
 

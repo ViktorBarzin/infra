@@ -135,9 +135,16 @@ def latest_release_zip():
     return open(os.path.join(d, zp), "rb").read()
 
 
+def _own(acct, names):
+    """PowerShell that lists the named processes of this account's Windows user only."""
+    return (f"Get-Process {names} -IncludeUserName -ErrorAction SilentlyContinue"
+            f" | ? {{ $_.UserName -like '*\\{acct['winuser']}' }}")
+
+
 def push_release(g, acct, zip_bytes):
     rd = acct["relaydir"]
-    g.exec_ps("Get-Process viber-relay,frida-inject,Viber -ErrorAction SilentlyContinue | Stop-Process -Force; "
+    # Stop only this account's processes: other accounts share the VM.
+    g.exec_ps(f"{_own(acct, 'viber-relay,frida-inject,Viber')} | Stop-Process -Force; "
               f"New-Item -ItemType Directory -Force -Path '{rd}' | Out-Null;"
               f"Remove-Item '{rd}\\*.txt','{rd}\\*.part*' -Force -ErrorAction SilentlyContinue", 30)
     time.sleep(2)
@@ -235,8 +242,10 @@ def start_serve(g, acct):
     # session to the console if it is detached (autologon does this after a boot).
     rc, out, err = g.exec_ps(
         "$q = qwinsta 2>&1 | Out-String;"
-        f"if($q -notmatch 'console\\s+{acct['winuser']}\\s+\\d+\\s+Active'){{ tscon 3 /dest:console 2>&1 | Out-Null; Start-Sleep 2 }};"
-        "Get-Process viber-relay -ErrorAction SilentlyContinue | Stop-Process -Force;"
+        f"if($q -notmatch 'console\\s+{acct['winuser']}\\s+\\d+\\s+Active'){{"
+        f" $id = ($q -split \"`n\" | ? {{ $_ -match '\\s{acct['winuser']}\\s+(\\d+)\\s' }} | % {{ $Matches[1] }} | Select -First 1);"
+        " tscon $id /dest:console 2>&1 | Out-Null; Start-Sleep 2 };"
+        f"{_own(acct, 'viber-relay')} | Stop-Process -Force;"
         "schtasks /Run /TN viber-relay | Out-Null; Start-Sleep 5;"
         "'relay=' + [bool](Get-Process viber-relay -ErrorAction SilentlyContinue) + "
         "' listen=' + ((Get-NetTCPConnection -LocalPort " + str(acct['port']) + " -State Listen -ErrorAction SilentlyContinue | Measure-Object).Count)", 40)
