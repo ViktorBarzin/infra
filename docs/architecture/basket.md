@@ -78,9 +78,4 @@ Do not retry a blocked site by hand from the devvm: it shares the home address. 
 
 Woodpecker repo 619 (`ViktorBarzin/basket`) is in `woodpecker_api_token` of `ci_repo_secrets`, so a push to Forgejo `master` starts the GitHub build. Its deploy sets the images of Deployments `basket` and `basket-worker`.
 
-The stack and the deploy rights (`"619" = "basket"` in `stacks/woodpecker/repo-accounts.tf`) wait on infra branch `wizard/basket-stack` until the first images exist, because a push to infra `master` applies every changed stack. To go live, from that branch:
-
-1. Check `ghcr.io/viktorbarzin/basket:latest` and `ghcr.io/viktorbarzin/basket-fetch:latest` exist.
-2. `homelab tf apply basket` from a worktree of that branch. Its first apply creates the namespace, the GlitchTip projects and the Authentik application.
-3. Land the branch. CI's apply of `basket` is then a no-op, and its apply of `woodpecker` adds the RoleBinding, which needs the namespace from step 2. Check that pipeline went green.
-4. `homelab deploy wait basket/basket`, then sign in.
+The deploy role `ci-deploy-basket` comes from `"619" = "basket"` in `ci_deploy_repos` (`stacks/woodpecker/repo-accounts.tf`); its RoleBinding lives in namespace `basket`, so it was applied after the stack's first apply.
