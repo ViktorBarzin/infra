@@ -1582,12 +1582,12 @@ prune_user_agents() {
 # /etc/skel case found 2026-09-22 was exactly that, `install -d -o <user>`
 # following a link into another user's home.
 #
-# 99-personal.md is created once and NEVER overwritten — it is the per-user slot
-# for what the person adds themselves. Claude Code reads it; Codex does not,
-# since Codex loads a single global file.
+# A user's lasting rules go in their agents repo. Until 2026-12-22 this also
+# created ~/.claude/rules/99-personal.md, whose text invited agents to keep
+# rules there; emo's grew to 11 KB outside his repo. An existing one is left alone.
 # Best-effort tail: must return 0 or set -euo pipefail aborts the whole reconcile.
 install_user_agents() {
-  local user="$1" home src hub personal f
+  local user="$1" home src hub f
   home="$(getent passwd "$user" | cut -d: -f6)"
   [[ -n "$home" && -d "$home" ]] || return 0
   src="$AGENTS_SRC_DIR/$user.md"
@@ -1618,16 +1618,6 @@ install_user_agents() {
   link_agents_file "$user" "$home/.claude/CLAUDE.md"
   [[ -d "$home/.codex" ]] && link_agents_file "$user" "$home/.codex/AGENTS.md"
 
-  personal="$home/.claude/rules/99-personal.md"
-  if [[ ! -e "$personal" && ! -L "$personal" ]]; then
-    runuser -u "$user" -- sh -c 'cat > "$1"' _ "$personal" <<'PERSONAL' && log "created personal rules slot for $user"
-# Personal notes — yours alone
-
-The provisioner never writes this file, so anything here survives every
-reconcile. Your main instructions (~/.agents/AGENTS.md) are written for you
-and WILL be overwritten, so put what you want to keep here.
-PERSONAL
-  fi
   return 0
 }
 
