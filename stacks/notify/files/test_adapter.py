@@ -214,6 +214,8 @@ class HandlerTest(unittest.TestCase):
         self.results = {"slack": "down"}
         self.assertEqual(self.post(payload()), 503)
         self.assertEqual(len(self.sent), 3)
+        self.assertIn('notify_notifications_total{result="retry"} 1', self.metrics())
+        self.assertIn('notify_notifications_total{result="failed"} 0', self.metrics())
         self.results = {}
         self.sent.clear()
         self.assertEqual(self.post(payload()), 200)
@@ -269,7 +271,7 @@ class HandlerTest(unittest.TestCase):
 
         self.server.directory.subscribers = boom
         self.assertEqual(self.post(payload()), 503)
-        self.assertIn('notify_notifications_total{result="failed"} 1', self.metrics())
+        self.assertIn('notify_notifications_total{result="retry"} 1', self.metrics())
 
     def test_a_crash_is_503_and_counted(self):
         self.server.directory.subscribers = lambda: {"a": {"alerts": {"R730OnBackupUplink": ["push"]}}}
