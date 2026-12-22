@@ -357,7 +357,7 @@
     {
       "type": "barchart",
       "title": "Each payslip: where the gross went",
-      "description": "One stacked bar per payslip, labelled with the month it was paid. The bar's height is gross pay. Other deductions are gross minus take-home, tax and NI: medical cover, gym and similar. Months with no payslip are left out; the table at the bottom lists them.",
+      "description": "One stacked bar per payslip, labelled with the month it was paid. The bar's height is gross pay. Other deductions are gross minus take-home, tax and NI: medical cover, gym and similar. Months with no payslip are left out; the table at the bottom lists them. The label under each bar, and the tooltip's title, carry the bar's total: gross pay.",
       "targets": [
         {
           "refId": "A",
@@ -368,7 +368,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT to_char(pay_date, 'YYYY-MM') AS month, net_pay AS take_home, income_tax, national_insurance AS ni, deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date"
+          "rawSql": "SELECT to_char(pay_date, 'YYYY-MM') || ' · ' || '£' || to_char((gross_pay) / 1000.0, 'FM999990.0') || 'K' AS month, net_pay AS take_home, income_tax, national_insurance AS ni, deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date"
         }
       ],
       "fieldConfig": {
@@ -380,6 +380,18 @@
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "month"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Paid"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -492,7 +504,7 @@
     {
       "type": "barchart",
       "title": "Per tax year: where the gross went",
-      "description": "Payslip totals per UK tax year, stacked to gross pay. The current year is partial. A year with missing payslips reads low: check the table at the bottom.",
+      "description": "Payslip totals per UK tax year, stacked to gross pay. The current year is partial. A year with missing payslips reads low: check the table at the bottom. The label under each bar, and the tooltip's title, carry the bar's total: gross pay.",
       "targets": [
         {
           "refId": "A",
@@ -503,7 +515,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT tax_year, SUM(net_pay) AS take_home, SUM(income_tax) AS income_tax, SUM(national_insurance) AS ni, SUM(deductions_other) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
+          "rawSql": "SELECT tax_year || ' · ' || '£' || to_char((SUM(gross_pay)) / 1000.0, 'FM999990.0') || 'K' AS tax_year, SUM(net_pay) AS take_home, SUM(income_tax) AS income_tax, SUM(national_insurance) AS ni, SUM(deductions_other) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
         }
       ],
       "fieldConfig": {
@@ -515,6 +527,18 @@
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_year"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tax year"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
@@ -625,7 +649,7 @@
     {
       "type": "barchart",
       "title": "Per tax year: what the gross was made of",
-      "description": "Salary, bonus and other pay (back pay, allowances) per UK tax year.",
+      "description": "Salary, bonus and other pay (back pay, allowances) per UK tax year. The label under each bar, and the tooltip's title, carry the bar's total: gross pay.",
       "targets": [
         {
           "refId": "A",
@@ -636,7 +660,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT tax_year, SUM(salary) AS salary, SUM(bonus) AS bonus, SUM(income_other) AS income_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
+          "rawSql": "SELECT tax_year || ' · ' || '£' || to_char((SUM(gross_pay)) / 1000.0, 'FM999990.0') || 'K' AS tax_year, SUM(salary) AS salary, SUM(bonus) AS bonus, SUM(income_other) AS income_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
         }
       ],
       "fieldConfig": {
@@ -648,6 +672,18 @@
           }
         },
         "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_year"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tax year"
+              }
+            ]
+          },
           {
             "matcher": {
               "id": "byName",
