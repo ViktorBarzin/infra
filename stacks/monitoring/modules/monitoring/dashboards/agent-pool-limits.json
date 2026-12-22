@@ -363,7 +363,7 @@
         "type": "grafana-clickhouse-datasource",
         "uid": "claude-sessions-ch"
       },
-      "title": "Fast mode, 7 days",
+      "title": "Fast mode",
       "description": "Share of the last 7 days' list-price spend that ran in fast mode. Each user turns fast mode on or off in their own client (/fast). Fast mode costs twice the standard price. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
@@ -399,7 +399,7 @@
         "type": "grafana-clickhouse-datasource",
         "uid": "claude-sessions-ch"
       },
-      "title": "At standard speed",
+      "title": "Standard speed",
       "description": "What the last 7 days would cost at list price with fast mode off: fast requests at half their price. Compare with Spend, last 7 days. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
@@ -430,7 +430,7 @@
     },
     {
       "type": "stat",
-      "title": "Seats, by week",
+      "title": "Seats, week",
       "description": "How many seats of the plan chosen above the selected users need. The busiest rolling 7 days of the dashboard range divided by one $plan seat's weekly limit, rounded up. Limits are estimates (+-50%) from stacks/agent-pool/main.tf. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
@@ -465,7 +465,7 @@
     },
     {
       "type": "stat",
-      "title": "Seats, by 5h",
+      "title": "Seats, 5h",
       "description": "How many seats of the plan chosen above the selected users need. The busiest rolling 5 hours of the dashboard range divided by one $plan seat's 5h limit, rounded up. Empty for a plan without a 5h window (Ultra). Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
