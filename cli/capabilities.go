@@ -589,7 +589,7 @@ func capabilities() []capability {
 		{
 			Intent:  "get the transcript of a YouTube video (or any video link) to read or paste into a model",
 			Use:     "homelab video transcript <url> [--lang L] [--whisper]",
-			Instead: "lesson-harvester's submit endpoint, transcript websites, or yt-dlp by hand",
+			Instead: "transcript websites, or yt-dlp by hand",
 			Synonyms: []string{"transcribe", "transcription", "captions", "subtitles", "youtube transcript",
 				"talk", "theo", "whisper", "summarise video", "what does this video say"},
 			Detail: []string{

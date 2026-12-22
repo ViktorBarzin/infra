@@ -1716,7 +1716,6 @@ resource "vault_database_secret_backend_connection" "postgresql" {
     "pg-health", "pg-linkwarden",
     "pg-affine", "pg-woodpecker", "pg-claude-memory",
     "pg-terraform-state", "pg-payslip-ingest", "pg-job-hunter",
-    "pg-lesson-harvester",
     "pg-wealthfolio-sync",
     "pg-instagram-poster",
     "pg-recruiter-responder", "pg-tripit",
@@ -1757,7 +1756,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 # (docs/runbooks/db-credential-rotation.md).
 #
 #   10:00 pg-tv, pg-tv-readonly   10:20 mysql-phpipam          10:35 pg-instagram-poster
-#   10:02 Grafana and its sources 10:22 mysql-codimd           10:36 pg-lesson-harvester
+#   10:02 Grafana and its sources 10:22 mysql-codimd
 #         (mysql-grafana,         10:24 mysql-shlink           10:37 pg-nextcloud-todos
 #                                 10:26 pg-tripit              10:38 pg-recruiter-responder
 #         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
@@ -2006,15 +2005,6 @@ resource "vault_database_secret_backend_static_role" "pg_job_hunter" {
   name              = "pg-job-hunter"
   username          = "job_hunter"
   rotation_schedule = "2 10 * * TUE"
-  rotation_window   = 3600
-}
-
-resource "vault_database_secret_backend_static_role" "pg_lesson_harvester" {
-  backend           = vault_mount.database.path
-  db_name           = vault_database_secret_backend_connection.postgresql.name
-  name              = "pg-lesson-harvester"
-  username          = "lesson_harvester"
-  rotation_schedule = "36 10 * * TUE"
   rotation_window   = 3600
 }
 

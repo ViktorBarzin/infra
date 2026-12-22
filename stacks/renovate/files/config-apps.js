@@ -59,7 +59,6 @@ module.exports = {
     { repository: 'viktor/interview-prep-app', baseBranchPatterns: ['master'] },
     { repository: 'viktor/kms-website', baseBranchPatterns: ['master'] },
     { repository: 'viktor/learning', baseBranchPatterns: ['master'] },
-    { repository: 'viktor/lesson-harvester', baseBranchPatterns: ['master'] },
     { repository: 'viktor/nextcloud-todos', baseBranchPatterns: ['master'] },
     { repository: 'viktor/offline-reader', baseBranchPatterns: ['master'] },
     { repository: 'viktor/payslip-ingest', baseBranchPatterns: ['master'] },
