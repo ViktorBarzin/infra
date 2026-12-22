@@ -222,7 +222,9 @@ if (-not (Test-Path "$bin\claude.exe")) { Native 'claude install' { powershell -
 if (-not (Test-Path "$bin\uv.exe")) { $env:UV_INSTALL_DIR = $bin; Native 'uv install' { powershell -NoProfile -ExecutionPolicy Bypass -Command 'irm https://astral.sh/uv/install.ps1 | iex' } }
 if (-not (Test-Path "$bin\claude.exe") -or -not (Test-Path "$bin\uvx.exe")) { throw 'claude or uv did not install' }
 Native 'python 3.14' { & "$bin\uv.exe" python install 3.14 }
-Native 'windows-mcp' { & "$bin\uvx.exe" --python 3.14 windows-mcp --help }   # warm the cache
+# installed as a uv tool, so a session start runs it at once instead of resolving it (uvx timed out at 30 s)
+Native 'windows-mcp' { & "$bin\uv.exe" tool install --python 3.14 --upgrade windows-mcp }
+if (-not (Test-Path "$bin\windows-mcp.exe")) { throw 'windows-mcp.exe missing after uv tool install' }
 
 # Claude: Pool sign-in, Windows-MCP, agent instructions
 Merge-Json "$home_\.claude\settings.json" {
@@ -230,13 +232,14 @@ Merge-Json "$home_\.claude\settings.json" {
   $envs = if ($o.env) { $o.env } else { [pscustomobject]@{} }
   $envs = Set-Prop $envs 'ANTHROPIC_BASE_URL' $p.pool_url
   $envs = Set-Prop $envs 'ANTHROPIC_AUTH_TOKEN' $p.pool_key
+  $envs = Set-Prop $envs 'MCP_TIMEOUT' '120000'   # Windows-MCP's first start on this VM is slow
   Set-Prop $o 'env' $envs
 }
 Merge-Json "$home_\.claude.json" {
   param($o)
   $o = Set-Prop $o 'hasCompletedOnboarding' $true
   $m = if ($o.mcpServers) { $o.mcpServers } else { [pscustomobject]@{} }
-  $m = Set-Prop $m 'windows-mcp' ([pscustomobject]@{ type = 'stdio'; command = "$bin\uvx.exe"; args = @('--python', '3.14', 'windows-mcp', 'serve') })
+  $m = Set-Prop $m 'windows-mcp' ([pscustomobject]@{ type = 'stdio'; command = "$bin\windows-mcp.exe"; args = @('serve') })
   Set-Prop $o 'mcpServers' $m
 }
 $md = "$home_\.claude\CLAUDE.md"

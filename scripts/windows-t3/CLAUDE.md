@@ -24,4 +24,5 @@ Command-line work (builds, tests, scripts) needs no lock.
 ## Tools
 
 - Shells: PowerShell 5.1 (`powershell`), Git Bash (`C:\Program Files\Git\bin\bash.exe`), `cmd`.
+- Your Bash tool is Git Bash, which expands `$` inside double quotes. Pass PowerShell code in single quotes: `powershell -NoProfile -Command 'Get-Service QEMU-GA'`.
 - Node 24 LTS (`node`, `npm`) and Git for Windows are installed machine-wide. Python comes from uv: `uv run --python 3.14 ...`.
