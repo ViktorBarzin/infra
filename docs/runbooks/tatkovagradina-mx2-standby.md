@@ -21,6 +21,10 @@ side runs the shop at a time, and the data moves with it.
 While on mx2, Authentik, Listmonk and Rybbit are down. Existing admin and
 customer sessions keep working; new admin sign-ins do not.
 
+Do not open a `homelab maintenance` window for the same shutdown. Its marker
+makes `scripts/tg` refuse the `tatkovagradina` stack, and the failback apply
+would then fail.
+
 ## Kit
 
 The scripts live on the devvm in `~wizard/.cache/shop-mx2/` (mode 700, not in
