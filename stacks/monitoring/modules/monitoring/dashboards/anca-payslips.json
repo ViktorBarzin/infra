@@ -1,0 +1,1258 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Anca's UK payslips: pay, income tax, NI and take-home per payslip and per tax year. Data: payslip-ingest, Paperless owner 4.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "tags": [
+    "finance",
+    "personal",
+    "uk-tax"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "owner",
+        "type": "constant",
+        "label": "Paperless owner",
+        "description": "Paperless user id whose payslips this dashboard shows (4 = Anca). payslip_ingest holds every household member's payslips, keyed by paperless_owner_id.",
+        "hide": 2,
+        "query": "4",
+        "current": {
+          "text": "4",
+          "value": "4"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "4",
+            "value": "4"
+          }
+        ],
+        "skipUrlSync": true
+      }
+    ]
+  },
+  "time": {
+    "from": "now-10y",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "Anca's payslips",
+  "uid": "anca-payslips",
+  "version": 1,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Gross pay, this tax year",
+      "description": "Salary, bonus and other pay on the payslips of the current UK tax year (6 April to 5 April).",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT SUM(gross_pay) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#9887ef"
+          },
+          "noValue": "no payslips yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "id": 1,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Income tax, this tax year",
+      "description": "PAYE on the payslips of the current tax year.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT SUM(income_tax) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#e76624"
+          },
+          "noValue": "no payslips yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "id": 2,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "National Insurance, this tax year",
+      "description": "Employee NI on the payslips of the current tax year.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT SUM(national_insurance) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#00a888"
+          },
+          "noValue": "no payslips yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "id": 3,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Take-home, this tax year",
+      "description": "Net pay paid into the bank in the current tax year.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT SUM(net_pay) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "decimals": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          },
+          "noValue": "no payslips yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "id": 4,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Tax and NI as % of gross",
+      "description": "Income tax plus NI divided by gross pay, current tax year so far.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT ROUND(100 * SUM(income_tax + national_insurance) / NULLIF(SUM(gross_pay), 0), 1) AS value FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE tax_year = to_char(CURRENT_DATE - INTERVAL '5 days' - INTERVAL '3 months', 'YYYY') || '/' || to_char(CURRENT_DATE - INTERVAL '5 days' + INTERVAL '9 months', 'YY')"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#e76624"
+          },
+          "noValue": "no payslips yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "center",
+        "orientation": "auto"
+      },
+      "id": 5,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 4
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Each payslip: where the gross went",
+      "description": "One stacked bar per payslip. The bar's height is gross pay. Other deductions are gross minus take-home, tax and NI: medical cover, gym and similar.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT pay_date AS \"time\", net_pay AS take_home, income_tax, national_insurance AS ni, deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 90,
+            "lineWidth": 1,
+            "barAlignment": 0,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "showPoints": "never",
+            "axisSoftMin": 0
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "take_home"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Take-home"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "income_tax"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Income tax"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ni"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "National Insurance"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "deductions_other"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d28e05"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Other deductions"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 6,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 10
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Per tax year: where the gross went",
+      "description": "Payslip totals per UK tax year, stacked to gross pay. The current year is partial. A year with missing payslips reads low: check the table at the bottom.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT tax_year, SUM(net_pay) AS take_home, SUM(income_tax) AS income_tax, SUM(national_insurance) AS ni, SUM(deductions_other) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "custom": {
+            "fillOpacity": 90,
+            "lineWidth": 1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "take_home"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Take-home"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "income_tax"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Income tax"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ni"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "National Insurance"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "deductions_other"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d28e05"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Other deductions"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "stacking": "normal",
+        "xField": "tax_year",
+        "orientation": "auto",
+        "showValue": "never",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 7,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 10
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Per tax year: what the gross was made of",
+      "description": "Salary, bonus and other pay (back pay, allowances) per UK tax year.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT tax_year, SUM(salary) AS salary, SUM(bonus) AS bonus, SUM(income_other) AS income_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY tax_year ORDER BY tax_year"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "custom": {
+            "fillOpacity": 90,
+            "lineWidth": 1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "salary"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#9887ef"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Salary"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bonus"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e24d8b"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Bonus"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "income_other"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#0aac23"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Other pay"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "stacking": "normal",
+        "xField": "tax_year",
+        "orientation": "auto",
+        "showValue": "never",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 8,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 10
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Tax rate so far in each tax year",
+      "description": "Running totals within each UK tax year: income tax, and income tax plus NI, as a share of gross pay. Resets on 6 April.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT pay_date AS \"time\", ROUND(100 * SUM(income_tax) OVER w / NULLIF(SUM(gross_pay) OVER w, 0), 2) AS tax_pct, ROUND(100 * SUM(income_tax + national_insurance) OVER w / NULLIF(SUM(gross_pay) OVER w, 0), 2) AS tax_ni_pct FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) WINDOW w AS (PARTITION BY tax_year ORDER BY pay_date) ORDER BY pay_date"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "pointSize": 5,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_pct"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Income tax"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_ni_pct"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "Income tax + NI"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "id": 9,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Gross pay so far, tax year against tax year",
+      "description": "Running gross pay within each UK tax year, drawn on one shared 12-month axis so the years compare like for like.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH projected AS (SELECT ((CURRENT_DATE - INTERVAL '12 months')::date + (pay_date - MAKE_DATE(SUBSTRING(tax_year, 1, 4)::int, 4, 6)))::timestamp AS t, tax_year, SUM(gross_pay) OVER (PARTITION BY tax_year ORDER BY pay_date) AS ytd FROM (SELECT * FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) payslip) SELECT t AS \"time\", tax_year AS metric, ytd AS ytd_gross FROM projected ORDER BY t, tax_year"
+        }
+      ],
+      "timeFrom": "12M",
+      "hideTimeOverride": true,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyGBP",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "always",
+            "pointSize": 5,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 10,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "type": "netsage-sankey-panel",
+      "title": "Where the money went",
+      "description": "Pay sources flow into gross pay, then out to tax, NI, other deductions and take-home. Totals over the selected time range: pick one tax year in the time picker to see that year.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH agg AS (SELECT COALESCE(SUM(salary), 0) AS salary, COALESCE(SUM(bonus), 0) AS bonus, COALESCE(SUM(GREATEST(income_other, 0)), 0) AS income_other, COALESCE(SUM(net_pay), 0) AS take_home, COALESCE(SUM(income_tax), 0) AS income_tax, COALESCE(SUM(national_insurance), 0) AS ni, COALESCE(SUM(GREATEST(deductions_other, 0)), 0) AS deductions_other FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date)) SELECT 'Salary' AS source, 'Gross pay' AS target, salary AS value FROM agg WHERE salary > 0 UNION ALL SELECT 'Bonus', 'Gross pay', bonus FROM agg WHERE bonus > 0 UNION ALL SELECT 'Other pay', 'Gross pay', income_other FROM agg WHERE income_other > 0 UNION ALL SELECT 'Gross pay', 'Take-home', take_home FROM agg WHERE take_home > 0 UNION ALL SELECT 'Gross pay', 'Income tax', income_tax FROM agg WHERE income_tax > 0 UNION ALL SELECT 'Gross pay', 'National Insurance', ni FROM agg WHERE ni > 0 UNION ALL SELECT 'Gross pay', 'Other deductions', deductions_other FROM agg WHERE deductions_other > 0"
+        }
+      ],
+      "options": {
+        "monochrome": false,
+        "monochromeColor": "#7294d4",
+        "showHeader": true,
+        "displayValues": "show",
+        "valueFormat": "currencyGBP",
+        "nodeWidth": 20,
+        "nodePadding": 15
+      },
+      "id": 11,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 12
+      }
+    },
+    {
+      "type": "table",
+      "title": "Payslips found and missing",
+      "description": "Every month from the first payslip to this month. MISSING means no payslip for that month yet. UNCHECKED means the payslip's figures did not add up when it was read (gross minus deductions is not net pay), so check it against the PDF. TWO PAYSLIPS can be a duplicate upload.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH months AS (SELECT generate_series(DATE_TRUNC('month', MIN(pay_date)), DATE_TRUNC('month', CURRENT_DATE), INTERVAL '1 month')::date AS month FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r), per AS (SELECT DATE_TRUNC('month', pay_date)::date AS month, COUNT(*) AS n, BOOL_AND(validated) AS ok, STRING_AGG(paperless_doc_id::text, ', ') AS docs FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r GROUP BY 1) SELECT to_char(m.month, 'YYYY-MM') AS month, CASE WHEN p.n IS NULL THEN 'MISSING' WHEN p.n > 1 THEN 'TWO PAYSLIPS' WHEN NOT p.ok THEN 'UNCHECKED' ELSE 'ok' END AS status, p.docs AS paperless_docs FROM months m LEFT JOIN per p USING (month) ORDER BY m.month DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "status"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "ok": {
+                        "color": "text",
+                        "index": 0
+                      },
+                      "MISSING": {
+                        "color": "red",
+                        "index": 1,
+                        "text": "⚠ MISSING"
+                      },
+                      "UNCHECKED": {
+                        "color": "orange",
+                        "index": 2,
+                        "text": "⚠ UNCHECKED"
+                      },
+                      "TWO PAYSLIPS": {
+                        "color": "orange",
+                        "index": 3,
+                        "text": "⚠ TWO PAYSLIPS"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 12,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 8,
+        "h": 14
+      }
+    },
+    {
+      "type": "table",
+      "title": "All payslips",
+      "description": "One row per payslip, newest first. Taxable benefits are medical and dental cover that HMRC taxes as pay (taxable pay minus gross); older payslips do not show it. Click the document number to open the PDF.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "payslips-pg"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT pay_date, tax_year, gross_pay, salary, bonus, income_other, income_tax, national_insurance, deductions_other, CASE WHEN taxable_pay IS NOT NULL THEN taxable_pay - gross_pay END AS taxable_benefits, net_pay, paperless_doc_id FROM (SELECT *, gross_pay - net_pay - income_tax - national_insurance AS deductions_other, gross_pay - salary - bonus AS income_other FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) r WHERE $__timeFilter(pay_date) ORDER BY pay_date DESC"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "pay_date"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Paid"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_year"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tax year"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "gross_pay"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Gross"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "salary"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Salary"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bonus"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Bonus"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "income_other"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Other pay"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "income_tax"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Income tax"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "national_insurance"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "NI"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "deductions_other"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Other deductions"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "taxable_benefits"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Taxable benefits"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "net_pay"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Take-home"
+              },
+              {
+                "id": "unit",
+                "value": "currencyGBP"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "tax_code"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Tax code"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "paperless_doc_id"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Paperless doc"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "paperless_doc_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in Paperless",
+                    "url": "https://pdf.viktorbarzin.me/documents/${__value.raw}/details",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 13,
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "payslips-pg"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 45,
+        "w": 16,
+        "h": 14
+      }
+    }
+  ]
+}

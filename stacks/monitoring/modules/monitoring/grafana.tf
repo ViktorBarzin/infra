@@ -148,24 +148,33 @@ locals {
     # tv/cf_cache.py; stacks/tv/cloudflare-analytics.tf).
     "tv-streaming.json" = "Applications"
     "uk-payslip.json"   = "Finance (Personal)"
+    # Anca's payslips (payslip-ingest, Paperless owner 4); see private_folders.
+    "anca-payslips.json" = "Finance (Anca)"
     "wealth.json"       = "Finance (Personal)"
     "job-hunter.json"   = "Finance"
     # Viktor's household from wealth (Plans, FIRE results, Sweeps, account
     # values), so owner-only like wealth.json.
     "fire-planner.json"   = "Finance (Personal)"
     "cost-of-living.json" = "Finance"
-    # Security (owner-only — see admin_only_folders; proxy users' browsing)
+    # Security (owner-only — see private_folders; proxy users' browsing)
     "proxy_visits.json" = "Security (Personal)"
   }
 
-  # Folders restricted to the Grafana admin user (anonymous Viewer + any future
-  # non-admin users are denied). Permission set by null_resource below via the
-  # Grafana folder permissions API after the dashboard sidecar auto-creates the
-  # folder. Server-admin always retains access regardless of folder ACL.
-  admin_only_folders = [
-    "Finance (Personal)",
-    "Security (Personal)",
-  ]
+  # Private folders: folder -> the Grafana logins (Authentik usernames) that may
+  # view it besides the admins. Every other Viewer is denied. The null_resource
+  # below sets each ACL through the folder permissions API after the dashboard
+  # sidecar creates the folder. Server-admin always keeps access.
+  #
+  # The ACL hides dashboards, not data. Grafana OSS has no data source
+  # permissions, so any signed-in user can still query payslips-pg through
+  # /api/ds/query. Viktor accepted that on 2026-12-22 ("assume good intent").
+  private_folders = {
+    "Finance (Personal)"  = []
+    "Security (Personal)" = []
+    # Anca's own payslip dashboard, shared with her. She reaches Grafana through
+    # its users-only entry in stacks/authentik/forward-auth-apps.json.
+    "Finance (Anca)" = ["ancaelena98@gmail.com"]
+  }
 }
 
 resource "kubernetes_config_map" "grafana_dashboards" {
@@ -192,7 +201,7 @@ resource "kubernetes_config_map" "grafana_dashboards" {
 # inheritance so Viewer/Editor (incl. anonymous-Viewer) get no access.
 # The Grafana super-admin (`admin` user) always retains access regardless.
 resource "null_resource" "grafana_admin_only_folder_acl" {
-  for_each = toset(local.admin_only_folders)
+  for_each = local.private_folders
 
   # Re-runs when a dashboard in this folder is added, removed or edited. That
   # is when the dashboard sidecar can rebuild the folder and drop its ACL.
@@ -205,11 +214,12 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
   # code-yizt). What that trade gives up: a permission edited by hand in the
   # UI is no longer put back by the next unrelated monitoring apply.
   triggers = {
-    folder = each.value
+    folder  = each.key
+    viewers = join(",", each.value)
     dashboards = sha1(join(",", [
       for f in sort(tolist(fileset("${path.module}/dashboards", "*.json"))) :
       "${f}:${filesha1("${path.module}/dashboards/${f}")}"
-      if lookup(local.dashboard_folders, f, "General") == each.value
+      if lookup(local.dashboard_folders, f, "General") == each.key
     ]))
   }
 
@@ -217,7 +227,8 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
     interpreter = ["/bin/bash", "-c"]
     command     = <<-EOT
       set -euo pipefail
-      FOLDER='${each.value}'
+      FOLDER='${each.key}'
+      VIEWERS='${join(" ", each.value)}'
       KUBECONFIG_FLAG='--kubeconfig ${var.kube_config_path}'
       POD=$(kubectl $KUBECONFIG_FLAG get pod -n monitoring -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
       ADMIN_PW=$(kubectl $KUBECONFIG_FLAG get secret -n monitoring grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)
@@ -236,13 +247,31 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
         exit 1
       fi
 
-      # Admin-only ACL. permission codes: 1=View, 2=Edit, 4=Admin.
-      kubectl $KUBECONFIG_FLAG exec -n monitoring "$POD" -c grafana -- \
-        curl -sf -u "admin:$ADMIN_PW" -X POST \
-          -H "Content-Type: application/json" \
-          -d '{"items":[{"role":"Admin","permission":4}]}' \
-          "http://localhost:3000/api/folders/$FOLDER_UID/permissions" >/dev/null
-      echo "set admin-only ACL on folder '$FOLDER' (uid=$FOLDER_UID)"
+      gf() {
+        kubectl $KUBECONFIG_FLAG exec -i -n monitoring "$POD" -c grafana -- \
+          curl -sf -u "admin:$ADMIN_PW" -H "Content-Type: application/json" "$@"
+      }
+
+      # ACL: Admin role, plus View for each listed login.
+      # permission codes: 1=View, 2=Edit, 4=Admin.
+      ITEMS='[{"role":"Admin","permission":4}]'
+      for LOGIN in $VIEWERS; do
+        # A user first exists when they sign in (auth.proxy auto_sign_up).
+        # Create the account now so the ACL can name it; the proxy signs
+        # them into it later, matching on login. Its password is never used.
+        USER_ID=$(gf "http://localhost:3000/api/users/lookup?loginOrEmail=$LOGIN" </dev/null | jq -r '.id // ""' || true)
+        if [ -z "$USER_ID" ]; then
+          USER_ID=$(jq -n --arg l "$LOGIN" --arg p "$(head -c 32 /dev/urandom | base64)" \
+              '{login:$l, email:$l, name:$l, password:$p}' \
+            | gf -X POST --data-binary @- "http://localhost:3000/api/admin/users" | jq -r '.id')
+          echo "created Grafana user '$LOGIN' (id=$USER_ID)"
+        fi
+        ITEMS=$(echo "$ITEMS" | jq -c --argjson id "$USER_ID" '. + [{"userId":$id,"permission":1}]')
+      done
+
+      jq -n -c --argjson items "$ITEMS" '{items:$items}' \
+        | gf -X POST --data-binary @- "http://localhost:3000/api/folders/$FOLDER_UID/permissions" >/dev/null
+      echo "set ACL on folder '$FOLDER' (uid=$FOLDER_UID): admins + [$VIEWERS]"
     EOT
   }
 

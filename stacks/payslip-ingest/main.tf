@@ -628,7 +628,9 @@ apk add --no-cache -q postgresql18-client curl
 # driver suffix, so strip it.
 PSQL_URL=$(echo "$DB_CONNECTION_STRING" | sed 's|+asyncpg||')
 
-PAY=$(psql "$PSQL_URL" -tAc "SELECT coalesce(extract(epoch from max(pay_date)::timestamptz), 0)::bigint FROM payslip_ingest.payslip")
+# Viktor's payslips only (Paperless owner 3): the table also holds Anca's
+# (owner 4), and her newer pay_date would hide a missing Meta payslip.
+PAY=$(psql "$PSQL_URL" -tAc "SELECT coalesce(extract(epoch from max(pay_date)::timestamptz), 0)::bigint FROM payslip_ingest.payslip WHERE paperless_owner_id = 3")
 DEP=$(psql "$PSQL_URL" -tAc "SELECT coalesce(extract(epoch from max(deposit_date)::timestamptz), 0)::bigint FROM payslip_ingest.external_meta_deposits")
 
 # A query that came back empty or zero is a BROKEN RUN, not a stale payslip.
@@ -641,7 +643,7 @@ if [ -z "$DEP" ] || [ "$DEP" = "0" ]; then echo "ERROR: no max(deposit_date) fro
 echo "latest pay_date epoch=$PAY  latest deposit_date epoch=$DEP"
 
 printf '%s\n' \
-  "# HELP payslip_latest_pay_date_timestamp_seconds pay_date of the newest row in payslip_ingest.payslip." \
+  "# HELP payslip_latest_pay_date_timestamp_seconds pay_date of the newest of Viktor's rows (Paperless owner 3) in payslip_ingest.payslip." \
   "# TYPE payslip_latest_pay_date_timestamp_seconds gauge" \
   "payslip_latest_pay_date_timestamp_seconds $PAY" \
   "# HELP payslip_latest_deposit_date_timestamp_seconds deposit_date of the newest Meta payroll deposit in payslip_ingest.external_meta_deposits." \
