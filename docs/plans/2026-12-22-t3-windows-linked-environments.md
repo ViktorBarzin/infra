@@ -1,5 +1,5 @@
 ---
-status: executing
+status: done
 plan: true
 ---
 
@@ -57,7 +57,7 @@ Win10 Pro shows one desktop at a time. One lock decides who uses it.
 ```
 
 > [!NOTE]
-> VM 300 RAM goes from 8 GB to 12 GB at the next restart. The restart waits until Viktor's running Viber work is done. After it, Emo's session is signed in again so iVMS-4200 and BabyWare start.
+> VM 300 runs with 12 GB RAM. After a restart the `second-signin` boot task signs Emo in, and `after-restart` restarts his apps. GUI agents, `second-signin`, the Viber deployer and both Viber relays all take the one screen lock.
 
 ## Commands
 
@@ -67,4 +67,6 @@ scripts/windows-t3-deploy.py setup --account wizard
 scripts/windows-t3-deploy.py setup --account emo
 scripts/windows-t3-deploy.py link --account wizard
 scripts/windows-t3-deploy.py link --account emo
+scripts/windows-t3-deploy.py before-restart   # then qm reboot 300
+scripts/windows-t3-deploy.py after-restart
 ```
