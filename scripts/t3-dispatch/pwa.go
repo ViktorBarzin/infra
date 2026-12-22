@@ -77,9 +77,10 @@ func injectPWATags(resp *http.Response) error {
 	}
 	_ = resp.Body.Close()
 	if i := bytes.Index(body, []byte("</head>")); i >= 0 {
-		injected := make([]byte, 0, len(body)+len(pwaHeadTags))
+		tags := headTagsFor(resp) // pwaHeadTags, plus the pane's fold script (pane.go)
+		injected := make([]byte, 0, len(body)+len(tags))
 		injected = append(injected, body[:i]...)
-		injected = append(injected, pwaHeadTags...)
+		injected = append(injected, tags...)
 		injected = append(injected, body[i:]...)
 		body = injected
 		// Only a changed body gets a new length — a HEAD response is text/html
