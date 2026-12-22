@@ -62,11 +62,12 @@ func registerPWA(mux *http.ServeMux) {
 
 // injectPWATags is a httputil.ReverseProxy ModifyResponse hook that rewrites
 // proxied HTML documents to include pwaHeadTags, followed by extra (the owner's
-// browser-defaults script, if any). Non-HTML, content-encoded
-// (t3 serve sends HTML plain today; if that ever changes we pass through
-// rather than garble), and headless bodies are left untouched. Buffering is
-// safe: the only text/html upstream serves is the ~3KB SPA shell — every
-// other asset carries a concrete js/css/img type.
+// browser-defaults script, if any). Non-HTML, content-encoded (the handler
+// asks t3 serve for page loads uncompressed; anything still encoded passes
+// through rather than being garbled), and headless bodies are left
+// untouched. Buffering is safe: the only text/html upstream serves is the SPA
+// shell (26 KB on v0.1.17); every other asset carries a concrete js/css/img
+// type.
 func injectPWATags(resp *http.Response, extra string) error {
 	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") ||
 		resp.Header.Get("Content-Encoding") != "" {
