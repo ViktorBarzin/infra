@@ -416,6 +416,22 @@ func capabilities() []capability {
 			},
 		},
 		{
+			Intent:  "read an SMS sent to Viktor's phone, such as a 2FA code during a login",
+			Use:     "homelab sms wait [--from <sender>] prints the code; homelab sms recent lists texts",
+			Instead: "asking Viktor to read the code off his phone, or spending a 2FA recovery code",
+			Synonyms: []string{"sms", "text message", "2fa", "mfa", "otp", "one time code",
+				"one-time code", "verification code", "login code", "sign in code",
+				"two factor", "code sent to my phone"},
+			Detail: []string{
+				"His iPhone forwards EVERY incoming text to ntfy topic sms (12h cache), so",
+				"        start the login, then run homelab sms wait. --lookback 2m (default)",
+				"        also accepts a code that landed just before the call.",
+				"Texts are his private messages: read them only for the login at hand.",
+				"Nothing arriving? The phone needs signal and the Shortcuts automation;",
+				"        docs/architecture/sms-forward.md has the setup and the checks.",
+			},
+		},
+		{
 			// Two moments, deliberately in one row. The request moment ("this
 			// curl must not come from home") was the only one worded here until
 			// 2026-09-06, so the authoring moment ("the Deployment I am writing
