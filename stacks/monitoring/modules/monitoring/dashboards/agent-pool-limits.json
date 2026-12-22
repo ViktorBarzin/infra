@@ -281,7 +281,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Pro, Max, Ultra** are Anthropic's personal Claude plans, smallest to largest. A **seat** is one subscription.\n\n- **Share of a seat's limit**: 100% means one seat of the chosen plan would be stopped.\n- **Seats needed**: how many seats of the chosen plan the selected users need.\n\nLimits are estimates for Opus 5.5, give or take 50%. Fast mode counts double. Nothing is enforced. Prices: hover the table's info icon."
+        "content": "**Pro, Max, Ultra** are Anthropic's personal Claude plans, smallest to largest. A **seat** is one subscription.\n\n- **Fast mode**: twice the standard price. Each user turns it on or off with /fast.\n- **Seats needed**: how many seats of the chosen plan the selected users need.\n\nLimits are estimates for Opus 5.5, give or take 50%. Nothing is enforced. Prices: hover the table's info icon."
       }
     },
     {
@@ -303,7 +303,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyUSD",
+          "unit": "prefix:$",
           "decimals": 0
         },
         "overrides": []
@@ -322,7 +322,7 @@
     },
     {
       "type": "stat",
-      "title": "Spend, last 7 days",
+      "title": "Spend, 7 days",
       "description": "Every client's requests at Anthropic list price over the last 7 days. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
@@ -339,7 +339,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyUSD",
+          "unit": "prefix:$",
           "decimals": 0
         },
         "overrides": []
@@ -363,7 +363,7 @@
         "type": "grafana-clickhouse-datasource",
         "uid": "claude-sessions-ch"
       },
-      "title": "Fast mode, share of 7 days",
+      "title": "Fast mode, 7 days",
       "description": "Share of the last 7 days' list-price spend that ran in fast mode. Each user turns fast mode on or off in their own client (/fast). Fast mode costs twice the standard price. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
@@ -399,7 +399,7 @@
         "type": "grafana-clickhouse-datasource",
         "uid": "claude-sessions-ch"
       },
-      "title": "7 days at standard speed",
+      "title": "At standard speed",
       "description": "What the last 7 days would cost at list price with fast mode off: fast requests at half their price. Compare with Spend, last 7 days. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
@@ -416,7 +416,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyUSD",
+          "unit": "prefix:$",
           "decimals": 0
         },
         "overrides": []
@@ -430,8 +430,8 @@
     },
     {
       "type": "stat",
-      "title": "$plan seats, busiest week",
-      "description": "The busiest rolling 7 days of the dashboard range divided by one $plan seat's weekly limit, rounded up. Limits are estimates (+-50%) from stacks/agent-pool/main.tf. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "title": "Seats, by week",
+      "description": "How many seats of the plan chosen above the selected users need. The busiest rolling 7 days of the dashboard range divided by one $plan seat's weekly limit, rounded up. Limits are estimates (+-50%) from stacks/agent-pool/main.tf. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
           "refId": "A",
@@ -465,8 +465,8 @@
     },
     {
       "type": "stat",
-      "title": "$plan seats, busiest 5h",
-      "description": "The busiest rolling 5 hours of the dashboard range divided by one $plan seat's 5h limit, rounded up. Empty for a plan without a 5h window (Ultra). Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
+      "title": "Seats, by 5h",
+      "description": "How many seats of the plan chosen above the selected users need. The busiest rolling 5 hours of the dashboard range divided by one $plan seat's 5h limit, rounded up. Empty for a plan without a 5h window (Ultra). Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
           "refId": "A",
@@ -543,8 +543,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "Seats of $plan"
+              "id": "byRegexp",
+              "options": "Seats of .*"
             },
             "properties": [
               {
@@ -562,7 +562,7 @@
         "x": 0,
         "y": 12,
         "w": 24,
-        "h": 7
+        "h": 8
       }
     },
     {
@@ -627,7 +627,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 19,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -673,7 +673,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 19,
+        "y": 20,
         "w": 12,
         "h": 8
       },
