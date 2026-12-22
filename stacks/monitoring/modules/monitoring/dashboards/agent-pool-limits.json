@@ -399,7 +399,7 @@
         "type": "grafana-clickhouse-datasource",
         "uid": "claude-sessions-ch"
       },
-      "title": "Standard speed",
+      "title": "No fast mode",
       "description": "What the last 7 days would cost at list price with fast mode off: fast requests at half their price. Compare with Spend, last 7 days. Includes each user's Claude Code and pi requests from before they joined the Pool (source = transcript).",
       "targets": [
         {
