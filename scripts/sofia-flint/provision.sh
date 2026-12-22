@@ -4,8 +4,8 @@
 # (CrowdSec bans and C2 blocks, Feodo Tracker C2) with their exporter metrics
 # (docs/architecture/networking.md, "IPv6 on the perimeter firewall";
 # docs/plans/2026-12-15-sofia-perimeter-firewall.md), the household DNS, the
-# transit link to OPNsense and the static routes over it, the IPv4 port
-# forwards (ADR-0049), the break-glass WireGuard
+# transit link to OPNsense and the static routes over it, the kernel stall
+# watchdog, the IPv4 port forwards (ADR-0049), the break-glass WireGuard
 # (docs/runbooks/breakglass-ssh.md) and the three restricted SSH keys.
 #
 # CI runs it every hour and after every push that changes a file it installs
@@ -67,7 +67,7 @@ FORWARDS_YML="$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml"
 BREAKGLASS_FORWARD="breakglass_ssh tcp 52222 192.168.1.127 52222"
 python3 "$HERE/forwards.py" "$FORWARDS_YML" "$TRANSIT_OPNSENSE" >/dev/null
 
-for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug; do
+for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
 
@@ -156,6 +156,16 @@ if ! grep -qxF "$cron_line" /etc/crontabs/root 2>/dev/null; then
 	echo "$cron_line" >>/etc/crontabs/root
 	/etc/init.d/cron restart
 	echo "changed: cron runs sofia-routes every minute"
+fi
+# A CPU stuck in GL's kernel module gl_sdk4_tertf drops a share of all
+# traffic until a reboot (2026-12-22); the watchdog reboots on a stall of about
+# 4 minutes (sofia-stall-watchdog.sh).
+install /tmp/sofia-stall-watchdog.sh /usr/bin/sofia-stall-watchdog
+cron_line='* * * * * /usr/bin/sofia-stall-watchdog >/dev/null 2>&1'
+if ! grep -qxF "$cron_line" /etc/crontabs/root 2>/dev/null; then
+	echo "$cron_line" >>/etc/crontabs/root
+	/etc/init.d/cron restart
+	echo "changed: cron runs sofia-stall-watchdog every minute"
 fi
 
 # missing SECTION: true when uci has no SECTION. The routes are LuCI's to

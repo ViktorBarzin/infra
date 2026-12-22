@@ -68,6 +68,12 @@ alerts cover that case.
 3. **Upstream check:** is the TP-Link / ISP up? It held the same public IP with
    clean DHCP renewals through the 2026-06-27 event, so a *sustained* upstream
    fault is unlikely; a reboot fixing it points at **firewall-side state**.
+4. **Flint CPU stall:** probes that fail for some targets and pass for
+   others, with OPNsense's `WANGW` down and TCP partly working, is the Flint
+   with a CPU stuck in the kernel. `FlintKernelStall` fires with it, and
+   `sofia-stall-watchdog` reboots the Flint about 4 minutes in. To confirm:
+   `ssh root@192.168.1.1 'logread -e "self-detected stall"; cat /proc/loadavg'`.
+   See `docs/architecture/networking.md`, "Sofia home router".
 
 ## Recover
 
