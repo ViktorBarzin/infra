@@ -64,9 +64,16 @@ var (
 	viberLinkLimit = 10 * time.Minute // link.wait-limit
 )
 
-// viberRequestTimeout bounds one HTTP round-trip; a relay that does not answer
-// within it is reported as unreachable. Injected per client as reqTimeout.
-var viberRequestTimeout = 10 * time.Second
+// viberConnectTimeout bounds the TCP connect, so a VM or relay that is down is
+// reported within 10 s. viberRequestTimeout bounds one whole call: a call can
+// legitimately run longer, because the relay copies the store first (16 s to
+// list emo's 263 chats) or captures the key on a cold start. A relay that
+// accepts but does not answer within it is reported as unreachable. Injected
+// per client as reqTimeout.
+var (
+	viberConnectTimeout = 10 * time.Second
+	viberRequestTimeout = 150 * time.Second
+)
 
 // viberSendTimeout bounds POST /send, which blocks while the relay settles
 // Viber, opens the chat, types and confirms in the store (up to ~55 s).
@@ -141,7 +148,7 @@ var newViberClient = func() (*viberClient, error) {
 	return &viberClient{
 		baseURL:    acct.baseURL,
 		token:      token,
-		http:       &http.Client{},
+		http:       viberHTTPClient(),
 		tz:         acct.tz,
 		stdout:     os.Stdout,
 		stderr:     os.Stderr,
@@ -150,6 +157,14 @@ var newViberClient = func() (*viberClient, error) {
 		dataDir:    viberDataDir(),
 		reqTimeout: viberRequestTimeout,
 	}, nil
+}
+
+// viberHTTPClient is the default client with the connect step bounded by
+// viberConnectTimeout.
+func viberHTTPClient() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: viberConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
+	return &http.Client{Transport: t}
 }
 
 func viberDataDir() string {
