@@ -3200,6 +3200,39 @@
           # server after an apt install: it would end every running T3 turn.
           $nrconf{override_rc}{qr(^t3-serve@.+\.service$)} = 0;
 
+    # T3's machine policy, read by every T3 server on the box when it starts.
+    # Update checks stay on so each server fetches T3's model list every hour;
+    # with them off, a server offers only the models its build shipped with,
+    # and new models such as Opus 5.6 do not appear until the next T3 release.
+    # T3 does not update the agent CLIs itself: the claude-update and
+    # codex-update timers above keep them at latest. Both settings are locked,
+    # so no user can turn them off in Settings. T3 refuses to start when this
+    # file does not decode, and it rejects unknown keys, so check a change with
+    # a throwaway `t3 serve --base-dir <tmp>` before any server restarts.
+    - name: Create the T3 policy directory
+      ansible.builtin.file:
+        path: /etc/t3code
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Install the T3 machine policy
+      ansible.builtin.copy:
+        dest: /etc/t3code/policy.json
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          {
+            "schemaVersion": 1,
+            "organization": "the devvm playbook (infra)",
+            "settings": {
+              "enableProviderUpdateChecks": { "value": true, "locked": true },
+              "autoUpdateProviders": { "value": false, "locked": true }
+            }
+          }
+
     # Seeded only when absent. Once on the box, the provisioner deploys itself
     # from infra's origin/master at every hourly run, and a copy from whatever
     # checkout runs this playbook would fight that.
