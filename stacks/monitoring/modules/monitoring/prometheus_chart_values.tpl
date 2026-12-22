@@ -10553,7 +10553,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "payslip-freshness-export has not completed successfully in {{ $value | humanizeDuration }}"
-              description: "CronJob payslip-freshness-export (every 6h, ns payslip-ingest) has no recent successful run, so payslip_latest_pay_date_timestamp_seconds is frozen history rather than a current fact and PayslipStale is reading a stale number. The job refuses to push when any of its three queries (payslips, Meta deposits, UK CPI) returns nothing, so an empty result looks like this rather than like a 1970 pay date. Check `kubectl -n payslip-ingest get jobs` and the last pod's logs; a rotated pg-payslip-ingest password surfaces here first."
+              description: "CronJob payslip-freshness-export (every 6h, ns payslip-ingest) has no recent successful run, so payslip_latest_pay_date_timestamp_seconds is frozen history rather than a current fact and PayslipStale is reading a stale number. The job refuses to push when any of its three queries (payslips, Meta deposits, UK price indexes) returns nothing, so an empty result looks like this rather than like a 1970 pay date. Check `kubectl -n payslip-ingest get jobs` and the last pod's logs; a rotated pg-payslip-ingest password surfaces here first."
           # A feed that has never pushed leaves an ABSENT series, not a stale
           # one, so neither rule above can age anything and both stay silent
           # about an exporter that was broken from its first run. 48h matches
@@ -10567,18 +10567,18 @@ serverFiles:
             annotations:
               summary: "payslip freshness has never reported to Pushgateway"
               description: "No payslip_latest_pay_date_timestamp_seconds series exists at all, so PayslipStale is evaluating nothing and the payslip gap that produced code-oqyb could repeat unseen. Either payslip-freshness-export has never had a successful run, or the Pushgateway URL is unreachable from the payslip-ingest namespace."
-          # The ONS publishes CPI for month M in the middle of M+1, and the
-          # weekly uk-cpi-sync can lag that by a week, so the newest month is
-          # normally 45 to 90 days old. 100 days means a whole release was
-          # missed: the sync failed or the ONS moved its series.
-          - alert: UkCpiStale
-            expr: (time() - uk_cpi_latest_month_timestamp_seconds{job="payslip-freshness"}) > 8640000
+          # The ONS publishes each index for month M in the middle of M+1,
+          # and the weekly uk-inflation-sync can lag that by a week, so the
+          # newest month is normally 45 to 90 days old. 100 days means a whole
+          # release was missed: the sync failed or the ONS moved a series.
+          - alert: UkInflationStale
+            expr: (time() - uk_price_index_latest_month_timestamp_seconds{job="payslip-freshness"}) > 8640000
             for: 6h
             labels:
               severity: warning
             annotations:
-              summary: "Newest UK CPI month in payslip_ingest.uk_cpi is {{ $value | humanizeDuration }} old (>100d)"
-              description: "The weekly CronJob uk-cpi-sync (ns payslip-ingest) copies ONS series D7BT into payslip_ingest.uk_cpi for the pay-against-inflation panels on the anca-payslips dashboard, and it has missed at least one monthly ONS release. Check `kubectl -n payslip-ingest get jobs` and the last uk-cpi-sync pod's log: 'ONS answered <status>' means the ONS refused or moved the series URL (payslip_ingest/sync/cpi.py ONS_CPI_URL). Run it by hand with `python -m payslip_ingest sync-cpi` in the payslip-ingest pod."
+              summary: "Newest UK {{ $labels.series }} month in payslip_ingest.uk_price_index is {{ $value | humanizeDuration }} old (>100d)"
+              description: "The weekly CronJob uk-inflation-sync (ns payslip-ingest) copies ONS CPI (D7BT), CPIH (L522) and RPI (CHAW) into payslip_ingest.uk_price_index for the pay-against-inflation panels on the anca-payslips dashboard, and it has missed at least one monthly ONS release. Check `kubectl -n payslip-ingest get jobs` and the last uk-inflation-sync pod's log: 'ONS answered <status>' means the ONS refused or moved a series URL (payslip_ingest/sync/inflation.py SERIES). Run it by hand with `python -m payslip_ingest sync-inflation` in the payslip-ingest pod."
       # =====================================================================
       # F1 Stream sources
       # =====================================================================
