@@ -208,12 +208,12 @@ resource "kubernetes_deployment" "claude_agent_restricted" {
           }
         }
 
-        # uv for the Langfuse plugin's hooks (langfuse.tf). Last in the list so
+        # uv and the Langfuse plugin's hook script (langfuse.tf). Last in the list so
         # the CI_SETS_IMAGE indices in ignore_changes stay where they are.
         init_container {
           name    = "install-uv"
           image   = local.uv_image
-          command = ["cp", "/usr/local/bin/uv", "/opt/uv/bin/uv"]
+          command = local.install_uv_command
           volume_mount {
             name       = "uv-bin"
             mount_path = "/opt/uv/bin"

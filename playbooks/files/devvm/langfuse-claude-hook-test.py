@@ -85,7 +85,7 @@ class HookTest(unittest.TestCase):
         self.assertEqual(path, self.python)
         # -I: PYTHON* env, user site and the session's cwd cannot change what
         # the plugin imports.
-        self.assertEqual(argv, [self.python, "-I", H.PLUGIN_HOOK])
+        self.assertEqual(argv, [self.python, "-I", H.RUNNER, H.PLUGIN_HOOK])
         self.assertEqual(env["LANGFUSE_PUBLIC_KEY"], "pk-lf-test")
         self.assertEqual(env["LANGFUSE_SECRET_KEY"], "sk-lf-test")
         self.assertEqual(env["LANGFUSE_BASE_URL"], "https://langfuse-ingest.example")

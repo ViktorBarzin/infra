@@ -6,20 +6,21 @@
 # error-bridge run no Claude Code.
 #
 # How it works: Claude Code reads /etc/claude-code/managed-settings.json, which
-# registers the Langfuse plugin's marketplace (GitHub, pinned to the commit tag
-# v1.2.2 named when it was reviewed, the same commit the devvm checks out in
-# playbooks/devvm.yml) and force-enables the plugin. With
-# CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1 a `claude -p` run waits for the install,
-# which clones the marketplace into ~/.claude/plugins (the claude-home
-# emptyDir) once per pod. The plugin's Stop and SessionEnd hooks run `uv run
-# --script`, so the install-uv init container copies a pinned uv into
-# /opt/uv/bin and PATH puts it first; uv fetches the hook's langfuse dependency
-# (langfuse>=4.7,<5 in the script's header) from PyPI once per pod into
-# ~/.cache/uv. UV_EXCLUDE_NEWER keeps that resolution to releases published
-# before the plugin commit, so a new or hijacked langfuse or OpenTelemetry
-# release never reaches these pods. Bump the commit and its date together, on
-# purpose: the hook runs unattended next to the git-crypt key and the Vault
-# token.
+# adds a Stop and a SessionEnd hook. The install-uv init container copies a
+# pinned uv into /opt/uv/bin and fetches the plugin's hook script
+# (langfuse/Claude-Observability-Plugin hooks/langfuse_hook.py at the commit
+# tag v1.2.2 named when it was reviewed, the same commit the devvm checks out
+# in playbooks/devvm.yml), checked against its sha256. The hook runs that
+# script through claude_hook_runner.py (scripts/session-viewer, mounted from
+# this ConfigMap), which keeps each recorded LLM call to what is new since the
+# previous step: the plugin as shipped puts the whole conversation so far into
+# every call (store.shared-server). uv fetches the langfuse release the
+# plugin's `langfuse>=4.7,<5` resolved to at that commit, once per pod into
+# ~/.cache/uv, with UV_EXCLUDE_NEWER as a second fence, so a new or hijacked
+# OpenTelemetry release never reaches these pods. Bump the commit, its sha256,
+# its date and the langfuse version together, on purpose: the hook runs
+# unattended next to the git-crypt key and the Vault token. A failed fetch
+# leaves no script and the hook sends nothing; the pod starts as before.
 #
 # The plugin traces only when both keys are set. The keys are Vault
 # secret/langfuse public_key_agents and secret_key_agents, created by Viktor in
@@ -30,35 +31,53 @@
 #
 # Runs that scrub their environment (intake, reels-trending, datenight; they
 # keep only PATH, HOME, LANG and the Claude credential) get no keys and send
-# nothing. --setting-sources does not turn managed settings off, so the plugin
-# loads in no-tools runs too; it adds hooks only, no tool, MCP server or slash
+# nothing. --setting-sources does not turn managed settings off, so the hook
+# runs in no-tools runs too; it is a hook only, no tool, MCP server or slash
 # command, so their init event still reports tools [] and mcp_servers [].
+# The hook always exits 0 and discards its output: a Stop hook that exits 2
+# would keep the run going.
 
 locals {
-  # Claude-Observability-Plugin v1.2.2. The marketplace lists the plugin with
-  # source "./", so pinning the marketplace commit pins the plugin. A commit SHA
-  # as ref needs Claude Code 2.1.324 or later; the image ran 2.1.356 on
-  # 2026-12-23.
+  # Claude-Observability-Plugin v1.2.2: the commit, its date, the sha256 of
+  # hooks/langfuse_hook.py at it, and the langfuse release its
+  # `langfuse>=4.7,<5` resolves to as of that date.
   langfuse_plugin_commit      = "b1619f994240ad49de4a97caa01d7d7853944fc0"
   langfuse_plugin_commit_date = "2026-10-26T16:54:47Z"
+  langfuse_plugin_hook_sha256 = "c6316bcef445b78e622d6f164c861074762fa479126e8f2751393c609bd192e9"
+  langfuse_sdk_version        = "4.18.0"
 
+  langfuse_plugin_hook = "/opt/uv/bin/langfuse_hook.py"
+  langfuse_hook_command = join(" ", [
+    "[ -f ${local.langfuse_plugin_hook} ] || exit 0; cd / &&",
+    "uv run --no-config --no-project --quiet --python /usr/bin/python3",
+    "--with langfuse==${local.langfuse_sdk_version}",
+    "python -I /etc/claude-code/langfuse-claude-hook-runner.py ${local.langfuse_plugin_hook}",
+    ">/dev/null 2>&1; exit 0",
+  ])
+  # 120 s: the first run in a pod installs langfuse, and a cut install leaves
+  # a broken cached environment.
+  langfuse_hook = [{ hooks = [{ type = "command", command = local.langfuse_hook_command, timeout = 120 }] }]
   claude_managed_settings = {
-    extraKnownMarketplaces = {
-      # Keyed by the marketplace's own name in its marketplace.json.
-      "langfuse-observability" = {
-        source = {
-          source = "github"
-          repo   = "langfuse/Claude-Observability-Plugin"
-          ref    = local.langfuse_plugin_commit
-        }
-        # Pinned to a commit: a moved tag or a refresh changes nothing.
-        autoUpdate = false
-      }
-    }
-    enabledPlugins = {
-      "langfuse-observability@langfuse-observability" = true
+    hooks = {
+      Stop       = local.langfuse_hook
+      SessionEnd = local.langfuse_hook
     }
   }
+
+  # The install-uv init container of the three Deployments: uv, then the
+  # plugin's hook script, kept only if its sha256 matches.
+  install_uv_command = ["sh", "-c", <<-EOT
+    cp /usr/local/bin/uv /opt/uv/bin/uv
+    f=${local.langfuse_plugin_hook}
+    if wget -q -T 20 -O "$f.part" "https://raw.githubusercontent.com/langfuse/Claude-Observability-Plugin/${local.langfuse_plugin_commit}/hooks/langfuse_hook.py" &&
+      echo "${local.langfuse_plugin_hook_sha256}  $f.part" | sha256sum -c -s; then
+      mv "$f.part" "$f"
+    else
+      rm -f "$f.part"
+      echo "Langfuse plugin hook not fetched or checksum wrong; sessions of this pod are not recorded"
+    fi
+  EOT
+  ]
 
   # Env every claude-agent-service container gets for the plugin, besides the
   # keys (optional Secret refs) and LANGFUSE_USER_ID (the Deployment's name).
@@ -67,10 +86,8 @@ locals {
     # no ingress, no Authentik in the way.
     LANGFUSE_BASE_URL = "http://langfuse-web.langfuse.svc.cluster.local:3000"
     # Garage is reachable inside the cluster only, so media upload is off.
-    CC_LANGFUSE_CAPTURE_IMAGES      = "false"
-    CLAUDE_CODE_SYNC_PLUGIN_INSTALL = "1"
-    # The hook's PyPI dependencies as they stood at the pinned plugin commit
-    # (resolves langfuse 4.18.0).
+    CC_LANGFUSE_CAPTURE_IMAGES = "false"
+    # The hook's PyPI dependencies as they stood at the pinned plugin commit.
     UV_EXCLUDE_NEWER = local.langfuse_plugin_commit_date
     # The image's PATH (alpine default) with uv in front.
     PATH = "/opt/uv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -87,7 +104,8 @@ resource "kubernetes_config_map" "claude_managed_settings" {
     namespace = kubernetes_namespace.claude_agent.metadata[0].name
   }
   data = {
-    "managed-settings.json" = jsonencode(local.claude_managed_settings)
+    "managed-settings.json"          = jsonencode(local.claude_managed_settings)
+    "langfuse-claude-hook-runner.py" = file("${path.root}/../../scripts/session-viewer/claude_hook_runner.py")
   }
 }
 

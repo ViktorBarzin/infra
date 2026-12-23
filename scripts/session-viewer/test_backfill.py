@@ -466,6 +466,7 @@ def test_backfill_last_30_days_claude_replay_runs_the_hook_environment_isolated(
     argv = runner.calls[0][0]
     assert argv[argv.index("--") + 1:] == [
         "/opt/langfuse/claude-hook-env/bin/python", "-I",
+        "/usr/local/libexec/langfuse/claude-hook-runner.py",
         "/opt/langfuse/claude-observability-plugin/hooks/langfuse_hook.py"]
     path = next(a for a in argv if a.startswith("--setenv=PATH="))
     assert ".local/bin" not in path

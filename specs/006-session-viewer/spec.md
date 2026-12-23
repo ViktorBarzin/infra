@@ -92,6 +92,7 @@ The **Session viewer** adds a way to read sessions. It removes nothing: the **Se
 
 - **viewer.session-tree**: The **Session viewer** MUST show a session's turns in order, each tool call with its input and output, and each subagent's turns under the call that started it.
 - **viewer.usage-per-call**: Each model call MUST show the model, token counts by kind (input, output, cache read, 5-minute and 1-hour cache write) and a list-price cost.
+- **viewer.call-input-delta**: Each Claude Code model call MUST show as its input only what is new since the previous step: the prompt, tool results and subagent results it answered, not the whole conversation before it. The session's turns, read in order, still show the whole conversation. Copying the whole conversation into every call would make a session's size grow with the square of its length: about 1.3 TiB for the devvm's 30 days against 1.8 GiB of transcripts.
 - **viewer.program-label**: Each session MUST say which program ran it: Claude Code, pi or Codex.
 - **sources.devvm-claude**: Claude Code sessions of every devvm user switched on MUST reach the **Session viewer** within 2 minutes of the session's last reply, from the CLI, T3 and Terminal Lobby alike.
 - **sources.devvm-pi**: pi sessions of every devvm user switched on MUST reach the **Session viewer**.

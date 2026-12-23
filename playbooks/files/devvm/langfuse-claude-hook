@@ -14,7 +14,8 @@ Every inherited LANGFUSE_*, CC_LANGFUSE_* and CLAUDE_PLUGIN_OPTION_* name is
 dropped first: a repo's .claude/settings.json can set env for hooks, and the
 plugin reads plain env before anything else.
 
-The plugin runs on PYTHON, an environment playbooks/devvm.yml builds once with
+The plugin runs through RUNNER, which keeps each recorded LLM call to what is
+new since the previous step, on PYTHON, an environment playbooks/devvm.yml builds once with
 the plugin's langfuse dependency, in isolated mode (-I: no PYTHON* env, no user
 site, no script or cwd path entry). A turn end installs nothing: the plugin's
 own `uv run --script` installs on first use, and the hook's 5 s timeout killed
@@ -33,6 +34,9 @@ import sys
 
 PLUGIN_HOOK = "/opt/langfuse/claude-observability-plugin/hooks/langfuse_hook.py"
 PYTHON = "/opt/langfuse/claude-hook-env/bin/python"
+# Runs the plugin with no conversation history in each LLM call's input
+# (source scripts/session-viewer/claude_hook_runner.py; store.shared-server).
+RUNNER = "/usr/local/libexec/langfuse/claude-hook-runner.py"
 # sources.never-blocks: each export gives up after 3 s, inside the plugin's own
 # 5 s flush cap. The managed hook's 5 s timeout bounds the turn end; the plugin
 # may outlive it, bounded by that flush cap.
@@ -40,7 +44,7 @@ EXPORT_TIMEOUT_S = "3"
 INHERITED_PREFIXES = ("LANGFUSE_", "CC_LANGFUSE_", "CLAUDE_PLUGIN_OPTION_")
 REQUIRED = ("public_key", "secret_key", "base_url")
 # After PYTHON; the backfill (scripts/session-viewer/backfill.py) runs the same argv.
-HOOK_ARGS = ("-I", PLUGIN_HOOK)
+HOOK_ARGS = ("-I", RUNNER, PLUGIN_HOOK)
 
 
 def config(home, uid=None):

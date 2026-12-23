@@ -2990,6 +2990,17 @@
         owner: root
         group: root
 
+    # The hook runs the plugin through it, so no recorded LLM call carries the
+    # conversation before it (store.shared-server).
+    - name: Install the Claude Code Session viewer hook runner
+      tags: [session-viewer]
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../scripts/session-viewer/claude_hook_runner.py"
+        dest: /usr/local/libexec/langfuse/claude-hook-runner.py
+        mode: "0644"
+        owner: root
+        group: root
+
     - name: Create the Langfuse Codex plugin release folder
       tags: [session-viewer]
       ansible.builtin.file:
