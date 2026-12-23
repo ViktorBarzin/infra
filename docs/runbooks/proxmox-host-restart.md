@@ -60,6 +60,13 @@ and it powers an Off host on within 5 min. So:
   each comeback as usual.
 - In the done checks, remove `powercheck.disable`. Until then the watchdog
   cannot shut the host down on a power cut.
+- If the NAS is powered off for the work too, the watcher stops with it:
+  there is no Slack timeline and no power-on. Read the timings from the
+  iDRAC lifecycle log instead
+  (`SSHPASS="$P" sshpass -e ssh root@192.168.1.4 racadm lclog view -n 80`).
+  After the cords go back in, the iDRAC clock runs on UTC until its NTP
+  sync, then on EET, so the log mixes the two. Remove the NAS files from
+  the done checks when the NAS is back.
 
 ## 1. Pre-flight (agent)
 
@@ -170,6 +177,33 @@ The restart is done when nothing that was green in the baseline is red:
 5. Public URLs answer from outside: every Gatus endpoint on mx2 is green
    (`ssh ubuntu@92.5.132.215`, `docs/runbooks/backup-mx.md`).
 
+### When the recovery stalls
+
+All VM disks share one spinning RAID-1 (`sdc`, VG `pve`). For the first
+hour after the boot it runs near 90% busy, so pods come back slowly. Two
+faults turn that slow start into a stall. Check for both about 20 min after
+the VMs start:
+
+- **A stuck `fstrim` on a node.** The Proxmox CSI node plugin (v0.23.0)
+  runs `fstrim` on the staging path in `NodeUnstageVolume` before it
+  unmounts, and holds its single lock for the whole call. After a reboot
+  the path from the old boot is no longer a mount, so `fstrim` trims the
+  node's root disk instead, and every volume mount on that node waits
+  behind it. On 2026-12-23 this held k8s-node2 for 60 min: vault-1, MySQL
+  (and through it Forgejo and every pod that clones from Forgejo) and
+  Loki. Find it with
+  `for n in 100 101 102 103 104 105; do ssh wizard@10.0.20.$n 'ps -eo pid,etime,args | grep [f]strim'; done`.
+  A trim that runs for more than 5 min on a path that `mountpoint` says is
+  not a mount is this fault. `sudo kill -9` it: trim only frees unused
+  blocks, so nothing is lost. The plugin logs "failed to trim filesystem"
+  and the queued mounts proceed within seconds.
+- **The registry cache stack did not start.** `docker-compose-registry` on
+  the docker-registry VM is a oneshot `docker compose up` that waits for
+  every backend to report healthy. In the boot storm that takes longer
+  than its limit, so nginx and the UI stay `Created` and the unit is
+  `failed`. Start it again:
+  `ssh root@10.0.20.10 systemctl start docker-compose-registry`.
+
 Then undo quiet mode and clean up:
 
 ```sh
@@ -188,3 +222,4 @@ shutdown POST to the last done check.
 
 | Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Done checks green | Total |
 |---|---|---|---|---|---|---|
+| 2026-12-23 | 8 min 40 s | 76 min (cleaning) | 7 min 22 s, with one extra POST for the BIOS job | 96 min: VMs started in 2 min, Vault leader after 43 min, node2 held 60 min by the `fstrim` fault | 15:36 UTC | 3 h 10 min |
