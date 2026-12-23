@@ -777,6 +777,11 @@ func viberSendBody(chatID int64, text, filePath string) ([]byte, string, error) 
 // open chat, types, and waits for the outgoing event (send.checks-open-chat,
 // send.confirmed-in-store).
 func (c *viberClient) send(chat viberChat, text, filePath string) error {
+	// Viber's built-in notes chat has no number and no viber:// link, so the
+	// relay cannot open it before typing (send.my-notes).
+	if chat.Kind == "notes" {
+		return errors.New("Viber cannot open My Notes for a send (it has no number); nothing sent")
+	}
 	body, ctype, err := viberSendBody(chat.ID, text, filePath)
 	if err != nil {
 		return err
