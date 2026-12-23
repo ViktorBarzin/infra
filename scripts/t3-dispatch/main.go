@@ -437,7 +437,18 @@ func handler(w http.ResponseWriter, r *http.Request) {
 			e.OsUser, ip, time.Since(start).Milliseconds(), cause)
 		return
 	}
-	proxy.ModifyResponse = modifyResponse // immutable hashed assets + PWA tags; see cache.go
+	// t3 serve compresses its page when the request accepts it (gzip or zstd
+	// on v0.1.17), and tags go only into a plain page. Without the browser's
+	// Accept-Encoding, Go's transport asks for gzip itself and hands
+	// ModifyResponse the page decompressed. Only page loads: assets stay
+	// compressed.
+	if isDocumentNav(r) {
+		r.Header.Del("Accept-Encoding")
+	}
+	// Immutable hashed assets, PWA tags and the owner's browser defaults; see
+	// cache.go. The owner's, not the visitor's: a guest sees the owner's layout.
+	seed := seedScripts[e.OsUser]
+	proxy.ModifyResponse = func(resp *http.Response) error { return modifyResponse(resp, seed) }
 	proxy.ServeHTTP(w, r)
 }
 
@@ -484,6 +495,14 @@ func main() {
 	if err := loadTable(); err != nil {
 		log.Fatalf("load %s: %v", dispatchFile, err)
 	}
+	// Browser defaults are a convenience, so a bad file leaves T3 served
+	// without them rather than down. TestShippedBrowserDefaultsLoad catches
+	// one before it ships.
+	scripts, err := loadBrowserDefaults(browserDefaultsFS)
+	if err != nil {
+		log.Printf("browser defaults: %v; serving without them", err)
+	}
+	seedScripts = scripts
 	go func() {
 		for range time.Tick(60 * time.Second) {
 			if err := loadTable(); err != nil {

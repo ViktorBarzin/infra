@@ -190,6 +190,13 @@ module "ingress" {
   # defaults on for auth=none, which is the existing protection.
   # auth = "none": Client-side encrypted pastes — AI scrapers gain nothing from indexing; anti-AI middleware fronts the ingress. No backend user auth by design.
   auth                           = "none"
+  # No Turnstile gate either (infra#319): when Turnstile fails, the gate falls
+  # back to the shared Anubis, whose post-challenge redirect is built server-side
+  # and drops the URL fragment, which is the paste's decryption key, so the first
+  # open of a link showed nothing. Same reasoning as no Anubis above: pastes are
+  # client-side encrypted, and the gate's standard variant never covered the
+  # JSON API anyway.
+  turnstile                      = false
   namespace                      = kubernetes_namespace.privatebin.metadata[0].name
   name                           = "privatebin"
   host                           = "pb"

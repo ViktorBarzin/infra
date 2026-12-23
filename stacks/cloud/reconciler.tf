@@ -201,6 +201,48 @@ resource "kubernetes_manifest" "reconciler_garage" {
   depends_on = [module.console]
 }
 
+# Domain Grants (cloud spec 001-grants, I12, BD22): CLOUDFLARE_DNS_TOKEN, the
+# Cloudflare token that edits DNS records in the custom zones of
+# local.cloud_zones only. Its own Vault path, secret/cloud/cloudflare-dns
+# (key token), written by stacks/cloudflared, never secret/cloud/system.
+# Until that path exists this ExternalSecret does not sync, the Secret is
+# missing and the reconciler starts without the file
+# (local.cloud_reconciler_volumes), so Cloud makes no domain record.
+resource "kubernetes_manifest" "reconciler_cloudflare_dns" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "${local.cloud_reconciler}-cloudflare-dns"
+      namespace = module.console.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "${local.cloud_reconciler}-cloudflare-dns"
+        template = {
+          metadata = {
+            annotations = {
+              "reloader.stakater.com/match" = "true"
+            }
+          }
+        }
+      }
+      data = [
+        { secretKey = "token", remoteRef = { key = "cloud/cloudflare-dns", property = "token" } },
+      ]
+    }
+  }
+  depends_on = [module.console]
+}
+
 resource "kubernetes_deployment" "reconciler" {
   # CI owns rollouts (CI_SETS_IMAGE); the first apply may come before the
   # first image.
@@ -288,6 +330,13 @@ resource "kubernetes_deployment" "reconciler" {
             name       = "tmp"
             mount_path = "/tmp"
           }
+          # The Homelab Service list (cloud spec 001-grants, I1) at
+          # HOMELAB_SERVICES_FILE (deploy_rules.tf).
+          volume_mount {
+            name       = "homelab-services"
+            mount_path = local.cloud_homelab_services_mount
+            read_only  = true
+          }
 
           security_context {
             allow_privilege_escalation = false
@@ -339,6 +388,15 @@ resource "kubernetes_deployment" "reconciler" {
             size_limit = "2Gi"
           }
         }
+        # A directory, not subPath, so the kubelet refreshes the file when
+        # the list changes.
+        volume {
+          name = "homelab-services"
+          config_map {
+            name         = kubernetes_config_map_v1.cloud_homelab_services.metadata[0].name
+            default_mode = "0444"
+          }
+        }
       }
     }
   }
@@ -360,6 +418,7 @@ resource "kubernetes_deployment" "reconciler" {
     kubernetes_manifest.reconciler_registry,
     kubernetes_manifest.reconciler_system,
     kubernetes_manifest.reconciler_garage,
+    kubernetes_manifest.reconciler_cloudflare_dns,
     kubernetes_cluster_role_binding.cloud_reconciler,
   ]
 }

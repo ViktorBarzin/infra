@@ -79,6 +79,8 @@ Kuma monitor `[External] cloud` by itself.
 | B26: Garage's admin token (buckets, keys, quotas, usage) | Vault KV `secret/cloud/garage` `admin_token`, written by `stacks/garage`; never `secret/cloud/system` | reconciler only | ExternalSecret `cloud-reconciler-garage`, file `/secrets/garage/admin-token` (`GARAGE_ADMIN_TOKEN_FILE`), optional: before the path exists the pod starts without it |
 | B26: a Bucket's own key | the reconciler's OpenTofu writes `secret/cloud/<namespace>/_cloud/bucket-<service>` (`endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`) | the Project's processes; the console for `cloud bucket ls`, `cp`, `rm`; a restore Job | ExternalSecret `s3-<service>` in the Project; console: Kubernetes auth role `cloud-console-buckets` (policy: read on `secret/data/cloud/+/_cloud/bucket-*` only, 1 h tokens); restore: Secret `bucket-restore-<9 hex>` owned by its Job |
 | Error reports: `GLITCHTIP_TOKEN` (GlitchTip user `cloud-reconciler`; reaches organization `cloud` only) | Vault KV `secret/cloud/system` `glitchtip_token`, written by `stacks/glitchtip` `cloud_org.tf` | reconciler only | ExternalSecret `cloud-reconciler-system`, file `/secrets/system/glitchtip-token` (`GLITCHTIP_TOKEN_FILE`); optional, and a file for the reason `cloud_reconciler_system_keys` gives: with every other key a file, the reconciler never asks Vault |
+| Grants (cloud spec 001-grants): `HEADSCALE_API_KEY` (mints and deletes one pre-authorized node key per tailnet Grant) | Vault KV `secret/cloud/system` `headscale_api_key`, written by hand by an Operator (runbook, "The Headscale API key") | reconciler only | ExternalSecret `cloud-reconciler-system`, file `/secrets/system/headscale-api-key` (`HEADSCALE_API_KEY_FILE`); optional, and a file for the reason `cloud_reconciler_system_keys` gives; carried by `stacks/authentik` (`cloud_system_carried_keys`) |
+| Grants (cloud spec 001-grants, I12): `CLOUDFLARE_DNS_TOKEN` (edits DNS records in the custom zones of `cloud_zones` only, never the base domain zone) | Vault KV `secret/cloud/cloudflare-dns` `token`, written by `stacks/cloudflared`; never `secret/cloud/system` | reconciler only | ExternalSecret `cloud-reconciler-cloudflare-dns`, file `/secrets/cloudflare-dns/token` (`CLOUDFLARE_DNS_TOKEN_FILE`), optional: before the path exists the pod starts without it |
 | `TELEMETRY_WRITE_KEY` | Vault KV `secret/rybbit` `write_keys` (key `cloud`) | console | Secret `cloud-telemetry` written by Terraform (`telemetry.tf`, env); product events, cloud ADR-0007 |
 | `SENTRY_DSN`, `SENTRY_BROWSER_DSN` | Vault KV `secret/glitchtip` `dsn_cloud_server` and `dsn_cloud` | console | ExternalSecret `cloud-errors` from the tanstack_app module (`error_reports`, env); errors, cloud ADR-0007 |
 
@@ -628,6 +630,30 @@ flowchart LR
 | Network | the egress floor `cloud.project-egress-floor` Passes managed namespaces to pods `app == 'glitchtip-ingest'` in `glitchtip` on TCP 8080; Cloud's Project policy then allows it for App, worker and cron pods only. No Project pod reaches GlitchTip itself. `glitchtip-ingest` passes only `/api/<id>/{envelope,store,minidump}/` and allows 20 requests a second per pod with a burst of 200, answering 429 beyond that |
 | Lifecycle | before each apply the reconciler makes the projects an App lacks; when GlitchTip fails, the apply goes on with the DSNs Cloud has stored, or none, and a later apply makes the rest. A deleted Project held for restore keeps its projects and gets no new ones. After an apply the projects of a removed App are deleted, and a purge deletes all of the Project's |
 | Who reads them | Viktor only, in GlitchTip. The error bridge reads only the slugs in its own list, so Cloud's projects never reach the fixer |
+
+## Grants and the Homelab Service list
+
+A Cloud Service reaches past its Project only through a Grant: an entry in
+its Project File's `grants` field that an Operator approved (Cloud spec
+`specs/001-grants`). Infra decides what a Grant may name, in one list; Cloud
+decides who gets it.
+
+| Piece | What it is |
+|---|---|
+| The list | `modules/cloud_homelab_services/lists.tf`, locals only: `cloud_homelab_services` (each Homelab Service: kind `cluster`, `lan`, `tailnet`, `mail` or `nfs`, destinations, env, optional credentials path), `cloud_grantable_vault_paths`, `cloud_grantable_vault_roles`, `cloud_grantable_cluster_roles`, `cloud_lan`, `cloud_zones`, `cloud_dns_only_hosts`, `cloud_home`, `cloud_gpu`. `outputs.tf` gives each list and the JSON document Cloud reads |
+| Who reads it | `stacks/cloud` (`homelab_services.tf`: ConfigMap `cloud-homelab-services`, key `homelab-services.json`, and the floors and admission rules), `stacks/vault` (the reconciler's source reads, the Vault roles), `stacks/metallb` (pool `cloud-lan`), `stacks/cloudflared` (zones, DNS token, DNS-only records), `stacks/authentik` (the `cloud-apps` redirect URIs). Each calls the module from its own `homelab_lists.tf` |
+| How Cloud reads it | The ConfigMap is mounted as a directory at `/etc/cloud/homelab-services/` in the console and the reconciler, `HOMELAB_SERVICES_FILE`. Cloud reads it with a 30 s cache and never writes it; a file that does not parse is `homelab_services_unavailable`, never an empty list |
+| Credentials | The reconciler reads each approved credential Grant's source (I2: one plain KV path outside `secret/cloud/` each) and writes a copy to `secret/cloud/<ns>/_cloud/grants-<service>`, before each apply and every hour (loop `grant_credentials`; `CloudReconcilerLoopStalled` fires after 3 h). ExternalSecret `grants-<service>` turns the copy into the Service's env. No credential passes through OpenTofu |
+| Reach | Egress floor Passes per destination (TCP), Vault on 8200, the tailnet control and API server; ingress floor Pass from `cloud_lan.sources` to pods labelled `cloud.viktorbarzin.me/lan-inbound=true`; admission for ServiceAccount `grant-<service>`, ClusterRoleBindings to listed ClusterRoles only, NFS PersistentVolumes on listed shares only, LoadBalancers on `cloud-lan` addresses only, Pod Security `baseline`, GPU pods, sidecars and the pinned tailnet container |
+| Tailnet | The reconciler mints a single-use, 1 hour Headscale pre-auth key per Service with `headscale_api_key` (Vault `secret/cloud/system`, written by hand). The tags a tailnet entry names must be in `stacks/headscale/acl.hujson` `tagOwners` |
+| DNS | Cloud writes records only in `cloud_zones`, with the token at `secret/cloud/cloudflare-dns` `token` (written by `stacks/cloudflared`), which has DNS edit on those zones only. A DNS-only record in the base domain zone is infra's: `cloud_dns_only_hosts`, which an Operator edits in the commit that goes with the approval |
+
+Every list that may grow starts small: `cloud_zones` and
+`cloud_dns_only_hosts` are empty, `cloud-lan` holds 10.0.20.217 to .220, and
+an app's own entries join in the commit of its move. The apply order, the
+Operator steps and the entries that wait for a migration are in the cloud
+repo's `docs/build/grants-infra.md`. The runbook's "Grants" section says
+how to add an entry.
 
 ## Connections on the shared primary
 

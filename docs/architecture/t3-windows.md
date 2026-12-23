@@ -1,0 +1,44 @@
+# Windows linked environments (VM 300)
+
+Each devvm user's T3 is linked to their own T3 server on VM 300, so their agents can build, test and drive Windows apps there like on any other machine. In T3, a delegated task or `t3_thread_launch` with the Windows `environmentId` runs on Windows. Decision and trade-offs: ADR-0054. Plan: `docs/plans/2026-12-22-t3-windows-linked-environments.md`.
+
+## How it fits together
+
+| Part | Where | What |
+|---|---|---|
+| Route | `stacks/t3code/windows.tf` | `t3-windows.viktorbarzin.me` (wizard) and `t3-windows-emo.viktorbarzin.me` (emo): `dns_type = "internal"`, `auth = "app"`, Middleware `t3-windows-devvm-only` (`10.0.10.10/32`), Service + Endpoints to `192.168.1.230:3773` / `:3774` |
+| Windows T3 | VM 300 | `C:\ProgramData\t3-windows\current\t3.exe serve --host 0.0.0.0 --port <p> --base-dir C:\Users\<u>\.t3`, from the logon task `\t3-windows\t3-serve-<u>`. The task runs elevated in the user's own session, so it runs only while that user is signed in. |
+| Firewall | VM 300 | rule `t3-windows`: TCP 3773-3774 from `10.0.20.0/24` (Traefik's backend traffic leaves from the node IPs) |
+| Claude | per Windows user | native Claude Code in `%USERPROFILE%\.local\bin`, signed in to the Pool with the user's Client key (`settings.json` `env.ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`), Windows-MCP (`uv tool install --python 3.14 windows-mcp`, run as `windows-mcp.exe serve`, `MCP_TIMEOUT=120000`), instructions in `%USERPROFILE%\.claude\CLAUDE.md` (from `scripts/windows-t3/CLAUDE.md`) |
+| Git | per Windows user | the devvm user's git name/email and the first Forgejo and GitHub lines of their `~/.git-credentials`, in `credential.helper store`. The `gh` token stays on the devvm. |
+| Versions | VM 300 | the hourly SYSTEM task `\t3-windows\update` runs `update.ps1`: it reads the devvm's `serverVersion` from `https://t3.viktorbarzin.me/.well-known/t3/environment`, fetches that `win32-x64` build from the T3 GitHub release and switches the `current` junction. It defers while any T3 user has a `claude.exe` running, and rolls back if a server does not answer with the new version within 90 s. Log: `C:\ProgramData\t3-windows\update.log`. |
+| Machine tools | VM 300 | Node 24 LTS (system-wide MSI) and Git for Windows |
+
+Links last 30 days from their last use: each call over a link renews its session (T3's `PeerMcpClient` records the peer's new expiry), so only a link left unused for 30 days expires; `windows-t3-deploy.py link` relinks it.
+
+Accounts: devvm `wizard` → Windows `wizard` (Pool key `client_key_wizard`), devvm `emo` → Windows `Emo` (`client_key_emo`). A link runs the linker's agents as the Windows account, so no devvm user links to another user's Windows T3.
+
+## The screen
+
+Win10 Pro shows one desktop at a time. GUI work takes the console lock first: `C:\ProgramData\t3-windows\console.ps1 take|release|status -Owner <name>`. `take` waits up to 10 minutes, refuses while Emo has used his session in the last 30 minutes, and moves the caller's session to the console through the SYSTEM task `\t3-windows\console-switch` (`tscon` to another user's session needs SYSTEM). `release` hands the console back to the session that had it before. The lock is `C:\ProgramData\t3-windows\console\lock.json`, with a 30-minute lease; a lock whose holder's session no longer exists is stale and taken over.
+
+`-NoSwitch` takes or frees only the lock and leaves the console alone. SYSTEM callers that move the console themselves use it: the `second-signin` boot task (`scripts/vm300/second-signin.ps1`, which goes ahead after 5 minutes so Emo's apps start) and `viber-relay-deploy.py`'s relay restart (which leaves `wizard` detached when the lock is busy). The Viber relays take the lock around each send (owner `viber-relay-<user>`).
+
+## Operate
+
+| Task | Command |
+|---|---|
+| Install or repair, re-runnable | `python3 scripts/windows-t3-deploy.py setup [--account wizard\|emo]` |
+| Link a devvm user's T3 (once) | `python3 scripts/windows-t3-deploy.py link --account <name>` |
+| Is each server up, which version | `python3 scripts/windows-t3-deploy.py status` |
+| Who holds the screen | on VM 300: `powershell -File C:\ProgramData\t3-windows\console.ps1 status` |
+| Unlink | in the devvm user's T3: Settings, Sharing & access, or on Windows under Authorized clients |
+| Before a VM 300 restart | `python3 scripts/windows-t3-deploy.py before-restart`: sets the RAM (`VM_MEMORY_MB`) as a pending change and records the apps in each user's session to `C:\ProgramData\t3-windows\session-apps.json` |
+| Restart | a Proxmox stop/start: `qm reboot 300` or `POST /nodes/pve/qemu/300/status/reboot`. A restart from inside Windows does not apply pending changes |
+| After the restart | `python3 scripts/windows-t3-deploy.py after-restart`: waits for the guest agent, waits for the `second-signin` boot task to sign Emo in (and runs it once more if he is still missing after 12 minutes), starts Emo's recorded apps that are still missing (his logon tasks normally start them), then checks both T3 servers. A check, not a required step |
+
+After a VM 300 restart Windows signs only `wizard` in by itself (autologon); the `second-signin` boot task signs Emo in (`docs/architecture/viber.md`, "After a VM 300 reboot"). An RDP sign-in for Emo does not work: Win10 Pro asks the console user to give way and, with no answer within 30 s, refuses the newcomer.
+
+At Emo's logon his apps start by themselves: Viber from his startup list, his Viber relay and his Windows T3 from their logon tasks, and his iVMS-4200 and Hikvision's `LocalServiceControl.exe` from the logon tasks `\vm300-apps\ivms-Emo` and `\vm300-apps\localservicecontrol-Emo` (`scripts/vm300-logon-apps.py install|status`). Those run elevated (RunLevel Highest), so no UAC prompt waits on the screen. The iVMS task runs `scripts/vm300/ivms-start.ps1`, which starts the iVMS server (`Framework.S`, port 8080) first and the client once the server listens: on a cold boot the server took 3.5 minutes, and a client started alone gave up and waited on its "Connect Server" dialog. iVMS then logs itself in. `LocalServiceControl.exe` (the browser plugin for the Hikvision web pages) runs one copy per machine and relaunches itself elevated, which left a UAC prompt at every logon; its `HKLM` Run entry is switched off with Windows' own startup toggle (Explorer `StartupApproved\Run32`, as Task Manager's "Disable" does), and Emo's logon task starts it instead. Two cold boots on 2026-12-23 brought Emo, his iVMS, Viber, relay and Windows T3 back with nobody touching the VM, about 12 minutes after the reboot.
+
+Never restart the QEMU guest agent through a guest exec: the restart runs as the agent's child and dies with it, which leaves the agent stopped.

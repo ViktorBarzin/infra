@@ -115,6 +115,12 @@
     # (SIGSUM.md in the age repo).
     devvm_age_version: "1.4.0"
     devvm_age_sha256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+    # forgejo-cli (fj), for T3 Code's Forgejo issue and pull request panel,
+    # which needs fj 0.6 or later. Each user signs in once with
+    # `fj --host https://forgejo.viktorbarzin.me auth add-token`. Codeberg
+    # publishes no checksum file; this is the sha256 of the release tarball.
+    devvm_fj_version: "0.7.0"
+    devvm_fj_sha256: 6803c12eed17bfadb40ba95da2a6ab58f9b4a7dc10eabfe3512fce7e2fe6216f
     # Pinned: the iOS rig service depends on
     # pymobiledevice3 internals (see the iOS rig tasks).
     ios_rig_uv_version: "0.11.19"
@@ -692,6 +698,9 @@
               - tigervnc-xorg-extension
               - python-mysqldb
               - libssl1.1
+              # installed 2026-12-22 for an RDP sign-in on VM 300 that Win10 Pro
+              # refuses; the second-signin boot task replaced it the same day
+              - freerdp3-x11
               - python
               - python2
               - python2-minimal
@@ -1367,6 +1376,45 @@
         state: link
         force: true
       loop: [age, age-keygen]
+
+    # fj in the same layout as age: one folder per release under
+    # /usr/local/lib/fj, with /usr/local/bin/fj pointing at the pinned one.
+    - name: Create the fj release folder
+      tags: [fj]
+      ansible.builtin.file:
+        path: "/usr/local/lib/fj/{{ devvm_fj_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+
+    - name: Download fj
+      tags: [fj]
+      ansible.builtin.get_url:
+        url: "https://codeberg.org/forgejo-contrib/forgejo-cli/releases/download/v{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
+        dest: "/usr/local/lib/fj/{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
+        checksum: "sha256:{{ devvm_fj_sha256 }}"
+        mode: "0644"
+        # Codeberg is often slower than get_url's 10 s default.
+        timeout: 120
+      check_mode: false
+
+    - name: Unpack fj
+      tags: [fj]
+      ansible.builtin.unarchive:
+        src: "/usr/local/lib/fj/{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
+        dest: "/usr/local/lib/fj/{{ devvm_fj_version }}"
+        remote_src: true
+        creates: "/usr/local/lib/fj/{{ devvm_fj_version }}/fj"
+
+    - name: Point fj at the pinned version
+      tags: [fj]
+      ansible.builtin.file:
+        src: "/usr/local/lib/fj/{{ devvm_fj_version }}/fj"
+        dest: /usr/local/bin/fj
+        state: link
+        force: true
 
     # OpenTofu in the same layout as age: one folder per release under
     # /usr/local/lib/tofu, with /usr/local/bin/tofu pointing at the pinned one,

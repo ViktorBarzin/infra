@@ -17,16 +17,27 @@
 # the reconciler binds to itself with a RoleBinding inside each Project
 # namespace it creates. RBAC lets it bind that role and the console's exec
 # role and no other: `bind` is limited to those names, and it holds none of
-# the rights of admin or edit.
+# the rights of admin or edit. Grants (the cloud repo's spec 001-grants) add
+# `bind` on the grantable ClusterRoles of the Homelab Service lists, writes
+# of ClusterRoleBindings and PersistentVolumes (cluster-scoped, so admission
+# narrows them to a Grant's shape), and Roles and PersistentVolumeClaims in
+# the project role.
 #
 # Admission. ValidatingAdmissionPolicies (built in since Kubernetes 1.30; this
 # cluster runs 1.35) then limit every write the reconciler makes:
 #   cloud-reconciler-scope  writes only in namespaces named p-* and labelled
 #     cloud.viktorbarzin.me/managed=true; namespaces it creates, changes or
 #     deletes must be named p-*, carry that label, tier=4-aux, Pod Security
-#     enforce=restricted and both resource-governance/custom-* labels, and no
+#     enforce=restricted (baseline for a Project with a root Grant, never
+#     privileged) and both resource-governance/custom-* labels, and no
 #     label outside a short allowlist; RoleBindings it writes may bind only
-#     the project role to itself; the ResourceQuota and LimitRange it writes
+#     the project role to itself, the console's exec role, or a tailnet
+#     Grant's Role tailnet-<service> to grant-<service>; Roles are only that
+#     Role, on its own Secret; outside namespaces, it writes only a
+#     clusterRead Grant's ClusterRoleBinding cloud:<namespace>:<service> of a
+#     grantable ClusterRole to grant-<service>, and an nfs Grant's
+#     PersistentVolume cloud-<namespace>.<name> of a listed share; the
+#     ResourceQuota and LimitRange it writes
 #     are cloud-quota and cloud-limits, labelled
 #     app.kubernetes.io/managed-by=cloud, and the quota counts every pod's
 #     CPU, memory and ephemeral storage.
@@ -43,10 +54,17 @@
 #     App's oauth2-proxy pods on port http. Traefik follows ExternalName
 #     Kubernetes Services (allowExternalNameServices in stacks/traefik), so an
 #     ExternalName Kubernetes Service plus an Ingress would publish any
-#     internal host; LoadBalancer, NodePort and externalIPs open the node or
-#     the LAN.
+#     internal host; NodePort and externalIPs open the node or the LAN. A
+#     LoadBalancer is only a lan Grant's lan-<service>: addresses of the
+#     cloud-lan pool, externalTrafficPolicy Local, no node ports, selecting
+#     its own Service's App or worker pods; MetalLB's other annotations are
+#     refused.
+#   cloud-managed-pvc  a PersistentVolumeClaim is an nfs Grant's claim
+#     nfs-<name>, bound by volumeName to cloud-<namespace>.<name>, with no
+#     storage class, selector or data source.
 #   cloud-managed-ingress  class traefik; every host is one label under
-#     viktorbarzin.me (no wildcard, no host-less rule, no defaultBackend), not
+#     viktorbarzin.me, or the apex of a custom zone of the lists or one label
+#     under it (no wildcard, no host-less rule, no defaultBackend), not
 #     a reserved App name from the Cloud v1 plan ("Configuration": reserved
 #     App names) and not a host the homelab already routes (written into the
 #     policy itself, see "Taken hosts" below); every backend is an edge
@@ -74,7 +92,15 @@
 #     sets topologySpreadConstraints only on an App pod, and then exactly
 #     one soft spread over its own App's pods on kubernetes.io/hostname;
 #     requests no GPU or other extended resource; and limits the ephemeral
-#     storage of every container, init containers included. Only an App pod
+#     storage of every container, init containers included. App code pods
+#     (app, worker, cron, migrate, job) take a Grant's exceptions: a GPU in
+#     the GPU Grant's shape (runtime class, node selector, toleration,
+#     priority class gpu-workload, one container with one GPU and bounded
+#     GPU memory), service account grant-<its Service> with no automounted
+#     token, a claim nfs-<name>, and, in a baseline namespace only, root and
+#     the baseline capabilities. Every projected token has the API server's
+#     audience or vault, and a container named tailnet is the pinned image
+#     on an App or worker pod. Only an App pod
 #     may have an init container: at most one, named migrate, with no
 #     restartPolicy (no sidecar) and the image of the pod's first container
 #     (Cloud's migrations, app-kit K3). Every pod is labelled
@@ -270,15 +296,21 @@ locals {
   cloud_max_replicas = 3
 
   # The labels every namespace the reconciler creates or changes must carry,
-  # with these values. The two resource-governance labels keep Kyverno from
-  # generating its tier-4-aux quota and limit range; the reconciler writes
-  # the namespace's only ones (cloud_governance below).
+  # each with one of these values. The two resource-governance labels keep
+  # Kyverno from generating its tier-4-aux quota and limit range; the
+  # reconciler writes the namespace's only ones (cloud_governance below).
+  # Pod Security is restricted, or baseline for a Project with a privileges
+  # Grant (the cloud repo's spec 001-grants, I6): baseline still refuses
+  # privileged pods, host namespaces, host ports and paths and every
+  # capability outside its list, and cloud_pod_rules admits root and those
+  # capabilities only on App code pods there.
+  cloud_pod_security_label = "pod-security.kubernetes.io/enforce"
   cloud_namespace_required_labels = {
-    (local.cloud_managed_label)             = "true"
-    tier                                    = "4-aux"
-    "pod-security.kubernetes.io/enforce"    = "restricted"
-    "resource-governance/custom-quota"      = "true"
-    "resource-governance/custom-limitrange" = "true"
+    (local.cloud_managed_label)             = ["true"]
+    tier                                    = ["4-aux"]
+    (local.cloud_pod_security_label)        = ["restricted", "baseline"]
+    "resource-governance/custom-quota"      = ["true"]
+    "resource-governance/custom-limitrange" = ["true"]
   }
 
   # The only label keys the reconciler may set on a namespace. A key someone
@@ -295,23 +327,39 @@ locals {
   # The namespace's only ResourceQuota and LimitRange, written by the
   # reconciler. The quota must count requests and limits of CPU, memory and
   # ephemeral storage, and pods, so no pod escapes it (quota admission then
-  # refuses a pod without those limits), and must allow no PersistentVolumeClaim,
-  # LoadBalancer or NodePort. Kyverno's generated tier-quota and
-  # tier-defaults carry no managed-by label, so the reconciler can neither
-  # change nor delete them.
+  # refuses a pod without those limits), and must allow no NodePort. Since
+  # the cloud repo's spec 001-grants (I7) the reconciler sets
+  # persistentvolumeclaims (nfs Grants) and services.loadbalancers (lan
+  # Grants) from the Project's Grants; cloud-managed-pvc and
+  # cloud-managed-service admit only those shapes, and a quota from before
+  # that sets both to 0 still passes. A LoadBalancer with
+  # allocateLoadBalancerNodePorts false counts no NodePort (BD13).
+  # Kyverno's generated tier-quota and tier-defaults carry no managed-by
+  # label, so the reconciler can neither change nor delete them.
   cloud_governance = {
     label          = "app.kubernetes.io/managed-by"
     value          = "cloud"
     quota_name     = "cloud-quota"
     limits_name    = "cloud-limits"
     quota_required = ["requests.cpu", "requests.memory", "requests.ephemeral-storage", "limits.cpu", "limits.memory", "limits.ephemeral-storage", "pods"]
-    quota_zero     = ["persistentvolumeclaims", "services.loadbalancers", "services.nodeports"]
+    quota_zero     = ["services.nodeports"]
   }
 
   # One DNS label under the base domain (ADR-0004 in the cloud repo: the free
   # certificate covers one level), and the plan's reserved App names.
   cloud_ingress_host_re     = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?[.]${local.cloud_base_domain_re}$"
   cloud_ingress_reserved_re = "^(auth[a-z0-9-]*|login|sso|account|mail|vault|admin|api|www|status|cloud)[.]${local.cloud_base_domain_re}$"
+  # Custom zones a domain Grant may route (cloud_zones in the Homelab Service
+  # list; the cloud repo's spec 001-grants, I6): a zone's apex, or one label
+  # under it. Never the base domain zone or a zone under it (D35), even if
+  # the list named one. Empty until a zone joins at its App's migration
+  # (BD20).
+  cloud_zone_names       = sort([for z in keys(local.cloud_zones) : z if z != "viktorbarzin.me" && !endswith(z, ".viktorbarzin.me")])
+  cloud_ingress_label_re = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+  # A CEL test that the host @H is a custom zone host; "false" while there
+  # is no zone, so no policy holds an empty list.
+  cloud_zone_host_ok    = length(local.cloud_zone_names) == 0 ? "false" : "${jsonencode(local.cloud_zone_names)}.exists(z, @H == z || (@H.endsWith('.' + z) && @H.substring(0, size(@H) - size(z) - 1).matches('${local.cloud_ingress_label_re}')))"
+  cloud_ingress_host_ok = "(@H.matches('${local.cloud_ingress_host_re}') || ${local.cloud_zone_host_ok})"
 
   # The two Ingress annotations Cloud renders, and nothing else.
   cloud_ingress_middlewares_annotation = "traefik.ingress.kubernetes.io/router.middlewares"
@@ -686,6 +734,21 @@ locals {
     args_private = concat(local.cloud_oauth2_proxy_head, [local.cloud_oauth2_proxy_emails_file], local.cloud_oauth2_proxy_tail)
     args_public  = concat(local.cloud_oauth2_proxy_head, [local.cloud_oauth2_proxy_any_email], local.cloud_oauth2_proxy_tail)
   }
+  # The pin is structural (the cloud repo's spec 001-grants, I19), so an App
+  # with granted domains signs in on each of its hosts: every fixed flag
+  # exactly once, with @APP@ filled in; exactly one gate (the emails file or
+  # --email-domain=*); exactly one --redirect-url, on the App's host as
+  # before or relative (/oauth2/callback, on the host the request came to);
+  # and one or more --whitelist-domain, each the App's own host or a custom
+  # zone host (local.cloud_zone_host_ok). args_private and args_public, the
+  # args from before, pass it unchanged, so infra applies before Cloud's
+  # release. Flags may come in any order: oauth2-proxy reads them by name.
+  cloud_oauth2_proxy_redirect_flag  = "--redirect-url="
+  cloud_oauth2_proxy_whitelist_flag = "--whitelist-domain="
+  cloud_oauth2_proxy_redirects      = concat([for a in local.cloud_oauth2_proxy_head : a if startswith(a, local.cloud_oauth2_proxy_redirect_flag)], ["${local.cloud_oauth2_proxy_redirect_flag}/oauth2/callback"])
+  cloud_oauth2_proxy_fixed          = [for a in concat(local.cloud_oauth2_proxy_head, local.cloud_oauth2_proxy_tail) : a if !startswith(a, local.cloud_oauth2_proxy_redirect_flag) && !startswith(a, local.cloud_oauth2_proxy_whitelist_flag)]
+  # The most --whitelist-domain flags one oauth2-proxy may carry.
+  cloud_oauth2_proxy_max_hosts = 32
 
   # The edge's Caddyfile (ConfigMap edge-<app>, key Caddyfile), line by line,
   # from the cloud repo's modules/app/Caddyfile.tftpl. The policy
@@ -841,6 +904,126 @@ locals {
   # pod; no other toleration is allowed.
   cloud_pod_default_tolerations = ["node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable"]
 
+  # Grants (the cloud repo's spec 001-grants). The Homelab Service list
+  # (local.cloud_homelab_services and its neighbours, from
+  # modules/cloud_homelab_services/lists.tf through homelab_services.tf)
+  # shapes what follows; tests/cloud-access.test.sh copies lists.tf next to
+  # this file. Names are the ones Cloud renders (its
+  # docs/build/m2-contract-rendered.md).
+  #
+  # The pods that run App code: an App, a worker, a cron run, a Deploy's
+  # migrations and a one-off job. Grants reach these only, never the edge,
+  # the oauth2-proxy or a psql toolbox.
+  cloud_app_code_components = ["app", "worker", "cron", "migrate", "job"]
+  # A Service that holds clusterRead, vaultRole or a tailnet Homelab Service
+  # runs as ServiceAccount grant-<service> (BD4) with no automounted token;
+  # its tokens are projected volumes. A projected token has the API
+  # server's audience or Vault's.
+  cloud_grant_sa_prefix           = "grant-"
+  cloud_projected_token_audiences = ["", "vault"]
+
+  # clusterRead (I6): ClusterRoleBinding cloud:<namespace>:<service> from a
+  # ClusterRole of the list to ServiceAccount grant-<service> in a p-*
+  # namespace. RBAC lets the reconciler bind only those roles (bind with
+  # resource_names); cloud-reconciler-scope checks the binding's shape.
+  cloud_cluster_read_roles = sort(keys(local.cloud_grantable_cluster_roles))
+
+  # nfs Grants (I6, I8): PersistentVolume cloud-<namespace>.<name> on the
+  # csi-driver-nfs driver with a server and share from the list, Retain,
+  # bound by claimRef to PVC nfs-<name> in a p-* namespace; the PVC names
+  # that volume and no storage class (cloud-managed-pvc), and App code pods
+  # mount it. A namespace name holds no dot, so the first dot ends it and no
+  # two claims map to one volume name (with a dash, Project a's share b-c
+  # and Project a-b's share c would). Each share as "<server>#<share>", split
+  # by whether the list makes it read-only. mount_options are the options
+  # Cloud's modules/app renders, the only ones a volume may carry.
+  cloud_nfs = {
+    driver        = "nfs.csi.k8s.io"
+    pvc_prefix    = "nfs-"
+    pv_prefix     = "cloud-"
+    pv_separator  = "."
+    mount_options = ["nfsvers=4.1", "soft", "timeo=30", "retrans=3", "actimeo=5", "ro"]
+    rw            = sort([for n, e in local.cloud_homelab_services : "${e.nfs.server}#${e.nfs.share}" if e.kind == "nfs" && !e.nfs.readOnly])
+    ro            = sort([for n, e in local.cloud_homelab_services : "${e.nfs.server}#${e.nfs.share}" if e.kind == "nfs" && e.nfs.readOnly])
+  }
+
+  # lan Grants (I6, I9, BD13): Kubernetes Service lan-<service>, type
+  # LoadBalancer on one or more addresses of the cloud-lan pool, with no
+  # NodePort and no shared address; its pods carry the lan-inbound label,
+  # which the ingress floor passes the LAN to.
+  cloud_lan_service = {
+    prefix        = "lan-"
+    ips           = "metallb.io/loadBalancerIPs"
+    inbound_label = "cloud.viktorbarzin.me/lan-inbound"
+  }
+
+  # tailnet Grants (I8, I20, BD24): the container tailnet runs Cloud's
+  # pinned tailscale image in userspace, with no capability, and keeps its
+  # state in Secret tailnet-<service>, through Role tailnet-<service> (get,
+  # update and patch on that one Secret) bound by RoleBinding
+  # tailnet-<service> to ServiceAccount grant-<service>. The image is the
+  # one stacks/headscale's subnet-router probe runs, by digest, and reaches
+  # the reconciler as TAILNET_IMAGE (deploy_rules.tf).
+  cloud_tailnet = {
+    container = "tailnet"
+    image     = "ghcr.io/tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c"
+    prefix    = "tailnet-"
+    verbs     = ["get", "update", "patch"]
+  }
+
+  # privileges Grants (I6, I8): in a namespace with Pod Security baseline,
+  # App code may run as root and add capabilities from Pod Security's
+  # baseline list. Anywhere else only NET_BIND_SERVICE, which restricted
+  # allows too.
+  cloud_baseline_capabilities = ["AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT"]
+
+  # gpu Grants (I8, BD12): a GPU pod requests the list's GPU resource and
+  # memory resource on one container, runs on its runtime class, node
+  # selector and tolerations, and may carry the GPU priority class that
+  # Kyverno's inject-gpu-workload-priority sets.
+  cloud_gpu_resources = local.cloud_gpu == null ? [] : [local.cloud_gpu.gpuResource, local.cloud_gpu.memoryResource]
+
+  # CEL pieces the pod rules use (@S is the pod spec, as there).
+  # @GPU: a container of the pod requests a GPU resource.
+  cloud_gpu_pod_cel = "@S.containers.exists(c, has(c.resources) && ((has(dyn(c.resources).limits) && dyn(c.resources).limits.exists(k, k in ${jsonencode(local.cloud_gpu_resources)})) || (has(dyn(c.resources).requests) && dyn(c.resources).requests.exists(k, k in ${jsonencode(local.cloud_gpu_resources)}))))"
+  # @BASELINE: the pod's namespace has Pod Security enforce=baseline.
+  cloud_baseline_ns_cel = "(namespaceObject != null && has(namespaceObject.metadata.labels) && '${local.cloud_pod_security_label}' in namespaceObject.metadata.labels && namespaceObject.metadata.labels['${local.cloud_pod_security_label}'] == 'baseline')"
+  # @ROOT: container c may run as uid 0: its uid (its own, else the pod's)
+  # is 0, or it has none and runAsNonRoot is not true.
+  cloud_root_cel = "((has(c.securityContext) && has(c.securityContext.runAsUser)) ? c.securityContext.runAsUser == 0 : ((has(@S.securityContext) && has(@S.securityContext.runAsUser)) ? @S.securityContext.runAsUser == 0 : !((has(c.securityContext) && has(c.securityContext.runAsNonRoot)) ? c.securityContext.runAsNonRoot : (has(@S.securityContext) && has(@S.securityContext.runAsNonRoot) && @S.securityContext.runAsNonRoot))))"
+  # @O is the object: a clusterRead Grant's ClusterRoleBinding, and an nfs
+  # Grant's PersistentVolume (cloud-reconciler-scope).
+  # *_owned_cel says Cloud owns the object, by its name and the subject or
+  # claim it names. A DELETE, and the object an UPDATE replaces, need only
+  # that: an Operator who takes a ClusterRole or a share off the lists must
+  # not stop the reconciler deleting the binding or volume it made.
+  # *_shape_cel adds what the lists grant today, for every object written.
+  cloud_crb_owned_cel = "has(@O.subjects) && size(@O.subjects) == 1 && @O.subjects.all(s, s.kind == 'ServiceAccount' && s.name.startsWith('${local.cloud_grant_sa_prefix}') && size(s.name) > ${length(local.cloud_grant_sa_prefix)} && has(s.namespace) && s.namespace.startsWith('p-') && @O.metadata.name == 'cloud:' + s.namespace + ':' + s.name.substring(${length(local.cloud_grant_sa_prefix)}))"
+  cloud_crb_shape_cel = "@O.roleRef.kind == 'ClusterRole' && @O.roleRef.name in ${jsonencode(local.cloud_cluster_read_roles)} && ${local.cloud_crb_owned_cel}"
+  cloud_pv_owned_cel = join(" && ", [
+    "has(@O.spec.csi) && @O.spec.csi.driver == '${local.cloud_nfs.driver}'",
+    "has(@O.spec.claimRef) && has(@O.spec.claimRef.namespace) && @O.spec.claimRef.namespace.startsWith('p-') && has(@O.spec.claimRef.name) && @O.spec.claimRef.name.startsWith('${local.cloud_nfs.pvc_prefix}') && size(@O.spec.claimRef.name) > ${length(local.cloud_nfs.pvc_prefix)} && (!has(@O.spec.claimRef.kind) || @O.spec.claimRef.kind == 'PersistentVolumeClaim')",
+    "@O.metadata.name == '${local.cloud_nfs.pv_prefix}' + @O.spec.claimRef.namespace + '${local.cloud_nfs.pv_separator}' + @O.spec.claimRef.name.substring(${length(local.cloud_nfs.pvc_prefix)})",
+  ])
+  cloud_pv_shape_cel = join(" && ", [
+    local.cloud_pv_owned_cel,
+    # Exactly a listed server and share. A read-only share is mounted with
+    # the option ro: csi-driver-nfs has no controller publish, so the
+    # kubelet's mount ignores csi.readOnly and reads only the options.
+    "has(@O.spec.csi.volumeAttributes) && size(@O.spec.csi.volumeAttributes) == 2 && 'server' in @O.spec.csi.volumeAttributes && 'share' in @O.spec.csi.volumeAttributes",
+    "((@O.spec.csi.volumeAttributes['server'] + '#' + @O.spec.csi.volumeAttributes['share']) in ${jsonencode(local.cloud_nfs.rw)} || ((@O.spec.csi.volumeAttributes['server'] + '#' + @O.spec.csi.volumeAttributes['share']) in ${jsonencode(local.cloud_nfs.ro)} && has(@O.spec.csi.readOnly) && @O.spec.csi.readOnly && has(@O.spec.mountOptions) && 'ro' in @O.spec.mountOptions))",
+    join(" && ", [for r in ["controllerPublishSecretRef", "nodeStageSecretRef", "nodePublishSecretRef", "controllerExpandSecretRef", "nodeExpandSecretRef", "fsType"] : "!has(@O.spec.csi.${r})"]),
+    # The handle is the volume's own name, so no two volumes share one.
+    "has(@O.spec.csi.volumeHandle) && @O.spec.csi.volumeHandle == @O.metadata.name",
+    # mount(8) reads the options after the server: addr=, port=, proto= or
+    # vers= would mount another server's share, so only Cloud's own pass.
+    "(!has(@O.spec.mountOptions) || @O.spec.mountOptions.all(o, o in ${jsonencode(local.cloud_nfs.mount_options)}))",
+    "has(@O.spec.accessModes) && @O.spec.accessModes == [(has(@O.spec.csi.readOnly) && @O.spec.csi.readOnly) ? 'ReadOnlyMany' : 'ReadWriteMany']",
+    "(!has(@O.spec.volumeMode) || @O.spec.volumeMode == 'Filesystem') && !has(@O.spec.volumeAttributesClassName)",
+    "has(@O.spec.persistentVolumeReclaimPolicy) && @O.spec.persistentVolumeReclaimPolicy == 'Retain' && (!has(@O.spec.storageClassName) || @O.spec.storageClassName == '') && !has(@O.spec.nodeAffinity)",
+  ])
+  cloud_caps_added_cel = "(has(c.securityContext) && has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) ? c.securityContext.capabilities.add : [])"
+
   # The SecretStore every Project uses: stacks/vault cloud.tf, role
   # cloud-project. ESO's vault provider tries the first auth method that is
   # set, so every other method is refused.
@@ -858,8 +1041,16 @@ locals {
     # namespace. Admission keeps these writes in managed namespaces.
     { api_groups = ["rbac.authorization.k8s.io"], resources = ["rolebindings"], verbs = local.cloud_write_verbs, resource_names = [] },
     # And the console's exec role (B22), which modules/project binds to the
-    # console in each Project namespace.
-    { api_groups = ["rbac.authorization.k8s.io"], resources = ["clusterroles"], verbs = ["bind"], resource_names = [local.cloud_project_role_name, local.cloud_console_exec.role] },
+    # console in each Project namespace, and the ClusterRoles a clusterRead
+    # Grant may bind (the cloud repo's spec 001-grants, I6), which it holds
+    # none of itself.
+    { api_groups = ["rbac.authorization.k8s.io"], resources = ["clusterroles"], verbs = ["bind"], resource_names = concat([local.cloud_project_role_name, local.cloud_console_exec.role], local.cloud_cluster_read_roles) },
+    # Grants (I6): a clusterRead Grant's ClusterRoleBinding and an nfs
+    # Grant's PersistentVolume. RBAC cannot narrow a create by name;
+    # cloud-reconciler-scope admits only those shapes, and bind above only
+    # the listed roles.
+    { api_groups = ["rbac.authorization.k8s.io"], resources = ["clusterrolebindings"], verbs = local.cloud_write_verbs, resource_names = [] },
+    { api_groups = [""], resources = ["persistentvolumes"], verbs = local.cloud_write_verbs, resource_names = [] },
     # Hosts already routed, so a Project cannot take one.
     { api_groups = ["networking.k8s.io"], resources = ["ingresses"], verbs = ["get", "list", "watch"], resource_names = [] },
     { api_groups = ["traefik.io"], resources = ["ingressroutes"], verbs = ["get", "list", "watch"], resource_names = [] },
@@ -895,7 +1086,11 @@ locals {
   # Bound per Project namespace by a RoleBinding the reconciler creates there.
   # No Traefik Middlewares: Cloud renders none (cloud-managed-middleware).
   cloud_reconciler_project_rules = [
-    { api_groups = [""], resources = ["resourcequotas", "limitranges", "serviceaccounts", "services", "secrets", "configmaps"], verbs = local.cloud_write_verbs, resource_names = [] },
+    # persistentvolumeclaims: an nfs Grant's claim (cloud-managed-pvc).
+    { api_groups = [""], resources = ["resourcequotas", "limitranges", "serviceaccounts", "services", "secrets", "configmaps", "persistentvolumeclaims"], verbs = local.cloud_write_verbs, resource_names = [] },
+    # A tailnet Grant's Role on its state Secret (cloud-reconciler-scope
+    # admits only that shape; its RoleBinding is a cluster rule above).
+    { api_groups = ["rbac.authorization.k8s.io"], resources = ["roles"], verbs = local.cloud_write_verbs, resource_names = [] },
     { api_groups = ["apps"], resources = ["deployments"], verbs = local.cloud_write_verbs, resource_names = [] },
     # An App with 2 or more instances keeps one through a drain
     # (cloud-managed-pdb).
@@ -963,6 +1158,50 @@ locals {
   # Calico rule with no ports matches every port.
   cloud_egress_denied_tcp_ports = [25, 465, 587, 2525]
 
+  # What a Grant reaches past the Project (the cloud repo's spec 001-grants,
+  # I3, I18), from the Homelab Service list: every entry's destinations
+  # (but a mail entry's, below), a tailnet entry's control server and the
+  # API server where its tailnet container keeps its node state, every
+  # grantable ClusterRole's API server and Vault's API pods, each once. The
+  # egress floor passes each to the default tier, where Cloud's Project
+  # policy allows a Service only what its approved Grants name. A
+  # destination of pods names a namespace and a pod selector; one of
+  # addresses names nets, one rule per IP family (Calico refuses a rule that
+  # mixes them). The list's ports are TCP ports, and Cloud's Project policy
+  # allows Grant destinations on TCP only, so the floor passes TCP only.
+  cloud_floor_protocols = ["TCP"]
+  cloud_homelab_destinations = [for j in distinct([for d in concat(
+    flatten([for n, e in local.cloud_homelab_services : e.destinations if e.kind != "mail"]),
+    flatten([for n, e in local.cloud_homelab_services : [e.tailnet.control, e.tailnet.apiServer] if e.kind == "tailnet"]),
+    [for n, r in local.cloud_grantable_cluster_roles : r.apiServer],
+    [local.cloud_vault.destination],
+  ) : jsonencode({ namespace = try(d.namespace, null), podSelector = try(d.podSelector, null), nets = try(d.nets, []), ports = d.ports })]) : jsondecode(j)]
+  # A mail entry's destination is passed on 587 only, before the floor's
+  # mail-port Deny (V8): submission to the homelab mail server with a login
+  # Cloud gave the Project (I5). Ports 25, 465 and 2525, and 587 anywhere
+  # else, stay denied. Only pods that run App code are passed: these rules
+  # come before the toolbox Deny, so without the source a psql toolbox, an
+  # edge or an oauth2-proxy would reach the mail server past the floor.
+  cloud_mail_destinations = [for j in distinct([for d in flatten([for n, e in local.cloud_homelab_services : e.destinations if e.kind == "mail"]) :
+  jsonencode({ namespace = try(d.namespace, null), podSelector = try(d.podSelector, null), nets = try(d.nets, []), ports = [587] })]) : jsondecode(j)]
+  cloud_mail_pass_rules = concat(
+    [for d in local.cloud_mail_destinations : { action = "Pass", protocol = "TCP", source = { selector = local.cloud_app_code_selector }, destination = { namespaceSelector = "projectcalico.org/name == '${d.namespace}'", selector = d.podSelector, ports = d.ports } } if d.namespace != null],
+    flatten([for d in local.cloud_mail_destinations : [for nets in [[for n in d.nets : n if length(regexall(":", n)) == 0], [for n in d.nets : n if length(regexall(":", n)) > 0]] : { action = "Pass", protocol = "TCP", source = { selector = local.cloud_app_code_selector }, destination = { nets = nets, ports = d.ports } } if length(nets) > 0] if d.namespace == null]),
+  )
+  # Calico's selector for the pods that run App code.
+  cloud_app_code_selector = "${local.cloud_component_label} in {${join(", ", [for c in local.cloud_app_code_components : "'${c}'"])}}"
+  cloud_homelab_pass_rules = concat(
+    flatten([for d in local.cloud_homelab_destinations : [for proto in local.cloud_floor_protocols : { action = "Pass", protocol = proto, destination = { namespaceSelector = "projectcalico.org/name == '${d.namespace}'", selector = d.podSelector, ports = d.ports } }] if d.namespace != null]),
+    flatten([for d in local.cloud_homelab_destinations : [for pair in setproduct(local.cloud_floor_protocols, [[for n in d.nets : n if length(regexall(":", n)) == 0], [for n in d.nets : n if length(regexall(":", n)) > 0]]) : { action = "Pass", protocol = pair[0], destination = { nets = pair[1], ports = d.ports } } if length(pair[1]) > 0] if d.namespace == null]),
+  )
+  # LAN inbound (I9): the Site LANs to pods labelled lan-inbound, one rule
+  # per IP family. Cloud's Project policy allows only the granted ports.
+  cloud_lan_pass_rules = [for nets in [[for n in local.cloud_lan.sources : n if length(regexall(":", n)) == 0], [for n in local.cloud_lan.sources : n if length(regexall(":", n)) > 0]] : {
+    action      = "Pass"
+    source      = { nets = nets }
+    destination = { selector = "${local.cloud_lan_service.inbound_label} == 'true'" }
+  } if length(nets) > 0]
+
   # Calico tier "cloud", which holds both floors below (main.tf applies it).
   cloud_tier = {
     apiVersion = "projectcalico.org/v3"
@@ -998,7 +1237,7 @@ locals {
       selector          = "all()"
       namespaceSelector = "${local.cloud_managed_label} == 'true'"
       types             = ["Egress"]
-      egress = [
+      egress = concat([
         # node-local-dns answers on the kube-dns ClusterIP on every node, so
         # Calico usually sees that address. While node-local-dns restarts on
         # a node, queries reach the CoreDNS pods through kube-proxy instead
@@ -1034,49 +1273,62 @@ locals {
             ports             = [9000]
           }
         },
-        # The mail ports, to every destination: the rule names no addresses,
-        # so it covers IPv4 and IPv6. It sits before every Pass, so no
-        # Project policy can undo it. Rollback: revert the commit that added
-        # it and apply stacks/cloud.
-        { action = "Deny", protocol = "TCP", destination = { ports = local.cloud_egress_denied_tcp_ports } },
-        # A psql toolbox (B22) reaches DNS and the CNPG primary above and
-        # nothing else: no internet, no other pod, even its own namespace's.
-        { action = "Deny", source = { selector = "${local.cloud_component_label} == '${local.cloud_toolbox.component}'" } },
-        # Buckets (the cloud repo's B26): Garage's S3 port, passed to the
-        # default tier, where Cloud's Project policy allows it only for a
-        # Project with a Bucket Service. Garage's own NetworkPolicy
-        # (stacks/garage) admits managed namespaces on this port only.
-        {
-          action   = "Pass"
-          protocol = "TCP"
-          destination = {
-            namespaceSelector = "projectcalico.org/name == '${local.cloud_garage.namespace}'"
-            selector          = "${local.cloud_garage.pod_label.key} == '${local.cloud_garage.pod_label.value}'"
-            ports             = [local.cloud_garage.s3_port]
-          }
-        },
-        # Error reports (plan 2026-12-05-zero-setup-error-reports): the
-        # glitchtip-ingest proxy, passed to the default tier, where Cloud's
-        # Project policy allows it for App, Worker and Cron pods. The proxy
-        # passes only GlitchTip's envelope, store and minidump paths and
-        # limits each pod (stacks/glitchtip ingest.tf); GlitchTip itself stays
-        # out of reach.
-        {
-          action   = "Pass"
-          protocol = "TCP"
-          destination = {
-            namespaceSelector = "projectcalico.org/name == '${local.cloud_glitchtip_ingest.namespace}'"
-            selector          = "${local.cloud_glitchtip_ingest.pod_label.key} == '${local.cloud_glitchtip_ingest.pod_label.value}'"
-            ports             = [local.cloud_glitchtip_ingest.port]
-          }
-        },
-        # Pods in a managed namespace: the Project policy allows only its own
-        # namespace. A GlobalNetworkPolicy cannot say "the same namespace".
-        { action = "Pass", destination = { namespaceSelector = "${local.cloud_managed_label} == 'true'" } },
-        { action = "Pass", destination = { nets = ["0.0.0.0/0"], notNets = local.cloud_egress_excluded.ipv4 } },
-        { action = "Pass", destination = { nets = ["::/0"], notNets = local.cloud_egress_excluded.ipv6 } },
-        { action = "Deny" },
-      ]
+        ],
+        # The homelab mail server on 587 (a mail Grant, I5), passed before
+        # the mail-port Deny for App code pods only (not a toolbox, an edge
+        # or an oauth2-proxy); none while the list has no mail entry.
+        local.cloud_mail_pass_rules,
+        [
+          # The mail ports, to every other destination: the rule names no
+          # addresses, so it covers IPv4 and IPv6. Only the mail Passes above
+          # come before it, so no Project policy can undo it. Rollback: revert
+          # the commit that added it and apply stacks/cloud.
+          { action = "Deny", protocol = "TCP", destination = { ports = local.cloud_egress_denied_tcp_ports } },
+          # A psql toolbox (B22) reaches DNS and the CNPG primary above and
+          # nothing else: no internet, no other pod, even its own namespace's.
+          { action = "Deny", source = { selector = "${local.cloud_component_label} == '${local.cloud_toolbox.component}'" } },
+          # Buckets (the cloud repo's B26): Garage's S3 port, passed to the
+          # default tier, where Cloud's Project policy allows it only for a
+          # Project with a Bucket Service. Garage's own NetworkPolicy
+          # (stacks/garage) admits managed namespaces on this port only.
+          {
+            action   = "Pass"
+            protocol = "TCP"
+            destination = {
+              namespaceSelector = "projectcalico.org/name == '${local.cloud_garage.namespace}'"
+              selector          = "${local.cloud_garage.pod_label.key} == '${local.cloud_garage.pod_label.value}'"
+              ports             = [local.cloud_garage.s3_port]
+            }
+          },
+          # Error reports (plan 2026-12-05-zero-setup-error-reports): the
+          # glitchtip-ingest proxy, passed to the default tier, where Cloud's
+          # Project policy allows it for App, Worker and Cron pods. The proxy
+          # passes only GlitchTip's envelope, store and minidump paths and
+          # limits each pod (stacks/glitchtip ingest.tf); GlitchTip itself stays
+          # out of reach.
+          {
+            action   = "Pass"
+            protocol = "TCP"
+            destination = {
+              namespaceSelector = "projectcalico.org/name == '${local.cloud_glitchtip_ingest.namespace}'"
+              selector          = "${local.cloud_glitchtip_ingest.pod_label.key} == '${local.cloud_glitchtip_ingest.pod_label.value}'"
+              ports             = [local.cloud_glitchtip_ingest.port]
+            }
+          },
+        ],
+        # Grants (spec 001-grants): every Homelab Service destination, each
+        # grantable ClusterRole's API server and Vault's API, passed to the
+        # default tier, where Cloud's Project policy allows a Service only
+        # what its approved Grants name.
+        local.cloud_homelab_pass_rules,
+        [
+          # Pods in a managed namespace: the Project policy allows only its own
+          # namespace. A GlobalNetworkPolicy cannot say "the same namespace".
+          { action = "Pass", destination = { namespaceSelector = "${local.cloud_managed_label} == 'true'" } },
+          { action = "Pass", destination = { nets = ["0.0.0.0/0"], notNets = local.cloud_egress_excluded.ipv4 } },
+          { action = "Pass", destination = { nets = ["::/0"], notNets = local.cloud_egress_excluded.ipv6 } },
+          { action = "Deny" },
+      ])
     }
   }
 
@@ -1101,7 +1353,7 @@ locals {
       selector          = "all()"
       namespaceSelector = "${local.cloud_managed_label} == 'true'"
       types             = ["Ingress"]
-      ingress = [
+      ingress = concat([
         {
           action      = "Pass"
           source      = { namespaceSelector = "projectcalico.org/name == 'traefik'" }
@@ -1136,8 +1388,13 @@ locals {
           source      = { namespaceSelector = "${local.cloud_managed_label} == 'true'", selector = "${local.cloud_component_label} == 'app'" }
           destination = { selector = "${local.cloud_component_label} == 'app' && ${local.cloud_access_label} == 'internal'", ports = [local.cloud_app_port] }
         },
-        { action = "Deny" },
-      ]
+        ],
+        # LAN inbound (I9): the Site LANs to pods that carry the lan-inbound
+        # label (modules/app sets it on an App or worker with a lan Grant),
+        # passed to the default tier, where Cloud's Project policy admits
+        # only the granted ports.
+        local.cloud_lan_pass_rules,
+      [{ action = "Deny" }])
     }
   }
 
@@ -1181,8 +1438,19 @@ locals {
     # The rules with each_container check every container and every init
     # container alike.
     {
-      each_container = "!has(c.resources) || ((!has(dyn(c.resources).requests) || dyn(c.resources).requests.all(k, k in ${jsonencode(local.cloud_pod_resources)})) && (!has(dyn(c.resources).limits) || dyn(c.resources).limits.all(k, k in ${jsonencode(local.cloud_pod_resources)})))"
-      message        = "in a Cloud namespace, a container may request only ${join(", ", local.cloud_pod_resources)}: no GPU or other extended resource"
+      # GPU resources (a gpu Grant, I8) only on the containers of an App
+      # code pod, never on an init container; the GPU rule below checks
+      # their shape.
+      expression = "@S.containers.all(c, !has(c.resources) || ((!has(dyn(c.resources).requests) || dyn(c.resources).requests.all(k, k in ${jsonencode(local.cloud_pod_resources)} || (k in ${jsonencode(local.cloud_gpu_resources)} && variables.component in ${jsonencode(local.cloud_app_code_components)}))) && (!has(dyn(c.resources).limits) || dyn(c.resources).limits.all(k, k in ${jsonencode(local.cloud_pod_resources)} || (k in ${jsonencode(local.cloud_gpu_resources)} && variables.component in ${jsonencode(local.cloud_app_code_components)}))))) && (!has(@S.initContainers) || @S.initContainers.all(c, !has(c.resources) || ((!has(dyn(c.resources).requests) || dyn(c.resources).requests.all(k, k in ${jsonencode(local.cloud_pod_resources)})) && (!has(dyn(c.resources).limits) || dyn(c.resources).limits.all(k, k in ${jsonencode(local.cloud_pod_resources)})))))"
+      message    = "in a Cloud namespace, a container may request only ${join(", ", local.cloud_pod_resources)}, and ${join(" and ", local.cloud_gpu_resources)} on an App code pod's containers: no GPU or other extended resource elsewhere"
+    },
+    {
+      # One container holds the GPU: one time-slice and at most the list's
+      # memory per Grant; the pod runs where the GPU is (I8). Kyverno's
+      # inject-gpu-workload-priority has set its priority class by now
+      # (BD12; the priority rule below admits it on a GPU pod only).
+      expression = "!(@GPU) || (${local.cloud_gpu == null ? "false" : "has(@S.runtimeClassName) && @S.runtimeClassName == '${local.cloud_gpu.runtimeClass}' && has(@S.nodeSelector) && @S.nodeSelector == ${jsonencode(local.cloud_gpu.nodeSelector)} && @S.containers.exists_one(c, has(c.resources) && ((has(dyn(c.resources).limits) && dyn(c.resources).limits.exists(k, k in ${jsonencode(local.cloud_gpu_resources)})) || (has(dyn(c.resources).requests) && dyn(c.resources).requests.exists(k, k in ${jsonencode(local.cloud_gpu_resources)})))) && @S.containers.all(c, !has(c.resources) || !has(dyn(c.resources).limits) || !dyn(c.resources).limits.exists(k, k in ${jsonencode(local.cloud_gpu_resources)}) || ('${local.cloud_gpu.gpuResource}' in dyn(c.resources).limits && string(dyn(c.resources).limits['${local.cloud_gpu.gpuResource}']) == '1' && '${local.cloud_gpu.memoryResource}' in dyn(c.resources).limits && string(dyn(c.resources).limits['${local.cloud_gpu.memoryResource}']).matches('^[1-9][0-9]{0,5}$') && int(string(dyn(c.resources).limits['${local.cloud_gpu.memoryResource}'])) <= ${local.cloud_gpu.maxMemoryMib}))"})"
+      message    = local.cloud_gpu == null ? "in a Cloud namespace, a pod may not request a GPU: the Homelab Service list has none" : "in a Cloud namespace, a GPU pod runs on runtime class ${local.cloud_gpu.runtimeClass} with node selector ${join(", ", [for k, v in local.cloud_gpu.nodeSelector : "${k}=${v}"])}, and one container sets the limits ${local.cloud_gpu.gpuResource} 1 and ${local.cloud_gpu.memoryResource} 1 to ${local.cloud_gpu.maxMemoryMib}"
     },
     {
       # The kubelet enforces the limit, the quota counts it, and a container
@@ -1194,24 +1462,26 @@ locals {
       message        = "in a Cloud namespace, every container sets an ephemeral-storage limit"
     },
     {
-      expression = "!has(@S.volumes) || @S.volumes.all(v, ${join(" || ", [for t in local.cloud_pod_volume_types : "has(v.${t})"])})"
-      message    = "in a Cloud namespace, a pod may use only ${join(", ", local.cloud_pod_volume_types)} volumes"
+      # And an nfs Grant's claim nfs-<name> on an App code pod
+      # (cloud-managed-pvc admits only claims of that shape).
+      expression = "!has(@S.volumes) || @S.volumes.all(v, ${join(" || ", [for t in local.cloud_pod_volume_types : "has(v.${t})"])} || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.startsWith('${local.cloud_nfs.pvc_prefix}') && variables.component in ${jsonencode(local.cloud_app_code_components)}))"
+      message    = "in a Cloud namespace, a pod may use only ${join(", ", local.cloud_pod_volume_types)} volumes, and an App code pod persistentVolumeClaim ${local.cloud_nfs.pvc_prefix}<name>"
     },
     {
       expression = "!has(@S.volumes) || @S.volumes.all(v, !has(v.emptyDir) || has(dyn(v.emptyDir).sizeLimit))"
       message    = "in a Cloud namespace, every emptyDir sets a sizeLimit"
     },
     {
-      expression = "!has(@S.runtimeClassName) || @S.runtimeClassName == ''"
-      message    = "in a Cloud namespace, a pod may not set runtimeClassName"
+      expression = "!has(@S.runtimeClassName) || @S.runtimeClassName == '' || (@GPU)"
+      message    = "in a Cloud namespace, a pod may not set runtimeClassName unless it requests a GPU"
     },
     {
       expression = "!has(@S.nodeName) || @S.nodeName == ''"
       message    = "in a Cloud namespace, a pod may not set nodeName"
     },
     {
-      expression = "!has(@S.nodeSelector) || size(@S.nodeSelector) == 0"
-      message    = "in a Cloud namespace, a pod may not set nodeSelector"
+      expression = "!has(@S.nodeSelector) || size(@S.nodeSelector) == 0 || (@GPU)"
+      message    = "in a Cloud namespace, a pod may not set nodeSelector unless it requests a GPU"
     },
     {
       expression = "!has(@S.affinity)"
@@ -1226,8 +1496,8 @@ locals {
       message    = "in a Cloud namespace, only an App pod may set topologySpreadConstraints: one, maxSkew 1 on kubernetes.io/hostname, ScheduleAnyway, over its own App's pods by matchLabels"
     },
     {
-      expression = "!has(@S.tolerations) || @S.tolerations.all(t, has(t.key) && t.key in ${jsonencode(local.cloud_pod_default_tolerations)} && has(t.effect) && t.effect == 'NoExecute')"
-      message    = "in a Cloud namespace, a pod may carry only the API server's default not-ready and unreachable tolerations"
+      expression = "!has(@S.tolerations) || @S.tolerations.all(t, (has(t.key) && t.key in ${jsonencode(local.cloud_pod_default_tolerations)} && has(t.effect) && t.effect == 'NoExecute') || ((@GPU) && ${jsonencode(local.cloud_gpu == null ? [] : local.cloud_gpu.tolerations)}.exists(g, has(t.key) && t.key == g.key && (has(t.operator) ? t.operator : 'Equal') == g.operator && (has(t.value) ? t.value : '') == g.value && (has(t.effect) ? t.effect : '') == g.effect && !has(t.tolerationSeconds))))"
+      message    = "in a Cloud namespace, a pod may carry only the API server's default not-ready and unreachable tolerations, and a GPU pod the GPU's"
     },
     {
       expression = "!(has(@S.hostNetwork) && @S.hostNetwork) && !(has(@S.hostPID) && @S.hostPID) && !(has(@S.hostIPC) && @S.hostIPC)"
@@ -1236,14 +1506,16 @@ locals {
     {
       # The class name is enough: the Priority admission plugin refuses a
       # pod whose priority or preemptionPolicy differs from its class.
-      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName == '${local.cloud_priority_class}'"
-      message    = "in a Cloud namespace, a pod may use only priority class ${local.cloud_priority_class}"
+      expression = "!has(@S.priorityClassName) || @S.priorityClassName == '' || @S.priorityClassName == '${local.cloud_priority_class}'${local.cloud_gpu == null ? "" : " || ((@GPU) && @S.priorityClassName == '${local.cloud_gpu.priorityClass}')"}"
+      message    = "in a Cloud namespace, a pod may use only priority class ${local.cloud_priority_class}${local.cloud_gpu == null ? "" : ", and a GPU pod ${local.cloud_gpu.priorityClass}"}"
     },
     {
       # cloud-secrets is the SecretStore's Vault identity; a pod running as it
       # could log in to Vault itself.
-      expression = "(!has(@S.serviceAccountName) || @S.serviceAccountName in ['', 'default']) && (!has(@S.serviceAccount) || @S.serviceAccount in ['', 'default'])"
-      message    = "in a Cloud namespace, a pod runs as service account default"
+      # An App code pod may run as grant-<its Service> (BD4), the account its
+      # clusterRead, vaultRole or tailnet Grant binds.
+      expression = "(!has(@S.serviceAccountName) || @S.serviceAccountName in ['', 'default'] || (variables.service != '' && variables.component in ${jsonencode(local.cloud_app_code_components)} && @S.serviceAccountName == '${local.cloud_grant_sa_prefix}' + variables.service)) && (!has(@S.serviceAccount) || @S.serviceAccount in ['', 'default'] || (variables.service != '' && variables.component in ${jsonencode(local.cloud_app_code_components)} && @S.serviceAccount == '${local.cloud_grant_sa_prefix}' + variables.service))"
+      message    = "in a Cloud namespace, a pod runs as service account default, or an App code pod as ${local.cloud_grant_sa_prefix}<its Service>"
     },
     {
       expression = "!has(@S.shareProcessNamespace) || !@S.shareProcessNamespace"
@@ -1335,8 +1607,8 @@ locals {
       message    = "in a Cloud namespace, an oauth2-proxy pod has one container, ${local.cloud_oauth2_proxy.container}, running ${local.cloud_oauth2_proxy.image}"
     },
     {
-      expression = "@AUTH @S.containers.all(c, !has(c.command) && has(c.args) && (${join(" || ", [for k in ["args_private", "args_public"] : "c.args == ${jsonencode(local.cloud_oauth2_proxy[k])}.map(a, a.replace('@APP@', variables.service))"])}) && !has(c.env) && has(c.envFrom) && size(c.envFrom) == 1 && c.envFrom.all(e, has(e.secretRef) && e.secretRef.name == '${local.cloud_oauth2_proxy.prefix}' + variables.service && !has(e.configMapRef) && (!has(e.prefix) || e.prefix == '')) && !has(c.lifecycle) && ${join(" && ", [for pr in ["livenessProbe", "readinessProbe", "startupProbe"] : "(!has(c.${pr}) || !has(c.${pr}.exec))"])})"
-      message    = "in a Cloud namespace, the oauth2-proxy runs as Cloud renders it: the fixed args with its own App's host and either its emails file or ${local.cloud_oauth2_proxy_any_email}, Secret ${local.cloud_oauth2_proxy.prefix}<its App> as its only env, and no command, lifecycle hook or exec probe"
+      expression = "@AUTH @S.containers.all(c, !has(c.command) && has(c.args) && size(c.args) <= ${length(local.cloud_oauth2_proxy_fixed) + 2 + local.cloud_oauth2_proxy_max_hosts} && ${jsonencode(local.cloud_oauth2_proxy_fixed)}.all(f, c.args.exists_one(a, a == f.replace('@APP@', variables.service))) && c.args.exists_one(a, a in ${jsonencode([local.cloud_oauth2_proxy_emails_file, local.cloud_oauth2_proxy_any_email])}) && c.args.exists_one(a, a.startsWith('${local.cloud_oauth2_proxy_redirect_flag}')) && c.args.exists(a, a.startsWith('${local.cloud_oauth2_proxy_whitelist_flag}')) && c.args.all(a, a in ${jsonencode(local.cloud_oauth2_proxy_fixed)}.map(f, f.replace('@APP@', variables.service)) || a in ${jsonencode([local.cloud_oauth2_proxy_emails_file, local.cloud_oauth2_proxy_any_email])} || a in ${jsonencode(local.cloud_oauth2_proxy_redirects)}.map(f, f.replace('@APP@', variables.service)) || (a.startsWith('${local.cloud_oauth2_proxy_whitelist_flag}') && (a.substring(${length(local.cloud_oauth2_proxy_whitelist_flag)}) == variables.service + '.viktorbarzin.me' || ${replace(local.cloud_zone_host_ok, "@H", "a.substring(${length(local.cloud_oauth2_proxy_whitelist_flag)})")}))) && !has(c.env) && has(c.envFrom) && size(c.envFrom) == 1 && c.envFrom.all(e, has(e.secretRef) && e.secretRef.name == '${local.cloud_oauth2_proxy.prefix}' + variables.service && !has(e.configMapRef) && (!has(e.prefix) || e.prefix == '')) && !has(c.lifecycle) && ${join(" && ", [for pr in ["livenessProbe", "readinessProbe", "startupProbe"] : "(!has(c.${pr}) || !has(c.${pr}.exec))"])})"
+      message    = "in a Cloud namespace, the oauth2-proxy runs as Cloud renders it: the fixed args with its own App's host, each once, and either its emails file or ${local.cloud_oauth2_proxy_any_email}; one --redirect-url, on its App's host or /oauth2/callback; --whitelist-domain only for its App's host or custom zone hosts; Secret ${local.cloud_oauth2_proxy.prefix}<its App> as its only env; and no command, lifecycle hook or exec probe"
     },
     {
       expression = "@AUTH @S.containers.all(c, has(c.ports) && size(c.ports) == 1 && c.ports.all(p, has(p.name) && p.name == '${local.cloud_oauth2_proxy.port_name}' && p.containerPort == ${local.cloud_oauth2_proxy.port} && !has(p.hostPort) && !has(p.hostIP)))"
@@ -1348,10 +1620,37 @@ locals {
       expression = "@AUTH @S.containers.all(c, has(c.args) && c.args.exists(a, a == '${local.cloud_oauth2_proxy_any_email}') ? ((!has(c.volumeMounts) || size(c.volumeMounts) == 0) && (!has(@S.volumes) || size(@S.volumes) == 0)) : (has(c.volumeMounts) && size(c.volumeMounts) == 1 && c.volumeMounts.all(m, m.mountPath == '${local.cloud_oauth2_proxy.emails_dir}' && has(m.readOnly) && m.readOnly && (!has(m.subPath) || m.subPath == '') && (!has(m.subPathExpr) || m.subPathExpr == '') && has(@S.volumes) && @S.volumes.exists(v, v.name == m.name && has(v.configMap) && has(v.configMap.name) && v.configMap.name == '${local.cloud_oauth2_proxy.prefix}' + variables.service))))"
       message    = "in a Cloud namespace, the oauth2-proxy mounts only ConfigMap ${local.cloud_oauth2_proxy.prefix}<its App>, read-only, at ${local.cloud_oauth2_proxy.emails_dir}, and with ${local.cloud_oauth2_proxy_any_email} nothing at all"
     },
+    # Grants (the cloud repo's spec 001-grants). Last, so every refusal
+    # above keeps its message.
+    {
+      # BD4: a Grant's tokens are projected where they are needed, never
+      # automounted into every container.
+      expression = "!has(@S.serviceAccountName) || !@S.serviceAccountName.startsWith('${local.cloud_grant_sa_prefix}') || (has(@S.automountServiceAccountToken) && !@S.automountServiceAccountToken)"
+      message    = "in a Cloud namespace, a pod that runs as ${local.cloud_grant_sa_prefix}<its Service> sets automountServiceAccountToken false"
+    },
+    {
+      expression = "!has(@S.volumes) || @S.volumes.all(v, !has(v.projected) || !has(v.projected.sources) || v.projected.sources.all(src, !has(src.serviceAccountToken) || ((!has(src.serviceAccountToken.audience) || src.serviceAccountToken.audience in ${jsonencode(local.cloud_projected_token_audiences)}))))"
+      message    = "in a Cloud namespace, a projected service account token has the API server's audience or vault"
+    },
+    {
+      # I8: root and baseline capabilities only on App code in a baseline
+      # namespace. Pod Security refuses them in a restricted namespace too;
+      # this refuses them on a Deployment, CronJob or Job at apply time and
+      # keeps them off the edge, the oauth2-proxy and the toolbox.
+      each_container = "(!(@ROOT) || (@BASELINE && variables.component in ${jsonencode(local.cloud_app_code_components)})) && @CAPS.all(a, a == 'NET_BIND_SERVICE' || (@BASELINE && variables.component in ${jsonencode(local.cloud_app_code_components)} && a in ${jsonencode(local.cloud_baseline_capabilities)}))"
+      message        = "in a Cloud namespace, a container runs as root or adds a capability other than NET_BIND_SERVICE only on an App code pod in a namespace with Pod Security baseline, and only ${join(", ", local.cloud_baseline_capabilities)}"
+    },
+    {
+      # I8, BD24: the tailnet container is Cloud's, pinned, with no added
+      # capability, on an App or worker pod.
+      each_container = "c.name != '${local.cloud_tailnet.container}' || (c.image == '${local.cloud_tailnet.image}' && size(@CAPS) == 0 && variables.component in ['app', 'worker'])"
+      message        = "in a Cloud namespace, a container named ${local.cloud_tailnet.container} runs ${local.cloud_tailnet.image}, adds no capability, and only on an App or worker pod"
+    },
     ] : {
-    expression = replace(replace(replace(replace(replace(
+    expression = replace(replace(replace(replace(replace(replace(replace(replace(replace(
       try("@S.containers.all(c, ${r.each_container}) && (!has(@S.initContainers) || @S.initContainers.all(c, ${r.each_container}))", r.expression),
-    "@EDGE ", "variables.component != '${local.cloud_edge.component}' || "), "@AUTH ", "variables.component != '${local.cloud_oauth2_proxy.component}' || "), "@MIG ", "variables.component != '${local.cloud_migrate.component}' || "), "@JOB ", "variables.component != '${local.cloud_one_off_job.component}' || "), "@TBX ", "variables.component != '${local.cloud_toolbox.component}' || ")
+      "@EDGE ", "variables.component != '${local.cloud_edge.component}' || "), "@AUTH ", "variables.component != '${local.cloud_oauth2_proxy.component}' || "), "@MIG ", "variables.component != '${local.cloud_migrate.component}' || "), "@JOB ", "variables.component != '${local.cloud_one_off_job.component}' || "), "@TBX ", "variables.component != '${local.cloud_toolbox.component}' || "),
+    "@GPU", local.cloud_gpu_pod_cel), "@BASELINE", local.cloud_baseline_ns_cel), "@ROOT", local.cloud_root_cel), "@CAPS", local.cloud_caps_added_cel)
     message = r.message
   }]
 
@@ -1398,6 +1697,12 @@ locals {
           { name = "isRoleBinding", expression = "request.resource.group == 'rbac.authorization.k8s.io' && request.resource.resource == 'rolebindings'" },
           { name = "isQuota", expression = "request.resource.group == '' && request.resource.resource == 'resourcequotas'" },
           { name = "isLimitRange", expression = "request.resource.group == '' && request.resource.resource == 'limitranges'" },
+          # Grants (the cloud repo's spec 001-grants, I6, I20): the two
+          # cluster-scoped kinds the reconciler writes, checked by their
+          # shape below, and a Project's Roles.
+          { name = "isClusterRoleBinding", expression = "request.resource.group == 'rbac.authorization.k8s.io' && request.resource.resource == 'clusterrolebindings'" },
+          { name = "isPersistentVolume", expression = "request.resource.group == '' && request.resource.resource == 'persistentvolumes'" },
+          { name = "isRole", expression = "request.resource.group == 'rbac.authorization.k8s.io' && request.resource.resource == 'roles'" },
           # A Postgres task's or a Bucket restore's Job, or its Secret, in
           # the reconciler's own namespace; cloud-pg-task, cloud-bucket-task
           # and their Secret policies check the shape. A delete names a Job
@@ -1409,8 +1714,8 @@ locals {
           {
             # The name check too: a homelab namespace someone labels by
             # mistake must not become reconciler-writable.
-            expression = "variables.isNamespace || variables.isTask || (namespaceObject != null && namespaceObject.metadata.name.startsWith('p-') && ${format(local.cloud_label_is_true, "namespaceObject", "namespaceObject", "namespaceObject")})"
-            message    = "cloud-reconciler may write only in namespaces named p-* labelled ${local.cloud_managed_label}=true, and Postgres task and Bucket restore Jobs and their Secrets in ${local.cloud_namespace}"
+            expression = "variables.isNamespace || variables.isTask || variables.isClusterRoleBinding || variables.isPersistentVolume || (namespaceObject != null && namespaceObject.metadata.name.startsWith('p-') && ${format(local.cloud_label_is_true, "namespaceObject", "namespaceObject", "namespaceObject")})"
+            message    = "cloud-reconciler may write only in namespaces named p-* labelled ${local.cloud_managed_label}=true, Postgres task and Bucket restore Jobs and their Secrets in ${local.cloud_namespace}, and a Grant's ClusterRoleBindings and PersistentVolumes"
             reason     = "Forbidden"
           },
           {
@@ -1419,8 +1724,8 @@ locals {
             reason     = "Forbidden"
           },
           {
-            expression = "!variables.isNamespace || request.operation == 'DELETE' || (${join(" && ", [for k, v in local.cloud_namespace_required_labels : "'${k}' in variables.nsLabels && variables.nsLabels['${k}'] == '${v}'"])})"
-            message    = "cloud-reconciler namespaces must carry ${join(", ", [for k, v in local.cloud_namespace_required_labels : "${k}=${v}"])}"
+            expression = "!variables.isNamespace || request.operation == 'DELETE' || (${join(" && ", [for k, v in local.cloud_namespace_required_labels : "'${k}' in variables.nsLabels && variables.nsLabels['${k}'] in ${jsonencode(v)}"])})"
+            message    = "cloud-reconciler namespaces must carry ${join(", ", [for k, v in local.cloud_namespace_required_labels : "${k}=${join(" or ", v)}"])}"
             reason     = "Forbidden"
           },
           {
@@ -1434,8 +1739,11 @@ locals {
             # another Project's service account or system:authenticated.
             # The second shape is the console's exec binding (B22), named
             # for its role, one per namespace.
-            expression = "!variables.isRoleBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '${local.cloud_project_role_name}' && has(object.subjects) && size(object.subjects) == 1 && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == '${local.cloud_reconciler_sa}' && has(s.namespace) && s.namespace == '${local.cloud_namespace}')) || (object.metadata.name == '${local.cloud_console_exec.role}' && object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '${local.cloud_console_exec.role}' && has(object.subjects) && size(object.subjects) == 1 && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == '${local.cloud_console_exec.service_account}' && has(s.namespace) && s.namespace == '${local.cloud_namespace}'))"
-            message    = "cloud-reconciler may bind only ClusterRole ${local.cloud_project_role_name} to service account ${local.cloud_namespace}/${local.cloud_reconciler_sa}, and ClusterRole ${local.cloud_console_exec.role} to service account ${local.cloud_namespace}/${local.cloud_console_exec.service_account} in a RoleBinding named ${local.cloud_console_exec.role}"
+            # The third is a tailnet Grant's (I20): Role tailnet-<service>
+            # to ServiceAccount grant-<service> of the same namespace, in a
+            # RoleBinding named for the Role.
+            expression = "!variables.isRoleBinding || request.operation == 'DELETE' || (object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '${local.cloud_project_role_name}' && has(object.subjects) && size(object.subjects) == 1 && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == '${local.cloud_reconciler_sa}' && has(s.namespace) && s.namespace == '${local.cloud_namespace}')) || (object.metadata.name == '${local.cloud_console_exec.role}' && object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '${local.cloud_console_exec.role}' && has(object.subjects) && size(object.subjects) == 1 && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == '${local.cloud_console_exec.service_account}' && has(s.namespace) && s.namespace == '${local.cloud_namespace}')) || (object.metadata.name.startsWith('${local.cloud_tailnet.prefix}') && size(object.metadata.name) > ${length(local.cloud_tailnet.prefix)} && object.roleRef.kind == 'Role' && object.roleRef.name == object.metadata.name && has(object.subjects) && size(object.subjects) == 1 && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == '${local.cloud_grant_sa_prefix}' + object.metadata.name.substring(${length(local.cloud_tailnet.prefix)}) && has(s.namespace) && s.namespace == request.namespace))"
+            message    = "cloud-reconciler may bind only ClusterRole ${local.cloud_project_role_name} to service account ${local.cloud_namespace}/${local.cloud_reconciler_sa}, ClusterRole ${local.cloud_console_exec.role} to service account ${local.cloud_namespace}/${local.cloud_console_exec.service_account} in a RoleBinding named ${local.cloud_console_exec.role}, and Role ${local.cloud_tailnet.prefix}<service> to service account ${local.cloud_grant_sa_prefix}<service> of its namespace in a RoleBinding named for the Role"
             reason     = "Forbidden"
           },
           {
@@ -1459,6 +1767,43 @@ locals {
             # a priority class); a missing key would let pods skip it.
             expression = "!variables.isQuota || request.operation == 'DELETE' || (!has(object.spec.scopes) && !has(object.spec.scopeSelector) && has(object.spec.hard) && ${join(" && ", [for k in local.cloud_governance.quota_required : "'${k}' in object.spec.hard"])} && ${join(" && ", [for k in local.cloud_governance.quota_zero : "'${k}' in object.spec.hard && string(object.spec.hard['${k}']) == '0'"])})"
             message    = "cloud-reconciler's ResourceQuota must have no scopes, set ${join(", ", local.cloud_governance.quota_required)}, and set ${join(", ", local.cloud_governance.quota_zero)} to 0"
+            reason     = "Forbidden"
+          },
+          {
+            # A tailnet Grant's Role (I20): get, update and patch on its own
+            # state Secret tailnet-<service>, nothing else. RBAC already
+            # stops the reconciler writing a Role stronger than its own.
+            expression = "!variables.isRole || request.operation == 'DELETE' || (object.metadata.name.startsWith('${local.cloud_tailnet.prefix}') && size(object.metadata.name) > ${length(local.cloud_tailnet.prefix)} && has(object.rules) && size(object.rules) == 1 && object.rules.all(r, has(r.apiGroups) && r.apiGroups == [''] && has(r.resources) && r.resources == ['secrets'] && has(r.resourceNames) && r.resourceNames == [object.metadata.name] && has(r.verbs) && size(r.verbs) > 0 && r.verbs.all(v, v in ${jsonencode(local.cloud_tailnet.verbs)}) && (!has(r.nonResourceURLs) || size(r.nonResourceURLs) == 0)))"
+            message    = "cloud-reconciler may write only Roles ${local.cloud_tailnet.prefix}<service> that allow ${join(", ", local.cloud_tailnet.verbs)} on the Secret of the same name"
+            reason     = "Forbidden"
+          },
+          {
+            # clusterRead (I6): a ClusterRoleBinding cloud:<namespace>:<service>
+            # from a ClusterRole of the list to ServiceAccount
+            # grant-<service> in a p-* namespace. The object written has the
+            # whole shape; the one a DELETE or UPDATE touches need only be
+            # Cloud's, so no other binding is changed or deleted, and a
+            # binding of a ClusterRole the list dropped can still be
+            # deleted. A ValidatingAdmissionPolicy cannot read another
+            # namespace's labels, so the subject's namespace is checked by
+            # name; the reconciler runs no pod in a p-* namespace that is
+            # not managed.
+            expression = "!variables.isClusterRoleBinding || (request.operation == 'DELETE' ? (${replace(local.cloud_crb_owned_cel, "@O", "oldObject")}) : (${replace(local.cloud_crb_shape_cel, "@O", "object")} && (request.operation != 'UPDATE' || (${replace(local.cloud_crb_owned_cel, "@O", "oldObject")}))))"
+            message    = "cloud-reconciler may write only ClusterRoleBindings cloud:<namespace>:<service> from ${length(local.cloud_cluster_read_roles) == 0 ? "no ClusterRole (the Homelab Service list grants none)" : "ClusterRole ${join(" or ", local.cloud_cluster_read_roles)}"} to service account ${local.cloud_grant_sa_prefix}<service> in a p-* namespace"
+            reason     = "Forbidden"
+          },
+          {
+            # nfs Grants (I6): a PersistentVolume of the list's shares on
+            # csi-driver-nfs, kept on release, with no Secret reference and
+            # only Cloud's mount options, bound by claimRef to nfs-<name> in
+            # a p-* namespace and named cloud-<namespace>.<name>. The object
+            # written has the whole shape. The one a DELETE or UPDATE
+            # touches need only be Cloud's (name, driver, claim), so a
+            # volume of a share the list dropped can still be deleted; an
+            # UPDATE keeps the claim, so it never moves a volume to another
+            # namespace.
+            expression = "!variables.isPersistentVolume || (request.operation == 'DELETE' ? (${replace(local.cloud_pv_owned_cel, "@O", "oldObject")}) : (${replace(local.cloud_pv_shape_cel, "@O", "object")} && (request.operation != 'UPDATE' || (${replace(local.cloud_pv_owned_cel, "@O", "oldObject")} && oldObject.spec.claimRef.namespace == object.spec.claimRef.namespace && oldObject.spec.claimRef.name == object.spec.claimRef.name))))"
+            message    = "cloud-reconciler may write only PersistentVolumes ${local.cloud_nfs.pv_prefix}<namespace>${local.cloud_nfs.pv_separator}<name> with that name as volumeHandle, on driver ${local.cloud_nfs.driver} with a server and share the Homelab Service list grants (read-only where it says so, with readOnly, access mode ReadOnlyMany and mount option ro, else ReadWriteMany), no other volume attribute, fsType or Secret reference, mount options only ${join(", ", local.cloud_nfs.mount_options)}, reclaim policy Retain, no storage class, volume attributes class or node affinity, and claimRef ${local.cloud_nfs.pvc_prefix}<name> in a p-* namespace that an UPDATE keeps"
             reason     = "Forbidden"
           },
         ]
@@ -1532,8 +1877,24 @@ locals {
         ]
         validations = [
           {
-            expression = "!has(object.spec.type) || object.spec.type == 'ClusterIP'"
-            message    = "in a Cloud namespace, a Kubernetes Service must be type ClusterIP (no ExternalName, NodePort or LoadBalancer)"
+            expression = "!has(object.spec.type) || object.spec.type == 'ClusterIP' || (object.spec.type == 'LoadBalancer' && object.metadata.name.startsWith('${local.cloud_lan_service.prefix}'))"
+            message    = "in a Cloud namespace, a Kubernetes Service must be type ClusterIP, or LoadBalancer when named ${local.cloud_lan_service.prefix}<service> (no ExternalName or NodePort)"
+            reason     = "Forbidden"
+          },
+          {
+            # A lan Grant (the cloud repo's spec 001-grants, I6, BD13):
+            # addresses of MetalLB pool cloud-lan only, never shared, no
+            # NodePort, the client's address kept (Local), MetalLB as the
+            # controller, and only its own Service's App or worker pods.
+            expression = "!has(object.spec.type) || object.spec.type != 'LoadBalancer' || ('${local.cloud_lan_service.ips}' in variables.anns && variables.anns['${local.cloud_lan_service.ips}'].split(',').all(a, a.trim() in ${jsonencode(local.cloud_lan.addresses)}) && has(object.spec.externalTrafficPolicy) && object.spec.externalTrafficPolicy == 'Local' && has(object.spec.allocateLoadBalancerNodePorts) && !object.spec.allocateLoadBalancerNodePorts && !has(object.spec.loadBalancerIP) && !has(object.spec.loadBalancerClass) && (!has(object.spec.ports) || object.spec.ports.all(p, !has(p.nodePort) || p.nodePort == 0)) && '${local.cloud_service_label}' in variables.selector && variables.selector['${local.cloud_service_label}'] == object.metadata.name.substring(${length(local.cloud_lan_service.prefix)}) && '${local.cloud_component_label}' in variables.selector && variables.selector['${local.cloud_component_label}'] in ['app', 'worker'])"
+            message    = "in a Cloud namespace, a LoadBalancer ${local.cloud_lan_service.prefix}<service> takes addresses of the cloud-lan pool (${join(", ", local.cloud_lan.addresses)}) in ${local.cloud_lan_service.ips}, sets externalTrafficPolicy Local and allocateLoadBalancerNodePorts false, sets no loadBalancerIP, loadBalancerClass or nodePort, and selects its own Service's App or worker pods"
+            reason     = "Forbidden"
+          },
+          {
+            # MetalLB acts on its annotations: another pool, or an address
+            # shared with another Service, would reach past cloud-lan.
+            expression = "variables.anns.all(k, !(k.startsWith('metallb.io/') || k.startsWith('metallb.universe.tf/')) || (k == '${local.cloud_lan_service.ips}' && has(object.spec.type) && object.spec.type == 'LoadBalancer'))"
+            message    = "in a Cloud namespace, the only MetalLB annotation a Kubernetes Service may carry is ${local.cloud_lan_service.ips}, on a LoadBalancer"
             reason     = "Forbidden"
           },
           {
@@ -1575,6 +1936,39 @@ locals {
       kind       = "ValidatingAdmissionPolicyBinding"
       metadata   = { name = "cloud-managed-service" }
       spec       = merge(local.cloud_managed_binding, { policyName = "cloud-managed-service" })
+    }
+    # An nfs Grant's claim (the cloud repo's spec 001-grants, I6, I7): it
+    # binds only the PersistentVolume Cloud made for it,
+    # cloud-<namespace>.<name>, with no storage class, so no claim in a
+    # Project namespace provisions storage or binds a homelab volume.
+    managed_pvc = {
+      apiVersion = "admissionregistration.k8s.io/v1"
+      kind       = "ValidatingAdmissionPolicy"
+      metadata   = { name = "cloud-managed-pvc" }
+      spec = {
+        failurePolicy = "Fail"
+        matchConstraints = {
+          resourceRules = [{
+            apiGroups   = [""]
+            apiVersions = ["v1"]
+            operations  = ["CREATE", "UPDATE"]
+            resources   = ["persistentvolumeclaims"]
+          }]
+        }
+        validations = [
+          {
+            expression = "object.metadata.name.startsWith('${local.cloud_nfs.pvc_prefix}') && size(object.metadata.name) > ${length(local.cloud_nfs.pvc_prefix)} && has(object.spec.storageClassName) && object.spec.storageClassName == '' && has(object.spec.volumeName) && object.spec.volumeName == '${local.cloud_nfs.pv_prefix}' + request.namespace + '${local.cloud_nfs.pv_separator}' + object.metadata.name.substring(${length(local.cloud_nfs.pvc_prefix)}) && !has(object.spec.selector) && !has(object.spec.dataSource) && !has(object.spec.dataSourceRef)"
+            message    = "in a Cloud namespace, a PersistentVolumeClaim is ${local.cloud_nfs.pvc_prefix}<name>, with an empty storageClassName, volumeName ${local.cloud_nfs.pv_prefix}<namespace>${local.cloud_nfs.pv_separator}<name> and no selector or data source"
+            reason     = "Forbidden"
+          },
+        ]
+      }
+    }
+    managed_pvc_binding = {
+      apiVersion = "admissionregistration.k8s.io/v1"
+      kind       = "ValidatingAdmissionPolicyBinding"
+      metadata   = { name = "cloud-managed-pvc" }
+      spec       = merge(local.cloud_managed_binding, { policyName = "cloud-managed-pvc" })
     }
     managed_ingress = {
       apiVersion = "admissionregistration.k8s.io/v1"
@@ -1627,13 +2021,13 @@ locals {
             reason     = "Forbidden"
           },
           {
-            expression = "!has(object.spec.rules) || object.spec.rules.all(r, has(r.host) && r.host.matches('${local.cloud_ingress_host_re}'))"
-            message    = "in a Cloud namespace, every Ingress rule needs a host of the form <name>.viktorbarzin.me (one label, no wildcard)"
+            expression = "!has(object.spec.rules) || object.spec.rules.all(r, has(r.host) && ${replace(local.cloud_ingress_host_ok, "@H", "r.host")})"
+            message    = "in a Cloud namespace, every Ingress rule needs a host of the form <name>.viktorbarzin.me (one label, no wildcard), or a custom zone's apex or one label under it"
             reason     = "Forbidden"
           },
           {
-            expression = "!has(object.spec.tls) || object.spec.tls.all(t, !has(t.hosts) || t.hosts.all(h, h.matches('${local.cloud_ingress_host_re}')))"
-            message    = "in a Cloud namespace, every Ingress TLS host must be of the form <name>.viktorbarzin.me (one label, no wildcard)"
+            expression = "!has(object.spec.tls) || object.spec.tls.all(t, !has(t.hosts) || t.hosts.all(h, ${replace(local.cloud_ingress_host_ok, "@H", "h")}))"
+            message    = "in a Cloud namespace, every Ingress TLS host must be of the form <name>.viktorbarzin.me (one label, no wildcard), or a custom zone's apex or one label under it"
             reason     = "Forbidden"
           },
           {

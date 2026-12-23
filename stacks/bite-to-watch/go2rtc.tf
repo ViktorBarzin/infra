@@ -2,8 +2,8 @@
 # camera.fallback, camera.private). The iPad publishes its camera over WebRTC
 # (WHIP) to the stream `camera`; the app forwards the offer from
 # /api/device/live, so the API port stays inside the cluster. Home Assistant
-# (ha-sofia, 192.168.1.8) reads RTSP from 10.0.20.207 and plays it over its own
-# go2rtc; the app reads the same RTSP for face tracking and recordings. In
+# (ha-sofia, 192.168.1.8) reads the relay stream `camera_view` over RTSP from
+# 10.0.20.207 and plays it over its own go2rtc; the app reads the same RTSP for face tracking and recordings. In
 # fallback the app publishes the iPad's 1 s pieces to the same stream.
 #
 # RTSP needs the login bite-to-watch / Vault secret/bite-to-watch
@@ -39,6 +39,11 @@ resource "kubernetes_config_map" "go2rtc" {
         ice_servers: []
       streams:
         camera:
+        # Home Assistant reads this relay, not camera. A pushed source (the
+        # iPad's WHIP or the app's piece forward) ends its readers when it
+        # leaves, as on every tab switch; a pulled source reconnects and keeps
+        # them (go2rtc producer.reconnect), so HA's picture comes back alone.
+        camera_view: rtsp://bite-to-watch:$${GO2RTC_RTSP_PASSWORD}@127.0.0.1:8554/camera
       log:
         level: info
     EOT

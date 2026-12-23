@@ -151,7 +151,10 @@ func videoPathFile(outDir string) string {
 // yt-dlp picks itself (tv, visionos) still resolve formats, and the daily
 // `yt-dlp -U` keeps that choice current as YouTube moves. The solver runs on node,
 // which the playbook installs for every user; the defaults are cleared first
-// so a per-user deno cannot hide a node failure.
+// so a per-user deno cannot hide a node failure. -4 because the devvm prefers
+// IPv6, which leaves through the Hurricane Electric tunnel, and YouTube
+// bot-walls that range on every client (memory #17494); over IPv4 the same
+// request works.
 func ytdlpArgs(videoURL, outDir, quality, cookiesPath string) []string {
 	args := []string{
 		"-f", videoFormat(quality),
@@ -169,6 +172,7 @@ func youtubeCookieArgs(cookiesPath string) []string {
 		return nil
 	}
 	return []string{
+		"-4",
 		"--cookies", cookiesPath,
 		"--remote-components", "ejs:github",
 		"--no-js-runtimes", "--js-runtimes", "node",

@@ -307,6 +307,14 @@ resource "kubernetes_deployment" "this" {
               read_only  = volume_mount.value.read_only
             }
           }
+          dynamic "volume_mount" {
+            for_each = var.config_map_volumes
+            content {
+              name       = volume_mount.value.name
+              mount_path = volume_mount.value.mount_path
+              read_only  = true
+            }
+          }
 
           readiness_probe {
             http_get {
@@ -365,6 +373,18 @@ resource "kubernetes_deployment" "this" {
             name = volume.value.name
             persistent_volume_claim {
               claim_name = volume.value.claim_name
+            }
+          }
+        }
+        # A directory, not subPath, so an updated ConfigMap reaches the pod.
+        dynamic "volume" {
+          for_each = var.config_map_volumes
+          content {
+            name = volume.value.name
+            config_map {
+              name         = volume.value.config_map
+              default_mode = "0444"
+              optional     = volume.value.optional
             }
           }
         }

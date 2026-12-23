@@ -26,7 +26,15 @@
 #     victim@example.com and pass every allowlist naming that address.
 #
 # Redirect URIs: regex mode, one label under viktorbarzin.me, path
-# /oauth2/callback only. Authentik matches regex redirect URIs with
+# /oauth2/callback only, plus one entry per custom zone of the Homelab
+# Service lists (cloud_zones, homelab_lists.tf): its apex or one label under
+# it, the hosts a domain Grant may name (Cloud spec 001-grants,
+# domain.edge-sign-in-host). An App with granted domains builds its callback
+# from the request's host. None while cloud_zones is empty. A zone's hosts
+# are Cloud's alone: its tunnel rules send them to Traefik, Cloud's
+# admission (stacks/cloud cloud-managed-ingress) admits Ingresses on them in
+# Cloud's namespaces, and the reconciler renders one only for an approved
+# domain Grant. 002's per-App clients (D29b) replace this. Authentik matches regex redirect URIs with
 # re.fullmatch, and the pattern is anchored too. A Cloud App name matches
 # ^[a-z][a-z0-9-]{0,29}[a-z0-9]$, so every App host fits. The pattern also
 # matches homelab hosts, so a holder of the client secret can redeem a code
@@ -56,6 +64,12 @@ locals {
   # One DNS label under the base domain, then /oauth2/callback; the same
   # label rule as a Cloud App name.
   cloud_apps_redirect_re = "^https://[a-z][a-z0-9-]{0,29}[a-z0-9]\\.viktorbarzin\\.me/oauth2/callback$"
+  # A custom zone's apex or one DNS label under it (Cloud's domain_too_deep
+  # refuses deeper hosts), then /oauth2/callback.
+  cloud_apps_zone_redirect_res = [
+    for zone in sort(keys(local.cloud_zones)) :
+    "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)?${replace(lower(zone), ".", "\\.")}/oauth2/callback$"
+  ]
   # The Authentik user path of accounts whose email a verification link
   # proved (signup-passkey.tf); cloud-apps-active-users admits them.
   cloud_apps_verified_path = "users/email-verified"
@@ -123,13 +137,17 @@ resource "authentik_provider_oauth2" "cloud_apps" {
 
   # redirect_uri_type is set on every entry: provider 2026.x reads it back,
   # and "authorization" is the server default.
-  allowed_redirect_uris = [
+  allowed_redirect_uris = concat([
     {
       matching_mode     = "regex"
       url               = local.cloud_apps_redirect_re
       redirect_uri_type = "authorization"
     },
-  ]
+    ], [for re in local.cloud_apps_zone_redirect_res : {
+      matching_mode     = "regex"
+      url               = re
+      redirect_uri_type = "authorization"
+  }])
 
   # The issuer is <authentik>/application/o/cloud-apps/. Cloud's oauth2-proxy
   # redeems codes at the in-cluster URL, and Authentik builds `iss` from the
@@ -265,6 +283,11 @@ resource "authentik_policy_binding" "cloud_apps_active_users" {
 #   smtp_password                            Cloud's mail account
 #                                            cloud@viktorbarzin.me, for
 #                                            notification email (cloud B04)
+#   headscale_api_key                        mints and deletes the node key of
+#                                            each tailnet Grant (cloud spec
+#                                            001-grants); an Operator writes it
+#                                            by hand (docs/runbooks/cloud.md,
+#                                            "The Headscale API key")
 locals {
   cloud_system_carried_keys = [
     "secrets_private_key",
@@ -282,6 +305,10 @@ locals {
     # of GlitchTip user cloud-reconciler, written by stacks/glitchtip
     # cloud_org.tf. It reaches org cloud only.
     "glitchtip_token",
+    # Tailnet Grants (cloud spec 001-grants): the Headscale API key. Without
+    # it here the next bump of data_json_wo_version deletes it, and every
+    # tailnet Grant fails as tailnet_unavailable.
+    "headscale_api_key",
   ]
   cloud_system_live = length(ephemeral.vault_kv_secret_v2.cloud_system_live) > 0 ? ephemeral.vault_kv_secret_v2.cloud_system_live[0].data : {}
 }

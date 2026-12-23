@@ -139,10 +139,11 @@ resource "kubernetes_deployment" "ntfy" {
             name  = "NTFY_ENABLE_LOGIN"
             value = "true"
           }
-          # Users, access rules and tokens live in the shared Postgres since
-          # 2026-11-09 (database-url; auth-file must then be unset). Nothing
-          # else is configured to write to disk: no message cache, no
-          # attachments, no web push, so the pod needs no volume.
+          # Users, access rules, tokens AND the message cache (default 12h)
+          # live in the shared Postgres since 2026-11-09 (database-url;
+          # auth-file and cache-file must then be unset). No attachments and
+          # no web push, so the pod needs no volume. Topic sms holds every
+          # text from Viktor's iPhone (docs/architecture/sms-forward.md).
           env {
             name = "NTFY_DATABASE_URL"
             value_from {

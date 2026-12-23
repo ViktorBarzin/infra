@@ -34,7 +34,10 @@
 # Admins included. This is for a host that belongs to one person, such as each
 # user's T3 host (t3.viktorbarzin.me for wizard, t3-<user> for the rest): every
 # devvm user is in Home Server Admins, so the implied admin binding would let
-# them into each other's hosts. Authentik usernames here are emails. Such a
+# them into each other's hosts. Grafana uses it the other way round: its users
+# are the Home Server Admins named one by one plus Anca, who views her payslip
+# dashboard there, without opening Grafana to the whole Home Users group. A new
+# admin who needs Grafana is added to that list. Authentik usernames here are emails. Such a
 # host's ingress declares no allowed_groups beyond the default. A T3 host may
 # also list its row's t3_guests (roster.yaml), which t3-dispatch admits too.
 #

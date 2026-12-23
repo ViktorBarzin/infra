@@ -7,6 +7,8 @@
 #                                 the Calico tier and both floors
 #   stacks/vault/cloud_policies.tf  Vault policies, the namespace selector and
 #                                   the namespace-reader rule for Vault
+#   modules/cloud_homelab_services/lists.tf  the Homelab Service lists both
+#                                   files above read (copied beside them, BD14)
 #   stacks/kyverno/modules/kyverno/generate-conditions.tf  which namespaces get
 #                                   Kyverno's tls-secret and registry copies
 # All three hold only locals, so `tofu console` reads them offline.
@@ -28,16 +30,44 @@
 #   - Cloud's renderer and infra agree on the edge and oauth2-proxy images,
 #     the strip list, the Authentik slug and the egress exclusions; the egress
 #     floor mixes no IP families in a rule, allows DNS both ways, denies
-#     TCP 25, 465, 587 and 2525 to every address before any Pass (the same
-#     ports Cloud's EGRESS_DENIED_TCP_PORTS denies), and ends in Deny; the
+#     TCP 25, 465, 587 and 2525 to every address before any Pass but the
+#     homelab mail server's on TCP 587 from App code pods only (the same
+#     ports Cloud's EGRESS_DENIED_TCP_PORTS denies; a mail entry of the
+#     Homelab Service list, rendered from a copy of the lists with one,
+#     since the real list has none), passes a psql toolbox nothing but DNS
+#     and the CNPG primary before its Deny, with or without a mail entry
+#     (creds.own-path-only), and ends in Deny; it passes each Homelab Service
+#     destination, each grantable ClusterRole's API server and Vault's API
+#     on 8200 to the default tier, never as an Allow; the
 #     ingress floor lets Traefik reach only edge pods, App pods only
 #     edge pods, internal App pods (access=internal) also App pods of
 #     managed namespaces on TCP 3000 (Cloud's App port, an internal App's
 #     callers), oauth2-proxy pods only edge
 #     pods on TCP 4180, passes nothing
 #     from Traefik to oauth2-proxy pods or from oauth2-proxy pods to edge
-#     pods, and ends in Deny; each oauth2-proxy shape holds exactly one of
+#     pods, passes the Site LANs of the lists to pods labelled lan-inbound,
+#     and ends in Deny; each oauth2-proxy shape holds exactly one of
 #     the emails file and --email-domain=*;
+#   - Grants (the cloud repo's spec 001-grants): the reconciler creates a
+#     namespace with Pod Security baseline (never privileged), binds a
+#     grantable ClusterRole to grant-<service> in a ClusterRoleBinding
+#     cloud:<namespace>:<service>, writes an nfs PersistentVolume
+#     cloud-<namespace>.<name> of a listed share with only Cloud's mount
+#     options (no addr= to another server), whose claim an UPDATE keeps,
+#     and its claim nfs-<name>, a Role tailnet-<service> on its own
+#     Secret and its RoleBinding to grant-<service>, and a LoadBalancer
+#     lan-<service> on the cloud-lan pool; each other shape of these is
+#     refused, as are a binding of cluster-admin, a change to a
+#     ClusterRoleBinding or PersistentVolume Cloud does not own, and another
+#     MetalLB annotation; the reconciler still deletes its binding or
+#     volume once the lists drop the ClusterRole or share, and a read-only
+#     share's volume is admitted only with mount option ro; an Ingress on a custom zone's host is admitted only
+#     with the zone in the lists (a copy with one); App code pods take a GPU
+#     in the GPU Grant's shape only, grant-<service> without an automounted
+#     token, projected tokens for the API server or Vault, a claim nfs-<name>,
+#     root and baseline capabilities only in a baseline namespace, and the
+#     pinned tailnet container; the oauth2-proxy's relative redirect and
+#     --whitelist-domain shape is admitted beside the old one;
 #   - Cloud's modules apply a private App, a public App (with a built image,
 #     a migrate init container and httpGet readiness, liveness and startup
 #     probes from its healthCheckPath, connected to an internal App), an
@@ -193,7 +223,10 @@
 #   - Vault's cloud-project role admits only service account cloud-secrets in a
 #     labelled namespace, only once Vault may read namespaces, and its token
 #     reads only secret/cloud/<its namespace>/*, Services and _cloud/ alike,
-#     never secret/cloud/system;
+#     never secret/cloud/system or a Grant's source path (creds.own-path-only);
+#   - the cloud-reconciler policy reads each Grant source path the lists name
+#     (a copy of the lists with one credentials path and one vault path) and
+#     nothing beside it, and cannot write there (creds.own-path-only);
 #   - the cloud-reconciler policy writes and patches secret/cloud/p-*, nothing
 #     else under secret/cloud, reads but cannot change secret/cloud/system
 #     (the shared Cloud Apps client) or secret/cloud/state-key (the state
@@ -259,14 +292,49 @@ TOKEN_FILE="$HOME/.vault-token"
 token_sum() { [ -f "$TOKEN_FILE" ] && sha256sum "$TOKEN_FILE" | cut -d' ' -f1 || echo absent; }
 TOKEN_BEFORE="$(token_sum)"
 
-render() { # <src file> <expression> <out> [extra file]
-  local d; d="$(mktemp -d -p "$TMP")"
-  cp "$1" "$d/" || { echo "FAIL: cannot copy $1"; exit 1; }
-  [ -n "${4:-}" ] && cp "$4" "$d/"
-  if ! (cd "$d" && echo "$2" | tofu console >"$3" 2>"$d/err"); then
-    echo "FAIL: tofu console could not evaluate $1 (it must hold only locals)"; cat "$d/err"; exit 1
+render() { # <src file> <expression> <out> [extra files...]
+  local d src="$1" expr="$2" out="$3" f; d="$(mktemp -d -p "$TMP")"
+  shift 3
+  cp "$src" "$d/" || { echo "FAIL: cannot copy $src"; exit 1; }
+  for f in "$@"; do cp "$f" "$d/" || { echo "FAIL: cannot copy $f"; exit 1; }; done
+  if ! (cd "$d" && echo "$expr" | tofu console >"$out" 2>"$d/err"); then
+    echo "FAIL: tofu console could not evaluate $src (it must hold only locals)"; cat "$d/err"; exit 1
   fi
 }
+# The Homelab Service lists (BD14), and a copy with what the real lists do
+# not hold yet: a mail entry with a credentials path, a read-only nfs share,
+# a grantable Vault path and a custom zone.
+LISTS="$HERE/modules/cloud_homelab_services/lists.tf"
+mkdir -p "$TMP/fixture-lists"
+python3 - "$LISTS" "$TMP/fixture-lists/lists.tf" <<'PY' || { echo "FAIL: the fixture copy of the Homelab Service lists"; exit 1; }
+import sys
+s = open(sys.argv[1]).read()
+for old, new in [
+    ("  cloud_homelab_services = merge(\n    {\n", """  cloud_homelab_services = merge(
+    {
+      mail-fixture = {
+        description  = "fixture: the homelab mail server's submission port"
+        kind         = "mail"
+        destinations = [{ namespace = "mailserver", podSelector = "app == 'mailserver'", ports = [587] }]
+        env          = {}
+        credentials  = { path = "fixture/mail", env = { SMTP_PASSWORD = "password" } }
+      }
+      nfs-fixture-ro = {
+        description  = "fixture: a read-only share"
+        kind         = "nfs"
+        destinations = []
+        env          = {}
+        credentials  = null
+        nfs          = { server = "192.168.1.127", share = "/srv/nfs/fixture-ro", readOnly = true }
+      }
+"""),
+    ("  cloud_grantable_vault_paths = {}\n", "  cloud_grantable_vault_paths = { \"fixture/vault-path\" = \"fixture\" }\n"),
+    ("  cloud_zones = {}\n", "  cloud_zones = { \"example.org\" = { zoneId = \"fixture\", tunnel = \"fixture\", dnsOnlyCertificate = false } }\n"),
+]:
+    assert s.count(old) == 1, f"lists.tf no longer holds exactly one {old!r}"
+    s = s.replace(old, new)
+open(sys.argv[2], "w").write(s)
+PY
 # The taken hosts taken_hosts.tf would read from the cluster: two real ones
 # and 600 more, about three times the homelab's count, so the policy is
 # checked at a size the cluster can reach.
@@ -277,11 +345,17 @@ hosts.update({f"homelab-host-{i:03d}.viktorbarzin.me": f"ingress ns-{i:03d}/web-
 open(sys.argv[1], "w").write("locals {\n  cloud_taken_hosts = " + json.dumps(hosts) + "\n}\n")
 PY
 render "$HERE/stacks/cloud/access_rules.tf" \
-  'jsonencode({cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, app_port = local.cloud_app_port, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard = local.cloud_live_host_guard, live_guard_role = local.cloud_live_host_guard_kyverno_role, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
-  "$TMP/k8s.raw" "$TMP/taken_hosts_stub.tf"
+  'jsonencode({homelab = local.cloud_homelab_services, cluster_roles = local.cloud_grantable_cluster_roles, vault_dest = local.cloud_vault.destination, lan = local.cloud_lan, tailnet = local.cloud_tailnet, cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, app_port = local.cloud_app_port, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard = local.cloud_live_host_guard, live_guard_role = local.cloud_live_host_guard_kyverno_role, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
+  "$TMP/k8s.raw" "$TMP/taken_hosts_stub.tf" "$LISTS"
+render "$HERE/stacks/cloud/access_rules.tf" \
+  'jsonencode({homelab = local.cloud_homelab_services, floor = local.cloud_project_egress_floor, policies = local.cloud_admission_policies_applied})' \
+  "$TMP/k8s-fixture.raw" "$TMP/taken_hosts_stub.tf" "$TMP/fixture-lists/lists.tf"
 render "$HERE/stacks/vault/cloud_policies.tf" \
   'jsonencode({reconciler = local.cloud_reconciler_policy, project = local.cloud_project_policy_template, selector = local.cloud_project_namespace_selector, ns_reader = local.vault_namespace_reader_rules, console_buckets = local.cloud_console_buckets_policy})' \
-  "$TMP/vault.raw"
+  "$TMP/vault.raw" "$LISTS"
+render "$HERE/stacks/vault/cloud_policies.tf" \
+  'jsonencode({reconciler = local.cloud_reconciler_policy, sources = local.cloud_reconciler_grant_source_paths})' \
+  "$TMP/vault-fixture.raw" "$TMP/fixture-lists/lists.tf"
 render "$HERE/stacks/kyverno/modules/kyverno/generate-conditions.tf" \
   'jsonencode({condition = local.generate_skip_system_namespaces})' \
   "$TMP/kyverno.raw"
@@ -294,7 +368,9 @@ python3 - "$TMP" "$HERE/stacks/traefik/modules/traefik/main.tf" <<'PY' || exit 1
 import json, re, sys, pathlib, yaml
 d = pathlib.Path(sys.argv[1])
 k = json.loads(json.loads((d / "k8s.raw").read_text()))
+fx = json.loads(json.loads((d / "k8s-fixture.raw").read_text()))
 v = json.loads(json.loads((d / "vault.raw").read_text()))
+vfx = json.loads(json.loads((d / "vault-fixture.raw").read_text()))
 kc = json.loads(json.loads((d / "kyverno.raw").read_text()))["condition"]
 contract = json.loads((d / "tofu" / "contract.json").read_text())
 
@@ -326,7 +402,24 @@ docs = [
      "subjects": [sa("cloud-reconciler", "cloud")],
      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "cloud-reconciler-tasks"}},
 ]
+# A grantable ClusterRole of the lists (stacks/infra-map's in the cluster).
+for name in k["cluster_roles"]:
+    docs.append({"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+                 "metadata": {"name": name, "labels": {"cloud.viktorbarzin.me/grantable": "true"}},
+                 "rules": [{"apiGroups": ["networking.k8s.io"], "resources": ["ingresses"], "verbs": ["get", "list"]}]})
 (d / "rbac.yaml").write_text(yaml.safe_dump_all(docs))
+(d / "tailnet.json").write_text(json.dumps(k["tailnet"]))
+(d / "cluster_roles.json").write_text(json.dumps(sorted(k["cluster_roles"])))
+(d / "lan.json").write_text(json.dumps(k["lan"]))
+(d / "nfs-shares.txt").write_text("\n".join(e["nfs"]["share"] for e in k["homelab"].values() if e["kind"] == "nfs" and not e["nfs"]["readOnly"]))
+# cloud-managed-ingress as the copy of the lists with a custom zone renders it.
+(d / "vap-ingress.yaml").write_text(yaml.safe_dump(k["policies"]["managed_ingress"]))
+(d / "vap-ingress-zone.yaml").write_text(yaml.safe_dump(fx["policies"]["managed_ingress"]))
+# cloud-reconciler-scope as the real lists and the copy with a read-only
+# share render it.
+(d / "vap-scope.yaml").write_text(yaml.safe_dump(k["policies"]["reconciler_scope"]))
+(d / "vap-scope-ro.yaml").write_text(yaml.safe_dump(fx["policies"]["reconciler_scope"]))
+(d / "nfs-ro-share.txt").write_text(next(e["nfs"]["share"] for e in fx["homelab"].values() if e["kind"] == "nfs" and e["nfs"]["readOnly"]))
 (d / "pg_task.json").write_text(json.dumps(k["pg_task"]))
 (d / "bucket_task.json").write_text(json.dumps(k["bucket_task"]))
 (d / "vap.yaml").write_text(yaml.safe_dump_all(list(k["policies"].values())))
@@ -419,16 +512,71 @@ if sorted(k["denied_ports"]) != want_ports:
     problems.append(f"denied TCP ports: infra {k['denied_ports']}, want {want_ports}")
 if sorted(contract.get("egressDeniedTcpPorts") or []) != sorted(k["denied_ports"]):
     problems.append(f"denied TCP ports: Cloud {contract.get('egressDeniedTcpPorts')}, infra {k['denied_ports']}")
-smtp = [i for i, r in enumerate(egress) if r.get("action") == "Deny" and r.get("protocol") == "TCP"
-        and sorted(r.get("destination", {}).get("ports", [])) == sorted(k["denied_ports"])
-        and set(r.get("destination", {})) == {"ports"} and "source" not in r]
-first_pass = min([i for i, r in enumerate(egress) if r.get("action") == "Pass"], default=len(egress))
-if len(smtp) != 1 or smtp[0] > first_pass:
-    problems.append(f"floor: no single Deny of TCP {k['denied_ports']} to every address before the first Pass (rule {smtp}, first Pass {first_pass})")
+def is_mail_pass(r):
+    """A Pass of the homelab mail server on TCP 587 (a mail Grant, I5)."""
+    return r.get("action") == "Pass" and r.get("protocol") == "TCP" and r.get("destination", {}).get("ports") == [587]
+
+
+def smtp_denies(rules):
+    return [i for i, r in enumerate(rules) if r.get("action") == "Deny" and r.get("protocol") == "TCP"
+            and sorted(r.get("destination", {}).get("ports", [])) == sorted(k["denied_ports"])
+            and set(r.get("destination", {})) == {"ports"} and "source" not in r]
+
+
+def family_rules(base, nets, ports):
+    return [dict(base, destination={"nets": n, "ports": ports}) for n in
+            [[x for x in nets if ":" not in x], [x for x in nets if ":" in x]] if n]
+
+
+# The pods that run App code (an App, a worker, a cron run, a Deploy's
+# migrations, a one-off job), never a toolbox, an edge or an oauth2-proxy.
+APP_CODE = {"source": {"selector": "cloud.viktorbarzin.me/component in {'app', 'worker', 'cron', 'migrate', 'job'}"}}
+
+
+def mail_rules(homelab):
+    """The mail Passes the floor must hold: TCP 587 from App code pods to each mail entry's destination."""
+    out = []
+    for e in homelab.values():
+        if e["kind"] != "mail":
+            continue
+        for dst in e["destinations"]:
+            if dst.get("namespace"):
+                out.append({"action": "Pass", "protocol": "TCP", **APP_CODE, "destination": {
+                    "namespaceSelector": f"projectcalico.org/name == '{dst['namespace']}'", "selector": dst["podSelector"], "ports": [587]}})
+            else:
+                out += family_rules({"action": "Pass", "protocol": "TCP", **APP_CODE}, dst["nets"], [587])
+    return out
+
+
+def check_mail(rules, homelab, what):
+    """The mail-port Deny comes before every Pass but the mail server's,
+    which sit right before it, one per mail entry destination, TCP 587 only."""
+    smtp = smtp_denies(rules)
+    first = min([i for i, r in enumerate(rules) if r.get("action") == "Pass" and not is_mail_pass(r)], default=len(rules))
+    if len(smtp) != 1 or smtp[0] > first:
+        problems.append(f"{what}: no single Deny of TCP {k['denied_ports']} to every address before the first Pass but the mail server's (rule {smtp}, first Pass {first})")
+        return smtp
+    mail = [i for i, r in enumerate(rules) if is_mail_pass(r)]
+    want = mail_rules(homelab)
+    if [rules[i] for i in mail] != want or mail != list(range(smtp[0] - len(mail), smtp[0])):
+        problems.append(f"{what}: the mail Passes before the mail-port Deny should be {want}, have {[(i, rules[i]) for i in mail]}")
+    return smtp
+
+
+smtp = check_mail(egress, k["homelab"], "floor")
+first_pass = min([i for i, r in enumerate(egress) if r.get("action") == "Pass" and not is_mail_pass(r)], default=len(egress))
+# The copy of the lists with a mail entry: its one Pass, and nothing else moves.
+fx_egress = fx["floor"]["spec"]["egress"]
+if not mail_rules(fx["homelab"]):
+    problems.append("fixture lists: no mail entry")
+check_mail(fx_egress, fx["homelab"], "floor with a mail entry")
+if [r for r in fx_egress if not is_mail_pass(r)] != [r for r in egress if not is_mail_pass(r)]:
+    problems.append(f"floor with a mail entry: rules beside the mail Pass changed: {[r for r in fx_egress if not is_mail_pass(r) and r not in egress]}")
 # Nothing before the Deny may let a mail port through: every earlier Allow or
-# Pass names ports, none of them a mail port, or is not TCP.
+# Pass names ports, none of them a mail port, or is not TCP. The mail
+# server's own Passes are checked above.
 for i, r in enumerate(egress[:smtp[0] if smtp else 0]):
-    if r.get("action") not in ("Allow", "Pass") or r.get("protocol") not in (None, "TCP"):
+    if r.get("action") not in ("Allow", "Pass") or r.get("protocol") not in (None, "TCP") or is_mail_pass(r):
         continue
     ports = r.get("destination", {}).get("ports")
     if not ports or set(ports) & set(k["denied_ports"]):
@@ -438,6 +586,22 @@ for i, r in enumerate(egress[:smtp[0] if smtp else 0]):
 tb_deny = [i for i, r in enumerate(egress) if r == {"action": "Deny", "source": {"selector": "cloud.viktorbarzin.me/component == 'toolbox'"}}]
 if len(tb_deny) != 1 or tb_deny[0] > first_pass:
     problems.append(f"floor: no single Deny of toolbox pods before the first Pass (rule {tb_deny}, first Pass {first_pass})")
+# creds.own-path-only: the mail Passes come before the toolbox Deny, so each
+# takes App code pods only; with a mail entry in the lists, no Allow or Pass
+# before the toolbox Deny may match a toolbox pod but DNS and the CNPG
+# primary (and the oauth2-proxy's Authentik Allow, which names its source).
+NOT_TOOLBOX = [APP_CODE["source"], {"selector": "cloud.viktorbarzin.me/component == 'oauth2-proxy'"}]
+def before_toolbox_deny(rs):
+    at = [i for i, r in enumerate(rs) if r == {"action": "Deny", "source": {"selector": "cloud.viktorbarzin.me/component == 'toolbox'"}}]
+    return rs[:at[0]] if at else rs
+for what, floor_rules in [("floor", egress), ("floor with a mail entry", fx["floor"]["spec"]["egress"])]:
+    for r in before_toolbox_deny(floor_rules):
+        dst = r.get("destination", {})
+        if r.get("action") not in ("Allow", "Pass") or r.get("source") in NOT_TOOLBOX:
+            continue
+        if "source" not in r and (dst.get("ports") == [53] or dst.get("selector") == "cnpg.io/instanceRole == 'primary'"):
+            continue
+        problems.append(f"{what}: a rule before the toolbox Deny passes a toolbox pod: {r}")
 # Buckets (B26): one Pass to Garage's pods on its S3 port only, after the
 # mail-port and toolbox Denies; never an Allow, so Cloud's Project policy
 # decides which Projects reach it.
@@ -450,6 +614,41 @@ if len(to_garage) != 1 or egress[to_garage[0]] != want_garage:
     problems.append(f"floor: want exactly one rule to Garage, {want_garage}; have {[egress[i] for i in to_garage]}")
 elif (smtp and to_garage[0] < smtp[0]) or (tb_deny and to_garage[0] < tb_deny[0]):
     problems.append(f"floor: the Pass to Garage (rule {to_garage[0]}) comes before the mail-port or toolbox Deny")
+# Grants (the cloud repo's spec 001-grants, I3, I18): each Homelab Service
+# destination (but a mail entry's), a tailnet entry's control server and
+# API server (its node state), each grantable ClusterRole's API server and
+# Vault's API pods, passed for TCP only (the list's ports are TCP ports) after the
+# mail-port and toolbox Denies and before the Pass of managed namespaces;
+# never an Allow, so Cloud's Project policy decides which Service reaches
+# which.
+dests = [dst for e in k["homelab"].values() if e["kind"] != "mail" for dst in e["destinations"]]
+dests += [dst for e in k["homelab"].values() if e["kind"] == "tailnet" for dst in (e["tailnet"]["control"], e["tailnet"]["apiServer"])]
+dests += [r["apiServer"] for r in k["cluster_roles"].values()] + [k["vault_dest"]]
+want_grants = []
+for dst in dests:
+    for proto in ["TCP"]:
+        if dst.get("namespace"):
+            want_grants.append({"action": "Pass", "protocol": proto, "destination": {
+                "namespaceSelector": f"projectcalico.org/name == '{dst['namespace']}'", "selector": dst["podSelector"], "ports": dst["ports"]}})
+        else:
+            want_grants += family_rules({"action": "Pass", "protocol": proto}, dst["nets"], dst["ports"])
+managed_pass = [i for i, r in enumerate(egress) if r == {"action": "Pass", "destination": {"namespaceSelector": "cloud.viktorbarzin.me/managed == 'true'"}}]
+for w in want_grants:
+    at = [i for i, r in enumerate(egress) if r == w]
+    if len(at) != 1:
+        problems.append(f"floor: want exactly one Grant Pass {w}, have {len(at)}")
+    elif (tb_deny and at[0] < tb_deny[0]) or (smtp and at[0] < smtp[0]) or (managed_pass and at[0] > managed_pass[0]):
+        problems.append(f"floor: the Grant Pass {w} (rule {at[0]}) is not between the toolbox Deny and the Pass of managed namespaces")
+for r in egress:
+    if r.get("action") == "Pass" and r.get("protocol") == "UDP":
+        problems.append(f"floor: a Grant destination is passed for UDP; Cloud allows Grants on TCP only: {r}")
+if not any(r.get("destination", {}).get("ports") == [8200] and "vault" in r["destination"].get("namespaceSelector", "") for r in egress):
+    problems.append("floor: no Pass to Vault's API on 8200 (vaultRole Grants, I18)")
+if not any(r.get("destination", {}).get("ports") == [6443] for r in egress):
+    problems.append("floor: no Pass to the API server on 6443 (clusterRead Grants, I6)")
+for r in egress:
+    if r.get("action") == "Allow" and any(r == dict(w, action="Allow") for w in want_grants):
+        problems.append(f"floor: a Grant destination is an Allow, which the Project policy could not narrow: {r}")
 dns = [r for r in egress if r.get("action") == "Allow" and 53 in r.get("destination", {}).get("ports", [])]
 if not any(r["destination"].get("nets") == ["10.96.0.10/32"] for r in dns) or not any("kube-dns" in r["destination"].get("selector", "") for r in dns):
     problems.append(f"floor: DNS must be allowed to the kube-dns ClusterIP and the CoreDNS pods: {dns}")
@@ -468,6 +667,16 @@ app_to_app = {"action": "Pass", "protocol": "TCP",
               "destination": {"selector": "cloud.viktorbarzin.me/component == 'app' && cloud.viktorbarzin.me/access == 'internal'", "ports": [k["app_port"]]}}
 if [r for r in ing["ingress"] if r == app_to_app] != [app_to_app]:
     problems.append(f"ingress floor: no single Pass of App pods to internal App pods (access=internal) on TCP {k['app_port']} inside managed namespaces")
+# LAN inbound (I9): the Site LANs of the lists, one rule per IP family, to
+# pods labelled lan-inbound only.
+lan_in = [r for r in ing["ingress"] if "lan-inbound" in r.get("destination", {}).get("selector", "")]
+want_lan = [{"action": "Pass", "source": {"nets": n}, "destination": {"selector": "cloud.viktorbarzin.me/lan-inbound == 'true'"}}
+            for n in [[x for x in k["lan"]["sources"] if ":" not in x], [x for x in k["lan"]["sources"] if ":" in x]] if n]
+if lan_in != want_lan or not want_lan:
+    problems.append(f"ingress floor: the LAN Pass should be {want_lan}, have {lan_in}")
+for r in ing["ingress"]:
+    if r.get("source", {}).get("nets") and r not in want_lan:
+        problems.append(f"ingress floor: a Pass from addresses other than the lists' Site LANs to lan-inbound pods: {r}")
 if ing.get("types") != ["Ingress"] or ing.get("tier") != "cloud" or ing["ingress"][-1] != {"action": "Deny"}:
     problems.append(f"ingress floor: not an Ingress policy in tier cloud ending in Deny: {ing}")
 comp = "cloud.viktorbarzin.me/component"
@@ -534,13 +743,17 @@ vdocs = [
      "subjects": [sa("vault", "vault")],
      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "vault-namespace-reader"}}))
 (d / "reconciler.hcl").write_text(v["reconciler"])
+# creds.own-path-only: the policy the copy of the lists renders, with one
+# credentials path and one vault path, and the paths it reads.
+(d / "reconciler-fixture.hcl").write_text(vfx["reconciler"])
+assert sorted(vfx["sources"]) == ["fixture/mail", "fixture/vault-path"], vfx["sources"]
 (d / "console-buckets.hcl").write_text(v["console_buckets"])
 (d / "project.hcl.tpl").write_text(v["project"])
 (d / "selector.json").write_text(v["selector"])
 
 PY
 
-helm template eso external-secrets --repo https://charts.external-secrets.io --version "$ESO_VERSION" \
+helm template eso external-secrets --repo https://charts.external-secrets.io --version "$ESO_VERSION" --kube-version 1.35.0 \
   --include-crds --set installCRDs=true >"$TMP/eso.yaml" 2>"$TMP/helm.err" || { echo "FAIL: helm template external-secrets"; cat "$TMP/helm.err"; exit 1; }
 python3 - "$TMP/eso.yaml" "$TMP/eso-crds.yaml" <<'PY' || exit 1
 import sys, yaml
@@ -672,6 +885,18 @@ cannot create clusterroles && ok "reconciler cannot create ClusterRoles" || bad 
 can list ingresses.networking.k8s.io --all-namespaces && ok "reconciler lists Ingresses cluster-wide" || bad "reconciler cannot list Ingresses"
 can list ingressroutes.traefik.io --all-namespaces && ok "reconciler lists IngressRoutes cluster-wide" || bad "reconciler cannot list IngressRoutes"
 cannot create ingresses.networking.k8s.io -n default && ok "reconciler cannot write Ingresses outside its namespaces" || bad "reconciler writes Ingresses anywhere"
+# Grants (spec 001-grants, I6, I20): RBAC lets the reconciler write
+# ClusterRoleBindings and PersistentVolumes (cloud-reconciler-scope narrows
+# them to a Grant's shape) and bind only the grantable ClusterRoles.
+can create clusterrolebindings && ok "reconciler may create ClusterRoleBindings (a clusterRead Grant)" || bad "reconciler cannot create ClusterRoleBindings"
+can create persistentvolumes && ok "reconciler may create PersistentVolumes (an nfs Grant)" || bad "reconciler cannot create PersistentVolumes"
+for role in $(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))))' "$TMP/cluster_roles.json"); do
+  can bind "clusterroles/$role" && ok "reconciler may bind grantable ClusterRole $role" || bad "reconciler cannot bind grantable ClusterRole $role"
+done
+cannot bind clusterroles/cluster-admin && ok "reconciler may not bind cluster-admin" || bad "reconciler may bind cluster-admin"
+cannot bind clusterroles/view && ok "reconciler may not bind view" || bad "reconciler may bind view"
+cannot create clusterroles && ok "reconciler still cannot create ClusterRoles" || bad "reconciler creates ClusterRoles"
+cannot create storageclasses.storage.k8s.io && ok "reconciler cannot create StorageClasses" || bad "reconciler creates StorageClasses"
 
 # --- namespaces --------------------------------------------------------------
 expect_ok   "reconciler creates p-demo (the contract's labels)" apply_as kr < <(ns_doc p-demo true 4-aux)
@@ -685,12 +910,17 @@ expect_fail "reconciler cannot delete homelab-app" "cloud-reconciler may manage 
 expect_ok   "admin creates p-adopt without the label" apply_as ka < <(ns_doc p-adopt "" 4-aux)
 expect_fail "reconciler cannot adopt p-adopt by labelling it" "may not label an existing namespace" kr label namespace p-adopt cloud.viktorbarzin.me/managed=true
 expect_fail "reconciler cannot create p-nopsa without a Pod Security label" "must carry" apply_as kr < <(ns_doc p-nopsa true 4-aux -)
-expect_fail "reconciler cannot create p-base with Pod Security baseline" "must carry" apply_as kr < <(ns_doc p-base true 4-aux baseline)
+# Grants (the cloud repo's spec 001-grants, I8): a Project with a root or
+# capability Grant runs under Pod Security baseline, never privileged.
+expect_ok   "reconciler creates p-base with Pod Security baseline (a root Grant)" apply_as kr < <(ns_doc p-base true 4-aux baseline)
+expect_fail "reconciler cannot create p-priv with Pod Security privileged" "must carry" apply_as kr < <(ns_doc p-priv true 4-aux privileged)
 expect_fail "reconciler cannot create p-gov without the resource-governance labels" "must carry" apply_as kr < <(ns_doc p-gov true 4-aux restricted "" no-governance)
 expect_fail "reconciler cannot create p-x with chrome-service.viktorbarzin.me/client=true" "may set only these namespace labels" \
   apply_as kr < <(ns_doc p-x true 4-aux restricted 'chrome-service.viktorbarzin.me/client: "true"')
 expect_fail "reconciler cannot drop the Pod Security label from p-demo" "must carry" kr label namespace p-demo pod-security.kubernetes.io/enforce-
-expect_fail "reconciler cannot lower p-demo to baseline" "must carry" kr label --overwrite namespace p-demo pod-security.kubernetes.io/enforce=baseline
+expect_fail "reconciler cannot lower p-demo to privileged" "must carry" kr label --overwrite namespace p-demo pod-security.kubernetes.io/enforce=privileged
+expect_ok   "reconciler raises p-base to restricted (a root Grant revoked)" kr label --overwrite namespace p-base pod-security.kubernetes.io/enforce=restricted
+expect_ok   "reconciler lowers p-base to baseline again" kr label --overwrite namespace p-base pod-security.kubernetes.io/enforce=baseline
 expect_fail "reconciler cannot drop resource-governance/custom-quota from p-demo" "must carry" kr label namespace p-demo resource-governance/custom-quota-
 expect_ok   "admin stamps a label on p-demo (as Kyverno does)" ka label namespace p-demo goldilocks.fairwinds.com/vpa-update-mode=off
 expect_ok   "reconciler updates p-demo while keeping that label" kr label --overwrite namespace p-demo pod-security.kubernetes.io/warn=restricted
@@ -816,6 +1046,186 @@ expect_fail "a LoadBalancer Kubernetes Service is refused in p-demo" "must be ty
 expect_fail "externalIPs are refused in p-demo" "externalIPs" apply_as kr < <(svc_doc p-demo eip '{ports: [{port: 80}], externalIPs: [192.168.1.10]}')
 expect_ok   "an ExternalName Kubernetes Service outside managed namespaces is untouched" apply_as ka < <(svc_doc default ext '{type: ExternalName, externalName: example.com}')
 
+# --- Grants (the cloud repo's spec 001-grants) --------------------------------------
+# What Cloud's modules write for a Grant, each refused in every other shape:
+# a lan Grant's LoadBalancer (I6, BD13), a clusterRead Grant's
+# ClusterRoleBinding (I6), an nfs Grant's PersistentVolume and claim (I6),
+# and a tailnet Grant's Role and RoleBinding (I20).
+LAN_IP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["addresses"][0])' "$TMP/lan.json")"
+lan_svc() { # name extra-spec-yaml [annotations-yaml]
+  printf 'apiVersion: v1\nkind: Service\nmetadata:\n  name: %s\n  namespace: p-demo\n  annotations: %s\nspec: {type: LoadBalancer, externalTrafficPolicy: Local, allocateLoadBalancerNodePorts: false, ports: [{name: mqtt, port: 1883, targetPort: 1883}], selector: {cloud.viktorbarzin.me/service: media, cloud.viktorbarzin.me/component: app}%s}\n' \
+    "$1" "${3:-"{metallb.io/loadBalancerIPs: \"$LAN_IP\"}"}" "$2"
+}
+LAN_MSG="a LoadBalancer lan-<service> takes addresses of the cloud-lan pool"
+expect_ok   "a lan Grant's LoadBalancer lan-media on the cloud-lan pool is admitted in p-demo" apply_as kr --dry-run=server < <(lan_svc lan-media "")
+expect_ok   "a lan Grant's LoadBalancer selecting a worker is admitted in p-demo" apply_as kr --dry-run=server < <(lan_svc lan-media "" | sed 's/component: app/component: worker/')
+expect_fail "a LoadBalancer not named lan-* is refused in p-demo" "must be type ClusterIP" apply_as kr --dry-run=server < <(lan_svc media "")
+expect_fail "a lan LoadBalancer outside the cloud-lan pool is refused" "$LAN_MSG" apply_as kr --dry-run=server < <(lan_svc lan-media "" '{metallb.io/loadBalancerIPs: "10.0.20.200"}')
+expect_fail "a lan LoadBalancer with no address annotation is refused" "$LAN_MSG" apply_as kr --dry-run=server < <(lan_svc lan-media "" '{}')
+expect_fail "a lan LoadBalancer with node ports is refused" "$LAN_MSG" apply_as kr --dry-run=server < <(lan_svc lan-media "" | sed 's/allocateLoadBalancerNodePorts: false/allocateLoadBalancerNodePorts: true/')
+expect_fail "a lan LoadBalancer with externalTrafficPolicy Cluster is refused" "$LAN_MSG" apply_as kr --dry-run=server < <(lan_svc lan-media "" | sed 's/externalTrafficPolicy: Local/externalTrafficPolicy: Cluster/')
+expect_fail "a lan LoadBalancer selecting another Service's pods is refused" "$LAN_MSG" apply_as kr --dry-run=server < <(lan_svc lan-media "" | sed 's/service: media/service: other/')
+expect_fail "a lan LoadBalancer selecting edge pods is refused" "$LAN_MSG" apply_as kr --dry-run=server < <(lan_svc lan-media "" | sed 's/component: app/component: edge/')
+expect_fail "a lan LoadBalancer with a loadBalancerClass is refused" "$LAN_MSG" apply_as kr --dry-run=server < <(lan_svc lan-media ", loadBalancerClass: other.example.com/lb")
+expect_fail "a lan LoadBalancer sharing its address is refused" "only MetalLB annotation" \
+  apply_as kr --dry-run=server < <(lan_svc lan-media "" "{metallb.io/loadBalancerIPs: \"$LAN_IP\", metallb.io/allow-shared-ip: k}")
+expect_fail "a ClusterIP Service with a MetalLB pool annotation is refused" "only MetalLB annotation" \
+  apply_as kr --dry-run=server < <(svc_doc p-demo pool '{ports: [{port: 80}], selector: {app: web}}' | sed 's/^metadata:/metadata:\n  annotations: {metallb.io\/address-pool: default}/')
+
+GRANT_ROLE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0])' "$TMP/cluster_roles.json")"
+crb_doc() { # name role subject-namespace subject-name
+  printf 'apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: "%s"\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: %s}\nsubjects: [{kind: ServiceAccount, namespace: %s, name: %s}]\n' "$1" "$2" "$3" "$4"
+}
+CRB_MSG="may write only ClusterRoleBindings cloud:<namespace>:<service>"
+expect_fail "a ClusterRoleBinding named for another Service is refused" "$CRB_MSG" apply_as kr --dry-run=server < <(crb_doc cloud:p-demo:other "$GRANT_ROLE" p-demo grant-map)
+expect_fail "a ClusterRoleBinding to a service account other than grant-* is refused" "$CRB_MSG" apply_as kr --dry-run=server < <(crb_doc cloud:p-demo:default "$GRANT_ROLE" p-demo default)
+expect_fail "a ClusterRoleBinding to a service account outside p-* is refused" "$CRB_MSG" apply_as kr --dry-run=server < <(crb_doc cloud:kube-system:map "$GRANT_ROLE" kube-system grant-map)
+expect_fail "a ClusterRoleBinding of the project role is refused" "$CRB_MSG" apply_as kr --dry-run=server < <(crb_doc cloud:p-demo:map "$PROJECT_ROLE" p-demo grant-map)
+expect_fail "a ClusterRoleBinding of cluster-admin is refused (RBAC)" "forbidden" apply_as kr --dry-run=server < <(crb_doc cloud:p-demo:map cluster-admin p-demo grant-map)
+expect_fail "a ClusterRoleBinding to two service accounts is refused" "$CRB_MSG" \
+  apply_as kr --dry-run=server < <(crb_doc cloud:p-demo:map "$GRANT_ROLE" p-demo grant-map | sed 's/subjects: \[/subjects: [{kind: ServiceAccount, namespace: p-other, name: grant-map}, /')
+expect_ok   "a clusterRead Grant's ClusterRoleBinding cloud:p-demo:map to grant-map is admitted" apply_as kr < <(crb_doc cloud:p-demo:map "$GRANT_ROLE" p-demo grant-map)
+expect_fail "reconciler cannot delete the cloud-reconciler ClusterRoleBinding" "$CRB_MSG" kr delete clusterrolebinding cloud-reconciler --dry-run=server
+expect_fail "reconciler cannot rebind the cloud-reconciler ClusterRoleBinding to a Grant's shape" "$CRB_MSG" \
+  kr patch clusterrolebinding cloud-reconciler --dry-run=server --type=json -p '[{"op":"replace","path":"/subjects","value":[{"kind":"ServiceAccount","namespace":"p-demo","name":"grant-map"}]}]'
+expect_ok   "reconciler deletes its Grant's ClusterRoleBinding" kr delete clusterrolebinding cloud:p-demo:map
+
+NFS_SHARE="$(head -1 "$TMP/nfs-shares.txt")"
+# A PersistentVolume as Cloud's modules/app renders it: named
+# cloud-<namespace>.<name> (a namespace holds no dot, so no two claims share
+# a name), that name as volumeHandle, Cloud's mount options.
+pv_doc() { # name claim-namespace claim-name share [extra csi yaml] [reclaim]
+  printf 'apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: %s\nspec:\n  capacity: {storage: 1Gi}\n  accessModes: [ReadWriteMany]\n  persistentVolumeReclaimPolicy: %s\n  storageClassName: ""\n  volumeMode: Filesystem\n  mountOptions: [nfsvers=4.1, soft, timeo=30, retrans=3, actimeo=5]\n  claimRef: {namespace: %s, name: %s}\n  csi: {driver: nfs.csi.k8s.io, volumeHandle: "%s", volumeAttributes: {server: "192.168.1.127", share: "%s"}%s}\n' \
+    "$1" "${6:-Retain}" "$2" "$3" "$1" "$4" "${5:-}"
+}
+PV_MSG="may write only PersistentVolumes cloud-<namespace>.<name>"
+PV_OK="cloud-p-demo.photos"
+expect_ok   "an nfs Grant's PersistentVolume cloud-p-demo.photos on $NFS_SHARE is admitted" apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE")
+expect_ok   "a read-only PersistentVolume (readOnly, ReadOnlyMany, option ro) of a read-write share is admitted" \
+  apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" ", readOnly: true" | sed 's/accessModes: \[ReadWriteMany\]/accessModes: [ReadOnlyMany]/; s/actimeo=5\]/actimeo=5, ro]/')
+expect_fail "a PersistentVolume of a share the lists do not grant is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos /srv/nfs/immich)
+expect_fail "a PersistentVolume of the NFS root is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos /srv/nfs)
+expect_fail "a PersistentVolume with a mount Secret is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" ", nodePublishSecretRef: {name: s, namespace: kube-system}")
+expect_fail "a PersistentVolume with another mount option attribute is refused" "$PV_MSG" \
+  apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" | sed 's/volumeAttributes: {/volumeAttributes: {subDir: x, /')
+# mount(8) reads options after the server and share: these would mount a
+# share of another NFS server, or over another protocol, into the pod.
+for opt in addr=10.0.20.50 port=2050 proto=udp vers=3 mountaddr=10.0.20.50; do
+  expect_fail "a PersistentVolume with mount option $opt is refused" "$PV_MSG" \
+    apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" | sed "s/actimeo=5\]/actimeo=5, $opt]/")
+done
+expect_fail "a PersistentVolume whose volumeHandle is not its name is refused" "$PV_MSG" \
+  apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" | sed 's/volumeHandle: "[^"]*"/volumeHandle: "192.168.1.127#\/srv\/nfs"/')
+expect_fail "a PersistentVolume with an fsType is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" ", fsType: ext4")
+expect_fail "a PersistentVolume with access mode ReadWriteOnce is refused" "$PV_MSG" \
+  apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" | sed 's/accessModes: \[ReadWriteMany\]/accessModes: [ReadWriteOnce]/')
+expect_fail "a read-only PersistentVolume with access mode ReadWriteMany is refused" "$PV_MSG" \
+  apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" ", readOnly: true")
+expect_fail "a PersistentVolume of volume mode Block is refused" "$PV_MSG" \
+  apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" | sed 's/volumeMode: Filesystem/volumeMode: Block/')
+expect_fail "a PersistentVolume that is deleted on release is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE" "" Delete)
+expect_fail "a PersistentVolume named for another namespace is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc cloud-p-other.photos p-demo nfs-photos "$NFS_SHARE")
+expect_fail "a PersistentVolume for a claim outside p-* is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc cloud-default.photos default nfs-photos "$NFS_SHARE")
+expect_fail "a PersistentVolume for a claim not named nfs-* is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc $PV_OK p-demo photos "$NFS_SHARE")
+# Project a's share b-c and Project a-b's share c: with a dash both would be
+# cloud-p-a-b-c, and the second Project's volume would take the first's.
+expect_fail "a PersistentVolume named with a dash after the namespace (cloud-p-demo-photos) is refused" "$PV_MSG" \
+  apply_as kr --dry-run=server < <(pv_doc cloud-p-demo-photos p-demo nfs-photos "$NFS_SHARE")
+expect_ok   "Project a's share b-c is cloud-p-a.b-c" apply_as kr --dry-run=server < <(pv_doc cloud-p-a.b-c p-a nfs-b-c "$NFS_SHARE")
+expect_ok   "Project a-b's share c is cloud-p-a-b.c" apply_as kr --dry-run=server < <(pv_doc cloud-p-a-b.c p-a-b nfs-c "$NFS_SHARE")
+expect_fail "Project a-b's share c cannot take cloud-p-a.b-c" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc cloud-p-a.b-c p-a-b nfs-c "$NFS_SHARE")
+expect_fail "Project a's share b-c cannot take cloud-p-a-b.c" "$PV_MSG" apply_as kr --dry-run=server < <(pv_doc cloud-p-a-b.c p-a nfs-b-c "$NFS_SHARE")
+# An UPDATE keeps the claim: it never moves a volume to another namespace.
+expect_ok   "reconciler creates an nfs Grant's PersistentVolume cloud-p-demo.photos" apply_as kr < <(pv_doc $PV_OK p-demo nfs-photos "$NFS_SHARE")
+expect_fail "reconciler cannot move cloud-p-demo.photos's claimRef to another namespace" "$PV_MSG" \
+  kr patch pv $PV_OK --dry-run=server --type=merge -p '{"spec":{"claimRef":{"namespace":"p-other"}}}'
+expect_fail "reconciler cannot add mount option addr= to cloud-p-demo.photos" "$PV_MSG" \
+  kr patch pv $PV_OK --dry-run=server --type=merge -p '{"spec":{"mountOptions":["nfsvers=4.1","addr=10.0.20.50"]}}'
+expect_ok   "reconciler updates cloud-p-demo.photos with the same claim" \
+  kr patch pv $PV_OK --dry-run=server --type=merge -p '{"spec":{"capacity":{"storage":"2Gi"}}}'
+expect_ok   "reconciler deletes its Grant's PersistentVolume" kr delete pv $PV_OK
+expect_fail "a hostPath PersistentVolume is refused" "$PV_MSG" \
+  apply_as kr --dry-run=server < <(printf 'apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: cloud-p-demo-root}\nspec: {capacity: {storage: 1Gi}, accessModes: [ReadWriteOnce], persistentVolumeReclaimPolicy: Retain, claimRef: {namespace: p-demo, name: nfs-root}, hostPath: {path: /}}\n')
+expect_ok   "admin creates homelab-pv, a PersistentVolume Cloud does not own" \
+  ka create -f - < <(printf 'apiVersion: v1\nkind: PersistentVolume\nmetadata: {name: homelab-pv}\nspec: {capacity: {storage: 1Gi}, accessModes: [ReadWriteOnce], persistentVolumeReclaimPolicy: Retain, hostPath: {path: /tmp/homelab-pv}}\n')
+expect_fail "reconciler cannot delete homelab-pv" "$PV_MSG" kr delete pv homelab-pv --dry-run=server
+# A DELETE needs only Cloud's ownership: the name and the subject or claim,
+# not the lists as they are now. An Operator who takes a ClusterRole or a
+# share off the lists stops the reach only if the reconciler's destroy can
+# still delete the binding or volume it made.
+expect_ok   "admin creates cloud:p-demo:gone, a Grant's binding of ClusterRole view, which the lists do not hold" \
+  ka create -f - < <(crb_doc cloud:p-demo:gone view p-demo grant-gone)
+expect_ok   "reconciler deletes cloud:p-demo:gone after its ClusterRole left the lists" kr delete clusterrolebinding cloud:p-demo:gone
+expect_ok   "admin creates cloud:kube-system:gone, a binding to a service account outside p-*" \
+  ka create -f - < <(crb_doc cloud:kube-system:gone view kube-system grant-gone)
+expect_fail "reconciler cannot delete cloud:kube-system:gone" "$CRB_MSG" kr delete clusterrolebinding cloud:kube-system:gone --dry-run=server
+ka delete clusterrolebinding cloud:kube-system:gone >/dev/null
+expect_ok   "admin creates cloud-p-demo.gone, a Grant's volume of a share the lists do not hold" \
+  ka create -f - < <(pv_doc cloud-p-demo.gone p-demo nfs-gone /srv/nfs/gone)
+expect_ok   "reconciler deletes cloud-p-demo.gone after its share left the lists" kr delete pv cloud-p-demo.gone
+expect_ok   "admin creates cloud-default.gone, a volume for a claim outside p-*" \
+  ka create -f - < <(pv_doc cloud-default.gone default nfs-gone "$NFS_SHARE")
+expect_fail "reconciler cannot delete cloud-default.gone" "$PV_MSG" kr delete pv cloud-default.gone --dry-run=server
+ka delete pv cloud-default.gone --wait=false >/dev/null
+# A read-only share (the copy of the lists holds one): csi-driver-nfs has no
+# controller publish, so the kubelet mounts it read-write unless the mount
+# options say ro, whatever csi.readOnly says.
+NFS_RO_SHARE="$(cat "$TMP/nfs-ro-share.txt")"
+pv_ro_doc() { # name claim-name [sed]
+  pv_doc "$1" p-demo "$2" "$NFS_RO_SHARE" ", readOnly: true" | sed 's/accessModes: \[ReadWriteMany\]/accessModes: [ReadOnlyMany]/; s/actimeo=5\]/actimeo=5, ro]/' | sed "${3:-}"
+}
+expect_fail "with the real lists, a volume of $NFS_RO_SHARE is refused" "$PV_MSG" apply_as kr --dry-run=server < <(pv_ro_doc cloud-p-demo.ro nfs-ro)
+scope_admits_ro() { local i; for i in $(seq 1 30); do apply_as kr --dry-run=server < <(pv_ro_doc cloud-p-demo.ro nfs-ro) >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+if ka apply -f "$TMP/vap-scope-ro.yaml" >/dev/null && scope_admits_ro; then
+  ok "with a read-only share in the lists, its volume (readOnly, ReadOnlyMany, option ro) is admitted"
+  expect_fail "a read-only share's volume without mount option ro is refused, even with readOnly and ReadOnlyMany" "$PV_MSG" \
+    apply_as kr --dry-run=server < <(pv_ro_doc cloud-p-demo.ro nfs-ro 's/, ro\]/]/')
+  expect_fail "a read-only share's volume without readOnly is refused" "$PV_MSG" \
+    apply_as kr --dry-run=server < <(pv_doc cloud-p-demo.ro p-demo nfs-ro "$NFS_RO_SHARE")
+  expect_ok   "reconciler creates cloud-p-demo.ro of the read-only share" apply_as kr < <(pv_ro_doc cloud-p-demo.ro nfs-ro)
+else
+  bad "with a read-only share in the lists, its volume is still refused: $(apply_as kr --dry-run=server < <(pv_ro_doc cloud-p-demo.ro nfs-ro) 2>&1)"
+fi
+ka apply -f "$TMP/vap-scope.yaml" >/dev/null || bad "could not put the real cloud-reconciler-scope back"
+for _ in $(seq 1 30); do apply_as kr --dry-run=server < <(pv_ro_doc cloud-p-demo.ro nfs-ro) >/dev/null 2>&1 || break; sleep 1; done
+expect_fail "with the real lists back, a volume of $NFS_RO_SHARE is refused again" "$PV_MSG" apply_as kr --dry-run=server < <(pv_ro_doc cloud-p-demo.ro nfs-ro)
+expect_ok   "reconciler deletes cloud-p-demo.ro after its share left the lists" kr delete pv cloud-p-demo.ro
+can create persistentvolumeclaims -n p-demo && ok "reconciler may create PersistentVolumeClaims in p-demo" || bad "reconciler cannot create PersistentVolumeClaims in p-demo"
+cannot create persistentvolumeclaims -n default && ok "reconciler cannot create PersistentVolumeClaims in default" || bad "reconciler creates PersistentVolumeClaims in default"
+pvc_doc() { # name storage-class volume-name
+  printf 'apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: %s\n  namespace: p-demo\nspec: {accessModes: [ReadWriteMany], resources: {requests: {storage: 1Gi}}, storageClassName: "%s", volumeName: "%s"}\n' "$1" "$2" "$3"
+}
+PVC_MSG="a PersistentVolumeClaim is nfs-<name>"
+expect_ok   "an nfs Grant's claim nfs-photos on cloud-p-demo.photos is admitted" apply_as kr --dry-run=server < <(pvc_doc nfs-photos "" cloud-p-demo.photos)
+expect_fail "a claim of the dash-named volume cloud-p-demo-photos is refused" "$PVC_MSG" apply_as kr --dry-run=server < <(pvc_doc nfs-photos "" cloud-p-demo-photos)
+expect_fail "a claim not named nfs-* is refused" "$PVC_MSG" apply_as kr --dry-run=server < <(pvc_doc photos "" cloud-p-demo.photos)
+expect_fail "a claim with a storage class is refused (no dynamic volume)" "$PVC_MSG" apply_as kr --dry-run=server < <(pvc_doc nfs-photos nfs-truenas cloud-p-demo.photos)
+expect_fail "a claim of another volume is refused" "$PVC_MSG" apply_as kr --dry-run=server < <(pvc_doc nfs-photos "" homelab-pv)
+expect_fail "a claim with a data source is refused" "$PVC_MSG" \
+  apply_as kr --dry-run=server < <(pvc_doc nfs-photos "" cloud-p-demo.photos | sed 's/volumeName:/dataSource: {kind: PersistentVolumeClaim, name: other}, volumeName:/')
+
+role_doc() { # name resource-name verbs
+  printf 'apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: %s\n  namespace: p-demo\nrules: [{apiGroups: [""], resources: [secrets], resourceNames: [%s], verbs: %s}]\n' "$1" "$2" "$3"
+}
+ROLE_MSG="may write only Roles tailnet-<service>"
+can create roles.rbac.authorization.k8s.io -n p-demo && ok "reconciler may create Roles in p-demo" || bad "reconciler cannot create Roles in p-demo"
+cannot create roles.rbac.authorization.k8s.io -n default && ok "reconciler cannot create Roles in default" || bad "reconciler creates Roles in default"
+expect_ok   "a tailnet Grant's Role tailnet-fleet on its own Secret is admitted" apply_as kr --dry-run=server < <(role_doc tailnet-fleet tailnet-fleet '[get, update, patch]')
+expect_fail "a Role on another Secret is refused" "$ROLE_MSG" apply_as kr --dry-run=server < <(role_doc tailnet-fleet env-fleet '[get, update, patch]')
+expect_fail "a Role on every Secret is refused" "$ROLE_MSG" \
+  apply_as kr --dry-run=server < <(role_doc tailnet-fleet tailnet-fleet '[get]' | sed 's/, resourceNames: \[tailnet-fleet\]//')
+expect_fail "a Role that may delete or list is refused" "$ROLE_MSG" apply_as kr --dry-run=server < <(role_doc tailnet-fleet tailnet-fleet '[get, list, delete]')
+expect_fail "a Role not named tailnet-* is refused" "$ROLE_MSG" apply_as kr --dry-run=server < <(role_doc fleet fleet '[get]')
+expect_ok   "reconciler creates Role tailnet-fleet in p-demo" apply_as kr < <(role_doc tailnet-fleet tailnet-fleet '[get, update, patch]')
+trb_doc() { # name role subject-namespace subject-name
+  printf 'apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: %s\n  namespace: p-demo\nroleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: %s}\nsubjects: [{kind: ServiceAccount, namespace: %s, name: %s}]\n' "$1" "$2" "$3" "$4"
+}
+expect_ok   "a tailnet Grant's RoleBinding of tailnet-fleet to grant-fleet is admitted" apply_as kr --dry-run=server < <(trb_doc tailnet-fleet tailnet-fleet p-demo grant-fleet)
+expect_fail "the tailnet Role bound to another Service's account is refused" "may bind only" apply_as kr --dry-run=server < <(trb_doc tailnet-fleet tailnet-fleet p-demo grant-other)
+expect_fail "the tailnet Role bound to the default account is refused" "may bind only" apply_as kr --dry-run=server < <(trb_doc tailnet-fleet tailnet-fleet p-demo default)
+expect_fail "the tailnet Role bound to another namespace's account is refused" "may bind only" apply_as kr --dry-run=server < <(trb_doc tailnet-fleet tailnet-fleet p-other grant-fleet)
+expect_fail "a RoleBinding not named for its Role is refused" "may bind only" apply_as kr --dry-run=server < <(trb_doc tailnet-other tailnet-fleet p-demo grant-other)
+
 # --- Ingress hosts ------------------------------------------------------------------
 ing_doc() { # ns name host [tls-host]
   printf 'apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: %s\n  namespace: %s\n  annotations:\n    traefik.ingress.kubernetes.io/router.entrypoints: websecure\nspec:\n  ingressClassName: traefik\n  rules: [{host: "%s", http: {paths: [{path: /, pathType: Prefix, backend: {service: {name: edge-x, port: {name: edge}}}}]}}]\n' "$2" "$1" "$3"
@@ -842,6 +1252,27 @@ expect_fail "the 600th taken host is refused in p-demo" "already routes" apply_a
 # place stays.
 expect_fail "the API server refuses cloud-managed-ingress with the taken-hosts marker left in" "compilation failed" ka apply -f "$TMP/vap-ingress-unfilled.yaml"
 expect_fail "after that refusal a homelab host is still refused in p-demo" "already routes" apply_as kr --dry-run=server < <(ing_doc p-demo nc nextcloud.viktorbarzin.me)
+# Custom zones (the cloud repo's spec 001-grants, D35): the policy as the
+# copy of the lists with zone example.org renders it admits the apex and one
+# label under it; the real lists name no zone, so the real policy refuses it.
+expect_fail "with no custom zone in the lists, app.example.org is refused" "one label, no wildcard" apply_as kr --dry-run=server < <(ing_doc p-demo zone app.example.org)
+ingress_policy_admits() { # <host>: wait for a just-applied policy to take effect
+  local i; for i in $(seq 1 30); do apply_as kr --dry-run=server < <(ing_doc p-demo zone "$1") >/dev/null 2>&1 && return 0; sleep 1; done; return 1
+}
+if ka apply -f "$TMP/vap-ingress-zone.yaml" >/dev/null && ingress_policy_admits app.example.org; then
+  ok "with zone example.org in the lists, app.example.org is admitted in p-demo"
+  expect_ok   "with zone example.org, its apex is admitted" apply_as kr --dry-run=server < <(ing_doc p-demo zone example.org example.org)
+  expect_fail "with zone example.org, a.b.example.org is refused" "one label, no wildcard" apply_as kr --dry-run=server < <(ing_doc p-demo zone a.b.example.org)
+  expect_fail "with zone example.org, *.example.org is refused" "one label, no wildcard" apply_as kr --dry-run=server < <(ing_doc p-demo zone '*.example.org')
+  expect_fail "with zone example.org, evilexample.org is refused" "one label, no wildcard" apply_as kr --dry-run=server < <(ing_doc p-demo zone evilexample.org)
+  expect_fail "with zone example.org, example.org.evil.com is refused" "one label, no wildcard" apply_as kr --dry-run=server < <(ing_doc p-demo zone example.org.evil.com)
+  expect_fail "with zone example.org, a homelab host is still refused" "already routes" apply_as kr --dry-run=server < <(ing_doc p-demo nc nextcloud.viktorbarzin.me)
+else
+  bad "with zone example.org in the lists, app.example.org is still refused in p-demo: $(apply_as kr --dry-run=server < <(ing_doc p-demo zone app.example.org) 2>&1)"
+fi
+ka apply -f "$TMP/vap-ingress.yaml" >/dev/null || bad "could not put the real cloud-managed-ingress back"
+for _ in $(seq 1 30); do apply_as kr --dry-run=server < <(ing_doc p-demo zone app.example.org) >/dev/null 2>&1 || break; sleep 1; done
+expect_fail "with the real lists back, app.example.org is refused again" "one label, no wildcard" apply_as kr --dry-run=server < <(ing_doc p-demo zone app.example.org)
 
 # --- Live host guard (Kyverno) ------------------------------------------------------
 # Homelab hosts added after the last cloud apply, so not in the static map:
@@ -948,6 +1379,8 @@ cat >"$TMP/tofu/zz_dump.tf.json" <<'EOF'
 EOF
 cat >"$TMP/tofu/cloud-access.tftest.hcl" <<'EOF'
 mock_provider "postgresql" {}
+# modules/dns (Cloud spec 001-grants): no record here, and no token.
+mock_provider "cloudflare" {}
 mock_provider "random" {}
 # The shared Cloud Apps client stacks/authentik writes to secret/cloud/system.
 mock_provider "vault" {
@@ -1037,10 +1470,13 @@ if [ -f "$CLOUD_REPO/src/reconciler/toolbox.ts" ]; then
   [ -s "$TMP/dump/toolbox-job.json" ] && ok "Cloud's own code built a toolbox Job to check" || bad "Cloud has toolbox.ts but render.ts wrote no toolbox Job"
   grep -q '"name": "cloud-console-exec"' "$TMP/dump/objects.json" && ok "Cloud's modules bound the console's exec role in the Project namespace" || bad "Cloud has toolbox.ts but its modules wrote no cloud-console-exec RoleBinding"
 fi
-if [ -s "$TMP/dump/objects.json" ] && python3 "$HERE/tests/cloud-access/variants.py" "$TMP/dump" "$TMP/cases" p-demo >"$TMP/variants.log" 2>&1; then
+TAILNET_IMAGE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$TMP/tailnet.json")"
+if [ -s "$TMP/dump/objects.json" ] && TAILNET_IMAGE="$TAILNET_IMAGE" BASELINE_NS=p-base python3 "$HERE/tests/cloud-access/variants.py" "$TMP/dump" "$TMP/cases" p-demo >"$TMP/variants.log" 2>&1; then
   check="$(pods_check "$TMP/dump" "$TMP/cases" all-kinds)" && ok "every rendered Deployment's pod was admitted: $check" || bad "rendered pods: $check"
   # The SecretStore's service account must exist for a pod to name it.
   ka create serviceaccount cloud-secrets -n p-demo >/dev/null 2>&1
+  # A Grant's service account (spec 001-grants, BD4), for the pods that name it.
+  ka create serviceaccount "grant-$(python3 -c 'import json,sys; print([o for o in json.load(open(sys.argv[1]))["items"] if o["kind"] == "Deployment" and o["metadata"]["name"] == "app-menu"][0]["spec"]["template"]["metadata"]["labels"]["cloud.viktorbarzin.me/service"])' "$TMP/dump/objects.json")" -n p-demo >/dev/null 2>&1
   run_cases "$TMP/cases"
   [ "$CASES_RUN" -gt 80 ] && ok "$CASES_RUN cases built from Cloud's real objects" || bad "only $CASES_RUN cases built from Cloud's real objects"
 else
@@ -1123,7 +1559,12 @@ for i in $(seq 0 $((n_fx - 1))); do
   if ! tofu init -backend=false -input=false -no-color -plugin-dir="$TOFU_PLUGINS" >"$TOFU_DIR/init.log" 2>&1; then
     bad "fixture \"$fx_name\": tofu init: $(tail -20 "$TOFU_DIR/init.log")"; continue
   fi
-  if tofu test -no-color >"$TOFU_DIR/test.log" 2>&1 && grep -q "1 passed, 0 failed" "$TOFU_DIR/test.log"; then
+  fx_ok=0
+  tofu test -no-color >"$TOFU_DIR/test.log" 2>&1 && grep -q "1 passed, 0 failed" "$TOFU_DIR/test.log" && fx_ok=1
+  # Each init copies the whole provider mirror (about 250 MB); 18 fixtures'
+  # copies outgrow a tmpfs /tmp, so drop each once its test has run.
+  rm -rf "$TOFU_DIR/.terraform"
+  if [ "$fx_ok" = 1 ]; then
     ok "fixture \"$fx_name\": Cloud's modules apply and destroy it in $fx_ns as the reconciler"
   else
     bad "fixture \"$fx_name\": did not apply and destroy cleanly: $(grep -v '^\s*$' "$TOFU_DIR/test.log" | tail -30)"; continue
@@ -1317,6 +1758,15 @@ vault kv put secret/cloud/p-demo/_cloud/bucket-files access_key_id=GK1 secret_ac
 vault kv put secret/cloud/p-other/_cloud/bucket-media access_key_id=GK2 secret_access_key=s >/dev/null
 vault kv put secret/cloud/p-demo/db password=p >/dev/null
 vault kv put secret/cloud/garage admin_token=t >/dev/null
+# creds.own-path-only: a Grant's source paths (the copy of the lists names
+# secret/fixture/mail and secret/fixture/vault-path), a path beside them, and
+# the reconciler policy that copy renders.
+vault kv put secret/fixture/mail password=smtp >/dev/null
+vault kv put secret/fixture/vault-path token=t >/dev/null
+vault kv put secret/fixture/other token=o >/dev/null
+vault policy write cloud-reconciler-fixture "$TMP/reconciler-fixture.hcl" >/dev/null
+vault write auth/kubernetes/role/cloud-reconciler-fixture bound_service_account_names=cloud-reconciler \
+  bound_service_account_namespaces=cloud token_policies=cloud-reconciler-fixture token_ttl=3600 >/dev/null 2>&1
 vault write auth/kubernetes/role/cloud-console-buckets bound_service_account_names=cloud-console \
   bound_service_account_namespaces=cloud token_policies=cloud-console-buckets token_ttl=3600 >/dev/null 2>&1
 
@@ -1340,6 +1790,9 @@ expect_fail "p-demo token cannot read secret/cloud/system" "permission denied" v
 expect_fail "p-demo token cannot read secret/viktor" "permission denied" vtok "$PT" kv get secret/viktor
 expect_fail "p-demo token cannot read the state key secret/cloud/state-key" "permission denied" vtok "$PT" kv get secret/cloud/state-key
 expect_fail "p-demo token cannot write its own tree" "permission denied" vtok "$PT" kv put secret/cloud/p-demo/app a=x
+for path in secret/fixture/mail secret/fixture/vault-path; do
+  expect_fail "creds.own-path-only: p-demo's SecretStore token cannot read the Grant source $path" "permission denied" vtok "$PT" kv get "$path"
+done
 
 RT="$(login cloud-reconciler cloud cloud-reconciler 2>/dev/null)"
 [ -n "$RT" ] && ok "cloud-reconciler logs in from namespace cloud" || bad "cloud-reconciler login"
@@ -1367,6 +1820,19 @@ caps() { vtok "$RT" token capabilities "$1" 2>&1; }
 [ "$(caps database/static-creds/pg-cloud-provisioner)" = "read" ] && ok "reconciler reads pg-cloud-provisioner" || bad "pg-cloud-provisioner caps"
 [ "$(caps database/static-creds/pg-terraform-state)" = "deny" ] && ok "reconciler cannot read pg-terraform-state" || bad "pg-terraform-state caps: $(caps database/static-creds/pg-terraform-state)"
 [ "$(caps auth/kubernetes/role/cloud-project)" = "deny" ] && ok "reconciler cannot touch auth roles" || bad "auth role caps"
+expect_fail "creds.own-path-only: with no Grant source in the real lists, the reconciler reads no secret/fixture path" "permission denied" vtok "$RT" kv get secret/fixture/mail
+
+# creds.own-path-only: the reconciler policy of the lists with two sources
+# reads each of them, writes none, and reads nothing beside them.
+RFT="$(login cloud-reconciler-fixture cloud cloud-reconciler 2>/dev/null)"
+[ -n "$RFT" ] && ok "creds.own-path-only: cloud-reconciler logs in with the policy of the lists with Grant sources" || bad "creds.own-path-only: cloud-reconciler-fixture login"
+expect_ok   "creds.own-path-only: the reconciler reads the Grant source secret/fixture/mail (a Homelab Service's credentials path)" vtok "$RFT" kv get -field=password secret/fixture/mail
+expect_ok   "creds.own-path-only: the reconciler reads the Grant source secret/fixture/vault-path (a grantable Vault path)" vtok "$RFT" kv get -field=token secret/fixture/vault-path
+expect_fail "creds.own-path-only: the reconciler cannot read secret/fixture/other, beside the sources" "permission denied" vtok "$RFT" kv get secret/fixture/other
+expect_fail "creds.own-path-only: the reconciler cannot list secret/fixture" "permission denied" vtok "$RFT" kv list secret/fixture
+expect_fail "creds.own-path-only: the reconciler cannot write a Grant source" "permission denied" vtok "$RFT" kv put secret/fixture/mail password=x
+expect_fail "creds.own-path-only: the reconciler cannot delete a Grant source" "permission denied" vtok "$RFT" kv metadata delete secret/fixture/mail
+expect_ok   "creds.own-path-only: the reconciler still writes a Project's own tree" vtok "$RFT" kv put secret/cloud/p-demo/grants-x SMTP_PASSWORD=smtp
 
 # B26b: the console reads Bucket keys, every Project's, and nothing else.
 CT="$(login cloud-console-buckets cloud cloud-console 2>/dev/null)"

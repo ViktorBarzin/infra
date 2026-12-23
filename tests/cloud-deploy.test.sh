@@ -57,11 +57,13 @@ else
     || { echo "FAIL: cannot read src/server/env.server.ts from ~/code/cloud origin/master; set CLOUD_ENV_SERVER"; exit 1; }
 fi
 
-# deploy_rules.tf and access_rules.tf hold only locals. The stub stands in
-# for the stack's variable and for the taken hosts read from the cluster.
+# deploy_rules.tf and access_rules.tf hold only locals, and access_rules.tf
+# reads the Homelab Service list's locals (modules/cloud_homelab_services
+# lists.tf). The stub stands in for the stack's variable and for the taken
+# hosts read from the cluster.
 mkdir -p "$TMP/locals"
-cp "$HERE/stacks/cloud/deploy_rules.tf" "$HERE/stacks/cloud/access_rules.tf" "$TMP/locals/" \
-  || { echo "FAIL: stacks/cloud/deploy_rules.tf is missing"; exit 1; }
+cp "$HERE/stacks/cloud/deploy_rules.tf" "$HERE/stacks/cloud/access_rules.tf" "$HERE/modules/cloud_homelab_services/lists.tf" "$TMP/locals/" \
+  || { echo "FAIL: stacks/cloud/deploy_rules.tf, access_rules.tf or modules/cloud_homelab_services/lists.tf is missing"; exit 1; }
 cat >"$TMP/locals/stub.tf" <<'EOF'
 variable "public_ip" {
   default = "203.0.113.1"
@@ -73,7 +75,7 @@ locals {
   cloud_taken_hosts = {}
 }
 EOF
-if ! (cd "$TMP/locals" && echo 'jsonencode({console_rules = local.cloud_console_cluster_rules, console_env = local.cloud_console_env, reconciler_env = local.cloud_reconciler_env, reconciler_files = local.cloud_reconciler_files, reconciler_reload = local.cloud_reconciler_reload, secretstore_vault = local.cloud_secretstore_vault_server, console_secret_env = local.cloud_console_secret_env, reconciler_system_template = local.cloud_reconciler_system_template, console_system_template = local.cloud_console_system_template, reconciler_system_keys = local.cloud_reconciler_system_keys, console_system_keys = local.cloud_console_system_keys, reconciler_system_secret = local.cloud_reconciler_system_secret, console_system_secret = local.cloud_console_system_secret, pins = {EDGE_IMAGE = local.cloud_edge.image, OAUTH2_PROXY_IMAGE = local.cloud_oauth2_proxy.image, TOOLBOX_POSTGRES_IMAGE = local.cloud_toolbox.images.postgres, PG_TASK_IMAGE = local.cloud_pg_task.image, BUCKET_TASK_IMAGE = local.cloud_bucket_task.image}, bucket_uid = local.cloud_bucket_task.uid, garage = local.cloud_garage, console_vault_role = local.cloud_console_vault_role, vault_mount = local.cloud_secretstore_project_mount})' \
+if ! (cd "$TMP/locals" && echo 'jsonencode({console_rules = local.cloud_console_cluster_rules, console_env = local.cloud_console_env, reconciler_env = local.cloud_reconciler_env, reconciler_files = local.cloud_reconciler_files, reconciler_reload = local.cloud_reconciler_reload, secretstore_vault = local.cloud_secretstore_vault_server, console_secret_env = local.cloud_console_secret_env, reconciler_system_template = local.cloud_reconciler_system_template, console_system_template = local.cloud_console_system_template, reconciler_system_keys = local.cloud_reconciler_system_keys, console_system_keys = local.cloud_console_system_keys, reconciler_system_secret = local.cloud_reconciler_system_secret, console_system_secret = local.cloud_console_system_secret, pins = {EDGE_IMAGE = local.cloud_edge.image, OAUTH2_PROXY_IMAGE = local.cloud_oauth2_proxy.image, TOOLBOX_POSTGRES_IMAGE = local.cloud_toolbox.images.postgres, PG_TASK_IMAGE = local.cloud_pg_task.image, BUCKET_TASK_IMAGE = local.cloud_bucket_task.image, TAILNET_IMAGE = local.cloud_tailnet.image}, bucket_uid = local.cloud_bucket_task.uid, garage = local.cloud_garage, console_vault_role = local.cloud_console_vault_role, vault_mount = local.cloud_secretstore_project_mount})' \
     | tofu console >"$TMP/locals.json" 2>"$TMP/locals.err"); then
   echo "FAIL: tofu console could not evaluate stacks/cloud/deploy_rules.tf (it must hold only locals)"
   cat "$TMP/locals.err"
@@ -446,6 +448,37 @@ for b in bad:
 sys.exit(1 if bad else 0)
 PY
 
+# A write of secret/cloud/system by stacks/authentik replaces the whole
+# secret. Every key the console's and the reconciler's ExternalSecrets read
+# from it must be either written by that resource or carried over, or the
+# next bump of data_json_wo_version deletes it (headscale_api_key, 2026-12-22).
+python3 - "$HERE" <<'PY' || FAILS=$((FAILS + 1))
+import pathlib, re, sys
+
+root = pathlib.Path(sys.argv[1])
+apps = (root / "stacks/authentik/cloud-apps.tf").read_text()
+rules = (root / "stacks/cloud/deploy_rules.tf").read_text()
+m = re.search(r'cloud_system_carried_keys\s*=\s*\[(.*?)\]', apps, re.S)
+carried = set(re.findall(r'"([a-z0-9_]+)"', m.group(1))) if m else set()
+m = re.search(r'resource "vault_kv_secret_v2" "cloud_system" \{.*?data_json_wo\s*=\s*jsonencode\(merge\((.*?)\n  \)\)', apps, re.S)
+written = set(re.findall(r'^\s*([a-z0-9_]+)\s*=', m.group(1), re.M)) if m else set()
+if not carried or not written:
+    print("FAIL: cannot find cloud_system_carried_keys or the cloud_system write in stacks/authentik/cloud-apps.tf")
+    sys.exit(1)
+bad = []
+for name in ("cloud_console_system_keys", "cloud_reconciler_system_keys"):
+    m = re.search(name + r'\s*=\s*\{(.*?)\n  \}', rules, re.S)
+    if not m:
+        bad.append(f"cannot find local.{name} in stacks/cloud/deploy_rules.tf")
+        continue
+    for key in re.findall(r'^\s*[A-Z0-9_]+\s*=\s*"([a-z0-9_]+)"', m.group(1), re.M):
+        if key not in carried and key not in written:
+            bad.append(f"{key} (local.{name}) is neither written nor carried by vault_kv_secret_v2.cloud_system; add it to cloud_system_carried_keys")
+for b in bad:
+    print("FAIL:", b)
+sys.exit(1 if bad else 0)
+PY
+
 # 3. promtool.
 # The unit tests compare labels; `check rules` above already parsed every
 # annotation template, so the copy they run on drops the annotations.
@@ -468,4 +501,4 @@ if ! docker run --rm --entrypoint promtool -v "$TMP/t:/w:ro" -w /w "$PROM_IMAGE"
   echo "FAIL: promtool test rules"; cat "$TMP/test.log"; FAILS=$((FAILS + 1))
 fi
 
-if [ "$FAILS" -eq 0 ]; then echo "PASS: cloud deploy (console RBAC, env contract, alerts, metric allowlist, email claim, cloud-inviter grants)"; else echo "FAIL: $FAILS check group(s)"; exit 1; fi
+if [ "$FAILS" -eq 0 ]; then echo "PASS: cloud deploy (console RBAC, env contract, alerts, metric allowlist, email claim, cloud-inviter grants, carried system keys)"; else echo "FAIL: $FAILS check group(s)"; exit 1; fi

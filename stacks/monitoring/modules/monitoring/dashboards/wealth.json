@@ -1056,7 +1056,7 @@
           "format": "time_series",
           "editorMode": "code",
           "rawQuery": true,
-          "rawSql": "WITH p AS (SELECT date_trunc(CASE '$grain' WHEN 'yearly' THEN 'year' ELSE 'month' END, pay_date) bucket, SUM(net_pay) np FROM payslip_ingest.payslip GROUP BY 1) SELECT bucket::timestamp AS \"time\", CASE WHEN '$grain'='cumulative' THEN SUM(np) OVER (ORDER BY bucket) ELSE np END AS \"Net pay\" FROM p ORDER BY bucket"
+          "rawSql": "WITH p AS (SELECT date_trunc(CASE '$grain' WHEN 'yearly' THEN 'year' ELSE 'month' END, pay_date) bucket, SUM(net_pay) np FROM (SELECT * FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) payslip GROUP BY 1) SELECT bucket::timestamp AS \"time\", CASE WHEN '$grain'='cumulative' THEN SUM(np) OVER (ORDER BY bucket) ELSE np END AS \"Net pay\" FROM p ORDER BY bucket"
         },
         {
           "refId": "B",
@@ -1226,7 +1226,7 @@
           "format": "time_series",
           "editorMode": "code",
           "rawQuery": true,
-          "rawSql": "WITH y AS (\n  SELECT date_trunc('year', pay_date) AS yr,\n         COUNT(DISTINCT date_trunc('month', pay_date)) AS months,\n         SUM(taxable_pay + pension_sacrifice + pension_avc) AS gross,\n         SUM(taxable_pay - income_tax - national_insurance - student_loan - pension_employee) AS net\n  FROM payslip_ingest.payslip GROUP BY 1\n),\ncalc AS (\n  SELECT yr, months,\n         gross / (months * (40.0 * 52 / 12)) AS gross_h,\n         net   / (months * (40.0 * 52 / 12)) AS net_h\n  FROM y\n),\nflagged AS (\n  SELECT yr, gross_h, net_h, (yr = MAX(yr) OVER () AND months < 12) AS partial FROM calc\n),\nwithlead AS (\n  SELECT yr, gross_h, net_h, partial,\n         COALESCE(LEAD(partial) OVER (ORDER BY yr), false) AS next_partial FROM flagged\n)\nSELECT yr::timestamp AS \"time\",\n       CASE WHEN partial THEN NULL ELSE gross_h END AS \"Gross (incl. RSU)\",\n       CASE WHEN partial THEN NULL ELSE net_h   END AS \"Net (take-home incl. RSU)\",\n       CASE WHEN partial OR next_partial THEN gross_h ELSE NULL END AS \"Gross (current yr, partial)\",\n       CASE WHEN partial OR next_partial THEN net_h   ELSE NULL END AS \"Net (current yr, partial)\"\nFROM withlead ORDER BY yr"
+          "rawSql": "WITH y AS (\n  SELECT date_trunc('year', pay_date) AS yr,\n         COUNT(DISTINCT date_trunc('month', pay_date)) AS months,\n         SUM(taxable_pay + pension_sacrifice + pension_avc) AS gross,\n         SUM(taxable_pay - income_tax - national_insurance - student_loan - pension_employee) AS net\n  FROM (SELECT * FROM payslip_ingest.payslip WHERE paperless_owner_id = $owner) payslip GROUP BY 1\n),\ncalc AS (\n  SELECT yr, months,\n         gross / (months * (40.0 * 52 / 12)) AS gross_h,\n         net   / (months * (40.0 * 52 / 12)) AS net_h\n  FROM y\n),\nflagged AS (\n  SELECT yr, gross_h, net_h, (yr = MAX(yr) OVER () AND months < 12) AS partial FROM calc\n),\nwithlead AS (\n  SELECT yr, gross_h, net_h, partial,\n         COALESCE(LEAD(partial) OVER (ORDER BY yr), false) AS next_partial FROM flagged\n)\nSELECT yr::timestamp AS \"time\",\n       CASE WHEN partial THEN NULL ELSE gross_h END AS \"Gross (incl. RSU)\",\n       CASE WHEN partial THEN NULL ELSE net_h   END AS \"Net (take-home incl. RSU)\",\n       CASE WHEN partial OR next_partial THEN gross_h ELSE NULL END AS \"Gross (current yr, partial)\",\n       CASE WHEN partial OR next_partial THEN net_h   ELSE NULL END AS \"Net (current yr, partial)\"\nFROM withlead ORDER BY yr"
         }
       ]
     },
@@ -2685,6 +2685,26 @@
         "hide": 0,
         "includeAll": false,
         "multi": false
+      },
+      {
+        "name": "owner",
+        "type": "constant",
+        "label": "Paperless owner",
+        "description": "Paperless user id whose payslips this dashboard shows (3 = Viktor). payslip_ingest holds every household member's payslips, keyed by paperless_owner_id.",
+        "hide": 2,
+        "query": "3",
+        "current": {
+          "text": "3",
+          "value": "3"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "3",
+            "value": "3"
+          }
+        ],
+        "skipUrlSync": true
       }
     ]
   },

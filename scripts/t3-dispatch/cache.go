@@ -42,7 +42,8 @@ func markImmutable(resp *http.Response) {
 }
 
 // modifyResponse is the proxy's ModifyResponse hook for ordinary requests.
-func modifyResponse(resp *http.Response) error {
+// seed is the host owner's browser-defaults script, or "" (browserdefaults.go).
+func modifyResponse(resp *http.Response, seed string) error {
 	markImmutable(resp)
-	return injectPWATags(resp) // HTML documents only; see pwa.go
+	return injectPWATags(resp, seed) // HTML documents only; see pwa.go
 }

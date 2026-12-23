@@ -53,7 +53,8 @@ vtr_resolve_config() {
       ;;
     ivanpetrov)
       # His namespace-owner policy (stacks/vault): secret/ivanpetrov/*, where the
-      # Tatkova Gradina shop's settings and logins live. A web-only T3 user cannot
+      # Tatkova Gradina shop's settings and logins live, and the shop's owner
+      # database login (database/static-creds/pg-tatkovagradina). A web-only T3 user cannot
       # finish Vault's OIDC login, whose callback is localhost on the devvm.
       VTR_MINT_POLICIES=(default namespace-owner-ivanpetrov)
       REQUIRED_POLICY="namespace-owner-ivanpetrov"

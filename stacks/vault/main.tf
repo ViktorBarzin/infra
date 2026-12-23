@@ -885,6 +885,16 @@ resource "vault_policy" "ci" {
     path "secret/metadata/cloud/garage" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/cloudflared writes the reconciler's Cloudflare DNS token here
+    # (cloud_domains, Cloud spec 001-grants I12) once cloud_zones holds a
+    # zone, and deletes it when the list empties. Exact paths only: the rest
+    # of secret/cloud/* belongs to Cloud's reconciler.
+    path "secret/data/cloud/cloudflare-dns" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/cloud/cloudflare-dns" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/garage also writes the S3 settings of each bucket it makes for
     # an app outside Cloud (local.app_buckets) under secret/garage-apps/.
     path "secret/data/garage-apps/*" {
@@ -1716,7 +1726,6 @@ resource "vault_database_secret_backend_connection" "postgresql" {
     "pg-health", "pg-linkwarden",
     "pg-affine", "pg-woodpecker", "pg-claude-memory",
     "pg-terraform-state", "pg-payslip-ingest", "pg-job-hunter",
-    "pg-lesson-harvester",
     "pg-wealthfolio-sync",
     "pg-instagram-poster",
     "pg-recruiter-responder", "pg-tripit",
@@ -1757,7 +1766,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 # (docs/runbooks/db-credential-rotation.md).
 #
 #   10:00 pg-tv, pg-tv-readonly   10:20 mysql-phpipam          10:35 pg-instagram-poster
-#   10:02 Grafana and its sources 10:22 mysql-codimd           10:36 pg-lesson-harvester
+#   10:02 Grafana and its sources 10:22 mysql-codimd
 #         (mysql-grafana,         10:24 mysql-shlink           10:37 pg-nextcloud-todos
 #                                 10:26 pg-tripit              10:38 pg-recruiter-responder
 #         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
@@ -2006,15 +2015,6 @@ resource "vault_database_secret_backend_static_role" "pg_job_hunter" {
   name              = "pg-job-hunter"
   username          = "job_hunter"
   rotation_schedule = "2 10 * * TUE"
-  rotation_window   = 3600
-}
-
-resource "vault_database_secret_backend_static_role" "pg_lesson_harvester" {
-  backend           = vault_mount.database.path
-  db_name           = vault_database_secret_backend_connection.postgresql.name
-  name              = "pg-lesson-harvester"
-  username          = "lesson_harvester"
-  rotation_schedule = "36 10 * * TUE"
   rotation_window   = 3600
 }
 
@@ -2318,6 +2318,16 @@ locals {
     ] if user.role == "namespace-owner"
   ])
 
+  # Database logins a namespace-owner may read (database/static-creds/<role>),
+  # appended to their namespace-owner policy. Ivan owns the Tatkova Gradina
+  # shop, so he reads the shop app's own login, which owns the tatkovagradina
+  # database: full read and write, schema included (Viktor, 2026-12-23, after
+  # his agent tried `kubectl exec` psql into dbaas four times and tripped
+  # K8sExecIntoSensitiveNamespace). The nightly pg_dump is the only backup.
+  namespace_owner_db_creds = {
+    ivanpetrov = ["pg-tatkovagradina"]
+  }
+
   # Unique namespaces across all namespace-owners
   user_namespaces = toset(flatten([
     for name, user in local.k8s_users : user.namespaces
@@ -2388,7 +2398,7 @@ resource "vault_policy" "namespace_owner" {
     path "kubernetes/creds/${ns}-deployer" {
       capabilities = ["read"]
     }
-    %{endfor}
+    %{endfor}${join("", [for role in lookup(local.namespace_owner_db_creds, each.key, []) : "\n# Database login (local.namespace_owner_db_creds)\npath \"database/static-creds/${role}\" {\n  capabilities = [\"read\"]\n}"])}
   EOT
 }
 

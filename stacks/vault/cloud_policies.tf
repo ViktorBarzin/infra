@@ -1,7 +1,9 @@
 # Vault access for Cloud (Cloud v1 plan in the cloud repo, "How do App pods
 # get secrets?"). Locals only, so tests/cloud-access.test.sh can load the exact
 # policy text into a dev Vault wired to a kind cluster. The resources that use
-# them are in cloud.tf.
+# them are in cloud.tf. The Grant source paths come from the Homelab Service
+# lists (homelab_lists.tf, which reads modules/cloud_homelab_services); a test
+# that evaluates this file copies that module's lists.tf next to it (BD14).
 #
 # Paths (the M2 contract, point 6):
 #   secret/cloud/system         written by Terraform
@@ -52,6 +54,12 @@
 # namespace's SecretStore reads only its own tree. Both trees are owned by
 # Cloud, not this repo (AGENTS.md, "Cloud-owned objects"), except
 # secret/cloud/system and secret/cloud/inviter.
+#   secret/<grant source>       (Cloud spec 001-grants, I2) the credentials
+#                               path of each Homelab Service and each
+#                               grantable Vault path in the lists. The
+#                               reconciler reads it and copies the keys an
+#                               approved Grant names into the Project's own
+#                               tree; it never writes there.
 
 locals {
   # Kubernetes auth role cloud-reconciler (service account cloud-reconciler in
@@ -62,7 +70,9 @@ locals {
   # path (delete_all_versions in Cloud's modules). `patch` (M5): App secrets
   # are written as KV v2 merge patches, so the keys a write does not name
   # stay. Only on the Project trees; secret/cloud/system stays read-only.
-  cloud_reconciler_policy = <<-EOT
+  # The policy cloud.tf applies is this text and the Grant source reads below
+  # (cloud_reconciler_policy).
+  cloud_reconciler_base_policy = <<-EOT
     path "secret/data/cloud/p-*" {
       capabilities = ["create", "read", "update", "patch", "delete"]
     }
@@ -85,6 +95,40 @@ locals {
       capabilities = ["read"]
     }
   EOT
+
+  # Grant sources (Cloud spec 001-grants, I2): the reconciler copies the keys
+  # of each approved homelab or vault Grant from its source path into the
+  # Project's own tree, so it reads the credentials path of every Homelab
+  # Service and every grantable Vault path, and nothing broader. Each is a
+  # plain KV path under secret/, so a list entry widens the policy by that one
+  # path: a glob, a "+" or an empty segment fails this evaluation. Cloud's own
+  # tree secret/cloud/ is never a source: the reconciler already reads
+  # secret/cloud/system and the state key, and a list entry there would let a
+  # Grant copy them into a Project.
+  cloud_reconciler_grant_source_paths = [
+    for path in sort(distinct(concat(
+      [for s in values(local.cloud_homelab_services) : s.credentials.path if try(s.credentials.path, null) != null],
+      keys(local.cloud_grantable_vault_paths),
+    ))) :
+    can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$", path)) && !startswith("${path}/", "cloud/")
+    ? path
+    : tobool("Grant source secret/${path} is refused: a source is one plain KV path outside secret/cloud/, with no glob")
+  ]
+
+  cloud_reconciler_grant_reads_policy = join("", [
+    for path in local.cloud_reconciler_grant_source_paths : <<-EOT
+      path "secret/data/${path}" {
+        capabilities = ["read"]
+      }
+      path "secret/metadata/${path}" {
+        capabilities = ["read"]
+      }
+    EOT
+  ])
+
+  # The cloud-reconciler policy (cloud.tf). With no Grant source it is the
+  # base text unchanged.
+  cloud_reconciler_policy = "${local.cloud_reconciler_base_policy}${local.cloud_reconciler_grant_reads_policy}"
 
   # Kubernetes auth role cloud-project: one templated policy for every Project.
   # The token of service account cloud-secrets in namespace p-x reads

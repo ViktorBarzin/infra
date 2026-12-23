@@ -41,4 +41,5 @@ module "cloudflared" {
   public_ipv6                  = var.public_ipv6
   cloudflare_proxied_names     = concat(var.cloudflare_proxied_names, local.user_domains)
   cloudflare_non_proxied_names = var.cloudflare_non_proxied_names
+  cloud_zone_ingress           = module.cloud_domains.tunnel_ingress
 }
