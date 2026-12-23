@@ -209,16 +209,15 @@
       }
     },
     {
-      "type": "timeseries",
+      "type": "barchart",
       "title": "Prompts per day, lobby vs T3",
-      "description": "Prompts per UTC day on each surface, stacked. Same filters as the stats on the left.",
+      "description": "Prompts per UTC calendar day on each surface, stacked, today included. Same filters as the stats on the left.",
       "datasource": {
         "type": "loki",
         "uid": "P8E80F9AEF21F6940"
       },
-      "interval": "1d",
       "gridPos": {
-        "h": 8,
+        "h": 10,
         "w": 12,
         "x": 12,
         "y": 1
@@ -226,85 +225,79 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize).*\" | terminal_type = \"tmux\" [$__interval]))",
           "datasource": {
             "type": "loki",
             "uid": "P8E80F9AEF21F6940"
           },
-          "legendFormat": "Lobby"
+          "instant": true,
+          "queryType": "instant",
+          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize).*\" | terminal_type = \"tmux\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
         },
         {
           "refId": "B",
-          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize).*\" | terminal_type = \"non-interactive\" [$__interval]))",
           "datasource": {
             "type": "loki",
             "uid": "P8E80F9AEF21F6940"
           },
-          "legendFormat": "T3"
+          "instant": true,
+          "queryType": "instant",
+          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize).*\" | terminal_type = \"non-interactive\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
         }
       ],
       "transformations": [
         {
-          "id": "calculateField",
+          "id": "joinByField",
           "options": {
-            "mode": "binary",
-            "alias": "Day",
-            "replaceFields": false,
-            "binary": {
-              "left": {
-                "matcher": {
-                  "id": "byName",
-                  "options": "Time"
-                }
-              },
-              "operator": "-",
-              "right": {
-                "fixed": "86400000"
-              }
-            }
-          }
-        },
-        {
-          "id": "convertFieldType",
-          "options": {
-            "conversions": [
-              {
-                "targetField": "Day",
-                "destinationType": "time"
-              }
-            ],
-            "fields": {}
+            "byField": "day",
+            "mode": "outer"
           }
         },
         {
           "id": "organize",
           "options": {
             "excludeByName": {
-              "Time": true
+              "Time": true,
+              "Time 1": true,
+              "Time 2": true
+            },
+            "renameByName": {
+              "Value #A": "Lobby",
+              "Value #B": "T3"
             },
             "indexByName": {
-              "Day": 0
+              "day": 0,
+              "Value #A": 1,
+              "Value #B": 2
             }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "day",
+                "desc": false
+              }
+            ]
           }
         }
       ],
       "fieldConfig": {
         "defaults": {
           "custom": {
-            "drawStyle": "bars",
-            "fillOpacity": 70,
-            "stacking": {
-              "mode": "normal"
-            },
+            "fillOpacity": 80,
             "lineWidth": 1
           },
-          "decimals": 0
+          "decimals": 0,
+          "noValue": "0"
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byFrameRefID",
-              "options": "A"
+              "id": "byName",
+              "options": "Lobby"
             },
             "properties": [
               {
@@ -318,8 +311,8 @@
           },
           {
             "matcher": {
-              "id": "byFrameRefID",
-              "options": "B"
+              "id": "byName",
+              "options": "T3"
             },
             "properties": [
               {
@@ -334,6 +327,11 @@
         ]
       },
       "options": {
+        "xField": "day",
+        "stacking": "normal",
+        "orientation": "vertical",
+        "showValue": "auto",
+        "xTickLabelRotation": -45,
         "legend": {
           "displayMode": "list",
           "placement": "bottom",
@@ -341,7 +339,7 @@
         },
         "tooltip": {
           "mode": "multi",
-          "sort": "desc"
+          "sort": "none"
         }
       }
     },
@@ -354,7 +352,7 @@
         "uid": "P8E80F9AEF21F6940"
       },
       "gridPos": {
-        "h": 4,
+        "h": 6,
         "w": 12,
         "x": 0,
         "y": 5
@@ -381,12 +379,12 @@
             "renameByName": {
               "tmux_session": "Lobby session",
               "os_user": "User",
-              "Value": "Prompts"
+              "Value #A": "Prompts"
             },
             "indexByName": {
               "tmux_session": 0,
               "os_user": 1,
-              "Value": 2
+              "Value #A": 2
             }
           }
         },
@@ -417,7 +415,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 9
+        "y": 11
       },
       "panels": []
     },
@@ -433,7 +431,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 10
+        "y": 12
       },
       "targets": [
         {
@@ -465,7 +463,7 @@
         "h": 4,
         "w": 10,
         "x": 6,
-        "y": 10
+        "y": 12
       },
       "targets": [
         {
@@ -558,7 +556,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 10
+        "y": 12
       },
       "targets": [
         {
@@ -584,7 +582,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 10
+        "y": 12
       },
       "targets": [
         {
@@ -616,7 +614,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 14
+        "y": 16
       },
       "targets": [
         {
@@ -648,7 +646,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 14
+        "y": 16
       },
       "targets": [
         {
@@ -683,7 +681,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 22
+        "y": 24
       },
       "panels": []
     },
@@ -699,7 +697,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 23
+        "y": 25
       },
       "targets": [
         {
@@ -726,7 +724,7 @@
         "h": 8,
         "w": 16,
         "x": 8,
-        "y": 23
+        "y": 25
       },
       "targets": [
         {
@@ -755,7 +753,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 33
       },
       "panels": []
     },
@@ -771,7 +769,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 32
+        "y": 34
       },
       "targets": [
         {
@@ -809,7 +807,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 32
+        "y": 34
       },
       "targets": [
         {
@@ -844,7 +842,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 50
+        "y": 52
       },
       "panels": []
     },
@@ -860,7 +858,7 @@
         "h": 12,
         "w": 10,
         "x": 0,
-        "y": 51
+        "y": 53
       },
       "targets": [
         {
@@ -964,7 +962,7 @@
         "h": 12,
         "w": 14,
         "x": 10,
-        "y": 51
+        "y": 53
       },
       "targets": [
         {
