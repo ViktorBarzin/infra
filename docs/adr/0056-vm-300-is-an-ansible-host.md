@@ -1,4 +1,4 @@
-# ADR-0055: VM 300 is managed by an Ansible playbook over OpenSSH, and backed up with restic
+# ADR-0056: VM 300 is managed by an Ansible playbook over OpenSSH, and backed up with restic
 
 - Status: accepted
 - Date: 2026-12-23
@@ -24,3 +24,4 @@ This reverses the October 2026 decision to leave VM 300 without backups (Viktor,
 - ansible-core on the devvm moves to a release with official Windows SSH support, for every playbook.
 - A restore needs restic and the repository key from Vault; the Synology cannot browse the repository.
 - Microinvest TRZ and SQL Server 2014 are not installed by the playbook; their databases are backed up.
+- iVMS-4200, Hikvision's LocalServiceComponents, BabyWare and Viber have no unattended install. On a rebuild the playbook stops and lists them as manual steps.

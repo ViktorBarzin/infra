@@ -1,6 +1,6 @@
 # Restore VM 300's app data from restic
 
-VM 300 (the shared Windows machine, 192.168.1.230) backs up its app data every night with restic (ADR-0055, `playbooks/vm300.yml`). This runbook restores files from that backup, onto VM 300 or onto a rebuilt Windows.
+VM 300 (the shared Windows machine, 192.168.1.230) backs up its app data every night with restic (ADR-0056, `playbooks/vm300.yml`). This runbook restores files from that backup, onto VM 300 or onto a rebuilt Windows.
 
 ## What is in the backup
 

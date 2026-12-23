@@ -3,7 +3,7 @@
 # scripts/vm300-drift-check
 #
 # Does VM 300, the shared Windows machine, still match playbooks/vm300.yml?
-# ADR-0055 makes that playbook the owner of the machine's state, and its
+# ADR-0056 makes that playbook the owner of the machine's state, and its
 # contract is that a --check run is a no-op. This runs that check nightly and
 # pushes the verdict to the Pushgateway, where the VM300Drift* rules in
 # stacks/monitoring read it.

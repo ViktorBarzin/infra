@@ -1,7 +1,7 @@
 # Makes VM 300 reachable by Ansible: Windows' OpenSSH Server, key login for
 # local admins from the devvm only. Run once as SYSTEM through the Proxmox guest
 # agent by scripts/vm300-bootstrap.py (a blank or rebuilt Windows has no other
-# way in); after that playbooks/vm300.yml owns this state. ADR-0055.
+# way in); after that playbooks/vm300.yml owns this state. ADR-0056.
 param([Parameter(Mandatory)][string]$PublicKey, [string]$Devvm = '10.0.10.10')
 $ErrorActionPreference = 'Stop'
 

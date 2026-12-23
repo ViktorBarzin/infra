@@ -1,4 +1,4 @@
-# Installed by playbooks/pve-host.yml (tag vm300-backup). ADR-0055.
+# Installed by playbooks/pve-host.yml (tag vm300-backup). ADR-0056.
 [Unit]
 Description=Prune VM 300's restic repository and queue it for the offsite copy
 RequiresMountsFor=/mnt/backup

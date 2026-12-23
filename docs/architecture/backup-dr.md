@@ -618,7 +618,7 @@ instead so T3 runs its own import.
 
 ### VM 300 app data
 
-Added 2026-12-23 (ADR-0055). VM 300, the shared Windows machine, holds app data that exists nowhere else: iVMS-4200, BabyWare, the SQL Server databases, both users' files and app profiles. Restore steps and the path list: `docs/runbooks/vm300-restore.md`.
+Added 2026-12-23 (ADR-0056). VM 300, the shared Windows machine, holds app data that exists nowhere else: iVMS-4200, BabyWare, the SQL Server databases, both users' files and app profiles. Restore steps and the path list: `docs/runbooks/vm300-restore.md`.
 
 | Piece | Where | What it does |
 |---|---|---|
@@ -626,7 +626,7 @@ Added 2026-12-23 (ADR-0055). VM 300, the shared Windows machine, holds app data 
 | `vm300-rest-server` | PVE host, `192.168.1.127:8443`, user `vm300-rest` | restic rest-server with `--append-only --private-repos`, TLS (self-signed, pinned on VM 300) and a bcrypt htpasswd. VM 300 can add snapshots and cannot delete them (a forget gets HTTP 403) |
 | `vm300-restic-prune` | PVE host, timer daily 10:00 UTC | `forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12` with the repository password, then appends the repository files written in the last 25 h to `/mnt/backup/.changed-files` for offsite Step 1. Pushes `vm300_restic_prune_*` to the Pushgateway |
 
-All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in `playbooks/pve-host.yml` (tag `vm300-backup`). `nfs-mirror` excludes `/vm300-restic/`. Secrets: Vault `secret/vm300-backup`. The first run read 3.6 GiB and stored 1.27 GiB in 16 minutes.
+All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in `playbooks/pve-host.yml` (tag `vm300-backup`). `nfs-mirror` excludes `/vm300-restic/` and `/vm300-installers/`. Secrets: Vault `secret/vm300-backup`. The first run read 3.6 GiB and stored 1.27 GiB in 16 minutes.
 
 ### Layer 2: Weekly File-Level Backup (sda Backup Disk)
 
@@ -935,6 +935,7 @@ Nothing in this set is deployed by hand any more.
 | `/var/lib/offsite-sync-backup/nfs-changes.pending` | offsite-sync Step 2: change-log lines taken out of the log and not yet synced; deleted after a successful Step 2 |
 | `/mnt/backup/.changed-files` | offsite manifest: files written to sda since the last successful offsite run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup, vm300-restic-prune) |
 | `/mnt/backup/vm300-restic/` | PVE host: VM 300's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
+| `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the offsite manifest |
 | `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its offsite manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml`) |
 | `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite Step 1 walks everything |
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` |

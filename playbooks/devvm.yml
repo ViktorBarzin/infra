@@ -123,7 +123,7 @@
     devvm_fj_sha256: 6803c12eed17bfadb40ba95da2a6ab58f9b4a7dc10eabfe3512fce7e2fe6216f
     # Ansible, the one release every playbook in playbooks/ runs on, in a venv
     # (the last tasks of this play). Ubuntu noble ships ansible-core 2.16, and
-    # ansible.windows over SSH needs 2.18 or later (ADR-0055, VM 300).
+    # ansible.windows over SSH needs 2.18 or later (ADR-0056, VM 300).
     # jmespath is for json_query (pfsense-tailscale.yml). scripts/devvm-bootstrap
     # reads this list to build the same venv on a blank box before its first
     # run. Bump deliberately: install the new release in a scratch venv, run
@@ -2092,6 +2092,37 @@
         path: "/etc/skel/.claude/{{ item }}"
         state: absent
       loop: [skills, rules, agents, commands]
+
+    # ---- 5a) tmux panes are not logins (2026-12-23) --------------------------
+    # tmux links libutempter, so every pane the lobby opened was written to
+    # utmp as a login of its user: `who` listed 15 tmux panes on 2026-12-23.
+    # wall(1) and systemd's shutdown notices write to every utmp tty, so a
+    # broadcast landed inside the Claude Code screen in each pane and scrambled
+    # it. `mesg n` does not help, because root broadcasts ignore it. Without
+    # the setgid bit, the utempter helper cannot open utmp, so tmux, screen and
+    # mosh open their terminals unregistered. SSH logins keep their utmp record
+    # and still get wall. The statoverride keeps the mode across libutempter0
+    # upgrades. A pane open before this change keeps its record until it closes.
+    - name: Read the utempter helper's statoverride
+      ansible.builtin.command: dpkg-statoverride --list {{ devvm_utempter_helper }}
+      register: devvm_utempter_override
+      changed_when: false
+      failed_when: devvm_utempter_override.rc not in [0, 1]
+      check_mode: false
+      vars:
+        devvm_utempter_helper: /usr/lib/x86_64-linux-gnu/utempter/utempter
+      tags: [utmp]
+    - name: Drop the setgid bit from the utempter helper
+      ansible.builtin.shell: |
+        set -eu
+        f={{ devvm_utempter_helper }}
+        dpkg-statoverride --remove "$f" 2>/dev/null || true
+        dpkg-statoverride --update --add root root 0755 "$f"
+      # dpkg-statoverride prints the mode without its leading zero: 755.
+      when: devvm_utempter_override.stdout | trim != 'root root 755 ' ~ devvm_utempter_helper
+      vars:
+        devvm_utempter_helper: /usr/lib/x86_64-linux-gnu/utempter/utempter
+      tags: [utmp]
 
     # ---- 5b) the admin account ---------------------------------------------
     # ttyd.service runs as this user, so a machine without it cannot serve the
@@ -4672,7 +4703,7 @@
 
     # ---- 8c2) the VM 300 drift check ----------------------------------------
     # Same shape as the k8s node check above, for VM 300, the shared Windows
-    # machine that playbooks/vm300.yml owns (ADR-0055). Nightly, report only;
+    # machine that playbooks/vm300.yml owns (ADR-0056). Nightly, report only;
     # the VM300Drift* rules in stacks/monitoring read what it pushes.
     - name: Install the VM 300 drift check
       ansible.builtin.copy:

@@ -1,4 +1,4 @@
-# Nightly backup of VM 300's app data with restic (ADR-0055). Run as SYSTEM by
+# Nightly backup of VM 300's app data with restic (ADR-0056). Run as SYSTEM by
 # the scheduled task \vm300\backup, installed by playbooks/vm300.yml.
 #
 # restic takes a Volume Shadow Copy first (--use-fs-snapshot), so open files
