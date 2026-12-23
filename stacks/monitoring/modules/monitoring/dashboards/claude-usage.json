@@ -50,6 +50,364 @@
   "panels": [
     {
       "type": "row",
+      "title": "Lobby or T3",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Lobby prompts",
+      "description": "Prompts typed into Claude in a lobby session (terminal_type tmux) in the selected range. Background-task notices, cross-session messages and slash commands are not counted.",
+      "datasource": {
+        "type": "loki",
+        "uid": "P8E80F9AEF21F6940"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"tmux\" [$__range]))",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "instant": true,
+          "queryType": "instant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "T3 prompts",
+      "description": "Prompts typed into Claude through T3 (terminal_type non-interactive) in the selected range. T3's own thread-title requests and the runs of scheduled tasks are not counted. For emo this is T3 only; for wizard it also counts agents that run Claude through the SDK.",
+      "datasource": {
+        "type": "loki",
+        "uid": "P8E80F9AEF21F6940"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" [$__range]))",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "instant": true,
+          "queryType": "instant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Share in T3",
+      "description": "T3 prompts as a share of lobby plus T3 prompts in the selected range. 100% means the lobby is no longer used.",
+      "datasource": {
+        "type": "loki",
+        "uid": "P8E80F9AEF21F6940"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 8,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" [$__range])) / sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type =~ \"tmux|non-interactive\" [$__range]))",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "instant": true,
+          "queryType": "instant"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "0%",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "green"
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      }
+    },
+    {
+      "type": "barchart",
+      "title": "Prompts per day, lobby vs T3",
+      "description": "Prompts per UTC calendar day on each surface, stacked, today included. Same filters as the stats on the left.",
+      "datasource": {
+        "type": "loki",
+        "uid": "P8E80F9AEF21F6940"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "instant": true,
+          "queryType": "instant",
+          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"tmux\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "instant": true,
+          "queryType": "instant",
+          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "day",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Time 1": true,
+              "Time 2": true
+            },
+            "renameByName": {
+              "Value #A": "Lobby",
+              "Value #B": "T3"
+            },
+            "indexByName": {
+              "day": 0,
+              "Value #A": 1,
+              "Value #B": 2
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "day",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 1
+          },
+          "decimals": 0,
+          "noValue": "0"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Lobby"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "T3"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "day",
+        "stacking": "normal",
+        "orientation": "vertical",
+        "showValue": "auto",
+        "xTickLabelRotation": -45,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      }
+    },
+    {
+      "type": "table",
+      "title": "Lobby sessions still in use",
+      "description": "Lobby sessions that got prompts in the selected range, busiest first. These are what keep the lobby in use.",
+      "datasource": {
+        "type": "loki",
+        "uid": "P8E80F9AEF21F6940"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (tmux_session, os_user) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"tmux\" [$__range]))",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "instant": true,
+          "queryType": "instant"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "renameByName": {
+              "tmux_session": "Lobby session",
+              "os_user": "User",
+              "Value #A": "Prompts"
+            },
+            "indexByName": {
+              "tmux_session": 0,
+              "os_user": 1,
+              "Value #A": 2
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Prompts",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "type": "row",
       "title": "Cost and volume",
       "description": "From Prometheus, 26-week retention. Claude's own accounting; how it relates to the subscription rather than per-token API pricing is not yet established.",
       "collapsed": false,
@@ -57,7 +415,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 0
+        "y": 11
       },
       "panels": []
     },
@@ -73,7 +431,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 1
+        "y": 12
       },
       "targets": [
         {
@@ -105,7 +463,7 @@
         "h": 4,
         "w": 10,
         "x": 6,
-        "y": 1
+        "y": 12
       },
       "targets": [
         {
@@ -198,7 +556,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 1
+        "y": 12
       },
       "targets": [
         {
@@ -224,7 +582,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 1
+        "y": 12
       },
       "targets": [
         {
@@ -256,7 +614,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 5
+        "y": 16
       },
       "targets": [
         {
@@ -288,7 +646,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 5
+        "y": 16
       },
       "targets": [
         {
@@ -323,7 +681,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 13
+        "y": 24
       },
       "panels": []
     },
@@ -339,7 +697,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 14
+        "y": 25
       },
       "targets": [
         {
@@ -366,7 +724,7 @@
         "h": 8,
         "w": 16,
         "x": 8,
-        "y": 14
+        "y": 25
       },
       "targets": [
         {
@@ -395,7 +753,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 22
+        "y": 33
       },
       "panels": []
     },
@@ -411,7 +769,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 23
+        "y": 34
       },
       "targets": [
         {
@@ -449,7 +807,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 23
+        "y": 34
       },
       "targets": [
         {
@@ -484,7 +842,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 41
+        "y": 52
       },
       "panels": []
     },
@@ -500,7 +858,7 @@
         "h": 12,
         "w": 10,
         "x": 0,
-        "y": 42
+        "y": 53
       },
       "targets": [
         {
@@ -604,7 +962,7 @@
         "h": 12,
         "w": 14,
         "x": 10,
-        "y": 42
+        "y": 53
       },
       "targets": [
         {

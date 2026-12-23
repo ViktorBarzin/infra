@@ -1822,6 +1822,79 @@ PYEOF
   return 0
 }
 
+# install_t3_defaults <user>: the machine's T3 baseline in the user's
+# ~/.t3/userdata/settings.json, so every T3 server on this box starts the same
+# way (Viktor, 2026-12-23). T3 has no machine-wide settings file and watches
+# this one, applying a change live.
+#   - Labs: thread groups and guest sharing on (both off in T3 by default).
+#   - New threads start on Opus 5.5 at high effort, as Claude Code and Pi do.
+#   - Pi offered as a provider. Codex is left out: it runs on one shared
+#     account with a budget (`homelab codex budget`).
+# IF-ABSENT, per key: a value the user set in T3's Settings is theirs and stays,
+# so a later change here reaches only users who never set that key. The model
+# selection and the Pi provider are each one choice, written whole or not at all.
+# Runs before t3-serve@ starts, so a new server starts with the baseline.
+# Best-effort: must return 0 or set -euo pipefail aborts the whole reconcile.
+install_t3_defaults() {
+  local user="$1" home dir added
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  dir="$home/.t3/userdata"
+  [[ -n "$home" && ! -L "$home/.t3" && ! -L "$dir" ]] || return 0
+  # A T3 data volume listed in fstab but not mounted: writing would leave a file
+  # under the mount point (docs/runbooks/devvm-t3-data.md).
+  if findmnt --fstab -n "$dir" >/dev/null 2>&1 && ! mountpoint -q "$dir"; then return 0; fi
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] t3 defaults -> $user"; return 0; fi
+
+  added="$(runuser -u "$user" -- sh -c 'umask 077 && mkdir -p "$1" && exec python3 - "$1/settings.json"' _ "$dir" <<'PYEOF'
+import json, os, sys
+
+path = sys.argv[1]
+if os.path.islink(path):
+    sys.exit(0)
+if os.path.exists(path) and os.path.getsize(path) > 0:
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"ERROR: cannot read {path}: {e}", file=sys.stderr)
+        sys.exit(1)
+    if not isinstance(data, dict):
+        sys.exit(0)
+else:
+    data = {}
+
+added = []
+for key in ("threadGroupsEnabled", "guestSharingEnabled"):
+    if key not in data:
+        data[key] = True
+        added.append(key)
+if "defaultModelSelection" not in data:
+    data["defaultModelSelection"] = {
+        "instanceId": "claudeAgent",
+        "model": "claude-opus-5-5",
+        "options": [{"id": "effort", "value": "high"}],
+    }
+    added.append("defaultModelSelection")
+instances = data.get("providerInstances")
+if instances is None:
+    instances = data["providerInstances"] = {}
+if isinstance(instances, dict) and "pi" not in instances:
+    instances["pi"] = {"driver": "pi", "enabled": True, "config": {"binaryPath": "/usr/bin/pi"}}
+    added.append("providerInstances.pi")
+if added:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+    print(" ".join(added))
+PYEOF
+  )" || { log "WARN: t3 defaults failed for $user (retries next reconcile)"; return 0; }
+
+  [[ -n "$added" ]] && log "t3 defaults set -> $user ($added)"
+  return 0
+}
+
 # install_pi_packages <user>: each package in PI_SHARED_PACKAGES that the
 # user's ~/.pi/agent/settings.json does not list (as a string or as an object's
 # source) is installed with `pi install`, run as the user in the user's home,
@@ -2835,6 +2908,7 @@ while IFS=$'\t' read -r os_user port; do
   # --- t3-snapshot (disposable devvm, 2026-11-11) ---
   if id "$os_user" >/dev/null 2>&1 && ! t3_restore_before_serve "$os_user"; then continue; fi
   # --- end t3-snapshot ---
+  id "$os_user" >/dev/null 2>&1 && install_t3_defaults "$os_user"
   id "$os_user" >/dev/null 2>&1 && run systemctl enable --now "t3-serve@$os_user.service" >/dev/null 2>&1 || true
 done < <(jq -r '.ports | to_entries[] | [.key, .value] | @tsv' "$desired_file")
 
