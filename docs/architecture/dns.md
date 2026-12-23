@@ -377,7 +377,7 @@ The internal `viktorbarzin.me` zone on Technitium is the **Internal view** (`GLO
 |---|---|
 | Proxied CNAME to the cluster tunnel (the apex's target; includes the apex and `*`), or A to the WAN IP `var.public_ip` | A to the live Traefik LB IP |
 | AAAA to Traefik's IPv6 VIP `var.public_ipv6` | none (the LAN path is IPv4; LAN-only allowlists refuse the global IPv6 source) |
-| Proxied CNAME to another tunnel (`fleet-ha1`), or a host of a Worker route whose script is not `outage-failover` (`mta-sts`) | its public A answer, resolved through 1.1.1.1 |
+| Proxied CNAME to another tunnel (`fleet-ha1`), or a host of a Worker route whose script is not `outage-failover` (`mta-sts`). A route with no script is a bypass and does not count | its public A answer, resolved through 1.1.1.1 |
 | Anything else: TXT, MX, NS, DKIM CNAMEs, `*.pages.dev` CNAMEs, A to other addresses | copied, TTL included |
 
 **Overrides** (`local.internal_view_overrides`) give a name another internal address: `git` 10.0.20.200 (Forgejo SSH), `mail` 10.0.20.1 (OPNsense SNI routing), `turn` 10.0.20.205, `rustdesk` 10.0.20.209, `vlmcs` 10.0.20.202, and `public` for `vpn` and `xray-reality` (non-web ports on the WAN, which OPNsense reflects).
