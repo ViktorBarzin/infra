@@ -175,7 +175,11 @@ def serve_task(g, acct):
     g.exec_ps(
         f"schtasks /Delete /TN {acct['task']} /F 2>&1 | Out-Null;"
         f"schtasks /Create /TN {acct['task']} /TR '{acct['relaydir']}\\viber-relay.exe serve' "
-        f"/SC ONLOGON /RU {acct['winuser']} /IT /RL HIGHEST /F | Out-Null; 'serve task set'", 30)
+        f"/SC ONLOGON /RU {acct['winuser']} /IT /RL HIGHEST /F | Out-Null;"
+        # schtasks gives a new task a 72-hour run limit, after which Windows
+        # stops the relay; the relay runs for the whole logon, so no limit.
+        f"$s = (Get-ScheduledTask -TaskName {acct['task']}).Settings; $s.ExecutionTimeLimit = 'PT0S';"
+        f"Set-ScheduledTask -TaskName {acct['task']} -Settings $s | Out-Null; 'serve task set'", 30)
 
 
 def start_serve(g, acct):
