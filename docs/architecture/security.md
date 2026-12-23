@@ -362,7 +362,12 @@ outcome lets it through.
   trips the Unix shell rule 932160: a Box's report retries 3 times, so one
   report made 4 CRS blocks and appsec-native banned the Site's address for
   4h, which also cut its Home Assistant backups off from `ha-fleet-backups`
-  (2026-12-20); there only the CRS detection rules are removed. Rule 931100 (a parameter
+  (2026-12-20); there only the CRS detection rules are removed, plus
+  Nextcloud's DAV tree `nextcloud.viktorbarzin.me/remote.php/dav/`, where
+  only the restricted-header rule 920450 is removed: its list holds the
+  WebDAV headers `If` and `Lock-Token`, and one Thunderbird calendar sync
+  made 15 blocks and got the home WAN banned for 4h (2026-12-23, infra#321).
+  Rule 931100 (a parameter
   holding an `http://<IPv4>` URL) is off on every host: in 7 days only Music
   Assistant's Home Assistant login sent one (2026-10-03). Fix a false
   positive with a path exclusion there, or exclude the host in `crs-hosts.tf`.
