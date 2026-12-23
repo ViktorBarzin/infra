@@ -10,7 +10,7 @@ Past agent sessions are readable only through SQL or a terminal today. This plan
 <p class="swatches"><span style="--c:#a5d8ff">users</span> <span style="--c:#d0bfff">admins and our side</span> <span style="--c:#b2f2bb">the system</span> <span style="--c:#ffd8a8">outside service</span> <span class="deny">denied</span></p>
 
 <details><summary>Summary</summary>
-Langfuse runs in the cluster. It keeps its data in its own database on the Session store's server; the Session store stays the one lasting record. Plugins in Claude Code, pi and Codex send each session when a turn ends. Each person has an organisation; Viktor is in all of them.
+Langfuse runs in the cluster. It keeps its data in its own database on the Session store's server; the Session store stays the one lasting record. Plugins in Claude Code, pi and Codex send each session when a turn ends. Each recorded model call holds only what is new since the step before, so the copy stays near the size of the transcripts. Each person has an organisation; Viktor is in all of them.
 </details>
 
 ## The whole system
