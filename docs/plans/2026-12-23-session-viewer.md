@@ -1,5 +1,5 @@
 ---
-status: executing
+status: done
 plan: true
 ---
 
@@ -65,7 +65,7 @@ One organisation per person. Viktor is a member of all four.
 
 ## Backfill and rebuild
 
-The Session store names each transcript. The plugin replays it as its owner, under the ingest's disk limit.
+The Session store names each transcript, and writes back any file deleted from disk. The plugin replays it as its owner, under the ingest's disk limit.
 
 ```excalidraw
 [
@@ -73,7 +73,8 @@ The Session store names each transcript. The plugin replays it as its owner, und
   {"type": "rectangle", "id": "s2", "x": 360, "y": 0, "width": 280, "height": 90, "backgroundColor": "#d0bfff", "label": {"text": "2. Plugin replays each file\nas its user, 60 IOPS", "fontSize": 15}},
   {"type": "rectangle", "id": "s3", "x": 720, "y": 0, "width": 280, "height": 90, "backgroundColor": "#b2f2bb", "label": {"text": "3. Session viewer\nskips what it has", "fontSize": 15}},
   {"type": "arrow", "start": {"id": "s1"}, "end": {"id": "s2"}, "strokeColor": "#495057"},
-  {"type": "arrow", "start": {"id": "s2"}, "end": {"id": "s3"}, "strokeColor": "#495057"}
+  {"type": "arrow", "start": {"id": "s2"}, "end": {"id": "s3"}, "strokeColor": "#495057"},
+  {"type": "text", "x": 0, "y": 110, "text": "a file deleted from disk is\nwritten back from the store first", "fontSize": 16, "strokeColor": "#495057"}
 ]
 ```
 
