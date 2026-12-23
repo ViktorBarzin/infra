@@ -2118,7 +2118,8 @@
         f={{ devvm_utempter_helper }}
         dpkg-statoverride --remove "$f" 2>/dev/null || true
         dpkg-statoverride --update --add root root 0755 "$f"
-      when: devvm_utempter_override.stdout | trim != 'root root 0755 ' ~ devvm_utempter_helper
+      # dpkg-statoverride prints the mode without its leading zero: 755.
+      when: devvm_utempter_override.stdout | trim != 'root root 755 ' ~ devvm_utempter_helper
       vars:
         devvm_utempter_helper: /usr/lib/x86_64-linux-gnu/utempter/utempter
       tags: [utmp]
