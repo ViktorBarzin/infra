@@ -1,4 +1,4 @@
-# What the nightly restic backup takes from VM 300 (ADR-0055); one path a line.
+# What the nightly restic backup takes from VM 300 (ADR-0056); one path a line.
 # iVMS-4200: program, local server and its database
 C:\Program Files (x86)\iVMS-4200 Site
 # BabyWare (Paradox) data

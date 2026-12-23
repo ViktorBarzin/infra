@@ -1,5 +1,5 @@
 ---
-# VM 300, the shared Windows 10 Pro machine (ADR-0055,
+# VM 300, the shared Windows 10 Pro machine (ADR-0056,
 # docs/plans/2026-12-23-vm300-as-code.md). This playbook owns VM 300's state:
 # native Windows features (services, scheduled tasks, firewall rules, registry)
 # declared here and applied over Windows' OpenSSH Server from the devvm.
@@ -12,8 +12,11 @@
 # --skip-tags secrets, so it needs no Vault login. First access on a blank or
 # rebuilt Windows: scripts/vm300-bootstrap.py.
 #
-# Phase 1 (this file today): SSH access, the nightly restic backup, metrics.
-# Phase 2 moves in the rest of the machine state from the Python deployers.
+# Sections: access, backup, metrics, machine (name, time zone, accounts,
+# settings), start-up (autologon, second sign-in, logon tasks) and our
+# software (Windows T3, Viber relays). Versions of T3 and the relay stay with
+# their own updaters: \t3-windows\update and `viber-relay-deploy.py update`.
+# Tasks tagged `secrets` read Vault; the rest need nothing but the SSH key.
 - name: VM 300 (Windows 10 Pro)
   hosts: vm300
   gather_facts: false
@@ -31,6 +34,84 @@
     # Processes the alerts watch. The regex is case-sensitive.
     vm300_exporter_processes: "iVMS-4200.Framework.S|iVMS-4200.Framework.C|Viber|viber-relay|t3|sqlservr|LocalServiceControl"
     vm300_exporter_services: "sshd|MSSQLSERVER|SQLWriter|Mesh Agent|QEMU-GA|windows_exporter|VSS"
+    # Apps are installed only when missing; versions are never enforced, each
+    # app updates itself. Installers: /mnt/backup/vm300-installers on the
+    # Proxmox host (copied offsite), fetched through the devvm on a rebuild.
+    # `run` installs unattended; `manual` stages the installer and stops with
+    # the step a person does (no tested silent install, or a per-user install).
+    vm300_installers_host: /mnt/backup/vm300-installers
+    vm300_installers_cache: "{{ lookup('env', 'HOME') }}/.cache/vm300-installers"
+    vm300_installers_dir: C:\ProgramData\vm300-installers
+    vm300_installs:
+      - name: Node.js 24
+        check: C:\Program Files\nodejs\node.exe
+        files: {node-v24.24.0-x64.msi: 50f26ad6f4edf20c2e85800d344addc9c8173b174c2920cb926d4514282622c6}
+        run: msiexec.exe /i node-v24.24.0-x64.msi /qn /norestart
+      - name: Git for Windows
+        check: C:\Program Files\Git\cmd\git.exe
+        files: {Git-2.56.1.2-64-bit.exe: 4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f}
+        run: Git-2.56.1.2-64-bit.exe /VERYSILENT /NORESTART /NOCANCEL /SP- /SUPPRESSMSGBOXES
+      - name: Google Chrome
+        check: C:\Program Files\Google\Chrome\Application\chrome.exe
+        files: {googlechromestandaloneenterprise64.msi: 530d3deb436dda7d8f83c03a86043b31023d1dff9f853000916467630a3fe6b9}
+        run: msiexec.exe /i googlechromestandaloneenterprise64.msi /qn /norestart
+      - name: USBip
+        check: C:\Program Files\USBip\usbip.exe
+        files: {USBip-0.9.7.4-x64-release.exe: 9f979e349f6aef25beec44c6682690738cbce5017cfac3a105d7dc0e6453bf0d}
+        run: USBip-0.9.7.4-x64-release.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+      - name: virtio drivers and QEMU guest agent
+        check: C:\Program Files\Qemu-ga\qemu-ga.exe
+        files: {virtio-win-guest-tools.exe: c8b4a9fe87e1fc5d8e843495e082dea53420587fe04740b1084d85089343f04d}
+        run: virtio-win-guest-tools.exe /install /quiet /norestart
+      # The .msh beside the agent names the MeshCentral server and device group.
+      - name: Mesh Agent
+        check: C:\Program Files\Mesh Agent\MeshAgent.exe
+        files:
+          MeshAgent.exe: 4ad27acb8222afcb4b3a87c6d72c8288b83ad8bb62c2deb7dd97af9e565cf6f0
+          MeshAgent.msh: 40854797c38bb5fcd24f9a9980267d602e5c1d1282a58efc8a96bd599540277b
+        run: MeshAgent.exe -fullinstall
+      # Office 2024 + Project 2024 through the Office Deployment Tool
+      # (scripts/vm300/office.xml); the KMS setting above activates them.
+      - name: Office 2024 and Project 2024
+        check: C:\Program Files\Microsoft Office\root\Office16\WINPROJ.EXE
+        files: {odt-setup.exe: 4d85e1ced691698cdc231fb31ab44795a809ea8af63e10cd04068e3fcbe04e3e}
+        run: cmd.exe /c "odt-setup.exe /extract:odt /quiet && odt\setup.exe /configure office.xml"
+      - name: iVMS-4200
+        check: C:\Program Files (x86)\iVMS-4200 Site\iVMS-4200 Client\Client\iVMS-4200.Framework.C.exe
+        files: {iVMS-4200V3.14.1.4_E.exe: ec52309a182a943e070b199915943c42b4e052c692949dcc4532e37077588679}
+        manual: run it as Emo, then restore its data (docs/runbooks/vm300-restore.md)
+      - name: Hikvision LocalServiceComponents
+        check: C:\Program Files (x86)\LocalServiceComponents\LocalServiceControl.exe
+        files: {}
+        manual: install it as Emo from a Hikvision device's web page in Chrome (it offers the plugin)
+      - name: BabyWare
+        check: C:\Program Files (x86)\Paradox Security Systems\BabyWare\Babyware.exe
+        files: {}
+        manual: download BabyWare from paradox.com, install it, then restore its data (docs/runbooks/vm300-restore.md)
+      - name: Viber for wizard
+        check: C:\Users\wizard\AppData\Local\Viber\Viber.exe
+        files: {ViberSetup.exe: 1dab8008df5c8e035928c1ffd4fe2c76c5e8643d44e9c3fe471dedf400b61c27}
+        manual: run it in wizard's session (Viber installs per user), then restore its profile before the first start
+      - name: Viber for Emo
+        check: C:\Users\Emo\AppData\Local\Viber\Viber.exe
+        files: {ViberSetup.exe: 1dab8008df5c8e035928c1ffd4fe2c76c5e8643d44e9c3fe471dedf400b61c27}
+        manual: run it in Emo's session (Viber installs per user), then restore his profile before the first start
+    vm300_hostname: WIN10PRO-DS32   # the alerts match process owners by it
+    # Windows accounts. A password is set from Vault only when the account is
+    # created; Valia's is not in Vault, so a rebuild creates her account only
+    # once it is stored there.
+    vm300_accounts:
+      - {name: wizard, vault: secret/vm300-windows}
+      - {name: Emo, vault: secret/emo/vm300-windows-emo}
+      - {name: Valia, vault: secret/vm300-windows-valia}
+    vm300_t3_root: C:\ProgramData\t3-windows
+    vm300_t3_servers:
+      - {winuser: wizard, port: 3773}
+      - {winuser: Emo, port: 3774}
+    vm300_relays:
+      - {winuser: wizard, task: viber-relay, dir: C:\ProgramData\viktor-viber\relay, port: 8765, tz: Europe/London, vault: secret/viber/viktor}
+      - {winuser: Emo, task: viber-relay-emo, dir: C:\ProgramData\emo-viber\relay, port: 8766, tz: Europe/Sofia, vault: secret/emo/viber}
+    vm300_viber_tested_versions: ["29.9.2"]   # Viber Desktop builds the relay is tested on
 
   tasks:
     # --- Access: OpenSSH Server, key logins from the devvm only -------------
@@ -185,7 +266,7 @@
       community.windows.win_scheduled_task:
         name: backup
         path: \vm300
-        description: "Nightly restic backup to the Proxmox host (playbooks/vm300.yml, ADR-0055)"
+        description: "Nightly restic backup to the Proxmox host (playbooks/vm300.yml, ADR-0056)"
         actions:
           - path: powershell.exe
             arguments: -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ vm300_backup_dir }}\backup.ps1
@@ -212,7 +293,7 @@
       ansible.windows.win_copy:
         dest: C:\ProgramData\windows_exporter\config.yaml
         content: |
-          # windows_exporter on VM 300, from playbooks/vm300.yml (ADR-0055).
+          # windows_exporter on VM 300, from playbooks/vm300.yml (ADR-0056).
           collectors:
             enabled: cpu,logical_disk,memory,os,system,service,process,terminal_services,textfile
           collector:
@@ -268,6 +349,652 @@
         start_mode: auto
         state: started
       tags: metrics
+
+    # --- Machine: name, time zone, accounts ----------------------------------
+    - name: Machine | name
+      ansible.windows.win_hostname:
+        name: "{{ vm300_hostname }}"
+      tags: machine
+
+    - name: Machine | time zone (Sofia)
+      ansible.windows.win_timezone:
+        timezone: FLE Standard Time
+      tags: machine
+
+    - name: Accounts | passwords from Vault
+      ansible.builtin.command: "vault kv get -field=password {{ item.vault }}"
+      loop: "{{ vm300_accounts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: vm300_account_pw
+      delegate_to: localhost
+      changed_when: false
+      failed_when: false   # Valia's is not stored yet
+      check_mode: false
+      no_log: true
+      tags: [accounts, secrets]
+
+    - name: Accounts | created with their Vault password, never reset afterwards
+      ansible.windows.win_user:
+        name: "{{ item.item.name }}"
+        password: "{{ item.stdout }}"
+        update_password: on_create
+        password_never_expires: true
+        state: present
+      loop: "{{ vm300_account_pw.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      when: item.rc == 0
+      no_log: true
+      tags: [accounts, secrets]
+
+    - name: Accounts | which exist
+      ansible.windows.win_user:
+        name: "{{ item.name }}"
+        state: query
+      loop: "{{ vm300_accounts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: vm300_account_query
+      tags: accounts
+
+    - name: Accounts | all in Administrators
+      ansible.windows.win_group_membership:
+        name: Administrators
+        members: "{{ vm300_account_query.results | selectattr('state', 'equalto', 'present') | map(attribute='name') | list }}"
+        state: present
+      tags: accounts
+
+    # --- Settings --------------------------------------------------------------
+    # Pagefile fixed at 4-8 GB (auto had grown it to 11.8 GB on a 160 GB disk).
+    - name: Settings | pagefile 4096-8192 MB on drive C
+      community.windows.win_pagefile:
+        drive: C
+        initial_size: 4096
+        maximum_size: 8192
+        automatic: false
+        override: false   # true removes and re-adds the pagefile on every run
+        state: present
+      tags: settings
+
+    - name: Settings | power plan Balanced
+      community.windows.win_power_plan:
+        name: balanced
+      tags: settings
+
+    # The VM never sleeps, hibernates or blanks: Emo's apps and the relays run
+    # all the time, and Emil asked on 2026-10-23 that it is never stopped.
+    - name: Settings | never sleep, hibernate or turn the display off
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param()
+          $want = @{ 'SUB_SLEEP STANDBYIDLE' = 0; 'SUB_SLEEP HIBERNATEIDLE' = 0; 'SUB_VIDEO VIDEOIDLE' = 0 }
+          $Ansible.Changed = $false
+          foreach ($k in $want.Keys) {
+            $sub, $set = $k -split ' '
+            $line = powercfg /q SCHEME_CURRENT $sub $set | Select-String 'Current AC Power Setting Index'
+            $cur = [Convert]::ToInt32(($line -split ':')[-1].Trim(), 16)
+            if ($cur -ne $want[$k]) {
+              $Ansible.Changed = $true
+              if (-not $Ansible.CheckMode) { powercfg /setacvalueindex SCHEME_CURRENT $sub $set $want[$k] }
+            }
+          }
+          if ($Ansible.Changed -and -not $Ansible.CheckMode) { powercfg /setactive SCHEME_CURRENT }
+      tags: settings
+
+    - name: Settings | Remote Desktop on, with network level authentication
+      ansible.windows.win_regedit:
+        path: "{{ item.path }}"
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        type: dword
+      loop:
+        - {path: 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server', name: fDenyTSConnections, data: 0}
+        - {path: 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp', name: UserAuthentication, data: 1}
+      tags: settings
+
+    - name: Settings | Remote Desktop firewall rules on
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param()
+          $off = @(Get-NetFirewallRule -DisplayGroup 'Remote Desktop' | Where-Object Enabled -eq 'False')
+          $Ansible.Changed = $off.Count -gt 0
+          if ($off -and -not $Ansible.CheckMode) { $off | Enable-NetFirewallRule }
+      tags: settings
+
+    # Microinvest reaches SQL Server over TCP on the LAN.
+    - name: Settings | SQL Server inbound rule
+      community.windows.win_firewall_rule:
+        name: SQL Server
+        localport: "1433"
+        protocol: tcp
+        direction: in
+        action: allow
+        enabled: true
+      tags: settings
+
+    # Windows and Office 2024 + Project 2024 activate against the homelab KMS.
+    - name: Settings | KMS host
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        type: string
+      loop:
+        - {name: KeyManagementServiceName, data: vlmcs.viktorbarzin.me}
+        - {name: KeyManagementServicePort, data: "1688"}
+      tags: settings
+
+    # Windows Update installs and restarts on Sundays at 04:00 Sofia time only,
+    # so a restart never lands in Valia's or Emo's working day. A cold boot
+    # brings every Session app back in about 12 minutes.
+    - name: Settings | Windows Update installs Sundays 04:00 and restarts then
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        type: dword
+      loop:
+        - {name: NoAutoUpdate, data: 0}
+        - {name: AUOptions, data: 4}                  # download and install on the schedule
+        - {name: ScheduledInstallDay, data: 1}        # Sunday
+        - {name: ScheduledInstallTime, data: 4}       # 04:00
+        - {name: ScheduledInstallEveryWeek, data: 1}
+        - {name: AlwaysAutoRebootAtScheduledTime, data: 1}
+        - {name: AlwaysAutoRebootAtScheduledTimeMinutes, data: 15}
+      tags: settings
+
+    # Copilot was removed on 2026-11-01 and came back with an Edge update.
+    - name: Settings | Copilot off by policy
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot
+        name: TurnOffWindowsCopilot
+        data: 1
+        type: dword
+      tags: settings
+
+    - name: Settings | Copilot app uninstalled
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param()
+          $keys = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+          $app = Get-ChildItem $keys | Where-Object PSChildName -eq 'Microsoft Copilot' | Get-ItemProperty | Select-Object -First 1
+          $Ansible.Changed = [bool]$app
+          if (-not $app -or $Ansible.CheckMode) { return }
+          $exe, $rest = $app.UninstallString -split '" ', 2
+          $p = Start-Process -FilePath $exe.Trim('"') -ArgumentList ($rest + ' --force-uninstall') -Wait -PassThru
+          # 19 and 20 are the Chromium installer's two "uninstalled" codes.
+          if ($p.ExitCode -notin 0, 19, 20) { throw "Copilot uninstall exit $($p.ExitCode)" }
+      tags: settings
+
+    # Storage Sense, Windows' own cleaner: weekly, temporary files and the
+    # recycle bin after 30 days. Downloads are never touched.
+    - name: Settings | Storage Sense cleans temporary files weekly
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Policies\Microsoft\Windows\StorageSense
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        type: dword
+      loop:
+        - {name: AllowStorageSenseGlobal, data: 1}
+        - {name: ConfigStorageSenseGlobalCadence, data: 7}
+        - {name: AllowStorageSenseTemporaryFilesCleanup, data: 1}
+        - {name: ConfigStorageSenseRecycleBinCleanupThreshold, data: 30}
+        - {name: ConfigStorageSenseDownloadsCleanupThreshold, data: 0}
+      tags: settings
+
+    # --- Installs: only when missing ------------------------------------------
+    - name: Installs | which are missing
+      ansible.windows.win_stat:
+        path: "{{ item.check }}"
+        get_checksum: false
+      loop: "{{ vm300_installs }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: vm300_install_stat
+      tags: installs
+
+    - name: Installs | the missing ones
+      ansible.builtin.set_fact:
+        vm300_missing: "{{ vm300_install_stat.results | rejectattr('stat.exists') | map(attribute='item') | list }}"
+      tags: installs
+
+    - name: Installs | installers from the Proxmox host to the devvm
+      ansible.builtin.shell: |
+        set -eu
+        mkdir -p {{ vm300_installers_cache | quote }}
+        cd {{ vm300_installers_cache | quote }}
+        {% for f, sum in item.files.items() %}
+        rsync -a root@192.168.1.127:{{ (vm300_installers_host ~ '/' ~ f) | quote }} .
+        echo {{ (sum ~ '  ' ~ f) | quote }} | sha256sum -c -
+        {% endfor %}
+      loop: "{{ vm300_missing | selectattr('files') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      delegate_to: localhost
+      changed_when: true
+      tags: installs
+
+    - name: Installs | installer folder on VM 300
+      ansible.windows.win_file:
+        path: "{{ vm300_installers_dir }}"
+        state: directory
+      when: vm300_missing | length > 0
+      tags: installs
+
+    - name: Installs | installers to VM 300
+      ansible.windows.win_copy:
+        src: "{{ vm300_installers_cache }}/{{ item }}"
+        dest: "{{ vm300_installers_dir }}\\{{ item }}"
+      loop: "{{ vm300_missing | map(attribute='files') | map('list') | flatten | unique }}"
+      tags: installs
+
+    - name: Installs | Office Deployment Tool configuration
+      ansible.windows.win_copy:
+        src: ../scripts/vm300/office.xml
+        dest: "{{ vm300_installers_dir }}\\office.xml"
+      when: vm300_missing | selectattr('name', 'equalto', 'Office 2024 and Project 2024') | list | length > 0
+      tags: installs
+
+    - name: Installs | unattended installs
+      ansible.windows.win_command: "{{ item.run }}"
+      args:
+        chdir: "{{ vm300_installers_dir }}"
+      loop: "{{ vm300_missing | selectattr('run', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: vm300_install_run
+      failed_when: vm300_install_run.rc not in [0, 3010]   # 3010: done, restart pending
+      tags: installs
+
+    - name: Installs | the steps a person does
+      ansible.builtin.fail:
+        msg: |
+          Installers are in {{ vm300_installers_dir }} on VM 300. Still to do by hand:
+          {% for i in vm300_missing | selectattr('manual', 'defined') %}
+          - {{ i.name }}: {{ i.manual }}
+          {% endfor %}
+          Then run the playbook again.
+      when: vm300_missing | selectattr('manual', 'defined') | list | length > 0
+      tags: installs
+
+    # --- Start-up: autologon and the second sign-in ----------------------------
+    # Windows signs wizard in at boot; the SYSTEM boot task second-signin then
+    # signs Emo in and points autologon back at wizard
+    # (docs/architecture/viber.md, "After a VM 300 reboot").
+    - name: Start-up | autologon for wizard
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        type: string
+      loop:
+        - {name: AutoAdminLogon, data: "1"}
+        - {name: ForceAutoLogon, data: "1"}
+        - {name: DefaultUserName, data: wizard}
+        - {name: DefaultDomainName, data: "{{ vm300_hostname }}"}
+      tags: startup
+
+    - name: Start-up | wizard's autologon password in the LSA secret
+      ansible.windows.win_auto_logon:
+        username: wizard
+        password: "{{ (vm300_account_pw.results | selectattr('item.name', 'equalto', 'wizard') | first).stdout }}"
+        state: present
+      no_log: true
+      tags: [startup, secrets]
+
+    - name: Start-up | second-signin folder
+      ansible.windows.win_file:
+        path: C:\ProgramData\second-signin
+        state: directory
+      tags: startup
+
+    - name: Start-up | second-signin folder for SYSTEM and Administrators
+      ansible.windows.win_acl:
+        path: C:\ProgramData\second-signin
+        user: "{{ item }}"
+        rights: FullControl
+        type: allow
+        state: present
+        inherit: ContainerInherit, ObjectInherit
+        propagation: None
+      loop: [SYSTEM, Administrators]
+      tags: startup
+
+    - name: Start-up | second-signin folder not inherited from ProgramData
+      ansible.windows.win_acl_inheritance:
+        path: C:\ProgramData\second-signin
+        state: absent
+        reorganize: false
+      tags: startup
+
+    - name: Start-up | second-signin script
+      ansible.windows.win_copy:
+        src: ../scripts/vm300/second-signin.ps1
+        dest: C:\ProgramData\second-signin\second-signin.ps1
+      tags: startup
+
+    # The script reads each password from a DPAPI file only SYSTEM on this
+    # machine can decrypt, so the file is written as SYSTEM. Written once;
+    # delete the .dat file to store a changed password.
+    - name: Start-up | second-signin passwords as SYSTEM-only DPAPI files
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param([string]$User, [string]$Password)
+          $f = "C:\ProgramData\second-signin\$($User.ToLower()).dat"
+          $Ansible.Changed = -not (Test-Path $f)
+          if (-not $Ansible.Changed -or $Ansible.CheckMode) { return }
+          ConvertTo-SecureString $Password -AsPlainText -Force | ConvertFrom-SecureString | Set-Content $f
+        parameters:
+          User: "{{ item.item.name }}"
+          Password: "{{ item.stdout }}"
+      loop: "{{ vm300_account_pw.results | selectattr('item.name', 'in', ['wizard', 'Emo']) | list }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+      become: true
+      become_method: ansible.builtin.runas
+      become_user: SYSTEM
+      no_log: true
+      tags: [startup, secrets]
+
+    - name: Start-up | second-signin boot task
+      community.windows.win_scheduled_task:
+        name: second-signin
+        path: \
+        actions:
+          - path: powershell.exe
+            arguments: -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\second-signin\second-signin.ps1 -Second emo -Primary wizard
+        triggers:
+          - type: boot
+        username: SYSTEM
+        run_level: highest
+        execution_time_limit: PT30M
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        state: present
+        enabled: true
+      tags: startup
+
+    # --- Start-up: Emo's apps from elevated logon tasks ------------------------
+    # Elevated (RunLevel Highest) so no UAC prompt waits on the screen; 20 s
+    # after logon so the desktop is up first.
+    - name: Start-up | iVMS start script
+      ansible.windows.win_copy:
+        src: ../scripts/vm300/ivms-start.ps1
+        dest: C:\ProgramData\vm300-apps\ivms-start.ps1
+      tags: startup
+
+    - name: Start-up | Emo's logon tasks for iVMS and LocalServiceControl
+      community.windows.win_scheduled_task:
+        name: "{{ item.name }}"
+        path: \vm300-apps
+        actions:
+          - path: "{{ item.path }}"
+            arguments: "{{ item.arguments | default(omit) }}"
+            working_directory: "{{ item.dir }}"
+        triggers:
+          - type: logon
+            user_id: "{{ vm300_hostname }}\\Emo"
+            delay: PT20S
+        username: Emo
+        logon_type: interactive_token
+        run_level: highest
+        execution_time_limit: PT0S
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        stop_if_going_on_batteries: false
+        state: present
+        enabled: true
+      loop:
+        - name: ivms-Emo
+          path: powershell.exe
+          arguments: -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\ProgramData\vm300-apps\ivms-start.ps1"
+          dir: C:\Program Files (x86)\iVMS-4200 Site\iVMS-4200 Client\Client
+        - name: localservicecontrol-Emo
+          path: C:\Program Files (x86)\LocalServiceComponents\LocalServiceControl.exe
+          dir: C:\Program Files (x86)\LocalServiceComponents
+      loop_control:
+        label: "{{ item.name }}"
+      tags: startup
+
+    # Hikvision's LocalServiceControl relaunches itself elevated from its HKLM
+    # Run entry, which left a UAC prompt at every logon. Its logon task starts
+    # it instead; the Run entry is switched off with Windows' own toggle (first
+    # byte 03, as Task Manager's "Disable" writes).
+    - name: Start-up | Hikvision's Run entry switched off
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param()
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32'
+          $v = (Get-ItemProperty $k -Name LocalServiceControl -ErrorAction SilentlyContinue).LocalServiceControl
+          $Ansible.Changed = -not ($v -and $v[0] -eq 3)
+          if (-not $Ansible.Changed -or $Ansible.CheckMode) { return }
+          if (-not (Test-Path $k)) { New-Item $k -Force | Out-Null }
+          $b = [byte[]](@(3, 0, 0, 0) + [BitConverter]::GetBytes([DateTime]::UtcNow.ToFileTimeUtc()))
+          Set-ItemProperty $k -Name LocalServiceControl -Value $b -Type Binary
+      tags: startup
+
+    # --- Our software: Windows T3 (docs/architecture/t3-windows.md) -------------
+    # The T3 build itself lives in versions\ and current\, managed by
+    # update.ps1 from the hourly task \t3-windows\update.
+    - name: T3 | folders
+      ansible.windows.win_file:
+        path: "{{ item }}"
+        state: directory
+      loop:
+        - "{{ vm300_t3_root }}"
+        - "{{ vm300_t3_root }}\\console"
+        - "{{ vm300_t3_root }}\\versions"
+      tags: t3
+
+    - name: T3 | any user may take the console lock
+      ansible.windows.win_acl:
+        path: "{{ vm300_t3_root }}\\console"
+        user: Users
+        rights: Modify
+        type: allow
+        state: present
+        inherit: ContainerInherit, ObjectInherit
+        propagation: None
+      tags: t3
+
+    - name: T3 | console lock, updater and agent instructions
+      ansible.windows.win_copy:
+        src: "../scripts/windows-t3/{{ item }}"
+        dest: "{{ vm300_t3_root }}\\{{ item }}"
+      loop: [console.ps1, console-switch.ps1, update.ps1, CLAUDE.md]
+      tags: t3
+
+    - name: T3 | the servers update.ps1 restarts
+      ansible.windows.win_copy:
+        dest: "{{ vm300_t3_root }}\\accounts.json"
+        content: >-
+          {%- set a = [] -%}
+          {%- for s in vm300_t3_servers -%}
+          {%- set _ = a.append({'winuser': s.winuser, 'port': s.port, 'task': 't3-serve-' ~ s.winuser}) -%}
+          {%- endfor -%}
+          {{ a | to_nice_json(indent=1, sort_keys=False) }}
+      tags: t3
+
+    - name: T3 | Traefik may reach the servers from the cluster nodes
+      community.windows.win_firewall_rule:
+        name: t3-windows
+        localport: "{{ vm300_t3_servers | map(attribute='port') | join(',') }}"
+        remoteip: "{{ vm300_cluster_nodes }}"
+        protocol: tcp
+        direction: in
+        action: allow
+        enabled: true
+      tags: t3
+
+    # One server per user, in that user's session, from a logon task: elevated,
+    # hidden (conhost --headless), restarted by Task Scheduler if it exits.
+    - name: T3 | server logon tasks
+      community.windows.win_scheduled_task:
+        name: "t3-serve-{{ item.winuser }}"
+        path: \t3-windows
+        actions:
+          - path: conhost.exe
+            arguments: '--headless "{{ vm300_t3_root }}\current\t3.exe" serve --host 0.0.0.0 --port {{ item.port }} --base-dir "C:\Users\{{ item.winuser }}\.t3"'
+        triggers:
+          - type: logon
+            user_id: "{{ vm300_hostname }}\\{{ item.winuser }}"
+        username: "{{ item.winuser }}"
+        logon_type: interactive_token
+        run_level: highest
+        execution_time_limit: PT0S
+        restart_count: 999
+        restart_interval: PT1M
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        stop_if_going_on_batteries: false
+        state: present
+        enabled: true
+      loop: "{{ vm300_t3_servers }}"
+      loop_control:
+        label: "{{ item.winuser }}"
+      tags: t3
+
+    - name: T3 | hourly updater as SYSTEM
+      community.windows.win_scheduled_task:
+        name: update
+        path: \t3-windows
+        actions:
+          - path: powershell.exe
+            arguments: -NoProfile -ExecutionPolicy Bypass -File "{{ vm300_t3_root }}\update.ps1"
+        triggers:
+          - type: time
+            start_boundary: "2026-12-22T00:17:00+02:00"
+            repetition:
+              interval: PT1H
+        username: SYSTEM
+        run_level: highest
+        execution_time_limit: PT30M
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        stop_if_going_on_batteries: false
+        state: present
+        enabled: true
+      tags: t3
+
+    # Any signed-in user may run console-switch (it moves a session to the
+    # console as SYSTEM); console.ps1 starts it.
+    - name: T3 | console-switch task as SYSTEM
+      community.windows.win_scheduled_task:
+        name: console-switch
+        path: \t3-windows
+        actions:
+          - path: powershell.exe
+            arguments: -NoProfile -ExecutionPolicy Bypass -File "{{ vm300_t3_root }}\console-switch.ps1"
+        username: SYSTEM
+        run_level: highest
+        execution_time_limit: PT30M
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        stop_if_going_on_batteries: false
+        state: present
+        enabled: true
+      tags: t3
+
+    - name: T3 | console-switch may be started by any signed-in user
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param()
+          $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+          $t = $svc.GetFolder('\t3-windows').GetTask('console-switch')
+          $Ansible.Changed = $t.GetSecurityDescriptor(4) -notmatch '\(A;;(GRGX|0x1200a9);;;AU\)'
+          if ($Ansible.Changed -and -not $Ansible.CheckMode) {
+            $t.SetSecurityDescriptor('D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;AU)', 0)
+          }
+      tags: t3
+
+    # --- Our software: Viber relays (docs/architecture/viber.md) -----------------
+    # The relay build in each relay folder stays with `viber-relay-deploy.py
+    # update`; this owns how it is reached and started.
+    - name: Relays | each user may serve its port over HTTP.sys
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param([int]$Port, [string]$User)
+          $url = "http://+:$Port/"
+          $cur = netsh http show urlacl url=$url | Out-String
+          $Ansible.Changed = $cur -notmatch [regex]::Escape("\$User")
+          if (-not $Ansible.Changed -or $Ansible.CheckMode) { return }
+          netsh http delete urlacl url=$url | Out-Null
+          netsh http add urlacl url=$url user=$User | Out-Null
+        parameters:
+          Port: "{{ item.port }}"
+          User: "{{ item.winuser }}"
+      loop: "{{ vm300_relays }}"
+      loop_control:
+        label: "{{ item.task }}"
+      tags: relays
+
+    - name: Relays | inbound rules
+      community.windows.win_firewall_rule:
+        name: "{{ item.task }}"
+        localport: "{{ item.port }}"
+        protocol: tcp
+        direction: in
+        action: allow
+        enabled: true
+      loop: "{{ vm300_relays }}"
+      loop_control:
+        label: "{{ item.task }}"
+      tags: relays
+
+    - name: Relays | bearer tokens from Vault
+      ansible.builtin.command: "vault kv get -field=token {{ item.vault }}"
+      loop: "{{ vm300_relays }}"
+      loop_control:
+        label: "{{ item.task }}"
+      register: vm300_relay_token
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: [relays, secrets]
+
+    # Only the token's sha256 reaches the VM. screen_lock: sends take the
+    # console lock, since Emo, GUI agents and both relays share one screen.
+    - name: Relays | config
+      ansible.windows.win_copy:
+        dest: "C:\\Users\\{{ item.item.winuser }}\\AppData\\Local\\viber-relay\\config.json"
+        content: >-
+          {{ {'port': item.item.port,
+              'token_sha256': item.stdout | hash('sha256'),
+              'time_zone': item.item.tz,
+              'tested_versions': vm300_viber_tested_versions,
+              'screen_lock': vm300_t3_root ~ '\console.ps1'} | to_nice_json(indent=2, sort_keys=False) }}
+      loop: "{{ vm300_relay_token.results }}"
+      loop_control:
+        label: "{{ item.item.task }}"
+      no_log: true
+      tags: [relays, secrets]
+
+    # The relay runs for the whole logon of its own user: no run limit.
+    - name: Relays | logon tasks
+      community.windows.win_scheduled_task:
+        name: "{{ item.task }}"
+        path: \
+        actions:
+          - path: "{{ item.dir }}\\viber-relay.exe"
+            arguments: serve
+        triggers:
+          - type: logon
+            user_id: "{{ vm300_hostname }}\\{{ item.winuser }}"
+        username: "{{ item.winuser }}"
+        logon_type: interactive_token
+        run_level: highest
+        execution_time_limit: PT0S
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        stop_if_going_on_batteries: false
+        state: present
+        enabled: true
+      loop: "{{ vm300_relays }}"
+      loop_control:
+        label: "{{ item.task }}"
+      tags: relays
 
   handlers:
     - name: restart sshd

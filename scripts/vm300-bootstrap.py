@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make VM 300 reachable by Ansible (ADR-0055), the one step the playbook cannot do itself.
+"""Make VM 300 reachable by Ansible (ADR-0056), the one step the playbook cannot do itself.
 
   vm300-bootstrap.py              # OpenSSH Server, devvm-only firewall rule, this user's SSH key
 

@@ -4726,7 +4726,7 @@ serverFiles:
             annotations:
               summary: "Windows app {{ $labels.namespace }}/{{ $labels.deployment }} has been awake for 12h"
               description: "It holds its memory request (iVMS: 3.5Gi) while it runs. Check the sleeper: `kubectl -n {{ $labels.namespace }} get jobs`, then read the log of the newest {{ $labels.deployment }}-idle-sleeper job."
-      # VM 300, the shared Windows machine (ADR-0055, playbooks/vm300.yml).
+      # VM 300, the shared Windows machine (ADR-0056, playbooks/vm300.yml).
       # Emo uses it for his cameras (iVMS-4200), Viber and Windows T3, so the
       # rules watch the apps of each signed-in user, not only the machine.
       # Every rule waits 25m: a cold boot takes about 12 minutes to bring Emo's
@@ -11840,7 +11840,7 @@ extraScrapeConfigs: |
   # t3-probe: differential t3 path-health prober (stacks/t3code). Legs:
   # cloudflare (full public path), internal (Traefik only), t3serve (the
   # serve process). See docs/runbooks/t3-drop-attribution.md.
-  # VM 300, the shared Windows machine (ADR-0055). windows_exporter 0.32.2 is
+  # VM 300, the shared Windows machine (ADR-0056). windows_exporter 0.32.2 is
   # installed and configured by playbooks/vm300.yml; its firewall rule admits
   # the cluster nodes (10.0.20.0/24) only. The process and service collectors
   # carry include lists, so the target serves about 760 series. Alerts: group

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Prunes VM 300's restic repository and queues the changed files for the
 # offsite copy. VM 300 writes through rest-server in append-only mode, so it
-# cannot delete snapshots; pruning happens here, on the host (ADR-0055).
+# cannot delete snapshots; pruning happens here, on the host (ADR-0056).
 # Installed by playbooks/pve-host.yml (tag vm300-backup) as
 # /usr/local/bin/vm300-restic-prune, run daily by vm300-restic-prune.timer.
 set -euo pipefail

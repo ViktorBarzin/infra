@@ -123,7 +123,7 @@
     devvm_fj_sha256: 6803c12eed17bfadb40ba95da2a6ab58f9b4a7dc10eabfe3512fce7e2fe6216f
     # Ansible, the one release every playbook in playbooks/ runs on, in a venv
     # (the last tasks of this play). Ubuntu noble ships ansible-core 2.16, and
-    # ansible.windows over SSH needs 2.18 or later (ADR-0055, VM 300).
+    # ansible.windows over SSH needs 2.18 or later (ADR-0056, VM 300).
     # jmespath is for json_query (pfsense-tailscale.yml). scripts/devvm-bootstrap
     # reads this list to build the same venv on a blank box before its first
     # run. Bump deliberately: install the new release in a scratch venv, run
@@ -4703,7 +4703,7 @@
 
     # ---- 8c2) the VM 300 drift check ----------------------------------------
     # Same shape as the k8s node check above, for VM 300, the shared Windows
-    # machine that playbooks/vm300.yml owns (ADR-0055). Nightly, report only;
+    # machine that playbooks/vm300.yml owns (ADR-0056). Nightly, report only;
     # the VM300Drift* rules in stacks/monitoring read what it pushes.
     - name: Install the VM 300 drift check
       ansible.builtin.copy:

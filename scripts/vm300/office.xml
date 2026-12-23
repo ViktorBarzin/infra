@@ -1,0 +1,16 @@
+<!-- Office LTSC 2024 + Project 2024, volume-licensed, activated by the homelab
+     KMS (the KMS host is set by playbooks/vm300.yml). Used by the Office
+     Deployment Tool on a rebuild: setup.exe /configure office.xml -->
+<Configuration>
+  <Add OfficeClientEdition="64" Channel="PerpetualVL2024">
+    <Product ID="ProPlus2024Volume">
+      <Language ID="en-us" />
+    </Product>
+    <Product ID="ProjectPro2024Volume">
+      <Language ID="en-us" />
+    </Product>
+  </Add>
+  <Updates Enabled="TRUE" Channel="PerpetualVL2024" />
+  <Property Name="AUTOACTIVATE" Value="1" />
+  <Display Level="None" AcceptEULA="TRUE" />
+</Configuration>

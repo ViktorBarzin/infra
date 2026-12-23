@@ -1339,7 +1339,7 @@
       notify: reload postfix
       tags: mail-relay
 
-    # --- VM 300 backup: restic rest-server, append-only (ADR-0055) ---------
+    # --- VM 300 backup: restic rest-server, append-only (ADR-0056) ---------
     # VM 300 sends its nightly restic backup here. Append-only: everyone on
     # VM 300 is a local admin, so the VM must not be able to delete snapshots.
     # vm300-restic-prune prunes on this host and queues the repository for the

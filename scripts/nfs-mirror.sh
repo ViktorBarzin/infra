@@ -83,8 +83,10 @@ EXCLUDES=(
     # same commit).
     --exclude='/t3-state/'
     # VM 300's restic repository, written by its rest-server (playbooks/pve-host.yml,
-    # ADR-0055; added 2026-12-23, exclude in the same commit).
+    # ADR-0056; added 2026-12-23, exclude in the same commit).
     --exclude='/vm300-restic/'
+    # VM 300's installers, read by playbooks/vm300.yml on a rebuild (2026-12-23).
+    --exclude='/vm300-installers/'
     # Hand-made pre-upgrade backups (manual-upgrade-YYYYMMDD/<item>/), written
     # straight to /mnt/backup by upgrade runs. The 2026-10-15 run created
     # manual-upgrade-20261015/ without this line, and the 23:20 UTC mirror

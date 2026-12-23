@@ -1,6 +1,6 @@
 # restic's rest-server for VM 300's backups, append-only: VM 300 can add
 # snapshots but never delete them; vm300-restic-prune prunes on the host.
-# Installed by playbooks/pve-host.yml (tag vm300-backup). ADR-0055.
+# Installed by playbooks/pve-host.yml (tag vm300-backup). ADR-0056.
 [Unit]
 Description=restic rest-server for VM 300 backups (append-only)
 After=network-online.target

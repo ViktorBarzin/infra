@@ -1,6 +1,6 @@
 # Signs a second Windows user in on VM 300 after a boot, then gives the console
-# back to the autologon user. Installed by `scripts/viber-relay-deploy.py signin`
-# as the SYSTEM startup task `second-signin`; docs/architecture/viber.md.
+# back to the autologon user. Installed by playbooks/vm300.yml as the SYSTEM
+# startup task `second-signin`; docs/architecture/viber.md.
 #
 # Windows 10 Pro signs one user in by itself, and an RDP sign-in for a second
 # user is refused while the console user does not answer the hand-over prompt.

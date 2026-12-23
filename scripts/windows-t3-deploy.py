@@ -1,31 +1,33 @@
 #!/usr/bin/env python3
 """Install the Windows linked environments on VM 300 (ADR-0054).
 
-  windows-t3-deploy.py setup  [--account wizard|emo|all]   # machine + per-user install, start T3
+  windows-t3-deploy.py setup  [--account wizard|emo|all]   # per-user install, start T3
   windows-t3-deploy.py link   [--account wizard|emo|all]   # link the devvm user's T3 to its Windows T3
   windows-t3-deploy.py status                              # each Windows T3's descriptor, via its route
   windows-t3-deploy.py before-restart                      # set VM 300's RAM (pending), record each user's apps
   windows-t3-deploy.py after-restart                       # check Emo is back, restart missing apps, check T3
 
+The machine side (folders, console lock, updater, server logon tasks, firewall
+rule, Node and Git) is in playbooks/vm300.yml (ADR-0056); apply it first on a
+new machine. setup here does what needs a user's own session and the devvm
+user's files: Claude Code, uv, Windows-MCP, the Pool key, git credentials.
+
 A VM 300 restart must be a Proxmox stop/start (`qm reboot 300` or the API's
 status/reboot): a restart from inside Windows does not apply pending changes.
 After it Windows signs only wizard in (autologon); the SYSTEM boot task
 second-signin (scripts/vm300/second-signin.ps1, installed by
-`viber-relay-deploy.py signin --account emo`) signs Emo in and hands the console
+playbooks/vm300.yml) signs Emo in and hands the console
 back. after-restart waits for that, runs the task once more if Emo is still
 missing, starts any app that ran in Emo's session before and is missing now,
 and checks both T3 servers.
 """
-import argparse, hashlib, json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pve_guest import CTX, PVE_API, Guest, vault
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ASSETS = os.path.join(HERE, "windows-t3")
 NODE, VMID = "pve", 300
 ROOT = r"C:\ProgramData\t3-windows"
-CLUSTER_NODES = "10.0.20.0/24"  # Traefik's backend traffic leaves from the node IPs
 
 ACCOUNTS = {
     "wizard": {"winuser": "wizard", "port": 3773, "host": "t3-windows.viktorbarzin.me",
@@ -70,110 +72,6 @@ def devvm_version():
     req = urllib.request.Request("https://t3.viktorbarzin.me/.well-known/t3/environment", headers=UA)
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.load(r)["serverVersion"]
-
-
-def node24_msi_url():
-    with urllib.request.urlopen(urllib.request.Request("https://nodejs.org/dist/index.json", headers=UA), timeout=20) as r:
-        rel = next(x for x in json.load(r) if x["version"].startswith("v24.") and x["lts"])
-    v = rel["version"]
-    return v, f"https://nodejs.org/dist/{v}/node-{v}-x64.msi"
-
-
-def git_installer_url():
-    r = subprocess.run(["gh", "api", "repos/git-for-windows/git/releases/latest", "--jq",
-                        '.assets[] | select(.name | test("^Git-[0-9.]+-64-bit\\\\.exe$")) | .browser_download_url'],
-                       capture_output=True, text=True)
-    url = r.stdout.strip().splitlines()[0] if r.stdout.strip() else ""
-    if not url:
-        sys.exit(f"could not find the Git for Windows installer: {r.stderr.strip()}")
-    return url
-
-
-# --- machine-wide ------------------------------------------------------------
-
-def machine(g):
-    print("machine: files")
-    check(g, f"""
-$ErrorActionPreference='Stop'
-New-Item -ItemType Directory -Force -Path '{ROOT}','{ROOT}\\console','{ROOT}\\versions' | Out-Null
-icacls '{ROOT}\\console' /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null   # Users may take the lock
-""", "create dirs")
-    files = {name: open(os.path.join(ASSETS, name), "rb").read()
-             for name in ("console.ps1", "console-switch.ps1", "update.ps1", "CLAUDE.md")}
-    accounts = [{"winuser": a["winuser"], "port": a["port"], "task": f"t3-serve-{a['winuser']}"} for a in ACCOUNTS.values()]
-    files["accounts.json"] = json.dumps(accounts, indent=1).encode()
-    have = json.loads(check(g, f"""
-# a shared read: Get-FileHash fails silently on a file another process holds open for writing
-$sha = [Security.Cryptography.SHA256]::Create(); $h = @{{}}
-Get-ChildItem '{ROOT}' -File | ForEach-Object {{
-  $fs = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite,Delete')
-  try {{ $h[$_.Name] = -join ($sha.ComputeHash($fs) | ForEach-Object {{ $_.ToString('x2') }}) }} finally {{ $fs.Close() }}
-}}
-$h | ConvertTo-Json -Compress
-""", "hash files").strip() or "{}")
-    for name, data in files.items():  # rewrite only what changed
-        if have.get(name) != hashlib.sha256(data).hexdigest():
-            g.write(data, f"{ROOT}\\{name}")
-            print(f"  wrote {name}")
-
-    v, msi = node24_msi_url()
-    print(f"machine: Node {v}")
-    check(g, f"""
-$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
-$have = try {{ & 'C:\\Program Files\\nodejs\\node.exe' -v }} catch {{ '' }}
-if ($have -ne '{v}') {{
-  $f = "$env:TEMP\\node-{v}-x64.msi"
-  Invoke-WebRequest -UseBasicParsing -Uri '{msi}' -OutFile $f
-  $p = Start-Process msiexec.exe -ArgumentList '/i',$f,'/qn','/norestart' -Wait -PassThru
-  Remove-Item $f -Force
-  if ($p.ExitCode -notin 0,3010) {{ throw "msiexec exit $($p.ExitCode)" }}
-}}
-& 'C:\\Program Files\\nodejs\\node.exe' -v
-""", "install Node", 900)
-
-    print("machine: Git for Windows")
-    url = git_installer_url()
-    check(g, f"""
-$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
-if (-not (Test-Path 'C:\\Program Files\\Git\\cmd\\git.exe')) {{
-  $f = "$env:TEMP\\git-setup.exe"
-  Invoke-WebRequest -UseBasicParsing -Uri '{url}' -OutFile $f
-  $p = Start-Process $f -ArgumentList '/VERYSILENT','/NORESTART','/NOCANCEL','/SP-','/SUPPRESSMSGBOXES' -Wait -PassThru
-  Remove-Item $f -Force
-  if ($p.ExitCode -ne 0) {{ throw "git setup exit $($p.ExitCode)" }}
-}}
-& 'C:\\Program Files\\Git\\cmd\\git.exe' --version
-""", "install Git", 900)
-
-    print("machine: firewall and tasks")
-    ports = ",".join(str(a["port"]) for a in ACCOUNTS.values())
-    serve_tasks = "\n".join(f"""
-$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless "{ROOT}\\current\\t3.exe" serve --host 0.0.0.0 --port {a['port']} --base-dir "C:\\Users\\{a['winuser']}\\.t3"'
-$p = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\\{a['winuser']}" -LogonType Interactive -RunLevel Highest
-$t = New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\\{a['winuser']}"
-Register-ScheduledTask -Force -TaskPath '\\t3-windows\\' -TaskName 't3-serve-{a['winuser']}' -Action $a -Principal $p -Trigger $t -Settings $serveSet | Out-Null
-""" for a in ACCOUNTS.values())
-    check(g, f"""
-$ErrorActionPreference='Stop'
-Get-NetFirewallRule -DisplayName 't3-windows' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-New-NetFirewallRule -DisplayName 't3-windows' -Direction Inbound -Protocol TCP -LocalPort {ports} -RemoteAddress {CLUSTER_NODES} -Action Allow | Out-Null
-
-$sys = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-$ps = 'powershell.exe'
-$set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-$a = New-ScheduledTaskAction -Execute $ps -Argument '-NoProfile -ExecutionPolicy Bypass -File "{ROOT}\\console-switch.ps1"'
-Register-ScheduledTask -Force -TaskPath '\\t3-windows\\' -TaskName 'console-switch' -Action $a -Principal $sys -Settings $set | Out-Null
-$svc = New-Object -ComObject Schedule.Service; $svc.Connect()
-$svc.GetFolder('\\t3-windows').GetTask('console-switch').SetSecurityDescriptor('D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;AU)', 0)
-
-$a = New-ScheduledTaskAction -Execute $ps -Argument '-NoProfile -ExecutionPolicy Bypass -File "{ROOT}\\update.ps1"'
-$t = New-ScheduledTaskTrigger -Once -At (Get-Date).Date.AddMinutes(17) -RepetitionInterval (New-TimeSpan -Hours 1)
-Register-ScheduledTask -Force -TaskPath '\\t3-windows\\' -TaskName 'update' -Action $a -Principal $sys -Trigger $t -Settings $set | Out-Null
-
-$serveSet = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-{serve_tasks}
-'ok'
-""", "firewall and tasks")
 
 
 # --- per account ---------------------------------------------------------------
@@ -482,7 +380,6 @@ def main():
     if args.cmd == "after-restart":
         return after_restart(g)
     if args.cmd == "setup":
-        machine(g)
         for n in names:
             setup_account(g, n)
         start(g)
