@@ -83,6 +83,21 @@ class FakeRunner:
         return self.codes.get(len(self.calls), 0)
 
 
+class FakeRestorer:
+    """The Session store's copy: writes the given files under the scratch home it is handed."""
+
+    def __init__(self, files=None):
+        self.files, self.calls = files or {}, []
+
+    def restore(self, user, session_id, root):
+        self.calls.append((user, session_id, root))
+        rel = self.files.get((user, session_id))
+        if rel is None:
+            return False
+        _transcript(os.path.join(root, rel), '{"type":"user","restored":true}\n')
+        return True
+
+
 def _claude_settings(home, pk="pk-lf-w", sk="sk-lf-w", user=None):
     """The user's keys as t3-provision-users writes them (session_viewer_client.apply)."""
     os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
@@ -142,11 +157,13 @@ def _world(tmp_path):
     return homes, sql
 
 
-def _main(args, homes, sql, http=None, runner=None, out=None):
+def _main(args, homes, sql, http=None, runner=None, out=None, restorer=None):
     out = out if out is not None else io.StringIO()
     http = http if http is not None else FakeHttp()
     runner = runner if runner is not None else FakeRunner()
-    code = bf.main(args, bf.Deps(sql=sql, http=http, runner=runner, home_of=homes.__getitem__, out=out))
+    restorer = restorer if restorer is not None else FakeRestorer()
+    code = bf.main(args, bf.Deps(sql=sql, http=http, runner=runner, home_of=homes.__getitem__, out=out,
+                                 restorer=restorer))
     return code, out.getvalue(), http, runner
 
 
@@ -243,6 +260,33 @@ def test_backfill_disk_limit_missing_transcript_is_logged_and_skipped(tmp_path):
     assert code == 0
     assert [p.get("session_id") for p in _payloads(runner)] == ["w1", None]
     assert "e1" in out and "missing" in out
+
+
+def test_backfill_last_30_days_replays_a_deleted_transcript_from_the_store(tmp_path):
+    # 103 of 1,790 sessions in the first run had their transcripts deleted from
+    # disk; the store still holds them. The copy goes outside what the hourly
+    # ingest ships, and stays, so a rerun finds it and the plugin's own records.
+    homes, sql = _world(tmp_path)
+    os.remove(os.path.join(homes["emo"], ".claude/projects/-home-emo/e1.jsonl"))
+    os.remove(os.path.join(homes["wizard"], ".codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-c1.jsonl"))
+    restorer = FakeRestorer({("emo", "e1"): ".claude/projects/-home-emo/e1.jsonl",
+                             ("wizard", "c1"): ".codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-c1.jsonl"})
+    code, out, _, runner = _main([], homes, sql, restorer=restorer)
+    emo_root = os.path.join(homes["emo"], ".cache", "langfuse-backfill")
+    wiz_root = os.path.join(homes["wizard"], ".cache", "langfuse-backfill")
+    assert code == 0
+    assert restorer.calls == [("emo", "e1", emo_root), ("wizard", "c1", wiz_root)]
+    assert [p["transcript_path"] for p in _payloads(runner)] == [
+        os.path.join(emo_root, ".claude/projects/-home-emo/e1.jsonl"),
+        os.path.join(homes["wizard"], ".claude/projects/-home-wizard/w1.jsonl"),
+        os.path.join(wiz_root, ".codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-c1.jsonl")]
+    assert "0 transcripts missing" in out and "skip, transcript missing" not in out
+
+    _, out, _, again = _main([], homes, sql, restorer=restorer, http=FakeHttp(traces={"e1": 0}))
+    assert len(restorer.calls) == 2
+    assert again.calls == runner.calls
+    restored = os.path.join(emo_root, ".claude/projects/-home-emo/e1.jsonl")
+    assert hashlib.sha256(f"e1::{restored}".encode()).hexdigest() in out
 
 
 def test_backfill_disk_limit_failed_replay_continues_and_exits_nonzero(tmp_path):

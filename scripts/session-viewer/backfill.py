@@ -14,15 +14,22 @@ whose own Langfuse settings exist are replayed: ~/.claude/langfuse.json for
 Claude Code and ~/.codex/langfuse.json for Codex, both written by
 t3-provision-users (scripts/workstation/session_viewer_client.py).
 
+A transcript deleted from disk since the store ingested it is written back
+from the store (`homelab claude-sessions restore --session`) under
+~/.cache/langfuse-backfill, as its owner, and replayed from there. The hourly
+ingest does not ship ~/.cache, and the copy stays, so a rerun finds it and
+the plugin's records of it again.
+
 Each transcript goes through the same plugin that traces live sessions, as
 its owner, under the Session store ingest's disk read limit and a time limit
 per replay. A Claude Code replay gets the environment the managed hook
 (playbooks/files/devvm/langfuse-claude-hook) builds, from that hook's own
-code, less its short live export timeout, and runs the same pinned uv. The
+code, with a longer export timeout and span queue, on the same pre-built
+Python environment. The
 plugins remember what they handed on
 (~/.claude/state/langfuse_state.json and <rollout>.jsonl.langfuse), so a
 second run does not send a turn twice (backfill.no-duplicates). This script
-keeps no state of its own and never touches theirs.
+keeps no state of its own beyond the restored copies, and never touches theirs.
 
 A replay that exits 0 proves little. The Claude plugin exits 0 on every error
 and records turns as sent before its flush, which it caps at 5 s; a dropped
@@ -48,6 +55,7 @@ failed; 4 a session is missing from the viewer.
 
 import argparse
 import base64
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -74,6 +82,10 @@ NICE = "15"
 REPLAY_TIME_LIMIT_S = 3600
 # Only a rollout in a day folder bounds the Codex plugin's subagent walk to ~/.codex/sessions.
 CODEX_DATED_ROLLOUT = re.compile(r"\.codex/sessions/\d{4}/\d{2}/\d{2}/[^/]+\.jsonl")
+# A transcript deleted from disk is written back here from the Session store,
+# relative to the home. The hourly ingest does not ship ~/.cache, and the copy
+# stays so a rerun finds it, and the plugin's records of it, again.
+RESTORE_DIR = os.path.join(".cache", "langfuse-backfill")
 # The managed Claude Code hook, which playbooks/devvm.yml installs as
 # /usr/local/libexec/langfuse/claude-hook.
 CLAUDE_WRAPPER_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -121,6 +133,10 @@ class Runner(Protocol):
     def run(self, argv: list[str], stdin: str, env: dict[str, str]) -> int: ...
 
 
+class Restorer(Protocol):
+    def restore(self, user: str, session_id: str, root: str) -> bool: ...
+
+
 @dataclass(frozen=True)
 class Keys:
     base_url: str
@@ -161,6 +177,7 @@ class Deps:
     runner: Runner
     home_of: Callable[[str], str]
     out: TextIO
+    restorer: Restorer
 
 
 # ----- Session store -----
@@ -402,6 +419,32 @@ def _trace_count(body: object) -> Optional[int]:
         return None
 
 
+def restored_path(s: Session, home: str) -> str:
+    return os.path.join(home, RESTORE_DIR, os.path.relpath(s.transcript, home))
+
+
+def replay_path(s: Session, home: str) -> Optional[str]:
+    """The transcript on disk, else its copy from the Session store, else None."""
+    for path in (s.transcript, restored_path(s, home)):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+class HomelabRestorer:
+    """`homelab claude-sessions restore` of one session, unpacked as its owner under root."""
+
+    def restore(self, user: str, session_id: str, root: str) -> bool:
+        tar = subprocess.Popen([HOMELAB, "claude-sessions", "restore", "--user", user, "--session", session_id,
+                                "--tar", "-"], stdout=subprocess.PIPE)
+        unpack = subprocess.run(["runuser", "-u", user, "--", "sh", "-c",
+                                 'mkdir -p -m 700 "$1" && tar -x --skip-old-files -C "$1"', "sh", root],
+                                stdin=tar.stdout, check=False)
+        assert tar.stdout is not None
+        tar.stdout.close()
+        return tar.wait() == 0 and unpack.returncode == 0
+
+
 def claude_state_key(s: Session) -> str:
     """The key of this session in ~/.claude/state/langfuse_state.json (plugin get_session_state_key)."""
     return hashlib.sha256(f"{s.session_id}::{s.transcript}".encode()).hexdigest()
@@ -486,16 +529,27 @@ def main(args: list[str], deps: Deps) -> int:
     if not preflight(deps.http, keysets, log):
         return 1
     if opts.check:
+        for i, s in enumerate(jobs):
+            path = replay_path(s, deps.home_of(s.os_user))
+            if path is not None:
+                jobs[i] = dataclasses.replace(s, transcript=path)
         absent = check(deps.http, jobs, settings, log)
         return 1 if absent is None else (4 if absent else 0)
 
     missing = failed = 0
     for i, s in enumerate(jobs, 1):
         label = f"[{i}/{len(jobs)}] {s.os_user} {s.tool} {s.session_id}"
-        if not os.path.isfile(s.transcript):
+        home = deps.home_of(s.os_user)
+        path = replay_path(s, home)
+        if path is None and deps.restorer.restore(s.os_user, s.session_id, os.path.join(home, RESTORE_DIR)):
+            path = replay_path(s, home)
+            if path is not None:
+                log(f"{label}: transcript deleted from disk; restored from the session store to {path}")
+        if path is None:
             missing += 1
-            log(f"{label}: skip, transcript missing: {s.transcript}")
+            log(f"{label}: skip, transcript missing on disk and in the session store: {s.transcript}")
             continue
+        s = jobs[i - 1] = dataclasses.replace(s, transcript=path)
         argv, stdin, env = replay_command(s, settings[s.os_user])
         code = deps.runner.run(argv, stdin, env)
         if code != 0:
@@ -519,4 +573,4 @@ if __name__ == "__main__":
     if os.geteuid() != 0:
         sys.exit("run as root: the backfill reads each user's settings and replays as that user")
     sys.exit(main(sys.argv[1:], Deps(sql=HomelabSql(), http=UrllibHttp(), runner=SystemdRunner(),
-                                     home_of=_home_of, out=sys.stdout)))
+                                     home_of=_home_of, out=sys.stdout, restorer=HomelabRestorer())))

@@ -82,7 +82,8 @@ The **Session viewer** adds a way to read sessions. It removes nothing: the **Se
 - The **Session viewer** is down while a session ends: the session still ends normally, without an error, and the turns of that moment are missing from the viewer (they stay in the **Session store**).
 - A user turned off on the user list: their new sessions are not sent; their old ones stay.
 - A very long session (thousands of turns): it still opens; long tool outputs may be shortened in the viewer.
-- A transcript that the backfill cannot read: the backfill logs it, skips it and continues.
+- A transcript deleted from disk since the **Session store** ingested it: the backfill writes the store's copy back outside the folders the hourly ingest ships, and replays that copy. In the first run 103 of 1,790 sessions (6%) had no transcript on disk.
+- A transcript that the backfill cannot read and the store does not hold: the backfill logs it, skips it and continues.
 - The database server is short of memory under network-data inserts: the **Session viewer** slows; the **Session store** ingest and the network inserts keep working.
 - A model the viewer has no price for: tokens show, cost shows as zero.
 
