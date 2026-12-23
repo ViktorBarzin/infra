@@ -458,6 +458,12 @@ appsec:
     #    replay; the ingest rate limit and virtual patching still apply
     #    (viktor/tatkovagradina spec 006 traffic.source-order, Viktor
     #    2026-12-18). Host and path both have to match (chained rule).
+    #  - cloud.viktorbarzin.me/api/v1/ (Cloud's API): only 920420, the content
+    #    type list. The cloud CLI and MCP send a Project File as
+    #    application/yaml, which CRS does not list, so every `cloud plan` and
+    #    `cloud apply` through the edge got a 403, and a few in a row banned
+    #    the caller's address for 4 hours (the home WAN on 2026-12-23). The
+    #    other CRS rules still inspect these requests.
     #  - fleet-boot.viktorbarzin.me/api/report (HA fleet Boxes' event
     #    reports): the JSON detail carries command and failure text from the
     #    Box, which trips the Unix shell rule 932160. A Box's fleet-report
@@ -496,6 +502,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@beginsWith /_t/r/" "t:none,ctl:ruleRemoveById=911100-944999"
         - SecRule REQUEST_HEADERS:Host "@streq fleet-boot.viktorbarzin.me" "id:1000109,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@streq /api/report" "t:none,ctl:ruleRemoveById=911100-944999"
+        - SecRule REQUEST_HEADERS:Host "@streq cloud.viktorbarzin.me" "id:1000110,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@beginsWith /api/v1/" "t:none,ctl:ruleRemoveById=920420"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
