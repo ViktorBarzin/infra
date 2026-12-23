@@ -18,8 +18,17 @@ planned-maintenance design (ADR-0053) replaces it later.
 Sofia side: shop and connectors to 0 and the tunnel origin to mx2. Only one
 side runs the shop at a time, and the data moves with it.
 
-While on mx2, Authentik, Listmonk and Rybbit are down. Existing admin and
-customer sessions keep working; new admin sign-ins do not.
+While on mx2, Authentik, Listmonk and Rybbit are down. What a person sees:
+
+| Who | Behaviour |
+|---|---|
+| Customer | Browse, cart, checkout and order tracking work. Sign-in uses an emailed code through Brevo, so it works. A newsletter sign-up is accepted and reaches Listmonk after the failback. |
+| Admin already signed in | Keeps admin rights. The 15-minute membership re-check cannot reach Authentik, so the last answer stands. |
+| Admin signing in | `/api/auth/start` waits about 2 minutes, then fails. The rest of the shop stays fast meanwhile. |
+
+The first minutes on mx2 can be slow. On start the app publishes its build
+assets, and mx2 swaps the database back in. In a test, a page took 60 s
+and the tunnel reconnected once. After that, pages took 0.2-1.1 s.
 
 Do not open a `homelab maintenance` window for the same shutdown. Its marker
 makes `scripts/tg` refuse the `tatkovagradina` stack, and the failback apply
