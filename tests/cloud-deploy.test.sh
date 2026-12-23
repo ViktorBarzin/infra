@@ -20,7 +20,11 @@
 #      admission policy pins (BUCKET_TASK_IMAGE too) reaches the reconciler
 #      from that same local; the reconciler gets Garage's addresses and the
 #      restore uid, the console its Vault role, and only the reconciler gets
-#      the admin token, as an optional file.
+#      the admin token, as an optional file. App sign-in (the cloud repo's
+#      spec 002-app-sign-in): the reconciler gets AUTHENTIK_TOKEN as a file,
+#      and its AUTHENTIK_ADDRESS, port and pod selector name the pinned
+#      cluster IP, container port and labels of stacks/authentik's sign-in
+#      terminator; the resolver names stay at Cloud's defaults.
 #   3. The Cloud alert group in stacks/monitoring (prometheus_chart_values.tpl)
 #      passes `promtool check rules` and the unit tests in
 #      tests/cloud-deploy/alerts.test.yml: what fires, after how long, and
@@ -38,7 +42,9 @@
 #      view_group on Cloud Users and Cloud Email Vouched; the account holds
 #      it only through `cloud inviters`, which has no other role, parent or
 #      superuser flag; and no other file grants the role, group or account
-#      anything.
+#      anything, except the reconciler's assign and unassign permissions on
+#      that role (stacks/authentik cloud-reconciler.tf), which let it give
+#      cloud-inviter each App's group rights.
 #
 # The cloud code is read from CLOUD_ENV_SERVER (a path to env.server.ts), or
 # else from origin/master of ~/code/cloud.
@@ -95,6 +101,12 @@ grep -q '^- name: Cloud$' "$TMP/cloud.rules.yml" || { echo "FAIL: no \"- name: C
 grep -m1 -B1 -P "^\s*regex: '[^']*tripit_\.\+" "$TPL" >"$TMP/keep.rule" \
   || { echo "FAIL: cannot find the kubernetes-service-endpoints keep regex in $TPL"; exit 1; }
 
+# Authentik's sign-in terminator (stacks/authentik sign-in-address.tf): its
+# pinned cluster IP, container port and labels, which the reconciler's
+# AUTHENTIK_* settings must name.
+cp "$HERE/stacks/authentik/modules/authentik/sign-in-address.tf" "$TMP/sign-in-address.tf" \
+  || { echo "FAIL: stacks/authentik/modules/authentik/sign-in-address.tf is missing"; exit 1; }
+
 FAILS=0
 python3 - "$TMP" <<'PY' || FAILS=$((FAILS + 1))
 import json, pathlib, re, sys
@@ -120,7 +132,8 @@ if got != want:
 
 # 2. Env contract. Names the code reads: env("X"), list("X"), the number
 # helpers, and secret("X") / required("X"), which also read X_FILE.
-read = set(re.findall(r'\b(?:env|list|wholeNumber|positiveNumber|pinnedImage)\("([A-Z0-9_]+)"', src))
+# A call may break its line before the name (positiveNumber(\n "NAME", ...)).
+read = set(re.findall(r'\b(?:env|list|wholeNumber|positiveNumber|pinnedImage|ipv4)\(\s*"([A-Z0-9_]+)"', src))
 secrets = set(re.findall(r'\b(?:secret|required)\("([A-Z0-9_]+)"', src))
 required = set(re.findall(r'\brequired\("([A-Z0-9_]+)"', src))
 # systemSecretsFromEnv() reads its names from a table: ["key", "NAME"].
@@ -162,6 +175,28 @@ for n, f in files.items():
         bad.append(f"{n}_FILE is {path!r}, want {want_path!r} (secret {f['secret']} key {f['key']})")
     if f["secret"] not in loc["reconciler_reload"] and f.get("reload", True):
         bad.append(f"Reloader does not restart the reconciler when {f['secret']} changes")
+# App sign-in (cloud spec 002-app-sign-in, BD2): App, oauth2-proxy, migrate
+# and job pods reach Authentik at the terminator's pinned cluster IP, and
+# Cloud's Calico Allow names its pods and container port. A drift here
+# renders a hostAliases entry admission refuses, or an Allow to nothing.
+sign_in_tf = (d / "sign-in-address.tf").read_text()
+def tf_literal(name):
+    m = re.search(rf'^\s*{name}\s*=\s*"?([^"\n]+?)"?\s*$', sign_in_tf, re.M)
+    return m.group(1) if m else None
+if renv.get("AUTHENTIK_ADDRESS") != tf_literal("cluster_ip"):
+    bad.append(f"AUTHENTIK_ADDRESS is {renv.get('AUTHENTIK_ADDRESS')!r}, want sign-in-address.tf's cluster_ip {tf_literal('cluster_ip')!r}")
+if renv.get("AUTHENTIK_SIGN_IN_PORT") != tf_literal("container_port"):
+    bad.append(f"AUTHENTIK_SIGN_IN_PORT is {renv.get('AUTHENTIK_SIGN_IN_PORT')!r}, want sign-in-address.tf's container_port {tf_literal('container_port')!r}")
+if renv.get("AUTHENTIK_SIGN_IN_NAMESPACE") != "authentik":
+    bad.append("AUTHENTIK_SIGN_IN_NAMESPACE must be authentik, where the terminator runs")
+selector = renv.get("AUTHENTIK_SIGN_IN_POD_SELECTOR") or ""
+for label in ("app.kubernetes.io/name", "app.kubernetes.io/component"):
+    m = re.search(rf'"{re.escape(label)}"\s*=\s*"([^"]+)"', sign_in_tf)
+    if not m or f"{label} == '{m.group(1)}'" not in selector:
+        bad.append(f"AUTHENTIK_SIGN_IN_POD_SELECTOR {selector!r} does not match the terminator's {label} label")
+for n in ("AUTHENTIK_SIGNING_KEY_NAME", "AUTHENTIK_EMAIL_MAPPING_NAME", "AUTHENTIK_AUTHORIZATION_FLOW", "AUTHENTIK_INVALIDATION_FLOW"):
+    if n in renv:
+        bad.append(f"{n} is set; infra's names are Cloud's defaults, so set it only when one differs")
 mounts = {}
 for n, f in files.items():
     if mounts.setdefault(f["mount"], f["secret"]) != f["secret"]:
@@ -438,9 +473,25 @@ for field in ("parent", "parents", "is_superuser"):
         bad.append(f"cloud inviters sets {field}; it must have no parent and no superuser flag")
 if len(re.findall(r'authentik_group\.cloud_inviters\.id', inviter)) != 1:
     bad.append("authentik_group.cloud_inviters is used elsewhere in cloud-inviter.tf; it must hold only the inviter account")
-# No other file grants the role anything, or puts anyone in its group.
+# No other file grants the role anything, or puts anyone in its group. One
+# exception (cloud spec 002-app-sign-in, infra item 2): the reconciler's role
+# holds assign_role_permissions and unassign_role_permissions on
+# cloud-inviter's role, as an object permission, so it can give that role
+# each App's group rights at run time (stacks/authentik cloud-reconciler.tf).
+# That one resource may name the role, and nothing else there may.
+reconciler_tf = root / "stacks/authentik/cloud-reconciler.tf"
 for tf in (root / "stacks").rglob("*.tf"):
     text = tf.read_text()
+    if tf == reconciler_tf:
+        m = re.search(r'resource "authentik_rbac_permission_role" "cloud_reconciler_assign_to_inviter" \{(.*?)\n\}', text, re.S)
+        body = m.group(1) if m else ""
+        if m and (attr(body, "role") != "authentik_rbac_role.cloud_reconciler.id" or attr(body, "model") != '"authentik_rbac.role"'
+                  or attr(body, "object_id") != "authentik_rbac_role.cloud_inviter.id" or attr(body, "permission") != '"authentik_rbac.${each.value}"'):
+            bad.append("cloud-reconciler.tf: cloud_reconciler_assign_to_inviter must give the reconciler's role a permission on cloud-inviter's role object, nothing else")
+        mm = re.search(r'cloud_reconciler_role_assign_permissions\s*=\s*toset\(\[(.*?)\]\)', text, re.S)
+        if m and (not mm or set(re.findall(r'"([a-z_]+)"', mm.group(1))) != {"assign_role_permissions", "unassign_role_permissions"}):
+            bad.append("cloud-reconciler.tf: the reconciler may hold only assign_role_permissions and unassign_role_permissions on cloud-inviter's role")
+        text = text.replace(m.group(0), "") if m else text
     if tf.name != "cloud-inviter.tf" and ("authentik_rbac_role.cloud_inviter" in text or "authentik_group.cloud_inviters" in text or "authentik_user.cloud_inviter" in text and "invite-flow" not in tf.name):
         bad.append(f"{tf.relative_to(root)} refers to cloud-inviter's role, group or account; keep them in cloud-inviter.tf")
 for b in bad:

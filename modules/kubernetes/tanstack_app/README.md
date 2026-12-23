@@ -110,7 +110,7 @@ module "app" {
 | `signup_mode` | `request` | New accounts wait for an admin to approve them in the app. |
 | `existing_account_state_prefix` | `null` | Request mode only. Set to the OAuth state prefix the app puts on its sign-in, and the module binds the `<name>-access-request` policy (`modules/authentik/app_signup`) at order 4, so an existing account in none of the app's groups reaches `pending_path` instead of Authentik's access-denied page. Wrongmove uses `request.`. |
 | `access_token_validity` | `minutes=15` | ADR-0001: removing someone from a group takes effect within 15 minutes. |
-| `grant_types` | `["authorization_code"]` | Authentik 2026.x creates a provider with an empty list otherwise, which refuses every authorize request. No `offline_access`, no refresh tokens. |
+| `grant_types` | `["authorization_code"]` | Authentik 2026.x creates a provider with an empty list otherwise, which refuses every authorize request. The module adds `refresh_token`, and the provider carries the `offline_access` mapping, so an app that asks for `offline_access` gets a refresh token (Cloud spec 002-app-sign-in: app-kit re-checks membership from it). |
 | `bind_home_server_admins` | `true` | As for every other app here. |
 | `email_scope_mapping_id` | `null` | Authentik's managed `scope-email` mapping, which sends `email_verified: false` for every account. An app that matches people by a verified email passes its own mapping here (stacks/cloud uses `cloud-email-vouched` from stacks/authentik). |
 

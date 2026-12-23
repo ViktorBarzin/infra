@@ -39,7 +39,7 @@ flowchart LR
 | Reconciler identity and limits | service account `cloud-reconciler`, ClusterRoles, admission policies, Calico tier `cloud` | `stacks/cloud/main.tf`, `access_rules.tf` (M2) |
 | Console identity | service account `cloud-console` with a token, ClusterRole `cloud-console` (get, list on namespaces, Ingresses, IngressRoutes) | `stacks/cloud/console.tf`, `deploy_rules.tf` |
 | Sign-in | Authentik application `cloud` (console, confidential, authorization code and device code), `cloud-cli` (public, device code and refresh token, flow `cloud-cli-authorization` with an always-asked consent stage), groups `Cloud Users` and `Cloud Operators`; both providers send scope mapping `cloud: email (verified when vouched for)` instead of the managed `scope-email` | the module's `authentik.tf`, `stacks/cloud/cli_sign_in.tf`, `stacks/cloud/email_claim.tf` |
-| Apps' sign-in | Authentik application `cloud-apps`, shared by every App's oauth2-proxy, public or private (app-kit K1) | `stacks/authentik/cloud-apps.tf` (M2) |
+| Apps' sign-in | Each App's own Authentik application, public OAuth2 client `cloud-app-<app>-<6 hex>` and groups, made by the reconciler as service account `cloud-reconciler` (cloud spec 002-app-sign-in, D33); the shared `cloud-apps` client (app-kit K1) stays until no App runs on it. See "Apps' own sign-in" below | `stacks/authentik/cloud-reconciler.tf`, `app-signup.tf`, `cloud-apps.tf`, `modules/authentik/sign-in-address.tf`; `stacks/cloud/access_rules.tf`, `deploy_rules.tf` |
 | Guest invites and onboarding | Authentik service account `cloud-inviter` (role: `add_invitation`; for `cloud users add`, global `view_user` and `add_user_to_group` plus `view_group` on `Cloud Users` and `Cloud Email Vouched` only), group `Cloud App Guests`, group `Cloud Email Vouched` (an Operator's email vouch, in `stacks/authentik/cloud-apps.tf`), the guard in `validate-invite-code` and a deny stage on `invitation-enrollment`; token in `secret/cloud/inviter`, read by the console as `CLOUD_INVITER_TOKEN` through ExternalSecret `cloud-console-inviter` (app-kit K5) | `stacks/authentik/cloud-inviter.tf`, `invite-flow.tf`, `stacks/cloud/console.tf` |
 | The `cloud` CLI on the devvm | `@viktorbarzin/cloud` for every user, pinned (app-kit K4) | `playbooks/devvm.yml`, tag `cloud-cli` |
 | Postgres roles | `cloud` (console), `cloud_state`, `cloud_provisioner`, `cloud_projects`. A Project's `p_*` role owns its database and may create only trusted extensions: `vector`, `pg_trgm` and the trusted contrib modules, not PostGIS (`var.pg_cluster_v18_image`; `tests/cloud-postgres.test.sh`) | `stacks/dbaas` |
@@ -654,6 +654,35 @@ an app's own entries join in the commit of its move. The apply order, the
 Operator steps and the entries that wait for a migration are in the cloud
 repo's `docs/build/grants-infra.md`. The runbook's "Grants" section says
 how to add an entry.
+
+## Apps' own sign-in
+
+Since the cloud repo's spec 002-app-sign-in every Cloud App that is not
+internal signs people in on its own Authentik client. The reconciler makes
+each App's application, public OAuth2 client (`cloud-app-<app>-<6 hex>`,
+PKCE) and groups before tofu, as service account `cloud-reconciler`. An
+App's oauth2-proxy runs on that client and admits only the App's groups
+(`--allowed-group`); in `signIn: app` and `oidc` modes there is no
+oauth2-proxy and the edge passes every request to the App.
+
+| Piece | What it is |
+|---|---|
+| Authentik's own address | Service `authentik-sign-in` in `authentik`, pinned ClusterIP 10.101.169.237: a Caddy TLS terminator with the public certificate that serves only `authentik.viktorbarzin.me` and proxies to the Authentik server. Pods `app.kubernetes.io/name=authentik-sign-in`, `app.kubernetes.io/component=sign-in-address`, port 8443. Chosen over a Traefik entry point because it opens no Traefik route: Calico matches addresses, and Traefik's address carries every LAN-only route (`stacks/authentik/modules/authentik/sign-in-address.tf`) |
+| hostAliases | `cloud-managed-pod` admits no `hostAliases`, or exactly one entry, `authentik.viktorbarzin.me` at 10.101.169.237, on app, oauth2-proxy, migrate and job pods only. That is how those pods reach the public name in-cluster |
+| Network | the egress floor `cloud.project-egress-floor` Passes app, oauth2-proxy, migrate and job pods to the terminator's pods on TCP 8443, after the mail-port and toolbox Denies; Cloud's Project policy then allows the same four. Calico sees the pod address after kube-proxy, so the rule names the pods, never the ClusterIP. Traefik's address stays denied. The oauth2-proxy Allow to the Authentik server on 9000 stays for the shared `cloud-apps` shape until the contract step |
+| Admission | `cloud-managed-pod` admits both oauth2-proxy shapes: the shared `cloud-apps` client and each App's own client (`--client-id=cloud-app-<its App>-<6 hex>`, the public URLs on `authentik.viktorbarzin.me`, `--email-domain=*`, at most a fixed number of `--allowed-group`). `cloud-managed-edge-config` admits the pass-through Caddyfile of `signIn: app` and `oidc` beside the others |
+| The reconciler's env and key | `AUTHENTIK_ADDRESS`, `AUTHENTIK_SIGN_IN_NAMESPACE`, `AUTHENTIK_SIGN_IN_POD_SELECTOR` (both terminator labels) and `AUTHENTIK_SIGN_IN_PORT`, from `local.cloud_authentik_sign_in` in `access_rules.tf`, so the reconciler renders the entry and the Allow admission and the floor pass. `AUTHENTIK_TOKEN_FILE` from Vault `secret/cloud/system` `authentik_token`, which `stacks/authentik` writes from the `cloud-reconciler` token; only the reconciler reads it (`deploy_rules.tf`, `reconciler.tf`) |
+
+Rollout is expand then contract. Infra admits both oauth2-proxy shapes
+before Cloud's release, so Apps on the shared client keep running and a
+rollback of Cloud is the previous image alone. A week after every Project
+applied on the release, infra drops the shared shape
+(`cloud_oauth2_proxy_shared_args`, `args_private`, `args_public`), the
+floor's 9000 Allow and Cloud's own 9000 Allow in its `modules/project`.
+`cloud-apps` goes when Cloud's operator report shows no App on it. The
+apply order and live checks are in the cloud repo's
+`docs/build/sign-in-infra.md`; the runbook's "An App's sign-in" covers
+finding an App's objects and rotating the reconciler's key.
 
 ## Connections on the shared primary
 

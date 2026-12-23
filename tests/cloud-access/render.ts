@@ -11,7 +11,10 @@
  *   contract.json          the names infra matches: the edge and
  *                          oauth2-proxy images, the egress exclusions, the
  *                          strip list, the Authentik slug, the namespace and
- *                          the ServersTransport the edge Service names
+ *                          the ServersTransport the edge Service names, and
+ *                          App sign-in's (spec 002-app-sign-in): the client
+ *                          slug prefix, the group limits, Authentik's
+ *                          sign-in address and its pods and port
  *
  *   migrate-job.json       the migrate Job Cloud starts for a Deploy of the
  *                          public App (src/reconciler/migrate-job.ts, B16)
@@ -57,6 +60,12 @@ const out = resolve(outArg);
 const renderer = await import(join(repo, "src/reconciler/render.ts"));
 const fixtures = await import(join(repo, "src/reconciler/render.fixtures.ts"));
 const appConfig = await import(join(repo, "src/app.config.ts"));
+// App sign-in (spec 002-app-sign-in): absent in a cloud checkout from
+// before it.
+const signInFile = join(repo, "src/lib/sign-in.ts");
+const signInLib = (await Bun.file(signInFile).exists())
+	? await import(signInFile)
+	: null;
 
 const spec = {
 	project: fixtures.CTX.project,
@@ -99,7 +108,7 @@ async function writeRoot(dir: string, projectFile: unknown, images = {}) {
 	// Each Bucket's Garage key, which the reconciler's worker passes as
 	// TF_VAR_bucket_keys (B26) and never writes to a file; a stand-in here.
 	const buckets = (r.tfvarsJson as { buckets?: Record<string, unknown> }).buckets;
-	const tfvars =
+	const withKeys =
 		main.variable?.bucket_keys && buckets && Object.keys(buckets).length > 0
 			? {
 					...r.tfvarsJson,
@@ -111,6 +120,12 @@ async function writeRoot(dir: string, projectFile: unknown, images = {}) {
 					),
 				}
 			: r.tfvarsJson;
+	// Each App's Authentik client, which the reconciler makes before tofu and
+	// passes as TF_VAR_sign_in (spec 002-app-sign-in); Cloud's own stand-in.
+	const tfvars =
+		main.variable?.sign_in && fixtures.signInTfVars
+			? { ...withKeys, sign_in: fixtures.signInTfVars(r.tfvarsJson) }
+			: withKeys;
 	await writeFile(
 		join(dir, "terraform.tfvars.json"),
 		JSON.stringify(tfvars, null, 2),
@@ -119,6 +134,19 @@ async function writeRoot(dir: string, projectFile: unknown, images = {}) {
 }
 
 const rendered = await writeRoot(out, spec, { menu: MENU_IMAGE });
+
+// A Job's sign-in as the reconciler passes it (migrate-job.ts JobSignIn):
+// Authentik's public URL and sign-in address, and menu's client. Undefined
+// before spec 002-app-sign-in, so the Job has no hostAliases entry.
+const menuSignIn = fixtures.signInTfVars
+	? {
+			authentik: {
+				url: fixtures.INSTANCE.authentik.url,
+				address: fixtures.INSTANCE.authentik.address,
+			},
+			entry: fixtures.signInTfVars(rendered.tfvarsJson).menu ?? null,
+		}
+	: undefined;
 
 // The migrate Job Cloud starts for a Deploy of menu (B16), built by Cloud's
 // own code from menu's rendered variables. A cloud checkout from before B16
@@ -137,6 +165,7 @@ if (await Bun.file(migrateJobFile).exists()) {
 		appPort: fixtures.INSTANCE.appPort,
 		ephemeral: APP_EPHEMERAL,
 		activeDeadlineSeconds: 900,
+		signIn: menuSignIn,
 	});
 	await writeFile(join(out, "migrate-job.json"), JSON.stringify(job, null, 2));
 }
@@ -172,6 +201,7 @@ if (await Bun.file(jobRunsFile).exists()) {
 		ephemeral: APP_EPHEMERAL,
 		activeDeadlineSeconds: runs.JOB_ACTIVE_DEADLINE_SECONDS,
 		ttlSecondsAfterFinished: runs.JOB_RUN_TTL_SECONDS,
+		signIn: menuSignIn,
 	});
 	await writeFile(join(out, "one-off-job.json"), JSON.stringify(job, null, 2));
 }
@@ -300,6 +330,14 @@ await writeFile(
 			edgeServersTransport:
 				appConfig.app.reconciler.edgeServersTransport ?? null,
 			apps: Object.keys(rendered.tfvarsJson.apps),
+			// App sign-in (spec 002-app-sign-in); null before it.
+			signIn: signInLib
+				? {
+						slugPrefix: signInLib.SIGN_IN_SLUG_PREFIX,
+						maxGroups: signInLib.MAX_GROUPS,
+						maxGroupName: signInLib.MAX_GROUP_NAME,
+					}
+				: null,
 			postgres: Object.keys(rendered.tfvarsJson.postgres),
 		},
 		null,

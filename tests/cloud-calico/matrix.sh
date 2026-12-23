@@ -62,6 +62,12 @@ probe "$ns" app-pricing "{\"$C\": \"app\", \"$S\": \"pricing\", \"$A\": \"intern
 # A psql toolbox of the Postgres Service (B22): the floor lets it reach DNS
 # and the CNPG primary only.
 probe "$ns" toolbox-db "{\"$C\": \"toolbox\", \"$S\": \"db\"}"
+# A Deploy's migrations and a one-off job of menu, which sign in like its App
+# pods, and a worker of menu, which does not (the cloud repo's spec
+# 002-app-sign-in).
+probe "$ns" migrate-menu "{\"$C\": \"migrate\", \"$S\": \"menu\"}"
+probe "$ns" job-menu "{\"$C\": \"job\", \"$S\": \"menu\"}"
+probe "$ns" worker-menu "{\"$C\": \"worker\", \"$S\": \"menu-jobs\"}"
 # A pod of the private App that listens on the mail ports and on 8080
 # (agnhost porter; the sysctl lets it bind ports under 1024 as non-root).
 # Its own edge reaches it, so a refused mail port shows the Deny rule.
@@ -92,7 +98,7 @@ probe p-third app-quotes "{\"$C\": \"app\", \"$S\": \"quotes\", \"$A\": \"intern
 # Every probe answers its kubelet readiness probe, which comes from the node:
 # the floors must not block it.
 # Cloud's own pods may still be terminating, so wait for the probes by name.
-if k wait --for=condition=Ready -n "$ns" pod/app-recipes pod/mail-recipes pod/edge-recipes pod/edge-recipes-old pod/auth-recipes pod/app-menu pod/edge-menu pod/auth-menu pod/app-pricing pod/toolbox-db --timeout=180s >/dev/null 2>&1 \
+if k wait --for=condition=Ready -n "$ns" pod/app-recipes pod/mail-recipes pod/edge-recipes pod/edge-recipes-old pod/auth-recipes pod/app-menu pod/edge-menu pod/auth-menu pod/app-pricing pod/toolbox-db pod/migrate-menu pod/job-menu pod/worker-menu --timeout=180s >/dev/null 2>&1 \
   && k wait --for=condition=Ready -n p-other pod/edge-recipes pod/app-other --timeout=60s >/dev/null 2>&1 \
   && k wait --for=condition=Ready -n p-third pod/app-shop pod/app-quotes --timeout=60s >/dev/null 2>&1; then
   ok "every probe pod in $ns and p-other passes the kubelet's readiness probe"
@@ -154,6 +160,21 @@ can    "$ns" app-recipes "pg.dbaas.svc.cluster.local:5432"  "App pods resolve a 
 cannot "$ns" app-recipes "$(ip authentik server):9000"     "App pods do not reach the Authentik server"
 can    "$ns" auth-recipes "$(ip authentik server):9000"    "oauth2-proxy reaches the Authentik server on 9000"
 cannot "$ns" auth-recipes "$(ip vault vault):8200"         "oauth2-proxy does not reach Vault"
+# Authentik's sign-in terminator (spec 002-app-sign-in, BD2): the floor
+# passes it to the pods that sign people in, Cloud's Project policy allows
+# them, and Calico sees the pod and 8443 after kube-proxy.
+sign_in="$(ip authentik sign-in):8443"
+sign_in_svc="$(k get service authentik-sign-in -n authentik -o jsonpath='{.spec.clusterIP}'):443"
+can    "$ns" app-recipes "$sign_in"                        "App pods reach Authentik's sign-in terminator on 8443"
+can    "$ns" app-recipes "$sign_in_svc"                    "App pods reach Authentik's sign-in Service on 443"
+can    "$ns" auth-recipes "$sign_in"                       "oauth2-proxy reaches Authentik's sign-in terminator on 8443"
+can    "$ns" migrate-menu "$sign_in"                       "a migrate pod reaches Authentik's sign-in terminator on 8443"
+can    "$ns" job-menu "$sign_in_svc"                       "a one-off job pod reaches Authentik's sign-in Service on 443"
+cannot "$ns" worker-menu "$sign_in"                        "a worker pod does not reach Authentik's sign-in terminator"
+cannot "$ns" edge-recipes "$sign_in"                       "an edge pod does not reach Authentik's sign-in terminator"
+cannot "$ns" toolbox-db "$sign_in"                         "a psql toolbox does not reach Authentik's sign-in terminator"
+cannot "$ns" app-recipes "$(ip traefik client):8080"       "App pods do not reach Traefik (the sign-in goes to the terminator, never Traefik)"
+cannot "$ns" migrate-menu "$(ip authentik server):9000"    "a migrate pod does not reach the Authentik server"
 cannot "$ns" app-recipes "$(ip vault vault):8200"          "App pods do not reach Vault"
 cannot "$ns" app-recipes "10.96.0.1:443"                   "App pods do not reach the API server's ClusterIP"
 node_ip="$(k get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
@@ -224,6 +245,13 @@ cannot "$ns" toolbox-db "$mailserver"                      "creds.own-path-only:
 cannot "$ns" edge-recipes "$mailserver"                    "creds.own-path-only: with an allow-all Project policy, the floor still denies an edge -> the homelab mail server on 587"
 cannot "$ns" auth-recipes "$mailserver"                    "creds.own-path-only: with an allow-all Project policy, the floor still denies an oauth2-proxy -> the homelab mail server on 587"
 cannot "$ns" toolbox-db "$(ip homelab-app client):8080"    "with an allow-all Project policy, the floor still denies a psql toolbox -> a homelab namespace"
+# The floor's sign-in Pass names its source: only the pods that sign people in.
+can    "$ns" job-menu "$sign_in"                           "with an allow-all Project policy, a one-off job pod reaches Authentik's sign-in terminator (the floor's Pass)"
+cannot "$ns" toolbox-db "$sign_in"                         "with an allow-all Project policy, the floor still denies a psql toolbox -> Authentik's sign-in terminator"
+cannot "$ns" edge-recipes "$sign_in"                       "with an allow-all Project policy, the floor still denies an edge -> Authentik's sign-in terminator"
+cannot "$ns" worker-menu "$sign_in"                        "with an allow-all Project policy, the floor still denies a worker -> Authentik's sign-in terminator"
+cannot "$ns" app-recipes "$(ip traefik client):8080"       "with an allow-all Project policy, the floor still denies App pods -> Traefik"
+cannot "$ns" app-recipes "$(ip authentik server):9000"     "with an allow-all Project policy, the floor still denies App pods -> the Authentik server"
 k delete networkpolicies.projectcalico.org allow-all -n "$ns" >/dev/null 2>&1 || bad "could not delete the allow-all Project policy"
 
 k delete pod --all -n "$ns" --wait=false >/dev/null 2>&1

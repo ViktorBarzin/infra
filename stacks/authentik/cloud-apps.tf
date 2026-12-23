@@ -4,12 +4,25 @@
 # K1, 2026-11-14).
 #
 # One OAuth2 provider and application, `cloud-apps`, owned by this repo and
-# used by the oauth2-proxy of every App, public or private. Cloud's
-# reconciler creates no Authentik object and holds no Authentik credential.
-# It was first given an RBAC role to create one provider and application per
-# App, but Authentik RBAC cannot limit group names, binding targets or group
-# parents, and with core_default_app_access off (system-settings.tf) an
-# unbound application admits nobody. So the binding lives here, once.
+# used by the oauth2-proxy of every App made before Cloud spec
+# 002-app-sign-in. Until 002 Cloud's reconciler created no Authentik object:
+# Authentik RBAC cannot limit group names, binding targets or group parents,
+# and with core_default_app_access off (system-settings.tf) an unbound
+# application admits nobody, so the binding lived here, once.
+#
+# D33 (cloud repo, docs/build/full-migration/decisions.md) changes that.
+# Each App gets its own application, public client and groups, which the
+# reconciler makes with a role of GLOBAL rights (cloud-reconciler.tf, which
+# lists what a leaked key can do: in short, what an Authentik administrator
+# can). Viktor accepted that risk; the option of global add rights plus
+# object rights on the reconciler's own objects was offered and declined.
+# The reconciler's key is authentik_token in secret/cloud/system, merged by
+# the write at the end of this file.
+#
+# cloud-apps stays while any App reads it: Apps keep running on it until the
+# release of 002 moves each one to its own client. It goes when Cloud's
+# operator report (GET /api/v1/operator/sign-in) shows no App on it (002's
+# infra item 9, a later step in the cloud repo's docs/build/sign-in-infra.md).
 #
 # Who gets through Authentik: active, signed-in people whose email something
 # has vouched for (policy below). A private App's oauth2-proxy then admits
@@ -288,6 +301,14 @@ resource "authentik_policy_binding" "cloud_apps_active_users" {
 #                                            001-grants); an Operator writes it
 #                                            by hand (docs/runbooks/cloud.md,
 #                                            "The Headscale API key")
+#   authentik_token                          the reconciler's Authentik key
+#                                            (cloud spec 002-app-sign-in, D33,
+#                                            cloud-reconciler.tf). Not by
+#                                            hand: every write copies it from
+#                                            generated/authentik/tokens/
+#                                            cloud-reconciler (below). Carried
+#                                            as well, so the live value stays
+#                                            if that path's key is ever empty.
 locals {
   cloud_system_carried_keys = [
     "secrets_private_key",
@@ -309,6 +330,9 @@ locals {
     # it here the next bump of data_json_wo_version deletes it, and every
     # tailnet Grant fails as tailnet_unavailable.
     "headscale_api_key",
+    # App sign-in (cloud spec 002-app-sign-in, D33): the reconciler's
+    # Authentik key. Without it every App's sign-in change fails.
+    "authentik_token",
   ]
   cloud_system_live = length(ephemeral.vault_kv_secret_v2.cloud_system_live) > 0 ? ephemeral.vault_kv_secret_v2.cloud_system_live[0].data : {}
 }
@@ -335,16 +359,31 @@ ephemeral "vault_kv_secret_v2" "cloud_github_narrow" {
   name  = "cloud/github-narrow"
 }
 
+# The reconciler's Authentik key, written by module.cloud_reconciler_token
+# (cloud-reconciler.tf) during the same apply that creates it. `name` reads
+# the module's key_version, which is unknown while the module (re)writes the
+# key, so OpenTofu opens this read during apply, after the write, instead of
+# during plan, when the path may not exist yet. The name is the module's
+# vault_path either way.
+ephemeral "vault_kv_secret_v2" "cloud_reconciler_token" {
+  mount = "secret"
+  name  = module.cloud_reconciler_token.key_version == null ? module.cloud_reconciler_token.vault_path : module.cloud_reconciler_token.vault_path
+}
+
 # The write happens only when data_json_wo_version changes. Bump it after a
-# change to cloud/github-narrow or to the client secret. Every write reads the
-# carried keys from the live secret first, so a bump loses none of them.
+# change to cloud/github-narrow, to the client secret or to the reconciler's
+# Authentik key (a rotation). Every write reads the carried keys from the live
+# secret first, so a bump loses none of them; authentik_token is then taken
+# from the reconciler token's own path. Version 2 (cloud spec 002): the first
+# write of authentik_token.
 resource "vault_kv_secret_v2" "cloud_system" {
   mount                = "secret"
   name                 = "cloud/system"
-  data_json_wo_version = 1
+  data_json_wo_version = 2
   disable_read         = true
   data_json_wo = jsonencode(merge(
     { for k in local.cloud_system_carried_keys : k => lookup(local.cloud_system_live, k, null) if lookup(local.cloud_system_live, k, null) != null },
+    { for k, v in { authentik_token = lookup(ephemeral.vault_kv_secret_v2.cloud_reconciler_token.data, module.cloud_reconciler_token.vault_field, null) } : k => v if v != null && v != "" },
     {
       cloud_apps_client_id     = authentik_provider_oauth2.cloud_apps.client_id
       cloud_apps_client_secret = authentik_provider_oauth2.cloud_apps.client_secret

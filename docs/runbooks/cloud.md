@@ -1255,6 +1255,96 @@ reach it. The owner sees the same `sourceError` in `cloud grants <project>`.
    Project again, which restarts its Services. The alert clears when that
    pass succeeds.
 
+## An App's sign-in
+
+Since the cloud repo's spec 002-app-sign-in every Cloud App that is not
+internal has its own Authentik objects, which Cloud's reconciler makes
+before each apply: an application and a public OAuth2 client with the slug
+`cloud-app-<app>-<6 hex>`, and the groups `<App> Users`, `Admins` and
+`Agents`. Each object carries `attributes.managed_by = "cloud"` and
+`attributes.cloud = {project_id, app}`. The design is in
+[docs/architecture/cloud.md](../architecture/cloud.md), "Apps' own
+sign-in". The apply order and live checks are in the cloud repo's
+`docs/build/sign-in-infra.md`.
+
+### Find an App's objects
+
+In the `cloud` database:
+`SELECT project_id, app, slug, application_pk, provider_pk, users_group_pk, admins_group_pk, agents_group_pk FROM app_sign_ins WHERE app = '<app>' AND deleted_at IS NULL;`
+In Authentik, search applications and providers for the slug, or groups
+for the App's name, and check `attributes.cloud` names the same Project.
+`GET /api/v1/operator/sign-in` with an all-Projects Access Token lists
+every App's sign-in mode and how many Apps still run on the shared
+`cloud-apps` client.
+
+### How App pods reach Authentik
+
+App, oauth2-proxy, migrate and one-off job pods reach
+`authentik.viktorbarzin.me` at Authentik's own in-cluster address, never
+through Traefik:
+
+- **The address**: Service `authentik-sign-in` in namespace `authentik`,
+  pinned ClusterIP 10.101.169.237, a Caddy TLS terminator with the public
+  certificate that serves only `authentik.viktorbarzin.me` and proxies to
+  the Authentik server (`stacks/authentik/modules/authentik/sign-in-address.tf`).
+  Its pods carry `app.kubernetes.io/name=authentik-sign-in` and
+  `app.kubernetes.io/component=sign-in-address` and listen on 8443.
+- **hostAliases**: `cloud-managed-pod` admits a pod with no `hostAliases`,
+  or an app, oauth2-proxy, migrate or job pod with exactly one entry,
+  `authentik.viktorbarzin.me` at 10.101.169.237. Any other entry is refused.
+- **Egress floor**: `cloud.project-egress-floor` passes TCP 8443 from those
+  four components to the terminator's pods, after the mail-port and
+  toolbox Denies. Calico checks egress after kube-proxy rewrote the
+  ClusterIP, so the rule names the pods, not the address. Cloud's Project
+  policy then allows the same. Traefik's address stays denied.
+
+If an App cannot sign anyone in and its oauth2-proxy logs show connection
+errors to `authentik.viktorbarzin.me`, check the Service's ClusterIP is
+still 10.101.169.237 (`kubectl -n authentik get svc authentik-sign-in`) and
+its pods are ready.
+
+### The reconciler's Authentik key
+
+The reconciler signs in to Authentik as service account `cloud-reconciler`
+(`stacks/authentik/cloud-reconciler.tf`) with the key at Vault
+`secret/cloud/system` `authentik_token`. `stacks/authentik` writes that key
+there from `secret/generated/authentik/tokens/cloud-reconciler`; nobody
+writes it by hand. `stacks/cloud` mounts it in the reconciler as
+`AUTHENTIK_TOKEN_FILE`, and sets `AUTHENTIK_ADDRESS`,
+`AUTHENTIK_SIGN_IN_NAMESPACE`, `AUTHENTIK_SIGN_IN_POD_SELECTOR` and
+`AUTHENTIK_SIGN_IN_PORT` from `local.cloud_authentik_sign_in`
+(`deploy_rules.tf`). Without the key, Apps whose objects exist keep
+rendering from `app_sign_ins`, and a job that must make or change an App's
+objects is retried. A key Authentik refuses (401 or 403) fails that job as
+`sign_in_refused`.
+
+A leaked key can do what an Authentik administrator can (decision D33;
+the list is in the header of `cloud-reconciler.tf`). Every call it makes is
+in Authentik's event log under `cloud-reconciler`. To rotate it:
+
+1. Taint `module.cloud_reconciler_token.terraform_data.token` in
+   `stacks/authentik` and bump `vault_kv_secret_v2.cloud_system`'s
+   `data_json_wo_version` in `cloud-apps.tf`, in one commit.
+2. Apply `stacks/authentik`. External Secrets copies the new key into the
+   reconciler's system Secret within its 1 h refresh, and Reloader restarts
+   the reconciler. A job that changes an App's objects in between fails as
+   `sign_in_refused`; apply that Project again afterwards.
+3. Check: `vault kv metadata get secret/cloud/system` shows a new version,
+   and the next apply of a Project with an App succeeds.
+
+### Expand and contract
+
+The first rollout admits two oauth2-proxy shapes: the shared `cloud-apps`
+client (today's) and each App's own client. Infra applied first, so Apps
+that still run the shared shape keep running. A week after every Project
+applied on Cloud's new release, the contract step drops the shared shape
+(`cloud_oauth2_proxy_shared_args` and `args_private`/`args_public` in
+`access_rules.tf`), the floor's oauth2-proxy Allow to the Authentik server
+on 9000 and Cloud's own 9000 Allow in its `modules/project`, then the
+shared-shape cases in `tests/cloud-access/variants.py`. After that, a Cloud
+rollback past the release needs the expand step again. `cloud-apps` itself
+goes later, when the operator report shows no App on it.
+
 ## State encryption key
 
 Cloud backlog B09. Every Project's OpenTofu state and saved plan is

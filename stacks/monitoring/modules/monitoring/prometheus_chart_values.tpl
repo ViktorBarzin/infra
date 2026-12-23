@@ -10091,8 +10091,8 @@ serverFiles:
             # reconciler loop's last pass succeeded, or when it started (cloud
             # src/reconciler/metrics.ts). The threshold is many of each loop's
             # ticks: health_watch (5 s, a full pass 10 s), cron_watch (15 s),
-            # job_runs (2 s), toolbox (1 s) and postgres_tasks (2 s) at 5
-            # minutes; builds (BUILD_TICK_SECONDS 5 s, but a pass polls every
+            # job_runs (2 s), toolbox (1 s), postgres_tasks (2 s) and
+            # app_agents (2 s, cloud spec 002-app-sign-in) at 5 minutes; builds (BUILD_TICK_SECONDS 5 s, but a pass polls every
             # due App and follows every build) at 15 minutes; and the size
             # pass (600 s; its own cloud_postgres_size_pass_last_success_timestamp_seconds,
             # at most 649 s old over the 7 days to 2026-11-20) at three passes,
@@ -10101,14 +10101,14 @@ serverFiles:
             # max() takes the newest pod's series, so the old
             # pod's series after a restart does not fire. A reconciler that is
             # down has no series: CloudReconcilerDown covers it.
-            expr: (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop=~"health_watch|cron_watch|job_runs|toolbox|postgres_tasks"})) > 300 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="builds"})) > 900 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="grant_credentials"})) > 10800 or label_replace((time() - max(cloud_postgres_size_pass_last_success_timestamp_seconds)) > 1800, "loop", "postgres_size", "", "")
+            expr: (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop=~"health_watch|cron_watch|job_runs|toolbox|postgres_tasks|app_agents"})) > 300 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="builds"})) > 900 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="grant_credentials"})) > 10800 or label_replace((time() - max(cloud_postgres_size_pass_last_success_timestamp_seconds)) > 1800, "loop", "postgres_size", "", "")
             for: 5m
             labels:
               severity: warning
               subsystem: cloud
             annotations:
               summary: "Cloud reconciler loop {{ $labels.loop }} has not finished a pass for {{ $value | humanizeDuration }}"
-              description: "The reconciler's {{ $labels.loop }} loop has not finished a pass for longer than many of its ticks. health_watch: crash and health Events and their notifications stop. cron_watch: cron runs and cron_failed stop. job_runs: cloud run jobs wait. toolbox: cloud psql sessions do not start. postgres_tasks: backups, exports and restores wait. builds: pushes are not built. grant_credentials: Grant credential copies are not refreshed, so a rotated source credential does not reach the Services that hold the Grant. postgres_size: database sizes and the read-only switch go stale. Usually the cloud database or the Kubernetes API is unreachable for that loop; its log line says why (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"failed\"'). A restart of the reconciler is safe (kubectl -n cloud rollout restart deploy/cloud-reconciler, after presence claim). Runbook: docs/runbooks/cloud.md, \"A reconciler loop stalled\"."
+              description: "The reconciler's {{ $labels.loop }} loop has not finished a pass for longer than many of its ticks. health_watch: crash and health Events and their notifications stop. cron_watch: cron runs and cron_failed stop. job_runs: cloud run jobs wait. toolbox: cloud psql sessions do not start. postgres_tasks: backups, exports and restores wait. app_agents: cloud agents create and remove wait, so an App's agent gets no key and a removed agent keeps its account. builds: pushes are not built. grant_credentials: Grant credential copies are not refreshed, so a rotated source credential does not reach the Services that hold the Grant. postgres_size: database sizes and the read-only switch go stale. Usually the cloud database or the Kubernetes API is unreachable for that loop; its log line says why (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"failed\"'). A restart of the reconciler is safe (kubectl -n cloud rollout restart deploy/cloud-reconciler, after presence claim). Runbook: docs/runbooks/cloud.md, \"A reconciler loop stalled\"."
           - alert: CloudGrantSourceUnreadable
             # cloud_grant_source_errors{project,service,kind,name}: 1 for each
             # approved vault or homelab Grant whose source the reconciler's

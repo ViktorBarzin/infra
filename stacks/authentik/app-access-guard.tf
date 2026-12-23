@@ -33,6 +33,18 @@
 #     pending page without signing them in (f1-stream ADR-0042, 2026-10-18).
 #     The match is by name, so it guards against an accidental binding, not
 #     against an admin who names another policy that way.
+#   - a second exception, for Cloud's Apps (Cloud spec 002-app-sign-in): on
+#     an application whose slug starts with cloud-app-, a policy binding to
+#     cloud-app-join or cloud-app-any-active (app-signup.tf), by name.
+#     Cloud's reconciler makes those applications and binds them
+#     (cloud-reconciler.tf). cloud-app-join admits an account outside the
+#     App's groups only on an authorize request, and only in the Sign-up mode
+#     the App's Users group names: in request mode it records a request and
+#     the App shows its pending page; in open mode it adds the account to the
+#     App's Users group, which is that mode's decision. cloud-app-any-active
+#     sits on public Apps only and admits the accounts cloud-apps admits
+#     today. The match is by name, as above, and the reconciler, which holds
+#     global rights over bindings (D33), is trusted to bind them as specified.
 #
 # To fix a failure, bind the application to the groups that should reach it:
 # here for UI-managed applications, or next to the application resource in
@@ -57,10 +69,12 @@ locals {
     public = "public ingress tier, reachable by anonymous visitors"
     # Cloud's shared sign-in client (cloud-apps.tf, M2 contract point 7). It
     # is bound to a policy that admits every active account but guest and
-    # service accounts. Every App, public or private, has an oauth2-proxy on
-    # it: a private App's admits only its own email allowlist, and a public
-    # App's admits any account cloud-apps admits. The application belongs to
-    # this repo; Cloud creates no Authentik object.
+    # service accounts. Every App made before Cloud spec 002-app-sign-in has
+    # an oauth2-proxy on it: a private App's admits only its own email
+    # allowlist, and a public App's admits any account cloud-apps admits. The
+    # application belongs to this repo. It goes when no App uses it (002's
+    # infra item 9); each App's own application is checked like any other,
+    # with the exception above.
     "cloud-apps" = "Every Cloud App, public or private: a private App's oauth2-proxy admits its email allowlist, a public App's any account cloud-apps admits"
   }
 
@@ -182,7 +196,7 @@ locals {
       ])
       other = length([
         for b in local.live_bindings : b
-        if b.target == app.pbm_uuid && b.enabled && (b.negate || b.policy != null || (b.group == null && b.user == null)) && !(!b.negate && b.policy != null && try(b.policy_obj.name, "") == "${app.slug}-access-request")
+        if b.target == app.pbm_uuid && b.enabled && (b.negate || b.policy != null || (b.group == null && b.user == null)) && !(!b.negate && b.policy != null && try(b.policy_obj.name, "") == "${app.slug}-access-request") && !(!b.negate && b.policy != null && startswith(app.slug, local.cloud_app_slug_prefix) && contains(local.cloud_app_shared_policies, try(b.policy_obj.name, "")))
       ])
     }
   }

@@ -1,0 +1,49 @@
+{
+  "admin": { "disabled": true, "config": { "persist": false } },
+  "apps": {
+    "tls": {
+      "certificates": {
+        "load_files": [
+          { "certificate": "/tls/tls.crt", "key": "/tls/tls.key", "tags": ["public"] }
+        ]
+      }
+    },
+    "http": {
+      "servers": {
+        "sign-in": {
+          "listen": [":${port}"],
+          "protocols": ["h1", "h2"],
+          "automatic_https": { "disable": true },
+          "strict_sni_host": true,
+          "tls_connection_policies": [
+            {
+              "match": { "sni": ["${host}"] },
+              "certificate_selection": { "any_tag": ["public"] }
+            }
+          ],
+          "routes": [
+            {
+              "match": [{ "host": ["${host}"] }],
+              "handle": [
+                {
+                  "handler": "reverse_proxy",
+                  "headers": {
+                    "request": {
+                      "set": {
+                        "X-Forwarded-Proto": ["https"],
+                        "X-Forwarded-Port": ["443"]
+                      }
+                    }
+                  },
+                  "upstreams": [{ "dial": "${upstream}" }]
+                }
+              ],
+              "terminal": true
+            },
+            { "handle": [{ "handler": "static_response", "abort": true }] }
+          ]
+        }
+      }
+    }
+  }
+}

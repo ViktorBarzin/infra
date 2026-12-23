@@ -210,6 +210,18 @@ locals {
     # rights. Cloud refuses to mint any tag a tailnet entry of the Homelab
     # Service list does not name; Headscale has no narrower key.
     HEADSCALE_API_KEY = "headscale_api_key"
+    # App sign-in (cloud spec 002-app-sign-in, D33, BD15): the reconciler's
+    # own Authentik key, with which it makes and deletes each App's
+    # application, public client, groups, bindings and agents.
+    # stacks/authentik writes it into secret/cloud/system from the token's
+    # own path (cloud-apps.tf, cloud-reconciler.tf). Optional in Cloud's
+    # code and a file for the same reason as the keys above: with every
+    # required key a file the reconciler never reads Vault, so without this
+    # file it would hold no Authentik key and every App's sign-in change
+    # would fail. Accepted risk (Viktor, D33): the key holds global rights,
+    # equivalent to an Authentik administrator's (cloud-reconciler.tf says
+    # what a leaked key can do); only the reconciler reads it.
+    AUTHENTIK_TOKEN = "authentik_token"
   }
   cloud_reconciler_system_secret = "${local.cloud_reconciler}-system"
 
@@ -379,6 +391,22 @@ locals {
       # Grants (cloud spec 001-grants): the Homelab Service list the render
       # reads Grant destinations from (local.cloud_homelab_services_file).
       { name = "HOMELAB_SERVICES_FILE", value = local.cloud_homelab_services_file },
+      # App sign-in (cloud spec 002-app-sign-in, BD2): Authentik's own
+      # in-cluster address, from the locals the admission policies and the
+      # egress floor read (local.cloud_authentik_sign_in in access_rules.tf),
+      # so the hostAliases entry Cloud renders is the one cloud-managed-pod
+      # admits and the Project policy's Allow names the pods the floor
+      # passes. The address is Service authentik-sign-in's pinned cluster IP
+      # (stacks/authentik modules/authentik/sign-in-address.tf); the
+      # selector and port are its pods' and their target port, since Calico
+      # checks egress after kube-proxy. Cloud's defaults name the same
+      # namespace, address and port; the selector here adds the component
+      # label. The names the reconciler resolves (signing key, email
+      # mapping, flows) stay at Cloud's defaults, which are infra's names.
+      { name = "AUTHENTIK_ADDRESS", value = local.cloud_authentik_sign_in.address },
+      { name = "AUTHENTIK_SIGN_IN_NAMESPACE", value = local.cloud_authentik_sign_in.namespace },
+      { name = "AUTHENTIK_SIGN_IN_POD_SELECTOR", value = local.cloud_authentik_sign_in.pod_selector },
+      { name = "AUTHENTIK_SIGN_IN_PORT", value = tostring(local.cloud_authentik_sign_in.port) },
     ],
     [for name, f in local.cloud_reconciler_files : { name = "${name}_FILE", value = "${f.mount}/${f.key}" }],
   )

@@ -388,3 +388,182 @@ resource "authentik_policy_binding" "app_signup_social_passkey" {
   failure_result = true
   order          = 0
 }
+
+# --- Cloud Apps: existing accounts and public Apps ------------------------------
+#
+# Cloud spec 002-app-sign-in, infra item 3. Each Cloud App has its own
+# application (slug cloud-app-<app>-<6 hex>), public client and three groups,
+# made by Cloud's reconciler (cloud-reconciler.tf): "<App> Users", "Admins"
+# and "Agents", each with attributes.managed_by = "cloud". In request and open
+# mode the Users group also carries attributes.signup with the key names
+# modules/authentik/app_signup writes ({app, mode, approver_role,
+# pending_url}), so a NEW person arriving from the App's authorize request
+# takes the app path of the sign-up flows above, unchanged. In invite mode it
+# carries none.
+#
+# The two policies below are shared by every Cloud App, so nothing here
+# changes per App; the reconciler binds them:
+#   cloud-app-join        on a private App in request or open mode, at
+#                         order 20, beside the group bindings (Users 0,
+#                         Admins 1, Agents 2).
+#   cloud-app-any-active  on a public App, at order 30.
+# app-access-guard.tf accepts a binding to either by name, only on an
+# application whose slug starts with cloud-app-.
+
+locals {
+  cloud_app_slug_prefix = "cloud-app-"
+  cloud_app_shared_policies = [
+    "cloud-app-join",
+    "cloud-app-any-active",
+  ]
+}
+
+# For an EXISTING account outside the App's groups, the counterpart of the
+# per-app "<slug>-access-request" policy (modules/authentik/app_signup), keyed
+# on the bound Users group's attributes.signup instead of a constant:
+#   request  records the request the way <slug>-access-request does
+#            (attributes.signup_request.{app, requested_at} on the account
+#            when it has none for another app, and view_user on the account
+#            for the App's approver role), then lets the authorize request
+#            finish. The App gets an ID token without its groups and shows
+#            its pending page; an Admin approves inside the App (app-kit keeps
+#            the request in its own table), and the approver token adds the
+#            person to Users. An account that already asked another app keeps
+#            that record and still gets this App's request: the record is
+#            informational, the approver's view_user is what the App needs.
+#   open     adds the account to the Users group, then lets the request
+#            finish, so the first ID token already carries the group.
+#   invite   (no attributes.signup) returns False: only invites and
+#            `cloud members add` let anyone in.
+# Unlike <slug>-access-request it needs no OAuth state prefix: a Cloud App's
+# sign-in button is the request.
+#
+# It returns False, and changes nothing, for: anything but an authorize
+# request (the device code page, token requests, the app library), an
+# application whose slug does not start with cloud-app-, a member of any
+# group bound to the application, a service account, an inactive account,
+# other users under users/system, and a Users group that the shared sign-up
+# lookup would not accept (not exactly one group of the application's bound
+# groups whose attributes.signup.app is the slug, managed_by not "cloud",
+# superuser, or with roles or parents). The shared `guest` account is signed
+# out first, as <slug>-access-request does, so the authorize view asks for a
+# real sign-in. An error inside it denies, through the binding's default
+# failure_result.
+resource "authentik_policy_expression" "cloud_app_join" {
+  name              = "cloud-app-join"
+  execution_logging = true
+  expression        = <<-EOT
+    from django.contrib.auth import logout
+    from django.utils import timezone
+
+    from authentik.policies.models import PolicyBinding
+    from authentik.rbac.models import Role
+
+    SLUG_PREFIX = "${local.cloud_app_slug_prefix}"
+
+    http = request.http_request
+    if http is None or http.path != "/application/o/authorize/":
+        return False
+    app = request.obj
+    slug = getattr(app, "slug", None)
+    if not isinstance(slug, str) or not slug.startswith(SLUG_PREFIX):
+        return False
+
+    user = request.user
+    if user is None or not user.is_authenticated or not user.is_active:
+        return False
+    if user.type not in ("internal", "external"):
+        return False
+    if user.username == "guest" and (user.path or "").startswith("users/system"):
+        if not hasattr(http, "session"):
+            return False
+        logout(http)
+        signed_out = not http.user.is_authenticated
+        ak_logger.info("cloud-app-join: signed guest out", app=slug, signed_out=signed_out)
+        return signed_out
+    if (user.path or "").startswith("users/system"):
+        return False
+
+    bound = [
+        b.group
+        for b in PolicyBinding.objects.filter(
+            target=app, enabled=True, negate=False, group__isnull=False
+        )
+    ]
+    if user.all_groups().filter(pk__in=[g.pk for g in bound]).exists():
+        return False
+
+    users_groups = [
+        g for g in bound
+        if ((g.attributes or {}).get("signup") or {}).get("app") == slug
+    ]
+    if len(users_groups) != 1:
+        return False
+    group = users_groups[0]
+    attrs = group.attributes or {}
+    if attrs.get("managed_by") != "cloud":
+        return False
+    if group.is_superuser or group.roles.exists() or group.parents.exists():
+        return False
+    signup = attrs.get("signup") or {}
+    mode = signup.get("mode")
+
+    if mode == "open":
+        user.groups.add(group)
+        ak_logger.info("cloud-app-join: joined", app=slug, user=user.username)
+        return True
+    if mode != "request":
+        return False
+
+    attributes = dict(user.attributes or {})
+    current = attributes.get("signup_request")
+    current = dict(current) if isinstance(current, dict) else {}
+    if current.get("app") in (None, slug):
+        current["app"] = slug
+        current.setdefault("requested_at", timezone.now().isoformat())
+        attributes["signup_request"] = current
+        user.attributes = attributes
+        user.save(update_fields=["attributes"])
+    role = Role.objects.filter(pk=signup.get("approver_role")).first()
+    if role is not None:
+        role.assign_perms("authentik_core.view_user", obj=user)
+    else:
+        ak_logger.warning("cloud-app-join: approver role missing", app=slug)
+    ak_logger.info("cloud-app-join: request recorded", app=slug, user=user.username)
+    return True
+  EOT
+}
+
+# A public Cloud App admits any active person whose email something vouched
+# for: the checks of cloud-apps-active-users (cloud-apps.tf), which today's
+# public Apps pass through on cloud-apps, so a public App on its own client
+# admits nobody they refuse (test_app_join.py compares the two). Members still
+# carry App roles there, so the App's group bindings stay beside it. Change
+# both policies together, and Cloud's admitted() (the cloud repo,
+# src/server/homelab-accounts.server.ts).
+resource "authentik_policy_expression" "cloud_app_any_active" {
+  name       = "cloud-app-any-active"
+  expression = <<-EOT
+    SLUG_PREFIX = "${local.cloud_app_slug_prefix}"
+    slug = getattr(request.obj, "slug", None)
+    if not isinstance(slug, str) or not slug.startswith(SLUG_PREFIX):
+        return False
+    user = request.user
+    if not user.is_authenticated or not user.is_active:
+        return False
+    if user.username == "guest":
+        return False
+    if str(user.type) in ("service_account", "internal_service_account"):
+        return False
+    attrs = user.attributes or {}
+    if attrs.get("proxy_only"):
+        return False
+    if attrs.get("goauthentik.io/user/sources"):
+        return True
+    if user.path == "${local.cloud_apps_verified_path}":
+        return True
+    if user.groups.filter(name="${local.cloud_apps_vouched_group}").exists():
+        return True
+    return attrs.get("cloud_apps_email_vouched") is True
+  EOT
+}

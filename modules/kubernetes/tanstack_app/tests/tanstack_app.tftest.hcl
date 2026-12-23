@@ -21,6 +21,10 @@ override_data {
   target = data.authentik_property_mapping_provider_scope.email
   values = { id = "scope-email" }
 }
+override_data {
+  target = data.authentik_property_mapping_provider_scope.offline_access
+  values = { id = "scope-offline-access" }
+}
 # tofu test cannot mock an ephemeral resource, so the token modules, which
 # read the Authentik admin token ephemerally, are replaced by their outputs.
 override_module {
@@ -233,8 +237,8 @@ run "own_service_account_without_token_by_default" {
 run "managed_email_mapping_by_default" {
   command = plan
   assert {
-    condition     = length(authentik_provider_oauth2.this.property_mappings) == 3 && contains(authentik_provider_oauth2.this.property_mappings, data.authentik_property_mapping_provider_scope.email.id)
-    error_message = "openid, profile and Authentik's managed scope-email, as before"
+    condition     = length(authentik_provider_oauth2.this.property_mappings) == 4 && contains(authentik_provider_oauth2.this.property_mappings, data.authentik_property_mapping_provider_scope.email.id)
+    error_message = "openid, profile, Authentik's managed scope-email and offline_access"
   }
 }
 
@@ -244,12 +248,47 @@ run "own_email_mapping_replaces_the_managed_one" {
     email_scope_mapping_id = "custom-email-mapping"
   }
   assert {
-    condition     = length(authentik_provider_oauth2.this.property_mappings) == 3 && contains(authentik_provider_oauth2.this.property_mappings, "custom-email-mapping")
+    condition     = length(authentik_provider_oauth2.this.property_mappings) == 4 && contains(authentik_provider_oauth2.this.property_mappings, "custom-email-mapping")
     error_message = "the app's own email mapping takes the managed one's place"
   }
   assert {
     condition     = !contains(authentik_provider_oauth2.this.property_mappings, data.authentik_property_mapping_provider_scope.email.id)
     error_message = "the managed scope-email is not sent beside the app's own"
+  }
+}
+
+# Cloud spec 002-app-sign-in, infra item 7: app-kit re-checks membership
+# from the person's own refresh token, so every app's provider issues one.
+run "refresh_token_and_offline_access_for_every_app" {
+  command = plan
+  assert {
+    condition     = contains(authentik_provider_oauth2.this.property_mappings, "scope-offline-access")
+    error_message = "the offline_access mapping makes Authentik issue a refresh token"
+  }
+  assert {
+    condition     = tolist(authentik_provider_oauth2.this.grant_types) == tolist(["authorization_code", "refresh_token"])
+    error_message = "the refresh_token grant is added to the app's own grant types"
+  }
+}
+
+run "refresh_token_grant_is_not_doubled" {
+  command = plan
+  variables {
+    grant_types = ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"]
+  }
+  assert {
+    condition     = tolist(authentik_provider_oauth2.this.grant_types) == tolist(["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"])
+    error_message = "an app that already lists refresh_token keeps one copy, in its own order"
+  }
+}
+
+# The membership reader goes only once each app runs the app-kit release that
+# re-checks from the refresh token (Cloud spec 002, at migration).
+run "membership_reader_stays" {
+  command = plan
+  assert {
+    condition     = authentik_user.membership_reader.username == "svc-demo-one-reader" && authentik_rbac_permission_role.reader_view_user.permission == "authentik_core.view_user"
+    error_message = "the membership reader account, role and token stay until each app moves"
   }
 }
 

@@ -121,7 +121,9 @@ resource "kubernetes_manifest" "reconciler_registry" {
 
 # M5: GITHUB_DISPATCH_TOKEN, GITHUB_OWNER_READ_TOKEN, FORGEJO_READ_TOKEN,
 # FORGEJO_ADMIN_TOKEN and SECRETS_PRIVATE_KEY from secret/cloud/system
-# (local.cloud_reconciler_system_keys in deploy_rules.tf). The tokens do not
+# (local.cloud_reconciler_system_keys in deploy_rules.tf), and the keys added
+# since, AUTHENTIK_TOKEN among them (cloud spec 002-app-sign-in: the
+# reconciler's Authentik key, which stacks/authentik writes). The tokens do not
 # exist until Viktor makes them (docs/runbooks/cloud.md, "Turn on builds"):
 # dataFrom extract reads whatever the secret holds, and the template renders
 # a missing key as an empty file, which the reconciler treats as unset. A
