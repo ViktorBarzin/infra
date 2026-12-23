@@ -8,26 +8,29 @@ port-knock design is decommissioned (see "History" below).
 ## Model (as built)
 
 ```
-your laptop (anywhere) ── ssh -p 52222 ──▶ edge router 192.168.1.1
-                                              │ WAN tcp/52222 ─▶ 192.168.1.127:52222
-                                              ▼
-                                       Proxmox host 192.168.1.127
-                                          sshd :52222 (key-only, break-glass key ONLY)
-                                          → full LAN via ssh -J / ssh -D
+phone or laptop (anywhere) ── WireGuard UDP 51830 ──▶ Sofia Flint 192.168.1.1 (bgwg)
+                                                        │ zone bgwg → lan only
+                                                        ▼
+                                              Proxmox host 192.168.1.127
+                                                sshd :52222 (key-only, break-glass key ONLY)
+                                                sshd :22    (root's LAN-admin keys)
+                                                → full LAN via ssh -J / ssh -D
 ```
 
-- **No port-knock.** Plain `ssh -p 52222`. The SSH key is the only gate.
-- **Key-only**, brute-force-proof. The exposed `:52222` trusts **only** the
-  dedicated break-glass key (`/root/.ssh/authorized_keys.breakglass`), separate
-  from root's normal LAN-admin keys, so it is independently revocable and a leak
-  of any other root key does not grant internet access.
-- **Rate-limited** per source IP (iptables hashlimit) + **fail2ban**. These trim
-  scanner noise only; key-only auth is the real protection.
-- **Exposed, not hidden.** `:52222` answers on the WAN (Shodan-visible). This is
-  a deliberate, documented exception to the Wave-1 "no public-IP access" policy
-  (see `docs/architecture/security.md`), chosen for self-containment: it has **no
-  dependency on the cluster** (unlike Headscale/cloudflared) and nothing to
-  remember (unlike the old knock, whose sequence lived only in in-cluster Vault).
+- **No public SSH.** The Flint's public `tcp/52222` forward was closed on
+  2026-12-23 (step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`).
+  The way in is the break-glass WireGuard on the Flint (below). WireGuard answers
+  nothing without a valid peer key, so a scan sees a closed port.
+- **Key-only** on `:52222`. It trusts **only** the dedicated break-glass key
+  (`/root/.ssh/authorized_keys.breakglass`), separate from root's normal
+  LAN-admin keys, so it is independently revocable.
+- **Rate limit and fail2ban** on the Proxmox host stay; they apply to sources
+  outside `192.168.1.0/24` and `10.0.0.0/8`, which bgwg peers (`172.31.254.0/24`) are.
+- **No dependency on the cluster or OPNsense**: the Flint ends the tunnel and
+  the Proxmox host is on its LAN.
+- **A login alerts.** PVE sees the peer's tunnel address (`172.31.254.x`), which
+  is outside the `PVEsshLoginFromUnexpectedIP` allowlist, so every break-glass
+  login posts that critical alert to `#alerts`. That is intended.
 
 ## Secrets (Vault `secret/viktor`)
 
@@ -45,18 +48,17 @@ to recall). Treat the private key as the sole credential — guard the laptop co
 
 ## Connect
 
-Client `~/.ssh/config`:
+Bring up the break-glass WireGuard first (below). Then, with this client
+`~/.ssh/config`:
 
 ```
 Host breakglass
-    HostName viktorbarzin.ddns.net        # follows the dynamic WAN IP
+    HostName 192.168.1.127                # over the bgwg tunnel
     Port 52222
     User root
     IdentityFile ~/.ssh/breakglass_ed25519
     IdentitiesOnly yes
 ```
-
-Then:
 
 ```bash
 ssh breakglass                              # shell on the Proxmox host
@@ -64,14 +66,11 @@ ssh -J breakglass root@10.0.20.1            # jump to OPNsense (or any LAN host)
 ssh -D 1080 breakglass                      # SOCKS5 → reach any internal IP
 ```
 
-There is **no `bg()` knock function** anymore — delete it from your shell rc if
-you added it under the old design.
-
 ## Break-glass WireGuard on the Flint
 
-A second way in, since 2026-12-15. The Flint ends the tunnel itself, so it works
-with OPNsense and the cluster down. It replaces the public `:52222` once that
-closes (step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`).
+The way in since 2026-12-23, when the public `:52222` forward closed. Built
+2026-12-15. The Flint ends the tunnel itself, so it works with OPNsense and the
+cluster down.
 
 | | |
 |---|---|
@@ -121,7 +120,7 @@ These paths look equivalent and are not:
 
 | path | terminates | survives a cluster outage |
 |---|---|---|
-| break-glass `:52222` → Proxmox → devvm | Proxmox host | yes |
+| break-glass WireGuard `:51830` → Proxmox `:52222` → devvm | Flint, then Proxmox host | yes, while OPNsense is up for the devvm hop |
 | WireGuard `:51821` (site-to-site, OPNsense) | OPNsense | yes |
 
 The in-cluster roaming WireGuard on `:51820` was retired on 2026-12-15; a
@@ -201,34 +200,15 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 ```
 
-## Edge-router forward (manual — live device, not Terraform)
+## Edge-router forward (closed 2026-12-23)
 
-GL.iNet Flint 4 home router (`192.168.1.1`, since 2026-12-15), GL's page
-Security > Port Forwarding, rule `breakglass_ssh_52222` (in
-`/etc/config/port_forward` since 2026-12-18; `scripts/sofia-flint/provision.sh`
-warns if it goes missing). Step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`
-removes it. Router password: Vault
-`secret/viktor` key `flint_sofia_root_password`, and Vaultwarden item
-`flint-sofia`. The break-glass rule:
-
-| Service Name | Device IP | External Port | Internal Port | Protocol |
-|---|---|---|---|---|
-| `breakglass-ssh` | `192.168.1.127` | `52222` | `52222` | TCP |
-
-**AX6000 quirks (the router until 2026-12-15; kept for the record):**
-- **External port must equal internal port.** The firmware rejects any remap
-  (e.g. `22 → 52222`) with *"External Port: This item conflicts with existed
-  ones."* Hence ext==int 52222.
-- **Port 22:** on 2026-06-11 the firmware refused `22 → 22`. As of 2026-09-28 a working `22 → 22` forward
-  to the edge firewall exists (it sends it to Forgejo git SSH on 10.0.20.200; pfSense then, OPNsense since
-  2026-11-10, `nat_port_forwards.yml`), so the refusal no longer holds;
-  how that rule was added is not recorded. Break-glass stays on 52222.
-- **Row delete is immediate** (no confirm dialog) — clicking the trash icon
-  removes the rule and toasts "Operation succeeded".
-- Automation: `~/wizard/tools/insecure-browse/add-forward.{sh,js}` (dockerized
-  Playwright; double-gated save `DRY_RUN=0 CONFIRM_SAVE=1`; supports
-  `RULES_JSON` add, `EDIT_RULES_JSON` protocol-edit, `DELETE_RULES_JSON`
-  identity-guarded delete). It drives the AX6000's UI, not the Flint's.
+The Flint has no forward to the Proxmox host. The public `tcp/52222` rule
+(`breakglass_ssh_52222` in GL's page Security > Port Forwarding) was deleted in
+step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`, and
+`scripts/sofia-flint/provision.sh` now warns if a forward to the home LAN
+appears, since none is in `nat_port_forwards.yml`. Do not add it back: use the
+break-glass WireGuard. Router password: Vault `secret/viktor` key
+`flint_sofia_root_password`, Vaultwarden item `flint-sofia`.
 
 ## Rotate / revoke
 
@@ -236,11 +216,11 @@ removes it. Router password: Vault
   The same public key is also in `/root/.ssh/authorized_keys` for LAN logins; remove it there too.
 - **Rotate the key:** `ssh-keygen -t ed25519 -a 100 -f ~/.ssh/breakglass_ed25519`,
   `vault kv patch secret/viktor breakglass_ssh_privkey=@... breakglass_ssh_pubkey=...`,
-  redeploy step 1 above. Add the new key next to the old one, test `ssh -p 52222` with it,
+  redeploy step 1 above. Add the new key next to the old one, test `ssh -p 52222` with it over the bgwg tunnel,
   then remove the old line from both authorized_keys files. Update the Vaultwarden item
   (`homelab vault put "breakglass ssh key" --update --from-kv 'secret/viktor#breakglass_ssh_privkey'`)
   and the laptop copy.
-- **Router reset wipes forwards:** re-add the `breakglass-ssh` rule above.
+- **Router reset:** the next `provision.sh` run (CI, hourly) puts bgwg and its peers back.
 
 ## History
 
@@ -252,3 +232,6 @@ removes it. Router password: Vault
   cold/away scenario break-glass exists for. That caused a real lockout. The
   knockd package + config + the legacy Synology SSH forward (ext 3333 → .13:22)
   were removed.
+- **2026-12-23:** the public `:52222` forward closed. Break-glass goes over the
+  Flint's WireGuard `bgwg` (UDP 51830), built 2026-12-15 (ADR-0049, step 7 of
+  `docs/plans/2026-12-15-sofia-network-simplification.md`).

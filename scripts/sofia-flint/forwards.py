@@ -19,11 +19,10 @@ the page should hold; provision.sh compares the two.
 prints one line per forward, the rows to enter in GL's page:
     <name> <tcp|udp|tcp+udp> <public port> <address> <port>
 
-    forwards.py check NAT_PORT_FORWARDS_YML TRANSIT_ADDRESS [EXTRA_LINE...] <UCI_SHOW
+    forwards.py check NAT_PORT_FORWARDS_YML TRANSIT_ADDRESS <UCI_SHOW
 
 reads `uci show firewall; uci show port_forward` from the Flint and prints a
-WARNING for each forward that is missing or not in the list. An EXTRA_LINE,
-in the format above, is a forward that is not in the yml.
+WARNING for each forward that is missing or not in the list.
 """
 
 from __future__ import annotations
@@ -190,16 +189,10 @@ def check(expected: list[Forward], uci_show: str) -> list[str]:
     return out
 
 
-def _extra(line: str) -> Forward:
-    name, proto, port, ip, dport = line.split()
-    return Forward(name, proto.replace("+", " "), port, ip, dport)
-
-
 def main(argv: list[str]) -> int:
-    if len(argv) >= 4 and argv[1] == "check":
+    if len(argv) == 4 and argv[1] == "check":
         doc = yaml.safe_load(Path(argv[2]).read_text())
-        expected = render(doc, argv[3]) + [_extra(x) for x in argv[4:]]
-        for line in check(expected, sys.stdin.read()):
+        for line in check(render(doc, argv[3]), sys.stdin.read()):
             print(line)
         return 0
     if len(argv) != 3:

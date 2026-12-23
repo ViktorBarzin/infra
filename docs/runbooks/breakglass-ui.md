@@ -12,7 +12,7 @@ Proxmox host even if the Anthropic API is down.
 
 This is NOT the cold breakglass. If the **cluster or PVE host** is down, this UI
 is down too (it's a cluster workload). For that case use the cold path:
-- `ssh -p 52222 root@<wan>` → `qm stop 102 && qm start 102` (`docs/runbooks/breakglass-ssh.md`)
+- break-glass WireGuard to the Flint, then `ssh -p 52222 root@192.168.1.127` → `qm stop 102 && qm start 102` (`docs/runbooks/breakglass-ssh.md`)
 - `server-lifecycle` iDRAC CLI (192.168.1.4) to power-cycle the whole host.
 
 ## Architecture

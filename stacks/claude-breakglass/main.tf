@@ -8,7 +8,7 @@
 # See claude-agent-service/docs/adr/0001-breakglass-security-architecture.md.
 #
 # Scope is the WARM case: devvm wedged while the cluster is healthy. The cold,
-# cluster-down path is the break-glass SSH on PVE :52222 (docs/runbooks/breakglass-ssh.md)
+# cluster-down path is the break-glass WireGuard on the Sofia Flint, then SSH to PVE :52222 (docs/runbooks/breakglass-ssh.md)
 # + the server-lifecycle iDRAC CLI — out of scope here.
 
 variable "tls_secret_name" {

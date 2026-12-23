@@ -59,12 +59,10 @@ backup_key=$(ssh -o BatchMode=yes "$PVE" cat /root/.ssh/id_router_backup.pub)
 ssh -o BatchMode=yes "$PVE" "ssh-keygen -F 192.168.1.1 >/dev/null || ssh-keyscan -t ed25519 192.168.1.1 2>/dev/null >>/root/.ssh/known_hosts"
 
 # The forwards GL's Port Forwarding page should hold: OPNsense's public
-# entries, each to the same port on its transit address, plus the one that
-# ends on the home LAN. Rendered first, so a broken list stops the run.
+# entries, each to the same port on its transit address. None ends on the home
+# LAN: break-glass SSH arrives over the break-glass WireGuard below. Rendered
+# first, so a broken list stops the run.
 FORWARDS_YML="$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml"
-# Public SSH to the Proxmox host's break-glass sshd, until step 7 of
-# docs/plans/2026-12-15-sofia-network-simplification.md closes it.
-BREAKGLASS_FORWARD="breakglass_ssh tcp 52222 192.168.1.127 52222"
 python3 "$HERE/forwards.py" "$FORWARDS_YML" "$TRANSIT_OPNSENSE" >/dev/null
 
 for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh; do
@@ -466,4 +464,4 @@ EOF
 
 # Port forwards: GL's Port Forwarding page against the list (ADR-0049).
 ssh -o BatchMode=yes "$ROUTER" 'uci -q show firewall; uci -q -X show port_forward' |
-	python3 "$HERE/forwards.py" check "$FORWARDS_YML" "$TRANSIT_OPNSENSE" "$BREAKGLASS_FORWARD"
+	python3 "$HERE/forwards.py" check "$FORWARDS_YML" "$TRANSIT_OPNSENSE"
