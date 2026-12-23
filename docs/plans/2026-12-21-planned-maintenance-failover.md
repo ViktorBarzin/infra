@@ -88,8 +88,8 @@ The island connectors join the same two tunnels. `island-proxy` signs people in 
 ```
 
 ```stats
-36 | Deployments approved on 2026-12-22, plus their workers
-24.9 GiB | reserved of 48 GB on the Precision
+40 | Deployments that move today: 34 of the 36 approved, plus workers
+24.1 GiB | reserved of 48 GB on the Precision
 1 GiB | largest database, volume or bucket that moves
 395 MB | Authentik database, copied at start and end
 ```
@@ -164,7 +164,9 @@ The R730 boots first. If a restore check fails, that app stays on its twin and `
 | List | `maintenance-apps.yaml` excludes namespaces, each with a reason; every other app Deployment that passes moves |
 | What moves | PVCs, Garage buckets and the Postgres database at most 1 GiB each; no NFS, no MySQL; no CronJobs |
 | Tiers | Island services, then user-facing apps, then internal apps; placement is final once the R730 is off |
-| Lost during a window | Traefik middlewares, mail, the Authentik worker, Listmonk, Rybbit, GlitchTip and telemetry; sign-in stops while Authentik's database copies |
+| Shared host | the host moves; paths of a Deployment that stays answer 503 |
+| Deploy gate | reads the Vault marker only; while the R730 is off Vault is down, so CI refuses every stack |
+| Lost during a window | Traefik middlewares, including the Turnstile, Anubis and x402 bot guards, mail, the Authentik worker, Listmonk, Rybbit, GlitchTip and telemetry; sign-in stops while Authentik's database copies |
 | Wake | an HA London smart plug and BIOS WakeOnAc; build step 0 picks the plug |
 | Saved pages | HTML page loads, 30 days per colo, no `Set-Cookie`, served on 502-504 and 521-523, 530 |
 | Before first use | a 2 h drill with the R730 up and the Precision cut off from `10.0.0.0/8` |
