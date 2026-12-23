@@ -17,5 +17,5 @@
 # docs/runbooks/tatkovagradina-mx2-standby.md. Delete this file and its
 # three uses once the window is over.
 locals {
-  serve_from_mx2 = true
+  serve_from_mx2 = false
 }
