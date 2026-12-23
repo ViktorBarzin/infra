@@ -48,7 +48,10 @@ Always`. (Keel was a redundant net here until it was retired on
 k8s-portal, excalidraw and pages-publish, plus interview-prep-app,
 learning and trading-bot) trigger the shared `.woodpecker/first-party-deploy.yml`
 on Woodpecker repo 1 instead, with `PIPELINE=first-party-deploy`, `APP` and
-`IMAGE_TAG`. **Never** `set image`/`rollout restart` operator-managed
+`IMAGE_TAG`. While a Maintenance window is open, or its marker cannot be read,
+`scripts/maintenance-gate.py` makes that pipeline refuse every deploy and
+`scripts/tg` refuse every stack, so CI applies and drift detection fail too
+(ADR-0055, `docs/architecture/ci-cd.md`). **Never** `set image`/`rollout restart` operator-managed
 StatefulSets (memory id=740). Onboarding tool: `scripts/offinfra-onboard` +
 `scripts/offinfra-templates/`; mirror + workflow commits via the Forgejo API over
 the internal Traefik LB (`curl --resolve forgejo.viktorbarzin.me:443:10.0.20.203`).

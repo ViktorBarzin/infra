@@ -13,8 +13,9 @@ contended lock waits rather than fails.
 Hermetic: a stub `terragrunt` on PATH records the args tg forwards; PG_CONN_STR
 is pre-set so the Tier-1 Vault credential fetch is skipped (no network/Vault).
 A stub `tofu` satisfies tg's OpenTofu check (ADR-0046). A stub `vault` logs
-every call, and a copy of scripts/maintenance-gate.py with a small list fixture
-backs the maintenance gate (spec 005 marker.fail-closed).
+every call and answers the maintenance marker as set. By default a stub
+scripts/maintenance-gate.py logs how tg calls it and passes; the gate tests
+copy the real gate instead (spec 005 gate.window-wide).
 """
 import os
 import shutil
@@ -29,28 +30,33 @@ TG = SCRIPTS_DIR / "tg"
 CHECKS = sorted(SCRIPTS_DIR.glob("check-*.py"))
 GATE = SCRIPTS_DIR / "maintenance-gate.py"
 
-# A maintenance list naming one app, in the shape of maintenance-apps.yaml.
-LIST_FIXTURE = """\
-marker:
-  vault_path: secret/maintenance
-  kv_namespace_title: maintenance-marker
-  kv_key: active
-  cloudflare_account_id: acct0123
-apps:
-  - namespace: listedapp
-    deployment: listedapp
-    stack: listedapp
+# Stands in for scripts/maintenance-gate.py: logs its arguments and passes.
+STUB_GATE = """\
+#!/usr/bin/env bash
+echo "$*" >> "{log}"
+exit 0
 """
 
 
-def _setup(tmp_path, stack_name="faketest"):
-    """Build an isolated fake repo with a copy of scripts/tg and stub tools."""
+def _setup(tmp_path, stack_name="faketest", real_gate=False, marker="set"):
+    """Build an isolated fake repo with a copy of scripts/tg and stub tools.
+
+    real_gate copies scripts/maintenance-gate.py; otherwise a stub gate logs
+    its arguments to tmp/gate_calls.txt and passes. marker is what the stub
+    vault answers for secret/maintenance: "set", or "denied" for a token
+    without read on it.
+    """
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
-    for src in [TG, GATE, *CHECKS]:
+    for src in [TG, *CHECKS]:
         shutil.copy(src, repo / "scripts" / src.name)
         os.chmod(repo / "scripts" / src.name, 0o755)
-    (repo / "maintenance-apps.yaml").write_text(LIST_FIXTURE)
+    gate = repo / "scripts" / GATE.name
+    if real_gate:
+        shutil.copy(GATE, gate)
+    else:
+        gate.write_text(STUB_GATE.format(log=tmp_path / "gate_calls.txt"))
+    os.chmod(gate, 0o755)
 
     # "faketest" is NOT in TIER0_STACKS; no ingress auth lines.
     stack = repo / "stacks" / stack_name
@@ -79,13 +85,18 @@ def _setup(tmp_path, stack_name="faketest"):
     tofu = bindir / "tofu"
     tofu.write_text("#!/usr/bin/env bash\nexit 0\n")
     os.chmod(tofu, 0o755)
-    # Stub vault: logs every call; the maintenance marker reads as set.
+    # Stub vault: logs every call; the maintenance marker reads as `marker`.
+    answer = {
+        "set": 'echo \'{"data": {"data": {"active": "true"}}}\'',
+        "denied": "echo 'Code: 403. Errors: * permission denied' >&2; exit 2",
+    }[marker]
     vault = bindir / "vault"
     vault.write_text(
         "#!/usr/bin/env bash\n"
         f'echo "$*" >> "{tmp_path}/vault_calls.txt"\n'
         'case "$*" in\n'
-        '  *secret/maintenance) echo \'{"data": {"data": {"active": "true"}}}\' ;;\n'
+        f"  *secret/maintenance) {answer} ;;\n"
+        "  'token lookup') exit 0 ;;\n"
         "  *) exit 1 ;;\n"
         "esac\n"
     )
@@ -277,19 +288,24 @@ def _vault_calls(tmp_path):
     return log.read_text().splitlines() if log.exists() else []
 
 
-def test_unlisted_stack_plan_reads_no_marker(tmp_path):
-    """marker.fail-closed: a plan of an unlisted stack makes no Vault call for the gate."""
+def _gate_calls(tmp_path):
+    log = tmp_path / "gate_calls.txt"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def test_plan_asks_the_gate_for_its_stack(tmp_path):
+    """gate.window-wide: tg hands the gate the stack it is about to plan."""
     args = _run(tmp_path, "plan")
     assert "plan" in args
-    assert _vault_calls(tmp_path) == []
+    assert _gate_calls(tmp_path) == ["stack faketest"]
 
 
-@pytest.mark.parametrize("stack_name", ["listedapp", "cloudflared"])
+@pytest.mark.parametrize("stack_name", ["faketest", "cloudflared"])
 @pytest.mark.parametrize("verb", ["plan", "apply", "destroy", "refresh", "import", "state"])
-def test_listed_stack_refused_while_marker_set(tmp_path, stack_name, verb):
-    """marker.fail-closed (US4 scenario 1): tg refuses a listed stack, or cloudflared,
-    before terragrunt runs while the maintenance marker is set."""
-    repo, stack, bindir, capture = _setup(tmp_path, stack_name)
+def test_any_stack_refused_while_marker_set(tmp_path, stack_name, verb):
+    """gate.window-wide (US4 scenario 1): tg refuses every stack's state verbs before
+    terragrunt runs while the maintenance marker is set."""
+    repo, stack, bindir, capture = _setup(tmp_path, stack_name, real_gate=True)
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", PG_CONN_STR="postgres://stub",
                TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"))
     proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), verb], cwd=str(stack),
@@ -300,8 +316,24 @@ def test_listed_stack_refused_while_marker_set(tmp_path, stack_name, verb):
     assert not capture.exists(), "terragrunt must not run while the marker is set"
 
 
-def test_listed_stack_init_is_not_gated(tmp_path):
-    """marker.fail-closed: init, validate and fmt touch no state, so the gate skips them."""
-    args = _run(tmp_path, "validate", stack_name="listedapp")
-    assert "validate" in args
-    assert _vault_calls(tmp_path) == []
+def test_refusal_for_an_unreadable_marker_does_not_claim_a_window(tmp_path):
+    """gate.window-wide (US4 scenario 2): when the token cannot read the marker,
+    tg's own line must not say the stack is held, which reads as an open window."""
+    repo, stack, bindir, capture = _setup(tmp_path, real_gate=True, marker="denied")
+    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", PG_CONN_STR="postgres://stub",
+               TF_PLUGIN_CACHE_DIR=str(tmp_path / "pc"))
+    proc = subprocess.run(["bash", str(repo / "scripts" / "tg"), "plan"], cwd=str(stack),
+                          env=env, capture_output=True, text=True)
+    assert proc.returncode != 0, proc.stderr
+    assert "cannot read secret/maintenance" in proc.stderr
+    assert "held by" not in proc.stderr
+    assert "refused by the maintenance gate" in proc.stderr
+    assert not capture.exists()
+
+
+@pytest.mark.parametrize("verb", ["init", "validate", "fmt"])
+def test_stateless_verbs_are_not_gated(tmp_path, verb):
+    """gate.window-wide: init, validate and fmt touch no state, so tg does not call the gate."""
+    args = _run(tmp_path, verb)
+    assert verb in args
+    assert _gate_calls(tmp_path) == []

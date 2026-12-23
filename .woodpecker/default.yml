@@ -353,7 +353,7 @@ steps:
             CF_REASON="routing lines changed"
           fi
           # While a Maintenance window is open, scripts/tg refuses cloudflared
-          # (marker.fail-closed). Skip it here instead of failing the
+          # (gate.window-wide). Skip it here instead of failing the
           # pipeline; the runbook applies cloudflared after end.
           if [ -n "$CF_REASON" ] && ! python3 scripts/maintenance-gate.py stack cloudflared >/dev/null 2>&1; then
             echo "cloudflared held by the maintenance gate: not applying it this push"

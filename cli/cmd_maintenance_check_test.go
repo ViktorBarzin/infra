@@ -12,27 +12,32 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// Tests for `homelab maintenance check` (check.read-only, outcome.check-live
-// and acceptance scenarios 1 to 4 of user story 1).
+// Tests for `homelab maintenance check` (check.read-only, check.reports-set
+// and acceptance scenarios 1 to 5 of user story 1).
 
-// mtCheckFixture is today's cluster: both apps, both tunnels, no Precision,
-// no island namespace or PriorityClass, no plug chosen.
+// mtCountingSizes counts the Prometheus queries check makes.
+type mtCountingSizes struct {
+	inner mtDBSizes
+	calls int
+}
+
+func (c *mtCountingSizes) sizes(ctx context.Context) (map[string]int64, error) {
+	c.calls++
+	return c.inner(ctx)
+}
+
+// mtCheckFixture is today's cluster: the fixture apps, both tunnels, no
+// Precision, no island namespace or PriorityClasses, no plug chosen.
 func mtCheckFixture(t *testing.T) (mtCheckEnv, *fakeMtKube, *fakeMtHA, *fakeMtMarker) {
 	t.Helper()
 	kube := mtFixtureKube(t)
-	kube.put("cloudflared", "deployments", "cloudflared", []byte(`{"metadata":{"name":"cloudflared"}}`))
-	kube.put("cloudflared", "secrets", "cloudflared-tunnel", []byte(`{"metadata":{"name":"cloudflared-tunnel"},"data":{"TUNNEL_TOKEN":"ZmFrZQ=="}}`))
-	kube.put("tatkovagradina", "deployments", "cloudflared", []byte(`{"metadata":{"name":"cloudflared"}}`))
-	kube.put("tatkovagradina", "secrets", "tatkovagradina-tunnel", []byte(`{"metadata":{"name":"tatkovagradina-tunnel"},"data":{"TUNNEL_TOKEN":"ZmFrZQ=="}}`))
-	kube.execs["garage/deploy/garage//garage key info GKa39b32492df35396c54ba940"] = string(mtFixture(t, "garage-key-info.txt"))
-	kube.execs["garage/deploy/garage//garage bucket info tatkovagradina"] = string(mtFixture(t, "garage-bucket-info.txt"))
 	ha := &fakeMtHA{states: map[string]string{}}
 	marker := &fakeMtMarker{}
-	env := mtCheckEnv{list: mtFixtureList(t), kube: kube, marker: marker, ha: ha, resolve: publicResolver().resolve}
+	env := mtCheckEnv{list: mtFixtureList(t), kube: kube, marker: marker, ha: ha, resolve: publicResolver().resolve, sizes: mtFixtureSizes(t)}
 	return env, kube, ha, marker
 }
 
-// mtReady adds the parts the other tracks build, so only the named gap is left.
+// mtReady adds the parts the other stages build, so only the named gap is left.
 func mtReady(t *testing.T, env *mtCheckEnv, kube *fakeMtKube, ha *fakeMtHA) {
 	t.Helper()
 	env.list.Precision.PlugEntity = "switch.precision"
@@ -40,7 +45,9 @@ func mtReady(t *testing.T, env *mtCheckEnv, kube *fakeMtKube, ha *fakeMtHA) {
 	kube.put("", "nodes", "dell-worker", []byte(`{"metadata":{"name":"dell-worker"},"spec":{"taints":[{"key":"node-role.viktorbarzin.me/opportunistic","value":"true","effect":"NoSchedule"}]},
 		"status":{"addresses":[{"type":"InternalIP","address":"192.168.8.20"}],"conditions":[{"type":"Ready","status":"True"}]}}`))
 	kube.put("", "namespaces", "island", []byte(`{"metadata":{"name":"island"}}`))
-	kube.put("", "priorityclasses", "maintenance-island", []byte(`{"metadata":{"name":"maintenance-island"},"value":1500000}`))
+	for _, tier := range mtTiers {
+		kube.put("", "priorityclasses", mtTierClass(tier), []byte(`{"metadata":{"name":"`+mtTierClass(tier)+`"}}`))
+	}
 }
 
 func mtRunCheck(t *testing.T, env mtCheckEnv) (mtCheckReport, string) {
@@ -56,37 +63,49 @@ func mtRunCheck(t *testing.T, env mtCheckEnv) (mtCheckReport, string) {
 	return rep, buf.String()
 }
 
-func TestMaintenance_outcomeCheckLive_onlyThePrecisionBlocksToday(t *testing.T) {
-	env, _, _, _ := mtCheckFixture(t)
-	rep, out := mtRunCheck(t, env)
-	if len(rep.Apps) != 2 {
-		t.Fatalf("apps %d", len(rep.Apps))
-	}
-	for _, b := range rep.Blockers {
-		if b.App != "window" {
-			t.Fatalf("outcome.check-live: app blocker %+v\n%s", b, out)
+func mtWantCheckBlocker(t *testing.T, blockers []mtBlocker, want string) {
+	t.Helper()
+	for _, b := range blockers {
+		if strings.Contains(b.Reason, want) {
+			return
 		}
 	}
-	for _, want := range []string{"plug", "dell-worker", "namespace island", "PriorityClass maintenance-island"} {
-		mtWantBlocker(t, rep.Blockers, want)
+	t.Fatalf("no blocker mentions %q; got %+v", want, blockers)
+}
+
+// User story 1 scenario 4 and outcome.check-set: today only the Precision
+// and what Stage 3 adds block; no app is a blocker.
+func TestMaintenance_checkReadOnly_onlyThePrecisionBlocksToday(t *testing.T) {
+	env, _, _, _ := mtCheckFixture(t)
+	rep, out := mtRunCheck(t, env)
+	if len(rep.Apps) != len(rep.Set.Moved) || len(rep.Apps) != 12 {
+		t.Fatalf("apps %d moved %d", len(rep.Apps), len(rep.Set.Moved))
 	}
-	if len(rep.Blockers) != 4 {
+	for _, b := range rep.Blockers {
+		if b.App != mtWindowScope {
+			t.Fatalf("check.read-only: app blocker %+v\n%s", b, out)
+		}
+	}
+	for _, want := range []string{"plug", "node dell-worker is not in the cluster", "namespace island",
+		"PriorityClass maintenance-island", "PriorityClass maintenance-user-facing", "PriorityClass maintenance-internal"} {
+		mtWantCheckBlocker(t, rep.Blockers, want)
+	}
+	if len(rep.Blockers) != 6 {
 		t.Fatalf("blockers %+v", rep.Blockers)
 	}
 }
 
-func TestMaintenance_checkReadOnly_noWrites(t *testing.T) {
-	env, _, _, marker := mtCheckFixture(t)
-	rec := newFakeMtKube()
-	kube := env.kube.(*fakeMtKube)
-	rec.objects, rec.lists, rec.execs = kube.objects, kube.lists, kube.execs
-	env.kube = rec
+// check.read-only: no writes anywhere, and exactly one database size query.
+func TestMaintenance_checkReadOnly_noWritesAndOneSizeQuery(t *testing.T) {
+	env, kube, _, marker := mtCheckFixture(t)
 	ha := &fakeMtHA{states: map[string]string{"switch.precision": "off"}}
 	env.ha = ha
 	env.list.Precision.PlugEntity = "switch.precision"
+	counter := &mtCountingSizes{inner: env.sizes}
+	env.sizes = counter.sizes
 	mtRunCheck(t, env)
-	if len(rec.writes) != 0 {
-		t.Fatalf("check.read-only: kube writes %v", rec.writes)
+	if len(kube.writes) != 0 {
+		t.Fatalf("check.read-only: kube writes %v", kube.writes)
 	}
 	if len(ha.calls) != 0 {
 		t.Fatalf("check.read-only: HA calls %v", ha.calls)
@@ -94,8 +113,17 @@ func TestMaintenance_checkReadOnly_noWrites(t *testing.T) {
 	if len(marker.writes) != 0 {
 		t.Fatalf("check.read-only: marker writes %v", marker.writes)
 	}
-	if len(rec.calls) == 0 {
-		t.Fatal("the recording fake saw nothing; the check did not use it")
+	if counter.calls != 1 {
+		t.Fatalf("check.read-only: %d database size queries, want 1", counter.calls)
+	}
+	gets := 0
+	for _, c := range kube.calls {
+		if strings.HasPrefix(c, "get ") && !strings.HasPrefix(c, "get /") {
+			gets++
+		}
+	}
+	if gets != 0 {
+		t.Fatalf("check.read-only: check read namespaced objects one by one instead of from the snapshot: %v", kube.calls)
 	}
 }
 
@@ -111,21 +139,55 @@ func TestMaintenance_checkReadOnly_readyClusterHasNoBlockers(t *testing.T) {
 	}
 }
 
-func TestMaintenance_checkReadOnly_printsTwinsDataAndSecretNamesOnly(t *testing.T) {
+// check.reports-set: the moved set with tier and memory, each Twin with its
+// copies, and each stay with its reason.
+func TestMaintenance_checkReportsSet_printsSetTwinsAndStays(t *testing.T) {
 	env, _, _, _ := mtCheckFixture(t)
 	_, out := mtRunCheck(t, env)
 	for _, want := range []string{
-		"kind: Deployment", "name: vaultwarden-twin", "name: tatkovagradina-twin",
-		"database tatkovagradina (owner tatkovagradina",
+		"Moved set: 12 Deployments, 4.1 GiB of memory (the Precision has 48 GB)",
+		"island       authentik/goauthentik-server",
+		"user-facing  vaultwarden/vaultwarden        512.0 MiB  vaultwarden.viktorbarzin.me",
+		"internal     ledger/ledger",
+		"user-facing  orders/mailer                  128.0 MiB  -",
+		"kind: Deployment", "name: vaultwarden-twin", "name: tatkovagradina-twin", "name: goauthentik-server-twin",
+		"== tatkovagradina/tatkovagradina (user-facing) ==",
+		"database tatkovagradina (owner tatkovagradina, password from Secret tatkovagradina-db-creds-twin key DB_PASSWORD)",
+		"database orders (owner orders, password from Secret orders-db-twin key url)",
+		"database authentik (owner authentik, password from Secret goauthentik-twin key AUTHENTIK_POSTGRESQL__PASSWORD)",
 		"PVC vaultwarden-data-encrypted -> vaultwarden-data-encrypted-twin (1Gi, local-path)",
 		"bucket tatkovagradina (100.4 MiB)",
 		"tatkovagradina-bucket-twin: S3_ACCESS_KEY_ID, S3_BUCKET, S3_ENDPOINT, S3_REGION, S3_SECRET_ACCESS_KEY",
 		"vaultwarden-secrets-twin: smtp_password",
-		"vaultwarden-backup", "Blockers (4)",
+		"CronJobs suspended for the window: vaultwarden-backup, vaultwarden-integrity-check",
+		"Note: loses these Absent services during a window: glitchtip.glitchtip, listmonk.tatkovagradina",
+		"Staying:\n  namespace authentik: only the server moves",
+		"  namespace kube-system: platform",
+		"  namespace p-demo: Cloud Project namespace",
+		"  bigdata/bigdata: database bigdata uses 2.0 GiB, over 1 GiB",
+		"  orders/worker: env QUEUE_URL (container worker) calls moved sibling Service cache.orders",
+		"  pages/sync: volume data is NFS",
+		"Note: island-proxy answers 503 on these paths, whose Deployments stay: pages.viktorbarzin.me/_state, pages.viktorbarzin.me/sync",
+		"Blockers (6)",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %q", want)
+			t.Errorf("check.reports-set: output lacks %q", want)
 		}
+	}
+	// move.partial-host: the host moves with pages/web; no stay blames it.
+	if strings.Contains(out, "shares host") {
+		t.Error("move.partial-host: a shared host keeps no Deployment in Sofia")
+	}
+	// check.read-only: an inline env value is not printed either; it may
+	// be a token written in plain text.
+	if strings.Contains(out, "fake-inline-api-key-1234") {
+		t.Error("check.read-only: output shows the inline value of env LEDGER_API_KEY")
+	}
+	if !strings.Contains(out, "name: LEDGER_API_KEY") {
+		t.Error("check.reports-set: the Twin still names its env variables")
+	}
+	if strings.Index(out, "  namespace p-demo") > strings.Index(out, "  bigdata/bigdata") {
+		t.Error("check.reports-set: namespaces come before Deployments")
 	}
 	// No Secret value, raw or base64, may appear.
 	kube := env.kube.(*fakeMtKube)
@@ -139,8 +201,11 @@ func TestMaintenance_checkReadOnly_printsTwinsDataAndSecretNamesOnly(t *testing.
 		}
 		for k, v := range s.Data {
 			switch k {
-			case "S3_BUCKET", "S3_REGION", "S3_ENDPOINT":
-				continue // plain config that also names the bucket and the garage namespace
+			case "S3_BUCKET", "S3_REGION", "S3_ENDPOINT", "AUTHENTIK_POSTGRESQL__HOST", "AUTHENTIK_POSTGRESQL__NAME", "AUTHENTIK_POSTGRESQL__USER", "AUTHENTIK_POSTGRESQL__PORT", "AUTHENTIK_REDIS__HOST":
+				continue // plain config that also names a bucket, a host or a role
+			}
+			if len(v) < 6 {
+				continue
 			}
 			if strings.Contains(out, string(v)) || strings.Contains(out, base64.StdEncoding.EncodeToString(v)) {
 				t.Fatalf("check.read-only: output shows the value of %s key %s", s.Name, k)
@@ -164,18 +229,29 @@ func TestMaintenance_checkReadOnly_windowWideBlockers(t *testing.T) {
 		{"marker store missing", func(_ *mtCheckEnv, _ *fakeMtKube, _ *fakeMtHA, m *fakeMtMarker) {
 			m.err = errors.New(`marker store missing: no Workers KV namespace titled "maintenance-marker"`)
 		}, "marker store missing"},
+		{"a PriorityClass missing", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
+			k.del("", "priorityclasses", "maintenance-internal")
+		}, "PriorityClass maintenance-internal does not exist"},
 		{"tunnel secret key missing", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
-			k.put("tatkovagradina", "secrets", "tatkovagradina-tunnel", []byte(`{"metadata":{"name":"tatkovagradina-tunnel"},"data":{}}`))
+			mtReplaceListItem(t, k, "/secrets?owner!=helm", "tatkovagradina", "tatkovagradina-tunnel", `{"metadata":{"name":"tatkovagradina-tunnel","namespace":"tatkovagradina"},"data":{}}`)
 		}, "TUNNEL_TOKEN"},
 		{"tunnel deployment missing", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
-			k.del("cloudflared", "deployments", "cloudflared")
+			mtReplaceListItem(t, k, "/deployments", "cloudflared", "cloudflared", "")
 		}, "cloudflared/cloudflared"},
-		{"bucket over 1 GiB", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
-			k.execs["garage/deploy/garage//garage bucket info tatkovagradina"] = "Size:            2.1 GB (2.0 GiB)\n"
-		}, "over 1 GiB"},
-		{"app unreadable", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
-			k.del("vaultwarden", "deployments", "vaultwarden")
-		}, "deployment vaultwarden/vaultwarden"},
+		{"an IP allow list beside forward auth", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
+			mtReplaceListItem(t, k, "/ingresses", "ledger", "ledger", `{"metadata":{"name":"ledger","namespace":"ledger","annotations":{
+				"traefik.ingress.kubernetes.io/router.middlewares":"traefik-authentik-forward-auth@kubernetescrd,traefik-local-only@kubernetescrd"}},
+				"spec":{"rules":[{"host":"ledger.viktorbarzin.me","http":{"paths":[{"path":"/","pathType":"Prefix","backend":{"service":{"name":"ledger","port":{"number":80}}}}]}}]}}`)
+		}, "ledger/ledger: host ledger.viktorbarzin.me path / is behind an IP allow list"},
+		{"an unknown forwardAuth guard on a moved route", func(_ *mtCheckEnv, k *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
+			mtReplaceListItem(t, k, "/middlewares.traefik.io", "traefik", "x402", `{"metadata":{"name":"sso","namespace":"traefik"},"spec":{"forwardAuth":{"address":"http://sso-proxy.acme.svc.cluster.local:8080/check"}}}`)
+			mtReplaceListItem(t, k, "/ingresses", "ledger", "ledger", `{"metadata":{"name":"ledger","namespace":"ledger","annotations":{
+				"traefik.ingress.kubernetes.io/router.middlewares":"traefik-ai-bot-block@kubernetescrd,turnstile-gate-auth-standard@kubernetescrd,traefik-sso@kubernetescrd"}},
+				"spec":{"rules":[{"host":"ledger.viktorbarzin.me","http":{"paths":[{"path":"/","pathType":"Prefix","backend":{"service":{"name":"ledger","port":{"number":80}}}}]}}]}}`)
+		}, "ledger/ledger: host ledger.viktorbarzin.me path / is behind Middlewares traefik-sso, which"},
+		{"prometheus fails", func(e *mtCheckEnv, _ *fakeMtKube, _ *fakeMtHA, _ *fakeMtMarker) {
+			e.sizes = func(context.Context) (map[string]int64, error) { return nil, errors.New("prometheus down") }
+		}, "database sizes: prometheus down"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -183,8 +259,65 @@ func TestMaintenance_checkReadOnly_windowWideBlockers(t *testing.T) {
 			mtReady(t, &env, kube, ha)
 			c.edit(&env, kube, ha, marker)
 			rep, _ := mtRunCheck(t, env)
-			mtWantBlocker(t, rep.Blockers, c.want)
+			mtWantCheckBlocker(t, rep.Blockers, c.want)
+			for _, b := range rep.Blockers {
+				if b.App != mtWindowScope {
+					t.Fatalf("check.read-only: only window-scope blockers, got %+v", b)
+				}
+			}
 		})
+	}
+}
+
+// mtReplaceListItem swaps item ns/name of a cluster-wide list for body, or
+// drops it when body is "".
+func mtReplaceListItem(t *testing.T, k *fakeMtKube, key, ns, name, body string) {
+	t.Helper()
+	var l struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(k.lists[key], &l); err != nil {
+		t.Fatal(err)
+	}
+	var out []json.RawMessage
+	done := false
+	for _, it := range l.Items {
+		var m struct {
+			Metadata struct{ Name, Namespace string } `json:"metadata"`
+		}
+		if err := json.Unmarshal(it, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.Metadata.Namespace == ns && m.Metadata.Name == name {
+			done = true
+			if body != "" {
+				out = append(out, json.RawMessage(body))
+			}
+			continue
+		}
+		out = append(out, it)
+	}
+	if !done {
+		t.Fatalf("no item %s in %s", name, key)
+	}
+	b, err := json.Marshal(map[string]any{"items": out})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.lists[key] = b
+}
+
+// User story 1 scenario 3: a Deployment with a database over 1 GiB stays
+// with its reason, and check still exits zero when nothing else blocks.
+func TestMaintenance_checkReportsSet_stayIsNotABlocker(t *testing.T) {
+	env, kube, ha, _ := mtCheckFixture(t)
+	mtReady(t, &env, kube, ha)
+	rep, out := mtRunCheck(t, env)
+	if len(rep.Blockers) != 0 {
+		t.Fatalf("blockers %+v", rep.Blockers)
+	}
+	if !strings.Contains(out, "bigdata/bigdata: database bigdata uses 2.0 GiB, over 1 GiB") {
+		t.Fatalf("output:\n%s", out)
 	}
 }
 
@@ -202,7 +335,7 @@ func TestMaintenance_checkReadOnly_openWindowIsInformation(t *testing.T) {
 }
 
 // check.read-only: the Precision is off before a window and start wakes it,
-// so a joined but not Ready node is a note. check and start share one list.
+// so a joined but not Ready node is a note.
 func TestMaintenance_checkReadOnly_precisionNotReadyIsANote(t *testing.T) {
 	env, kube, ha, _ := mtCheckFixture(t)
 	mtReady(t, &env, kube, ha)

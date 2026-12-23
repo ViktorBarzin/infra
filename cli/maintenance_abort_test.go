@@ -6,10 +6,13 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
 )
 
-// abort.undo, both branches: the shop failed at copy-db, so it is undone;
-// vaultwarden had moved, so it runs end's steps. Reverse list order.
+// abort.undo, both branches: the shop failed at copy-db, so it is undone,
+// as are vaultwarden and learn, which never started; Authentik had moved,
+// so it runs end's steps. Reverse start order.
 func TestMaintenanceAbort_AbortUndo_BothBranches(t *testing.T) {
 	w := newWfWorld(t)
 	var out bytes.Buffer
@@ -30,16 +33,17 @@ func TestMaintenanceAbort_AbortUndo_BothBranches(t *testing.T) {
 		t.Fatalf("abort: %v\n%s", err, wfDump(w.log))
 	}
 	wfAssertOrder(t, w.log,
-		// the shop: undone, before copy-db
+		// the shop: undone, before copy-db, its job Secret gone too
+		"delete secrets tatkovagradina/mt-db-tatkovagradina",
 		"delete secrets tatkovagradina/tatkovagradina-db-creds-twin",
 		"delete secrets tatkovagradina/tatkovagradina-bucket-twin",
 		"scale tatkovagradina/tatkovagradina 2",
-		// vaultwarden: end's per-app steps
-		"scale vaultwarden/vaultwarden-twin 0",
-		"exec vaultwarden/mt-recv-vaultwarden-data-encrypted: tar -C /data -xpf -",
-		"delete deployments vaultwarden/vaultwarden-twin",
-		"scale vaultwarden/vaultwarden 1",
-		`patch cronjobs vaultwarden/vaultwarden-integrity-check {"spec":{"suspend":false}}`,
+		// Authentik: end's per-app steps
+		"scale authentik/goauthentik-server-twin 0",
+		`RENAME TO "authentik_prewindow_`,
+		"delete deployments authentik/goauthentik-server-twin",
+		"scale authentik/goauthentik-server 2",
+		"scale authentik/goauthentik-worker 1", // island.authentik-no-worker
 		// then end's window-wide steps
 		"delete pods island/island-postgres",
 		"marker clear",
@@ -47,11 +51,40 @@ func TestMaintenanceAbort_AbortUndo_BothBranches(t *testing.T) {
 		"node systemctl poweroff",
 		"ha switch.turn_off",
 	)
-	for _, never := range []string{"tatkovagradina_restore", "mt-job-restore-db", "mt-job-rclone", "scale tatkovagradina/tatkovagradina-twin", "scale cloudflared/cloudflared"} {
+	for _, never := range []string{"tatkovagradina_restore", "mt-job-restore-db-tatkovagradina", "mt-job-rclone", "scale tatkovagradina/tatkovagradina-twin", "scale cloudflared/cloudflared", "scale vaultwarden/", "scale learn/"} {
 		wfNone(t, w.log, never)
 	}
 	if !strings.HasSuffix(out.String(), "Maintenance window aborted. The Precision is off.\n") {
 		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+// abort.undo: an app Sablier parks gets its sablier.enable label back and
+// stays at its recorded 0 replicas.
+func TestMaintenanceAbort_AbortUndo_RestoresSablier(t *testing.T) {
+	w := newWfWorld(t)
+	env := w.env(&bytes.Buffer{})
+	w.fail = func(call string) error {
+		if call == "scale learn/learn 0" {
+			return errors.New("apiserver: timeout")
+		}
+		return nil
+	}
+	if err := mtStart(context.Background(), env); err == nil || !strings.Contains(err.Error(), "step scale-down (learn/learn)") {
+		t.Fatalf("start err = %v", err)
+	}
+	if d, _ := wfGet[appsv1.Deployment](w, "learn", "deployments", "learn"); d.Labels["sablier.enable"] != "false" {
+		t.Fatalf("start left Sablier on: %v", d.Labels)
+	}
+	w.fail = nil
+	w.log, w.all = nil, nil
+	if err := mtAbort(context.Background(), env); err != nil {
+		t.Fatalf("abort: %v\n%s", err, wfDump(w.log))
+	}
+	wfAssertOrder(t, w.log, "scale learn/learn 0", `patch deployments learn/learn {"metadata":{"labels":{"sablier.enable":"true"}}}`, "marker clear")
+	d, _ := wfGet[appsv1.Deployment](w, "learn", "deployments", "learn")
+	if d.Labels["sablier.enable"] != "true" || *d.Spec.Replicas != 0 {
+		t.Fatalf("learn after abort: labels %v replicas %d", d.Labels, *d.Spec.Replicas)
 	}
 }
 

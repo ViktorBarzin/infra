@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -36,7 +38,7 @@ func mtOpenSession(ctx context.Context, env mtWindowEnv) (*mtSession, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the window's list: %w", err)
 	}
-	return &mtSession{env: env, win: &w, list: list, marker: st}, nil
+	return &mtSession{env: env, win: &w, list: list, moved: w.Set, marker: st}, nil
 }
 
 type mtNoRecordError struct{ st mtMarkerState }
@@ -56,12 +58,14 @@ func mtEnd(ctx context.Context, env mtWindowEnv) error {
 		return mtFinishTail(ctx, env)
 	}
 	fmt.Fprintf(env.Out, "Closing the maintenance window opened at %s.\n", s.windowID())
-	if err := s.loadTwins(ctx, false); err != nil {
+	if err := s.loadTwins(ctx); err != nil {
 		return err
 	}
+	// Reverse start order: Authentik comes back last, so sign-in stays on
+	// its Twin while the others restore.
 	steps := []mtStep{s.connectorsBackStep()}
-	for _, app := range s.list.Apps {
-		steps = append(steps, s.endAppSteps(app)...)
+	for i := len(s.moved) - 1; i >= 0; i-- {
+		steps = append(steps, s.endAppSteps(s.moved[i])...)
 	}
 	steps = append(steps, s.closeSteps()...)
 	if err := mtRunSteps(ctx, steps, s.record(ctx), env.Out); err != nil {
@@ -83,7 +87,7 @@ func (s *mtSession) closeSteps() []mtStep {
 // mtClosingNote keeps, in Vault beside the marker, the record of a window
 // whose marker is clear but whose tail (tether-resume, precision-off) has
 // not finished. The gate reads only the marker, so the note does not hold
-// the listed stacks. end and abort finish the tail when they find it
+// any stack. end and abort finish the tail when they find it
 // (start.resumable).
 type mtClosingNote interface {
 	Read(ctx context.Context) (*mtWindow, error)
@@ -181,7 +185,7 @@ func mtFinishTail(ctx context.Context, env mtWindowEnv) error {
 		a.Reached = "marker-clear"
 		w.Apps[mtWindowKey] = a
 	}
-	s := &mtSession{env: env, win: w, list: list}
+	s := &mtSession{env: env, win: w, list: list, moved: w.Set}
 	fmt.Fprintf(env.Out, "Finishing the maintenance window opened at %s: its marker is clear, and the Precision is not off yet.\n", s.windowID())
 	steps := append(s.tailSteps(), s.closingClearStep())
 	if err := mtRunSteps(ctx, steps, s.record(ctx), env.Out); err != nil {
@@ -205,8 +209,8 @@ func (s *mtSession) closingClearStep() mtStep {
 
 // ---- window-wide -----------------------------------------------------------
 
-func (s *mtSession) edgePodNames() []string {
-	names := []string{mtIslandProxyName}
+func (s *mtSession) connectorNames() []string {
+	var names []string
 	for _, t := range s.usedTunnels() {
 		names = append(names, mtIslandConnectorName(t))
 	}
@@ -214,7 +218,8 @@ func (s *mtSession) edgePodNames() []string {
 }
 
 // connectorsBackStep scales the Sofia connectors back to their recorded
-// replicas, then removes the island connectors and island-proxy.
+// replicas, then removes the island connectors. island-proxy stays: its
+// sibling listeners serve the Twins until each one goes down.
 func (s *mtSession) connectorsBackStep() mtStep {
 	return mtStep{
 		Name: "connectors-back",
@@ -228,7 +233,7 @@ func (s *mtSession) connectorsBackStep() mtStep {
 					return false, err
 				}
 			}
-			for _, p := range s.edgePodNames() {
+			for _, p := range s.connectorNames() {
 				if gone, err := s.absent(ctx, mtIslandNamespace, "pods", p); err != nil || !gone {
 					return false, err
 				}
@@ -249,25 +254,26 @@ func (s *mtSession) connectorsBackStep() mtStep {
 					return err
 				}
 			}
-			pods := s.edgePodNames()
+			pods := s.connectorNames()
 			if err := s.deleteAll(ctx, mtIslandNamespace, "pods", pods...); err != nil {
 				return err
 			}
-			if err := s.deleteAll(ctx, mtIslandNamespace, "secrets", pods[1:]...); err != nil {
-				return err
-			}
-			return s.deleteAll(ctx, mtIslandNamespace, "configmaps", mtIslandProxyName)
+			return s.deleteAll(ctx, mtIslandNamespace, "secrets", pods...)
 		},
 	}
 }
 
-// islandDownStep deletes island-postgres and island-garage. Their hostPath
-// data stays until the next start or purge (purge.explicit).
+// mtIslandServicePods are the Island pods besides the connectors.
+var mtIslandServicePods = []string{mtIslandPostgresName, mtIslandGarageName, mtIslandRedisName, mtIslandProxyName}
+
+// islandDownStep deletes island-postgres, island-garage, island-redis and
+// island-proxy, with their ConfigMaps and Secrets, island-proxy-auth among them. The hostPath data stays
+// until the next start or purge (purge.explicit).
 func (s *mtSession) islandDownStep() mtStep {
 	return mtStep{
 		Name: "island-down",
 		Done: func(ctx context.Context) (bool, error) {
-			for _, p := range []string{mtIslandPostgresName, mtIslandGarageName} {
+			for _, p := range mtIslandServicePods {
 				if gone, err := s.absent(ctx, mtIslandNamespace, "pods", p); err != nil || !gone {
 					return false, err
 				}
@@ -275,13 +281,13 @@ func (s *mtSession) islandDownStep() mtStep {
 			return true, nil
 		},
 		Run: func(ctx context.Context) error {
-			if err := s.deleteAll(ctx, mtIslandNamespace, "pods", mtIslandPostgresName, mtIslandGarageName); err != nil {
+			if err := s.deleteAll(ctx, mtIslandNamespace, "pods", mtIslandServicePods...); err != nil {
 				return err
 			}
-			if err := s.deleteAll(ctx, mtIslandNamespace, "configmaps", mtIslandPostgresName, mtIslandGarageName); err != nil {
+			if err := s.deleteAll(ctx, mtIslandNamespace, "configmaps", mtIslandPostgresName, mtIslandGarageName, mtIslandProxyName); err != nil {
 				return err
 			}
-			return s.deleteAll(ctx, mtIslandNamespace, "secrets", mtIslandGarageName)
+			return s.deleteAll(ctx, mtIslandNamespace, "secrets", mtIslandGarageName, mtIslandRedisName, mtIslandProxyAuth)
 		},
 	}
 }
@@ -550,8 +556,13 @@ func (s *mtSession) restoreDB(ctx context.Context, app mtApp, db mtDatabase) err
 		mtIdent(restore), mtIdent(restore), mtIdent(db.Owner))); err != nil {
 		return err
 	}
-	copyName := db.Secret + mtTwinSuffix
-	key, _, err := s.singleKey(ctx, app.Namespace, copyName)
+	// The island role has the password of the Secret copy; Sofia's may have
+	// rotated during the window, so the restore uses the live Secret.
+	src, err := s.dbPassword(ctx, app.Namespace, db, true)
+	if err != nil {
+		return err
+	}
+	dst, err := s.dbPassword(ctx, app.Namespace, db, false)
 	if err != nil {
 		return err
 	}
@@ -559,15 +570,10 @@ func (s *mtSession) restoreDB(ctx context.Context, app mtApp, db mtDatabase) err
 	if err != nil {
 		return err
 	}
-	// The island role has the password of the Secret copy; Sofia's may have
-	// rotated during the window, so the restore uses the live Secret.
 	script := fmt.Sprintf(`set -eo pipefail
 PGPASSWORD="$SRC_PASSWORD" pg_dump -Fc -h %s -U %s -d %s | PGPASSWORD="$DST_PASSWORD" pg_restore --single-transaction --exit-on-error -h %s -U %s -d %s`,
 		s.list.Precision.NodeIP, shellQuote(db.Owner), shellQuote(db.Name), mtSofiaPGHost, shellQuote(db.Owner), shellQuote(restore))
-	env := []corev1.EnvVar{mtSecretEnv("SRC_PASSWORD", copyName, key), mtSecretEnv("DST_PASSWORD", db.Secret, key)}
-	uid := int64(26)
-	pod := s.helperPod(app, mtPodName("mt-job-restore-db", db.Name), image, []string{"bash", "-c", script}, env, nil, nil, true, &uid)
-	if err := s.runJob(ctx, pod); err != nil {
+	if err := s.runDBJob(ctx, app, db, mtPodName("mt-job-restore-db", db.Name), image, script, src, dst); err != nil {
 		return err
 	}
 	from, err := s.islandSQL(ctx, db.Name, mtCountsSQL)
@@ -690,7 +696,13 @@ func mtUncommentSQL(db, comment string) string {
 // replicas and the recorded CronJobs run again.
 func (s *mtSession) appCleaned(ctx context.Context, app mtApp, tw mtTwin) (bool, error) {
 	ns := app.Namespace
-	checks := []struct{ resource, name string }{{"deployments", tw.Deployment.Name}, {"networkpolicies", tw.NetworkPolicy.Name}}
+	checks := []struct{ resource, name string }{{"deployments", tw.Deployment.Name}}
+	if tw.NetworkPolicy.Name != "" {
+		checks = append(checks, struct{ resource, name string }{"networkpolicies", tw.NetworkPolicy.Name})
+	}
+	for _, n := range mtDBSecretNames(tw) {
+		checks = append(checks, struct{ resource, name string }{"secrets", n})
+	}
 	for _, c := range tw.SecretCopies {
 		checks = append(checks, struct{ resource, name string }{"secrets", c.Name})
 	}
@@ -705,13 +717,28 @@ func (s *mtSession) appCleaned(ctx context.Context, app mtApp, tw mtTwin) (bool,
 	return s.sofiaBack(ctx, app)
 }
 
-// sofiaBack: Sofia runs at its recorded replicas (if any were recorded)
-// and no recorded CronJob is suspended.
+// sofiaBack: Sofia runs at its recorded replicas (if any were recorded),
+// Sablier manages it again if start turned that off, and no recorded
+// CronJob is suspended.
 func (s *mtSession) sofiaBack(ctx context.Context, app mtApp) (bool, error) {
 	st := s.win.Apps[app.key()]
-	if st.Replicas > 0 {
+	if st.Recorded {
 		if ok, err := s.deploymentAt(ctx, app.Namespace, app.Deployment, st.Replicas); err != nil || !ok {
 			return false, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.Held)) {
+		if ok, err := s.deploymentAt(ctx, app.Namespace, name, st.Held[name]); err != nil || !ok {
+			return false, err
+		}
+	}
+	if st.Sablier {
+		d, err := s.deployment(ctx, app.Namespace, app.Deployment)
+		if err != nil {
+			return false, err
+		}
+		if d.Labels[mtSablierEnable] != "true" {
+			return false, nil
 		}
 	}
 	for _, n := range st.CronJobs {
@@ -726,12 +753,23 @@ func (s *mtSession) sofiaBack(ctx context.Context, app mtApp) (bool, error) {
 	return true, nil
 }
 
-// bringSofiaBack scales Sofia to its recorded replicas and resumes the
-// recorded CronJobs.
+// bringSofiaBack scales Sofia to its recorded replicas, 0 included, then
+// the held Deployments, gives it back to Sablier and resumes the recorded
+// CronJobs.
 func (s *mtSession) bringSofiaBack(ctx context.Context, app mtApp) error {
 	st := s.win.Apps[app.key()]
-	if st.Replicas > 0 {
+	if st.Recorded {
 		if err := s.scaleAndWait(ctx, app.Namespace, app.Deployment, st.Replicas); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.Held)) {
+		if err := s.scaleAndWait(ctx, app.Namespace, name, st.Held[name]); err != nil {
+			return err
+		}
+	}
+	if st.Sablier {
+		if err := s.env.Kube.Patch(ctx, app.Namespace, "deployments", app.Deployment, mtLabelPatch(mtSablierEnable, "true")); err != nil {
 			return err
 		}
 	}
@@ -748,7 +786,12 @@ func (s *mtSession) cleanupApp(ctx context.Context, app mtApp, tw mtTwin) error 
 	if err := s.deleteAll(ctx, ns, "deployments", tw.Deployment.Name); err != nil {
 		return err
 	}
-	if err := s.deleteAll(ctx, ns, "networkpolicies", tw.NetworkPolicy.Name); err != nil {
+	if tw.NetworkPolicy.Name != "" {
+		if err := s.deleteAll(ctx, ns, "networkpolicies", tw.NetworkPolicy.Name); err != nil {
+			return err
+		}
+	}
+	if err := s.deleteAll(ctx, ns, "secrets", mtDBSecretNames(tw)...); err != nil {
 		return err
 	}
 	for _, c := range tw.SecretCopies {

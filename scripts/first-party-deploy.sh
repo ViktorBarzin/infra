@@ -7,13 +7,18 @@
 #   APP           one of the apps in the table below
 #   IMAGE_TAG     the tag the build pushed
 #   IMAGE_DIGEST  optional sha256:<64 hex>; the image becomes tag@digest
-#   TARGETS_ONLY  1 prints the <namespace>/<deployment> targets and stops
-#                 before kubectl (the maintenance-gate step reads them)
 #
 # The caller picks the app and the tag. Namespace, Deployment, containers and
 # image repository come from the table, so a trigger can only move a listed
 # app onto another tag of its own image.
+#
+# Before any kubectl call the script asks scripts/maintenance-gate.py about
+# every target (spec 005 gate.window-wide). The gate refuses every deploy
+# while a maintenance window is open or a marker cannot be read. A missing
+# gate refuses too.
 set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
 
 app="${APP:-}"
 tag="${IMAGE_TAG:-}"
@@ -61,16 +66,16 @@ esac
 nl='
 '
 
-# TARGETS_ONLY=1 prints one <namespace>/<deployment> per target and stops
-# before kubectl. The maintenance-gate step reads it (spec 005
-# marker.fail-closed), so this table stays the one list of targets.
-if [ "${TARGETS_ONLY:-}" = 1 ]; then
-  IFS="$nl"
-  for line in $targets; do
-    rest=${line#* }
-    echo "${line%% *}/${rest%% *}"
-  done
-  exit 0
+# One <namespace>/<deployment> argument per target.
+IFS="$nl"
+set --
+for line in $targets; do
+  rest=${line#* }
+  set -- "$@" "${line%% *}/${rest%% *}"
+done
+if ! "$here/maintenance-gate.py" deploy "$@"; then
+  echo "deploy of $app refused by the maintenance gate (docs/runbooks/maintenance-window.md)" >&2
+  exit 1
 fi
 
 # Set every Deployment first, then wait on each, so a slow rollout does not

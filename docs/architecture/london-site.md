@@ -28,7 +28,7 @@ LAN gets real addresses from it.
 
 Firmware is GL 4.11.3 since 2026-12-05 (a one-click upgrade; 4.11.0 from 2026-10-02, 4.9.1 before).
 
-**The Precision in a Maintenance window.** The Dell Precision on the LAN, Kubernetes node `dell-worker` at 192.168.8.20, is off by default. For a **Maintenance window** an HA London smart plug wakes it, and it runs the **Island**: each **Listed app** keeps serving from London through the Cloudflare tunnels while the Sofia R730 is off. It uses Wi-Fi only, so a Wi-Fi drop takes the listed hosts down. See `docs/architecture/maintenance-window.md`.
+**The Precision in a Maintenance window.** The Dell Precision on the LAN, Kubernetes node `dell-worker` at 192.168.8.20, is off by default. For a **Maintenance window** an HA London smart plug wakes it, and it runs the **Island**: each **Moved app** keeps serving from London through the Cloudflare tunnels while the Sofia R730 is off. It uses Wi-Fi only, so a Wi-Fi drop takes the moved hosts down. See `docs/architecture/maintenance-window.md`.
 
 ## Access
 

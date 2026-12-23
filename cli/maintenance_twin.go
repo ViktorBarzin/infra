@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"net/url"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -21,12 +19,6 @@ import (
 // from the injected resolver the scan uses.
 
 const mtManagedByLabel = "app.kubernetes.io/managed-by"
-
-var (
-	mtMaxVolume   = resource.MustParse("1Gi")
-	mtGarageKeyID = regexp.MustCompile(`^GK[0-9a-f]{24}$`)
-	mtGarageKey   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-)
 
 // mtYAML renders one typed object as YAML.
 func mtYAML[T any](obj T) ([]byte, error) {
@@ -73,31 +65,18 @@ func mtMergeLabels(base map[string]string, extra map[string]string) map[string]s
 	return out
 }
 
-// mtBuildTwin builds the Twin of one Listed app and lists what blocks it.
-func mtBuildTwin(ctx context.Context, src mtSource, p mtPrecision, resolve mtResolver) (mtTwin, []mtBlocker) {
+// mtBuildTwin builds the Twin of one Moved app and lists its structural
+// blockers: a container with no memory size, a volume the Island cannot
+// copy, and a Service target port with nowhere to put its hostPort. The
+// move rules (data, names, hosts) are the moved-set walk's; it calls this
+// for the structural part.
+func mtBuildTwin(_ context.Context, src mtSource, p mtPrecision) (mtTwin, []mtBlocker) {
 	app := src.App
 	tw := mtTwin{App: app, CronJobs: append([]string(nil), src.CronJobs...)}
 	var blockers []mtBlocker
 	block := func(reason string) {
 		blockers = append(blockers, mtBlocker{App: app.key(), Reason: reason})
 	}
-
-	// list.rules: hosts and forward auth.
-	for _, ing := range src.Ingresses {
-		if src.ForwardAuth[ing.Name] {
-			block(fmt.Sprintf("ingress %s has Authentik forward auth; the Island cannot serve it", ing.Name))
-		}
-	}
-	appPort, covered, portErr := mtAppPort(src)
-	if portErr != "" {
-		block(portErr)
-	}
-	for _, h := range app.Hosts {
-		if !covered[strings.ToLower(h)] {
-			block(fmt.Sprintf("host %s has no ingress routing to Service %s", h, src.Service.Name))
-		}
-	}
-	tw.AppPort = appPort
 
 	dep := mtTwinDeployment(src, p)
 	spec := &dep.Spec.Template.Spec
@@ -111,23 +90,12 @@ func mtBuildTwin(ctx context.Context, src mtSource, p mtPrecision, resolve mtRes
 		}
 	}
 
-	// hostPort on the app port.
-	if appPort != 0 {
-		found := false
-		for ci := range spec.Containers {
-			for pi := range spec.Containers[ci].Ports {
-				if spec.Containers[ci].Ports[pi].ContainerPort == appPort && !found {
-					spec.Containers[ci].Ports[pi].HostPort = app.HostPort
-					found = true
-				}
-			}
-		}
-		if !found {
-			block(fmt.Sprintf("no container declares the app port %d, so the hostPort has nowhere to go", appPort))
-		}
+	// move.sibling-names: a hostPort on every Service target port.
+	for _, b := range mtPlaceHostPorts(spec, src) {
+		block(b)
 	}
 
-	// Volumes: PVCs become local-path copies; other kinds the Island cannot copy refuse the entry.
+	// Volumes: PVCs become local-path copies; other kinds the Island cannot copy refuse the app.
 	for i := range spec.Volumes {
 		v := &spec.Volumes[i]
 		switch {
@@ -142,7 +110,7 @@ func mtBuildTwin(ctx context.Context, src mtSource, p mtPrecision, resolve mtRes
 				block(fmt.Sprintf("volume %s: PVC %s is on NFS storage class %s", v.Name, name, *sc))
 			}
 			size := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
-			if size.Cmp(mtMaxVolume) > 0 {
+			if size.Cmp(mtMaxPVC) > 0 {
 				block(fmt.Sprintf("volume %s: PVC %s requests %s, over 1Gi", v.Name, name, size.String()))
 			}
 			tw.PVCCopies = append(tw.PVCCopies, mtPVCCopy(app, pvc, size))
@@ -166,41 +134,105 @@ func mtBuildTwin(ctx context.Context, src mtSource, p mtPrecision, resolve mtRes
 		tw.SecretCopies = append(tw.SecretCopies, mtSecretCopy(app, src.Secrets[name]))
 	}
 
-	tw.NetworkPolicy = mtTwinNetworkPolicy(src, appPort)
+	tw.NetworkPolicy = mtTwinNetworkPolicy(src, mtHostPortsOf(*spec))
 
-	// Data the window copies.
-	var dbBlocks []string
-	tw.Databases, dbBlocks = mtDatabases(src)
-	for _, b := range dbBlocks {
-		block(b)
-	}
-	var keyBlocks []string
-	tw.BucketKeys, keyBlocks = mtBucketKeys(src)
-	for _, b := range keyBlocks {
-		block(b)
-	}
-
-	// twin.scan
-	tw.Findings = mtScan(ctx, mtScanValues(src), app, src.Namespaces, resolve)
-	for _, f := range tw.Findings {
-		block(fmt.Sprintf("%s names %s: it %s; add it to allow if the app may lose it", f.Where, f.Name, f.Why))
-	}
+	// Data the window copies. Their problems are move rules: the walk
+	// keeps such an app in Sofia before it gets here.
+	tw.Databases, _ = mtFindDatabases(src)
+	tw.BucketKeys, _ = mtFindBucketKeys(src)
 	return tw, blockers
 }
 
-// mtTwinDeployment copies the live Deployment and applies design section 4
-// changes 1 to 3 and the hostPort consequences.
+// mtPlaceHostPorts gives every container port a Service targets the app's
+// hostPort for it (move.sibling-names). A numeric target that no container
+// declares is declared on the only container; with several containers the
+// hostPort has nowhere to go, which is a blocker. A target with no hostPort
+// in app.Ports (the walk builds before it assigns them) is declared and left
+// without one.
+func mtPlaceHostPorts(spec *corev1.PodSpec, src mtSource) []string {
+	host := map[int32]int32{}
+	for _, p := range src.App.Ports {
+		if p.HostPort > 0 {
+			host[p.TargetPort] = p.HostPort
+		}
+	}
+	var problems []string
+	done := map[int32]bool{}
+	for _, svc := range src.Services {
+		for _, sp := range svc.Spec.Ports {
+			if sp.Protocol != "" && sp.Protocol != corev1.ProtocolTCP {
+				continue
+			}
+			target, ok := mtTargetPort(sp, src.Deployment)
+			if !ok || done[target] {
+				continue
+			}
+			done[target] = true
+			ci, pi := mtFindContainerPort(spec.Containers, target)
+			if ci < 0 {
+				if len(spec.Containers) != 1 {
+					problems = append(problems, fmt.Sprintf("Service %s port %d targets container port %d, which none of the %d containers declares, so its hostPort has nowhere to go", svc.Name, sp.Port, target, len(spec.Containers)))
+					continue
+				}
+				spec.Containers[0].Ports = append(spec.Containers[0].Ports, corev1.ContainerPort{ContainerPort: target, Protocol: corev1.ProtocolTCP})
+				ci, pi = 0, len(spec.Containers[0].Ports)-1
+			}
+			spec.Containers[ci].Ports[pi].HostPort = host[target]
+		}
+	}
+	return problems
+}
+
+func mtFindContainerPort(cs []corev1.Container, port int32) (int, int) {
+	for ci := range cs {
+		for pi, cp := range cs[ci].Ports {
+			if cp.ContainerPort == port && (cp.Protocol == "" || cp.Protocol == corev1.ProtocolTCP) {
+				return ci, pi
+			}
+		}
+	}
+	return -1, -1
+}
+
+// mtHostPortsOf lists the container ports that carry a hostPort, sorted.
+func mtHostPortsOf(spec corev1.PodSpec) []int32 {
+	var out []int32
+	for _, c := range spec.Containers {
+		for _, cp := range c.Ports {
+			if cp.HostPort > 0 {
+				out = append(out, cp.ContainerPort)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// mtSablierLabel prefixes the labels Sablier reads on a Deployment. A
+// Twin drops them, or Sablier would scale it to 0 while the API is up.
+const mtSablierLabel = "sablier."
+
+// mtTwinDeployment copies the live Deployment and applies design section 4:
+// placement on the Precision, public resolvers, hostAliases for the Island
+// and the moved siblings (twin.names), and the tier's PriorityClass
+// (tier.classes).
 func mtTwinDeployment(src mtSource, p mtPrecision) appsv1.Deployment {
 	app := src.App
 	orig := src.Deployment.DeepCopy()
 	appLabels := map[string]string{mtTwinLabel: "true", mtAppLabel: mtAppLabelValue(app)}
+	labels := mtMergeLabels(orig.Labels, mtMergeLabels(appLabels, map[string]string{mtManagedByLabel: mtManagedBy}))
+	for k := range labels {
+		if strings.HasPrefix(k, mtSablierLabel) {
+			delete(labels, k)
+		}
+	}
 
 	dep := appsv1.Deployment{
 		TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        orig.Name + mtTwinSuffix,
 			Namespace:   orig.Namespace,
-			Labels:      mtMergeLabels(orig.Labels, mtMergeLabels(appLabels, map[string]string{mtManagedByLabel: mtManagedBy})),
+			Labels:      labels,
 			Annotations: mtCleanAnnotations(orig.Annotations),
 		},
 		Spec: orig.Spec,
@@ -232,10 +264,26 @@ func mtTwinDeployment(src mtSource, p mtPrecision) appsv1.Deployment {
 		Nameservers: append([]string(nil), p.Resolvers...),
 		Options:     []corev1.PodDNSConfigOption{{Name: "ndots", Value: &ndots}},
 	}
-	s.HostAliases = append(s.HostAliases, corev1.HostAlias{IP: src.NodeIP, Hostnames: append([]string(nil), mtDataNames...)})
-	s.PriorityClassName = mtPriorityClass
+	s.HostAliases = append(s.HostAliases, corev1.HostAlias{IP: src.NodeIP, Hostnames: mtTwinHostnames(src)})
+	s.PriorityClassName = mtTierClass(app.Tier)
 	s.Priority = nil
+	s.PreemptionPolicy = nil
 	return dep
+}
+
+// mtTwinHostnames are the Island names and the moved siblings' Service
+// names, sorted, once each (twin.names).
+func mtTwinHostnames(src mtSource) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range append(append([]string(nil), src.IslandNames...), src.SiblingNames...) {
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // mtTwinTolerations keeps the pod's own tolerations and adds the node's
@@ -350,88 +398,23 @@ func mtPVCCopy(app mtApp, pvc corev1.PersistentVolumeClaim, size resource.Quanti
 	}
 }
 
-// mtAppPort follows ingress backend port -> Service port -> targetPort ->
-// containerPort. It returns the port, the entry hosts that route to the
-// Service, and a problem when the port cannot be found or is not unique.
-func mtAppPort(src mtSource) (int32, map[string]bool, string) {
-	covered := map[string]bool{}
-	ports := map[int32]bool{}
-	var problem string
-	for _, ing := range src.Ingresses {
-		for _, r := range ing.Spec.Rules {
-			if r.HTTP == nil || !mtContainsFold(src.App.Hosts, r.Host) {
-				continue
-			}
-			for _, path := range r.HTTP.Paths {
-				b := path.Backend.Service
-				if b == nil || b.Name != src.Service.Name {
-					continue
-				}
-				covered[strings.ToLower(r.Host)] = true
-				port, err := mtResolveTargetPort(src, b.Port)
-				if err != "" {
-					problem = err
-					continue
-				}
-				ports[port] = true
-			}
-		}
+// mtTwinNetworkPolicy admits the node IP (island-proxy), namespace traefik
+// and the Twins of the same namespace on every port with a hostPort
+// (twin.netpol-island). A Twin with no such port gets none: its Name is "".
+func mtTwinNetworkPolicy(src mtSource, ports []int32) networkingv1.NetworkPolicy {
+	if len(ports) == 0 {
+		return networkingv1.NetworkPolicy{}
 	}
-	if len(ports) > 1 {
-		var list []string
-		for p := range ports {
-			list = append(list, fmt.Sprint(p))
-		}
-		sort.Strings(list)
-		return 0, covered, "the entry hosts route to more than one app port: " + strings.Join(list, ", ")
-	}
-	for p := range ports {
-		return p, covered, ""
-	}
-	if problem == "" && len(covered) > 0 {
-		problem = "no app port found"
-	}
-	return 0, covered, problem
-}
-
-func mtResolveTargetPort(src mtSource, bp networkingv1.ServiceBackendPort) (int32, string) {
-	for _, sp := range src.Service.Spec.Ports {
-		if (bp.Name != "" && sp.Name == bp.Name) || (bp.Name == "" && sp.Port == bp.Number) {
-			tp := sp.TargetPort
-			switch {
-			case tp.Type == intstr.Int && tp.IntVal != 0:
-				return tp.IntVal, ""
-			case tp.Type == intstr.String && tp.StrVal != "":
-				for _, c := range src.Deployment.Spec.Template.Spec.Containers {
-					for _, cp := range c.Ports {
-						if cp.Name == tp.StrVal {
-							return cp.ContainerPort, ""
-						}
-					}
-				}
-				return 0, fmt.Sprintf("Service %s targets port name %q, which no container declares", src.Service.Name, tp.StrVal)
-			default:
-				return sp.Port, ""
-			}
-		}
-	}
-	return 0, fmt.Sprintf("Service %s has no port %s", src.Service.Name, mtBackendPortString(bp))
-}
-
-func mtBackendPortString(bp networkingv1.ServiceBackendPort) string {
-	if bp.Name != "" {
-		return bp.Name
-	}
-	return fmt.Sprint(bp.Number)
-}
-
-func mtTwinNetworkPolicy(src mtSource, appPort int32) networkingv1.NetworkPolicy {
 	sel := map[string]string{mtTwinLabel: "true"}
 	if src.Deployment.Spec.Selector != nil {
 		sel = mtMergeLabels(src.Deployment.Spec.Selector.MatchLabels, sel)
 	}
 	tcp := corev1.ProtocolTCP
-	port := intstr.FromInt32(appPort)
+	var np []networkingv1.NetworkPolicyPort
+	for _, p := range ports {
+		port := intstr.FromInt32(p)
+		np = append(np, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &port})
+	}
 	labels := mtCopyLabels(src.App)
 	delete(labels, mtTwinLabel)
 	return networkingv1.NetworkPolicy{
@@ -444,82 +427,10 @@ func mtTwinNetworkPolicy(src mtSource, appPort int32) networkingv1.NetworkPolicy
 				From: []networkingv1.NetworkPolicyPeer{
 					{IPBlock: &networkingv1.IPBlock{CIDR: src.NodeIP + "/32"}},
 					{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "traefik"}}},
+					{PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{mtTwinLabel: "true"}}},
 				},
-				Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}},
+				Ports: np,
 			}},
 		},
 	}
-}
-
-var mtPostgresURL = regexp.MustCompile(`postgres(?:ql)?://[^\s"',]+`)
-
-// mtDatabases finds the shared-Postgres databases the app uses, from
-// postgres:// URLs in env literals and Secret values whose host is a data
-// name. The role password is the single key of the Secret its
-// vault-database ExternalSecret syncs.
-func mtDatabases(src mtSource) ([]mtDatabase, []string) {
-	var dbs []mtDatabase
-	var problems []string
-	seen := map[string]bool{}
-	for _, v := range mtScanValues(src) {
-		for _, raw := range mtPostgresURL.FindAllString(v.Value, -1) {
-			u, err := url.Parse(raw)
-			if err != nil || !mtContainsFold(mtDataNames, u.Hostname()) {
-				continue
-			}
-			name := strings.TrimPrefix(u.Path, "/")
-			owner := u.User.Username()
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			if owner == "" {
-				problems = append(problems, fmt.Sprintf("database %s: the URL in %s names no role", name, v.Where))
-				continue
-			}
-			secret := src.DBSecrets[owner]
-			dbs = append(dbs, mtDatabase{Name: name, Owner: owner, Secret: secret})
-			if secret == "" {
-				problems = append(problems, fmt.Sprintf("database %s: no ExternalSecret from %s syncs %s%s", name, mtDBStore, mtDBRemotePrefix, owner))
-				continue
-			}
-			s, ok := src.Secrets[secret]
-			if !ok {
-				problems = append(problems, fmt.Sprintf("database %s: Secret %s of role %s is not used by the pod, so the Twin has no copy", name, secret, owner))
-				continue
-			}
-			if len(s.Data) != 1 {
-				problems = append(problems, fmt.Sprintf("database %s: Secret %s has %d keys; the role password needs a single-key Secret", name, secret, len(s.Data)))
-			}
-		}
-	}
-	return dbs, problems
-}
-
-// mtBucketKeys finds Garage keys in the referenced Secrets: a value shaped
-// like a key id, with its secret as the sibling value in the same Secret.
-func mtBucketKeys(src mtSource) ([]mtBucketKey, []string) {
-	var keys []mtBucketKey
-	var problems []string
-	for _, name := range sortedKeys(src.Secrets) {
-		s := src.Secrets[name]
-		for _, k := range sortedKeys(s.Data) {
-			id := string(s.Data[k])
-			if !mtGarageKeyID.MatchString(id) {
-				continue
-			}
-			var siblings []string
-			for _, k2 := range sortedKeys(s.Data) {
-				if k2 != k && mtGarageKey.Match(s.Data[k2]) {
-					siblings = append(siblings, k2)
-				}
-			}
-			if len(siblings) != 1 {
-				problems = append(problems, fmt.Sprintf("Secret %s key %s holds a Garage key id but %d keys look like its secret", name, k, len(siblings)))
-				continue
-			}
-			keys = append(keys, mtBucketKey{Secret: name, IDKey: k, SecretKey: siblings[0], AccessKeyID: id})
-		}
-	}
-	return keys, problems
 }

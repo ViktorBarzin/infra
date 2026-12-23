@@ -7,27 +7,34 @@ import (
 	"io"
 	"os"
 	"strings"
+	"text/tabwriter"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 )
 
-// `homelab maintenance check` (spec 005 check.read-only): build each Twin
-// from the live cluster without creating it and list what would block a
-// window. It changes nothing: it uses only reads from kubectl, Vault,
-// Workers KV, Home Assistant and public DNS.
+// `homelab maintenance check` (spec 005 check.read-only, check.reports-set):
+// compute the moved set from the live cluster, build each Twin without
+// creating it and list what would block a window. It changes nothing: it
+// uses only reads from kubectl, Vault, Workers KV, Home Assistant,
+// Prometheus, Garage and public DNS.
 
 const mtCheckUsage = `usage: homelab maintenance check
 
-Reads maintenance-apps.yaml and the live cluster, builds each Twin without
-creating it, and prints the Twin Deployment, its data copies and its Secret
-copies (names and keys only). Then it lists what blocks a window. It changes
-nothing and exits non-zero when anything blocks a window.
+Reads maintenance-apps.yaml and the live cluster and works out which
+Deployments move: every one outside the excluded namespaces that passes the
+move rules. It prints each Moved app with its Island tier and memory, each
+Twin Deployment with inline env values masked, its data copies and Secret
+copies (names and keys only), and each Deployment or namespace that stays, with the reason. Then
+it lists what blocks a window. It changes nothing and exits non-zero when
+anything blocks a window.
 `
 
 const (
 	mtWindowScope = "window"
-	mtMaxBucket   = int64(1) << 30
+	// mtPrecisionMemory is the Precision's RAM, for the report header.
+	mtPrecisionMemory = "48 GB"
 )
 
 type mtCheckEnv struct {
@@ -36,6 +43,7 @@ type mtCheckEnv struct {
 	marker  mtMarker
 	ha      mtHA
 	resolve mtResolver
+	sizes   mtDBSizes
 }
 
 type mtCheckBucket struct {
@@ -50,7 +58,10 @@ type mtCheckApp struct {
 	Info    []string
 }
 
+// mtCheckReport is what check found. Blockers are window-scope only: a
+// Deployment that cannot move stays, with its reason in Set.Stays.
 type mtCheckReport struct {
+	Set      mtMovedSet
 	Apps     []mtCheckApp
 	Info     []string
 	Blockers []mtBlocker
@@ -62,7 +73,7 @@ type mtCheckReport struct {
 func maintenanceHelp(args []string) error { return mtHelp(os.Stdout, args) }
 
 func mtHelp(w io.Writer, args []string) error {
-	fmt.Fprintln(w, "homelab maintenance: run the Listed apps on the Precision while the Sofia R730 is off.")
+	fmt.Fprintln(w, "homelab maintenance: run the Moved apps on the Precision while the Sofia R730 is off.")
 	fmt.Fprintln(w)
 	for _, c := range maintenanceCommands() {
 		if len(c.Path) < 2 {
@@ -119,6 +130,7 @@ func maintenanceCheckMain(args []string) error {
 		marker:  newMtMarker(list.Marker),
 		ha:      newMtHA(list.Precision),
 		resolve: newMtResolver(list.Precision.Resolvers),
+		sizes:   newMtDBSizes(),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -135,103 +147,163 @@ func maintenanceCheckMain(args []string) error {
 	return nil
 }
 
-// mtCheck builds every Twin and collects the blockers. It reads only.
+// mtCheck reads the cluster once, asks Prometheus once for database sizes,
+// computes the moved set and builds each Twin. It reads only.
 func mtCheck(ctx context.Context, env mtCheckEnv) (mtCheckReport, error) {
 	var rep mtCheckReport
-	block := func(app, reason string) { rep.Blockers = append(rep.Blockers, mtBlocker{App: app, Reason: reason}) }
+	block := func(reason string) {
+		rep.Blockers = append(rep.Blockers, mtBlocker{App: mtWindowScope, Reason: reason})
+	}
 	p := env.list.Precision
 
 	// The marker stores.
 	st, err := env.marker.Read(ctx)
 	switch {
 	case err != nil:
-		block(mtWindowScope, err.Error())
+		block(err.Error())
 	case st.VaultActive || st.KVActive:
 		rep.Info = append(rep.Info, fmt.Sprintf("a window is open (Vault marker %t, Workers KV marker %t); run end or abort to close it", st.VaultActive, st.KVActive))
 	}
 
 	// The plug.
 	if p.PlugEntity == "" {
-		block(mtWindowScope, "precision.plug_entity is empty: no HA London plug is chosen, so start cannot wake the Precision")
+		block("precision.plug_entity is empty: no HA London plug is chosen, so start cannot wake the Precision")
 	} else if _, err := env.ha.State(ctx, p.PlugEntity); errors.Is(err, errMtNotFound) {
-		block(mtWindowScope, fmt.Sprintf("plug %s does not exist in HA %s", p.PlugEntity, p.HAInstance))
+		block(fmt.Sprintf("plug %s does not exist in HA %s", p.PlugEntity, p.HAInstance))
 	} else if err != nil {
-		block(mtWindowScope, fmt.Sprintf("plug %s: HA unreadable: %v", p.PlugEntity, err))
+		block(fmt.Sprintf("plug %s: HA unreadable: %v", p.PlugEntity, err))
+	}
+
+	// The cluster, once.
+	snap, err := mtReadSnapshot(ctx, env.kube, p.Node)
+	if err != nil {
+		return rep, fmt.Errorf("read the cluster: %w", err)
 	}
 
 	// The Precision node.
-	if node, err := mtGetInto[corev1.Node](ctx, env.kube, "", "nodes", p.Node); errors.Is(err, errMtNotFound) {
-		block(mtWindowScope, fmt.Sprintf("node %s is not in the cluster", p.Node))
-	} else if err != nil {
-		block(mtWindowScope, fmt.Sprintf("node %s: %v", p.Node, err))
-	} else if !mtNodeReady(node) {
+	switch {
+	case snap.Node == nil:
+		block(fmt.Sprintf("node %s is not in the cluster", p.Node))
+	case !mtNodeReady(*snap.Node):
 		// The Precision is off between windows; start wakes it.
 		rep.Info = append(rep.Info, fmt.Sprintf("node %s is not Ready; start wakes it", p.Node))
 	}
 
 	// What the infra stacks add.
-	for _, obj := range []struct{ resource, name, label string }{
-		{"namespaces", mtIslandNamespace, "namespace " + mtIslandNamespace},
-		{"priorityclasses", mtPriorityClass, "PriorityClass " + mtPriorityClass},
-	} {
+	objs := []struct{ resource, name, label string }{{"namespaces", mtIslandNamespace, "namespace " + mtIslandNamespace}}
+	for _, t := range mtTiers {
+		objs = append(objs, struct{ resource, name, label string }{"priorityclasses", mtTierClass(t), "PriorityClass " + mtTierClass(t)})
+	}
+	for _, obj := range objs {
 		if _, err := env.kube.Get(ctx, "", obj.resource, obj.name); errors.Is(err, errMtNotFound) {
-			block(mtWindowScope, obj.label+" does not exist (stacks/opportunistic-nodes creates it)")
+			block(obj.label + " does not exist (stacks/opportunistic-nodes creates it)")
 		} else if err != nil {
-			block(mtWindowScope, fmt.Sprintf("%s: %v", obj.label, err))
+			block(fmt.Sprintf("%s: %v", obj.label, err))
 		}
 	}
 
 	// The tunnels.
 	for _, name := range sortedKeys(env.list.Tunnels) {
 		tn := env.list.Tunnels[name]
-		if _, err := env.kube.Get(ctx, tn.Namespace, "deployments", tn.Deployment); err != nil {
-			block(mtWindowScope, fmt.Sprintf("tunnel %s: Deployment %s/%s: %v", name, tn.Namespace, tn.Deployment, err))
+		if _, ok := snap.deployment(tn.Namespace, tn.Deployment); !ok {
+			block(fmt.Sprintf("tunnel %s: Deployment %s/%s does not exist", name, tn.Namespace, tn.Deployment))
 		}
-		s, err := mtGetInto[corev1.Secret](ctx, env.kube, tn.Namespace, "secrets", tn.Secret)
-		if err != nil {
-			block(mtWindowScope, fmt.Sprintf("tunnel %s: Secret %s/%s: %v", name, tn.Namespace, tn.Secret, err))
-		} else if len(s.Data[tn.Key]) == 0 {
-			block(mtWindowScope, fmt.Sprintf("tunnel %s: Secret %s/%s has no key %s", name, tn.Namespace, tn.Secret, tn.Key))
+		s, ok := snap.secrets[tn.Namespace+"/"+tn.Secret]
+		switch {
+		case !ok:
+			block(fmt.Sprintf("tunnel %s: Secret %s/%s does not exist", name, tn.Namespace, tn.Secret))
+		case len(s.Data[tn.Key]) == 0:
+			block(fmt.Sprintf("tunnel %s: Secret %s/%s has no key %s", name, tn.Namespace, tn.Secret, tn.Key))
 		}
 	}
 
-	// Each Listed app.
-	for _, app := range env.list.Apps {
-		src, err := mtLoadSource(ctx, env.kube, env.list, app)
-		if err != nil {
-			block(app.key(), err.Error())
-			continue
-		}
-		tw, blockers := mtBuildTwin(ctx, src, p, env.resolve)
-		rep.Blockers = append(rep.Blockers, blockers...)
-		ca := mtCheckApp{Twin: tw}
+	// Database sizes: one Prometheus query.
+	var sizes map[string]int64
+	if env.sizes == nil {
+		block("no database size source; check cannot apply the 1 GiB database rule")
+	} else if sizes, err = env.sizes(ctx); err != nil {
+		sizes = nil
+		block(fmt.Sprintf("database sizes: %v", err))
+	}
+
+	// The moved set, then each Twin for the details.
+	w, err := mtWalkSet(ctx, mtSetEnv{list: env.list, snap: snap, sizes: sizes, kube: env.kube, resolve: env.resolve})
+	if err != nil {
+		return rep, err
+	}
+	rep.Set = w.Set
+	rep.Info = append(rep.Info, w.Notes...)
+	for _, app := range w.Set.Moved {
+		src := mtSourceFor(snap, env.list, w.Set, app)
+		tw, _ := mtBuildTwin(ctx, src, p)
+		ca := mtCheckApp{Twin: tw, Buckets: w.Buckets[app.key()]}
 		for _, ref := range mtPodSecretRefs(src.Deployment.Spec.Template.Spec) {
 			if _, ok := src.Secrets[ref.Name]; !ok {
 				ca.Info = append(ca.Info, fmt.Sprintf("optional Secret %s is absent; the Twin's reference to %s%s stays optional", ref.Name, ref.Name, mtTwinSuffix))
 			}
 		}
-		for _, k := range tw.BucketKeys {
-			buckets, err := mtGarageBuckets(ctx, env.kube, k.AccessKeyID)
-			if err != nil {
-				block(app.key(), fmt.Sprintf("Garage key in Secret %s: %v", k.Secret, err))
-				continue
+		if len(app.Absent) > 0 {
+			ca.Info = append(ca.Info, "loses these Absent services during a window: "+strings.Join(app.Absent, ", "))
+		}
+		if len(app.Closed) > 0 {
+			var paths []string
+			for _, r := range app.Closed {
+				paths = append(paths, r.Host+mtRoutePath(r))
 			}
-			for _, b := range buckets {
-				size, err := mtGarageBucketSize(ctx, env.kube, b)
-				if err != nil {
-					block(app.key(), fmt.Sprintf("bucket %s: %v", b, err))
-					continue
-				}
-				if size > mtMaxBucket {
-					block(app.key(), fmt.Sprintf("bucket %s uses %s, over 1 GiB", b, mtHumanBytes(size)))
-				}
-				ca.Buckets = append(ca.Buckets, mtCheckBucket{Name: b, Size: size, Secret: k.Secret})
-			}
+			ca.Info = append(ca.Info, "island-proxy answers 503 on these paths, whose Deployments stay: "+strings.Join(paths, ", "))
 		}
 		rep.Apps = append(rep.Apps, ca)
 	}
+	rep.Blockers = append(rep.Blockers, mtIslandBlockers(p, w.Set.Moved)...) // what start's island-proxy would refuse
+	rep.Blockers = append(rep.Blockers, mtGuardBlockers(w.Set.Moved)...)
 	return rep, ctx.Err()
 }
+
+// mtGuardBlockers are moved routes behind a Traefik guard island-proxy does
+// not reproduce (island.forward-auth): an IP allow list chained with
+// another guard, or a non-Authentik forwardAuth such as Turnstile, Anubis
+// or x402. island-proxy would serve them without that guard, so the window
+// must not start. A route with only an allow list is mtIslandBlockers' case.
+func mtGuardBlockers(apps []mtApp) []mtBlocker {
+	var out []mtBlocker
+	for _, a := range apps {
+		for _, r := range a.Routes {
+			if r.Tunnel == "" {
+				continue
+			}
+			if r.IPAllowList && r.Auth != mtAuthIPAllowList {
+				out = append(out, mtBlocker{App: mtWindowScope, Reason: fmt.Sprintf(
+					"%s: host %s path %s is behind an IP allow list as well as %s, and island-proxy reproduces no allow list; exclude it in %s", a.key(), r.Host, mtRoutePath(r), r.Auth, mtListFile)})
+			}
+			if len(r.Guards) > 0 {
+				out = append(out, mtBlocker{App: mtWindowScope, Reason: fmt.Sprintf(
+					"%s: host %s path %s is behind Middlewares %s, which island-proxy does not reproduce; exclude it in %s", a.key(), r.Host, mtRoutePath(r), strings.Join(r.Guards, ", "), mtListFile)})
+			}
+		}
+	}
+	return out
+}
+
+// mtMaskEnv blanks every inline env value of the Twin's containers. A
+// literal can be a token written in plain text, and check output gets
+// pasted into issues and transcripts.
+func mtMaskEnv(d appsv1.Deployment) appsv1.Deployment {
+	d = *d.DeepCopy()
+	spec := &d.Spec.Template.Spec
+	for _, cs := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
+		for i := range cs {
+			for j := range cs[i].Env {
+				if cs[i].Env[j].Value != "" {
+					cs[i].Env[j].Value = mtMaskedValue
+				}
+			}
+		}
+	}
+	return d
+}
+
+// mtMaskedValue stands in for an inline env value in check output.
+const mtMaskedValue = "(not printed)"
 
 func mtNodeReady(n corev1.Node) bool {
 	for _, c := range n.Status.Conditions {
@@ -254,14 +326,34 @@ func mtHumanBytes(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-// mtRenderCheck prints the report. Secret copies appear by name and key
-// names only; no Secret value is ever printed.
+// mtRenderCheck prints the report (check.reports-set). Secret copies
+// appear by name and key names only, and inline env values are masked, so
+// no Secret value or plain-text token is printed.
 func mtRenderCheck(w io.Writer, rep mtCheckReport) error {
 	var b strings.Builder
+	var total int64
+	for _, a := range rep.Set.Moved {
+		total += a.MemoryBytes
+	}
+	fmt.Fprintf(&b, "Moved set: %d Deployments, %s of memory (the Precision has %s)\n\n", len(rep.Set.Moved), mtHumanBytes(total), mtPrecisionMemory)
+	tab := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tab, "TIER\tMOVED APP\tMEMORY\tHOSTS")
+	for _, a := range rep.Set.Moved {
+		hosts := strings.Join(a.hosts(), ", ")
+		if hosts == "" {
+			hosts = "-"
+		}
+		fmt.Fprintf(tab, "%s\t%s\t%s\t%s\n", a.Tier, a.key(), mtHumanBytes(a.MemoryBytes), hosts)
+	}
+	if err := tab.Flush(); err != nil {
+		return err
+	}
+	b.WriteString("\n")
+
 	for _, a := range rep.Apps {
 		tw := a.Twin
-		fmt.Fprintf(&b, "== %s ==\n\nTwin Deployment:\n", tw.App.key())
-		y, err := mtYAML(tw.Deployment)
+		fmt.Fprintf(&b, "== %s (%s) ==\n\nTwin Deployment:\n", tw.App.key(), tw.App.Tier)
+		y, err := mtYAML(mtMaskEnv(tw.Deployment))
 		if err != nil {
 			return err
 		}
@@ -269,7 +361,7 @@ func mtRenderCheck(w io.Writer, rep mtCheckReport) error {
 		b.WriteString("\nData copies:\n")
 		n := 0
 		for _, d := range tw.Databases {
-			fmt.Fprintf(&b, "  database %s (owner %s, password from Secret %s%s)\n", d.Name, d.Owner, d.Secret, mtTwinSuffix)
+			fmt.Fprintf(&b, "  database %s (owner %s, password from Secret %s%s key %s)\n", d.Name, d.Owner, d.Secret, mtTwinSuffix, d.Key)
 			n++
 		}
 		for _, p := range tw.PVCCopies {
@@ -291,12 +383,29 @@ func mtRenderCheck(w io.Writer, rep mtCheckReport) error {
 		for _, s := range tw.SecretCopies {
 			fmt.Fprintf(&b, "  %s: %s\n", s.Name, strings.Join(sortedKeys(s.Data), ", "))
 		}
-		fmt.Fprintf(&b, "\nNetworkPolicy %s admits %s and namespace traefik on TCP %d\n", tw.NetworkPolicy.Name, mtNetpolSource(tw), tw.AppPort)
+		if tw.NetworkPolicy.Name != "" {
+			fmt.Fprintf(&b, "\nNetworkPolicy %s admits %s and namespace traefik\n", tw.NetworkPolicy.Name, mtNetpolSource(tw))
+		}
 		if len(tw.CronJobs) > 0 {
 			fmt.Fprintf(&b, "CronJobs suspended for the window: %s\n", strings.Join(tw.CronJobs, ", "))
 		}
 		for _, i := range a.Info {
 			fmt.Fprintf(&b, "Note: %s\n", i)
+		}
+		b.WriteString("\n")
+	}
+
+	if len(rep.Set.Stays) > 0 {
+		b.WriteString("Staying:\n")
+		for _, s := range rep.Set.Stays {
+			if s.Deployment == "" {
+				fmt.Fprintf(&b, "  namespace %s: %s\n", s.Namespace, s.Reason)
+			}
+		}
+		for _, s := range rep.Set.Stays {
+			if s.Deployment != "" {
+				fmt.Fprintf(&b, "  %s/%s: %s\n", s.Namespace, s.Deployment, s.Reason)
+			}
 		}
 		b.WriteString("\n")
 	}

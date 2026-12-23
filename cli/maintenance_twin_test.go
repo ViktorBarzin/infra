@@ -3,38 +3,48 @@ package main
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 // Tests for mtBuildTwin. Each test name carries the spec 005 ID it covers.
+// The sources come from the fake cluster's moved set (mtFixtureSource).
 
-func mtLoadFixtureSource(t *testing.T, ns string) (mtSource, mtList) {
+func mtBuild(t *testing.T, src mtSource) (mtTwin, []mtBlocker) {
 	t.Helper()
-	l := mtFixtureList(t)
-	src, err := mtLoadSource(context.Background(), mtFixtureKube(t), l, mtFixtureApp(t, l, ns))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return src, l
-}
-
-func mtBuild(t *testing.T, src mtSource, l mtList) (mtTwin, []mtBlocker) {
-	t.Helper()
-	return mtBuildTwin(context.Background(), src, l.Precision, publicResolver().resolve)
+	return mtBuildTwin(context.Background(), src, mtFixtureList(t).Precision)
 }
 
 func mtMustBuild(t *testing.T, ns string) (mtTwin, mtSource) {
 	t.Helper()
-	src, l := mtLoadFixtureSource(t, ns)
-	tw, blockers := mtBuild(t, src, l)
+	return mtMustBuildApp(t, ns, ns)
+}
+
+func mtMustBuildApp(t *testing.T, ns, deploy string) (mtTwin, mtSource) {
+	t.Helper()
+	src := mtFixtureSource(t, ns, deploy)
+	tw, blockers := mtBuild(t, src)
 	if len(blockers) != 0 {
-		t.Fatalf("outcome.check-live: %s blockers %+v", ns, blockers)
+		t.Fatalf("outcome.check-live: %s/%s blockers %+v", ns, deploy, blockers)
 	}
 	return tw, src
+}
+
+// mtHostPortOf is the hostPort the moved set gave a target port.
+func mtHostPortOf(t *testing.T, a mtApp, target int32) int32 {
+	t.Helper()
+	for _, p := range a.Ports {
+		if p.TargetPort == target {
+			return p.HostPort
+		}
+	}
+	t.Fatalf("%s has no port with target %d: %+v", a.key(), target, a.Ports)
+	return 0
 }
 
 func mtWantBlocker(t *testing.T, blockers []mtBlocker, want string) {
@@ -123,10 +133,10 @@ func TestMaintenance_twinLabels_keepsAppLabelsAndDropsAnnotations(t *testing.T) 
 }
 
 func TestMaintenance_twinLabels_dropsWaitForAndKeepsOtherAnnotations(t *testing.T) {
-	src, l := mtLoadFixtureSource(t, "vaultwarden")
+	src := mtFixtureSource(t, "vaultwarden", "vaultwarden")
 	src.Deployment.Spec.Template.Annotations = map[string]string{"dependency.kyverno.io/wait-for": "x:5432", "keep.me/too": "yes"}
 	src.Deployment.Annotations["keep.me"] = "yes"
-	tw, _ := mtBuild(t, src, l)
+	tw, _ := mtBuild(t, src)
 	if tw.Deployment.Annotations["keep.me"] != "yes" || tw.Deployment.Spec.Template.Annotations["keep.me/too"] != "yes" {
 		t.Fatalf("twin.labels: other annotations must stay: %v %v", tw.Deployment.Annotations, tw.Deployment.Spec.Template.Annotations)
 	}
@@ -139,11 +149,11 @@ func TestMaintenance_twinLabels_dropsWaitForAndKeepsOtherAnnotations(t *testing.
 }
 
 func TestMaintenance_twinPlacement_selectsPrecisionAndToleratesForever(t *testing.T) {
-	src, l := mtLoadFixtureSource(t, "vaultwarden")
+	src := mtFixtureSource(t, "vaultwarden", "vaultwarden")
 	src.Deployment.Spec.Template.Spec.Affinity = &corev1.Affinity{}
 	src.Deployment.Spec.Template.Spec.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{{MaxSkew: 1}}
 	src.Deployment.Spec.Template.Spec.NodeSelector = map[string]string{"zone": "pve"}
-	tw, _ := mtBuild(t, src, l)
+	tw, _ := mtBuild(t, src)
 	s := tw.Deployment.Spec.Template.Spec
 	if !reflect.DeepEqual(s.NodeSelector, map[string]string{"kubernetes.io/hostname": "dell-worker"}) {
 		t.Fatalf("twin.placement: nodeSelector = %v", s.NodeSelector)
@@ -173,13 +183,10 @@ func TestMaintenance_twinPlacement_selectsPrecisionAndToleratesForever(t *testin
 	if *tw.Deployment.Spec.Replicas != 1 || tw.Deployment.Spec.Strategy.Type != "Recreate" || tw.Deployment.Spec.Strategy.RollingUpdate != nil {
 		t.Fatal("a hostPort twin runs one replica with Recreate")
 	}
-	if s.PriorityClassName != mtPriorityClass || s.Priority != nil {
-		t.Fatalf("priority class %q", s.PriorityClassName)
-	}
 }
 
 func TestMaintenance_twinNames_dnsNoneAndHostAliases(t *testing.T) {
-	tw, src := mtMustBuild(t, "tatkovagradina")
+	tw, _ := mtMustBuild(t, "tatkovagradina")
 	s := tw.Deployment.Spec.Template.Spec
 	if s.DNSPolicy != corev1.DNSNone || s.DNSConfig == nil || !reflect.DeepEqual(s.DNSConfig.Nameservers, []string{"1.1.1.1", "8.8.8.8"}) {
 		t.Fatalf("twin.names: dns %v %+v", s.DNSPolicy, s.DNSConfig)
@@ -187,8 +194,126 @@ func TestMaintenance_twinNames_dnsNoneAndHostAliases(t *testing.T) {
 	if len(s.DNSConfig.Options) != 1 || s.DNSConfig.Options[0].Name != "ndots" || *s.DNSConfig.Options[0].Value != "1" {
 		t.Fatalf("twin.names: options %+v", s.DNSConfig.Options)
 	}
-	if len(s.HostAliases) != 1 || s.HostAliases[0].IP != src.NodeIP || !reflect.DeepEqual(s.HostAliases[0].Hostnames, mtDataNames) {
-		t.Fatalf("twin.names: hostAliases %+v", s.HostAliases)
+}
+
+// twin.names: one hostAlias at the node IP holds the Island names (Postgres
+// with Authentik's pgbouncer, Garage, every Redis Service) and each moved
+// sibling's Service names, sorted, once each. No env value changes.
+func TestMaintenance_TwinNames_IslandAndSiblingAliases(t *testing.T) {
+	tw, src := mtMustBuildApp(t, "orders", "api")
+	s := tw.Deployment.Spec.Template.Spec
+	if len(s.HostAliases) != 1 || s.HostAliases[0].IP != src.NodeIP {
+		t.Fatalf("hostAliases %+v", s.HostAliases)
+	}
+	names := s.HostAliases[0].Hostnames
+	for _, want := range []string{
+		"pg-cluster-rw.dbaas.svc.cluster.local", "postgresql.dbaas", "pgbouncer.authentik", "pgbouncer.authentik.svc.cluster.local",
+		"garage.garage.svc.cluster.local", "redis-master.redis", "redis-master.redis.svc.cluster.local", "redis-v2-headless.redis.svc",
+		"api", "api.orders", "api.orders.svc", "api.orders.svc.cluster.local", "cache", "cache.orders.svc.cluster.local",
+	} {
+		if !slices.Contains(names, want) {
+			t.Errorf("twin.names: hostAliases lack %s: %v", want, names)
+		}
+	}
+	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
+		t.Errorf("twin.names: names not sorted once each: %v", names)
+	}
+	if !reflect.DeepEqual(tw.Deployment.Spec.Template.Spec.Containers[0].Env, mtRenamedEnv(src.Deployment.Spec.Template.Spec.Containers[0].Env)) {
+		t.Error("twin.names: an env value changed")
+	}
+}
+
+// mtRenamedEnv is env with each Secret reference pointed at its copy.
+func mtRenamedEnv(env []corev1.EnvVar) []corev1.EnvVar {
+	var out []corev1.EnvVar
+	for _, e := range env {
+		e = *e.DeepCopy()
+		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+			e.ValueFrom.SecretKeyRef.Name += mtTwinSuffix
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// tier.classes: each Twin carries its tier's PriorityClass, with no
+// priority value or policy of its own, so Kyverno's tier class does not
+// replace it.
+func TestMaintenance_TierClasses_PerTier(t *testing.T) {
+	for _, c := range []struct {
+		ns, deploy string
+		tier       mtTier
+		class      string
+	}{
+		{"authentik", "goauthentik-server", mtTierIsland, "maintenance-island"},
+		{"orders", "api", mtTierUserFacing, "maintenance-user-facing"},
+		{"orders", "mailer", mtTierInternal, "maintenance-internal"},
+	} {
+		src := mtFixtureSource(t, c.ns, c.deploy)
+		src.App.Tier = c.tier
+		src.Deployment.Spec.Template.Spec.PriorityClassName = "tier-1-cluster"
+		p := int32(5)
+		src.Deployment.Spec.Template.Spec.Priority = &p
+		never := corev1.PreemptNever
+		src.Deployment.Spec.Template.Spec.PreemptionPolicy = &never
+		tw, _ := mtBuild(t, src)
+		s := tw.Deployment.Spec.Template.Spec
+		if s.PriorityClassName != c.class || s.Priority != nil || s.PreemptionPolicy != nil {
+			t.Errorf("%s/%s (%s): class %q priority %v policy %v", c.ns, c.deploy, c.tier, s.PriorityClassName, s.Priority, s.PreemptionPolicy)
+		}
+	}
+}
+
+// move.sibling-names: each container port a Service targets gets the
+// hostPort the set assigned, once, however many Service ports share it.
+// Authentik's server is the case: two Services, four Service ports, two
+// container ports; its metrics port gets none.
+func TestMaintenance_MoveSiblingNames_HostPortPerContainerPort(t *testing.T) {
+	tw, src := mtMustBuildApp(t, "authentik", "goauthentik-server")
+	got := map[int32]int32{}
+	for _, cp := range tw.Deployment.Spec.Template.Spec.Containers[0].Ports {
+		if _, dup := got[cp.ContainerPort]; dup {
+			t.Fatalf("container port %d listed twice", cp.ContainerPort)
+		}
+		got[cp.ContainerPort] = cp.HostPort
+	}
+	want := map[int32]int32{9000: mtHostPortOf(t, src.App, 9000), 9443: mtHostPortOf(t, src.App, 9443), 9300: 0}
+	if !reflect.DeepEqual(got, want) || want[9000] == 0 || want[9443] == want[9000] {
+		t.Fatalf("hostPorts %v, want %v", got, want)
+	}
+
+	// A numeric target no container declares is declared on the only
+	// container; with two containers it has nowhere to go.
+	src = mtFixtureSource(t, "orders", "api")
+	src.Deployment.Spec.Template.Spec.Containers[0].Ports = nil
+	src.Services[0].Spec.Ports[0].TargetPort = intstr.FromInt32(8080)
+	tw, blockers := mtBuild(t, src)
+	if len(blockers) != 0 || len(tw.Deployment.Spec.Template.Spec.Containers[0].Ports) != 1 || tw.Deployment.Spec.Template.Spec.Containers[0].Ports[0].HostPort != mtHostPortOf(t, src.App, 8080) {
+		t.Fatalf("one container: ports %+v blockers %v", tw.Deployment.Spec.Template.Spec.Containers[0].Ports, blockers)
+	}
+	src.Deployment.Spec.Template.Spec.Containers = append(src.Deployment.Spec.Template.Spec.Containers, *src.Deployment.Spec.Template.Spec.Containers[0].DeepCopy())
+	src.Deployment.Spec.Template.Spec.Containers[1].Name = "sidecar"
+	_, blockers = mtBuild(t, src)
+	mtWantBlocker(t, blockers, "targets container port 8080, which none of the 2 containers declares")
+}
+
+// twin.labels: Sablier's labels leave the Twin Deployment, or Sablier would
+// scale it to 0 while the API is up; the pod template keeps its labels.
+func TestMaintenance_TwinLabels_DropsSablierFromDeploymentOnly(t *testing.T) {
+	src := mtFixtureSource(t, "orders", "api")
+	src.Deployment.Labels = map[string]string{"app": "api", "sablier.enable": "true", "sablier.group": "orders", "sablier.ready-after": "5s"}
+	src.Deployment.Spec.Template.Labels["sablier.group"] = "orders"
+	tw, _ := mtBuild(t, src)
+	for k := range tw.Deployment.Labels {
+		if strings.HasPrefix(k, "sablier.") {
+			t.Errorf("Twin Deployment keeps label %s", k)
+		}
+	}
+	if tw.Deployment.Labels["app"] != "api" || tw.Deployment.Spec.Template.Labels["sablier.group"] != "orders" {
+		t.Errorf("labels %v / pod %v", tw.Deployment.Labels, tw.Deployment.Spec.Template.Labels)
+	}
+	if src.Deployment.Labels["sablier.enable"] != "true" {
+		t.Error("the source changed")
 	}
 }
 
@@ -254,8 +379,8 @@ func TestMaintenance_twinGenerated_pvcCopiesAndHostPort(t *testing.T) {
 	if s.Volumes[0].PersistentVolumeClaim.ClaimName != "vaultwarden-data-encrypted-twin" {
 		t.Fatalf("volume claim %s", s.Volumes[0].PersistentVolumeClaim.ClaimName)
 	}
-	if tw.AppPort != 80 || s.Containers[0].Ports[0].HostPort != 18081 {
-		t.Fatalf("app port %d host port %d", tw.AppPort, s.Containers[0].Ports[0].HostPort)
+	if hp := mtHostPortOf(t, tw.App, s.Containers[0].Ports[0].ContainerPort); hp == 0 || s.Containers[0].Ports[0].HostPort != hp {
+		t.Fatalf("host port %d, want %d", s.Containers[0].Ports[0].HostPort, hp)
 	}
 	if !reflect.DeepEqual(tw.CronJobs, []string{"vaultwarden-backup", "vaultwarden-integrity-check"}) {
 		t.Fatalf("cronjobs %v", tw.CronJobs)
@@ -267,37 +392,54 @@ func TestMaintenance_twinGenerated_pvcCopiesAndHostPort(t *testing.T) {
 	}
 }
 
-func TestMaintenance_twinNetpol_admitsNodeAndTraefikOnAppPort(t *testing.T) {
-	tw, src := mtMustBuild(t, "tatkovagradina")
+// twin.netpol-island: the NetworkPolicy admits the node IP, namespace
+// traefik and the Twins of its namespace, on every port with a hostPort.
+func TestMaintenance_TwinNetpolIsland_EveryPortAndSameNsTwins(t *testing.T) {
+	tw, src := mtMustBuildApp(t, "authentik", "goauthentik-server")
 	np := tw.NetworkPolicy
-	if np.Name != "tatkovagradina-island-twin" || np.Namespace != "tatkovagradina" || np.Kind != "NetworkPolicy" {
-		t.Fatalf("twin.netpol: %s/%s %s", np.Namespace, np.Name, np.Kind)
+	if np.Name != "goauthentik-server-island-twin" || np.Namespace != "authentik" || np.Kind != "NetworkPolicy" {
+		t.Fatalf("twin.netpol-island: %s/%s %s", np.Namespace, np.Name, np.Kind)
 	}
-	if np.Spec.PodSelector.MatchLabels["app"] != "tatkovagradina" || np.Spec.PodSelector.MatchLabels[mtTwinLabel] != "true" {
-		t.Fatalf("twin.netpol: selector %v", np.Spec.PodSelector.MatchLabels)
+	if np.Spec.PodSelector.MatchLabels["app.kubernetes.io/component"] != "server" || np.Spec.PodSelector.MatchLabels[mtTwinLabel] != "true" {
+		t.Fatalf("twin.netpol-island: selector %v", np.Spec.PodSelector.MatchLabels)
 	}
-	if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 2 || len(np.Spec.Ingress[0].Ports) != 1 {
-		t.Fatalf("twin.netpol: rules %+v", np.Spec.Ingress)
+	if len(np.Spec.Ingress) != 1 || len(np.Spec.Ingress[0].From) != 3 {
+		t.Fatalf("twin.netpol-island: rules %+v", np.Spec.Ingress)
 	}
 	from := np.Spec.Ingress[0].From
 	if from[0].IPBlock == nil || from[0].IPBlock.CIDR != src.NodeIP+"/32" {
-		t.Fatalf("twin.netpol: ipBlock %+v", from[0].IPBlock)
+		t.Fatalf("twin.netpol-island: ipBlock %+v", from[0].IPBlock)
 	}
 	if from[1].NamespaceSelector == nil || from[1].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "traefik" {
-		t.Fatalf("twin.netpol: namespace selector %+v", from[1].NamespaceSelector)
+		t.Fatalf("twin.netpol-island: namespace selector %+v", from[1].NamespaceSelector)
 	}
-	port := np.Spec.Ingress[0].Ports[0]
-	if port.Port.IntValue() != 3000 || *port.Protocol != corev1.ProtocolTCP || tw.AppPort != 3000 {
-		t.Fatalf("twin.netpol: port %v", port)
+	if from[2].PodSelector == nil || from[2].NamespaceSelector != nil || !reflect.DeepEqual(from[2].PodSelector.MatchLabels, map[string]string{mtTwinLabel: "true"}) {
+		t.Fatalf("twin.netpol-island: same-namespace Twins %+v", from[2])
 	}
-	if tw.Deployment.Spec.Template.Spec.Containers[0].Ports[0].HostPort != 18082 || tw.Deployment.Spec.Template.Spec.Containers[0].Ports[1].HostPort != 0 {
-		t.Fatal("hostPort goes on the app port only")
+	var ports []int
+	for _, p := range np.Spec.Ingress[0].Ports {
+		if *p.Protocol != corev1.ProtocolTCP {
+			t.Fatalf("protocol %v", *p.Protocol)
+		}
+		ports = append(ports, p.Port.IntValue())
+	}
+	if !reflect.DeepEqual(ports, []int{9000, 9443}) {
+		t.Fatalf("twin.netpol-island: ports %v", ports)
+	}
+}
+
+// twin.netpol-island: a Twin no Service selects takes no traffic, so it
+// gets no NetworkPolicy, and the twin step skips it.
+func TestMaintenance_TwinNetpolIsland_NoServiceNoPolicy(t *testing.T) {
+	tw, _ := mtMustBuildApp(t, "orders", "mailer")
+	if tw.NetworkPolicy.Name != "" || len(tw.NetworkPolicy.Spec.Ingress) != 0 {
+		t.Fatalf("a worker got a NetworkPolicy: %+v", tw.NetworkPolicy)
 	}
 }
 
 func TestMaintenance_twinGenerated_databasesAndBucketKeys(t *testing.T) {
 	tw, _ := mtMustBuild(t, "tatkovagradina")
-	if !reflect.DeepEqual(tw.Databases, []mtDatabase{{Name: "tatkovagradina", Owner: "tatkovagradina", Secret: "tatkovagradina-db-creds"}}) {
+	if len(tw.Databases) != 1 || tw.Databases[0].Name != "tatkovagradina" || tw.Databases[0].Owner != "tatkovagradina" || tw.Databases[0].Secret == "" || tw.Databases[0].Key == "" {
 		t.Fatalf("databases %+v", tw.Databases)
 	}
 	if len(tw.BucketKeys) != 1 {
@@ -313,56 +455,43 @@ func TestMaintenance_twinGenerated_databasesAndBucketKeys(t *testing.T) {
 	}
 }
 
-func TestMaintenance_listRules_blockers(t *testing.T) {
+// The Twin's structural blockers: volumes the Island cannot copy and a
+// container with no memory size. The move rules are the walk's.
+func TestMaintenance_moveRules_twinBlockers(t *testing.T) {
 	cases := []struct {
 		name string
-		ns   string
 		edit func(*mtSource)
 		want string
 	}{
-		{"pvc over 1Gi", "vaultwarden", func(s *mtSource) {
+		{"pvc over 1Gi", func(s *mtSource) {
 			p := s.PVCs["vaultwarden-data-encrypted"]
 			p.Spec.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("2Gi")
 			s.PVCs["vaultwarden-data-encrypted"] = p
 		}, "over 1Gi"},
-		{"nfs pvc", "vaultwarden", func(s *mtSource) {
+		{"nfs pvc", func(s *mtSource) {
 			p := s.PVCs["vaultwarden-data-encrypted"]
 			sc := "nfs-truenas"
 			p.Spec.StorageClassName = &sc
 			s.PVCs["vaultwarden-data-encrypted"] = p
 		}, "NFS"},
-		{"nfs volume", "vaultwarden", func(s *mtSource) {
+		{"nfs volume", func(s *mtSource) {
 			s.Deployment.Spec.Template.Spec.Volumes = append(s.Deployment.Spec.Template.Spec.Volumes, corev1.Volume{Name: "media", VolumeSource: corev1.VolumeSource{NFS: &corev1.NFSVolumeSource{Server: "x", Path: "/"}}})
 		}, "media"},
-		{"hostPath volume", "vaultwarden", func(s *mtSource) {
+		{"hostPath volume", func(s *mtSource) {
 			s.Deployment.Spec.Template.Spec.Volumes = append(s.Deployment.Spec.Template.Spec.Volumes, corev1.Volume{Name: "hp", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/x"}}})
 		}, "hp"},
-		{"forward auth", "vaultwarden", func(s *mtSource) { s.ForwardAuth["vaultwarden"] = true }, "forward auth"},
-		{"host without ingress", "tatkovagradina", func(s *mtSource) { s.Ingresses = s.Ingresses[:1] }, "www.tatkovagradina.com"},
-		{"db secret with two keys", "tatkovagradina", func(s *mtSource) {
-			sec := s.Secrets["tatkovagradina-db-creds"]
-			sec.Data = map[string][]byte{"a": []byte("1"), "b": []byte("2")}
-			s.Secrets["tatkovagradina-db-creds"] = sec
-		}, "single-key"},
-		{"db without external secret", "tatkovagradina", func(s *mtSource) { s.DBSecrets = map[string]string{} }, "tatkovagradina"},
-		{"no memory size", "vaultwarden", func(s *mtSource) {
+		{"no memory size", func(s *mtSource) {
 			s.Deployment.Spec.Template.Spec.Containers[0].Resources = corev1.ResourceRequirements{}
 		}, "memory"},
-		{"finding not allowed", "vaultwarden", func(s *mtSource) {
-			s.App.Allow = nil
-		}, "env SMTP_HOST (container vaultwarden) names mail.viktorbarzin.me"},
-		{"app port has no container port", "vaultwarden", func(s *mtSource) {
-			s.Deployment.Spec.Template.Spec.Containers[0].Ports = nil
-		}, "port"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			src, l := mtLoadFixtureSource(t, c.ns)
+			src := mtFixtureSource(t, "vaultwarden", "vaultwarden")
 			c.edit(&src)
-			_, blockers := mtBuild(t, src, l)
+			_, blockers := mtBuild(t, src)
 			mtWantBlocker(t, blockers, c.want)
 			for _, b := range blockers {
-				if b.App != c.ns+"/"+c.ns {
+				if b.App != "vaultwarden/vaultwarden" {
 					t.Fatalf("blocker app %q", b.App)
 				}
 			}
@@ -371,11 +500,11 @@ func TestMaintenance_listRules_blockers(t *testing.T) {
 }
 
 func TestMaintenance_twinGenerated_memoryLimitFromRequest(t *testing.T) {
-	src, l := mtLoadFixtureSource(t, "vaultwarden")
+	src := mtFixtureSource(t, "vaultwarden", "vaultwarden")
 	src.Deployment.Spec.Template.Spec.Containers[0].Resources = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("300Mi")},
 	}
-	tw, blockers := mtBuild(t, src, l)
+	tw, blockers := mtBuild(t, src)
 	if len(blockers) != 0 {
 		t.Fatal(blockers)
 	}

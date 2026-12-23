@@ -7,8 +7,7 @@ import (
 	"testing"
 )
 
-// Tests for the list file. Names carry the spec 005 IDs list.file and
-// list.rules.
+// Tests for the list file. Names carry the spec 005 ID list.excludes.
 
 const mtGoodList = `marker:
   vault_path: secret/maintenance
@@ -30,37 +29,58 @@ tunnels:
     secret: cloudflared-tunnel
     key: TUNNEL_TOKEN
     metrics_port: 14401
-apps:
-  - namespace: a
-    deployment: a
-    stack: a
-    tunnel: sof
-    hosts: [a.example]
-    host_port: 18081
+    domains: [example.org]
+exclude:
+  - namespace: kube-system
+    reason: platform
+  - namespace: shop
+    deployment: listmonk
+    reason: needs Sofia
+absent:
+  shared:
+    - mail.example.org
+    - ns:mailserver
+    - loki.monitoring
+    - 10.96.0.10
+  namespaces:
+    shop:
+      - nextcloud.example.org
+tiers:
+  user_facing: [plotting]
+  internal: []
 `
 
-func TestMaintenance_listFile_parsesGoodList(t *testing.T) {
+func TestMaintenance_listExcludes_parsesGoodList(t *testing.T) {
 	l, err := parseMtList([]byte(mtGoodList))
 	if err != nil {
-		t.Fatalf("list.file: %v", err)
+		t.Fatalf("list.excludes: %v", err)
 	}
-	if len(l.Apps) != 1 || l.Apps[0].key() != "a/a" || l.Apps[0].HostPort != 18081 {
-		t.Fatalf("list.file: apps = %+v", l.Apps)
+	if len(l.Exclude) != 2 || l.Exclude[1].Namespace != "shop" || l.Exclude[1].Deployment != "listmonk" || l.Exclude[1].Reason != "needs Sofia" {
+		t.Fatalf("list.excludes: exclude = %+v", l.Exclude)
+	}
+	if len(l.Absent.Shared) != 4 || l.Absent.Namespaces["shop"][0] != "nextcloud.example.org" {
+		t.Fatalf("list.excludes: absent = %+v", l.Absent)
+	}
+	if l.Tiers.UserFacing[0] != "plotting" || l.Tunnels["sof"].Domains[0] != "example.org" {
+		t.Fatalf("list.excludes: parsed %+v", l)
 	}
 	if l.Tunnels["sof"].MetricsPort != 14401 || l.Precision.Resolvers[0] != "1.1.1.1" {
-		t.Fatalf("list.file: parsed %+v", l)
+		t.Fatalf("list.excludes: parsed %+v", l)
 	}
 }
 
-func TestMaintenance_listRules_refusesBadEntries(t *testing.T) {
+func TestMaintenance_listExcludes_refusesBadEntries(t *testing.T) {
 	cases := []struct{ name, from, to, want string }{
-		{"unknown key", "  host_port: 18081\n", "  host_port: 18081\n    colour: red\n", "colour"},
-		{"no namespace", "  - namespace: a\n", "  - namespace: \"\"\n", "namespace"},
-		{"no stack", "    stack: a\n", "    stack: \"\"\n", "stack"},
-		{"unknown tunnel", "    tunnel: sof\n", "    tunnel: nope\n", "tunnel"},
-		{"no hosts", "    hosts: [a.example]\n", "    hosts: []\n", "host"},
-		{"low host_port", "host_port: 18081", "host_port: 80", "host_port"},
-		{"high host_port", "host_port: 18081", "host_port: 70000", "host_port"},
+		{"unknown key", "    reason: platform\n", "    reason: platform\n    colour: red\n", "colour"},
+		{"exclude without namespace", "  - namespace: kube-system\n", "  - namespace: \"\"\n", "namespace"},
+		{"exclude without reason", "    reason: platform\n", "    reason: \"\"\n", "reason"},
+		{"tunnel without domains", "    domains: [example.org]\n", "    domains: []\n", "domains"},
+		{"tunnel domain not a host", "domains: [example.org]", "domains: [\"Example Org\"]", "domain"},
+		{"absent name with a scheme", "    - mail.example.org\n", "    - https://mail.example.org\n", "https://mail.example.org"},
+		{"absent name in capitals", "    - loki.monitoring\n", "    - Loki.Monitoring\n", "Loki.Monitoring"},
+		{"absent ns: without a name", "    - ns:mailserver\n", "    - \"ns:\"\n", "ns:"},
+		{"absent namespace key", "    shop:\n", "    Shop:\n", "Shop"},
+		{"namespace in both tiers", "internal: []", "internal: [plotting]", "plotting"},
 		{"no marker vault path", "vault_path: secret/maintenance", "vault_path: \"\"", "vault_path"},
 		{"no kv title", "kv_namespace_title: maintenance-marker", "kv_namespace_title: \"\"", "kv_namespace_title"},
 		{"no node", "  node: dell-worker\n", "  node: \"\"\n", "node"},
@@ -69,7 +89,7 @@ func TestMaintenance_listRules_refusesBadEntries(t *testing.T) {
 		{"no ha url", "ha_url: https://ha.example", "ha_url: \"\"", "ha_url"},
 		{"no ssh", "ssh: wizard@192.168.8.20", "ssh: \"\"", "ssh"},
 		{"tunnel without key", "    key: TUNNEL_TOKEN\n", "    key: \"\"\n", "key"},
-		{"host_port clashes with metrics port", "host_port: 18081", "host_port: 14401", "14401"},
+		{"low metrics port", "metrics_port: 14401", "metrics_port: 80", "metrics_port"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -79,68 +99,86 @@ func TestMaintenance_listRules_refusesBadEntries(t *testing.T) {
 			}
 			_, err := parseMtList([]byte(raw))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("list.rules: err = %v, want it to name %q", err, c.want)
+				t.Fatalf("list.excludes: err = %v, want it to name %q", err, c.want)
 			}
 		})
 	}
 }
 
-func TestMaintenance_listRules_refusesDuplicates(t *testing.T) {
-	dupApp := mtGoodList + `  - namespace: a
-    deployment: a
-    stack: b
-    tunnel: sof
-    hosts: [b.example]
-    host_port: 18082
-`
-	if _, err := parseMtList([]byte(dupApp)); err == nil || !strings.Contains(err.Error(), "a/a") {
-		t.Fatalf("list.rules: duplicate app accepted: %v", err)
+func TestMaintenance_listExcludes_refusesDuplicates(t *testing.T) {
+	dupNS := strings.Replace(mtGoodList, "absent:\n", "  - namespace: kube-system\n    reason: again\nabsent:\n", 1)
+	if _, err := parseMtList([]byte(dupNS)); err == nil || !strings.Contains(err.Error(), "kube-system is excluded twice") {
+		t.Fatalf("list.excludes: duplicate namespace accepted: %v", err)
 	}
-	dupPort := mtGoodList + `  - namespace: b
-    deployment: b
-    stack: b
-    tunnel: sof
-    hosts: [b.example]
-    host_port: 18081
-`
-	if _, err := parseMtList([]byte(dupPort)); err == nil || !strings.Contains(err.Error(), "18081") {
-		t.Fatalf("list.rules: duplicate host_port accepted: %v", err)
+	dupDeploy := strings.Replace(mtGoodList, "absent:\n", "  - namespace: shop\n    deployment: listmonk\n    reason: again\nabsent:\n", 1)
+	if _, err := parseMtList([]byte(dupDeploy)); err == nil || !strings.Contains(err.Error(), "shop/listmonk is excluded twice") {
+		t.Fatalf("list.excludes: duplicate Deployment accepted: %v", err)
 	}
-	dupMetrics := strings.Replace(mtGoodList, "apps:\n", `  com:
+	dupMetrics := strings.Replace(mtGoodList, "exclude:\n", `  com:
     namespace: c
     deployment: cloudflared
     secret: s
     key: TUNNEL_TOKEN
     metrics_port: 14401
-apps:
+    domains: [example.com]
+exclude:
 `, 1)
 	if _, err := parseMtList([]byte(dupMetrics)); err == nil || !strings.Contains(err.Error(), "metrics_port") {
-		t.Fatalf("list.rules: duplicate metrics_port accepted: %v", err)
+		t.Fatalf("list.excludes: duplicate metrics_port accepted: %v", err)
 	}
 }
 
-// list.file: the committed list parses and names both Listed apps.
-func TestMaintenance_listFile_realFileParses(t *testing.T) {
+// list.excludes: the list must not name the apps that move. An old list with
+// an apps section gets a message that says what changed.
+func TestMaintenance_listExcludes_oldAppsSectionIsRefused(t *testing.T) {
+	raw := mtGoodList + "apps:\n  - namespace: a\n    deployment: a\n"
+	_, err := parseMtList([]byte(raw))
+	if err == nil || !strings.Contains(err.Error(), "apps is gone (ADR-0055)") {
+		t.Fatalf("list.excludes: err = %v", err)
+	}
+}
+
+// list.excludes: the committed list parses, excludes the platform with
+// reasons and names no app that moves.
+func TestMaintenance_listExcludes_realFileParses(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", mtListFile))
 	if err != nil {
 		t.Fatal(err)
 	}
 	l, err := parseMtList(raw)
 	if err != nil {
-		t.Fatalf("list.file: %v", err)
+		t.Fatalf("list.excludes: %v", err)
 	}
-	var keys []string
-	for _, a := range l.Apps {
-		keys = append(keys, a.key())
+	reasons := map[string]string{}
+	for _, e := range l.Exclude {
+		if e.Deployment == "" {
+			reasons[e.Namespace] = e.Reason
+		}
 	}
-	if strings.Join(keys, ",") != "vaultwarden/vaultwarden,tatkovagradina/tatkovagradina" {
-		t.Fatalf("list.file: apps = %v", keys)
+	for _, ns := range []string{"kube-system", "dbaas", "redis", "monitoring", "traefik", "vault", "cloudflared", "tang"} {
+		if reasons[ns] != "platform" {
+			t.Errorf("list.excludes: namespace %s reason %q, want platform", ns, reasons[ns])
+		}
+	}
+	for _, ns := range []string{"vaultwarden", "tatkovagradina", "learn", "stremio"} {
+		if _, ok := reasons[ns]; ok {
+			t.Errorf("list.excludes: %s is excluded, but it is an approved Moved app", ns)
+		}
+	}
+	if reasons[mtAuthentikNamespace] == "" {
+		t.Error("list.excludes: the authentik namespace needs an entry; only its server moves")
+	}
+	if got := l.Tunnels["sof"].Domains; len(got) != 1 || got[0] != "viktorbarzin.me" {
+		t.Errorf("list.excludes: sof domains %v", got)
+	}
+	if got := l.Tunnels["com"].Domains; len(got) != 1 || got[0] != "tatkovagradina.com" {
+		t.Errorf("list.excludes: com domains %v", got)
 	}
 	if l.Marker.KVNamespaceTitle != "maintenance-marker" || l.Marker.KVKey != "active" {
-		t.Fatalf("list.file: marker = %+v", l.Marker)
+		t.Fatalf("list.excludes: marker = %+v", l.Marker)
 	}
 	if l.Marker.CloudflareEmail != "" {
-		t.Fatal("list.file: the Cloudflare email must come from config.tfvars, not the list")
+		t.Fatal("list.excludes: the Cloudflare email must come from config.tfvars, not the list")
 	}
 }
 

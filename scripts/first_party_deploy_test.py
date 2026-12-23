@@ -5,9 +5,13 @@ first-party app onto a freshly built image (.woodpecker/first-party-deploy.yml).
 Run: python3 scripts/first_party_deploy_test.py
 
 A fake kubectl on PATH records every call, so the tests check exactly which
-`set image` and `rollout status` commands the script would run.
+`set image` and `rollout status` commands the script would run. The script is
+copied next to a stub maintenance-gate.py that logs its arguments and exits
+with FAKE_GATE_RC (default 0), so the tests check how the script asks the gate
+(spec 005 gate.window-wide).
 """
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -19,21 +23,41 @@ G = "ghcr.io/viktorbarzin"
 DIGEST = "sha256:" + "a" * 64
 
 
-def run(env_vars):
+STUB_GATE = '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GATE_LOG"\nexit "${FAKE_GATE_RC:-0}"\n'
+
+
+def _executable(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+
+
+def _lines(path):
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return f.read().splitlines()
+
+
+def run_with_gate(env_vars, gate=True):
+    """Run a copy of the script; return (rc, kubectl calls, output, gate calls)."""
     with tempfile.TemporaryDirectory() as d:
         log = os.path.join(d, "calls")
-        fake = os.path.join(d, "kubectl")
-        with open(fake, "w") as f:
-            f.write('#!/bin/sh\nprintf "%s\\n" "$*" >> "$KUBECTL_LOG"\n')
-        os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
-        env = {"PATH": d + ":/usr/bin:/bin", "KUBECTL_LOG": log}
+        gate_log = os.path.join(d, "gate_calls")
+        _executable(os.path.join(d, "kubectl"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$KUBECTL_LOG"\n')
+        script = os.path.join(d, "first-party-deploy.sh")
+        shutil.copy(SCRIPT, script)
+        if gate:
+            _executable(os.path.join(d, "maintenance-gate.py"), STUB_GATE)
+        env = {"PATH": d + ":/usr/bin:/bin", "KUBECTL_LOG": log, "GATE_LOG": gate_log}
         env.update(env_vars)
-        p = subprocess.run(["sh", SCRIPT], env=env, capture_output=True, text=True)
-        calls = []
-        if os.path.exists(log):
-            with open(log) as f:
-                calls = f.read().splitlines()
-        return p.returncode, calls, p.stdout + p.stderr
+        p = subprocess.run(["sh", script], env=env, capture_output=True, text=True)
+        return p.returncode, _lines(log), p.stdout + p.stderr, _lines(gate_log)
+
+
+def run(env_vars):
+    rc, calls, out, _ = run_with_gate(env_vars)
+    return rc, calls, out
 
 
 class SingleContainerApps(unittest.TestCase):
@@ -73,30 +97,47 @@ class MultiContainerApps(unittest.TestCase):
         ])
 
 
-class TargetsOnly(unittest.TestCase):
-    """TARGETS_ONLY=1 feeds the maintenance gate (spec 005 marker.fail-closed)."""
+class MaintenanceGate(unittest.TestCase):
+    """The script asks scripts/maintenance-gate.py before any kubectl call."""
 
-    def test_prints_each_target_and_calls_no_kubectl(self):
-        """marker.fail-closed: one <ns>/<deploy> line per Deployment, no kubectl call."""
-        rc, calls, out = run({"APP": "trading-bot", "IMAGE_TAG": "0.1.109", "TARGETS_ONLY": "1"})
+    def test_refused_while_window_open(self):
+        """gate.window-wide (US4 scenario 3): a gate refusal stops every app before kubectl."""
+        for app in ("learning", "k8s-portal", "trading-bot"):
+            with self.subTest(app=app):
+                rc, calls, out, gate = run_with_gate({"APP": app, "IMAGE_TAG": "abc", "FAKE_GATE_RC": "3"})
+                self.assertNotEqual(rc, 0, out)
+                self.assertEqual(calls, [], "kubectl must not run while the gate refuses")
+                self.assertEqual(len(gate), 1)
+                self.assertIn("refused by the maintenance gate", out)
+
+    def test_gate_gets_every_target_once(self):
+        """gate.window-wide: one gate call names each <ns>/<deploy> the trigger would roll."""
+        rc, calls, out, gate = run_with_gate({"APP": "trading-bot", "IMAGE_TAG": "0.1.109"})
         self.assertEqual(rc, 0, out)
-        self.assertEqual(calls, [])
-        self.assertEqual(out.splitlines(), ["trading-bot/trading-bot-frontend", "trading-bot/trading-bot-workers"])
+        self.assertEqual(gate, ["deploy trading-bot/trading-bot-frontend trading-bot/trading-bot-workers"])
+        self.assertEqual(len(calls), 4)
 
     def test_single_target(self):
-        """marker.fail-closed: a one-Deployment app prints one target."""
-        rc, calls, out = run({"APP": "k8s-portal", "IMAGE_TAG": "abc", "TARGETS_ONLY": "1"})
+        """gate.window-wide: a one-Deployment app asks for its one target."""
+        rc, _, out, gate = run_with_gate({"APP": "k8s-portal", "IMAGE_TAG": "abc"})
         self.assertEqual(rc, 0, out)
-        self.assertEqual(calls, [])
-        self.assertEqual(out.splitlines(), ["k8s-portal/k8s-portal"])
+        self.assertEqual(gate, ["deploy k8s-portal/k8s-portal"])
 
-    def test_validates_input_first(self):
-        """marker.fail-closed: a bad trigger fails the gate step too, so it never passes silently."""
+    def test_bad_input_never_reaches_the_gate(self):
+        """gate.window-wide: input is validated before the gate makes any outside call."""
         for env in ({"APP": "keel", "IMAGE_TAG": "abc"}, {"APP": "learning", "IMAGE_TAG": "$(id)"}):
             with self.subTest(env=env):
-                rc, calls, out = run(dict(env, TARGETS_ONLY="1"))
+                rc, calls, out, gate = run_with_gate(env)
                 self.assertNotEqual(rc, 0, out)
                 self.assertEqual(calls, [])
+                self.assertEqual(gate, [])
+
+    def test_missing_gate_refuses(self):
+        """gate.window-wide: without the gate the deploy cannot tell a window is open, so it refuses."""
+        rc, calls, out, _ = run_with_gate({"APP": "learning", "IMAGE_TAG": "abc"}, gate=False)
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(calls, [])
+        self.assertIn("refused by the maintenance gate", out)
 
 
 class Refusals(unittest.TestCase):

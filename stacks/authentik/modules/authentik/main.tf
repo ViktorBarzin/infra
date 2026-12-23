@@ -83,7 +83,6 @@ resource "kubernetes_manifest" "goauthentik" {
             AUTHENTIK_POSTGRESQL__PASSWORD              = "{{ .authentik_postgres_password }}"
             AUTHENTIK_POSTGRESQL__PORT                  = "6432"
             AUTHENTIK_POSTGRESQL__USER                  = "authentik"
-            AUTHENTIK_REDIS__HOST                       = "redis-master.redis.svc.cluster.local"
             AUTHENTIK_SECRET_KEY                        = "{{ .authentik_secret_key }}"
             AUTHENTIK_WEB__PATH                         = "/"
           }

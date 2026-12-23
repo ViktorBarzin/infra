@@ -6,7 +6,7 @@
 
 **Status**: Approved (amendment of 2026-12-22, approved by Viktor the same day)
 
-**Input**: User description: "I want a generic solution that can move the apps without per-app handling ... on-demand machine. By default off, and when planned maintenance windows happen then I can turn on the Dell machine, and then failover." Settled in the grilling session of 2026-12-19 to 2026-12-21 and in `docs/plans/2026-12-21-planned-maintenance-failover-design.md`, sections 1 to 7 and 9. Amended in the grilling session of 2026-12-22: "we should move as much as we can ... the goal is to have the infra working as much as possible in degraded mode", "instead of an allow list, to have a block list so that by default we move everything and only exclude certain apps", and "we should have a prioritized list so the scheduler can try to move things". Decision records: ADR-0053, ADR-0054.
+**Input**: User description: "I want a generic solution that can move the apps without per-app handling ... on-demand machine. By default off, and when planned maintenance windows happen then I can turn on the Dell machine, and then failover." Settled in the grilling session of 2026-12-19 to 2026-12-21 and in `docs/plans/2026-12-21-planned-maintenance-failover-design.md`, sections 1 to 7 and 9. Amended in the grilling session of 2026-12-22: "we should move as much as we can ... the goal is to have the infra working as much as possible in degraded mode", "instead of an allow list, to have a block list so that by default we move everything and only exclude certain apps", and "we should have a prioritized list so the scheduler can try to move things". Decision records: ADR-0053, ADR-0055.
 
 Terms in bold are defined in `GLOSSARY.md`, under "Sites and backups".
 
@@ -75,15 +75,15 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - CronJobs do not move. A CronJob that mounts a moved PVC is suspended for the window and resumed by `end`. The others run in Sofia as usual once the R730 is back.
 - A PVC or a Postgres database of exactly 1 GiB passes **move.rules**. Vaultwarden's PVC is exactly 1Gi.
 - A Garage bucket counts as small at 1 GiB used or less. The bucket quota does not count.
-- A Vault token that is missing or expired makes the marker unreadable, so the gate refuses every stack (**gate.window-wide**). Most stacks cannot plan without a Vault token anyway.
+- A Vault token that is missing, expired or revoked makes the marker unreadable, so the gate refuses every stack and says to log in again (**gate.window-wide**). A valid token without read on `secret/maintenance` is refused with a reason that names the grant, not a window. Most stacks cannot plan without a Vault token anyway.
 - The shop also deploys from its own repo. That pipeline is not gated during a window; the runbook lists it as an accepted limit.
 - `maintenance-apps.yaml` cannot be parsed. `check` and `start` stop with the parse error. The gate does not read the list.
-- The Workers KV namespace does not exist yet, because `cloudflared` creates it and the gate guards that stack. When Vault reads clear, the gate counts the missing namespace as clear: `start` sets Vault before KV, so no window can be open then. `check` still reports the missing namespace as a blocker for `start`.
+- The Workers KV namespace does not exist yet, because `cloudflared` creates it. The gate does not read KV, so the `cloudflared` apply that creates it passes. `check` reports the missing namespace as a blocker for `start`.
 - The Precision is in the cluster but not Ready, as it is between windows. `check` prints a note, not a blocker.
 - A new app appears in the cluster. It moves in the next window if it passes **move.rules**; nobody edits the list.
 - A **Twin** is Pending at the end of `start`. Its hosts get **Saved pages**, because `island-proxy` cannot reach it. Its database copy is on the **Island**, so it starts if room frees up while the R730 is still on.
 - Once the R730 is off, nothing is scheduled. A **Twin** evicted then stays down until `end`.
-- The Authentik **Twin** has no worker. Its background tasks queue in its database and the Sofia worker runs them after `end`. Password-reset and invitation mail fails during a window.
+- The Authentik **Twin** has no worker. The Sofia worker stops with the server at `start`, so it writes nothing that `end`'s swap would lose. Its background tasks queue in its database and the Sofia worker runs them after `end`. Password-reset and invitation mail fails during a window.
 - Five callers reach Authentik by its in-cluster name: notify-adapter, Cloud's oauth2-proxy and three Cloud project proxies. They lose it from the Authentik move until the R730 powers off, and from boot until `end`.
 
 ## Requirements *(mandatory)*
@@ -92,7 +92,8 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 
 - **list.excludes**: `maintenance-apps.yaml` MUST hold an exclude list, where each entry names a namespace or one Deployment and gives a reason, the shared **Absent services**, per-namespace extra **Absent services**, and tier exceptions. It MUST NOT name the apps that move.
 - **move.default**: Every Deployment in a namespace that is not a platform namespace, not a Cloud `p-*` namespace and not excluded MUST move when it passes **move.rules**, whether or not it has a public host.
-- **move.rules**: A Deployment MUST stay in Sofia if it mounts NFS, a PVC over 1 GiB or a Garage bucket over 1 GiB used, uses a Postgres database over 1 GiB, uses MySQL or another database the **Island** does not run, reads a name outside the **Island** that is not an **Absent service**, or shares a host with a Deployment that stays.
+- **move.rules**: A Deployment MUST stay in Sofia if it mounts NFS, a PVC over 1 GiB or a Garage bucket over 1 GiB used, uses a Postgres database over 1 GiB, uses MySQL or another database the **Island** does not run, or reads a name outside the **Island** that is not an **Absent service**. It MUST also stay when no working **Twin** can be built from it: a Secret or ConfigMap it needs is missing, a container has no memory request or limit, a Service targets a port no container declares, a database password is in plain text, or a host uses the Authentik public outpost. A Deployment that Sofia holds at 0 replicas without Sablier is switched off and MUST stay. Sharing a host with a Deployment that stays does not keep a Deployment in Sofia (**move.partial-host**).
+- **move.partial-host**: When a moved Deployment shares a host with a Deployment that stays, the host MUST move, and `island-proxy` MUST answer 503 on the Ingress paths of the staying Deployment.
 - **move.siblings**: A Deployment that stays MUST count as an **Absent service** for the Deployments of its own namespace.
 - **move.sibling-names**: A **Twin** MUST reach a moved sibling over HTTP by that sibling's in-cluster Service name. A Deployment that calls a moved sibling over another protocol MUST stay.
 - **move.hosts**: A Deployment's hosts MUST come from both Ingresses and Traefik IngressRoutes.
@@ -100,7 +101,7 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **tier.classes**: Each **Twin** MUST carry the PriorityClass of its **Island tier**. **Island services** are highest. A Deployment whose namespace serves a host that is anonymous or has the app's own sign-in is user-facing. A Deployment behind Authentik forward auth, or in a namespace with no host, is internal. The list's tier exceptions override the rule.
 - **tier.placement**: `start` MUST create every **Twin** and let the scheduler place them by PriorityClass, and MUST report each **Twin** still Pending when it finishes.
 - **start.db-order**: `start` MUST copy every moved database, in tier order, highest first.
-- **check.read-only**: `homelab maintenance check` MUST change nothing, and MUST exit non-zero on any blocker.
+- **check.read-only**: `homelab maintenance check` MUST change nothing, MUST print no Secret value and no inline env value, and MUST exit non-zero on any blocker.
 - **check.reports-set**: `check` MUST print the moved set with each Deployment's tier and memory, and each staying Deployment or namespace with its reason.
 - **twin.generated**: A **Twin** MUST be generated from the live Deployment with the same image, env, Secrets, ConfigMaps and init containers, and only the changes in design section 4.
 - **twin.labels**: A **Twin** MUST keep the app's labels and add `island-twin: "true"`, and MUST drop Reloader and Kyverno `wait-for` annotations.
@@ -111,11 +112,11 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - **twin.netpol-island**: A generated NetworkPolicy MUST admit the node IP, the `traefik` namespace and the **Twins** of the same namespace on the app port.
 - **island.services**: The **Island services** MUST be `island-postgres`, `island-garage`, `island-redis`, `island-proxy`, the Authentik server **Twin** and one `island-connector-<tunnel>` per tunnel that serves a moved host, in the highest tier.
 - **island.redis-empty**: `island-redis` MUST start empty. No Redis data is copied in or back.
-- **island.forward-auth**: `island-proxy` MUST apply Authentik forward auth to every moved host that has it in Sofia, and MUST remove client `X-Authentik-*` headers first.
+- **island.forward-auth**: `island-proxy` MUST apply Authentik forward auth to every moved host that has it in Sofia, and MUST remove client `X-Authentik-*` headers first. It MUST apply a moved host's Sofia basic auth with the same users. The bot guards, which are the AI bot block, the Turnstile gate with its shared Anubis and the x402 crawler wall, are dropped on the Island, as are rate limits and header Middlewares. A moved route behind any other Traefik guard, such as an IP allow list or another forwardAuth Middleware that is not Authentik, MUST block the window in `check`.
 - **island.path-routing**: `island-proxy` MUST route a host served by several Deployments by path, as its Ingress does.
-- **island.authentik-no-worker**: The **Island** MUST NOT run an Authentik worker or outpost controller.
+- **island.authentik-no-worker**: The **Island** MUST NOT run an Authentik worker or outpost controller. `start` MUST stop the Sofia worker before it copies Authentik's database, and `end` and `abort` MUST start it again after the server.
 - **marker.set**: `start` MUST set the marker in Vault `secret/maintenance#active` and in Workers KV before it changes anything else. `end` MUST clear both last.
-- **gate.window-wide**: While either marker is set or unreadable, `scripts/tg` MUST refuse its state verbs on every stack, and `first-party-deploy` MUST refuse every deploy.
+- **gate.window-wide**: While the Vault marker is set or unreadable, `scripts/tg` MUST refuse its state verbs on every stack, and `first-party-deploy` MUST refuse every deploy.
 - **start.order**: `start` MUST run design section 5's steps in order, check each and stop on failure.
 - **start.resumable**: `start`, `end` and `abort` MUST skip steps whose result is already in place.
 - **end.order**: `end` MUST run design section 7's steps in order.
@@ -138,7 +139,7 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 
 ### Measurable Outcomes
 
-- **outcome.check-set**: `homelab maintenance check` against the live cluster moves at least the 36 Deployments approved on 2026-12-22, with the headless Deployments of their namespaces, and reports only the Precision as a blocker.
+- **outcome.check-set**: `homelab maintenance check` against the live cluster moves at least the 36 Deployments approved on 2026-12-22, with the headless Deployments of their namespaces, and reports only the Precision as a blocker. Two of the 36 stay while they do not run in Sofia: netbox has no database on the shared Postgres, and openclaw's openlobster is held at 0 replicas without Sablier.
 - **outcome.drill**: The drill in design section 9 passes before the first real window.
 - **outcome.minute-down**: Each **Moved app** other than Authentik is down for at most about a minute at `start` and at `end`.
 - **outcome.signin-down**: Sign-in is down only while `start` and `end` copy Authentik's database. The drill measures both copies.
@@ -149,12 +150,12 @@ The R730 is back. Viktor runs `homelab maintenance end`. Each app's data comes b
 - The drill and the first real window wait for that visit.
 - Scope is planned maintenance. An unplanned outage gets **Saved pages** and nothing more.
 - Platform namespaces never move: kube-system, calico, tigera, monitoring, kyverno, cnpg, dbaas, metallb, traefik, cert-manager, vault, external-secrets, proxmox and nfs CSI, crowdsec, sealed-secrets, reloader, cloudflared, local-path, nvidia, technitium, woodpecker, redis, mysql, tetragon, trivy-system and the other cluster operators. Authentik moves as an **Island service**, not as a **Moved app**.
-- The exclude list starts with the apps whose job needs Sofia (kubernetes-dashboard, k8s-portal, reverse-proxy, proxy, chrome-service, android-emulator, claude-breakglass, dashy, servarr, headscale, rybbit, beads-server, mailserver, uptime-kuma, phpipam), helpers (echo, turnstile-gate, turnstile-lab, homepage), cloud, glitchtip, wrongmove, notify, recruiter-responder, nextcloud-todos, paperless-mcp, immich-rate, url, tv, vpn-portal, claude-memory, lesson-harvester, browser-bridge and webhook-handler.
+- The exclude list starts with the apps whose job needs Sofia (kubernetes-dashboard, k8s-portal, reverse-proxy, proxy, chrome-service, android-emulator, claude-breakglass, dashy, servarr, headscale, rybbit, beads-server, mailserver, uptime-kuma, phpipam), helpers (echo, turnstile-gate, turnstile-lab, homepage), cloud, glitchtip, wrongmove, notify, recruiter-responder, nextcloud-todos, paperless-mcp, immich-rate, url, tv, vpn-portal, claude-memory, browser-bridge and webhook-handler, and the namespaces reached only on the LAN or through a MetalLB address: anisette, tor-proxy, xray, shadowsocks, rustdesk, ecovacs-video-proxy, immich, grampsweb, and wifi's `wifi-proxy` Deployment.
 - The shared **Absent services** start as mail, glitchtip, rybbit, prometheus, loki, Forgejo links and claude-agent. A Sofia service that a namespace alone needs, such as nextcloud for datenight, goes in that namespace's extra **Absent services**.
 - The tier exceptions start with plotting-book, promoted to user-facing.
 - The Precision has 48 GB of RAM. The 36 approved Deployments reserve about 24.9 GiB with Authentik.
 - The Vault marker is the path `secret/maintenance` with keys `active` (`"true"` or `"false"`), `started_at` (RFC 3339) and `state` (JSON: the moved set and tiers as `start` computed them, each app's last step, recorded replicas, suspended CronJobs and Sofia connector replicas). `end` writes `active=false` and keeps the path.
 - The Workers KV marker is the key `active` in the namespace titled `maintenance-marker`, which `stacks/cloudflared` creates. The value is `true` while a window is open, and the key is absent otherwise. The outage Worker of spec 004 reads the same key.
 - **gate.window-wide** covers every Terraform verb that reads state: `scripts/tg` refuses `plan`, `apply`, `destroy`, `refresh`, `import` and `state`. `init`, `validate` and `fmt` pass.
-- The Cloudflare account email is not in `maintenance-apps.yaml`. The CLI and the gate read `cloudflare_email` from `config.tfvars` at run time.
+- The Cloudflare account email is not in `maintenance-apps.yaml`. The CLI reads `cloudflare_email` from `config.tfvars` at run time.
 - **ops.window-alert** runs on mx2's gatus, outside Sofia, because Sofia Prometheus is off during a window.

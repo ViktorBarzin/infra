@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -97,10 +98,12 @@ type mtWindowEnv struct {
 	// Closing keeps a window whose marker is clear until its last steps on
 	// the Precision finish, so end can run again after the marker is gone.
 	Closing mtClosingNote
-	// Preflight is the check verb's logic; start runs it before a new window.
-	Preflight func(ctx context.Context) error
-	// Twin builds the Twin of one app of list from the live cluster.
-	Twin func(ctx context.Context, list mtList, app mtApp) (mtTwin, []mtBlocker, error)
+	// Plan is the check verb's logic: the moved set, each Twin and what
+	// blocks a window. start runs it once for a new window.
+	Plan func(ctx context.Context) (mtCheckReport, error)
+	// Twins builds the Twins of the saved moved set from one read of the
+	// live cluster, keyed by mtApp.key(). resume, end and abort use it.
+	Twins func(ctx context.Context, list mtList, apps []mtApp) (map[string]mtTwin, []mtBlocker, error)
 	// Buckets lists the Garage buckets a key may write.
 	Buckets func(ctx context.Context, accessKeyID string) ([]string, error)
 }
@@ -110,12 +113,12 @@ type mtWindowEnv struct {
 const mtWindowKey = "window"
 
 var mtWindowOrder = []string{
-	"marker", "wake", "tether-pause", "island-base", "island-edge", "local-gate", "sofia-connectors-off", "public-gate",
+	"marker", "wake", "tether-pause", "island-base", "island-services", "placement", "island-edge", "local-gate", "sofia-connectors-off", "public-gate",
 	"connectors-back", "island-down", "marker-clear", "tether-resume", "precision-off", "closing-clear",
 }
 
 var mtAppOrder = []string{
-	"secret-copies", "suspend-cronjobs", "scale-down", "copy-db", "copy-pvc", "copy-buckets", "twin",
+	"secret-copies", "suspend-cronjobs", "sablier-off", "scale-down", "copy-db", "copy-pvc", "copy-buckets", "twin",
 	"twin-down", "restore-db", "restore-pvc", "restore-buckets", "cleanup-app", "undo-app",
 }
 
@@ -136,24 +139,30 @@ func mtOrderFor(key string) []string {
 }
 
 const (
-	mtTetherTimer    = "physical-node-tether.timer"
-	mtWakeTimeout    = 15 * time.Minute
-	mtReadyTimeout   = 10 * time.Minute
-	mtJobTimeout     = 30 * time.Minute
-	mtPowerTimeout   = 5 * time.Minute
-	mtPollEvery      = 5 * time.Second
-	mtPowerOffGrace  = 30 * time.Second
-	mtCopiedNote     = "maintenance.viktorbarzin.me/copied"
-	mtBucketsNote    = "maintenance.viktorbarzin.me/buckets-copied"
-	mtSofiaPGHost    = "postgresql.dbaas.svc.cluster.local"
-	mtSofiaGarageURL = "http://garage.garage.svc.cluster.local:3900"
+	mtTetherTimer  = "physical-node-tether.timer"
+	mtWakeTimeout  = 15 * time.Minute
+	mtReadyTimeout = 10 * time.Minute
+	mtJobTimeout   = 30 * time.Minute
+	mtPowerTimeout = 5 * time.Minute
+	// mtPlacementTimeout is how long start lets the scheduler settle the
+	// Twins (tier.placement).
+	mtPlacementTimeout = 5 * time.Minute
+	mtPollEvery        = 5 * time.Second
+	mtPowerOffGrace    = 30 * time.Second
+	mtCopiedNote       = "maintenance.viktorbarzin.me/copied"
+	mtBucketsNote      = "maintenance.viktorbarzin.me/buckets-copied"
+	mtSofiaPGHost      = "postgresql.dbaas.svc.cluster.local"
+	mtSofiaGarageURL   = "http://garage.garage.svc.cluster.local:3900"
 )
 
 // mtSession is one run of a window verb.
 type mtSession struct {
-	env   mtWindowEnv
-	list  mtList
-	win   *mtWindow
+	env  mtWindowEnv
+	list mtList
+	win  *mtWindow
+	// moved is the window's moved set in start order (tier, then key): the
+	// plan's for a new window, the saved win.Set after that.
+	moved []mtApp
 	twins map[string]mtTwin
 	// marker is the marker as the verb found it, kept current by the marker
 	// steps, so each Cloudflare call is made once.
@@ -199,32 +208,32 @@ func (s *mtSession) updateApp(ctx context.Context, key string, fn func(*mtAppSta
 	return s.env.Marker.Save(ctx, *s.win)
 }
 
-// loadTwins builds every app's Twin. strict refuses any blocker; end and
-// abort only need the names, so they take the Twin as it is.
-func (s *mtSession) loadTwins(ctx context.Context, strict bool) error {
-	s.twins = map[string]mtTwin{}
-	var problems []string
-	for _, app := range s.list.Apps {
-		tw, blockers, err := s.env.Twin(ctx, s.list, app)
-		if err != nil {
-			return fmt.Errorf("%s: %w", app.key(), err)
-		}
-		for _, b := range blockers {
-			problems = append(problems, fmt.Sprintf("%s: %s", app.key(), b.Reason))
-		}
-		s.twins[app.key()] = tw
+// loadTwins builds the Twins of the saved moved set from one read of the
+// cluster. resume, end and abort only need the names and data lists, so a
+// blocker does not stop them.
+func (s *mtSession) loadTwins(ctx context.Context) error {
+	twins, _, err := s.env.Twins(ctx, s.list, s.moved)
+	if err != nil {
+		return fmt.Errorf("build the Twins: %w", err)
 	}
-	if strict && len(problems) > 0 {
-		return fmt.Errorf("the Twins have blockers:\n  %s", strings.Join(problems, "\n  "))
+	for _, a := range s.moved {
+		if _, ok := twins[a.key()]; !ok {
+			return fmt.Errorf("build the Twins: no Twin for %s", a.key())
+		}
 	}
+	s.twins = twins
 	return nil
 }
 
-// usedTunnels are the tunnels that serve a listed host, sorted.
+// usedTunnels are the tunnels that serve a moved host, sorted.
 func (s *mtSession) usedTunnels() []string {
 	seen := map[string]bool{}
-	for _, a := range s.list.Apps {
-		seen[a.Tunnel] = true
+	for _, a := range s.moved {
+		for _, r := range a.Routes {
+			if r.Tunnel != "" {
+				seen[r.Tunnel] = true
+			}
+		}
 	}
 	out := make([]string, 0, len(seen))
 	for t := range seen {
@@ -401,19 +410,75 @@ func (s *mtSession) secretValue(ctx context.Context, ns, name, key string) ([]by
 	return v, nil
 }
 
-// singleKey names the one key of a live single-key Secret.
-func (s *mtSession) singleKey(ctx context.Context, ns, name string) (string, []byte, error) {
-	sec, err := mtGetInto[corev1.Secret](ctx, s.env.Kube, ns, "secrets", name)
+// dbPassword reads the role password of db: from the Twin's Secret copy
+// when fromCopy (the island role's, taken at start), else from the live
+// Secret (Sofia's, which may have rotated). A key that holds a URL gives the
+// password inside it.
+func (s *mtSession) dbPassword(ctx context.Context, ns string, db mtDatabase, fromCopy bool) ([]byte, error) {
+	name := db.Secret
+	if fromCopy {
+		name += mtTwinSuffix
+	}
+	v, err := s.secretValue(ctx, ns, name, db.Key)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
-	if len(sec.Data) != 1 {
-		return "", nil, fmt.Errorf("Secret %s/%s has %d keys, want 1", ns, name, len(sec.Data))
+	if !db.KeyHoldsURL {
+		return v, nil
 	}
-	for k, v := range sec.Data {
-		return k, v, nil
+	pass, ok := mtURLPassword(string(v))
+	if !ok {
+		return nil, fmt.Errorf("Secret %s/%s key %s holds no URL with a password", ns, name, db.Key)
 	}
-	return "", nil, nil
+	return []byte(pass), nil
+}
+
+// mtURLPassword is the password in a URL's userinfo, read by hand as
+// mtParsePostgresURL does, since a password may hold characters url.Parse
+// refuses.
+func mtURLPassword(raw string) (string, bool) {
+	_, rest, ok := strings.Cut(raw, "://")
+	if !ok {
+		return "", false
+	}
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	at := strings.LastIndex(rest, "@")
+	if at < 0 {
+		return "", false
+	}
+	_, pass, ok := strings.Cut(rest[:at], ":")
+	if !ok || pass == "" {
+		return "", false
+	}
+	if p, err := url.PathUnescape(pass); err == nil {
+		pass = p
+	}
+	return pass, true
+}
+
+// mtDBSecretName is the transient Secret that hands a database job pod the
+// two role passwords.
+func mtDBSecretName(db mtDatabase) string { return mtPodName("mt-db", db.Name) }
+
+// dbSecret writes the transient Secret of a database job: SRC_PASSWORD for
+// the side pg_dump reads, DST_PASSWORD for the side pg_restore writes.
+func (s *mtSession) dbSecret(ctx context.Context, app mtApp, db mtDatabase, src, dst []byte) error {
+	return mtApply(ctx, s.env.Kube, corev1.Secret{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: mtDBSecretName(db), Namespace: app.Namespace, Labels: mtHelperLabels(app)},
+		Data:       map[string][]byte{"SRC_PASSWORD": src, "DST_PASSWORD": dst},
+	})
+}
+
+// dbSecretNames are the transient database Secrets of a Twin, for cleanup.
+func mtDBSecretNames(tw mtTwin) []string {
+	var out []string
+	for _, db := range tw.Databases {
+		out = append(out, mtDBSecretName(db))
+	}
+	return out
 }
 
 // ---- pods the CLI runs -----------------------------------------------------

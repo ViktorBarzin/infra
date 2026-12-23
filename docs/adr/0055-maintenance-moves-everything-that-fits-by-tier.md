@@ -1,4 +1,4 @@
-# ADR-0054: A maintenance window moves every app that fits, by tier, with Authentik on the island
+# ADR-0055: A maintenance window moves every app that fits, by tier, with Authentik on the island
 
 - Status: accepted
 - Date: 2026-12-22
@@ -18,7 +18,9 @@ Viktor wants the homelab to keep as much as it can during planned maintenance, a
 - **Three Island tiers as PriorityClasses.** Island services first, then user-facing apps (public, or with the app's own sign-in), then internal apps (behind forward auth, or with no host). The scheduler packs the Precision at `start` and evicts lower tiers to make room. Once the R730 is off nothing reschedules, so placement is final at `start`.
 - **Authentik runs on the Island.** One server Twin, with no worker and no outpost controller. The island Caddy applies forward auth with Authentik's documented Caddy recipe. Sign-in stops while `start` and `end` copy Authentik's 395 MB database.
 - **An empty Redis on the Island.** No Redis data is copied either way.
-- **The gate covers every stack during a window.** It no longer needs to know which apps moved.
+- **The gate covers every stack during a window, and reads only the Vault marker.** It no longer needs to know which apps moved. Vault runs on the R730, so the read fails while the R730 is off and the gate stays shut. Reading the KV marker on every stack would have given the ha-fleet worker the Cloudflare global key and cost about 300 Cloudflare calls per drift run. The KV marker stays for the outage Worker.
+- **A host moves even when one of its Deployments stays.** `island-proxy` answers 503 on the staying Deployment's paths (spec move.partial-host). So pages.viktorbarzin.me moves while `/prep/api` is down for the window.
+- **The bot guards are dropped on the Island.** The AI bot block, the Turnstile gate with its shared Anubis and the x402 crawler wall run in Sofia. During a window the public sites behind them, such as the blog, are served without them. Any other non-Authentik forwardAuth still blocks the window.
 
 ## Considered options
 

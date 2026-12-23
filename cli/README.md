@@ -810,24 +810,30 @@ exit, and the Loki push could take 800 ms.
 
 ### v0.74 verbs: maintenance
 
-A **Maintenance window** keeps each **Listed app** running read-write on the
+A **Maintenance window** keeps each **Moved app** running read-write on the
 **Island**, the Dell Precision in London, while the Sofia R730 is off (spec
-`specs/005-maintenance-window`, ADR-0053, terms in `GLOSSARY.md` under "Sites
-and backups"). The verbs read the list from `maintenance-apps.yaml` at the root
-of the infra checkout found from the working directory, then `~/code/infra` or
-`~/code`. The Cloudflare account email comes from `config.tfvars`
-(`cloudflare_email`), so the checkout must be plaintext. Kubernetes goes
-through `kubectl` and your kubeconfig, Vault through the `vault` CLI and your
-token. Each write verb holds the presence claim `infra:maintenance-window`
-for its run. No verb takes a flag other than `-h`/`--help`.
+`specs/005-maintenance-window`, ADR-0053, ADR-0055, terms in `GLOSSARY.md`
+under "Sites and backups"). The moved set is computed, not listed: every
+Deployment outside the exclude list that passes the move rules, workers
+included, each with the PriorityClass of its **Island tier**. The verbs read
+`maintenance-apps.yaml` at the root of the infra checkout found from the
+working directory, then `~/code/infra` or `~/code`. The Cloudflare account
+email comes from `config.tfvars` (`cloudflare_email`), so the checkout must
+be plaintext. Kubernetes goes through `kubectl` and your kubeconfig, Vault
+through the `vault` CLI and your token. Each write verb holds the presence
+claim `infra:maintenance-window` for its run. No verb takes a flag other than
+`-h`/`--help`.
 
 | Command | Tier | What it does |
 |---|---|---|
-| `maintenance check` | read | builds each **Twin** from the live cluster without creating it. Prints the Twin's Deployment as YAML, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then lists every blocker: the plug entity, `dell-worker` missing from the cluster, each marker store, the list rules, scan findings. Exits non-zero on any blocker. A Precision that is only not Ready, or an open window, prints a note. |
-| `maintenance start` | write | on a new window, runs `check` first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, builds the Island, then per app copies Secrets, suspends CronJobs, scales Sofia to 0, copies the database, PVCs and buckets and creates the Twin. Then starts the island proxy and connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the list saved at its start and skips steps already done. |
-| `maintenance end` | write | closes a window: Sofia connectors back, then per app the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted. Then deletes the Island base, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
-| `maintenance abort` | write | undoes a started window. Sofia connectors come back first; then, in reverse list order, an app before `copy-db` is put back and an app at `copy-db` or later runs `end`'s steps. Then `end`'s window-wide steps run. Clears a marker that has no window record. |
-| `maintenance purge` | write | wipes `/var/lib/state/island` on the Precision over SSH and drops every `<db>_prewindow_*` database of the listed apps. Refuses while a window is open. |
+| `maintenance check` | read | reads the cluster once (one list per kind) and asks Prometheus once for database sizes, then computes the moved set. Prints each Moved app with its tier, memory and hosts, then each **Twin**'s Deployment as YAML with inline env values masked, the databases, PVCs and buckets it would copy, and the names of the Secret copies, never their values. Then `Staying:`, each excluded namespace and each Deployment that stays, with the reason. Then lists the window blockers: the plug entity, `dell-worker` missing from the cluster, each marker store, the namespace and PriorityClasses, the tunnels, the database size query, and what `island-proxy` cannot serve, such as an IP allow list or a Turnstile, Anubis or x402 guard on a moved route. Exits non-zero on any blocker. A Deployment that stays is not a blocker. A Precision that is only not Ready, or an open window, prints a note. |
+| `maintenance start` | write | on a new window, runs `check` and a database round-trip check first and refuses on any blocker. Then opens the window: sets the marker in Vault `secret/maintenance` and Workers KV, wakes the Precision through the HA London plug, pauses the Tether, starts `island-postgres`, `island-garage`, `island-redis` and `island-proxy`. Then, per app in tier order with Authentik first, copies Secrets, suspends CronJobs, turns Sablier off, scales Sofia to 0 (for Authentik the worker too), copies the database, PVCs and buckets and creates the Twin. Then waits up to 5 minutes for placement and prints the Twins left Pending, starts the island connectors, runs the local gate, scales the Sofia connectors to 0 and runs the public gate. Ends with `R730 safe to shut down`. A re-run resumes the open window with the moved set and list saved at its start and skips steps already done. |
+| `maintenance end` | write | closes a window: Sofia connectors back, then per app in reverse tier order the Twin to 0, the database restored into `<db>_restore`, row counts compared and swapped in, keeping `<db>_prewindow_<YYYYMMDD>t<HHMMSS>`; PVCs mirrored back with deletion and checked with `PRAGMA integrity_check`; buckets mirrored back; Twin and copies deleted, Sofia scaled back, the Authentik worker included. Then deletes the Island pods, clears the marker, resumes the Tether, shuts the Precision down and switches the plug off. A failed check keeps that app on its Twin and stops. With no window open it prints `No maintenance window is open.` |
+| `maintenance abort` | write | undoes a started window. Sofia connectors come back first; then, in reverse start order, an app before `copy-db` is put back and an app at `copy-db` or later runs `end`'s steps. Then `end`'s window-wide steps run. Clears a marker that has no window record. |
+| `maintenance purge` | write | drops every `<db>_prewindow_*` database in Sofia, found by name, then wipes `/var/lib/state/island` on the Precision over SSH. An unreachable Precision keeps its data until the next `start`. Refuses while a window is open. |
+
+While a window is open, or its marker cannot be read, `scripts/tg` refuses
+state verbs on every stack and `first-party-deploy` refuses every deploy.
 
 Writes go through `kubectl apply --server-side --field-manager=homelab-maintenance`,
 `kubectl scale`, `kubectl patch --type=merge` and `kubectl delete`. This is the

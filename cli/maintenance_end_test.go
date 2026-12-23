@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// end.order: connectors back first, then each app restored and swapped,
-// then the island down, the marker cleared, the Tether resumed, the
-// Precision off.
+// end.order: connectors back first, then each app restored and swapped in
+// reverse start order, then the island down, the marker cleared, the
+// Tether resumed, the Precision off.
 func TestMaintenanceEnd_EndOrder(t *testing.T) {
 	w, env, out := wfStarted(t)
 	if err := mtEnd(context.Background(), env); err != nil {
@@ -19,8 +19,12 @@ func TestMaintenanceEnd_EndOrder(t *testing.T) {
 	wfAssertOrder(t, w.log,
 		"scale tatkovagradina/cloudflared 2", // tunnels in name order: com, sof
 		"scale cloudflared/cloudflared 3",
-		"delete pods island/island-proxy",
 		"delete pods island/island-connector-com",
+		// learn, last to start: back at 0 replicas and to Sablier
+		"scale learn/learn-twin 0",
+		"delete deployments learn/learn-twin",
+		"scale learn/learn 0",
+		`patch deployments learn/learn {"metadata":{"labels":{"sablier.enable":"true"}}}`,
 		// vaultwarden
 		"scale vaultwarden/vaultwarden-twin 0",
 		"exec vaultwarden/mt-recv-vaultwarden-data-encrypted: tar -C /data -xpf -",
@@ -31,12 +35,20 @@ func TestMaintenanceEnd_EndOrder(t *testing.T) {
 		// the shop
 		"scale tatkovagradina/tatkovagradina-twin 0",
 		`CREATE DATABASE "tatkovagradina_restore" OWNER "tatkovagradina"`,
+		"apply Secret tatkovagradina/mt-db-tatkovagradina",
 		"apply Pod tatkovagradina/mt-job-restore-db-tatkovagradina",
+		"delete secrets tatkovagradina/mt-db-tatkovagradina",
 		`RENAME TO "tatkovagradina_prewindow_20261221t093000"`,
 		"apply Pod tatkovagradina/mt-job-rclone-island",
 		"delete deployments tatkovagradina/tatkovagradina-twin",
 		"delete secrets tatkovagradina/tatkovagradina-db-creds-twin",
 		"scale tatkovagradina/tatkovagradina 2",
+		// Authentik, first to start, last back
+		"scale authentik/goauthentik-server-twin 0",
+		`RENAME TO "authentik_prewindow_20261221t093000"`,
+		"delete deployments authentik/goauthentik-server-twin",
+		"scale authentik/goauthentik-server 2",
+		"scale authentik/goauthentik-worker 1", // island.authentik-no-worker
 		// window-wide
 		"delete pods island/island-postgres",
 		"marker clear",
@@ -53,6 +65,36 @@ func TestMaintenanceEnd_EndOrder(t *testing.T) {
 	}
 	if !w.databases["sofia/tatkovagradina_prewindow_20261221t093000"] || w.databases["sofia/tatkovagradina_restore"] {
 		t.Fatalf("databases %v", wfSortedKeys(w.databases))
+	}
+}
+
+// end.order: island-proxy and island-redis go down with the other Island
+// services, after the last Twin: the sibling listeners serve the Twins
+// until each one is down. connectors-back removes only the connectors.
+func TestMaintenanceEnd_EndOrder_ReverseTier_ProxyAndRedisInIslandDown(t *testing.T) {
+	w, env, _ := wfStarted(t)
+	if err := mtEnd(context.Background(), env); err != nil {
+		t.Fatalf("end: %v\n%s", err, wfDump(w.log))
+	}
+	wfAssertOrder(t, w.log,
+		"delete secrets island/island-connector-sof",
+		"scale learn/learn-twin 0",
+		"scale vaultwarden/vaultwarden-twin 0",
+		"scale tatkovagradina/tatkovagradina-twin 0",
+		"scale authentik/goauthentik-server-twin 0",
+		"delete pods island/island-postgres",
+		"delete pods island/island-garage",
+		"delete pods island/island-redis",
+		"delete pods island/island-proxy",
+		"delete configmaps island/island-proxy",
+		"delete secrets island/island-redis",
+		"delete secrets island/island-proxy-auth",
+		"marker clear",
+	)
+	for _, name := range []string{"island-redis", "island-proxy"} {
+		if i, j := wfIndex(w.log, 0, "delete pods island/"+name), wfIndex(w.log, 0, "delete deployments authentik/goauthentik-server-twin"); i < j {
+			t.Fatalf("%s went down at %d, before the last Twin at %d", name, i, j)
+		}
 	}
 }
 

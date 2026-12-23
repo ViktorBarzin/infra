@@ -6,13 +6,16 @@ import (
 	"net"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
+	"golang.org/x/net/publicsuffix"
 	corev1 "k8s.io/api/core/v1"
 )
 
 // twin.scan: find the names in a Twin's env, Secret and ConfigMap values that
-// would stop working once the R730 is off, so the entry must allow each one.
+// would stop working once the R730 is off. The moved-set walk decides which
+// of them make a Deployment stay.
 
 // mtScanValue is one value to scan. Secret values get the name rules only;
 // they are never sent to a resolver, because a fragment of a secret would
@@ -88,77 +91,184 @@ func mtScanValues(src mtSource) []mtScanValue {
 	return out
 }
 
-// mtScan returns the names the entry does not allow, in value order. The
-// entry's own hosts and mtDataNames are always allowed.
-func mtScan(ctx context.Context, vals []mtScanValue, app mtApp, namespaces []string, resolve mtResolver) []mtFinding {
-	allowed := map[string]bool{}
-	for _, list := range [][]string{app.Allow, app.Hosts, mtDataNames} {
-		for _, h := range list {
-			allowed[strings.ToLower(h)] = true
-		}
-	}
-	nsSet := map[string]bool{}
-	for _, n := range namespaces {
-		nsSet[n] = true
-	}
-	resolved := map[string]string{} // host -> Sofia address it resolves to, "" when none
+// mtNameKind says how the scan knew a name points at Sofia.
+type mtNameKind int
 
+const (
+	mtNameCluster  mtNameKind = iota // an in-cluster Service or cluster-internal name
+	mtNameHost                       // a Sofia public or LAN host
+	mtNameIP                         // a Sofia address literal
+	mtNameResolved                   // a name a public resolver answers with a Sofia address
+)
+
+// mtFinding is one name in a value that the Twin would lose. Canonical is
+// the form the Absent services use: "<svc>.<ns>" for a Service name, else
+// the host or the address. Namespace and Service are set for Service names.
+// Port is the ":port" written after the name, 0 when none. HTTP is true when
+// the name follows http://, https://, ws:// or wss://.
+type mtFinding struct {
+	Where, Name, Canonical, Why string
+	Kind                        mtNameKind
+	Namespace, Service          string
+	Port                        int32
+	HTTP                        bool
+}
+
+// mtNameIndex knows the namespaces and their Services, so a two-label
+// "a.b" counts as a Service name only when a is a Service in namespace b.
+// It also knows every host an Ingress or IngressRoute serves, whatever its
+// domain.
+type mtNameIndex struct {
+	services map[string]map[string]bool
+	hosts    map[string]bool
+}
+
+func mtNewNameIndex(snap mtSnapshot) mtNameIndex {
+	idx := mtNameIndex{services: map[string]map[string]bool{}, hosts: map[string]bool{}}
+	for _, r := range mtServiceRoutes(snap, nil) {
+		idx.hosts[r.Route.Host] = true
+	}
+	for _, ns := range snap.Namespaces {
+		idx.services[ns] = map[string]bool{}
+	}
+	for _, s := range snap.Services {
+		if idx.services[s.Namespace] == nil {
+			idx.services[s.Namespace] = map[string]bool{}
+		}
+		idx.services[s.Namespace][s.Name] = true
+	}
+	return idx
+}
+
+var (
+	mtHTTPPrefix = regexp.MustCompile(`(?i)(?:^|[^a-z0-9+.-])(?:https?|wss?)://(?:[^/@\s]*@)?$`)
+	mtWordBreaks = " \t\r\n\"'`,;=()<>[]{}|"
+	mtPortDigits = regexp.MustCompile(`^:([0-9]{1,5})`)
+)
+
+// mtScan returns the Sofia names in vals that allowed does not accept, in
+// value order (twin.scan). allowed gets the canonical name; nil accepts
+// nothing. A name that no rule classes is sent to resolve when resolve is
+// not nil, the value is not a Secret's, and the name has a public suffix
+// (mtPublicName). JavaScript calls (`self.send(`), email addresses and the
+// `Name <a@b>` form are not names.
+func mtScan(ctx context.Context, vals []mtScanValue, allowed func(string) bool, idx mtNameIndex, resolve mtResolver) []mtFinding {
+	ok := func(name string) bool { return allowed != nil && allowed(name) }
+	resolved := map[string]string{} // host -> Sofia address it resolves to, "" when none
 	var out []mtFinding
 	for _, v := range vals {
 		if mtWholeEmail.MatchString(strings.TrimSpace(v.Value)) {
 			continue
 		}
 		seen := map[string]bool{}
-		flag := func(name, why string) {
-			if !seen[name] {
-				seen[name] = true
-				out = append(out, mtFinding{Where: v.Where, Name: name, Why: why})
+		add := func(f mtFinding) {
+			if ok(f.Canonical) || seen[f.Canonical] {
+				return
 			}
+			seen[f.Canonical] = true
+			f.Where = v.Where
+			out = append(out, f)
 		}
 		for _, ipStr := range mtIPLiterals(v.Value) {
 			if ip := net.ParseIP(ipStr); ip != nil && mtIsSofiaIP(ip) {
-				flag(ipStr, "is a Sofia address")
+				add(mtFinding{Name: ipStr, Canonical: ipStr, Kind: mtNameIP, Why: "is a Sofia address"})
 			}
 		}
-		for _, tok := range mtHostToken.FindAllString(v.Value, -1) {
-			host := strings.ToLower(tok)
-			if !mtAlphaLabel.MatchString(host) || allowed[host] {
+		for _, loc := range mtHostToken.FindAllStringIndex(v.Value, -1) {
+			start, end := loc[0], loc[1]
+			host := strings.ToLower(v.Value[start:end])
+			if !mtAlphaLabel.MatchString(host) {
 				continue
 			}
-			if why := mtNameRule(host, nsSet); why != "" {
-				flag(host, why)
-				continue
+			if end < len(v.Value) && v.Value[end] == '(' {
+				continue // a JavaScript call such as self.send(
 			}
-			if v.Secret || resolve == nil {
-				continue
+			wordStart := strings.LastIndexAny(v.Value[:start], mtWordBreaks) + 1
+			prefix := v.Value[wordStart:start]
+			if start > 0 && v.Value[start-1] == '@' && !strings.Contains(prefix, "://") {
+				continue // the domain of an email address
 			}
-			addr, done := resolved[host]
-			if !done {
-				addr = mtResolveSofia(ctx, resolve, host)
-				resolved[host] = addr
+			f, classed := mtNameRule(host, idx)
+			if !classed {
+				if v.Secret || resolve == nil || ok(host) {
+					continue
+				}
+				if !mtPublicName(host) {
+					continue
+				}
+				addr, done := resolved[host]
+				if !done {
+					addr = mtResolveSofia(ctx, resolve, host)
+					resolved[host] = addr
+				}
+				if addr == "" {
+					continue
+				}
+				f = mtFinding{Name: host, Canonical: host, Kind: mtNameResolved, Why: "resolves to Sofia address " + addr}
 			}
-			if addr != "" {
-				flag(host, "resolves to Sofia address "+addr)
+			f.HTTP = mtHTTPPrefix.MatchString(prefix)
+			if m := mtPortDigits.FindStringSubmatch(v.Value[end:]); m != nil {
+				if p, err := strconv.Atoi(m[1]); err == nil && p < 65536 {
+					f.Port = int32(p)
+				}
 			}
+			add(f)
 		}
 	}
 	return out
 }
 
-// mtNameRule says why a name points at Sofia, or "" when it does not by name.
-func mtNameRule(host string, namespaces map[string]bool) string {
+// mtPublicName says whether host sits under a public suffix list entry:
+// an ICANN one, or a private one such as myshopify.com. An unknown last
+// label, as in self.send or app.internal, gives false.
+func mtPublicName(host string) bool {
+	suffix, icann := publicsuffix.PublicSuffix(host)
+	return suffix != host && (icann || strings.Contains(suffix, "."))
+}
+
+// mtCanonicalName strips ".svc" and ".svc.cluster.local" from a Service
+// name, leaving "<svc>.<ns>". Other names come back unchanged.
+func mtCanonicalName(host string) string {
+	for _, suf := range []string{".svc.cluster.local", ".svc"} {
+		if base, ok := strings.CutSuffix(host, suf); ok {
+			parts := strings.Split(base, ".")
+			if len(parts) >= 2 {
+				return parts[len(parts)-2] + "." + parts[len(parts)-1]
+			}
+			return host
+		}
+	}
+	return host
+}
+
+// mtNameRule classes a name by its form alone. It returns false when the
+// form says nothing.
+func mtNameRule(host string, idx mtNameIndex) (mtFinding, bool) {
+	f := mtFinding{Name: host, Canonical: mtCanonicalName(host)}
 	switch {
-	case strings.HasSuffix(host, ".cluster.local") || strings.HasSuffix(host, ".svc") || strings.Contains(host, ".svc."):
-		return "is a cluster-internal name"
+	case f.Canonical != host:
+		f.Kind, f.Why = mtNameCluster, "is a cluster-internal name"
+		f.Service, f.Namespace, _ = strings.Cut(f.Canonical, ".")
+		return f, true
+	case strings.HasSuffix(host, ".cluster.local") || strings.Contains(host, ".svc."):
+		f.Kind, f.Why = mtNameCluster, "is a cluster-internal name"
+		return f, true
 	case host == "viktorbarzin.me" || strings.HasSuffix(host, ".viktorbarzin.me"):
-		return "is served from Sofia (viktorbarzin.me)"
+		f.Kind, f.Why = mtNameHost, "is served from Sofia (viktorbarzin.me)"
+		return f, true
 	case strings.HasSuffix(host, ".viktorbarzin.lan"):
-		return "is a Sofia LAN name (viktorbarzin.lan)"
+		f.Kind, f.Why = mtNameHost, "is a Sofia LAN name (viktorbarzin.lan)"
+		return f, true
+	case idx.hosts[host]:
+		f.Kind, f.Why = mtNameHost, "is a host the cluster serves"
+		return f, true
 	}
-	if labels := strings.Split(host, "."); len(labels) == 2 && namespaces[labels[1]] {
-		return "names the cluster namespace " + labels[1]
+	if svc, ns, ok := strings.Cut(host, "."); ok && !strings.Contains(ns, ".") && idx.services[ns][svc] {
+		f.Kind, f.Why = mtNameCluster, "names Service "+svc+" in namespace "+ns
+		f.Service, f.Namespace = svc, ns
+		return f, true
 	}
-	return ""
+	return mtFinding{}, false
 }
 
 // mtResolveSofia returns the first Sofia address host resolves to, or "".

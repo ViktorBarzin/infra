@@ -45,27 +45,19 @@ precision:
   sofia_traefik: 10.0.20.203:443
   unlisted_probe: https://pages.viktorbarzin.me/assets/page.css
 tunnels:
-  sof: {namespace: cloudflared, deployment: cloudflared, secret: cloudflared-tunnel, key: TUNNEL_TOKEN, metrics_port: 14401}
-  com: {namespace: tatkovagradina, deployment: cloudflared, secret: tatkovagradina-tunnel, key: TUNNEL_TOKEN, metrics_port: 14402}
-apps:
-  - namespace: vaultwarden
-    deployment: vaultwarden
-    stack: vaultwarden
-    tunnel: sof
-    hosts: [vaultwarden.viktorbarzin.me]
-    host_port: 18081
-    allow: [mail.viktorbarzin.me]
-  - namespace: tatkovagradina
-    deployment: tatkovagradina
-    stack: tatkovagradina
-    tunnel: com
-    hosts: [tatkovagradina.com, www.tatkovagradina.com]
-    host_port: 18082
-    allow: []
+  sof: {namespace: cloudflared, deployment: cloudflared, secret: cloudflared-tunnel, key: TUNNEL_TOKEN, metrics_port: 14401, domains: [viktorbarzin.me]}
+  com: {namespace: tatkovagradina, deployment: cloudflared, secret: tatkovagradina-tunnel, key: TUNNEL_TOKEN, metrics_port: 14402, domains: [tatkovagradina.com]}
+exclude:
+  - {namespace: kube-system, reason: platform}
 `
+
+// wfACL is the fake Sofia Redis ACL file: a default user and one app user
+// with a made-up hash.
+const wfACL = "user default on nopass ~* &* +@all\nuser netbox on #0000000000000000000000000000000000000000000000000000000000000001 ~netbox:* +@all\n"
 
 const (
 	wfPrimary = "pg-cluster-v18-1"
+	wfRedis   = "redis-v2-0"
 	wfKeyID   = "GK0123456789abcdef01234567"
 	wfKeySec  = "0000000000000000000000000000000000000000000000000000000000000002"
 )
@@ -107,11 +99,31 @@ type wfWorld struct {
 	// on the Precision; a host not in it answers 200.
 	codes map[string]int
 
+	// redirects are the Location of a host's answer, for curl's
+	// %{redirect_url}; forged is the code a host answers when the request
+	// carries X-Authentik-Username, when set.
+	redirects map[string]string
+	forged    map[string]int
+
+	// pending are the Twins ("<ns>/<name>-twin") the scheduler leaves
+	// Pending; quota are the Twins whose pod a quota refuses, with the
+	// message.
+	pending map[string]bool
+	quota   map[string]string
+	// planBlockers are added to the plan's blockers.
+	planBlockers []mtBlocker
+
 	// fault injection: a non-nil error from fail makes that call fail.
 	fail func(call string) error
 }
 
 type wfApplied struct{ name, yaml string }
+
+// wfBasicAuthSecret holds a fake htpasswd line; wfBcrypt is not a real hash.
+const (
+	wfBasicAuthSecret = "admin-users"
+	wfBcrypt          = "$2a$10$fakefakefakefakefakefuOq0Wq7Jm3iX8tZ8iN0vQ1eYyq3n5Y2"
+)
 
 const wfCounts = "public.items|5\ndrizzle.migrations|3\n"
 
@@ -119,11 +131,26 @@ func newWfWorld(t *testing.T) *wfWorld {
 	w := &wfWorld{
 		t: t, objects: map[string][]byte{}, comments: map[string]string{}, databases: map[string]bool{},
 		counts: map[string]string{}, keys: map[string]bool{}, buckets: map[string]bool{}, metrics: map[string]float64{}, codes: map[string]int{},
+		redirects: map[string]string{}, forged: map[string]int{}, pending: map[string]bool{}, quota: map[string]string{},
 		tetherOn: true, nodeWakes: true, plug: "off",
 		now: time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC),
 	}
 	w.databases["sofia/tatkovagradina"] = true
-	one, two, three := int32(1), int32(2), int32(3)
+	w.databases["sofia/authentik"] = true
+	// learn signs in through Authentik forward auth: "/" sends a visitor to
+	// the outpost.
+	w.codes["learn.viktorbarzin.me"] = 302
+	w.redirects["learn.viktorbarzin.me"] = "https://learn.viktorbarzin.me/outpost.goauthentik.io/start?rd=https%3A%2F%2Flearn.viktorbarzin.me%2F"
+	one, two, three, zero := int32(1), int32(2), int32(3), int32(0)
+	w.putDeploy("authentik", "goauthentik-server", two, "server", "ghcr.io/goauthentik/server:2026.11.1")
+	w.putDeploy("authentik", "goauthentik-worker", one, "worker", "ghcr.io/goauthentik/server:2026.11.1")
+	w.putDeploy("learn", "learn", zero, "learn", "ghcr.io/viktorbarzin/learn:1")
+	learn, _ := wfGet[appsv1.Deployment](w, "learn", "deployments", "learn")
+	learn.Labels = map[string]string{"app": "learn", "sablier.enable": "true", "sablier.group": "learn"}
+	w.put("learn", "deployments", "learn", &learn)
+	w.putSecret("authentik", "goauthentik", map[string]string{"AUTHENTIK_POSTGRESQL__PASSWORD": "pw-ak", "AUTHENTIK_POSTGRESQL__HOST": "pgbouncer.authentik"})
+	w.put("redis", "services", "redis-master", &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "redis-master", Namespace: "redis"},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "redis-v2"}}})
 	w.putDeploy("vaultwarden", "vaultwarden", one, "vaultwarden", "vaultwarden/server:1.38.0")
 	w.putDeploy("tatkovagradina", "tatkovagradina", two, "tatkovagradina", "ghcr.io/viktorbarzin/tatkovagradina:1")
 	w.putDeploy("cloudflared", "cloudflared", three, "cloudflared", "cloudflare/cloudflared:2026.12.0")
@@ -133,9 +160,10 @@ func newWfWorld(t *testing.T) *wfWorld {
 	for _, cj := range []string{"vaultwarden-backup", "vaultwarden-integrity-check"} {
 		w.put("vaultwarden", "cronjobs", cj, &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: cj, Namespace: "vaultwarden"}, Spec: batchv1.CronJobSpec{Suspend: &f}})
 	}
-	w.putSecret("tatkovagradina", "tatkovagradina-db-creds", map[string]string{"DB_PASSWORD": "pw-live"})
+	w.putSecret("tatkovagradina", "tatkovagradina-db-creds", map[string]string{"DATABASE_URL": "postgresql://tatkovagradina:pw-live@postgresql.dbaas:5432/tatkovagradina"})
 	w.putSecret("tatkovagradina", "tatkovagradina-bucket", map[string]string{"S3_ACCESS_KEY_ID": wfKeyID, "S3_SECRET_ACCESS_KEY": wfKeySec})
 	w.putSecret("vaultwarden", "vaultwarden-secrets", map[string]string{"smtp_password": "x"})
+	w.putSecret("vaultwarden", wfBasicAuthSecret, map[string]string{"users": "alice:" + wfBcrypt + "\n"})
 	w.putSecret("cloudflared", "cloudflared-tunnel", map[string]string{"TUNNEL_TOKEN": "tok-sof"})
 	w.putSecret("tatkovagradina", "tatkovagradina-tunnel", map[string]string{"TUNNEL_TOKEN": "tok-com"})
 	w.put("dbaas", "services", "postgresql", &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "postgresql", Namespace: "dbaas"},
@@ -240,14 +268,36 @@ func (k wfKube) List(_ context.Context, ns, resource, selector string) ([]byte, 
 	if err := k.w.note(fmt.Sprintf("list %s %s %s", resource, ns, selector), false); err != nil {
 		return nil, err
 	}
-	switch resource {
-	case "pods":
+	switch {
+	case resource == "pods" && ns == "dbaas":
 		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: wfPrimary, Namespace: "dbaas"}, Spec: corev1.PodSpec{
 			Containers: []corev1.Container{{Name: "postgres", Image: "ghcr.io/viktorbarzin/cnpg-postgis-pgvector:18@sha256:aa"}},
 		}}
 		return json.Marshal(mtObjList[corev1.Pod]{Items: []corev1.Pod{p}})
-	case "blockaffinities.crd.projectcalico.org":
-		return []byte(`{"items":[{"spec":{"node":"dell-worker","cidr":"10.10.12.0/26"}}]}`), nil
+	case resource == "pods" && ns == mtRedisNamespace:
+		if selector != "app=redis-v2" {
+			return nil, fmt.Errorf("fake: redis pods asked with selector %q", selector)
+		}
+		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: wfRedis, Namespace: "redis"}, Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "redis", Image: "docker.io/library/redis:8.12.1-alpine"}},
+		}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		return json.Marshal(mtObjList[corev1.Pod]{Items: []corev1.Pod{p}})
+	case resource == "pods" && strings.Contains(selector, mtAppLabel+"="):
+		// A Twin's pods: one Pending pod when the scheduler left it Pending.
+		_, app, _ := strings.Cut(selector, mtAppLabel+"=")
+		var items []corev1.Pod
+		for twin := range k.w.pending {
+			tns, name, _ := strings.Cut(twin, "/")
+			if tns+"."+strings.TrimSuffix(name, mtTwinSuffix) == app {
+				items = append(items, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-abc", Namespace: tns}, Status: corev1.PodStatus{
+					Phase:      corev1.PodPending,
+					Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}},
+				}})
+			}
+		}
+		return json.Marshal(mtObjList[corev1.Pod]{Items: items})
+	case resource == "ippools.crd.projectcalico.org":
+		return []byte(`{"items":[{"spec":{"cidr":"10.10.0.0/16","allowedUses":["Workload","Tunnel"]}},{"spec":{"cidr":"fd62::/56"}}]}`), nil
 	}
 	return []byte(`{"items":[]}`), nil
 }
@@ -307,6 +357,21 @@ func (k wfKube) Exec(_ context.Context, ns, pod, container string, argv []string
 				out = wfCounts
 			}
 			fmt.Fprint(stdout, out)
+		case strings.Contains(in, "datname ~ "):
+			re := regexp.MustCompile(`_prewindow_[0-9]{8}t[0-9]{6}(_[0-9]+)?$`)
+			var names []string
+			for _, n := range w.prewindow {
+				if re.MatchString(n) {
+					names = append(names, n)
+				}
+			}
+			for k := range w.databases {
+				if n, ok := strings.CutPrefix(k, server+"/"); ok && re.MatchString(n) {
+					names = append(names, n)
+				}
+			}
+			sort.Strings(names)
+			fmt.Fprint(stdout, strings.Join(names, "\n"))
 		case strings.Contains(in, "starts_with(datname"):
 			prefix := wfSQLPrefix.FindStringSubmatch(in)[1]
 			var names []string
@@ -348,6 +413,8 @@ func (k wfKube) Exec(_ context.Context, ns, pod, container string, argv []string
 		return nil
 	}
 	switch {
+	case ns == mtRedisNamespace && pod == wfRedis && joined == "cat "+mtRedisACLPath:
+		fmt.Fprint(stdout, wfACL)
 	case len(argv) > 2 && argv[0] == "/garage" && argv[1] == "key" && argv[2] == "info":
 		if !w.keys[argv[3]] {
 			return errors.New("key not found")
@@ -414,6 +481,15 @@ func (k wfKube) Apply(_ context.Context, manifest []byte) error {
 			return err
 		}
 		wfSettle(&d)
+		key := d.Namespace + "/" + d.Name
+		switch {
+		case k.w.quota[key] != "":
+			d.Status = appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
+				Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate", Message: k.w.quota[key],
+			}}}
+		case k.w.pending[key]:
+			d.Status = appsv1.DeploymentStatus{Replicas: 1, UnavailableReplicas: 1}
+		}
 		k.w.put(d.Namespace, "deployments", d.Name, &d)
 	default:
 		js, err := sigsyaml.YAMLToJSON(manifest)
@@ -471,6 +547,26 @@ func (k wfKube) Patch(_ context.Context, ns, resource, name string, patch []byte
 		return err
 	}
 	switch resource {
+	case "deployments":
+		d, ok := wfGet[appsv1.Deployment](k.w, ns, resource, name)
+		if !ok {
+			return errMtNotFound
+		}
+		var p struct {
+			Metadata struct {
+				Labels map[string]string `json:"labels"`
+			} `json:"metadata"`
+		}
+		if err := json.Unmarshal(patch, &p); err != nil {
+			return err
+		}
+		if d.Labels == nil {
+			d.Labels = map[string]string{}
+		}
+		for l, v := range p.Metadata.Labels {
+			d.Labels[l] = v
+		}
+		k.w.put(ns, resource, name, &d)
 	case "cronjobs":
 		cj, ok := wfGet[batchv1.CronJob](k.w, ns, resource, name)
 		if !ok {
@@ -560,12 +656,21 @@ func (n wfNode) Run(_ context.Context, argv ...string) (string, error) {
 		w.metrics[port]++
 		return fmt.Sprintf("# HELP x\ncloudflared_tunnel_total_requests %.0f\n", w.metrics[port]), nil
 	case argv[0] == "curl":
+		host, forged := "", false
 		for _, a := range argv {
 			if h, ok := strings.CutPrefix(a, "Host: "); ok {
-				return fmt.Sprint(w.code(h)), nil
+				host = h
 			}
+			forged = forged || strings.HasPrefix(a, "X-Authentik-Username:")
 		}
-		return "200", nil
+		code := w.code(host)
+		if c, ok := w.forged[host]; ok && forged {
+			code = c
+		}
+		if strings.Contains(joined, "%{redirect_url}") {
+			return fmt.Sprintf("%d %s", code, w.redirects[host]), nil
+		}
+		return fmt.Sprint(code), nil
 	}
 	return "", nil
 }
@@ -688,9 +793,47 @@ func (c wfClosing) Clear(context.Context) error {
 
 // ---- the env ---------------------------------------------------------------
 
+// wfMoved is the fake moved set in start order: Authentik (island), the
+// shop and vaultwarden (user-facing), learn (internal, forward auth,
+// parked by Sablier at 0 replicas).
+func wfMoved() []mtApp {
+	route := func(host, svc string, port, target int32, auth mtAuth) mtRoute {
+		tun := "sof"
+		if strings.HasSuffix(host, "tatkovagradina.com") {
+			tun = "com"
+		}
+		return mtRoute{Host: host, Path: "/", Tunnel: tun, Auth: auth, Service: svc, ServicePort: port, TargetPort: target}
+	}
+	outpost := route("authentik.viktorbarzin.me", "ak-outpost-authentik-embedded-outpost", 9000, 9000, mtAuthAnonymous)
+	// vaultwarden stands in for a basic-auth host such as owntracks.
+	vwRoute := route("vaultwarden.viktorbarzin.me", "vaultwarden", 80, 8080, mtAuthBasic)
+	vwRoute.BasicAuthSecret = "vaultwarden/" + wfBasicAuthSecret
+	outpost.Path = "/outpost.goauthentik.io"
+	return []mtApp{
+		{Namespace: "authentik", Deployment: "goauthentik-server", Tier: mtTierIsland,
+			Routes: []mtRoute{route("authentik.viktorbarzin.me", "goauthentik-server", 80, 9000, mtAuthAnonymous), outpost},
+			Ports: []mtPort{
+				{Service: "ak-outpost-authentik-embedded-outpost", Port: 9000, TargetPort: 9000, HostPort: 18100, HTTP: true},
+				{Service: "goauthentik-server", Port: 80, TargetPort: 9000, HostPort: 18100, HTTP: true},
+			}},
+		{Namespace: "tatkovagradina", Deployment: "tatkovagradina", Tier: mtTierUserFacing,
+			Routes: []mtRoute{
+				route("tatkovagradina.com", "tatkovagradina", 80, 3000, mtAuthAnonymous),
+				route("www.tatkovagradina.com", "tatkovagradina", 80, 3000, mtAuthAnonymous),
+			},
+			Ports: []mtPort{{Service: "tatkovagradina", Port: 80, TargetPort: 3000, HostPort: 18102, HTTP: true}}},
+		{Namespace: "vaultwarden", Deployment: "vaultwarden", Tier: mtTierUserFacing,
+			Routes: []mtRoute{vwRoute},
+			Ports:  []mtPort{{Service: "vaultwarden", Port: 80, TargetPort: 8080, HostPort: 18103, HTTP: true}}},
+		{Namespace: "learn", Deployment: "learn", Tier: mtTierInternal,
+			Routes: []mtRoute{route("learn.viktorbarzin.me", "learn", 80, 3000, mtAuthForward)},
+			Ports:  []mtPort{{Service: "learn", Port: 80, TargetPort: 3000, HostPort: 18101, HTTP: true}}},
+	}
+}
+
 func wfTwins() map[string]mtTwin {
-	vw := mtApp{Namespace: "vaultwarden", Deployment: "vaultwarden"}
-	shop := mtApp{Namespace: "tatkovagradina", Deployment: "tatkovagradina"}
+	moved := wfMoved()
+	ak, shop, vw, learn := moved[0], moved[1], moved[2], moved[3]
 	secretCopy := func(a mtApp, name string, data map[string]string) corev1.Secret {
 		s := corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 			ObjectMeta: metav1.ObjectMeta{Name: name + mtTwinSuffix, Namespace: a.Namespace, Labels: mtCopyLabels(a)}, Data: map[string][]byte{}}
@@ -706,9 +849,14 @@ func wfTwins() map[string]mtTwin {
 	}
 	netpol := func(a mtApp) networkingv1.NetworkPolicy {
 		return networkingv1.NetworkPolicy{TypeMeta: metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
-			ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + mtTwinSuffix, Namespace: a.Namespace}}
+			ObjectMeta: metav1.ObjectMeta{Name: a.Deployment + "-island-twin", Namespace: a.Namespace}}
 	}
 	return map[string]mtTwin{
+		ak.key(): {
+			App: ak, Deployment: twinDeploy(ak), NetworkPolicy: netpol(ak),
+			SecretCopies: []corev1.Secret{secretCopy(ak, "goauthentik", map[string]string{"AUTHENTIK_POSTGRESQL__PASSWORD": "pw-ak", "AUTHENTIK_POSTGRESQL__HOST": "pgbouncer.authentik"})},
+			Databases:    []mtDatabase{{Name: "authentik", Owner: "authentik", Secret: "goauthentik", Key: "AUTHENTIK_POSTGRESQL__PASSWORD"}},
+		},
 		vw.key(): {
 			App: vw, Deployment: twinDeploy(vw), NetworkPolicy: netpol(vw),
 			SecretCopies: []corev1.Secret{secretCopy(vw, "vaultwarden-secrets", map[string]string{"smtp_password": "x"})},
@@ -719,13 +867,27 @@ func wfTwins() map[string]mtTwin {
 		shop.key(): {
 			App: shop, Deployment: twinDeploy(shop), NetworkPolicy: netpol(shop),
 			SecretCopies: []corev1.Secret{
-				secretCopy(shop, "tatkovagradina-db-creds", map[string]string{"DB_PASSWORD": "pw-live"}),
+				secretCopy(shop, "tatkovagradina-db-creds", map[string]string{"DATABASE_URL": "postgresql://tatkovagradina:pw-live@postgresql.dbaas:5432/tatkovagradina"}),
 				secretCopy(shop, "tatkovagradina-bucket", map[string]string{"S3_ACCESS_KEY_ID": wfKeyID, "S3_SECRET_ACCESS_KEY": wfKeySec}),
 			},
-			Databases:  []mtDatabase{{Name: "tatkovagradina", Owner: "tatkovagradina", Secret: "tatkovagradina-db-creds"}},
+			Databases:  []mtDatabase{{Name: "tatkovagradina", Owner: "tatkovagradina", Secret: "tatkovagradina-db-creds", Key: "DATABASE_URL", KeyHoldsURL: true}},
 			BucketKeys: []mtBucketKey{{Secret: "tatkovagradina-bucket", IDKey: "S3_ACCESS_KEY_ID", SecretKey: "S3_SECRET_ACCESS_KEY", AccessKeyID: wfKeyID}},
 		},
+		learn.key(): {App: learn, Deployment: twinDeploy(learn), NetworkPolicy: netpol(learn)},
 	}
+}
+
+// wfPlan is check's report on the fake world: the moved set, its Twins,
+// the island-proxy blockers from the real check and planBlockers.
+func (w *wfWorld) wfPlan(list mtList) mtCheckReport {
+	moved := wfMoved()
+	twins := wfTwins()
+	rep := mtCheckReport{Set: mtMovedSet{Moved: moved}}
+	for _, a := range moved {
+		rep.Apps = append(rep.Apps, mtCheckApp{Twin: twins[a.key()]})
+	}
+	rep.Blockers = append(mtIslandBlockers(list.Precision, moved), w.planBlockers...)
+	return rep
 }
 
 func (w *wfWorld) env(out *bytes.Buffer) mtWindowEnv {
@@ -733,7 +895,6 @@ func (w *wfWorld) env(out *bytes.Buffer) mtWindowEnv {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	twins := wfTwins()
 	return mtWindowEnv{
 		List: list, ListYAML: []byte(wfListYAML),
 		Kube: wfKube{w}, Marker: wfMarker{w}, HA: wfHA{w}, Node: wfNode{w}, Closing: wfClosing{w},
@@ -747,11 +908,16 @@ func (w *wfWorld) env(out *bytes.Buffer) mtWindowEnv {
 		Now:   func() time.Time { return w.now },
 		Sleep: func(d time.Duration) { w.now = w.now.Add(d) },
 		Out:   out,
-		Preflight: func(context.Context) error {
-			return w.note("preflight", false)
+		Plan: func(context.Context) (mtCheckReport, error) {
+			return w.wfPlan(list), w.note("preflight", false)
 		},
-		Twin: func(_ context.Context, _ mtList, app mtApp) (mtTwin, []mtBlocker, error) {
-			return twins[app.key()], nil, w.note("twin "+app.key(), false)
+		Twins: func(_ context.Context, _ mtList, apps []mtApp) (map[string]mtTwin, []mtBlocker, error) {
+			all := wfTwins()
+			out := map[string]mtTwin{}
+			for _, a := range apps {
+				out[a.key()] = all[a.key()]
+			}
+			return out, nil, w.note("twins", false)
 		},
 		Buckets: func(context.Context, string) ([]string, error) { return []string{"tatkovagradina"}, nil },
 	}

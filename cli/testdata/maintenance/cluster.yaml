@@ -1,0 +1,1249 @@
+# A small cluster for the moved-set walk (spec 005 move.*, tier.classes,
+# twin.scan). vaultwarden and tatkovagradina come from their captures beside
+# this file; this adds what the walk meets around them. Secret values are
+# fake and written as stringData; mtFixtureKube turns them into data, as the
+# API server does. Edit this file directly.
+apiVersion: v1
+kind: List
+items:
+- apiVersion: traefik.io/v1alpha1
+  kind: Middleware
+  metadata:
+    name: local-only
+    namespace: traefik
+  spec:
+    ipAllowList:
+      sourceRange:
+      - 192.168.1.0/24
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: orders
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: ledger
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: pages
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: irapp
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: blogsql
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: bigdata
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: p-demo
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: pg-cluster-rw
+    namespace: dbaas
+  spec:
+    selector:
+      cnpg.io/cluster: pg-cluster-v18
+    ports:
+    - name: postgres
+      port: 5432
+      protocol: TCP
+      targetPort: 5432
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: postgresql
+    namespace: dbaas
+  spec:
+    selector:
+      cnpg.io/cluster: pg-cluster-v18
+    ports:
+    - name: postgres
+      port: 5432
+      protocol: TCP
+      targetPort: 5432
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: mysql
+    namespace: dbaas
+  spec:
+    selector:
+      app: mysql
+    ports:
+    - name: mysql
+      port: 3306
+      protocol: TCP
+      targetPort: 3306
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: garage
+    namespace: garage
+  spec:
+    selector:
+      app: garage
+    ports:
+    - name: s3
+      port: 3900
+      protocol: TCP
+      targetPort: 3900
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: redis-master
+    namespace: redis
+  spec:
+    selector:
+      app: redis
+    ports:
+    - name: redis
+      port: 6379
+      protocol: TCP
+      targetPort: 6379
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: redis-v2-headless
+    namespace: redis
+  spec:
+    selector:
+      app: redis
+    ports:
+    - name: redis
+      port: 6379
+      protocol: TCP
+      targetPort: 6379
+    - name: metrics
+      port: 9121
+      protocol: TCP
+      targetPort: 9121
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: cloudflared
+    namespace: cloudflared
+    labels: &id001
+      app: cloudflared
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id001
+    template:
+      metadata:
+        labels: *id001
+      spec:
+        containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.11.0
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: cloudflared-tunnel
+    namespace: cloudflared
+  type: Opaque
+  stringData:
+    TUNNEL_TOKEN: fake-token
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: cloudflared
+    namespace: tatkovagradina
+    labels: &id002
+      app: cloudflared-com
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id002
+    template:
+      metadata:
+        labels: *id002
+      spec:
+        containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:2026.11.0
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: tatkovagradina-tunnel
+    namespace: tatkovagradina
+  type: Opaque
+  stringData:
+    TUNNEL_TOKEN: fake-token
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: listmonk
+    namespace: tatkovagradina
+    labels: &id003
+      app: listmonk
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id003
+    template:
+      metadata:
+        labels: *id003
+      spec:
+        containers:
+        - name: listmonk
+          image: listmonk/listmonk:v5
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: LISTMONK_db__host
+            value: pg-cluster-rw.dbaas.svc.cluster.local
+          - name: LISTMONK_db__database
+            value: listmonk
+          - name: LISTMONK_db__user
+            value: listmonk
+          - name: LISTMONK_db__password
+            valueFrom:
+              secretKeyRef:
+                name: listmonk-db
+                key: password
+          ports:
+          - containerPort: 9000
+            name: http
+          volumeMounts:
+          - name: uploads
+            mountPath: /listmonk/uploads
+        volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: listmonk-uploads
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: listmonk-db
+    namespace: tatkovagradina
+  type: Opaque
+  stringData:
+    password: fake-password
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: goauthentik-server
+    namespace: authentik
+    labels: &id004
+      app.kubernetes.io/name: authentik
+      app.kubernetes.io/component: server
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id004
+    template:
+      metadata:
+        labels: *id004
+      spec:
+        containers:
+        - name: server
+          image: ghcr.io/goauthentik/server:2026.11.1
+          resources:
+            limits:
+              memory: 2Gi
+            requests:
+              cpu: 10m
+              memory: 2Gi
+          env:
+          - name: AUTHENTIK_EMAIL__HOST
+            value: mail.viktorbarzin.me
+          - name: AUTHENTIK_EMAIL__FROM
+            value: No Reply <noreply@viktorbarzin.me>
+          - name: AUTHENTIK_EMAIL__PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: authentik-email
+                key: password
+          envFrom:
+          - secretRef:
+              name: goauthentik
+          ports:
+          - containerPort: 9000
+            name: http
+          - containerPort: 9443
+            name: https
+          - containerPort: 9300
+            name: metrics
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: goauthentik-worker
+    namespace: authentik
+    labels: &id005
+      app.kubernetes.io/name: authentik
+      app.kubernetes.io/component: worker
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id005
+    template:
+      metadata:
+        labels: *id005
+      spec:
+        containers:
+        - name: worker
+          image: ghcr.io/goauthentik/server:2026.11.1
+          resources:
+            limits:
+              memory: 2Gi
+            requests:
+              cpu: 10m
+              memory: 2Gi
+          envFrom:
+          - secretRef:
+              name: goauthentik
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: goauthentik
+    namespace: authentik
+  type: Opaque
+  stringData:
+    AUTHENTIK_POSTGRESQL__HOST: pgbouncer.authentik
+    AUTHENTIK_POSTGRESQL__PORT: '6432'
+    AUTHENTIK_POSTGRESQL__NAME: authentik
+    AUTHENTIK_POSTGRESQL__USER: authentik
+    AUTHENTIK_POSTGRESQL__PASSWORD: fake-password
+    AUTHENTIK_REDIS__HOST: redis-master.redis.svc.cluster.local
+    AUTHENTIK_SECRET_KEY: fake-key
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: authentik-email
+    namespace: authentik
+  type: Opaque
+  stringData:
+    password: fake-password
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: goauthentik-server
+    namespace: authentik
+  spec:
+    selector: *id004
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: http
+    - name: https
+      port: 443
+      protocol: TCP
+      targetPort: https
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: ak-outpost-authentik-embedded-outpost
+    namespace: authentik
+  spec:
+    selector: *id004
+    ports:
+    - name: http
+      port: 9000
+      protocol: TCP
+      targetPort: 9000
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: pgbouncer
+    namespace: authentik
+  spec:
+    selector:
+      app: pgbouncer
+    ports:
+    - name: pgbouncer
+      port: 6432
+      protocol: TCP
+      targetPort: 6432
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: authentik
+    namespace: authentik
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: authentik.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: Prefix
+          backend:
+            service:
+              name: goauthentik-server
+              port:
+                number: 80
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: api
+    namespace: orders
+    labels: &id006
+      app: api
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id006
+    template:
+      metadata:
+        labels: *id006
+      spec:
+        containers:
+        - name: api
+          image: example/api:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: TRADING_DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                name: orders-db
+                key: url
+          - name: MAIL_FROM
+            value: Shop <noreply@viktorbarzin.me>
+          - name: SMTP_URL
+            value: smtp://shop@mail.viktorbarzin.me:587
+          ports:
+          - containerPort: 8080
+            name: http
+          volumeMounts:
+          - name: ui
+            mountPath: /ui
+        volumes:
+        - name: ui
+          configMap:
+            name: orders-ui
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: orders-db
+    namespace: orders
+  type: Opaque
+  stringData:
+    url: postgresql+asyncpg://orders:fake-password@pg-cluster-rw.dbaas.svc.cluster.local:5432/orders?ssl=disable
+- apiVersion: v1
+  kind: ConfigMap
+  metadata:
+    name: orders-ui
+    namespace: orders
+  data:
+    app.js: 'ws.onmessage = (m) => self.send(m.data);
+
+      const opts = merge.default;
+
+      '
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: api
+    namespace: orders
+  spec:
+    selector:
+      app: api
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: http
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: api
+    namespace: orders
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: orders.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: Prefix
+          backend:
+            service:
+              name: api
+              port:
+                number: 80
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: mailer
+    namespace: orders
+    labels: &id007
+      app: mailer
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id007
+    template:
+      metadata:
+        labels: *id007
+      spec:
+        containers:
+        - name: mailer
+          image: example/mailer:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: API_URL
+            value: http://api.orders.svc.cluster.local/v1
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: cache
+    namespace: orders
+    labels: &id008
+      app: cache
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id008
+    template:
+      metadata:
+        labels: *id008
+      spec:
+        containers:
+        - name: cache
+          image: redis:7
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          ports:
+          - containerPort: 6379
+            name: redis
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: cache
+    namespace: orders
+  spec:
+    selector:
+      app: cache
+    ports:
+    - name: redis
+      port: 6379
+      protocol: TCP
+      targetPort: 6379
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: worker
+    namespace: orders
+    labels: &id009
+      app: worker
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id009
+    template:
+      metadata:
+        labels: *id009
+      spec:
+        containers:
+        - name: worker
+          image: example/worker:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: QUEUE_URL
+            value: redis://cache.orders.svc.cluster.local:6379/0
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: ledger
+    namespace: ledger
+    labels: &id010
+      app: ledger
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id010
+    template:
+      metadata:
+        labels: *id010
+      spec:
+        containers:
+        - name: ledger
+          image: example/ledger:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: DB_HOST
+            value: postgresql.dbaas
+          - name: DB_PORT
+            value: '5432'
+          - name: DB_NAME
+            value: ledger
+          - name: DB_USER
+            value: ledger
+          - name: DB_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ledger-db
+                key: password
+          - name: LEDGER_API_KEY
+            value: fake-inline-api-key-1234
+          ports:
+          - containerPort: 3000
+            name: http
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: ledger-db
+    namespace: ledger
+  type: Opaque
+  stringData:
+    password: fake-password
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: ledger
+    namespace: ledger
+  spec:
+    selector:
+      app: ledger
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 3000
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: ledger
+    namespace: ledger
+    annotations:
+      traefik.ingress.kubernetes.io/router.middlewares: traefik-retry@kubernetescrd,traefik-authentik-forward-auth@kubernetescrd
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: ledger.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: Prefix
+          backend:
+            service:
+              name: ledger
+              port:
+                number: 80
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: web
+    namespace: pages
+    labels: &id011
+      app: web
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id011
+    template:
+      metadata:
+        labels: *id011
+      spec:
+        containers:
+        - name: web
+          image: example/web:1
+          env:
+          - name: PUBLIC_URL
+            value: https://pages.viktorbarzin.me/
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          ports:
+          - containerPort: 8080
+            name: http
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: web
+    namespace: pages
+  spec:
+    selector:
+      app: web
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8080
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: sync
+    namespace: pages
+    labels: &id012
+      app: sync
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id012
+    template:
+      metadata:
+        labels: *id012
+      spec:
+        containers:
+        - name: sync
+          image: example/sync:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          ports:
+          - containerPort: 8081
+            name: http
+          volumeMounts:
+          - name: data
+            mountPath: /data
+        volumes:
+        - name: data
+          nfs:
+            server: 192.168.1.127
+            path: /srv/nfs/pages
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: sync
+    namespace: pages
+  spec:
+    selector:
+      app: sync
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8081
+- apiVersion: v1
+  kind: Namespace
+  metadata:
+    name: pages-state
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: state
+    namespace: pages-state
+    labels:
+      app: state
+  spec:
+    replicas: 1
+    selector:
+      matchLabels:
+        app: state
+    template:
+      metadata:
+        labels:
+          app: state
+      spec:
+        containers:
+        - name: state
+          image: example/state:1
+          resources:
+            limits:
+              memory: 64Mi
+          ports:
+          - containerPort: 8082
+            name: http
+          volumeMounts:
+          - name: state
+            mountPath: /state
+        volumes:
+        - name: state
+          nfs:
+            server: 192.168.1.127
+            path: /srv/nfs/pages-state
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: state
+    namespace: pages-state
+  spec:
+    selector:
+      app: state
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8082
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: state
+    namespace: pages-state
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: pages.viktorbarzin.me
+      http:
+        paths:
+        - path: /_state
+          pathType: Prefix
+          backend:
+            service:
+              name: state
+              port:
+                number: 80
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: pages
+    namespace: pages
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: pages.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: Prefix
+          backend:
+            service:
+              name: web
+              port:
+                number: 80
+        - path: /sync
+          pathType: Prefix
+          backend:
+            service:
+              name: sync
+              port:
+                number: 80
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: irapp
+    namespace: irapp
+    labels: &id013
+      app: irapp
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id013
+    template:
+      metadata:
+        labels: *id013
+      spec:
+        containers:
+        - name: irapp
+          image: example/ir:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          ports:
+          - containerPort: 8080
+            name: web
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: irapp
+    namespace: irapp
+  spec:
+    selector:
+      app: irapp
+    ports:
+    - name: web
+      port: 8080
+      protocol: TCP
+      targetPort: web
+- apiVersion: traefik.io/v1alpha1
+  kind: IngressRoute
+  metadata:
+    name: irapp
+    namespace: irapp
+  spec:
+    entryPoints:
+    - websecure
+    routes:
+    - kind: Rule
+      match: Host(`ir.viktorbarzin.me`) && PathPrefix(`/`)
+      services:
+      - name: irapp
+        port: 8080
+    - kind: Rule
+      match: HostRegexp(`^.+\.ir\.viktorbarzin\.me$`)
+      services:
+      - name: irapp
+        port: 8080
+    - kind: Rule
+      match: PathPrefix(`/_t/`)
+      services:
+      - name: irapp
+        port: 8080
+    - kind: Rule
+      match: Host(`ir-weighted.viktorbarzin.me`)
+      services:
+      - name: irapp-weighted
+        kind: TraefikService
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: client
+    namespace: irapp
+    labels: &id014
+      app: client
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id014
+    template:
+      metadata:
+        labels: *id014
+      spec:
+        containers:
+        - name: client
+          image: example/client:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: UPSTREAM
+            value: https://ir.viktorbarzin.me/api
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: blog
+    namespace: blogsql
+    labels: &id015
+      app: blog
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id015
+    template:
+      metadata:
+        labels: *id015
+      spec:
+        containers:
+        - name: blog
+          image: example/blog:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: DB_URL
+            value: mysql://blog@mysql.dbaas.svc.cluster.local:3306/blog
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: bigdata
+    namespace: bigdata
+    labels: &id016
+      app: bigdata
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id016
+    template:
+      metadata:
+        labels: *id016
+      spec:
+        containers:
+        - name: bigdata
+          image: example/big:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          env:
+          - name: DATABASE_URL
+            value: postgres://bigdata@pg-cluster-rw.dbaas:5432/bigdata
+          - name: PGPASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: bigdata-db-creds
+                key: password
+- apiVersion: v1
+  kind: Secret
+  metadata:
+    name: bigdata-db-creds
+    namespace: bigdata
+  type: Opaque
+  stringData:
+    password: fake-password
+- apiVersion: external-secrets.io/v1
+  kind: ExternalSecret
+  metadata:
+    name: bigdata-db-creds
+    namespace: bigdata
+  spec:
+    secretStoreRef:
+      kind: ClusterSecretStore
+      name: vault-database
+    target:
+      name: bigdata-db-creds
+    data:
+    - secretKey: password
+      remoteRef:
+        key: static-creds/pg-bigdata
+        property: password
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: coredns
+    namespace: kube-system
+    labels: &id017
+      k8s-app: kube-dns
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id017
+    template:
+      metadata:
+        labels: *id017
+      spec:
+        containers:
+        - name: coredns
+          image: coredns/coredns:1.12
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: echo
+    namespace: echo
+    labels: &id018
+      app: echo
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id018
+    template:
+      metadata:
+        labels: *id018
+      spec:
+        containers:
+        - name: echo
+          image: example/echo:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: app
+    namespace: p-demo
+    labels: &id019
+      app: app
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id019
+    template:
+      metadata:
+        labels: *id019
+      spec:
+        containers:
+        - name: app
+          image: example/app:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: wifi
+    namespace: wifi
+    labels: &id020
+      app: wifi
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id020
+    template:
+      metadata:
+        labels: *id020
+      spec:
+        containers:
+        - name: wifi
+          image: example/wifi:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          ports:
+          - containerPort: 8080
+            name: http
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: wifi
+    namespace: wifi
+  spec:
+    selector:
+      app: wifi
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8080
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: wifi
+    namespace: wifi
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: wifi.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: Prefix
+          backend:
+            service:
+              name: wifi
+              port:
+                number: 80
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: wifi-proxy
+    namespace: wifi
+    labels: &id021
+      app: wifi-proxy
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id021
+    template:
+      metadata:
+        labels: *id021
+      spec:
+        containers:
+        - name: proxy
+          image: example/proxy:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+- apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: plotting-book
+    namespace: plotting-book
+    labels: &id022
+      app: plotting-book
+  spec:
+    replicas: 1
+    selector:
+      matchLabels: *id022
+    template:
+      metadata:
+        labels: *id022
+      spec:
+        containers:
+        - name: app
+          image: example/plot:1
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 128Mi
+          ports:
+          - containerPort: 8080
+            name: http
+- apiVersion: v1
+  kind: Service
+  metadata:
+    name: plotting-book
+    namespace: plotting-book
+  spec:
+    selector:
+      app: plotting-book
+    ports:
+    - name: http
+      port: 80
+      protocol: TCP
+      targetPort: 8080
+- apiVersion: networking.k8s.io/v1
+  kind: Ingress
+  metadata:
+    name: plotting-book
+    namespace: plotting-book
+    annotations:
+      traefik.ingress.kubernetes.io/router.middlewares: traefik-authentik-forward-auth@kubernetescrd
+  spec:
+    ingressClassName: traefik
+    rules:
+    - host: plotting-book.viktorbarzin.me
+      http:
+        paths:
+        - path: /
+          pathType: Prefix
+          backend:
+            service:
+              name: plotting-book
+              port:
+                number: 80

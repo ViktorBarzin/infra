@@ -169,4 +169,4 @@ The R730 boots first. If a restore check fails, that app stays on its twin and `
 | Saved pages | HTML page loads, 30 days per colo, no `Set-Cookie`, served on 502-504 and 521-523, 530 |
 | Before first use | a 2 h drill with the R730 up and the Precision cut off from `10.0.0.0/8` |
 
-Build details: [design](2026-12-21-planned-maintenance-failover-design.md). Why this shape: [ADR-0053](../adr/0053-planned-maintenance-runs-listed-apps-on-an-island.md), [ADR-0054](../adr/0054-maintenance-moves-everything-that-fits-by-tier.md).
+Build details: [design](2026-12-21-planned-maintenance-failover-design.md). Why this shape: [ADR-0053](../adr/0053-planned-maintenance-runs-listed-apps-on-an-island.md), [ADR-0055](../adr/0055-maintenance-moves-everything-that-fits-by-tier.md).

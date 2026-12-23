@@ -4,14 +4,27 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 )
+
+// mtSablierEnable is the Deployment label Sablier's scale-to-zero reads.
+const mtSablierEnable = "sablier.enable"
+
+// mtLabelPatch sets one label on an object's metadata.
+func mtLabelPatch(key, value string) []byte {
+	b, _ := json.Marshal(map[string]map[string]map[string]string{"metadata": {"labels": {key: value}}})
+	return b
+}
 
 // mtStart opens a Maintenance window, or resumes the open one (spec 005
 // start.order, start.resumable, marker.set, wake.plug; design section 5).
@@ -28,7 +41,7 @@ func mtStart(ctx context.Context, env mtWindowEnv) error {
 		if err != nil {
 			return fmt.Errorf("the open window's list: %w", err)
 		}
-		s.list, s.win = list, &w
+		s.list, s.win, s.moved = list, &w, w.Set
 		if past := s.appsPastTwin(); len(past) > 0 {
 			return fmt.Errorf("end has already started to bring back %s, so its island copy is no longer current and start cannot resume this window: run `homelab maintenance end` to finish it, or `homelab maintenance abort`", strings.Join(past, ", "))
 		}
@@ -47,21 +60,23 @@ func mtStart(ctx context.Context, env mtWindowEnv) error {
 	if strings.TrimSpace(s.list.Precision.PlugEntity) == "" {
 		return fmt.Errorf("precision.plug_entity is empty in %s: start cannot wake the Precision", mtListFile)
 	}
-	if !resume && env.Preflight != nil {
-		if err := env.Preflight(ctx); err != nil {
-			return fmt.Errorf("preflight: %w", err)
+	if resume {
+		if err := s.loadTwins(ctx); err != nil {
+			return err
 		}
-	}
-	if err := s.loadTwins(ctx, !resume); err != nil {
-		return err
-	}
-	if !resume {
+	} else {
+		if err := s.plan(ctx); err != nil {
+			return err
+		}
 		if err := s.dbPreflight(ctx); err != nil {
 			return err
 		}
 	}
+	// The apps run in tier order, so their databases copy highest tier
+	// first and Authentik before every app that signs in through it
+	// (start.db-order).
 	steps := s.startWindowSteps()
-	for _, app := range s.list.Apps {
+	for _, app := range s.moved {
 		steps = append(steps, s.startAppSteps(app)...)
 	}
 	steps = append(steps, s.startEdgeSteps()...)
@@ -72,6 +87,38 @@ func mtStart(ctx context.Context, env mtWindowEnv) error {
 	return nil
 }
 
+// plan runs check's logic once for a new window. Any blocker refuses start
+// before the first write. The moved set and its Twins come from that one
+// read of the cluster, and the set is saved in the window record.
+func (s *mtSession) plan(ctx context.Context) error {
+	if s.env.Plan == nil {
+		return fmt.Errorf("preflight: no plan source")
+	}
+	rep, err := s.env.Plan(ctx)
+	if err != nil {
+		return fmt.Errorf("preflight: %w", err)
+	}
+	var lines []string
+	for _, b := range mtStartBlockers(rep.Blockers, s.list.Precision.Node) {
+		lines = append(lines, b.App+": "+b.Reason)
+	}
+	if len(lines) > 0 {
+		return fmt.Errorf("preflight: %d blocker(s); `homelab maintenance check` shows them:\n  %s", len(lines), strings.Join(lines, "\n  "))
+	}
+	s.twins = map[string]mtTwin{}
+	for _, a := range rep.Apps {
+		s.twins[a.Twin.App.key()] = a.Twin
+	}
+	for _, a := range rep.Set.Moved {
+		if _, ok := s.twins[a.key()]; !ok {
+			return fmt.Errorf("preflight: the plan has no Twin for %s", a.key())
+		}
+	}
+	s.moved = rep.Set.Moved
+	s.win.Set = rep.Set.Moved
+	return nil
+}
+
 // appsPastTwin names the apps that end has moved past their twin step. A
 // resumed start would put such an app back on its Twin with the island copy
 // of the first move, which no longer holds the writes Sofia took since
@@ -79,7 +126,7 @@ func mtStart(ctx context.Context, env mtWindowEnv) error {
 func (s *mtSession) appsPastTwin() []string {
 	twin := mtStepIndex(mtAppOrder, "twin")
 	var past []string
-	for _, a := range s.list.Apps {
+	for _, a := range s.moved {
 		if r := s.win.Apps[a.key()].Reached; mtStepIndex(mtAppOrder, r) > twin {
 			past = append(past, fmt.Sprintf("%s (reached %s)", a.key(), r))
 		}
@@ -151,7 +198,7 @@ SELECT DISTINCT 'privilege from ' || pg_get_userbyid(a.grantor) || ' for '
 // app, before any change. Each line it prints refuses start.
 func (s *mtSession) dbPreflight(ctx context.Context) error {
 	var problems []string
-	for _, app := range s.list.Apps {
+	for _, app := range s.moved {
 		for _, db := range s.twins[app.key()].Databases {
 			out, err := s.sofiaSQL(ctx, db.Name, mtDBPreflightSQL(db.Owner))
 			if err != nil {
@@ -229,7 +276,108 @@ func (s *mtSession) startWindowSteps() []mtStep {
 				return s.waitPods(ctx, mtIslandNamespace, mtIslandPostgresName, mtIslandGarageName)
 			},
 		},
+		{
+			// island-redis and island-proxy come before the first Twin: the
+			// Twins call them by name as they start (island.services).
+			Name: "island-services",
+			Done: func(ctx context.Context) (bool, error) {
+				return s.allPodsReady(ctx, mtIslandNamespace, mtIslandRedisName, mtIslandProxyName)
+			},
+			Run: s.islandServices,
+			Check: func(ctx context.Context) error {
+				return s.waitPods(ctx, mtIslandNamespace, mtIslandRedisName, mtIslandProxyName)
+			},
+		},
 	}
+}
+
+// podCIDRs are the Calico IPv4 pod pools: the addresses the Twins call
+// from, including blocks Calico claims for the Precision after this read.
+func (s *mtSession) podCIDRs(ctx context.Context) ([]string, error) {
+	raw, err := s.env.Kube.List(ctx, "", "ippools.crd.projectcalico.org", "")
+	if err != nil {
+		return nil, err
+	}
+	return mtParsePodPools(raw)
+}
+
+// islandServices starts island-redis with Sofia's ACL users and
+// island-proxy with the full Caddyfile.
+func (s *mtSession) islandServices(ctx context.Context) error {
+	p := s.islandParams()
+	pod, err := s.sofiaRedisPod(ctx)
+	if err != nil {
+		return err
+	}
+	p.RedisImage = mtContainerImage(pod.Spec, "redis")
+	if p.PodCIDRs, err = s.podCIDRs(ctx); err != nil {
+		return err
+	}
+	acl, err := s.exec(ctx, mtRedisNamespace, pod.Name, "redis", "", "cat", mtRedisACLPath)
+	if err != nil {
+		return fmt.Errorf("read the Sofia Redis ACL users: %w", err)
+	}
+	sec, err := mtIslandRedisSecret([]byte(acl))
+	if err != nil {
+		return err
+	}
+	cm, proxy, err := mtIslandProxy(p, s.moved)
+	if err != nil {
+		return err
+	}
+	sofia := map[string]corev1.Secret{}
+	for _, ref := range mtIslandBasicAuthSecrets(s.moved) {
+		ns, name, _ := strings.Cut(ref, "/")
+		got, err := mtGetInto[corev1.Secret](ctx, s.env.Kube, ns, "secrets", name)
+		if err != nil {
+			return fmt.Errorf("basic-auth Secret %s: %w", ref, err)
+		}
+		sofia[ref] = got
+	}
+	auth, err := mtIslandProxyAuthSecret(sofia)
+	if err != nil {
+		return err
+	}
+	for _, err := range []error{
+		mtApply(ctx, s.env.Kube, sec), mtApply(ctx, s.env.Kube, mtIslandRedis(p)),
+		mtApply(ctx, s.env.Kube, auth), mtApply(ctx, s.env.Kube, cm), mtApply(ctx, s.env.Kube, proxy),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mtRedisService is the Sofia Redis Service apps use; its selector finds
+// the pod whose ACL file start copies.
+const mtRedisService = "redis-master"
+
+// sofiaRedisPod is the first running pod behind Service redis/redis-master.
+func (s *mtSession) sofiaRedisPod(ctx context.Context) (corev1.Pod, error) {
+	svc, err := mtGetInto[corev1.Service](ctx, s.env.Kube, mtRedisNamespace, "services", mtRedisService)
+	if err != nil {
+		return corev1.Pod{}, fmt.Errorf("Service %s/%s: %w", mtRedisNamespace, mtRedisService, err)
+	}
+	raw, err := json.Marshal(svc.Spec.Selector)
+	if err != nil {
+		return corev1.Pod{}, err
+	}
+	sel, err := labelSelectorFromService(string(raw))
+	if err != nil {
+		return corev1.Pod{}, err
+	}
+	pods, err := mtListInto[corev1.Pod](ctx, s.env.Kube, mtRedisNamespace, "pods", sel)
+	if err != nil {
+		return corev1.Pod{}, err
+	}
+	sort.Slice(pods, func(i, j int) bool { return pods[i].Name < pods[j].Name })
+	for _, p := range pods {
+		if p.Status.Phase == corev1.PodRunning {
+			return p, nil
+		}
+	}
+	return corev1.Pod{}, fmt.Errorf("Service %s/%s selects no running pod", mtRedisNamespace, mtRedisService)
 }
 
 func (s *mtSession) islandStamp(ctx context.Context) (string, error) {
@@ -252,7 +400,7 @@ func (s *mtSession) islandBase(ctx context.Context) error {
 		return err
 	}
 	if stamp != s.windowID() {
-		if err := s.deleteAll(ctx, mtIslandNamespace, "pods", mtIslandPostgresName, mtIslandGarageName); err != nil {
+		if err := s.deleteAll(ctx, mtIslandNamespace, "pods", mtIslandPostgresName, mtIslandGarageName, mtIslandRedisName, mtIslandProxyName); err != nil {
 			return err
 		}
 		if _, err := s.nodeRun(ctx, "rm", "-rf", mtIslandRoot+"/postgres", mtIslandRoot+"/garage"); err != nil {
@@ -289,11 +437,7 @@ func (s *mtSession) islandBase(ctx context.Context) error {
 		return fmt.Errorf("deployment garage/garage: %w", err)
 	}
 	p.GarageImage = mtContainerImage(garage.Spec.Template.Spec, "garage")
-	blocks, err := s.env.Kube.List(ctx, "", "blockaffinities.crd.projectcalico.org", "")
-	if err != nil {
-		return err
-	}
-	if p.CalicoBlocks, err = mtParseCalicoBlocks(blocks, p.Node); err != nil {
+	if p.PodCIDRs, err = s.podCIDRs(ctx); err != nil {
 		return err
 	}
 	pgCM, pgPod := mtIslandPostgres(p)
@@ -389,25 +533,61 @@ func (s *mtSession) startAppSteps(app mtApp) []mtStep {
 			},
 		},
 		{
+			// Sofia Traefik's Sablier middleware would scale a parked app back
+			// up while its Twin holds the data, so start turns Sablier off for
+			// it and end turns it back on.
+			Name: "sablier-off", App: key,
+			Done: func(ctx context.Context) (bool, error) {
+				d, err := s.deployment(ctx, ns, app.Deployment)
+				if err != nil {
+					return false, err
+				}
+				return d.Labels[mtSablierEnable] != "true", nil
+			},
+			Run: func(ctx context.Context) error {
+				if err := s.updateApp(ctx, key, func(a *mtAppState) { a.Sablier = true }); err != nil {
+					return err
+				}
+				return s.env.Kube.Patch(ctx, ns, "deployments", app.Deployment, mtLabelPatch(mtSablierEnable, "false"))
+			},
+		},
+		{
+			// The replicas are recorded once, 0 included: a Sablier-parked app
+			// goes back to 0 at end. Its Twin still runs at 1. The held
+			// Deployments stop first, before the copy.
 			Name: "scale-down", App: key,
 			Done: func(ctx context.Context) (bool, error) {
-				if s.win.Apps[key].Replicas == 0 {
+				if !s.win.Apps[key].Recorded {
 					return false, nil
+				}
+				for _, name := range mtHeldWith(app) {
+					if ok, err := s.deploymentAt(ctx, ns, name, 0); err != nil || !ok {
+						return false, err
+					}
 				}
 				return s.deploymentAt(ctx, ns, app.Deployment, 0)
 			},
 			Run: func(ctx context.Context) error {
-				if s.win.Apps[key].Replicas == 0 {
+				if !s.win.Apps[key].Recorded {
 					d, err := s.deployment(ctx, ns, app.Deployment)
 					if err != nil {
 						return err
 					}
 					r := mtSpecReplicas(d)
-					if r == 0 {
-						r = 1
-						fmt.Fprintf(s.env.Out, "  %s was at 0 replicas; end will bring it back at 1\n", key)
+					held := map[string]int32{}
+					for _, name := range mtHeldWith(app) {
+						h, err := s.deployment(ctx, ns, name)
+						if err != nil {
+							return fmt.Errorf("deployment %s/%s: %w", ns, name, err)
+						}
+						held[name] = mtSpecReplicas(h)
 					}
-					if err := s.updateApp(ctx, key, func(a *mtAppState) { a.Replicas = r }); err != nil {
+					if err := s.updateApp(ctx, key, func(a *mtAppState) { a.Replicas, a.Recorded, a.Held = r, true, held }); err != nil {
+						return err
+					}
+				}
+				for _, name := range mtHeldWith(app) {
+					if err := s.scaleAndWait(ctx, ns, name, 0); err != nil {
 						return err
 					}
 				}
@@ -457,22 +637,30 @@ func (s *mtSession) startAppSteps(app mtApp) []mtStep {
 			},
 		},
 		{
+			// A Twin the scheduler leaves Pending is not a failure: the
+			// placement step reports it (tier.placement).
 			Name: "twin", App: key,
 			Done: func(ctx context.Context) (bool, error) {
-				if gone, err := s.absent(ctx, ns, "networkpolicies", tw.NetworkPolicy.Name); err != nil || gone {
-					return false, err
+				if tw.NetworkPolicy.Name != "" {
+					if gone, err := s.absent(ctx, ns, "networkpolicies", tw.NetworkPolicy.Name); err != nil || gone {
+						return false, err
+					}
 				}
-				return s.deploymentAt(ctx, ns, tw.Deployment.Name, 1)
+				ph, err := s.twinPhase(ctx, app, tw)
+				return ph != mtTwinStarting, err
 			},
 			Run: func(ctx context.Context) error {
-				if err := mtApply(ctx, s.env.Kube, tw.NetworkPolicy); err != nil {
-					return err
+				if tw.NetworkPolicy.Name != "" {
+					if err := mtApply(ctx, s.env.Kube, tw.NetworkPolicy); err != nil {
+						return err
+					}
 				}
 				return mtApply(ctx, s.env.Kube, tw.Deployment)
 			},
 			Check: func(ctx context.Context) error {
-				return s.poll(ctx, mtReadyTimeout, "twin "+tw.Deployment.Name+" available", func(ctx context.Context) (bool, error) {
-					return s.deploymentAt(ctx, ns, tw.Deployment.Name, 1)
+				return s.poll(ctx, mtReadyTimeout, "twin "+tw.Deployment.Name+" available or Pending", func(ctx context.Context) (bool, error) {
+					ph, err := s.twinPhase(ctx, app, tw)
+					return ph != mtTwinStarting, err
 				})
 			},
 		},
@@ -528,10 +716,14 @@ func (s *mtSession) islandDBsCopied(ctx context.Context, dbs []mtDatabase) (bool
 
 // copyDB creates the owner role and an empty database in island-postgres,
 // dumps the Sofia database into it from a pod on the Precision, compares
-// row counts and marks the copy with a comment.
+// row counts and marks the copy with a comment. The island role gets the
+// password of the Twin's Secret copy.
 func (s *mtSession) copyDB(ctx context.Context, app mtApp, db mtDatabase) error {
-	copyName := db.Secret + mtTwinSuffix
-	key, password, err := s.singleKey(ctx, app.Namespace, copyName)
+	src, err := s.dbPassword(ctx, app.Namespace, db, false)
+	if err != nil {
+		return err
+	}
+	dst, err := s.dbPassword(ctx, app.Namespace, db, true)
 	if err != nil {
 		return err
 	}
@@ -540,7 +732,7 @@ func (s *mtSession) copyDB(ctx context.Context, app mtApp, db mtDatabase) error 
 ALTER ROLE %s LOGIN PASSWORD %s;
 DROP DATABASE IF EXISTS %s WITH (FORCE);
 CREATE DATABASE %s OWNER %s;
-`, mtLit(db.Owner), role, role, mtLit(string(password)), mtIdent(db.Name), mtIdent(db.Name), role)
+`, mtLit(db.Owner), role, role, mtLit(string(dst)), mtIdent(db.Name), mtIdent(db.Name), role)
 	if _, err := s.islandSQL(ctx, "postgres", setup); err != nil {
 		return err
 	}
@@ -551,10 +743,7 @@ CREATE DATABASE %s OWNER %s;
 	script := fmt.Sprintf(`set -eo pipefail
 PGPASSWORD="$SRC_PASSWORD" pg_dump -Fc -h %s -U %s -d %s | PGPASSWORD="$DST_PASSWORD" pg_restore --exit-on-error -h %s -U %s -d %s`,
 		mtSofiaPGHost, shellQuote(db.Owner), shellQuote(db.Name), s.list.Precision.NodeIP, shellQuote(db.Owner), shellQuote(db.Name))
-	env := []corev1.EnvVar{mtSecretEnv("SRC_PASSWORD", db.Secret, key), mtSecretEnv("DST_PASSWORD", copyName, key)}
-	uid := int64(26)
-	pod := s.helperPod(app, mtPodName("mt-job-copy-db", db.Name), image, []string{"bash", "-c", script}, env, nil, nil, true, &uid)
-	if err := s.runJob(ctx, pod); err != nil {
+	if err := s.runDBJob(ctx, app, db, mtPodName("mt-job-copy-db", db.Name), image, script, src, dst); err != nil {
 		return err
 	}
 	from, err := s.sofiaSQL(ctx, db.Name, mtCountsSQL)
@@ -570,6 +759,23 @@ PGPASSWORD="$SRC_PASSWORD" pg_dump -Fc -h %s -U %s -d %s | PGPASSWORD="$DST_PASS
 	}
 	_, err = s.islandSQL(ctx, "postgres", fmt.Sprintf("COMMENT ON DATABASE %s IS %s;\n", mtIdent(db.Name), mtLit(s.copyComment())))
 	return err
+}
+
+// runDBJob runs a pg_dump | pg_restore job pod with the two passwords in a
+// transient Secret, and deletes the Secret afterwards, whatever the job did.
+func (s *mtSession) runDBJob(ctx context.Context, app mtApp, db mtDatabase, name, image, script string, src, dst []byte) error {
+	if err := s.dbSecret(ctx, app, db, src, dst); err != nil {
+		return err
+	}
+	secret := mtDBSecretName(db)
+	env := []corev1.EnvVar{mtSecretEnv("SRC_PASSWORD", secret, "SRC_PASSWORD"), mtSecretEnv("DST_PASSWORD", secret, "DST_PASSWORD")}
+	uid := int64(26)
+	pod := s.helperPod(app, name, image, []string{"bash", "-c", script}, env, nil, nil, true, &uid)
+	jobErr := s.runJob(ctx, pod)
+	if err := s.deleteAll(ctx, app.Namespace, "secrets", secret); err != nil && jobErr == nil {
+		return err
+	}
+	return jobErr
 }
 
 func (s *mtSession) pvcCopiesDone(ctx context.Context, ns string, copies []corev1.PersistentVolumeClaim) (bool, error) {
@@ -681,17 +887,18 @@ func (s *mtSession) copyBucketsToIsland(ctx context.Context, app mtApp, k mtBuck
 
 func (s *mtSession) startEdgeSteps() []mtStep {
 	tunnels := s.usedTunnels()
-	edgePods := []string{mtIslandProxyName}
+	var connectors []string
 	for _, t := range tunnels {
-		edgePods = append(edgePods, mtIslandConnectorName(t))
+		connectors = append(connectors, mtIslandConnectorName(t))
 	}
 	return []mtStep{
+		{Name: "placement", Run: s.placement},
 		{
 			Name: "island-edge",
-			Done: func(ctx context.Context) (bool, error) { return s.allPodsReady(ctx, mtIslandNamespace, edgePods...) },
+			Done: func(ctx context.Context) (bool, error) { return s.allPodsReady(ctx, mtIslandNamespace, connectors...) },
 			Run:  s.islandEdge,
 			Check: func(ctx context.Context) error {
-				return s.waitPods(ctx, mtIslandNamespace, edgePods...)
+				return s.waitPods(ctx, mtIslandNamespace, connectors...)
 			},
 		},
 		{Name: "local-gate", Run: s.localGate},
@@ -715,6 +922,108 @@ func (s *mtSession) startEdgeSteps() []mtStep {
 	}
 }
 
+// mtTwinPhase is where a Twin stands for the placement step.
+type mtTwinPhase int
+
+const (
+	mtTwinStarting  mtTwinPhase = iota
+	mtTwinAvailable             // its pod is up
+	mtTwinPending               // the scheduler found no room and preempts nothing for it
+)
+
+// mtTwinSelector lists a Twin's pods and not its helper pods, which lack
+// island-twin.
+func mtTwinSelector(app mtApp) string {
+	return mtTwinLabel + "=true," + mtAppLabel + "=" + mtAppLabelValue(app)
+}
+
+// twinPhase reads the Twin. A Deployment that cannot create its pod (a
+// quota, an admission webhook) is an error at once, quoting why.
+func (s *mtSession) twinPhase(ctx context.Context, app mtApp, tw mtTwin) (mtTwinPhase, error) {
+	d, err := s.deployment(ctx, app.Namespace, tw.Deployment.Name)
+	if mtIsNotFound(err) {
+		return mtTwinStarting, nil
+	}
+	if err != nil {
+		return mtTwinStarting, err
+	}
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
+			return mtTwinStarting, fmt.Errorf("twin %s/%s cannot create its pod: %s: %s", app.Namespace, tw.Deployment.Name, c.Reason, c.Message)
+		}
+	}
+	if mtSpecReplicas(d) == 1 && d.Status.AvailableReplicas >= 1 && d.Status.UpdatedReplicas >= 1 {
+		return mtTwinAvailable, nil
+	}
+	pods, err := mtListInto[corev1.Pod](ctx, s.env.Kube, app.Namespace, "pods", mtTwinSelector(app))
+	if err != nil {
+		return mtTwinStarting, err
+	}
+	for _, p := range pods {
+		if mtPodUnschedulable(p) {
+			return mtTwinPending, nil
+		}
+	}
+	return mtTwinStarting, nil
+}
+
+// mtPodUnschedulable: Pending, PodScheduled False for Unschedulable, and
+// no node nominated, so no preemption is under way for it.
+func mtPodUnschedulable(p corev1.Pod) bool {
+	if p.Status.Phase != corev1.PodPending || p.Status.NominatedNodeName != "" {
+		return false
+	}
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable {
+			return true
+		}
+	}
+	return false
+}
+
+// placement lets the scheduler settle (tier.placement): each Twin must be
+// Available or Pending within mtPlacementTimeout. A higher tier may have
+// preempted a lower one since its own step. The Pending Twins go into the
+// window record and the output; a Twin still starting fails the step.
+func (s *mtSession) placement(ctx context.Context) error {
+	var starting, pending []string
+	err := s.poll(ctx, mtPlacementTimeout, "Twins placed", func(ctx context.Context) (bool, error) {
+		starting, pending = nil, nil
+		for _, a := range s.moved {
+			ph, err := s.twinPhase(ctx, a, s.twins[a.key()])
+			if err != nil {
+				return false, err
+			}
+			switch ph {
+			case mtTwinStarting:
+				starting = append(starting, a.key())
+			case mtTwinPending:
+				pending = append(pending, a.key())
+			}
+		}
+		return len(starting) == 0, nil
+	})
+	if err != nil {
+		if len(starting) > 0 {
+			return fmt.Errorf("%w; scheduled but not available: %s", err, strings.Join(starting, ", "))
+		}
+		return err
+	}
+	sort.Strings(pending)
+	if strings.Join(pending, ",") != strings.Join(s.win.Pending, ",") {
+		s.win.Pending = pending
+		if err := s.env.Marker.Save(ctx, *s.win); err != nil {
+			return err
+		}
+	}
+	if len(pending) == 0 {
+		fmt.Fprintln(s.env.Out, "  Pending Twins: none")
+	} else {
+		fmt.Fprintf(s.env.Out, "  Pending Twins: %s\n", strings.Join(pending, ", "))
+	}
+	return nil
+}
+
 func (s *mtSession) tunnel(name string) (mtTunnel, error) {
 	t, ok := s.list.Tunnels[name]
 	if !ok {
@@ -723,8 +1032,8 @@ func (s *mtSession) tunnel(name string) (mtTunnel, error) {
 	return t, nil
 }
 
-// islandEdge copies each tunnel token into island and starts island-proxy
-// and the island connectors.
+// islandEdge copies each tunnel token into island and starts the island
+// connectors. island-proxy already runs (island-services).
 func (s *mtSession) islandEdge(ctx context.Context) error {
 	p := s.islandParams()
 	for _, name := range s.usedTunnels() {
@@ -748,14 +1057,7 @@ func (s *mtSession) islandEdge(ctx context.Context) error {
 			return err
 		}
 	}
-	cm, pod, err := mtIslandProxy(p, s.list.Apps)
-	if err != nil {
-		return err
-	}
-	if err := mtApply(ctx, s.env.Kube, cm); err != nil {
-		return err
-	}
-	return mtApply(ctx, s.env.Kube, pod)
+	return nil
 }
 
 // mtLocalURL splits a probe URL into the Host header and the path.
@@ -774,74 +1076,184 @@ func mtLocalURL(raw string) (string, string, error) {
 	return u.Host, path, nil
 }
 
-// mtProbe is one gate request and its answer.
+// mtProbe is one gate request and its answer. redirect is curl's
+// %{redirect_url}, local gate only.
 type mtProbe struct {
-	what string
-	code int
-	err  error
+	what     string
+	code     int
+	redirect string
+	err      error
 }
 
-func mtIsRedirect(code int) bool {
-	switch code {
-	case 301, 302, 303, 307, 308:
-		return true
+// mtJudge says what is wrong with a moved host's answer, "" when nothing.
+// About 40 apps cannot all answer 200 at "/": an API answers 404, a
+// forward-auth host 302, www.tatkovagradina.com a 301 from the Cloudflare
+// edge. Any answer from 100 to 499 proves the path reaches the app; no
+// answer and 5xx do not.
+func mtJudge(p mtProbe) string {
+	switch {
+	case p.err != nil:
+		return fmt.Sprintf("%s: %v", p.what, p.err)
+	case p.code < 100 || p.code >= 500:
+		return fmt.Sprintf("%s answered %d", p.what, p.code)
 	}
-	return false
+	return ""
 }
 
-// mtJudgeHosts judges the answers for one app's hosts. Each host must answer
-// 200, except that a host may answer a redirect while another host of the
-// same app answers 200. www.tatkovagradina.com is the case: the Cloudflare
-// edge sends it to the apex with a 301 (stacks/tatkovagradina/domain.tf,
-// com_redirect), so it never reaches a tunnel. The gates do not follow
-// redirects and do not see Location, so the target is not checked.
-func mtJudgeHosts(probes []mtProbe) []string {
-	served := false
-	for _, p := range probes {
-		served = served || (p.err == nil && p.code == 200)
+// mtJudgeStrict wants exactly 200: the unlisted probe and Authentik's health.
+func mtJudgeStrict(p mtProbe) string {
+	if p.err == nil && p.code != 200 {
+		return fmt.Sprintf("%s answered %d, want 200", p.what, p.code)
 	}
-	var bad []string
-	for _, p := range probes {
-		switch {
-		case p.err != nil:
-			bad = append(bad, fmt.Sprintf("%s: %v", p.what, p.err))
-		case p.code == 200, served && mtIsRedirect(p.code):
-		default:
-			bad = append(bad, fmt.Sprintf("%s answered %d", p.what, p.code))
+	return mtJudge(p)
+}
+
+// mtJudgeSignIn wants the outpost's redirect to sign in: 302 to the
+// outpost start path or to Authentik's host (island.forward-auth).
+func mtJudgeSignIn(p mtProbe, authentikHost string) string {
+	if bad := mtJudge(p); bad != "" {
+		return bad
+	}
+	if p.code != 302 || !(strings.Contains(p.redirect, mtOutpostPrefix+"/") || (authentikHost != "" && strings.Contains(p.redirect, authentikHost))) {
+		return fmt.Sprintf("%s answered %d to %q, want 302 to Authentik sign-in", p.what, p.code, p.redirect)
+	}
+	return ""
+}
+
+// mtGateHost is a moved host the gates ask for "/".
+type mtGateHost struct {
+	Host        string
+	ForwardAuth bool
+}
+
+// gateHosts are the moved hosts the Island serves, without those whose
+// "/" goes to a Pending Twin (or, with no "/" route, whose every route
+// does), and without those whose "/" stays in Sofia, where island-proxy
+// answers 503 (move.partial-host).
+func (s *mtSession) gateHosts() []mtGateHost {
+	pending := map[string]bool{}
+	for _, k := range s.win.Pending {
+		pending[k] = true
+	}
+	type info struct {
+		root, rootFwd, allPending bool
+		rootPending, closedRoot   bool
+	}
+	hosts := map[string]*info{}
+	for _, a := range s.moved {
+		for _, r := range a.Routes {
+			if r.Tunnel == "" {
+				continue
+			}
+			h := hosts[r.Host]
+			if h == nil {
+				h = &info{allPending: true}
+				hosts[r.Host] = h
+			}
+			h.allPending = h.allPending && pending[a.key()]
+			if mtRoutePath(r) == "/" && !mtRouteExact(r) {
+				h.root = true
+				h.rootFwd = h.rootFwd || r.Auth == mtAuthForward
+				h.rootPending = h.rootPending || pending[a.key()]
+			}
 		}
 	}
-	return bad
+	for _, a := range s.moved {
+		for _, r := range a.Closed {
+			if h := hosts[r.Host]; h != nil && r.Tunnel != "" && mtRoutePath(r) == "/" && !mtRouteExact(r) {
+				h.closedRoot = true
+			}
+		}
+	}
+	var out []mtGateHost
+	for _, name := range sortedKeys(hosts) {
+		h := hosts[name]
+		if (h.root && h.rootPending) || (!h.root && (h.allPending || h.closedRoot)) {
+			continue
+		}
+		out = append(out, mtGateHost{Host: name, ForwardAuth: h.rootFwd})
+	}
+	return out
+}
+
+// mtAuthentikHealthPath answers 200 once Authentik's server is ready.
+const mtAuthentikHealthPath = "/-/health/ready/"
+
+// authentikHost is the host of the Authentik Twin's "/" route, "" when it
+// does not move or is Pending.
+func (s *mtSession) authentikHost() string {
+	for _, a := range s.moved {
+		if !mtIsAuthentikApp(a) || slices.Contains(s.win.Pending, a.key()) {
+			continue
+		}
+		for _, r := range a.Routes {
+			if r.Tunnel != "" && mtRoutePath(r) == "/" {
+				return r.Host
+			}
+		}
+	}
+	return ""
 }
 
 // localGate asks island-proxy on the Precision, as a connector would, for
-// every listed host and for the unlisted probe (mtJudgeHosts says what
-// passes).
+// "/" on every moved host (mtJudge), for the sign-in redirect on
+// forward-auth hosts, for Authentik's health and for the unlisted probe.
+// On one forward-auth host it sends a forged X-Authentik-Username, which
+// must still be sent to sign in.
 func (s *mtSession) localGate(ctx context.Context) error {
-	ask := func(host, path string) (mtProbe, error) {
-		out, err := s.nodeRun(ctx, "curl", "-sk", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "20",
-			"--connect-to", "::127.0.0.1:443", "https://"+mtTraefikName+path, "-H", "Host: "+host)
+	ask := func(host, path string, headers ...string) (mtProbe, error) {
+		argv := []string{"curl", "-sk", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", "--max-time", "20",
+			"--connect-to", "::127.0.0.1:443", "https://" + mtTraefikName + path, "-H", "Host: " + host}
+		for _, h := range headers {
+			argv = append(argv, "-H", h)
+		}
+		out, err := s.nodeRun(ctx, argv...)
 		if err != nil {
 			return mtProbe{}, err
 		}
 		p := mtProbe{what: host + path}
-		code, cerr := strconv.Atoi(strings.TrimSpace(out))
+		codeStr, redirect, _ := strings.Cut(strings.TrimSpace(out), " ")
+		code, cerr := strconv.Atoi(codeStr)
 		if cerr != nil || code == 0 {
 			p.err = fmt.Errorf("no HTTP answer (curl wrote %q)", strings.TrimSpace(out))
 		}
-		p.code = code
+		p.code, p.redirect = code, strings.TrimSpace(redirect)
 		return p, nil
 	}
+	akHost := s.authentikHost()
 	var bad []string
-	for _, a := range s.list.Apps {
-		var probes []mtProbe
-		for _, h := range a.Hosts {
-			p, err := ask(h, "/")
+	add := func(msg string) {
+		if msg != "" {
+			bad = append(bad, msg)
+		}
+	}
+	forged := false
+	for _, h := range s.gateHosts() {
+		p, err := ask(h.Host, "/")
+		if err != nil {
+			return err
+		}
+		if !h.ForwardAuth {
+			add(mtJudge(p))
+			continue
+		}
+		add(mtJudgeSignIn(p, akHost))
+		if !forged {
+			forged = true
+			p, err := ask(h.Host, "/", "X-Authentik-Username: x")
 			if err != nil {
 				return err
 			}
-			probes = append(probes, p)
+			p.what += " with a forged X-Authentik-Username"
+			add(mtJudgeSignIn(p, akHost))
 		}
-		bad = append(bad, mtJudgeHosts(probes)...)
+	}
+	if akHost != "" {
+		p, err := ask(akHost, mtAuthentikHealthPath)
+		if err != nil {
+			return err
+		}
+		add(mtJudgeStrict(p))
 	}
 	host, path, err := mtLocalURL(s.list.Precision.UnlistedProbe)
 	if err != nil {
@@ -851,12 +1263,7 @@ func (s *mtSession) localGate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if p.err == nil && p.code != 200 {
-		p.err = fmt.Errorf("answered %d", p.code)
-	}
-	if p.err != nil {
-		bad = append(bad, fmt.Sprintf("%s: %v", p.what, p.err))
-	}
+	add(mtJudgeStrict(p))
 	if len(bad) > 0 {
 		return fmt.Errorf("island-proxy: %s", strings.Join(bad, "; "))
 	}
@@ -927,9 +1334,9 @@ func mtParseCounter(text, metric string) (float64, error) {
 	return sum, nil
 }
 
-// publicGate proves the public path runs through the island: each listed
-// host (as mtJudgeHosts allows) and the unlisted probe answer 200 through
-// Cloudflare, and each island connector counted requests.
+// publicGate proves the public path runs through the island: each moved
+// host answers (mtJudge), Authentik's health and the unlisted probe answer
+// 200 through Cloudflare, and each island connector counted requests.
 func (s *mtSession) publicGate(ctx context.Context) error {
 	tunnels := s.usedTunnels()
 	before := map[string]float64{}
@@ -945,18 +1352,18 @@ func (s *mtSession) publicGate(ctx context.Context) error {
 		return mtProbe{what: u, code: code, err: err}
 	}
 	var bad []string
-	for _, a := range s.list.Apps {
-		var probes []mtProbe
-		for _, h := range a.Hosts {
-			probes = append(probes, get("https://"+h+"/"))
+	add := func(msg string) {
+		if msg != "" {
+			bad = append(bad, msg)
 		}
-		bad = append(bad, mtJudgeHosts(probes)...)
 	}
-	if p := get(s.list.Precision.UnlistedProbe); p.err != nil {
-		bad = append(bad, fmt.Sprintf("%s: %v", p.what, p.err))
-	} else if p.code != 200 {
-		bad = append(bad, fmt.Sprintf("%s answered %d", p.what, p.code))
+	for _, h := range s.gateHosts() {
+		add(mtJudge(get("https://" + h.Host + "/")))
 	}
+	if ak := s.authentikHost(); ak != "" {
+		add(mtJudgeStrict(get("https://" + ak + mtAuthentikHealthPath)))
+	}
+	add(mtJudgeStrict(get(s.list.Precision.UnlistedProbe)))
 	for _, name := range tunnels {
 		n, err := s.connectorRequests(ctx, s.list.Tunnels[name].MetricsPort)
 		if err != nil {

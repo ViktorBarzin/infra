@@ -50,6 +50,9 @@ resource "vault_kubernetes_auth_backend_role" "ha_fleet_web" {
 #     Tier-1 state backend.
 #   - transit datakey and decrypt on tofu-state: scripts/tofu-transit-key, the
 #     Tier-1 state encryption (ADR-0046).
+#   - secret/maintenance read: scripts/tg asks scripts/maintenance-gate.py
+#     before every state verb, and the gate refuses a token that cannot read
+#     the maintenance marker (spec 005 gate.window-wide).
 # stacks/ha-fleet is a Tier-1 stack, so scripts/tg takes no secret/locks/*
 # lock for it, and its terragrunt.hcl drops the root's Global API key
 # provider, so the role needs no secret/platform.
@@ -85,6 +88,9 @@ resource "vault_policy" "ha_fleet_ops" {
     }
     path "transit/decrypt/tofu-state" {
       capabilities = ["update"]
+    }
+    path "secret/data/maintenance" {
+      capabilities = ["read"]
     }
   EOT
 }

@@ -1,27 +1,21 @@
-# Listed apps for a Maintenance window.
+# The Maintenance list: what stays in Sofia during a Maintenance window.
 #
-# `homelab maintenance check|start|end|abort|purge` and scripts/maintenance-gate.py
-# read this file. What it does: specs/005-maintenance-window/spec.md (list.file,
-# list.rules). Why: docs/adr/0053-planned-maintenance-runs-listed-apps-on-an-island.md.
+# `homelab maintenance check|start|end|abort|purge` read this file. Every
+# Deployment that is not excluded here moves to the Precision when it passes
+# the move rules; check prints the moved set and every stay with its reason.
+# What it does: specs/005-maintenance-window/spec.md (list.excludes,
+# move.rules). Why: docs/adr/0055-maintenance-moves-everything-that-fits-by-tier.md.
 # How to run a window: docs/runbooks/maintenance-window.md.
-#
-# Keep `marker` and `apps` in block style, one key per line. The gate reads
-# them with a line reader, because claude-agent-service has no PyYAML.
 #
 # The Cloudflare account email is not kept here. The CLI reads it from
 # config.tfvars (cloudflare_email) when it needs it.
 #
-# `allow` lists the names a Twin may lose during a window. Each one is a
-# Sofia service the Island does not run:
-#   vaultwarden
-#     mail.viktorbarzin.me: the Sofia mail server. Email 2FA codes, invites
-#       and new-device mail fail during a window.
-#   tatkovagradina
-#     authentik.viktorbarzin.me: admin and customer sign-in (OIDC).
-#     newsletter-tatkovagradina.viktorbarzin.me: the Listmonk admin link.
-#     listmonk.tatkovagradina.svc.cluster.local: newsletter sign-ups.
-#     rybbit.rybbit.svc.cluster.local: the telemetry pipeline.
-#     glitchtip.glitchtip.svc.cluster.local: error reports.
+# exclude: a namespace, or one Deployment of it, that stays, with the reason.
+# absent: names a Moved app may lose during a window, because the Island does
+#   not run them. A name is a host, a <service>.<namespace> name, ns:<namespace>
+#   for every Service of a namespace, or an IP address. shared applies to every
+#   app; namespaces.<ns> to that namespace only.
+# tiers: namespaces whose Island tier differs from the rule (tier.classes).
 
 marker:
   vault_path: secret/maintenance
@@ -42,7 +36,9 @@ precision:
     - 1.1.1.1
     - 8.8.8.8
   sofia_traefik: 10.0.20.203:443
-  unlisted_probe: https://pages.viktorbarzin.me/assets/page.css
+  # A fixed anonymous page on a host that stays (namespace echo is
+  # excluded). pages.viktorbarzin.me moves with learn (move.partial-host).
+  unlisted_probe: https://failover-canary.viktorbarzin.me/saved-canary
 
 tunnels:
   sof:
@@ -51,34 +47,154 @@ tunnels:
     secret: cloudflared-tunnel
     key: TUNNEL_TOKEN
     metrics_port: 14401
+    domains:
+      - viktorbarzin.me
   com:
     namespace: tatkovagradina
     deployment: cloudflared
     secret: tatkovagradina-tunnel
     key: TUNNEL_TOKEN
     metrics_port: 14402
-
-apps:
-  - namespace: vaultwarden
-    deployment: vaultwarden
-    stack: vaultwarden
-    tunnel: sof
-    hosts:
-      - vaultwarden.viktorbarzin.me
-    host_port: 18081
-    allow:
-      - mail.viktorbarzin.me
-  - namespace: tatkovagradina
-    deployment: tatkovagradina
-    stack: tatkovagradina
-    tunnel: com
-    hosts:
+    domains:
       - tatkovagradina.com
-      - www.tatkovagradina.com
-    host_port: 18082
-    allow:
-      - authentik.viktorbarzin.me
-      - newsletter-tatkovagradina.viktorbarzin.me
-      - listmonk.tatkovagradina.svc.cluster.local
-      - rybbit.rybbit.svc.cluster.local
-      - glitchtip.glitchtip.svc.cluster.local
+
+exclude:
+  # The platform and cluster operators.
+  - {namespace: kube-system, reason: platform}
+  - {namespace: kube-public, reason: platform}
+  - {namespace: kube-node-lease, reason: platform}
+  - {namespace: calico-system, reason: platform}
+  - {namespace: tigera-operator, reason: platform}
+  - {namespace: monitoring, reason: platform}
+  - {namespace: kyverno, reason: platform}
+  - {namespace: cnpg-system, reason: platform}
+  - {namespace: dbaas, reason: platform}
+  - {namespace: metallb-system, reason: platform}
+  - {namespace: traefik, reason: platform}
+  - {namespace: vault, reason: platform}
+  - {namespace: external-secrets, reason: platform}
+  - {namespace: proxmox-csi, reason: platform}
+  - {namespace: nfs-csi, reason: platform}
+  - {namespace: crowdsec, reason: platform}
+  - {namespace: sealed-secrets, reason: platform}
+  - {namespace: reloader, reason: platform}
+  - {namespace: cloudflared, reason: platform}
+  - {namespace: local-path-storage, reason: platform}
+  - {namespace: nvidia, reason: platform}
+  - {namespace: technitium, reason: platform}
+  - {namespace: woodpecker, reason: platform}
+  - {namespace: redis, reason: platform}
+  - {namespace: tetragon, reason: platform}
+  - {namespace: trivy-system, reason: platform}
+  - {namespace: island, reason: platform}
+  - {namespace: metrics-server, reason: platform}
+  - {namespace: descheduler, reason: platform}
+  - {namespace: kured, reason: platform}
+  - {namespace: pvc-autoresizer, reason: platform}
+  - {namespace: opportunistic-nodes, reason: platform}
+  - {namespace: garage, reason: platform}
+  - {namespace: sablier, reason: platform}
+  - {namespace: goldmane-edge-aggregator, reason: platform}
+  - {namespace: default, reason: platform}
+  - {namespace: tang, reason: platform}
+
+  # Authentik moves as an Island service, not as a Moved app.
+  - {namespace: authentik, reason: "only the server moves, as an Island service; worker, pgbouncer and outposts stay"}
+
+  # Apps whose job needs Sofia.
+  - {namespace: kubernetes-dashboard, reason: needs Sofia}
+  - {namespace: k8s-portal, reason: needs Sofia}
+  - {namespace: reverse-proxy, reason: needs Sofia}
+  - {namespace: proxy, reason: needs Sofia}
+  - {namespace: chrome-service, reason: needs Sofia}
+  - {namespace: android-emulator, reason: needs Sofia}
+  - {namespace: claude-breakglass, reason: needs Sofia}
+  - {namespace: dashy, reason: needs Sofia}
+  - {namespace: servarr, reason: needs Sofia}
+  - {namespace: headscale, reason: needs Sofia}
+  - {namespace: rybbit, reason: needs Sofia}
+  - {namespace: beads-server, reason: needs Sofia}
+  - {namespace: mailserver, reason: needs Sofia}
+  - {namespace: uptime-kuma, reason: needs Sofia}
+  - {namespace: phpipam, reason: needs Sofia}
+
+  # Sofia helpers.
+  - {namespace: echo, reason: a Sofia helper}
+  - {namespace: turnstile-gate, reason: a Sofia helper}
+  - {namespace: turnstile-lab, reason: a Sofia helper}
+  - {namespace: homepage, reason: a Sofia helper}
+
+  # Apps the survey of 2026-12-22 kept in Sofia.
+  - {namespace: cloud, reason: "Cloud's control plane runs the p-* Projects in Sofia"}
+  - {namespace: glitchtip, reason: "the error tracker; it names 25 Sofia services"}
+  - {namespace: wrongmove, reason: "a 20.1 GiB bucket and a 9.9 GB database"}
+  - {namespace: notify, reason: "names many Sofia services, and apprise mounts NFS"}
+  - {namespace: recruiter-responder, reason: "needs Sofia mail"}
+  - {namespace: nextcloud-todos, reason: "needs nextcloud, which stays"}
+  - {namespace: paperless-mcp, reason: "needs paperless-ngx, which stays"}
+  - {namespace: paperless-ngx, deployment: gotenberg, reason: "only paperless-ngx calls it, and paperless-ngx stays (40Gi PVC)"}
+  - {namespace: paperless-ngx, deployment: tika, reason: "only paperless-ngx calls it, and paperless-ngx stays (40Gi PVC)"}
+  - {namespace: immich-rate, reason: "needs immich, which stays"}
+  - {namespace: url, reason: uses MySQL}
+  - {namespace: tv, reason: "200Gi NFS volume"}
+  - {namespace: vpn-portal, reason: "needs the Sofia VPN"}
+  - {namespace: claude-memory, reason: "needs Sofia agent services"}
+  - {namespace: browser-bridge, reason: "needs Sofia browsers"}
+  - {namespace: webhook-handler, reason: "needs Sofia services it triggers"}
+
+  # LAN-only or reached through a MetalLB address. The Island serves neither.
+  - {namespace: anisette, reason: "LAN-only, with no sign-in"}
+  - {namespace: tor-proxy, reason: "reached through a MetalLB address"}
+  - {namespace: xray, reason: "reached through a MetalLB address"}
+  - {namespace: shadowsocks, reason: "reached through a MetalLB address"}
+  - {namespace: rustdesk, reason: "reached through a MetalLB address"}
+  - {namespace: ecovacs-video-proxy, reason: "reached through a MetalLB address"}
+  - {namespace: immich, reason: "LAN-only frames behind an IP allow list, and big data"}
+  - {namespace: grampsweb, reason: "LAN-only, behind an IP allow list"}
+  - {namespace: wifi, deployment: wifi-proxy, reason: "reached through a MetalLB address"}
+
+absent:
+  shared:
+    - mail.viktorbarzin.me
+    - ns:mailserver
+    - ns:glitchtip
+    - glitchtip.viktorbarzin.me
+    - ns:rybbit
+    - rybbit.viktorbarzin.me
+    - prometheus-server.monitoring
+    - prometheus-alertmanager.monitoring
+    - loki.monitoring
+    - forgejo.viktorbarzin.me
+    - forgejo.forgejo
+    - forgejo-ssh.forgejo
+    - git.viktorbarzin.me
+    - ns:claude-agent
+  namespaces:
+    owntracks:
+      - dawarich.viktorbarzin.me
+    datenight:
+      - nextcloud.viktorbarzin.me
+      - budget-http-api-viktor.actualbudget
+      - immich-server.immich
+      - tripit.tripit
+    tasks:
+      - nextcloud.viktorbarzin.me
+    trading-bot:
+      - agent-pool.agent-pool
+    alexa-assistant:
+      - terminal-api.viktorbarzin.me
+      - ha-london.viktorbarzin.me
+    ha-fleet:
+      - fleet-boot.viktorbarzin.me
+      - vault-active.vault
+    openclaw:
+      - 192.168.1.8
+    stremio:
+      # Its nginx resolves through kube-dns, so names stop resolving once
+      # the R730 is off.
+      - 10.96.0.10
+
+tiers:
+  user_facing:
+    - plotting-book
+  internal: []

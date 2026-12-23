@@ -12,6 +12,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	sigsyaml "sigs.k8s.io/yaml"
 )
 
 // Fakes for the maintenance verbs. No test makes a live call.
@@ -117,14 +120,53 @@ func mtFixture(t *testing.T, rel string) []byte {
 	return b
 }
 
-// mtFixtureKube is a fake cluster holding both Listed apps as captured
-// (with fake Secret values), the middlewares and the namespaces. The
-// Precision node is absent, as it is today.
+// mtFixtureKinds maps a kind in cluster.yaml to the resource the fake
+// serves it under.
+var mtFixtureKinds = map[string]string{
+	"Deployment":            "deployments",
+	"Service":               "services",
+	"Ingress":               "ingresses",
+	"IngressRoute":          "ingressroutes.traefik.io",
+	"Middleware":            "middlewares.traefik.io",
+	"PersistentVolumeClaim": "persistentvolumeclaims",
+	"Secret":                "secrets",
+	"ConfigMap":             "configmaps",
+	"ExternalSecret":        "externalsecrets.external-secrets.io",
+	"CronJob":               "cronjobs",
+	"Namespace":             "namespaces",
+}
+
+// mtFixtureKube is a fake cluster: vaultwarden and tatkovagradina as
+// captured (with fake Secret values), the captured middlewares and
+// namespaces, and testdata/maintenance/cluster.yaml. It answers Get per
+// object, the old per-namespace lists of the two captures, and one
+// cluster-wide list per kind, as mtReadSnapshot asks. Garage answers for
+// the shop's key. The Precision node is absent, as it is today.
 func mtFixtureKube(t *testing.T) *fakeMtKube {
 	t.Helper()
 	f := newFakeMtKube()
+	all := map[string][]json.RawMessage{}
+	add := func(resource string, raw json.RawMessage) {
+		var m struct {
+			Metadata struct{ Name, Namespace string } `json:"metadata"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		f.put(m.Metadata.Namespace, resource, m.Metadata.Name, raw)
+		all[resource] = append(all[resource], raw)
+	}
+	items := func(raw []byte) []json.RawMessage {
+		var l struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &l); err != nil {
+			t.Fatal(err)
+		}
+		return l.Items
+	}
 	for _, app := range []string{"vaultwarden", "tatkovagradina"} {
-		f.put(app, "deployments", app, mtFixture(t, app+"/deployment.json"))
+		add("deployments", mtFixture(t, app+"/deployment.json"))
 		for file, res := range map[string]string{
 			"services.json":        "services",
 			"ingresses.json":       "ingresses",
@@ -134,20 +176,8 @@ func mtFixtureKube(t *testing.T) *fakeMtKube {
 		} {
 			raw := mtFixture(t, app+"/"+file)
 			f.lists[app+"/"+res] = raw
-			var l struct {
-				Items []json.RawMessage `json:"items"`
-			}
-			if err := json.Unmarshal(raw, &l); err != nil {
-				t.Fatal(err)
-			}
-			for _, it := range l.Items {
-				var m struct {
-					Metadata struct{ Name string } `json:"metadata"`
-				}
-				if err := json.Unmarshal(it, &m); err != nil {
-					t.Fatal(err)
-				}
-				f.put(app, res, m.Metadata.Name, it)
+			for _, it := range items(raw) {
+				add(res, it)
 			}
 		}
 		entries, err := os.ReadDir(filepath.Join("testdata", "maintenance", app, "secrets"))
@@ -155,12 +185,72 @@ func mtFixtureKube(t *testing.T) *fakeMtKube {
 			t.Fatal(err)
 		}
 		for _, e := range entries {
-			f.put(app, "secrets", strings.TrimSuffix(e.Name(), ".json"), mtFixture(t, app+"/secrets/"+e.Name()))
+			add("secrets", mtFixture(t, app+"/secrets/"+e.Name()))
 		}
 	}
-	f.lists["/middlewares.traefik.io"] = mtFixture(t, "middlewares.json")
-	f.lists["/namespaces"] = mtFixture(t, "namespaces.json")
+	for _, it := range items(mtFixture(t, "middlewares.json")) {
+		add("middlewares.traefik.io", it)
+	}
+	for _, it := range items(mtFixture(t, "namespaces.json")) {
+		add("namespaces", it)
+	}
+	cluster, err := sigsyaml.YAMLToJSON(mtFixture(t, "cluster.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items(cluster) {
+		var k struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(it, &k); err != nil {
+			t.Fatal(err)
+		}
+		res, ok := mtFixtureKinds[k.Kind]
+		if !ok {
+			t.Fatalf("cluster.yaml: kind %q has no resource", k.Kind)
+		}
+		if k.Kind == "Secret" {
+			it = mtStringDataToData(t, it)
+		}
+		add(res, it)
+	}
+	for res, objs := range all {
+		body, err := json.Marshal(map[string]any{"apiVersion": "v1", "kind": "List", "items": objs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := "/" + res
+		if res == "secrets" {
+			key += "?" + mtSecretSelector
+		}
+		f.lists[key] = body
+	}
+	f.execs["garage/deploy/garage//garage key info GKa39b32492df35396c54ba940"] = string(mtFixture(t, "garage-key-info.txt"))
+	f.execs["garage/deploy/garage//garage bucket info tatkovagradina"] = string(mtFixture(t, "garage-bucket-info.txt"))
 	return f
+}
+
+// mtStringDataToData moves a Secret's stringData into data, as the API
+// server does. cluster.yaml writes fake values as stringData, so no
+// base64 blob in the repo looks like a key.
+func mtStringDataToData(t *testing.T, raw json.RawMessage) json.RawMessage {
+	t.Helper()
+	var s corev1.Secret
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Data == nil {
+		s.Data = map[string][]byte{}
+	}
+	for k, v := range s.StringData {
+		s.Data[k] = []byte(v)
+	}
+	s.StringData = nil
+	out, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // mtFixtureList is the committed list file, parsed.
@@ -177,15 +267,59 @@ func mtFixtureList(t *testing.T) mtList {
 	return l
 }
 
-func mtFixtureApp(t *testing.T, l mtList, ns string) mtApp {
+// mtFixtureSizes answers the database sizes from prometheus-db-sizes.json.
+func mtFixtureSizes(t *testing.T) mtDBSizes {
 	t.Helper()
-	for _, a := range l.Apps {
-		if a.Namespace == ns {
-			return a
+	body := mtFixture(t, "prometheus-db-sizes.json")
+	return func(context.Context) (map[string]int64, error) { return mtParseDBSizes(body) }
+}
+
+// mtFixtureSnapshot reads the fake cluster the way check does.
+func mtFixtureSnapshot(t *testing.T, kube *fakeMtKube, l mtList) mtSnapshot {
+	t.Helper()
+	snap, err := mtReadSnapshot(context.Background(), kube, l.Precision.Node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
+// mtFixtureWalk computes the moved set of the fake cluster with list l.
+func mtFixtureWalk(t *testing.T, l mtList) (mtWalkResult, mtSnapshot) {
+	t.Helper()
+	kube := mtFixtureKube(t)
+	snap := mtFixtureSnapshot(t, kube, l)
+	sizes, err := mtFixtureSizes(t)(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := mtWalkSet(context.Background(), mtSetEnv{list: l, snap: snap, sizes: sizes, kube: kube, resolve: publicResolver().resolve})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w, snap
+}
+
+// mtFixtureSet is the moved set of the fake cluster with the committed list.
+func mtFixtureSet(t *testing.T) mtMovedSet {
+	t.Helper()
+	w, _ := mtFixtureWalk(t, mtFixtureList(t))
+	return w.Set
+}
+
+// mtFixtureSource is what the Twin of one Moved app of the fake cluster
+// reads. The app must be in the moved set.
+func mtFixtureSource(t *testing.T, ns, deploy string) mtSource {
+	t.Helper()
+	l := mtFixtureList(t)
+	w, snap := mtFixtureWalk(t, l)
+	for _, a := range w.Set.Moved {
+		if a.Namespace == ns && a.Deployment == deploy {
+			return mtSourceFor(snap, l, w.Set, a)
 		}
 	}
-	t.Fatalf("no app in namespace %s", ns)
-	return mtApp{}
+	t.Fatalf("%s/%s is not in the moved set; stays: %+v", ns, deploy, w.Set.Stays)
+	return mtSource{}
 }
 
 // fakeMtResolver answers from a map and records every name it was asked.

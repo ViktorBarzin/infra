@@ -1,14 +1,14 @@
 # Maintenance window
 
-A **Maintenance window** is a planned period when the Sofia R730 is off. During it, each **Listed app** runs read-write as a **Twin** on the **Island**, on the Dell Precision in London. Every other public site shows its **Saved pages** or its outage page.
+A **Maintenance window** is a planned period when the Sofia R730 is off. During it, each **Moved app** runs read-write as a **Twin** on the **Island**, on the Dell Precision in London. What moves is worked out from the live cluster: every Deployment that `maintenance-apps.yaml` does not exclude and that passes the move rules. Every host that stays in Sofia shows its **Saved pages** or its outage page.
 
 | Read | For |
 |---|---|
-| `docs/architecture/maintenance-window.md` | how it is built |
-| `docs/plans/2026-12-21-planned-maintenance-failover-design.md` | the approved design |
-| ADR-0053 | the decision and the options not taken |
+| `docs/architecture/maintenance-window.md` | how it is built, and the move rules |
+| ADR-0053, ADR-0055 | the decisions and the options not taken |
+| `docs/plans/2026-12-21-planned-maintenance-failover-design.md` | the first design |
 | `specs/005-maintenance-window/spec.md` | the requirements and their IDs |
-| `maintenance-apps.yaml` | the list of Listed apps |
+| `maintenance-apps.yaml` | what stays in Sofia, the **Absent services** and the tier exceptions |
 
 Run every verb from a checkout of the infra repo whose `config.tfvars` is plaintext. `head -c 9 config.tfvars` must not print `GITCRYPT`. The verbs use your own kubeconfig and Vault token. Each write verb holds the presence claim `infra:maintenance-window` while it runs. None of them takes a flag other than `--help`.
 
@@ -30,7 +30,15 @@ Run every verb from a checkout of the infra repo whose `config.tfvars` is plaint
    homelab maintenance check
    ```
 
-   It changes nothing. For each Listed app it prints the Twin's Deployment as YAML, the databases, PVCs and buckets it would copy, the Secret copies with their key names, the NetworkPolicy and the CronJobs it would suspend. It never prints a Secret value. `Note:` lines are information only: `node dell-worker is not Ready; start wakes it` is normal while the Precision is off, and an open window is noted too. Then it prints `Blockers (N):`, one line per blocker as `<app or window>: <reason>`, and exits non-zero if there is one. Fix each blocker before you run `start`.
+   It changes nothing. It prints, in order:
+
+   - `Moved set: N Deployments, <memory> of memory (the Precision has 48 GB)`, then one line per **Moved app**: its **Island tier**, `<namespace>/<deployment>`, its memory and its hosts;
+   - for each Moved app, `== <ns>/<deploy> (<tier>) ==`, the Twin's Deployment as YAML, the databases, PVCs and buckets it would copy, the Secret copies with their key names, the NetworkPolicy and the CronJobs it would suspend. Inline env values show as `(not printed)`. A `Note:` names the **Absent services** the app loses, and another the paths `island-proxy` answers 503 on when the app shares a host with a Deployment that stays. It never prints a Secret value;
+   - `Staying:`, each excluded namespace and each Deployment that stays, with the reason;
+   - `Note:` lines. They are information only: `node dell-worker is not Ready; start wakes it` is normal while the Precision is off, and an open window is noted too;
+   - `No blockers: start may run.`, or `Blockers (N):` with one line per blocker. It exits non-zero if there is one.
+
+A Deployment that stays is not a blocker. Read `Staying:` to see what the window leaves in Sofia. To move more, see "Change what moves" below. Fix each blocker before you run `start`:
 
 | Blocker | What to do |
 |---|---|
@@ -38,15 +46,16 @@ Run every verb from a checkout of the infra repo whose `config.tfvars` is plaint
 | `node dell-worker is not in the cluster` | the node has not rejoined. Before the London visit this is expected. A node that is only not Ready is a `Note:`, not a blocker |
 | a marker store cannot be read | log in to Vault again. A Workers KV error names the HTTP status; a 401, 403 or 429 means stop and check the key in `secret/platform` |
 | `marker store missing: no Workers KV namespace titled "maintenance-marker"` | apply `stacks/cloudflared`, which creates it |
-| `namespace island` or `PriorityClass maintenance-island does not exist` | apply `stacks/opportunistic-nodes` |
+| `namespace island` or a `PriorityClass maintenance-...` `does not exist` | apply `stacks/opportunistic-nodes` |
 | a tunnel's Deployment or token Secret is missing | fix `tunnels` in the list |
-| a PVC over 1Gi, a bucket over 1 GiB used, a PVC on an NFS StorageClass, or an NFS, hostPath, iSCSI or other volume the Island cannot copy | the app does not fit the rules. Take it off the list |
-| an ingress has Authentik forward auth, or a host has no ingress routing to the Service | fix the entry's `hosts` |
-| `<where> names <host>: ...; add it to allow if the app may lose it` | a value would reach Sofia. Add the host to the entry's `allow` if the app can live without it during the window. Otherwise the app cannot be listed |
-| a container has no memory request or limit | set them in the app's stack |
-| no container declares the app port | the Service's target port must be a declared container port |
-| a database Secret problem: no ExternalSecret from `static-creds/pg-<role>`, the pod does not use the Secret, or it has more than one key | fix the app's DB Secret in its stack |
-| a Garage key or bucket cannot be read | check `kubectl -n garage exec deploy/garage -- /garage key list` |
+| `database sizes: ...` | the Prometheus query to `prometheus-query.viktorbarzin.lan` failed. Check Prometheus and run `check` again |
+| `island-proxy: <ns>/<deploy>: ... uses ip-allow-list, which island-proxy does not reproduce` | the Island cannot guard that route. Add an `exclude` entry for the Deployment or namespace, with the reason |
+| `<ns>/<deploy>: host ... path ... is behind an IP allow list as well as <guard>, and island-proxy reproduces no allow list` | `island-proxy` would apply the other guard and drop the allow list. Exclude the Deployment or namespace, with the reason |
+| `<ns>/<deploy>: host ... path ... is behind Middlewares <names>, which island-proxy does not reproduce` | a forwardAuth guard that is neither Authentik nor a bot guard (AI bot block, Turnstile, Anubis, x402). The Island would serve the route without it. Exclude the Deployment or namespace, with the reason |
+| `island-proxy: ...: uses basic auth, and its Secret ...` or `uses two basic-auth Secrets` | fix the app's basicAuth Middleware, or exclude the app |
+| `island-proxy: ...: Service <svc> port <p>: island-proxy cannot listen on that port of the node IP` | the Precision already uses that port. Exclude the app, or change its Service port |
+| `island-proxy: ...: host ... is not a plain DNS name` or `path ... has characters island-proxy does not route` | fix the Ingress, or exclude the app |
+| `precision.unlisted_probe ... is on host ..., which <app> moves` | pick a probe URL on a host that stays in Sofia |
 
 ## Open the window
 
@@ -56,27 +65,36 @@ The R730 must be up. Run:
 homelab maintenance start
 ```
 
-It prints `Opening a maintenance window at <time>.` It refuses at once while `precision.plug_entity` is empty. Then it runs the same checks as `check` and refuses on any blocker, before it changes anything. Then it prints one line per step: the step name, the app or `window`, and `running` or `already done`. The steps run in this order:
+It prints `Opening a maintenance window at <time>.` It refuses at once while `precision.plug_entity` is empty. Then it runs the same checks as `check` and refuses on any blocker. It also checks each database it would copy, and refuses with `these databases would not survive the copy to the island and back` when one has an extension, an object of another role, or a privilege, setting or comment that the round trip would lose. All this happens before it changes anything. The moved set it computes here is saved in the window record and used until `end`.
+
+Then it prints one line per step: the step name, the app or `window`, and `running` or `already done`. The apps run in tier order, highest first, so Authentik comes first. The steps run in this order:
 
 | Step | For | What it does |
 |---|---|---|
-| `marker` | window | sets `active=true` in Vault `secret/maintenance` and the key `active` in Workers KV. From here `scripts/tg` and `first-party-deploy` refuse the listed stacks |
+| `marker` | window | sets `active=true` in Vault `secret/maintenance` and the key `active` in Workers KV. From here `scripts/tg` refuses every stack and `first-party-deploy` every deploy |
 | `wake` | window | switches the plug on and waits up to 15 minutes for `dell-worker` to be Ready |
 | `tether-pause` | window | stops `physical-node-tether.timer` on the Precision |
-| `island-base` | window | creates `island-postgres` and `island-garage` in namespace `island` |
+| `island-base` | window | creates `island-postgres`, with its port 6432 forwarder, and `island-garage` in namespace `island` |
+| `island-services` | window | creates `island-redis`, empty and with Sofia's ACL users, and `island-proxy` |
 | `secret-copies` | each app | copies each Secret the app uses to `<name>-twin` |
 | `suspend-cronjobs` | each app | suspends the CronJobs that mount the app's PVCs |
-| `scale-down` | each app | scales the Sofia Deployment to 0. The app is down from here |
+| `sablier-off` | each app | sets `sablier.enable=false` on the Sofia Deployment, so Sablier does not wake it |
+| `scale-down` | each app | records the replicas, then scales the Sofia Deployment to 0. The app is down from here. For Authentik, it first records and stops `goauthentik-worker`, so the worker writes nothing the copy misses; sign-in is down from here |
 | `copy-db` | each app | creates the owner role, then copies each database to `island-postgres` |
 | `copy-pvc` | each app | copies each PVC to a `local-path` volume on the Precision and compares the sha256 lists of both sides |
 | `copy-buckets` | each app | mirrors the app's Garage buckets to `island-garage` |
-| `twin` | each app | creates the Twin and its NetworkPolicy and waits for it to be Ready. The app is up again, served from the Island through Sofia Traefik |
-| `island-edge` | window | creates `island-proxy` and one `island-connector-<tunnel>` per tunnel |
-| `local-gate` | window | on the Precision, `curl --connect-to ::127.0.0.1:443` gets 200 from each listed host and from `precision.unlisted_probe` through `island-proxy` |
-| `sofia-connectors-off` | window | scales `cloudflared/cloudflared` and `tatkovagradina/cloudflared` to 0 |
-| `public-gate` | window | each listed host and `precision.unlisted_probe` answer 200 through Cloudflare, and each island connector's `cloudflared_tunnel_total_requests` rises. The unlisted probe proves the path island connector, `island-proxy`, Sofia Traefik |
+| `twin` | each app | creates the Twin and its NetworkPolicy and waits until it is Available or Pending. The app is up again, served from the Island through Sofia Traefik |
+| `placement` | window | waits up to 5 minutes for every Twin to be Available or Pending, then prints `Pending Twins: none` or their names |
+| `island-edge` | window | creates one `island-connector-<tunnel>` per tunnel that serves a moved host |
+| `local-gate` | window | on the Precision, asks `island-proxy` as a connector would. Each moved host must answer `/` with a status from 100 to 499. Each forward-auth host must redirect to Authentik sign-in, also when the request carries a forged `X-Authentik-Username`. Authentik's health path and `precision.unlisted_probe` must answer 200 |
+| `sofia-connectors-off` | window | records the replicas, then scales `cloudflared/cloudflared` and `tatkovagradina/cloudflared` to 0 |
+| `public-gate` | window | the same hosts answer through Cloudflare, Authentik's health and `precision.unlisted_probe` answer 200, and each island connector's `cloudflared_tunnel_total_requests` rises. The unlisted probe proves the path island connector, `island-proxy`, Sofia Traefik |
 
-The last line is `R730 safe to shut down`.
+The gates skip a host whose `/` goes to a Pending Twin, and a host whose `/` belongs to a Deployment that stays, where `island-proxy` answers 503. The last line is `R730 safe to shut down`.
+
+### Pending Twins
+
+When the Precision has no room, the scheduler places higher tiers first and evicts lower ones. A Twin left Pending is not a failure. Its hosts show Saved pages, and its data is already on the Island. If room frees up while the R730 is still on, it starts. Once the R730 is off, nothing is scheduled. To change who wins, move a namespace between tiers with `tiers` in the list, or exclude something.
 
 ### When a step fails
 
@@ -85,13 +103,14 @@ The last line is `R730 safe to shut down`.
 | Message | Meaning |
 |---|---|
 | `maintenance start: preflight: N blocker(s) ...` | nothing changed. Fix the blockers that `check` lists |
+| `maintenance start: these databases would not survive the copy ...` | nothing changed. Fix each named database in Sofia, or exclude its app |
 | `maintenance start: step <name> (<app>): <error>` | the step itself failed |
 | `maintenance start: step <name> (<app>): check: <error>` | the step ran, but its check failed |
 | `maintenance start: step <name> (<app>): save progress: <error>` | the step worked, but the window record in Vault was not written |
 
 `<app>` is `window` for a window-wide step. Every earlier step stays in place. Read the error, fix the cause, then choose:
 
-- Run `start` again. It prints `Resuming the maintenance window opened at <time>.`, skips each step whose result is already in place and goes on from the failed one. It uses the list saved when the window opened, not the file. A resumed `start` does not run the `check` preflight again.
+- Run `start` again. It prints `Resuming the maintenance window opened at <time>.`, skips each step whose result is already in place and goes on from the failed one. It uses the moved set and list saved when the window opened, not the file. A resumed `start` does not run the preflight again.
 - Run `abort` to put everything back as it was.
 
 Common causes:
@@ -101,34 +120,42 @@ Common causes:
 | `marker` | the Vault token expired, or Cloudflare answered 401, 403 or 429. The CLI stops at the first one and makes no second call |
 | `wake` | HA London does not answer, or `dell-worker` was not Ready within 15 minutes. Check the GRUB default and the Tang unlock |
 | `tether-pause` | SSH to `wizard@192.168.8.20` failed, or `sudo -n` asked for a password |
+| `island-services` | the Sofia Redis ACL file could not be read, or has no default user. Or a moved host's basic-auth Secret holds a hash that is not bcrypt, which Caddy cannot check: rehash its users and run `start` again. Or no enabled Calico IPv4 pool hands out pod addresses, so pg_hba and the sibling listeners could admit no Twin: check `kubectl get ippools.crd.projectcalico.org`. A resumed `start` uses the saved list, so to exclude the app instead, run `abort` first |
 | `copy-db` | the role password Secret changed, or `pg_dump` failed. The app is already scaled to 0, so re-run `start` or `abort` soon |
 | `copy-pvc` | the sha256 lists of the two sides differ, or `tar` failed |
-| `twin` | the Twin did not become Ready. Run `kubectl -n <ns> describe pod -l island-twin=true` |
-| `local-gate` | `island-proxy` does not route a host, or a Twin answers with an error |
+| `twin` | the Twin's Deployment cannot create its pod. The message quotes why. Run `kubectl -n <ns> describe deploy <name>-twin` |
+| `placement` | a Twin was scheduled but did not become Available in 5 minutes. Run `kubectl -n <ns> describe pod -l island-twin=true` |
+| `local-gate` | `island-proxy` does not route a host, a Twin answers 5xx, or forward auth lets a request through |
 | `public-gate` | Cloudflare still sends traffic elsewhere, or a connector did not register |
 
 ## Shut the R730 down
 
 Shut the R730 down only after `R730 safe to shut down`. Follow `docs/runbooks/proxmox-host-restart.md`.
 
-From `sofia-connectors-off` until power-off, unlisted traffic goes from the London connector to Sofia Traefik over the site tunnel. That is expected.
+From `sofia-connectors-off` until power-off, traffic for hosts that stay goes from the London connector to Sofia Traefik over the site tunnel. That is expected.
 
 ## During the window
 
 **What works:**
 
-- Each listed host answers read-write from its Twin, through Cloudflare and the island connectors.
+- Each moved host answers read-write from its Twin, through Cloudflare and the island connectors.
+- Authentik sign-in works against its Twin, for apps that use OIDC and for moved hosts behind forward auth.
+- A Twin reaches a moved sibling by its Service name, over HTTP.
 - The kubelet on the Precision restarts a crashed container.
 - mx2's gatus alerts to Slack when the window is open over 12 h. See "The window alert on mx2" below.
 
 **What does not work:**
 
-- Unlisted hosts show a Saved page, or the site's outage page when no copy exists. `island-proxy` answers 502 for them at once after power-off.
-- A deleted pod, a new pod or a Precision reboot stays down until the R730 returns. Calico IPAM needs the API, and the State volume needs Tang.
-- Listed hosts have no Traefik middlewares: no rate limit, bot block or CSP. They have no Authentik sign-in. Cloudflare's own protections stay.
-- Each app loses the names its entry allows. Vaultwarden loses `mail.viktorbarzin.me`, so email 2FA codes, invites and new-device mail fail. The shop loses Listmonk, Rybbit, GlitchTip, its telemetry and Authentik sign-in. Shop order mail still goes through Brevo.
-- No deploys of listed apps. `scripts/tg` refuses the listed stacks and `cloudflared`. `first-party-deploy` refuses listed Deployments. **Do not deploy a listed app from its own repo** either: the shop's own deploy pipeline in `viktor/tatkovagradina` is not gated.
-- A Wi-Fi drop on the Precision takes the listed hosts down until it reconnects.
+- Hosts that stay in Sofia show a Saved page, or the site's outage page when no copy exists. `island-proxy` answers 502 for them at once after power-off. The hosts of a Pending Twin do the same.
+- On a host shared with a Deployment that stays, the staying Deployment's paths answer 503.
+- A deleted pod, a new pod, an evicted Twin or a Precision reboot stays down until the R730 returns. Calico IPAM and the scheduler need the API, and the State volume needs Tang.
+- Moved hosts have no Traefik middlewares apart from Authentik forward auth and basic auth, which `island-proxy` reproduces: no rate limit, AI bot block, Turnstile, Anubis, x402, CrowdSec or CSP. Public sites such as the blog are open to crawlers for the window. Cloudflare's own protections stay. A route behind an IP allow list or another forwardAuth does not get this far: `check` blocks the window until it is excluded.
+- Each app loses its **Absent services**; `check` names them per app. Mail is one: Vaultwarden email 2FA codes, invites and new-device mail fail, and so does Authentik password-reset and invitation mail. Shop order mail still goes through Brevo.
+- Authentik's background tasks queue in its database. The Sofia worker stops at Authentik's `scale-down` and runs them after `end`.
+- notify-adapter, Cloud's oauth2-proxy and three Cloud project proxies call Authentik by its in-cluster name. They lose it from Authentik's `scale-down` until the R730 is off, and from its boot until `end`.
+- Redis on the Island starts empty. What apps write there is gone after `end`; Sofia Redis keeps what it held before.
+- No applies and no deploys. `scripts/tg` refuses every stack, so CI applies and drift detection fail too. `first-party-deploy` refuses every deploy. **Do not deploy a Moved app from its own repo** either: those pipelines, the shop's in `viktor/tatkovagradina` among them, are not gated.
+- A Wi-Fi drop on the Precision takes the moved hosts down until it reconnects.
 
 ## Close the window
 
@@ -138,17 +165,17 @@ Wait until the R730 is up, every Sofia node is Ready and Vault is unsealed. Log 
 homelab maintenance end
 ```
 
-It prints `Closing the maintenance window opened at <time>.` and uses the list saved when the window opened. The steps run in this order:
+It prints `Closing the maintenance window opened at <time>.` and uses the moved set and list saved when the window opened. The apps come back in reverse tier order, so Authentik is last and sign-in stays on its Twin while the others restore. The steps run in this order:
 
 | Step | For | What it does |
 |---|---|---|
-| `connectors-back` | window | scales the Sofia cloudflared Deployments back to their recorded replicas and waits, then deletes the island connectors and `island-proxy`. Sofia Traefik reaches the Twins through the app Services |
+| `connectors-back` | window | scales the Sofia cloudflared Deployments back to their recorded replicas and waits, then deletes the island connectors. Sofia Traefik reaches the Twins through the app Services |
 | `twin-down` | each app | scales the Twin to 0. The app is down from here |
-| `restore-db` | each app | creates `<db>_restore` and restores the Island copy into it in one transaction. Compares the row count of every table. Blocks connections to both databases, ends their sessions, swaps the names and allows connections again. The old database stays as `<db>_prewindow_<YYYYMMDD>` |
+| `restore-db` | each app | creates `<db>_restore` and restores the Island copy into it in one transaction. Compares the row count of every table. Blocks connections to both databases, ends their sessions, swaps the names and allows connections again. The old database stays as `<db>_prewindow_<YYYYMMDD>t<HHMMSS>` |
 | `restore-pvc` | each app | mirrors each volume back to its Sofia PVC with deletion, so no stale SQLite `-wal` or `-shm` file stays. Compares checksums and runs `PRAGMA integrity_check` on each SQLite file |
 | `restore-buckets` | each app | mirrors the buckets back |
-| `cleanup-app` | each app | deletes the Twin, its Secret copies and volume copies. Scales the Sofia Deployment back and resumes its CronJobs |
-| `island-down` | window | deletes `island-postgres` and `island-garage`. Their data stays |
+| `cleanup-app` | each app | deletes the Twin, its Secret copies and volume copies. Scales the Sofia Deployment back, then the Authentik worker for Authentik, turns Sablier back on where `start` turned it off, and resumes its CronJobs |
+| `island-down` | window | deletes `island-postgres`, `island-garage`, `island-redis` and `island-proxy`. The Postgres and Garage data stay |
 | `marker-clear` | window | clears the marker in Vault and Workers KV |
 | `tether-resume` | window | starts `physical-node-tether.timer` again |
 | `precision-off` | window | runs `systemctl poweroff` on the Precision, waits up to 5 minutes for it to stop, waits 30 s more, then switches the plug off |
@@ -178,11 +205,11 @@ If the marker is set but Vault holds no window record, `end` refuses. Run `abort
 homelab maintenance abort
 ```
 
-Use it when `start` failed and you do not want to finish it. It prints `Aborting the maintenance window opened at <time>.` and uses the list saved when the window opened.
+Use it when `start` failed and you do not want to finish it. It prints `Aborting the maintenance window opened at <time>.` and uses the moved set and list saved when the window opened.
 
 1. `connectors-back` runs first, as in `end`.
-2. The apps go back in reverse list order:
-   - an app that has not finished `copy-db` gets `undo-app`: its Secret copies are deleted, its CronJobs resume and the Sofia Deployment goes back to its recorded replicas. Sofia still holds its data;
+2. The apps go back in reverse start order:
+   - an app that has not finished `copy-db` gets `undo-app`: its Secret copies are deleted, its CronJobs resume, Sablier is turned back on and the Sofia Deployment goes back to its recorded replicas, with the Authentik worker for Authentik. Sofia still holds its data;
    - an app that finished `copy-db` runs the `end` steps for that app;
    - an app already through `cleanup-app` is skipped.
 3. The window-wide steps of `end` run: `island-down`, `marker-clear`, `tether-resume` and `precision-off`.
@@ -195,36 +222,56 @@ The last line is `Maintenance window aborted. The Precision is off.` With no win
 homelab maintenance purge
 ```
 
-It runs `rm -rf /var/lib/state/island` on the Precision over SSH, then drops every `<db>_prewindow_*` database of the listed apps in Sofia. It refuses while a window is open. The Precision must be on and reachable. Run it once you trust the restored data.
+It drops every `<db>_prewindow_<YYYYMMDD>t<HHMMSS>` database in Sofia, found by that name pattern, then runs `rm -rf /var/lib/state/island` on the Precision over SSH. If the Precision is off, its Island data stays and the next `start` wipes it. It refuses while a window is open. Run it once you trust the restored data.
 
 ## Drill before first use
 
-Run this with the R730 up, before the first real window. It takes 2 h. During it, every unlisted public site serves Saved pages or outage pages. Avoid Tuesday 10:00-11:05 UTC.
+Run this with the R730 up, before the first real window. It takes 2 h. During it, every host that stays in Sofia serves Saved pages or outage pages. Avoid Tuesday 10:00-11:05 UTC.
 
-1. Run `homelab maintenance start`.
-2. On the Precision, drop all traffic to `10.0.0.0/8` except its own Calico block. Keep the Sofia connectors at 0 replicas, so only the island connectors serve.
+1. Run `homelab maintenance start`. Time Authentik's `scale-down` to its `twin` step: that is how long sign-in is down.
+2. On the Precision, drop all traffic to `10.0.0.0/8` except its own Calico blocks. Keep the Sofia connectors at 0 replicas, so only the island connectors serve.
 3. During the 2 h:
    - restart `calico-node` and `kube-proxy` on the Precision;
    - restart one Twin container and one island connector;
    - kill one Twin's sandbox with `crictl stopp`, to confirm the documented limit;
-   - write through each listed app: a Vaultwarden item and a test shop order.
-4. Remove the block and run `homelab maintenance end`.
+   - write through Moved apps: a Vaultwarden item and a test shop order;
+   - sign in through Authentik on one OIDC app and on one forward-auth host, and check that an anonymous request to the forward-auth host gets the sign-in page.
+4. Remove the block and run `homelab maintenance end`. Time Authentik's `twin-down` to its `cleanup-app` step.
 
 The drill passes when:
 
-- every listed host answered and accepted writes throughout;
+- every moved host without a Pending Twin answered and accepted writes throughout;
+- sign-in worked on the Island, and stopped only during the two Authentik copies;
 - Island pods kept their original UIDs after reconnect;
 - the writes are in CNPG and in the Sofia PVC after `end`;
-- unlisted hosts showed Saved pages or outage pages.
+- hosts that stay showed Saved pages or outage pages.
 
 It also settles the open behaviours: the CNPG image without the operator, `hostAliases` on hostNetwork pods, the source address of host-to-hostPort traffic, and Calico and kube-proxy restarts without the API.
 
-## Add an app to the list
+## When the gate refuses
 
-1. Check that the app fits the rules. Its state is in the shared Postgres, in PVCs of 1 GiB or less, or in Garage buckets of 1 GiB used or less. None of its hosts has Authentik forward auth.
-2. Add an entry under `apps` in `maintenance-apps.yaml`: `namespace`, `deployment`, `stack`, `tunnel`, `hosts`, a free `host_port` and `allow`. Keep one key per line, because `scripts/maintenance-gate.py` reads the file without a YAML library.
-3. Run `homelab maintenance check`. Add a name to `allow` only when the app can do without it during a window.
-4. Commit the change. The gate and the next window read the new entry.
+The gate prints `maintenance-gate: refused stack <name>: <reason>`, or `refused deploy <ns>/<deploy>` for a deploy. Then `scripts/tg` prints `stack '<name>' was refused by the maintenance gate; its reason is above`, and `first-party-deploy` prints `deploy of <app> refused by the maintenance gate`.
+
+| `<reason>` starts with | Meaning |
+|---|---|
+| `Vault secret/maintenance#active is true` | a window is open. Run `end`, or `abort` for a window you do not want |
+| `this Vault token cannot read ...` | your token lacks a grant. It says nothing about a window. Use an admin or CI token, or push and let CI apply |
+| `marker unreadable: the Vault token is missing, expired or revoked` | run `vault login -method=oidc` and retry |
+| `marker unreadable:` anything else | a window may or may not be open. Vault is down or answered something unexpected. While the R730 is off this is expected; otherwise fix Vault and retry |
+
+## Change what moves
+
+Every Deployment moves unless the list or the rules keep it in Sofia, so a new app takes part in the next window with no list edit. To change that, edit `maintenance-apps.yaml`:
+
+| You want | Edit |
+|---|---|
+| a namespace, or one Deployment, to stay | add `{namespace: <ns>, deployment: <name>, reason: "..."}` under `exclude`. Leave out `deployment` for the whole namespace |
+| an app to move without a Sofia service it can do without | add the name to `absent.namespaces.<ns>`, or to `absent.shared` when every app may lose it. A name is a host, `<service>.<namespace>`, `ns:<namespace>` or an IP address |
+| a namespace in another tier | add it to `tiers.user_facing` or `tiers.internal` |
+
+Then run `homelab maintenance check` and read the moved set and `Staying:`. Commit the change. An open window keeps the list it saved at `start`.
+
+The reasons a Deployment stays are in `docs/architecture/maintenance-window.md`, "The move rules". Some need a change in the app's stack instead: a container with no memory request or limit, a PVC over 1Gi, or a password in plain text.
 
 ## The window alert on mx2
 

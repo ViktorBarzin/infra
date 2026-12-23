@@ -54,6 +54,17 @@ resource "kubernetes_deployment" "jsoncrack" {
           port {
             container_port = 8080
           }
+          # Peak working set 18.3 MiB over 90 days. Set here, not left to the
+          # namespace LimitRange, so a maintenance Twin copied from this
+          # Deployment knows how much memory to reserve.
+          resources {
+            requests = {
+              memory = "64Mi"
+            }
+            limits = {
+              memory = "64Mi"
+            }
+          }
         }
       }
     }

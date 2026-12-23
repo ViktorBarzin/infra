@@ -14,9 +14,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// parseMtList decodes maintenance-apps.yaml and checks it (list.file,
-// list.rules). Unknown keys are an error, so a typo cannot drop a rule.
+// parseMtList decodes maintenance-apps.yaml and checks it (list.excludes).
+// Unknown keys are an error, so a typo cannot drop a rule.
 func parseMtList(raw []byte) (mtList, error) {
+	var top map[string]yaml.Node
+	if err := yaml.Unmarshal(raw, &top); err == nil {
+		if _, ok := top["apps"]; ok {
+			return mtList{}, fmt.Errorf("%s: apps is gone (ADR-0055): the list holds exclude entries, and check computes what moves", mtListFile)
+		}
+	}
 	var l mtList
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
@@ -27,6 +33,20 @@ func parseMtList(raw []byte) (mtList, error) {
 		return mtList{}, fmt.Errorf("%s: %w", mtListFile, err)
 	}
 	return l, nil
+}
+
+var (
+	mtListHost  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
+	mtListLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$`)
+)
+
+// mtValidAbsentName says whether n is a lowercase host, a "<svc>.<ns>"
+// name, "ns:<namespace>" or an IP address.
+func mtValidAbsentName(n string) bool {
+	if ns, ok := strings.CutPrefix(n, "ns:"); ok {
+		return mtListLabel.MatchString(ns)
+	}
+	return net.ParseIP(n) != nil || mtListHost.MatchString(n)
 }
 
 func (l mtList) validate() error {
@@ -59,13 +79,6 @@ func (l mtList) validate() error {
 	}
 
 	ports := map[int]string{}
-	claim := func(port int, owner string) {
-		if prev, ok := ports[port]; ok {
-			errs = append(errs, fmt.Errorf("%s: port %d is already used by %s", owner, port, prev))
-			return
-		}
-		ports[port] = owner
-	}
 	for _, name := range sortedKeys(l.Tunnels) {
 		tn := l.Tunnels[name]
 		where := "tunnel " + name
@@ -73,40 +86,63 @@ func (l mtList) validate() error {
 		need(where, "deployment", tn.Deployment)
 		need(where, "secret", tn.Secret)
 		need(where, "key", tn.Key)
+		if len(tn.Domains) == 0 {
+			errs = append(errs, fmt.Errorf("%s: domains is empty; it needs at least one", where))
+		}
+		for _, d := range tn.Domains {
+			if !mtListHost.MatchString(d) {
+				errs = append(errs, fmt.Errorf("%s: domain %q is not a lowercase host", where, d))
+			}
+		}
 		if tn.MetricsPort < 1024 || tn.MetricsPort > 65535 {
 			errs = append(errs, fmt.Errorf("%s: metrics_port %d is outside 1024-65535", where, tn.MetricsPort))
 			continue
 		}
-		claim(tn.MetricsPort, where+" metrics_port")
-	}
-
-	if len(l.Apps) == 0 {
-		errs = append(errs, errors.New("apps: the list is empty"))
-	}
-	seen := map[string]bool{}
-	for i, a := range l.Apps {
-		where := fmt.Sprintf("apps[%d] %s", i, a.key())
-		need(where, "namespace", a.Namespace)
-		need(where, "deployment", a.Deployment)
-		need(where, "stack", a.Stack)
-		if _, ok := l.Tunnels[a.Tunnel]; !ok {
-			errs = append(errs, fmt.Errorf("%s: tunnel %q is not a key of tunnels", where, a.Tunnel))
-		}
-		if len(a.Hosts) == 0 {
-			errs = append(errs, fmt.Errorf("%s: needs at least one host", where))
-		}
-		for _, h := range a.Hosts {
-			need(where, "host", h)
-		}
-		if seen[a.key()] {
-			errs = append(errs, fmt.Errorf("%s: %s is listed twice", where, a.key()))
-		}
-		seen[a.key()] = true
-		if a.HostPort < 1024 || a.HostPort > 65535 {
-			errs = append(errs, fmt.Errorf("%s: host_port %d is outside 1024-65535", where, a.HostPort))
+		if prev, ok := ports[tn.MetricsPort]; ok {
+			errs = append(errs, fmt.Errorf("%s: metrics_port %d is already used by %s", where, tn.MetricsPort, prev))
 			continue
 		}
-		claim(int(a.HostPort), where+" host_port")
+		ports[tn.MetricsPort] = where
+	}
+
+	seen := map[string]bool{}
+	for i, e := range l.Exclude {
+		key := e.Namespace
+		if e.Deployment != "" {
+			key += "/" + e.Deployment
+		}
+		where := fmt.Sprintf("exclude[%d] %s", i, key)
+		need(where, "namespace", e.Namespace)
+		need(where, "reason", e.Reason)
+		if seen[key] {
+			errs = append(errs, fmt.Errorf("%s: %s is excluded twice", where, key))
+		}
+		seen[key] = true
+	}
+
+	checkNames := func(where string, names []string) {
+		for _, n := range names {
+			if !mtValidAbsentName(n) {
+				errs = append(errs, fmt.Errorf("%s: %q is not a lowercase host, <svc>.<ns>, ns:<namespace> or IP", where, n))
+			}
+		}
+	}
+	checkNames("absent.shared", l.Absent.Shared)
+	for _, ns := range sortedKeys(l.Absent.Namespaces) {
+		if !mtListLabel.MatchString(ns) {
+			errs = append(errs, fmt.Errorf("absent.namespaces: %q is not a namespace name", ns))
+		}
+		checkNames("absent.namespaces."+ns, l.Absent.Namespaces[ns])
+	}
+
+	userFacing := map[string]bool{}
+	for _, ns := range l.Tiers.UserFacing {
+		userFacing[ns] = true
+	}
+	for _, ns := range l.Tiers.Internal {
+		if userFacing[ns] {
+			errs = append(errs, fmt.Errorf("tiers: namespace %s is in both user_facing and internal", ns))
+		}
 	}
 	return errors.Join(errs...)
 }
