@@ -4633,6 +4633,38 @@
         daemon_reload: true
       when: not ansible_check_mode
 
+    # ---- 8c2) the VM 300 drift check ----------------------------------------
+    # Same shape as the k8s node check above, for VM 300, the shared Windows
+    # machine that playbooks/vm300.yml owns (ADR-0055). Nightly, report only;
+    # the VM300Drift* rules in stacks/monitoring read what it pushes.
+    - name: Install the VM 300 drift check
+      ansible.builtin.copy:
+        src: ../scripts/vm300-drift-check
+        dest: /usr/local/bin/vm300-drift-check
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Install the VM 300 drift check units
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - vm300-drift-check.service
+        - vm300-drift-check.timer
+      notify: reload systemd
+
+    - name: Enable the VM 300 drift check timer
+      ansible.builtin.systemd_service:
+        name: vm300-drift-check.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
     # ---- 8d) Claude session store ingest ------------------------------------
     # Every Claude Code transcript on the box goes to the claude-sessions
     # ClickHouse (stacks/claude-sessions, ADR-0039). `homelab claude-sessions

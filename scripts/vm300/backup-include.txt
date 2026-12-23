@@ -1,0 +1,19 @@
+# What the nightly restic backup takes from VM 300 (ADR-0055); one path a line.
+# iVMS-4200: program, local server and its database
+C:\Program Files (x86)\iVMS-4200 Site
+# BabyWare (Paradox) data
+C:\Users\Public\Documents\Paradox Security Systems
+# SQL Server data (Microinvest TRZ); SQL Server's VSS writer keeps it consistent
+C:\Program Files\Microsoft SQL Server\MSSQL12.MSSQLSERVER\MSSQL\DATA
+# App settings, both Viber profiles, Emo's Windows T3 data
+C:\Users\Emo\AppData\Roaming
+C:\Users\Valia\AppData\Roaming
+C:\Users\wizard\AppData\Roaming\ViberPC
+C:\Users\Emo\.t3
+# Emo's and Valia's own files
+C:\Users\Emo\Desktop
+C:\Users\Emo\Documents
+C:\Users\Emo\Downloads
+C:\Users\Valia\Desktop
+C:\Users\Valia\Documents
+C:\Users\Valia\Downloads

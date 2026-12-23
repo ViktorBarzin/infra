@@ -1,0 +1,11 @@
+# VM 300 backs up at 04:30 Sofia time; pruning runs well after it and well
+# before the nightly chain's offsite step at 00:00 UTC. ADR-0055.
+[Unit]
+Description=Daily prune of VM 300's restic repository
+
+[Timer]
+OnCalendar=*-*-* 10:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
