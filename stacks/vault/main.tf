@@ -2318,6 +2318,16 @@ locals {
     ] if user.role == "namespace-owner"
   ])
 
+  # Database logins a namespace-owner may read (database/static-creds/<role>),
+  # appended to their namespace-owner policy. Ivan owns the Tatkova Gradina
+  # shop, so he reads the shop app's own login, which owns the tatkovagradina
+  # database: full read and write, schema included (Viktor, 2026-12-23, after
+  # his agent tried `kubectl exec` psql into dbaas four times and tripped
+  # K8sExecIntoSensitiveNamespace). The nightly pg_dump is the only backup.
+  namespace_owner_db_creds = {
+    ivanpetrov = ["pg-tatkovagradina"]
+  }
+
   # Unique namespaces across all namespace-owners
   user_namespaces = toset(flatten([
     for name, user in local.k8s_users : user.namespaces
@@ -2388,7 +2398,7 @@ resource "vault_policy" "namespace_owner" {
     path "kubernetes/creds/${ns}-deployer" {
       capabilities = ["read"]
     }
-    %{endfor}
+    %{endfor}${join("", [for role in lookup(local.namespace_owner_db_creds, each.key, []) : "\n# Database login (local.namespace_owner_db_creds)\npath \"database/static-creds/${role}\" {\n  capabilities = [\"read\"]\n}"])}
   EOT
 }
 
