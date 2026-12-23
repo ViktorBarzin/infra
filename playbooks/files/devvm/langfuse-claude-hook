@@ -1,0 +1,96 @@
+#!/usr/bin/python3 -I
+"""Send a Claude Code session to the Session viewer (specs/006-session-viewer).
+
+The managed Stop and SessionEnd hook of every devvm user
+(agent-hooks/hooks.json, langfuse-claude-*). It runs the hook script of the
+pinned langfuse-observability plugin (/opt/langfuse/claude-observability-plugin,
+playbooks/devvm.yml) with the user's keys from ~/.claude/langfuse.json, which
+t3-provision-users writes for roster users with session_viewer: true.
+
+The keys reach only this process and the plugin it runs: nothing goes in the
+env block of settings.json, which Claude Code exports into every command an
+agent runs. A user without the file costs one Python start and sends nothing.
+Every inherited LANGFUSE_*, CC_LANGFUSE_*, CLAUDE_PLUGIN_OPTION_* and UV_* name
+is dropped first: a repo's .claude/settings.json can set env for hooks, and the
+plugin reads plain env before anything else. uv runs with --no-config for the
+same reason: the hook runs in the session's cwd, where a repo's uv.toml or
+pyproject.toml would otherwise choose the index and cache for its dependency.
+
+Fails open: uv runs as a child with its output discarded and the wrapper always
+exits 0. A Stop hook that exits 2 keeps Claude from stopping and hands it the
+hook's stderr, and uv exits 2 when it cannot reach the index.
+Installed by playbooks/devvm.yml as /usr/local/libexec/langfuse/claude-hook.
+Tests: langfuse-claude-hook-test.py beside this file.
+"""
+import json
+import os
+import subprocess
+import sys
+
+PLUGIN_HOOK = "/opt/langfuse/claude-observability-plugin/hooks/langfuse_hook.py"
+UV = "/usr/local/bin/uv"
+# uv resolves the hook's `langfuse>=4.7,<5` as of this date, so a new release
+# does not run in anyone's session unreviewed. The day after the plugin's
+# v1.2.2 commit (2026-10-26); bump it with devvm_langfuse_claude_plugin_commit.
+UV_EXCLUDE_NEWER = "2026-10-27T00:00:00Z"
+# sources.never-blocks: each export gives up after 3 s, inside the plugin's own
+# 5 s flush cap. The managed hook's 5 s timeout bounds the turn end; uv and the
+# plugin may outlive it, bounded by uv's HTTP timeout and that flush cap.
+EXPORT_TIMEOUT_S = "3"
+INHERITED_PREFIXES = ("LANGFUSE_", "CC_LANGFUSE_", "CLAUDE_PLUGIN_OPTION_", "UV_")
+REQUIRED = ("public_key", "secret_key", "base_url")
+# After UV; the backfill (scripts/session-viewer/backfill.py) runs the same argv.
+UV_ARGS = ("run", "--no-config", "--quiet", "--script", PLUGIN_HOOK)
+
+
+def config(home, uid=None):
+    """The keys of the user uid (default: this process), or None when there are none to trust."""
+    path = os.path.join(home, ".claude", "langfuse.json")
+    try:
+        st = os.stat(path)
+        if st.st_uid != (os.getuid() if uid is None else uid) or st.st_mode & 0o022:
+            return None
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if not all(isinstance(data.get(k), str) and data[k] for k in REQUIRED):
+        return None
+    return data
+
+
+def hook_env(environ, cfg):
+    env = {k: v for k, v in environ.items() if not k.startswith(INHERITED_PREFIXES)}
+    env.update({
+        "LANGFUSE_PUBLIC_KEY": cfg["public_key"],
+        "LANGFUSE_SECRET_KEY": cfg["secret_key"],
+        "LANGFUSE_BASE_URL": cfg["base_url"],
+        # Images stay out: the object store is cluster-only (spec assumptions).
+        "CC_LANGFUSE_CAPTURE_IMAGES": "false",
+        "LANGFUSE_TIMEOUT": EXPORT_TIMEOUT_S,
+        "UV_EXCLUDE_NEWER": UV_EXCLUDE_NEWER,
+    })
+    user_id = cfg.get("user_id")
+    if isinstance(user_id, str) and user_id:
+        env["LANGFUSE_USER_ID"] = user_id
+    return env
+
+
+def main(environ, run=subprocess.run, uv=UV):
+    try:
+        cfg = config(environ.get("HOME", ""))
+        if cfg is None or not os.access(uv, os.X_OK):
+            return 0
+        # stdin stays inherited: the plugin reads the hook payload from it.
+        run([uv, *UV_ARGS],
+            env=hook_env(environ, cfg), stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, check=False)
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(dict(os.environ)))

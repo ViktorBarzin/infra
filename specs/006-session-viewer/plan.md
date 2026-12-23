@@ -4,7 +4,7 @@
 
 ## Summary
 
-Langfuse v4 runs in a new stack `stacks/langfuse` from the official Helm chart with every store external. It uses a `langfuse` database and user on the **Session store**'s ClickHouse server (store.shared-server), a `langfuse` database on the shared Postgres, a Garage bucket for its event queue, and a small Redis of its own, because the shared Redis evicts keys. The UI is public behind Authentik with Langfuse's own Authentik sign-in; `/api/public` is denied on the public host and served on a second, LAN-only host (access.*). Claude Code gets the Langfuse plugin machine-wide through managed settings and Codex through a managed Stop hook, and pi installs its Langfuse package per user. A roster flag `session_viewer` writes each user's project keys, so a user with no keys sends nothing (sources.per-user-switch). claude-agent-service gets the plugin through mounted managed settings and the Agents organisation's keys (sources.agents). A backfill, also the rebuild path when the viewer's data is lost (US4), replays the last 30 days of Claude Code and Codex transcripts through the same plugins, under the ingest's disk limit (backfill.*).
+Langfuse v4 runs in a new stack `stacks/langfuse` from the official Helm chart with every store external. It uses a `langfuse` database and user on the **Session store**'s ClickHouse server (store.shared-server), a `langfuse` database on the shared Postgres, a Garage bucket for its event queue, and a small Redis of its own, because the shared Redis evicts keys. The UI is public behind Authentik with Langfuse's own Authentik sign-in; `/api/public` is denied on the public host and served on a second, LAN-only host (access.*). Claude Code runs the Langfuse plugin's hook script from a managed Stop and SessionEnd hook, through a wrapper that reads the user's key file and hands the keys to that process alone; Codex gets a managed Stop hook, and pi installs its Langfuse package per user. A roster flag `session_viewer` writes each user's project keys to 0600 files, never to the `settings.json` env, so a user with no keys sends nothing (sources.per-user-switch). claude-agent-service gets the plugin through mounted managed settings and the Agents organisation's keys (sources.agents). A backfill, also the rebuild path when the viewer's data is lost (US4), replays the last 30 days of Claude Code and Codex transcripts through the same plugins, under the ingest's disk limit (backfill.*).
 
 ## Technical Context
 
@@ -35,7 +35,7 @@ Langfuse v4 runs in a new stack `stacks/langfuse` from the official Helm chart w
 | 1 | Stores: ClickHouse `langfuse` database and user, memory raise; Postgres database and rotating role; Garage bucket; Valkey in `langfuse` | the `langfuse` user can create a table in `langfuse` and cannot read `claude.lines`; hourly ingest and `homelab netsec sql` still work |
 | 2 | `stacks/langfuse`: chart, Authentik app (groups Home Server Admins and T3 Users), public UI host with `/api/public` denied, LAN-only intake host, internal monitor, down alert | Viktor signs in through Authentik; `/api/public/health` answers on the intake host and is refused on the public host from outside |
 | 3 | Organisations: wizard (headless init), emo, ivanpetrov, Agents; project keys into Vault; invitations for emo and ivanpetrov | each organisation has one project and keys in Vault |
-| 4 | devvm: plugin in managed settings, Codex managed hook, roster flag `session_viewer`, provisioner step writing each user's keys and pi package | a new Claude Code, pi and Codex session of wizard appears within 2 minutes; emo's appears only in his organisation |
+| 4 | devvm: plugin checkout at a pinned commit, managed Claude Code hooks running `/usr/local/libexec/langfuse/claude-hook` (keys from `~/.claude/langfuse.json`, `langfuse` resolved under `UV_EXCLUDE_NEWER`), Codex managed hook run from `$HOME`, roster flag `session_viewer`, provisioner step writing each user's key files and pi package | a new Claude Code, pi and Codex session of wizard appears within 2 minutes; emo's appears only in his organisation |
 | 5 | claude-agent-service: managed settings ConfigMap, keys from Vault, uv in the image | a fixer job's session appears in Agents |
 | 6 | Backfill: driver reads `(os_user, session_id, file)` for the last 30 days from the **Session store**, replays each file through the plugin as its user under `systemd-run -p IOReadIOPSMax=...` | session counts match within 2% (outcome.complete-30-days); a second run adds nothing |
 
@@ -52,10 +52,11 @@ stacks/vault/app_db_roles.tf                langfuse rotating role
 stacks/garage/main.tf                       langfuse bucket
 stacks/claude-agent-service/                managed settings ConfigMap, Langfuse env
 stacks/monitoring/.../prometheus_chart_values.tpl   LangfuseDown
-scripts/workstation/managed-settings.json   Langfuse plugin marketplace and enablement
-playbooks/devvm.yml                         Codex plugin checkout and managed Stop hook
+scripts/workstation/agent-hooks/hooks.json  managed Claude Code Stop and SessionEnd hooks, Codex Stop hook
+playbooks/files/devvm/langfuse-claude-hook  Claude Code hook wrapper: key file, clean env, pinned uv
+playbooks/devvm.yml                         uv, plugin checkouts, the wrapper at /usr/local/libexec/langfuse/claude-hook
 scripts/workstation/roster.yaml, roster_engine.py   session_viewer flag
 scripts/workstation/session_viewer_client.py         per-user keys for Claude Code, pi, Codex
 scripts/t3-provision-users.sh               install_session_viewer
-scripts/session-viewer-backfill.py          replay of the last N days; the rebuild path
+scripts/session-viewer/backfill.py          replay of the last N days; the rebuild path
 ```

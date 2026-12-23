@@ -63,6 +63,12 @@
             "command": "exec 2>/dev/null; [ -x /usr/local/bin/homelab ] || [ -f /usr/local/bin/homelab ] || exit 0; export AGENT_HOOKS_HARNESS=codex; homelab codex budget turn-end 2>/dev/null",
             "timeout": 10,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "exec 2>/dev/null; [ -x /opt/langfuse/codex-observability-plugin/dist/index.mjs ] || [ -f /opt/langfuse/codex-observability-plugin/dist/index.mjs ] || exit 0; export AGENT_HOOKS_HARNESS=codex; cd \"$HOME\" && LANGFUSE_CODEX_BASE_URL=https://langfuse-ingest.viktorbarzin.me node /opt/langfuse/codex-observability-plugin/dist/index.mjs",
+            "timeout": 5,
+            "onFailure": "continue"
           }
         ]
       }

@@ -12,10 +12,16 @@
 #   homelab netsec sql --------------HTTPS------> netsec_reader (SELECT netsec.*)
 #   stacks/agent-pool collector -----HTTP-------> pool_writer (INSERT claude.pool_requests)
 #   Grafana (stacks/monitoring) -----HTTP-------> grafana_reader (SELECT claude.pool_requests)
+#   Langfuse (stacks/langfuse) ------HTTP+native-> langfuse (database langfuse only)
 #
 # The netsec database (network IDS data) shares this server but not its
 # backup: backup.sh saves DATABASE claude and the netsec *_hourly rollups; the raw
 # netsec tables stay off NFS and offsite (Viktor, 2026-11-11).
+#
+# The langfuse database (the Session viewer, ADR-0057, spec 006) shares this
+# server too, and is not in the backup either: it is a copy, rebuilt by
+# replaying transcripts. Langfuse creates and migrates its own tables; only the
+# empty database is made here (schema.sql).
 #
 # Schema: files/schema.sql, run once by the image's initdb on an empty volume.
 # Later schema changes are applied by hand as the default user and copied into
@@ -36,11 +42,38 @@ resource "kubernetes_namespace" "claude_sessions" {
     name = local.namespace
     labels = {
       tier = local.tiers.aux
+      # The aux LimitRange caps a container at 4Gi; ClickHouse needs 6Gi since
+      # the Session viewer shares it (ADR-0057), so this namespace carries its
+      # own LimitRange below. The tier quota (limits 16Gi) still applies.
+      "resource-governance/custom-limitrange" = "true"
     }
   }
   lifecycle {
     # KYVERNO_LIFECYCLE_V1: goldilocks-vpa-auto-mode ClusterPolicy stamps this label on every namespace
     ignore_changes = [metadata[0].labels["goldilocks.fairwinds.com/vpa-update-mode"]]
+  }
+}
+
+# The aux tier's LimitRange with a 6Gi max instead of 4Gi.
+resource "kubernetes_limit_range" "claude_sessions" {
+  metadata {
+    name      = "claude-sessions-limits"
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+  }
+  spec {
+    limit {
+      type = "Container"
+      default = {
+        memory = "256Mi"
+      }
+      default_request = {
+        cpu    = "50m"
+        memory = "64Mi"
+      }
+      max = {
+        memory = "6Gi"
+      }
+    }
   }
 }
 
@@ -77,6 +110,23 @@ resource "kubernetes_manifest" "external_secret" {
     }
   }
   depends_on = [kubernetes_namespace.claude_sessions]
+}
+
+# The langfuse ClickHouse user's password (users.xml, LANGFUSE_PASSWORD).
+# Generated, so nobody types it (ADR-0046): Vault
+# secret/generated/langfuse/clickhouse, key password. stacks/langfuse reads the
+# same path with its own ExternalSecret for CLICKHOUSE_PASSWORD. Bump
+# wo_version to rotate: Reloader restarts ClickHouse here (reloader auto) and
+# Langfuse there.
+module "langfuse_clickhouse" {
+  source     = "../../modules/vault/generated_secret"
+  path       = "generated/langfuse/clickhouse"
+  keys       = { password = { length = 48 } }
+  wo_version = 1
+  external_secret = {
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+    name      = "clickhouse-langfuse"
+  }
 }
 
 # Encrypted, and on the SAS pool where database engines live
@@ -263,6 +313,16 @@ resource "kubernetes_deployment" "clickhouse" {
               }
             }
           }
+          # The Session viewer (stacks/langfuse, ADR-0057).
+          env {
+            name = "LANGFUSE_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = module.langfuse_clickhouse.secret_name
+                key  = "password"
+              }
+            }
+          }
           port {
             name           = "http"
             container_port = 8123
@@ -318,13 +378,16 @@ resource "kubernetes_deployment" "clickhouse" {
             name       = "backups"
             mount_path = "/backups"
           }
+          # 4Gi limit and 1Gi request until 2026-12-23; raised when Langfuse
+          # moved onto this server (ADR-0057). max_server_memory_usage in
+          # config.xml stays below the limit.
           resources {
             requests = {
               cpu    = "250m"
-              memory = "1Gi"
+              memory = "2Gi"
             }
             limits = {
-              memory = "4Gi"
+              memory = "6Gi"
             }
           }
         }

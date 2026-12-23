@@ -133,7 +133,8 @@ def test_codex_renders_only_codex_hook_entries():
     flat = " ".join(c for cs in names.values() for c in cs)
     assert "homelab codex budget gate" in " ".join(names["UserPromptSubmit"])
     assert "auto-learn.py" in " ".join(names["UserPromptSubmit"])   # saves the prompt
-    assert len(names["Stop"]) == 3 and len(names["SubagentStop"]) == 2
+    assert len(names["Stop"]) == 4 and len(names["SubagentStop"]) == 2
+    assert "codex-observability-plugin" in " ".join(names["Stop"])   # session viewer
     for script in ("scan-guard", "rm-guard"):
         assert script in " ".join(names["PreToolUse"])
     assert "fixer-suggest" in " ".join(names["PostToolUse"])
@@ -371,6 +372,27 @@ def test_committed_claude_hooks_name_every_claude_hook():
     presence = [h for groups in hooks.values() for g in groups for h in g["hooks"]
                 if "claude-presence" in h["command"]]
     assert {h["timeout"] for h in presence} == {3}
+
+
+def test_sources_devvm_codex_hook_ignores_a_repos_langfuse_config():
+    # The Codex plugin merges <cwd>/.codex/langfuse.json over the user's own
+    # and the hook runs in the session's cwd: from $HOME that layer is the
+    # user's file, and the pinned base URL outranks both files.
+    data = json.loads((RENDERED / "codex-hooks.json").read_text())
+    [cmd] = [h["command"] for g in data["hooks"]["Stop"] for h in g["hooks"]
+             if "codex-observability-plugin" in h["command"]]
+    assert '; cd "$HOME" && ' in cmd
+    assert "LANGFUSE_CODEX_BASE_URL=https://langfuse-ingest.viktorbarzin.me node " in cmd
+    assert cmd.index('cd "$HOME"') < cmd.index("node ")
+
+
+def test_sources_devvm_claude_hook_runs_on_stop_and_session_end_within_5_seconds():
+    # sources.never-blocks: the hook timeout is the hard stop.
+    hooks = json.loads((RENDERED / "claude-hooks.json").read_text())["hooks"]
+    for event in ("Stop", "SessionEnd"):
+        [h] = [h for g in hooks[event] for h in g["hooks"]
+               if "/usr/local/libexec/langfuse/claude-hook" in h["command"]]
+        assert h["timeout"] <= 5 and "async" not in h
 
 
 def test_claude_drop_in_is_only_the_hooks_block():

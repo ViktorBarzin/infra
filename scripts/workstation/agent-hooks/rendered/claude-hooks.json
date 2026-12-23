@@ -60,6 +60,11 @@
             "type": "command",
             "command": "[ -x /usr/local/libexec/agent-hooks/auto-learn.py ] || [ -f /usr/local/libexec/agent-hooks/auto-learn.py ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 /usr/local/libexec/agent-hooks/auto-learn.py",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/langfuse/claude-hook ] || [ -f /usr/local/libexec/langfuse/claude-hook ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 -I /usr/local/libexec/langfuse/claude-hook",
+            "timeout": 5
           }
         ]
       }
@@ -78,6 +83,11 @@
     "SessionEnd": [
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "[ -x /usr/local/libexec/langfuse/claude-hook ] || [ -f /usr/local/libexec/langfuse/claude-hook ] || exit 0; export AGENT_HOOKS_HARNESS=claude; python3 -I /usr/local/libexec/langfuse/claude-hook",
+            "timeout": 5
+          },
           {
             "type": "command",
             "command": "[ -x /usr/local/bin/claude-tmux-state ] || [ -f /usr/local/bin/claude-tmux-state ] || exit 0; export AGENT_HOOKS_HARNESS=claude; /usr/local/bin/claude-tmux-state clear 2>/dev/null || true",

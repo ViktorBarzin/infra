@@ -1,0 +1,231 @@
+# Langfuse chart values (stacks/langfuse/main.tf renders this with templatefile).
+# Every store is external (spec 006, ADR-0057):
+#   Postgres    langfuse database on the shared CNPG cluster, role pg-langfuse
+#   ClickHouse  langfuse database on the Session store's server (claude-sessions)
+#   Redis       the langfuse-valkey Deployment in this namespace (noeviction)
+#   S3          the Garage bucket langfuse, for the event queue only
+# The chart's own ingress is off; main.tf builds the ingresses.
+
+langfuse:
+  logging:
+    level: info
+    format: json
+
+  # Never rotate salt or encryptionKey: the salt hashes every API key and the
+  # encryption key protects encrypted columns, so a new value breaks both.
+  salt:
+    secretKeyRef:
+      name: ${app_secret}
+      key: salt
+  encryptionKey:
+    secretKeyRef:
+      name: ${app_secret}
+      key: encryption_key
+  nextauth:
+    url: https://${host}
+    secret:
+      secretKeyRef:
+        name: ${app_secret}
+        key: nextauth_secret
+
+  features:
+    telemetryEnabled: false
+    # AUTH_DISABLE_SIGNUP would also refuse a first-time SSO user. Authentik is
+    # the gate (authentik.tf binds Home Server Admins and T3 Users).
+    signUpDisabled: false
+    experimentalFeaturesEnabled: false
+
+  # Rendered as AUTH_DISABLE_USERNAME_PASSWORD: Authentik is the only sign-in
+  # (access.home-login-only).
+  auth:
+    disableUsernamePassword: true
+
+  image:
+    tag: "${langfuse_tag}"
+    pullPolicy: IfNotPresent
+
+  # Reloader restarts web and worker when a Secret marked
+  # reloader.stakater.com/match changes (a rotated database password, say).
+  deployment:
+    annotations:
+      reloader.stakater.com/search: "true"
+
+  ingress:
+    enabled: false
+
+  # Shared by web and worker.
+  additionalEnv:
+    # A fresh install has no v3 data to copy; without this the v4 background
+    # migration would need SYSTEM MERGES on the shared ClickHouse server.
+    - name: LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL
+      value: "false"
+    # The hourly legacy API-usage job reads system.query_log, which the
+    # claude-sessions server has removed; it would fail every hour.
+    - name: QUEUE_CONSUMER_V4_LEGACY_API_USAGE_QUEUE_IS_ENABLED
+      value: "false"
+    # The chart's auth.providers list has no Authentik entry, so the NextAuth
+    # Authentik provider is configured here.
+    - name: AUTH_AUTHENTIK_CLIENT_ID
+      value: "${oidc_client_id}"
+    - name: AUTH_AUTHENTIK_CLIENT_SECRET
+      valueFrom:
+        secretKeyRef:
+          name: ${oidc_secret}
+          key: client_secret
+    - name: AUTH_AUTHENTIK_ISSUER
+      value: "https://authentik.viktorbarzin.me/application/o/${oidc_client_id}"
+    # Joins wizard's first Authentik sign-in to the headless-init user of the
+    # same email. Authentik verifies every email it hands out.
+    - name: AUTH_AUTHENTIK_ALLOW_ACCOUNT_LINKING
+      value: "true"
+
+  web:
+    image:
+      registry: docker.io
+      repository: langfuse/langfuse
+    service:
+      port: 3000
+      # internal-monitor-sync makes "[Internal] langfuse" (ops.monitored).
+      annotations:
+        uptime.viktorbarzin.me/internal-monitor: "true"
+        uptime.viktorbarzin.me/internal-monitor-name: langfuse
+        uptime.viktorbarzin.me/internal-monitor-path: /api/public/health
+    pod:
+      additionalEnv:
+        - name: NODE_OPTIONS
+          value: "--max-old-space-size=1024"
+        # Headless initialization of wizard's organisation, project and API
+        # keys (Langfuse creates them on start when missing). The keys are at
+        # Vault secret/generated/langfuse/init-keys; the user signs in through
+        # Authentik only, so the password is never used.
+        - name: LANGFUSE_INIT_ORG_ID
+          value: wizard
+        - name: LANGFUSE_INIT_ORG_NAME
+          value: wizard
+        - name: LANGFUSE_INIT_PROJECT_ID
+          value: wizard-sessions
+        - name: LANGFUSE_INIT_PROJECT_NAME
+          value: Sessions
+        - name: LANGFUSE_INIT_PROJECT_PUBLIC_KEY
+          valueFrom:
+            secretKeyRef:
+              name: ${init_keys_secret}
+              key: public_key
+        - name: LANGFUSE_INIT_PROJECT_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: ${init_keys_secret}
+              key: secret_key
+        - name: LANGFUSE_INIT_USER_EMAIL
+          value: vbarzin@gmail.com
+        - name: LANGFUSE_INIT_USER_NAME
+          value: wizard
+        - name: LANGFUSE_INIT_USER_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: ${app_secret}
+              key: init_user_password
+    # No measurements yet; right-size with krr after a few weeks.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1536Mi
+    # The web container runs the Postgres and ClickHouse migrations before it
+    # listens; the first start runs every one of them. 60 x 10 s.
+    startupProbe:
+      enabled: true
+      failureThreshold: 60
+
+  worker:
+    image:
+      registry: docker.io
+      repository: langfuse/langfuse-worker
+    pod:
+      additionalEnv:
+        - name: NODE_OPTIONS
+          value: "--max-old-space-size=768"
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 1Gi
+    startupProbe:
+      enabled: true
+
+postgresql:
+  deploy: false
+  host: ${postgresql_host}
+  port: 5432
+  auth:
+    username: langfuse
+    database: langfuse
+    # Vault static role pg-langfuse, rotated weekly in its Tuesday slot.
+    existingSecret: ${db_secret}
+    secretKeys:
+      userPasswordKey: password
+  migration:
+    autoMigrate: true
+
+clickhouse:
+  deploy: false
+  host: http://clickhouse.claude-sessions.svc.cluster.local
+  httpPort: 8123
+  nativePort: 9000
+  database: langfuse
+  auth:
+    # users.xml in stacks/claude-sessions: grants on langfuse.* only
+    # (store.shared-server).
+    username: langfuse
+    existingSecret: ${clickhouse_secret}
+    existingSecretKey: password
+  migration:
+    url: clickhouse://clickhouse.claude-sessions.svc.cluster.local:9000
+    ssl: false
+    autoMigrate: true
+  # One server, no Keeper: Langfuse's unclustered migrations.
+  cluster:
+    enabled: false
+
+redis:
+  deploy: false
+  host: ${valkey_host}
+  port: 6379
+  # No password: the NetworkPolicy on langfuse-valkey admits this namespace
+  # only. An empty username keeps the connection string free of credentials.
+  auth:
+    username: ""
+    password: ""
+    database: 0
+
+s3:
+  deploy: false
+  storageProvider: s3
+  # stacks/garage local.app_buckets; the same values are in Vault
+  # secret/garage-apps/langfuse, the keys reach the pods through ${bucket_secret}.
+  bucket: langfuse
+  region: garage
+  endpoint: http://garage.garage.svc.cluster.local:3900
+  forcePathStyle: true
+  accessKeyId:
+    secretKeyRef:
+      name: ${bucket_secret}
+      key: S3_ACCESS_KEY_ID
+  secretAccessKey:
+    secretKeyRef:
+      name: ${bucket_secret}
+      key: S3_SECRET_ACCESS_KEY
+  eventUpload:
+    prefix: events/
+  # Exports and media hand the browser a presigned URL, and Garage is
+  # reachable only inside the cluster. Batch export is off. The chart sets the
+  # media bucket whatever mediaUpload.enabled says (that flag only skips its
+  # checks), so media is unused rather than off: no recorder sends images
+  # (CC_LANGFUSE_CAPTURE_IMAGES=false).
+  batchExport:
+    enabled: false
+  mediaUpload:
+    enabled: false
+    prefix: media/

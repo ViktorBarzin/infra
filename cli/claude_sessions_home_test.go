@@ -39,6 +39,10 @@ func TestClassifyHomeFile(t *testing.T) {
 		{".claude/sessions/1217656.10723c.key", homeSkip},
 		{".claude/state/github-token.txt", homeSkip},
 		{".claude/x/client_secret.json", homeSkip},
+		// Session viewer keys (specs/006-session-viewer, sources.per-user-switch)
+		{".claude/langfuse.json", homeSkip},
+		{".codex/langfuse.json", homeSkip},
+		{".pi/agent/langfuse.json", homeSkip},
 		// caches and runtime files
 		{".codex/logs_2.sqlite", homeSkip},
 		{".codex/logs_2.sqlite-wal", homeSkip},

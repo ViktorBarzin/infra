@@ -164,6 +164,11 @@ class User:
     # (specs/003-agent-pool, switch.per-user). False takes the Pool settings
     # out again, so the user's own setup-token signs in as before.
     agent_pool: bool = False
+    # Whether this user's Claude Code, pi and Codex sessions are sent to the
+    # Session viewer (specs/006-session-viewer, sources.per-user-switch). The
+    # provisioner writes the user's Langfuse project keys on; off takes them
+    # out again, so nothing is sent.
+    session_viewer: bool = False
 
 
 @dataclass(frozen=True)
@@ -185,6 +190,7 @@ class Account:
     infra_push: bool = False
     t3_serve: bool = True
     agent_pool: bool = False
+    session_viewer: bool = False
     # PRIVILEGED_GROUPS this account must not hold; the provisioner removes it
     # from any of them it is in.
     revoked_groups: tuple[str, ...] = ()
@@ -298,6 +304,11 @@ def _parse_user(os_user: str, spec: dict) -> User:
         raise RosterError(
             f"user {os_user!r}: agent_pool must be true or false, got {agent_pool!r}"
         )
+    session_viewer = spec.get("session_viewer", False)
+    if not isinstance(session_viewer, bool):
+        raise RosterError(
+            f"user {os_user!r}: session_viewer must be true or false, got {session_viewer!r}"
+        )
     t3_serve = spec.get("t3_serve", True)
     if not isinstance(t3_serve, bool):
         raise RosterError(
@@ -369,6 +380,7 @@ def _parse_user(os_user: str, spec: dict) -> User:
         t3_serve=t3_serve,
         full_name=full_name,
         agent_pool=agent_pool,
+        session_viewer=session_viewer,
     )
 
 
@@ -625,6 +637,7 @@ def derive_desired_state(
             infra_push=u.infra_push,
             t3_serve=u.t3_serve and not u.parked,
             agent_pool=u.agent_pool and not u.parked,
+            session_viewer=u.session_viewer and not u.parked,
             authentik_user=u.authentik_user,
             agents_repo=u.agents_repo,
             dotfiles=u.dotfiles,
@@ -885,6 +898,7 @@ def _desired_state_to_dict(ds: DesiredState) -> dict:
                 "infra_push": a.infra_push,
                 "t3_serve": a.t3_serve,
                 "agent_pool": a.agent_pool,
+                "session_viewer": a.session_viewer,
                 "authentik_user": a.authentik_user,
                 "agents_repo": a.agents_repo,
                 "dotfiles": a.dotfiles,

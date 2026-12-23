@@ -112,6 +112,11 @@ locals {
     # the app pod 5 (pool 4 + LISTEN), the migrate init container 1 and the
     # worker 3 (JOB_POOL_MAX).
     basket = { connection_limit = 10 }
+    # Langfuse, the Session viewer (stacks/langfuse, ADR-0057): users,
+    # organisations, projects, API keys, prompts and settings. Its web pod
+    # runs the Prisma migrations at start. Session data lives in ClickHouse,
+    # not here.
+    langfuse = {}
   }
 
   # Per-database parameter defaults: ALTER DATABASE <db> SET <parameter> =

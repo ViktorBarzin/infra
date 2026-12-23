@@ -137,5 +137,7 @@ The **Session viewer** adds a way to read sessions. It removes nothing: the **Se
 - Long text in a tool output may be shortened in the viewer; the full text stays in the **Session store**.
 - Images in sessions (screenshots) are not copied to the viewer: the home object store is reachable only inside the cluster, by decision. The text around them is.
 - A person's organisation is created once by hand in the viewer and then kept as its own state, like the **Pool**'s **Agent subscriptions**; the free edition has no way to create organisations from code.
+- The Agents organisation has two projects: one for claude-agent-service's main pod and one for its restricted and error-runner pods, which read untrusted input. A key read out of an untrusted pod reaches only that second project.
+- claude-agent-service runs that start Claude with a cleared environment (intake, reels, datenight) are not traced until that service passes the keys on.
 - trading-bot and orchestrator-sandbox are not sources: one calls the model API directly and the other is idle.
 - Viktor's existing home logins for emo and Ivan are used; no new accounts are created outside the home login.

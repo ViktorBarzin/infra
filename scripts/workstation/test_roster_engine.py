@@ -1366,3 +1366,40 @@ def test_agent_pool_reaches_the_desired_state():
 def test_agent_pool_must_be_a_bool():
     with pytest.raises(eng.RosterError, match="agent_pool"):
         _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, agent_pool: yes-please}}")
+
+
+def test_sources_per_user_switch_session_viewer_defaults_to_off():
+    # spec 006 sources.per-user-switch: one roster entry turns a user on.
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user}}")
+    assert r.users["emo"].session_viewer is False
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["session_viewer"] is False
+
+
+def test_sources_per_user_switch_session_viewer_reaches_the_desired_state():
+    r = _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, session_viewer: true}}")
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["session_viewer"] is True
+
+
+def test_sources_per_user_switch_session_viewer_is_off_for_a_parked_user():
+    r = _roster(
+        "users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, "
+        "session_viewer: true, parked: true}}"
+    )
+    d = eng._desired_state_to_dict(eng.derive_desired_state(r, {}))
+    assert d["accounts"]["emo"]["session_viewer"] is False
+
+
+def test_sources_per_user_switch_session_viewer_must_be_a_bool():
+    with pytest.raises(eng.RosterError, match="session_viewer"):
+        _roster("users: {emo: {authentik_user: e, k8s_user: emo, tier: power-user, session_viewer: yes-please}}")
+
+
+def test_sources_per_user_switch_the_committed_roster_switches_on_three_users():
+    # spec 006 sources.per-user-switch: wizard, emo and ivanpetrov are on.
+    import pathlib
+
+    text = (pathlib.Path(__file__).parent / "roster.yaml").read_text()
+    on = sorted(u for u, spec in eng.load_roster(text).users.items() if spec.session_viewer)
+    assert on == ["emo", "ivanpetrov", "wizard"]

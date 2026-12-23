@@ -22,6 +22,18 @@
             <max_memory_usage>1000000000</max_memory_usage>
             <date_time_input_format>best_effort</date_time_input_format>
         </netsec_writer>
+        <!-- Session viewer (Langfuse, stacks/langfuse, ADR-0057). Langfuse
+             sends its own settings with each request (async_insert=1,
+             wait_for_async_insert=1, a per-query max_memory_usage), so the
+             profile must not be readonly. All Langfuse queries together get
+             1.8 GB, the amount max_server_memory_usage rose by for it, so a
+             heavy trace view slows Langfuse and leaves the ingest and the
+             netsec inserts the 3.4 GB they had before. -->
+        <langfuse>
+            <readonly>0</readonly>
+            <async_insert>1</async_insert>
+            <max_memory_usage_for_user>1800000000</max_memory_usage_for_user>
+        </langfuse>
     </profiles>
     <!-- A runaway source (a NetFlow loop, an EVE storm) is refused here before
          it fills the disk. Sized at about 10x the 2026-11-10 rates: 99 NetFlow
@@ -123,5 +135,34 @@
                 <query>GRANT SELECT ON netsec.eve</query>
             </grants>
         </netsec_alerts>
+        <!-- Session viewer (Langfuse, stacks/langfuse, ADR-0057; spec 006
+             store.shared-server). Langfuse runs its own migrations as this
+             user, so it owns every table in the langfuse database and may
+             create, alter and drop them there. It has no grant on claude.* or
+             netsec.*, so it cannot read the Session store or the network data.
+             The database itself is made by hand as default before the first
+             Langfuse start (schema.sql). Grants: Langfuse's user-permissions
+             list for a single node (CLICKHOUSE_CLUSTER_ENABLED=false), without
+             the historic-backfill grants: the install is fresh and runs with
+             LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL=false.
+             system.query_log is removed on this server (config.xml), so its
+             grant matches no table; Langfuse's query_log job is switched off
+             in stacks/langfuse (QUEUE_CONSUMER_V4_LEGACY_API_USAGE_QUEUE_IS_ENABLED
+             false). Password: Vault secret/generated/langfuse/clickhouse
+             (main.tf, module langfuse_clickhouse). -->
+        <langfuse>
+            <password from_env="LANGFUSE_PASSWORD"/>
+            <profile>langfuse</profile>
+            <quota>default</quota>
+            <networks><ip>::/0</ip></networks>
+            <grants>
+                <query>GRANT SELECT, INSERT, ALTER UPDATE, ALTER DELETE, CREATE, DROP TABLE, DROP VIEW, ALTER ADD COLUMN, ALTER MODIFY COLUMN, ALTER DROP COLUMN, ALTER VIEW MODIFY QUERY, ALTER ADD INDEX, ALTER DROP INDEX, ALTER MATERIALIZE INDEX, ALTER SETTINGS, ALTER MATERIALIZE COLUMN ON langfuse.*</query>
+                <query>GRANT SELECT(database, table, name, partition, partition_id, active, rows) ON system.parts</query>
+                <query>GRANT SELECT(database, table, is_done) ON system.mutations</query>
+                <query>GRANT SELECT(database, name, engine) ON system.tables</query>
+                <query>GRANT SELECT ON system.processes</query>
+                <query>GRANT SELECT ON system.query_log*</query>
+            </grants>
+        </langfuse>
     </users>
 </clickhouse>

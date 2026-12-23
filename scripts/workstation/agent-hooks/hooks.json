@@ -88,6 +88,30 @@
       "when": {"piProvider": "openai-codex"}
     },
     {
+      "name": "langfuse-codex",
+      "event": "Stop",
+      "command": "cd \"$HOME\" && LANGFUSE_CODEX_BASE_URL=https://langfuse-ingest.viktorbarzin.me node /opt/langfuse/codex-observability-plugin/dist/index.mjs",
+      "requires": "/opt/langfuse/codex-observability-plugin/dist/index.mjs",
+      "timeout": 5,
+      "harnesses": {"codex": "hook"}
+    },
+    {
+      "name": "langfuse-claude-stop",
+      "event": "Stop",
+      "command": "python3 -I /usr/local/libexec/langfuse/claude-hook",
+      "requires": "/usr/local/libexec/langfuse/claude-hook",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
+      "name": "langfuse-claude-session-end",
+      "event": "SessionEnd",
+      "command": "python3 -I /usr/local/libexec/langfuse/claude-hook",
+      "requires": "/usr/local/libexec/langfuse/claude-hook",
+      "timeout": 5,
+      "harnesses": {"claude": "hook"}
+    },
+    {
       "name": "presence-release-subagent",
       "event": "SubagentStop",
       "command": "/usr/local/libexec/claude-presence/release 2>/dev/null || true",

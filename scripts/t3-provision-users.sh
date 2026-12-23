@@ -2055,6 +2055,86 @@ install_agent_pool() {
   return 0
 }
 
+# install_session_viewer USER true|false (specs/006-session-viewer,
+# sources.per-user-switch and sources.devvm-*; docs/architecture/session-viewer.md).
+# The recorders are machine-wide: managed Claude Code and Codex hooks
+# (agent-hooks/hooks.json, langfuse-*; playbooks/devvm.yml); each sends nothing
+# without the user's keys. On: an admin run reads the user's Langfuse
+# project keys from Vault secret/langfuse#public_key_<user>/secret_key_<user>
+# and session_viewer_client.py writes them for Claude Code
+# (~/.claude/langfuse.json, never the settings.json env), pi
+# (~/.pi/agent/langfuse.json) and Codex (~/.codex/langfuse.json), 0600. Keys that are not in Vault yet are skipped
+# with a log line; a scheduled run has no token and leaves written keys as they
+# are. pi's Langfuse package is installed as the user, pinned, once the keys
+# are written. Off: the helper
+# takes out only what it wrote and the pi package is removed. The Claude Code
+# and Codex hooks read their file on every run, so running sessions follow; pi
+# reads its file at start. All as the user.
+SESSION_VIEWER_URL="${SESSION_VIEWER_URL:-https://langfuse-ingest.viktorbarzin.me}"
+PI_LANGFUSE_PACKAGE="${PI_LANGFUSE_PACKAGE:-npm:@langfuse/pi-observability-plugin@0.1.2}"
+install_session_viewer() {
+  local user="$1" on="$2" home helper pk sk pi f pi_ok=1 listed=1 was_on=1 keyed
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  [[ -n "$home" && -d "$home" ]] || return 0
+  helper="$STATEDIR/session_viewer_client.committed.py"
+  [[ -s "$helper" ]] || helper="$WORKSTATION_DIR/session_viewer_client.py"
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] session viewer $on -> $user"; return 0; fi
+  # The pi package list is read as root, so a symlinked path is not followed
+  # (install_pi_packages does the same).
+  pi="$home/.pi/agent"
+  [[ -x "$PI_BIN" ]] || pi_ok=0
+  for f in "$home/.pi" "$pi" "$pi/settings.json"; do
+    [[ -L "$f" ]] && { log "WARN: $f is a symlink -> pi Langfuse package for $user skipped"; pi_ok=0; }
+  done
+  if (( pi_ok )); then
+    jq -e --arg s "$PI_LANGFUSE_PACKAGE" \
+      '(.packages // []) | map(if type == "object" then .source else . end) | index($s) != null' \
+      "$pi/settings.json" >/dev/null 2>&1 || listed=0
+  fi
+  runuser -u "$user" -- python3 "$helper" applied "$home" "$SESSION_VIEWER_URL" || was_on=0
+
+  if [[ "$on" != true ]]; then
+    runuser -u "$user" -- python3 "$helper" remove "$home" "$SESSION_VIEWER_URL" \
+      || log "WARN: session viewer settings removal failed for $user (retries next reconcile)"
+    if (( pi_ok && listed )); then
+      runuser -u "$user" -- env HOME="$home" timeout 300 "$PI_BIN" remove "$PI_LANGFUSE_PACKAGE" >/dev/null 2>&1 \
+        || log "WARN: pi remove $PI_LANGFUSE_PACKAGE failed for $user"
+    fi
+    (( was_on || (pi_ok && listed) )) && log "session viewer OFF -> $user"
+    return 0
+  fi
+
+  keyed=$was_on
+  if [[ -n "${ADMIN_VAULT_TOKEN:-}" ]]; then
+    export VAULT_ADDR="${VAULT_ADDR:-https://vault.viktorbarzin.me}"
+    if pk="$(vault_admin kv get -field="public_key_${user//-/_}" secret/langfuse 2>/dev/null)" && [[ -n "$pk" ]] \
+      && sk="$(vault_admin kv get -field="secret_key_${user//-/_}" secret/langfuse 2>/dev/null)" && [[ -n "$sk" ]]; then
+      if printf '%s\n%s\n' "$pk" "$sk" \
+        | runuser -u "$user" -- python3 "$helper" apply "$home" "$user" "$SESSION_VIEWER_URL"; then
+        keyed=1
+        (( was_on )) || log "session viewer ON -> $user"
+      else
+        log "WARN: session viewer settings failed for $user (retries next reconcile)"
+      fi
+    else
+      log "session viewer for $user waits for keys: none in Vault secret/langfuse (public_key_${user//-/_}, secret_key_${user//-/_})"
+    fi
+  elif (( ! was_on )); then
+    log "session viewer for $user waits for an admin run: its keys are read from Vault only with an admin token"
+  fi
+
+  # The package only once there are keys: without them it shows
+  # "langfuse: off (no keys)" in pi's status line.
+  if (( keyed && pi_ok && ! listed )); then
+    if runuser -u "$user" -- env HOME="$home" timeout 300 "$PI_BIN" install "$PI_LANGFUSE_PACKAGE" >/dev/null 2>&1; then
+      log "pi package $PI_LANGFUSE_PACKAGE installed for $user"
+    else
+      log "WARN: pi install $PI_LANGFUSE_PACKAGE failed for $user"
+    fi
+  fi
+  return 0
+}
+
 # ---- first boot of a rebuilt box (drill 5 gaps, 2026-11-11) ------------------
 
 # check_workstation_inputs: 0 when the roster and engine are there; 1 when the
@@ -2242,6 +2322,7 @@ committed scripts/workstation/skel/start-claude.sh "$STATEDIR/start-claude.commi
 committed scripts/workstation/stage-chrome-hubs.sh "$STATEDIR/stage-chrome-hubs.committed.sh" || true
 committed scripts/workstation/chrome-hubs.json "$STATEDIR/chrome-hubs.committed.json" || true
 committed scripts/workstation/agent_pool_client.py "$STATEDIR/agent_pool_client.committed.py" || true
+committed scripts/workstation/session_viewer_client.py "$STATEDIR/session_viewer_client.committed.py" || true
 [[ "$DRY_RUN" == 1 ]] || install -d -m 0755 "$STATEDIR/beads.committed"
 for f in metadata.json config.yaml gitignore README.md; do
   committed "scripts/workstation/beads/$f" "$STATEDIR/beads.committed/$f" || true
@@ -2822,6 +2903,16 @@ while IFS=$'\t' read -r os_user agent_pool; do
   id "$os_user" >/dev/null 2>&1 || continue
   install_agent_pool "$os_user" "$agent_pool"
 done < <(jq -r '.accounts[] | [.os_user, (.agent_pool|tostring)] | @tsv' "$desired_file")
+
+# 5d-septies) the Session viewer switch (ALL users, specs/006-session-viewer):
+#     roster session_viewer: true writes the user's Langfuse keys for Claude
+#     Code, pi and Codex on an admin run, false takes them out again
+#     (install_session_viewer). After 5d-ter and 5d-quinquies, which create
+#     ~/.claude and ~/.pi/agent.
+while IFS=$'\t' read -r os_user session_viewer; do
+  id "$os_user" >/dev/null 2>&1 || continue
+  install_session_viewer "$os_user" "$session_viewer"
+done < <(jq -r '.accounts[] | [.os_user, (.session_viewer|tostring)] | @tsv' "$desired_file")
 
 # 5b) machine-wide (once, not per-user): keep the t3 gated nightly TRACKER timer enabled (it
 #     follows t3@nightly daily, gated; see t3-autoupdate.sh / docs/runbooks/t3-version-bump.md).

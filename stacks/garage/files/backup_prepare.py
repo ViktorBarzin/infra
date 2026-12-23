@@ -26,6 +26,8 @@ S3_URL = os.environ["GARAGE_S3_URL"]
 TOKEN = os.environ["GARAGE_ADMIN_TOKEN"].strip()
 KEY_NAME = os.environ.get("BACKUP_KEY_NAME", "cloud-backup")
 WORK = os.environ.get("WORK_DIR", "/work")
+# App buckets whose owner chose no backup (stacks/garage local.app_buckets).
+NO_BACKUP = {b for b in os.environ.get("NO_BACKUP_BUCKETS", "").split(",") if b}
 
 
 def api(method, path, body=None):
@@ -66,6 +68,9 @@ def main():
         aliases = bucket.get("globalAliases") or []
         if not aliases:
             print(f"WARN: bucket {bucket['id']} has no global alias; skipped")
+            continue
+        if set(aliases) & NO_BACKUP:
+            print(f"bucket {sorted(aliases)[0]} is marked backup = false; skipped")
             continue
         if bucket["id"] not in readable:
             api(

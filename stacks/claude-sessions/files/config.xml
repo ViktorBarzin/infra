@@ -1,7 +1,9 @@
 <clickhouse>
-    <!-- Memory cap below the pod limit (4Gi), so ClickHouse refuses a query
-         before the kernel OOM-kills the pod. -->
-    <max_server_memory_usage>3400000000</max_server_memory_usage>
+    <!-- Memory cap below the pod limit (6Gi), so ClickHouse refuses a query
+         before the kernel OOM-kills the pod. 3.4 GB until 2026-12-23; the
+         1.8 GB added is the Session viewer's share (users.xml, profile
+         langfuse, ADR-0057). -->
+    <max_server_memory_usage>5200000000</max_server_memory_usage>
 
     <!-- System logs off: they are the bulk of ClickHouse's own disk writes and
          nothing reads them here (same choice as stacks/rybbit). -->

@@ -1269,3 +1269,12 @@ SELECT toStartOfHour(ts) AS hour, client_ip, name, qtype, count() AS n
 FROM netsec.london_dns
 WHERE kind = 'query'
 GROUP BY ALL;
+
+-- ===== langfuse =============================================================
+-- The Session viewer (Langfuse, stacks/langfuse, ADR-0057, spec 006). Langfuse
+-- owns every table here: its migrations create and change them as the langfuse
+-- user (users.xml), which can reach nothing outside this database. Only the
+-- empty database is made by hand, as default, before Langfuse first starts.
+-- backup.sh saves DATABASE claude and the netsec rollups, never this one: the
+-- data is a copy, rebuilt by replaying transcripts (store.no-backup).
+CREATE DATABASE IF NOT EXISTS langfuse;

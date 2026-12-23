@@ -137,6 +137,24 @@
     # pymobiledevice3 internals (see the iOS rig tasks).
     ios_rig_uv_version: "0.11.19"
     ios_rig_pymobiledevice3_version: "11.28.2"
+    # The Session viewer's recorders (specs/006-session-viewer, section 7a2c).
+    # uv for every user, because the Claude Code hook wrapper
+    # (files/devvm/langfuse-claude-hook) runs the plugin's script with
+    # /usr/local/bin/uv `run --script`; a bare python3 lacks the langfuse
+    # package and records nothing. The checksum is the
+    # release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256. The Claude plugin is
+    # a git checkout at a tag's commit; the Codex plugin is its npm tarball,
+    # because the git tag carries no built dist/ and the tarball's
+    # dist/index.mjs is one self-contained file. The checksum is the hex of the
+    # registry's sha512 integrity for that version. Bump these on purpose:
+    # each runs unattended in every user's sessions. The hook wrapper's
+    # UV_EXCLUDE_NEWER is the day after the Claude plugin commit: bump both.
+    devvm_uv_version: "0.11.19"
+    devvm_uv_sha256: 7035608168e106375b36d0c818d537a889c51a8625fe7f8f7cad5e62b947c368
+    devvm_langfuse_claude_plugin_tag: v1.2.2
+    devvm_langfuse_claude_plugin_commit: b1619f994240ad49de4a97caa01d7d7853944fc0
+    devvm_langfuse_codex_plugin_version: "0.4.3"
+    devvm_langfuse_codex_plugin_sha512: a7a829c869c5bf866ff86bf0fd67bd6e1f5efeda1a417cdabecdc53bf317475ba44366097148ec622873b0af485876e3502fadd05611dfb268b3fc99d3ae3b53
     # Signing WebDriverAgent on the devvm. The WDA version matches the Appium
     # driver on the Mac; the Rust toolchain only builds wdasign.
     ios_rig_rcodesign_version: "0.29.0"
@@ -2845,6 +2863,172 @@
       when:
         - (ansible_default_ipv4.address | default('')) != '10.0.10.10'
         - not ansible_check_mode
+
+    # ---- 7a2c) the Session viewer's recorders (added 2026-12-23) -----------
+    # specs/006-session-viewer, ADR-0057. Langfuse gets each session from a
+    # recorder in the program that ran it. Claude Code: the hook script of the
+    # langfuse-observability plugin, run by /usr/local/libexec/langfuse/claude-hook,
+    # a managed Stop and SessionEnd hook (langfuse-claude-* in
+    # agent-hooks/hooks.json). It is not enabled as a plugin: the plugin reads
+    # its keys from env, and settings.json env reaches every command an agent
+    # runs, so the wrapper hands the keys from ~/.claude/langfuse.json to the
+    # hook process alone, and a user without the file never starts uv. Codex:
+    # the plugin's Stop hook in /etc/codex/hooks.json, the system layer, which
+    # Codex runs without a trust review (langfuse-codex), from $HOME so a
+    # repo's .codex/langfuse.json is not read. pi: a package each user
+    # installs (t3-provision-users, install_session_viewer). Every recorder
+    # sends nothing without the user's keys, which the provisioner writes for
+    # roster users with session_viewer: true. Both plugins fail open, and both
+    # hooks have a 5 s timeout (sources.never-blocks).
+    - name: Create the uv release folder
+      tags: [session-viewer]
+      ansible.builtin.file:
+        path: "/usr/local/lib/uv/{{ devvm_uv_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+
+    - name: Download uv
+      tags: [session-viewer]
+      ansible.builtin.get_url:
+        url: "https://github.com/astral-sh/uv/releases/download/{{ devvm_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
+        dest: "/usr/local/lib/uv/{{ devvm_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
+        checksum: "sha256:{{ devvm_uv_sha256 }}"
+        mode: "0644"
+      check_mode: false
+
+    - name: Unpack uv
+      tags: [session-viewer]
+      ansible.builtin.unarchive:
+        src: "/usr/local/lib/uv/{{ devvm_uv_version }}/uv-x86_64-unknown-linux-gnu.tar.gz"
+        dest: "/usr/local/lib/uv/{{ devvm_uv_version }}"
+        remote_src: true
+        extra_opts: [--strip-components=1]
+        creates: "/usr/local/lib/uv/{{ devvm_uv_version }}/uv"
+        # The release tarball stores uid 1001, which is a real user here: tar
+        # run as root keeps it, and that user could then swap the uv everyone
+        # runs.
+        owner: root
+        group: root
+
+    # A user's own ~/.local/bin/uv comes first on their PATH where they put it
+    # there, and shadows this copy; either one runs the hook.
+    - name: Point uv and uvx at the pinned version
+      tags: [session-viewer]
+      ansible.builtin.file:
+        src: "/usr/local/lib/uv/{{ devvm_uv_version }}/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        state: link
+        force: true
+      loop: [uv, uvx]
+
+    - name: Create the Langfuse plugin folder
+      tags: [session-viewer]
+      ansible.builtin.file:
+        path: /opt/langfuse
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+
+    # The commit the tag named when it was reviewed, so a moved tag changes
+    # nothing here.
+    - name: Check out the Langfuse Claude Code plugin at {{ devvm_langfuse_claude_plugin_tag }}
+      tags: [session-viewer]
+      ansible.builtin.git:
+        repo: https://github.com/langfuse/Claude-Observability-Plugin.git
+        dest: /opt/langfuse/claude-observability-plugin
+        version: "{{ devvm_langfuse_claude_plugin_commit }}"
+        update: true
+
+    - name: Create the Claude Code Session viewer hook folder
+      tags: [session-viewer]
+      ansible.builtin.file:
+        path: /usr/local/libexec/langfuse
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the Claude Code Session viewer hook
+      tags: [session-viewer]
+      ansible.builtin.copy:
+        src: files/devvm/langfuse-claude-hook
+        dest: /usr/local/libexec/langfuse/claude-hook
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Create the Langfuse Codex plugin release folder
+      tags: [session-viewer]
+      ansible.builtin.file:
+        path: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+
+    - name: Download the Langfuse Codex plugin
+      tags: [session-viewer]
+      ansible.builtin.get_url:
+        url: "https://registry.npmjs.org/@langfuse/codex-observability-plugin/-/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}.tgz"
+        dest: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}.tgz"
+        checksum: "sha512:{{ devvm_langfuse_codex_plugin_sha512 }}"
+        mode: "0644"
+      check_mode: false
+
+    - name: Unpack the Langfuse Codex plugin
+      tags: [session-viewer]
+      ansible.builtin.unarchive:
+        src: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}.tgz"
+        dest: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}"
+        remote_src: true
+        extra_opts: [--strip-components=1]
+        creates: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}/dist/index.mjs"
+        owner: root
+        group: root
+
+    # The managed Codex hook names this link, so a bump is a new folder plus a
+    # moved link.
+    - name: Point the Langfuse Codex plugin at the pinned version
+      tags: [session-viewer]
+      ansible.builtin.file:
+        src: "/opt/langfuse/codex-observability-plugin-{{ devvm_langfuse_codex_plugin_version }}"
+        dest: /opt/langfuse/codex-observability-plugin
+        state: link
+        force: true
+
+    # The Codex plugin needs Node 22 and Codex 0.143 or later. Codex's version
+    # is read from its package.json: running codex as root would make root a
+    # ~/.codex, and the wrapper would link it to the shared login.
+    - name: Read the Node and Codex versions
+      tags: [session-viewer]
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - node --version
+        - node -p "require('/usr/lib/node_modules/@openai/codex/package.json').version"
+      register: devvm_session_viewer_versions
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+    - name: Check that Node and Codex are new enough for the Langfuse Codex plugin
+      tags: [session-viewer]
+      ansible.builtin.assert:
+        that:
+          - (devvm_session_viewer_versions.results[0].stdout | regex_replace('^v', '')) is version('22.0.0', '>=')
+          - (devvm_session_viewer_versions.results[1].stdout | default('0.0.0', true)) is version('0.143.0', '>=')
+        fail_msg: >-
+          The Langfuse Codex plugin needs Node 22+ and Codex 0.143+; found
+          node {{ devvm_session_viewer_versions.results[0].stdout | default('none') }} and
+          {{ devvm_session_viewer_versions.results[1].stdout | default('no codex') }}.
+        quiet: true
+      # A dry run on a blank box has neither yet: their installs only pretended.
+      when: not ansible_check_mode or (devvm_session_viewer_versions.results | map(attribute='rc') | max) == 0
 
     # ---- 7a2b) the pi CLI, and keeping it current ---------------------------
     # Added 2026-09-25, when terminal-lobby gained pi as a third harness beside

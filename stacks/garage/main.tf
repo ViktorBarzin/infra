@@ -535,6 +535,13 @@ locals {
     # (receipts/<sub>/). 20 GiB holds the gov archive to its sunset (about
     # 5.5 GB by August 2027) plus receipts.
     basket = { namespace = "basket", quota_gib = 20, key_version = 1 }
+    # Langfuse, the Session viewer (stacks/langfuse, ADR-0057): the event
+    # upload queue, one JSON object per ingested batch, which the worker reads
+    # back into ClickHouse. Media upload stays off: Garage is cluster-only and
+    # a browser could not fetch the files.
+    # backup = false: the events are a week-long copy (stacks/langfuse
+    # events_cleanup.tf deletes older ones); the Session store is the record.
+    langfuse = { namespace = "langfuse", quota_gib = 20, key_version = 1, backup = false }
   }
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }
@@ -818,6 +825,11 @@ resource "kubernetes_cron_job_v1" "backup" {
               env {
                 name  = "GARAGE_S3_URL"
                 value = local.s3_url
+              }
+              env {
+                # App buckets marked backup = false (local.app_buckets).
+                name  = "NO_BACKUP_BUCKETS"
+                value = join(",", sort([for b, v in local.app_buckets : b if !try(v.backup, true)]))
               }
               env {
                 name = "GARAGE_ADMIN_TOKEN"

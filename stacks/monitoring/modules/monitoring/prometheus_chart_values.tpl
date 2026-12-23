@@ -8087,6 +8087,18 @@ serverFiles:
             annotations:
               summary: "OPNsense swap is {{ $value | humanizePercentage }} full"
               description: "Swap fills with idle pages over weeks; restarting Suricata empties it. See docs/runbooks/opnsense.md."
+          - alert: LangfuseDown
+            # The Session viewer (stacks/langfuse, ADR-0057, spec 006
+            # ops.monitored): web, worker and its Valkey must each have a ready
+            # replica. While it is down, sessions still end normally and stay
+            # in the Session store; the backfill can load the missing ones.
+            expr: (count(kube_deployment_status_replicas_available{namespace="langfuse", deployment=~"langfuse-web|langfuse-worker|langfuse-valkey"} >= 1) or on() vector(0)) < 3
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Langfuse (Session viewer) has had a deployment without a ready replica for 15m"
+              description: "Check `kubectl -n langfuse get pods` and the web logs; its stores are the claude-sessions ClickHouse, the shared Postgres and the langfuse Garage bucket."
           - alert: ClaudeSessionsDBDown
             # The claude-sessions ClickHouse (ADR-0039). While it is down the
             # devvm ingest timer fails and keeps its offsets, so nothing is
