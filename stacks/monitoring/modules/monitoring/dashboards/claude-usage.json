@@ -77,7 +77,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\[T3 Code: ).*\" | terminal_type = \"tmux\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"tmux\" [$__range]))",
           "datasource": {
             "type": "loki",
             "uid": "P8E80F9AEF21F6940"
@@ -126,7 +126,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" [$__range]))",
           "datasource": {
             "type": "loki",
             "uid": "P8E80F9AEF21F6940"
@@ -175,7 +175,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" [$__range])) / sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\[T3 Code: ).*\" | terminal_type =~ \"tmux|non-interactive\" [$__range]))",
+          "expr": "sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" [$__range])) / sum(count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type =~ \"tmux|non-interactive\" [$__range]))",
           "datasource": {
             "type": "loki",
             "uid": "P8E80F9AEF21F6940"
@@ -231,7 +231,7 @@
           },
           "instant": true,
           "queryType": "instant",
-          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\[T3 Code: ).*\" | terminal_type = \"tmux\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
+          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"tmux\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
         },
         {
           "refId": "B",
@@ -241,7 +241,7 @@
           },
           "instant": true,
           "queryType": "instant",
-          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
+          "expr": "sum by (day) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"non-interactive\" | label_format day=`{{ __timestamp__ | date \"2006-01-02\" }}` [$__range]))"
         }
       ],
       "transformations": [
@@ -360,7 +360,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (tmux_session, os_user) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\[T3 Code: ).*\" | terminal_type = \"tmux\" [$__range]))",
+          "expr": "sum by (tmux_session, os_user) (count_over_time({service_name=\"claude-code\"} | event_name = \"user_prompt\" | os_user =~ \"$user\" | prompt_length > 0 | command_name = \"\" | prompt !~ \"(?s)(<task-notification|\\\\[SYSTEM NOTIFICATION|<cross-session-message|Base directory for this skill|Generate a title that will help the user recognize|\\\\[T3 Code: ).*\" | terminal_type = \"tmux\" [$__range]))",
           "datasource": {
             "type": "loki",
             "uid": "P8E80F9AEF21F6940"
