@@ -70,7 +70,8 @@ CODEX_PLUGIN_ENTRY = "/opt/langfuse/codex-observability-plugin/dist/index.mjs"
 IO_READ_LIMIT = "/dev/mapper/ubuntu--vg-ubuntu--lv 60"
 NICE = "15"
 # systemd stops a replay that runs longer, so one stuck replay cannot hold the disk.
-REPLAY_TIME_LIMIT_S = 600
+# A 9,000-turn session needed more than 10 minutes.
+REPLAY_TIME_LIMIT_S = 3600
 # Only a rollout in a day folder bounds the Codex plugin's subagent walk to ~/.codex/sessions.
 CODEX_DATED_ROLLOUT = re.compile(r"\.codex/sessions/\d{4}/\d{2}/\d{2}/[^/]+\.jsonl")
 # The managed Claude Code hook, which playbooks/devvm.yml installs as
@@ -79,6 +80,9 @@ CLAUDE_WRAPPER_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirna
                                    "playbooks", "files", "devvm", "langfuse-claude-hook")
 # The live hook's short export timeout; a backfill replay keeps the SDK default.
 CLAUDE_LIVE_ONLY_ENV = "LANGFUSE_TIMEOUT"
+# A replay emits a whole session at once. The OTel SDK's default queue of 2048
+# spans overflowed on large sessions and dropped spans the plugin had marked sent.
+CLAUDE_REPLAY_ENV = {"OTEL_BSP_MAX_QUEUE_SIZE": "1000000"}
 STOP_STATUSES = (401, 403, 429)
 STORE_TS = "%Y-%m-%d %H:%M:%S"
 
@@ -273,6 +277,7 @@ def _claude_env(home: str) -> Optional[dict[str, str]]:
         return None
     env: dict[str, str] = CLAUDE_WRAPPER.hook_env({}, cfg)
     env.pop(CLAUDE_LIVE_ONLY_ENV, None)
+    env.update(CLAUDE_REPLAY_ENV)
     return env
 
 
