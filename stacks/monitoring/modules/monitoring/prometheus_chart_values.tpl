@@ -2655,6 +2655,47 @@ serverFiles:
             annotations:
               summary: "devvm-io-guard stopped {{ $labels.user }}'s T3 thread \"{{ $labels.title }}\" to free the disk"
               description: "The thread read most of the devvm's disk while the disk was saturated, so the guard stopped it the way its stop button does. Nothing is lost: send it a message to resume it when the disk is quiet: {{ $labels.link }}. The guard's log line says how much it read: homelab logs query '{job=\"devvm-journal\", unit=\"devvm-io-guard.service\"} |= \"stop-session\"' --since 2h. Turn this off with devvm_io_guard_session_stop: 0 in playbooks/devvm.yml."
+          - alert: DevvmCredentialInvalid
+            # devvm-credential-expiry (playbooks/devvm.yml) looks each renewed
+            # token up in Vault every hour. 0 means the lookup failed: the
+            # token is dead, or Vault refused the devvm, which an agent
+            # session feels the same way (2026-12-23: a CrowdSec ban on the
+            # home WAN address cut the devvm off from Vault). 2h rides over
+            # one failed run.
+            expr: devvm_credential_valid{instance="devvm"} == 0
+            for: 2h
+            labels:
+              severity: warning
+            annotations:
+              summary: "devvm {{ $labels.user }}'s {{ $labels.credential }} does not authenticate"
+              description: "Agent sessions of {{ $labels.user }} on the devvm cannot use this credential. Check it as the user: vault token lookup (for vault_token), or with VAULT_TOKEN from ~/.config/claude-auth-sync/vault-token (for claude_auth_vault_token). A 403 HTML page or a bare 'Forbidden' is something in front of Vault: check cscli decisions list -i 176.12.22.76 in the crowdsec LAPI pod and that vault.viktorbarzin.me resolves to 10.0.20.203 on the devvm. A 'permission denied' JSON error is the token itself: docs/runbooks/vault-token-renew-devvm.md."
+          - alert: DevvmCredentialExpiringSoon
+            # Renewed tokens: vault-token-renew and claude-auth-sync renew
+            # 32-day periodic tokens daily and every 6h, so less than 29 days
+            # left means about three days of renewals have failed, with
+            # nearly a month still to fix it. The kube client certificate is
+            # not renewed on the devvm: kubeadm renews the cluster's copy at
+            # upgrades, so 30 days' notice leaves time to copy it over.
+            expr: |
+              (devvm_credential_expiry_timestamp_seconds{instance="devvm", credential=~".*vault_token"} - time() < 29 * 86400)
+              or
+              (devvm_credential_expiry_timestamp_seconds{instance="devvm", credential="kube_client_cert"} - time() < 30 * 86400)
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "devvm {{ $labels.user }}'s {{ $labels.credential }} expires in {{ $value | humanizeDuration }}"
+              description: "For a Vault token this means its renewer is failing: read ~/.local/state/vault-token-renew.log (vault_token) or journalctl -u claude-auth-sync@{{ $labels.user }} (claude_auth_vault_token). For kube_client_cert, take a fresh admin.conf from the control plane into ~/.kube/config, then store it again: docs/runbooks/devvm-credentials.md, 'Add or refresh a credential'."
+          - alert: DevvmCredentialCheckStale
+            # The check runs hourly; 3h is two missed runs. Without it the two
+            # rules above go quiet instead of firing.
+            expr: time() - devvm_credential_check_last_run_timestamp_seconds{instance="devvm"} > 3 * 3600
+            for: 15m
+            labels:
+              severity: warning
+            annotations:
+              summary: "devvm credential check has not run for {{ $value | humanizeDuration }}"
+              description: "While it is stale nothing watches the devvm tokens. Check systemctl status devvm-credential-expiry.timer and journalctl -u devvm-credential-expiry.service -n 20 on the devvm."
       - name: Terminal Lobby
         rules:
           # Added 2026-09-12 with the tmux-api /metrics endpoint. Before it,

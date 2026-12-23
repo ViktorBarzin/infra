@@ -122,6 +122,26 @@ After an OIDC login you'll instead see, at the next nightly run:
 `<ts> HEALED: re-minted periodic token from foreign dn=oidc-… (revoked N stale periodic token(s))`
 — that's the self-heal working as designed.
 
+## Alerts
+
+The renewer's log is not watched. `devvm-credential-expiry.timer` (root,
+hourly, `playbooks/devvm.yml`) looks up every renewed token in Vault, for each
+user whose `vault-token-renew.timer` or `claude-auth-sync@<user>.timer` is
+enabled, and reads the end date of the client certificate in `~/.kube/config`.
+It writes `devvm_credential_valid` and
+`devvm_credential_expiry_timestamp_seconds` (labels `user`, `credential`) to
+the textfile collector. Rules in the `DevVM` group of
+`stacks/monitoring/.../prometheus_chart_values.tpl`:
+
+| Alert | Fires when |
+|---|---|
+| `DevvmCredentialInvalid` | a lookup has failed for 2h: a dead token, or something in front of Vault refusing the devvm |
+| `DevvmCredentialExpiringSoon` | a renewed Vault token has under 29 days left (about three days of failed renewals), or the kube client certificate under 30 |
+| `DevvmCredentialCheckStale` | the check has not run for 3h |
+
+See the current values: `homelab metrics query 'devvm_credential_expiry_timestamp_seconds - time()'`.
+Run the check by hand: `sudo systemctl start devvm-credential-expiry.service`.
+
 ## Drift guard & self-heal
 
 `~/.vault-token` is the Vault CLI's default token sink, so **any** `vault login`

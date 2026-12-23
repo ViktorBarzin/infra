@@ -430,7 +430,9 @@ those needs a `capture` of the file too. So does wizard's `.kube/config`: its
 `kubernetes-admin` client certificate expires on 2027-04-17, and a kubeadm
 certificate renewal or a re-issue leaves the stored copy with a dead
 certificate that a rebuild would restore. After either, run
-`bash $C capture wizard .kube/config`.
+`bash $C capture wizard .kube/config`. `DevvmCredentialExpiringSoon` fires
+30 days before the certificate in `~/.kube/config` expires
+(`docs/runbooks/vault-token-renew-devvm.md`, "Alerts").
 
 ## Check a restore without touching a home
 

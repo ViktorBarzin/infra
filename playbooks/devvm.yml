@@ -4579,6 +4579,43 @@
         state: started
         daemon_reload: true
 
+    # Every token an agent session needs renews on its own (vault-token-renew,
+    # claude-auth-sync), but a failed renewal only reached a log file. This
+    # hourly check reads what each token has left from Vault, and the kube
+    # client certificate's end date, into the textfile collector; the
+    # devvm-credentials rules in stacks/monitoring alert on a dead credential,
+    # one close to expiry, and on the check going stale.
+    - name: Install the devvm credential expiry check
+      tags: [credential-expiry]
+      ansible.builtin.copy:
+        src: files/devvm/devvm-credential-expiry
+        dest: /usr/local/bin/devvm-credential-expiry
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Install the devvm credential expiry check units
+      tags: [credential-expiry]
+      ansible.builtin.copy:
+        src: "files/devvm/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - devvm-credential-expiry.service
+        - devvm-credential-expiry.timer
+      notify: reload systemd
+
+    - name: Enable the devvm credential expiry check timer
+      tags: [credential-expiry]
+      ansible.builtin.systemd_service:
+        name: devvm-credential-expiry.timer
+        enabled: true
+        state: started
+        daemon_reload: true
+      when: not ansible_check_mode
+
     - name: Enable node_exporter
       ansible.builtin.systemd_service:
         name: prometheus-node-exporter
