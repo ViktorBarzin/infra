@@ -411,6 +411,34 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
             {
+              # Proxmox CSI node plugin v0.23.0 runs `fstrim` on the staging
+              # path at the start of NodeUnstageVolume and holds its single
+              # volume lock for the whole call. After a node reboot the old
+              # staging path is no longer a mount, so `fstrim` trims the node's
+              # root disk instead and every volume mount on that node waits
+              # behind it. On 2026-12-23 this held k8s-node2 for 60 min.
+              #
+              # Signal: kubelet re-sends an unstage call that has not returned,
+              # every 2-4 min. A healthy unstage is called once, so a path seen
+              # 3 or more times in 15 min is stuck. Measured 2026-12-23: the
+              # stuck path reached 3 about 10 min in and stayed at 3-5; every
+              # healthy path stayed at 1 or 2.
+              #
+              # Loki has no node label on these streams, so the alert names
+              # the plugin pod; `kubectl -n proxmox-csi get pod <pod> -o wide`
+              # gives the node.
+              alert = "ProxmoxCsiUnstageStuck"
+              expr  = "sum by (pod, path) (count_over_time({namespace=\"proxmox-csi\", container=\"proxmox-csi-plugin-node\"} |= \"NodeUnstageVolume: called\" | regexp `staging_target_path\\\\\":\\\\\"(?P<path>[^\\\\]+)` [15m])) >= 3"
+              for   = "5m"
+              labels = {
+                severity = "warning"
+              }
+              annotations = {
+                summary = "Proxmox CSI unstage stuck in {{ $labels.pod }}: volume mounts on its node are blocked, likely a long fstrim on a stale path"
+                runbook = "docs/runbooks/proxmox-host-restart.md#when-the-recovery-stalls"
+              }
+            },
+            {
               # Contention signal for the gpu-vram-watchdog (ADR-0016,
               # docs/plans/2026-08-31-gpu-vram-admission-and-oom-observability.md).
               #
