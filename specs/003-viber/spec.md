@@ -115,6 +115,23 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 
 ---
 
+### User Story 7 - Claude prepares a message the owner edits and sends (Priority: P3)
+
+emo asked on 2026-12-23 that Claude write a message, and that he then open Viber, edit it and send it himself. Viber keeps a draft only on the device where it was typed, so Claude cannot put a draft in the phone app. Instead `homelab message draft --via viber "<text>"` prints Viber's share link with the text and its QR code. The owner opens the link on the phone, by a tap or a scan with the camera; Viber shows the text in the message box; the owner picks the chat, edits and sends.
+
+**Why this priority**: It lets the owner keep the last word on a message. Send already covers the case where Claude sends.
+
+**Independent Test**: Run draft with Cyrillic, emoji, `&` and line breaks; decode the printed link and the saved QR code and compare the text.
+
+**Acceptance Scenarios**:
+
+1. **Given** a text, **When** the owner runs draft, **Then** it prints `viber://forward?text=<text>`, prints the QR code of that link, saves it as a PNG, and sends nothing.
+2. **Given** the link opened on the phone, **When** Viber opens, **Then** the text is in the message box and the owner picks the chat.
+3. **Given** `--to` or `--file`, **When** the owner runs draft, **Then** it fails: the share link cannot name a chat or carry a file.
+4. **Given** a text too long for a QR code, **When** the owner runs draft, **Then** the link still prints, with a note that it has no QR code.
+
+---
+
 ### Edge Cases
 
 - Viber is not linked: read and send fail with "Viber is not linked; run homelab message link --via viber".
@@ -154,6 +171,10 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 - **send.text-and-files**: Send sends text, including Cyrillic, emoji and line breaks, and one file from the devvm per call (a photo or any document) up to 200 MB, with the text as its caption.
 - **send.audit**: Every send attempt appends one line to the message audit log: time, channel `viber`, chat, text, file name, result.
 - **send.one-at-a-time**: Sends to one account run one after another, never at the same time.
+- **draft.share-link**: Draft prints Viber's share link `viber://forward?text=<text>`, with the text encoded as `encodeURIComponent` does (spaces as `%20`), so the phone shows the text exactly, Cyrillic, emoji and line breaks included.
+- **draft.sends-nothing**: Draft calls no relay, reads no token, starts no Viber and writes no audit line. It works for a user with no Viber account.
+- **draft.qr-code**: Draft prints the link's QR code and saves it as `draft-<first 8 hex of the text's sha256>.png` in the caller's Viber folder, mode 600. A text too long for a QR code prints the link alone and a note.
+- **draft.no-chat**: Draft takes no `--to` and no `--file`, and needs text. Viber's share link cannot name a person's chat; the owner picks it on the phone.
 - **sleep.idle-stop**: Viber Desktop quits after 30 minutes with no read, send, contacts or link call. The app keeps running.
 - **sleep.wake-on-call**: Read, send, contacts and link start a closed Viber and wait until it is linked and has finished syncing: no new message in the store for 5 seconds, at most 90 seconds after start.
 - **sleep.small-when-closed**: While Viber is closed, the app is the only part that runs and uses under 30 MB of memory.
@@ -194,6 +215,7 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 - **outcome.link-one-scan**: The owner links an account with one scan of the QR code.
 - **outcome.restart-no-rescan**: After 3 restarts of the VM in a row, reads still work with no new scan.
 - **outcome.reboot-unattended**: After a VM reboot, a read from the devvm succeeds with nobody at the VM.
+- **outcome.draft-text-intact**: A drafted text opened on the phone shows in Viber's message box character for character.
 - **outcome.no-key-at-rest**: A search of the VM's disk, the app's logs and the repo finds the message store key 0 times.
 
 ## Assumptions

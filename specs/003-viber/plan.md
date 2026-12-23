@@ -6,7 +6,7 @@
 
 ## Summary
 
-A small compiled Windows program, **viber-relay**, runs in the account's Windows user on VM 300. It answers an HTTP API on the LAN, checks a per-account token, starts Viber Desktop on the first call and quits it after 30 idle minutes. Reads open a copy of Viber's store through Viber's own Qt sqlite plugin with a key the relay captures from Viber's memory. Sends operate Viber's window through Windows UI Automation and are checked in the store before and after Send. `homelab message read|send|contacts|link --via viber` becomes an HTTP client of the relay. `scripts/viber-relay-deploy.py` installs or upgrades the relay over the Proxmox guest agent. The Linux pod, its image and its stack are removed. Research: [research.md](research.md).
+A small compiled Windows program, **viber-relay**, runs in the account's Windows user on VM 300. It answers an HTTP API on the LAN, checks a per-account token, starts Viber Desktop on the first call and quits it after 30 idle minutes. Reads open a copy of Viber's store through Viber's own Qt sqlite plugin with a key the relay captures from Viber's memory. Sends operate Viber's window through Windows UI Automation and are checked in the store before and after Send. `homelab message read|send|contacts|link --via viber` becomes an HTTP client of the relay. `homelab message draft --via viber` needs no relay: it prints Viber's `viber://forward?text=` share link and QR code for the owner to open on the phone (User Story 7). `scripts/viber-relay-deploy.py` installs or upgrades the relay over the Proxmox guest agent. The Linux pod, its image and its stack are removed. Research: [research.md](research.md).
 
 ## Technical Context
 
@@ -71,7 +71,7 @@ viber-relay/                      # new repo viktor/viber-relay (Forgejo, mirror
 ├── tests/ViberRelay.Tests/       # xUnit, IDs in test names
 └── .github/workflows/release.yml # windows-latest: build, test, zip + sha256 to a GitHub Release on tag
 infra/
-├── cli/message_viber.go          # rewritten: HTTP client, account map, media save, link render
+├── cli/message_viber.go          # rewritten: HTTP client, account map, media save, link render, draft share link
 ├── cli/message_viber_test.go
 scripts/viber-relay-deploy.py     # setup|update|status: release pull, guest-agent push, autologon, task, urlacl, firewall
 ├── docs/architecture/viber.md

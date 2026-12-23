@@ -83,6 +83,8 @@ Viber has no free send API, so the relay drives the window (`send.opens-by-numbe
 
 **My Notes is read-only**: the relay (v0.1.3 and later) lists Viber's built-in notes chat as "My Notes", and read works. A send to it is refused: it has no number, and `viber://chat?number=` with the owner's own number opens nothing, so the text would go to whichever chat was open.
 
+**Drafts never leave the device that typed them**: Viber Desktop keeps a draft only in its window (the store has no draft columns), and Viber's sync carries sent messages, not drafts. So a draft typed by the relay never reaches the owner's phone. When the owner wants to edit and send a prepared message themselves, `homelab message draft --via viber "<text>"` prints Viber's share link `viber://forward?text=<text>` and its QR code, with no relay call (`draft.*`). On the phone, Viber opens with the text in the message box; the owner picks the chat, edits and sends. The link cannot name a contact: Viber prefills text for a named chat only for bot accounts (`viber://pa?chatURI=...&text=`).
+
 The relay needs an active, unlocked input desktop for the keystrokes. VM 300's one screen is shared (Emo, Windows T3 agents, both relays), so from v0.1.2 a send and `/link/window.png` first take the console lock that `config.json` `screen_lock` names (`C:\ProgramData\t3-windows\console.ps1`, written by the deployer; `docs/architecture/t3-windows.md`, "The screen"). The lock can move the relay's session to the console; a busy screen answers `{"result":"screen_busy"}` after 60 s and types nothing, which the CLI reports as `the Windows screen is busy (...); nothing sent`. Auto sign-in (an LSA `DefaultPassword` secret + Winlogon `AutoAdminLogon`) logs the account into the console after a reboot; `tscon <id> /dest:console` reconnects a detached session.
 
 ### Lifecycle
@@ -101,6 +103,7 @@ The relay refuses a Viber build not in `tested_versions` (config), returning 409
 | List chats | `homelab message contacts --via viber [--search q]` |
 | Send text/file | `homelab message send --via viber --to "<exact chat name>" "<text>" [--file <path>]` |
 | Link the account | `homelab message link --via viber` |
+| Hand a prepared message to the phone to edit and send | `homelab message draft --via viber "<text>"` |
 | Relay status | `python scripts/viber-relay-deploy.py status`, or `curl -H "Authorization: Bearer $(vault kv get -field=token secret/viber/viktor)" http://192.168.1.230:8765/status` |
 
 ### Deploy / update the relay

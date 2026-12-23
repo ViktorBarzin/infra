@@ -48,6 +48,14 @@ homelab message send --via viber --to "<exact chat name>" "<text>" [--file <path
 
 Sends at once, no prompt. Prints `sent to <chat>` (exit 0). `--dry-run` prints `to: <chat>` and the text and sends nothing. Errors, exit 1: `no chat named exactly "<x>"; close matches:` + names; `the typed text landed in another chat; nothing sent`; `not confirmed within 30 s; it may still have been sent: read the chat before sending again`; `group sends need the draft check, which this Viber does not support`; `Viber cannot open My Notes for a send (it has no number); nothing sent` (send.my-notes, before any relay call); `the Windows screen is busy (<who>); nothing sent, try again in a few minutes`; `file too large (max 200 MB)`; `no such file: <path>`. Every attempt appends a line with `via: viber` and the file name to the message audit log.
 
+## draft
+
+```
+homelab message draft --via viber "<text>"
+```
+
+Sends nothing and calls no relay. Prints `link: viber://forward?text=<encoded text>`, the link's QR code (UTF-8 blocks), `saved: ~/.local/share/homelab/viber/draft-<sha8>.png` and one line telling the owner to open it on the phone, pick the chat, edit and send (exit 0). A text too long for a QR code prints the link and `too long for a QR code (<n> bytes); open the link on the phone` (exit 0). Errors, exit 1: `draft takes only text: ...` for `--to` or `--file`; `draft requires message text` for no text; `message draft is only for Viber` for another `--via`.
+
 ## contacts
 
 ```

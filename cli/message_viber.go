@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1008,6 +1010,61 @@ func messageLink(args []string) error {
 		return err
 	}
 	return c.link()
+}
+
+// messageDraft prints a Viber share link for text (spec draft.*). It calls no
+// relay and sends nothing: Viber keeps drafts on the device where they were
+// typed, so the owner opens the link on the phone, picks the chat, edits and
+// sends.
+func messageDraft(args []string) error {
+	o, err := parseMessageArgs("draft", args)
+	if err != nil {
+		return err
+	}
+	if o.help {
+		fmt.Print(messageHelp())
+		return nil
+	}
+	if err := requireVia("draft", o.via); err != nil {
+		return err
+	}
+	if o.to != "" || o.file != "" {
+		return fmt.Errorf("draft takes only text: Viber's share link cannot name a chat or carry a file; pick the chat on the phone")
+	}
+	if o.text == "" {
+		return fmt.Errorf("draft requires message text: homelab message draft --via viber \"<text>\"")
+	}
+	return viberDraft(os.Stdout, viberDataDir(), o.text)
+}
+
+// viberShareLink is Viber's share link for text (draft.share-link), encoded the
+// way encodeURIComponent does it: spaces are %20, never '+'.
+func viberShareLink(text string) string {
+	return "viber://forward?text=" + strings.ReplaceAll(url.QueryEscape(text), "+", "%20")
+}
+
+// viberDraft prints the share link for text and, when it fits, its QR code,
+// saved as draft-<sha8>.png under dataDir so several drafts can be shown side
+// by side (draft.qr-code).
+func viberDraft(w io.Writer, dataDir, text string) error {
+	link := viberShareLink(text)
+	fmt.Fprintln(w, "link: "+link)
+	pngBytes, err := viberQREncode(link)
+	if err != nil {
+		fmt.Fprintf(w, "too long for a QR code (%d bytes); open the link on the phone\n", len(link))
+	} else {
+		sum := sha256.Sum256([]byte(text))
+		path := filepath.Join(dataDir, "draft-"+hex.EncodeToString(sum[:])[:8]+".png")
+		if err := viberWritePrivate(dataDir, dataDir, path, pngBytes); err != nil {
+			return err
+		}
+		if qr, ok := viberQRText(pngBytes); ok {
+			fmt.Fprintln(w, strings.TrimRight(qr, "\n"))
+		}
+		fmt.Fprintln(w, "saved: "+path)
+	}
+	fmt.Fprintln(w, "Open the link on the phone, or scan the code with its camera: Viber opens with the text in the message box. Pick the chat, edit, send.")
+	return nil
 }
 
 // prepareViberSend resolves the chat for `message send --via viber` and returns

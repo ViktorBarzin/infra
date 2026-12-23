@@ -977,3 +977,84 @@ func TestViberBodyLineBreaks(t *testing.T) {
 		}
 	}
 }
+
+func TestViberDraft(t *testing.T) {
+	const text = "Здравей, как си? 🙂\nОк & 100% + #tag=1"
+
+	t.Run("draft.share-link/text round-trips through Viber's share link", func(t *testing.T) {
+		link := viberShareLink(text)
+		const prefix = "viber://forward?text="
+		if !strings.HasPrefix(link, prefix) {
+			t.Fatalf("link %q does not start with %q", link, prefix)
+		}
+		q := strings.TrimPrefix(link, "viber://forward?")
+		if strings.ContainsAny(q, "+ \n#") {
+			t.Errorf("query %q holds a raw '+', space, newline or '#'; spaces must be %%20 (encodeURIComponent)", q)
+		}
+		v, err := url.ParseQuery(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := v["text"]; len(got) != 1 || got[0] != text {
+			t.Errorf("decoded text = %q, want %q", got, text)
+		}
+	})
+
+	t.Run("draft.sends-nothing/prints the link and a QR code without the relay", func(t *testing.T) {
+		dir := t.TempDir()
+		grid := testQRGrid(3)
+		oldQR, oldToken := viberQREncode, viberToken
+		var encoded string
+		viberQREncode = func(p string) ([]byte, error) { encoded = p; return testQRPNG(t, grid), nil }
+		viberToken = func(string) (string, error) { t.Fatal("draft read a relay token"); return "", nil }
+		t.Cleanup(func() { viberQREncode, viberToken = oldQR, oldToken })
+
+		var out bytes.Buffer
+		if err := viberDraft(&out, dir, text); err != nil {
+			t.Fatal(err)
+		}
+		link := viberShareLink(text)
+		if encoded != link {
+			t.Errorf("QR payload = %q, want the share link %q", encoded, link)
+		}
+		got := out.String()
+		for _, want := range []string{link, wantQRText(grid), "saved: " + dir + "/draft-"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("output lacks %q:\n%s", want, got)
+			}
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "draft-*.png"))
+		if len(files) != 1 {
+			t.Fatalf("draft PNGs = %v, want one", files)
+		}
+		if st, err := os.Stat(files[0]); err != nil || st.Mode().Perm() != 0o600 {
+			t.Errorf("draft PNG mode = %v (%v), want 0600", st.Mode().Perm(), err)
+		}
+	})
+
+	t.Run("draft.qr-code/a text too long for a QR code still prints the link", func(t *testing.T) {
+		old := viberQREncode
+		viberQREncode = func(string) ([]byte, error) { return nil, fmt.Errorf("qrencode: input data too large") }
+		t.Cleanup(func() { viberQREncode = old })
+		var out bytes.Buffer
+		if err := viberDraft(&out, t.TempDir(), text); err != nil {
+			t.Fatal(err)
+		}
+		if got := out.String(); !strings.Contains(got, viberShareLink(text)) || !strings.Contains(got, "too long for a QR code") {
+			t.Errorf("output:\n%s", got)
+		}
+	})
+
+	t.Run("draft.no-chat/--to and --file are refused", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--via", "viber", "--to", "Anna", "hi"},
+			{"--via", "viber", "--file", "/tmp/x.jpg", "hi"},
+			{"--via", "viber"},
+			{"--via", "wa", "hi"},
+		} {
+			if err := messageDraft(args); err == nil {
+				t.Errorf("messageDraft(%q) succeeded, want an error", args)
+			}
+		}
+	})
+}
