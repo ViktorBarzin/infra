@@ -4779,6 +4779,14 @@ serverFiles:
             annotations:
               summary: "VM 300 C: has {{ $value | humanize1024 }}B free (under 10 GB)"
               description: "iVMS recordings and Windows Update are the usual growth. Look with `ssh wizard@192.168.1.230 'Get-PSDrive C'`. The backup's VSS snapshot also needs free space on C:."
+          - alert: VM300ServiceDown
+            expr: windows_service_state{job="vm300", service=~"MSSQLSERVER|QEMU-GA|sshd|Mesh Agent", state="running"} == 0
+            for: 25m
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 300 service {{ $labels.service }} is not running"
+              description: "Emo's Microinvest needs MSSQLSERVER; QEMU-GA, sshd and Mesh Agent are how we reach the VM. On a slow boot a service can miss its start timeout and stay stopped (2026-12-23). Start it with `ssh wizard@192.168.1.230 'Start-Service <name>'` and read the System log for event 7000/7009."
           - alert: VM300BackupFailing
             expr: vm300_backup_success{job="vm300"} == 0
             for: 1h

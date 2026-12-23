@@ -44,7 +44,7 @@ function DesktopUp($u) {
 
 for ($i = 0; $i -lt 120 -and -not (DesktopUp $Primary); $i++) { Start-Sleep 5 }
 if (-not (DesktopUp $Primary)) { Log "no $Primary desktop after 10 minutes"; exit 1 }
-if ((SessionOf $Second) -and -not $Force) { Log "$Second already signed in"; exit 0 }
+if ((SessionOf $Second) -and -not $Force) { exit 0 }  # quiet: the boot task repeats
 Start-Sleep 30  # let the primary user's startup apps settle
 
 # The console lock (ADR-0054, C:\ProgramData\t3-windows\console.ps1) keeps GUI
