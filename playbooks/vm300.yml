@@ -1,0 +1,282 @@
+---
+# VM 300, the shared Windows 10 Pro machine (ADR-0055,
+# docs/plans/2026-12-23-vm300-as-code.md). This playbook owns VM 300's state:
+# native Windows features (services, scheduled tasks, firewall rules, registry)
+# declared here and applied over Windows' OpenSSH Server from the devvm.
+#
+#   ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml --check --diff
+#   ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml
+#
+# A --check run against the live machine should be a no-op; anything else is
+# drift. scripts/vm300-drift-check runs that check nightly from the devvm with
+# --skip-tags secrets, so it needs no Vault login. First access on a blank or
+# rebuilt Windows: scripts/vm300-bootstrap.py.
+#
+# Phase 1 (this file today): SSH access, the nightly restic backup, metrics.
+# Phase 2 moves in the rest of the machine state from the Python deployers.
+- name: VM 300 (Windows 10 Pro)
+  hosts: vm300
+  gather_facts: false
+
+  vars:
+    vm300_devvm_ip: 10.0.10.10
+    vm300_cluster_nodes: 10.0.20.0/24   # Prometheus scrapes leave from the node IPs
+    vm300_backup_dir: C:\ProgramData\vm300-backup
+    vm300_restic_version: 0.20.0
+    vm300_restic_sha256: bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe
+    vm300_rest_server: 192.168.1.127:8443
+    vm300_exporter_version: 0.32.2
+    vm300_exporter_sha256: 03978be4ba62fcc3577e8c30e7dedc6f97fdae0dc2d65cd09aba5b1db8b26719
+    vm300_exporter_textfile_dir: C:\Program Files\windows_exporter\textfile_inputs
+    # Processes the alerts watch. The regex is case-sensitive.
+    vm300_exporter_processes: "iVMS-4200.Framework.S|iVMS-4200.Framework.C|Viber|viber-relay|t3|sqlservr|LocalServiceControl"
+    vm300_exporter_services: "sshd|MSSQLSERVER|SQLWriter|Mesh Agent|QEMU-GA|windows_exporter|VSS"
+
+  tasks:
+    # --- Access: OpenSSH Server, key logins from the devvm only -------------
+    - name: SSH | the capability's allow-all rule stays off
+      community.windows.win_firewall_rule:
+        name: OpenSSH-Server-In-TCP
+        enabled: false
+      tags: ssh
+
+    - name: SSH | devvm-only rule
+      community.windows.win_firewall_rule:
+        name: vm300-ansible-ssh
+        localport: "22"
+        remoteip: "{{ vm300_devvm_ip }}"
+        protocol: tcp
+        direction: in
+        action: allow
+        enabled: true
+      tags: ssh
+
+    - name: SSH | admin keys (the devvm's wizard key)
+      ansible.windows.win_copy:
+        dest: C:\ProgramData\ssh\administrators_authorized_keys
+        content: "{{ lookup('file', '~/.ssh/id_ed25519.pub') | trim }}\n"
+      tags: ssh
+
+    - name: SSH | key file readable only by SYSTEM and Administrators (sshd ignores it otherwise)
+      ansible.windows.win_acl_inheritance:
+        path: C:\ProgramData\ssh\administrators_authorized_keys
+        state: absent
+        reorganize: false
+      tags: ssh
+
+    - name: SSH | no password or keyboard-interactive logins
+      community.windows.win_lineinfile:
+        path: C:\ProgramData\ssh\sshd_config
+        regexp: "^#?{{ item }}\\s"
+        line: "{{ item }} no"
+      loop: [PasswordAuthentication, KbdInteractiveAuthentication]
+      notify: restart sshd
+      tags: ssh
+
+    - name: SSH | PowerShell as the login shell
+      ansible.windows.win_regedit:
+        path: HKLM:\SOFTWARE\OpenSSH
+        name: DefaultShell
+        data: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+        type: string
+      tags: ssh
+
+    - name: SSH | sshd starts with Windows
+      ansible.windows.win_service:
+        name: sshd
+        start_mode: auto
+        state: started
+      tags: ssh
+
+    # --- Nightly backup: restic to the append-only rest-server on PVE -------
+    - name: Backup | read the secrets from Vault
+      ansible.builtin.command: "vault kv get -field={{ item }} secret/vm300-backup"
+      loop: [repo_password, rest_user, rest_password]
+      register: vm300_backup_vault
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: [backup, secrets]
+
+    - name: Backup | the rest-server certificate from the Proxmox host
+      ansible.builtin.slurp:
+        src: /etc/vm300-rest-server/cert.pem
+      delegate_to: 192.168.1.127
+      register: vm300_rest_cert
+      check_mode: false
+      tags: [backup, secrets]
+
+    - name: Backup | folder
+      ansible.windows.win_file:
+        path: "{{ vm300_backup_dir }}"
+        state: directory
+      tags: backup
+
+    # The folder holds the repository password: SYSTEM and Administrators only.
+    - name: Backup | folder for SYSTEM and Administrators
+      ansible.windows.win_acl:
+        path: "{{ vm300_backup_dir }}"
+        user: "{{ item }}"
+        rights: FullControl
+        type: allow
+        state: present
+        inherit: ContainerInherit, ObjectInherit
+        propagation: None
+      loop: [SYSTEM, Administrators]
+      tags: backup
+
+    - name: Backup | folder not inherited from ProgramData
+      ansible.windows.win_acl_inheritance:
+        path: "{{ vm300_backup_dir }}"
+        state: absent
+        reorganize: false
+      tags: backup
+
+    - name: Backup | restic release
+      ansible.windows.win_get_url:
+        url: "https://github.com/restic/restic/releases/download/v{{ vm300_restic_version }}/restic_{{ vm300_restic_version }}_windows_amd64.zip"
+        dest: "{{ vm300_backup_dir }}\\restic_{{ vm300_restic_version }}.zip"
+        checksum: "{{ vm300_restic_sha256 }}"
+        checksum_algorithm: sha256
+      tags: backup
+
+    - name: Backup | restic unpacked
+      community.windows.win_unzip:
+        src: "{{ vm300_backup_dir }}\\restic_{{ vm300_restic_version }}.zip"
+        dest: "{{ vm300_backup_dir }}\\restic_{{ vm300_restic_version }}"
+        creates: "{{ vm300_backup_dir }}\\restic_{{ vm300_restic_version }}"
+      tags: backup
+
+    - name: Backup | restic.exe is the pinned release
+      ansible.windows.win_copy:
+        src: "{{ vm300_backup_dir }}\\restic_{{ vm300_restic_version }}\\restic_{{ vm300_restic_version }}_windows_amd64.exe"
+        dest: "{{ vm300_backup_dir }}\\restic.exe"
+        remote_src: true
+      tags: backup
+
+    - name: Backup | repository, password and certificate
+      ansible.windows.win_copy:
+        dest: "{{ vm300_backup_dir }}\\{{ item.name }}"
+        content: "{{ item.content }}"
+      loop:
+        - name: repository.txt
+          content: "rest:https://{{ vm300_backup_vault.results[1].stdout }}:{{ vm300_backup_vault.results[2].stdout }}@{{ vm300_rest_server }}/{{ vm300_backup_vault.results[1].stdout }}/\n"
+        - name: password.txt
+          content: "{{ vm300_backup_vault.results[0].stdout }}\n"
+        - name: rest-server.pem
+          content: "{{ vm300_rest_cert.content | b64decode }}"
+      loop_control:
+        label: "{{ item.name }}"
+      no_log: true
+      tags: [backup, secrets]
+
+    - name: Backup | script and path lists
+      ansible.windows.win_copy:
+        src: "../scripts/vm300/{{ item.src }}"
+        dest: "{{ vm300_backup_dir }}\\{{ item.dest }}"
+      loop:
+        - {src: backup.ps1, dest: backup.ps1}
+        - {src: backup-include.txt, dest: include.txt}
+        - {src: backup-exclude.txt, dest: exclude.txt}
+      tags: backup
+
+    - name: Backup | nightly task as SYSTEM, 04:30 Sofia time
+      community.windows.win_scheduled_task:
+        name: backup
+        path: \vm300
+        description: "Nightly restic backup to the Proxmox host (playbooks/vm300.yml, ADR-0055)"
+        actions:
+          - path: powershell.exe
+            arguments: -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {{ vm300_backup_dir }}\backup.ps1
+        triggers:
+          - type: daily
+            start_boundary: "2026-12-23T04:30:00"
+        username: SYSTEM
+        run_level: highest
+        execution_time_limit: PT3H
+        start_when_available: true
+        multiple_instances: 2   # ignore a new start while one runs
+        state: present
+        enabled: true
+      tags: backup
+
+    # --- Metrics: windows_exporter for Prometheus -----------------------------
+    - name: Metrics | config folder
+      ansible.windows.win_file:
+        path: C:\ProgramData\windows_exporter
+        state: directory
+      tags: metrics
+
+    - name: Metrics | config
+      ansible.windows.win_copy:
+        dest: C:\ProgramData\windows_exporter\config.yaml
+        content: |
+          # windows_exporter on VM 300, from playbooks/vm300.yml (ADR-0055).
+          collectors:
+            enabled: cpu,logical_disk,memory,os,system,service,process,terminal_services,textfile
+          collector:
+            textfile:
+              directories:
+                - '{{ vm300_exporter_textfile_dir }}'
+            service:
+              include: "{{ vm300_exporter_services }}"
+            process:
+              include: "{{ vm300_exporter_processes }}"
+              # Command lines can hold secrets; keep them out of Prometheus.
+              cmdline: false
+          log:
+            level: warn
+      notify: restart windows_exporter
+      tags: metrics
+
+    - name: Metrics | windows_exporter installer
+      ansible.windows.win_get_url:
+        url: "https://github.com/prometheus-community/windows_exporter/releases/download/v{{ vm300_exporter_version }}/windows_exporter-{{ vm300_exporter_version }}-amd64.msi"
+        dest: C:\ProgramData\windows_exporter\windows_exporter-{{ vm300_exporter_version }}-amd64.msi
+        checksum: "{{ vm300_exporter_sha256 }}"
+        checksum_algorithm: sha256
+      tags: metrics
+
+    - name: Metrics | windows_exporter installed
+      ansible.windows.win_package:
+        path: C:\ProgramData\windows_exporter\windows_exporter-{{ vm300_exporter_version }}-amd64.msi
+        arguments: CONFIG_FILE="C:\ProgramData\windows_exporter\config.yaml"
+        state: present
+      tags: metrics
+
+    - name: Metrics | textfile folder
+      ansible.windows.win_file:
+        path: "{{ vm300_exporter_textfile_dir }}"
+        state: directory
+      tags: metrics
+
+    - name: Metrics | Prometheus may scrape from the cluster nodes
+      community.windows.win_firewall_rule:
+        name: vm300-windows-exporter
+        localport: "9182"
+        remoteip: "{{ vm300_cluster_nodes }}"
+        protocol: tcp
+        direction: in
+        action: allow
+        enabled: true
+      tags: metrics
+
+    - name: Metrics | windows_exporter running
+      ansible.windows.win_service:
+        name: windows_exporter
+        start_mode: auto
+        state: started
+      tags: metrics
+
+  handlers:
+    - name: restart sshd
+      ansible.windows.win_service:
+        name: sshd
+        state: restarted
+
+    - name: restart windows_exporter
+      ansible.windows.win_service:
+        name: windows_exporter
+        state: restarted
+      failed_when: false   # not installed yet on the first run

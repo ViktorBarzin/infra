@@ -17,6 +17,9 @@
 # Env: powercheck.env (IDRAC_USERNAME, IDRAC_PASSWORD) and restart-watch.env
 # (SLACK_BOT_TOKEN, optional SLACK_CHANNEL, default "alerts"). The runbook
 # writes restart-watch.env from Vault and deletes it after the run.
+# Hardware work with the host off: create powercheck.disable first. The
+# watchdog then only logs, so nothing powers the host on, and the watcher
+# keeps watching until someone presses the power button.
 
 set -u
 cd "$(dirname "$0")"
@@ -108,7 +111,11 @@ while :; do
     log "running powercheck once to power on"
     ./powercheck-armv8 -log_dir=./logs >> "$TIMELINE" 2>&1
     power_on_sent=1
-    slack "host is off at +$(since_t0). Ran the power watchdog once to power it on."
+    if [ -f ./powercheck.disable ]; then
+      slack "host is off at +$(since_t0). Power-on is held (powercheck.disable is set): press the power button when the work is done."
+    else
+      slack "host is off at +$(since_t0). Ran the power watchdog once to power it on."
+    fi
   fi
 
   if [ -n "$t0" ] && [ "$stuck_warned" = 0 ] && [ "$power_on_sent" = 0 ] && [ $(($(now) - t0)) -ge "$STUCK_SECS" ]; then

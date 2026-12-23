@@ -143,11 +143,13 @@ Viktor's account is already linked on the VM. A new account, or one the phone ha
 - **read.ambiguous-chat**: More than one partial match and no exact match fails and prints the matching names.
 - **read.no-writes**: A read never changes Viber's data. It does not mark messages as read and does not open chats in Viber.
 - **read.not-linked**: A read on an unlinked Viber fails and tells the user to run link.
+- **chats.my-notes**: Viber's built-in notes chat is listed, read and resolved under the name "My Notes". In the store it has no name, its only member is the owner, and `ChatInfo.Flags` carries bit `0x80000`.
 - **contacts.lists-chats**: `contacts --via viber [--search q]` prints the chat names, newest activity first, filtered by `q` case-insensitively.
 - **send.no-prompt**: Send goes out at once, with no preview prompt. `--dry-run` resolves the chat, prints it and sends nothing.
 - **send.exact-chat**: Send needs `--to` to match exactly one chat name, case-insensitive. A partial match is not enough; close matches print.
 - **send.opens-by-number**: A 1:1 chat with a known phone number is opened through Viber's own chat link for that number, not through search.
 - **send.draft-check**: Before it presses Send, the app checks in Viber's store that the typed text is the draft of the named chat. If it is not, the app clears the text, sends nothing and reports the wrong chat. If Viber does not store drafts where the app can see them, group sends are refused and 1:1 sends rely on send.opens-by-number.
+- **send.my-notes**: Send to "My Notes" fails with "Viber cannot open My Notes for a send (it has no number); nothing sent" and types nothing. `--dry-run` still resolves it. The chat has no number, and Viber's chat link with the owner's own number opens nothing (tested on Viber 29.9.2, 2026-12-23), so the text would land in whatever chat was open.
 - **send.confirmed-in-store**: Send succeeds only when an outgoing message with the same text, or the same file, appears in that chat in the store within 30 seconds.
 - **send.text-and-files**: Send sends text, including Cyrillic, emoji and line breaks, and one file from the devvm per call (a photo or any document) up to 200 MB, with the text as its caption.
 - **send.audit**: Every send attempt appends one line to the message audit log: time, channel `viber`, chat, text, file name, result.

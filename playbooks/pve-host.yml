@@ -1339,6 +1339,163 @@
       notify: reload postfix
       tags: mail-relay
 
+    # --- VM 300 backup: restic rest-server, append-only (ADR-0055) ---------
+    # VM 300 sends its nightly restic backup here. Append-only: everyone on
+    # VM 300 is a local admin, so the VM must not be able to delete snapshots.
+    # vm300-restic-prune prunes on this host and queues the repository for the
+    # offsite copy. Secrets: Vault secret/vm300-backup.
+    - name: VM 300 backup | read the secrets from Vault
+      ansible.builtin.command: "vault kv get -field={{ item }} secret/vm300-backup"
+      loop: [repo_password, rest_user, rest_password]
+      register: vm300_backup_vault
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: vm300-backup
+
+    - name: VM 300 backup | restic and rest-server
+      ansible.builtin.apt:
+        name: [restic, restic-rest-server, apache2-utils, acl]
+        state: present
+      tags: vm300-backup
+
+    - name: VM 300 backup | the Debian rest-server unit stays off (vm300-rest-server replaces it)
+      ansible.builtin.systemd_service:
+        name: restic-rest-server
+        state: stopped
+        enabled: false
+      tags: vm300-backup
+
+    - name: VM 300 backup | system user
+      ansible.builtin.user:
+        name: vm300-rest
+        system: true
+        home: /mnt/backup/vm300-restic
+        create_home: false
+        shell: /usr/sbin/nologin
+      tags: vm300-backup
+
+    - name: VM 300 backup | directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: vm300-rest
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /mnt/backup/vm300-restic, owner: vm300-rest, mode: "0700"}
+        - {path: /etc/vm300-rest-server, owner: root, mode: "0750"}
+      tags: vm300-backup
+
+    # /mnt/backup is root-only (0700). Traverse alone, so the rest-server user
+    # reaches its own directory and none of the other backups.
+    - name: VM 300 backup | rest-server user may traverse /mnt/backup
+      ansible.posix.acl:
+        path: /mnt/backup
+        entity: vm300-rest
+        etype: user
+        permissions: x
+        state: present
+      tags: vm300-backup
+
+    - name: VM 300 backup | repository password (prune and init read it)
+      ansible.builtin.copy:
+        dest: /etc/vm300-rest-server/repo-password
+        content: "{{ vm300_backup_vault.results[0].stdout }}"
+        owner: vm300-rest
+        group: vm300-rest
+        mode: "0400"
+      no_log: true
+      tags: vm300-backup
+
+    - name: VM 300 backup | is the rest-server login current
+      ansible.builtin.command: htpasswd -v -i /etc/vm300-rest-server/htpasswd {{ vm300_backup_vault.results[1].stdout }}
+      args:
+        stdin: "{{ vm300_backup_vault.results[2].stdout }}"
+      register: vm300_htpasswd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      no_log: true
+      tags: vm300-backup
+
+    - name: VM 300 backup | rest-server login (bcrypt)
+      ansible.builtin.command: htpasswd -B -i -c /etc/vm300-rest-server/htpasswd {{ vm300_backup_vault.results[1].stdout }}
+      args:
+        stdin: "{{ vm300_backup_vault.results[2].stdout }}"
+      when: vm300_htpasswd.rc != 0
+      no_log: true
+      notify: restart vm300-rest-server
+      tags: vm300-backup
+
+    - name: VM 300 backup | htpasswd readable by rest-server only
+      ansible.builtin.file:
+        path: /etc/vm300-rest-server/htpasswd
+        owner: root
+        group: vm300-rest
+        mode: "0640"
+      ignore_errors: "{{ ansible_check_mode }}"  # a first --check has not created it
+      tags: vm300-backup
+
+    - name: VM 300 backup | self-signed TLS certificate (VM 300 pins it with --cacert)
+      ansible.builtin.command: >-
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650
+        -subj /CN=pve-vm300-backup -addext subjectAltName=IP:192.168.1.127
+        -keyout /etc/vm300-rest-server/key.pem -out /etc/vm300-rest-server/cert.pem
+      args:
+        creates: /etc/vm300-rest-server/cert.pem
+      notify: restart vm300-rest-server
+      tags: vm300-backup
+
+    - name: VM 300 backup | key and certificate owned by rest-server
+      ansible.builtin.file:
+        path: "/etc/vm300-rest-server/{{ item }}"
+        owner: vm300-rest
+        group: vm300-rest
+        mode: "{{ '0400' if item == 'key.pem' else '0444' }}"
+      loop: [key.pem, cert.pem]
+      ignore_errors: "{{ ansible_check_mode }}"  # a first --check has not created them
+      tags: vm300-backup
+
+    - name: VM 300 backup | repository exists
+      ansible.builtin.command: >-
+        runuser -u vm300-rest -- restic init -r /mnt/backup/vm300-restic/vm300
+        --password-file /etc/vm300-rest-server/repo-password
+      args:
+        creates: /mnt/backup/vm300-restic/vm300/config
+      tags: vm300-backup
+
+    - name: VM 300 backup | prune script
+      ansible.builtin.copy:
+        src: ../scripts/vm300-restic-prune.sh
+        dest: /usr/local/bin/vm300-restic-prune
+        owner: root
+        group: root
+        mode: "0755"
+      tags: vm300-backup
+
+    - name: VM 300 backup | systemd units
+      ansible.builtin.copy:
+        src: "../scripts/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: [vm300-rest-server.service, vm300-restic-prune.service, vm300-restic-prune.timer]
+      notify: [reload systemd, restart vm300-rest-server]
+      tags: vm300-backup
+
+    - name: VM 300 backup | rest-server and prune timer running
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: started
+        enabled: true
+        daemon_reload: true
+      loop: [vm300-rest-server.service, vm300-restic-prune.timer]
+      tags: vm300-backup
+
   handlers:
     - name: postmap sasl_passwd
       ansible.builtin.command: postmap /etc/postfix/sasl_passwd
@@ -1368,3 +1525,8 @@
         name: promtail
         state: restarted
 
+    - name: restart vm300-rest-server
+      ansible.builtin.systemd_service:
+        name: vm300-rest-server
+        state: restarted
+        daemon_reload: true

@@ -49,7 +49,7 @@ python3-paho-mqtt    # MQTT — Home Assistant / ESPHome device traffic
 python3-websockets   # devvm-session-stop: T3's stop command over its /ws
 python3-pymysql      # /usr/local/bin/presence, the agent presence board (beads MySQL)
 python3-tomlkit      # agent-hooks/mcp_sync.py edits the [mcp_servers.*] tables of ~/.codex/config.toml
-python3-venv         # the /opt/poetry venv behind /usr/local/bin/poetry (devvm.yml)
+python3-venv         # the /opt/ansible, /opt/poetry and /opt/spec-kit venvs (devvm.yml)
 python3-websockets   # t3-prune-subagents talks to t3 serve's WebSocket API
 
 # --- installed by setup-devvm.sh via NON-apt paths (not apt-installable) ---
@@ -128,7 +128,6 @@ ffmpeg
 gh                   # GitHub CLI (Ubuntu's 2.45, not cli.github.com): 1,868 calls
 git-crypt            # unlocks infra and other repos: 145 calls in scripts, more inside git
 git-lfs              # a git filter, so it never shows as a command of its own
-ansible              # runs this playbook and the others in playbooks/
 adb                  # milka-help, the tv and iOS rigs: 1,872 calls
 hugo                 # builds the Website and kms-website repos
 imagemagick          # screenshot crops and resizes: 352 calls

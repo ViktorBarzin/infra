@@ -4685,6 +4685,121 @@ serverFiles:
             annotations:
               summary: "Windows app {{ $labels.namespace }}/{{ $labels.deployment }} has been awake for 12h"
               description: "It holds its memory request (iVMS: 3.5Gi) while it runs. Check the sleeper: `kubectl -n {{ $labels.namespace }} get jobs`, then read the log of the newest {{ $labels.deployment }}-idle-sleeper job."
+      # VM 300, the shared Windows machine (ADR-0055, playbooks/vm300.yml).
+      # Emo uses it for his cameras (iVMS-4200), Viber and Windows T3, so the
+      # rules watch the apps of each signed-in user, not only the machine.
+      # Every rule waits 25m: a cold boot takes about 12 minutes to bring Emo's
+      # session and apps back (two boots measured on 2026-12-23), and Windows
+      # Update reboots on Sundays at 04:00. All warning: the alert fixer acts.
+      - name: VM 300
+        rules:
+          - alert: VM300EndpointDown
+            expr: |
+              up{job="vm300"} == 0
+              or probe_success{job="vm300-endpoints"} == 0
+            for: 25m
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 300 {{ if $labels.service }}{{ $labels.service }} ({{ $labels.instance }}){{ else }}windows_exporter{{ end }} is not answering"
+              description: "The windows_exporter (:9182) or a TCP port of a relay or Windows T3 has not answered from the cluster for 25m. Check the VM: `qm status 300` on 192.168.1.127, then `ssh wizard@192.168.1.230 'Get-Service windows_exporter; Get-ScheduledTask -TaskPath \\*'`. Docs: docs/architecture/t3-windows.md, docs/architecture/viber.md."
+          - alert: VM300EmoNotSignedIn
+            expr: |
+              absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1)
+              and on() up{job="vm300"} == 1
+            for: 25m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Emo has no session on VM 300, so his iVMS, Viber, relay and Windows T3 are not running"
+              description: "After a reboot the SYSTEM task second-signin signs Emo in (log: C:\\ProgramData\\second-signin\\signin.log). Run it again with `python3 scripts/viber-relay-deploy.py signin --account emo --test`. Docs: docs/architecture/viber.md, \"After a VM 300 reboot\"."
+          - alert: VM300SessionAppDown
+            expr: |
+              (
+                absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="iVMS-4200.Framework.S"})
+                or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="viber-relay"})
+                or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="t3"})
+                or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="viber-relay"})
+                or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="t3"})
+              )
+              and on() up{job="vm300"} == 1
+              unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1))
+            for: 25m
+            labels:
+              severity: warning
+            annotations:
+              summary: "{{ $labels.process }} is not running for {{ $labels.owner }} on VM 300"
+              description: "Each app starts at its user's logon: iVMS from \\vm300-apps\\ivms-Emo, the relays from viber-relay / viber-relay-emo, Windows T3 from \\t3-windows\\t3-serve-<user>. Viber Desktop itself is not watched: the relay starts it on demand and quits it after 30 idle minutes. Check with `python3 scripts/windows-t3-deploy.py after-restart` (checks and fills gaps) or `ssh wizard@192.168.1.230 'Get-ScheduledTask -TaskPath \\* | ? State -ne Ready'`. Docs: docs/architecture/t3-windows.md, \"Operate\"."
+          - alert: VM300DiskLow
+            expr: windows_logical_disk_free_bytes{job="vm300", volume="C:"} < 10e9
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 300 C: has {{ $value | humanize1024 }}B free (under 10 GB)"
+              description: "iVMS recordings and Windows Update are the usual growth. Look with `ssh wizard@192.168.1.230 'Get-PSDrive C'`. The backup's VSS snapshot also needs free space on C:."
+          - alert: VM300BackupFailing
+            expr: vm300_backup_success{job="vm300"} == 0
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 300's last nightly restic backup failed"
+              description: "Read C:\\ProgramData\\vm300-backup\\backup.log: `ssh wizard@192.168.1.230 'Get-Content C:\\ProgramData\\vm300-backup\\backup.log -Tail 30'`. Exit 3 means some files could not be read. Rerun with `Start-ScheduledTask -TaskPath \\vm300\\ -TaskName backup`. Runbook: docs/runbooks/vm300-restore.md."
+          - alert: VM300BackupStale
+            expr: |
+              (time() - vm300_backup_last_success_timestamp_seconds{job="vm300"}) > 129600
+              or (absent(vm300_backup_last_success_timestamp_seconds{job="vm300"}) and on() up{job="vm300"} == 1)
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 300 has no successful restic backup in 36h"
+              description: "The task \\vm300\\backup runs at 04:30 Sofia time as SYSTEM. Check it ran: `ssh wizard@192.168.1.230 'Get-ScheduledTaskInfo -TaskPath \\vm300\\ -TaskName backup'`, then read backup.log. The rest-server on 192.168.1.127: `systemctl status vm300-rest-server`. Runbook: docs/runbooks/vm300-restore.md."
+          - alert: VM300ResticPruneFailing
+            expr: vm300_restic_prune_success{job="vm300-restic-prune"} == 0
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "Pruning VM 300's restic repository on the Proxmox host failed"
+              description: "Check: `journalctl -u vm300-restic-prune` on 192.168.1.127. The repository is /mnt/backup/vm300-restic/vm300; a stale lock clears with `runuser -u vm300-rest -- restic -r /mnt/backup/vm300-restic/vm300 --password-file /etc/vm300-rest-server/repo-password unlock`."
+          - alert: VM300ResticPruneStale
+            expr: |
+              (time() - vm300_restic_prune_last_run_timestamp_seconds{job="vm300-restic-prune"}) > 129600
+              or absent(vm300_restic_prune_last_run_timestamp_seconds{job="vm300-restic-prune"})
+            for: 2h
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 300's restic prune has not run on the Proxmox host in 36h"
+              description: "The timer vm300-restic-prune.timer runs daily at 10:00 UTC on 192.168.1.127 and also lists the new repository files for offsite-sync-backup. Check: `systemctl list-timers vm300-restic-prune.timer`."
+          - alert: VM300Drift
+            expr: vm300_drift_status{job="vm300-drift-check"} == 1
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 300 no longer matches playbooks/vm300.yml ({{ with query \"vm300_drift_changed_tasks{job='vm300-drift-check'}\" }}{{ . | first | value | printf \"%.0f\" }}{{ end }} task(s) would change)"
+              description: "Something on the machine changed outside the playbook, or a playbook change was committed and not applied. Which tasks: homelab logs query '{job=\"devvm-journal\", unit=\"vm300-drift-check.service\"}' --since 48h. Then move the change into the playbook or apply it: ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml --check --diff, then without --check."
+          - alert: VM300DriftCheckFailing
+            expr: vm300_drift_status{job="vm300-drift-check"} == 2
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The VM 300 drift check could not reach the machine or a task failed"
+              description: "Read the run: homelab logs query '{job=\"devvm-journal\", unit=\"vm300-drift-check.service\"}' --since 48h. Rerun: sudo systemctl start vm300-drift-check.service on the devvm."
+          - alert: VM300DriftCheckStale
+            expr: |
+              (time() - vm300_drift_last_run_timestamp_seconds{job="vm300-drift-check"}) > 129600
+              or absent(vm300_drift_last_run_timestamp_seconds{job="vm300-drift-check"})
+            for: 2h
+            labels:
+              severity: warning
+            annotations:
+              summary: "The VM 300 drift check has not run in 36h"
+              description: "A drift check that stops running hides the drift it exists to catch. Check: systemctl status vm300-drift-check.timer on the devvm."
       - name: Infrastructure Health
         rules:
           - alert: HomeAssistantDown
@@ -11684,6 +11799,47 @@ extraScrapeConfigs: |
   # t3-probe: differential t3 path-health prober (stacks/t3code). Legs:
   # cloudflare (full public path), internal (Traefik only), t3serve (the
   # serve process). See docs/runbooks/t3-drop-attribution.md.
+  # VM 300, the shared Windows machine (ADR-0055). windows_exporter 0.32.2 is
+  # installed and configured by playbooks/vm300.yml; its firewall rule admits
+  # the cluster nodes (10.0.20.0/24) only. The process and service collectors
+  # carry include lists, so the target serves about 760 series. Alerts: group
+  # "VM 300" above.
+  - job_name: 'vm300'
+    static_configs:
+      - targets: ["192.168.1.230:9182"]
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'vm300'
+  # TCP checks of what other machines use on VM 300: the two Viber relays
+  # (docs/architecture/viber.md) and the two Windows T3 servers
+  # (docs/architecture/t3-windows.md).
+  - job_name: 'vm300-endpoints'
+    scrape_interval: 2m
+    scrape_timeout: 15s
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    static_configs:
+      - targets: ["192.168.1.230:8765"]
+        labels:
+          service: 'viber-relay-wizard'
+      - targets: ["192.168.1.230:8766"]
+        labels:
+          service: 'viber-relay-emo'
+      - targets: ["192.168.1.230:3773"]
+        labels:
+          service: 't3-windows-wizard'
+      - targets: ["192.168.1.230:3774"]
+        labels:
+          service: 't3-windows-emo'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 'blackbox-exporter.monitoring.svc.cluster.local:9115'
   - job_name: 't3-probe'
     static_configs:
       - targets:

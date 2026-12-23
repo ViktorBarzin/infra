@@ -1,0 +1,24 @@
+# restic's rest-server for VM 300's backups, append-only: VM 300 can add
+# snapshots but never delete them; vm300-restic-prune prunes on the host.
+# Installed by playbooks/pve-host.yml (tag vm300-backup). ADR-0055.
+[Unit]
+Description=restic rest-server for VM 300 backups (append-only)
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/backup
+
+[Service]
+User=vm300-rest
+Group=vm300-rest
+ExecStart=/usr/bin/restic-rest-server --path /mnt/backup/vm300-restic --listen 192.168.1.127:8443 \
+  --append-only --private-repos --htpasswd-file /etc/vm300-rest-server/htpasswd \
+  --tls --tls-cert /etc/vm300-rest-server/cert.pem --tls-key /etc/vm300-rest-server/key.pem
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/mnt/backup/vm300-restic
+
+[Install]
+WantedBy=multi-user.target

@@ -29,6 +29,11 @@ ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml --check --diff  
 ansible-playbook -i playbooks/inventory.ini playbooks/devvm.yml                 # apply
 ```
 
+Every playbook runs on one Ansible: the release `devvm.yml` pins
+(`devvm_ansible_packages`, ansible-core 2.21 since 2026-12-23), in the
+`/opt/ansible` venv that `/usr/local/bin/ansible*` points at. Ubuntu's apt
+`ansible` is gone. Bump it by checking every playbook from a scratch venv first.
+
 A `--check` run against the live box should be a no-op; anything else is drift,
 and it means either the box carries something undeclared or a committed change
 has not been applied.

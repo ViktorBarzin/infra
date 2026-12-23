@@ -81,6 +81,8 @@ Viber has no free send API, so the relay drives the window (`send.opens-by-numbe
 
 **Groups are refused**: the store has no draft columns, so there is no safe way to prove the right group is open before sending. 1:1 only.
 
+**My Notes is read-only**: the relay (v0.1.3 and later) lists Viber's built-in notes chat as "My Notes", and read works. A send to it is refused: it has no number, and `viber://chat?number=` with the owner's own number opens nothing, so the text would go to whichever chat was open.
+
 The relay needs an active, unlocked input desktop for the keystrokes. VM 300's one screen is shared (Emo, Windows T3 agents, both relays), so from v0.1.2 a send and `/link/window.png` first take the console lock that `config.json` `screen_lock` names (`C:\ProgramData\t3-windows\console.ps1`, written by the deployer; `docs/architecture/t3-windows.md`, "The screen"). The lock can move the relay's session to the console; a busy screen answers `{"result":"screen_busy"}` after 60 s and types nothing, which the CLI reports as `the Windows screen is busy (...); nothing sent`. Auto sign-in (an LSA `DefaultPassword` secret + Winlogon `AutoAdminLogon`) logs the account into the console after a reboot; `tscon <id> /dest:console` reconnects a detached session.
 
 ### Lifecycle

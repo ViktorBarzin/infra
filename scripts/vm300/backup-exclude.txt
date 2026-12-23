@@ -1,0 +1,9 @@
+# Left out of the nightly restic backup: caches and logs that rebuild themselves.
+*\Microsoft\Windows\Recent
+*\Microsoft\Windows\INetCache
+*\Code Cache
+*\GPUCache
+*\Cache
+*\CachedData
+*.tmp
+*.log.*

@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+#
+# scripts/vm300-drift-check
+#
+# Does VM 300, the shared Windows machine, still match playbooks/vm300.yml?
+# ADR-0055 makes that playbook the owner of the machine's state, and its
+# contract is that a --check run is a no-op. This runs that check nightly and
+# pushes the verdict to the Pushgateway, where the VM300Drift* rules in
+# stacks/monitoring read it.
+#
+# It reports and does not repair. A person reads the alert, looks at what
+# changed on the machine, and either applies the playbook or moves the change
+# into it.
+#
+# The run skips the tasks tagged `secrets` (the Vault reads and the files built
+# from them), so it needs no Vault login. Those few files are checked by the
+# manual run before an apply.
+#
+# USAGE
+#   scripts/vm300-drift-check            # check, push, report
+#   scripts/vm300-drift-check --no-push  # check and report only
+#
+# Exit codes: 0 = converged, 1 = drift, 2 = could not check.
+#
+# Run by vm300-drift-check.timer (nightly), installed by playbooks/devvm.yml,
+# as wizard: the playbook logs in to VM 300 with that account's SSH key.
+
+set -uo pipefail
+
+REPO="${VM300_DRIFT_REPO:-/home/wizard/code/infra}"
+PUSHGATEWAY="${VM300_DRIFT_PUSHGATEWAY:-http://10.0.20.100:30091}"
+PUSH_JOB="vm300-drift-check"
+PUSH=1
+[ "${1:-}" = "--no-push" ] && PUSH=0
+
+log() { printf '%s %s\n' "$(date -Is)" "$*"; }
+
+cd "$REPO" || { log "FATAL: no repo at $REPO"; exit 2; }
+
+# Judge the machine against origin/master, not the shared checkout's working
+# tree, which other sessions leave edits in (same reason as
+# scripts/k8s-node-drift-check).
+OUT=$(mktemp) || exit 2
+WORK=$(mktemp -d) || exit 2
+trap 'rm -rf "$OUT" "$WORK"' EXIT
+GIT_TERMINAL_PROMPT=0 git fetch --quiet origin master 2>/dev/null \
+  || log "WARN: git fetch of origin master failed; using the last fetched origin/master"
+if git archive --format=tar origin/master playbooks scripts 2>/dev/null | tar -x -C "$WORK" 2>/dev/null \
+   && [ -f "$WORK/playbooks/vm300.yml" ]; then
+  log "running origin/master $(git rev-parse --short origin/master)"
+  cd "$WORK" || exit 2
+else
+  log "WARN: no origin/master with playbooks/vm300.yml; running the working tree"
+fi
+
+ANSIBLE_FORCE_COLOR=0 timeout 900 ansible-playbook \
+  -i playbooks/inventory.ini playbooks/vm300.yml \
+  --check --diff --skip-tags secrets > "$OUT" 2>&1
+RC=$?
+
+RECAP=$(sed -n '/PLAY RECAP/,$p' "$OUT" | grep -E 'ok=[0-9]+' | head -1)
+CHANGED=$(grep -oE 'changed=[0-9]+' <<<"$RECAP" | cut -d= -f2)
+UNREACHABLE=$(grep -oE 'unreachable=[0-9]+' <<<"$RECAP" | cut -d= -f2)
+FAILED=$(grep -oE 'failed=[0-9]+' <<<"$RECAP" | cut -d= -f2)
+
+if [ -z "$RECAP" ] || [ "${UNREACHABLE:-0}" -gt 0 ] || [ "${FAILED:-0}" -gt 0 ]; then
+  STATUS=2
+  log "COULD NOT CHECK (ansible rc=$RC)"
+  tail -25 "$OUT"
+  CHANGED=0
+elif [ "${CHANGED:-0}" -gt 0 ]; then
+  STATUS=1
+  log "DRIFT: $CHANGED task(s) would change. Apply: ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml"
+  # Which tasks, so the journal (kept 30 days in Loki) says what drifted.
+  awk '/^TASK \[/ {t=$0} /^changed: \[/ {print "  " t}' "$OUT" | sort -u
+else
+  STATUS=0
+  log "CONVERGED: VM 300 matches playbooks/vm300.yml"
+fi
+[ -n "$RECAP" ] && log "$RECAP"
+
+if [ "$PUSH" -eq 1 ]; then
+  payload=$(mktemp) || exit "$STATUS"
+  {
+    echo "# HELP vm300_drift_last_run_timestamp_seconds When vm300-drift-check last ran."
+    echo "# TYPE vm300_drift_last_run_timestamp_seconds gauge"
+    echo "vm300_drift_last_run_timestamp_seconds $(date +%s)"
+    echo "# HELP vm300_drift_status 0 converged, 1 drift, 2 could not check."
+    echo "# TYPE vm300_drift_status gauge"
+    echo "vm300_drift_status ${STATUS}"
+    echo "# HELP vm300_drift_changed_tasks Tasks a --check run of playbooks/vm300.yml would change."
+    echo "# TYPE vm300_drift_changed_tasks gauge"
+    echo "vm300_drift_changed_tasks ${CHANGED:-0}"
+  } > "$payload"
+  code=$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 5 --max-time 20 \
+           --data-binary "@${payload}" "${PUSHGATEWAY}/metrics/job/${PUSH_JOB}" 2>&1)
+  rm -f "$payload"
+  [ "$code" = "200" ] || log "WARNING: pushgateway answered '${code}'; the alerts are blind this run"
+fi
+
+exit "$STATUS"

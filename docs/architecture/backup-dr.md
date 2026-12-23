@@ -434,6 +434,7 @@ graph LR
 | VM Image Backup (vzdump) | **Retired 2026-09-15** (timer disabled) | PVE host: `vzdump-vms` | Was a weekly live `vzdump` of devvm → `/mnt/backup/vzdump/`. Its last three images were deleted on 2026-11-22; the devvm is rebuilt from code (`docs/plans/2026-11-11-disposable-devvm.md`) |
 | devvm /home (incremental) | **Retired 2026-11-12** (removed from the nightly chain; last generations deleted 2026-11-22) | PVE host: `devvm-home-backup` | `rsync --link-dest` hardlink generations of devvm `/home` → `/mnt/backup/devvm-home/` |
 | T3 snapshots | Nightly chain step 7, keep 3 per user | PVE host: `t3-state-pull` | devvm `/var/backups/t3-state/<user>/` daily snapshots → `/mnt/backup/t3-state/<user>/`, gzipped; restored by `t3-restore-state` on the devvm |
+| VM 300 app data (restic) | Nightly 04:30 Sofia on VM 300; prune daily 10:00 UTC on the host; 7d/4w/12m | VM 300 task `\vm300\backup` → PVE host `vm300-rest-server` | restic with a VSS snapshot → append-only rest-server → `/mnt/backup/vm300-restic/vm300`; see "VM 300 app data" |
 | PostgreSQL Backup (full) | Nightly chain dumps, 14d retention | CronJob in `dbaas` namespace | pg_dumpall for all databases |
 | PostgreSQL Backup (per-db) | Nightly chain dumps (same Job as the full dump), 14d retention | CronJob in `dbaas` namespace | pg_dump -Fc per database → `/backup/per-db/<db>/`; Cloud `p_*` databases → `/backup/cloud-per-db/<db>/` |
 | Garage buckets (Cloud Buckets) | Nightly chain dumps, current plus 7 dated directories | CronJob `garage-backup` in `garage` namespace | `rclone sync --backup-dir` of every bucket → `/srv/nfs/cloud-buckets/current/<bucket>/`, overwritten or deleted objects → `/srv/nfs/cloud-buckets/<YYYY-MM-DD>/<bucket>/`; `docs/architecture/garage.md` |
@@ -614,6 +615,18 @@ as `statev2.sqlite`, and whether T3 0.1.x accepts an old-schema file under that 
 been tested. If she is added back, restore her with `sudo t3-restore-state ancamilea` and
 check her threads; if T3 refuses the file, put it back as `~/.t3/userdata/state.sqlite`
 instead so T3 runs its own import.
+
+### VM 300 app data
+
+Added 2026-12-23 (ADR-0055). VM 300, the shared Windows machine, holds app data that exists nowhere else: iVMS-4200, BabyWare, the SQL Server databases, both users' files and app profiles. Restore steps and the path list: `docs/runbooks/vm300-restore.md`.
+
+| Piece | Where | What it does |
+|---|---|---|
+| `\vm300\backup` | VM 300, scheduled task as SYSTEM, daily 04:30 Sofia time | `scripts/vm300/backup.ps1`: `restic backup --use-fs-snapshot` (VSS, so SQL Server's writer makes its files consistent) of the paths in `backup-include.txt`. Writes `vm300_backup_*` to windows_exporter's textfile folder |
+| `vm300-rest-server` | PVE host, `192.168.1.127:8443`, user `vm300-rest` | restic rest-server with `--append-only --private-repos`, TLS (self-signed, pinned on VM 300) and a bcrypt htpasswd. VM 300 can add snapshots and cannot delete them (a forget gets HTTP 403) |
+| `vm300-restic-prune` | PVE host, timer daily 10:00 UTC | `forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12` with the repository password, then appends the repository files written in the last 25 h to `/mnt/backup/.changed-files` for offsite Step 1. Pushes `vm300_restic_prune_*` to the Pushgateway |
+
+All of it is in Ansible: the VM side in `playbooks/vm300.yml`, the host side in `playbooks/pve-host.yml` (tag `vm300-backup`). `nfs-mirror` excludes `/vm300-restic/`. Secrets: Vault `secret/vm300-backup`. The first run read 3.6 GiB and stored 1.27 GiB in 16 minutes.
 
 ### Layer 2: Weekly File-Level Backup (sda Backup Disk)
 
@@ -920,7 +933,9 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/devvm-home/` | PVE host: devvm `/home` hardlink generations (keep 14). Deleted 2026-11-22: the job is retired |
 | `/mnt/backup/.nfs-changes.log` | NFS change log from inotifywait, consumed by offsite-sync |
 | `/var/lib/offsite-sync-backup/nfs-changes.pending` | offsite-sync Step 2: change-log lines taken out of the log and not yet synced; deleted after a successful Step 2 |
-| `/mnt/backup/.changed-files` | offsite manifest: files written to sda since the last successful offsite run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup) |
+| `/mnt/backup/.changed-files` | offsite manifest: files written to sda since the last successful offsite run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup, vm300-restic-prune) |
+| `/mnt/backup/vm300-restic/` | PVE host: VM 300's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
+| `/usr/local/bin/vm300-restic-prune` | PVE host: daily prune of VM 300's repository and its offsite manifest lines (source `infra/scripts/vm300-restic-prune.{sh,service,timer}`, installed by `playbooks/pve-host.yml`) |
 | `/mnt/backup/.force-full-sync` | set by daily-backup (first run of a week, or manifest over 500k lines): the next offsite Step 1 walks everything |
 | `/etc/systemd/system/nfs-change-tracker.service` | inotifywait watcher for `/srv/nfs` + `/srv/nfs-ssd` |
 | `/usr/local/bin/nightly-chain` | PVE host: runs the night's dumps and the six host steps in order, holding kured's node lock (source `infra/scripts/nightly-chain.{sh,service,timer}`, helper `kured-lock.sh`) |
@@ -948,6 +963,7 @@ Nothing in this set is deployed by hand any more.
 | Path | Contents |
 |------|----------|
 | `secret/viktor/synology_ssh_key` | SSH key for Synology NAS SFTP access |
+| `secret/vm300-backup` | VM 300 restic: `repo_password`, `rest_user`, `rest_password` |
 | `secret/viktor/pfsense_api_key` | pfSense API key + secret, used by the pfSense backup step until the 2026-11-10 cutover; the OPNsense step uses SSH |
 
 ### Terraform Stacks

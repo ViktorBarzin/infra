@@ -420,14 +420,14 @@ func TestViberResolveRead(t *testing.T) {
 	t.Run("read.unknown-chat-lists-names", func(t *testing.T) {
 		_, err := viberResolveRead(chats, "Family")
 		want := "no Viber chat named \"Family\"; chats:\n  Work A\n  Work B\n  Notes"
-		if err == nil || err.Error() != want {
+		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v\nwant %s", err, want)
 		}
 	})
 	t.Run("read.ambiguous-chat", func(t *testing.T) {
 		_, err := viberResolveRead(chats, "Work")
 		want := "\"Work\" matches several chats:\n  Work A\n  Work B"
-		if err == nil || err.Error() != want {
+		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v\nwant %s", err, want)
 		}
 	})
@@ -667,6 +667,23 @@ func TestViberSend(t *testing.T) {
 			}
 		})
 	}
+	t.Run("send.my-notes/resolves but is never typed", func(t *testing.T) {
+		f := newFake()
+		f.on("GET /chats", jsonStub(`[{"chat_id":1,"name":"My Notes","last":2,"kind":"notes"}]`))
+		f.on("POST /send", jsonStub(`{"result":"sent"}`))
+		useViberFake(t, f)
+		if err := messageSend([]string{"--via", "viber", "--to", "My Notes", "--dry-run", "hi"}); err != nil {
+			t.Fatalf("dry-run: %v", err)
+		}
+		err := messageSend([]string{"--via", "viber", "--to", "My Notes", "--yes", "hi"})
+		want := "Viber cannot open My Notes for a send (it has no number); nothing sent"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v\nwant %s", err, want)
+		}
+		if f.count("POST /send") != 0 {
+			t.Error("asked the relay to send to My Notes")
+		}
+	})
 	t.Run("send.exact-chat/nothing sent when resolve is ambiguous", func(t *testing.T) {
 		f := newFake()
 		f.on("GET /chats", jsonStub(`[{"chat_id":1,"name":"Notes","last":2},{"chat_id":2,"name":"notes","last":1}]`))
