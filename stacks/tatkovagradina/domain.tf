@@ -62,7 +62,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "com" {
     ingress = concat(
       [for h in local.com_hosts : {
         hostname = h
-        service  = local.serve_from_mx2 ? "http://127.0.0.1:3000" : "https://traefik.traefik.svc.cluster.local:443" # standby.tf
+        service  = "https://traefik.traefik.svc.cluster.local:443"
         origin_request = {
           no_tls_verify = true
           # cloudflared's own defaults, spelled out as in stacks/cloudflared:
@@ -114,7 +114,7 @@ resource "kubernetes_deployment_v1" "com_cloudflared" {
     }
   }
   spec {
-    replicas = local.serve_from_mx2 ? 0 : 2 # standby.tf
+    replicas = 2
     strategy {
       type = "RollingUpdate"
     }

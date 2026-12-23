@@ -121,6 +121,15 @@ templates still carry it. They only seed a rebuilt VM through cloud-init
 (`stacks/infra`), so run `playbooks/registry-cache.yml` after a rebuild:
 it overwrites them with the declared configs.
 
+At boot, `docker-compose-registry.service` (a oneshot `docker compose up
+-d`) fails if a backend is not healthy yet, which happens in the boot storm
+after a full host restart. A drop-in, `retry.conf`, retries it every 30 s
+until it starts. The unit comes from cloud-init and the drop-in from the
+playbook: `ansible-playbook -i playbooks/inventory.ini
+playbooks/registry-cache.yml --tags registry-unit` applies it alone. The
+full playbook also needs every key in `secret/registry-cache`, and on
+2026-12-23 only the two Docker Hub keys were there.
+
 A different failure on a cold multi-GB blob: containerd reports `failed
 commit on ref "layer-sha256:<A>": unexpected commit digest sha256:<B>,
 expected sha256:<A>`. The blob is not corrupt in the cache. The first

@@ -196,13 +196,17 @@ the VMs start:
   A trim that runs for more than 5 min on a path that `mountpoint` says is
   not a mount is this fault. `sudo kill -9` it: trim only frees unused
   blocks, so nothing is lost. The plugin logs "failed to trim filesystem"
-  and the queued mounts proceed within seconds.
+  and the queued mounts proceed within seconds. Once Loki is up, the
+  `ProxmoxCsiUnstageStuck` alert fires for this fault, so it also catches
+  it after a single node reboots. During a full host restart Loki may sit
+  on the blocked node itself, so do not wait for the alert.
 - **The registry cache stack did not start.** `docker-compose-registry` on
   the docker-registry VM is a oneshot `docker compose up` that waits for
   every backend to report healthy. In the boot storm that takes longer
   than its limit, so nginx and the UI stay `Created` and the unit is
-  `failed`. Start it again:
-  `ssh root@10.0.20.10 systemctl start docker-compose-registry`.
+  `failed`. Since 2026-12-23 a drop-in from `playbooks/registry-cache.yml`
+  retries it every 30 s until it starts. If nginx is still not `Up`, look
+  at `systemctl status docker-compose-registry` on 10.0.20.10.
 
 Then undo quiet mode and clean up:
 

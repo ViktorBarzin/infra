@@ -442,6 +442,18 @@
           if ($Ansible.Changed -and -not $Ansible.CheckMode) { powercfg /setactive SCHEME_CURRENT }
       tags: settings
 
+    # When the Proxmox host starts every VM at once, the disk is slow for about
+    # 15 minutes. On 2026-12-23 SQL Server and the guest agent did not answer
+    # within Windows' default 30 s and stayed stopped. Give each service 3
+    # minutes to start. Takes effect at the next boot.
+    - name: Settings | services get 3 minutes to start
+      ansible.windows.win_regedit:
+        path: HKLM:\SYSTEM\CurrentControlSet\Control
+        name: ServicesPipeTimeout
+        data: 180000
+        type: dword
+      tags: settings
+
     - name: Settings | Remote Desktop on, with network level authentication
       ansible.windows.win_regedit:
         path: "{{ item.path }}"
@@ -704,8 +716,14 @@
         actions:
           - path: powershell.exe
             arguments: -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\second-signin\second-signin.ps1 -Second emo -Primary wizard
+        # Every 10 minutes for 2 hours after boot: a run that stalls on a slow
+        # boot is stopped at 30 minutes and the next one signs Emo in. A run
+        # with Emo already signed in exits at once.
         triggers:
           - type: boot
+            repetition:
+              interval: PT10M
+              duration: PT2H
         username: SYSTEM
         run_level: highest
         execution_time_limit: PT30M
