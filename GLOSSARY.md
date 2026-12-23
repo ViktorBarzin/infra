@@ -417,6 +417,14 @@ _Avoid_: proxy (alone), CLIProxy, gateway
 The key one person or one agent uses to reach the **Pool**. It names who made each request, never which **Agent subscription** served it.
 _Avoid_: API key, token, proxy key
 
+**Session store**:
+The one lasting record of every agent session on the devvm, kept so the sessions can be queried and restored. Every view of past sessions is a copy that can be rebuilt from it.
+_Avoid_: claude-sessions DB, transcript DB, ClickHouse (alone)
+
+**Session viewer**:
+The web page where a person reads their own past agent sessions, turn by turn. Its devvm sessions are a copy of the **Session store**; it is never the lasting record.
+_Avoid_: Langfuse (alone), tracing, observability
+
 ### T3 environments
 
 **Linked environment**:

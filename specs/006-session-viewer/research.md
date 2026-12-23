@@ -1,0 +1,21 @@
+# Research: Session viewer
+
+Read on 2026-12-23 from langfuse v4.104.0 source and docs, langfuse-k8s chart 2.4.x, the three plugin repos, and this repo.
+
+| Question | Decision | Why | Alternatives |
+|---|---|---|---|
+| Which viewer | Langfuse v4, self-hosted, MIT | Session and trace tree, per-call tokens and cost, Authentik sign-in, ClickHouse-backed, free | tokenomics-viewer (no session view), transcript viewers (files, no ClickHouse), our own app (custom code) |
+| ClickHouse | `langfuse` database and user on the claude-sessions server, `CLICKHOUSE_CLUSTER_ENABLED=false`; create the database by hand first, then grants from Langfuse's user-permissions list on `langfuse.*` plus column grants on `system.parts`, `system.mutations`, `system.tables` and `system.processes` | Supported for single node from 25.12; no Keeper. Server is UTC. `query_log` is removed on this server, so that grant reads nothing | Own ClickHouse (Viktor chose shared) |
+| v4 historic backfill | `LANGFUSE_BACKGROUND_MIGRATION_V4_ENABLE_HISTORIC_BACKFILL=false` | Fresh install has no v3 data; avoids the `SYSTEM MERGES` grant | Grant `SYSTEM MERGES` on one table |
+| Postgres | `langfuse` in `app_databases`, rotating static role, `DATABASE_URL` rendered by ESO with Reloader | House pattern (woodpecker); PG 18.6 meets 15+ | Static password |
+| Redis | Own Valkey 8 pod, `maxmemory-policy noeviction`, no persistence | Shared Redis is `volatile-lru`; Langfuse requires `noeviction` | Change the shared Redis policy for everyone |
+| S3 | Garage bucket `langfuse` for event upload; media upload off; Claude plugin `CC_LANGFUSE_CAPTURE_IMAGES=false` | Garage is cluster-only by decision V6; media needs a browser-reachable endpoint | Expose Garage |
+| Sign-in | Langfuse Authentik provider, `disableUsernamePassword`, sign-up left on, Authentik binds groups Home Server Admins and T3 Users | `AUTH_DISABLE_SIGNUP` also blocks first-time SSO users; Authentik is the gate | Pre-created users with account linking |
+| Organisations | wizard by `LANGFUSE_INIT_*`; emo, ivanpetrov and Agents created by Viktor in the UI, project keys stored in Vault, email invitations (no SMTP needed: the invitation turns into a membership at first sign-in) | Org, project, key and membership APIs are enterprise-only | SQL into Langfuse's Postgres (couples to an internal schema) |
+| Intake | `/api/public` denied on the public host by a priority deny route (frigate pattern); second host `langfuse-ingest.viktorbarzin.me`, `dns_type = "internal"`, `allow_local_access_only`, paths `/api/public` only; pods use the Service | Cloudflare tunnel traffic comes from 10/8, so an allowlist on the proxied host would let the internet in | IP allowlist on the public host |
+| Claude Code | Managed settings `extraKnownMarketplaces` (GitHub, pinned ref) and `enabledPlugins`; per-user `env` with `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`, `LANGFUSE_USER_ID` | The plugin traces only when keys are present, so the per-user keys are the switch. Stop hook flush is capped at 5 s and fails open | Per-user plugin install |
+| Codex | Plugin checked out by Ansible; Stop hook in the system layer so it skips trust; per-user `~/.codex/langfuse.json` with `enabled` and keys | User-layer plugin hooks need a person to approve them in `/hooks` after each update | `--dangerously-bypass-hook-trust` |
+| pi | `pi install npm:@langfuse/pi-observability-plugin` per user; `~/.pi/agent/langfuse.json` 0600 | pi has no machine-wide packages | none |
+| claude-agent-service | ConfigMap at `/etc/claude-code/managed-settings.json`, `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1`, Agents keys from Vault through ESO; `uv` added to its image | `~/.claude` is an emptyDir; the plugin runs under `uv` | Bake the plugin into the image |
+| Backfill | Driver lists `(os_user, session_id, file)` from `claude.lines` and Codex rollouts from `claude.codex_lines` for the last 30 days, pipes `{session_id, transcript_path, hook_event_name: SessionEnd}` into the plugin as that user, under `systemd-run -p IOReadIOPSMax=<lv> 60` | The plugins have stdin replay; the Claude plugin's state file and Codex's sidecar file make a second run add nothing | Read transcripts back from ClickHouse (needs our own parser) |
+| pi backfill | none | The pi plugin only traces live events | — |
