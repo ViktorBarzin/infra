@@ -594,7 +594,7 @@ MetalLB v0.15.3 allocates IPs from `10.0.20.200-10.0.20.220` (21 IPs) in **Layer
 | **10.0.20.206** (dedicated) | Local | chrome-service/chrome-media→59000/UDP (missing from this table until 2026-10-09) |
 | **10.0.20.209** (dedicated) | Local | rustdesk/rustdesk→21115-21117 TCP, 21116/UDP (hbbs + hbbr, see `stacks/rustdesk`) |
 | **10.0.20.204** (dedicated) | Local | frigate/frigate-rtsp→8554 RTSP (TCP+UDP), 8555 WebRTC/go2rtc (TCP+UDP) |
-| **10.0.20.207** | — | free since 2026-12-15 (was the roaming WireGuard, retired) |
+| **10.0.20.207** (dedicated) | — | bite-to-watch/go2rtc-lan→8554 TCP, 8555 TCP+UDP (seen live 2026-12-22; no stack in this repo declares it; the roaming WireGuard held it until 2026-12-15) |
 | **10.0.20.208** (dedicated) | Cluster | monitoring/alloy-syslog→514 UDP+TCP (syslog from the London Flint; Helm-owned, see `london-site.md`) |
 | **10.0.20.211** (dedicated) | Local | netsec/netsec-opnsense→5140 TCP (raw Suricata EVE and HAProxy JSON lines from OPNsense; source ranges 10.0.20.1/32, 10.0.10.1/32; see `network-security-monitoring.md`) |
 | **10.0.20.210** (dedicated) | Cluster | crowdsec/crowdsec-lapi-edge→8080 TCP |

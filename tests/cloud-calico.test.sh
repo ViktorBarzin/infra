@@ -36,7 +36,10 @@
 #      alone still denies Traefik to oauth2-proxy pods, oauth2-proxy pods to
 #      edge pods (the private App's path before app-kit K1), Traefik to
 #      App pods (the internal App too), App pods to App pods off the App
-#      port, a homelab namespace to the internal App, and the mail ports.
+#      port, a homelab namespace to the internal App, and the mail ports;
+#      the floor's mail Pass (a mail entry in a copy of the lists) lets an
+#      App pod reach the mail stand-in on 587, and not a psql toolbox, an
+#      edge or an oauth2-proxy (creds.own-path-only).
 #
 # Needs docker, kind, kubectl, helm, python3 with PyYAML, bun, tofu (for
 # `tofu console`) and a cloud repo checkout with its pinned OpenTofu and
@@ -79,6 +82,24 @@ bad() { echo "FAIL - $1"; FAILS=$((FAILS + 1)); }
 
 # --- what infra applies ------------------------------------------------------------
 d="$TMP/console"; mkdir -p "$d"; cp "$HERE/stacks/cloud/access_rules.tf" "$d/"
+# It also reads the Homelab Service lists (the cloud repo's spec 001-grants,
+# BD14), which the floors pass to and the Grant rules name. The copy adds a
+# mail entry (the real list has none yet) for the mail stand-in below, so
+# the matrix checks who the floor's mail Pass admits (creds.own-path-only).
+python3 - "$HERE/modules/cloud_homelab_services/lists.tf" "$d/lists.tf" <<'PY' || { echo "FAIL: the copy of the Homelab Service lists with a mail entry"; exit 1; }
+import sys
+s = open(sys.argv[1]).read()
+old = "  cloud_homelab_services = merge(\n    {\n"
+assert s.count(old) == 1, f"lists.tf no longer holds exactly one {old!r}"
+open(sys.argv[2], "w").write(s.replace(old, old + """      mail-fixture = {
+        description  = "fixture: the homelab mail server's submission port"
+        kind         = "mail"
+        destinations = [{ namespace = "mailserver", podSelector = "app == 'mailserver'", ports = [587] }]
+        env          = {}
+        credentials  = { path = "fixture/mail", env = { SMTP_PASSWORD = "password" } }
+      }
+"""))
+PY
 # access_rules.tf reads the taken hosts from taken_hosts.tf, which needs a
 # cluster; this test uses none of the policies.
 printf 'locals {\n  cloud_taken_hosts = {}\n}\n' >"$d/taken_hosts_stub.tf"
@@ -111,7 +132,7 @@ sa = {"kind": "ServiceAccount", "name": "cloud-reconciler", "namespace": "cloud"
 (d / "floors.yaml").write_text(yaml.safe_dump_all(k["floors"]))
 PY
 
-helm template eso external-secrets --repo https://charts.external-secrets.io --version "$ESO_VERSION" \
+helm template eso external-secrets --repo https://charts.external-secrets.io --version "$ESO_VERSION" --kube-version 1.35.0 \
   --include-crds --set installCRDs=true >"$TMP/eso.yaml" 2>"$TMP/helm.err" || { echo "FAIL: helm template external-secrets"; cat "$TMP/helm.err"; exit 1; }
 python3 - "$TMP/eso.yaml" "$TMP/eso-crds.yaml" <<'PY' || exit 1
 import sys, yaml
@@ -159,6 +180,9 @@ standin authentik server '{"app.kubernetes.io/name": "authentik", "app.kubernete
 standin dbaas primary '{"cnpg.io/cluster": "pg", "cnpg.io/instanceRole": "primary"}' 5432
 standin dbaas replica '{"cnpg.io/cluster": "pg", "cnpg.io/instanceRole": "replica"}' 5432
 standin vault vault '{"app.kubernetes.io/name": "vault"}' 8200
+# The homelab mail server's submission port, the destination of the copy's
+# mail entry.
+standin mailserver mailserver '{"app": "mailserver"}' 587
 kubectl create service clusterip pg -n dbaas --tcp=5432:5432 >/dev/null
 kubectl set selector service pg -n dbaas 'cnpg.io/instanceRole=primary' >/dev/null
 # Two more Project namespaces for the cross-Project checks, with no Project
@@ -173,7 +197,7 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
 EOF
 done
-for n in traefik homelab-app authentik dbaas vault; do
+for n in traefik homelab-app authentik dbaas vault mailserver; do
   kubectl wait --for=condition=Ready pod --all -n "$n" --timeout=180s >/dev/null || { bad "stand-in pods in $n not Ready"; }
 done
 
@@ -199,6 +223,8 @@ cat >"$TMP/tofu/zz_matrix.tf.json" <<'EOF'
 EOF
 cat >"$TMP/tofu/cloud-calico.tftest.hcl" <<'EOF'
 mock_provider "postgresql" {}
+# modules/dns (Cloud spec 001-grants): no record here, and no token.
+mock_provider "cloudflare" {}
 mock_provider "random" {}
 mock_provider "vault" {
   mock_data "vault_kv_secret_v2" {

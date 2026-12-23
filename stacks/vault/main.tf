@@ -885,6 +885,16 @@ resource "vault_policy" "ci" {
     path "secret/metadata/cloud/garage" {
       capabilities = ["create", "read", "update", "delete", "list"]
     }
+    # stacks/cloudflared writes the reconciler's Cloudflare DNS token here
+    # (cloud_domains, Cloud spec 001-grants I12) once cloud_zones holds a
+    # zone, and deletes it when the list empties. Exact paths only: the rest
+    # of secret/cloud/* belongs to Cloud's reconciler.
+    path "secret/data/cloud/cloudflare-dns" {
+      capabilities = ["create", "read", "update", "delete"]
+    }
+    path "secret/metadata/cloud/cloudflare-dns" {
+      capabilities = ["create", "read", "update", "delete", "list"]
+    }
     # stacks/garage also writes the S3 settings of each bucket it makes for
     # an app outside Cloud (local.app_buckets) under secret/garage-apps/.
     path "secret/data/garage-apps/*" {

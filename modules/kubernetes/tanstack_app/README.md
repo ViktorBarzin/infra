@@ -191,6 +191,15 @@ for ~23k files. Create the NFS directory owned by 10001:10001 before the first
 apply (`docs/runbooks/nfs-prerequisites.md`). With no volumes the pod renders as
 before. First caller: `stacks/reels`.
 
+`config_map_volumes` mounts ConfigMaps the stack owns, read-only and as
+directories, so the kubelet refreshes the files when the ConfigMap changes:
+
+```hcl
+config_map_volumes = [{ name = "homelab-services", config_map = "cloud-homelab-services", mount_path = "/etc/cloud/homelab-services" }]
+```
+
+First caller: `stacks/cloud` (the Homelab Service list).
+
 ## Service account
 
 By default the pod runs as the namespace's `default` service account with the

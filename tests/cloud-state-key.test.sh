@@ -41,7 +41,7 @@ locals_tf = (here / "stacks/vault/cloud_policies.tf").read_text()
 def local(name):
     m = re.search(name + r' = <<-EOT\n(.*?)\n\s*EOT', locals_tf, re.S)
     return m.group(1)
-(tmp / "cloud-reconciler.hcl").write_text(local("cloud_reconciler_policy"))
+(tmp / "cloud-reconciler.hcl").write_text(local("cloud_reconciler_base_policy"))
 (tmp / "cloud-project.hcl").write_text(
     re.sub(r"\{\{identity\.entity\.aliases\.[^}]+\}\}", "p-demo", local("cloud_project_policy_template")))
 main = (here / "stacks/vault/main.tf").read_text()

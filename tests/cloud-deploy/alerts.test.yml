@@ -448,6 +448,25 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, subsystem: cloud, loop: postgres_size}
 
+  # A Grant's source the reconciler cannot read: fires after two hourly
+  # passes, one alert per Grant; a source that reads again at the next pass
+  # does not fire. The kubernetes-service-endpoints job honours labels, so
+  # `service` is the Cloud Service's name.
+  - interval: 2m
+    input_series:
+      - series: 'cloud_grant_source_errors{namespace="cloud", project="shop", service="web", kind="vault", name="shop-creds"}'
+        values: '1x80'
+      - series: 'cloud_grant_source_errors{namespace="cloud", project="blog", service="api", kind="homelab", name="immich"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: CloudGrantSourceUnreadable
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: CloudGrantSourceUnreadable
+        exp_alerts:
+          - exp_labels: {severity: warning, subsystem: cloud, project: shop, service: web, kind: vault, name: shop-creds}
+
   # run_failed (the builder stopped before it finished) is Cloud's too,
   # and fires at the second in 2 hours, like runner_unavailable.
   - interval: 2m

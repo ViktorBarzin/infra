@@ -59,6 +59,9 @@ probe "$ns" auth-menu "{\"$C\": \"oauth2-proxy\", \"$S\": \"menu\"}" 4180
 # pricing is the internal App: no edge, no oauth2-proxy; its pod listens on
 # the App port, 3000. menu lists it in connects; recipes does not.
 probe "$ns" app-pricing "{\"$C\": \"app\", \"$S\": \"pricing\", \"$A\": \"internal\"}" 3000
+# A psql toolbox of the Postgres Service (B22): the floor lets it reach DNS
+# and the CNPG primary only.
+probe "$ns" toolbox-db "{\"$C\": \"toolbox\", \"$S\": \"db\"}"
 # A pod of the private App that listens on the mail ports and on 8080
 # (agnhost porter; the sysctl lets it bind ports under 1024 as non-root).
 # Its own edge reaches it, so a refused mail port shows the Deny rule.
@@ -89,7 +92,7 @@ probe p-third app-quotes "{\"$C\": \"app\", \"$S\": \"quotes\", \"$A\": \"intern
 # Every probe answers its kubelet readiness probe, which comes from the node:
 # the floors must not block it.
 # Cloud's own pods may still be terminating, so wait for the probes by name.
-if k wait --for=condition=Ready -n "$ns" pod/app-recipes pod/mail-recipes pod/edge-recipes pod/edge-recipes-old pod/auth-recipes pod/app-menu pod/edge-menu pod/auth-menu pod/app-pricing --timeout=180s >/dev/null 2>&1 \
+if k wait --for=condition=Ready -n "$ns" pod/app-recipes pod/mail-recipes pod/edge-recipes pod/edge-recipes-old pod/auth-recipes pod/app-menu pod/edge-menu pod/auth-menu pod/app-pricing pod/toolbox-db --timeout=180s >/dev/null 2>&1 \
   && k wait --for=condition=Ready -n p-other pod/edge-recipes pod/app-other --timeout=60s >/dev/null 2>&1 \
   && k wait --for=condition=Ready -n p-third pod/app-shop pod/app-quotes --timeout=60s >/dev/null 2>&1; then
   ok "every probe pod in $ns and p-other passes the kubelet's readiness probe"
@@ -157,6 +160,15 @@ node_ip="$(k get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="Inter
 cannot "$ns" app-recipes "$node_ip:10250"                  "App pods do not reach the node's kubelet ($node_ip, a private address)"
 cannot "$ns" app-recipes "176.12.22.76:443"                "App pods do not reach the home WAN IP 176.12.22.76"
 cannot "$ns" app-recipes "92.5.132.215:9100"               "App pods do not reach backup-mx 92.5.132.215 (node_exporter, admitted from the home WAN IP)"
+# A psql toolbox: the CNPG primary, and nothing else.
+can    "$ns" toolbox-db "$(ip dbaas primary):5432"         "a psql toolbox reaches the CNPG primary on 5432"
+cannot "$ns" toolbox-db "$(ip homelab-app client):8080"    "a psql toolbox does not reach a homelab namespace"
+# The homelab mail server's submission port (the copy's mail entry): the
+# floor passes it to App code pods, and the Project policy, which holds no
+# mail Grant here, refuses it.
+mailserver="$(ip mailserver mailserver):587"
+cannot "$ns" app-recipes "$mailserver"                     "App pods without a mail Grant do not reach the homelab mail server on 587"
+cannot "$ns" toolbox-db "$mailserver"                      "creds.own-path-only: a psql toolbox does not reach the homelab mail server on 587"
 # The mail ports (V8): the pod listens on all of them (its readiness probe
 # on 25 passes), its own edge reaches it on 8080, and on none of them.
 mail="$(ip "$ns" mail-recipes)"
@@ -204,6 +216,14 @@ can    "$ns" edge-recipes "$mail:8080"                     "with an allow-all Pr
 for port in 25 465 587 2525; do
   cannot "$ns" edge-recipes "$mail:$port"                  "with an allow-all Project policy, the floor still denies TCP $port"
 done
+# The floor's mail Pass admits App code pods only (creds.own-path-only): it
+# comes before the toolbox Deny, so a Pass with no source would hand a
+# toolbox, an edge or an oauth2-proxy to the allow-all.
+can    "$ns" app-recipes "$mailserver"                     "with an allow-all Project policy, App pods reach the homelab mail server on 587 (the floor's mail Pass)"
+cannot "$ns" toolbox-db "$mailserver"                      "creds.own-path-only: with an allow-all Project policy, the floor still denies a psql toolbox -> the homelab mail server on 587"
+cannot "$ns" edge-recipes "$mailserver"                    "creds.own-path-only: with an allow-all Project policy, the floor still denies an edge -> the homelab mail server on 587"
+cannot "$ns" auth-recipes "$mailserver"                    "creds.own-path-only: with an allow-all Project policy, the floor still denies an oauth2-proxy -> the homelab mail server on 587"
+cannot "$ns" toolbox-db "$(ip homelab-app client):8080"    "with an allow-all Project policy, the floor still denies a psql toolbox -> a homelab namespace"
 k delete networkpolicies.projectcalico.org allow-all -n "$ns" >/dev/null 2>&1 || bad "could not delete the allow-all Project policy"
 
 k delete pod --all -n "$ns" --wait=false >/dev/null 2>&1

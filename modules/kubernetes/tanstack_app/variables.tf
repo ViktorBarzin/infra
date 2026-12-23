@@ -173,6 +173,17 @@ variable "volumes" {
   description = "PVCs mounted into the app container (not the migrate init container), e.g. an nfs_volume claim. Any volume sets fs_group_change_policy = OnRootMismatch, so the kubelet does not re-own every file on the volume at each pod start."
 }
 
+variable "config_map_volumes" {
+  type = list(object({
+    name       = string
+    config_map = string
+    mount_path = string
+    optional   = optional(bool, false)
+  }))
+  default     = []
+  description = "ConfigMaps the stack owns, mounted read-only as directories into the app container (not the migrate init container), so the kubelet refreshes the files when the ConfigMap changes. E.g. Cloud's Homelab Service list (stacks/cloud homelab_services.tf). optional = true starts the pod before the ConfigMap exists, for a ConfigMap in the module's own namespace that the stack can only create after the module. fs_group_change_policy is unchanged: a ConfigMap volume is small."
+}
+
 variable "error_reports" {
   type        = bool
   default     = true

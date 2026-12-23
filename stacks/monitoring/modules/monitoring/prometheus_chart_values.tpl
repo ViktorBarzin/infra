@@ -10096,17 +10096,36 @@ serverFiles:
             # due App and follows every build) at 15 minutes; and the size
             # pass (600 s; its own cloud_postgres_size_pass_last_success_timestamp_seconds,
             # at most 649 s old over the 7 days to 2026-11-20) at three passes,
-            # 30 minutes. max() takes the newest pod's series, so the old
+            # 30 minutes; grant_credentials (the hourly Grant credential
+            # refresh, cloud spec 001-grants) at three passes, 3 hours.
+            # max() takes the newest pod's series, so the old
             # pod's series after a restart does not fire. A reconciler that is
             # down has no series: CloudReconcilerDown covers it.
-            expr: (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop=~"health_watch|cron_watch|job_runs|toolbox|postgres_tasks"})) > 300 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="builds"})) > 900 or label_replace((time() - max(cloud_postgres_size_pass_last_success_timestamp_seconds)) > 1800, "loop", "postgres_size", "", "")
+            expr: (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop=~"health_watch|cron_watch|job_runs|toolbox|postgres_tasks"})) > 300 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="builds"})) > 900 or (time() - max by (loop) (cloud_reconciler_loop_last_success_timestamp_seconds{loop="grant_credentials"})) > 10800 or label_replace((time() - max(cloud_postgres_size_pass_last_success_timestamp_seconds)) > 1800, "loop", "postgres_size", "", "")
             for: 5m
             labels:
               severity: warning
               subsystem: cloud
             annotations:
               summary: "Cloud reconciler loop {{ $labels.loop }} has not finished a pass for {{ $value | humanizeDuration }}"
-              description: "The reconciler's {{ $labels.loop }} loop has not finished a pass for longer than many of its ticks. health_watch: crash and health Events and their notifications stop. cron_watch: cron runs and cron_failed stop. job_runs: cloud run jobs wait. toolbox: cloud psql sessions do not start. postgres_tasks: backups, exports and restores wait. builds: pushes are not built. postgres_size: database sizes and the read-only switch go stale. Usually the cloud database or the Kubernetes API is unreachable for that loop; its log line says why (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"failed\"'). A restart of the reconciler is safe (kubectl -n cloud rollout restart deploy/cloud-reconciler, after presence claim). Runbook: docs/runbooks/cloud.md, \"A reconciler loop stalled\"."
+              description: "The reconciler's {{ $labels.loop }} loop has not finished a pass for longer than many of its ticks. health_watch: crash and health Events and their notifications stop. cron_watch: cron runs and cron_failed stop. job_runs: cloud run jobs wait. toolbox: cloud psql sessions do not start. postgres_tasks: backups, exports and restores wait. builds: pushes are not built. grant_credentials: Grant credential copies are not refreshed, so a rotated source credential does not reach the Services that hold the Grant. postgres_size: database sizes and the read-only switch go stale. Usually the cloud database or the Kubernetes API is unreachable for that loop; its log line says why (homelab logs query '{namespace=\"cloud\", container=\"reconciler\"} |= \"failed\"'). A restart of the reconciler is safe (kubectl -n cloud rollout restart deploy/cloud-reconciler, after presence claim). Runbook: docs/runbooks/cloud.md, \"A reconciler loop stalled\"."
+          - alert: CloudGrantSourceUnreadable
+            # cloud_grant_source_errors{project,service,kind,name}: 1 for each
+            # approved vault or homelab Grant whose source the reconciler's
+            # last hourly pass could not read (cloud spec 001-grants,
+            # creds.hourly-refresh; cloud src/reconciler/metrics.ts). Its
+            # copy keeps the last values, so a rotation at the source never
+            # reaches the Service. A series goes when the source reads
+            # again or the Grant stops rendering. 2h is two hourly passes,
+            # so a source rotated mid-pass does not fire.
+            expr: max by (project, service, kind, name) (cloud_grant_source_errors) > 0
+            for: 2h
+            labels:
+              severity: warning
+              subsystem: cloud
+            annotations:
+              summary: "Cloud cannot read the source of Grant {{ $labels.kind }} {{ $labels.name }} of {{ $labels.project }}/{{ $labels.service }}"
+              description: "The reconciler could not read this Grant's source for two hourly passes, so its credential copy keeps old values and a rotated credential does not reach the Service. The owner sees sourceError in cloud grants {{ $labels.project }}. grant_source_unreadable: Vault answered 403, so the reconciler's policy lacks the path; apply stacks/vault (a new grantable Vault path or credentials path widens the policy only once applied). grant_source_missing: the source path or a mapped key is gone; restore it, or fix the entry in modules/cloud_homelab_services/lists.tf and apply stacks/cloud and stacks/vault. Which one: SELECT service, kind, name, source_error FROM grant_requests WHERE source_error IS NOT NULL; in the cloud database. Runbook: docs/runbooks/cloud.md, \"A Grant's source cannot be read\"."
           - alert: CloudAppsFailingAcrossProjects
             # One picture of User Apps for the Operator (Batch 4 panel): each
             # User hears about their own App, nobody about many at once.

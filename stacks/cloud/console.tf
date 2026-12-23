@@ -84,6 +84,17 @@ module "console" {
   app_secret_env = { WEBHOOK_KEY = "webhook_key" }
 
   extra_env = local.cloud_console_env
+
+  # Grants (cloud spec 001-grants, I1): the Homelab Service list at
+  # HOMELAB_SERVICES_FILE (deploy_rules.tf). The ConfigMap lives in the
+  # module's namespace, so it is made after the module: optional lets the
+  # first pods start before it, and the kubelet adds the file once it exists.
+  config_map_volumes = [{
+    name       = "homelab-services"
+    config_map = local.cloud_homelab_services_config_map
+    mount_path = local.cloud_homelab_services_mount
+    optional   = true
+  }]
   # M5: SECRETS_PUBLIC_KEY and GITHUB_API_TOKEN from Secret
   # cloud-console-system (below), optional. TELEMETRY_WRITE_KEY from Secret
   # cloud-telemetry (telemetry.tf); SENTRY_DSN and SENTRY_BROWSER_DSN come

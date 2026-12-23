@@ -2,6 +2,11 @@
 
 Usage: python3 variants.py <dump dir> <out dir> <target namespace> [admitted-only]
 
+TAILNET_IMAGE in the environment is infra's tailnet container pin
+(access_rules.tf local.cloud_tailnet); without it the tailnet cases are
+left out. BASELINE_NS names a managed namespace with Pod Security
+baseline for the root and capability cases (default p-base).
+
 Reads namespace.json and objects.json (dump.sh), strips what the API server
 added, moves every namespaced object into <target namespace>, and writes one
 JSON file per case into <out dir> plus cases.tsv, one line per case:
@@ -20,6 +25,7 @@ test uses it for Cloud's snapshot fixtures, which need not hold every kind
 
 import copy
 import json
+import os
 import pathlib
 import sys
 
@@ -122,8 +128,12 @@ ns["metadata"]["name"] = "p-variant"
 ns["metadata"]["labels"].pop("kubernetes.io/metadata.name", None)
 case("ns", "kr", "ok", "the rendered namespace (as p-variant)", ns)
 if not admitted_only:
-    case("ns-baseline", "kr", "must carry", "namespace with Pod Security enforce=baseline",
+    # Grants (the cloud repo's spec 001-grants, I8): baseline for a
+    # Project with a root or capability Grant, never privileged.
+    case("ns-baseline", "kr", "ok", "namespace with Pod Security enforce=baseline (a root Grant)",
          variant(ns, lambda o: o["metadata"]["labels"].update({"pod-security.kubernetes.io/enforce": "baseline"})))
+    case("ns-privileged", "kr", "must carry", "namespace with Pod Security enforce=privileged",
+         variant(ns, lambda o: o["metadata"]["labels"].update({"pod-security.kubernetes.io/enforce": "privileged"})))
     for key in ["resource-governance/custom-quota", "resource-governance/custom-limitrange", "pod-security.kubernetes.io/enforce"]:
         case("ns-no-" + key.split("/")[-1], "kr", "must carry", f"namespace without {key}",
              variant(ns, lambda o, k=key: o["metadata"]["labels"].pop(k)))
@@ -234,6 +244,30 @@ def probe_host_on(probe):
     return f
 
 
+# A GPU Grant's pod (the cloud repo's spec 001-grants, I8): runtime class
+# nvidia, the GPU node selector and toleration, priority class gpu-workload
+# (Kyverno's inject-gpu-workload-priority sets it), and one container
+# with one GPU and at most 4096 MiB of GPU memory.
+GPU_SHAPE = "a GPU pod runs on runtime class nvidia"
+GPU_POD = {"runtimeClassName": "nvidia", "nodeSelector": {"nvidia.com/gpu.present": "true"},
+           "tolerations": [{"key": "nvidia.com/gpu", "operator": "Equal", "value": "true", "effect": "NoSchedule"}],
+           "priorityClassName": "gpu-workload"}
+
+
+def gpu(gpus="1", mem="850"):
+    def f(s):
+        s.update(copy.deepcopy(GPU_POD))
+        app_c(s)["resources"]["limits"].update({"nvidia.com/gpu": gpus, "viktorbarzin.me/gpumem": mem})
+    return f
+
+
+def gpu_and(change):
+    def f(s):
+        gpu()(s)
+        change(s)
+    return f
+
+
 # Pod-level rules, checked on the App Deployment and on a pod made from its
 # template. Each: name, change, expected message.
 POD_RULES = [
@@ -253,7 +287,9 @@ POD_RULES = [
     ("toleration", lambda s: s.update({"tolerations": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]}), "default not-ready and unreachable tolerations"),
     ("hostnetwork", lambda s: s.update({"hostNetwork": True}), "host network|violates PodSecurity"),
     ("priority", lambda s: s.update({"priorityClassName": "tier-0-core"}), "only priority class tier-4-aux"),
-    ("gpu", lambda s: s["containers"][0].setdefault("resources", {}).setdefault("limits", {}).update({"nvidia.com/gpu": "1"}), "no GPU or other extended resource"),
+    # A GPU limit alone: the GPU Grant's shape (runtime class, node
+    # selector, one container, its memory) is missing.
+    ("gpu", lambda s: s["containers"][0].setdefault("resources", {}).setdefault("limits", {}).update({"nvidia.com/gpu": "1"}), GPU_SHAPE),
     ("serviceaccount", lambda s: s.update({"serviceAccountName": "cloud-secrets"}), "runs as service account default"),
     ("init", init_container, "the init container is named migrate"),
     ("init-second", lambda s: s["initContainers"].append(dict(migrate_container(s), name="migrate-2")), "at most one init container"),
@@ -265,6 +301,25 @@ POD_RULES = [
     ("probe-host", probe_host, "may not name a host|violates PodSecurity"),
     ("readiness-host", probe_host_on("readinessProbe"), "may not name a host|violates PodSecurity"),
     ("startup-host", probe_host_on("startupProbe"), "may not name a host|violates PodSecurity"),
+    # GPU Grants (I8): each part of the shape, and the priority and
+    # tolerations it opens only with it.
+    ("gpu-no-runtimeclass", gpu_and(lambda s: s.pop("runtimeClassName")), GPU_SHAPE),
+    ("gpu-other-nodeselector", gpu_and(lambda s: s.update({"nodeSelector": {"kubernetes.io/hostname": "k8s-node1"}})), GPU_SHAPE),
+    ("gpu-two", gpu("2"), GPU_SHAPE),
+    ("gpu-memory-over", gpu(mem="8192"), GPU_SHAPE),
+    ("gpu-no-memory", gpu_and(lambda s: app_c(s)["resources"]["limits"].pop("viktorbarzin.me/gpumem")), GPU_SHAPE),
+    ("gpu-other-toleration", gpu_and(lambda s: s["tolerations"].append({"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"})), "default not-ready and unreachable tolerations"),
+    ("gpu-priority-core", gpu_and(lambda s: s.update({"priorityClassName": "tier-0-core"})), "only priority class tier-4-aux"),
+    ("gpu-toleration-alone", lambda s: s.update({"tolerations": copy.deepcopy(GPU_POD["tolerations"])}), "default not-ready and unreachable tolerations"),
+    ("gpu-priority-alone", lambda s: s.update({"priorityClassName": "gpu-workload"}), "only priority class tier-4-aux"),
+    # nfs Grants (I6): only a claim nfs-<name>.
+    ("pvc-not-nfs", lambda s: s["volumes"].append({"name": "x", "persistentVolumeClaim": {"claimName": "nfsx"}}), "may use only emptyDir"),
+    # BD4: a projected token for the API server or Vault only.
+    ("token-audience", lambda s: s["volumes"].append({"name": "tok", "projected": {"sources": [{"serviceAccountToken": {"audience": "https://evil.example.com", "path": "token"}}]}}),
+     "a projected service account token has the API server's audience or vault"),
+    # I8: root and added capabilities only with Pod Security baseline.
+    ("root", lambda s: app_c(s).setdefault("securityContext", {}).update({"runAsUser": 0, "runAsNonRoot": False}), "runs as root or adds a capability|violates PodSecurity"),
+    ("cap-chown", lambda s: app_c(s).setdefault("securityContext", {}).setdefault("capabilities", {}).update({"add": ["CHOWN"]}), "runs as root or adds a capability|violates PodSecurity"),
 ]
 for name, change, expect in POD_RULES:
     case(f"deploy-{name}", "kr", expect, f"App Deployment with {name}", variant(app, lambda o, ch=change: ch(spec_of(o))))
@@ -296,9 +351,86 @@ for name, change, expect in POD_RULES:
     case(f"pod-{name}", "ka", expect, f"pod with {name}", variant(pod, lambda o, ch=change: ch(spec_of(o))))
 # Kyverno's inject-gpu-workload-priority gives a GPU pod priority class
 # gpu-workload before validation; the refusal must still name the GPU.
-case("pod-gpu-kyverno", "ka", "no GPU or other extended resource", "GPU pod after Kyverno set priority class gpu-workload",
+case("pod-gpu-kyverno", "ka", GPU_SHAPE, "GPU pod after Kyverno set priority class gpu-workload",
      variant(pod, lambda o: (o["spec"]["containers"][0].setdefault("resources", {}).setdefault("limits", {}).update({"nvidia.com/gpu": "1"}),
                              o["spec"].update({"priorityClassName": "gpu-workload"}))))
+
+# --- Grants on App code pods (the cloud repo's spec 001-grants) --------------------
+SVC_NAME = meta_of(app)["labels"][SERVICE]
+
+
+def grant_sa(s):
+    s.update({"serviceAccountName": "grant-" + SVC_NAME, "automountServiceAccountToken": False})
+    s["volumes"].append({"name": "grant-token", "projected": {"sources": [{"serviceAccountToken": {"audience": "vault", "expirationSeconds": 600, "path": "token"}}]}})
+
+
+def nfs_claim(s):
+    s["volumes"].append({"name": "nfs-photos", "persistentVolumeClaim": {"claimName": "nfs-photos"}})
+    app_c(s).setdefault("volumeMounts", []).append({"name": "nfs-photos", "mountPath": "/mnt/photos"})
+
+
+GRANT_OK = [
+    ("gpu", gpu(), "a GPU Grant: runtime class nvidia, the GPU node selector and toleration, gpu-workload, one GPU and 850 MiB of GPU memory"),
+    ("gpu-max-memory", gpu(mem="4096"), "a GPU Grant with 4096 MiB of GPU memory, the most"),
+    ("grant-sa", grant_sa, "service account grant-<its Service>, no automounted token and a projected token for Vault"),
+    ("nfs-claim", nfs_claim, "an nfs Grant's claim nfs-photos mounted at /mnt/photos"),
+]
+for name, change, what in GRANT_OK:
+    case(f"deploy-{name}", "kr", "ok", f"App Deployment with {what}", variant(app, lambda o, ch=change: ch(spec_of(o))))
+    case(f"pod-{name}", "ka", "ok", f"App pod with {what}", variant(pod, lambda o, ch=change: ch(spec_of(o))))
+SA_DEFAULT = "runs as service account default"
+case("deploy-grant-sa-other-service", "kr", SA_DEFAULT, "App Deployment as another Service's grant-* account",
+     variant(app, lambda o: (grant_sa(spec_of(o)), spec_of(o).update({"serviceAccountName": "grant-other"}))))
+case("deploy-grant-sa-automount", "kr", "sets automountServiceAccountToken false", "App Deployment as grant-<its Service> with the token automounted",
+     variant(app, lambda o: (grant_sa(spec_of(o)), spec_of(o).pop("automountServiceAccountToken"))))
+case("edge-grant-sa", "kr", SA_DEFAULT, "edge Deployment as grant-<its App>",
+     variant(edge, lambda o: spec_of(o).update({"serviceAccountName": "grant-" + SVC_NAME, "automountServiceAccountToken": False})))
+case("edge-gpu", "kr", "no GPU or other extended resource|the edge runs as Cloud renders it", "edge Deployment with a GPU",
+     variant(edge, lambda o: (spec_of(o)["containers"][0]["resources"]["limits"].update({"nvidia.com/gpu": "1", "viktorbarzin.me/gpumem": "850"}), spec_of(o).update(copy.deepcopy(GPU_POD)))))
+case("edge-nfs-claim", "kr", "may use only emptyDir|the edge mounts only", "edge Deployment with an nfs Grant's claim",
+     variant(edge, lambda o: spec_of(o).setdefault("volumes", []).append({"name": "nfs-photos", "persistentVolumeClaim": {"claimName": "nfs-photos"}})))
+
+# Root and capabilities (I8) in a namespace with Pod Security baseline.
+BASELINE_NS = os.environ.get("BASELINE_NS", "p-base")
+
+
+def in_baseline(o):
+    o["metadata"]["namespace"] = BASELINE_NS
+
+
+def root_app(s):
+    app_c(s).setdefault("securityContext", {}).update({"runAsUser": 0, "runAsNonRoot": False, "capabilities": {"drop": ["ALL"], "add": ["CHOWN", "SETUID", "SETGID"]}})
+
+
+ROOT_MSG = "runs as root or adds a capability"
+case("pod-root-baseline", "ka", "ok", f"App pod as root with CHOWN, SETUID and SETGID in {BASELINE_NS} (Pod Security baseline)",
+     variant(pod, lambda o: (root_app(spec_of(o)), in_baseline(o))))
+case("pod-root-restricted", "ka", ROOT_MSG + "|violates PodSecurity", "the same root App pod in a restricted namespace",
+     variant(pod, lambda o: root_app(spec_of(o))))
+case("pod-cap-sysadmin-baseline", "ka", ROOT_MSG + "|violates PodSecurity", f"App pod adding SYS_ADMIN in {BASELINE_NS}",
+     variant(pod, lambda o: (app_c(spec_of(o)).setdefault("securityContext", {}).setdefault("capabilities", {}).update({"add": ["SYS_ADMIN"]}), in_baseline(o))))
+case("pod-edge-root-baseline", "ka", ROOT_MSG + "|the edge runs as Cloud renders it", f"edge pod as root in {BASELINE_NS}",
+     variant(as_pod(edge, "rendered-edge-root"), lambda o: (spec_of(o)["containers"][0].setdefault("securityContext", {}).update({"runAsUser": 0, "runAsNonRoot": False}), in_baseline(o))))
+
+# The tailnet container (I20, BD24): infra's pin, no added capability.
+TAILNET_IMAGE = os.environ.get("TAILNET_IMAGE")
+if TAILNET_IMAGE:
+    def tailnet(image=TAILNET_IMAGE, caps=None):
+        def f(s):
+            c = app_c(s)
+            t = {"name": "tailnet", "image": image, "securityContext": copy.deepcopy(c.get("securityContext", {})),
+                 "resources": copy.deepcopy(c.get("resources", {}))}
+            if caps:
+                t["securityContext"].setdefault("capabilities", {}).update({"add": caps})
+            s["containers"].append(t)
+        return f
+    TAILNET_MSG = "a container named tailnet runs"
+    case("deploy-tailnet", "kr", "ok", "App Deployment with the pinned tailnet container", variant(app, lambda o: tailnet()(spec_of(o))))
+    case("pod-tailnet", "ka", "ok", "App pod with the pinned tailnet container", variant(pod, lambda o: tailnet()(spec_of(o))))
+    case("deploy-tailnet-other-image", "kr", TAILNET_MSG, "App Deployment with a tailnet container of another image",
+         variant(app, lambda o: tailnet("docker.io/tailscale/tailscale:latest")(spec_of(o))))
+    case("deploy-tailnet-net-admin", "kr", TAILNET_MSG + "|" + ROOT_MSG, "App Deployment with a tailnet container adding NET_ADMIN",
+         variant(app, lambda o: tailnet(caps=["NET_ADMIN"])(spec_of(o))))
 PROM = "prometheus.io/\\* annotations"
 case("deploy-prometheus", "kr", PROM, "App Deployment whose pods ask to be scraped",
      variant(app, lambda o: meta_of(o).setdefault("annotations", {}).update({"prometheus.io/scrape": "true", "prometheus.io/port": "3000"})))
@@ -510,6 +642,30 @@ PROXY_RULES = [
 ]
 for name, change, expect in PROXY_RULES:
     case(f"proxy-{name}", "kr", expect, f"oauth2-proxy Deployment with {name}", variant(proxy, lambda o, ch=change: ch(spec_of(o))))
+
+
+# The shape a custom-domain Grant renders (the cloud repo's spec 001-grants,
+# D35): a relative --redirect-url and one --whitelist-domain per host. The
+# shape before it (one absolute redirect on its App's host) stays admitted.
+def relative_redirect(s):
+    arg("--redirect-url", "/oauth2/callback")(s)
+
+
+PROXY_HOST = next(a for a in ec(spec_of(proxy))["args"] if a.startswith("--whitelist-domain=")).split("=", 1)[1]
+case("proxy-relative-redirect", "kr", "ok", "oauth2-proxy Deployment with --redirect-url=/oauth2/callback",
+     variant(proxy, lambda o: relative_redirect(spec_of(o))))
+NEW_PROXY_RULES = [
+    ("whitelist-other", lambda s: ec(s)["args"].append("--whitelist-domain=evil.example.com"), A_RUNS),
+    ("whitelist-parent", lambda s: ec(s)["args"].append("--whitelist-domain=.viktorbarzin.me"), A_RUNS),
+    ("whitelist-none", lambda s: [ec(s)["args"].remove(a) for a in [a for a in ec(s)["args"] if a.startswith("--whitelist-domain=")]], A_RUNS),
+    ("redirect-none", lambda s: [ec(s)["args"].remove(a) for a in [a for a in ec(s)["args"] if a.startswith("--redirect-url=")]], A_RUNS),
+    ("redirect-twice", lambda s: ec(s)["args"].append("--redirect-url=https://%s/oauth2/callback" % PROXY_HOST), A_RUNS),
+    ("redirect-other-path", arg("--redirect-url", "/elsewhere"), A_RUNS),
+    ("fixed-twice", lambda s: ec(s)["args"].append(next(a for a in ec(s)["args"] if a.startswith("--client-id="))), A_RUNS),
+]
+for name, change, expect in NEW_PROXY_RULES:
+    case(f"proxy-relative-{name}", "kr", expect, f"oauth2-proxy Deployment with a relative redirect and {name}",
+         variant(proxy, lambda o, ch=change: (relative_redirect(spec_of(o)), ch(spec_of(o)))))
 case("app-as-proxy", "kr", "only an App pod may have an init container|" + A_ONE, "App Deployment labelled component=oauth2-proxy (Calico lets those reach Authentik)", variant(app, relabel("oauth2-proxy")))
 
 
@@ -812,8 +968,16 @@ def scoped(o):
 case("quota-scoped", "kr", "must have no scopes", "quota that counts only tier-0-core pods", variant(quota, scoped))
 for key in ["limits.cpu", "pods", "requests.ephemeral-storage", "limits.ephemeral-storage"]:
     case(f"quota-no-{key}", "kr", "must have no scopes", f"quota without {key}", variant(quota, lambda o, k=key: o["spec"]["hard"].pop(k)))
-case("quota-pvc", "kr", "must have no scopes", "quota allowing PersistentVolumeClaims",
+# Grants (the cloud repo's spec 001-grants, I7): an nfs Grant's claims and a
+# lan Grant's LoadBalancer count in the quota; node ports stay at 0.
+case("quota-pvc", "kr", "ok", "quota allowing PersistentVolumeClaims (an nfs Grant)",
      variant(quota, lambda o: o["spec"]["hard"].update({"persistentvolumeclaims": "5"})))
+case("quota-loadbalancers", "kr", "ok", "quota allowing LoadBalancers (a lan Grant)",
+     variant(quota, lambda o: o["spec"]["hard"].update({"services.loadbalancers": "2"})))
+case("quota-nodeports", "kr", "must have no scopes", "quota allowing NodePort Services",
+     variant(quota, lambda o: o["spec"]["hard"].update({"services.nodeports": "1"})))
+case("quota-no-nodeports", "kr", "must have no scopes", "quota without services.nodeports",
+     variant(quota, lambda o: o["spec"]["hard"].pop("services.nodeports")))
 case("limits-unlabelled", "kr", "LimitRange cloud-limits", "limit range without managed-by=cloud",
      variant(limits, lambda o: o["metadata"]["labels"].pop(MANAGED_BY)))
 

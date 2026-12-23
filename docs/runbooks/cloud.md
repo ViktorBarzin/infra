@@ -1155,6 +1155,106 @@ deleted and a task removes them later; their slugs stay taken, which is why
 each slug ends in 6 random hex digits. A purge whose GlitchTip call failed
 keeps its rows, and any later job deletes them.
 
+## Grants
+
+A Grant gives one Cloud Service reach past its Project, after an Operator
+approves it (`cloud grants --pending`, `cloud grants approve <id>`, or the
+console's Operate, Grants page). The CLI commands need `CLOUD_TOKEN`
+set to an all-Projects write Access Token made in the console, with May
+decide Grants for approve and revoke; `cloud login`'s sign-in answers
+`user_scope`. What a Grant may name is the Homelab
+Service list in `modules/cloud_homelab_services/lists.tf`; the design is in
+[docs/architecture/cloud.md](../architecture/cloud.md), "Grants and the
+Homelab Service list". The apply order of the first rollout and its live
+checks are in the cloud repo's `docs/build/grants-infra.md`.
+
+### Add an entry to the Homelab Service list
+
+1. Read the facts from the owning stack, read-only: the Service and pod
+   selector, the ports, the LAN address, the Vault path and its key names.
+   Do not list an address that is a DHCP lease.
+2. Add the entry to `modules/cloud_homelab_services/lists.tf` in the commit
+   of the app's move.
+3. Run `CLOUD_REPO=~/code/cloud bash tests/cloud-homelab-services.test.sh`.
+4. Plan and apply each stack that reads what changed: `stacks/cloud`
+   always; `stacks/vault` for a credentials path, a grantable Vault path or
+   a Vault role (each path widens the reconciler's read policy by that one
+   path); `stacks/metallb` for a LAN address; `stacks/cloudflared` and
+   `stacks/authentik` for a zone or a DNS-only host; `stacks/headscale` when
+   a tailnet entry names a new tag.
+5. `cloud homelab` lists the entry within about a minute (the kubelet's
+   ConfigMap refresh, then Cloud's 30 s cache).
+
+A LAN address joins `cloud_lan.addresses` only once no Service outside the
+managed namespaces holds it: the metallb plan's precondition refuses it
+before that. Removing an entry does not break running Projects: Cloud warns
+`homelab_service_gone` on their Plans, stops rendering the reach at the next
+apply, and never refuses an apply for it.
+
+### The Headscale API key
+
+Tailnet Grants need it; every other Grant works without it.
+
+1. `kubectl -n headscale exec deploy/headscale -- headscale apikeys create --expiration 90d`.
+2. `vault kv patch secret/cloud/system headscale_api_key=<key>`. A patch
+   keeps the path's other keys. Terraform (`stacks/authentik`
+   `cloud-apps.tf`) also writes that path, and carries `headscale_api_key`
+   over unchanged in `cloud_system_carried_keys`.
+3. Wait for ExternalSecret `cloud-reconciler-system` to refresh. The file
+   is `/secrets/system/headscale-api-key` (`HEADSCALE_API_KEY_FILE`). For
+   the first key this is enough: with no key, a tailnet Grant fails as
+   `tailnet_unavailable` and its job is retried. For a key that replaces
+   one, also restart the reconciler: `presence claim
+   deployment:cloud/cloud-reconciler --purpose "new Headscale API key"`,
+   then `kubectl -n cloud delete pod -l app=cloud-reconciler` (section
+   "Restart"). Once Headscale answers 401, 403 or 429, the reconciler asks
+   it nothing more until it restarts, and each job of a Project with a
+   tailnet Grant fails at once as `tailnet_refused`. A new file alone does
+   not clear that.
+4. Read the key's expiry with
+   `kubectl -n headscale exec deploy/headscale -- headscale apikeys list`
+   and put a dated reminder 80 days after the key was made, 10 days before
+   its 90-day expiry. At the reminder, do steps 1 to 3 again, then expire
+   the old key with `headscale apikeys expire --prefix <prefix>` in the
+   same pod. A missed expiry fails every apply of a Project with a tailnet
+   Grant as `tailnet_refused` (ha-fleet-manager first), and nothing else
+   reports it. A Headscale API key may mint a key under any tag, so expire
+   and replace it as you would a root token.
+
+### The Cloudflare DNS token
+
+`stacks/cloudflared` makes it with DNS edit on the `cloud_zones` zones only,
+never the base domain zone, and writes it to `secret/cloud/cloudflare-dns`
+key `token`. ExternalSecret `cloud-reconciler-cloudflare-dns` mounts it at
+`/secrets/cloudflare-dns/token` (`CLOUDFLARE_DNS_TOKEN_FILE`). While
+`cloud_zones` is empty no token exists, and the reconciler starts without
+the file. To rotate it, taint `module.cloud_domains.cloudflare_api_token.cloud_dns`
+in `stacks/cloudflared`, bump `data_json_wo_version` in
+`modules/cloud_domains/main.tf`, and apply; the ExternalSecret picks up the
+new value within its hour. A new zone changes the token's policies in
+place, so the value stays.
+
+### A Grant's source cannot be read
+
+`CloudGrantSourceUnreadable{project,service,kind,name}` fires when the
+reconciler's hourly Grant credential pass could not read a `vault` or
+`homelab` Grant's source for two passes (2 hours). The Service keeps the
+last values Cloud copied, so a credential rotated at the source does not
+reach it. The owner sees the same `sourceError` in `cloud grants <project>`.
+
+1. Find the reason. In the `cloud` database:
+   `SELECT service, kind, name, source_error FROM grant_requests WHERE source_error IS NOT NULL;`
+2. `grant_source_unreadable`: Vault answered 403, so the reconciler's read
+   policy lacks the path. This happens when an entry or a grantable Vault
+   path was added to `modules/cloud_homelab_services/lists.tf` and
+   `stacks/vault` was not applied. Plan and apply `stacks/vault`.
+3. `grant_source_missing`: the source path is gone, or it lacks a key the
+   entry maps. Restore the path or key in Vault, or correct the entry in
+   `lists.tf` and apply `stacks/cloud` and `stacks/vault`.
+4. The next hourly pass reads the source, writes the copy and applies the
+   Project again, which restarts its Services. The alert clears when that
+   pass succeeds.
+
 ## State encryption key
 
 Cloud backlog B09. Every Project's OpenTofu state and saved plan is

@@ -20,6 +20,11 @@ variable "public_ipv6" {
   type        = string
   description = "Public IPv6 address for AAAA records (from HE tunnel broker)"
 }
+variable "cloud_zone_ingress" {
+  type        = any
+  default     = []
+  description = "Cluster tunnel rules for Cloud's custom zones (modules/cloud_domains output tunnel_ingress), placed after the base domain's rules and before the final 404. Empty renders the config as before."
+}
 
 
 terraform {
@@ -75,53 +80,56 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "sof" {
     # tunnel is decoupled from LB-IP changes. A raw IP here caused a full-site
     # 502 on 2026-06-01 when Traefik moved 10.0.20.200 -> .203; see
     # docs/post-mortems/2026-06-01-cloudflared-stale-traefik-origin.md.
-    ingress = [
-      {
-        hostname = "*.viktorbarzin.me"
-        service  = "https://traefik.traefik.svc.cluster.local:443"
-        origin_request = {
-          no_tls_verify = true
-          # cloudflared's own defaults, spelled out because the v5 provider
-          # would otherwise plan them to null on every apply.
-          connect_timeout          = 30
-          disable_chunked_encoding = false
-          http2_origin             = false
-          keep_alive_connections   = 100
-          keep_alive_timeout       = 90
-          no_happy_eyeballs        = false
-          tcp_keep_alive           = 30
-          tls_timeout              = 10
-          ca_pool                  = ""
-          http_host_header         = ""
-          origin_server_name       = ""
-          proxy_type               = ""
-        }
-      },
-      {
-        hostname = "viktorbarzin.me"
-        service  = "https://traefik.traefik.svc.cluster.local:443"
-        origin_request = {
-          no_tls_verify = true
-          # cloudflared's own defaults, spelled out because the v5 provider
-          # would otherwise plan them to null on every apply.
-          connect_timeout          = 30
-          disable_chunked_encoding = false
-          http2_origin             = false
-          keep_alive_connections   = 100
-          keep_alive_timeout       = 90
-          no_happy_eyeballs        = false
-          tcp_keep_alive           = 30
-          tls_timeout              = 10
-          ca_pool                  = ""
-          http_host_header         = ""
-          origin_server_name       = ""
-          proxy_type               = ""
-        }
-      },
-      {
-        service = "http_status:404"
-      },
-    ]
+    # Cloud's custom zones (Cloud spec 001-grants, I11) follow the base
+    # domain's two rules.
+    ingress = concat(
+      [
+        {
+          hostname = "*.viktorbarzin.me"
+          service  = "https://traefik.traefik.svc.cluster.local:443"
+          origin_request = {
+            no_tls_verify = true
+            # cloudflared's own defaults, spelled out because the v5 provider
+            # would otherwise plan them to null on every apply.
+            connect_timeout          = 30
+            disable_chunked_encoding = false
+            http2_origin             = false
+            keep_alive_connections   = 100
+            keep_alive_timeout       = 90
+            no_happy_eyeballs        = false
+            tcp_keep_alive           = 30
+            tls_timeout              = 10
+            ca_pool                  = ""
+            http_host_header         = ""
+            origin_server_name       = ""
+            proxy_type               = ""
+          }
+        },
+        {
+          hostname = "viktorbarzin.me"
+          service  = "https://traefik.traefik.svc.cluster.local:443"
+          origin_request = {
+            no_tls_verify = true
+            # cloudflared's own defaults, spelled out because the v5 provider
+            # would otherwise plan them to null on every apply.
+            connect_timeout          = 30
+            disable_chunked_encoding = false
+            http2_origin             = false
+            keep_alive_connections   = 100
+            keep_alive_timeout       = 90
+            no_happy_eyeballs        = false
+            tcp_keep_alive           = 30
+            tls_timeout              = 10
+            ca_pool                  = ""
+            http_host_header         = ""
+            origin_server_name       = ""
+            proxy_type               = ""
+          }
+        },
+      ],
+      var.cloud_zone_ingress,
+      [{ service = "http_status:404" }],
+    )
     origin_request = {}
   }
 }

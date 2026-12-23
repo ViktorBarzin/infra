@@ -138,6 +138,25 @@ run "nfs_volume_mounts_without_rechowning" {
   }
 }
 
+run "config_map_volume_mounts_read_only" {
+  command = plan
+  variables {
+    config_map_volumes = [{ name = "lists", config_map = "demo-one-lists", mount_path = "/etc/demo/lists" }]
+  }
+  assert {
+    condition     = one([for v in kubernetes_deployment.this.spec[0].template[0].spec[0].volume : v.config_map[0].name if v.name == "lists"]) == "demo-one-lists"
+    error_message = "the ConfigMap volume names the ConfigMap"
+  }
+  assert {
+    condition     = one([for m in kubernetes_deployment.this.spec[0].template[0].spec[0].container[0].volume_mount : m.read_only if m.name == "lists"]) == true
+    error_message = "a ConfigMap is mounted read-only"
+  }
+  assert {
+    condition     = kubernetes_deployment.this.spec[0].template[0].spec[0].security_context[0].fs_group_change_policy == null
+    error_message = "a ConfigMap volume alone leaves fs_group_change_policy unset"
+  }
+}
+
 run "secret_env_reads_single_keys_and_restarts_on_change" {
   command = plan
   variables {

@@ -130,6 +130,9 @@ locals {
     { name = "VAULT_ADDR", value = local.cloud_secretstore_vault_server },
     { name = "VAULT_KUBERNETES_MOUNT", value = local.cloud_secretstore_project_mount },
     { name = "VAULT_CONSOLE_ROLE", value = local.cloud_console_vault_role },
+    # Grants (cloud spec 001-grants): the Homelab Service list Plans check
+    # requests against (local.cloud_homelab_services_file).
+    { name = "HOMELAB_SERVICES_FILE", value = local.cloud_homelab_services_file },
     ], var.renovate_account == "" ? [] : [
     { name = "RENOVATE_ACCOUNT", value = var.renovate_account },
   ])
@@ -193,6 +196,20 @@ locals {
     # user cloud-reconciler's token for org cloud (stacks/glitchtip
     # cloud_org.tf). Optional and a file for the same reason as the two above.
     GLITCHTIP_TOKEN = "glitchtip_token"
+    # Tailnet Grants (cloud spec 001-grants, BD22): the Headscale API key
+    # that mints and deletes a pre-authorized node key per Grant. An
+    # Operator writes it into secret/cloud/system by hand; stacks/authentik
+    # cloud-apps.tf also writes that path and carries the key over unchanged
+    # (cloud_system_carried_keys). Optional and a file for the same reason
+    # as the three above: with the other keys files, the reconciler never
+    # reads Vault, so headscale_api_key would never be read.
+    # Accepted risk (Viktor, 2026-12-23; the cloud repo's
+    # docs/build/grants-infra.md): a Headscale API key is a full admin
+    # credential, and acl.hujson's tagOwners do not limit which tags it
+    # mints, so a reconciler bug could mint a key for tag:fleet and its ACL
+    # rights. Cloud refuses to mint any tag a tailnet entry of the Homelab
+    # Service list does not name; Headscale has no narrower key.
+    HEADSCALE_API_KEY = "headscale_api_key"
   }
   cloud_reconciler_system_secret = "${local.cloud_reconciler}-system"
 
@@ -253,6 +270,12 @@ locals {
       # the file is missing and the pod still starts, and Cloud reports
       # Buckets as unavailable.
       GARAGE_ADMIN_TOKEN = { secret = "${local.cloud_reconciler}-garage", secret_key = "admin-token", key = "admin-token", mount = "/secrets/garage", reload = true, optional = true }
+      # Domain Grants (cloud spec 001-grants, I12, BD22): the Cloudflare token
+      # that edits DNS records in the custom zones only, from its own Vault
+      # path secret/cloud/cloudflare-dns (key token), which stacks/cloudflared
+      # writes. Optional like the Garage token: until that path exists the
+      # pod starts without the file and Cloud makes no domain record.
+      CLOUDFLARE_DNS_TOKEN = { secret = "${local.cloud_reconciler}-cloudflare-dns", secret_key = "token", key = "token", mount = "/secrets/cloudflare-dns", reload = true, optional = true }
     },
     {
       for env, key in local.cloud_reconciler_system_keys : env => {
@@ -260,6 +283,16 @@ locals {
       }
     },
   )
+
+  # The Homelab Service list (cloud spec 001-grants, I1): ConfigMap
+  # cloud-homelab-services (homelab_services.tf), mounted as a directory into
+  # the console and the reconciler, so the kubelet refreshes the file when
+  # the list changes. Cloud reads it again after 30 s.
+  # A name, not a reference: the ConfigMap lives in module.console's
+  # namespace, and the module mounts it.
+  cloud_homelab_services_config_map = "cloud-homelab-services"
+  cloud_homelab_services_mount      = "/etc/cloud/homelab-services"
+  cloud_homelab_services_file       = "${local.cloud_homelab_services_mount}/homelab-services.json"
 
   cloud_reconciler_reload = sort(distinct([for f in local.cloud_reconciler_files : f.secret if f.reload]))
 
@@ -290,6 +323,10 @@ locals {
       # refused.
       { name = "EDGE_IMAGE", value = local.cloud_edge.image },
       { name = "OAUTH2_PROXY_IMAGE", value = local.cloud_oauth2_proxy.image },
+      # Tailnet Grants (cloud spec 001-grants, BD24): the tailscale image of
+      # the tailnet container, the one cloud_pod_rules pins
+      # (local.cloud_tailnet in access_rules.tf).
+      { name = "TAILNET_IMAGE", value = local.cloud_tailnet.image },
       # B22: the psql toolbox image, the one cloud-managed-toolbox-job pins.
       { name = "TOOLBOX_POSTGRES_IMAGE", value = local.cloud_toolbox.images.postgres },
       # B28: the Postgres task Jobs' image, the one cloud-pg-task pins.
@@ -339,6 +376,9 @@ locals {
       { name = "RECONCILE_DATABASE_SIZE_SECONDS", value = "60" },
       # B36's switch, var.image_prune above.
       { name = "RECONCILE_IMAGE_PRUNE", value = var.image_prune },
+      # Grants (cloud spec 001-grants): the Homelab Service list the render
+      # reads Grant destinations from (local.cloud_homelab_services_file).
+      { name = "HOMELAB_SERVICES_FILE", value = local.cloud_homelab_services_file },
     ],
     [for name, f in local.cloud_reconciler_files : { name = "${name}_FILE", value = "${f.mount}/${f.key}" }],
   )
