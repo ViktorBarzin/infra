@@ -24,6 +24,7 @@ You run as your own OS user on a SHARED devvm. These rules apply to every user a
   - The first message of a new thread can run twice. On duplicate side effects in a first turn, clean up; never re-run.
 - A broken service, or a wall your account can't pass (a 403, a missing permission): file it with the `file-issue` skill. A `broken` issue dispatches the fixer.
 - Publish pages, decks and shareable visuals at pages.viktorbarzin.me, never as claude.ai Artifacts: those publish under one shared account, so their links don't open for anyone else.
+- An image you show in chat by its file path goes under `~/.local/share/chat-images/<YYYY-MM-DD>/`, linked by its absolute path, never `/tmp` or a worktree. T3 and the lobby read the file each time they draw the message, and `/tmp` is a tmpfs that a reboot empties, so the image turns into "Image unavailable".
 
 ## New apps
 
