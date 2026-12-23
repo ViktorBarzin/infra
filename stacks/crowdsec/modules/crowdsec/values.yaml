@@ -464,6 +464,17 @@ appsec:
     #    `cloud apply` through the edge got a 403, and a few in a row banned
     #    the caller's address for 4 hours (the home WAN on 2026-12-23). The
     #    other CRS rules still inspect these requests.
+    #  - nextcloud.viktorbarzin.me/remote.php/dav/ (CalDAV, CardDAV and
+    #    WebDAV): only 920450, the restricted-header list. That list holds
+    #    If and Lock-Token, which are standard WebDAV headers (RFC 4918),
+    #    along with Content-Encoding and the method-override headers. On
+    #    2026-12-23 11:13 UTC Thunderbird's calendar sync sent PROPFINDs to
+    #    15 calendars at once, every one carrying such a header, and
+    #    appsec-native banned the home WAN for 4h, so every Cloudflare-proxied
+    #    host answered 403 to the whole household (infra#321). The
+    #    Nextcloud exclusion plugin does not cover this rule. Every other CRS
+    #    rule still inspects these requests. Host and path both have to
+    #    match (chained rule).
     #  - fleet-boot.viktorbarzin.me/api/report (HA fleet Boxes' event
     #    reports): the JSON detail carries command and failure text from the
     #    Box, which trips the Unix shell rule 932160. A Box's fleet-report
@@ -504,6 +515,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@streq /api/report" "t:none,ctl:ruleRemoveById=911100-944999"
         - SecRule REQUEST_HEADERS:Host "@streq cloud.viktorbarzin.me" "id:1000110,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /api/v1/" "t:none,ctl:ruleRemoveById=920420"
+        - SecRule REQUEST_HEADERS:Host "@streq nextcloud.viktorbarzin.me" "id:1000111,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@beginsWith /remote.php/dav/" "t:none,ctl:ruleRemoveById=920450"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules
