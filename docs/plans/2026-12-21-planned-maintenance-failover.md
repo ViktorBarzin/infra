@@ -88,7 +88,7 @@ The island connectors join the same two tunnels. `island-proxy` signs people in 
 ```
 
 ```stats
-40 | Deployments that move today: 34 of the 36 approved, plus workers
+41 | Deployments that move today: 34 of the 36 approved, plus workers
 24.1 GiB | reserved of 48 GB on the Precision
 1 GiB | largest database, volume or bucket that moves
 395 MB | Authentik database, copied at start and end
