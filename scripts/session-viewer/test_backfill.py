@@ -16,7 +16,6 @@ import backfill as bf
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 INGEST_UNIT = os.path.join(REPO, "playbooks", "files", "devvm", "claude-sessions-ingest.service")
-CLAUDE_WRAPPER = os.path.join(REPO, "playbooks", "files", "devvm", "langfuse-claude-hook")
 
 
 def _load_session_viewer_client():
@@ -433,11 +432,6 @@ def test_backfill_dry_run_names_the_count_check_requests(tmp_path):
 
 # ----- Claude Code key file and replay env -----
 
-def _wrapper_constant(name):
-    with open(CLAUDE_WRAPPER) as f:
-        return re.search(rf'^{name} = "([^"]+)"$', f.read(), re.M).group(1)
-
-
 def test_backfill_last_30_days_reads_claude_keys_where_the_provisioner_writes_them(tmp_path):
     # The keys live in ~/.claude/langfuse.json; settings.json env holds none.
     homes, sql = _world(tmp_path)
@@ -459,7 +453,6 @@ def test_backfill_last_30_days_claude_replay_env_matches_the_live_hook(tmp_path)
         "LANGFUSE_BASE_URL": BASE,
         "LANGFUSE_USER_ID": "wizard",
         "CC_LANGFUSE_CAPTURE_IMAGES": "false",
-        "UV_EXCLUDE_NEWER": _wrapper_constant("UV_EXCLUDE_NEWER"),
     }
     # A 3 s live-hook export timeout on a 30-day-old session drops spans the plugin has already marked sent.
     assert not any("LANGFUSE_TIMEOUT" in a for a in argv)
@@ -467,12 +460,12 @@ def test_backfill_last_30_days_claude_replay_env_matches_the_live_hook(tmp_path)
         assert f"--setenv={k}" in argv
 
 
-def test_backfill_last_30_days_claude_replay_runs_the_pinned_uv_without_user_config(tmp_path):
+def test_backfill_last_30_days_claude_replay_runs_the_hook_environment_isolated(tmp_path):
     homes, sql = _world(tmp_path)
     _, _, _, runner = _main(["--user", "wizard"], homes, sql)
     argv = runner.calls[0][0]
     assert argv[argv.index("--") + 1:] == [
-        "/usr/local/bin/uv", "run", "--no-config", "--quiet", "--script",
+        "/opt/langfuse/claude-hook-env/bin/python", "-I",
         "/opt/langfuse/claude-observability-plugin/hooks/langfuse_hook.py"]
     path = next(a for a in argv if a.startswith("--setenv=PATH="))
     assert ".local/bin" not in path

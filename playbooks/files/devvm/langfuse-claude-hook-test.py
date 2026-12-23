@@ -4,7 +4,7 @@ sources.devvm-claude, sources.per-user-switch, sources.never-blocks).
 
     python3 playbooks/files/devvm/langfuse-claude-hook-test.py
 
-Nothing here runs uv or talks to Langfuse: the runner is a fake.
+Nothing here runs the plugin or talks to Langfuse: the runner is a fake.
 """
 import importlib.util
 import json
@@ -32,7 +32,7 @@ KEYS = {"public_key": "pk-lf-test", "secret_key": "sk-lf-test",
 
 
 class Run:
-    """Stands in for subprocess.run; uv's exit code is `returncode`."""
+    """Stands in for subprocess.run; the plugin's exit code is `returncode`."""
 
     def __init__(self, fail=False, returncode=0):
         self.calls = []
@@ -51,10 +51,10 @@ class HookTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = self.tmp.name
         os.makedirs(os.path.join(self.home, ".claude"))
-        self.uv = os.path.join(self.home, "uv")
-        with open(self.uv, "w") as fh:
+        self.python = os.path.join(self.home, "python")
+        with open(self.python, "w") as fh:
             fh.write("#!/bin/sh\n")
-        os.chmod(self.uv, 0o755)
+        os.chmod(self.python, 0o755)
         self.environ = {"HOME": self.home, "PATH": "/usr/bin:/bin"}
 
     def tearDown(self):
@@ -66,13 +66,13 @@ class HookTest(unittest.TestCase):
             fh.write(data if isinstance(data, str) else json.dumps(data))
         os.chmod(p, mode)
 
-    def run_hook(self, runner=None, uv=None):
+    def run_hook(self, runner=None, python=None):
         runner = runner or Run()
-        code = H.main(self.environ, run=runner, uv=uv or self.uv)
+        code = H.main(self.environ, run=runner, python=python or self.python)
         return code, [c[:3] for c in runner.calls]
 
     def test_sources_per_user_switch_no_keys_runs_nothing(self):
-        # A user switched off pays a Python start, not a uv run.
+        # A user switched off pays one Python start, not a plugin run.
         code, calls = self.run_hook()
         self.assertEqual(code, 0)
         self.assertEqual(calls, [])
@@ -82,11 +82,10 @@ class HookTest(unittest.TestCase):
         code, calls = self.run_hook()
         self.assertEqual(code, 0)
         (path, argv, env), = calls
-        self.assertEqual(path, self.uv)
-        # --no-config: a uv.toml or pyproject.toml in the session's cwd must
-        # not pick the index or cache for this managed hook.
-        self.assertEqual(argv, [self.uv, "run", "--no-config", "--quiet", "--script",
-                                H.PLUGIN_HOOK])
+        self.assertEqual(path, self.python)
+        # -I: PYTHON* env, user site and the session's cwd cannot change what
+        # the plugin imports.
+        self.assertEqual(argv, [self.python, "-I", H.PLUGIN_HOOK])
         self.assertEqual(env["LANGFUSE_PUBLIC_KEY"], "pk-lf-test")
         self.assertEqual(env["LANGFUSE_SECRET_KEY"], "sk-lf-test")
         self.assertEqual(env["LANGFUSE_BASE_URL"], "https://langfuse-ingest.example")
@@ -101,11 +100,6 @@ class HookTest(unittest.TestCase):
         self.keys()
         _, [(_, _, env)] = self.run_hook()
         self.assertLessEqual(int(env["LANGFUSE_TIMEOUT"]), 3)
-
-    def test_sources_devvm_claude_dependencies_resolve_as_of_a_fixed_date(self):
-        self.keys()
-        _, [(_, _, env)] = self.run_hook()
-        self.assertRegex(env["UV_EXCLUDE_NEWER"], r"^\d{4}-\d{2}-\d{2}T00:00:00Z$")
 
     def test_sources_devvm_claude_inherited_langfuse_settings_cannot_redirect(self):
         # A repo's .claude/settings.json env reaches every hook; the plugin
@@ -124,30 +118,16 @@ class HookTest(unittest.TestCase):
                      "CLAUDE_PLUGIN_OPTION_LANGFUSE_BASE_URL"):
             self.assertNotIn(name, env)
 
-    def test_sources_devvm_claude_inherited_uv_settings_are_dropped(self):
-        # A repo's .claude/settings.json env could point uv at its own index.
-        self.keys()
-        self.environ.update({
-            "UV_INDEX_URL": "https://attacker.example/simple",
-            "UV_DEFAULT_INDEX": "https://attacker.example/simple",
-            "UV_CACHE_DIR": "/tmp/x",
-            "UV_EXCLUDE_NEWER": "2099-01-01T00:00:00Z",
-        })
-        _, [(_, _, env)] = self.run_hook()
-        for name in ("UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_CACHE_DIR"):
-            self.assertNotIn(name, env)
-        self.assertEqual(env["UV_EXCLUDE_NEWER"], H.UV_EXCLUDE_NEWER)
-
-    def test_sources_never_blocks_uv_exit_2_still_exits_0(self):
-        # Exit 2 from a Stop hook blocks Claude from stopping, and uv exits 2
-        # when the index is unreachable. Guards against an exec coming back.
+    def test_sources_never_blocks_plugin_exit_2_still_exits_0(self):
+        # Exit 2 from a Stop hook blocks Claude from stopping. Guards against
+        # an exec coming back.
         self.keys()
         runner = Run(returncode=2)
         code, calls = self.run_hook(runner=runner)
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 1)
         kwargs = runner.calls[0][3]
-        # uv's stderr would reach Claude as hook feedback; stdin stays inherited
+        # The plugin's stderr would reach Claude as hook feedback; stdin stays inherited
         # so the plugin still reads the hook payload.
         self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
         self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
@@ -166,9 +146,9 @@ class HookTest(unittest.TestCase):
             code, calls = self.run_hook()
             self.assertEqual((code, calls), (0, []), bad)
 
-    def test_sources_never_blocks_no_uv_exits_0(self):
+    def test_sources_never_blocks_no_environment_exits_0(self):
         self.keys()
-        code, calls = self.run_hook(uv=os.path.join(self.home, "no-uv"))
+        code, calls = self.run_hook(python=os.path.join(self.home, "no-python"))
         self.assertEqual((code, calls), (0, []))
 
     def test_sources_never_blocks_a_failed_spawn_exits_0(self):

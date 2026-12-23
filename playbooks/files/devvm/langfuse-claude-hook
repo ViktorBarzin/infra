@@ -10,15 +10,19 @@ t3-provision-users writes for roster users with session_viewer: true.
 The keys reach only this process and the plugin it runs: nothing goes in the
 env block of settings.json, which Claude Code exports into every command an
 agent runs. A user without the file costs one Python start and sends nothing.
-Every inherited LANGFUSE_*, CC_LANGFUSE_*, CLAUDE_PLUGIN_OPTION_* and UV_* name
-is dropped first: a repo's .claude/settings.json can set env for hooks, and the
-plugin reads plain env before anything else. uv runs with --no-config for the
-same reason: the hook runs in the session's cwd, where a repo's uv.toml or
-pyproject.toml would otherwise choose the index and cache for its dependency.
+Every inherited LANGFUSE_*, CC_LANGFUSE_* and CLAUDE_PLUGIN_OPTION_* name is
+dropped first: a repo's .claude/settings.json can set env for hooks, and the
+plugin reads plain env before anything else.
 
-Fails open: uv runs as a child with its output discarded and the wrapper always
-exits 0. A Stop hook that exits 2 keeps Claude from stopping and hands it the
-hook's stderr, and uv exits 2 when it cannot reach the index.
+The plugin runs on PYTHON, an environment playbooks/devvm.yml builds once with
+the plugin's langfuse dependency, in isolated mode (-I: no PYTHON* env, no user
+site, no script or cwd path entry). A turn end installs nothing: the plugin's
+own `uv run --script` installs on first use, and the hook's 5 s timeout killed
+that install half way, leaving a broken cached environment (2026-12-23).
+
+Fails open: the plugin runs as a child with its output discarded and the
+wrapper always exits 0. A Stop hook that exits 2 keeps Claude from stopping and
+hands it the hook's stderr.
 Installed by playbooks/devvm.yml as /usr/local/libexec/langfuse/claude-hook.
 Tests: langfuse-claude-hook-test.py beside this file.
 """
@@ -28,19 +32,15 @@ import subprocess
 import sys
 
 PLUGIN_HOOK = "/opt/langfuse/claude-observability-plugin/hooks/langfuse_hook.py"
-UV = "/usr/local/bin/uv"
-# uv resolves the hook's `langfuse>=4.7,<5` as of this date, so a new release
-# does not run in anyone's session unreviewed. The day after the plugin's
-# v1.2.2 commit (2026-10-26); bump it with devvm_langfuse_claude_plugin_commit.
-UV_EXCLUDE_NEWER = "2026-10-27T00:00:00Z"
+PYTHON = "/opt/langfuse/claude-hook-env/bin/python"
 # sources.never-blocks: each export gives up after 3 s, inside the plugin's own
-# 5 s flush cap. The managed hook's 5 s timeout bounds the turn end; uv and the
-# plugin may outlive it, bounded by uv's HTTP timeout and that flush cap.
+# 5 s flush cap. The managed hook's 5 s timeout bounds the turn end; the plugin
+# may outlive it, bounded by that flush cap.
 EXPORT_TIMEOUT_S = "3"
-INHERITED_PREFIXES = ("LANGFUSE_", "CC_LANGFUSE_", "CLAUDE_PLUGIN_OPTION_", "UV_")
+INHERITED_PREFIXES = ("LANGFUSE_", "CC_LANGFUSE_", "CLAUDE_PLUGIN_OPTION_")
 REQUIRED = ("public_key", "secret_key", "base_url")
-# After UV; the backfill (scripts/session-viewer/backfill.py) runs the same argv.
-UV_ARGS = ("run", "--no-config", "--quiet", "--script", PLUGIN_HOOK)
+# After PYTHON; the backfill (scripts/session-viewer/backfill.py) runs the same argv.
+HOOK_ARGS = ("-I", PLUGIN_HOOK)
 
 
 def config(home, uid=None):
@@ -70,7 +70,6 @@ def hook_env(environ, cfg):
         # Images stay out: the object store is cluster-only (spec assumptions).
         "CC_LANGFUSE_CAPTURE_IMAGES": "false",
         "LANGFUSE_TIMEOUT": EXPORT_TIMEOUT_S,
-        "UV_EXCLUDE_NEWER": UV_EXCLUDE_NEWER,
     })
     user_id = cfg.get("user_id")
     if isinstance(user_id, str) and user_id:
@@ -78,13 +77,13 @@ def hook_env(environ, cfg):
     return env
 
 
-def main(environ, run=subprocess.run, uv=UV):
+def main(environ, run=subprocess.run, python=PYTHON):
     try:
         cfg = config(environ.get("HOME", ""))
-        if cfg is None or not os.access(uv, os.X_OK):
+        if cfg is None or not os.access(python, os.X_OK):
             return 0
         # stdin stays inherited: the plugin reads the hook payload from it.
-        run([uv, *UV_ARGS],
+        run([python, *HOOK_ARGS],
             env=hook_env(environ, cfg), stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, check=False)
     except Exception:

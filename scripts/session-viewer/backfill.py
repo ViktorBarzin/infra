@@ -99,9 +99,8 @@ def _load_claude_wrapper() -> ModuleType:
 
 
 CLAUDE_WRAPPER = _load_claude_wrapper()
-# The pinned uv, its langfuse resolution date (UV_EXCLUDE_NEWER in the env)
-# and no uv.toml of the user's, as the managed hook runs it.
-CLAUDE_HOOK = [CLAUDE_WRAPPER.UV, *CLAUDE_WRAPPER.UV_ARGS]
+# The plugin on the pre-built environment, as the managed hook runs it.
+CLAUDE_HOOK = [CLAUDE_WRAPPER.PYTHON, *CLAUDE_WRAPPER.HOOK_ARGS]
 
 
 class SqlSource(Protocol):

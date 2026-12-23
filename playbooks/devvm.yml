@@ -138,21 +138,24 @@
     ios_rig_uv_version: "0.11.19"
     ios_rig_pymobiledevice3_version: "11.28.2"
     # The Session viewer's recorders (specs/006-session-viewer, section 7a2c).
-    # uv for every user, because the Claude Code hook wrapper
-    # (files/devvm/langfuse-claude-hook) runs the plugin's script with
-    # /usr/local/bin/uv `run --script`; a bare python3 lacks the langfuse
-    # package and records nothing. The checksum is the
+    # uv builds /opt/langfuse/claude-hook-env, the Python environment the
+    # Claude Code hook wrapper (files/devvm/langfuse-claude-hook) runs the
+    # plugin's script on; a bare python3 lacks the langfuse package and records
+    # nothing. The checksum is the
     # release's uv-x86_64-unknown-linux-gnu.tar.gz.sha256. The Claude plugin is
     # a git checkout at a tag's commit; the Codex plugin is its npm tarball,
     # because the git tag carries no built dist/ and the tarball's
     # dist/index.mjs is one self-contained file. The checksum is the hex of the
     # registry's sha512 integrity for that version. Bump these on purpose:
-    # each runs unattended in every user's sessions. The hook wrapper's
-    # UV_EXCLUDE_NEWER is the day after the Claude plugin commit: bump both.
+    # each runs unattended in every user's sessions. The environment pins the
+    # langfuse release the plugin's `langfuse>=4.7,<5` resolved to, and its
+    # other packages as of the day after the plugin commit: bump all three.
     devvm_uv_version: "0.11.19"
     devvm_uv_sha256: 7035608168e106375b36d0c818d537a889c51a8625fe7f8f7cad5e62b947c368
     devvm_langfuse_claude_plugin_tag: v1.2.2
     devvm_langfuse_claude_plugin_commit: b1619f994240ad49de4a97caa01d7d7853944fc0
+    devvm_langfuse_claude_hook_langfuse_version: "4.18.0"
+    devvm_langfuse_claude_hook_packages_date: "2026-10-27T00:00:00Z"
     devvm_langfuse_codex_plugin_version: "0.4.3"
     devvm_langfuse_codex_plugin_sha512: a7a829c869c5bf866ff86bf0fd67bd6e1f5efeda1a417cdabecdc53bf317475ba44366097148ec622873b0af485876e3502fadd05611dfb268b3fc99d3ae3b53
     # Signing WebDriverAgent on the devvm. The WDA version matches the Appium
@@ -2872,7 +2875,7 @@
     # agent-hooks/hooks.json). It is not enabled as a plugin: the plugin reads
     # its keys from env, and settings.json env reaches every command an agent
     # runs, so the wrapper hands the keys from ~/.claude/langfuse.json to the
-    # hook process alone, and a user without the file never starts uv. Codex:
+    # hook process alone, and a user without the file never starts the plugin. Codex:
     # the plugin's Stop hook in /etc/codex/hooks.json, the system layer, which
     # Codex runs without a trust review (langfuse-codex), from $HOME so a
     # repo's .codex/langfuse.json is not read. pi: a package each user
@@ -2913,8 +2916,6 @@
         owner: root
         group: root
 
-    # A user's own ~/.local/bin/uv comes first on their PATH where they put it
-    # there, and shadows this copy; either one runs the hook.
     - name: Point uv and uvx at the pinned version
       tags: [session-viewer]
       ansible.builtin.file:
@@ -2943,6 +2944,33 @@
         dest: /opt/langfuse/claude-observability-plugin
         version: "{{ devvm_langfuse_claude_plugin_commit }}"
         update: true
+
+    # Built once here, never at a turn end: the plugin's own `uv run --script`
+    # installs on first use, and the hook's 5 s timeout cut that install half
+    # way, which left a broken cached environment (2026-12-23). Built beside
+    # its final name and moved in only after the import check passes.
+    - name: Build the Python environment for the Langfuse Claude Code hook
+      tags: [session-viewer]
+      ansible.builtin.shell: |
+        set -eu
+        d=/opt/langfuse/claude-hook-env-{{ devvm_langfuse_claude_hook_langfuse_version }}
+        rm -rf "$d.tmp"
+        /usr/local/bin/uv venv --quiet --relocatable --python /usr/bin/python3 "$d.tmp"
+        /usr/local/bin/uv pip install --quiet --python "$d.tmp/bin/python" \
+          --exclude-newer "{{ devvm_langfuse_claude_hook_packages_date }}" \
+          "langfuse=={{ devvm_langfuse_claude_hook_langfuse_version }}"
+        "$d.tmp/bin/python" -I -c "import langfuse, opentelemetry.sdk.trace"
+        mv "$d.tmp" "$d"
+      args:
+        creates: "/opt/langfuse/claude-hook-env-{{ devvm_langfuse_claude_hook_langfuse_version }}"
+
+    - name: Point the Langfuse Claude Code hook at its environment
+      tags: [session-viewer]
+      ansible.builtin.file:
+        src: "/opt/langfuse/claude-hook-env-{{ devvm_langfuse_claude_hook_langfuse_version }}"
+        dest: /opt/langfuse/claude-hook-env
+        state: link
+        force: true
 
     - name: Create the Claude Code Session viewer hook folder
       tags: [session-viewer]

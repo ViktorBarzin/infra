@@ -35,7 +35,7 @@ Langfuse v4 runs in a new stack `stacks/langfuse` from the official Helm chart w
 | 1 | Stores: ClickHouse `langfuse` database and user, memory raise; Postgres database and rotating role; Garage bucket; Valkey in `langfuse` | the `langfuse` user can create a table in `langfuse` and cannot read `claude.lines`; hourly ingest and `homelab netsec sql` still work |
 | 2 | `stacks/langfuse`: chart, Authentik app (groups Home Server Admins and T3 Users), public UI host with `/api/public` denied, LAN-only intake host, internal monitor, down alert | Viktor signs in through Authentik; `/api/public/health` answers on the intake host and is refused on the public host from outside |
 | 3 | Organisations: wizard (headless init), emo, ivanpetrov, Agents; project keys into Vault; invitations for emo and ivanpetrov | each organisation has one project and keys in Vault |
-| 4 | devvm: plugin checkout at a pinned commit, managed Claude Code hooks running `/usr/local/libexec/langfuse/claude-hook` (keys from `~/.claude/langfuse.json`, `langfuse` resolved under `UV_EXCLUDE_NEWER`), Codex managed hook run from `$HOME`, roster flag `session_viewer`, provisioner step writing each user's key files and pi package | a new Claude Code, pi and Codex session of wizard appears within 2 minutes; emo's appears only in his organisation |
+| 4 | devvm: plugin checkout at a pinned commit, managed Claude Code hooks running `/usr/local/libexec/langfuse/claude-hook` (keys from `~/.claude/langfuse.json`, the plugin run on a pre-built Python environment), Codex managed hook run from `$HOME`, roster flag `session_viewer`, provisioner step writing each user's key files and pi package | a new Claude Code, pi and Codex session of wizard appears within 2 minutes; emo's appears only in his organisation |
 | 5 | claude-agent-service: managed settings ConfigMap, keys from Vault, uv in the image | a fixer job's session appears in Agents |
 | 6 | Backfill: driver reads `(os_user, session_id, file)` for the last 30 days from the **Session store**, replays each file through the plugin as its user under `systemd-run -p IOReadIOPSMax=...` | session counts match within 2% (outcome.complete-30-days); a second run adds nothing |
 
@@ -53,8 +53,8 @@ stacks/garage/main.tf                       langfuse bucket
 stacks/claude-agent-service/                managed settings ConfigMap, Langfuse env
 stacks/monitoring/.../prometheus_chart_values.tpl   LangfuseDown
 scripts/workstation/agent-hooks/hooks.json  managed Claude Code Stop and SessionEnd hooks, Codex Stop hook
-playbooks/files/devvm/langfuse-claude-hook  Claude Code hook wrapper: key file, clean env, pinned uv
-playbooks/devvm.yml                         uv, plugin checkouts, the wrapper at /usr/local/libexec/langfuse/claude-hook
+playbooks/files/devvm/langfuse-claude-hook  Claude Code hook wrapper: key file, clean env, pre-built environment
+playbooks/devvm.yml                         uv, plugin checkouts, the hook environment, the wrapper at /usr/local/libexec/langfuse/claude-hook
 scripts/workstation/roster.yaml, roster_engine.py   session_viewer flag
 scripts/workstation/session_viewer_client.py         per-user keys for Claude Code, pi, Codex
 scripts/t3-provision-users.sh               install_session_viewer
