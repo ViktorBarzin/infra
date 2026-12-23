@@ -456,9 +456,10 @@ def test_backfill_last_30_days_claude_replay_env_matches_the_live_hook(tmp_path)
         # A replay emits a whole session at once; at the SDK's 2048-span queue a
         # 9,000-turn session dropped spans the plugin had already marked sent.
         "OTEL_BSP_MAX_QUEUE_SIZE": "1000000",
+        # The live hook's 3 s, and the SDK's 5 s, timed out exporting batches of a
+        # large session and dropped spans the plugin had already marked sent.
+        "LANGFUSE_TIMEOUT": "60",
     }
-    # A 3 s live-hook export timeout on a 30-day-old session drops spans the plugin has already marked sent.
-    assert not any("LANGFUSE_TIMEOUT" in a for a in argv)
     for k in env:
         assert f"--setenv={k}" in argv
 

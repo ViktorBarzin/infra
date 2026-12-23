@@ -78,11 +78,11 @@ CODEX_DATED_ROLLOUT = re.compile(r"\.codex/sessions/\d{4}/\d{2}/\d{2}/[^/]+\.jso
 # /usr/local/libexec/langfuse/claude-hook.
 CLAUDE_WRAPPER_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                    "playbooks", "files", "devvm", "langfuse-claude-hook")
-# The live hook's short export timeout; a backfill replay keeps the SDK default.
-CLAUDE_LIVE_ONLY_ENV = "LANGFUSE_TIMEOUT"
-# A replay emits a whole session at once. The OTel SDK's default queue of 2048
-# spans overflowed on large sessions and dropped spans the plugin had marked sent.
-CLAUDE_REPLAY_ENV = {"OTEL_BSP_MAX_QUEUE_SIZE": "1000000"}
+# A replay emits a whole session at once. On large sessions the OTel SDK's
+# default queue of 2048 spans overflowed, and the live hook's 3 s export timeout
+# (the SDK's 5 s too) timed out batches; both dropped spans the plugin had
+# already marked sent.
+CLAUDE_REPLAY_ENV = {"OTEL_BSP_MAX_QUEUE_SIZE": "1000000", "LANGFUSE_TIMEOUT": "60"}
 STOP_STATUSES = (401, 403, 429)
 STORE_TS = "%Y-%m-%d %H:%M:%S"
 
@@ -276,7 +276,6 @@ def _claude_env(home: str) -> Optional[dict[str, str]]:
     if cfg is None:
         return None
     env: dict[str, str] = CLAUDE_WRAPPER.hook_env({}, cfg)
-    env.pop(CLAUDE_LIVE_ONLY_ENV, None)
     env.update(CLAUDE_REPLAY_ENV)
     return env
 
