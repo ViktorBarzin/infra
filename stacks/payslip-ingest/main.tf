@@ -465,6 +465,81 @@ resource "kubernetes_cron_job_v1" "actualbudget_payroll_sync" {
   ]
 }
 
+# Weekly copy of three UK price indexes from the ONS (CPI D7BT, CPIH L522,
+# RPI CHAW) into payslip_ingest.uk_price_index, so the payslip dashboards can
+# set pay growth against inflation in one query. One request per series; the
+# first answer but 200 fails the run and nothing is stored. The ONS publishes
+# a month at a time, usually on a Wednesday in the middle of the next month,
+# so Thursday morning picks it up the next day. UkInflationStale fires if the
+# newest month of any series stops moving.
+resource "kubernetes_cron_job_v1" "uk_inflation_sync" {
+  metadata {
+    name      = "uk-inflation-sync"
+    namespace = kubernetes_namespace.payslip_ingest.metadata[0].name
+  }
+  spec {
+    schedule                      = "0 6 * * 4"
+    concurrency_policy            = "Forbid"
+    successful_jobs_history_limit = 1
+    failed_jobs_history_limit     = 3
+    starting_deadline_seconds     = 300
+
+    job_template {
+      metadata {
+        labels = local.labels
+      }
+      spec {
+        # One attempt per run: a refusal from the ONS is reported, not retried.
+        backoff_limit              = 0
+        active_deadline_seconds    = 300
+        ttl_seconds_after_finished = 86400
+        template {
+          metadata {
+            labels = local.labels
+          }
+          spec {
+            restart_policy = "Never"
+            # Private ghcr image (ADR-0002 off-infra builds).
+            image_pull_secrets {
+              name = "ghcr-credentials"
+            }
+            container {
+              name              = "sync"
+              image             = local.image
+              image_pull_policy = "Always"
+              command           = ["python", "-m", "payslip_ingest", "sync-inflation"]
+
+              # The database only: the run needs no Paperless or Claude token.
+              env_from {
+                secret_ref {
+                  name = "payslip-ingest-db-creds"
+                }
+              }
+
+              resources {
+                requests = {
+                  cpu    = "25m"
+                  memory = "128Mi"
+                }
+                limits = {
+                  memory = "256Mi"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+
+  depends_on = [kubernetes_manifest.db_external_secret]
+}
+
 # ExternalSecret in the monitoring namespace mirroring the rotating
 # payslip-ingest DB password. Grafana mounts this via envFromSecrets in
 # monitoring/grafana_chart_values.yaml; the datasource ConfigMap below
@@ -628,8 +703,12 @@ apk add --no-cache -q postgresql18-client curl
 # driver suffix, so strip it.
 PSQL_URL=$(echo "$DB_CONNECTION_STRING" | sed 's|+asyncpg||')
 
-PAY=$(psql "$PSQL_URL" -tAc "SELECT coalesce(extract(epoch from max(pay_date)::timestamptz), 0)::bigint FROM payslip_ingest.payslip")
+# Viktor's payslips only (Paperless owner 3): the table also holds Anca's
+# (owner 4), and her newer pay_date would hide a missing Meta payslip.
+PAY=$(psql "$PSQL_URL" -tAc "SELECT coalesce(extract(epoch from max(pay_date)::timestamptz), 0)::bigint FROM payslip_ingest.payslip WHERE paperless_owner_id = 3")
 DEP=$(psql "$PSQL_URL" -tAc "SELECT coalesce(extract(epoch from max(deposit_date)::timestamptz), 0)::bigint FROM payslip_ingest.external_meta_deposits")
+# One line per series: "CPI 1793491200".
+IDX=$(psql "$PSQL_URL" -tA -F ' ' -c "SELECT series, extract(epoch from max(month)::timestamptz)::bigint FROM payslip_ingest.uk_price_index GROUP BY series ORDER BY series")
 
 # A query that came back empty or zero is a BROKEN RUN, not a stale payslip.
 # Pushing a 0 here would read as 1970 and fire PayslipStale for the wrong
@@ -637,20 +716,30 @@ DEP=$(psql "$PSQL_URL" -tAc "SELECT coalesce(extract(epoch from max(deposit_date
 # PayslipFreshnessExportStale reports the real fault.
 if [ -z "$PAY" ] || [ "$PAY" = "0" ]; then echo "ERROR: no max(pay_date) from payslip_ingest.payslip"; exit 1; fi
 if [ -z "$DEP" ] || [ "$DEP" = "0" ]; then echo "ERROR: no max(deposit_date) from payslip_ingest.external_meta_deposits"; exit 1; fi
+for S in CPI CPIH RPI; do
+  echo "$IDX" | grep -q "^$S [1-9]" || { echo "ERROR: no max(month) for $S in payslip_ingest.uk_price_index"; exit 1; }
+done
 
-echo "latest pay_date epoch=$PAY  latest deposit_date epoch=$DEP"
+# PUT below replaces the whole Pushgateway group, so a metric this script
+# stops pushing (uk_cpi_* before 2026-12-22) does not linger there.
+IDX_METRICS=$(echo "$IDX" | awk '{ printf "uk_price_index_latest_month_timestamp_seconds{series=\"%s\"} %s\n", $1, $2 }')
+
+echo "latest pay_date epoch=$PAY  latest deposit_date epoch=$DEP  latest index months: $(echo $IDX)"
 
 printf '%s\n' \
-  "# HELP payslip_latest_pay_date_timestamp_seconds pay_date of the newest row in payslip_ingest.payslip." \
+  "# HELP payslip_latest_pay_date_timestamp_seconds pay_date of the newest of Viktor's rows (Paperless owner 3) in payslip_ingest.payslip." \
   "# TYPE payslip_latest_pay_date_timestamp_seconds gauge" \
   "payslip_latest_pay_date_timestamp_seconds $PAY" \
   "# HELP payslip_latest_deposit_date_timestamp_seconds deposit_date of the newest Meta payroll deposit in payslip_ingest.external_meta_deposits." \
   "# TYPE payslip_latest_deposit_date_timestamp_seconds gauge" \
   "payslip_latest_deposit_date_timestamp_seconds $DEP" \
-  "# HELP payslip_freshness_last_success_timestamp_seconds when this exporter last read both tables successfully." \
+  "# HELP uk_price_index_latest_month_timestamp_seconds first day of the newest month of each series (CPI, CPIH, RPI) in payslip_ingest.uk_price_index." \
+  "# TYPE uk_price_index_latest_month_timestamp_seconds gauge" \
+  "$IDX_METRICS" \
+  "# HELP payslip_freshness_last_success_timestamp_seconds when this exporter last read all three tables successfully." \
   "# TYPE payslip_freshness_last_success_timestamp_seconds gauge" \
   "payslip_freshness_last_success_timestamp_seconds $(date +%s)" \
-  | curl -sf --max-time 20 --data-binary @- \
+  | curl -sf --max-time 20 -X PUT --data-binary @- \
       "http://prometheus-prometheus-pushgateway.monitoring:9091/metrics/job/payslip-freshness"
 EOT
               ]

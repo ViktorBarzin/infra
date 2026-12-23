@@ -1,6 +1,6 @@
-# homelab message read --via instagram: transcribe voice notes on this machine.
-# Run by the CLI through uv with pinned packages (see igTranscribe in
-# message_instagram.go). Prints one JSON object per input file on stdout.
+# homelab message read --via instagram and homelab video transcript: transcribe
+# audio on this machine. Run by the CLI through uv with pinned packages (see
+# runWhisper in message_instagram.go). Prints one JSON object per input file on stdout.
 #
 # Audio is decoded with ffmpeg rather than faster-whisper's own PyAV path,
 # because PyAV 15+ rejects the metadata_errors argument faster-whisper passes.
@@ -34,7 +34,12 @@ def main():
     for path in args.files:
         try:
             segments, info = model.transcribe(decode(path), language=args.lang or None, beam_size=5, vad_filter=True)
-            segs = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text} for s in segments]
+            segs, shown = [], 0
+            for s in segments:
+                segs.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text})
+                if s.end - shown >= 300:  # a progress line every 5 minutes of audio
+                    shown = s.end
+                    print(f"  {int(s.end) // 60} of {int(info.duration) // 60} min", file=sys.stderr, flush=True)
             out = {"file": path, "language": info.language, "duration": round(info.duration, 2), "segments": segs}
         except Exception as e:  # report per file, keep going
             out = {"file": path, "error": f"{type(e).__name__}: {e}"}

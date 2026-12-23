@@ -50,7 +50,6 @@ locals {
     "210" = "claude-agent"             # ViktorBarzin/claude-agent-service
     "211" = "traefik"                  # ViktorBarzin/x402-gateway
     "278" = "vpn-portal"               # ViktorBarzin/vpn-portal
-    "279" = "lesson-harvester"         # ViktorBarzin/lesson-harvester
     "312" = "stremio"                  # ViktorBarzin/stremio-nvenc
     "345" = "offline-reader"           # ViktorBarzin/offline-reader
     "378" = "goldmane-edge-aggregator" # ViktorBarzin/goldmane-edge-aggregator

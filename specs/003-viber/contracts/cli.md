@@ -46,7 +46,7 @@ Prints the QR code (UTF-8 blocks) and `saved: ~/.local/share/homelab/viber/qr.pn
 homelab message send --via viber --to "<exact chat name>" "<text>" [--file <path>] [--dry-run]
 ```
 
-Sends at once, no prompt. Prints `sent to <chat>` (exit 0). `--dry-run` prints `to: <chat>` and the text and sends nothing. Errors, exit 1: `no chat named exactly "<x>"; close matches:` + names; `the typed text landed in another chat; nothing sent`; `not confirmed within 30 s; it may still have been sent: read the chat before sending again`; `group sends need the draft check, which this Viber does not support`; `file too large (max 200 MB)`; `no such file: <path>`. Every attempt appends a line with `via: viber` and the file name to the message audit log.
+Sends at once, no prompt. Prints `sent to <chat>` (exit 0). `--dry-run` prints `to: <chat>` and the text and sends nothing. Errors, exit 1: `no chat named exactly "<x>"; close matches:` + names; `the typed text landed in another chat; nothing sent`; `not confirmed within 30 s; it may still have been sent: read the chat before sending again`; `group sends need the draft check, which this Viber does not support`; `the Windows screen is busy (<who>); nothing sent, try again in a few minutes`; `file too large (max 200 MB)`; `no such file: <path>`. Every attempt appends a line with `via: viber` and the file name to the message audit log.
 
 ## contacts
 

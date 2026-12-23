@@ -191,6 +191,16 @@ func TestViberAccountFor(t *testing.T) {
 			t.Errorf("got %+v, want %+v", a, want)
 		}
 	})
+	t.Run("access.own-account-only/emo maps to his own relay", func(t *testing.T) {
+		a, err := viberAccountFor("emo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := viberAccount{baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia"}
+		if a != want {
+			t.Errorf("got %+v, want %+v", a, want)
+		}
+	})
 	t.Run("access.own-account-only/unknown user is refused", func(t *testing.T) {
 		_, err := viberAccountFor("someone")
 		if err == nil || err.Error() != "no Viber account for someone" {
@@ -638,6 +648,8 @@ func TestViberSend(t *testing.T) {
 			"not confirmed within 30 s; it may still have been sent: read the chat before sending again"},
 		{"send.groups/refused", jsonStub(`[{"chat_id":12,"name":"notes","last":1}]`), jsonStub(`{"result":"refused","reason":"groups need the draft check"}`),
 			"group sends need the draft check, which this Viber does not support"},
+		{"send.screen-lock/screen busy", jsonStub(`[{"chat_id":12,"name":"notes","last":1}]`), jsonStub(`{"result":"screen_busy","reason":"screen busy: held by smoke-test since 01:02"}`),
+			"the Windows screen is busy (held by smoke-test since 01:02); nothing sent, try again in a few minutes"},
 	}
 	for _, tc := range errCases {
 		t.Run(tc.id, func(t *testing.T) {

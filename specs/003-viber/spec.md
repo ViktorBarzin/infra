@@ -84,7 +84,7 @@ After a reboot of the VM, Windows signs the account's user in, the app starts, a
 
 ### User Story 5 - Each user reads only their own account (Priority: P2)
 
-Each Viber account has its own Windows user on the VM, its own Viber, its own app instance on its own port, and its own token. A user reads and sends only through their own account. The first account is Viktor's. emo's account is added later as one more entry.
+Each Viber account has its own Windows user on the VM, its own Viber, its own app instance on its own port, and its own token. A user reads and sends only through their own account. The first account is Viktor's. emo's account is added later as one more entry; his Viber Desktop was linked in his Windows user on 2026-12-22. An app instance sees and stops only the Viber in its own Windows user's session, never another account's.
 
 **Why this priority**: The first build has one account. The rule matters once a second account is added.
 

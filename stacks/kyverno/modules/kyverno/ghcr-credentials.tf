@@ -38,7 +38,6 @@ locals {
     # Both names stay until the f1-stream namespace is gone after the cutover.
     "tv",
     "job-hunter",
-    "lesson-harvester",
     "payslip-ingest",
     "wealthfolio",
     # broker-sync pulls the same PRIVATE ghcr.io/viktorbarzin/wealthfolio-sync

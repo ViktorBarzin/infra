@@ -26,7 +26,7 @@ TERRAGRUNT_DRIFT = """
 00:04:11.221 STDOUT terraform:   ~ resource "kubernetes_secret" "tls_secret" {
 00:04:11.222 STDOUT terraform:       ~ data = (sensitive value)
 00:04:11.223 STDOUT terraform:   # module.dbaas.null_resource.pg_cluster must be replaced
-00:04:11.224 STDOUT terraform:   # module.dbaas.null_resource.pg_lesson_harvester_db will be created
+00:04:11.224 STDOUT terraform:   # module.dbaas.null_resource.pg_resume_db will be created
 00:04:11.225 STDOUT terraform:   # module.old.kubernetes_job.gone will be destroyed
 00:04:11.999 STDOUT terraform: Plan: 2 to add, 1 to change, 2 to destroy.
 """
@@ -64,7 +64,7 @@ class TestParsePlan(unittest.TestCase):
         p = dr.parse_plan(TERRAGRUNT_DRIFT)
         self.assertIn(("~", "module.tls_secret.kubernetes_secret.tls_secret"), p["resources"])
         self.assertIn(("±", "module.dbaas.null_resource.pg_cluster"), p["resources"])
-        self.assertIn(("+", "module.dbaas.null_resource.pg_lesson_harvester_db"), p["resources"])
+        self.assertIn(("+", "module.dbaas.null_resource.pg_resume_db"), p["resources"])
         self.assertIn(("-", "module.old.kubernetes_job.gone"), p["resources"])
 
     def test_does_not_pick_up_body_lines_as_resources(self):
@@ -174,7 +174,7 @@ class TestBuildReport(unittest.TestCase):
         # Collapsing only helps in bulk; a handful of changes must stay literal
         # so you can see exactly which resource moved.
         text = dr.build_report([("dbaas", 2, TERRAGRUNT_DRIFT)], max_resources=6)
-        self.assertIn("module.dbaas.null_resource.pg_lesson_harvester_db", text)
+        self.assertIn("module.dbaas.null_resource.pg_resume_db", text)
         self.assertNotIn("x module.dbaas", text.replace("×", "x"))
 
     def test_stack_list_is_capped(self):

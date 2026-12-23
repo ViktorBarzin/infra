@@ -74,6 +74,16 @@ locals {
           levels            = ["low", "medium", "high", "xhigh", "max"]
         }
       },
+      # Released with Opus 5.6 and missing from the same catalogue; same
+      # thinking shape: adaptive only, effort low to max, default medium.
+      {
+        name           = "claude-sonnet-5-6"
+        "display-name" = "Claude Sonnet 5.6"
+        thinking = {
+          "dynamic-allowed" = true
+          levels            = ["low", "medium", "high", "xhigh", "max"]
+        }
+      },
     ],
   )
   config = yamlencode({

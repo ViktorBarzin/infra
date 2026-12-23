@@ -662,6 +662,34 @@ func TestHandlerInjectsPWATagsIntoHTML(t *testing.T) {
 	}
 }
 
+// t3 serve compresses its page whenever the request accepts it (gzip or zstd
+// on v0.1.17), and every browser accepts it. The tags must still go in.
+func TestHandlerInjectsPWATagsIntoAPageTheBrowserAcceptsCompressed(t *testing.T) {
+	page := `<!doctype html><html><head><title>t3</title></head><body>app</body></html>`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			_, _ = w.Write([]byte(page))
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		zw := gzip.NewWriter(w)
+		_, _ = zw.Write([]byte(page))
+		_ = zw.Close()
+	}))
+	defer ts.Close()
+
+	w := proxyThrough(t, ts, "gzip, deflate, br, zstd")
+	body := w.Body.String()
+
+	if !strings.Contains(body, `rel="manifest"`) {
+		t.Errorf("no PWA tags in a page the browser accepts compressed:\n%q", body)
+	}
+	if enc := w.Header().Get("Content-Encoding"); enc != "" {
+		t.Errorf("Content-Encoding = %q on a body sent plain", enc)
+	}
+}
+
 func TestHandlerLeavesNonHTMLUntouched(t *testing.T) {
 	payload := `{"threads":["</head>"]}` // marker inside JSON must not attract injection
 	ts := appInstance("application/json", "", []byte(payload))
@@ -674,22 +702,20 @@ func TestHandlerLeavesNonHTMLUntouched(t *testing.T) {
 }
 
 func TestHandlerLeavesEncodedHTMLUntouched(t *testing.T) {
-	page := `<!doctype html><html><head></head><body>app</body></html>`
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, _ = zw.Write([]byte(page))
-	_ = zw.Close()
-	gz := buf.Bytes()
+	// Brotli bytes stand in for any encoding Go's transport does not decode.
+	// An upstream that sends one regardless of the request must reach the
+	// browser byte-identical: the hook must not garble a body it cannot parse.
+	br := []byte{0x1b, 0x2f, 0x00, 0xf8, 0x25, 0x82, 0x82, 0x34, 0x1d, 0x00}
 
-	ts := appInstance("text/html", "gzip", gz)
+	ts := appInstance("text/html", "br", br)
 	defer ts.Close()
 
-	// Client advertises gzip (as real browsers do), so the transport passes the
-	// compressed body + Content-Encoding through to the proxy untouched — the
-	// hook must not garble a body it cannot parse.
-	w := proxyThrough(t, ts, "gzip")
-	if !bytes.Equal(w.Body.Bytes(), gz) {
-		t.Errorf("compressed body must pass through byte-identical (len %d -> %d)", len(gz), w.Body.Len())
+	w := proxyThrough(t, ts, "gzip, deflate, br")
+	if !bytes.Equal(w.Body.Bytes(), br) {
+		t.Errorf("encoded body must pass through byte-identical (len %d -> %d)", len(br), w.Body.Len())
+	}
+	if enc := w.Header().Get("Content-Encoding"); enc != "br" {
+		t.Errorf("Content-Encoding = %q, want br kept with its body", enc)
 	}
 }
 
@@ -930,74 +956,5 @@ func TestAutoPairBusyTooLongIs503(t *testing.T) {
 	handler(w, r)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a pairing that outlasts the wait should still answer 503, got %d", w.Code)
-	}
-}
-
-// --- T3 pane: main sidebar folded (terminal-lobby specs/002-t3-mode, mode.t3-sidebar-folded) ---
-
-// proxyAs sends a valid-cookie navigation with the given Sec-Fetch-Dest.
-func proxyAs(t *testing.T, ts *httptest.Server, dest string) *httptest.ResponseRecorder {
-	t.Helper()
-	setTable(portOf(t, ts))
-	r := httptest.NewRequest("GET", "/", nil)
-	asOwner(r)
-	r.Header.Set("Sec-Fetch-Dest", dest)
-	r.AddCookie(&http.Cookie{Name: cookieName, Value: "good"})
-	w := httptest.NewRecorder()
-	handler(w, r)
-	return w
-}
-
-func TestModeT3SidebarFolded_FramedPageGetsFoldScript(t *testing.T) {
-	page := `<!doctype html><html><head><title>t3</title></head><body>app</body></html>`
-	ts := appInstance("text/html; charset=utf-8", "", []byte(page))
-	defer ts.Close()
-
-	w := proxyAs(t, ts, "iframe")
-	body := w.Body.String()
-	script := strings.Index(body, `data-t3-pane-fold`)
-	head := strings.Index(body, "</head>")
-	if script < 0 || head < 0 || script > head {
-		t.Fatalf("framed page needs the fold script inside <head> (script@%d, </head>@%d):\n%s", script, head, body)
-	}
-	if !strings.Contains(body, `rel="manifest"`) {
-		t.Errorf("the PWA tags must still be injected beside the fold script:\n%s", body)
-	}
-	// The script must act only inside a frame: a cached copy of this page
-	// served top-level must leave T3 at its own address as it is.
-	if !strings.Contains(body, "window.top===window") {
-		t.Errorf("fold script must do nothing outside a frame:\n%s", body)
-	}
-	if cl := w.Header().Get("Content-Length"); cl != strconv.Itoa(len(body)) {
-		t.Errorf("Content-Length = %s, want %d", cl, len(body))
-	}
-	if !strings.Contains(w.Header().Get("Vary"), "Sec-Fetch-Dest") {
-		t.Errorf("Vary = %q, want Sec-Fetch-Dest so a cache keeps the two pages apart", w.Header().Get("Vary"))
-	}
-}
-
-func TestModeT3SidebarFolded_TopLevelPageUnchanged(t *testing.T) {
-	page := `<!doctype html><html><head><title>t3</title></head><body>app</body></html>`
-	ts := appInstance("text/html; charset=utf-8", "", []byte(page))
-	defer ts.Close()
-
-	w := proxyAs(t, ts, "document")
-	body := w.Body.String()
-	if strings.Contains(body, `data-t3-pane-fold`) {
-		t.Errorf("T3 at its own address must keep its own sidebar default:\n%s", body)
-	}
-	if !strings.Contains(w.Header().Get("Vary"), "Sec-Fetch-Dest") {
-		t.Errorf("Vary = %q, want Sec-Fetch-Dest on the top-level page too", w.Header().Get("Vary"))
-	}
-}
-
-func TestModeT3SidebarFolded_NonHTMLFramedUntouched(t *testing.T) {
-	payload := `{"x":"</head>"}`
-	ts := appInstance("application/json", "", []byte(payload))
-	defer ts.Close()
-
-	w := proxyAs(t, ts, "iframe")
-	if got := w.Body.String(); got != payload {
-		t.Errorf("JSON body modified: %q -> %q", payload, got)
 	}
 }

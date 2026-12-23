@@ -334,7 +334,7 @@ resource "kubernetes_deployment" "linkwarden" {
       }
       spec {
         container {
-          image = "ghcr.io/linkwarden/linkwarden:v2.17.0"
+          image = "ghcr.io/linkwarden/linkwarden:v2.18.0"
           name  = "linkwarden"
 
           port {

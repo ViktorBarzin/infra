@@ -814,61 +814,20 @@ def test_tag_agent_ignores_an_agent_id_that_is_not_a_plain_token(home):
     assert _tag(home, _bash_payload("presence list", agent_id="x; rm -rf /")) is None
 
 
-# The same hook caps a subagent's Bash timeout at 270 s. A subagent's prompt
-# cache lives 5 minutes; a call that blocks longer makes the next request
-# rewrite the whole context. Claude Code keeps only the LAST hook's
-# updatedInput, so the cap and the presence export must come from this one hook.
-CAP = 270000
-
-
-def _long_bash(command, timeout=600000, agent_id="aaaa1111", **extra):
-    p = _bash_payload(command, agent_id=agent_id)
-    p["tool_input"]["timeout"] = timeout
-    p["tool_input"].update(extra)
-    return p
-
-
-def test_cap_cuts_a_subagents_long_bash_timeout(home):
-    out = _tag(home, _long_bash("until grep -q done /tmp/x; do sleep 10; done"))
-    spec = out["hookSpecificOutput"]
-    assert "permissionDecision" not in spec
-    assert spec["updatedInput"] == {
-        "command": "until grep -q done /tmp/x; do sleep 10; done",
-        "description": "claim it",
-        "timeout": CAP,
-    }
-    assert "270" in spec["additionalContext"] and "5 minutes" in spec["additionalContext"]
-
-
-def test_cap_and_presence_export_arrive_in_one_rewrite(home):
-    out = _tag(home, _long_bash("homelab work land --verify-cmd 'make test'"))
-    ui = out["hookSpecificOutput"]["updatedInput"]
-    assert ui["command"] == "export PRESENCE_AGENT_ID=aaaa1111\nhomelab work land --verify-cmd 'make test'"
-    assert ui["timeout"] == CAP
-
-
-def test_cap_leaves_a_timeout_at_or_under_the_cap_alone(home):
-    assert _tag(home, _long_bash("make test", timeout=CAP)) is None
-
-
-def test_cap_leaves_a_call_without_a_timeout_alone(home):
-    p = _bash_payload("make test")
-    del p["tool_input"]["timeout"]
+# Until 2026-12-22 the same hook also cut a subagent's Bash timeout to 270 s,
+# because a subagent's prompt cache lived 5 minutes. managed-settings.json now
+# sets subagentPromptCacheTtl to 1h, so a long call keeps its timeout.
+def test_tag_agent_leaves_a_subagents_long_timeout_alone(home):
+    p = _bash_payload("until grep -q done /tmp/x; do sleep 10; done")
+    p["tool_input"]["timeout"] = 600000
     assert _tag(home, p) is None
 
 
-def test_cap_leaves_a_background_command_alone(home):
-    assert _tag(home, _long_bash("make test", timeout=1800000, run_in_background=True)) is None
-
-
-def test_cap_leaves_the_main_agent_alone(home):
-    assert _tag(home, _long_bash("make test", agent_id=None)) is None
-
-
-def test_cap_keeps_presence_export_without_cap_for_short_calls(home):
-    out = _tag(home, _long_bash("presence list", timeout=60000))
-    spec = out["hookSpecificOutput"]
-    assert spec["updatedInput"]["timeout"] == 60000
+def test_tag_agent_keeps_a_long_timeout_when_it_tags(home):
+    p = _bash_payload("homelab work land --verify-cmd 'make test'")
+    p["tool_input"]["timeout"] = 600000
+    spec = _tag(home, p)["hookSpecificOutput"]
+    assert spec["updatedInput"]["timeout"] == 600000
     assert "additionalContext" not in spec
 
 
@@ -890,31 +849,25 @@ def test_tag_agent_keeps_zsh_guards_rewrite_under_its_export(home):
     assert "${=G} push" in command
 
 
-def test_tag_agent_keeps_zsh_guards_rewrite_under_its_timeout_cap(home):
-    out = _tag(home, _long_bash(ZSH_SPLIT), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
-    ui = out["hookSpecificOutput"]["updatedInput"]
-    assert ui["timeout"] == CAP
-    assert ui["command"] == 'G="git -c core.pager=cat"; ${=G} push'
-
-
 def test_tag_agent_without_its_own_rewrite_leaves_zsh_guards_answer_alone(home):
     assert _tag(home, _bash_payload(ZSH_SPLIT), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh") is None
 
 
 def test_tag_agent_under_bash_does_not_rewrite_for_zsh(home):
-    out = _tag(home, _long_bash(ZSH_SPLIT), zsh_guard=ZSH_GUARD, shell="/bin/bash")
-    assert out["hookSpecificOutput"]["updatedInput"]["command"] == ZSH_SPLIT
+    cmd = f"{ZSH_SPLIT} && presence list"
+    out = _tag(home, _bash_payload(cmd), zsh_guard=ZSH_GUARD, shell="/bin/bash")
+    assert out["hookSpecificOutput"]["updatedInput"]["command"] == "export PRESENCE_AGENT_ID=aaaa1111\n" + cmd
 
 
 def test_tag_agent_without_zsh_guard_still_rewrites(home):
-    out = _tag(home, _long_bash(ZSH_SPLIT), shell="/usr/bin/zsh")
-    assert out["hookSpecificOutput"]["updatedInput"]["command"] == ZSH_SPLIT
-    assert out["hookSpecificOutput"]["updatedInput"]["timeout"] == CAP
+    cmd = f"{ZSH_SPLIT} && presence list"
+    out = _tag(home, _bash_payload(cmd), shell="/usr/bin/zsh")
+    assert out["hookSpecificOutput"]["updatedInput"]["command"] == "export PRESENCE_AGENT_ID=aaaa1111\n" + cmd
 
 
 def test_tag_agent_leaves_a_command_zsh_guard_blocks_to_zsh_guard(home):
     """zsh-guard blocks (exit 2) what it cannot rewrite; its block stands
-    whatever tag-agent answers, so tag-agent adds nothing on top."""
-    out = _tag(home, _long_bash('F="-a -b"; ls ${F:-x}'), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
-    assert out["hookSpecificOutput"]["updatedInput"]["timeout"] == CAP
-
+    whatever tag-agent answers, so tag-agent adds only its own export."""
+    cmd = 'F="-a -b"; ls ${F:-x}; presence list'
+    out = _tag(home, _bash_payload(cmd), zsh_guard=ZSH_GUARD, shell="/usr/bin/zsh")
+    assert out["hookSpecificOutput"]["updatedInput"]["command"] == "export PRESENCE_AGENT_ID=aaaa1111\n" + cmd

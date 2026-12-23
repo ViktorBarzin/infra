@@ -115,6 +115,12 @@
     # (SIGSUM.md in the age repo).
     devvm_age_version: "1.4.0"
     devvm_age_sha256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+    # forgejo-cli (fj), for T3 Code's Forgejo issue and pull request panel,
+    # which needs fj 0.6 or later. Each user signs in once with
+    # `fj --host https://forgejo.viktorbarzin.me auth add-token`. Codeberg
+    # publishes no checksum file; this is the sha256 of the release tarball.
+    devvm_fj_version: "0.7.0"
+    devvm_fj_sha256: 6803c12eed17bfadb40ba95da2a6ab58f9b4a7dc10eabfe3512fce7e2fe6216f
     # Pinned: the iOS rig service depends on
     # pymobiledevice3 internals (see the iOS rig tasks).
     ios_rig_uv_version: "0.11.19"
@@ -692,6 +698,9 @@
               - tigervnc-xorg-extension
               - python-mysqldb
               - libssl1.1
+              # installed 2026-12-22 for an RDP sign-in on VM 300 that Win10 Pro
+              # refuses; the second-signin boot task replaced it the same day
+              - freerdp3-x11
               - python
               - python2
               - python2-minimal
@@ -1368,6 +1377,45 @@
         force: true
       loop: [age, age-keygen]
 
+    # fj in the same layout as age: one folder per release under
+    # /usr/local/lib/fj, with /usr/local/bin/fj pointing at the pinned one.
+    - name: Create the fj release folder
+      tags: [fj]
+      ansible.builtin.file:
+        path: "/usr/local/lib/fj/{{ devvm_fj_version }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: false
+
+    - name: Download fj
+      tags: [fj]
+      ansible.builtin.get_url:
+        url: "https://codeberg.org/forgejo-contrib/forgejo-cli/releases/download/v{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
+        dest: "/usr/local/lib/fj/{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
+        checksum: "sha256:{{ devvm_fj_sha256 }}"
+        mode: "0644"
+        # Codeberg is often slower than get_url's 10 s default.
+        timeout: 120
+      check_mode: false
+
+    - name: Unpack fj
+      tags: [fj]
+      ansible.builtin.unarchive:
+        src: "/usr/local/lib/fj/{{ devvm_fj_version }}/forgejo-cli-x86_64-linux.tar.gz"
+        dest: "/usr/local/lib/fj/{{ devvm_fj_version }}"
+        remote_src: true
+        creates: "/usr/local/lib/fj/{{ devvm_fj_version }}/fj"
+
+    - name: Point fj at the pinned version
+      tags: [fj]
+      ansible.builtin.file:
+        src: "/usr/local/lib/fj/{{ devvm_fj_version }}/fj"
+        dest: /usr/local/bin/fj
+        state: link
+        force: true
+
     # OpenTofu in the same layout as age: one folder per release under
     # /usr/local/lib/tofu, with /usr/local/bin/tofu pointing at the pinned one,
     # so a bump of devvm_tofu_version is applied by the next run.
@@ -1827,9 +1875,6 @@
     # tag-agent (PreToolUse, Bash) gives each subagent its own identity under
     # its session, and SubagentStop releases it; see the header of
     # files/devvm/presence-tag-agent for how and what it costs.
-    # The same hook caps a subagent's Bash timeout at 270 s so its 5-minute
-    # prompt cache does not expire during a long wait; it lives in this hook
-    # because Claude Code keeps only the last PreToolUse hook's updatedInput.
     # pymysql comes from packages.txt (python3-pymysql). Tests:
     # python3 -m pytest -q playbooks/files/devvm/presence-test.py
     - name: Install presence
@@ -3199,6 +3244,39 @@
           # Managed by infra playbooks/devvm.yml. Never restart a user's T3
           # server after an apt install: it would end every running T3 turn.
           $nrconf{override_rc}{qr(^t3-serve@.+\.service$)} = 0;
+
+    # T3's machine policy, read by every T3 server on the box when it starts.
+    # Update checks stay on so each server fetches T3's model list every hour;
+    # with them off, a server offers only the models its build shipped with,
+    # and new models such as Opus 5.6 do not appear until the next T3 release.
+    # T3 does not update the agent CLIs itself: the claude-update and
+    # codex-update timers above keep them at latest. Both settings are locked,
+    # so no user can turn them off in Settings. T3 refuses to start when this
+    # file does not decode, and it rejects unknown keys, so check a change with
+    # a throwaway `t3 serve --base-dir <tmp>` before any server restarts.
+    - name: Create the T3 policy directory
+      ansible.builtin.file:
+        path: /etc/t3code
+        state: directory
+        mode: "0755"
+        owner: root
+        group: root
+
+    - name: Install the T3 machine policy
+      ansible.builtin.copy:
+        dest: /etc/t3code/policy.json
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          {
+            "schemaVersion": 1,
+            "organization": "the devvm playbook (infra)",
+            "settings": {
+              "enableProviderUpdateChecks": { "value": true, "locked": true },
+              "autoUpdateProviders": { "value": false, "locked": true }
+            }
+          }
 
     # Seeded only when absent. Once on the box, the provisioner deploys itself
     # from infra's origin/master at every hourly run, and a copy from whatever

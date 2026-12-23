@@ -1,0 +1,19 @@
+{
+  "t3code:client-settings:v1": {
+    "boringSidebarEnabled": true,
+    "labsWarningAccepted": true,
+    "chatWidth": "full",
+    "sidebarProjectSortOrder": "manual"
+  },
+  "t3code:ui-state:v1": {
+    "projectOrder": [
+      "95cd6b4b-43e7-43ef-9d19-59292badd155:/home/emo/projects/general",
+      "95cd6b4b-43e7-43ef-9d19-59292badd155:/home/emo/projects/home",
+      "95cd6b4b-43e7-43ef-9d19-59292badd155:/home/emo/projects/vermont",
+      "95cd6b4b-43e7-43ef-9d19-59292badd155:/home/emo/projects/ha-fleet",
+      "95cd6b4b-43e7-43ef-9d19-59292badd155:/home/emo/projects/3d-print",
+      "95cd6b4b-43e7-43ef-9d19-59292badd155:/home/emo/projects/emerson",
+      "95cd6b4b-43e7-43ef-9d19-59292badd155:/home/emo/code/tv"
+    ]
+  }
+}

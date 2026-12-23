@@ -78,6 +78,10 @@ module "app" {
     # ha-sofia's Mosquitto broker: the app publishes Home Assistant MQTT
     # discovery for the Хранене dashboard (bite-to-watch ADR 0001).
     { name = "MQTT_URL", value = "mqtt://192.168.1.8:1883" },
+    # The live Camera view (go2rtc.tf, bite-to-watch ADR 0002): the app
+    # forwards the iPad's WHIP offer to the API and reads and publishes RTSP.
+    { name = "GO2RTC_API_URL", value = "http://go2rtc.bite-to-watch.svc.cluster.local:1984" },
+    { name = "GO2RTC_RTSP_URL", value = "rtsp://go2rtc.bite-to-watch.svc.cluster.local:8554/camera" },
   ]
 
   # A non-admin ha-sofia user, bite-to-watch, made on 2026-12-17; the
@@ -85,6 +89,8 @@ module "app" {
   app_secret_env = {
     MQTT_USERNAME = "mqtt_username"
     MQTT_PASSWORD = "mqtt_password" # gitleaks:allow (a Vault property name, not a value)
+    # go2rtc's RTSP login (user bite-to-watch); go2rtc.tf reads the same key.
+    GO2RTC_RTSP_PASSWORD = "go2rtc_rtsp_password" # gitleaks:allow (a Vault property name, not a value)
   }
 
   volumes = [

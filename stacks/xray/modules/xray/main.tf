@@ -104,7 +104,7 @@ resource "kubernetes_deployment" "xray" {
       }
       spec {
         container {
-          image = "teddysun/xray:26.11.9"
+          image = "teddysun/xray:26.12.22"
           name  = "xray"
           port {
             container_port = 7443 // reality

@@ -42,6 +42,8 @@ type viberAccount struct {
 // (access.own-account-only). A new account is one new entry.
 var viberAccounts = map[string]viberAccount{
 	"wizard": {baseURL: "http://192.168.1.230:8765", vaultPath: "secret/viber/viktor", tz: "Europe/London"},
+	// emo's token sits in his own Vault tree, which his OIDC identity can read.
+	"emo": {baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia"},
 }
 
 func viberAccountFor(osUser string) (viberAccount, error) {
@@ -62,9 +64,16 @@ var (
 	viberLinkLimit = 10 * time.Minute // link.wait-limit
 )
 
-// viberRequestTimeout bounds one HTTP round-trip; a relay that does not answer
-// within it is reported as unreachable. Injected per client as reqTimeout.
-var viberRequestTimeout = 10 * time.Second
+// viberConnectTimeout bounds the TCP connect, so a VM or relay that is down is
+// reported within 10 s. viberRequestTimeout bounds one whole call: a call can
+// legitimately run longer, because the relay copies the store first (16 s to
+// list emo's 263 chats) or captures the key on a cold start. A relay that
+// accepts but does not answer within it is reported as unreachable. Injected
+// per client as reqTimeout.
+var (
+	viberConnectTimeout = 10 * time.Second
+	viberRequestTimeout = 150 * time.Second
+)
 
 // viberSendTimeout bounds POST /send, which blocks while the relay settles
 // Viber, opens the chat, types and confirms in the store (up to ~55 s).
@@ -139,7 +148,7 @@ var newViberClient = func() (*viberClient, error) {
 	return &viberClient{
 		baseURL:    acct.baseURL,
 		token:      token,
-		http:       &http.Client{},
+		http:       viberHTTPClient(),
 		tz:         acct.tz,
 		stdout:     os.Stdout,
 		stderr:     os.Stderr,
@@ -148,6 +157,14 @@ var newViberClient = func() (*viberClient, error) {
 		dataDir:    viberDataDir(),
 		reqTimeout: viberRequestTimeout,
 	}, nil
+}
+
+// viberHTTPClient is the default client with the connect step bounded by
+// viberConnectTimeout.
+func viberHTTPClient() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: viberConnectTimeout, KeepAlive: 30 * time.Second}).DialContext
+	return &http.Client{Transport: t}
 }
 
 func viberDataDir() string {
@@ -793,6 +810,11 @@ func (c *viberClient) send(chat viberChat, text, filePath string) error {
 		// The contract (contracts/cli.md) prescribes this exact message; the
 		// relay's reason is for the server log, not the user.
 		return errors.New("group sends need the draft check, which this Viber does not support")
+	case "screen_busy":
+		// The relay could not take the shared Windows screen (VM 300's console
+		// lock, ADR-0054); nothing was typed.
+		return fmt.Errorf("the Windows screen is busy (%s); nothing sent, try again in a few minutes",
+			strings.TrimPrefix(r.Reason, "screen busy: "))
 	default:
 		return fmt.Errorf("the Viber relay answered an unknown send result %q", r.Result)
 	}

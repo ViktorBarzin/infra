@@ -167,6 +167,12 @@ sudo systemctl start t3-autoupdate.service   # runs in its own cgroup, isolated 
    the path it installs Chrome under, update that file and re-run the playbook.
    `t3 browser setup --base-dir ~/.t3`, run without sudo, says whether the host is
    ready and changes nothing.
+4. **Machine policy**: the devvm playbook installs `/etc/t3code/policy.json`,
+   which locks `enableProviderUpdateChecks` on and `autoUpdateProviders` off for
+   every T3 server. T3 refuses to start when it cannot decode that file, and it
+   rejects keys it does not know. The gate's throwaway serve reads the same file,
+   so a build that rejects it fails the gate. Then fix the policy in the
+   playbook, re-run it, and clear the freeze.
 
 ## Manual rollback (problem surfaces after a bump the gate let through)
 

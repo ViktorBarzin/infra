@@ -187,5 +187,23 @@ before="$(sha256sum < "$m")"; install_beads emo
 eq "a correct file is left byte-identical" "$before" "$(sha256sum < "$m")"
 unset -f getent
 
+# --- install_user_agents: AGENTS.md installed, no 99-personal.md stub ---------
+# Until 2026-12-22 it created ~/.claude/rules/99-personal.md with text inviting
+# agents to keep rules there; emo's grew to 11 KB outside his agents repo.
+for fn in install_user_agents link_agents_file; do
+  eval "$(extract "$fn")"
+  declare -F "$fn" >/dev/null || { echo "FAIL: $fn not found in $SCRIPT"; exit 1; }
+done
+getent() { [[ "$1" == passwd && "$2" == anca ]] && echo "anca:x:1:1::$tmp/anca:/bin/bash"; }
+mkdir -p "$tmp/anca" "$AGENTS_SRC_DIR"
+printf '# anca\n' > "$AGENTS_SRC_DIR/anca.md"
+install_user_agents anca
+eq "AGENTS.md is installed" "# anca" "$(cat "$tmp/anca/.agents/AGENTS.md")"
+no "no 99-personal.md stub is created" test -e "$tmp/anca/.claude/rules/99-personal.md"
+printf 'mine\n' > "$tmp/anca/.claude/rules/99-personal.md"
+install_user_agents anca
+eq "a 99-personal.md the user has is left alone" mine "$(cat "$tmp/anca/.claude/rules/99-personal.md")"
+unset -f getent
+
 echo "pass=$pass fail=$fail"
 [[ $fail -eq 0 ]]

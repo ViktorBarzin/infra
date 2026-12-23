@@ -1,16 +1,15 @@
 # Infrastructure Repository — AI Agent Instructions
 
-## Critical Rules (MUST FOLLOW)
-- **NEVER restart NFS on the Proxmox host** — causes cluster-wide mount failures across all pods
-- **NEVER commit secrets** — triple-check before every commit
-- **`[ci skip]` in commit messages** when changes were already applied locally (admins only)
+## Hard rules
+- Never restart NFS on the Proxmox host. It breaks NFS mounts in every pod across the cluster.
+- Never commit secrets. Check every commit for them.
 
-## Critical Rule: Terraform Only
+## Terraform only
 
-**ALL infrastructure changes MUST go through Terraform code (HCL), applied with OpenTofu through Terragrunt.** Never use `kubectl apply/edit/patch/set`, `helm install/upgrade`, or any manual cluster mutation as the final state.
+Every infrastructure change goes through Terraform code (HCL), applied with OpenTofu through Terragrunt. Never use `kubectl apply/edit/patch/set`, `helm install/upgrade`, or any manual cluster mutation as the final state.
 
-- **No exceptions for "quick fixes"** — even one-line changes must be in `.tf` files and applied via `scripts/tg apply`
-- **Apply locally OR let CI do it — but ALWAYS commit.** You don't have to wait for CI: with apply access you MAY run the apply yourself (`scripts/tg apply <stack>` / `homelab tf apply <stack>`), but **only from a checkout whose git-crypt files are plaintext**: `head -c 9 config.tfvars` must not print `GITCRYPT`. The main checkout of an unlocked clone qualifies, and so does a `homelab work start` worktree of it made on or after 2026-11-27. Older worktrees and every checkout of a locked clone hold ciphertext, and an apply there reads garbage. **Every applied change MUST be committed and pushed to `master` the same session** — the repo is the source of truth, so applied-but-uncommitted HCL is drift that the next CI apply / daily drift-detection will try to revert. Order either way: apply locally then commit + push (CI's changed-stack apply then no-ops), or commit + push and let CI apply. Never apply an uncommitted edit; never leave a committed change unapplied.
+- **No exceptions for quick fixes**: even a one-line change goes in a `.tf` file and is applied via `scripts/tg apply`
+- **Apply locally or let CI do it, and always commit.** You don't have to wait for CI: with apply access you may run the apply yourself (`scripts/tg apply <stack>` / `homelab tf apply <stack>`), but **only from a checkout whose git-crypt files are plaintext**: `head -c 9 config.tfvars` must not print `GITCRYPT`. The main checkout of an unlocked clone qualifies, and so does a `homelab work start` worktree of it made on or after 2026-11-27. Older worktrees and every checkout of a locked clone hold ciphertext, and an apply there reads garbage. **Commit and push every applied change to `master` in the same session** — the repo is the source of truth, so applied-but-uncommitted HCL is drift that the next CI apply / daily drift-detection will try to revert. Order either way: apply locally then commit + push (CI's changed-stack apply then no-ops), or commit + push and let CI apply. Never apply an uncommitted edit; never leave a committed change unapplied.
 - **kubectl is for read-only operations and temporary debugging only** (get, describe, logs, exec, port-forward)
 - **If a resource isn't in Terraform yet**, evaluate whether it can be added before making manual changes. If manual change is unavoidable (e.g., emergency), document it immediately and create the Terraform resource in the same session
 - **kubectl scale/patch during migrations is acceptable** as a transient step, but the final state must be in Terraform and applied via `scripts/tg apply`
@@ -18,7 +17,7 @@
 
 Violations cause state drift, which causes future applies to break or silently revert changes.
 
-## Critical Rule: the devvm goes through Ansible
+## The devvm goes through Ansible
 
 The cluster's counterpart. **Machine-wide changes to the devvm (10.0.10.10) are
 edits to `playbooks/devvm.yml`, not commands typed on the box** — packages,
@@ -51,7 +50,7 @@ Terminal Lobby's own files ship in its Debian package.
 - **New service**: a new first-party TanStack Start app is one `modules/kubernetes/tanstack_app` call; steps in `docs/agents/new-app.md`.
 - **Adopting existing resources**: use HCL `import {}` blocks (TF 1.5+), not the `tofu import` CLI. Commit stanza → plan-to-zero → apply → delete stanza. Canonical reason: reviewable in PR, plan-safe, idempotent, tier-agnostic. Full rules + per-provider ID formats in `docs/agents/terraform.md` → "Adopting Existing Resources".
 - **Sealed Secrets**: User-managed secrets go in `sealed-*.yaml` files in the stack directory. Stacks pick them up via `kubernetes_manifest` + `fileset(path.module, "sealed-*.yaml")`. See `docs/agents/secrets.md` for full workflow.
-- **CRITICAL — Update docs with every change**: When modifying infrastructure (Terraform, Vault, networking, storage, CI/CD, monitoring), you MUST update all affected documentation in the same commit. Check and update: `docs/architecture/*.md`, `docs/runbooks/*.md`, `docs/agents/*.md`, `AGENTS.md`, `.claude/reference/service-catalog.md`. Stale docs cause incident response failures and onboarding confusion. If unsure which docs are affected, grep for the service/resource name across all doc files.
+- **Update docs with every change**: when you change infrastructure (Terraform, Vault, networking, storage, CI/CD, monitoring), update every affected doc in the same commit. Check and update: `docs/architecture/*.md`, `docs/runbooks/*.md`, `docs/agents/*.md`, `AGENTS.md`, `.claude/reference/service-catalog.md`. Stale docs cause incident response failures and onboarding confusion. If unsure which docs are affected, grep for the service/resource name across all doc files.
 - **Commit project work, not a diary**: docs in this repo describe the systems it runs: how they work, how to operate and recover them, and why they are built that way. Record a fact about a device or a session (a check on a given day, a firmware bump, what an outage turned out to be, what this session found) in the owner's own repo or `homelab memory`, and change an infra doc only when that fact changes how the system works or how to run it.
 
 ## Cloud-owned objects (scope rule)
@@ -65,7 +64,7 @@ Do not import, recreate or "fix" them from Terraform: no stack may manage them, 
 
 ## Secrets Management — Vault KV
 - **Vault is the sole source of truth** for secrets.
-- **`secret/viktor`** — go-to path for ALL personal secrets (213 keys on 2026-12-15). Contains every API key, token, password, SSH key, and config from the old terraform.tfvars. Check here first: `vault kv get -field=KEY secret/viktor`.
+- **`secret/viktor`** — go-to path for all personal secrets (213 keys on 2026-12-15). Contains every API key, token, password, SSH key, and config from the old terraform.tfvars. Check here first: `vault kv get -field=KEY secret/viktor`.
 - **Auth**: `vault login -method=oidc` (Authentik SSO) → `~/.vault-token` → read by Vault TF provider.
 - **App DB passwords** are Vault static roles that rotate on Tuesday 10:00-10:45 UTC; the `db-rotation-watcher` CronJob force-syncs their `vault-database` ExternalSecrets within seconds, and ESO's 15m poll is the fallback. A new role takes a free slot: `docs/runbooks/db-credential-rotation.md`.
 
@@ -80,7 +79,7 @@ Terragrunt-based homelab managing a Kubernetes cluster (6 nodes, v1.35) on Proxm
 
 ## Key Paths
 - `stacks/<service>/main.tf` — service definition
-- `modules/kubernetes/ingress_factory/` — standard ingress: auth, rate limiting, anti-AI, Cloudflare DNS. Pick `dns_type` from `docs/agents/ingress.md`; `"none"` on a `.me` host is NOT private.
+- `modules/kubernetes/ingress_factory/` — standard ingress: auth, rate limiting, anti-AI, Cloudflare DNS. Pick `dns_type` from `docs/agents/ingress.md`; `"none"` on a `.me` host is not private.
 - `modules/kubernetes/nfs_volume/` — NFS volume module (CSI-backed, soft mount)
 - `config.tfvars` — non-secret configuration (plaintext)
 - `scripts/cluster_healthcheck.sh` — 50-check cluster health script (nodes, workloads, monitoring, certs, backups, external reachability, Slack #alerts traffic)
@@ -88,11 +87,8 @@ Terragrunt-based homelab managing a Kubernetes cluster (6 nodes, v1.35) on Proxm
 ## Shared Variables (never hardcode)
 `var.nfs_server` (192.168.1.127), `var.redis_host`, `var.postgresql_host`, `var.mysql_host`, `var.ollama_host`, `var.mail_host`
 
-## Claude-Specific Resources
+## Agent resources
 - **Skills**: `.agents/skills/` (cluster-health, home-assistant, lithophane: photo to 3D-printed lithophane on the P2S). Claude reads them through links in `.claude/skills/`; a new skill goes in `.agents/skills/` with a link `.claude/skills/<name> -> ../../.agents/skills/<name>`, so Claude, Pi and Codex all see it. The speckit skills are the exception: spec-kit writes its own copy for each harness.
-- **Agents**: `.claude/agents/` (12 files).
-  - **Incident pipeline**: post-mortem → sev-triage → sev-historian → sev-report-writer
-  - **Other**: issue-responder, alert-fixer (a batch of firing warning and critical alerts from the alert fixer in claude-agent-service: fix the root cause, propose a silence, or ask Viktor; `docs/architecture/alert-fixer.md`), postmortem-todo-resolver, source-fixer (tv sources: Channels the tv Watcher reports down, F1 Live, and dormant sites the daily probe finds answering again), tv-feedback-fixer (approved User reports on viktor/tv), payslip-extractor, book-rescuer (finds another file for a book book-search could not fetch; dispatched by book-search only)
 - **Reference**: `.claude/reference/` — patterns.md, service-catalog.md, proxmox-inventory.md, github-api.md, authentik-state.md
 
 ## Owner and users
@@ -136,7 +132,3 @@ Moved out of this file on 2026-09-22, verbatim (read the one your task touches):
 - `docs/agents/homelab-cli.md` — the `homelab` verb catalogue
 - `docs/agents/new-app.md` — a new first-party app on the ADR-0001 stack: `modules/kubernetes/tanstack_app` plus the dbaas and vault map entries
 - Repowise (sunset 2026-11-10, as-built record): `docs/architecture/repowise.md`. Automated service upgrades: `docs/architecture/automated-upgrades.md`
-
-## User Preferences
-- **Calendar**: Nextcloud at `nextcloud.viktorbarzin.me`
-- **New apps**: TanStack Start (React) on Bun with Drizzle on the shared Postgres and Authentik accounts, per `~/code/app-kit/docs/adr/0001-default-app-stack.md` (2026-10-16). The setup guide is `~/code/app-kit/docs/stack.md`, and the org policy points every agent at it. Existing SvelteKit apps keep their stack. emo builds his own apps too: `docs/agents/new-app.md`, "An app owned by a non-admin"

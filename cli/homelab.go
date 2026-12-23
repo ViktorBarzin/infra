@@ -21,6 +21,7 @@ func buildRegistry() []Command {
 	reg = append(reg, ciCommands()...)
 	reg = append(reg, deployCommands()...)
 	reg = append(reg, netCommands()...)
+	reg = append(reg, smsCommands()...)
 	reg = append(reg, obsCommands()...)
 	reg = append(reg, edgesCommands()...)
 	reg = append(reg, usageCommands()...)
