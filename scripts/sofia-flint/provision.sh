@@ -34,7 +34,7 @@
 # The rest stays here: the IPv6 tunnel, the perimeter rules, the block lists,
 # the sysctls, the restricted SSH keys, dnsmasq's per-domain servers, the
 # 2.4 GHz broadcast-to-unicast key in the Wi-Fi driver's profile, and the
-# transit and UPS interfaces and the break-glass WireGuard. LuCI could edit
+# transit interface and the break-glass WireGuard. LuCI could edit
 # those only on its Interfaces page, which first converts GL's ifname options
 # and restarts the network; never press Continue on that prompt.
 set -eu
@@ -195,22 +195,6 @@ uset net_changed network.sofia_transit.device br-lan
 uset net_changed network.sofia_transit.proto static
 uset net_changed network.sofia_transit.ipaddr 172.31.255.1
 uset net_changed network.sofia_transit.netmask 255.255.255.252
-
-# The UPS's SNMP card (192.168.1.5) answers only 192.168.1.2, OPNsense's old
-# home LAN address, which every cluster scrape came from while OPNsense
-# source-NATed. Its manager list is set in the card's web UI, whose login is
-# not in Vault. Until step 7 sets that list to 10.0.20.0/24, the Flint holds
-# 192.168.1.2/32 and sofia-perimeter source-NATs the cluster's SNMP to it.
-# Never while something else answers on 192.168.1.2.
-if ip -4 addr show dev br-lan | grep -q 'inet 192.168.1.2/32 ' || ! ping -c 1 -W 1 192.168.1.2 >/dev/null 2>&1; then
-	uset net_changed network.sofia_ups_nms interface
-	uset net_changed network.sofia_ups_nms.device br-lan
-	uset net_changed network.sofia_ups_nms.proto static
-	uset net_changed network.sofia_ups_nms.ipaddr 192.168.1.2
-	uset net_changed network.sofia_ups_nms.netmask 255.255.255.255
-else
-	echo "WARNING ups: 192.168.1.2 answers from another host, so the Flint does not take it"
-fi
 
 # Routes to the networks behind OPNsense, over the transit link, and to the
 # Vermont complex alias behind rpi-sofia (ADR-0035), which OPNsense reached

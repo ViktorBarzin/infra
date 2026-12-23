@@ -1,6 +1,6 @@
 """The Sofia Flint's perimeter rules: `scripts/sofia-flint/sofia-perimeter.firewall`.
 
-These tests cover the IPv4 hairpin of ADR-0049 and the UPS source NAT. fw3
+These tests cover the IPv4 hairpin of ADR-0049. fw3
 reflects the port forwards for 192.168.1.0/24 only; the networks behind
 OPNsense reach the public address un-NATed since the transit link, so the
 script DNATs every forward for them as well and source-NATs the flow to
@@ -129,11 +129,3 @@ def test_no_wan_address_means_no_hairpin_rules(tmp_path: Path) -> None:
     nat = run(tmp_path, "")
     assert not [r for r in nat if r.startswith(("-t nat -A sofia_hairpin ", "-t nat -A sofia_hairpin_dnat "))]
     assert "-t nat -I PREROUTING 1 -i br-lan -j sofia_hairpin" in nat
-
-
-@pytest.mark.skipif(DASH is None, reason="needs dash")
-def test_cluster_snmp_to_the_ups_leaves_from_its_old_manager_address(tmp_path: Path) -> None:
-    nat = run(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
-    assert ("-t nat -A sofia_ups -s 10.0.0.0/8 -d 192.168.1.5 -p udp --dport 161"
-            " -j SNAT --to-source 192.168.1.2") in nat
-    assert "-t nat -I POSTROUTING 1 -o br-lan -j sofia_ups" in nat
