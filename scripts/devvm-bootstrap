@@ -13,7 +13,7 @@
 #      put the live devvm's SSH host keys from Vault in place of the first-boot
 #      ones, so ssh clients and the Proxmox host's t3-state-pull still trust it;
 #   3. clone infra (public on Forgejo) at that ref, and install the vault CLI
-#      at the version its playbook pins;
+#      and Ansible at the versions its playbook pins;
 #   4. run playbooks/devvm.yml against this box with a local connection, the
 #      token in VAULT_TOKEN for the tasks that read Vault on the controller;
 #   5. install terminal-lobby from its (public) apt registry, copy the users'
@@ -33,6 +33,7 @@
 #                            file, and the host they are copied from
 #   DEVVM_BOOTSTRAP_HASHICORP_KEYRING / _LIST  where the HashiCorp apt key and
 #                            source go (/usr/share/keyrings, /etc/apt/sources.list.d)
+#   DEVVM_BOOTSTRAP_ANSIBLE_VENV  the Ansible venv (devvm_ansible_venv in the playbook)
 #   DEVVM_BOOTSTRAP_SSH_DIR / _CLOUD_CFG_D  sshd's host keys and cloud-init's
 #                            drop-ins (/etc/ssh, /etc/cloud/cloud.cfg.d)
 set -euo pipefail
@@ -220,6 +221,26 @@ if [[ "$(dpkg-query -W -f='${Version}' vault 2>/dev/null || true)" != "$vault_ve
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "vault=$vault_version" >/dev/null
 fi
 
+# Ansible at the release every playbook runs on, in the venv the playbook's
+# last tasks keep (devvm_ansible_venv, devvm_ansible_packages). Ubuntu's
+# ansible-core is older than that release, and the playbook removes it.
+step="reading devvm_ansible_venv and devvm_ansible_packages from playbooks/devvm.yml"
+mapfile -t ansible_pins < <(python3 -I -c '
+import sys, yaml
+for play in yaml.safe_load(open(sys.argv[1])) or []:
+    v = play.get("vars") or {}
+    if v.get("devvm_ansible_venv") and v.get("devvm_ansible_packages"):
+        print(v["devvm_ansible_venv"])
+        print("\n".join(v["devvm_ansible_packages"]))
+        break
+' "$CLONE/playbooks/devvm.yml")
+(( ${#ansible_pins[@]} >= 2 )) || exit 1
+ansible_venv="${DEVVM_BOOTSTRAP_ANSIBLE_VENV:-${ansible_pins[0]}}"
+step="installing Ansible (${ansible_pins[*]:1})"
+status "installing ansible"
+python3 -m venv "$ansible_venv"
+"$ansible_venv/bin/pip" install -q "${ansible_pins[@]:1}"
+
 # ---- 4. the playbook ------------------------------------------------------
 # --- t3-snapshot: hold (docs/architecture/backup-dr.md, "T3 snapshots") ---
 # The playbook enables the hourly t3-provision-users timer (OnBootSec=2min),
@@ -236,7 +257,7 @@ log "running playbooks/devvm.yml"
 # The clone is fresh by construction, single-branch and maybe a drill branch,
 # so the play's origin/master pre-task is skipped: it would find no
 # origin/master, or refuse the branch.
-(cd "$CLONE" && ansible-playbook -i localhost, -c local -e devvm_target=localhost \
+(cd "$CLONE" && "$ansible_venv/bin/ansible-playbook" -i localhost, -c local -e devvm_target=localhost \
   -e ansible_python_interpreter=/usr/bin/python3 -e devvm_allow_stale_checkout=true \
   playbooks/devvm.yml)
 

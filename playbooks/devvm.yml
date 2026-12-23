@@ -121,6 +121,18 @@
     # publishes no checksum file; this is the sha256 of the release tarball.
     devvm_fj_version: "0.7.0"
     devvm_fj_sha256: 6803c12eed17bfadb40ba95da2a6ab58f9b4a7dc10eabfe3512fce7e2fe6216f
+    # Ansible, the one release every playbook in playbooks/ runs on, in a venv
+    # (the last tasks of this play). Ubuntu noble ships ansible-core 2.16, and
+    # ansible.windows over SSH needs 2.18 or later (ADR-0055, VM 300).
+    # jmespath is for json_query (pfsense-tailscale.yml). scripts/devvm-bootstrap
+    # reads this list to build the same venv on a blank box before its first
+    # run. Bump deliberately: install the new release in a scratch venv, run
+    # every playbook with --check from it, then change these pins.
+    devvm_ansible_venv: /opt/ansible
+    devvm_ansible_packages:
+      - ansible==14.7.0
+      - ansible-core==2.21.7
+      - jmespath==1.1.0
     # Pinned: the iOS rig service depends on
     # pymobiledevice3 internals (see the iOS rig tasks).
     ios_rig_uv_version: "0.11.19"
@@ -5775,6 +5787,52 @@
       loop_control:
         label: "agentmd@{{ item.0.name }}.{{ item.1 }}"
       when: not ansible_check_mode
+
+    # ---- Ansible (added 2026-12-23) ------------------------------------------
+    # The release pinned in devvm_ansible_packages, in its own venv, with its
+    # entry points in /usr/local/bin, which comes before /usr/bin for every
+    # user, sudo and systemd units (k8s-node-drift-check). Last in the play on
+    # purpose: a run that bumps the pins upgrades the files of the Ansible
+    # that is running it, so nothing else should load from them afterwards.
+    - name: Install the pinned Ansible into its own venv
+      ansible.builtin.pip:
+        name: "{{ devvm_ansible_packages }}"
+        virtualenv: "{{ devvm_ansible_venv }}"
+        virtualenv_command: /usr/bin/python3 -m venv
+      tags: [ansible]
+
+    - name: Put Ansible on every user's PATH
+      ansible.builtin.file:
+        src: "{{ devvm_ansible_venv }}/bin/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        state: link
+        force: true
+      loop:
+        - ansible
+        - ansible-community
+        - ansible-config
+        - ansible-console
+        - ansible-doc
+        - ansible-galaxy
+        - ansible-inventory
+        - ansible-playbook
+        - ansible-pull
+        - ansible-test
+        - ansible-vault
+      tags: [ansible]
+
+    # Ubuntu's ansible and ansible-core (2.16) came from packages.txt until
+    # this date. Removed only when the venv's Ansible runs this play: a run
+    # from the apt one (a box that has not converged yet) installs the venv
+    # and leaves the packages, and the next run, from /usr/local/bin, removes
+    # them. Removing them under the running controller would break the rest
+    # of its run.
+    - name: Remove Ubuntu's Ansible packages
+      ansible.builtin.apt:
+        name: [ansible, ansible-core]
+        state: absent
+      when: ansible_playbook_python.startswith(devvm_ansible_venv ~ '/')
+      tags: [ansible]
 
   handlers:
     - name: restart tailscaled
