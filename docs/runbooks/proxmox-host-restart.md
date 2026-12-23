@@ -42,6 +42,25 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 | NAS watcher | Timeline, power-on, Slack milestones, a warning if the host is still On 15 min after the shutdown |
 | Viktor | Watches Slack #alerts and, on site, the iDRAC virtual console. Decides what to do if the warning fires. Nothing forces the power off |
 
+## Hardware work: the host stays off
+
+For cleaning or other work inside the box, nothing may power the host on
+until the work is done. Both the watcher and the DSM task run the watchdog,
+and it powers an Off host on within 5 min. So:
+
+- Before the shutdown, hold power-on:
+  `ssh Administrator@nas 'touch ~/server-power-cycle/powercheck.disable'`.
+  The watchdog then logs its decisions as `[DRY-RUN]` and acts on nothing.
+- Arm the watcher with a longer limit, for example
+  `GIVE_UP_SECS=14400 setsid nohup ./restart_watch.sh ...`, and make the
+  Alertmanager silence as long as the work.
+- Unplugging the power cords is safe: `AcPwrRcvry` is `Last`, and the last
+  state is Off, so the host stays off when they go back in.
+- When the work is done, press the front power button. The watcher posts
+  each comeback as usual.
+- In the done checks, remove `powercheck.disable`. Until then the watchdog
+  cannot shut the host down on a power cut.
+
 ## 1. Pre-flight (agent)
 
 1. Pick the window. Do not start during the nightly chain (from 00:00 UTC,
@@ -157,7 +176,7 @@ Then undo quiet mode and clean up:
 kubectl -n monitoring exec prometheus-alertmanager-0 -- amtool silence expire \
   --alertmanager.url=http://localhost:9093 <silence-id>
 ssh pi@192.168.1.10 sudo systemctl start home-uplink-watch.timer
-ssh Administrator@nas 'rm -f ~/server-power-cycle/restart-watch.env ~/server-power-cycle/restart-watch.t0'
+ssh Administrator@nas 'rm -f ~/server-power-cycle/restart-watch.env ~/server-power-cycle/restart-watch.t0 ~/server-power-cycle/powercheck.disable'
 presence release host:proxmox-1
 ```
 
