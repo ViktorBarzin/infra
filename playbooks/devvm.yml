@@ -2093,6 +2093,36 @@
         state: absent
       loop: [skills, rules, agents, commands]
 
+    # ---- 5a) tmux panes are not logins (2026-12-23) --------------------------
+    # tmux links libutempter, so every pane the lobby opened was written to
+    # utmp as a login of its user: `who` listed 15 tmux panes on 2026-12-23.
+    # wall(1) and systemd's shutdown notices write to every utmp tty, so a
+    # broadcast landed inside the Claude Code screen in each pane and scrambled
+    # it. `mesg n` does not help, because root broadcasts ignore it. Without
+    # the setgid bit, the utempter helper cannot open utmp, so tmux, screen and
+    # mosh open their terminals unregistered. SSH logins keep their utmp record
+    # and still get wall. The statoverride keeps the mode across libutempter0
+    # upgrades. A pane open before this change keeps its record until it closes.
+    - name: Read the utempter helper's statoverride
+      ansible.builtin.command: dpkg-statoverride --list {{ devvm_utempter_helper }}
+      register: devvm_utempter_override
+      changed_when: false
+      failed_when: devvm_utempter_override.rc not in [0, 1]
+      check_mode: false
+      vars:
+        devvm_utempter_helper: /usr/lib/x86_64-linux-gnu/utempter/utempter
+      tags: [utmp]
+    - name: Drop the setgid bit from the utempter helper
+      ansible.builtin.shell: |
+        set -eu
+        f={{ devvm_utempter_helper }}
+        dpkg-statoverride --remove "$f" 2>/dev/null || true
+        dpkg-statoverride --update --add root root 0755 "$f"
+      when: devvm_utempter_override.stdout | trim != 'root root 0755 ' ~ devvm_utempter_helper
+      vars:
+        devvm_utempter_helper: /usr/lib/x86_64-linux-gnu/utempter/utempter
+      tags: [utmp]
+
     # ---- 5b) the admin account ---------------------------------------------
     # ttyd.service runs as this user, so a machine without it cannot serve the
     # lobby at all -- found by installing the package on a blank VM, where ttyd
