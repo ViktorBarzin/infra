@@ -4644,6 +4644,7 @@
         mode: "0755"
         owner: root
         group: root
+      tags: [vm300-drift]
 
     - name: Install the VM 300 drift check units
       ansible.builtin.copy:
@@ -4656,6 +4657,7 @@
         - vm300-drift-check.service
         - vm300-drift-check.timer
       notify: reload systemd
+      tags: [vm300-drift]
 
     - name: Enable the VM 300 drift check timer
       ansible.builtin.systemd_service:
@@ -4664,6 +4666,7 @@
         state: started
         daemon_reload: true
       when: not ansible_check_mode
+      tags: [vm300-drift]
 
     # ---- 8d) Claude session store ingest ------------------------------------
     # Every Claude Code transcript on the box goes to the claude-sessions
