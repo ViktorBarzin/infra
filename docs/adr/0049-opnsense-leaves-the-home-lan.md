@@ -30,7 +30,7 @@ After ADR-0048 the server firewall's outside leg still sat on the home LAN at `1
 ## Consequences
 
 - `192.168.1.2` leaves OPNsense at the flip (2026-12-16). Its dependents move to their real sources then. Step 7 of the plan, a week later, closes the public SSH `:52222` and drops `192.168.1.2` from the PVE keys' `from=`, Technitium's update list and the UPS card.
-- The UPS's SNMP card answers only `192.168.1.2`, and its manager list is set in its web UI. Until step 7 the home router holds `192.168.1.2/32` and source-NATs the cluster's SNMP to it.
+- The UPS's SNMP card answered only `192.168.1.2`, and its manager list is set in its web UI. Until step 7 the home router held `192.168.1.2/32` and source-NATed the cluster's SNMP to it. Step 7 (2026-12-23) put the node addresses `10.0.20.100`-`109` on the list (it takes no subnets) and removed both.
 - Servers see the real source address of London and household clients. Tailnet traffic stays NATed, because tailscaled on OPNsense routes in user space.
 - Traffic the homelab VLANs start toward the WireGuard sites stays source-NATed to OPNsense's tunnel address. Hybrid mode did that by itself, and the London router and mx2 admit only the tunnel subnet. One rule in `nat_outbound.yml` keeps it.
 - The PVE host routes the networks behind OPNsense over its VLAN 20 leg, and OPNsense routes the host back over the same leg, so the host's traffic stays off the transit link.
