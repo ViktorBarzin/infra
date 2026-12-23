@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, and the devvm's T3 data; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, and the shared Windows machine, VM 300; add other areas as their terms settle.
 
 ## Language
 
@@ -422,6 +422,20 @@ _Avoid_: API key, token, proxy key
 **Linked environment**:
 A T3 server on another machine that a devvm user's T3 is linked to, so that user's agents can run threads there.
 _Avoid_: native node, T3 node, remote node
+
+### VM 300, the shared Windows machine
+
+**Session app**:
+An app that must run inside one named Windows user's desktop session on VM 300, such as emo's iVMS-4200, his Viber and his Viber relay. It runs only while that user is signed in.
+_Avoid_: user service, desktop service, background app
+
+**Machine service**:
+Work on VM 300 that runs with nobody signed in, such as SQL Server, the nightly backup or the metrics exporter.
+_Avoid_: daemon, background task
+
+**Second sign-in**:
+The boot step that signs emo in on VM 300 after Windows has signed wizard in by itself, then gives the screen back to wizard, so emo's **Session apps** run without anyone at the keyboard.
+_Avoid_: auto-login (alone), RDP sign-in
 
 ### The devvm's T3 data
 
