@@ -26,8 +26,8 @@ resource "random_id" "external_dns_tsig" {
 }
 
 locals {
-  # pfSense addresses Kea's updates come from (ETP Local on the LB keeps them).
-  kea_update_sources = "10.0.20.1,10.0.10.1,192.168.1.2"
+  # OPNsense addresses Kea's updates come from (ETP Local on the LB keeps them).
+  kea_update_sources = "10.0.20.1,10.0.10.1"
   # Pod network: external-dns, and replicas forwarding Kea updates to the primary.
   pod_cidr = "10.10.0.0/16"
   # "<zone> <updateSecurityPolicies>" per line; set on the primary only, since

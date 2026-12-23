@@ -550,12 +550,12 @@ snapshot. On a rebuild T3 generates new keys and the user re-links T3 Cloud if t
    The fields are `private_key`, `public_key` and `known_hosts` (the host's key, so ssh
    checks it on first contact). On the host the key is pinned in root's
    `authorized_keys` to
-   `command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="192.168.1.2,10.0.10.0/24"`,
+   `command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="10.0.10.0/24"`,
    declared in `playbooks/pve-host.yml` (tag `t3-snapshot`). It can read that one
    directory and nothing else, and only from VLAN 10, where a new devvm arrives
    from with its own address since ADR-0049. `192.168.1.2`, OPNsense's SNAT
-   address before that, leaves the list in step 7 of
-   `docs/plans/2026-12-15-sofia-network-simplification.md`.
+   address before that, left the list on 2026-12-23 (step 7 of
+   `docs/plans/2026-12-15-sofia-network-simplification.md`).
    The key file lives in a root-only temp directory for the copy and is deleted after.
    `/var/backups/t3-state` is left root 0755. The per-user directories stay root 0700
    until that user's first nightly `t3-backup-state` takes them over.

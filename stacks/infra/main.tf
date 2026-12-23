@@ -20,7 +20,7 @@ variable "ssh_public_key" {
 # They reach only provider config, provisioners and connection blocks.
 #
 # ssh_private_key here is this stack's own key (since 2026-12-06), authorised
-# only as PVE root from 192.168.1.2. It is not Viktor's Mac key: see
+# only as PVE root from VLAN 20 and the devvm (playbooks/pve-host.yml). It is not Viktor's Mac key: see
 # docs/architecture/security.md, "Viktor's Mac key and the infra stack's key".
 ephemeral "vault_kv_secret_v2" "infra" {
   mount = "secret"
