@@ -230,7 +230,7 @@ steps:
             git diff --name-only "$DIFF_BASE" HEAD | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u > .all_changed
             > .platform_apply
             while read -r stack; do
-              if echo "$PLATFORM_STACKS" | grep -qw "$stack"; then
+              if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
                 echo "$stack" >> .platform_apply
               fi
             done < .all_changed
@@ -239,7 +239,7 @@ steps:
           # Detect app stacks that changed
           > .app_apply
           git diff --name-only "$DIFF_BASE" HEAD | grep '^stacks/' | grep -Ev '^stacks/[^/]+/verify\.sh$' | cut -d/ -f2 | sort -u | while read -r stack; do
-            if echo "$PLATFORM_STACKS" | grep -qw "$stack"; then
+            if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
               continue  # Skip platform stacks
             fi
             if [ ! -f "stacks/$stack/terragrunt.hcl" ]; then
@@ -280,7 +280,7 @@ steps:
             for mroot in $MODULE_ROOTS; do
               [ -d "$mroot" ] || continue
               grep -rl "$mroot\"" stacks/ 2>/dev/null | cut -d/ -f2 | sort -u | while read -r stack; do
-                if echo "$PLATFORM_STACKS" | grep -qw "$stack"; then
+                if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
                   continue  # platform stacks already covered by GLOBAL_CHANGED
                 fi
                 [ -f "stacks/$stack/terragrunt.hcl" ] || continue
@@ -307,7 +307,7 @@ steps:
             grep -rlF --include='*.tf' "/../$rf\"" stacks/ 2>/dev/null | cut -d/ -f2 | sort -u | while read -r stack; do
               [ -f "stacks/$stack/terragrunt.hcl" ] || continue
               echo "  $rf is read by stacks/$stack"
-              if echo "$PLATFORM_STACKS" | grep -qw "$stack"; then
+              if echo " $PLATFORM_STACKS " | grep -qF " $stack "; then
                 echo "$stack" >> .platform_apply
               else
                 echo "$stack" >> .app_apply
