@@ -1,0 +1,145 @@
+/* Phone layout for the stock neko client; paired with touchpad.js. Applies only
+   once touchpad.js has marked the page as a touch device (html.tp-touch). */
+
+html.tp-touch, html.tp-touch body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #000;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Picture only: hide the header, member list, chat panel and video menu, and
+   let the picture take the whole screen inside the notch-safe area. "Menus" in
+   the toolbar brings them back for settings such as the screen resolution. */
+html.tp-touch:not(.tp-neko-ui) .header-container,
+html.tp-touch:not(.tp-neko-ui) .room-container,
+html.tp-touch:not(.tp-neko-ui) .neko-menu,
+html.tp-touch:not(.tp-neko-ui) .video-menu {
+  display: none !important;
+}
+html.tp-touch:not(.tp-neko-ui) .neko-main {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right)
+           env(safe-area-inset-bottom) env(safe-area-inset-left);
+  box-sizing: border-box;
+}
+html.tp-touch:not(.tp-neko-ui) .video-container {
+  flex: 1 1 auto;
+  height: 100% !important;
+  background: #000;
+}
+
+/* Zoom transforms .player-container; clip it to the picture area. */
+html.tp-touch .player { overflow: hidden; }
+html.tp-touch .player-container { touch-action: none; will-change: transform; }
+
+/* Local cursor marker: a ring around the remote pointer's hot spot, drawn at
+   once so the pointer feels immediate while the video catches up. */
+.tp-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+  z-index: 2147483000;
+  display: none;
+}
+.tp-cursor.tp-pulse { animation: tp-pulse 0.35s ease-out; }
+@keyframes tp-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(91, 140, 255, 0.9); }
+  100% { box-shadow: 0 0 0 16px rgba(91, 140, 255, 0); }
+}
+
+/* Connection-bar style toolbar: a small handle at the top centre that opens a
+   row of buttons, like the Windows App session bar. */
+.tp-bar {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 4px);
+  left: 0;
+  right: 0;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  margin: 0 auto;
+  z-index: 2147483001;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font: 14px/1.2 -apple-system, system-ui, sans-serif;
+}
+.tp-bar button {
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  margin: 0;
+  color: #fff;
+  font: inherit;
+  touch-action: manipulation;
+}
+.tp-handle {
+  width: 56px;
+  height: 22px;
+  border-radius: 11px;
+  background: rgba(30, 34, 50, 0.55) !important;
+  position: relative;
+}
+.tp-handle::after {
+  content: "";
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.85);
+}
+.tp-buttons {
+  display: none;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(20, 24, 38, 0.88);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.tp-bar.tp-open .tp-buttons { display: flex; }
+.tp-buttons button {
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: #2b3252;
+  white-space: nowrap;
+}
+.tp-buttons button[hidden] { display: none; }
+
+.tp-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 16px);
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(20, 24, 38, 0.92);
+  color: #fff;
+  font: 14px/1.35 -apple-system, system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s;
+  z-index: 2147483001;
+}
+.tp-toast.tp-show { opacity: 1; }

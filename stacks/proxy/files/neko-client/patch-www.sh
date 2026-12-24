@@ -1,0 +1,47 @@
+#!/bin/sh
+# Init container for a proxy browser pod. Copies the neko image's stock web
+# client from /var/www into the shared /www volume, which the neko container
+# mounts over /var/www, and adds the phone layer to it:
+#   - touchpad.js + touchpad.css: trackpad-style touch input and a full-screen
+#     picture layout (see touchpad.js);
+#   - a viewport that covers the notch and does not zoom the page;
+#   - a web app manifest whose start URL signs in, so "Add to Home Screen" on an
+#     iPhone gives a full-screen app that opens straight into the browser.
+# Patching the image's own files at start-up, rather than shipping a copy of
+# index.html, keeps this working when the neko image (and its hashed bundle
+# names) is upgraded.
+set -eu
+
+: "${NEKO_TOKEN:?NEKO_TOKEN is required}"
+
+cp -a /var/www/. /www/
+cp /client/touchpad.js /client/touchpad.css /www/
+
+head='<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">'
+head="$head"'<meta name="apple-mobile-web-app-capable" content="yes">'
+head="$head"'<meta name="mobile-web-app-capable" content="yes">'
+head="$head"'<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
+head="$head"'<meta name="apple-mobile-web-app-title" content="Proxy">'
+head="$head"'<link rel="stylesheet" href="touchpad.css">'
+head="$head"'<script src="touchpad.js"></script>'
+
+sed -i "s#<meta name=\"viewport\"[^>]*>#$head#" /www/index.html
+sed -i 's#<title>[^<]*</title>#<title>Proxy</title>#' /www/index.html
+# Fail the pod loudly if a new neko release changed the markup we patch.
+grep -q 'touchpad.js' /www/index.html
+
+cat > /www/site.webmanifest <<EOF
+{
+  "name": "Proxy browser",
+  "short_name": "Proxy",
+  "start_url": "/?usr=proxy&pwd=${NEKO_TOKEN}",
+  "scope": "/",
+  "display": "fullscreen",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {"src": "android-chrome-192x192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "android-chrome-512x512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}
+EOF
