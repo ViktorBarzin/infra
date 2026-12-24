@@ -94,6 +94,8 @@ NEKO_PORT = int(os.environ.get("NEKO_PORT", "8080"))
 # is in its own gluetun netns, and no per-user NodePort is needed (external reach
 # is via the coturn relay candidate, not this host candidate).
 NEKO_UDPMUX = int(os.environ.get("NEKO_UDPMUX", "59000"))
+# The input-helper sidecar (files/neko-client/input_helper.py), at /_input/.
+INPUT_HELPER_PORT = int(os.environ.get("INPUT_HELPER_PORT", "8090"))
 # Default virtual-desktop resolution. neko admins can change it LIVE from the UI
 # (screen-size menu, any value via xrandr). GPU/NVENC hardware-encodes it, so
 # 1440p is smooth (~0.9 core, ~230 MiB VRAM); admins can push to 4K live.
@@ -279,7 +281,7 @@ def _url(token):
     # ui=<n> changes the page URL whenever the web client changes in a way a
     # cached copy would hide: it bypasses copies cached before the no-cache
     # header existed (2026-12-24, phone layer).
-    return "https://%s/?usr=proxy&pwd=%s&ui=2" % (_br_host(token), token)
+    return "https://%s/?usr=proxy&pwd=%s&ui=3" % (_br_host(token), token)
 
 
 # ------------------------------------------------------------------ gateway objects
@@ -524,7 +526,8 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
                      {"name": "WIREGUARD_PUBLIC_KEY", "value": gw_pub},
                      {"name": "WIREGUARD_ADDRESSES", "value": wg_ip + "/32"},
                      # 8080 signaling (from Traefik) + the WebRTC media mux port.
-                     {"name": "FIREWALL_INPUT_PORTS", "value": "%d,%d" % (NEKO_PORT, NEKO_UDPMUX)},
+                     {"name": "FIREWALL_INPUT_PORTS",
+                      "value": "%d,%d,%d" % (NEKO_PORT, NEKO_UDPMUX, INPUT_HELPER_PORT)},
                      # Cluster CIDRs + the coturn LB IP so neko reaches coturn DIRECT
                      # (not through the NordVPN tunnel) for its relay allocation.
                      {"name": "FIREWALL_OUTBOUND_SUBNETS", "value": "10.10.0.0/16,10.96.0.0/12,10.0.20.205/32"},
@@ -564,6 +567,27 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
                                    "subPath": "visit_collector.py", "readOnly": True}],
                  "resources": {"requests": {"cpu": "10m", "memory": "32Mi"},
                                "limits": {"memory": "96Mi"}}},
+                # input-helper: answers the phone client's "is the pointer over a
+                # text box?" from Chromium's CDP on loopback, so a tap there can
+                # open the iPhone keyboard in the same touch (files/neko-client/
+                # input_helper.py). Served at /_input/ on this browser's host and
+                # gated by the same token.
+                {"name": "input-helper",
+                 "image": "docker.io/library/python:3.12-alpine",
+                 "imagePullPolicy": "IfNotPresent",
+                 "command": ["python3", "/app/input_helper.py"],
+                 "env": [{"name": "PROXY_USER", "value": owner},
+                         {"name": "TOKEN", "value": token},
+                         {"name": "PORT", "value": str(INPUT_HELPER_PORT)},
+                         {"name": "CDP_URL", "value": "http://127.0.0.1:9222"}],
+                 "ports": [{"name": "input", "containerPort": INPUT_HELPER_PORT}],
+                 "readinessProbe": {"httpGet": {"path": "/healthz", "port": INPUT_HELPER_PORT},
+                                    "periodSeconds": 10},
+                 "volumeMounts": [{"name": "neko-client",
+                                   "mountPath": "/app/input_helper.py",
+                                   "subPath": "input_helper.py", "readOnly": True}],
+                 "resources": {"requests": {"cpu": "10m", "memory": "24Mi"},
+                               "limits": {"memory": "64Mi"}}},
             ],
             "initContainers": init_containers,
             "volumes": volumes,
@@ -577,7 +601,9 @@ def build_br_service(userkey):
             "metadata": {"name": _br_name(userkey), "namespace": NS,
                          "labels": {"app": "proxy-browser", "proxy/user": userkey}},
             "spec": {"selector": {"proxy/user": userkey},
-                     "ports": [{"name": "http", "port": NEKO_PORT, "targetPort": NEKO_PORT}]}}
+                     "ports": [{"name": "http", "port": NEKO_PORT, "targetPort": NEKO_PORT},
+                               {"name": "input", "port": INPUT_HELPER_PORT,
+                                "targetPort": INPUT_HELPER_PORT}]}}
 
 
 def build_br_ingress(userkey, token):
@@ -598,9 +624,13 @@ def build_br_ingress(userkey, token):
                                  "proxy-browser-no-cache@kubernetescrd"}},
             "spec": {"ingressClassName": "traefik",
                      "tls": [{"hosts": [host], "secretName": TLS_SECRET}],
-                     "rules": [{"host": host, "http": {"paths": [{
-                         "path": "/", "pathType": "Prefix",
-                         "backend": {"service": {"name": _br_name(userkey), "port": {"number": NEKO_PORT}}}}]}}]}}
+                     "rules": [{"host": host, "http": {"paths": [
+                         {"path": "/_input/", "pathType": "Prefix",
+                          "backend": {"service": {"name": _br_name(userkey),
+                                                  "port": {"number": INPUT_HELPER_PORT}}}},
+                         {"path": "/", "pathType": "Prefix",
+                          "backend": {"service": {"name": _br_name(userkey),
+                                                  "port": {"number": NEKO_PORT}}}}]}}]}}
 
 
 # ------------------------------------------------------------------ state reads

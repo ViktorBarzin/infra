@@ -101,7 +101,23 @@ via NordVPN").
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). An iPhone gives real full screen only to home screen
   apps, so the patched manifest's start URL signs in and "Add to Home Screen"
-  opens straight into the browser. The browser pod's `neko-client`
+  opens straight into the browser, with a globe icon; on an iPhone browser tab
+  a bottom sheet explains that step once, and again from Full screen.
+
+  **Keyboard**: an iPhone opens its keyboard only when a page focuses an input
+  during the user's own tap. Whenever the pointer comes to rest, the client asks
+  the pod's `input-helper` sidecar (`files/neko-client/input_helper.py`, served
+  at `/_input/` on the browser host, gated by the token) whether the remote
+  element under it takes text (Chromium's address bar, which the page cannot
+  see, is recognised by its place on the screen); the helper evaluates one expression in the
+  visible tab over Chromium's DevTools socket, through the browser endpoint and
+  a flat session. A tap there focuses the client's textarea in the same touch,
+  so the keyboard opens, and it closes when the remote text box loses focus.
+  If the pointer had not settled, a "Keyboard" button appears once the page
+  reports a focused text box. While the keyboard is up the picture zooms to 1.8x
+  and keeps the pointer in the part of the screen the keyboard leaves free. The
+  helper writes client events (`/_input/log`, events and counts, never typed
+  text) to the pod log, which is how behaviour on a real phone is checked. The browser pod's `neko-client`
   initContainer runs `patch-www.sh`, which copies the image's `/var/www` and
   adds the layer, so a neko upgrade keeps it; a change reaches a browser at its
   next launch.

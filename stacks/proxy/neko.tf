@@ -2,7 +2,8 @@
 
 # 1. The phone layer for neko's stock web client: trackpad-style touch input
 #    and a full-screen picture (files/neko-client/touchpad.js explains the
-#    gestures). Each browser pod's neko-client initContainer runs patch-www.sh,
+#    gestures), the Home Screen icons, and input_helper.py, the sidecar that
+#    tells the phone whether a tap lands in a text box so its keyboard opens. Each browser pod's neko-client initContainer runs patch-www.sh,
 #    which copies the image's /var/www and adds these files to it. A change here
 #    reaches a browser the next time it is launched.
 resource "kubernetes_config_map_v1" "neko_client" {
@@ -12,9 +13,15 @@ resource "kubernetes_config_map_v1" "neko_client" {
     labels    = local.labels
   }
   data = {
-    "patch-www.sh" = file("${path.module}/files/neko-client/patch-www.sh")
-    "touchpad.js"  = file("${path.module}/files/neko-client/touchpad.js")
-    "touchpad.css" = file("${path.module}/files/neko-client/touchpad.css")
+    "patch-www.sh"    = file("${path.module}/files/neko-client/patch-www.sh")
+    "touchpad.js"     = file("${path.module}/files/neko-client/touchpad.js")
+    "touchpad.css"    = file("${path.module}/files/neko-client/touchpad.css")
+    "input_helper.py" = file("${path.module}/files/neko-client/input_helper.py")
+  }
+  binary_data = {
+    "icon-180.png" = filebase64("${path.module}/files/neko-client/icon-180.png")
+    "icon-192.png" = filebase64("${path.module}/files/neko-client/icon-192.png")
+    "icon-512.png" = filebase64("${path.module}/files/neko-client/icon-512.png")
   }
 }
 

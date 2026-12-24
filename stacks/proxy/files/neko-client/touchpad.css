@@ -143,3 +143,82 @@ html.tp-touch .player-container { touch-action: none; will-change: transform; }
   z-index: 2147483001;
 }
 .tp-toast.tp-show { opacity: 1; }
+
+/* "Keyboard" button that appears when the remote page has a text box focused
+   but the on-screen keyboard is closed. */
+.tp-chip {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom) + 18px);
+  transform: translate(-50%, 20px);
+  z-index: 2147483001;
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  border-radius: 22px;
+  padding: 12px 22px;
+  background: #5b8cff;
+  color: #fff;
+  font: 600 16px/1 -apple-system, system-ui, sans-serif;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  touch-action: manipulation;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s, transform 0.2s;
+}
+.tp-chip.tp-show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+
+/* Bottom sheet, in the style of iOS, explaining the Home Screen app. */
+.tp-sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483002;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s;
+}
+.tp-sheet.tp-show { opacity: 1; pointer-events: auto; }
+.tp-sheet-card {
+  width: min(520px, 100vw);
+  max-height: calc(100dvh - env(safe-area-inset-top) - 12px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 10px 22px calc(env(safe-area-inset-bottom) + 18px);
+  border-radius: 16px 16px 0 0;
+  background: #1c1c1e;
+  color: #fff;
+  font: 16px/1.4 -apple-system, system-ui, sans-serif;
+  transform: translateY(40px);
+  transition: transform 0.25s;
+}
+.tp-sheet.tp-show .tp-sheet-card { transform: none; }
+.tp-sheet-grip {
+  width: 36px;
+  height: 5px;
+  margin: 0 auto 10px;
+  border-radius: 3px;
+  background: #48484a;
+}
+.tp-sheet h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
+.tp-sheet p { margin: 0 0 10px; color: #d1d1d6; }
+.tp-sheet ol { margin: 0 0 10px; padding-left: 22px; }
+.tp-sheet li { margin: 6px 0; }
+.tp-sheet .tp-note { font-size: 14px; color: #8e8e93; }
+.tp-sheet-ok {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-height: 46px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 12px;
+  background: #5b8cff;
+  color: #fff;
+  font: 600 17px/1 -apple-system, system-ui, sans-serif;
+}
+.tp-sheet ol { list-style: decimal; }
+.tp-sheet b { font-weight: 700; color: #fff; }
