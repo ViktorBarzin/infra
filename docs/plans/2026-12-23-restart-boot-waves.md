@@ -1,5 +1,5 @@
 ---
-status: approved
+status: done
 plan: true
 ---
 
@@ -38,10 +38,10 @@ The CLI marks namespaces. GoKubeDownscaler, an open-source operator, scales the 
 
 | Group | Label | Namespaces |
 |---|---|---|
-| 1 critical infra | `1-critical` | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia |
+| 1 critical infra | `1-critical` | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia, agent-pool |
 | 2 must-have | `2-must-have` | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage, beads-server |
 | 3 user-facing | `3-user-facing` | tatkovagradina, cloud, immich, nextcloud, matrix, coturn, tv, stremio, url, website, pages-publish |
-| 4 nice-to-have | `4-nice-to-have` | every other namespace; uptime-kuma comes back in the last batch |
+| 4 nice-to-have | `4-nice-to-have` | every other namespace; forgejo comes back first, because claude-agent clones from it, and uptime-kuma last |
 
 ## One restart
 
@@ -94,3 +94,21 @@ Hold before the shutdown. Release after the boot, one group at a time.
 | 4 | CLI verbs in `cli/`, using the maintenance scale and wait helpers, with tests against a fake cluster | tests pass |
 | 5 | Live test on `echo`: hold, release, and a hold that ends by itself | replicas return to 1 each time |
 | 6 | Runbook: `check` in pre-flight, the silence before `hold` (4 h), `release` in the done checks, the NAS watcher's public target moved to Authentik, and a "Vault leader" column in the timings | - |
+
+## Result
+
+Landed 2026-12-24. A rehearsal with the host up:
+
+| | In waves | All at once, after a hold ended with no release |
+|---|---|---|
+| Every app Ready | 59 min in 21 batches; groups 2 and 3 after 12 min | 24 min |
+| Pods restarted | 13 of 206 | 19 |
+| `sdc` busy, 2 min average | 76 % at most | 77 % at 20 min |
+
+| Change from the rehearsal | Why |
+|---|---|
+| agent-pool to group 1 | every agent, the one running `release` too, reaches its model through it |
+| beads-server to group 2 | presence works early in a release |
+| forgejo first in group 4 | claude-agent clones from it at start |
+
+Next rehearsal: the runbook's "Rehearse without a restart".
