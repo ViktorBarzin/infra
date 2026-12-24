@@ -27,7 +27,7 @@ The state is two annotations. The **hold** is `downscaler/force-downtime: "until
 | Group | Label | What | Namespaces on 2026-12-23 |
 |---|---|---|---|
 | 1 | `1-critical` | what the rest needs: networking, DNS, Traefik, Authentik, Vault, the databases, storage, the operator, and the agent model gateway the agent running `release` needs | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia, agent-pool, and every `p-*` |
-| 2 | `2-must-have` | must-have apps | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage |
+| 2 | `2-must-have` | must-have apps | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage, beads-server |
 | 3 | `3-user-facing` | apps with real users | tatkovagradina, cloud, immich, nextcloud, matrix, coturn, tv, stremio, url, website, pages-publish |
 | 4 | `4-nice-to-have` | everything else | every other namespace |
 

@@ -39,7 +39,7 @@ The CLI marks namespaces. GoKubeDownscaler, an open-source operator, scales the 
 | Group | Label | Namespaces |
 |---|---|---|
 | 1 critical infra | `1-critical` | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia |
-| 2 must-have | `2-must-have` | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage |
+| 2 must-have | `2-must-have` | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage, beads-server |
 | 3 user-facing | `3-user-facing` | tatkovagradina, cloud, immich, nextcloud, matrix, coturn, tv, stremio, url, website, pages-publish |
 | 4 nice-to-have | `4-nice-to-have` | every other namespace; uptime-kuma comes back in the last batch |
 

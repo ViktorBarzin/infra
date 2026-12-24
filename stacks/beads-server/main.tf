@@ -14,8 +14,10 @@ resource "kubernetes_namespace" "beads" {
   metadata {
     name = "beads-server"
     labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      tier = local.tiers.aux
+      # Group 2, not 4: presence keeps its claims in this Dolt, so it must be
+      # back early in a release (spec 007, cli.presence).
+      "restart-group" = "2-must-have"
     }
   }
   lifecycle {

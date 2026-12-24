@@ -36,7 +36,7 @@ An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace an
 | Batches | Count = Deployments + StatefulSets + CronJobs in the namespace. Greedy packing in name order. `uptime-kuma` is pulled out of group 4 and released alone after it | release.order |
 | Ready | A Deployment or StatefulSet is Ready when `status.readyReplicas >= spec.replicas`; one at 0 counts as Ready. Wait polls every 10 s, after the operator's 30 s interval has had a chance to act | release.wait |
 | Output | One line per batch: group, namespaces, workloads, seconds to Ready. `--dry-run` prints the same plan without acting | cli.dry-run |
-| Presence | Write verbs claim `infra:restart-waves` through their own small presence client: a 30 min TTL for `hold`, 6 h for `release`, a quiet re-claim every 5 min with one session id per run, because presence's Dolt (`beads-server`, group 4) is down during a hold | cli.presence |
+| Presence | Write verbs claim `infra:restart-waves` through their own small presence client: a 30 min TTL for `hold`, 6 h for `release`, a quiet re-claim every 5 min with one session id per run, because presence's Dolt (`beads-server`, group 2) is down during a hold and comes back with the first release batches | cli.presence |
 | Docs | `cli/README.md` section and verb table; `docs/agents/homelab-cli.md`; `docs/runbooks/proxmox-host-restart.md` (runbook.steps); `docs/architecture/restart-waves.md` (short); `.claude/reference/service-catalog.md` row for kube-downscaler; `docs/agents/new-app.md`; ADR-0058 | runbook.steps |
 
 ## Groups
@@ -44,7 +44,7 @@ An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace an
 | Group | Namespaces |
 |---|---|
 | `1-critical` | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia, agent-pool |
-| `2-must-have` | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage |
+| `2-must-have` | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage, beads-server |
 | `3-user-facing` | tatkovagradina, cloud, immich, nextcloud, matrix, coturn, tv, stremio, url, website, pages-publish |
 | `4-nice-to-have` | every other namespace |
 

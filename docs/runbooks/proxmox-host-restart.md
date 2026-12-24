@@ -189,7 +189,7 @@ and it powers an Off host on within 5 min. So:
    set `--for` as "Hardware work: the host stays off" says.
    `hold` may end with `presence: warning: dolt unreachable (...); continuing`.
    That is expected: presence keeps its claims in `beads-server`, a
-   group 4 namespace that the hold has just scaled to 0.
+   group 2 namespace that the hold has just scaled to 0.
 
    `hold` refuses while a maintenance window is open. Each Twin is a
    Deployment in its app's namespace, so the operator would scale the
@@ -232,7 +232,7 @@ tail -f ~/restart-release.log
 
 `homelab restart status` shows where it is at any time. Its
 first line is `presence: warning: dolt unreachable (...); continuing`.
-That is expected until the group 4 batch with `beads-server` is Ready,
+That is expected until the group 2 batch with `beads-server` is Ready,
 because presence keeps its claims there.
 
 1. It waits up to 30 min for group 1: the operator, a Vault pod with
