@@ -132,3 +132,215 @@ tests:
       - eval_time: 3h
         alertname: HAFleetBackupStatusStale
         exp_alerts: []
+
+  # backup.alert-upload-refused: Traefik counts every request per router,
+  # method and code on each of its pods. The store answered a Site's PUT
+  # with 403 once before (the series exists at 1) and again at 2h01m: it
+  # fires at once, with no for, and goes quiet an hour after the last
+  # refusal. Prometheus has run since 0.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_router_requests_total{instance="traefik-a", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="PUT", code="403"}'
+        values: '1x120 2x120'
+      - series: 'process_start_time_seconds{job="prometheus"}'
+        values: '0x240'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 2h05m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The HA fleet backup store refused a Site's backup upload in the last hour"
+              description: "A PUT to https://ha-fleet-backups.viktorbarzin.me/sites/ got an answer other than 2xx, so a Site's Home Assistant backup did not reach the store and its Backups page shows the backup failed. Traefik's count names no Site; its access log has the address (ClientHost) and the answer (DownstreamStatus): `homelab logs query '{namespace=\"traefik\"} |= \"ha-fleet-backups\" | json | RequestMethod=\"PUT\" | DownstreamStatus!~\"2..\"' --since 2h`. Every Box and phone of a Site shares one public address. A 403 is CrowdSec: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>` names the rule or the ban (CRS refused every upload of a Site from 2026-12-22 to 2026-12-24). A 401 is a wrong or revoked Site login; a 405 is a full store (HAFleetBackupStoreNearFull). docs/architecture/ha-fleet.md, \"Backups\"."
+      - eval_time: 2h55m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The HA fleet backup store refused a Site's backup upload in the last hour"
+              description: "A PUT to https://ha-fleet-backups.viktorbarzin.me/sites/ got an answer other than 2xx, so a Site's Home Assistant backup did not reach the store and its Backups page shows the backup failed. Traefik's count names no Site; its access log has the address (ClientHost) and the answer (DownstreamStatus): `homelab logs query '{namespace=\"traefik\"} |= \"ha-fleet-backups\" | json | RequestMethod=\"PUT\" | DownstreamStatus!~\"2..\"' --since 2h`. Every Box and phone of a Site shares one public address. A 403 is CrowdSec: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>` names the rule or the ban (CRS refused every upload of a Site from 2026-12-22 to 2026-12-24). A 401 is a wrong or revoked Site login; a 405 is a full store (HAFleetBackupStoreNearFull). docs/architecture/ha-fleet.md, \"Backups\"."
+      - eval_time: 3h05m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+
+  # backup.alert-upload-refused: Traefik makes a series at 1 on its first
+  # refusal, and increase() needs two samples, so the first refusal on a
+  # Traefik pod (and a wrong login, quickstart 9.1) is caught as a series
+  # that did not exist an hour before. The series starts at 1h30m; it fires
+  # until the series is an hour old.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_router_requests_total{instance="traefik-b", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="PUT", code="401"}'
+        values: '_x90 1x120'
+      - series: 'process_start_time_seconds{job="prometheus"}'
+        values: '0x210'
+    alert_rule_test:
+      - eval_time: 1h29m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 1h31m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The HA fleet backup store refused a Site's backup upload in the last hour"
+              description: "A PUT to https://ha-fleet-backups.viktorbarzin.me/sites/ got an answer other than 2xx, so a Site's Home Assistant backup did not reach the store and its Backups page shows the backup failed. Traefik's count names no Site; its access log has the address (ClientHost) and the answer (DownstreamStatus): `homelab logs query '{namespace=\"traefik\"} |= \"ha-fleet-backups\" | json | RequestMethod=\"PUT\" | DownstreamStatus!~\"2..\"' --since 2h`. Every Box and phone of a Site shares one public address. A 403 is CrowdSec: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>` names the rule or the ban (CRS refused every upload of a Site from 2026-12-22 to 2026-12-24). A 401 is a wrong or revoked Site login; a 405 is a full store (HAFleetBackupStoreNearFull). docs/architecture/ha-fleet.md, \"Backups\"."
+      - eval_time: 2h25m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The HA fleet backup store refused a Site's backup upload in the last hour"
+              description: "A PUT to https://ha-fleet-backups.viktorbarzin.me/sites/ got an answer other than 2xx, so a Site's Home Assistant backup did not reach the store and its Backups page shows the backup failed. Traefik's count names no Site; its access log has the address (ClientHost) and the answer (DownstreamStatus): `homelab logs query '{namespace=\"traefik\"} |= \"ha-fleet-backups\" | json | RequestMethod=\"PUT\" | DownstreamStatus!~\"2..\"' --since 2h`. Every Box and phone of a Site shares one public address. A 403 is CrowdSec: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>` names the rule or the ban (CRS refused every upload of a Site from 2026-12-22 to 2026-12-24). A 401 is a wrong or revoked Site login; a 405 is a full store (HAFleetBackupStoreNearFull). docs/architecture/ha-fleet.md, \"Backups\"."
+      - eval_time: 2h35m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+
+  # backup.alert-upload-refused stays quiet on what is no refused upload: a
+  # PUT answered 201, a 403 on the golden and all routers, and a PROPFIND
+  # (EXTENSION_METHOD) answered 403 on /sites/, each counting up and each
+  # also new at 1h30m.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_router_requests_total{instance="traefik-a", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="PUT", code="201"}'
+        values: '0+1x180'
+      - series: 'traefik_router_requests_total{instance="traefik-a", router="ha-fleet-backups-ha-fleet-backups-golden-ha-fleet-backups-viktorbarzin-me-golden@kubernetes", method="PUT", code="403"}'
+        values: '0+1x180'
+      - series: 'traefik_router_requests_total{instance="traefik-a", router="ha-fleet-backups-ha-fleet-backups-all-ha-fleet-backups-viktorbarzin-me-all@kubernetes", method="PUT", code="403"}'
+        values: '0+1x180'
+      - series: 'traefik_router_requests_total{instance="traefik-a", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="EXTENSION_METHOD", code="403"}'
+        values: '0+1x180'
+      - series: 'traefik_router_requests_total{instance="traefik-b", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="PUT", code="201"}'
+        values: '_x90 1x90'
+      - series: 'traefik_router_requests_total{instance="traefik-b", router="ha-fleet-backups-ha-fleet-backups-golden-ha-fleet-backups-viktorbarzin-me-golden@kubernetes", method="PUT", code="403"}'
+        values: '_x90 1x90'
+      - series: 'traefik_router_requests_total{instance="traefik-b", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="EXTENSION_METHOD", code="403"}'
+        values: '_x90 1x90'
+      - series: 'process_start_time_seconds{job="prometheus"}'
+        values: '0x180'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 1h32m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 2h30m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+
+  # backup.alert-upload-refused after a Prometheus restart at 1h40m: the head
+  # is empty (WAL on tmpfs), so an old 403 series with no new refusal looks
+  # new against an hour ago. It stays quiet until Prometheus has run for 65
+  # minutes, by which time the series is in the head an hour back.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_router_requests_total{instance="traefik-a", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="PUT", code="403"}'
+        values: '_x100 3x120'
+      - series: 'process_start_time_seconds{job="prometheus"}'
+        values: '_x100 6000x120'
+    alert_rule_test:
+      - eval_time: 1h42m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 2h30m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 2h50m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+
+  # backup.alert-upload-refused stays quiet on an old 403 series that misses
+  # 10 minutes of scrapes (3h01m to 3h10m) with no new refusal: an instant
+  # look an hour back would see no sample from 4h01m to 4h10m and call the
+  # series new, but the series has samples in the hour before.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_router_requests_total{instance="traefik-a", router="ha-fleet-backups-ha-fleet-backups-ha-fleet-backups-viktorbarzin-me-sites@kubernetes", method="PUT", code="403"}'
+        values: '7x180 _x10 7x200'
+      - series: 'process_start_time_seconds{job="prometheus"}'
+        values: '0x400'
+    alert_rule_test:
+      - eval_time: 3h05m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 4h05m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+      - eval_time: 4h10m
+        alertname: HAFleetBackupUploadRefused
+        exp_alerts: []
+
+  # config.alert-stale: sim1's newest export commit was at 0 (pod-a and
+  # pod-b agree); sim2 exports every minute. Only sim1 fires, 48 hours and
+  # 30 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_site_config_export_seconds{instance="pod-a", site="sim1"}'
+        values: '0x3000'
+      - series: 'ha_fleet_site_config_export_seconds{instance="pod-b", site="sim1"}'
+        values: '0x3000'
+      - series: 'ha_fleet_site_config_export_seconds{instance="pod-a", site="sim2"}'
+        values: '0+60x3000'
+    alert_rule_test:
+      - eval_time: 48h
+        alertname: HAFleetConfigExportStale
+        exp_alerts: []
+      - eval_time: 48h20m
+        alertname: HAFleetConfigExportStale
+        exp_alerts: []
+      - eval_time: 48h40m
+        alertname: HAFleetConfigExportStale
+        exp_alerts:
+          - exp_labels: {site: sim1, severity: warning}
+            exp_annotations:
+              summary: "HA fleet Site sim1 has had no config export for over 48 hours"
+              description: "Every night each provisioned Box exports Home Assistant's configuration to its Site repo ha-fleet/site-<slug> and commits the file last-export, even when nothing else changed; the worker reads that commit's time into repo_status. Check whether the Box is online, the Box's History for config_export_failed and its reason, and on the Box `systemctl status fleet-config-export.timer fleet-config-export`. A Site whose address CrowdSec banned cannot push either: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>`. `homelab fleet mirror <slug> --check` prints the newest export Forgejo has. docs/architecture/ha-fleet.md, \"GitHub copies\"."
+
+  # mirror.alert-broken: ha-fleet/site-sim1's push mirror last synced at
+  # 10m and has failed since; ha-fleet/fleet syncs every minute. Only
+  # site-sim1 fires, 24 hours and 30 minutes after its last good push.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_repo_mirror_ok_seconds{instance="pod-a", repo="ha-fleet/site-sim1"}'
+        values: '600x1560'
+      - series: 'ha_fleet_repo_mirror_ok_seconds{instance="pod-b", repo="ha-fleet/site-sim1"}'
+        values: '600x1560'
+      - series: 'ha_fleet_repo_mirror_ok_seconds{instance="pod-a", repo="ha-fleet/fleet"}'
+        values: '0+60x1560'
+    alert_rule_test:
+      - eval_time: 24h30m
+        alertname: HAFleetRepoMirrorBroken
+        exp_alerts: []
+      - eval_time: 24h50m
+        alertname: HAFleetRepoMirrorBroken
+        exp_alerts:
+          - exp_labels: {repo: ha-fleet/site-sim1, severity: warning}
+            exp_annotations:
+              summary: "HA fleet repo ha-fleet/site-sim1 has had no good push to its GitHub copy for over 24 hours"
+              description: "Forgejo pushes every commit of each fleet repo (ha-fleet/fleet, viktor/fleet-boot and every ha-fleet/site-<slug>) to a private copy of the same name on github.com/ViktorBarzin. This repo has no copy, or its push mirror has had no sync without an error for 24 hours. `homelab fleet mirror --all --check` prints each repo's copy, last_update and last_error. `homelab fleet mirror <slug>`, or `homelab fleet mirror --all` for ha-fleet/fleet and viktor/fleet-boot, makes a missing copy and fixes a broken one. A 401 or 403 in last_error means GitHub refused the token in Vault secret/ha-fleet/_github: write a new one there first. docs/architecture/ha-fleet.md, \"GitHub copies\"."
+
+  # mirror.alert-broken for a repo with no GitHub copy: the worker exports 0
+  # from the first poll that sees the repo, at 1h. It fires 24 hours after
+  # that, plus 30 minutes, not 30 minutes after the repo appears.
+  - interval: 1m
+    input_series:
+      - series: 'ha_fleet_repo_mirror_ok_seconds{instance="pod-a", repo="ha-fleet/site-sim2"}'
+        values: '_x60 0x1560'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: HAFleetRepoMirrorBroken
+        exp_alerts: []
+      - eval_time: 25h20m
+        alertname: HAFleetRepoMirrorBroken
+        exp_alerts: []
+      - eval_time: 25h40m
+        alertname: HAFleetRepoMirrorBroken
+        exp_alerts:
+          - exp_labels: {repo: ha-fleet/site-sim2, severity: warning}
+            exp_annotations:
+              summary: "HA fleet repo ha-fleet/site-sim2 has had no good push to its GitHub copy for over 24 hours"
+              description: "Forgejo pushes every commit of each fleet repo (ha-fleet/fleet, viktor/fleet-boot and every ha-fleet/site-<slug>) to a private copy of the same name on github.com/ViktorBarzin. This repo has no copy, or its push mirror has had no sync without an error for 24 hours. `homelab fleet mirror --all --check` prints each repo's copy, last_update and last_error. `homelab fleet mirror <slug>`, or `homelab fleet mirror --all` for ha-fleet/fleet and viktor/fleet-boot, makes a missing copy and fixes a broken one. A 401 or 403 in last_error means GitHub refused the token in Vault secret/ha-fleet/_github: write a new one there first. docs/architecture/ha-fleet.md, \"GitHub copies\"."

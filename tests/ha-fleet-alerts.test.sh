@@ -7,7 +7,12 @@
 # warns 30 minutes later and is named (backup.alert-stale); a worker that has
 # not read the store for an hour, or a status no web pod has exported for an
 # hour, warns 15 minutes later (a Prometheus restart that empties the head
-# must not fire it).
+# must not fire it). A PUT to the store's /sites/ answered other than 2xx
+# warns at once, the first refusal of a new Traefik series too
+# (backup.alert-upload-refused); a Site with no config export for 48 hours
+# warns 30 minutes later and is named (config.alert-stale); a fleet repo
+# whose GitHub copy has had no good push for 24 hours, or that has had none
+# for 24 hours, warns 30 minutes later and is named (mirror.alert-broken).
 #
 # Needs docker with the prom/prometheus image, or PROMTOOL=<path> to a
 # promtool binary of the same version (the release tarball has one).
@@ -29,7 +34,8 @@ awk '
 if ! grep -q '^- name: HA fleet manager$' "$TMP/ha-fleet.rules.yml"; then
   echo "FAIL: no \"- name: HA fleet manager\" rule group in $TPL"; exit 1
 fi
-for a in HAFleetBackupStoreNearFull HAFleetSiteBackupStale HAFleetBackupStatusStale; do
+for a in HAFleetBackupStoreNearFull HAFleetSiteBackupStale HAFleetBackupStatusStale \
+  HAFleetBackupUploadRefused HAFleetConfigExportStale HAFleetRepoMirrorBroken; do
   grep -q "alert: $a\$" "$TMP/ha-fleet.rules.yml" || { echo "FAIL: no alert $a"; FAILS=$((FAILS + 1)); }
 done
 cp "$HERE/tests/ha-fleet-alerts/alerts.test.yml" "$TMP/"

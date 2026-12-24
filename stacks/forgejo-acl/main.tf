@@ -180,3 +180,21 @@ resource "forgejo_team_member" "ha_fleet_bot" {
   team_id = data.forgejo_team.ha_fleet_owners.id
   user    = "ha-fleet-bot"
 }
+
+# The boot server's repo lives outside the ha-fleet org, and `homelab fleet
+# mirror` gives it a private GitHub copy through a Forgejo push mirror, as it
+# does every fleet repo (fleet manager repo specs/002-ha-reset-backups,
+# research R15). Forgejo lets only a repo admin read or create push mirrors,
+# and the bot, a restricted account, gets 404 on this repo without a grant.
+# Admin on this one repo is the narrowest grant that works; moving the repo
+# into the org would change Cloud's build source and every clone's address.
+data "forgejo_repository" "fleet_boot" {
+  owner = "viktor"
+  name  = "fleet-boot"
+}
+
+resource "forgejo_collaborator" "ha_fleet_bot_fleet_boot" {
+  repository_id = data.forgejo_repository.fleet_boot.id
+  user          = "ha-fleet-bot"
+  permission    = "admin"
+}

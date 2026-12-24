@@ -221,14 +221,19 @@ type fakeFleetAPIs struct {
 	repoExists  func(owner, name string) bool
 	forgejoDown bool
 	forgejoGets []string
-	profiles    map[string]bool
-	srv         *httptest.Server
+	// gh is GitHub and pm the push mirrors and last-export commits of the
+	// Forgejo repos (fleet_mirror_test.go); both start healthy and empty.
+	gh       *fakeGitHub
+	pm       *fakeForgejoMirrors
+	profiles map[string]bool
+	srv      *httptest.Server
 }
 
 const (
 	fakeBootToken    = "SECRET-boot-token"
 	fakeHSKey        = "SECRET-hs-key"
 	fakeForgejoToken = "SECRET-forgejo-token"
+	fakeGitHubToken  = "SECRET-github-token"
 )
 
 func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
@@ -239,8 +244,11 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 		cfTokens:   map[string]bool{},
 		cfZones:    map[string]fakeCFZone{},
 		connectors: map[string][]string{},
+		gh:         newFakeGitHub(),
+		pm:         newFakeForgejoMirrors(),
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/github/", f.serveGitHub)
 	mux.HandleFunc("/cf/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -476,13 +484,22 @@ func newFakeFleetAPIs(t *testing.T) *fakeFleetAPIs {
 		fmt.Fprint(w, `{}`)
 	})
 	mux.HandleFunc("/forgejo/api/v1/repos/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+fakeForgejoToken || r.Method != http.MethodGet {
+		if r.Header.Get("Authorization") != "Bearer "+fakeForgejoToken {
 			w.WriteHeader(401)
 			return
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		path := strings.TrimPrefix(r.URL.Path, "/forgejo/api/v1/repos/")
+		parts := strings.SplitN(path, "/", 3)
+		if len(parts) == 3 && (strings.HasPrefix(parts[2], "push_mirrors") || parts[2] == "commits") {
+			f.servePushMirrors(w, r, parts[0], parts[1], parts[2])
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(401)
+			return
+		}
 		f.forgejoGets = append(f.forgejoGets, path)
 		owner, name, _ := strings.Cut(path, "/")
 		switch {
@@ -819,7 +836,12 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	hl := &fakeHomelab{t: t, kv: kv, vwItems: map[string]string{}}
 	ssh := &fakeSSH{boxes: map[string]*fakeBox{}, apis: apis, tunnelOf: map[string]string{}}
 	w := &fleetWorld{kv: kv, apis: apis, hl: hl, ssh: ssh, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, clock: fleetTestNow, public: map[string][]int{}}
-	hl.afterApply = w.learnTokens
+	// The stack's apply renames a Site's Forgejo repo with its push
+	// mirrors, and destroys a removed Site's repo with them.
+	hl.afterApply = func() {
+		w.learnTokens()
+		apis.followApply(kv.sites(t))
+	}
 	kv.set(fleetBackupsPath, map[string]string{"url": "https://backups.example.test", "master": "SECRET-master", "admin_password": "SECRET-storeadmin"})
 	kv.set(fleetCFSeedPath, map[string]string{"api_token": cfSeedToken})
 	apis.cfTokens[cfSeedToken] = true
@@ -828,6 +850,7 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 	apis.cfZones[zoneP] = fakeCFZone{name: "pending.test", account: acctC, status: "pending"}
 	kv.set(fleetDefaultPath, placeA.data())
 	kv.set(fleetForgejoPath, map[string]string{"forgejo_token": fakeForgejoToken})
+	kv.set(fleetGitHubPath, map[string]string{"token": fakeGitHubToken})
 	// A site's repo exists while the last apply left its secret, as the
 	// stack makes both.
 	apis.repoExists = func(owner, name string) bool {
@@ -847,6 +870,7 @@ func newFleetWorld(t *testing.T) *fleetWorld {
 		profileURL: apis.srv.URL + "/profiles/",
 		cfURL:      apis.srv.URL + "/cf",
 		forgejoURL: apis.srv.URL + "/forgejo",
+		githubURL:  apis.srv.URL + "/github",
 		homelab:    hl.run,
 		ssh:        ssh.run,
 		public: func(host string) (int, error) {

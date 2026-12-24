@@ -27,8 +27,9 @@ import (
 // (fleet-boot.viktorbarzin.me) hands the box its sealed bundle once. The
 // other verbs live in fleet_ops.go (run, status), fleet_tunnel.go (rotate,
 // and moving a box to a new hostname), fleet_domain.go (the fleet default
-// domain and each box's own), fleet_exempt.go, fleet_reset.go (reset) and
-// fleet_golden.go (golden save).
+// domain and each box's own), fleet_exempt.go, fleet_reset.go (reset),
+// fleet_golden.go (golden save) and fleet_mirror.go (the repos' GitHub
+// copies, which add, rename and remove keep too).
 //
 // Every step converges, so a run that failed half way is finished by running
 // the same command again: the site-list edit is a no-op when the entry is
@@ -197,6 +198,7 @@ type fleetEnv struct {
 	profileURL string
 	cfURL      string
 	forgejoURL string
+	githubURL  string
 	homelab    func(capture bool, args ...string) (string, error)
 	ssh        fleetSSH
 	// public answers the status code of https://<host>/manifest.json through
@@ -683,6 +685,8 @@ func fleetAdd(e fleetEnv, o fleetAddOpts) error {
 	if err := e.applyFleet("fix it and run the same fleet add again"); err != nil {
 		return err
 	}
+	// The Site repo's private GitHub copy; a failure is only a warning.
+	e.mirrorFleetSite(o.Slug, "")
 
 	// 4. A single-use Headscale key, the bundle, and the boot server entry.
 	armed, siteData, err := e.armFleetSite(creds, o.Slug, site, o.ExpiresDays)
@@ -929,6 +933,16 @@ func fleetRemove(e fleetEnv, slug string) error {
 	}
 	done = append(done, "stack "+fleetStack+" applied: no tunnel, DNS name, site repo ha-fleet/site-"+slug+" or "+fleetVaultPrefix+slug+" left")
 
+	// The repo's GitHub copy is archived and kept, once the apply has
+	// stopped the Site: a Site whose remove failed keeps pushing to it. A
+	// failure is only a warning.
+	var warnings []string
+	if what, err := e.archiveFleetCopy(slug); err != nil {
+		warnings = append(warnings, fmt.Sprintf("warning: GitHub copy %s/site-%s not archived (%v); archive it on GitHub", fleetGitHubOwner, slug, err))
+	} else if what != "" {
+		done = append(done, what)
+	}
+
 	// The stack does not own the Recovery keys, so they go last, once the
 	// rest is gone.
 	destroyed, err := e.destroyFleetRecoveryKeys(slug)
@@ -948,6 +962,9 @@ func fleetRemove(e fleetEnv, slug string) error {
 	}
 	if host != "" {
 		fmt.Fprintf(e.stdout, "  a Vaultwarden item %s, if fleet add made one, is kept: homelab vault has no delete verb, so delete it in the Vaultwarden app\n", host)
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(e.stdout, w)
 	}
 	return nil
 }

@@ -161,6 +161,9 @@ func fleetRename(e fleetEnv, old, next string) error {
 	} else {
 		fmt.Fprintf(e.stdout, "%s: renamed to %s; https://%s reaches the Box, but its Home Assistant does not answer (%d), as before the rename\n", old, next, host, r.answer)
 	}
+	// The GitHub copy follows the repo, outside the numbered steps: a
+	// failure is only a warning, which fleet mirror <new> finishes.
+	e.mirrorFleetSite(next, old)
 	return nil
 }
 

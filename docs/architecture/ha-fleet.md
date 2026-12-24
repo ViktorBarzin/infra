@@ -13,12 +13,13 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | fleet playbook | public repo `ha-fleet/fleet` | USB stick image, unattended install template, `site.yml` the boxes pull every 30 minutes |
 | per-site resources | `stacks/ha-fleet` | one Cloudflare Tunnel and hostname per element of the site's `tunnels` list, in the account and zone that element names, private repo `ha-fleet/site-<slug>` with its `site.yml` and its deploy key, the site's HA admin login and Installer login, its backup key, reset token and backup store login, one login-flow rate limit per zone |
 | backup store | `stacks/ha-fleet-backups`, namespace `ha-fleet-backups`, https://ha-fleet-backups.viktorbarzin.me (DNS-only); Garage bucket `ha-fleet-backups` from `stacks/garage` | every Site's weekly and pre-Reset Home Assistant backups and the golden backup, 10 GiB for all Sites; one WebDAV login per Site (see "Backups") |
+| GitHub copies | private repos `ViktorBarzin/<name>` on GitHub, one per fleet repo; Forgejo push mirrors made by `homelab fleet mirror` | an off-site copy of every commit of `ha-fleet/fleet`, `viktor/fleet-boot` and every `ha-fleet/site-<slug>` (see "GitHub copies") |
 | Reset | the Box (`fleet-reset`, `fleet-reset-listen`, `fleet-ops reset` in `ha-fleet/fleet`), `homelab fleet reset`, the fleet manager's Reset button | wipes a Box's Home Assistant and provisions it again (see "Reset") |
 | golden backup | `golden/` in the backup store, `secret/ha-fleet/_golden`; saved with `homelab fleet golden save` | the Home Assistant every provisioning starts from (see "Golden base") |
 | Cloudflare token | `stacks/cloudflared` (`ha-fleet-token.tf`) | the fleet's one token: a user token of Viktor's Cloudflare login with Tunnel Write on every account, and DNS Write, Zone WAF Write and Zone Read on every zone |
 | tailnet rules | `stacks/headscale/acl.hujson` | `tag:fleet` has no outbound rule; `group:fleet-admins` and `tag:fleet-ops` reach boxes on 22 and 8123 |
 | operations host | the devvm, `tag:fleet-ops` (`playbooks/devvm.yml`) | Admin and tester access to the boxes. Every devvm user shares its kernel `tailscale0`, so a box answers on its tailnet address (`headscale nodes list`, node `fleet-<slug>`). Fleet admins Viktor and emo; emo's Vault access is `ha-fleet-ops` inside `projects-emo` (`stacks/vault/main.tf`) |
-| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel rotate, domain, exempt, rename, remove | writes the site list and the fleet default domain; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
+| provisioner | `homelab fleet` (`cli/`): add, list, status, run, tunnel rotate, domain, exempt, mirror, rename, remove | writes the site list and the fleet default domain; an admin runs it, and so does the fleet manager worker, which runs this same CLI |
 | fleet manager web app | `stacks/ha-fleet-manager` (`main.tf`), namespace `ha-fleet`, https://ha-fleet.viktorbarzin.me; code Forgejo `viktor/ha-fleet-manager` | the Fleet admins' page: each Site's Stage from planned to Live, status, logins, History, How it works, and USB stick (writes the stick's files onto a FAT32 stick from Chrome or Edge, or downloads the image); writes one Request row per button, and Planned Sites to its own table. No Kubernetes rights, no Vault write |
 | fleet manager worker | `stacks/ha-fleet-manager` (`worker.tf`), namespace `ha-fleet-ops`, tailnet node `ha-fleet-ops` (`tag:fleet-ops`) | runs `homelab fleet` for one Request at a time and polls every box for status; the only writer of the site list besides an admin at the devvm |
 | test box | `stacks/ha-fleet-sim` | a Proxmox VM that plays a Wyse 5070 |
@@ -39,6 +40,7 @@ entry. Design: https://pages.viktorbarzin.me/shared/2026-12-08-ha-fleet/.
 | `secret/ha-fleet/_ops` | the fleet manager worker's box SSH key. Its line in each box's `authorized_keys` runs only `fleet-ops run`, `status`, `tunnel`, `history`, `reset` or `rename` |
 | `secret/ha-fleet/_provisioner` | Headscale API key of the provisioner and the devvm |
 | `secret/ha-fleet/_admins` | Admin SSH public keys put on every box |
+| `secret/ha-fleet/_github` | key `token`: the fleet's own fine-grained GitHub token (All repositories; Administration, Repository creation and Contents write; no expiry). Written once by an admin; read by `homelab fleet mirror`, `add`, `rename` and `remove`, also in the worker through `ha-fleet-ops`. Forgejo keeps a copy as each push mirror's password. Used for nothing else |
 | `secret/ha-fleet/_signing` | the fleet release signing key. Every commit on `ha-fleet/fleet` main must carry it |
 | `secret/ha-fleet-manager` | the fleet manager web app's Better Auth secret and OAuth client id, and `installer_page_token`, the bearer token of `/api/installer/sites` (see "Installer page"); outside the fleet prefix, which the worker role reads and writes |
 | `secret/ha-fleet-sim` | the Proxmox root password for `stacks/ha-fleet-sim` (PVE refuses `args` from tokens); outside the fleet prefix on purpose |
@@ -138,6 +140,10 @@ itself.
 | 9 | wait for `https://<prefix><new>.<domain>/manifest.json` to answer 200, or 502 from the Box's cloudflared, three times in a row, 3 minutes at most | 200 or 502 three times |
 | 10 | check the Forgejo repo `site-<new>` exists, then `fleet-ops rename` again without the old repo URL | the verb prints the new slug |
 | 11 | destroy `.../_recovery/<old>` once `.../<new>` reads back, and drop `renamed_from` | the old path is absent and the field is gone |
+
+After step 11 the Site repo's GitHub copy follows, outside the numbered
+steps (see "GitHub copies"); a failure there is a warning, and the rename
+still succeeds.
 
 When the list already holds `<new>` with `renamed_from: <old>`, steps 2 to 6
 count as done. When it holds `<new>` without `renamed_from`, `<old>` is
@@ -479,7 +485,7 @@ and 2 up. The Box's own downloads have no cap and stay in the night window.
 
 ## Backups
 
-Every night at 02:00 site time each Box's Home Assistant makes a full,
+Every Sunday at 02:00 site time each Box's Home Assistant makes a full,
 encrypted backup and sends it to the backup store. A person restores any of
 the Site's backups from Home Assistant's own Backups page. Spec: fleet
 manager repo `specs/002-ha-reset-backups/`.
@@ -555,11 +561,29 @@ admin login (`HA_FLEET_BACKUPS_URL`, `HA_FLEET_BACKUPS_ADMIN_PASSWORD`,
 | `HAFleetBackupStoreNearFull` | the store is past 80% of its quota for 30 minutes; the summary names how full | `ha_fleet_backup_store_bytes`, `ha_fleet_backup_store_quota_bytes` |
 | `HAFleetSiteBackupStale` | a Site's newest backup, else its last provisioning time, else the first poll that saw its Home Assistant, is over 8 days old for 30 minutes; names the Site | `ha_fleet_site_backup_newest_seconds{site}` |
 | `HAFleetBackupStatusStale` | the worker's last read of the store is over an hour old, or no web pod exported it for an hour, for 15 minutes (a Prometheus restart empties the head and would otherwise fire it once) | `ha_fleet_backup_status_read_seconds` |
+| `HAFleetBackupUploadRefused` | a PUT to the store's `/sites/` router was answered other than 2xx in the last hour, at once with no `for`; fleet-wide, since Traefik's count names no Site. It also catches a refusal that starts a new Traefik series, which `increase()` misses (a series with no sample in the hour before the last hour), and waits 65 minutes after a Prometheus restart. The description gives the access log query for the address and the `cscli` command | `traefik_router_requests_total{router=~"ha-fleet-backups-.*-sites@kubernetes",method="PUT"}` |
+| `HAFleetConfigExportStale` | a provisioned Site's newest `last-export` commit, else its provisioning time, is over 48 hours old for 30 minutes; names the Site | `ha_fleet_site_config_export_seconds{site}` |
+| `HAFleetRepoMirrorBroken` | a fleet repo's last push to its GitHub copy with no error is over 24 hours old for 30 minutes, or the repo has had no copy since its series appeared 24 hours ago; names the repo | `ha_fleet_repo_mirror_ok_seconds{repo}` |
 
 The rules are in `stacks/monitoring` (`prometheus_chart_values.tpl`, group
 "HA fleet manager"); `tests/ha-fleet-alerts.test.sh` tests them. The store
 has no Uptime Kuma monitor: `/` has no route and every path answers 401
 without a login, so `HAFleetBackupStatusStale` is its health signal.
+
+Who hears them: `stacks/notify` sends each alert to the people whose
+settings on https://notify.viktorbarzin.me choose the alert or its rule
+group (`subs.targets_for_alert`). Those settings are Authentik user
+attributes (key `notify`), not code in this repo, so no apply sets them.
+`alert.reaches-viktor` holds only while Viktor's settings choose Slack for the
+group, `groups: {"HA fleet manager": [slack]}` (the group "HA fleet manager"
+on the settings page). Then every rule in the group, a rule added later too,
+reaches his Slack. A warning that nobody chose reaches nobody: the `#alerts`
+fallback for unrouted alerts covers only critical and security ones
+(`stacks/notify/files/adapter.py`). Until 2026-12-24 his settings chose no
+HA fleet group, so HA fleet warnings reached no one and the
+`HAFleetSiteBackupStale` that fired on 2026-12-21 went unseen. Since
+2026-12-24 they choose Slack for the group. Before you
+count on an HA fleet alert, open the settings page and check the group.
 `tests/ha-fleet-backups.test.sh` runs `fleet_auth.py` and the three fronts
 against Garage in docker.
 
@@ -604,6 +628,65 @@ Apply order for a fresh store:
    stack's plan fails to read `secret/ha-fleet-backups`.
 5. `stacks/ha-fleet-manager`: the worker's store env and a worker image with
    the new CLI.
+
+### GitHub copies
+
+Every fleet repo has a private copy of the same name on Viktor's GitHub
+account, `ViktorBarzin/<name>`, so the Site config history, the playbook
+and the boot server's code outlive a loss of Forgejo or of the homelab
+(spec 002, User Story 6). The copies are `ha-fleet/fleet`,
+`viktor/fleet-boot` and every `ha-fleet/site-<slug>`. Each is a Forgejo
+push mirror to `https://github.com/ViktorBarzin/<name>.git` with login
+`ViktorBarzin`, interval `8h0m0s` and `sync_on_commit`, so Forgejo pushes
+on every commit and every 8 hours. The full Site backups do not go there: one
+is about 97 MB and GitHub refuses files over 100 MB.
+
+`homelab fleet mirror <slug>`, or `--all` for every fleet repo, makes and
+fixes them. For each repo it:
+
+1. makes the GitHub repo private, or creates it private when it is missing;
+2. replaces a push mirror whose last push failed or that names another
+   copy, and leaves one with no error alone;
+3. adds the push mirror when there is none and starts its first push.
+
+A second run changes nothing and prints `mirror: ok, nothing changed`.
+`--check [--json]` only reads Forgejo: per repo the copy, `last_update`,
+`last_error` and, for Site repos, the newest export. The worker runs
+`homelab fleet mirror --all --check --json` with each status poll and
+writes the answer to the fleet manager's `repo_status` table, which the
+web app exports as `ha_fleet_repo_mirror_ok_seconds{repo}` and
+`ha_fleet_site_config_export_seconds{site}`.
+
+- **The token.** Vault `secret/ha-fleet/_github` `token` is the fleet's
+  own fine-grained token, used for nothing else. The CLI reads it from
+  Vault and sends it only in request headers and as the push mirror's
+  password, never in argv. A revoked token makes every push fail:
+  `HAFleetRepoMirrorBroken` fires 24 hours later; write a new token to the
+  same path and run `homelab fleet mirror --all`. Forgejo keeps every
+  commit meanwhile, and the next push carries them.
+- **The boot server.** Forgejo lets only a repo admin read or create push
+  mirrors. `viktor/fleet-boot` sits outside the `ha-fleet` org, so
+  `stacks/forgejo-acl` makes ha-fleet-bot an admin collaborator of that one
+  repo.
+- **Add.** `homelab fleet add` makes the copy after the apply. When GitHub
+  refuses or does not answer, the add still succeeds and prints
+  `warning: mirror missing (<reason>); run homelab fleet mirror <slug>`.
+- **Rename.** After step 11 of "Renaming a Site", the copy
+  `ViktorBarzin/site-<old>` is renamed to `site-<new>` and its push mirror
+  replaced, since a mirror that names the old address breaks once a new
+  repo takes that name. A failure there is a warning that
+  `homelab fleet mirror <new>` finishes.
+- **Remove.** `homelab fleet remove` archives the copy and keeps it, with
+  the Site's config history. A failure there is a warning. The mirror
+  step refuses an archived copy, so a new Site with an old slug needs that
+  copy renamed or deleted on GitHub first.
+
+The nightly config export writes the UTC time of the run to `last-export`
+at the Site repo's root (`fleet-config-export` in `ha-fleet/fleet`), so
+every night makes one commit even when nothing else changed. The newest
+commit that touched `last-export` is the export time;
+commits from `stacks/ha-fleet` to `site.yml` do not count.
+`HAFleetConfigExportStale` fires when it is over 48 hours old.
 
 ## Reset
 
@@ -702,7 +785,7 @@ anyway, and provisioning renames the owner and revokes its tokens.
 - HAOS imports the CONFIG disk at every boot and replaces all its NetworkManager connections with the disk's. The disk therefore carries the LAN connection (`fleet-lan`) as well as `fleet-int`; network changes made in Home Assistant's settings last until the VM restarts. The haos role copies a new image over the old file, since a running VM keeps reading the file it opened, and pushes the connections to a running VM over the HAOS host shell.
 - `homelab fleet remove` needs the box powered off: Cloudflare refuses to delete the tunnel of a box that is still connected.
 - The CI `ci` Vault role reads `secret/ha-fleet/*` and `secret/ha-fleet-login/*` but cannot write them. Sites change only through `homelab fleet`, run by an admin or by the fleet manager worker, which applies `stacks/ha-fleet` itself; a CI apply of an unchanged site list is a no-op. Both writers use check-and-set writes on `_sites` and `_domain`, so a write that races another fails and is rerun.
-- CrowdSec bans by address, and a Site's Box, Home Assistant and phones share one public address. A Box's `fleet-report` retries 3 times, so a report whose detail tripped the CRS shell rule 932160 made 4 blocks in seconds and the appsec-native scenario banned the whole Site for 4h; Home Assistant's backup to `ha-fleet-backups` then failed with "No connection" (2026-12-20). `fleet-boot.viktorbarzin.me/api/report` is excluded from the CRS detection rules in `viktor/crs-setup` (`stacks/crowdsec`). So is `ha-fleet-backups.viktorbarzin.me/sites/`: CRS 403'd every backup upload, a PUT of the encrypted tar, from 2026-12-22 to 2026-12-24, while the Site's PROPFINDs passed, so Home Assistant showed a failed backup and the store kept the 2026-12-13 one. A Site that suddenly gets `403 Forbidden` from our hosts: `cscli alerts list --ip <address>` on the CrowdSec LAPI pod.
+- CrowdSec bans by address, and a Site's Box, Home Assistant and phones share one public address. A Box's `fleet-report` retries 3 times, so a report whose detail tripped the CRS shell rule 932160 made 4 blocks in seconds and the appsec-native scenario banned the whole Site for 4h; Home Assistant's backup to `ha-fleet-backups` then failed with "No connection" (2026-12-20). `fleet-boot.viktorbarzin.me/api/report` is excluded from the CRS detection rules in `viktor/crs-setup` (`stacks/crowdsec`). So is `ha-fleet-backups.viktorbarzin.me/sites/`: CRS 403'd every backup upload, a PUT of the encrypted tar, from 2026-12-22 to 2026-12-24, while the Site's PROPFINDs passed, so Home Assistant showed a failed backup and the store kept the 2026-12-13 one. A Site that suddenly gets `403 Forbidden` from our hosts: `cscli alerts list --ip <address>` on the CrowdSec LAPI pod. Since 2026-12-24 `HAFleetBackupUploadRefused` fires within the hour of such a refusal (see "Backups").
 
 ## Testing with a simulated box
 

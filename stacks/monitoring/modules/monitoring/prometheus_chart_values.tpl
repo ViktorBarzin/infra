@@ -4635,6 +4635,62 @@ serverFiles:
             annotations:
               summary: "The HA fleet manager has not read the backup store for over an hour"
               description: "The worker reads the store at https://ha-fleet-backups.viktorbarzin.me/all/ every 10 minutes; without it the store and Site backup alerts cannot fire and old backups are not pruned. Check the worker's logs (`kubectl -n ha-fleet-ops logs deploy/ha-fleet-worker -c worker`), the store pod (`kubectl -n ha-fleet-backups get pods`) and the web app's /metrics. docs/architecture/ha-fleet.md, \"Backups\"."
+          # backup.alert-upload-refused: a PUT to the store's /sites/ router
+          # answered other than 2xx in the last hour. From 2026-12-22 to
+          # 2026-12-24 CrowdSec's CRS answered 403 to every backup upload of a
+          # Site, and only the 8-day stale alert could notice. Traefik's count
+          # names no Site, so the rule covers the whole fleet.
+          # Traefik makes a series at 1 on its first refusal on each of its
+          # pods, and increase() needs two samples, so the second branch
+          # catches a series that had no sample in the hour before the last
+          # hour. It looks back over that whole hour, not an instant an hour
+          # ago, so a scrape gap does not make an old series look new. A Prometheus
+          # restart empties the head (WAL on tmpfs), which makes every series
+          # look new; the guard waits 65 minutes after a restart. No for: one
+          # refused upload is a failed backup.
+          - alert: HAFleetBackupUploadRefused
+            expr: |
+              sum(increase(traefik_router_requests_total{router=~"ha-fleet-backups-.*-sites@kubernetes",method="PUT",code!~"2.."}[1h])) > 0
+              or on() (
+                count(
+                  traefik_router_requests_total{router=~"ha-fleet-backups-.*-sites@kubernetes",method="PUT",code!~"2.."}
+                  unless last_over_time(traefik_router_requests_total{router=~"ha-fleet-backups-.*-sites@kubernetes",method="PUT",code!~"2.."}[1h] offset 1h)
+                )
+                and on() (time() - max(process_start_time_seconds{job="prometheus"})) > 3900
+              )
+            labels:
+              severity: warning
+            annotations:
+              summary: "The HA fleet backup store refused a Site's backup upload in the last hour"
+              description: "A PUT to https://ha-fleet-backups.viktorbarzin.me/sites/ got an answer other than 2xx, so a Site's Home Assistant backup did not reach the store and its Backups page shows the backup failed. Traefik's count names no Site; its access log has the address (ClientHost) and the answer (DownstreamStatus): `homelab logs query '{namespace=\"traefik\"} |= \"ha-fleet-backups\" | json | RequestMethod=\"PUT\" | DownstreamStatus!~\"2..\"' --since 2h`. Every Box and phone of a Site shares one public address. A 403 is CrowdSec: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>` names the rule or the ban (CRS refused every upload of a Site from 2026-12-22 to 2026-12-24). A 401 is a wrong or revoked Site login; a 405 is a full store (HAFleetBackupStoreNearFull). docs/architecture/ha-fleet.md, \"Backups\"."
+          # config.alert-stale: every provisioned Box commits last-export to
+          # its Site repo every night; the worker reads that commit's time
+          # into repo_status (the provisioning time while there is none), and
+          # every web pod exports it. A stalled worker ages it into firing.
+          - alert: HAFleetConfigExportStale
+            expr: |
+              time() - max by (site) (ha_fleet_site_config_export_seconds) > 48 * 3600
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "HA fleet Site {{ $labels.site }} has had no config export for over 48 hours"
+              description: "Every night each provisioned Box exports Home Assistant's configuration to its Site repo ha-fleet/site-<slug> and commits the file last-export, even when nothing else changed; the worker reads that commit's time into repo_status. Check whether the Box is online, the Box's History for config_export_failed and its reason, and on the Box `systemctl status fleet-config-export.timer fleet-config-export`. A Site whose address CrowdSec banned cannot push either: `kubectl -n crowdsec exec deploy/crowdsec-lapi -- cscli alerts list --ip <address>`. `homelab fleet mirror <slug> --check` prints the newest export Forgejo has. docs/architecture/ha-fleet.md, \"GitHub copies\"."
+          # mirror.alert-broken: the newest push mirror sync with no error of
+          # each fleet repo (repo_status.mirror_ok_at). A repo with no GitHub
+          # copy exports 0, so the second line makes it wait until the series
+          # is 24 hours old, as the spec asks; its 4-hour window rides out
+          # the 1 to 3 hours a Prometheus restart loses.
+          - alert: HAFleetRepoMirrorBroken
+            expr: |
+              time() - max by (repo) (ha_fleet_repo_mirror_ok_seconds) > 24 * 3600
+              and on (repo) max by (repo) (max_over_time(ha_fleet_repo_mirror_ok_seconds[4h] offset 24h))
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "HA fleet repo {{ $labels.repo }} has had no good push to its GitHub copy for over 24 hours"
+              description: "Forgejo pushes every commit of each fleet repo (ha-fleet/fleet, viktor/fleet-boot and every ha-fleet/site-<slug>) to a private copy of the same name on github.com/ViktorBarzin. This repo has no copy, or its push mirror has had no sync without an error for 24 hours. `homelab fleet mirror --all --check` prints each repo's copy, last_update and last_error. `homelab fleet mirror <slug>`, or `homelab fleet mirror --all` for ha-fleet/fleet and viktor/fleet-boot, makes a missing copy and fixes a broken one. A 401 or 403 in last_error means GitHub refused the token in Vault secret/ha-fleet/_github: write a new one there first. docs/architecture/ha-fleet.md, \"GitHub copies\"."
       # Scale-to-zero (ADR-0022): enrolled services' Uptime Kuma monitors are
       # SHALLOW by design (Sablier's ignoreUserAgent answers probes 200 while
       # the app sleeps), so the one deep failure mode — a wake that never
