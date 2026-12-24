@@ -28,7 +28,7 @@ locals {
 
   # One version for the web and the worker image; they ship together.
   # renovate: datasource=docker depName=langfuse/langfuse
-  langfuse_tag = "4.105.0"
+  langfuse_tag = "4.104.0"
   valkey_image = "docker.io/valkey/valkey:8.1.13-alpine"
 
   # The chart names its web Service <release>-web.
