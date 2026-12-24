@@ -98,6 +98,7 @@ Viktor runs `homelab restart release`. It waits for the core, then brings back g
 
 - **group.label**: Every namespace MUST carry the label `restart-group` with one of `1-critical`, `2-must-have`, `3-user-facing` or `4-nice-to-have`, set by the Terraform that creates the namespace.
 - **group.implicit**: `kube-system`, `kube-public`, `kube-node-lease`, `default` and every `p-*` namespace MUST count as group 1 when they have no label.
+- **group.agent-gateway**: The `agent-pool` namespace MUST be in `1-critical`. Every Claude Code session on the devvm and in the cluster reaches its model through it, the one that runs `release` included, so holding it stops that session. The rehearsal of 2026-12-24 held it and its session lost its model from 03:11 to 06:06 UTC, until the hold expired.
 - **group.new-namespace**: The `tanstack_app` module MUST set the label, `4-nice-to-have` unless the caller picks another group, and `docs/agents/new-app.md` MUST say how to pick it.
 - **check.read-only**: `homelab restart check` MUST change nothing.
 - **check.labels**: `check` MUST name each namespace with no label or an unknown value, outside **group.implicit**, and exit non-zero.
