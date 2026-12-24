@@ -411,7 +411,7 @@ variable "access_token_validity" {
 variable "grant_types" {
   type        = list(string)
   default     = ["authorization_code"]
-  description = "OAuth grant types. Set explicitly: Authentik 2026.x creates a provider with an empty list, which refuses every authorize request."
+  description = "OAuth grant types. Set explicitly: Authentik 2026.x creates a provider with an empty list, which refuses every authorize request. The module adds refresh_token to this list (Cloud spec 002-app-sign-in, infra item 7)."
 }
 
 variable "invalidation_flow" {

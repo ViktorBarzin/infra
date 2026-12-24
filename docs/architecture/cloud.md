@@ -39,7 +39,7 @@ flowchart LR
 | Reconciler identity and limits | service account `cloud-reconciler`, ClusterRoles, admission policies, Calico tier `cloud` | `stacks/cloud/main.tf`, `access_rules.tf` (M2) |
 | Console identity | service account `cloud-console` with a token, ClusterRole `cloud-console` (get, list on namespaces, Ingresses, IngressRoutes) | `stacks/cloud/console.tf`, `deploy_rules.tf` |
 | Sign-in | Authentik application `cloud` (console, confidential, authorization code and device code), `cloud-cli` (public, device code and refresh token, flow `cloud-cli-authorization` with an always-asked consent stage), groups `Cloud Users` and `Cloud Operators`; both providers send scope mapping `cloud: email (verified when vouched for)` instead of the managed `scope-email` | the module's `authentik.tf`, `stacks/cloud/cli_sign_in.tf`, `stacks/cloud/email_claim.tf` |
-| Apps' sign-in | Authentik application `cloud-apps`, shared by every App's oauth2-proxy, public or private (app-kit K1) | `stacks/authentik/cloud-apps.tf` (M2) |
+| Apps' sign-in | Each App's own Authentik application, public OAuth2 client `cloud-app-<app>-<6 hex>` and groups, made by the reconciler as service account `cloud-reconciler` (cloud spec 002-app-sign-in, D33); the shared `cloud-apps` client (app-kit K1) stays until no App runs on it. See "Apps' own sign-in" below | `stacks/authentik/cloud-reconciler.tf`, `app-signup.tf`, `cloud-apps.tf`, `modules/authentik/sign-in-address.tf`; `stacks/cloud/access_rules.tf`, `deploy_rules.tf` |
 | Guest invites and onboarding | Authentik service account `cloud-inviter` (role: `add_invitation`; for `cloud users add`, global `view_user` and `add_user_to_group` plus `view_group` on `Cloud Users` and `Cloud Email Vouched` only), group `Cloud App Guests`, group `Cloud Email Vouched` (an Operator's email vouch, in `stacks/authentik/cloud-apps.tf`), the guard in `validate-invite-code` and a deny stage on `invitation-enrollment`; token in `secret/cloud/inviter`, read by the console as `CLOUD_INVITER_TOKEN` through ExternalSecret `cloud-console-inviter` (app-kit K5) | `stacks/authentik/cloud-inviter.tf`, `invite-flow.tf`, `stacks/cloud/console.tf` |
 | The `cloud` CLI on the devvm | `@viktorbarzin/cloud` for every user, pinned (app-kit K4) | `playbooks/devvm.yml`, tag `cloud-cli` |
 | Postgres roles | `cloud` (console), `cloud_state`, `cloud_provisioner`, `cloud_projects`. A Project's `p_*` role owns its database and may create only trusted extensions: `vector`, `pg_trgm` and the trusted contrib modules, not PostGIS (`var.pg_cluster_v18_image`; `tests/cloud-postgres.test.sh`) | `stacks/dbaas` |
@@ -80,6 +80,7 @@ Kuma monitor `[External] cloud` by itself.
 | B26: a Bucket's own key | the reconciler's OpenTofu writes `secret/cloud/<namespace>/_cloud/bucket-<service>` (`endpoint`, `region`, `bucket`, `access_key_id`, `secret_access_key`) | the Project's processes; the console for `cloud bucket ls`, `cp`, `rm`; a restore Job | ExternalSecret `s3-<service>` in the Project; console: Kubernetes auth role `cloud-console-buckets` (policy: read on `secret/data/cloud/+/_cloud/bucket-*` only, 1 h tokens); restore: Secret `bucket-restore-<9 hex>` owned by its Job |
 | Error reports: `GLITCHTIP_TOKEN` (GlitchTip user `cloud-reconciler`; reaches organization `cloud` only) | Vault KV `secret/cloud/system` `glitchtip_token`, written by `stacks/glitchtip` `cloud_org.tf` | reconciler only | ExternalSecret `cloud-reconciler-system`, file `/secrets/system/glitchtip-token` (`GLITCHTIP_TOKEN_FILE`); optional, and a file for the reason `cloud_reconciler_system_keys` gives: with every other key a file, the reconciler never asks Vault |
 | Grants (cloud spec 001-grants): `HEADSCALE_API_KEY` (mints and deletes one pre-authorized node key per tailnet Grant) | Vault KV `secret/cloud/system` `headscale_api_key`, written by hand by an Operator (runbook, "The Headscale API key") | reconciler only | ExternalSecret `cloud-reconciler-system`, file `/secrets/system/headscale-api-key` (`HEADSCALE_API_KEY_FILE`); optional, and a file for the reason `cloud_reconciler_system_keys` gives; carried by `stacks/authentik` (`cloud_system_carried_keys`) |
+| App sign-in (cloud spec 002-app-sign-in, D33): `AUTHENTIK_TOKEN` (the key of Authentik service account `cloud-reconciler`; makes and deletes each App's sign-in objects) | Vault KV `secret/cloud/reconciler-authentik` `token`, written by `stacks/authentik` (`module.cloud_reconciler_token`); never `secret/cloud/system`, which the reconciler image before spec 002 reads into every Project's state | reconciler only | ExternalSecret `cloud-reconciler-authentik`, file `/secrets/authentik/token` (`AUTHENTIK_TOKEN_FILE`), optional: before the path exists the pod starts without it |
 | Grants (cloud spec 001-grants, I12): `CLOUDFLARE_DNS_TOKEN` (edits DNS records in the custom zones of `cloud_zones` only, never the base domain zone) | Vault KV `secret/cloud/cloudflare-dns` `token`, written by `stacks/cloudflared`; never `secret/cloud/system` | reconciler only | ExternalSecret `cloud-reconciler-cloudflare-dns`, file `/secrets/cloudflare-dns/token` (`CLOUDFLARE_DNS_TOKEN_FILE`), optional: before the path exists the pod starts without it |
 | `TELEMETRY_WRITE_KEY` | Vault KV `secret/rybbit` `write_keys` (key `cloud`) | console | Secret `cloud-telemetry` written by Terraform (`telemetry.tf`, env); product events, cloud ADR-0007 |
 | `SENTRY_DSN`, `SENTRY_BROWSER_DSN` | Vault KV `secret/glitchtip` `dsn_cloud_server` and `dsn_cloud` | console | ExternalSecret `cloud-errors` from the tanstack_app module (`error_reports`, env); errors, cloud ADR-0007 |
@@ -107,10 +108,20 @@ back and writes them again (`local.cloud_system_carried_keys`), so changing
 `ghcr_pull_token` or rotating the client secret keeps them. A new
 hand-written key must be added to that list.
 
-The reconciler holds no Authentik credential. The console holds the
-`cloud-inviter` token, from its own path `secret/cloud/inviter`, so no
-Project's OpenTofu state and no reconciler token can read it
-(`docs/runbooks/cloud.md`, "Guest invites"). The three Postgres passwords
+The reconciler holds one Authentik credential: the key of the service
+account `cloud-reconciler` (`stacks/authentik/cloud-reconciler.tf`, global
+rights per the cloud repo's decision D33), alone at Vault
+`secret/cloud/reconciler-authentik` field `token`, never in
+`secret/cloud/system`. `module.cloud_reconciler_token` writes it, and only
+the reconciler's own ExternalSecret `cloud-reconciler-authentik` reads it,
+into `AUTHENTIK_TOKEN_FILE`. Rotation is a taint of
+`module.cloud_reconciler_token.terraform_data.token`, with no
+`data_json_wo_version` bump (runbook, "The reconciler's Authentik key"). It makes each App's
+sign-in objects with it ("Apps' own sign-in" below). Those objects are
+Cloud's: no stack imports or manages them (AGENTS.md, "Cloud-owned
+objects"). The console holds the `cloud-inviter` token, from its own path
+`secret/cloud/inviter`, so no Project's OpenTofu state and no reconciler
+token can read it (`docs/runbooks/cloud.md`, "Guest invites"). The three Postgres passwords
 rotate on Tuesdays (10:17 for `pg-cloud`, `pg-cloud-state` and
 `pg-cloud-provisioner`). The reconciler reads its files again on every job, and
 Reloader restarts it when `cloud-reconciler-postgres`,
@@ -268,7 +279,8 @@ so the Postgres series keep their own `service` label, the Cloud Service name.
 | `cloud_notification_oldest_pending_seconds{kind}`, `cloud_notification_pass_last_success_timestamp_seconds`, `cloud_notification_deliveries_failed_total{kind}` | reconciler: the oldest notification delivery still waiting (email or webhook, 0 when none), when a notification pass last succeeded, deliveries that gave up after 24 h | `CloudNotificationsStuck` (email and the pass only) |
 | `cloud_postgres_tasks_total{kind,result}` | reconciler: Postgres tasks (backups, backup, export, restore) by how they ended, `done` or a failure code from a fixed list; every pair starts at 0 | `CloudPostgresTasksFailing` (`job_refused`, `reconciler_error`, `task_stale` at once; `task_failed` at 3 in an hour) |
 | `cloud_build_failures_total{failure}` | reconciler: failed and refused builds by failure code, each from 0 | `CloudBuildsFailingForCloud` (`dispatch_failed`, `invalid_input`, `image_missing` at once; `runner_unavailable` and `run_failed` at 2 in 2 hours) |
-| `cloud_reconciler_loop_last_success_timestamp_seconds{loop}`, `cloud_postgres_size_pass_last_success_timestamp_seconds` | reconciler: when each loop's last pass succeeded (`health_watch`, `cron_watch`, `job_runs`, `toolbox`, `postgres_tasks`, `builds`), or when it started; and the size pass's | `CloudReconcilerLoopStalled{loop}` (5 min for the fast loops, 15 min for builds, 30 min for the size pass, then 5 min more) |
+| `cloud_reconciler_loop_last_success_timestamp_seconds{loop}`, `cloud_postgres_size_pass_last_success_timestamp_seconds` | reconciler: when each loop's last pass succeeded (`health_watch`, `cron_watch`, `job_runs`, `toolbox`, `postgres_tasks`, `builds`, `sign_in_sweep`), or when it started; and the size pass's. `sign_in_sweep` (the `allow` drain and the purged Projects' Authentik objects) counts a pass only when it left no work | `CloudReconcilerLoopStalled{loop}` (5 min for the fast loops, 15 min for builds, 30 min for the size pass, 40 min for `sign_in_sweep`, then 5 min more) |
+| `cloud_sign_in_problem{project,problem}` | reconciler: 1 while a Project's last job found a sign-in problem an Operator must fix (`authentik_refused`, `owner_not_found`), 0 once a job found it gone (cloud spec 002-app-sign-in) | `CloudSignInProblem` (1h) |
 | `up{namespace="cloud",service="cloud-reconciler"}` | Prometheus | `CloudReconcilerDown` |
 
 `cloud_project_converging_seconds` is the seconds since the oldest `queued`
@@ -654,6 +666,46 @@ an app's own entries join in the commit of its move. The apply order, the
 Operator steps and the entries that wait for a migration are in the cloud
 repo's `docs/build/grants-infra.md`. The runbook's "Grants" section says
 how to add an entry.
+
+## Apps' own sign-in
+
+Since the cloud repo's spec 002-app-sign-in every Cloud App that is not
+internal signs people in on its own Authentik client. The reconciler makes
+each App's application, public OAuth2 client (`cloud-app-<app>-<6 hex>`,
+PKCE) and groups before tofu, as service account `cloud-reconciler`. An
+App's oauth2-proxy runs on that client and admits only the App's groups
+(`--allowed-group`); in `signIn: app` and `oidc` modes there is no
+oauth2-proxy and the edge passes every request to the App.
+
+Everything the reconciler makes there is Cloud-owned and recorded in
+Cloud's `app_sign_ins` table; its groups and agent accounts carry
+`attributes.managed_by = "cloud"`. That is each
+`cloud-app-<app>-<6 hex>` application and client, the groups
+`<app>.<base domain> Users (<6 hex>)`, `Admins (<6 hex>)` and
+`Agents (<6 hex>)` and their members, the policy bindings on those
+applications, the agent service accounts `svc-cloud-app-<app>-<6 hex>-<agent>`
+and their tokens, and the object rights on those groups it grants to
+`cloud-inviter`'s role. No stack imports or manages them, and a drift or
+cleanup pass leaves them alone (AGENTS.md, "Cloud-owned objects").
+
+| Piece | What it is |
+|---|---|
+| Authentik's own address | Service `authentik-sign-in` in `authentik`, pinned ClusterIP 10.101.169.237: a Caddy TLS terminator with the public certificate that serves only `authentik.viktorbarzin.me` and proxies to the Authentik server. Pods `app.kubernetes.io/name=authentik-sign-in`, `app.kubernetes.io/component=sign-in-address`, port 8443. Chosen over a Traefik entry point because it opens no Traefik route: Calico matches addresses, and Traefik's address carries every LAN-only route (`stacks/authentik/modules/authentik/sign-in-address.tf`) |
+| hostAliases | `cloud-managed-pod` admits no `hostAliases`, or exactly one entry, `authentik.viktorbarzin.me` at 10.101.169.237, on app, oauth2-proxy, migrate and job pods only. That is how those pods reach the public name in-cluster |
+| Network | the egress floor `cloud.project-egress-floor` Passes app, oauth2-proxy, migrate and job pods to the terminator's pods on TCP 8443, after the mail-port and toolbox Denies; Cloud's Project policy then allows the same four. Calico sees the pod address after kube-proxy, so the rule names the pods, never the ClusterIP. Traefik's address stays denied. The oauth2-proxy Allow to the Authentik server on 9000 stays for the shared `cloud-apps` shape until the contract step |
+| Admission | `cloud-managed-pod` admits both oauth2-proxy shapes: the shared `cloud-apps` client and each App's own client (`--client-id=cloud-app-<its App>-<6 hex>`, the public URLs on `authentik.viktorbarzin.me`, `--email-domain=*`, at most a fixed number of `--allowed-group`). `cloud-managed-edge-config` admits the pass-through Caddyfile of `signIn: app` and `oidc` beside the others |
+| The reconciler's env and key | `AUTHENTIK_ADDRESS`, `AUTHENTIK_SIGN_IN_NAMESPACE`, `AUTHENTIK_SIGN_IN_POD_SELECTOR` (both terminator labels) and `AUTHENTIK_SIGN_IN_PORT`, from `local.cloud_authentik_sign_in` in `access_rules.tf`, so the reconciler renders the entry and the Allow admission and the floor pass. `AUTHENTIK_TOKEN_FILE` from Vault `secret/cloud/reconciler-authentik` field `token`, which `stacks/authentik` writes from the `cloud-reconciler` token (`module.cloud_reconciler_token`); only the reconciler's ExternalSecret `cloud-reconciler-authentik` reads it, an optional file (`deploy_rules.tf`, `reconciler.tf`) |
+
+Rollout is expand then contract. Infra admits both oauth2-proxy shapes
+before Cloud's release, so Apps on the shared client keep running and a
+rollback of Cloud is the previous image alone. A week after every Project
+applied on the release, infra drops the shared shape
+(`cloud_oauth2_proxy_shared_args`, `args_private`, `args_public`), the
+floor's 9000 Allow and Cloud's own 9000 Allow in its `modules/project`.
+`cloud-apps` goes when Cloud's operator report shows no App on it. The
+apply order and live checks are in the cloud repo's
+`docs/build/sign-in-infra.md`; the runbook's "An App's sign-in" covers
+finding an App's objects and rotating the reconciler's key.
 
 ## Connections on the shared primary
 

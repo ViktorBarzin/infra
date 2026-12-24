@@ -1255,6 +1255,132 @@ reach it. The owner sees the same `sourceError` in `cloud grants <project>`.
    Project again, which restarts its Services. The alert clears when that
    pass succeeds.
 
+## An App's sign-in
+
+Since the cloud repo's spec 002-app-sign-in every Cloud App that is not
+internal has its own Authentik objects, which Cloud's reconciler makes
+before each apply: an application and a public OAuth2 client with the slug
+`cloud-app-<app>-<6 hex>`, the groups `<app>.<base domain> Users (<6 hex>)`,
+`Admins (<6 hex>)` and `Agents (<6 hex>)`, the policy bindings on the
+application, and an agent service account `svc-cloud-app-<app>-<6 hex>-<agent>`
+with its token for each agent. The groups and agent accounts carry
+`attributes.managed_by = "cloud"` and `attributes.cloud = {project_id, app}`
+(an agent's adds `agent`); the application's description reads
+`Cloud App <app> of Project <project>`.
+They are Cloud-owned (AGENTS.md, "Cloud-owned objects"): never import,
+edit or delete them by hand, or that App's sign-in breaks. The design is in
+[docs/architecture/cloud.md](../architecture/cloud.md), "Apps' own
+sign-in". The apply order and live checks are in the cloud repo's
+`docs/build/sign-in-infra.md`.
+
+### Find an App's objects
+
+In the `cloud` database:
+`SELECT project_id, app, slug, application_pk, provider_pk, users_group_pk, admins_group_pk, agents_group_pk FROM app_sign_ins WHERE app = '<app>' AND deleted_at IS NULL;`
+In Authentik, search applications and providers for the slug, or groups
+for the App's name, and check `attributes.cloud` names the same Project.
+`GET /api/v1/operator/sign-in` with an all-Projects Access Token lists
+every App's sign-in mode and how many Apps still run on the shared
+`cloud-apps` client.
+
+### How App pods reach Authentik
+
+App, oauth2-proxy, migrate and one-off job pods reach
+`authentik.viktorbarzin.me` at Authentik's own in-cluster address, never
+through Traefik:
+
+- **The address**: Service `authentik-sign-in` in namespace `authentik`,
+  pinned ClusterIP 10.101.169.237, a Caddy TLS terminator with the public
+  certificate that serves only `authentik.viktorbarzin.me` and proxies to
+  the Authentik server (`stacks/authentik/modules/authentik/sign-in-address.tf`).
+  Its pods carry `app.kubernetes.io/name=authentik-sign-in` and
+  `app.kubernetes.io/component=sign-in-address` and listen on 8443.
+- **hostAliases**: `cloud-managed-pod` admits a pod with no `hostAliases`,
+  or an app, oauth2-proxy, migrate or job pod with exactly one entry,
+  `authentik.viktorbarzin.me` at 10.101.169.237. Any other entry is refused.
+- **Egress floor**: `cloud.project-egress-floor` passes TCP 8443 from those
+  four components to the terminator's pods, after the mail-port and
+  toolbox Denies. Calico checks egress after kube-proxy rewrote the
+  ClusterIP, so the rule names the pods, not the address. Cloud's Project
+  policy then allows the same. Traefik's address stays denied.
+
+If an App cannot sign anyone in and its oauth2-proxy logs show connection
+errors to `authentik.viktorbarzin.me`, check the Service's ClusterIP is
+still 10.101.169.237 (`kubectl -n authentik get svc authentik-sign-in`) and
+its pods are ready.
+
+### The reconciler's Authentik key
+
+The reconciler signs in to Authentik as service account `cloud-reconciler`
+(`stacks/authentik/cloud-reconciler.tf`) with the key at Vault
+`secret/cloud/reconciler-authentik`, field `token`.
+`module.cloud_reconciler_token` in `stacks/authentik` writes it there;
+nobody writes it by hand. The key is never in `secret/cloud/system`: the
+reconciler image before spec 002 reads all of that path as a data source
+into every Project's OpenTofu state. Only the reconciler's own
+ExternalSecret `cloud-reconciler-authentik` (`stacks/cloud/reconciler.tf`)
+reads the key, and `stacks/cloud` mounts it in the reconciler as
+`AUTHENTIK_TOKEN_FILE`, an optional file, and sets `AUTHENTIK_ADDRESS`,
+`AUTHENTIK_SIGN_IN_NAMESPACE`, `AUTHENTIK_SIGN_IN_POD_SELECTOR` and
+`AUTHENTIK_SIGN_IN_PORT` from `local.cloud_authentik_sign_in`
+(`deploy_rules.tf`). Without the key, Apps whose objects exist keep
+rendering from `app_sign_ins`, and a job that must make or change an App's
+objects is retried. A key Authentik refuses (401 or 403) fails that job as
+`sign_in_refused`.
+
+Two alerts watch the key, from the reconciler's
+`cloud_authentik_calls_total{op,result}`. `CloudAuthentikCallsRefused`
+fires on any `refused` (401 or 403) or `rejected` (another 4xx) call in 15
+minutes: the key is revoked, rotated wrongly or its role lost a right, or
+Authentik refused what Cloud sent. Nothing else shows it, since a
+`sign_in_refused` job leaves the Project failed, not converging, and Apps
+with objects keep running. `CloudAuthentikUnavailable` fires when calls
+ended `unavailable` and none `ok` over 30 minutes, for 15 minutes: no key,
+or Authentik not answering.
+
+A leaked key can do what an Authentik administrator can (decision D33;
+the list is in the header of `cloud-reconciler.tf`). Every call it makes is
+in Authentik's event log under `cloud-reconciler`. To rotate it:
+
+1. Delete the `cloud-reconciler` token in Authentik
+   (`DELETE /api/v3/core/tokens/cloud-reconciler/`). Do this first:
+   `modules/authentik/api_token` PATCHes a token that exists, which keeps
+   its key, so a taint alone leaves a leaked key valid. From here until
+   step 3's apply, a job that changes an App's objects fails as
+   `sign_in_refused`.
+2. Taint `module.cloud_reconciler_token.terraform_data.token` in
+   `stacks/authentik`. Nothing else changes: the key has its own path, so
+   there is no `data_json_wo_version` to bump.
+3. Apply `stacks/authentik`. External Secrets copies the new key into the
+   reconciler's Secret `cloud-reconciler-authentik` within its 1 h refresh,
+   and Reloader restarts the reconciler. A job that changes an
+   App's objects in between fails as `sign_in_refused`; apply that Project
+   again afterwards.
+4. Check: `vault kv metadata get secret/cloud/reconciler-authentik` shows a
+   new version, and the next apply of a Project with an App succeeds.
+
+### Expand and contract
+
+The first rollout admits two oauth2-proxy shapes: the shared `cloud-apps`
+client (today's) and each App's own client. Infra applied first, so Apps
+that still run the shared shape keep running. A week after every Project
+applied on Cloud's new release, the contract step drops the shared shape
+(`cloud_oauth2_proxy_shared_args` and `args_private`/`args_public` in
+`access_rules.tf`), the floor's oauth2-proxy Allow to the Authentik server
+on 9000 and Cloud's own 9000 Allow in its `modules/project`, then the
+shared-shape cases in `tests/cloud-access/variants.py`. After that, a Cloud
+rollback past the release needs the expand step again. `cloud-apps` itself
+goes later, when the operator report shows no App on it.
+
+Even before the contract step, roll Cloud forward rather than back. The
+previous image's App schema is strict: once a stored Project File uses
+`signIn`, `signUp`, `groups` or `oidc` (`cloud new` writes `signIn: app`),
+that image fails every apply of the Project as `file_invalid`, which is
+not retried, and its console shows the file as an error. The cloud repo's
+`docs/build/sign-in-infra.md`, "Rollback of step 4", has the query that
+lists those Projects; with any row, roll forward or roll back only to an
+expand release whose schema accepts and ignores the four fields.
+
 ## State encryption key
 
 Cloud backlog B09. Every Project's OpenTofu state and saved plan is
@@ -1702,6 +1828,7 @@ within 15 s, at its next beat.
 | `CloudPostgresTasksFailing` | no | "Postgres tasks fail", below |
 | `CloudBuildsFailingForCloud` | no | "Builds fail for Cloud's reason", below |
 | `CloudReconcilerLoopStalled` | no | "A reconciler loop stalled", below |
+| `CloudSignInProblem` | no | "An App's sign-in has a problem", below |
 | `CloudAppsFailingAcrossProjects` | no | "Many Apps fail across Projects", below |
 | `CloudProvisionerForeignRole`, `CloudProjectRoleUnlimited`, `CloudProjectConnectionsOverCeiling` | yes | their summaries hold the query; [docs/agents/databases.md](../agents/databases.md), "Cloud" |
 
@@ -1749,10 +1876,19 @@ is Cloud's fault, or when `task_failed` repeats. The User's message for
 `CloudReconcilerLoopStalled{loop}` fires when a loop has not finished a
 pass for many of its ticks: 5 minutes for `health_watch`, `cron_watch`,
 `job_runs`, `toolbox` and `postgres_tasks`, 15 minutes for `builds`, 30
-minutes for `postgres_size`, then 5 minutes more. The other loops keep
-running, so only that loop's work stops: crash notifications, cron runs,
-`cloud run` jobs, `cloud psql` sessions, Postgres tasks, builds, or the
-size pass.
+minutes for `postgres_size`, 40 minutes for `sign_in_sweep`, then 5
+minutes more. The other loops keep running, so only that loop's work
+stops: crash notifications, cron runs, `cloud run` jobs, `cloud psql`
+sessions, Postgres tasks, builds, the size pass, or the sign-in sweep.
+
+`sign_in_sweep` runs every 10 minutes and does two things: it drains the
+`allow` emails that wait for a sign-up, so they become Members, and it
+deletes the Authentik objects of purged Projects, so their App names are
+freed. It counts a pass only when the pass left no work, so Authentik or
+Vault failing for 40 minutes fires it too. Read the reconciler's lines
+"the sweep left work for the next tick" and "could not delete an App's
+sign-in objects":
+`homelab logs query '{namespace="cloud", container="reconciler"} |= "sign-in:"' --since 1h`.
 
 1. Read the loop's failure lines:
    `homelab logs query '{namespace="cloud", container="reconciler"} |= "failed"' --since 30m`.
@@ -1760,6 +1896,28 @@ size pass.
    usual cause.
 2. If the lines stop (a hung loop) or the cause is gone, restart the
    reconciler ("Restart" above). Its series starts again at the restart.
+
+### An App's sign-in has a problem
+
+`CloudSignInProblem{project,problem}` fires when a Project's reconcile
+jobs have found the same sign-in problem for an hour
+(`cloud_sign_in_problem` at 1). Only an Operator can fix either one. The
+metric clears at the Project's next job after the fix.
+
+- `authentik_refused`: Authentik refuses the reconciler's key (401 or
+  403). Check the key at Vault `secret/cloud/reconciler-authentik`, field
+  `token`, and the reconciler's Secret `cloud-reconciler-authentik`
+  ("The reconciler's Authentik key", above, also says how to rotate it).
+  Then apply the Project again.
+- `owner_not_found`: Cloud cannot find the owner's Authentik account.
+  Authentik has no `uid` filter, so Cloud searches by the owner's email,
+  then their name, and keeps only the account whose `uid` is the owner's
+  `sub`. Until it finds it, the App keeps its admitted groups and Admins
+  as they are. Find the owner's `sub` in the `cloud` database:
+  `SELECT subject, email, name FROM users WHERE id = (SELECT owner_id FROM projects WHERE slug = '<project>');`
+  Find the Authentik account whose `uid` is that `subject`, and make its
+  email match `users.email` (or its name match `users.name`). Then apply
+  the Project again.
 
 ### Many Apps fail across Projects
 

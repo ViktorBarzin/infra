@@ -35,6 +35,13 @@ data "authentik_property_mapping_provider_scope" "email" {
   managed = "goauthentik.io/providers/oauth2/scope-email"
 }
 
+# offline_access makes Authentik issue a refresh token (as in stacks/cloud
+# cli_sign_in.tf). app-kit re-checks a signed-in person's membership from
+# their own refresh token (Cloud spec 002-app-sign-in, infra item 7).
+data "authentik_property_mapping_provider_scope" "offline_access" {
+  scope_name = "offline_access"
+}
+
 data "authentik_group" "home_server_admins" {
   count         = var.bind_home_server_admins ? 1 : 0
   name          = "Home Server Admins"
@@ -74,17 +81,21 @@ resource "authentik_provider_oauth2" "this" {
   access_token_validity      = var.access_token_validity
   include_claims_in_id_token = true
 
-  # Web sign-in does not request offline_access, so no offline_access mapping
-  # and no refresh_token grant.
+  # offline_access and the refresh_token grant: app-kit's membership re-check
+  # (every 15 minutes) refreshes the person's own token and reads the groups
+  # it carries (Cloud spec 002-app-sign-in, infra item 7). An app on an older
+  # app-kit never asks for offline_access, so it gets no refresh token and
+  # keeps re-checking with the membership reader below.
   property_mappings = [
     data.authentik_property_mapping_provider_scope.openid.id,
     data.authentik_property_mapping_provider_scope.profile.id,
     var.email_scope_mapping_id != null ? var.email_scope_mapping_id : data.authentik_property_mapping_provider_scope.email.id,
+    data.authentik_property_mapping_provider_scope.offline_access.id,
   ]
 
   # Authentik 2026.x creates a provider with an empty list, which refuses every
-  # authorize request.
-  grant_types = var.grant_types
+  # authorize request. refresh_token is added to the app's own list once.
+  grant_types = distinct(concat(var.grant_types, ["refresh_token"]))
 
   lifecycle {
     # Keeps the live secret on every update. Apps made before 2026-12-07 had
@@ -192,6 +203,9 @@ resource "authentik_policy_binding" "access_request" {
 
 # Membership re-checks (every 15 minutes per signed-in user) read the user and
 # their groups with this token: GET /api/v3/core/users/?username=..&include_groups=true.
+# The app-kit release of Cloud spec 002-app-sign-in re-checks from the
+# person's own refresh token instead. This account, role and token go only
+# once the app runs that release (at its migration); until then they stay.
 # Without it every re-check fails closed. view_user has to be global because
 # any Authentik user may try to sign in; view_group is held only on the users
 # group, the one group the app looks up by name. Same shape as

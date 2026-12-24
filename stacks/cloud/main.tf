@@ -171,3 +171,13 @@ resource "kubectl_manifest" "cloud_live_host_guard" {
     create_before_destroy = true
   }
 }
+
+# The pass-through edge's guard: Kyverno ValidatingPolicy
+# cloud-edge-sign-in (local.cloud_edge_sign_in_guard in access_rules.tf).
+# It lists Deployments, which the chart's `view` binding already covers.
+resource "kubectl_manifest" "cloud_edge_sign_in_guard" {
+  yaml_body = yamlencode(local.cloud_edge_sign_in_guard)
+  lifecycle {
+    create_before_destroy = true
+  }
+}

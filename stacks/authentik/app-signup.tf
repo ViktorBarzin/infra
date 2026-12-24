@@ -47,15 +47,36 @@ locals {
     from urllib.parse import parse_qs, urlsplit
 
     from authentik.core.models import Application, Group
+    from authentik.policies.models import PolicyBinding
     from authentik.providers.oauth2.models import OAuth2Provider
 
     APP_SIGNUP_MODES = ("open", "request")
+    APP_SIGNUP_CLOUD_PREFIX = "${local.cloud_app_slug_prefix}"
+    APP_SIGNUP_PUBLIC_POLICY = "cloud-app-any-active"
+
+
+    def app_signup_public_cloud_app(slug):
+        # A public Cloud App (cloud-app-any-active bound to its application,
+        # enabled or not) takes no sign-ups: signing in to it makes nobody a
+        # Member, new account or old (signin.public-any-account), the rule
+        # cloud_app_joiner below applies to existing accounts. A Cloud slug
+        # with no application is refused the same way.
+        if not slug.startswith(APP_SIGNUP_CLOUD_PREFIX):
+            return False
+        app = Application.objects.filter(slug=slug).first()
+        if app is None:
+            return True
+        return PolicyBinding.objects.filter(target=app, policy__name=APP_SIGNUP_PUBLIC_POLICY).exists()
 
 
     def app_signup_group_for_slug(slug):
         # Exactly one group may register an app. A group that grants anything
         # beyond its own bindings (superuser, RBAC roles, a parent group whose
         # bindings its members inherit) is never a sign-up target.
+        if not isinstance(slug, str) or not slug:
+            return None
+        if app_signup_public_cloud_app(slug):
+            return None
         groups = list(Group.objects.filter(attributes__signup__app=slug)[:2])
         if len(groups) != 1:
             return None
@@ -387,4 +408,380 @@ resource "authentik_policy_binding" "app_signup_social_passkey" {
   policy         = authentik_policy_expression.app_signup_social_passkey.id
   failure_result = true
   order          = 0
+}
+
+# --- Cloud Apps: existing accounts and public Apps ------------------------------
+#
+# Cloud spec 002-app-sign-in, infra item 3. Each Cloud App has its own
+# application (slug cloud-app-<app>-<6 hex>), public client and three groups,
+# made by Cloud's reconciler (cloud-reconciler.tf): "<App> Users", "Admins"
+# and "Agents", each with attributes.managed_by = "cloud". In request and open
+# mode the Users group also carries attributes.signup with the key names
+# modules/authentik/app_signup writes ({app, mode, approver_role,
+# pending_url}), so a NEW person arriving from the App's authorize request
+# takes the app path of the sign-up flows above, unchanged. In invite mode it
+# carries none. A public App takes the app path in no mode
+# (app_signup_public_cloud_app): a new person there goes down the invite
+# path, as an existing account joins nothing (cloud_app_joiner), so a public
+# App's Members come only from its owner (invites, `cloud members add`).
+#
+# An EXISTING account outside the App's groups joins (open) or asks (request)
+# only after it clicks Allow on a consent screen that Authentik always shows
+# for that step. Nothing happens on page load: a Cloud User who controls an
+# App could otherwise send a homelab user a link to the App's authorize URL
+# and, from that user's session alone, add them to the App's Users group (and
+# read their name and email through `cloud members`) or give the App's
+# approver role view_user on their account (review round 1). An OAuth state
+# prefix, which <slug>-access-request uses, does not help here: the App's
+# owner chooses the state.
+#
+# So the work is split in two:
+#   cloud-app-join        bound to the application. It lets such an account
+#                         through to the authorization flow and changes
+#                         nothing (it only signs the shared `guest` account
+#                         out, as <slug>-access-request does).
+#   cloud-app-authorization, the authorization flow of every Cloud App's
+#                         provider (Cloud's AUTHENTIK_AUTHORIZATION_FLOW):
+#     order 0  cloud-app-consent       expiring consent, for everyone who
+#                                      is not joining or asking
+#     order 1  cloud-app-join-consent  consent every time, for those who are
+#     order 10 cloud-app-join-failed   a deny stage that cloud-app-join-
+#                                      confirmed takes out of the plan after
+#                                      it joined or asked; kept when it fails
+# Each binding is judged when the flow reaches it (evaluate_on_plan false,
+# re_evaluate_policies true, uncached), so cloud-app-join-confirmed runs only
+# after the consent stage before it was passed in this flow. The executor's
+# POSTs need the session's CSRF token, so another site cannot click Allow.
+# The OAuth view puts the application in the plan context ("application"),
+# which these policies read. The token the App then gets is made after the
+# flow, so in open mode the first ID token already carries the group.
+#
+# The policies bound to applications are shared by every Cloud App, so
+# nothing here changes per App; the reconciler binds them:
+#   cloud-app-join        on a private App in request or open mode, at
+#                         order 20, beside the group bindings (Users 0,
+#                         Admins 1, Agents 2).
+#   cloud-app-any-active  on a public App, at order 30.
+# app-access-guard.tf accepts a binding to either by name, only on an
+# application whose slug starts with cloud-app-.
+
+locals {
+  cloud_app_slug_prefix = "cloud-app-"
+  cloud_app_shared_policies = [
+    "cloud-app-join",
+    "cloud-app-any-active",
+  ]
+
+  # Shared by cloud-app-any-active and the three join policies.
+  # cloud_app_admitted(user) is True for an active person whose email
+  # something vouched for: the checks of cloud-apps-active-users
+  # (cloud-apps.tf), which test_app_join.py holds equal. It refuses guest,
+  # service accounts, an account the shared proxy invitation made
+  # (attributes.proxy_only, ADR-0031) and an unvouched account. Change it,
+  # cloud-apps-active-users and Cloud's admitted() (the cloud repo,
+  # src/server/homelab-accounts.server.ts) together.
+  cloud_app_admitted_lookup = <<-EOT
+    def cloud_app_admitted(user):
+        if user is None or not user.is_authenticated or not user.is_active:
+            return False
+        if user.username == "guest":
+            return False
+        if str(user.type) in ("service_account", "internal_service_account"):
+            return False
+        attrs = user.attributes or {}
+        if attrs.get("proxy_only"):
+            return False
+        if attrs.get("goauthentik.io/user/sources"):
+            return True
+        if user.path == "${local.cloud_apps_verified_path}":
+            return True
+        if user.groups.filter(name="${local.cloud_apps_vouched_group}").exists():
+            return True
+        return attrs.get("cloud_apps_email_vouched") is True
+  EOT
+
+  # Shared by the three join policies. cloud_app_joiner(user, app) returns
+  # the App's Users group when this signed-in person is outside every group
+  # bound to the App and that Users group takes joiners (open or request),
+  # else None. It returns None for: an application whose slug does not
+  # start with cloud-app-, a public App (cloud-app-any-active is bound to
+  # it: signing in to a public App makes nobody a Member,
+  # signin.public-any-account), a member of any group bound to the
+  # application, an account cloud_app_admitted refuses (so joining admits
+  # nobody a public App would refuse), an account that is not a person
+  # (internal or external), any account under users/system (`guest`
+  # included), and a Users group that the shared sign-up lookup would not
+  # accept (not exactly one group of the application's bound groups whose
+  # attributes.signup.app is the slug, managed_by not "cloud", superuser, or
+  # with roles or parents). Kept free of "$${" and "%%{" sequences, which
+  # HCL would interpolate.
+  cloud_app_join_lookup = <<-EOT
+    ${local.cloud_app_admitted_lookup}
+
+    from authentik.policies.models import PolicyBinding
+
+    CLOUD_APP_SLUG_PREFIX = "${local.cloud_app_slug_prefix}"
+    CLOUD_APP_JOIN_MODES = ("open", "request")
+    CLOUD_APP_PUBLIC_POLICY = "cloud-app-any-active"
+
+
+    def cloud_app_is_cloud_app(app):
+        slug = getattr(app, "slug", None)
+        return isinstance(slug, str) and slug.startswith(CLOUD_APP_SLUG_PREFIX)
+
+
+    def cloud_app_of(request):
+        # In cloud-app-authorization: the application the OAuth view planned
+        # the flow for.
+        app = request.context.get("application")
+        if app is None:
+            plan = request.context.get("flow_plan")
+            if plan is not None:
+                app = plan.context.get("application")
+        return app
+
+
+    def cloud_app_joiner(user, app):
+        if not cloud_app_is_cloud_app(app):
+            return None
+        if user is None or not user.is_authenticated or not user.is_active:
+            return None
+        if user.type not in ("internal", "external"):
+            return None
+        if (user.path or "").startswith("users/system"):
+            return None
+        if not cloud_app_admitted(user):
+            return None
+        # Any binding of the public policy, enabled or not, keeps the App
+        # membership-free.
+        if PolicyBinding.objects.filter(target=app, policy__name=CLOUD_APP_PUBLIC_POLICY).exists():
+            return None
+        bound = [
+            b.group
+            for b in PolicyBinding.objects.filter(
+                target=app, enabled=True, negate=False, group__isnull=False
+            )
+        ]
+        if user.all_groups().filter(pk__in=[g.pk for g in bound]).exists():
+            return None
+        users_groups = [
+            g for g in bound
+            if ((g.attributes or {}).get("signup") or {}).get("app") == app.slug
+        ]
+        if len(users_groups) != 1:
+            return None
+        group = users_groups[0]
+        attrs = group.attributes or {}
+        if attrs.get("managed_by") != "cloud":
+            return None
+        if group.is_superuser or group.roles.exists() or group.parents.exists():
+            return None
+        if (attrs.get("signup") or {}).get("mode") not in CLOUD_APP_JOIN_MODES:
+            return None
+        return group
+  EOT
+}
+
+# Bound to the application. True for an authorize request from an existing
+# account that may join or ask (cloud_app_joiner above), so it reaches the
+# authorization flow; False for anything else, which leaves the person to the
+# group bindings: the device code page, token requests, the app library, and
+# every account cloud_app_joiner turns away. In invite mode (no
+# attributes.signup) it is always False: only invites and `cloud members add`
+# let anyone in. It writes nothing. The shared `guest` account is signed out
+# first, as <slug>-access-request does, so the authorize view asks for a real
+# sign-in. An error inside it denies (an expression that raises is False).
+resource "authentik_policy_expression" "cloud_app_join" {
+  name              = "cloud-app-join"
+  execution_logging = true
+  expression        = <<-EOT
+    ${local.cloud_app_join_lookup}
+
+    from django.contrib.auth import logout
+
+    http = request.http_request
+    if http is None or http.path != "/application/o/authorize/":
+        return False
+    app = request.obj
+    if not cloud_app_is_cloud_app(app):
+        return False
+    user = request.user
+    if user is None or not user.is_authenticated or not user.is_active:
+        return False
+    if user.username == "guest" and (user.path or "").startswith("users/system"):
+        if not hasattr(http, "session"):
+            return False
+        logout(http)
+        signed_out = not http.user.is_authenticated
+        ak_logger.info("cloud-app-join: signed guest out", app=app.slug, signed_out=signed_out)
+        return signed_out
+    return cloud_app_joiner(user, app) is not None
+  EOT
+}
+
+# In cloud-app-authorization: does this sign-in join or ask? Picks the
+# consent stage (order 0 negated, order 1 as is). Writes nothing.
+resource "authentik_policy_expression" "cloud_app_joining" {
+  name       = "cloud-app-joining"
+  expression = <<-EOT
+    ${local.cloud_app_join_lookup}
+
+    return cloud_app_joiner(request.user, cloud_app_of(request)) is not None
+  EOT
+}
+
+# In cloud-app-authorization, after the consent stages: does what the person
+# just allowed, then returns True, which (negated) takes the deny stage out.
+#   request  records the request the way <slug>-access-request does
+#            (attributes.signup_request.{app, requested_at} on the account
+#            when it has none for another app, and view_user on the account
+#            for the App's approver role). The App gets an ID token without
+#            its groups and shows its pending page; an Admin approves inside
+#            the App (app-kit keeps the request in its own table), and the
+#            approver token adds the person to Users. An account that already
+#            asked another app keeps that record and still gets this App's
+#            request: the record is informational, the approver's view_user
+#            is what the App needs.
+#   open     adds the account to the Users group.
+# Anyone else changes nothing: a member, an account cloud_app_admitted
+# refuses, an App in invite mode, and a public App whatever its signUp
+# (cloud_app_joiner returns None while cloud-app-any-active is bound to it).
+resource "authentik_policy_expression" "cloud_app_join_confirmed" {
+  name              = "cloud-app-join-confirmed"
+  execution_logging = true
+  expression        = <<-EOT
+    ${local.cloud_app_join_lookup}
+
+    from django.utils import timezone
+
+    from authentik.rbac.models import Role
+
+    user = request.user
+    group = cloud_app_joiner(user, cloud_app_of(request))
+    if group is None:
+        return True
+    slug = group.attributes["signup"]["app"]
+    signup = group.attributes["signup"]
+
+    if signup["mode"] == "open":
+        user.groups.add(group)
+        ak_logger.info("cloud-app-join: joined", app=slug, user=user.username)
+        return True
+
+    attributes = dict(user.attributes or {})
+    current = attributes.get("signup_request")
+    current = dict(current) if isinstance(current, dict) else {}
+    if current.get("app") in (None, slug):
+        current["app"] = slug
+        current.setdefault("requested_at", timezone.now().isoformat())
+        attributes["signup_request"] = current
+        user.attributes = attributes
+        user.save(update_fields=["attributes"])
+    role = Role.objects.filter(pk=signup.get("approver_role")).first()
+    if role is not None:
+        role.assign_perms("authentik_core.view_user", obj=user)
+    else:
+        ak_logger.warning("cloud-app-join: approver role missing", app=slug)
+    ak_logger.info("cloud-app-join: request recorded", app=slug, user=user.username)
+    return True
+  EOT
+}
+
+resource "authentik_flow" "cloud_app_authorization" {
+  name           = "Cloud App authorization"
+  slug           = "cloud-app-authorization"
+  title          = "Sign in to a Cloud App"
+  designation    = "authorization"
+  authentication = "require_authenticated"
+}
+
+# The stock explicit-consent flow's stage remembers consent for weeks
+# (cli_sign_in.tf in stacks/cloud); members get the same here.
+resource "authentik_stage_consent" "cloud_app" {
+  name              = "cloud-app-consent"
+  mode              = "expiring"
+  consent_expire_in = "weeks=4"
+}
+
+# Joining or asking needs a click every time, so a consent remembered from an
+# earlier sign-in, for example while the App was public, never joins anyone.
+resource "authentik_stage_consent" "cloud_app_join" {
+  name = "cloud-app-join-consent"
+  mode = "always_require"
+}
+
+resource "authentik_stage_deny" "cloud_app_join_failed" {
+  name         = "cloud-app-join-failed"
+  deny_message = "Something went wrong while adding you to this app. Go back to the app and try again."
+}
+
+resource "authentik_flow_stage_binding" "cloud_app_consent" {
+  target               = authentik_flow.cloud_app_authorization.uuid
+  stage                = authentik_stage_consent.cloud_app.id
+  order                = 0
+  evaluate_on_plan     = false
+  re_evaluate_policies = true
+}
+
+# An error keeps this consent stage (failure_result, which negate does not
+# touch, policies/process.py), and then the join consent below too.
+resource "authentik_policy_binding" "cloud_app_consent" {
+  target         = authentik_flow_stage_binding.cloud_app_consent.id
+  policy         = authentik_policy_expression.cloud_app_joining.id
+  negate         = true
+  failure_result = true
+  order          = 0
+}
+
+resource "authentik_flow_stage_binding" "cloud_app_join_consent" {
+  target               = authentik_flow.cloud_app_authorization.uuid
+  stage                = authentik_stage_consent.cloud_app_join.id
+  order                = 1
+  evaluate_on_plan     = false
+  re_evaluate_policies = true
+}
+
+resource "authentik_policy_binding" "cloud_app_join_consent" {
+  target         = authentik_flow_stage_binding.cloud_app_join_consent.id
+  policy         = authentik_policy_expression.cloud_app_joining.id
+  failure_result = true
+  order          = 0
+}
+
+resource "authentik_flow_stage_binding" "cloud_app_join" {
+  target               = authentik_flow.cloud_app_authorization.uuid
+  stage                = authentik_stage_deny.cloud_app_join_failed.id
+  order                = 10
+  evaluate_on_plan     = false
+  re_evaluate_policies = true
+}
+
+# Fail closed: a policy that raises keeps the deny stage (failure_result), and
+# one that returns False does too (negated).
+resource "authentik_policy_binding" "cloud_app_join" {
+  target         = authentik_flow_stage_binding.cloud_app_join.id
+  policy         = authentik_policy_expression.cloud_app_join_confirmed.id
+  negate         = true
+  failure_result = true
+  order          = 0
+}
+
+# A public Cloud App admits any active person whose email something vouched
+# for: cloud_app_admitted, the checks of cloud-apps-active-users
+# (cloud-apps.tf), which today's public Apps pass through on cloud-apps, so a
+# public App on its own client admits nobody they refuse (test_app_join.py
+# compares the two). It makes nobody a Member: while it is bound,
+# cloud_app_joiner joins and records nothing. Members still carry App roles
+# there, so the App's group bindings stay beside it.
+resource "authentik_policy_expression" "cloud_app_any_active" {
+  name       = "cloud-app-any-active"
+  expression = <<-EOT
+    ${local.cloud_app_admitted_lookup}
+
+    SLUG_PREFIX = "${local.cloud_app_slug_prefix}"
+    slug = getattr(request.obj, "slug", None)
+    if not isinstance(slug, str) or not slug.startswith(SLUG_PREFIX):
+        return False
+    return cloud_app_admitted(request.user)
+  EOT
 }
