@@ -160,6 +160,17 @@ new Vault path, add it to the policy, or a fresh build fails at that task.
   2 HOUR GROUP BY m, os_user ORDER BY m"` against `journalctl -u
   claude-sessions-ingest` on 10.0.10.10. The 2026-11-11 drill failed this
   (drill log).
+- Fallback proxy (`docs/architecture/agent-pool.md`, "Fallback proxy"): for
+  each roster user with `agent_pool: true`, after the admin provisioning run,
+  `systemctl is-active agent-pool-fallback@<user>
+  agent-pool-fallback-canary@<user>.timer` prints `active` twice, `curl -s
+  http://127.0.0.1:$((27000 + $(id -u <user>)))/healthz` prints `ok`, and
+  `jq -r .env.ANTHROPIC_BASE_URL ~<user>/.claude/settings.json` prints that
+  local URL, not `https://ai.viktorbarzin.me`. The playbook installs the
+  units and the provisioner enables them, so there is no step of its own. The
+  user's setup-token never rotates, so a canary run on the drill (`sudo
+  systemctl start agent-pool-fallback-canary@<user>.service`, one Haiku
+  request) cannot log the live box out.
 - The drill's journal reaches Loki as `{job="devvm-drill-journal",
   host="<drill name>"}`, sshd lines included. Every devvm alert, the TLEVENT
   dashboard and the crowdsec sshd source select on `job="devvm-journal"` or
