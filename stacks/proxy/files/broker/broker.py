@@ -446,13 +446,27 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
         # that appends --remote-debugging-port=9222 so the visit-collector
         # sidecar can read page navigations over CDP on loopback.
         {"name": "visit-collector", "mountPath": "/etc/chromium.d/50-remote-debug",
-         "subPath": "50-remote-debug", "readOnly": True}]
+         "subPath": "50-remote-debug", "readOnly": True},
+        # The stock web client plus the phone layer (trackpad touch input,
+        # full-screen picture), assembled by the neko-client initContainer.
+        {"name": "www", "mountPath": "/var/www", "readOnly": True}]
     volumes = [
         {"name": "profile", "persistentVolumeClaim": {"claimName": _pvc_name(userkey)}},
         {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "1Gi"}},
         {"name": "chrome-policy", "configMap": {"name": "proxy-chrome-policy"}},
-        {"name": "visit-collector", "configMap": {"name": "proxy-visit-collector"}}]
-    init_containers = []
+        {"name": "visit-collector", "configMap": {"name": "proxy-visit-collector"}},
+        {"name": "www", "emptyDir": {"sizeLimit": "64Mi"}},
+        {"name": "neko-client", "configMap": {"name": "proxy-neko-client"}}]
+    # Copies the image's own /var/www and patches the phone layer into it
+    # (files/neko-client/patch-www.sh). The token goes into the home screen
+    # app's start URL; it is already this browser's hostname and password.
+    init_containers = [{
+        "name": "neko-client", "image": NEKO_IMAGE, "imagePullPolicy": "IfNotPresent",
+        "command": ["sh", "/client/patch-www.sh"],
+        "env": [{"name": "NEKO_TOKEN", "value": token}],
+        "volumeMounts": [{"name": "www", "mountPath": "/www"},
+                         {"name": "neko-client", "mountPath": "/client", "readOnly": True}],
+        "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}}}]
     # Software x264 default: ~1.2 cores at 1080p (bursts, no CPU limit). Spread
     # browsers across the node2-5 workers.
     neko_resources = {"requests": {"cpu": "1", "memory": "2560Mi"}, "limits": {"memory": "2560Mi"}}
@@ -464,7 +478,7 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
         # a time-sliced GPU slice + a gpumem budget slot, and fix the stock nvidia
         # image's Xorg crash via an initContainer that prepends a GLX-disabling
         # Module section to /etc/neko/xorg.conf (we only need the GPU for ENCODE).
-        init_containers = [{
+        init_containers += [{
             "name": "xorg-glx-fix", "image": NEKO_IMAGE, "imagePullPolicy": "IfNotPresent",
             "command": ["sh", "-c",
                         'printf \'Section "Module"\\n  Disable "glx"\\nEndSection\\n\' '
