@@ -149,6 +149,10 @@ variable "kube_config_path" {
 
 provider "kubernetes" {
   config_path = var.kube_config_path
+  # `homelab restart hold` and GoKubeDownscaler write these on namespaces and
+  # workloads during a host restart (ADR-0058). Without this, any apply in a
+  # hold would remove the replica records and the apps would not come back.
+  ignore_annotations = ["^downscaler/"]
 }
 
 provider "helm" {

@@ -1,0 +1,145 @@
+# Feature Specification: Restart waves
+
+**Feature Branch**: `wizard/restart-waves`
+
+**Created**: 2026-12-23
+
+**Status**: Approved (plan approved by Viktor on 2026-12-23: "Let's do it. Test as much as you can overnight.")
+
+**Input**: User description: "can we stagger the boot so we fix the storm?" Settled in the grilling session of 2026-12-23 and in `docs/plans/2026-12-23-restart-boot-waves.md`: start pods in waves, not VMs; four groups ("critical infra apps, that are needed for infra, authentik, traefik to work ... then must have apps like mailserver, vaultwarden and similar. then user-facing like tatkovagradina and others that have real user traffic, then nice-to-have like forgejo and other apps"); release in batches that wait for Ready; the state lives in an open-source operator, GoKubeDownscaler; the group is a label on each namespace, set in each stack's Terraform; the tool is `homelab restart`. Decision record: ADR-0058.
+
+On 2026-12-23 about 460 pods started together on one spinning-disk mirror after a host restart, and the cluster took 96 min to recover. This feature holds the apps of groups 2 to 4 at zero through a restart and brings them back one group at a time, so the core gets the disk first.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - Viktor checks the groups before a restart (Priority: P1)
+
+Viktor runs `homelab restart check`. It lists each group's namespaces and says what would stop a hold.
+
+**Why this priority**: A namespace with no group would be missed by the hold and start with the host.
+
+**Independent Test**: Run it against the live cluster.
+
+**Acceptance Scenarios**:
+
+1. **Given** the live cluster, **When** Viktor runs `check`, **Then** it prints each group with its namespaces and workload count, and changes nothing.
+2. **Given** a namespace with no `restart-group` label, or a value that is not one of the four groups, **When** `check` runs, **Then** it names that namespace and exits non-zero.
+3. **Given** `kube-system`, `kube-public`, `kube-node-lease`, `default` or a `p-*` namespace has no label, **When** `check` runs, **Then** it counts that namespace in group 1 and does not fail.
+4. **Given** the operator Deployment is missing or not Ready, **When** `check` runs, **Then** it says so and exits non-zero.
+5. **Given** a Deployment labelled `island-twin=true`, as each Twin is during a maintenance window, **When** `check` runs, **Then** it says a maintenance window is open, names the first Twin and exits non-zero.
+
+### User Story 2 - Viktor holds groups 2 to 4 before a shutdown (Priority: P1)
+
+Viktor runs `homelab restart hold`. Every workload in groups 2 to 4 goes to zero and keeps a record of its count.
+
+**Independent Test**: Hold `echo` alone with `--namespace echo`.
+
+**Acceptance Scenarios**:
+
+1. **Given** no hold, **When** `hold` runs, **Then** every namespace in groups 2 to 4 gets `downscaler/force-downtime: "until <now + 6 h, RFC 3339 UTC>"`, and `hold` waits until each Deployment and StatefulSet there has 0 replicas and each CronJob is suspended.
+2. **Given** a workload that was already at 0, **When** the hold starts, **Then** it stays at 0 and gets no record, so a release leaves it at 0.
+3. **Given** `--for 2h`, **When** `hold` runs, **Then** the annotation ends 2 h from now.
+4. **Given** a hold is in place, **When** `hold` runs again, **Then** it moves the end time to now plus `--for` and changes nothing else.
+5. **Given** a workload is not at 0 after 5 min, **When** `hold` stops waiting, **Then** it names the workload and exits non-zero.
+6. **Given** a Deployment labelled `island-twin=true`, **When** `hold` runs, with or without `--namespace`, **Then** it says a maintenance window is open, annotates nothing and exits non-zero.
+
+### User Story 3 - Viktor releases the groups after the boot (Priority: P1)
+
+Viktor runs `homelab restart release`. It waits for the core, then brings back group 2, then 3, then 4, in batches.
+
+**Independent Test**: Hold and release `echo`; then the full rehearsal in plan.md.
+
+**Acceptance Scenarios**:
+
+1. **Given** a hold and a healthy group 1, **When** `release` runs, **Then** it removes the annotation from group 2's namespaces batch by batch, then group 3's, then group 4's, and each workload returns to the count it had when the hold started.
+2. **Given** group 1 is not healthy, **When** `release` runs, **Then** it waits up to 30 min, printing which checks fail, and releases nothing until they pass. At 30 min it exits non-zero.
+3. **Given** `--force`, **When** `release` runs, **Then** it skips the health wait.
+4. **Given** a stuck `fstrim` on a node while `release` waits, **When** it checks the nodes, **Then** it kills that process and prints the node, PID and path.
+5. **Given** a batch is not Ready after 10 min, **When** `release` stops waiting for it, **Then** it names the workloads that are not Ready and goes on to the next batch.
+6. **Given** `release` stopped part way, **When** it runs again, **Then** it skips namespaces that are no longer held and goes on.
+7. **Given** no namespace is held, **When** `release` runs, **Then** it prints `Nothing is held.` and exits zero.
+8. **Given** removing a hold fails, **When** it still fails after 2 min of tries, **Then** `release` goes on with the next batch, and ends by naming that namespace as still held and exiting non-zero.
+
+### User Story 4 - A forgotten hold ends by itself (Priority: P1)
+
+**Acceptance Scenarios**:
+
+1. **Given** a hold whose end time has passed, **When** the operator next runs, **Then** it restores every held workload at once, with no `release`.
+
+### User Story 5 - Viktor sees the state of a restart (Priority: P2)
+
+**Acceptance Scenarios**:
+
+1. **Given** any state, **When** Viktor runs `homelab restart status`, **Then** it prints each held namespace with its end time and, for each group, how many workloads are Ready out of how many.
+
+### User Story 6 - Viktor tests without a restart (Priority: P2)
+
+**Acceptance Scenarios**:
+
+1. **Given** `--dry-run`, **When** `hold` or `release` runs, **Then** it prints what it would annotate, the health checks and each batch in order, and changes nothing.
+2. **Given** `--namespace <ns>` (repeatable), **When** `hold` or `release` runs, **Then** it acts on those namespaces only. A group 1 namespace is refused.
+
+### Edge Cases
+
+- A Cloud `p-*` namespace is never held. Cloud owns it, and Cloud's admission policy refuses an edge Deployment at 0. It starts with the host.
+- A Sablier app parked at 0 at the hold stays at 0 and gets no record. If a visitor wakes a held Sablier app, the operator sets it back to 0 within 30 s and records the woken count, so `release` brings it back awake and Sablier parks it later.
+- A Terraform or Helm apply during a hold can set a held workload's replicas back. The operator sets 0 again within 30 s and records the applied count. Terraform ignores `downscaler/*` annotations, so a plan during a hold shows no change from them.
+- A CronJob held over its schedule runs once at release when it has no `startingDeadlineSeconds`, because Kubernetes starts the last missed run.
+- DaemonSets and Jobs are never held.
+- The operator skips a workload whose controller owner is a kind it knows (a Deployment, StatefulSet, CronJob, Job, CNPG Cluster, Prometheus, HelmRelease, Argo Rollout and a few more). Owners of other kinds, such as the Calico operator's Installation, do not stop it. On 2026-12-23 every workload with a controller owner was in `calico-system`, group 1.
+- tv in group 3 uses chrome-service and servarr in group 4. They come back with group 4.
+- The operator is in group 1. If it crashes while the API server is not up, kubelet restarts it.
+- Monitoring is in group 2, so Prometheus and Alertmanager are down while held. The 6 h end time is the safety net for a forgotten release.
+- During a maintenance window each Twin is a Deployment in its app's namespace, so the operator would scale it to 0 with the rest. `hold` refuses while any Twin exists, and a restart during a window skips `hold` and `release`.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+- **group.label**: Every namespace MUST carry the label `restart-group` with one of `1-critical`, `2-must-have`, `3-user-facing` or `4-nice-to-have`, set by the Terraform that creates the namespace.
+- **group.implicit**: `kube-system`, `kube-public`, `kube-node-lease`, `default` and every `p-*` namespace MUST count as group 1 when they have no label.
+- **group.new-namespace**: The `tanstack_app` module MUST set the label, `4-nice-to-have` unless the caller picks another group, and `docs/agents/new-app.md` MUST say how to pick it.
+- **check.read-only**: `homelab restart check` MUST change nothing.
+- **check.labels**: `check` MUST name each namespace with no label or an unknown value, outside **group.implicit**, and exit non-zero.
+- **check.operator**: `check` MUST exit non-zero when the operator Deployment is missing or not Ready.
+- **check.window**: `check` MUST exit non-zero while any Deployment carries the label `island-twin=true`, which a maintenance window puts on each Twin. It MUST say that a maintenance window is open, with the number of Twins and the first one.
+- **hold.annotate**: Unless **hold.window** refuses, `hold` MUST set `downscaler/force-downtime: "until <RFC 3339 UTC>"` on each namespace in groups 2 to 4, never on group 1. The end time MUST be now plus `--for`, 6 h by default, between 1 min and 24 h.
+- **hold.window**: `hold` MUST refuse, annotate nothing and exit non-zero while any Deployment carries `island-twin=true`, with or without `--namespace`.
+- **hold.wait**: `hold` MUST wait up to 5 min until each Deployment and StatefulSet in the held namespaces has 0 replicas and each CronJob is suspended, then name any that are not and exit non-zero.
+- **release.gate**: `release` MUST wait, up to 30 min, until these pass: the operator Deployment Ready, a Vault pod with `vault-active=true` Ready, the dbaas CNPG cluster healthy with its primary Ready, the dbaas MySQL StatefulSet Ready, and the Technitium, Traefik and Authentik server Deployments Ready. The 30 min MUST count from when `release` starts: while the API server does not answer, `release` MUST read again, and the gate gets the time that is left. `--force` MUST skip the checks, not the wait for the API server. On timeout it MUST exit non-zero, release nothing and name the failing checks, or the read error when the API server never answered.
+- **release.fstrim**: Before the gate's first check and on each retry, `release` MUST look on each node for an `fstrim` process running over 5 min whose last argument is an absolute path that `mountpoint` reports is not a mount point (exit 32), kill it with `sudo kill -9`, and print the node, PID and path.
+- **release.order**: `release` MUST release group 2, then 3, then 4, except as **release.retry** allows. Within a group it MUST sort namespaces by name and pack them into batches of at most 20 workloads (Deployments, StatefulSets and CronJobs). A namespace with more than 20 is a batch alone. `uptime-kuma` MUST be the last batch.
+- **release.retry**: When removing a hold fails, `release` MUST try again for up to 2 min. If it still fails, `release` MUST go on with the next batch and leave that namespace held, so a later group can come back while a namespace of an earlier group is still held. A read that fails after the gate MUST also be tried again for up to 2 min.
+- **release.wait**: After each batch, `release` MUST wait up to 10 min until each Deployment and StatefulSet in it has as many Ready replicas as it asks for, then name those that are not and go on.
+- **release.resumable**: `release` MUST skip namespaces that carry no `downscaler/force-downtime`, so it can run again after a stop.
+- **release.summary**: `release` MUST end with the workloads that are not Ready and the namespaces still held, and exit non-zero when there are any. When the last read fails, it MUST still print the summary, with Ready as each batch's wait left it.
+- **status.show**: `status` MUST print each held namespace with its end time, and each group's Ready and total workload counts.
+- **cli.dry-run**: `hold` and `release` MUST accept `--dry-run`, print what they would do and change nothing.
+- **cli.namespace**: `hold` and `release` MUST accept `--namespace` (repeatable) to act on those namespaces only, and MUST refuse a group 1 namespace.
+- **cli.presence**: `hold` and `release` MUST hold the presence claim `infra:restart-waves` for their run, unless `--dry-run`. The claim MUST last 30 min for `hold` and 6 h for `release`, and the verb MUST take the claim again every 5 min while it runs, so the claim holds through a long release. presence keeps its claims in beads-server, a group 4 namespace, so a claim taken while it is held writes nothing until it is back.
+- **operator.settings**: Stack `stacks/kube-downscaler` MUST run GoKubeDownscaler 1.4.4 from its Helm chart in namespace `kube-downscaler`, with `--default-uptime=always`, `--grace-period=0s`, included resources `deployments`, `statefulsets` and `cronjobs`, and excluded namespaces `kube-system`, `kube-downscaler` and `^p-`.
+- **operator.inert**: Without a `downscaler/force-downtime` annotation, the operator MUST change no workload that has no `downscaler/original-replicas` record.
+- **hold.expiry**: When a hold's end time passes, the operator MUST restore every workload it holds there.
+- **tf.ignore**: The Terraform Kubernetes provider MUST ignore annotations matching `^downscaler/` on every stack.
+- **runbook.steps**: `docs/runbooks/proxmox-host-restart.md` MUST run `check` in the pre-flight, silence alerts for 4 h before `hold`, run `release` after the boot, point the NAS watcher's public target at a group 1 host, and record when Vault had a leader. It MUST say that during a maintenance window `check` fails on **check.window** and the restart skips `hold` and `release`.
+
+### Key Entities
+
+- **Restart group**: the `restart-group` label value of a namespace.
+- **Hold**: the `downscaler/force-downtime` annotation on a namespace, with its end time.
+- **Record**: the `downscaler/original-replicas` annotation the operator writes on a workload it scales to 0.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **outcome.check-clean**: `homelab restart check` on the live cluster finds no namespace without a group.
+- **outcome.echo**: On `echo`, a hold takes it to 0 within 60 s, a release brings it back Ready, and a 2 min hold ends by itself within 60 s of its end time.
+- **outcome.rehearsal**: A full hold and release of groups 2 to 4, with the host up, returns every workload to its count, and the summary lists every workload that was not Ready.
+- **outcome.inert**: With the operator running and no hold, no workload changes replicas over 10 min.
+
+## Assumptions
+
+- The R730 HDD mirror stays the only disk for VM volumes (Viktor declined moving volumes to SSD over write wear).
+- Nodes accept `ssh wizard@<node InternalIP>` with passwordless `sudo`, as the runbook uses.
+- About 207 pods (group 1, DaemonSets, `p-*`) still start with the host. The storm shrinks by about half; it does not go away.

@@ -94,6 +94,7 @@ exclude:
   - {namespace: opportunistic-nodes, reason: platform}
   - {namespace: garage, reason: platform}
   - {namespace: sablier, reason: platform}
+  - {namespace: kube-downscaler, reason: platform}
   - {namespace: goldmane-edge-aggregator, reason: platform}
   - {namespace: default, reason: platform}
   - {namespace: tang, reason: platform}
