@@ -634,6 +634,9 @@
     # Windows signs wizard in at boot; the SYSTEM boot task second-signin then
     # signs Emo in and points autologon back at wizard
     # (docs/architecture/viber.md, "After a VM 300 reboot").
+    # ForceAutoLogon stays 0: with 1, Winlogon signs wizard back in on the
+    # console seconds after an RDP client takes wizard's session, and the
+    # client is thrown off (0x5). second-signin sets it to 1 only for its hand-over.
     - name: Start-up | autologon for wizard
       ansible.windows.win_regedit:
         path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon
@@ -642,7 +645,7 @@
         type: string
       loop:
         - {name: AutoAdminLogon, data: "1"}
-        - {name: ForceAutoLogon, data: "1"}
+        - {name: ForceAutoLogon, data: "0"}
         - {name: DefaultUserName, data: wizard}
         - {name: DefaultDomainName, data: "{{ vm300_hostname }}"}
       tags: startup
