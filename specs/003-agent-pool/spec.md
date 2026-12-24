@@ -171,6 +171,8 @@ Viktor asked on 2026-12-24 that harnesses skip the **Pool** when it is unavailab
 - **fallback.stream**: The **Fallback proxy** MUST pass each answer to the client as it arrives and MUST NOT retry once any byte of an answer reached the client.
 - **fallback.log**: Each direct request MUST write one journal line with the path, model, reason and Anthropic's status, and no key or token.
 - **fallback.alert**: An info alert MUST fire when an `agent-pool-fallback@` unit fails to start 3 times in 10 minutes.
+- **fallback.canary**: Once a day, a timer MUST send one request per switched user through that user's **Fallback proxy** direct path, on Haiku with `max_tokens` 1, and log the result. A canary that does not get 200 MUST raise an info alert, so a change on Anthropic's side to what a setup-token needs is found before the **Pool** next fails.
+- **fallback.home**: The **Fallback proxy** MUST be Python 3 standard library only, in `scripts/workstation/` with its tests, next to `agent_pool_client.py`. It MUST NOT change CLIProxyAPI, which runs unmodified (ADR-0052).
 - **fallback.scope**: In-cluster agents, trading-bot and Codex MUST keep sending to the **Pool** without a **Fallback proxy**.
 - **sub.runtime**: **Agent subscriptions** MUST be added and removed in the **Pool**'s admin page, with no Terraform change and no client change.
 - **sub.phase1-claude**: The **Pool** MUST start with one Claude **Agent subscription**: a setup-token minted only for it, read from Vault.
