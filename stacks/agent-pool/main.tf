@@ -153,9 +153,11 @@ locals {
 resource "kubernetes_namespace" "agent_pool" {
   metadata {
     name = local.namespace
+    # group.agent-gateway (spec 007): never held, because the agent that runs
+    # `homelab restart release` reaches its model through this Pool.
     labels = {
       tier            = local.tiers.cluster
-      "restart-group" = "4-nice-to-have"
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

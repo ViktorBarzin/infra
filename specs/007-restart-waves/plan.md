@@ -43,7 +43,7 @@ An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace an
 
 | Group | Namespaces |
 |---|---|
-| `1-critical` | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia |
+| `1-critical` | kube-system, kube-public, kube-node-lease, default, calico-system, tigera-operator, metallb-system, kyverno, kube-downscaler, traefik, cloudflared, technitium, vault, authentik, external-secrets, sealed-secrets, cnpg-system, dbaas, redis, proxmox-csi, nfs-csi, local-path-storage, metrics-server, crowdsec, sablier, turnstile-gate, headscale, xray, nvidia, agent-pool |
 | `2-must-have` | mailserver, vaultwarden, monitoring, ntfy, notify, tang, frigate, tuya-bridge, reverse-proxy, garage |
 | `3-user-facing` | tatkovagradina, cloud, immich, nextcloud, matrix, coturn, tv, stremio, url, website, pages-publish |
 | `4-nice-to-have` | every other namespace |

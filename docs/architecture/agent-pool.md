@@ -74,7 +74,8 @@ Anthropic's plans are not dollar limits, but at one model mix a plan's 5h and we
 
 ## Known limits
 
-- One replica: a restart or a node loss stops every switched client until the pod is back.
+- One replica: a restart or a node loss stops every switched client until the pod is back. Traefik then answers `503 no available server`. A config change restarts it too, because the Deployment is Recreate (one bbolt writer on a ReadWriteOnce volume).
+- Restart group `1-critical` (group.agent-gateway in spec 007): `homelab restart hold` never stops it, so the session that runs `release` keeps its model.
 - Claude Code does not fetch the Meta org's policy limits behind a custom base URL.
 - CLIProxyAPI treats Claude Code as native only within the minor version line it was measured on. A Claude Code minor release that CLIProxyAPI has not measured yet is handled as a foreign client, which rewrites its betas and system prompt, until the image catches up.
 - The admin panel's JavaScript is downloaded from GitHub on first use (`disable-auto-update-panel: true` stops later updates).
