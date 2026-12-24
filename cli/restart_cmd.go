@@ -96,10 +96,10 @@ Deployment, the active Vault pod, the CNPG cluster and its primary, MySQL,
 Technitium, Traefik and the Authentik server. Before each try it kills an
 fstrim that has run over 5 min on a path that is not a mount point. Then
 it removes the hold from group 2, then 3, then 4, in batches of at most 20
-workloads by namespace name, uptime-kuma last, and waits up to 10 min for
-each batch to be Ready. It ends with the workloads that are not Ready and
-exits non-zero when there are any. It skips namespaces that are no longer
-held, so it can run again after a stop.
+workloads by namespace name, forgejo first in its group and uptime-kuma
+last, and waits up to 10 min for each batch to be Ready. It ends with the
+workloads that are not Ready and exits non-zero when there are any. It
+skips namespaces that are no longer held, so it can run again after a stop.
 
 While the API server does not answer, it reads again for up to 30 min. A
 failed hold removal is tried again for up to 2 min. If it still fails,

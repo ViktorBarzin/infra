@@ -59,7 +59,7 @@ func TestRestartRelease_groupsInOrderBatchByBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("release: %v\n%s", err, out)
 	}
-	want := "mailserver,vaultwarden,immich,echo,forgejo,uptime-kuma"
+	want := "mailserver,vaultwarden,immich,forgejo,echo,uptime-kuma"
 	if got := strings.Join(f.writesOf("clear"), ","); got != want {
 		t.Fatalf("released %s, want %s", got, want)
 	}
@@ -80,7 +80,7 @@ func TestRestartRelease_groupsInOrderBatchByBatch(t *testing.T) {
 	for _, line := range []string{
 		"[1/4] 2-must-have: mailserver, vaultwarden (5 workloads) Ready in ",
 		"[2/4] 3-user-facing: immich (3 workloads) Ready in ",
-		"[3/4] 4-nice-to-have: echo, forgejo (3 workloads) Ready in ",
+		"[3/4] 4-nice-to-have: forgejo, echo (3 workloads) Ready in ",
 		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads) Ready in ",
 		"Every released workload is Ready.",
 	} {
@@ -116,6 +116,29 @@ func TestRestartBatches_packing(t *testing.T) {
 		"4-nice-to-have:m=21",
 		"2-must-have:uptime-kuma=1",
 	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("batches\n got %v\nwant %v", got, want)
+	}
+}
+
+// release.order: forgejo leads its group, because apps such as
+// claude-agent clone from it when they start. On 2026-12-24 a rehearsal
+// released claude-agent two batches before forgejo, and its batch waited
+// the full 10 min.
+func TestRestartBatches_forgejoFirst(t *testing.T) {
+	ns := func(name string, n int) rsNamespace {
+		x := rsNamespace{Name: name, Group: rsNiceToHave}
+		for i := 0; i < n; i++ {
+			x.Workloads = append(x.Workloads, rsWorkload{Kind: rsDeployment, Namespace: name, Name: fmt.Sprint(i)})
+		}
+		return x
+	}
+	in := []rsNamespace{ns("a", 15), ns("claude-agent", 5), ns("forgejo", 3)}
+	var got []string
+	for _, b := range rsBatches(in) {
+		got = append(got, fmt.Sprintf("%s=%d", strings.Join(b.names(), "+"), b.count()))
+	}
+	want := []string{"forgejo+a=18", "claude-agent=5"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("batches\n got %v\nwant %v", got, want)
 	}
@@ -301,7 +324,7 @@ func TestRestartRelease_rerunSkipsReleasedNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("release: %v\n%s", err, out)
 	}
-	if got := strings.Join(f.writesOf("clear"), ","); got != "immich,echo,forgejo,uptime-kuma" {
+	if got := strings.Join(f.writesOf("clear"), ","); got != "immich,forgejo,echo,uptime-kuma" {
 		t.Fatalf("released %s", got)
 	}
 	if strings.Contains(out, "mailserver") {
@@ -370,7 +393,7 @@ func TestRestartDryRun_changesNothing(t *testing.T) {
 		"FAIL  traefik: deploy/traefik in traefik: 0/3 Ready",
 		"[1/4] 2-must-have: mailserver, vaultwarden (5 workloads)",
 		"[2/4] 3-user-facing: immich (3 workloads)",
-		"[3/4] 4-nice-to-have: echo, forgejo (3 workloads)",
+		"[3/4] 4-nice-to-have: forgejo, echo (3 workloads)",
 		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads)",
 	}
 	at := 0
@@ -442,7 +465,7 @@ func TestRestartRelease_failedClearIsRetriedThenSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("release with 2 failed removals: %v\n%s", err, out)
 	}
-	if got := strings.Join(f.writesOf("clear"), ","); got != "mailserver,vaultwarden,immich,echo,forgejo,uptime-kuma" {
+	if got := strings.Join(f.writesOf("clear"), ","); got != "mailserver,vaultwarden,immich,forgejo,echo,uptime-kuma" {
 		t.Fatalf("released %s", got)
 	}
 
@@ -452,7 +475,7 @@ func TestRestartRelease_failedClearIsRetriedThenSkipped(t *testing.T) {
 	if err == nil || err.Error() != "1 namespace(s) still held" {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
-	if got := strings.Join(g.writesOf("clear"), ","); got != "mailserver,immich,echo,forgejo,uptime-kuma" {
+	if got := strings.Join(g.writesOf("clear"), ","); got != "mailserver,immich,forgejo,echo,uptime-kuma" {
 		t.Fatalf("released %s", got)
 	}
 	if _, ok := g.namespaces["vaultwarden"].Annotations[rsHoldKey]; !ok {

@@ -29,8 +29,11 @@ const (
 	rsHoldPrefix  = "until "
 	rsPresence    = "infra:restart-waves"
 	rsLastRelease = "uptime-kuma" // released alone, after group 4 (release.order)
-	rsBatchMax    = 20
-	rsNodeUser    = "wizard"
+	// First in its group: claude-agent and ha-fleet-ops clone from Forgejo
+	// when they start (release.order).
+	rsFirstRelease = "forgejo"
+	rsBatchMax     = 20
+	rsNodeUser     = "wizard"
 
 	rsOperatorNamespace  = "kube-downscaler"
 	rsOperatorDeployment = "go-kube-downscaler"

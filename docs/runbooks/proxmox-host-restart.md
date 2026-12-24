@@ -222,8 +222,9 @@ the power-on, iDRAC `Off -> On`, then each target as it comes back, and
 Start it when the watcher posts "every watched target is back", so the
 group 1 checks read fresh status, not the status from before the
 shutdown. It can run for over an hour: up to 30 min for group 1, then
-about 20 batches of up to 10 min each. Start it so that a closed shell
-does not stop it, and follow the log:
+about 20 batches of up to 10 min each. A rehearsal with the VMs up took
+59 min, and groups 2 and 3 were back after 12 min. Start it so that a
+closed shell does not stop it, and follow the log:
 
 ```sh
 setsid nohup homelab restart release > ~/restart-release.log 2>&1 &
@@ -246,7 +247,8 @@ because presence keeps its claims there.
    one that runs over 5 min on a path that is not a mount point, and
    prints the node, PID and path.
 3. Then it releases group 2, then 3, then 4, in batches of at most 20
-   workloads, with `uptime-kuma` last. Each batch waits up to 10 min until
+   workloads, `forgejo` first in its group and `uptime-kuma` last. Each
+   batch waits up to 10 min until
    its Deployments and StatefulSets are Ready. It names the late ones and
    starts the next batch.
 4. It ends with the workloads that are not Ready, and exits non-zero when
@@ -341,3 +343,29 @@ shutdown POST to the last done check.
 | Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Vault leader | Done checks green | Total |
 |---|---|---|---|---|---|---|---|
 | 2026-12-23 | 8 min 40 s | 76 min (cleaning) | 7 min 22 s, with one extra POST for the BIOS job | 96 min: VMs started in 2 min, node2 held 60 min by the `fstrim` fault | 43 min after the VMs started | 15:36 UTC | 3 h 10 min |
+
+## Rehearse without a restart
+
+`hold` and `release` work the same with the host up, so a rehearsal tests
+them and the start order of the apps. It does not test the VM boot, the
+group 1 checks on cold nodes, or the stuck `fstrim`, which needs a node
+reboot. The apps of groups 2 to 4 are down for about an hour, so run it at
+night.
+
+1. Run `homelab restart check`, and save `homelab restart status`.
+2. Silence Alertmanager for 2 h, as in "Quiet mode".
+3. Run `hold` and `release` from one detached shell, so the release runs
+   even when the agent that started it stops. `release` runs even when
+   `hold` exits non-zero, and prints `Nothing is held.` if it held nothing:
+   ```sh
+   setsid nohup sh -c 'homelab restart hold --for 2h; homelab restart release' \
+     > ~/restart-rehearsal.log 2>&1 &
+   ```
+   Set `--for` longer than the release. With `--for 1h`, the hold ended
+   during the last batches, and the operator brought those back at once.
+4. When the log ends with `Every released workload is Ready.`, compare
+   `homelab restart status` with the saved one and expire the silence.
+
+A batch that waits the full 10 min names its late workloads. Read them:
+an app that waits for an app in a later batch needs a change to the
+release order, as Forgejo needed.

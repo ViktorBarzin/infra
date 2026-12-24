@@ -47,10 +47,10 @@ func (b rsBatch) line(i, of int) string {
 }
 
 // rsBatches orders namespaces for release (release.order): by group, then
-// by name, packed greedily into batches of at most rsBatchMax workloads.
-// A namespace over rsBatchMax is a batch alone, and uptime-kuma is the
-// last batch. A held namespace in group 1 comes first; one with no group
-// comes after group 4.
+// by name with forgejo first, packed greedily into batches of at most
+// rsBatchMax workloads. A namespace over rsBatchMax is a batch alone, and
+// uptime-kuma is the last batch. A held namespace in group 1 comes first;
+// one with no group comes after group 4.
 func rsBatches(nss []rsNamespace) []rsBatch {
 	byGroup := map[rsGroup][]rsNamespace{}
 	var last []rsNamespace
@@ -64,7 +64,13 @@ func rsBatches(nss []rsNamespace) []rsBatch {
 	var out []rsBatch
 	for _, g := range []rsGroup{rsCritical, rsMustHave, rsUserFacing, rsNiceToHave, rsNoGroup} {
 		list := byGroup[g]
-		sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+		sort.Slice(list, func(i, j int) bool {
+			fi, fj := list[i].Name == rsFirstRelease, list[j].Name == rsFirstRelease
+			if fi != fj {
+				return fi
+			}
+			return list[i].Name < list[j].Name
+		})
 		cur := rsBatch{Group: g}
 		flush := func() {
 			if len(cur.Namespaces) > 0 {

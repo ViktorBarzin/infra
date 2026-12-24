@@ -48,9 +48,11 @@ Counted against the live cluster on 2026-12-23, with these lists:
 2. Within 30 s the operator scales each Deployment and StatefulSet there to 0, suspends each CronJob, and writes the record. A workload already at 0 gets no record and stays at 0.
 3. `hold` waits up to 5 min for that, then names any workload that is not at 0 (hold.wait).
 
+The hold is in the namespace annotations and the records on the workloads, not in the operator. A restart of the operator pod during a hold brings nothing back.
+
 A hold ends in one of two ways:
 
-- **`release`** waits up to 30 min for group 1: the operator, a Vault pod with `vault-active=true`, the dbaas Postgres cluster and its primary, the dbaas MySQL StatefulSet, and the Technitium, Traefik and Authentik server Deployments, all Ready (release.gate). The 30 min starts with `release`, so it also covers the wait for the API server. While it waits, it kills the stuck `fstrim` that held k8s-node2 for 60 min on 2026-12-23 (release.fstrim). Then it removes the hold from group 2, then 3, then 4, in batches of at most 20 workloads by namespace name, `uptime-kuma` last (release.order). Each batch waits up to 10 min for Ready. With the lists above that is about 20 batches. The operator scales each workload with a record back to its count. A hold removal that fails is tried again for 2 min. If it still fails, `release` goes on with the next batch, names the namespace at the end and exits non-zero, and a second run finishes it (release.retry).
+- **`release`** waits up to 30 min for group 1: the operator, a Vault pod with `vault-active=true`, the dbaas Postgres cluster and its primary, the dbaas MySQL StatefulSet, and the Technitium, Traefik and Authentik server Deployments, all Ready (release.gate). The 30 min starts with `release`, so it also covers the wait for the API server. While it waits, it kills the stuck `fstrim` that held k8s-node2 for 60 min on 2026-12-23 (release.fstrim). Then it removes the hold from group 2, then 3, then 4, in batches of at most 20 workloads by namespace name, `uptime-kuma` last (release.order). `forgejo` goes first in its group, because claude-agent and ha-fleet-ops clone from it when they start. Each batch waits up to 10 min for Ready. With the lists above that is about 20 batches. The operator scales each workload with a record back to its count. A hold removal that fails is tried again for 2 min. If it still fails, `release` goes on with the next batch, names the namespace at the end and exits non-zero, and a second run finishes it (release.retry).
 - **The end time passes.** The operator restores every workload it holds there at once, with no `release` (hold.expiry). A forgotten release still brings every app back.
 
 ## The operator settings
@@ -76,6 +78,8 @@ Set in `stacks/kube-downscaler/main.tf` (operator.settings):
 
 ## Known limits
 
+- **Measured with the VMs up, 2026-12-24.** `hold` took 38 s for 160 namespaces. `release` took 59 min in 21 batches; groups 2 and 3 were back after 12 min. In 2 min averages, `sdc` stayed at or under 76 % busy and 56 ms await, and 13 of 206 pods restarted, most while waiting for a database in their own namespace. When a hold ended with no release, the operator restored the same apps at once: 24 min until every pod was Ready, 19 pods restarted, and `sdc` was still 77 % busy at 51 ms await 20 min in. On 2026-12-23 the boot itself reached 87 % busy and 130 ms.
+- **Slow starters set the pace of group 4.** paperless-ngx takes about 10 min to be Ready, so its batch waits the full 10 min.
 - **The storm about halves; it does not go away.** About 207 pods still start with the host: group 1, the DaemonSets and `p-*`. About 253 are held and come back in waves.
 - **Sablier apps are held like any other.** 1.4.4 has no flag to exclude them by label, only by name. A Sablier app parked at 0 at the hold stays at 0 with no record, so `release` leaves it at 0 for Sablier. If a visitor wakes a held Sablier app, the operator sets it back to 0 within 30 s and records the woken count. `release` then brings it back awake, and Sablier parks it later.
 - **A CronJob held over its schedule runs once at release** when it has no `startingDeadlineSeconds`, because Kubernetes starts the last missed run.
