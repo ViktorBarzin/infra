@@ -6,7 +6,8 @@
 #     picture layout (see touchpad.js);
 #   - a viewport that covers the notch and does not zoom the page;
 #   - a web app manifest whose start URL signs in, so "Add to Home Screen" on an
-#     iPhone gives a full-screen app that opens straight into the browser.
+#     iPhone gives a full-screen app that opens straight into the browser, with
+#     its own icon.
 # Patching the image's own files at start-up, rather than shipping a copy of
 # index.html, keeps this working when the neko image (and its hashed bundle
 # names) is upgraded.
@@ -16,6 +17,10 @@ set -eu
 
 cp -a /var/www/. /www/
 cp /client/touchpad.js /client/touchpad.css /www/
+# Home Screen icon: a globe instead of neko's cat.
+cp /client/icon-180.png /www/apple-touch-icon.png
+cp /client/icon-192.png /www/android-chrome-192x192.png
+cp /client/icon-512.png /www/android-chrome-512x512.png
 
 head='<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">'
 head="$head"'<meta name="apple-mobile-web-app-capable" content="yes">'
