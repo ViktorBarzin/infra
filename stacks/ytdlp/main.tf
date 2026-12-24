@@ -135,7 +135,7 @@ resource "kubernetes_deployment" "ytdlp" {
       }
       spec {
         container {
-          image = "ghcr.io/alexta69/metube:2026.12.17@sha256:a1e9f7e68fe269eaacd4d6cead981dc2c740f8fe338e1064041a61bd80f65bf8"
+          image = "ghcr.io/alexta69/metube:2026.12.24@sha256:fe1db8c44aab65141376a7e4057fee1bc42e5ed3277cada2432cf83992566132"
           name  = "metube"
           env {
             name  = "PUID"
