@@ -23,6 +23,17 @@
       ],
       "matchNewValue": "4.105.0",
       "enabled": false
+    },
+    {
+      "description": "rails revert 2026-12-24 pipeline #6062: stack traefik failed after this bump: its verify checks failed (scripts/verify/run exit 1; newly failing: no middleware 'does not exist' errors past 60s after pod start (15m)) (commit 684b63a4)",
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "traefik"
+      ],
+      "matchNewValue": "43.4.0",
+      "enabled": false
     }
   ]
 }
