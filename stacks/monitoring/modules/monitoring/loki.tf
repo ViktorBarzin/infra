@@ -1595,9 +1595,15 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # fired every night from 2026-09-02 (the day the CronJob was applied).
             # Its Role is scoped to resource_names vault-0/1/2, so the exclusion
             # cannot hide an exec into any other pod in the namespace.
+            # Also excluded: Ivan's agent (ivanpetrov:ivanpetrov-agent) when
+            # RBAC refuses it (403). Ivan owns the tatkovagradina database and
+            # reads it through postgresql-lb (docs/agents/databases.md); his
+            # agent tried exec psql into dbaas four times on 2026-12-17..21 and
+            # each refusal fired this rule. An exec by it that succeeds, or one
+            # by any other actor, still fires.
             {
               alert  = "K8sExecIntoSensitiveNamespace"
-              expr   = "sum(count_over_time({job=\"kubernetes-audit\"} | json | verb=\"create\" | objectRef_resource=\"pods\" | objectRef_subresource=\"exec\" | objectRef_namespace=~\"vault|kube-system|dbaas|cnpg-system\" | user_username!~\"^(me@viktorbarzin\\\\.me|system:serviceaccount:vault:vault-audit-rotate)$\" [5m])) > 0"
+              expr   = "sum(count_over_time({job=\"kubernetes-audit\"} | json | verb=\"create\" | objectRef_resource=\"pods\" | objectRef_subresource=\"exec\" | objectRef_namespace=~\"vault|kube-system|dbaas|cnpg-system\" | user_username!~\"^(me@viktorbarzin\\\\.me|system:serviceaccount:vault:vault-audit-rotate)$\" | user_username!=\"system:serviceaccount:ivanpetrov:ivanpetrov-agent\" or responseStatus_code!=\"403\" [5m])) > 0"
               for    = "0m"
               labels = { severity = "warning", lane = "security" }
               annotations = {
