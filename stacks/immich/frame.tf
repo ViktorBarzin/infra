@@ -102,7 +102,7 @@ resource "kubernetes_deployment" "immich-frame" {
           # <= v1.0.33.0 crashed deserializing Immich v3 API responses
           # (immichFrame/immichFrame#653), so this ran the floating immich_v3
           # compat tag until 2026-10-12; v1.0.34+ supports Immich v3.
-          image = "ghcr.io/immichframe/immichframe:v1.0.40.0@sha256:907902c8be42629ea71b13e5f5b7996d83f2420270e2c404ebf282d2fd00c39a"
+          image = "ghcr.io/immichframe/immichframe:v1.0.41.0@sha256:207b342bdc762358308fa73d0491e9b1c3fcf256d70701c01525f1db04975848"
           name  = "immich-frame"
           resources {
             requests = {
