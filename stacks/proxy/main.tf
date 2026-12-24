@@ -29,7 +29,7 @@ locals {
   # x264). Runs after the broker's Xorg GLX-disable initContainer (memory
   # #10279). Bump on a deliberate neko upgrade. The broker creates browsers
   # with it, and neko.tf keeps it cached on the GPU node.
-  neko_image = "ghcr.io/m1k1o/neko/nvidia-chromium:3.1.4@sha256:0a00e6d56b3c09615c59eba944c4b513497058bbe1c231419f2ffb6743d11ed7"
+  neko_image = "ghcr.io/m1k1o/neko/nvidia-chromium:3.2.0@sha256:f6fc7aaa2541bcf04b8af6513864725149f065840902086d02874a8cbc04ec2a"
 }
 
 resource "kubernetes_namespace" "proxy" {
