@@ -3492,6 +3492,9 @@
       loop:
         - { src: t3-mint, dest: t3-mint }
         - { src: workstation/claude-auth-sync.sh, dest: claude-auth-sync }
+        - { src: workstation/agent_pool_fallback.py, dest: agent-pool-fallback }
+      register: devvm_t3_helper_scripts
+      notify: restart agent-pool-fallback
 
     # needrestart (restart mode 'a') restarts a service whose processes run a
     # deleted binary after any apt install. Each user's T3 server holds the
@@ -3510,6 +3513,21 @@
           # Managed by infra playbooks/devvm.yml. Never restart a user's T3
           # server after an apt install: it would end every running T3 turn.
           $nrconf{override_rc}{qr(^t3-serve@.+\.service$)} = 0;
+
+    # Each user's Fallback proxy carries that user's streaming answers. An
+    # unattended libssl3, libc or python3 update would otherwise make
+    # needrestart restart every proxy at once and cut those answers. The new
+    # library loads at the next proxy restart (a new proxy script or a reboot).
+    - name: Keep needrestart from restarting the per-user Fallback proxies
+      ansible.builtin.copy:
+        dest: /etc/needrestart/conf.d/51-agent-pool-fallback.conf
+        mode: "0644"
+        owner: root
+        group: root
+        content: |
+          # Managed by infra playbooks/devvm.yml. Never restart a user's
+          # Fallback proxy after an apt install: it would cut in-flight answers.
+          $nrconf{override_rc}{qr(^agent-pool-fallback@.+\.service$)} = 0;
 
     # T3's machine policy, read by every T3 server on the box when it starts.
     # Update checks stay on so each server fetches T3's model list every hour;
@@ -3596,6 +3614,9 @@
         - t3-backup-state.timer
         - t3-prune-subagents@.service
         - t3-prune-subagents@.timer
+        - agent-pool-fallback@.service
+        - agent-pool-fallback-canary@.service
+        - agent-pool-fallback-canary@.timer
         - t3-provision-users.service
         - t3-provision-users.timer
         - tmux-persist-save.service
@@ -3647,8 +3668,9 @@
             group: root
           notify: reload systemd
 
-    # The templates (t3-serve@, claude-auth-sync@, playwright-*@) are enabled
-    # per user by the provisioner, not here. tmux-persist-restore runs once at
+    # The templates (t3-serve@, claude-auth-sync@, playwright-*@,
+    # agent-pool-fallback@ and its canary) are enabled per user by the
+    # provisioner, not here. tmux-persist-restore runs once at
     # boot, so it is enabled and never started from here.
     - name: Enable the t3 service layer timers and services
       ansible.builtin.systemd_service:
@@ -6225,6 +6247,20 @@
     - name: reload systemd
       ansible.builtin.systemd_service:
         daemon_reload: true
+
+    # Defined after "reload systemd", so a changed unit file is loaded first.
+    # Only when the proxy script itself changed, not another helper in the same
+    # loop: a restart cuts the user's in-flight answers. try-restart leaves
+    # stopped instances (agent_pool off) stopped, and failed ones too: their
+    # users are on the Pool until the provisioner's next run starts them.
+    - name: restart agent-pool-fallback
+      ansible.builtin.command: systemctl try-restart 'agent-pool-fallback@*.service'
+      changed_when: true
+      when: >-
+        devvm_t3_helper_scripts.results
+        | selectattr('item.dest', 'equalto', 'agent-pool-fallback')
+        | selectattr('changed')
+        | list | length > 0
 
     - name: reload udev
       ansible.builtin.shell: |

@@ -1,0 +1,36 @@
+[Unit]
+Description=Agent pool fallback proxy for %i (spec 003 fallback.unit)
+Documentation=https://github.com/ViktorBarzin/infra/blob/master/docs/architecture/agent-pool.md
+After=network.target
+# A crash loop must not leave the user's clients on a dead port. After 5
+# starts in 10 minutes the unit stays failed, and OnFailure= runs the
+# provisioner, which finds /healthz down (the start limit refuses its
+# enable --now) and points the user at the Pool. The default limit (5 in
+# 10 s) misses a proxy that crashes a few seconds after each start.
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+OnFailure=t3-provision-users.service
+
+[Service]
+Type=simple
+User=%i
+Group=%i
+Environment=HOME=/home/%i
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# Journal lines are the alert source; unbuffered so they land at once.
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/bin/agent-pool-fallback serve
+Restart=always
+RestartSec=1
+# direct: an auto-restart skips the failed state, so OnFailure= fires only
+# when the start limit stops the unit, not on every crash. The journal still
+# logs "Failed with result" per crash for the alert.
+RestartMode=direct
+
+# It reads the Client key and setup-token from the user's home, so no
+# ProtectHome; only hardening that leaves those reads alone.
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

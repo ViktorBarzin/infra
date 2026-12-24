@@ -5,8 +5,12 @@
 #     and pi point at the Pool; the key never reaches a log line
 #   - on, no key on disk and no admin token: nothing changes, one log line
 #   - on, key already on disk: Vault is not asked again
-#   - off: the Pool settings come out, pi gets its old sign-in back, and the
-#     key file goes
+#   - fallback.unit and fallback.clients: with the unit file installed, the
+#     user's Fallback proxy and canary timer are enabled; a proxy that answers
+#     /healthz gets the clients, otherwise (or with no unit file) the Pool does;
+#     so does a listener on the port that another user (or root) owns
+#   - off: the Pool and Fallback proxy settings come out, both units are
+#     disabled, pi gets its old sign-in back, and the key file goes
 #   - the shell loaders (profile.d and start-claude.sh) skip the user's
 #     setup-token while the key file exists, so a new session does not warn
 #     that both it and apiKeyHelper are set (switch.no-notice)
@@ -48,6 +52,29 @@ vault_admin() {
   [[ "${NO_TOKEN:-0}" == 1 ]] && return 2
   [[ "$*" == "kv get -field=client_key_alice secret/agent-pool" ]] && echo "$KEY"
 }
+# systemd and the proxy's /healthz are fakes: UNIT_INSTALLED says whether the
+# playbook shipped agent-pool-fallback@.service, HEALTHY whether it answers.
+id() { if [[ "$*" == "-u alice" ]]; then echo 1001; else command id "$@"; fi; }
+systemctl() {
+  echo "systemctl $*" >> "$CALLS"
+  [[ "$1" == cat ]] && { [[ "${UNIT_INSTALLED:-0}" == 1 ]]; return; }
+  return 0
+}
+curl() { echo "curl $*" >> "$CALLS"; [[ "${HEALTHY:-0}" == 1 ]] && printf 200 || printf 000; }
+sleep() { :; }
+# ss lists the port's listeners. OWNER is the uid the listener runs as
+# ("root" prints no uid, as ss does for uid 0); SQUAT adds a second listener
+# owned by uid 1002.
+ss() {
+  echo "ss $*" >> "$CALLS"
+  [[ "${HEALTHY:-0}" == 1 ]] || return 0
+  local owner="uid:${OWNER:-1001} "; [[ "${OWNER:-}" == root ]] && owner=""
+  echo "LISTEN 0 5 127.0.0.1:28001 0.0.0.0:* ${owner}ino:1 sk:1 cgroup:/system.slice/x <->"
+  [[ "${SQUAT:-0}" == 1 ]] && echo "LISTEN 0 5 [::1]:28001 [::]:* uid:1002 ino:2 sk:2 cgroup:/user.slice/x <->"
+  return 0
+}
+LOCAL_URL="http://127.0.0.1:28001"
+pi_url() { jq -r .providers.anthropic.baseUrl "$HOME_DIR/.pi/agent/models.json"; }
 keyfile="$HOME_DIR/.config/agent-pool/client-key"
 setting() { jq -r "$1" "$HOME_DIR/.claude/settings.json"; }
 
@@ -70,17 +97,54 @@ ok "pi base URL" test "$(jq -r .providers.anthropic.baseUrl "$HOME_DIR/.pi/agent
 ok "pi key reads the file" test "$(jq -r .anthropic.key "$HOME_DIR/.pi/agent/auth.json")" = "!cat $keyfile"
 no "the key never reaches a log line" grep -q "$KEY" "$CALLS"
 
+no "no unit file: systemd is not asked to start anything" grep -q "systemctl enable" "$CALLS"
+no "no unit file: the proxy is not probed" grep -q "^curl" "$CALLS"
+
 # 3. key on disk: Vault not asked
 : > "$CALLS"
 install_agent_pool alice true
 no "second run does not ask Vault" grep -q "^vault" "$CALLS"
 
-# 4. off
+# 3b. unit installed but the proxy does not answer: the Pool keeps the clients
 : > "$CALLS"
-install_agent_pool alice false
+UNIT_INSTALLED=1 HEALTHY=0 install_agent_pool alice true
+ok "unhealthy: the proxy unit is enabled" grep -q "^systemctl enable --now agent-pool-fallback@alice.service" "$CALLS"
+ok "unhealthy: the canary timer is enabled" grep -q "^systemctl enable --now agent-pool-fallback-canary@alice.timer" "$CALLS"
+ok "unhealthy: the proxy's own port is probed" grep -q "$LOCAL_URL/healthz" "$CALLS"
+ok "unhealthy: Claude Code stays on the Pool" test "$(setting .env.ANTHROPIC_BASE_URL)" = "$AGENT_POOL_URL"
+ok "unhealthy: pi stays on the Pool" test "$(pi_url)" = "$AGENT_POOL_URL"
+ok "unhealthy: it is logged" grep -q "WARN: Fallback proxy for alice" "$CALLS"
+
+# 3c. unit installed and healthy: the clients move to the Fallback proxy
+: > "$CALLS"
+UNIT_INSTALLED=1 HEALTHY=1 install_agent_pool alice true
+ok "healthy: Claude Code points at the proxy" test "$(setting .env.ANTHROPIC_BASE_URL)" = "$LOCAL_URL"
+ok "healthy: pi points at the proxy" test "$(pi_url)" = "$LOCAL_URL"
+ok "healthy: the key helper stays" test "$(setting .apiKeyHelper)" = "cat $keyfile"
+no "healthy: nothing to warn about" grep -q "WARN" "$CALLS"
+ok "healthy: the listener's owner is checked" grep -q "^ss .*sport = :28001" "$CALLS"
+
+# 3d. something answers /healthz on the port, but it is not alice's: the
+#     clients go back to the Pool, so no other user sees her key or prompts
+for squatter in "OWNER=1002" "OWNER=root" "SQUAT=1"; do
+  : > "$CALLS"
+  eval "UNIT_INSTALLED=1 HEALTHY=1 $squatter install_agent_pool alice true"
+  ok "$squatter: Claude Code goes back to the Pool" test "$(setting .env.ANTHROPIC_BASE_URL)" = "$AGENT_POOL_URL"
+  ok "$squatter: pi goes back to the Pool" test "$(pi_url)" = "$AGENT_POOL_URL"
+  ok "$squatter: it is logged" grep -q "WARN: .*28001.*not alice's" "$CALLS"
+done
+UNIT_INSTALLED=1 HEALTHY=1 install_agent_pool alice true  # back on the proxy for step 4
+ok "owned again: Claude Code points at the proxy" test "$(setting .env.ANTHROPIC_BASE_URL)" = "$LOCAL_URL"
+
+# 4. off, from the Fallback proxy
+: > "$CALLS"
+UNIT_INSTALLED=1 install_agent_pool alice false
 no "off removes the key file" test -e "$keyfile"
 ok "off removes the key helper" test "$(setting .apiKeyHelper)" = null
 ok "off removes the base URL" test "$(setting .env.ANTHROPIC_BASE_URL)" = null
+ok "off removes pi's proxy base URL" test "$(pi_url)" = null
+ok "off stops the proxy unit" grep -q "^systemctl disable --now agent-pool-fallback@alice.service" "$CALLS"
+ok "off stops the canary timer" grep -q "^systemctl disable --now agent-pool-fallback-canary@alice.timer" "$CALLS"
 ok "off gives pi its old sign-in back" test "$(jq -r .anthropic.key "$HOME_DIR/.pi/agent/auth.json")" = "!old"
 ok "off is logged" grep -q "agent pool OFF -> alice" "$CALLS"
 
@@ -88,6 +152,13 @@ ok "off is logged" grep -q "agent pool OFF -> alice" "$CALLS"
 : > "$CALLS"
 install_agent_pool alice false
 no "a second off logs nothing" grep -q "OFF" "$CALLS"
+no "off with no unit file leaves systemd alone" grep -q "systemctl disable" "$CALLS"
+
+# 5b. off from the Pool URL: pi's Pool base URL goes too
+install_agent_pool alice true
+: > "$CALLS"
+install_agent_pool alice false
+ok "off removes pi's Pool base URL" test "$(pi_url)" = null
 
 # 6. the setup-token loaders: skipped while switched, loaded again after off
 LOADER="$DIR/../playbooks/files/devvm/25-claude-oauth-token.sh"

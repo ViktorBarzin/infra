@@ -417,6 +417,10 @@ _Avoid_: proxy (alone), CLIProxy, gateway
 The key one person or one agent uses to reach the **Pool**. It names who made each request, never which **Agent subscription** served it.
 _Avoid_: API key, token, proxy key
 
+**Fallback proxy**:
+A small proxy each switched devvm user runs as themselves. Their harnesses send to it, and it sends each request to the **Pool**. Only when the **Pool** cannot be reached does it send the request to Anthropic with the user's own setup-token.
+_Avoid_: failover, local pool, sidecar
+
 **Session store**:
 The one lasting record of every agent session on the devvm, kept so the sessions can be queried and restored. Every view of past sessions is a copy that can be rebuilt from it.
 _Avoid_: claude-sessions DB, transcript DB, ClickHouse (alone)
