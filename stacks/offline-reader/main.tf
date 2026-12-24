@@ -23,6 +23,7 @@ resource "kubernetes_namespace" "offline_reader" {
     labels = {
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
+      "restart-group"   = "4-nice-to-have"
     }
   }
   lifecycle {

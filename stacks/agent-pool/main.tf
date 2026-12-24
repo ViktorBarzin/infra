@@ -154,7 +154,8 @@ resource "kubernetes_namespace" "agent_pool" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

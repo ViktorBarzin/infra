@@ -5,7 +5,8 @@ resource "kubernetes_namespace" "nfs_csi" {
   metadata {
     name = "nfs-csi"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

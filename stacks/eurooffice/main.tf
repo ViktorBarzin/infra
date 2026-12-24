@@ -29,7 +29,8 @@ resource "kubernetes_namespace" "eurooffice" {
     name = "eurooffice"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {
@@ -215,12 +216,12 @@ module "ingress" {
   # carries a JWT signed with the shared secret, which the Document Server
   # verifies. Authentik forward-auth would redirect the iframe load for a
   # browser without an Authentik cookie.
-  auth            = "none"
-  dns_type        = "proxied"
-  namespace       = kubernetes_namespace.eurooffice.metadata[0].name
-  name            = "eurooffice"
+  auth      = "none"
+  dns_type  = "proxied"
+  namespace = kubernetes_namespace.eurooffice.metadata[0].name
+  name      = "eurooffice"
   # No Turnstile gate: its editor loads in an iframe inside Nextcloud (docs/plans/2026-10-16-turnstile-sitewide-design.md).
-  turnstile = false
+  turnstile       = false
   tls_secret_name = var.tls_secret_name
   # Matches the Document Server's own 100 MB upload cap.
   max_body_size = "100m"

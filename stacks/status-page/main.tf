@@ -12,7 +12,8 @@ resource "kubernetes_namespace_v1" "status_page" {
   metadata {
     name = "status-page"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
 }

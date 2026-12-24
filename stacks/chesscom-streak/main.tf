@@ -35,6 +35,7 @@ resource "kubernetes_namespace_v1" "chesscom_streak" {
       # Admits this namespace through chrome-service's CDP NetworkPolicy
       # (chrome-service-ws-ingress) — without it the CDP dial is dropped.
       "chrome-service.viktorbarzin.me/client" = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

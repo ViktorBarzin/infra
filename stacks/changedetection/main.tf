@@ -8,7 +8,8 @@ resource "kubernetes_namespace" "changedetection" {
     name = "changedetection"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

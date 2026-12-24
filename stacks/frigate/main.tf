@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "frigate" {
   metadata {
     name = "frigate"
     labels = {
-      tier = local.tiers.gpu
+      tier            = local.tiers.gpu
+      "restart-group" = "2-must-have"
     }
     # labels = {
     #   "istio-injection" : "enabled"

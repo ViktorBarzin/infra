@@ -7,7 +7,8 @@ resource "kubernetes_namespace" "immich" {
   metadata {
     name = "freshrss"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

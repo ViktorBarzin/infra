@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "k8s_portal" {
   metadata {
     name = "k8s-portal"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

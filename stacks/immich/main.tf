@@ -153,6 +153,7 @@ resource "kubernetes_namespace" "immich" {
       # so this stack can own the tier-quota with a higher memory cap.
       "resource-governance/custom-quota" = "true"
       tier                               = local.tiers.gpu
+      "restart-group"                    = "3-user-facing"
     }
   }
   lifecycle {
@@ -425,8 +426,8 @@ resource "kubernetes_deployment" "immich_server" {
         # logs and exits 0. Alert on the failure mode:
         # InternalMailAuthFailure (stacks/monitoring/modules/monitoring/loki.tf).
         init_container {
-          name    = "seed-smtp-password"
-          image   = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
+          name  = "seed-smtp-password"
+          image = "ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0@sha256:bcf0e3c6a35df94ee8cd7ad413b5d1a5a0ff18fead0bb241b413f6d664110310"
           command = ["/bin/sh", "-c", <<-EOT
             if [ -z "$SMTP_PASSWORD" ]; then
               echo "[seed-smtp-password] SMTP_PASSWORD is empty; leaving the stored value alone"

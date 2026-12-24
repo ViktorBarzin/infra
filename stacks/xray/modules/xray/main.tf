@@ -11,7 +11,8 @@ resource "kubernetes_namespace" "xray" {
   metadata {
     name = "xray"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

@@ -115,7 +115,8 @@ resource "kubernetes_namespace" "renovate" {
     name = local.namespace
     labels = {
       # Aux tier: tier-4-aux priority, aux quota (2 CPU / 3Gi requests).
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

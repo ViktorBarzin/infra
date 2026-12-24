@@ -96,7 +96,8 @@ resource "kubernetes_namespace" "gate" {
     labels = {
       "istio-injection" : "disabled"
       # edge, not aux: every gated site's requests pass through the shim.
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

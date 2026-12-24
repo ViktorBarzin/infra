@@ -7,7 +7,8 @@ resource "kubernetes_namespace" "technitium" {
   metadata {
     name = "technitium"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
     # stale cache error when trying to resolve
     # labels = {

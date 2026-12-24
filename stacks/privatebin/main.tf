@@ -10,7 +10,8 @@ resource "kubernetes_namespace" "privatebin" {
     name = "privatebin"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {
@@ -189,7 +190,7 @@ module "ingress" {
   # encrypted; AI scrapers gain nothing from indexing them. anti_ai_scraping
   # defaults on for auth=none, which is the existing protection.
   # auth = "none": Client-side encrypted pastes — AI scrapers gain nothing from indexing; anti-AI middleware fronts the ingress. No backend user auth by design.
-  auth                           = "none"
+  auth = "none"
   # No Turnstile gate either (infra#319): when Turnstile fails, the gate falls
   # back to the shared Anubis, whose post-challenge redirect is built server-side
   # and drops the URL fragment, which is the paste's decryption key, so the first

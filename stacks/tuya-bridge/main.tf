@@ -3,7 +3,8 @@ resource "kubernetes_namespace" "tuya-bridge" {
     name = "tuya-bridge"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "2-must-have"
     }
   }
   lifecycle {

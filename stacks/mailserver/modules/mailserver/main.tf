@@ -12,7 +12,8 @@ resource "kubernetes_namespace" "mailserver" {
   metadata {
     name = "mailserver"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "2-must-have"
     }
     # connecting via localhost does not seem to work?
     # labels = {

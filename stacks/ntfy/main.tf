@@ -10,7 +10,8 @@ resource "kubernetes_namespace" "ntfy" {
   metadata {
     name = "ntfy"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "2-must-have"
     }
   }
   lifecycle {

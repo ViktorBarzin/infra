@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "website" {
     name = "website"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-user-facing"
     }
   }
   lifecycle {

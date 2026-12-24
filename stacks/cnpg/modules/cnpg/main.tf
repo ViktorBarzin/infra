@@ -7,7 +7,8 @@ resource "kubernetes_namespace" "cnpg_system" {
   metadata {
     name = "cnpg-system"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

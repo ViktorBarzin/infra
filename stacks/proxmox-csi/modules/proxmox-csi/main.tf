@@ -4,6 +4,7 @@ resource "kubernetes_namespace" "proxmox_csi" {
     labels = {
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "1-critical"
     }
   }
   lifecycle {

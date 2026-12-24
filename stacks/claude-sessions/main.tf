@@ -46,6 +46,7 @@ resource "kubernetes_namespace" "claude_sessions" {
       # the Session viewer shares it (ADR-0057), so this namespace carries its
       # own LimitRange below. The tier quota (limits 16Gi) still applies.
       "resource-governance/custom-limitrange" = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

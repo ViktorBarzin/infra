@@ -10,7 +10,8 @@ resource "kubernetes_namespace" "vault" {
   metadata {
     name = "vault"
     labels = {
-      tier = local.tiers.core
+      tier            = local.tiers.core
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {
@@ -2365,6 +2366,7 @@ resource "kubernetes_namespace" "user_namespace" {
       tier                               = "4-aux"
       "resource-governance/custom-quota" = "true"
       "managed-by"                       = "vault-user-onboarding"
+      "restart-group"                    = "4-nice-to-have"
     }
   }
   lifecycle {

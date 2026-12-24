@@ -30,9 +30,10 @@ variable "tls_secret_name" {
 module "console" {
   source = "../../modules/kubernetes/tanstack_app"
 
-  name         = local.cloud_console_name
-  display_name = "Cloud"
-  tier         = local.tiers.aux
+  name          = local.cloud_console_name
+  display_name  = "Cloud"
+  tier          = local.tiers.aux
+  restart_group = "3-user-facing"
 
   # Private ghcr package (the GitHub mirror is private): ghcr-credentials is
   # copied in by Kyverno (stacks/kyverno ghcr-credentials.tf, "cloud").

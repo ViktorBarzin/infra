@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "aiostreams" {
       "istio-injection" : "disabled"
       # The module's own tier, which its pods already carry; the namespace
       # lacked it, so Kyverno injected no priority class (found 2026-10-02).
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

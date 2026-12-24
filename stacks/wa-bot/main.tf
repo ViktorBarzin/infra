@@ -24,7 +24,8 @@ resource "kubernetes_namespace" "wa_bot" {
   metadata {
     name = local.name
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

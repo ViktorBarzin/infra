@@ -184,6 +184,7 @@ resource "kubernetes_namespace" "llama_cpp" {
     labels = {
       tier              = local.tiers.gpu
       "istio-injection" = "disabled"
+      "restart-group"   = "4-nice-to-have"
     }
   }
   lifecycle {

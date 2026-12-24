@@ -35,7 +35,8 @@ resource "kubernetes_namespace" "bastion" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

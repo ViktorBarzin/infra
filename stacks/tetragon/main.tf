@@ -137,7 +137,8 @@ resource "kubernetes_namespace" "tetragon" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

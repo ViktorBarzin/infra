@@ -52,7 +52,8 @@ resource "kubernetes_namespace" "pages_publish" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "3-user-facing"
     }
   }
   lifecycle {

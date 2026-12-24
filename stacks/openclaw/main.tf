@@ -12,6 +12,7 @@ resource "kubernetes_namespace" "openclaw" {
       tier                                    = local.tiers.aux
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

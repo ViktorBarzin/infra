@@ -46,7 +46,8 @@ resource "kubernetes_namespace" "t3_afk" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
 }

@@ -32,6 +32,7 @@ resource "kubernetes_namespace" "proxy" {
       tier = local.tiers.aux
       # We own the ResourceQuota below; stop Kyverno generating a tier quota.
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "4-nice-to-have"
     }
   }
   lifecycle {

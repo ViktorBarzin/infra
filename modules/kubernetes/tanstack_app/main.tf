@@ -88,6 +88,7 @@ resource "kubernetes_namespace" "this" {
     labels = merge(var.namespace_labels, {
       tier              = var.tier
       "istio-injection" = "disabled"
+      "restart-group"   = var.restart_group
     })
   }
   lifecycle {

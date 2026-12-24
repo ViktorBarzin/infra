@@ -20,6 +20,7 @@ resource "kubernetes_namespace" "priority-pass" {
     labels = {
       "istio-injection" = "disabled"
       tier              = local.tiers.aux
+      "restart-group"   = "4-nice-to-have"
     }
   }
   lifecycle {

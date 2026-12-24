@@ -9,6 +9,7 @@ resource "kubernetes_namespace" "nvidia" {
       tier                                    = var.tier
       "resource-governance/custom-quota"      = "true"
       "resource-governance/custom-limitrange" = "true"
+      "restart-group"                         = "1-critical"
     }
   }
   lifecycle {

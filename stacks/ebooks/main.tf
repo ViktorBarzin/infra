@@ -93,7 +93,8 @@ resource "kubernetes_namespace" "ebooks" {
   metadata {
     name = "ebooks"
     labels = {
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

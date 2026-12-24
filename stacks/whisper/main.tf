@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "whisper" {
   metadata {
     name = "whisper"
     labels = {
-      tier = local.tiers.gpu
+      tier            = local.tiers.gpu
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

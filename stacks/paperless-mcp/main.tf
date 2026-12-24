@@ -7,7 +7,8 @@ resource "kubernetes_namespace" "paperless-mcp" {
   metadata {
     name = "paperless-mcp"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

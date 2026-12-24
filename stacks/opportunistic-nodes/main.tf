@@ -22,7 +22,8 @@ resource "kubernetes_namespace" "this" {
   metadata {
     name = local.name
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

@@ -21,7 +21,8 @@ resource "kubernetes_namespace" "metallb" {
   metadata {
     name = "metallb-system"
     labels = {
-      app = "metallb"
+      app             = "metallb"
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

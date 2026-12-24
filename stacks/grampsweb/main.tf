@@ -48,7 +48,8 @@ resource "kubernetes_namespace" "grampsweb" {
   metadata {
     name = "grampsweb"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

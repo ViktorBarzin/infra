@@ -44,6 +44,7 @@ resource "kubernetes_namespace" "dbaas" {
     labels = {
       tier                               = var.tier
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "1-critical"
     }
   }
   lifecycle {

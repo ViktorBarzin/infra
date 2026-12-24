@@ -2,7 +2,8 @@ resource "kubernetes_namespace" "external_secrets" {
   metadata {
     name = "external-secrets"
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

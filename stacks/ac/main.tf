@@ -42,6 +42,7 @@ resource "kubernetes_namespace" "ac" {
     name = "ac"
     labels = {
       "istio-injection" = "disabled"
+      "restart-group"   = "4-nice-to-have"
     }
   }
   lifecycle {

@@ -4,7 +4,8 @@ resource "kubernetes_namespace" "pvc_autoresizer" {
   metadata {
     name = "pvc-autoresizer"
     labels = {
-      tier = var.tier
+      tier            = var.tier
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

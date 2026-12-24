@@ -15,6 +15,7 @@ resource "kubernetes_namespace" "authentik" {
       # The authentik version is the helm_release chart version below (the chart
       # sets the server image tag). Renovate proposes chart bumps one minor line
       # at a time through the CI rails (renovate.json5).
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

@@ -8,7 +8,8 @@ resource "kubernetes_namespace" "cyberchef" {
   metadata {
     name = "cyberchef"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

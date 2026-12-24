@@ -64,6 +64,7 @@ resource "kubernetes_namespace" "chrome_service" {
       # broker.tf (kubernetes_resource_quota.pool). The tier-4-aux LimitRange still
       # applies (max 4Gi/container, which all our containers respect).
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "4-nice-to-have"
     }
   }
   lifecycle {

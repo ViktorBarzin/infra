@@ -69,7 +69,8 @@ resource "kubernetes_namespace" "ha_fleet_backups" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

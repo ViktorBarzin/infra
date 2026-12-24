@@ -144,6 +144,7 @@ resource "kubernetes_namespace" "immich_memories" {
       # assembly at 4-8 GB, so this namespace carries its own pair below.
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

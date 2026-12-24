@@ -47,6 +47,7 @@ module "app" {
   vault_kv_name = "ivanpetrov/tatkovagradina/app"
   display_name  = "Tatkova Gradina"
   tier          = local.tiers.aux
+  restart_group = "3-user-facing"
 
   # PRIVATE ghcr package from the private repo: Kyverno copies
   # ghcr-credentials into the namespace (stacks/kyverno ghcr_private_namespaces).

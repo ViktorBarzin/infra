@@ -18,6 +18,7 @@ resource "kubernetes_namespace" "tv" {
       # Opt out of the Kyverno-generated tier-4-aux quota (requests.memory
       # 3Gi); the namespace quota below replaces it. See that resource.
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "3-user-facing"
     }
   }
   lifecycle {

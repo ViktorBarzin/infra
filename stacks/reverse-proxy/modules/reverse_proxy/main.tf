@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "reverse-proxy" {
       # Edge proxy for services outside the cluster. Literal because this is a
       # module and the generated local.tiers lives in the stack root. Without
       # a tier label Kyverno injects no priority class (found 2026-10-02).
-      tier = "3-edge"
+      tier            = "3-edge"
+      "restart-group" = "2-must-have"
     }
     name = "reverse-proxy"
   }

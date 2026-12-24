@@ -8,7 +8,8 @@ resource "kubernetes_namespace" "webhook-handler" {
   metadata {
     name = "webhook-handler"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

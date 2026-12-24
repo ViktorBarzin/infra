@@ -16,6 +16,7 @@ resource "kubernetes_namespace" "forgejo" {
       # tier quota at 100% and fired KubeQuotaAlmostFull. The
       # forgejo-specific quota below gives headroom. Same pattern as dbaas.
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "4-nice-to-have"
     }
   }
   lifecycle {

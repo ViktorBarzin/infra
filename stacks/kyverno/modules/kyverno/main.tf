@@ -4,6 +4,7 @@ resource "kubernetes_namespace" "kyverno" {
     name = "kyverno"
     labels = {
       "istio-injection" : "disabled"
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

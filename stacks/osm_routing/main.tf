@@ -12,6 +12,7 @@ resource "kubernetes_namespace" "osm-routing" {
       "istio-injection" : "disabled"
       tier                               = local.tiers.aux
       "resource-governance/custom-quota" = "true"
+      "restart-group"                    = "4-nice-to-have"
     }
   }
   lifecycle {

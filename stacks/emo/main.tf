@@ -24,6 +24,7 @@ resource "kubernetes_namespace" "emo" {
       tier                                    = local.tiers.aux
       "resource-governance/custom-quota"      = "true"
       "resource-governance/custom-limitrange" = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

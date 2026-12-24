@@ -8,7 +8,8 @@ resource "kubernetes_namespace" "phpipam" {
   metadata {
     name = "phpipam"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

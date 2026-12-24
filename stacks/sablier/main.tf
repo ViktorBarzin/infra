@@ -30,7 +30,8 @@ resource "kubernetes_namespace" "sablier" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "1-critical"
     }
   }
   lifecycle {

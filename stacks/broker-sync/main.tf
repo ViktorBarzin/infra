@@ -18,6 +18,7 @@ resource "kubernetes_namespace" "broker_sync" {
       # namespaces carrying this label, so without it the job dies on
       # "connect ETIMEDOUT 10.97.192.30:9222".
       "chrome-service.viktorbarzin.me/client" = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

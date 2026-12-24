@@ -16,7 +16,8 @@ resource "kubernetes_namespace" "vpn_portal" {
   metadata {
     name = "vpn-portal"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

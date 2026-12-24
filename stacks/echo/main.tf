@@ -9,7 +9,8 @@ resource "kubernetes_namespace" "echo" {
     name = "echo"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

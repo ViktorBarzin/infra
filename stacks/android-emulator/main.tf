@@ -14,7 +14,8 @@ resource "kubernetes_namespace" "android-emulator" {
     name = "android-emulator"
     labels = {
       "istio-injection" : "disabled"
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

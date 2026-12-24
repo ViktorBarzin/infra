@@ -7,6 +7,7 @@ resource "kubernetes_namespace" "traefik" {
       "app.kubernetes.io/name"     = "traefik"
       "app.kubernetes.io/instance" = "traefik"
       tier                         = var.tier
+      "restart-group"              = "1-critical"
     }
   }
   lifecycle {

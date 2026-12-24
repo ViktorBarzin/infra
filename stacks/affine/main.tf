@@ -123,7 +123,8 @@ resource "kubernetes_namespace" "affine" {
   metadata {
     name = "affine"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

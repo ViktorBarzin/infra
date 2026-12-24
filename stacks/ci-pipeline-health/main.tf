@@ -44,7 +44,8 @@ resource "kubernetes_namespace" "ci_pipeline_health" {
   metadata {
     name = local.namespace
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
 }

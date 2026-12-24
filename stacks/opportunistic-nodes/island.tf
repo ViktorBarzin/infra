@@ -10,7 +10,8 @@ resource "kubernetes_namespace" "island" {
   metadata {
     name = "island"
     labels = {
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

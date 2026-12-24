@@ -28,13 +28,24 @@ variable "namespace" {
 variable "namespace_labels" {
   type        = map(string)
   default     = {}
-  description = "Extra labels on the namespace, for example chrome-service.viktorbarzin.me/client = \"true\" for a caller of chrome-service's CDP port. The module's own tier and istio-injection labels win over these."
+  description = "Extra labels on the namespace, for example chrome-service.viktorbarzin.me/client = \"true\" for a caller of chrome-service's CDP port. The module's own tier, istio-injection and restart-group labels win over these."
 }
 
 variable "tier" {
   type        = string
   default     = "4-aux"
   description = "Tier label on the namespace and Deployment (local.tiers in the stack)."
+}
+
+variable "restart_group" {
+  type        = string
+  default     = "4-nice-to-have"
+  description = "restart-group label on the namespace: the wave it comes back in after a Proxmox host restart (docs/agents/new-app.md, specs/007-restart-waves)."
+
+  validation {
+    condition     = contains(["1-critical", "2-must-have", "3-user-facing", "4-nice-to-have"], var.restart_group)
+    error_message = "restart_group is one of 1-critical, 2-must-have, 3-user-facing or 4-nice-to-have."
+  }
 }
 
 # --- Image and pod ----------------------------------------------------------------

@@ -141,7 +141,7 @@ locals {
     # api.frankfurter.app now 301s here and the adapter does not follow redirects.
     FX_PROVIDER          = "frankfurter"
     FRANKFURTER_BASE_URL = "https://api.frankfurter.dev/v1"
-    FARE_CDP_URL  = "http://chrome-service.chrome-service.svc.cluster.local:9222"
+    FARE_CDP_URL         = "http://chrome-service.chrome-service.svc.cluster.local:9222"
     # Live flight-Offer search (tripit ADR-0046): concrete flights (airline,
     # times, stops, price, fare brand, cabin/checked bag counts) scraped from
     # Momondo via the SHARED in-cluster FlareSolverr in ns servarr — the *arr
@@ -259,6 +259,7 @@ resource "kubernetes_namespace" "tripit" {
       # (chrome-service-ws-ingress) — the fare scrape (#18) drives the
       # shared browser on :9222.
       "chrome-service.viktorbarzin.me/client" = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

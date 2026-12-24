@@ -8,7 +8,8 @@ resource "kubernetes_namespace" "claude-memory" {
   metadata {
     name = "claude-memory"
     labels = {
-      tier = local.tiers.aux
+      tier            = local.tiers.aux
+      "restart-group" = "4-nice-to-have"
     }
   }
   lifecycle {

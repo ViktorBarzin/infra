@@ -41,7 +41,8 @@ resource "kubernetes_namespace" "notify" {
       # 2026-12-14 kured drain of k8s-node4 the adapter was down 03:39-03:45,
       # Alertmanager dropped a notification after 16 attempts
       # (NotifyDeliveryFailing), and at 04:00 the adapter was preempted again.
-      tier = local.tiers.cluster
+      tier            = local.tiers.cluster
+      "restart-group" = "2-must-have"
     }
   }
   lifecycle {

@@ -32,7 +32,8 @@ resource "kubernetes_namespace" "tang" {
   metadata {
     name = "tang"
     labels = {
-      tier = local.tiers.edge
+      tier            = local.tiers.edge
+      "restart-group" = "2-must-have"
     }
   }
   lifecycle {

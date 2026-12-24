@@ -11,6 +11,7 @@ resource "kubernetes_namespace" "poison_fountain" {
     labels = {
       "istio-injection" = "disabled"
       tier              = local.tiers.cluster
+      "restart-group"   = "4-nice-to-have"
     }
   }
   lifecycle {

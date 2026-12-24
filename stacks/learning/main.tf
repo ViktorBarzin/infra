@@ -21,6 +21,7 @@ resource "kubernetes_namespace" "learning" {
     labels = {
       tier              = local.tiers.aux
       "istio-injection" = "disabled"
+      "restart-group"   = "4-nice-to-have"
     }
   }
   lifecycle {

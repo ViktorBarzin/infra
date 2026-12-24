@@ -27,6 +27,7 @@ resource "kubernetes_namespace_v1" "sandbox" {
       # The quota and LimitRange below replace the Kyverno-generated tier ones.
       "resource-governance/custom-quota"      = "true"
       "resource-governance/custom-limitrange" = "true"
+      "restart-group"                         = "4-nice-to-have"
     }
   }
   lifecycle {

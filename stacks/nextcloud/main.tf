@@ -32,6 +32,7 @@ resource "kubernetes_namespace" "nextcloud" {
       tier                                    = local.tiers.edge
       "resource-governance/custom-limitrange" = "true"
       "resource-governance/custom-quota"      = "true"
+      "restart-group"                         = "3-user-facing"
     }
   }
   lifecycle {
