@@ -64,6 +64,10 @@ try {
 }
 finally {
     SetAutologon $Primary
+    # install-autologon sets ForceAutoLogon=1, which the hand-over needs. Left on,
+    # it signs the primary user back in on the console whenever an RDP client
+    # takes that user's session, and throws the client off.
+    Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' ForceAutoLogon '0'
     $p = SessionOf $Primary
     if ($p) { & tscon.exe $p.Id /dest:console }
     Log "autologon and console back to $Primary"
