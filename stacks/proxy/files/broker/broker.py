@@ -276,7 +276,10 @@ def _url(token):
     # member password, so ?usr=proxy&pwd=<token> auto-connects with no prompt
     # (the token is already the subdomain — no new secret exposed). Rides the *
     # wildcard DNS + wildcard TLS. Entry is Authentik-gated upstream at the broker.
-    return "https://%s/?usr=proxy&pwd=%s" % (_br_host(token), token)
+    # ui=<n> changes the page URL whenever the web client changes in a way a
+    # cached copy would hide: it bypasses copies cached before the no-cache
+    # header existed (2026-12-24, phone layer).
+    return "https://%s/?usr=proxy&pwd=%s&ui=2" % (_br_host(token), token)
 
 
 # ------------------------------------------------------------------ gateway objects
@@ -587,7 +590,12 @@ def build_br_ingress(userkey, token):
                          # subdomain (+ the token as neko's member password) is the
                          # gate. Entry is Authentik-gated upstream at the broker UI.
                          "annotations": {
-                             "traefik.ingress.kubernetes.io/router.entrypoints": "websecure"}},
+                             "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+                             # neko's file server sends no Cache-Control, so phones
+                             # kept serving a months-old index.html from cache and
+                             # never loaded the phone layer (neko.tf).
+                             "traefik.ingress.kubernetes.io/router.middlewares":
+                                 "proxy-browser-no-cache@kubernetescrd"}},
             "spec": {"ingressClassName": "traefik",
                      "tls": [{"hosts": [host], "secretName": TLS_SECRET}],
                      "rules": [{"host": host, "http": {"paths": [{

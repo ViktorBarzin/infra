@@ -18,6 +18,23 @@ resource "kubernetes_config_map_v1" "neko_client" {
   }
 }
 
+# neko's static file server sends no Cache-Control, only Last-Modified. With the
+# image's April 2026 timestamps, browsers judged a cached index.html fresh for
+# weeks, so a phone that had opened the browser before kept the stock client and
+# never fetched the phone layer. Every browser Ingress (build_br_ingress in
+# broker.py) uses this middleware so the client revalidates each load; the
+# unchanged files answer 304.
+resource "kubectl_manifest" "browser_no_cache" {
+  yaml_body = yamlencode({
+    apiVersion = "traefik.io/v1alpha1"
+    kind       = "Middleware"
+    metadata   = { name = "browser-no-cache", namespace = local.namespace }
+    spec = {
+      headers = { customResponseHeaders = { "Cache-Control" = "no-cache" } }
+    }
+  })
+}
+
 # 2. Keep the neko image cached on the GPU node. Browsers run only there, and
 #    the image is 1.9 GB. Kubelet deletes an image no container has used for
 #    imageMaximumGCAge (7 days, playbooks/k8s-node-tuning.yml), so after a quiet
