@@ -1330,6 +1330,53 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
+          # Agent pool Fallback proxy (specs/003-agent-pool, fallback.alert and
+          # fallback.canary). Each switched devvm user runs
+          # agent-pool-fallback@<user>.service, which sends their harnesses'
+          # requests to the Pool and goes direct to Anthropic only when the
+          # Pool cannot be reached. Design: docs/architecture/agent-pool.md,
+          # "Fallback proxy". info: the Pool path still works while either fires.
+          name = "Agent pool fallback (devvm)"
+          rules = [
+            {
+              # systemd writes "<unit>: Failed with result '<reason>'." once per
+              # failed run, under unit="init.scope" (PID 1), not under the
+              # unit's own label; checked against live Loki on 2026-12-24.
+              # Restart=always brings the proxy back after 1 s, so 3 in 10m is
+              # a crash loop, not one bad exit. The pattern needs "@" right
+              # after "fallback", so the canary unit's own failures, which
+              # AgentPoolFallbackCanaryFailed covers, do not count here.
+              alert  = "AgentPoolFallbackUnitFailing"
+              expr   = "sum by (user) (count_over_time({job=\"devvm-journal\", unit=\"init.scope\"} |~ \"agent-pool-fallback@[a-zA-Z0-9_-]+[.]service: Failed with result\" | regexp \"agent-pool-fallback@(?P<user>[a-zA-Z0-9_-]+)[.]service\" [10m])) >= 3"
+              for    = "0m"
+              labels = { severity = "info" }
+              annotations = {
+                summary     = "The Fallback proxy of {{ $labels.user }} failed {{ $value }} times in 10m"
+                description = "agent-pool-fallback@{{ $labels.user }}.service keeps exiting. While it is down, that user's Claude Code, T3 and pi cannot connect, because they point at it. Why: homelab logs query '{job=\"devvm-journal\", unit=\"agent-pool-fallback@{{ $labels.user }}.service\"}' --since 1h, and on the devvm systemctl status agent-pool-fallback@{{ $labels.user }}. After 5 starts in 10m the unit stays failed and OnFailure runs the provisioner, which points the user at the Pool, with no fallback. To recover: fix the cause, then sudo systemctl reset-failed agent-pool-fallback@{{ $labels.user }} and sudo systemctl start t3-provision-users.service. The provisioner starts the unit and moves the user back to the proxy once /healthz answers and the listener is the user's own. A plain systemctl restart is refused until the reset or the end of the 10m, and it does not move the clients back."
+                runbook     = "docs/architecture/agent-pool.md"
+              }
+            },
+            {
+              # The daily canary sends one Haiku request with max_tokens 1 on
+              # the direct path (the user's setup-token to Anthropic), so a
+              # change on Anthropic's side to what a setup-token needs shows up
+              # before the Pool next fails. The timer runs once a day, so a 25h
+              # window keeps one failure firing until after the next day's
+              # run, the same shape as T3AutoUpdateFrozen. A passing run by hand
+              # does not clear it early.
+              alert  = "AgentPoolFallbackCanaryFailed"
+              expr   = "sum by (unit) (count_over_time({job=\"devvm-journal\", unit=~\"agent-pool-fallback-canary@.+[.]service\"} |= \"canary FAILED\" [25h])) > 0"
+              for    = "0m"
+              labels = { severity = "info" }
+              annotations = {
+                summary     = "{{ $labels.unit }}: the Fallback proxy's direct path failed its daily canary"
+                description = "One request with the user's setup-token straight to Anthropic did not get 200, so if the Pool goes down now, that user's harnesses get an error instead of a direct answer. The Pool path is not affected. The line, with the status: homelab logs query '{job=\"devvm-journal\", unit=\"{{ $labels.unit }}\"} |= \"canary\"' --since 25h. A 401 or 403 means the setup-token in ~/.config/claude-auth-sync/claude-oauth.env is expired or revoked (docs/runbooks/claude-auth-renew-workstation.md). A 400 that names a header or the system prompt means Anthropic changed what a setup-token request needs: change scripts/workstation/agent_pool_fallback.py to match. Run it again as the user: sudo systemctl start {{ $labels.unit }}."
+                runbook     = "docs/architecture/agent-pool.md"
+              }
+            },
+          ]
+        },
+        {
           # Claude session loss on the devvm. Until this group existed, a session
           # dying was found by looking at the sidebar and counting — which is how
           # the 2026-09-01 05:55 kill was noticed, hours later.

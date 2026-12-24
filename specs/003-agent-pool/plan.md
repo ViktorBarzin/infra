@@ -39,6 +39,7 @@ CLIProxyAPI runs in the cluster as the **Pool** and holds the **Agent subscripti
 | 5 | Codex | held for Viktor's decision: both challengers found the Codex move risky (rotating refresh token, the management key on the devvm, no rollback) |
 | 6 | Simulated plan limits: cache split, list price and rate-limit headers in `claude.pool_requests`; collector `/metrics`; `Agent pool` rule group; `agent-pool-limits` dashboard | a live request's row carries its list price, `agent_pool_list_usd_total` matches the table's sum, the dashboard plan dropdown lists every configured plan, the alert rule evaluates |
 | 7 | Attribution: session id, User-Agent and program per row; spend per user and project; `os.user` kept in lobby restarts and T3 | the dashboard shows emo's and wizard's spend per project and program; `claude_code_*` series from a restarted lobby session carry `os_user` |
+| 8 | **Fallback proxy** (story 7): `scripts/workstation/agent_pool_fallback.py` with tests, `scripts/agent-pool-fallback@.service` installed by `playbooks/devvm.yml`, the provisioner enables it and points clients at it (fallback.clients), the alert rules (fallback.alert, fallback.canary) and the daily canary timer | outcome.fallback-works on a proxy pointed at a refused **Pool** URL, then outcome.fallback-overhead against the live **Pool**, for wizard, then emo and ivanpetrov |
 
 ## Project Structure
 
@@ -50,6 +51,8 @@ stacks/vault/agent_pool.tf                backup job's Vault role
 stacks/claude-sessions/files/schema.sql   claude.pool_requests
 scripts/workstation/agent_pool_client.py  per-user Claude Code and pi settings
 scripts/t3-provision-users.sh             install_agent_pool
+scripts/workstation/agent_pool_fallback.py  per-user Fallback proxy (story 7)
+scripts/agent-pool-fallback@.service      its unit, installed by playbooks/devvm.yml
 stacks/monitoring/.../prometheus_chart_values.tpl   Agent pool recording rules, AgentPoolPlanLimit
 stacks/monitoring/.../dashboards/agent-pool-limits.json   the plan dropdown dashboard
 ```

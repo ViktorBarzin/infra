@@ -65,6 +65,8 @@ Each user receives:
 8. **Woodpecker Admin**: Access to create repos and pipelines
 9. **Agent ServiceAccount** (opt-in, `stacks/rbac/modules/rbac/agent-service-accounts.tf`): `<user>-agent` with the same rights as items 3 and 4. The devvm provisioner installs its token as the user's default kubectl context, because the user's own sign-in needs a browser that an agent session does not have.
 
+Not tied to a user: `default/agent-eval` (`stacks/rbac/modules/rbac/agent-eval-sa.tf`) is the read-only account for the agent eval in `viktor/agent-evals`. It has the built-in `view` role cluster-wide (pod logs included; no secrets, exec or port-forward) plus `oidc-namespace-owner-readonly` for nodes. Its runs read Vault with a 24-hour token of policy `agent-eval-readonly` (`stacks/vault/agent_eval.tf`), read and list on `secret/*` only.
+
 ### Onboarding Flow (3 Steps, No Code Changes)
 
 #### Step 1: Authentik

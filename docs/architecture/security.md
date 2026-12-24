@@ -366,7 +366,11 @@ outcome lets it through.
   Nextcloud's DAV tree `nextcloud.viktorbarzin.me/remote.php/dav/`, where
   only the restricted-header rule 920450 is removed: its list holds the
   WebDAV headers `If` and `Lock-Token`, and one Thunderbird calendar sync
-  made 15 blocks and got the home WAN banned for 4h (2026-12-23, infra#321).
+  made 15 blocks and got the home WAN banned for 4h (2026-12-23, infra#321),
+  plus the HA fleet Sites' backup uploads
+  `ha-fleet-backups.viktorbarzin.me/sites/`, whose encrypted backup tar CRS
+  403'd on every PUT from 2026-12-22 to 2026-12-24; there only the CRS
+  detection rules are removed.
   Rule 931100 (a parameter
   holding an `http://<IPv4>` URL) is off on every host: in 7 days only Music
   Assistant's Home Assistant login sent one (2026-10-03). Fix a false

@@ -123,3 +123,38 @@ def test_apply_over_an_older_pool_entry_keeps_the_real_old_sign_in(tmp_path):
     assert _read(home, ".pi", "agent", "auth.json")["anthropic"]["env"] == {"PI_CACHE_RETENTION": "long"}
     apc.remove(home, URL)
     assert _read(home, ".pi", "agent", "auth.json") == {"anthropic": old}
+
+
+LOCAL = "http://127.0.0.1:28001"  # the user's Fallback proxy (fallback.clients)
+
+
+def test_apply_with_the_fallback_proxy_replaces_the_pool_url(tmp_path):
+    old = {"type": "api_key", "key": "!sed -n 's/^X=//p' f"}
+    home = _home(tmp_path, settings={"env": {"MCP_TIMEOUT": "1"}}, pi_auth={"anthropic": old},
+                 pi_models={"providers": {"anthropic": {"models": ["m"]}}})
+    apc.apply(home, URL)
+    apc.apply(home, LOCAL)
+    s = _read(home, ".claude", "settings.json")
+    assert s["env"] == {"MCP_TIMEOUT": "1", "ANTHROPIC_BASE_URL": LOCAL}
+    assert s["apiKeyHelper"] == f"cat {home}/.config/agent-pool/client-key"
+    assert _read(home, ".pi", "agent", "models.json")["providers"]["anthropic"] == {"models": ["m"], "baseUrl": LOCAL}
+    # The move keeps the Client key entry and the saved old sign-in.
+    apc.remove(home, URL, LOCAL)
+    assert _read(home, ".pi", "agent", "auth.json") == {"anthropic": old}
+
+
+def test_switch_off_takes_out_the_fallback_proxy_url(tmp_path):
+    home = _home(tmp_path, settings={"theme": "dark"}, pi_auth={},
+                 pi_models={"providers": {"openai-codex": {"apiKey": "x"}}})
+    apc.apply(home, LOCAL)
+    apc.remove(home, URL, LOCAL)
+    assert _read(home, ".claude", "settings.json") == {"theme": "dark"}
+    assert _read(home, ".pi", "agent", "models.json") == {"providers": {"openai-codex": {"apiKey": "x"}}}
+    assert _read(home, ".pi", "agent", "auth.json") == {}
+
+
+def test_switch_off_from_the_cli_takes_every_url_given(tmp_path):
+    home = _home(tmp_path, pi_models={})
+    apc.apply(home, LOCAL)
+    apc.main(["agent_pool_client.py", "remove", home, URL, LOCAL])
+    assert _read(home, ".pi", "agent", "models.json") == {"providers": {}}

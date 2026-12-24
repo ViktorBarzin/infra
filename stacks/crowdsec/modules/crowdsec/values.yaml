@@ -487,6 +487,16 @@ appsec:
     #    rules (911100-944999) are removed there, as for session replay; the
     #    boot server's other paths (/ipxe, /nocloud, /api/claim) keep full
     #    CRS. Host and path both have to match (chained rule).
+    #  - ha-fleet-backups.viktorbarzin.me/sites/ (HA fleet Sites' Home
+    #    Assistant backups, WebDAV): the PUT body is the Site's encrypted
+    #    backup tar. CRS 403'd every upload from the Site's Home Assistant
+    #    from 2026-12-22 to 2026-12-24 (action=appsec-block ruleset=crs on
+    #    PUT /sites/Automatic_backup_*.tar), while small PUTs and PROPFINDs
+    #    passed, so the Site had no backup after 2026-12-13
+    #    (HAFleetSiteBackupStale). Each Site signs in with its own store
+    #    login. Only the CRS detection rules (911100-944999) are removed
+    #    there; /all/ and /golden/ keep full CRS. Host and path both have to
+    #    match (chained rule).
     #
     # Rule 931100 (remote file inclusion: a parameter holding an http://<IPv4>
     # URL) is off everywhere. Over the 7 days to 2026-10-03 the only requests
@@ -517,6 +527,8 @@ appsec:
         - SecRule REQUEST_FILENAME "@beginsWith /api/v1/" "t:none,ctl:ruleRemoveById=920420"
         - SecRule REQUEST_HEADERS:Host "@streq nextcloud.viktorbarzin.me" "id:1000111,phase:1,pass,nolog,t:none,t:lowercase,chain"
         - SecRule REQUEST_FILENAME "@beginsWith /remote.php/dav/" "t:none,ctl:ruleRemoveById=920450"
+        - SecRule REQUEST_HEADERS:Host "@streq ha-fleet-backups.viktorbarzin.me" "id:1000112,phase:1,pass,nolog,t:none,t:lowercase,chain"
+        - SecRule REQUEST_FILENAME "@beginsWith /sites/" "t:none,ctl:ruleRemoveById=911100-944999"
   env:
     # appsec-virtual-patching also brings the appsec-vpatch scenario, which
     # bans an address for 4h (default_ip_remediation) once two DISTINCT rules

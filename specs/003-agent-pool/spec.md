@@ -111,6 +111,25 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 
 ---
 
+### User Story 7 - A devvm harness keeps working when the Pool is unreachable (Priority: P1)
+
+Viktor asked on 2026-12-24 that harnesses skip the **Pool** when it is unavailable and use their usual upstream. Each switched devvm user runs a **Fallback proxy** as themselves. Claude Code, T3, the lobby, agentmd and pi send to it; it sends each request to the **Pool**, and only when the **Pool** cannot be reached does it send the request to Anthropic with the user's own setup-token.
+
+**Why this priority**: The **Pool** is one pod. A restart, a rollout or a restart-waves hold leaves Traefik with no server, and every switched session failed with `503 no available server` (24 times on 2026-12-24, 14 on 2026-12-22).
+
+**Independent Test**: Run a **Fallback proxy** whose **Pool** URL refuses connections and send it one request from a new Claude Code session and one from pi. Run one against the live **Pool** and see the row in `claude.pool_requests`.
+
+**Acceptance Scenarios**:
+
+1. **Given** the **Pool** answers, **When** a switched user's harness sends a request, **Then** the **Pool** answers it and the usage row names the user, as before.
+2. **Given** the **Pool** host refuses the connection, does not connect in 5 s, or Traefik answers 502, 503 or 504 with a body that is not JSON, **When** a request arrives, **Then** the **Fallback proxy** sends it to Anthropic with the user's own setup-token and streams that answer back.
+3. **Given** the **Pool** answers with its own JSON error, such as 429 `model_cooldown` or 503 `auth_unavailable`, **When** a request arrives, **Then** the client gets that answer unchanged.
+4. **Given** a request went direct and Anthropic answered with a status other than 400, 401 or 403, **When** the next requests arrive within 60 s, **Then** they go direct without trying the **Pool**, and the first request after that tries the **Pool** again. A held request that Anthropic refuses with 400, 401 or 403, or that cannot reach Anthropic, ends the hold and goes to the **Pool**.
+5. **Given** a request carries a key that is not this user's **Client key**, **When** it reaches the **Fallback proxy**, **Then** it gets 401 and nothing is sent upstream.
+6. **Given** a running Claude Code session, **When** the provisioner moves its base URL from the **Pool** to the **Fallback proxy**, **Then** its next send goes through, because the recorded route (`customEndpoint`, `key`) does not change.
+
+---
+
 ### Edge Cases
 
 - The **Pool** restarts during a long answer. The stream is cut. The **Pool** waits up to 60 seconds for running requests before it stops.
@@ -121,6 +140,9 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - A running terminal session whose sign-in changes refuses its next send once ("This session belongs to another account, so nothing was sent"), because Claude Code records each session's route. A new process resuming the same conversation is not refused. T3 sessions moved without it.
 - The Meta Enterprise seat sends no 5h or weekly meter (only `anthropic-ratelimit-unified-representative-claim: overage`), so the simulated limits cannot be calibrated on it.
 - A model with no list price (a Codex model) is counted in tokens and priced at 0.
+- A **Fallback proxy** request that goes direct is not in `claude.pool_requests`; it counts against the user's own plan, and the journal line is its record.
+- The **Pool** fails after it has started an answer. The **Fallback proxy** never retries a request once a byte of the answer reached the client, so the stream is cut as before.
+- A user's **Fallback proxy** stops. systemd restarts it within 1 s; until it is back, that user's harnesses fail to connect. The provisioner points a user at the **Pool** directly while the unit is not active.
 - The Meta Enterprise seat sets an org policy for Claude Code. Claude Code does not fetch org policy behind a custom base URL, so that policy stops applying to switched users.
 
 ## Requirements *(mandatory)*
@@ -138,6 +160,20 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **switch.per-user**: The roster key `agent_pool` MUST switch one devvm user to the **Pool** or back. Turning it off MUST remove the **Pool** settings, so the user's own setup-token signs in again.
 - **switch.no-notice**: A switch MUST NOT make a user re-send a prompt or answer a question. Claude Code refuses the first send of a running session whose sign-in changed, so a switch MUST restart each of the user's idle terminal sessions on the same conversation (Terminal Lobby's Restart). Sessions started while a user is switched MUST NOT be given the user's setup-token.
 - **switch.telemetry-user**: Claude Code telemetry from a switched user MUST still name the OS user, in terminal sessions the lobby restarts or resumes and in T3 sessions. Through the **Pool**, Claude Code sends no account email or organization.
+- **fallback.unit**: Each devvm user with `agent_pool: true` MUST run a **Fallback proxy** as the systemd unit `agent-pool-fallback@<user>`, as that user, listening on `127.0.0.1` port 27000 plus the user's uid. systemd MUST restart it 1 s after it stops.
+- **fallback.clients**: While a user's unit is active, the provisioner MUST point their Claude Code (`env.ANTHROPIC_BASE_URL`) and pi (`baseUrl`) at the **Fallback proxy**; while it is not active, at the **Pool**. The Client key settings stay as **key.delivery** has them. Turning `agent_pool` off MUST also stop and disable the unit.
+- **fallback.own-key**: The **Fallback proxy** MUST answer 401, and send nothing upstream, to a request whose `x-api-key` or bearer token is not the user's **Client key**.
+- **fallback.pool-first**: The **Fallback proxy** MUST send each request to the **Pool** with its method, path, query, headers and body unchanged, except **fallback.hold-direct**.
+- **fallback.trigger**: The **Fallback proxy** MUST go direct only when the **Pool** cannot be reached: a DNS, connect or TLS failure, no connection in 5 s, or a 502, 503 or 504 whose `Content-Type` is not JSON. Every other answer from the **Pool** MUST reach the client unchanged.
+- **fallback.direct**: A direct request MUST go to `https://api.anthropic.com` with the same method, path, query and body, `Authorization: Bearer` with the user's setup-token read from `~/.config/claude-auth-sync/claude-oauth.env` at that moment, no `x-api-key`, and `anthropic-beta` with `oauth-2025-04-20` and `claude-code-20250219` added. When the first system block is not Claude Code's identity line, the proxy MUST put that line first.
+- **fallback.no-token**: When the setup-token cannot be read, the **Fallback proxy** MUST give the client the **Pool**'s answer, or a JSON 502 that says the **Pool** is unreachable and no setup-token was found.
+- **fallback.hold-direct**: After a direct answer other than 400, 401 or 403, the **Fallback proxy** MUST send every request direct for 60 s, then try the **Pool** again. A held request that Anthropic refuses with 400, 401 or 403, or that cannot reach Anthropic, MUST end the hold and go to the **Pool**. When both paths fail, the client MUST get the **Pool**'s answer, or a JSON 502 that names both failures.
+- **fallback.stream**: The **Fallback proxy** MUST pass each answer to the client as it arrives and MUST NOT retry once any byte of an answer reached the client.
+- **fallback.log**: Each direct request MUST write one journal line with the path, model, reason and Anthropic's status, and no key or token.
+- **fallback.alert**: An info alert MUST fire when an `agent-pool-fallback@` unit fails to start 3 times in 10 minutes.
+- **fallback.canary**: Once a day, a timer MUST send one request per switched user through that user's **Fallback proxy** direct path, on Haiku with `max_tokens` 1, and log the result. A canary that does not get 200 MUST raise an info alert, so a change on Anthropic's side to what a setup-token needs is found before the **Pool** next fails.
+- **fallback.home**: The **Fallback proxy** MUST be Python 3 standard library only, in `scripts/workstation/` with its tests, next to `agent_pool_client.py`. It MUST NOT change CLIProxyAPI, which runs unmodified (ADR-0052).
+- **fallback.scope**: In-cluster agents, trading-bot and Codex MUST keep sending to the **Pool** without a **Fallback proxy**.
 - **sub.runtime**: **Agent subscriptions** MUST be added and removed in the **Pool**'s admin page, with no Terraform change and no client change.
 - **sub.phase1-claude**: The **Pool** MUST start with one Claude **Agent subscription**: a setup-token minted only for it, read from Vault.
 - **sub.phase1-codex**: The **Pool** MUST hold the **Shared Codex account** sign-in. The devvm copy in `/opt/codex-shared/auth.json` and its backup unit MUST be retired.
@@ -171,6 +207,7 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **Agent subscription**: vendor, the sign-in or token the **Pool** holds, when it was added, and whether it is enabled.
 - **Client key**: name (OS user or agent), the key, and where it is delivered.
 - **Usage record**: time, client name, **Agent subscription**, vendor, model, input, output, reasoning and cached tokens, cache reads and writes, speed, list price, rate-limit headers, latency, and whether it failed.
+- **Fallback proxy**: the user, its port, and whether it is sending direct and until when.
 - **Plan**: name, and a list-price limit in USD per rolling window (5h, 7d). A plan may lack a window.
 
 ## Success Criteria *(mandatory)*
@@ -181,6 +218,8 @@ Viktor wants to know, before buying anything, how many Pro, Max or Ultra seats t
 - **outcome.all-usage-visible**: Over a week, the sum of tokens in `claude.pool_requests` for switched clients is within 5% of what the session store records for the same clients.
 - **outcome.added-latency**: The **Pool** adds at most 200 ms to the time to first token, at the median.
 - **outcome.rollback-fast**: Turning a stage off puts its clients back on direct sign-in for new sessions within 10 minutes.
+- **outcome.fallback-works**: With the **Pool** unreachable, a new Claude Code session, a running one, a T3 turn and a pi prompt each get an answer, and the journal shows one fallback line for each.
+- **outcome.fallback-overhead**: With the **Pool** up, the **Fallback proxy** adds at most 20 ms to the time to first token, at the median.
 - **outcome.no-lockout**: No switch cuts the session that makes it. Each stage is tested on new sessions in each harness before it is called done.
 
 ## Assumptions

@@ -2089,23 +2089,43 @@ sync_user_mcp() {
 # secret/agent-pool#client_key_<user> only when the file is missing and the
 # run has an admin token, so the scheduled run never needs one; then
 # agent_pool_client.py points Claude Code (settings.json env + apiKeyHelper)
-# and pi (models.json baseUrl + auth.json key) at the Pool. Off: the helper
-# takes out only what it wrote and the key file goes, so the user's own
+# and pi (models.json baseUrl + auth.json key) at the Pool. With the
+# playbook's agent-pool-fallback@.service installed, the user's Fallback
+# proxy and its daily canary timer are enabled first, and the clients point at
+# the proxy (http://127.0.0.1:<27000+uid>) once it answers /healthz and every
+# listener on that port runs as the user, else at the Pool, so a proxy that is
+# down never cuts a user off (fallback.unit, fallback.clients). The owner
+# check matters because any local user can bind the port while the proxy is
+# down, and the clients would hand that listener the Client key and prompts
+# and run the tool calls it returns. Off: the helper takes out only what it wrote, for either
+# URL, then both units stop, and the key file goes, so the user's own
 # setup-token (CLAUDE_CODE_OAUTH_TOKEN) signs in again. Claude Code reloads
 # settings.json while it runs, so running sessions follow on their next
 # request either way; nothing is restarted. All as the user.
 AGENT_POOL_URL="${AGENT_POOL_URL:-https://ai.viktorbarzin.me}"
 install_agent_pool() {
-  local user="$1" on="$2" home keyfile key helper
+  local user="$1" on="$2" home keyfile key helper uid port local_url url unit=0 listeners
   home="$(getent passwd "$user" | cut -d: -f6)"
   [[ -n "$home" && -d "$home" ]] || return 0
   helper="$STATEDIR/agent_pool_client.committed.py"
   [[ -s "$helper" ]] || helper="$WORKSTATION_DIR/agent_pool_client.py"
   keyfile="$home/.config/agent-pool/client-key"
-  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent pool $on -> $user"; return 0; fi
+  uid="$(id -u "$user")"
+  port=$(( 27000 + uid ))
+  local_url="http://127.0.0.1:$port"
+  if [[ "$DRY_RUN" == 1 ]]; then echo "[dry-run] agent pool $on -> $user (and its Fallback proxy units)"; return 0; fi
+  # Before the playbook ships the unit, the user stays on the Pool directly.
+  systemctl cat agent-pool-fallback@.service >/dev/null 2>&1 && unit=1
   if [[ "$on" != true ]]; then
-    runuser -u "$user" -- python3 "$helper" remove "$home" "$AGENT_POOL_URL" \
+    # Settings first, so no running session is left pointing at a stopped proxy.
+    runuser -u "$user" -- python3 "$helper" remove "$home" "$AGENT_POOL_URL" "$local_url" \
       || log "WARN: agent pool settings removal failed for $user (retries next reconcile)"
+    if (( unit )); then
+      systemctl disable --now "agent-pool-fallback@$user.service" >/dev/null 2>&1 \
+        || log "WARN: could not disable agent-pool-fallback@$user.service"
+      systemctl disable --now "agent-pool-fallback-canary@$user.timer" >/dev/null 2>&1 \
+        || log "WARN: could not disable agent-pool-fallback-canary@$user.timer"
+    fi
     if [[ -e "$keyfile" ]]; then
       runuser -u "$user" -- rm -f "$keyfile" && log "agent pool OFF -> $user (Client key removed)"
     fi
@@ -2121,7 +2141,33 @@ install_agent_pool() {
     printf '%s\n' "$key" | write_as "$user" 0600 "$keyfile" || { log "WARN: cannot write $user's Client key"; return 0; }
     log "agent pool Client key written -> $user"
   fi
-  if runuser -u "$user" -- python3 "$helper" apply "$home" "$AGENT_POOL_URL"; then
+  url="$AGENT_POOL_URL"
+  if (( unit )); then
+    systemctl enable --now "agent-pool-fallback@$user.service" >/dev/null 2>&1 \
+      || log "WARN: could not enable agent-pool-fallback@$user.service"
+    systemctl enable --now "agent-pool-fallback-canary@$user.timer" >/dev/null 2>&1 \
+      || log "WARN: could not enable agent-pool-fallback-canary@$user.timer"
+    # A fresh start needs a moment to bind; give it about 5 s.
+    for _ in {1..10}; do
+      if [[ "$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 1 "$local_url/healthz" 2>/dev/null)" == 200 ]]; then
+        url="$local_url"; break
+      fi
+      sleep 0.5
+    done
+    if [[ "$url" != "$local_url" ]]; then
+      log "WARN: Fallback proxy for $user does not answer $local_url/healthz; clients stay on the Pool"
+    else
+      # ss prints uid:N per listener and omits it for root, so a listener
+      # without uid:<uid> (another user's, or root's) sends the clients back
+      # to the Pool.
+      listeners="$(ss -Hltne "sport = :$port" 2>/dev/null)"
+      if [[ -z "$listeners" ]] || grep -qvE "(^| )uid:$uid( |$)" <<<"$listeners"; then
+        url="$AGENT_POOL_URL"
+        log "WARN: a listener on 127.0.0.1:$port is not $user's own Fallback proxy; clients stay on the Pool"
+      fi
+    fi
+  fi
+  if runuser -u "$user" -- python3 "$helper" apply "$home" "$url"; then
     return 0
   fi
   log "WARN: agent pool settings failed for $user (retries next reconcile)"

@@ -106,7 +106,10 @@ A user with roster `agent_pool: true` does not sign in with this token: Claude
 Code's `apiKeyHelper` hands it their Pool Client key, which outranks it
 (ADR-0052, `docs/architecture/agent-pool.md`). Their setup-token is still
 renewed here, because it is the rollback path when the user is switched off
-the Pool.
+the Pool. It is also the direct credential of the user's Fallback proxy, which
+reads it from `~/.config/claude-auth-sync/claude-oauth.env` when the Pool
+cannot be reached; its daily canary (`AgentPoolFallbackCanaryFailed`) is the
+first sign that this token stopped working.
 
 ## Long-lived per-user token (heavy concurrent-agent users)
 

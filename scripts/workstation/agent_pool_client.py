@@ -3,9 +3,13 @@
   agent_pool_client.py apply HOME URL   key.delivery: Claude Code gets
       env.ANTHROPIC_BASE_URL and an apiKeyHelper that prints
       ~/.config/agent-pool/client-key; pi gets providers.anthropic.baseUrl
-      and an anthropic key read from the same file.
-  agent_pool_client.py remove HOME URL  switch.per-user off: takes out only
-      what apply wrote, and gives pi back the sign-in it had before.
+      and an anthropic key read from the same file. URL is the Pool or the
+      user's Fallback proxy (fallback.clients); a later apply with the other
+      one replaces the base URL and keeps the rest.
+  agent_pool_client.py remove HOME URL...  switch.per-user off: takes out
+      only what apply wrote, and gives pi back the sign-in it had before.
+      pi's baseUrl goes when it is one of the URLs given, so the provisioner
+      passes both the Pool and the Fallback proxy URL.
 
 Run as the user (the provisioner uses runuser), so a planted symlink reaches
 only what the user could reach. Claude Code reloads settings.json while it
@@ -95,7 +99,7 @@ def apply(home, url):
         _save(models_p, models)
 
 
-def remove(home, url):
+def remove(home, *urls):
     settings_p, auth_p, models_p, prev_p = _paths(home)
 
     s = _load(settings_p)
@@ -122,7 +126,7 @@ def remove(home, url):
 
     models = _load(models_p)
     anthropic = ((models or {}).get("providers") or {}).get("anthropic")
-    if anthropic is not None and anthropic.get("baseUrl") == url:
+    if anthropic is not None and anthropic.get("baseUrl") in urls:
         rest = {k: v for k, v in anthropic.items() if k != "baseUrl"}
         if rest:
             models["providers"]["anthropic"] = rest
@@ -134,10 +138,10 @@ def remove(home, url):
 def main(argv):
     if len(argv) == 4 and argv[1] == "apply":
         apply(argv[2], argv[3])
-    elif len(argv) == 4 and argv[1] == "remove":
-        remove(argv[2], argv[3])
+    elif len(argv) >= 4 and argv[1] == "remove":
+        remove(argv[2], *argv[3:])
     else:
-        sys.exit("usage: agent_pool_client.py apply|remove HOME URL")
+        sys.exit("usage: agent_pool_client.py apply HOME URL | remove HOME URL...")
 
 
 if __name__ == "__main__":

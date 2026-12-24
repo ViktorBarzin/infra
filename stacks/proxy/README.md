@@ -68,7 +68,7 @@ via NordVPN").
 - **Browser pod** = `gluetun` in **custom-WireGuard** mode dialling its country
   gateway's Service ClusterIP (leak-proof: gluetun's kill-switch) + a single
   **neko** container (upstream `ghcr.io/m1k1o/neko/nvidia-chromium`,
-  DIGEST-pinned via `NEKO_IMAGE` in `main.tf`) serving its UI + signaling
+  DIGEST-pinned as `local.neko_image` in `main.tf`) serving its UI + signaling
   WebSocket on HTTP `:8080`. neko v3 streams **hardware H.264** (NVENC on the T4,
   `nvcudah264enc` at 8 Mbps — not the legacy `nvh264enc`, whose presets the
   T4's 595.x driver rejects, infra#129) plus **Opus audio** over WebRTC, at
@@ -90,6 +90,26 @@ via NordVPN").
   doubles as neko's admin password, so `?usr=proxy&pwd=<token>` auto-logs in.
   Chromium is neko's single app under openbox; the profile persists on the PVC.
   One per user, keyed on the `X-authentik-username` identity header.
+
+  **Phones and tablets** get a layer on top of neko's stock web client
+  (`files/neko-client/`, ConfigMap `proxy-neko-client`). The stock client puts
+  the remote pointer wherever a finger lands; the layer works like the "mouse
+  pointer" mode of Microsoft's Windows App instead: one finger drags the pointer
+  from where it is, a tap clicks at the pointer, double-tap-and-drag holds the
+  left button, a long press or a two-finger tap right-clicks, two fingers
+  scroll, and a pinch zooms the picture. The picture fills the screen, and a
+  handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
+  (neko's own panels). An iPhone gives real full screen only to home screen
+  apps, so the patched manifest's start URL signs in and "Add to Home Screen"
+  opens straight into the browser. The browser pod's `neko-client`
+  initContainer runs `patch-www.sh`, which copies the image's `/var/www` and
+  adds the layer, so a neko upgrade keeps it; a change reaches a browser at its
+  next launch.
+
+  **Image cache**: the 1.9 GB neko image is kept on the GPU node by the
+  `proxy-neko-image-keeper` DaemonSet (`neko.tf`), a sleeping container on the
+  same image. Without it, kubelet deleted the image after 7 days unused
+  (`imageMaximumGCAge`) and the next launch waited 8m22s for the pull.
 
   This replaced KasmVNC (which itself replaced noVNC) in infra#81: KasmVNC 1.3.3
   has no H.264/WebCodecs support and its Xvnc build carries no audio path at all,

@@ -1,0 +1,18 @@
+[Unit]
+Description=Daily direct-path canary for %i's agent pool fallback (spec 003 fallback.canary)
+Documentation=https://github.com/ViktorBarzin/infra/blob/master/docs/architecture/agent-pool.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=%i
+Group=%i
+Environment=HOME=/home/%i
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/bin/agent-pool-fallback canary
+
+# It reads the setup-token from the user's home, so no ProtectHome.
+NoNewPrivileges=yes
+PrivateTmp=yes
