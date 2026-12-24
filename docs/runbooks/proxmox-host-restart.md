@@ -12,11 +12,13 @@ not the host.
 devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC (192.168.1.4)
   pre-flight, baseline ─┐
   arm watcher ──────────┼──────────> restart_watch.sh (5 s loop)
+  hold groups 2-4       │
   GracefulShutdown POST ┴──────────────────────────────────────────────> ACPI power button
   (devvm goes dark)                  sees PowerState Off
                                      runs powercheck-armv8 once ────────> Redfish "On"
                                      posts each comeback to Slack #alerts
-  devvm back: done checks <───────── "every watched target is back"
+  devvm back: release <───────────── "every watched target is back"
+  then done checks
 ```
 
 - **Shutdown**: the iDRAC GracefulShutdown is the same Redfish call the
@@ -31,6 +33,11 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 - **Boot**: guests start in `playbooks/reboot-boot-order.yml` order:
   OPNsense, wait 30 s, docker-registry, k8s-master, wait 30 s, the five
   workers, then devvm, Home Assistant and Windows10.
+- **Apps come back in waves**: `homelab restart hold` holds the apps of
+  restart groups 2 to 4 at 0 before the shutdown, so they do not start
+  with the host and group 1 gets the disk first. After the boot,
+  `homelab restart release` waits for group 1, then brings back groups 2,
+  3 and 4 in batches. Design: `docs/architecture/restart-waves.md`.
 - BIOS `AcPwrRcvry` is `Last` on purpose: after a power cut the watchdog
   powers the host on only when the UPS battery is safe.
 
@@ -38,7 +45,7 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 
 | Role | Does |
 |---|---|
-| Agent on the devvm | Pre-flight, baseline, quiet mode, arms the watcher, sends the shutdown, runs the done checks when the devvm is back |
+| Agent on the devvm | Pre-flight, baseline, quiet mode, arms the watcher, holds the apps, sends the shutdown. When the devvm is back, releases the apps and runs the done checks |
 | NAS watcher | Timeline, power-on, Slack milestones, a warning if the host is still On 15 min after the shutdown |
 | Viktor | Watches Slack #alerts and, on site, the iDRAC virtual console. Decides what to do if the warning fires. Nothing forces the power off |
 
@@ -52,8 +59,11 @@ and it powers an Off host on within 5 min. So:
   `ssh Administrator@nas 'touch ~/server-power-cycle/powercheck.disable'`.
   The watchdog then logs its decisions as `[DRY-RUN]` and acts on nothing.
 - Arm the watcher with a longer limit, for example
-  `GIVE_UP_SECS=14400 setsid nohup ./restart_watch.sh ...`, and make the
-  Alertmanager silence as long as the work.
+  `GIVE_UP_SECS=14400 setsid nohup ./restart_watch.sh ...`.
+- Add the length of the work to the Alertmanager silence and to the hold.
+  For 4 h of work, silence for 8 h and run `homelab restart hold --for 10h`.
+  A hold lasts at most 24 h. A hold that ends while the host is off holds
+  nothing at the boot, so every app starts with the host.
 - Unplugging the power cords is safe: `AcPwrRcvry` is `Last`, and the last
   state is Off, so the host stays off when they go back in.
 - When the work is done, press the front power button. The watcher posts
@@ -116,14 +126,34 @@ and it powers an Off host on within 5 min. So:
    vault kv get -field=slack_bot_token secret/viktor | sed 's/^/SLACK_BOT_TOKEN=/' \
      | ssh Administrator@nas 'umask 077; cat > ~/server-power-cycle/restart-watch.env'
    ```
+7. Check the restart groups. It changes nothing:
+   ```sh
+   homelab restart check
+   ```
+   It lists each group with its namespaces and workload counts, and must
+   exit 0 outside a maintenance window. It names each namespace with no
+   `restart-group` label or an unknown value: that namespace would start
+   with the host. Add the label in the stack that creates the namespace
+   and apply it. It also fails when the operator,
+   `deploy/go-kube-downscaler` in `kube-downscaler`, is missing or not
+   Ready. When it exits 0, save the baseline for the done checks:
+   `homelab restart status > baseline-restart.txt`.
+
+   During a maintenance window it also fails with "a maintenance window is
+   open": each Twin is a Deployment labelled `island-twin=true`. That is
+   expected. Go on with the restart, and skip `hold` in step 3.2 and
+   `release` in section 5.
 
 ## 2. Quiet mode (agent)
 
-1. Silence Alertmanager for 90 min. Alertmanager keeps silences on its
-   PVC, so the silence survives the restart. Keep the ID it prints:
+1. Silence Alertmanager for 4 h, before `homelab restart hold`.
+   Alertmanager is in `monitoring`, restart group 2, so the hold stops it
+   and it cannot take a silence after that. 4 h covers the hold, the
+   restart and the release. Alertmanager keeps silences on its PVC, so the
+   silence survives the restart. Keep the ID it prints:
    ```sh
    kubectl -n monitoring exec prometheus-alertmanager-0 -- amtool silence add \
-     --alertmanager.url=http://localhost:9093 --duration=90m \
+     --alertmanager.url=http://localhost:9093 --duration=4h \
      --comment="planned host restart" 'alertname=~".+"'
    ```
    Gatus on mx2 is outside Alertmanager. It posts "homelab unreachable"
@@ -139,8 +169,32 @@ and it powers an Off host on within 5 min. So:
    ssh Administrator@nas 'cd ~/server-power-cycle && setsid nohup ./restart_watch.sh >/dev/null 2>&1 &'
    ```
    The post lists targets that were down before the restart. The watcher
-   does not wait for them.
-2. Mark the time and send the shutdown. This is the last command before
+   does not wait for them. Its public target is Authentik's health URL,
+   `https://authentik.viktorbarzin.me/-/health/live/`. Authentik is in
+   restart group 1, so it answers before `release` runs. The blog at
+   `viktorbarzin.me` is in `website`, group 3, and stays down until its
+   wave.
+2. Hold the apps of restart groups 2 to 4 at 0. Run it right before the
+   shutdown: the apps are down for their users from here.
+   ```sh
+   homelab restart hold
+   ```
+   It sets `downscaler/force-downtime: "until <now + 6 h>"` on each
+   namespace in groups 2 to 4. Within 30 s the operator scales each
+   Deployment and StatefulSet there to 0, suspends each CronJob, and
+   records each count on the workload. `hold` waits up to 5 min for that.
+   If it names workloads that are not at 0, those start with the host as
+   before, and the shutdown can go on. The hold ends by itself after 6 h,
+   so a missed `release` still brings every app back. For hardware work,
+   set `--for` as "Hardware work: the host stays off" says.
+   `hold` may end with `presence: warning: dolt unreachable (...); continuing`.
+   That is expected: presence keeps its claims in `beads-server`, a
+   group 4 namespace that the hold has just scaled to 0.
+
+   `hold` refuses while a maintenance window is open. Each Twin is a
+   Deployment in its app's namespace, so the operator would scale the
+   Twins to 0 too. Skip `hold` and `release` for that restart.
+3. Mark the time and send the shutdown. This is the last command before
    the devvm goes dark:
    ```sh
    ssh Administrator@nas 'date +%s > ~/server-power-cycle/restart-watch.t0'
@@ -163,26 +217,77 @@ the power-on, iDRAC `Off -> On`, then each target as it comes back, and
 - "stopped watching after 60 min": the watcher has given up. The DSM
   task still powers the host on if it is Off.
 
-## 5. Done checks (agent, when the devvm is back)
+## 5. Release the apps (agent, when the devvm is back)
+
+Start it when the watcher posts "every watched target is back", so the
+group 1 checks read fresh status, not the status from before the
+shutdown. It can run for over an hour: up to 30 min for group 1, then
+about 20 batches of up to 10 min each. Start it so that a closed shell
+does not stop it, and follow the log:
+
+```sh
+setsid nohup homelab restart release > ~/restart-release.log 2>&1 &
+tail -f ~/restart-release.log
+```
+
+`homelab restart status` shows where it is at any time. Its
+first line is `presence: warning: dolt unreachable (...); continuing`.
+That is expected until the group 4 batch with `beads-server` is Ready,
+because presence keeps its claims there.
+
+1. It waits up to 30 min for group 1: the operator, a Vault pod with
+   `vault-active=true`, the dbaas Postgres cluster and its primary, the
+   dbaas MySQL StatefulSet, and the Technitium, Traefik and Authentik
+   server Deployments, all Ready. It prints the checks that still fail.
+   The 30 min starts when `release` starts, so it also covers the wait for
+   the API server to answer.
+2. Before the first check and on each retry, it looks on every node for
+   the stuck `fstrim` described under "When the recovery stalls". It kills
+   one that runs over 5 min on a path that is not a mount point, and
+   prints the node, PID and path.
+3. Then it releases group 2, then 3, then 4, in batches of at most 20
+   workloads, with `uptime-kuma` last. Each batch waits up to 10 min until
+   its Deployments and StatefulSets are Ready. It names the late ones and
+   starts the next batch.
+4. It ends with the workloads that are not Ready, and exits non-zero when
+   there are any. When it cannot remove a hold, it tries again for 2 min,
+   then goes on with the next batch. It ends by naming each namespace it
+   could not release, and exits non-zero. Run it again to finish them.
+
+If it does not finish:
+
+- **Group 1 still fails at 30 min**: `release` stops, releases nothing and
+  exits non-zero. Read the failing checks and "When the recovery stalls"
+  below, then run `release` again. `homelab restart release --force` skips
+  the wait. Use it only when you decide the failing check can wait.
+- **It stopped part way**: run it again. It skips the namespaces that are
+  no longer held.
+- **Nobody runs it**: the hold ends at its end time, 6 h after `hold` by
+  default, and the operator brings every held app back at once.
+
+## 6. Done checks (agent)
 
 The restart is done when nothing that was green in the baseline is red:
 
 1. `qm list` shows every guest from `baseline-qm.txt` running. Start the
    `onboot: 0` guests noted in step 1.5 with `qm start <vmid>`.
 2. All 6 nodes `Ready`.
-3. `scripts/cluster_healthcheck.sh --json` has no check that is green in
+3. `homelab restart status` shows no held namespace, and each group has at
+   least as many Ready workloads as in `baseline-restart.txt`.
+4. `scripts/cluster_healthcheck.sh --json` has no check that is green in
    `baseline-health.json` and red now.
-4. No pod is Pending or CrashLoopBackOff for more than 10 min, except the
+5. No pod is Pending or CrashLoopBackOff for more than 10 min, except the
    ones in `baseline-pods.txt`.
-5. Public URLs answer from outside: every Gatus endpoint on mx2 is green
+6. Public URLs answer from outside: every Gatus endpoint on mx2 is green
    (`ssh ubuntu@92.5.132.215`, `docs/runbooks/backup-mx.md`).
 
 ### When the recovery stalls
 
 All VM disks share one spinning RAID-1 (`sdc`, VG `pve`). For the first
 hour after the boot it runs near 90% busy, so pods come back slowly. Two
-faults turn that slow start into a stall. Check for both about 20 min after
-the VMs start:
+faults turn that slow start into a stall. `homelab restart release` finds
+and kills the first one itself while it waits for group 1. Check for the
+second about 20 min after the VMs start:
 
 - **A stuck `fstrim` on a node.** The Proxmox CSI node plugin (v0.23.0)
   runs `fstrim` on the staging path in `NodeUnstageVolume` before it
@@ -191,7 +296,9 @@ the VMs start:
   node's root disk instead, and every volume mount on that node waits
   behind it. On 2026-12-23 this held k8s-node2 for 60 min: vault-1, MySQL
   (and through it Forgejo and every pod that clones from Forgejo) and
-  Loki. Find it with
+  Loki. While `homelab restart release` waits for group 1, it looks for
+  this on every node before each health check and kills the trim itself.
+  Without `release`, find it by hand with
   `for n in 100 101 102 103 104 105; do ssh wizard@10.0.20.$n 'ps -eo pid,etime,args | grep [f]strim'; done`.
   A trim that runs for more than 5 min on a path that `mountpoint` says is
   not a mount is this fault. `sudo kill -9` it: trim only frees unused
@@ -218,12 +325,19 @@ ssh Administrator@nas 'rm -f ~/server-power-cycle/restart-watch.env ~/server-pow
 presence release host:proxmox-1
 ```
 
-## 6. Record the timings
+## 7. Record the timings
 
 The watcher's timeline is `~/server-power-cycle/logs/restart-watch-<date>.log`
 on the NAS. Add one row to the table below. The restart time runs from the
 shutdown POST to the last done check.
 
-| Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Done checks green | Total |
-|---|---|---|---|---|---|---|
-| 2026-12-23 | 8 min 40 s | 76 min (cleaning) | 7 min 22 s, with one extra POST for the BIOS job | 96 min: VMs started in 2 min, Vault leader after 43 min, node2 held 60 min by the `fstrim` fault | 15:36 UTC | 3 h 10 min |
+- **Vault leader** is the time from the VMs starting to the moment Vault
+  had an active node. Read it from `active_time` in
+  `vault status -format=json` before anything restarts Vault.
+- Since the waves, the watcher's public target is Authentik, so "all
+  targets back" means group 1 is back. The apps of groups 2 to 4 are back
+  at "Done checks green".
+
+| Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Vault leader | Done checks green | Total |
+|---|---|---|---|---|---|---|---|
+| 2026-12-23 | 8 min 40 s | 76 min (cleaning) | 7 min 22 s, with one extra POST for the BIOS job | 96 min: VMs started in 2 min, node2 held 60 min by the `fstrim` fault | 43 min after the VMs started | 15:36 UTC | 3 h 10 min |

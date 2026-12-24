@@ -50,7 +50,9 @@ TARGETS=(
   "k8s-node4|tcp|10.0.20.104:10250"
   "k8s-node5|tcp|10.0.20.105:10250"
   "devvm|tcp|10.0.10.10:22"
-  "public-web|http|https://viktorbarzin.me/"
+  # Authentik is restart group 1, so it answers before `homelab restart release`
+  # brings back the blog (group 3). See docs/runbooks/proxmox-host-restart.md.
+  "public-web|http|https://authentik.viktorbarzin.me/-/health/live/"
 )
 
 now() { date +%s; }

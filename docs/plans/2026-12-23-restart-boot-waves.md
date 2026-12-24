@@ -1,5 +1,5 @@
 ---
-status: draft
+status: approved
 plan: true
 ---
 
@@ -77,7 +77,7 @@ Hold before the shutdown. Release after the boot, one group at a time.
 
 | Case | What happens |
 |---|---|
-| Operator settings | Uptime always on, grace period 0, `--include-resources=deployments,statefulsets,cronjobs`, and Sablier workloads excluded by `--exclude-deployments-selector=sablier.enable=true` |
+| Operator settings | Uptime always on through the CLI flag `--default-uptime=always`, grace period 0, `--include-resources=deployments,statefulsets,cronjobs`. Sablier apps are not excluded: 1.4.4 has no `--exclude-deployments-selector`, only name patterns. They are held like any other; one parked at 0 is skipped and stays at 0 |
 | Workload kinds | Deployments and StatefulSets go to 0. CronJobs are suspended; at release, a CronJob with no `startingDeadlineSeconds` runs once. DaemonSets are never held. |
 | Terraform during a hold | The provider ignores `^downscaler/` annotations. An apply can reset replicas; the operator sets 0 again within 30 s and keeps the recorded count. |
 | Cloud `p-*` namespaces | Not held. Cloud owns them, and its admission policy refuses an edge Deployment at 0. They start with group 1. |

@@ -34,6 +34,7 @@
 | crowdsec | Security/WAF (PostgreSQL backend); the home address may be banned by probing and attack scenarios, not by crawl or rate-limit scenarios or blocklists (2026-11-19); AppSec Deployment inspects requests for the Traefik bouncer (ADR-0027); `crowdsec-c2-mirror` (LB `10.0.20.212:41412`) serves `c2-block` decisions to the Sofia Flint, which rejects forwarded connections to them (network IDS phase 3; OPNsense alias `crowdsec_c2` until 2026-12-15); `crowdsec-ban-mirror` (LB `10.0.20.216:41412`) serves `ban` decisions to the Sofia Flint, the perimeter firewall (ADR-0048) | crowdsec |
 | kyverno | Policy engine | kyverno |
 | sablier | Scale-to-zero wake layer (ADR-0022): scales enrolled Deployments (label `sablier.enable=true`) 0↔1 via a vendored Traefik plugin middleware; holds the first request, parks after idle session. `sablier.sablier.svc:10000` | sablier |
+| kube-downscaler | GoKubeDownscaler 1.4.4, `deploy/go-kube-downscaler`, in restart group 1. Holds the apps of restart groups 2 to 4 at 0 through a Proxmox host restart and brings them back in waves, driven by `homelab restart check\|hold\|release\|status`. Acts only on a namespace with `downscaler/force-downtime` or a workload with a `downscaler/original-replicas` record; Terraform ignores `downscaler/*` annotations. Design `docs/architecture/restart-waves.md`, ADR-0058, spec `specs/007-restart-waves` | kube-downscaler |
 
 ## Admin
 | Service | Description | Stack |

@@ -839,6 +839,24 @@ func capabilities() []capability {
 				"        an hour, 8 files and 25 MB a message. read saves files to ~/inbox/<conversation>/.",
 			},
 		},
+		{
+			// 2026-12-23 (ADR-0058): after a host restart about 460 pods
+			// started at once on one HDD mirror, and the cluster took 96 min
+			// to recover.
+			Intent:  "restart or shut down the Proxmox host R730 without a boot storm (restart waves)",
+			Use:     "homelab restart check | hold [--for 6h] [--dry-run] | release [--dry-run] | status",
+			Instead: "shutting down with every app running, so all pods start together at boot, or scaling workloads with kubectl",
+			Synonyms: []string{"proxmox", "pve", "r730", "hypervisor", "reboot", "restart", "shutdown", "shut down",
+				"power off", "boot storm", "restart waves", "restart-group", "stagger", "downscaler"},
+			Unless: []string{"pod", "pods", "deployment", "rollout"},
+			Detail: []string{
+				"check lists each namespace's restart-group and what would stop a hold; run it in the pre-flight.",
+				"hold annotates groups 2 to 4 for GoKubeDownscaler, which holds them at 0 until the end time (6h by",
+				"        default); the hold ends by itself. release, after the boot, waits for group 1, kills a stuck",
+				"        fstrim, then brings groups 2, 3 and 4 back in batches that wait for Ready.",
+				"Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.",
+			},
+		},
 	}
 }
 
