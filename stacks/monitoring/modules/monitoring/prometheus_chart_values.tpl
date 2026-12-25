@@ -12709,32 +12709,6 @@ extraScrapeConfigs: |
       - source_labels: [__name__]
         regex: 'traefik_(router|entrypoint)_request_duration_seconds_bucket|traefik_router_request(s_bytes_total|s_tls_total|_duration_seconds_(sum|count))|traefik_router_responses_bytes_total'
         action: drop
-  - job_name: 'realestate-crawler-api'
-    kubernetes_sd_configs:
-      - role: endpoints
-        namespaces:
-          names:
-            - realestate-crawler
-    relabel_configs:
-      - source_labels: [__meta_kubernetes_service_name]
-        action: keep
-        regex: realestate-crawler-api
-      - source_labels: [__meta_kubernetes_pod_name]
-        target_label: instance
-    metrics_path: '/metrics/'
-  - job_name: 'realestate-crawler-celery'
-    kubernetes_sd_configs:
-      - role: endpoints
-        namespaces:
-          names:
-            - realestate-crawler
-    relabel_configs:
-      - source_labels: [__meta_kubernetes_service_name]
-        action: keep
-        regex: realestate-crawler-celery-metrics
-      - source_labels: [__meta_kubernetes_pod_name]
-        target_label: instance
-    metrics_path: '/metrics'
   - job_name: 'goflow2'
     static_configs:
         - targets:

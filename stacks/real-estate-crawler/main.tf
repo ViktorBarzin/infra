@@ -276,66 +276,6 @@ module "nfs_data_host" {
   storage_class_name = "nfs-pve"
 }
 
-resource "kubernetes_service" "realestate-crawler-ui" {
-  metadata {
-    name      = "realestate-crawler-ui"
-    namespace = kubernetes_namespace.realestate-crawler.metadata[0].name
-    labels = {
-      "app" = "realestate-crawler-ui"
-    }
-  }
-
-  spec {
-    selector = {
-      app = "realestate-crawler-ui"
-    }
-    port {
-      port        = 80
-      target_port = 8080
-    }
-  }
-}
-
-resource "kubernetes_service" "realestate-crawler-api" {
-  metadata {
-    name      = "realestate-crawler-api"
-    namespace = kubernetes_namespace.realestate-crawler.metadata[0].name
-    labels = {
-      "app" = "realestate-crawler-api"
-    }
-  }
-
-  spec {
-    selector = {
-      app = "realestate-crawler-api"
-    }
-    port {
-      port        = 80
-      target_port = 5001
-    }
-  }
-}
-
-resource "kubernetes_service" "realestate-crawler-celery-metrics" {
-  metadata {
-    name      = "realestate-crawler-celery-metrics"
-    namespace = kubernetes_namespace.realestate-crawler.metadata[0].name
-    labels = {
-      "app" = "realestate-crawler-celery"
-    }
-  }
-
-  spec {
-    selector = {
-      app = "realestate-crawler-celery"
-    }
-    port {
-      port        = 9090
-      target_port = 9090
-    }
-  }
-}
-
 # CI retrigger 2026-05-16T13:42:57+00:00 — bulk enrollment apply (pipeline #689 killed)
 # CI retrigger v2 2026-05-16T13:46:35+00:00
 
