@@ -80,13 +80,14 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     SSL_KEY_PATH       = "/tmp/ssl/tls.key"
     # DMS's own PROXY protocol listeners (Postfix 12525/10587/10465, Dovecot
     # 10993) for OPNsense HAProxy, which reaches them through the NodePorts of
-    # Service mailserver-proxy. After kube-proxy SNAT the source is a node IP.
-    # Postfix cannot limit who sends a PROXY header, so DMS drops other sources
-    # with nftables (PROXY_PROTOCOL_FIREWALL defaults to 1, needs NET_ADMIN).
-    # Without that, any pod could forge a client IP such as 127.0.0.1 and skip
-    # rspamd. LAN clients that reach a NodePort also appear as a node IP, so
-    # this does not stop them.
-    PROXY_PROTOCOL_TRUSTED_NETWORKS = "10.0.20.0/24"
+    # Service mailserver-proxy. That Service keeps the source address
+    # (externalTrafficPolicy Local), so only OPNsense's VLAN 20 address may
+    # send a PROXY header. Dovecot drops other sources itself; for Postfix DMS
+    # installs nftables rules (PROXY_PROTOCOL_FIREWALL defaults to 1, needs
+    # NET_ADMIN). Anyone else, LAN devices and pods included, cannot forge a
+    # client IP (a forged 127.0.0.1 used to skip rspamd); their mail goes
+    # through OPNsense like everyone's and is scanned as untrusted.
+    PROXY_PROTOCOL_TRUSTED_NETWORKS = "10.0.20.1/32"
   }
 }
 
