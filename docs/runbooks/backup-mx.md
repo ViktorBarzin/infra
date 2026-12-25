@@ -212,11 +212,12 @@ it exists to prevent):
   egress 25 blocked — so a false positive would be SILENT loss). A settings
   rule matching `ip = 10.3.2.10` does NOT work — external_relay rewrites the
   IP before settings match.
-- **policyd-spf `skip_addresses += 10.3.2.10/32`** (user-patches.sh): policyd
-  checks SPF against the CONNECTING IP, so any strict-SPF (`-all`) sender
-  drained through mx2 was 550'd at RCPT — a pre-existing loss bug found by
-  this audit (O3/O5 used `~all` senders and never tripped it). SPF for
-  drained mail is rspamd's job, against the original IP.
+- **No policyd-spf**: policyd checks SPF against the CONNECTING IP, so any
+  strict-SPF (`-all`) sender drained through mx2 was 550'd at RCPT. Until
+  docker-mailserver 18 a user-patches.sh line added 10.3.2.10/32 to its
+  `skip_addresses`; 18 disables policyd-spf by default, and the patch is gone.
+  If `ENABLE_POLICYD_SPF=1` is ever set, restore that skip. SPF for drained
+  mail is rspamd's job, against the original IP.
 - **GTUBE exception**: rspamd handles the GTUBE test-string as a core
   pre-result that bypasses force_actions — a drained GTUBE still bounces.
   Only the literal test pattern does this; treat it as a canary.

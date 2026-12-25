@@ -51,7 +51,9 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     ENABLE_RSPAMD       = "1"
     ENABLE_OPENDKIM     = "0"
     ENABLE_OPENDMARC    = "0"
-    ENABLE_RSPAMD_REDIS = "0"
+    # Rspamd uses the shared Redis (override.d/redis.conf), so DMS's internal
+    # Valkey stays off. The old name ENABLE_RSPAMD_REDIS is ignored since DMS 17.
+    ENABLE_RSPAMD_VALKEY = "0"
     RSPAMD_LEARN        = "1"
     # DISABLED 2026-07-08: postsrsd 1.10 deterministically busy-loops at ~100%
     # CPU without binding tcp:10001/10002 on a fresh start (independent of args
@@ -439,17 +441,9 @@ resource "kubernetes_config_map" "mailserver_user_patches" {
       PFXEOF
       fi
 
-      # ADR-0019 backup-mx drain: policyd-spf evaluates SPF against the
-      # CONNECTING IP, which for drained mail is the WireGuard tunnel IP
-      # 10.3.2.10 — any strict-SPF (-all) sender domain gets 550'd at RCPT
-      # and the mail is silently lost (mx2 cannot deliver a DSN). Skip the
-      # tunnel IP; SPF for drained mail is evaluated by rspamd against the
-      # ORIGINAL client IP via external_relay. Found empirically 2026-07-08
-      # (a -all test sender bounced on the drain).
-      SPF_CONF=/etc/postfix-policyd-spf-python/policyd-spf.conf
-      if ! grep -q '10.3.2.10' "$SPF_CONF"; then
-        sed -i 's|^skip_addresses = .*|&,10.3.2.10/32|' "$SPF_CONF"
-      fi
+      # No policyd-spf patch since DMS 18: it disables policyd-spf by default,
+      # so SPF is checked only by rspamd, which scores mail drained from the
+      # backup MX (ADR-0019) against the original client IP via external_relay.
     EOT
   }
 }
@@ -723,7 +717,7 @@ resource "kubernetes_deployment" "mailserver" {
       spec {
         container {
           name              = "docker-mailserver"
-          image             = "mailserver/docker-mailserver:17.0.0"
+          image             = "mailserver/docker-mailserver:18.0.1"
           image_pull_policy = "IfNotPresent"
           # NET_ADMIN was originally required by docker-mailserver's
           # Fail2ban (iptables ban actions). Fail2ban is DISABLED in this

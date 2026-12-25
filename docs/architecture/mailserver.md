@@ -4,7 +4,7 @@ Last updated: 2026-12-07 (rspamd files brand-impersonation mail in Junk, trusts 
 
 ## Overview
 
-Self-hosted email for `viktorbarzin.me` using docker-mailserver 17.0.0 on Kubernetes. Inbound mail arrives directly via MX record to the home IP on port 25. Outbound mail relays through Brevo EU (`smtp-relay.brevo.com:587` — migrated from Mailgun on 2026-04-12; SPF record cut over on 2026-04-18). Roundcubemail provides webmail access. CrowdSec protects SMTP/IMAP from brute-force attacks using real client IPs: pfSense HAProxy injects the PROXY v2 header on each backend connection so the mailserver pod sees the true source IP despite kube-proxy SNAT. See [`runbooks/mailserver-opnsense-haproxy.md`](../runbooks/mailserver-opnsense-haproxy.md) for ops details.
+Self-hosted email for `viktorbarzin.me` using docker-mailserver 18.0.1 on Kubernetes. Inbound mail arrives directly via MX record to the home IP on port 25. Outbound mail relays through Brevo EU (`smtp-relay.brevo.com:587` — migrated from Mailgun on 2026-04-12; SPF record cut over on 2026-04-18). Roundcubemail provides webmail access. CrowdSec protects SMTP/IMAP from brute-force attacks using real client IPs: pfSense HAProxy injects the PROXY v2 header on each backend connection so the mailserver pod sees the true source IP despite kube-proxy SNAT. See [`runbooks/mailserver-opnsense-haproxy.md`](../runbooks/mailserver-opnsense-haproxy.md) for ops details.
 
 ## Architecture Diagram
 
@@ -33,7 +33,7 @@ flowchart TB
     SVC -->|kube-proxy routes| PODINT
 
     %% The pod — two listener sets, one process tree
-    subgraph POD["mailserver pod (docker-mailserver 17.0.0)"]
+    subgraph POD["mailserver pod (docker-mailserver 18.0.1)"]
         direction LR
         PODEXT[Alt ports<br/>2525 / 4465 / 5587 / 10993<br/><b>PROXY v2 REQUIRED</b><br/>smtpd_upstream_proxy_protocol=haproxy<br/>haproxy = yes]
         PODINT[Stock ports<br/>25 / 465 / 587 / 993<br/>PROXY-free]
@@ -105,7 +105,7 @@ sequenceDiagram
 
 | Component | Version | Location | Purpose |
 |-----------|---------|----------|---------|
-| docker-mailserver | 17.0.0 | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
+| docker-mailserver | 18.0.1 | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
 | Roundcubemail | 1.6.13-apache | `mailserver` namespace | Webmail UI (MySQL-backed) |
 | Rspamd | Built into docker-mailserver | — | Spam filtering, DKIM signing, DMARC verification |
 | OPNsense HAProxy | 3.2.26 (plugin os-haproxy 5.1) | OPNsense VM 100, `playbooks/files/opnsense/haproxy.yml` | TCP reverse proxy injecting PROXY v2 for external mail |
@@ -162,8 +162,8 @@ primary's anvil limits + FCrDNS; drained mail is scored by the primary's
 rspamd against the ORIGINAL sender IP (`external_relay` ip_map), with the
 action ladder capped at add_header (`force_actions` on the `BACKUP_MX_DRAIN`
 symbol — a 5xx to the drain would make mx2 bounce into a void, i.e. silent
-loss) and policyd-spf skipping the tunnel IP (it would otherwise 550
-strict-SPF senders). Sender MTAs' own 1–5 day retry (RFC 5321) remains the
+loss). policyd-spf, which would 550 strict-SPF senders at the tunnel IP,
+is off by default since docker-mailserver 18, so SPF is rspamd's job alone. Sender MTAs' own 1–5 day retry (RFC 5321) remains the
 fallback beneath that. Full as-built + recreate + parity details:
 [`runbooks/backup-mx.md`](../runbooks/backup-mx.md).
 
