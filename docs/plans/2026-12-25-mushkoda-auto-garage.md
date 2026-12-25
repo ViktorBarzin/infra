@@ -25,7 +25,7 @@ A phone on the Skoda Wi-Fi enters the home zone. The automation opens the own do
   {"type": "rectangle", "id": "door", "x": 740, "y": 70, "width": 240, "height": 60, "backgroundColor": "#e9ecef", "label": {"text": "own door PGM 08", "fontSize": 16}},
   {"type": "rectangle", "id": "cams", "x": 740, "y": 200, "width": 240, "height": 100, "backgroundColor": "#ffd8a8", "label": {"text": "a car passes\ncam 16, then cam 15", "fontSize": 16}},
   {"type": "rectangle", "id": "front", "x": 360, "y": 330, "width": 260, "height": 70, "backgroundColor": "#e9ecef", "label": {"text": "front door 'arriving'\nunlock flow", "fontSize": 16}},
-  {"type": "rectangle", "id": "push", "x": 740, "y": 360, "width": 240, "height": 70, "backgroundColor": "#a5d8ff", "label": {"text": "push: no car\nin 3 min", "fontSize": 16}},
+  {"type": "rectangle", "id": "push", "x": 740, "y": 360, "width": 240, "height": 90, "backgroundColor": "#a5d8ff", "label": {"text": "no car in 5 min:\nclose own door if safe,\nre-arm alarm, push", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "phone"}, "end": {"id": "auto"}, "strokeColor": "#1971c2", "label": {"text": "trigger", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "loc"}, "end": {"id": "auto"}, "strokeColor": "#495057", "label": {"text": "condition", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "gatecls"}, "end": {"id": "auto"}, "strokeColor": "#495057", "label": {"text": "only if closed", "fontSize": 16}},
@@ -43,10 +43,13 @@ A phone on the Skoda Wi-Fi enters the home zone. The automation opens the own do
 | Phone Wi-Fi is "My Skoda 9616" now or in the last 10 min | follows whoever is in the car, never a walker or a taxi |
 | The phone was away for at least 3 min | GPS jumps in the underground garage must not count as an arrival |
 | One run per 5 min | two phones in the car must not pulse the gate twice |
-| Pulse the outer gate when cam 10 sees a car during the 3 min after the arrival | on 25 Dec a pulse at zone entry opened the gate 53 s before the car came, and the gate closed itself first |
+| Pulse the outer gate when cam 10 sees a car during the 5 min after the arrival | on 25 Dec a pulse at zone entry opened the gate 53 s before the car came, and the gate closed itself first |
 | Pulse the outer gate only when the gate model has said "closed" for 5 s and PGM 04 did not fire in the last 60 s | a pulse toggles the gate; on an open or moving gate it would stop or close it |
 | Pulse PGM 08 only when its sensor says closed | the pulse toggles the door |
-| Never close a door | nobody gets shut in or out |
+| Close the own door 5 min after the arrival only if this arrival opened it, nobody touched it since, no camera saw a car or a garage person, and the car is not in the garage | the own door does not close itself; any sign of a person or car keeps it open |
+| Pulse the own door to close it once, never a second time; push if it is still open after 90 s | a second pulse could open it again |
+| Never close the outer gate | it closes itself after about 40 s |
+| Re-arm the garage alarm in the same mode if this arrival disarmed it and nobody came | the alarm must not stay off after a false arrival |
 | Push to the driver, Emil and Viktor | the driver must not press the button too |
 | Front door goes to "arriving" only after a car came in | an opening for a wrong phone must not unlock the flat |
 | `input_boolean.mushkoda_auto_open` off stops it | one switch to turn it off |
@@ -74,7 +77,7 @@ The order of cam 16 and cam 15 gives the direction. Frigate read no plate on 25 
 | `automation.mushkoda_car_seen_on_cam_16_or_cam_15` | stores when a new car appears on cam 10, cam 16 or cam 15 (Frigate MQTT) |
 | `automation.mushkoda_open_the_outer_gate_when_the_car_is_in_front_of_it` | pulses PGM 04 on a cam 10 car while `timer.mushkoda_arrival` runs, pushes Viktor |
 | `automation.mushkoda_arrival_confirmed_by_cameras` | stops `timer.mushkoda_arrival` and sets "arriving" |
-| `automation.mushkoda_doors_opened_but_no_car_came_in` | the 3 min push |
+| `automation.mushkoda_doors_opened_but_no_car_came_in` | after 5 min with no car: the guarded close, the alarm re-arm and the push |
 | `automation.mushkoda_in_the_garage_or_away` | sets `input_select.mushkoda_location`, pushes Viktor "in the garage" or "left" |
 | `automation.house_mode_state_updater` | its two garage branches wait while `timer.mushkoda_arrival` runs |
 | Frigate camera `vermont-10` detection | car detection in front of the outer gate, saved in the Frigate config |
