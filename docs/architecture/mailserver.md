@@ -4,7 +4,7 @@ Last updated: 2026-12-07 (rspamd files brand-impersonation mail in Junk, trusts 
 
 ## Overview
 
-Self-hosted email for `viktorbarzin.me` using docker-mailserver 18.0.1 on Kubernetes. Inbound mail arrives directly via MX record to the home IP on port 25. Outbound mail relays through Brevo EU (`smtp-relay.brevo.com:587` — migrated from Mailgun on 2026-04-12; SPF record cut over on 2026-04-18). Roundcubemail provides webmail access. CrowdSec protects SMTP/IMAP from brute-force attacks using real client IPs: pfSense HAProxy injects the PROXY v2 header on each backend connection so the mailserver pod sees the true source IP despite kube-proxy SNAT. See [`runbooks/mailserver-opnsense-haproxy.md`](../runbooks/mailserver-opnsense-haproxy.md) for ops details.
+Self-hosted email for `viktorbarzin.me` using docker-mailserver 18 on Kubernetes. Inbound mail arrives directly via MX record to the home IP on port 25. Outbound mail relays through Brevo EU (`smtp-relay.brevo.com:587` — migrated from Mailgun on 2026-04-12; SPF record cut over on 2026-04-18). Roundcubemail provides webmail access. CrowdSec protects SMTP/IMAP from brute-force attacks using real client IPs: OPNsense HAProxy injects the PROXY v2 header on each backend connection so the mailserver pod sees the true source IP, and only OPNsense (10.0.20.1) may send that header. See [`runbooks/mailserver-opnsense-haproxy.md`](../runbooks/mailserver-opnsense-haproxy.md) for ops details.
 
 ## Architecture Diagram
 
@@ -33,7 +33,7 @@ flowchart TB
     SVC -->|kube-proxy routes| PODINT
 
     %% The pod — two listener sets, one process tree
-    subgraph POD["mailserver pod (docker-mailserver 18.0.1)"]
+    subgraph POD["mailserver pod (docker-mailserver 18)"]
         direction LR
         PODEXT[PROXY ports<br/>12525 / 10465 / 10587 / 10993<br/><b>PROXY v2 REQUIRED</b><br/>smtpd_upstream_proxy_protocol=haproxy<br/>haproxy = yes]
         PODINT[Stock ports<br/>25 / 465 / 587 / 993<br/>PROXY-free]
@@ -105,7 +105,7 @@ sequenceDiagram
 
 | Component | Version | Location | Purpose |
 |-----------|---------|----------|---------|
-| docker-mailserver | 18.0.1 | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
+| docker-mailserver | 18 (exact tag in `main.tf`, bumped by Renovate) | `mailserver` namespace | Postfix MTA + Dovecot IMAP + Rspamd (single container) |
 | Roundcubemail | 1.6.13-apache | `mailserver` namespace | Webmail UI (MySQL-backed) |
 | Rspamd | Built into docker-mailserver | — | Spam filtering, DKIM signing, DMARC verification |
 | OPNsense HAProxy | 3.2.26 (plugin os-haproxy 5.1) | OPNsense VM 100, `playbooks/files/opnsense/haproxy.yml` | TCP reverse proxy injecting PROXY v2 for external mail |
