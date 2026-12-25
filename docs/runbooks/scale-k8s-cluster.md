@@ -74,7 +74,12 @@ kubectl get pods -A -o wide --field-selector spec.nodeName=$NAME | grep -E "csi|
 # 7. Confirm Goldilocks / Kyverno / Prometheus targets it (DaemonSets populate within ~2 min)
 kubectl get ds -A -o wide | awk '{print $7,$8}' | head -20
 
-# 8. Update this runbook's "Current shape" table
+# 8. Add the node to the four mailserver pools in playbooks/files/opnsense/haproxy.yml
+#    (mailserver_nodes_smtp/smtps/sub/imaps), then apply with --tags haproxy
+#    (docs/runbooks/opnsense.md). mailserver-proxy is externalTrafficPolicy Local:
+#    if the mail pod lands on a node outside the pools, inbound IPv4 mail stops.
+
+# 9. Update this runbook's "Current shape" table
 ```
 
 **Post-add validation:**

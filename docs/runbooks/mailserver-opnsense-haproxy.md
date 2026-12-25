@@ -26,9 +26,14 @@ Corresponding k8s-side setup (`stacks/mailserver/modules/mailserver/`):
   - `:10465` smtpd (copy of stock :465) with `smtpd_upstream_proxy_protocol=haproxy`
   - `:10587` smtpd (copy of stock :587) with `smtpd_upstream_proxy_protocol=haproxy`
   - Dovecot `:10993` IMAPS with `haproxy = yes`
-  DMS drops other sources on the three Postfix ports with nftables in the pod
-  (needs the container's `NET_ADMIN`).
-- Service `mailserver-proxy` (NodePort, ETP:Cluster): 4 PROXY data ports +
+  `PROXY_PROTOCOL_TRUSTED_NETWORKS = 10.0.20.1/32`: DMS drops other sources
+  on the three Postfix ports with nftables in the pod (needs the container's
+  `NET_ADMIN`), Dovecot drops them on 10993.
+- Every schedulable k8s node must be a server in all four pools of
+  `playbooks/files/opnsense/haproxy.yml` (k8s-node1 to k8s-node5). A node
+  missing there means no inbound IPv4 mail while the pod runs on it.
+- Service `mailserver-proxy` (NodePort, ETP:Local, so only the pod's node
+  answers and HAProxy's checks mark the rest down): 4 PROXY data ports +
   3 non-PROXY healthcheck ports:
   - Data (PROXY v2):
     - `port 25 → targetPort 12525 → nodePort 30125`
@@ -61,8 +66,8 @@ External mail (WAN) path: PROXY v2
 │      │  health: TCP-check    → :{30145..30147}  (no-PROXY pod)     │
 │      │  inter 5000                                                  │
 │      ▼                                                              │
-│  k8s-node<1-4>:{30125..30128}   ← any node (ETP:Cluster)            │
-│      │  kube-proxy SNAT (source IP lost on the wire)                │
+│  k8s-node<1-5>:{30125..30128}   ← pod's node only (ETP:Local)       │
+│      │  source kept: pod sees 10.0.20.1, trusts only that           │
 │      ▼                                                              │
 │  mailserver pod :{12525,10465,10587,10993}                          │
 │      │  postscreen / smtpd / Dovecot parse PROXY v2 header          │
