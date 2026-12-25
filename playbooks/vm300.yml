@@ -112,7 +112,10 @@
       - {winuser: wizard, task: viber-relay, dir: C:\ProgramData\viktor-viber\relay, port: 8765, tz: Europe/London, vault: secret/viber/viktor}
       - {winuser: Emo, task: viber-relay-emo, dir: C:\ProgramData\emo-viber\relay, port: 8766, tz: Europe/Sofia, vault: secret/emo/viber}
     vm300_viber_tested_versions: ["29.9.2", "29.11.0"]   # Viber Desktop builds the relay is tested on
-    vm300_windows_mcp: {port: 8767, vault: secret/vm300-windows-mcp}
+    vm300_windows_mcp_dir: C:\ProgramData\windows-mcp
+    vm300_windows_mcp:
+      - {winuser: wizard, port: 8767, vault: secret/vm300-windows-mcp}
+      - {winuser: Emo, port: 8768, vault: secret/emo/vm300-windows-mcp}
 
   tasks:
     # --- Access: OpenSSH Server, key logins from the devvm only -------------
@@ -1019,23 +1022,56 @@
       tags: relays
 
     # --- Our software: Windows-MCP for devvm agents (docs/architecture/t3-windows.md)
-    # wizard's Windows-MCP (installed per user by `windows-t3-deploy.py setup`)
-    # also serves over HTTP, so a Claude session on the devvm can see and drive
-    # wizard's desktop with no Windows T3 session. Only the devvm may connect,
-    # and every request needs the bearer token from Vault.
-    - name: Windows-MCP | devvm-only inbound rule
+    # Each user's Windows-MCP (installed per user by `windows-t3-deploy.py
+    # setup`) also serves over HTTP from a logon task in that user's session,
+    # so the same user's Claude sessions on the devvm can see and drive their
+    # desktop with no Windows T3 session. Only the devvm may connect, and every
+    # request needs that user's bearer token from Vault.
+    - name: Windows-MCP | token folder
+      ansible.windows.win_file:
+        path: "{{ vm300_windows_mcp_dir }}"
+        state: directory
+      tags: windows-mcp
+
+    # The logon tasks run elevated, so SYSTEM and Administrators are enough.
+    - name: Windows-MCP | token folder for SYSTEM and Administrators
+      ansible.windows.win_acl:
+        path: "{{ vm300_windows_mcp_dir }}"
+        user: "{{ item }}"
+        rights: FullControl
+        type: allow
+        state: present
+        inherit: ContainerInherit, ObjectInherit
+        propagation: None
+      loop: [SYSTEM, Administrators]
+      tags: windows-mcp
+
+    - name: Windows-MCP | token folder not inherited from ProgramData
+      ansible.windows.win_acl_inheritance:
+        path: "{{ vm300_windows_mcp_dir }}"
+        state: absent
+        reorganize: false
+      tags: windows-mcp
+
+    - name: Windows-MCP | devvm-only inbound rules
       community.windows.win_firewall_rule:
-        name: windows-mcp-wizard
-        localport: "{{ vm300_windows_mcp.port }}"
+        name: "windows-mcp-{{ item.winuser | lower }}"
+        localport: "{{ item.port }}"
         remoteip: "{{ vm300_devvm_ip }}"
         protocol: tcp
         direction: in
         action: allow
         enabled: true
+      loop: "{{ vm300_windows_mcp }}"
+      loop_control:
+        label: "{{ item.winuser }}"
       tags: windows-mcp
 
-    - name: Windows-MCP | bearer token from Vault
-      ansible.builtin.command: "vault kv get -field=token {{ vm300_windows_mcp.vault }}"
+    - name: Windows-MCP | bearer tokens from Vault
+      ansible.builtin.command: "vault kv get -field=token {{ item.vault }}"
+      loop: "{{ vm300_windows_mcp }}"
+      loop_control:
+        label: "{{ item.winuser }}"
       register: vm300_windows_mcp_token
       delegate_to: localhost
       changed_when: false
@@ -1043,28 +1079,41 @@
       no_log: true
       tags: [windows-mcp, secrets]
 
-    # Windows-MCP reads the token from this variable; the logon task gets it
-    # from wizard's environment, which keeps it out of the task's arguments.
-    - name: Windows-MCP | token in wizard's environment
-      ansible.windows.win_environment:
-        name: WINDOWS_MCP_AUTH_KEY
-        value: "{{ vm300_windows_mcp_token.stdout }}"
-        level: user
-        state: present
+    - name: Windows-MCP | token files
+      ansible.windows.win_copy:
+        dest: "{{ vm300_windows_mcp_dir }}\\{{ item.item.winuser | lower }}.key"
+        content: "{{ item.stdout }}"
+      loop: "{{ vm300_windows_mcp_token.results }}"
+      loop_control:
+        label: "{{ item.item.winuser }}"
       no_log: true
       tags: [windows-mcp, secrets]
 
-    - name: Windows-MCP | logon task
+    # Before 2026-12-25 wizard's token sat in this user variable.
+    - name: Windows-MCP | no token in wizard's environment
+      ansible.windows.win_environment:
+        name: WINDOWS_MCP_AUTH_KEY
+        level: user
+        state: absent
+      tags: windows-mcp
+
+    # cmd reads the token file into WINDOWS_MCP_AUTH_KEY, which keeps it out
+    # of the task's arguments. Without a token Windows-MCP refuses to listen
+    # on a non-loopback address. --no-control: its control mode exits at start
+    # when the session is not on the console ("No active interactive desktop"),
+    # and a disconnected session is the normal state here. The console lock
+    # decides who has the screen instead.
+    - name: Windows-MCP | logon tasks
       community.windows.win_scheduled_task:
-        name: windows-mcp-wizard
+        name: "windows-mcp-{{ item.winuser }}"
         path: \t3-windows
         actions:
           - path: conhost.exe
-            arguments: '--headless "C:\Users\wizard\.local\bin\windows-mcp.exe" serve --transport streamable-http --stateless-http --host 0.0.0.0 --port {{ vm300_windows_mcp.port }} --ip-allowlist {{ vm300_devvm_ip }}'
+            arguments: '--headless cmd.exe /c "set /p WINDOWS_MCP_AUTH_KEY=<{{ vm300_windows_mcp_dir }}\{{ item.winuser | lower }}.key & C:\Users\{{ item.winuser }}\.local\bin\windows-mcp.exe serve --transport streamable-http --stateless-http --no-control --host 0.0.0.0 --port {{ item.port }} --ip-allowlist {{ vm300_devvm_ip }}"'
         triggers:
           - type: logon
-            user_id: "{{ vm300_hostname }}\\wizard"
-        username: wizard
+            user_id: "{{ vm300_hostname }}\\{{ item.winuser }}"
+        username: "{{ item.winuser }}"
         logon_type: interactive_token
         run_level: highest
         execution_time_limit: PT0S
@@ -1075,6 +1124,9 @@
         stop_if_going_on_batteries: false
         state: present
         enabled: true
+      loop: "{{ vm300_windows_mcp }}"
+      loop_control:
+        label: "{{ item.winuser }}"
       tags: windows-mcp
 
   handlers:
