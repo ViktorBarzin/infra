@@ -55,6 +55,17 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     # Valkey stays off. The old name ENABLE_RSPAMD_REDIS is ignored since DMS 17.
     ENABLE_RSPAMD_VALKEY = "0"
     RSPAMD_LEARN         = "1"
+    # Daily DMARC aggregate reports to the domains that sent us mail and ask
+    # for them (rua). Rspamd keeps the data in the shared Redis above; a cron
+    # job sends them at 00:30 from POSTMASTER_ADDRESS (postmaster@, the
+    # default) through Brevo. Sending only: our own _dmarc record has no rua,
+    # because Viktor does not want to receive reports (2026-12-21). Viktor
+    # chose to send them on 2026-12-25.
+    RSPAMD_DMARC_REPORTS = "1"
+    # IMAP ACLs: grants come from dovecot-shares.cf in the config map. The
+    # folder separator is "/" with this on (was "."), and the grants live on
+    # the state volume /var/mail-state.
+    ENABLE_SHARED_MAILBOXES = "1"
     # DISABLED 2026-07-08: postsrsd 1.10 deterministically busy-loops at ~100%
     # CPU without binding tcp:10001/10002 on a fresh start (independent of args
     # / secret / node) — so sender_canonical_maps=tcp:10001 makes postfix 451
@@ -116,6 +127,21 @@ resource "kubernetes_config_map" "mailserver_config" {
     # relay ability — deliberately NOT using mynetworks. See postfix_cf where it
     # is wired into smtpd_sender_restrictions.
     "backup-mx-permit.cidr" = "10.3.2.10/32 OK\n"
+
+    # SPOOF_PROTECTION lets an account send only from its own address and its
+    # aliases. me@ may also send from any address of the domain, without
+    # changing where that address's mail goes (2026-12-25).
+    "postfix-senders.cf" = "@viktorbarzin.me me@viktorbarzin.me\n"
+
+    # Shared mailboxes (ENABLE_SHARED_MAILBOXES): me@ sees these inboxes as
+    # shared/<owner>/INBOX, read-only with its own read marks. Rights are per
+    # folder and not inherited.
+    "dovecot-shares.cf" = <<-EOF
+    spam@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
+    alertmanager@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
+    alarm-valchedrym@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
+    persona@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
+    EOF
 
     # Per-user Dovecot sieve for the paperless-ngx ingest mailbox: DMS installs
     # any /tmp/docker-mailserver/<login>.dovecot.sieve at startup. ConfigMap
@@ -655,6 +681,18 @@ resource "kubernetes_deployment" "mailserver" {
             name       = "config"
             mount_path = "/tmp/docker-mailserver/backup-mx-permit.cidr"
             sub_path   = "backup-mx-permit.cidr"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/tmp/docker-mailserver/postfix-senders.cf"
+            sub_path   = "postfix-senders.cf"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "config"
+            mount_path = "/tmp/docker-mailserver/dovecot-shares.cf"
+            sub_path   = "dovecot-shares.cf"
             read_only  = true
           }
           volume_mount {
