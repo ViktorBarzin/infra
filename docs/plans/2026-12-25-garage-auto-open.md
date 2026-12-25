@@ -3,22 +3,22 @@ status: executing
 plan: true
 ---
 
-# Mushkoda: the garage opens itself when the Skoda comes home
+# Garage auto: the garage opens itself when the Skoda comes home
 
 The family opens two garage doors by hand on every arrival. Home Assistant Sofia opens both when a phone in the Skoda comes home. It closes the own door when nobody is in the garage. Version 2 uses 30 days of door, phone, alarm and camera history.
 
 ## Switched off on 25 Dec 2026
 
-Viktor switched off all of Mushkoda at 22:30. The outer gate pulses only when cam 10 sees the car at the gate. It needs about 10 s to open, so at 22:09 the car waited.
+Viktor switched off the whole garage automation at 22:30. The outer gate pulses only when cam 10 sees the car at the gate. It needs about 10 s to open, so at 22:09 the car waited.
 
-Emil can switch it on for himself as `ebarzin` in Home Assistant Sofia. The admin dashboard "Мушкода" (`/mushkoda-garazh`) has these steps, the switches, live status, the last events and the cameras.
+Emil can switch it on for himself as `ebarzin` in Home Assistant Sofia. The admin dashboard "Гараж автоматично" (`/garage-auto`) has these steps, the switches, live status, the last events and the cameras.
 
 | Step | Where |
 |---|---|
-| Turn on all 10 automations | Settings > Automations & scenes, search "mushkoda" |
-| Turn on `input_boolean.mushkoda_auto_open` and `..._auto_open_emil`; keep `..._viktor` and `..._valia` off | Settings > Devices & services > Helpers |
-| Close after 5 min with nobody there: turn on `input_boolean.mushkoda_auto_close` | Helpers |
-| Pushes to Emil instead of Viktor: change `['viktor']` to `['emil']` | YAML of "Mushkoda: open the garage on arrival" and "Mushkoda: close the garage when nobody is there" |
+| Turn on all 10 automations | Settings > Automations & scenes, search "garage auto" |
+| Turn on `input_boolean.garage_auto_open` and `..._auto_open_emil`; keep `..._viktor` and `..._valia` off | Settings > Devices & services > Helpers |
+| Close after 5 min with nobody there: turn on `input_boolean.garage_auto_close` | Helpers |
+| Pushes to Emil instead of Viktor: change `['viktor']` to `['emil']` | YAML of "Garage auto: open the garage on arrival" and "Garage auto: close the garage when nobody is there" |
 
 <p class="swatches"><span style="--c:#a5d8ff">phones</span> <span style="--c:#b2f2bb">the automation</span> <span style="--c:#d3f9d8">its state</span> <span style="--c:#ffd8a8">cameras</span> <span style="--c:#e9ecef">doors and alarm</span></p>
 
@@ -52,8 +52,8 @@ A phone on the Skoda Wi-Fi enters the home zone. The own door opens 90 s later, 
 | Pulse PGM 08 only if the door is closed for 5 s, no PGM 08 run in 30 s, no automatic open in 5 min | a pulse toggles the door |
 | Garage alarm armed: disarm, and do not pulse if it does not disarm in 20 s; any other state: do not pulse | an open door on an armed partition sets off the siren |
 | Outer gate: on a cam 10 car, wait up to 30 s for the gate model to read closed for 5 s, then one pulse | the gate closes itself after about 40 s |
-| Push to Viktor before the pulse; all Mushkoda pushes go to Viktor only | one person follows the automation |
-| Per person switch `input_boolean.mushkoda_auto_open_<person>`; master `input_boolean.mushkoda_auto_open` | turn it off for one driver |
+| Push to Viktor before the pulse; all its pushes go to Viktor only | one person follows the automation |
+| Per person switch `input_boolean.garage_auto_open_<person>`; master `input_boolean.garage_auto_open` | turn it off for one driver |
 
 ## Close when nobody is there
 
@@ -81,15 +81,15 @@ In: a car passes cam 16, then the corridor or cam 15, and the own door closes wi
 |---|---|
 | Frigate model `outer_gate` | state model on a crop of cam 16; `sensor.vermont_16_outer_gate_classification` |
 | Frigate camera `vermont-10` detection | cars in front of the outer gate |
-| `mushkoda_wifi_seen` | when each phone joined or left the car Wi-Fi; joins at home |
-| `mushkoda_zone_entry` | the arrival record `input_datetime.mushkoda_entry_<person>` |
-| `mushkoda_arrival_open` | opens the own door |
-| `mushkoda_gate_at_car` | opens the outer gate |
-| `mushkoda_car_pass` | new car times on cam 10, 16, 15 and the corridor |
-| `mushkoda_door_episode` | start of each door opening; under 20 s closed is the same opening |
-| `mushkoda_arrival_confirmed` | ends `timer.mushkoda_arrival` (10 min, survives a restart); sets "arriving" |
-| `mushkoda_location` | `input_select.mushkoda_location`; pushes Viktor |
-| `mushkoda_idle_close` | the close above; switch `input_boolean.mushkoda_auto_close` |
-| `mushkoda_rearm` | the alarm re-arm |
-| `house_mode_state_updater` | its two garage branches wait while `timer.mushkoda_arrival` runs |
+| `garage_wifi_seen` | when each phone joined or left the car Wi-Fi; joins at home |
+| `garage_zone_entry` | the arrival record `input_datetime.garage_entry_<person>` |
+| `garage_arrival_open` | opens the own door |
+| `garage_gate_at_car` | opens the outer gate |
+| `garage_car_pass` | new car times on cam 10, 16, 15 and the corridor |
+| `garage_door_episode` | start of each door opening; under 20 s closed is the same opening |
+| `garage_arrival_confirmed` | ends `timer.garage_arrival` (10 min, survives a restart); sets "arriving" |
+| `garage_car_location` | `input_select.garage_car_location`; pushes Viktor |
+| `garage_idle_close` | the close above; switch `input_boolean.garage_auto_close` |
+| `garage_rearm` | the alarm re-arm |
+| `house_mode_state_updater` | its two garage branches wait while `timer.garage_arrival` runs |
 
