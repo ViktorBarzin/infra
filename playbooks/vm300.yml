@@ -1086,6 +1086,7 @@
       loop: "{{ vm300_windows_mcp_token.results }}"
       loop_control:
         label: "{{ item.item.winuser }}"
+      register: vm300_windows_mcp_token_files
       no_log: true
       tags: [windows-mcp, secrets]
 
@@ -1128,6 +1129,23 @@
       loop_control:
         label: "{{ item.winuser }}"
       tags: windows-mcp
+
+    # The server reads its token once, at start, so a rotated token needs a
+    # restart. Stop the process, not only the task: Stop-ScheduledTask ends the
+    # cmd wrapper and leaves the uv python serving the port.
+    - name: Windows-MCP | restart a server whose token changed
+      ansible.windows.win_shell:
+        cmd: |
+          Get-Process windows-mcp,python -IncludeUserName -ErrorAction SilentlyContinue |
+            Where-Object { $_.UserName -eq "$env:COMPUTERNAME\{{ item.item.item.winuser }}" } | Stop-Process -Force
+          Start-Sleep 2
+          Get-ScheduledTask -TaskName "windows-mcp-{{ item.item.item.winuser }}" | Start-ScheduledTask
+      loop: "{{ vm300_windows_mcp_token_files.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item.item.winuser }}"
+      when: item.changed | default(false)
+      no_log: true
+      tags: [windows-mcp, secrets]
 
   handlers:
     - name: restart sshd
