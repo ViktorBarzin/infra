@@ -6,7 +6,7 @@
 # Rebuild + push (rare — only when tool/library versions bump):
 #   docker build -t forgejo.viktorbarzin.me/viktor/android-emulator:api36-v8 .
 #   docker push forgejo.viktorbarzin.me/viktor/android-emulator:api36-v8
-FROM eclipse-temurin:17-jdk-jammy@sha256:8fa8154a51eb54bcc7d2579576ed1003beeb81e1efd6b9b2e2bee92d3e42ece3
+FROM eclipse-temurin:17-jdk-jammy@sha256:163b4478e9f04b27dfa6e0c598fe27727b7bf79b75acd2638cff9d264c258735
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
