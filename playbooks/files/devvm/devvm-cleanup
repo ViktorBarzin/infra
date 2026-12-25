@@ -78,6 +78,7 @@ done
 # entry breaks every initialized stack (learned the hard way on 2026-11-03).
 NPM_MAX_AGE_DAYS="${NPM_MAX_AGE_DAYS:-30}"
 GO_MODCACHE_MAX_GB="${GO_MODCACHE_MAX_GB:-5}"
+GO_BUILDCACHE_MAX_GB="${GO_BUILDCACHE_MAX_GB:-5}"
 VSCODE_KEEP="${VSCODE_KEEP:-2}"
 CACHE_MAX_AGE_DAYS="${CACHE_MAX_AGE_DAYS:-30}"   # bun, poetry
 
@@ -105,9 +106,19 @@ for home in /home/*; do
       | while read -r d; do is_in_use "$d" || rm -rf "${d:?}"; done
   fi
 
-  # Go: the build cache trims itself; the module cache never does, and its
-  # files are read-only, so partial deletion is unsafe. Clear it whole once it
-  # passes GO_MODCACHE_MAX_GB; modules re-download on the next build.
+  # Go build cache: Go trims only entries unused for 5 days, so heavy daily
+  # builds keep it large (wizard's was 14 GB on 2026-12-25). Clear it whole
+  # once it passes GO_BUILDCACHE_MAX_GB; the next builds refill it.
+  if [ -d "$home/.cache/go-build" ]; then
+    build_gb=$(du -sx "$home/.cache/go-build" 2>/dev/null | awk '{printf "%d", $1/1048576}')
+    if [ "${build_gb:-0}" -ge "$GO_BUILDCACHE_MAX_GB" ] && ! pgrep -u "$u" -x go >/dev/null; then
+      su -s /bin/bash -c 'command -v go >/dev/null 2>&1 && go clean -cache' "$u" >/dev/null 2>&1
+    fi
+  fi
+
+  # Go module cache: Go never trims it, and its files are read-only, so
+  # partial deletion is unsafe. Clear it whole once it passes
+  # GO_MODCACHE_MAX_GB; modules re-download on the next build.
   if [ -d "$home/go/pkg/mod" ]; then
     mod_gb=$(du -sx "$home/go/pkg/mod" 2>/dev/null | awk '{printf "%d", $1/1048576}')
     if [ "${mod_gb:-0}" -ge "$GO_MODCACHE_MAX_GB" ] && ! pgrep -u "$u" -x go >/dev/null; then
