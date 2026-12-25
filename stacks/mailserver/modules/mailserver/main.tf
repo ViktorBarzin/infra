@@ -1084,8 +1084,16 @@ resource "kubernetes_service" "mailserver_v6" {
 # NodePort Service for OPNsense HAProxy backend connections.
 # External SMTP flow:
 #   Client → OPNsense WAN:25 → HAProxy (send-proxy-v2) → k8s-node:30125
-#   (NodePort targeting DMS's PROXY listener :12525 on any node, ETP: Cluster)
-#   → pod postscreen with PROXY v2 parsing → real client IP in maillog.
+#   (NodePort targeting DMS's PROXY listener :12525) → pod postscreen with
+#   PROXY v2 parsing → real client IP in maillog.
+# externalTrafficPolicy Local keeps the source address, so the pod sees
+# OPNsense (10.0.20.1) for HAProxy traffic and the real address for anyone
+# else who reaches a NodePort. PROXY_PROTOCOL_TRUSTED_NETWORKS then trusts
+# only 10.0.20.1: LAN devices and pods cannot forge a client IP (a forged
+# 127.0.0.1 used to skip rspamd). Only the node running the pod answers, so
+# HAProxy's checks (the *-check ports below) mark the other nodes down, and
+# every schedulable node must be in the OPNsense pools
+# (playbooks/files/opnsense/haproxy.yml).
 # Internal flow (Roundcube, probe) stays on the mailserver ClusterIP Service
 # hitting container :25 without PROXY — unchanged.
 resource "kubernetes_service" "mailserver_proxy" {
@@ -1098,7 +1106,7 @@ resource "kubernetes_service" "mailserver_proxy" {
   }
   spec {
     type                    = "NodePort"
-    external_traffic_policy = "Cluster"
+    external_traffic_policy = "Local"
     selector = {
       app = "mailserver"
     }
