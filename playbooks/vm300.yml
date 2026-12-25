@@ -111,7 +111,7 @@
     vm300_relays:
       - {winuser: wizard, task: viber-relay, dir: C:\ProgramData\viktor-viber\relay, port: 8765, tz: Europe/London, vault: secret/viber/viktor}
       - {winuser: Emo, task: viber-relay-emo, dir: C:\ProgramData\emo-viber\relay, port: 8766, tz: Europe/Sofia, vault: secret/emo/viber}
-    vm300_viber_tested_versions: ["29.9.2"]   # Viber Desktop builds the relay is tested on
+    vm300_viber_tested_versions: ["29.9.2", "29.11.0"]   # Viber Desktop builds the relay is tested on
 
   tasks:
     # --- Access: OpenSSH Server, key logins from the devvm only -------------
