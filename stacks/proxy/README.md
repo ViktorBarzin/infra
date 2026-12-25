@@ -97,7 +97,8 @@ via NordVPN").
   the layer finds the player by its test ids (`[data-testid=player]`,
   `[data-testid=player-overlay]`) and the input `<textarea>` inside it; a neko
   upgrade can move them. The pod log then shows a client `boot` event with no
-  `attach` after it, and a `no-player` event 30 s later. The stock client puts
+  `attach` after it, and a `no-player` event 30 s later, which fires the Loki
+  alert `ProxyPhoneControlsDetached` (`stacks/monitoring`). The stock client puts
   the remote pointer wherever a finger lands; the layer works like the "mouse
   pointer" mode of Microsoft's Windows App instead: one finger drags the pointer
   from where it is, a tap clicks at the pointer, double-tap-and-drag holds the

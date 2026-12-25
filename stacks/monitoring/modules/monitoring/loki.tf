@@ -2614,6 +2614,31 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               }
             },
           ]
+        },
+        {
+          # The proxy's phone controls (stacks/proxy/files/neko-client/
+          # touchpad.js) hook into neko's stock web client by its test ids.
+          # Renovate's neko 3.1.4 -> 3.2.0 bump (24 Dec 2026) replaced that
+          # client, the hooks found nothing, and phones fell back to neko's
+          # stock touch input for a day with no signal. The page now reports
+          # "no-player" through the browser pod's input-helper log when it
+          # has not found the player 30 s after loading on a touch device.
+          # The player renders before the connection, so a slow or failed
+          # connection does not trip this. It fires only when someone opens
+          # a browser on a phone or tablet.
+          name = "Proxy browser phone controls"
+          rules = [
+            {
+              alert  = "ProxyPhoneControlsDetached"
+              expr   = "sum(count_over_time({namespace=\"proxy\", container=\"input-helper\"} |= `\"ev\":\"no-player\"` [1h])) > 0"
+              for    = "0m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "The proxy browser's phone controls did not attach to neko's page"
+                description = "A phone opened a proxy browser and touchpad.js found no [data-testid=player] textarea, so taps move the remote pointer to the finger again. Usually a neko image upgrade changed its web client. Compare the client source of the running image (stacks/proxy/main.tf local.neko_image) with the hooks in stacks/proxy/files/neko-client/touchpad.js (attach, owns, wheel) and touchpad.css, port them, apply proxy and restart a browser. Events: {namespace=\"proxy\", container=\"input-helper\"} |= \"kind\\\":\\\"client\"."
+              }
+            },
+          ]
         }
       ]
     })
