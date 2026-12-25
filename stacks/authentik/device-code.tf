@@ -18,6 +18,22 @@
 # `grant_types` on authentik_provider_oauth2; the first release with it is
 # 2026.5.0. That setting belongs to the app's provider resource, not here.
 
+# Cloud spec 002-app-sign-in, infra item 8 (checked 2026-12-23 against the
+# 2026.11.1 source): this flow serves every provider, Cloud Apps' own clients
+# included, so nothing more is needed here. DeviceEntryView takes the flow
+# from the request's brand (providers/oauth2/views/device_init.py, lines
+# 82-85), not from the provider, and this is the only brand, the default for
+# every domain. What is per provider: the device_code grant in its
+# grant_types (views/device_backchannel.py line 48, token/base.py line 74),
+# which Cloud's reconciler sets on each App's public client; its
+# authorization flow, which CodeValidatorView plans after the code is
+# entered; and the application's bindings, which CodeValidatorView checks as
+# a PolicyAccessView. So a Member, an Admin or an Agent of a private App gets
+# a device-code token, anyone a public App admits does too, and
+# cloud-app-join (app-signup.tf), which admits a non-member only on
+# /application/o/authorize/, turns a non-member away at /device: a person
+# joins a request or open mode App through the browser first, after the
+# consent stage of cloud-app-authorization.
 resource "authentik_flow" "device_code" {
   name           = "device-code"
   slug           = "device-code"

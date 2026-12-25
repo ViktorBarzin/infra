@@ -9,9 +9,13 @@
 # "Cloud App Guests" and nothing else. Someone who already has an account
 # needs no code: the allow list alone lets them in.
 #
-# This is the one exception to "Cloud creates nothing in Authentik"
+# This was the one exception to "Cloud creates nothing in Authentik"
 # (AGENTS.md, "Cloud-owned objects"): Cloud creates Invitations, as
-# cloud-inviter, and nothing else.
+# cloud-inviter. Cloud spec 002-app-sign-in (D33) adds a second Authentik
+# client, the reconciler (cloud-reconciler.tf), which makes each App's own
+# application, client and groups, and gives this account's role object
+# rights on each App's groups, so the console adds and removes an App's
+# Members as cloud-inviter and invite codes join the App's Users group.
 #
 # The same account onboards a Cloud User in one Operator step (cloud repo
 # B14, POST /api/v1/users, `cloud users add`): it puts an existing account in
@@ -37,8 +41,10 @@
 #   - Authentik's API lets an Invitation carry any fixed_data, group and flow.
 #     So validate-invite-code (invite-flow.tf), the gate of every code-based
 #     sign-up, accepts a cloud-inviter invitation only when its fixed_data
-#     keys are exactly code and target_group, the group is Cloud App Guests,
-#     it is single use, and it expires within 7 days.
+#     keys are exactly code and target_group, the group is Cloud App Guests
+#     or a Cloud App's own group (attributes.managed_by "cloud", no roles,
+#     parent or superuser flag; Cloud spec 002-app-sign-in), it is single
+#     use, and it expires within 7 days.
 #   - An InvitationStage merges fixed_data into the new account's prompt data
 #     (attributes.* keys included) and takes the email without checking it.
 #     A deny stage right after the InvitationStage of every flow that has one

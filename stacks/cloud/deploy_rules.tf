@@ -255,6 +255,9 @@ locals {
   #                    rotated value in.
   #   GARAGE_ADMIN_TOKEN  B26, Garage's admin token from secret/cloud/garage
   #                    (ExternalSecret cloud-reconciler-garage), optional.
+  #   AUTHENTIK_TOKEN  cloud spec 002-app-sign-in, the reconciler's
+  #                    Authentik key from secret/cloud/reconciler-authentik
+  #                    (ExternalSecret cloud-reconciler-authentik), optional.
   # Cloud's own database password is the console's cloud-db-creds, read by
   # @viktorbarzin/pg on every new connection like the console does, so it
   # needs no restart (reload = false).
@@ -276,6 +279,21 @@ locals {
       # writes. Optional like the Garage token: until that path exists the
       # pod starts without the file and Cloud makes no domain record.
       CLOUDFLARE_DNS_TOKEN = { secret = "${local.cloud_reconciler}-cloudflare-dns", secret_key = "token", key = "token", mount = "/secrets/cloudflare-dns", reload = true, optional = true }
+      # App sign-in (cloud spec 002-app-sign-in, D33, BD15): the reconciler's
+      # own Authentik key, with which it makes and deletes each App's
+      # application, public client, groups, bindings and agents. Its own
+      # Vault path secret/cloud/reconciler-authentik (field token), which
+      # stacks/authentik writes (cloud-reconciler.tf,
+      # module.cloud_reconciler_token), never secret/cloud/system: the
+      # reconciler image before spec 002 reads all of cloud/system as a data
+      # source into every Project's state. Optional like the Garage token:
+      # until that path exists the pod starts without the file, Apps whose
+      # sign-in objects exist render from app_sign_ins, and a job that must
+      # make one is retried. Accepted risk (Viktor, D33): the key holds
+      # global rights, equivalent to an Authentik administrator's
+      # (cloud-reconciler.tf says what a leaked key can do); only the
+      # reconciler reads it.
+      AUTHENTIK_TOKEN = { secret = "${local.cloud_reconciler}-authentik", secret_key = "token", key = "token", mount = "/secrets/authentik", reload = true, optional = true }
     },
     {
       for env, key in local.cloud_reconciler_system_keys : env => {
@@ -379,6 +397,31 @@ locals {
       # Grants (cloud spec 001-grants): the Homelab Service list the render
       # reads Grant destinations from (local.cloud_homelab_services_file).
       { name = "HOMELAB_SERVICES_FILE", value = local.cloud_homelab_services_file },
+      # App sign-in (cloud spec 002-app-sign-in, BD2): Authentik's own
+      # in-cluster address, from the locals the admission policies and the
+      # egress floor read (local.cloud_authentik_sign_in in access_rules.tf),
+      # so the hostAliases entry Cloud renders is the one cloud-managed-pod
+      # admits and the Project policy's Allow names the pods the floor
+      # passes. The address is Service authentik-sign-in's pinned cluster IP
+      # (stacks/authentik modules/authentik/sign-in-address.tf); the
+      # selector and port are its pods' and their target port, since Calico
+      # checks egress after kube-proxy. Cloud's defaults name the same
+      # namespace, address and port; the selector here adds the component
+      # label.
+      { name = "AUTHENTIK_ADDRESS", value = local.cloud_authentik_sign_in.address },
+      { name = "AUTHENTIK_SIGN_IN_NAMESPACE", value = local.cloud_authentik_sign_in.namespace },
+      { name = "AUTHENTIK_SIGN_IN_POD_SELECTOR", value = local.cloud_authentik_sign_in.pod_selector },
+      { name = "AUTHENTIK_SIGN_IN_PORT", value = tostring(local.cloud_authentik_sign_in.port) },
+      # The authorization flow of every App's own provider: stacks/authentik
+      # app-signup.tf's cloud-app-authorization, which holds the consent
+      # stages and, for an App in signUp open, cloud-app-join, the stage that
+      # adds a stranger the application binding admitted to the App's Users
+      # group. Cloud's default is the stock explicit-consent flow, which has
+      # no join stage, so it must be set here. The other names the
+      # reconciler resolves (signing key, email mapping, invalidation flow)
+      # equal Cloud's defaults; tests/cloud-deploy.test.sh checks all four
+      # against the Authentik objects infra declares.
+      { name = "AUTHENTIK_AUTHORIZATION_FLOW", value = "cloud-app-authorization" },
     ],
     [for name, f in local.cloud_reconciler_files : { name = "${name}_FILE", value = "${f.mount}/${f.key}" }],
   )

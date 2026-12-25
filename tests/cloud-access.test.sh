@@ -68,6 +68,34 @@
 #     root and baseline capabilities only in a baseline namespace, and the
 #     pinned tailnet container; the oauth2-proxy's relative redirect and
 #     --whitelist-domain shape is admitted beside the old one;
+#   - App sign-in (the cloud repo's spec 002-app-sign-in): Cloud's client
+#     slug prefix, group limits, Authentik URL, sign-in address and sign-in
+#     pods match infra's, and infra's address, port, host and labels are
+#     stacks/authentik's terminator (sign-in-address.tf); the egress floor
+#     passes app, oauth2-proxy, migrate and job pods to the terminator's
+#     pods on its port, once, after the mail-port and toolbox Denies, and
+#     keeps the oauth2-proxy's Allow to Authentik's server on 9000; the
+#     oauth2-proxy Cloud renders on its App's own client is admitted (with
+#     a relative redirect, 23 groups of 150 characters, or none), and so is
+#     the shape on the shared client built from infra's pin; each change of
+#     the client id, issuer or JWKS (another App, not 6 lower-case hex, the
+#     shared client, the internal address), --extra-jwt-issuers, a missing
+#     or real client secret, PKCE, offline_access, cookie refresh, groups
+#     claim or bearer flag, 24 groups, a 151-character or empty group, the
+#     emails file and no gate are refused; app, oauth2-proxy, migrate and
+#     job pods carry Authentik's host at its sign-in address as their one
+#     hostAliases entry or none, and a second entry, another address or
+#     host, and the entry on an edge, worker, cron or toolbox pod are
+#     refused; the pass-through Caddyfile of an App that signs people in
+#     itself is admitted on a ConfigMap labelled sign-in app or oidc and
+#     each loosening of it refused, as are that file unlabelled or labelled
+#     edge and the oauth2-proxy file labelled app or oidc; an App pod
+#     labelled app or oidc is admitted only wired to its own client, and an
+#     oauth2-proxy pod never so labelled; Kyverno's cloud-edge-sign-in, in
+#     real writes while each Project exists, refuses a pass-through edge for
+#     an App whose pods are not labelled the same (an App on the edge's
+#     sign-in, another mode, no Deployment) and admits one whose are;
+#     Cloud's fixture "App sign-in modes" applies all three modes;
 #   - Cloud's modules apply a private App, a public App (with a built image,
 #     a migrate init container and httpGet readiness, liveness and startup
 #     probes from its healthCheckPath, connected to an internal App), an
@@ -345,7 +373,7 @@ hosts.update({f"homelab-host-{i:03d}.viktorbarzin.me": f"ingress ns-{i:03d}/web-
 open(sys.argv[1], "w").write("locals {\n  cloud_taken_hosts = " + json.dumps(hosts) + "\n}\n")
 PY
 render "$HERE/stacks/cloud/access_rules.tf" \
-  'jsonencode({homelab = local.cloud_homelab_services, cluster_roles = local.cloud_grantable_cluster_roles, vault_dest = local.cloud_vault.destination, lan = local.cloud_lan, tailnet = local.cloud_tailnet, cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, app_port = local.cloud_app_port, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard = local.cloud_live_host_guard, live_guard_role = local.cloud_live_host_guard_kyverno_role, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
+  'jsonencode({homelab = local.cloud_homelab_services, cluster_roles = local.cloud_grantable_cluster_roles, vault_dest = local.cloud_vault.destination, lan = local.cloud_lan, tailnet = local.cloud_tailnet, cluster = local.cloud_reconciler_cluster_rules, project = local.cloud_reconciler_project_rules, policies = local.cloud_admission_policies_applied, raw_policies = local.cloud_admission_policies, marker = local.cloud_taken_hosts_marker, project_role = local.cloud_project_role_name, auth_refused = local.cloud_secretstore_auth_refused, tier = local.cloud_tier, floor = local.cloud_project_egress_floor, ingress_floor = local.cloud_project_ingress_floor, app_port = local.cloud_app_port, egress = local.cloud_egress_excluded, denied_ports = local.cloud_egress_denied_tcp_ports, edge = local.cloud_edge, oauth2_proxy = local.cloud_oauth2_proxy, oauth2_app_client = local.cloud_oauth2_proxy_app_client, app_client_prefix = local.cloud_app_client_prefix, sign_in = local.cloud_authentik_sign_in, client_id = local.cloud_apps_client_id, strip_required = local.cloud_strip_cookies_required, live_guard = local.cloud_live_host_guard, live_guard_role = local.cloud_live_host_guard_kyverno_role, sign_in_guard = local.cloud_edge_sign_in_guard, edge_transport = local.cloud_edge_transport, edge_transport_manifest = local.cloud_edge_transport_manifest, console_exec = local.cloud_console_exec, toolbox = local.cloud_toolbox, cloud_rules = local.cloud_reconciler_cloud_rules, pg_task = local.cloud_pg_task, bucket_task = local.cloud_bucket_task, garage = local.cloud_garage})' \
   "$TMP/k8s.raw" "$TMP/taken_hosts_stub.tf" "$LISTS"
 render "$HERE/stacks/cloud/access_rules.tf" \
   'jsonencode({homelab = local.cloud_homelab_services, floor = local.cloud_project_egress_floor, policies = local.cloud_admission_policies_applied})' \
@@ -421,6 +449,11 @@ for name in k["cluster_roles"]:
 (d / "vap-scope-ro.yaml").write_text(yaml.safe_dump(fx["policies"]["reconciler_scope"]))
 (d / "nfs-ro-share.txt").write_text(next(e["nfs"]["share"] for e in fx["homelab"].values() if e["kind"] == "nfs" and e["nfs"]["readOnly"]))
 (d / "pg_task.json").write_text(json.dumps(k["pg_task"]))
+# App sign-in (the cloud repo's spec 002-app-sign-in): infra's pin on the
+# shared client, from which variants.py builds the shape before it, and
+# Authentik's sign-in address the pods' hostAliases entry names.
+(d / "oauth2_shared.json").write_text(json.dumps({key: k["oauth2_proxy"][key] for key in ["args_private", "args_public", "emails_dir"]}))
+(d / "sign_in.json").write_text(json.dumps(k["sign_in"]))
 (d / "bucket_task.json").write_text(json.dumps(k["bucket_task"]))
 (d / "vap.yaml").write_text(yaml.safe_dump_all(list(k["policies"].values())))
 # cloud-managed-ingress as it would be applied without the taken hosts.
@@ -449,6 +482,9 @@ lr = k["live_guard_role"]
     {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": lr["name"], "labels": lr["labels"]}, "rules": rules(lr["rules"])}))
 (d / "kyverno-guard.yaml").write_text(yaml.safe_dump(k["live_guard"]))
 (d / "kyverno-guard-name").write_text(k["live_guard"]["metadata"]["name"])
+# The pass-through edge's guard (the cloud repo's spec 002-app-sign-in).
+(d / "kyverno-sign-in.yaml").write_text(yaml.safe_dump(k["sign_in_guard"]))
+(d / "kyverno-sign-in-name").write_text(k["sign_in_guard"]["metadata"]["name"])
 
 # The contract between Cloud's renderer and infra, and the floor's shape.
 # The floors are applied through calico-apiserver below;
@@ -479,6 +515,38 @@ for shape in ["args_private", "args_public"]:
         problems.append(f"Authentik slug: Cloud uses {contract['authentik']['appSlug']}, infra's oauth2-proxy pin ({shape}) expects cloud-apps")
     if f"--client-id={k['client_id']}" not in k["oauth2_proxy"][shape]:
         problems.append(f"oauth2-proxy pin ({shape}) does not use client id {k['client_id']}")
+# App sign-in (the cloud repo's spec 002-app-sign-in): Cloud's client slugs,
+# group limits and Authentik's sign-in address and pods are infra's, and
+# infra's address, port and host are the terminator stacks/authentik runs
+# (sign-in-address.tf). A cloud checkout from before it has no signIn.
+si = k["sign_in"]
+csi = contract.get("signIn")
+if csi is not None:
+    ca = contract["authentik"]
+    if csi["slugPrefix"] != k["app_client_prefix"]:
+        problems.append(f"App client slugs: Cloud uses {csi['slugPrefix']}<App>-<hex>, infra admits {k['app_client_prefix']}")
+    if csi["maxGroups"] + 3 != k["oauth2_app_client"]["max_groups"] or csi["maxGroupName"] != k["oauth2_app_client"]["max_group_name"]:
+        problems.append(f"--allowed-group limits: Cloud {csi['maxGroups']} admitted groups (plus 3) of {csi['maxGroupName']} characters, infra {k['oauth2_app_client']['max_groups']} of {k['oauth2_app_client']['max_group_name']}")
+    if ca.get("address") != si["address"]:
+        problems.append(f"Authentik's sign-in address: Cloud's default {ca.get('address')}, infra {si['address']}")
+    if ca.get("url") != f"https://{si['host']}":
+        problems.append(f"Authentik's public URL: Cloud {ca.get('url')}, infra's hostAliases host {si['host']}")
+    net = ca.get("signInNetwork") or {}
+    if net.get("namespace") != si["namespace"] or net.get("port") != si["port"]:
+        problems.append(f"Authentik's sign-in pods: Cloud's default {net}, infra {si['namespace']} port {si['port']}")
+    for term in (net.get("podSelector") or "").split(" && "):
+        if term not in si["pod_selector"].split(" && "):
+            problems.append(f"Authentik's sign-in pods: Cloud's default selector term {term!r} is not in infra's {si['pod_selector']!r}")
+sign_in_tf = (pathlib.Path(sys.argv[2]).parents[4] / "stacks/authentik/modules/authentik/sign-in-address.tf").read_text()
+for name, want in [("host", si["host"]), ("cluster_ip", si["address"]), ("container_port", str(si["port"]))]:
+    m = re.search(rf'^\s*{name}\s*=\s*"?([^"\n]+?)"?\s*$', sign_in_tf, re.M)
+    if not m or m.group(1) != want:
+        problems.append(f"stacks/authentik sign-in-address.tf {name} is {m.group(1) if m else None!r}, infra's Cloud rules say {want!r}")
+for label, value in re.findall(r'"(app\.kubernetes\.io/(?:name|component))"\s*=\s*"([^"]+)"', sign_in_tf)[:2]:
+    if f"{label} == '{value}'" not in si["pod_selector"]:
+        problems.append(f"infra's sign-in pod selector {si['pod_selector']!r} does not name the terminator's {label} {value}")
+if set(si["components"]) != {"app", "oauth2-proxy", "migrate", "job"}:
+    problems.append(f"the pods that sign people in are app, oauth2-proxy, migrate and job; infra says {si['components']}")
 if set(k["oauth2_proxy"]) & {"args_v1"}:
     problems.append("oauth2-proxy pin: args_v1 (the private App before app-kit K1) is gone; only args_private and args_public")
 # --email-domain=* only in the public shape, which has no emails file.
@@ -602,6 +670,23 @@ for what, floor_rules in [("floor", egress), ("floor with a mail entry", fx["flo
         if "source" not in r and (dst.get("ports") == [53] or dst.get("selector") == "cnpg.io/instanceRole == 'primary'"):
             continue
         problems.append(f"{what}: a rule before the toolbox Deny passes a toolbox pod: {r}")
+# App sign-in (the cloud repo's spec 002-app-sign-in, BD2): one Pass to the
+# terminator's pods on its port, for App, oauth2-proxy, migrate and job pods
+# only, after the mail-port and toolbox Denies; never an Allow, so Cloud's
+# Project policy decides. The oauth2-proxy's Allow to Authentik's server on
+# 9000 stays until the contract step.
+want_sign_in = {"action": "Pass", "protocol": "TCP",
+                "source": {"selector": "cloud.viktorbarzin.me/component in {" + ", ".join(f"'{c}'" for c in si["components"]) + "}"},
+                "destination": {"namespaceSelector": f"projectcalico.org/name == '{si['namespace']}'", "selector": si["pod_selector"], "ports": [si["port"]]}}
+to_sign_in = [i for i, r in enumerate(egress) if si["pod_selector"] == r.get("destination", {}).get("selector") or si["port"] in r.get("destination", {}).get("ports", [])]
+if len(to_sign_in) != 1 or egress[to_sign_in[0]] != want_sign_in:
+    problems.append(f"floor: want exactly one rule to Authentik's sign-in, {want_sign_in}; have {[egress[i] for i in to_sign_in]}")
+elif (smtp and to_sign_in[0] < smtp[0]) or (tb_deny and to_sign_in[0] < tb_deny[0]):
+    problems.append(f"floor: the Pass to Authentik's sign-in (rule {to_sign_in[0]}) comes before the mail-port or toolbox Deny")
+to_9000 = [r for r in egress if r.get("destination", {}).get("ports") == [9000]]
+if to_9000 != [{"action": "Allow", "protocol": "TCP", "source": {"selector": "cloud.viktorbarzin.me/component == 'oauth2-proxy'"},
+                "destination": {"namespaceSelector": "projectcalico.org/name == 'authentik'", "selector": "app.kubernetes.io/name == 'authentik' && app.kubernetes.io/component == 'server'", "ports": [9000]}}]:
+    problems.append(f"floor: the oauth2-proxy's Allow to Authentik's server on 9000 must stay until the contract step; have {to_9000}")
 # Buckets (B26): one Pass to Garage's pods on its S3 port only, after the
 # mail-port and toolbox Denies; never an Allow, so Cloud's Project policy
 # decides which Projects reach it.
@@ -1339,6 +1424,40 @@ want="$([ "$KYVERNO_FORCE_IGNORE" = "true" ] && echo Ignore || echo Fail)"
 [ "$fp" = "$want" ] && ok "Kyverno registers the guard with failurePolicy $fp (forceFailurePolicyIgnore=$KYVERNO_FORCE_IGNORE)" \
   || bad "Kyverno registers the guard with failurePolicy '$fp', expected $want (forceFailurePolicyIgnore=$KYVERNO_FORCE_IGNORE)"
 
+# The pass-through edge's guard (the cloud repo's spec 002-app-sign-in,
+# Kyverno ValidatingPolicy cloud-edge-sign-in): it lists Deployments in
+# Project namespaces through the chart's own `view` binding, and judges real
+# writes only, so dump.sh's sign_in_probe.py checks it while each Project
+# below exists.
+SIGN_IN_GUARD="$(cat "$TMP/kyverno-sign-in-name")"
+[ "$(ka auth can-i list deployments.apps -n p-demo --as="$KSA" 2>/dev/null)" = "yes" ] \
+  && ok "Kyverno's admission controller lists Deployments in a Project namespace (no extra ClusterRole)" || bad "Kyverno's admission controller cannot list Deployments in p-demo"
+ka apply -f "$TMP/kyverno-sign-in.yaml" >/dev/null || bad "Kyverno refused ValidatingPolicy $SIGN_IN_GUARD"
+for _ in $(seq 1 120); do
+  [ "$(ka get validatingpolicies.policies.kyverno.io "$SIGN_IN_GUARD" -o jsonpath='{.status.conditionStatus.ready}' 2>/dev/null)" = "true" ] \
+    && ka get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json 2>/dev/null | grep -q "$SIGN_IN_GUARD" && break
+  sleep 1
+done
+[ "$(ka get validatingpolicies.policies.kyverno.io "$SIGN_IN_GUARD" -o jsonpath='{.status.conditionStatus.ready}' 2>/dev/null)" = "true" ] \
+  && ok "ValidatingPolicy $SIGN_IN_GUARD is Ready" || bad "ValidatingPolicy $SIGN_IN_GUARD is not Ready: $(ka get validatingpolicies.policies.kyverno.io "$SIGN_IN_GUARD" -o jsonpath='{.status}' 2>&1)"
+fp="$(ka get validatingwebhookconfiguration kyverno-resource-validating-webhook-cfg -o json \
+  | python3 -c 'import json,sys; g=sys.argv[1]; print(" ".join(sorted({w["failurePolicy"] for w in json.load(sys.stdin)["webhooks"] if g in w["clientConfig"]["service"].get("path", "")})))' "$SIGN_IN_GUARD")"
+[ "$fp" = "$want" ] && ok "Kyverno registers $SIGN_IN_GUARD with failurePolicy $fp (forceFailurePolicyIgnore=$KYVERNO_FORCE_IGNORE)" \
+  || bad "Kyverno registers $SIGN_IN_GUARD with failurePolicy '$fp', expected $want"
+# What sign_in_probe.py saw while a Project existed: each write admitted or
+# refused as expected, refusals naming the guard's rule. Sets PROBE_ROWS.
+sign_in_probe_check() { # <dump dir> <what>
+  local expect got what out
+  PROBE_ROWS=0
+  [ -f "$1/sign-in-probe.tsv" ] || { bad "$2: no sign-in probe ran: $(cat "$1/sign-in-probe.log" 2>/dev/null)"; return; }
+  while IFS=$'\t' read -r -u 4 expect got what out; do
+    PROBE_ROWS=$((PROBE_ROWS + 1))
+    if [ "$expect" != "$got" ]; then bad "$2: $what: expected $expect, got $got: $out"
+    elif [ "$got" = "refused" ] && ! grep -qiE "needs Deployment app-<app> here with the same label" <<<"$out"; then bad "$2: $what: refused, but not by $SIGN_IN_GUARD: $out"
+    else ok "$2: $what: $got"; fi
+  done 4<"$1/sign-in-probe.tsv"
+}
+
 # --- Calico policies through calico-apiserver ----------------------------------------
 # calico-apiserver runs the cluster's admission policies itself, so
 # cloud-reconciler-scope reaches Calico writes, not only RBAC.
@@ -1371,9 +1490,12 @@ EOF
 mkdir -p "$TMP/dump"
 ln -s "$CLOUD_REPO/modules" "$TMP/tofu/modules"
 : >"$TMP/tofu/tofurc"
+# A fixture applied in two runs (render.ts firstRun) dumps again after the
+# second: a change of var.apps replaces the resource.
 cat >"$TMP/tofu/zz_dump.tf.json" <<'EOF'
 {"resource": {"terraform_data": {"cloud_access_dump": {
   "depends_on": ["module.project", "module.app", "module.postgres"],
+  "triggers_replace": "${sha256(jsonencode(var.apps))}",
   "provisioner": [{"local-exec": {"command": "bash \"$CLOUD_DUMP_SCRIPT\""}}]
 }}}}
 EOF
@@ -1456,6 +1578,10 @@ api_after() { # <dump dir> <what>
   fi
 }
 api_after "$TMP/dump" "combined Project"
+# Its Apps run on the edge's sign-in: a pass-through edge for either, and
+# one for an App with no Deployment, are refused.
+sign_in_probe_check "$TMP/dump" "combined Project"
+[ "$PROBE_ROWS" -ge 3 ] && ok "$PROBE_ROWS real writes checked $SIGN_IN_GUARD on the combined Project" || bad "only $PROBE_ROWS real writes checked $SIGN_IN_GUARD on the combined Project"
 # The migrate Job Cloud's own code builds for the public App (render.ts),
 # checked with the Project's objects (variants.py).
 cp "$TMP/tofu/migrate-job.json" "$TMP/dump/" 2>/dev/null
@@ -1471,7 +1597,7 @@ if [ -f "$CLOUD_REPO/src/reconciler/toolbox.ts" ]; then
   grep -q '"name": "cloud-console-exec"' "$TMP/dump/objects.json" && ok "Cloud's modules bound the console's exec role in the Project namespace" || bad "Cloud has toolbox.ts but its modules wrote no cloud-console-exec RoleBinding"
 fi
 TAILNET_IMAGE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["image"])' "$TMP/tailnet.json")"
-if [ -s "$TMP/dump/objects.json" ] && TAILNET_IMAGE="$TAILNET_IMAGE" BASELINE_NS=p-base python3 "$HERE/tests/cloud-access/variants.py" "$TMP/dump" "$TMP/cases" p-demo >"$TMP/variants.log" 2>&1; then
+if [ -s "$TMP/dump/objects.json" ] && TAILNET_IMAGE="$TAILNET_IMAGE" OAUTH2_PROXY_SHARED="$(cat "$TMP/oauth2_shared.json")" SIGN_IN="$(cat "$TMP/sign_in.json")" BASELINE_NS=p-base python3 "$HERE/tests/cloud-access/variants.py" "$TMP/dump" "$TMP/cases" p-demo >"$TMP/variants.log" 2>&1; then
   check="$(pods_check "$TMP/dump" "$TMP/cases" all-kinds)" && ok "every rendered Deployment's pod was admitted: $check" || bad "rendered pods: $check"
   # The SecretStore's service account must exist for a pod to name it.
   ka create serviceaccount cloud-secrets -n p-demo >/dev/null 2>&1
@@ -1555,12 +1681,23 @@ for i in $(seq 0 $((n_fx - 1))); do
   TOFU_DIR="$TMP/tofu/$fx_dir" DUMP_DIR="$TMP/dump-fx$i" NS="$fx_ns"
   mkdir -p "$DUMP_DIR"
   ln -s "$CLOUD_REPO/modules" "$TOFU_DIR/modules"
-  cp "$TMP/tofu/zz_dump.tf.json" "$TMP/tofu/cloud-access.tftest.hcl" "$TOFU_DIR/"
+  cp "$TMP/tofu/zz_dump.tf.json" "$TOFU_DIR/"
+  # A fixture whose Apps' pods already run on signIn app or oidc is applied
+  # first as the reconciler's first apply renders it, with gated edges
+  # (render.ts firstRun, edge.flip-after-rollout), then as it is.
+  if [ -f "$TOFU_DIR/first-run.txt" ]; then
+    awk -v first="$TOFU_DIR/first-run.txt" '/^run "apply"/ { while ((getline line < first) > 0) print line } { print }' \
+      "$TMP/tofu/cloud-access.tftest.hcl" >"$TOFU_DIR/cloud-access.tftest.hcl"
+    fx_runs=2
+  else
+    cp "$TMP/tofu/cloud-access.tftest.hcl" "$TOFU_DIR/"
+    fx_runs=1
+  fi
   if ! tofu init -backend=false -input=false -no-color -plugin-dir="$TOFU_PLUGINS" >"$TOFU_DIR/init.log" 2>&1; then
     bad "fixture \"$fx_name\": tofu init: $(tail -20 "$TOFU_DIR/init.log")"; continue
   fi
   fx_ok=0
-  tofu test -no-color >"$TOFU_DIR/test.log" 2>&1 && grep -q "1 passed, 0 failed" "$TOFU_DIR/test.log" && fx_ok=1
+  tofu test -no-color >"$TOFU_DIR/test.log" 2>&1 && grep -q "$fx_runs passed, 0 failed" "$TOFU_DIR/test.log" && fx_ok=1
   # Each init copies the whole provider mirror (about 250 MB); 18 fixtures'
   # copies outgrow a tmpfs /tmp, so drop each once its test has run.
   rm -rf "$TOFU_DIR/.terraform"
@@ -1570,6 +1707,8 @@ for i in $(seq 0 $((n_fx - 1))); do
     bad "fixture \"$fx_name\": did not apply and destroy cleanly: $(grep -v '^\s*$' "$TOFU_DIR/test.log" | tail -30)"; continue
   fi
   api_after "$DUMP_DIR" "fixture \"$fx_name\""
+  sign_in_probe_check "$DUMP_DIR" "fixture \"$fx_name\""
+  grep -q "written again as it is" "$DUMP_DIR/sign-in-probe.tsv" 2>/dev/null && SELF_SIGN_IN_FIXTURE="$fx_name"
   if [ -s "$DUMP_DIR/objects.json" ] && python3 "$HERE/tests/cloud-access/variants.py" "$DUMP_DIR" "$TMP/cases-fx$i" p-demo admitted-only >"$TMP/variants-fx$i.log" 2>&1; then
     check="$(pods_check "$DUMP_DIR" "$TMP/cases-fx$i")" && ok "fixture \"$fx_name\": every Deployment's pods were admitted: $check" || bad "fixture \"$fx_name\": $check"
     run_cases "$TMP/cases-fx$i"
@@ -1578,6 +1717,11 @@ for i in $(seq 0 $((n_fx - 1))); do
   fi
 done
 TOFU_DIR="$TMP/tofu" DUMP_DIR="$TMP/dump"
+# A fixture with Apps that sign people in themselves applied its
+# pass-through edges for real past the guard (its second run, after the
+# first wrote the App Deployments with their sign-in label).
+[ -n "${SELF_SIGN_IN_FIXTURE:-}" ] && ok "$SIGN_IN_GUARD admits the pass-through edges of fixture \"$SELF_SIGN_IN_FIXTURE\", whose App pods carry the same label" \
+  || bad "no fixture applied a pass-through edge past $SIGN_IN_GUARD (Cloud's \"App sign-in modes\")"
 
 # --- shell and psql sessions (the cloud repo's B22) ---------------------------------
 # The console execs as service account cloud/cloud-console, with only what

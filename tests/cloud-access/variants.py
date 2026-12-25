@@ -4,7 +4,11 @@ Usage: python3 variants.py <dump dir> <out dir> <target namespace> [admitted-onl
 
 TAILNET_IMAGE in the environment is infra's tailnet container pin
 (access_rules.tf local.cloud_tailnet); without it the tailnet cases are
-left out. BASELINE_NS names a managed namespace with Pod Security
+left out. OAUTH2_PROXY_SHARED is infra's oauth2-proxy pin on the shared
+client (local.cloud_oauth2_proxy: args_private, args_public, emails_dir),
+from which the shape before the cloud repo's spec 002-app-sign-in is built
+when Cloud renders each App's own client; SIGN_IN is
+local.cloud_authentik_sign_in (host, address). BASELINE_NS names a managed namespace with Pod Security
 baseline for the root and capability cases (default p-base).
 
 Reads namespace.json and objects.json (dump.sh), strips what the API server
@@ -595,6 +599,37 @@ def restarted(o):
 
 for name, obj in [("app", app), ("edge", edge), ("auth", proxy)]:
     case(f"{name}-drain-restart", "ka", "ok", f"{name} Deployment after a drain handoff's rollout restart", variant(obj, restarted))
+# Authentik's public host at its sign-in address (spec 002-app-sign-in):
+# App, oauth2-proxy, migrate and job pods carry exactly one hostAliases
+# entry, authentik.<base> at the terminator's cluster IP; nothing else
+# carries one (workers, crons, edges and toolboxes reach no sign-in).
+H_ALIAS = "a pod carries no hostAliases"
+HOST_ALIASES = spec_of(app).get("hostAliases")
+if HOST_ALIASES:
+    SIGN_IN = json.loads(os.environ["SIGN_IN"])
+    ALIAS = {"ip": SIGN_IN["address"], "hostnames": [SIGN_IN["host"]]}
+    assert HOST_ALIASES == [ALIAS], f"the App pod's hostAliases {HOST_ALIASES} is infra's {ALIAS}"
+
+    def aliases(entries):
+        return lambda o: spec_of(o).update({"hostAliases": entries})
+
+    case("alias-app-none", "kr", "ok", "App Deployment with no hostAliases (an App before spec 002-app-sign-in)",
+         variant(app, lambda o: spec_of(o).pop("hostAliases")))
+    ALIAS_REFUSED = [
+        ("second", [ALIAS, {"ip": "10.0.20.200", "hostnames": ["vault.viktorbarzin.me"]}], "a second entry"),
+        ("twice", [ALIAS, ALIAS], "the entry twice"),
+        ("other-ip", [dict(ALIAS, ip="10.0.20.200")], "Authentik's host at another address"),
+        ("public-ip", [dict(ALIAS, ip="176.12.22.76")], "Authentik's host at the home WAN address"),
+        ("other-host", [dict(ALIAS, hostnames=["vault.viktorbarzin.me"])], "another host at the sign-in address"),
+        ("two-hosts", [dict(ALIAS, hostnames=[SIGN_IN["host"], "vault.viktorbarzin.me"])], "a second host in the entry"),
+    ]
+    for name, entries, what in ALIAS_REFUSED:
+        case(f"alias-app-{name}", "kr", H_ALIAS, f"App Deployment with {what}", variant(app, aliases(entries)))
+    case("alias-proxy-other-ip", "kr", H_ALIAS, "oauth2-proxy Deployment with Authentik's host at another address",
+         variant(proxy, aliases([dict(ALIAS, ip="10.0.20.200")])))
+    case("alias-edge", "kr", H_ALIAS, "edge Deployment with the sign-in entry", variant(edge, aliases([ALIAS])))
+    case("alias-pod-edge", "ka", H_ALIAS, "edge pod with the sign-in entry", variant(as_pod(edge, "edge-alias"), aliases([ALIAS])))
+
 # The edge from before app-kit K1, without the edge secret (two env values),
 # is refused.
 case("edge-v1-env", "kr", E_RUNS, "edge Deployment without CLOUD_EDGE_SECRET, as before app-kit K1",
@@ -615,6 +650,37 @@ def arg(prefix, value):
         args[i[0]] = f"{prefix}={value}"
     return f
 
+
+# App sign-in (the cloud repo's spec 002-app-sign-in): Cloud renders each
+# oauth2-proxy on its App's own client. Infra admits the shape on the shared
+# client cloud-apps beside it until the contract step, so that shape is built
+# here from infra's own pin, as Cloud rendered it before: the args with the
+# App's host, and a private App's emails file mounted from ConfigMap
+# auth-<app>. The cases below that change one thing run on it; the App's own
+# client has its own cases after them.
+APP_CLIENT_ID = "--client-id=cloud-app-"
+PROXY_HOST = next(a for a in ec(spec_of(proxy))["args"] if a.startswith("--whitelist-domain=")).split("=", 1)[1]
+PUBLIC_PROXY_HOST = next(a for a in ec(spec_of(public_proxy))["args"] if a.startswith("--whitelist-domain=")).split("=", 1)[1]
+app_client = any(a.startswith(APP_CLIENT_ID) for a in ec(spec_of(proxy))["args"])
+if app_client:
+    SHARED = json.loads(os.environ["OAUTH2_PROXY_SHARED"])
+
+    def shared_proxy(o, args, host, emails):
+        o = copy.deepcopy(o)
+        s = spec_of(o)
+        ec(s)["args"] = [a.replace("@APP@.viktorbarzin.me", host) for a in args]
+        s.pop("hostAliases", None)
+        if emails:
+            s["volumes"] = [{"name": "emails", "configMap": {"name": o["metadata"]["name"]}}]
+            ec(s)["volumeMounts"] = [{"name": "emails", "mountPath": SHARED["emails_dir"], "readOnly": True}]
+        return o
+
+    app_proxy, app_public_proxy = proxy, public_proxy
+    proxy = shared_proxy(app_proxy, SHARED["args_private"], PROXY_HOST, True)
+    public_proxy = shared_proxy(app_public_proxy, SHARED["args_public"], PUBLIC_PROXY_HOST, False)
+    case("proxy-shared", "kr", "ok", "private App's oauth2-proxy on the shared client, as before spec 002-app-sign-in", proxy)
+    case("public-proxy-shared", "kr", "ok", "public App's oauth2-proxy on the shared client, as before spec 002-app-sign-in", public_proxy)
+    case("pod-proxy-shared", "ka", "ok", "a pod from the private oauth2-proxy on the shared client", as_pod(proxy, "shared-proxy-pod"))
 
 PROXY_RULES = [
     ("image", lambda s: ec(s).update({"image": "quay.io/oauth2-proxy/oauth2-proxy:latest"}), A_ONE),
@@ -651,7 +717,6 @@ def relative_redirect(s):
     arg("--redirect-url", "/oauth2/callback")(s)
 
 
-PROXY_HOST = next(a for a in ec(spec_of(proxy))["args"] if a.startswith("--whitelist-domain=")).split("=", 1)[1]
 case("proxy-relative-redirect", "kr", "ok", "oauth2-proxy Deployment with --redirect-url=/oauth2/callback",
      variant(proxy, lambda o: relative_redirect(spec_of(o))))
 NEW_PROXY_RULES = [
@@ -711,6 +776,109 @@ def v1_proxy_args(o):
 
 
 case("proxy-v1", "kr", A_RUNS, "private App's oauth2-proxy as before app-kit K1, proxying to its edge", variant(proxy, v1_proxy_args))
+
+# --- the oauth2-proxy on its App's own client (spec 002-app-sign-in) ----------------
+# Rendered by Cloud (app_proxy, app_public_proxy, admitted above as
+# rendered): --client-id=cloud-app-<its App>-<6 hex>, the same slug in the
+# issuer and JWKS URLs on Authentik's public host, --client-secret=public,
+# PKCE, offline_access, --cookie-refresh=15m, --skip-jwt-bearer-tokens,
+# --email-domain=* and the groups as the gate.
+if app_client:
+    a_args = ec(spec_of(app_proxy))["args"]
+    CID = next(a for a in a_args if a.startswith(APP_CLIENT_ID))
+    SLUG = CID.split("=", 1)[1]
+    HEX = SLUG.rsplit("-", 1)[1]
+    ISSUER = next(a for a in a_args if a.startswith("--oidc-issuer-url="))
+    JWKS = next(a for a in a_args if a.startswith("--oidc-jwks-url="))
+    GROUP = "--allowed-group="
+    assert SLUG == f"cloud-app-recipes-{HEX}" and ISSUER.endswith(f"/application/o/{SLUG}/") and JWKS.endswith(f"/application/o/{SLUG}/jwks/"), "the private App's own client"
+    assert ANY_EMAIL in a_args and EMAILS_FILE not in a_args and not spec_of(app_proxy).get("volumes"), "the App's own client: --email-domain=*, no emails file"
+    assert any(a.startswith(GROUP) for a in a_args), "a private App's oauth2-proxy admits its groups"
+    assert not any(a.startswith(GROUP) for a in ec(spec_of(app_public_proxy))["args"]), "a public App's oauth2-proxy has no group gate"
+
+    def on_args(change):
+        return lambda o: change(ec(spec_of(o))["args"])
+
+    def replace_arg(prefix, value):
+        def f(args):
+            i = [n for n, a in enumerate(args) if a.startswith(prefix)]
+            assert len(i) == 1, f"no single {prefix} in {args}"
+            args[i[0]] = value
+        return f
+
+    def drop(prefix):
+        def f(args):
+            i = [n for n, a in enumerate(args) if a.startswith(prefix)]
+            assert len(i) == 1, f"no single {prefix} in {args}"
+            del args[i[0]]
+        return f
+
+    def client(slug, issuer_base=None):
+        base = issuer_base or ISSUER[len("--oidc-issuer-url="):-len(SLUG) - 1]
+        def f(args):
+            replace_arg("--client-id=", f"--client-id={slug}")(args)
+            replace_arg("--oidc-issuer-url=", f"--oidc-issuer-url={base}{slug}/")(args)
+            replace_arg("--oidc-jwks-url=", f"--oidc-jwks-url={base}{slug}/jwks/")(args)
+        return f
+
+    def groups(names):
+        def f(args):
+            kept = [a for a in args if not a.startswith(GROUP)]
+            at = next(n for n, a in enumerate(args) if a.startswith(GROUP))
+            args[:] = kept[:at] + [GROUP + g for g in names] + kept[at:]
+        return f
+
+    APP_CLIENT_OK = [
+        ("relative-redirect", replace_arg("--redirect-url=", "--redirect-url=/oauth2/callback"), "with --redirect-url=/oauth2/callback"),
+        ("groups-max", groups([f"{i:02d}" + "g" * 148 for i in range(23)]), "with 23 --allowed-group of 150 characters"),
+        ("no-groups", groups([]), "with no --allowed-group (a public App)"),
+    ]
+    for name, change, what in APP_CLIENT_OK:
+        case(f"app-proxy-{name}", "kr", "ok", f"oauth2-proxy on its App's own client {what}", variant(app_proxy, on_args(change)))
+    APP_CLIENT_REFUSED = [
+        ("other-app-id", replace_arg("--client-id=", f"--client-id=cloud-app-menu-{HEX}"), "another App's client id"),
+        ("other-app-client", client(f"cloud-app-menu-{HEX}"), "another App's client, issuer and JWKS"),
+        ("not-hex", client("cloud-app-recipes-zzzzzz"), "a client id that does not end in hex"),
+        ("seven-hex", client(f"cloud-app-recipes-{HEX}0"), "a client id with 7 hex"),
+        ("upper-hex", client("cloud-app-recipes-A1B2C3"), "a client id in upper-case hex"),
+        ("shared-id", replace_arg("--client-id=", "--client-id=" + SHARED["args_private"][1].split("=", 1)[1]), "the shared client's id"),
+        ("shared-slug", client("cloud-apps"), "the shared client's slug"),
+        ("issuer-other-slug", replace_arg("--oidc-issuer-url=", ISSUER.replace(SLUG, f"cloud-app-menu-{HEX}")), "an issuer of another client"),
+        ("jwks-other-slug", replace_arg("--oidc-jwks-url=", JWKS.replace(SLUG, f"cloud-app-menu-{HEX}")), "JWKS of another client"),
+        ("issuer-internal", client(SLUG, "http://goauthentik-server.authentik.svc.cluster.local/application/o/"), "the issuer on Authentik's internal address"),
+        ("issuer-twice", lambda args: args.append(ISSUER), "the issuer twice"),
+        ("id-twice", lambda args: args.append(CID), "the client id twice"),
+        ("extra-issuers", lambda args: args.append("--extra-jwt-issuers=https://authentik.viktorbarzin.me/application/o/cloud/=cloud"), "--extra-jwt-issuers"),
+        ("no-secret", drop("--client-secret="), "no --client-secret=public"),
+        ("real-secret", replace_arg("--client-secret=", "--client-secret=hunter2"), "a client secret"),
+        ("no-pkce", drop("--code-challenge-method="), "no PKCE"),
+        ("no-offline", replace_arg("--scope=", "--scope=openid profile email"), "no offline_access"),
+        ("no-refresh", drop("--cookie-refresh="), "no --cookie-refresh"),
+        ("long-refresh", replace_arg("--cookie-refresh=", "--cookie-refresh=24h"), "--cookie-refresh=24h"),
+        ("no-groups-claim", drop("--oidc-groups-claim="), "no --oidc-groups-claim"),
+        ("no-skip-jwt", drop("--skip-jwt-bearer-tokens="), "no --skip-jwt-bearer-tokens"),
+        ("verified-email-off", replace_arg("--insecure-oidc-allow-unverified-email=", "--insecure-oidc-allow-unverified-email=false"), "unverified emails refused"),
+        ("too-many-groups", groups([f"g{i}" for i in range(24)]), "24 --allowed-group"),
+        ("long-group", groups(["g" * 151]), "a 151-character group"),
+        ("empty-group", groups([""]), "an empty --allowed-group"),
+        ("both-gates", lambda args: args.insert(args.index(ANY_EMAIL), EMAILS_FILE), "the emails file beside --email-domain=*"),
+    ]
+    for name, change, what in APP_CLIENT_REFUSED:
+        case(f"app-proxy-{name}", "kr", A_RUNS, f"oauth2-proxy on its App's own client with {what}", variant(app_proxy, on_args(change)))
+    case("app-proxy-no-gate", "kr", A_RUNS + "|" + A_MOUNTS, "oauth2-proxy on its App's own client without --email-domain=*",
+         variant(app_proxy, on_args(drop(ANY_EMAIL))))
+    case("app-proxy-emails-file", "kr", A_RUNS, "oauth2-proxy on its App's own client with the emails file mounted in place of --email-domain=*",
+         variant(app_proxy, lambda o: (on_args(replace_arg(ANY_EMAIL, EMAILS_FILE))(o),
+                                       spec_of(o).update({"volumes": [{"name": "emails", "configMap": {"name": "auth-recipes"}}]}),
+                                       ec(spec_of(o)).update({"volumeMounts": [{"name": "emails", "mountPath": SHARED["emails_dir"], "readOnly": True}]}))))
+    case("app-public-proxy-other-app", "kr", A_RUNS, "public App's oauth2-proxy on the private App's client",
+         variant(app_public_proxy, on_args(client(SLUG))))
+    # The rules every oauth2-proxy shape shares, on this one too (the
+    # emails-file ones need a mount it does not have).
+    for name, change, expect in PROXY_RULES:
+        if name.startswith("emails-"):
+            continue
+        case(f"app-proxy-rule-{name}", "kr", expect, f"oauth2-proxy on its App's own client with {name}", variant(app_proxy, lambda o, ch=change: ch(spec_of(o))))
 
 # --- Kubernetes Services ----------------------------------------------------------
 edge_svc = one("Service", "edge-recipes")
@@ -943,6 +1111,146 @@ case("edge-cm-page-200", "kr", RENDERED, "the suspended page answered 200",
 case("edge-cm-page-site", "kr", RENDERED, "the maintenance page with a second site block",
      variant(public_cf, lambda o: o["data"].update({CADDY: page_cf("maintenance") + ":8081 {\n\treverse_proxy app-menu:80\n}\n"})))
 
+# An App that signs people in itself (spec 002-app-sign-in, signIn app or
+# oidc) has no oauth2-proxy: its edge deletes the forged headers and passes
+# every path to the App, with the cookie strip and the edge secret. Cloud's
+# snapshot fixture "App sign-in modes" applies the real ones below.
+def passthrough(cf, app_name):
+    text = cf["data"][CADDY]
+    start = text.index("\t\treverse_proxy /oauth2/* ")
+    end = text.index(f"\t\treverse_proxy app-{app_name}.")
+    return text[:start] + text[end:]
+
+
+# The ConfigMap carries the App's sign-in mode as a label
+# (local.cloud_sign_in_mode): the pass-through file only with app or oidc.
+# Kyverno's cloud-edge-sign-in, which compares the label with the App
+# Deployment's, skips these dry runs; cloud-access.test.sh checks it with
+# real writes (dump.sh).
+SIGN_IN_LABEL = "cloud.viktorbarzin.me/sign-in"
+
+
+def signs_in(mode, text=None):
+    def f(o):
+        if text is not None:
+            o["data"][CADDY] = text
+        labels = o["metadata"].setdefault("labels", {})
+        if mode is None:
+            labels.pop(SIGN_IN_LABEL, None)
+        else:
+            labels[SIGN_IN_LABEL] = mode
+    return f
+
+
+PASS_CF = passthrough(public_cf, "menu")
+AUTH_LINE = next(l for l in public_cf["data"][CADDY].split("\n") if "reverse_proxy /oauth2/* " in l) + "\n"
+case("edge-cm-passthrough", "kr", "ok", "the Caddyfile of an App that signs people in itself, labelled sign-in app",
+     variant(public_cf, signs_in("app", PASS_CF)))
+case("edge-cm-passthrough-private", "kr", "ok", "the private App's Caddyfile when it signs people in itself, labelled sign-in oidc",
+     variant(private_cf, signs_in("oidc", passthrough(private_cf, "recipes"))))
+# Round 5: the pass-through file asks nobody who is signed in, so on a
+# ConfigMap the render did not label app or oidc (an App on the edge's
+# sign-in, or one from before the label) it would serve every page to
+# anonymous visitors.
+SIGN_IN_BOUND = "passes every request to the App \\(no oauth2-proxy\\) only on a ConfigMap labelled"
+for name, mode, text, what in [
+    ("unlabelled", None, PASS_CF, "the pass-through Caddyfile with no sign-in label"),
+    ("edge", "edge", PASS_CF, "the pass-through Caddyfile labelled sign-in edge (a private App on the edge's sign-in)"),
+    ("private-edge", "edge", passthrough(private_cf, "recipes"), "the private App's pass-through Caddyfile labelled sign-in edge"),
+    ("gated-app", "app", None, "the oauth2-proxy Caddyfile labelled sign-in app"),
+    ("gated-oidc", "oidc", None, "the private App's oauth2-proxy Caddyfile labelled sign-in oidc"),
+]:
+    src = private_cf if name in ("private-edge", "gated-oidc") else public_cf
+    case(f"edge-cm-signin-{name}", "kr", SIGN_IN_BOUND, what, variant(src, signs_in(mode, text)))
+case("edge-cm-signin-other", "kr", "is labelled cloud.viktorbarzin.me/sign-in edge, app, oidc or not at all",
+     "the pass-through Caddyfile labelled sign-in none", variant(public_cf, signs_in("none", PASS_CF)))
+case("edge-cm-signin-gated-edge", "kr", "ok", "the private App's oauth2-proxy Caddyfile labelled sign-in edge",
+     variant(private_cf, signs_in("edge")))
+for page in PAGES:
+    case(f"edge-cm-signin-page-{page}", "kr", "ok", f"the {page} page of an App that signs people in itself",
+         variant(public_cf, signs_in("app", page_cf(page))))
+PASS_REFUSED = [
+    ("oauth2-to-auth", lambda t: t.replace("\t\treverse_proxy app-menu.", AUTH_LINE + "\t\treverse_proxy app-menu.", 1), "/oauth2/* to the oauth2-proxy with no sign-in check"),
+    ("keeps-forged-id", lambda t: t.replace("\t\trequest_header -X-Cloud-User-*\n", "", 1), "a client's X-Cloud-User-* headers kept"),
+    ("keeps-forged-auth", lambda t: t.replace("\t\trequest_header -X-Auth-Request-*\n", "", 1), "a client's X-Auth-Request-* headers kept"),
+    ("no-cookie-line", lambda t: "\n".join(l for l in t.split("\n") if "header_up Cookie `(?:" not in l), "no Cookie rule"),
+    ("no-edge-secret", lambda t: t.replace("\t\t\theader_up X-Cloud-Edge-Secret {env.CLOUD_EDGE_SECRET}\n", "", 1), "no edge secret"),
+    ("vault", lambda t: t.replace("reverse_proxy app-menu.", "reverse_proxy vault-active.vault.", 1), "a proxy to Vault"),
+    ("other-app", lambda t: t.replace("reverse_proxy app-menu.", "reverse_proxy app-recipes.", 1), "a proxy to another App"),
+    ("forged-user", lambda t: t.replace("\t\treverse_proxy app-menu.", "\t\trequest_header X-Cloud-User-Id {header.X-User}\n\t\treverse_proxy app-menu.", 1), "X-Cloud-User-Id from a client header"),
+]
+for name, change, what in PASS_REFUSED:
+    changed = change(PASS_CF)
+    assert changed != PASS_CF, f"passthrough {name} changes nothing"
+    case(f"edge-cm-passthrough-{name}", "kr", RENDERED, f"the pass-through Caddyfile with {what}",
+         variant(public_cf, signs_in("app", changed)))
+
+# The same label on the App's pod template, which Kyverno's
+# cloud-edge-sign-in compares with the edge's: an App pod labelled app or
+# oidc is wired to its own client, and an oauth2-proxy pod is never so
+# labelled. Built on the public App's client (auth-menu's --client-id).
+P_LABEL = "a pod's cloud.viktorbarzin.me/sign-in is edge, app, oidc, and an oauth2-proxy pod's only edge"
+P_APP = "an App pod labelled cloud.viktorbarzin.me/sign-in app reads Secret sign-in-"
+P_OIDC = "an App pod labelled cloud.viktorbarzin.me/sign-in oidc gets its own client's issuer"
+# As rendered: proxy and public_proxy above are the shared-client shape by
+# now.
+rendered_proxy = one("Deployment", "auth-recipes")
+MENU_CID = next((a.split("=", 1)[1] for a in ec(spec_of(one("Deployment", "auth-menu")))["args"] if a.startswith("--client-id=cloud-app-")), None)
+if MENU_CID:
+    AUTHENTIK = "https://" + json.loads(os.environ["SIGN_IN"])["host"]
+    MENU_ISSUER = f"{AUTHENTIK}/application/o/{MENU_CID}/"
+    OTHER_ISSUER = f"{AUTHENTIK}/application/o/cloud-app-recipes-{MENU_CID.rsplit('-', 1)[1]}/"
+
+    def mode_label(mode):
+        def f(o):
+            meta_of(o).setdefault("labels", {})[SIGN_IN_LABEL] = mode
+        return f
+
+    def app_mode(secret="sign-in-menu", optional=None, discovery=MENU_ISSUER + ".well-known/openid-configuration"):
+        def f(o):
+            mode_label("app")(o)
+            c = app_c(spec_of(o))
+            if secret:
+                ref = {"name": secret} if optional is None else {"name": secret, "optional": optional}
+                c.setdefault("envFrom", []).append({"secretRef": ref})
+            if discovery:
+                c.setdefault("env", []).append({"name": "OIDC_DISCOVERY_URL", "value": discovery})
+        return f
+
+    def oidc_mode(issuer=MENU_ISSUER, secret="public"):
+        def f(o):
+            mode_label("oidc")(o)
+            env = app_c(spec_of(o)).setdefault("env", [])
+            env.append({"name": "ISSUER_URL", "value": issuer})
+            env.append({"name": "CLIENT_ID", "value": MENU_CID})
+            if secret is not None:
+                env.append({"name": "CLIENT_SECRET", "value": secret})
+        return f
+
+    for name, change, expect, what in [
+        ("edge", mode_label("edge"), "ok", "App Deployment labelled sign-in edge"),
+        ("app", app_mode(), "ok", "App Deployment labelled sign-in app, reading Secret sign-in-menu and its client's discovery URL"),
+        ("oidc", oidc_mode(), "ok", "App Deployment labelled sign-in oidc, with its client's issuer and the secret public"),
+        ("other", mode_label("none"), P_LABEL, "App Deployment labelled sign-in none"),
+        ("app-unwired", mode_label("app"), P_APP, "App Deployment labelled sign-in app with no sign-in Secret or discovery URL"),
+        ("app-no-secret", app_mode(secret=None), P_APP, "App Deployment labelled sign-in app with no Secret sign-in-menu"),
+        ("app-optional", app_mode(optional=True), P_APP, "App Deployment labelled sign-in app whose Secret sign-in-menu is optional"),
+        ("app-other-secret", app_mode(secret="sign-in-recipes"), P_APP, "App Deployment labelled sign-in app reading another App's sign-in Secret"),
+        ("app-no-discovery", app_mode(discovery=None), P_APP, "App Deployment labelled sign-in app with no discovery URL"),
+        ("app-other-client", app_mode(discovery=OTHER_ISSUER + ".well-known/openid-configuration"), P_APP, "App Deployment labelled sign-in app with another App's discovery URL"),
+        ("app-shared-client", app_mode(discovery=f"{AUTHENTIK}/application/o/cloud-apps/.well-known/openid-configuration"), P_APP, "App Deployment labelled sign-in app with the shared client's discovery URL"),
+        ("oidc-unwired", mode_label("oidc"), P_OIDC, "App Deployment labelled sign-in oidc with no issuer or secret"),
+        ("oidc-no-public", oidc_mode(secret=None), P_OIDC, "App Deployment labelled sign-in oidc with no secret public"),
+        ("oidc-other-issuer", oidc_mode(issuer=OTHER_ISSUER), P_OIDC, "App Deployment labelled sign-in oidc with another App's issuer"),
+    ]:
+        case(f"signin-app-{name}", "kr", expect, what, variant(app, change))
+    case("signin-pod-app", "ka", "ok", "App pod labelled sign-in app and wired to its client", as_pod(variant(app, app_mode()), "app-signin"))
+    case("signin-pod-app-unwired", "ka", P_APP, "App pod labelled sign-in app with no sign-in Secret", as_pod(variant(app, mode_label("app")), "app-signin-bare"))
+    case("signin-proxy-edge", "kr", "ok", "oauth2-proxy Deployment labelled sign-in edge", variant(rendered_proxy, mode_label("edge")))
+    for mode in ["app", "oidc"]:
+        case(f"signin-proxy-{mode}", "kr", P_LABEL, f"oauth2-proxy Deployment labelled sign-in {mode}", variant(rendered_proxy, mode_label(mode)))
+    case("signin-pod-proxy-app", "ka", P_LABEL, "oauth2-proxy pod labelled sign-in app", as_pod(variant(rendered_proxy, mode_label("app")), "auth-signin"))
+
 # --- ResourceQuota and LimitRange -------------------------------------------------------
 quota = one("ResourceQuota", "cloud-quota")
 limits = one("LimitRange", "cloud-limits")
@@ -1054,6 +1362,10 @@ if job_file.exists():
     ]
     for name, change, expect in JOB_RULES:
         case(f"job-{name}", "kr", expect, f"migrate Job with {name}", variant(job, change))
+    if HOST_ALIASES:
+        assert job["spec"]["template"]["spec"].get("hostAliases") == [ALIAS], "the migrate Job maps Authentik's host to its sign-in address"
+        case("job-alias-other-ip", "kr", H_ALIAS, "migrate Job with Authentik's host at another address",
+             variant(job, lambda o: o["spec"]["template"]["spec"].update({"hostAliases": [dict(ALIAS, ip="10.0.20.200")]})))
 
     # No Deployment runs migrate pods: they come from a Job only.
     def migrate_deployment(o):
@@ -1139,6 +1451,12 @@ if run_file.exists():
     ]
     for name, change, expect in RUN_RULES:
         case(f"run-{name}", "kr", expect, f"one-off job with {name}", variant(run, change))
+    if HOST_ALIASES:
+        assert run["spec"]["template"]["spec"].get("hostAliases") == [ALIAS], "the one-off job maps Authentik's host to its sign-in address"
+        case("run-alias-second", "kr", H_ALIAS, "one-off job with a second hostAliases entry",
+             variant(run, lambda o: o["spec"]["template"]["spec"]["hostAliases"].append({"ip": "10.0.20.200", "hostnames": ["vault.viktorbarzin.me"]})))
+        case("run-alias-none", "kr", "ok", "one-off job with no hostAliases (before spec 002-app-sign-in)",
+             variant(run, lambda o: o["spec"]["template"]["spec"].pop("hostAliases")))
 
     # No Deployment runs one-off job pods: they come from a Job only.
     def run_deployment(o):
@@ -1204,6 +1522,9 @@ if tb_file.exists():
         return lambda o: tc(o)["securityContext"].update({key: value})
 
     case("toolbox-job", "kr", "ok", "the toolbox Job Cloud builds for `cloud psql`", tb)
+    if HOST_ALIASES:
+        case("toolbox-alias", "kr", H_ALIAS, "toolbox Job with the sign-in hostAliases entry",
+             variant(tb, lambda o: o["spec"]["template"]["spec"].update({"hostAliases": [ALIAS]})))
     case("toolbox-pod", "ka", "ok", "a pod the Job controller makes from the toolbox Job", tb_pod(tb))
     case("toolbox-pod-unowned", "ka", "made only by its Job", "a toolbox pod with no Job owner", tb_pod(tb, owned=False))
     TB_RULES = [
@@ -1275,6 +1596,8 @@ def proc_spec(restart_policy=None):
     s.pop("initContainers", None)
     # Cloud spreads only App pods over nodes (B21); workers and crons have none.
     s.pop("topologySpreadConstraints", None)
+    # Nor do they sign anyone in (spec 002-app-sign-in): no hostAliases.
+    s.pop("hostAliases", None)
     c = app_c(s)
     c["command"] = ["bun", "run", "jobs.ts"]
     for f in ["ports", "readinessProbe", "livenessProbe", "startupProbe", "lifecycle"]:
@@ -1311,6 +1634,8 @@ case("worker-zero-replicas", "kr", "ok", "worker Deployment with 0 replicas", wo
 case("pod-worker", "ka", "ok", "a pod from the worker template", as_pod(worker, "worker-pod"))
 case("worker-init", "kr", "only an App pod may have an init container", "worker Deployment with a migrate init container",
      variant(worker, lambda o: spec_of(o).update({"initContainers": [migrate_container(spec_of(o))]})))
+if HOST_ALIASES:
+    case("worker-alias", "kr", H_ALIAS, "worker Deployment with the sign-in hostAliases entry", variant(worker, aliases([ALIAS])))
 
 
 def cronjob(name):
@@ -1348,6 +1673,9 @@ C_DEADLINE = "sets activeDeadlineSeconds, at most 43200"
 cron = cronjob("nightly")
 case("cron", "kr", "ok", "CronJob cron-nightly as Cloud renders it", cron)
 case("cron-suspended", "kr", "ok", "a suspended CronJob", variant(cron, lambda o: o["spec"].update({"suspend": True})))
+if HOST_ALIASES:
+    case("cron-alias", "kr", H_ALIAS, "CronJob whose pod has the sign-in hostAliases entry",
+         variant(cron, lambda o: cron_spec(o).update({"hostAliases": [ALIAS]})))
 case("cron-onfailure", "kr", "ok", "CronJob whose pod restarts OnFailure", variant(cron, lambda o: cron_spec(o).update({"restartPolicy": "OnFailure"})))
 case("cron-edge", "kr", "an edge pod has one container|a CronJob's pod is labelled", "CronJob whose pod is component=edge", variant(cron, cron_relabel("edge")))
 case("cron-proxy", "kr", "an oauth2-proxy pod has one container|a CronJob's pod is labelled", "CronJob whose pod is component=oauth2-proxy",

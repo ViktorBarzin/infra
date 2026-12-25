@@ -4,12 +4,27 @@
 # K1, 2026-11-14).
 #
 # One OAuth2 provider and application, `cloud-apps`, owned by this repo and
-# used by the oauth2-proxy of every App, public or private. Cloud's
-# reconciler creates no Authentik object and holds no Authentik credential.
-# It was first given an RBAC role to create one provider and application per
-# App, but Authentik RBAC cannot limit group names, binding targets or group
-# parents, and with core_default_app_access off (system-settings.tf) an
-# unbound application admits nobody. So the binding lives here, once.
+# used by the oauth2-proxy of every App made before Cloud spec
+# 002-app-sign-in. Until 002 Cloud's reconciler created no Authentik object:
+# Authentik RBAC cannot limit group names, binding targets or group parents,
+# and with core_default_app_access off (system-settings.tf) an unbound
+# application admits nobody, so the binding lived here, once.
+#
+# D33 (cloud repo, docs/build/full-migration/decisions.md) changes that.
+# Each App gets its own application, public client and groups, which the
+# reconciler makes with a role of GLOBAL rights (cloud-reconciler.tf, which
+# lists what a leaked key can do: in short, what an Authentik administrator
+# can). Viktor accepted that risk; the option of global add rights plus
+# object rights on the reconciler's own objects was offered and declined.
+# The reconciler's key has its own Vault path, secret/cloud/reconciler-authentik
+# (cloud-reconciler.tf), never secret/cloud/system: the reconciler of before
+# 002 reads all of cloud/system as a data source, so every Project's OpenTofu
+# state would hold it.
+#
+# cloud-apps stays while any App reads it: Apps keep running on it until the
+# release of 002 moves each one to its own client. It goes when Cloud's
+# operator report (GET /api/v1/operator/sign-in) shows no App on it (002's
+# infra item 9, a later step in the cloud repo's docs/build/sign-in-infra.md).
 #
 # Who gets through Authentik: active, signed-in people whose email something
 # has vouched for (policy below). A private App's oauth2-proxy then admits
@@ -338,6 +353,11 @@ ephemeral "vault_kv_secret_v2" "cloud_github_narrow" {
 # The write happens only when data_json_wo_version changes. Bump it after a
 # change to cloud/github-narrow or to the client secret. Every write reads the
 # carried keys from the live secret first, so a bump loses none of them.
+# Never merge the reconciler's Authentik key (cloud-reconciler.tf) in here:
+# the reconciler of before Cloud spec 002 reads this whole entry as a
+# vault_kv_secret_v2 data source (Cloud modules/app, client_vault_name
+# cloud/system), and OpenTofu stores a data source's data in each Project's
+# state.
 resource "vault_kv_secret_v2" "cloud_system" {
   mount                = "secret"
   name                 = "cloud/system"
