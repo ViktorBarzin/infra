@@ -11,7 +11,7 @@ The family opens two garage doors by hand on every arrival. Home Assistant Sofia
 
 Viktor switched off all of Mushkoda at 22:30. The outer gate pulses only when cam 10 sees the car at the gate. It needs about 10 s to open, so at 22:09 the car waited.
 
-Emil can switch it on for himself as `ebarzin` in Home Assistant Sofia:
+Emil can switch it on for himself as `ebarzin` in Home Assistant Sofia. The admin dashboard "Мушкода" (`/mushkoda-garazh`) has these steps, the switches, live status, the last events and the cameras.
 
 | Step | Where |
 |---|---|
