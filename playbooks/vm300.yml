@@ -14,7 +14,7 @@
 #
 # Sections: access, backup, metrics, machine (name, time zone, accounts,
 # settings), start-up (autologon, second sign-in, logon tasks) and our
-# software (Windows T3, Viber relays). Versions of T3 and the relay stay with
+# software (Windows T3, Viber relays, Windows-MCP). Versions of T3 and the relay stay with
 # their own updaters: \t3-windows\update and `viber-relay-deploy.py update`.
 # Tasks tagged `secrets` read Vault; the rest need nothing but the SSH key.
 - name: VM 300 (Windows 10 Pro)
@@ -32,7 +32,7 @@
     vm300_exporter_sha256: 03978be4ba62fcc3577e8c30e7dedc6f97fdae0dc2d65cd09aba5b1db8b26719
     vm300_exporter_textfile_dir: C:\Program Files\windows_exporter\textfile_inputs
     # Processes the alerts watch. The regex is case-sensitive.
-    vm300_exporter_processes: "iVMS-4200.Framework.S|iVMS-4200.Framework.C|Viber|viber-relay|t3|sqlservr|LocalServiceControl"
+    vm300_exporter_processes: "iVMS-4200.Framework.S|iVMS-4200.Framework.C|Viber|viber-relay|t3|sqlservr|LocalServiceControl|windows-mcp"
     vm300_exporter_services: "sshd|MSSQLSERVER|SQLWriter|Mesh Agent|QEMU-GA|windows_exporter|VSS"
     # Apps are installed only when missing; versions are never enforced, each
     # app updates itself. Installers: /mnt/backup/vm300-installers on the
@@ -112,6 +112,7 @@
       - {winuser: wizard, task: viber-relay, dir: C:\ProgramData\viktor-viber\relay, port: 8765, tz: Europe/London, vault: secret/viber/viktor}
       - {winuser: Emo, task: viber-relay-emo, dir: C:\ProgramData\emo-viber\relay, port: 8766, tz: Europe/Sofia, vault: secret/emo/viber}
     vm300_viber_tested_versions: ["29.9.2", "29.11.0"]   # Viber Desktop builds the relay is tested on
+    vm300_windows_mcp: {port: 8767, vault: secret/vm300-windows-mcp}
 
   tasks:
     # --- Access: OpenSSH Server, key logins from the devvm only -------------
@@ -1016,6 +1017,65 @@
       loop_control:
         label: "{{ item.task }}"
       tags: relays
+
+    # --- Our software: Windows-MCP for devvm agents (docs/architecture/t3-windows.md)
+    # wizard's Windows-MCP (installed per user by `windows-t3-deploy.py setup`)
+    # also serves over HTTP, so a Claude session on the devvm can see and drive
+    # wizard's desktop with no Windows T3 session. Only the devvm may connect,
+    # and every request needs the bearer token from Vault.
+    - name: Windows-MCP | devvm-only inbound rule
+      community.windows.win_firewall_rule:
+        name: windows-mcp-wizard
+        localport: "{{ vm300_windows_mcp.port }}"
+        remoteip: "{{ vm300_devvm_ip }}"
+        protocol: tcp
+        direction: in
+        action: allow
+        enabled: true
+      tags: windows-mcp
+
+    - name: Windows-MCP | bearer token from Vault
+      ansible.builtin.command: "vault kv get -field=token {{ vm300_windows_mcp.vault }}"
+      register: vm300_windows_mcp_token
+      delegate_to: localhost
+      changed_when: false
+      check_mode: false
+      no_log: true
+      tags: [windows-mcp, secrets]
+
+    # Windows-MCP reads the token from this variable; the logon task gets it
+    # from wizard's environment, which keeps it out of the task's arguments.
+    - name: Windows-MCP | token in wizard's environment
+      ansible.windows.win_environment:
+        name: WINDOWS_MCP_AUTH_KEY
+        value: "{{ vm300_windows_mcp_token.stdout }}"
+        level: user
+        state: present
+      no_log: true
+      tags: [windows-mcp, secrets]
+
+    - name: Windows-MCP | logon task
+      community.windows.win_scheduled_task:
+        name: windows-mcp-wizard
+        path: \t3-windows
+        actions:
+          - path: conhost.exe
+            arguments: '--headless "C:\Users\wizard\.local\bin\windows-mcp.exe" serve --transport streamable-http --stateless-http --host 0.0.0.0 --port {{ vm300_windows_mcp.port }} --ip-allowlist {{ vm300_devvm_ip }}'
+        triggers:
+          - type: logon
+            user_id: "{{ vm300_hostname }}\\wizard"
+        username: wizard
+        logon_type: interactive_token
+        run_level: highest
+        execution_time_limit: PT0S
+        restart_count: 999
+        restart_interval: PT1M
+        multiple_instances: 2
+        disallow_start_if_on_batteries: false
+        stop_if_going_on_batteries: false
+        state: present
+        enabled: true
+      tags: windows-mcp
 
   handlers:
     - name: restart sshd

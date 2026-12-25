@@ -4818,6 +4818,7 @@ serverFiles:
                 or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\Emo", process="t3"})
                 or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="viber-relay"})
                 or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="t3"})
+                or absent(windows_process_info{job="vm300", owner="WIN10PRO-DS32\\wizard", process="windows-mcp"})
               )
               and on() up{job="vm300"} == 1
               unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1))
@@ -4826,7 +4827,7 @@ serverFiles:
               severity: warning
             annotations:
               summary: "{{ $labels.process }} is not running for {{ $labels.owner }} on VM 300"
-              description: "Each app starts at its user's logon: iVMS from \\vm300-apps\\ivms-Emo, the relays from viber-relay / viber-relay-emo, Windows T3 from \\t3-windows\\t3-serve-<user>. Viber Desktop itself is not watched: the relay starts it on demand and quits it after 30 idle minutes. Check with `python3 scripts/windows-t3-deploy.py after-restart` (checks and fills gaps) or `ssh wizard@192.168.1.230 'Get-ScheduledTask -TaskPath \\* | ? State -ne Ready'`. Docs: docs/architecture/t3-windows.md, \"Operate\"."
+              description: "Each app starts at its user's logon: iVMS from \\vm300-apps\\ivms-Emo, the relays from viber-relay / viber-relay-emo, Windows T3 from \\t3-windows\\t3-serve-<user>, wizard's Windows-MCP for devvm agents from \\t3-windows\\windows-mcp-wizard. Viber Desktop itself is not watched: the relay starts it on demand and quits it after 30 idle minutes. Check with `python3 scripts/windows-t3-deploy.py after-restart` (checks and fills gaps) or `ssh wizard@192.168.1.230 'Get-ScheduledTask -TaskPath \\* | ? State -ne Ready'`. Docs: docs/architecture/t3-windows.md, \"Operate\"."
           - alert: VM300DiskLow
             expr: windows_logical_disk_free_bytes{job="vm300", volume="C:"} < 10e9
             for: 30m
