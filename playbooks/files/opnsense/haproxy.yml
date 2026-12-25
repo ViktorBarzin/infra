@@ -7,7 +7,7 @@ enabled: true
 max_connections: 1000
 frontends:
 - name: mailserver_proxy_25
-  description: code-yiu Phase 4/5 - external SMTP (:25) via PROXY v2 -> pod :2525 postscreen
+  description: code-yiu Phase 4/5 - external SMTP (:25) via PROXY v2 -> pod :12525 postscreen
   enabled: true
   mode: tcp
   binds:
@@ -21,7 +21,7 @@ frontends:
   advanced: &netsec_log |-
     log-format "%{+json}o %(netsec_kind)[str(haproxy)] %(ts)[date(0,ms)] %(client_ip)ci %(client_port)cp %(frontend_ip)fi %(frontend_port)fp %(frontend)f %(backend)b %(server)s %(connect_ms)Tc %(duration_ms)Tt %(bytes_in)U %(bytes_out)B %(termination)ts"
 - name: mailserver_proxy_465
-  description: code-yiu Phase 4/5 - external SMTPS (:465) via PROXY v2 -> pod :4465 smtpd
+  description: code-yiu Phase 4/5 - external SMTPS (:465) via PROXY v2 -> pod :10465 smtpd
   enabled: true
   mode: tcp
   binds:
@@ -32,7 +32,7 @@ frontends:
   actions: []
   advanced: *netsec_log
 - name: mailserver_proxy_587
-  description: code-yiu Phase 4/5 - external submission (:587) via PROXY v2 -> pod :5587 smtpd
+  description: code-yiu Phase 4/5 - external submission (:587) via PROXY v2 -> pod :10587 smtpd
   enabled: true
   mode: tcp
   binds:
@@ -121,6 +121,14 @@ backends:
     check_port: 30145
     check_interval_ms: 5000
     enabled: true
+  - name: k8s-node5
+    address: 10.0.20.105
+    port: 30125
+    weight: 10
+    send_proxy_v2: true
+    check_port: 30145
+    check_interval_ms: 5000
+    enabled: true
 - name: mailserver_nodes_smtps
   balance: roundrobin
   check_type: TCP
@@ -155,6 +163,14 @@ backends:
     enabled: true
   - name: k8s-node4
     address: 10.0.20.104
+    port: 30126
+    weight: 10
+    send_proxy_v2: true
+    check_port: 30146
+    check_interval_ms: 5000
+    enabled: true
+  - name: k8s-node5
+    address: 10.0.20.105
     port: 30126
     weight: 10
     send_proxy_v2: true
@@ -201,6 +217,14 @@ backends:
     check_port: 30147
     check_interval_ms: 5000
     enabled: true
+  - name: k8s-node5
+    address: 10.0.20.105
+    port: 30127
+    weight: 10
+    send_proxy_v2: true
+    check_port: 30147
+    check_interval_ms: 5000
+    enabled: true
 - name: mailserver_nodes_imaps
   balance: roundrobin
   check_type: TCP
@@ -235,6 +259,14 @@ backends:
     enabled: true
   - name: k8s-node4
     address: 10.0.20.104
+    port: 30128
+    weight: 10
+    send_proxy_v2: true
+    check_port: null
+    check_interval_ms: 5000
+    enabled: true
+  - name: k8s-node5
+    address: 10.0.20.105
     port: 30128
     weight: 10
     send_proxy_v2: true
