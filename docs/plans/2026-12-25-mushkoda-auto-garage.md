@@ -11,7 +11,7 @@ The family opens two garage doors by hand on every arrival. Home Assistant Sofia
 
 ## Arrival
 
-A phone on the Skoda Wi-Fi enters the home zone. The automation opens each door that is closed. The cameras then confirm a car came in.
+A phone on the Skoda Wi-Fi enters the home zone. The automation opens the own door at once. The outer gate closes itself about 40 s after it opens. So the automation opens it when cam 10 sees a car in front of it. The cameras then confirm a car came in.
 
 ```excalidraw
 [
@@ -21,6 +21,7 @@ A phone on the Skoda Wi-Fi enters the home zone. The automation opens each door 
   {"type": "rectangle", "id": "gatecls", "x": 0, "y": 190, "width": 240, "height": 70, "backgroundColor": "#ffd8a8", "label": {"text": "cam 16 gate model:\nclosed | partial | open", "fontSize": 16}},
   {"type": "rectangle", "id": "alarm", "x": 740, "y": -110, "width": 240, "height": 70, "backgroundColor": "#e9ecef", "label": {"text": "garage alarm:\ndisarm if armed", "fontSize": 16}},
   {"type": "rectangle", "id": "gate", "x": 740, "y": -10, "width": 240, "height": 60, "backgroundColor": "#e9ecef", "label": {"text": "outer gate PGM 04", "fontSize": 16}},
+  {"type": "rectangle", "id": "cam10", "x": 1080, "y": -10, "width": 220, "height": 60, "backgroundColor": "#ffd8a8", "label": {"text": "cam 10: car\nin front of the gate", "fontSize": 16}},
   {"type": "rectangle", "id": "door", "x": 740, "y": 70, "width": 240, "height": 60, "backgroundColor": "#e9ecef", "label": {"text": "own door PGM 08", "fontSize": 16}},
   {"type": "rectangle", "id": "cams", "x": 740, "y": 200, "width": 240, "height": 100, "backgroundColor": "#ffd8a8", "label": {"text": "a car passes\ncam 16, then cam 15", "fontSize": 16}},
   {"type": "rectangle", "id": "front", "x": 360, "y": 330, "width": 260, "height": 70, "backgroundColor": "#e9ecef", "label": {"text": "front door 'arriving'\nunlock flow", "fontSize": 16}},
@@ -29,7 +30,8 @@ A phone on the Skoda Wi-Fi enters the home zone. The automation opens each door 
   {"type": "arrow", "start": {"id": "loc"}, "end": {"id": "auto"}, "strokeColor": "#495057", "label": {"text": "condition", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "gatecls"}, "end": {"id": "auto"}, "strokeColor": "#495057", "label": {"text": "only if closed", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "auto"}, "end": {"id": "alarm"}, "strokeColor": "#2f9e44"},
-  {"type": "arrow", "start": {"id": "auto"}, "end": {"id": "gate"}, "strokeColor": "#2f9e44"},
+  {"type": "arrow", "start": {"id": "auto"}, "end": {"id": "gate"}, "strokeColor": "#2f9e44", "strokeStyle": "dashed", "label": {"text": "waits", "fontSize": 16}},
+  {"type": "arrow", "start": {"id": "cam10"}, "end": {"id": "gate"}, "strokeColor": "#2f9e44", "label": {"text": "opens", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "auto"}, "end": {"id": "door"}, "strokeColor": "#2f9e44"},
   {"type": "arrow", "start": {"id": "cams"}, "end": {"id": "front"}, "strokeColor": "#495057", "label": {"text": "car came in", "fontSize": 16}},
   {"type": "arrow", "start": {"id": "cams"}, "end": {"id": "push"}, "strokeColor": "#e03131", "strokeStyle": "dashed", "label": {"text": "no car", "fontSize": 16}}
@@ -41,7 +43,8 @@ A phone on the Skoda Wi-Fi enters the home zone. The automation opens each door 
 | Phone Wi-Fi is "My Skoda 9616" now or in the last 10 min | follows whoever is in the car, never a walker or a taxi |
 | The phone was away for at least 3 min | GPS jumps in the underground garage must not count as an arrival |
 | One run per 5 min | two phones in the car must not pulse the gate twice |
-| Pulse the outer gate only when the gate model says "closed" and PGM 04 did not fire in the last 2 min | a pulse toggles the gate; on an open gate it would close it |
+| Pulse the outer gate when cam 10 sees a car during the 3 min after the arrival | on 25 Dec a pulse at zone entry opened the gate 53 s before the car came, and the gate closed itself first |
+| Pulse the outer gate only when the gate model has said "closed" for 5 s and PGM 04 did not fire in the last 60 s | a pulse toggles the gate; on an open or moving gate it would stop or close it |
 | Pulse PGM 08 only when its sensor says closed | the pulse toggles the door |
 | Never close a door | nobody gets shut in or out |
 | Push to the driver, Emil and Viktor | the driver must not press the button too |
@@ -68,9 +71,10 @@ The order of cam 16 and cam 15 gives the direction. Frigate read no plate on 25 
 | Frigate model `outer_gate` | state model on a crop of cam 16; 225 labelled frames; HA `sensor.vermont_16_outer_gate_classification` |
 | `automation.mushkoda_phone_on_the_car_wi_fi` | stores when each phone was on the car Wi-Fi |
 | `automation.mushkoda_open_the_garage_on_arrival` | the arrival rules above |
-| `automation.mushkoda_car_seen_on_cam_16_or_cam_15` | stores when a new car appears on cam 16 or cam 15 (Frigate MQTT) |
+| `automation.mushkoda_car_seen_on_cam_16_or_cam_15` | stores when a new car appears on cam 10, cam 16 or cam 15 (Frigate MQTT) |
+| `automation.mushkoda_open_the_outer_gate_when_the_car_is_in_front_of_it` | pulses PGM 04 on a cam 10 car while `timer.mushkoda_arrival` runs, pushes Viktor |
 | `automation.mushkoda_arrival_confirmed_by_cameras` | stops `timer.mushkoda_arrival` and sets "arriving" |
 | `automation.mushkoda_doors_opened_but_no_car_came_in` | the 3 min push |
 | `automation.mushkoda_in_the_garage_or_away` | sets `input_select.mushkoda_location`, pushes Viktor "in the garage" or "left" |
 | `automation.house_mode_state_updater` | its two garage branches wait while `timer.mushkoda_arrival` runs |
-| Frigate camera `vermont-10` detection | on since 25 Dec, to learn if Frigate sees the Skoda outside the gate |
+| Frigate camera `vermont-10` detection | car detection in front of the outer gate, saved in the Frigate config |
