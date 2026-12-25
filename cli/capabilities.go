@@ -416,7 +416,7 @@ func capabilities() []capability {
 			},
 		},
 		{
-			Intent:  "see or drive the Windows VM (VM 300) desktop: a Windows-only app, iVMS-4200, BabyWare, real Word or Excel, Viber Desktop",
+			Intent:  "see or drive the Windows VM (VM 300) desktop: a Windows-only app, iVMS-4200, BabyWare, real Word or Excel, Viber Desktop, Bambu Studio",
 			Use:     "the vm300-windows MCP server (Windows-MCP: Screenshot, Snapshot, Click, Type, Shortcut, PowerShell) in your own Windows session",
 			Instead: "QEMU screendump and input-send-event, an RDP or MeshCentral session a person opens, or LibreOffice standing in for Office",
 			Synonyms: []string{"windows", "windows vm", "vm300", "vm 300", "computer use",
@@ -666,7 +666,7 @@ func capabilities() []capability {
 				"emo's recipe, proven twice: 160 mm photo, 0.8-3.2 mm, mirrored, standing on",
 				"        its long edge, 0.12 mm layers, 100% infill, 5 mm brim, white PLA. About",
 				"        7 h 40 min and 73 g. The skill slices on the bambu-studio-api sidecar and",
-				"        starts the print from Bambu Studio on Viktor's Mac when he says go.",
+				"        starts the print from Bambu Studio on Windows VM 300 when he says go.",
 			},
 		},
 		{

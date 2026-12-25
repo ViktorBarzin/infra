@@ -76,6 +76,12 @@
         check: C:\Program Files\Microsoft Office\root\Office16\WINPROJ.EXE
         files: {odt-setup.exe: 4d85e1ced691698cdc231fb31ab44795a809ea8af63e10cd04068e3fcbe04e3e}
         run: cmd.exe /c "odt-setup.exe /extract:odt /quiet && odt\setup.exe /configure office.xml"
+      # The lithophane skill sends prints to the Sofia P2S from it. VM 300 has
+      # no GPU; bambu-studio.exe falls back to the Mesa opengl32.dll it ships.
+      - name: Bambu Studio
+        check: C:\Program Files\Bambu Studio\bambu-studio.exe
+        files: {Bambu_Studio_v02.09.02.65-20261207204539.exe: e93e9c97aa471d32b9695ca2d7e76c9fb20875f8c3df5cc9f707cd6f1df9aa15}
+        run: Bambu_Studio_v02.09.02.65-20261207204539.exe /S
       - name: iVMS-4200
         check: C:\Program Files (x86)\iVMS-4200 Site\iVMS-4200 Client\Client\iVMS-4200.Framework.C.exe
         files: {iVMS-4200V3.14.1.4_E.exe: ec52309a182a943e070b199915943c42b4e052c692949dcc4532e37077588679}
