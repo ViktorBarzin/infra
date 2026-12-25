@@ -1,7 +1,8 @@
-// Trackpad-style touch input for the stock neko client on phones and tablets.
+// Trackpad-style touch input for the stock neko client (v3.2, the React client)
+// on phones and tablets.
 //
-// The stock client turns a touch into a mouse event AT the finger, so every tap
-// teleports the remote cursor and dragging a finger holds the left button down.
+// The stock client turns a touch into a remote touch or mouse press AT the
+// finger, so every tap teleports the remote cursor.
 // This script copies the "mouse pointer" mode of Microsoft's Windows App:
 //
 //   one finger drag           moves the cursor from wherever it is (relative)
@@ -12,11 +13,17 @@
 //   two finger drag           scroll
 //   pinch                     zoom the picture; the view follows the cursor
 //
-// It runs before the Vue app, listens on window in the capture phase and stops
-// touches on the picture from reaching the client's own touch handler. It then
-// sends ordinary synthetic mouse and wheel events to the client's overlay
-// element, so the client's own coordinate maths and protocol do the rest.
-// "Touch" mode in the toolbar hands touches back to the stock behaviour.
+// It runs before the React app, listens on window in the capture phase and
+// stops touches on the picture from reaching the client's own touch handler. It
+// then sends ordinary synthetic mouse and wheel events to the client's input
+// layer (a transparent <textarea> over the <video>), so the client's own
+// coordinate maths and protocol do the rest. "Touch" mode in the toolbar hands
+// touches back to the stock behaviour.
+//
+// The client marks no element of its own for this, so the hooks are its test
+// ids ([data-testid=player], [data-testid=player-overlay]) and the one textarea
+// inside the player. A pod logs "attach" once they are found, and "no-player"
+// if a neko upgrade moved them (see the input-helper container's log).
 //
 // Keyboard: an iPhone opens its keyboard only when an input is focused during
 // the user's own tap. So whenever the pointer comes to rest, the client asks the
@@ -38,8 +45,9 @@
   const DOUBLE_TAP_PX = 45;
   const PINCH_PX = 28;           // change in finger distance before two fingers mean zoom
   const SCROLL_PX = 10;          // centroid travel before two fingers mean scroll
-  const WHEEL_FLUSH_MS = 100;    // the client sends at most one wheel event per 100 ms
+  const WHEEL_FLUSH_MS = 40;
   const WHEEL_STEP_PX = 120;     // remote pixels one wheel step scrolls (measured in Chromium)
+  const WHEEL_EVENT_PX = 60;     // the client sends one step per wheel event of 53 px or more
   const MAX_ZOOM = 4;
   const EDGE_PX = 36;            // when zoomed, keep the cursor this far inside the view
   const HIT_DELAY_MS = 90;       // pointer at rest this long: ask whether it is over a text box
@@ -48,7 +56,6 @@
   // The hostname is proxy-<token>.<domain>; the token gates the input helper.
   const TOKEN = (location.hostname.match(/^proxy-([0-9a-f]{16,})\./) || [])[1] ||
     new URLSearchParams(location.search).get('pwd') || '';
-  const IPHONE = /iPhone|iPod/.test(navigator.userAgent);
   const BRAVE = /Brave/.test(navigator.userAgent) || !!navigator.brave;
 
   const MODE_KEY = 'proxy-touch-mode';
@@ -56,9 +63,9 @@
   let nekoUi = false;
 
   const cursor = { x: 0.5, y: 0.5 };     // remote position, 0..1 of the picture
-  const zoom = { s: 1, tx: 0, ty: 0 };   // transform on .player-container
-  let overlay = null;                     // the client's <textarea class="overlay">
-  let container = null;                   // .player-container: video + overlay
+  const zoom = { s: 1, tx: 0, ty: 0 };   // transform on the box (container)
+  let overlay = null;                     // the client's input <textarea> over the video
+  let container = null;                   // its box: video + input layer, letterboxed
 
   // ---------------------------------------------------------------- geometry
   function rect() { return overlay.getBoundingClientRect(); }
@@ -155,9 +162,10 @@
     mouse('mouseup', button);
   }
 
-  // The client forwards a wheel delta as whole scroll steps, and one step
-  // scrolls the remote page by about WHEEL_STEP_PX. Convert finger travel into
-  // steps so the page follows the fingers, carrying the remainder forward.
+  // The client sends one remote scroll step per wheel event (of WHEEL_EVENT_PX
+  // or more), and one step scrolls the remote page by about WHEEL_STEP_PX.
+  // Convert finger travel into steps so the page follows the fingers, carrying
+  // the remainder forward.
   let wheelAcc = { x: 0, y: 0 }, wheelTimer = null;
   function wheel(dx, dy) {
     const video = container.querySelector('video');
@@ -169,12 +177,18 @@
       const sx = Math.trunc(wheelAcc.x), sy = Math.trunc(wheelAcc.y);
       if (!sx && !sy) { wheelTimer = null; return; }
       const c = cursorClient();
-      overlay.dispatchEvent(new WheelEvent('wheel', {
-        bubbles: true, cancelable: true, view: window, deltaMode: 0,
-        deltaX: sx, deltaY: sy, clientX: c.x, clientY: c.y,
-      }));
-      wheelAcc.x -= sx; wheelAcc.y -= sy;
-      wheelTimer = setTimeout(flush, WHEEL_FLUSH_MS + 5);
+      const n = Math.min(4, Math.max(Math.abs(sx), Math.abs(sy)));
+      for (let i = 0; i < n; i++) {
+        overlay.dispatchEvent(new WheelEvent('wheel', {
+          bubbles: true, cancelable: true, view: window, deltaMode: 0,
+          deltaX: i < Math.abs(sx) ? Math.sign(sx) * WHEEL_EVENT_PX : 0,
+          deltaY: i < Math.abs(sy) ? Math.sign(sy) * WHEEL_EVENT_PX : 0,
+          clientX: c.x, clientY: c.y,
+        }));
+      }
+      wheelAcc.x -= Math.sign(sx) * Math.min(n, Math.abs(sx));
+      wheelAcc.y -= Math.sign(sy) * Math.min(n, Math.abs(sy));
+      wheelTimer = setTimeout(flush, WHEEL_FLUSH_MS);
     };
     flush();
   }
@@ -297,11 +311,13 @@
     g = { phase: 'idle' };
   }
 
+  // The whole picture area is the trackpad, letterbox bars included.
   function owns(target) {
     if (mode !== 'trackpad' || !overlay || !container) return false;
-    if (!(target instanceof Element) || !container.contains(target)) return false;
-    // The client's "tap to play" and "tap to unmute" layers must still get taps.
-    return !target.closest('.player-overlay');
+    const player = overlay.closest('[data-testid="player"]');
+    if (!(target instanceof Element) || !player || !player.contains(target)) return false;
+    // The client's "tap to play" and "tap to unmute" buttons must still get taps.
+    return !target.closest('[data-testid="player-overlay"]');
   }
 
   function handler(fn) {
@@ -498,8 +514,6 @@
     bar.querySelector('[data-act=fullscreen]').hidden = standalone() || !!document.fullscreenElement;
     if (mode !== 'trackpad' && zoom.s !== 1) { zoom.s = 1; clampZoom(); applyZoom(); }
     drawCursor();
-    // The client sizes the picture on window resize only.
-    window.dispatchEvent(new Event('resize'));
   }
 
   bar.addEventListener('click', (e) => {
@@ -526,12 +540,13 @@
     } else if (act === 'zoom') {
       zoom.s = 1; clampZoom(); applyZoom();
     } else if (act === 'fullscreen') {
-      const el = document.documentElement;
-      const req = el.requestFullscreen || el.webkitRequestFullscreen;
-      if (req && (document.fullscreenEnabled || document.webkitFullscreenEnabled)) {
-        req.call(el).catch(() => {});
+      if (SWIPE) {
+        expand(false);
+        showHint();
       } else {
-        openSheet();
+        const el = document.documentElement;
+        const req = el.requestFullscreen || el.webkitRequestFullscreen;
+        if (req) Promise.resolve(req.call(el)).catch(() => {});
       }
     } else if (act === 'ui') {
       nekoUi = !nekoUi;
@@ -540,84 +555,117 @@
   });
   document.addEventListener('fullscreenchange', render);
 
-  // iPhone browsers give full screen only to Home Screen apps, so "Full screen"
-  // explains the one-time step. The Home Screen app opens signed in
-  // (patch-www.sh writes the start URL) with no browser bars, edge to edge.
-  const sheet = document.createElement('div');
-  sheet.className = 'tp-sheet';
-  function openSheet() {
-    const steps = BRAVE
-      ? ['Tap <b>\u22EF</b> in Brave\'s toolbar, then <b>Share</b>.',
-         'Choose <b>Add to Home Screen</b>, then <b>Add</b>.',
-         'Open <b>Proxy</b> from your Home Screen and turn the phone sideways.']
-      : ['Tap <b>Share</b> in Safari\'s toolbar.',
-         'Choose <b>Add to Home Screen</b>, then <b>Add</b>.',
-         'Open <b>Proxy</b> from your Home Screen and turn the phone sideways.'];
-    sheet.innerHTML =
-      '<div class="tp-sheet-card" role="dialog" aria-label="Full screen">' +
-      '<div class="tp-sheet-grip"></div><h2>Full screen</h2>' +
-      '<p>On iPhone, only Home Screen apps can use the whole screen. Add this browser once:</p>' +
-      '<ol>' + steps.map((s) => '<li>' + s + '</li>').join('') + '</ol>' +
-      '<p class="tp-note">It opens straight into your browser, already signed in, with no address bar.</p>' +
-      '<button type="button" class="tp-sheet-ok">Done</button></div>';
-    sheet.classList.add('tp-show');
-    log('fullscreen-sheet');
+  // -------------------------------------------------------------- full screen
+  // A browser tab on an iPhone has no Fullscreen API, but Safari and Brave hide
+  // their bars when a finger scrolls a long page down, and keep them hidden
+  // while the page stays away from its top. So in such a tab the page is made
+  // long, the app stays pinned in place (html.tp-scroll in touchpad.css), the
+  // page sits scrolled into its middle, and a hint asks for one swipe up.
+  // Brave's rules (ios/brave-ios ToolbarVisibilityViewModel.swift): the content
+  // must be taller than the view plus the bars, the finger must travel the
+  // bars' height, and a drag that ends within that height of the top, or that
+  // bounces off the bottom, shows the bars again.
+  const SWIPE = !standalone() && !(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+  const hint = document.createElement('div');
+  hint.className = 'tp-swipe';
+  hint.innerHTML = '<div class="tp-swipe-card"><div class="tp-swipe-arrow"></div>' +
+    '<b>Swipe up for full screen</b><span>Tap to skip</span></div>';
+  let hintStart = 0, hintMoved = false, hintShown = false;
+
+  function toMiddle() {
+    const h = window.innerHeight, max = document.documentElement.scrollHeight - h;
+    if (window.scrollY < h || window.scrollY > max - 2 * h) window.scrollTo(0, Math.round(max / 2));
   }
-  sheet.addEventListener('click', (e) => {
-    if (e.target === sheet || e.target.classList.contains('tp-sheet-ok')) sheet.classList.remove('tp-show');
-  });
+  // The browser's bars are probably up when the page is clearly shorter than
+  // the screen (iOS reports the screen in portrait, whatever the orientation).
+  function barsShowing() {
+    const s = window.screen;
+    const full = window.innerWidth > window.innerHeight
+      ? Math.min(s.width, s.height) : Math.max(s.width, s.height);
+    return window.innerHeight < full * 0.9;
+  }
+  function showHint() {
+    toMiddle();
+    hintStart = window.scrollY;
+    hintMoved = false;
+    hintShown = true;
+    hint.classList.add('tp-show');
+  }
+  function hideHint() {
+    if (!hintShown) return;
+    hintShown = false;
+    hint.classList.remove('tp-show');
+    if (mode === 'trackpad') {
+      say('Drag anywhere to move the pointer. Tap to click, two fingers to scroll, pinch to zoom.');
+    }
+  }
+  window.addEventListener('scroll', () => {
+    if (hintShown && Math.abs(window.scrollY - hintStart) > 40) hintMoved = true;
+  }, { passive: true });
+  hint.addEventListener('touchend', (e) => {
+    if (e.touches.length) return;
+    // A tap skips; it must not reach the picture under the hint as a click.
+    if (!hintMoved) e.preventDefault();
+    const moved = hintMoved;
+    setTimeout(() => {
+      hideHint();
+      log('swipe', { moved: moved ? 1 : 0, w: window.innerWidth, h: window.innerHeight });
+    }, moved ? 300 : 0);
+  }, { passive: false });
 
   // --------------------------------------------------------------------- boot
+  let attached = false;
   function attach() {
-    const o = document.querySelector('.player-container .overlay');
-    if (o && o !== overlay) {
-      overlay = o;
-      container = o.closest('.player-container');
-      document.documentElement.classList.add('tp-ready');
-      // A plain keyboard: no capitals, corrections or suggestions to rewrite
-      // what reaches the remote page.
-      for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'],
-                            ['spellcheck', 'false'], ['inputmode', 'text']]) o.setAttribute(k, v);
-      o.addEventListener('focus', () => setTimeout(onViewport, 450));
-      o.addEventListener('blur', () => { kbdAuto = false; setTimeout(onViewport, 50); });
-      // Enter in the address bar loads the page: put the keyboard away.
-      o.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && kbdAuto === 'omnibox') setTimeout(closeKeyboard, 150);
-      });
-      const video = container.querySelector('video');
-      if (video) video.addEventListener('loadedmetadata', () => scheduleHit(0));
-      scheduleHit(0);
-      // The client resizes the picture when the stream starts or the remote
-      // resolution changes, without a window resize: follow it.
-      new ResizeObserver(() => { clampZoom(); applyZoom(); drawCursor(); }).observe(o);
-      render();
+    const o = document.querySelector('[data-testid="player"] textarea');
+    const box = o && o.parentElement && o.parentElement.parentElement;
+    if (!o || !box || (o === overlay && box === container)) return;
+    overlay = o;
+    container = box;
+    document.documentElement.classList.add('tp-ready');
+    // A plain keyboard: no capitals, corrections or suggestions to rewrite
+    // what reaches the remote page.
+    for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'],
+                          ['spellcheck', 'false'], ['inputmode', 'text']]) o.setAttribute(k, v);
+    o.addEventListener('focus', () => setTimeout(onViewport, 450));
+    o.addEventListener('blur', () => { kbdAuto = false; setTimeout(onViewport, 50); });
+    // Enter in the address bar loads the page: put the keyboard away.
+    o.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && kbdAuto === 'omnibox') setTimeout(closeKeyboard, 150);
+    });
+    const video = container.querySelector('video');
+    if (video) video.addEventListener('loadedmetadata', () => scheduleHit(0));
+    scheduleHit(0);
+    // The client re-letterboxes the picture when the stream starts or the
+    // remote resolution changes, without a window resize: follow it.
+    new ResizeObserver(() => { clampZoom(); applyZoom(); drawCursor(); }).observe(o);
+    render();
+    if (!attached) {
+      attached = true;
+      log('attach', { swipe: SWIPE ? 1 : 0, bars: barsShowing() ? 1 : 0 });
+      if (SWIPE && barsShowing()) showHint();
+      else if (mode === 'trackpad') say('Drag anywhere to move the pointer. Tap to click, two fingers to scroll, pinch to zoom.');
     }
   }
 
   function boot() {
-    document.documentElement.classList.add('tp-touch');
-    document.body.append(ring, bar, toast, chip, sheet);
-    document.documentElement.classList.toggle('tp-standalone', standalone());
-    log('boot', { standalone: standalone() ? 1 : 0, brave: BRAVE ? 1 : 0,
-                  fs: (document.fullscreenEnabled || document.webkitFullscreenEnabled) ? 1 : 0,
+    const root = document.documentElement;
+    root.classList.add('tp-touch');
+    root.classList.toggle('tp-standalone', standalone());
+    root.classList.toggle('tp-scroll', SWIPE);
+    document.body.append(ring, bar, toast, chip, hint);
+    if (SWIPE) toMiddle();
+    log('boot', { standalone: standalone() ? 1 : 0, brave: BRAVE ? 1 : 0, swipe: SWIPE ? 1 : 0,
                   w: window.innerWidth, h: window.innerHeight });
     render();
     new MutationObserver(attach).observe(document.body, { childList: true, subtree: true });
     attach();
+    setTimeout(() => { if (!attached) log('no-player'); }, 30000);
     const redraw = () => { clampZoom(); applyZoom(); drawCursor(); };
     window.addEventListener('resize', () => requestAnimationFrame(redraw));
     window.addEventListener('orientationchange', () => setTimeout(redraw, 300));
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => { onViewport(); redraw(); });
       window.visualViewport.addEventListener('scroll', drawCursor);
-    }
-    if (mode === 'trackpad') {
-      say('Drag anywhere to move the pointer. Tap to click, two fingers to scroll, pinch to zoom.');
-    }
-    // Offer the Home Screen app once on an iPhone browser tab.
-    if (IPHONE && !standalone() && !localStorage.getItem('proxy-fullscreen-offered')) {
-      localStorage.setItem('proxy-fullscreen-offered', '1');
-      setTimeout(openSheet, 4000);
     }
   }
 

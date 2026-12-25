@@ -92,17 +92,27 @@ via NordVPN").
   One per user, keyed on the `X-authentik-username` identity header.
 
   **Phones and tablets** get a layer on top of neko's stock web client
-  (`files/neko-client/`, ConfigMap `proxy-neko-client`). The stock client puts
+  (`files/neko-client/`, ConfigMap `proxy-neko-client`), written for the React
+  client that neko ships since 3.2.0. That client marks no element for it, so
+  the layer finds the player by its test ids (`[data-testid=player]`,
+  `[data-testid=player-overlay]`) and the input `<textarea>` inside it; a neko
+  upgrade can move them. The pod log then shows a client `boot` event with no
+  `attach` after it, and a `no-player` event 30 s later. The stock client puts
   the remote pointer wherever a finger lands; the layer works like the "mouse
   pointer" mode of Microsoft's Windows App instead: one finger drags the pointer
   from where it is, a tap clicks at the pointer, double-tap-and-drag holds the
   left button, a long press or a two-finger tap right-clicks, two fingers
   scroll, and a pinch zooms the picture. The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
-  (neko's own panels). An iPhone gives real full screen only to home screen
-  apps, so the patched manifest's start URL signs in and "Add to Home Screen"
-  opens straight into the browser, with a globe icon; on an iPhone browser tab
-  a bottom sheet explains that step once, and again from Full screen.
+  (neko's own panels). Full screen uses the Fullscreen API where the browser
+  has one. An iPhone browser tab has none, so there the page is made eight
+  screens long behind the pinned picture and starts scrolled to its middle,
+  and a "Swipe up for full screen" hint lets one finger scroll it: Safari and
+  Brave then hide their bars, and keep them hidden while the page stays away
+  from its top (Brave's rules are in `ToolbarVisibilityViewModel.swift` in
+  brave-core). The hint shows on load while the bars look present, and again
+  from Full screen. A Home Screen app needs none of this: the patched
+  manifest's start URL signs in and opens edge to edge, with a globe icon.
 
   **Keyboard**: an iPhone opens its keyboard only when a page focuses an input
   during the user's own tap. Whenever the pointer comes to rest, the client asks

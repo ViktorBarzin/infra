@@ -12,33 +12,44 @@ html.tp-touch, html.tp-touch body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Picture only: hide the header, member list, chat panel and video menu, and
-   let the picture take the whole screen inside the notch-safe area. "Menus" in
-   the toolbar brings them back for settings such as the screen resolution. */
-html.tp-touch:not(.tp-neko-ui) .header-container,
-html.tp-touch:not(.tp-neko-ui) .room-container,
-html.tp-touch:not(.tp-neko-ui) .neko-menu,
-html.tp-touch:not(.tp-neko-ui) .video-menu {
-  display: none !important;
-}
-html.tp-touch:not(.tp-neko-ui) .neko-main {
-  width: 100vw !important;
-  max-width: 100vw !important;
-  height: 100vh !important;
-  height: 100dvh !important;
+/* Picture only: the app is pinned to the screen and shows the stream alone,
+   inside the notch-safe area; the header, room bar, side panel and the video's
+   own buttons are hidden. "Menus" in the toolbar brings them back, for
+   settings such as the screen resolution. Hooks: neko 3.2's React client. */
+html.tp-touch #neko {
+  position: fixed !important;
+  inset: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  flex-direction: column !important;
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
            env(safe-area-inset-bottom) env(safe-area-inset-left);
   box-sizing: border-box;
-}
-html.tp-touch:not(.tp-neko-ui) .video-container {
-  flex: 1 1 auto;
-  height: 100% !important;
   background: #000;
 }
+html.tp-touch #neko > main {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+}
+html.tp-touch:not(.tp-neko-ui) [data-testid="header"],
+html.tp-touch:not(.tp-neko-ui) [data-testid="room-bar"],
+html.tp-touch:not(.tp-neko-ui) [data-testid="side"],
+html.tp-touch:not(.tp-neko-ui) [data-testid="player"] ~ ul {
+  display: none !important;
+}
+html.tp-touch .video-container { background: #000; }
+html.tp-touch [data-testid="player"] { touch-action: none; }
 
-/* Zoom transforms .player-container; clip it to the picture area. */
-html.tp-touch .player { overflow: hidden; }
-html.tp-touch .player-container { touch-action: none; will-change: transform; }
+/* An iPhone browser tab: a long page whose scrolling lets the browser hide its
+   bars ("full screen" in touchpad.js), behind the pinned app. */
+html.tp-touch.tp-scroll,
+html.tp-touch.tp-scroll body {
+  height: auto;
+  overflow: visible;
+}
+html.tp-touch.tp-scroll body { min-height: 800vh; }
 
 /* Local cursor marker: a ring around the remote pointer's hot spot, drawn at
    once so the pointer feels immediate while the video catches up. */
@@ -78,6 +89,7 @@ html.tp-touch .player-container { touch-action: none; will-change: transform; }
   align-items: center;
   gap: 6px;
   font: 14px/1.2 -apple-system, system-ui, sans-serif;
+  touch-action: none;
 }
 .tp-bar button {
   -webkit-appearance: none;
@@ -161,64 +173,52 @@ html.tp-touch .player-container { touch-action: none; will-change: transform; }
   color: #fff;
   font: 600 16px/1 -apple-system, system-ui, sans-serif;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
-  touch-action: manipulation;
+  touch-action: none;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.2s, transform 0.2s;
 }
 .tp-chip.tp-show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
 
-/* Bottom sheet, in the style of iOS, explaining the Home Screen app. */
-.tp-sheet {
+/* "Swipe up for full screen": a dimmed layer over the picture that lets a
+   finger scroll the page, so the browser hides its bars. */
+.tp-swipe {
   position: fixed;
   inset: 0;
   z-index: 2147483002;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(0, 0, 0, 0.55);
+  touch-action: pan-y;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.25s;
 }
-.tp-sheet.tp-show { opacity: 1; pointer-events: auto; }
-.tp-sheet-card {
-  width: min(520px, 100vw);
-  max-height: calc(100dvh - env(safe-area-inset-top) - 12px);
-  overflow: auto;
-  box-sizing: border-box;
-  padding: 10px 22px calc(env(safe-area-inset-bottom) + 18px);
-  border-radius: 16px 16px 0 0;
-  background: #1c1c1e;
+.tp-swipe.tp-show { opacity: 1; pointer-events: auto; }
+.tp-swipe-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
   color: #fff;
-  font: 16px/1.4 -apple-system, system-ui, sans-serif;
-  transform: translateY(40px);
-  transition: transform 0.25s;
+  font: 16px/1.3 -apple-system, system-ui, sans-serif;
+  text-align: center;
+  pointer-events: none;
 }
-.tp-sheet.tp-show .tp-sheet-card { transform: none; }
-.tp-sheet-grip {
-  width: 36px;
-  height: 5px;
-  margin: 0 auto 10px;
+.tp-swipe-card b { font-size: 20px; font-weight: 600; }
+.tp-swipe-card span { font-size: 14px; color: #c7c7cc; }
+.tp-swipe-arrow {
+  width: 34px;
+  height: 34px;
+  margin-bottom: 14px;
+  border-left: 4px solid #fff;
+  border-top: 4px solid #fff;
   border-radius: 3px;
-  background: #48484a;
+  animation: tp-swipe 1.4s ease-in-out infinite;
 }
-.tp-sheet h2 { margin: 0 0 6px; font-size: 20px; font-weight: 600; }
-.tp-sheet p { margin: 0 0 10px; color: #d1d1d6; }
-.tp-sheet ol { margin: 0 0 10px; padding-left: 22px; }
-.tp-sheet li { margin: 6px 0; }
-.tp-sheet .tp-note { font-size: 14px; color: #8e8e93; }
-.tp-sheet-ok {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  min-height: 46px;
-  margin-top: 4px;
-  border: 0;
-  border-radius: 12px;
-  background: #5b8cff;
-  color: #fff;
-  font: 600 17px/1 -apple-system, system-ui, sans-serif;
+@keyframes tp-swipe {
+  0% { transform: translateY(22px) rotate(45deg); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translateY(-22px) rotate(45deg); opacity: 0; }
 }
-.tp-sheet ol { list-style: decimal; }
-.tp-sheet b { font-weight: 700; color: #fff; }
