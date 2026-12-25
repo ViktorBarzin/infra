@@ -133,14 +133,17 @@ resource "kubernetes_config_map" "mailserver_config" {
     # changing where that address's mail goes (2026-12-25).
     "postfix-senders.cf" = "@viktorbarzin.me me@viktorbarzin.me\n"
 
-    # Shared mailboxes (ENABLE_SHARED_MAILBOXES): me@ sees these inboxes as
-    # shared/<owner>/INBOX, read-only with its own read marks. Rights are per
-    # folder and not inherited.
+    # Shared mailboxes (ENABLE_SHARED_MAILBOXES): me@ sees spam@ (the
+    # catch-all) as shared/spam@viktorbarzin.me/<folder> and may read, flag,
+    # move and delete there, so Viktor's devices need only the me@ login.
+    # Read marks stay private to each user. Rights are per folder and not
+    # inherited. alertmanager@, alarm-valchedrym@ and persona@ were shared
+    # for a few hours on 2026-12-25 and dropped: they hold only old bounces
+    # and test mail.
     "dovecot-shares.cf" = <<-EOF
-    spam@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
-    alertmanager@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
-    alarm-valchedrym@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
-    persona@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write-seen
+    spam@viktorbarzin.me|INBOX|me@viktorbarzin.me|lookup read write write-seen write-deleted insert expunge
+    spam@viktorbarzin.me|Junk|me@viktorbarzin.me|lookup read write write-seen write-deleted insert expunge
+    spam@viktorbarzin.me|Archive|me@viktorbarzin.me|lookup read write write-seen write-deleted insert expunge
     EOF
 
     # Per-user Dovecot sieve for the paperless-ngx ingest mailbox: DMS installs

@@ -1,6 +1,6 @@
 # Mail Server Architecture
 
-Last updated: 2026-12-25 (shared inboxes and send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
+Last updated: 2026-12-25 (me@ manages spam@ through shared folders, send-as for me@, DMARC aggregate reports sent to other domains; earlier the same day: docker-mailserver 18, built-in PROXY ports, only OPNsense may send a PROXY header)
 
 ## Overview
 
@@ -203,7 +203,7 @@ Emo's Gmail are polled the same way. See
 
 ### Shared inboxes and send-as for me@
 
-`ENABLE_SHARED_MAILBOXES=1` (since 2026-12-25) turns on Dovecot IMAP ACLs. The grants are in `dovecot-shares.cf` in the `mailserver.config` ConfigMap: `me@` gets `lookup read write-seen` on the `INBOX` of `spam@`, `alertmanager@`, `alarm-valchedrym@` and `persona@`. They appear to `me@` as `shared/<owner>/INBOX`, read-only, with read marks private to `me@`. Rights apply per folder, so sharing another folder needs its own line. With sharing on, the IMAP folder separator is `/` instead of `.` (for example `Notes/Interview Notes`); the on-disk Maildir layout does not change. Grant state lives on the state volume (`/var/lib/dovecot/shared-mailboxes`); after losing it, run `doveadm acl recalc -u <owner>`.
+`ENABLE_SHARED_MAILBOXES=1` (since 2026-12-25) turns on Dovecot IMAP ACLs. The grants are in `dovecot-shares.cf` in the `mailserver.config` ConfigMap: `me@` gets `lookup read write write-seen write-deleted insert expunge` on the `INBOX`, `Junk` and `Archive` of `spam@`, the catch-all. They appear to `me@` as `shared/spam@viktorbarzin.me/<folder>`, so Viktor's devices need only the `me@` login: he can read, flag, move and delete there, and read marks stay private to each user. Rights apply per folder, so sharing another folder needs its own line; removing a line revokes that grant. With sharing on, the IMAP folder separator is `/` instead of `.` (for example `Notes/Interview Notes`); the on-disk Maildir layout does not change. Grant state lives on the state volume (`/var/lib/dovecot/shared-mailboxes`); after losing it, run `doveadm acl recalc -u <owner>`.
 
 `SPOOF_PROTECTION=1` lets an account send only from its own address and the aliases that point to it. `postfix-senders.cf` in the same ConfigMap adds `@viktorbarzin.me me@viktorbarzin.me`, so `me@` may send from any address on the domain, whatever that address forwards to. Every other account keeps the default rule. Send-as through an alias cannot cover a real mailbox such as `spam@`: the `postfix_virtual_template` in `main.tf` drops an alias whose source and target are both real mailboxes.
 
