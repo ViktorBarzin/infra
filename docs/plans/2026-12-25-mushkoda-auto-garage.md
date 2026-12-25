@@ -39,12 +39,12 @@ A phone on the Skoda Wi-Fi enters the home zone. The own door opens 90 s later, 
 | Pulse PGM 08 only if the door is closed for 5 s, no PGM 08 run in 30 s, no automatic open in 5 min | a pulse toggles the door |
 | Garage alarm armed: disarm, and do not pulse if it does not disarm in 20 s; any other state: do not pulse | an open door on an armed partition sets off the siren |
 | Outer gate: on a cam 10 car, wait up to 30 s for the gate model to read closed for 5 s, then one pulse | the gate closes itself after about 40 s |
-| Push before the pulse: "do not press the remote" | a driver's remote press stops a moving door |
+| Push to Viktor before the pulse; all Mushkoda pushes go to Viktor only | one person follows the automation |
 | Per person switch `input_boolean.mushkoda_auto_open_<person>`; master `input_boolean.mushkoda_auto_open` | turn it off for one driver |
 
 ## Close when nobody is there
 
-Every opening of the own door closes after 5 min with nobody in the garage. A push with a "Не затваряй" button comes 1 min before.
+Every opening of the own door closes after 5 min with nobody in the garage. A push to Viktor with a "Не затваряй" button comes 1 min before.
 
 | Rule | Why |
 |---|---|
