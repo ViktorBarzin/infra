@@ -33,8 +33,9 @@
 #   and never changes one that exists.
 # The rest stays here: the IPv6 tunnel, the perimeter rules, the block lists,
 # the sysctls, the restricted SSH keys, dnsmasq's per-domain servers, the
-# 2.4 GHz broadcast-to-unicast key in the Wi-Fi driver's profile, and the
-# transit interface and the break-glass WireGuard. LuCI could edit
+# 2.4 GHz broadcast-to-unicast key in the Wi-Fi driver's profile and the
+# 2.4 GHz spatial reuse switch, and the transit interface and the break-glass
+# WireGuard. LuCI could edit
 # those only on its Interfaces page, which first converts GL's ifname options
 # and restarts the network; never press Continue on that prompt.
 set -eu
@@ -285,16 +286,35 @@ sysctl -q -p "$sysctl_file"
 # not know when it rewrites the profile, and sysupgrade keeps /etc/wireless/.
 # wifi reload ignores the key: only a radio restart applies it, and that drops
 # the 2.4 GHz clients for a few seconds, so it runs only when the line changes.
+#
+# 2.4 GHz: no spatial reuse (infra#325). With it on, the Flint transmits over
+# other networks' traffic at reduced power, and the weakest stations miss its
+# frames; the thermostats' ZigBee gateway (-73 dBm) then stopped hearing the
+# router for hours at a time. No GL page holds sre_enable; wifi down/up renders
+# it into the profile as SREnable.
 dat=/etc/wireless/mediatek/mt7990.b0.dat
+restart=
 bmc="Bmc2UcEnable=$(awk -F= '$1 == "BssidNum" { s = "0"; for (i = 1; i < $2; i++) s = s ";0"; print s }' "$dat")"
 if ! grep -qxF "$bmc" "$dat"; then
 	sed -i '/^Bmc2UcEnable=/d' "$dat"
 	echo "$bmc" >>"$dat"
+	restart="broadcast-to-unicast off"
+fi
+if [ "$(uci -q get wireless.MT7990_1_1.sre_enable)" != 0 ]; then
+	uci set wireless.MT7990_1_1.sre_enable=0
+	uci commit wireless
+	restart="${restart:+$restart, }spatial reuse off"
+fi
+if [ -n "$restart" ]; then
 	wifi down MT7990.1.1
 	sleep 3
 	wifi up MT7990.1.1
-	echo "changed: 2.4 GHz broadcast-to-unicast off, radio restarted"
+	echo "changed: 2.4 GHz $restart, radio restarted"
 fi
+# The 2.4 GHz channel is in GL's Wi-Fi page: checked, not set. Channel 1
+# overlaps a -60 dBm signal on channels 3-4, and other networks used 16% of
+# its airtime against 4% for ours (2026-12-25, infra#325).
+[ "$(uci -q get wireless.MT7990_1_1.channel)" = 11 ] || echo "WARNING wifi: 2.4 GHz is on channel '$(uci -q get wireless.MT7990_1_1.channel)'; set channel 11 in GL's Wi-Fi page (docs/runbooks/wifi-coverage-lighting.md)"
 
 # Firewall: the perimeter include, no IPv6 on the WAN, IPSec over IPv4 only,
 # the break-glass WireGuard zone.
