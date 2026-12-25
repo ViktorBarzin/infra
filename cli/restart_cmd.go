@@ -25,6 +25,7 @@ func restartCommands() []Command {
 		{Path: []string{"restart", "status"}, Tier: TierRead, Summary: "print each held namespace with its end time and each group's Ready workloads; changes nothing", Run: restartStatusMain},
 		{Path: []string{"restart", "hold"}, Tier: TierWrite, Summary: "before a host shutdown, hold groups 2 to 4 at 0: annotate their namespaces for GoKubeDownscaler and wait", Run: restartHoldMain},
 		{Path: []string{"restart", "release"}, Tier: TierWrite, Summary: "after the boot, wait for group 1, then release groups 2, 3 and 4 in batches that wait for Ready", Run: restartReleaseMain},
+		{Path: []string{"restart", "auto"}, Tier: TierWrite, Summary: "run by a devvm timer: after a hold --auto-release, run release once every node has booted again", Run: restartAutoMain},
 	}
 }
 
@@ -70,7 +71,7 @@ Prints each held namespace with its end time, and for each group how many
 Deployments and StatefulSets are Ready out of how many. One the operator
 still holds at 0 is not Ready. It changes nothing.
 `,
-	"hold": `usage: homelab restart hold [--for 6h] [--namespace <ns>]... [--dry-run]
+	"hold": `usage: homelab restart hold [--for 6h] [--namespace <ns>]... [--auto-release] [--dry-run]
 
 Run before a host shutdown. Annotates each namespace in groups 2 to 4 with
 downscaler/force-downtime="until <now + --for>", and GoKubeDownscaler
@@ -82,6 +83,9 @@ Run it again to move the end time. The hold ends by itself at that time.
   --for D           how long the hold lasts, 1m to 24h (default 6h)
   --namespace NS    hold only this namespace; repeat for more. Group 1 and
                     p-* namespaces are refused.
+  --auto-release    before the hold, save each node's boot ID in
+                    ~/.local/state/homelab/restart-auto-release.json, so
+                    homelab restart auto releases after the restart
   --dry-run         print what it would annotate and change nothing
 
 A full hold refuses while any namespace has no group or the operator is
@@ -94,12 +98,13 @@ presence claim infra:restart-waves.
 Run after the boot. Waits up to 30 min for group 1: the GoKubeDownscaler
 Deployment, the active Vault pod, the CNPG cluster and its primary, MySQL,
 Technitium, Traefik and the Authentik server. Before each try it kills an
-fstrim that has run over 5 min on a path that is not a mount point. Then
-it removes the hold from group 2, then 3, then 4, in batches of at most 20
+fstrim that has run over 1 min on a path that is not a mount point. Then
+it removes the hold from group 2, then 3, then 4, in batches of at most 40
 workloads by namespace name, forgejo first in its group and uptime-kuma
-last, and waits up to 10 min for each batch to be Ready. It ends with the
+last, and waits up to 5 min for each batch to be Ready. It ends with the
 workloads that are not Ready and exits non-zero when there are any. It
 skips namespaces that are no longer held, so it can run again after a stop.
+A full release that ends without an error removes the auto-release marker.
 
 While the API server does not answer, it reads again for up to 30 min. A
 failed hold removal is tried again for up to 2 min. If it still fails,
@@ -115,23 +120,35 @@ It holds the presence claim infra:restart-waves. presence keeps its
 claims in beads-server, which a hold stops, so the claim is on the board
 only once the batch with beads-server is Ready.
 `,
+	"auto": `usage: homelab restart auto
+
+A devvm timer runs it every minute. It does nothing unless hold
+--auto-release saved a marker. Then it reads each node's boot ID, and once
+every node in the marker has booted again and is Ready, it runs release
+and removes the marker when release ends without an error. A release that
+fails leaves the marker, so the next run starts it again and release
+skips what it already released. The opportunistic node away from the R730
+is not waited for.
+`,
 }
 
 // rsArgs are the parsed flags of one verb.
 type rsArgs struct {
-	Help       bool
-	DryRun     bool
-	Force      bool
-	For        time.Duration
-	Namespaces []string
+	Help        bool
+	DryRun      bool
+	Force       bool
+	AutoRelease bool
+	For         time.Duration
+	Namespaces  []string
 }
 
 // rsFlags lists the flags each verb takes, and whether each takes a value.
 var rsFlags = map[string]map[string]bool{
 	"check":   {},
 	"status":  {},
-	"hold":    {"for": true, "namespace": true, "dry-run": false},
+	"hold":    {"for": true, "namespace": true, "auto-release": false, "dry-run": false},
 	"release": {"force": false, "namespace": true, "dry-run": false},
+	"auto":    {},
 }
 
 func rsParseArgs(verb string, args []string) (rsArgs, error) {
@@ -164,6 +181,8 @@ func rsParseArgs(verb string, args []string) (rsArgs, error) {
 			a.DryRun = true
 		case "force":
 			a.Force = true
+		case "auto-release":
+			a.AutoRelease = true
 		case "namespace":
 			if value == "" {
 				return a, fmt.Errorf("restart %s: --namespace needs a name", verb)
@@ -225,6 +244,11 @@ func restartHoldMain(args []string) error {
 		return err
 	}
 	return rsWriteMain("hold", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
+		if a.AutoRelease && !a.DryRun {
+			if err := rsArmAutoRelease(ctx, env.Out, time.Now()); err != nil {
+				return err
+			}
+		}
 		return rsHold(ctx, env, rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun})
 	})
 }
@@ -237,9 +261,17 @@ func restartReleaseMain(args []string) error {
 		}
 		return err
 	}
-	return rsWriteMain("release", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
+	err = rsWriteMain("release", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
 		return rsRelease(ctx, env, rsReleaseOpts{Namespaces: a.Namespaces, Force: a.Force, DryRun: a.DryRun})
 	})
+	if err != nil || a.DryRun || len(a.Namespaces) > 0 {
+		return err
+	}
+	path, err := rsAutoMarkerPath()
+	if err != nil {
+		return err
+	}
+	return rsRemoveAutoMarker(path)
 }
 
 // rsClaimTTL is how long each write verb's presence claim lasts, where

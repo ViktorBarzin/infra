@@ -32,7 +32,7 @@ const (
 	// First in its group: claude-agent and ha-fleet-ops clone from Forgejo
 	// when they start (release.order).
 	rsFirstRelease = "forgejo"
-	rsBatchMax     = 20
+	rsBatchMax     = 40
 	rsNodeUser     = "wizard"
 
 	rsOperatorNamespace  = "kube-downscaler"
@@ -43,7 +43,7 @@ const (
 	rsMaxFor       = 24 * time.Hour
 	rsHoldTimeout  = 5 * time.Minute
 	rsGateTimeout  = 30 * time.Minute
-	rsBatchTimeout = 10 * time.Minute
+	rsBatchTimeout = 5 * time.Minute
 	rsPollEvery    = 10 * time.Second
 	rsReportEvery  = time.Minute
 	// rsRetryFor is how long release tries a failed write or read again
@@ -51,7 +51,7 @@ const (
 	// with a timeout (docs/agents/known-issues.md).
 	rsRetryFor = 2 * time.Minute
 	// rsTrimMaxAge is how many seconds a trim may run before release kills it.
-	rsTrimMaxAge = 300
+	rsTrimMaxAge = 60
 )
 
 // rsGroup is a namespace's restart group. rsNoGroup is a namespace whose

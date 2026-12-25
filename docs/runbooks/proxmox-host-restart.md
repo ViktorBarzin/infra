@@ -45,7 +45,8 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 
 | Role | Does |
 |---|---|
-| Agent on the devvm | Pre-flight, baseline, quiet mode, arms the watcher, holds the apps, sends the shutdown. When the devvm is back, releases the apps and runs the done checks |
+| Agent on the devvm | Pre-flight, baseline, quiet mode, arms the watcher, holds the apps with auto-release, sends the shutdown. When the devvm is back, runs the done checks |
+| devvm timer `homelab-restart-auto` | Releases the apps once every node has booted again |
 | NAS watcher | Timeline, power-on, Slack milestones, a warning if the host is still On 15 min after the shutdown |
 | Viktor | Watches Slack #alerts and, on site, the iDRAC virtual console. Decides what to do if the warning fires. Nothing forces the power off |
 
@@ -177,8 +178,12 @@ and it powers an Off host on within 5 min. So:
 2. Hold the apps of restart groups 2 to 4 at 0. Run it right before the
    shutdown: the apps are down for their users from here.
    ```sh
-   homelab restart hold
+   homelab restart hold --auto-release
    ```
+   `--auto-release` first saves each node's boot ID in
+   `~/.local/state/homelab/restart-auto-release.json`. The devvm timer
+   `homelab-restart-auto` then starts `release` by itself once every node
+   has booted again and is Ready (section 5).
    It sets `downscaler/force-downtime: "until <now + 6 h>"` on each
    namespace in groups 2 to 4. Within 30 s the operator scales each
    Deployment and StatefulSet there to 0, suspends each CronJob, and
@@ -219,10 +224,15 @@ the power-on, iDRAC `Off -> On`, then each target as it comes back, and
 
 ## 5. Release the apps (agent, when the devvm is back)
 
-Start it when the watcher posts "every watched target is back", so the
-group 1 checks read fresh status, not the status from before the
+With `hold --auto-release`, nobody starts it: the devvm timer
+`homelab-restart-auto` runs `homelab restart auto` every minute, and that
+starts `release` once every node has a new boot ID and is Ready. Follow it
+with `journalctl -u homelab-restart-auto -f`. A release that fails runs
+again on the next tick. Start it by hand only after a hold without
+`--auto-release`, when the watcher posts "every watched target is back", so
+the group 1 checks read fresh status, not the status from before the
 shutdown. It can run for over an hour: up to 30 min for group 1, then
-about 20 batches of up to 10 min each. A rehearsal with the VMs up took
+about 10 batches of up to 5 min each. A rehearsal with the VMs up took
 59 min, and groups 2 and 3 were back after 12 min. Start it so that a
 closed shell does not stop it, and follow the log:
 
@@ -244,11 +254,11 @@ because presence keeps its claims there.
    the API server to answer.
 2. Before the first check and on each retry, it looks on every node for
    the stuck `fstrim` described under "When the recovery stalls". It kills
-   one that runs over 5 min on a path that is not a mount point, and
+   one that runs over 1 min on a path that is not a mount point, and
    prints the node, PID and path.
-3. Then it releases group 2, then 3, then 4, in batches of at most 20
+3. Then it releases group 2, then 3, then 4, in batches of at most 40
    workloads, `forgejo` first in its group and `uptime-kuma` last. Each
-   batch waits up to 10 min until
+   batch waits up to 5 min until
    its Deployments and StatefulSets are Ready. It names the late ones and
    starts the next batch.
 4. It ends with the workloads that are not Ready, and exits non-zero when
@@ -302,7 +312,7 @@ second about 20 min after the VMs start:
   this on every node before each health check and kills the trim itself.
   Without `release`, find it by hand with
   `for n in 100 101 102 103 104 105; do ssh wizard@10.0.20.$n 'ps -eo pid,etime,args | grep [f]strim'; done`.
-  A trim that runs for more than 5 min on a path that `mountpoint` says is
+  A trim that runs for more than 1 min on a path that `mountpoint` says is
   not a mount is this fault. `sudo kill -9` it: trim only frees unused
   blocks, so nothing is lost. The plugin logs "failed to trim filesystem"
   and the queued mounts proceed within seconds. Once Loki is up, the

@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, and the shared Windows machine, VM 300; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, and host restarts; add other areas as their terms settle.
 
 ## Language
 
@@ -454,3 +454,28 @@ _Avoid_: auto-login (alone), RDP sign-in
 **T3 data volume**:
 The devvm volume, on the HDD and separate from the root disk, that holds each user's T3 database, so T3's constant rewrites stay off the root disk.
 _Avoid_: T3 disk, userdata disk
+
+### Host restarts
+
+**Restart group**:
+One of four ranks that says how early a namespace's apps come back after the R730 restarts: critical, must-have, user-facing, nice-to-have.
+_Avoid_: wave, tier
+
+**Hold**:
+Keeping the apps of restart groups 2 to 4 stopped from before a shutdown until they are released or the hold's end time passes.
+_Avoid_: freeze, pause
+
+**Release**:
+Bringing held apps back after a restart, one group after another, in batches that each wait until their apps are Ready.
+_Avoid_: unhold, resume
+
+**Auto-release**:
+A release that starts by itself once every Sofia node has booted again since the hold, with no person or agent.
+
+**Rehearsal**:
+A hold and a release with every VM left running, to test the order and the timing of the apps.
+_Avoid_: dry run, simulation
+
+**Guest restart**:
+Stopping and starting every VM on the R730 in boot order while the host itself stays up: the closest test of a host restart.
+_Avoid_: VM reboot, soft reboot

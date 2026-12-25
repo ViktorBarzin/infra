@@ -2350,6 +2350,8 @@
         - devvm-cleanup.timer
         - networkd-dhcp-watchdog.service
         - networkd-dhcp-watchdog.timer
+        - homelab-restart-auto.service
+        - homelab-restart-auto.timer
       notify: reload systemd
 
     - name: Enable the adopted timers and paths
@@ -2363,6 +2365,9 @@
         - codex-auth-backup.path
         - devvm-cleanup.timer
         - networkd-dhcp-watchdog.timer
+        # Releases held apps after a host restart, with no person or agent
+        # (spec 007, release.auto). Idle without a hold --auto-release marker.
+        - homelab-restart-auto.timer
 
     # docker-disk-gc is folded into devvm-cleanup, 2026-09-15. It pruned
     # containers, images and the builder cache and left VOLUMES alone, so

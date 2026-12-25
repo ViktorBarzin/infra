@@ -90,8 +90,8 @@ func TestRestartRelease_groupsInOrderBatchByBatch(t *testing.T) {
 	}
 }
 
-// release.order: name order within a group, at most 20 workloads per
-// batch, a namespace over 20 alone, uptime-kuma last whatever its group.
+// release.order: name order within a group, at most 40 workloads per
+// batch, a namespace over 40 alone, uptime-kuma last whatever its group.
 func TestRestartBatches_packing(t *testing.T) {
 	ns := func(name string, g rsGroup, n int) rsNamespace {
 		x := rsNamespace{Name: name, Group: g}
@@ -101,19 +101,19 @@ func TestRestartBatches_packing(t *testing.T) {
 		return x
 	}
 	in := []rsNamespace{
-		ns("e", rsMustHave, 3), ns("uptime-kuma", rsMustHave, 1), ns("d", rsMustHave, 25),
-		ns("c", rsMustHave, 8), ns("b", rsMustHave, 10), ns("a", rsMustHave, 5),
-		ns("z", rsUserFacing, 20), ns("y", rsUserFacing, 0),
-		ns("m", rsNiceToHave, 21),
+		ns("e", rsMustHave, 6), ns("uptime-kuma", rsMustHave, 1), ns("d", rsMustHave, 50),
+		ns("c", rsMustHave, 16), ns("b", rsMustHave, 20), ns("a", rsMustHave, 10),
+		ns("z", rsUserFacing, 40), ns("y", rsUserFacing, 0),
+		ns("m", rsNiceToHave, 42),
 	}
 	var got []string
 	for _, b := range rsBatches(in) {
 		got = append(got, fmt.Sprintf("%s:%s=%d", b.Group, strings.Join(b.names(), "+"), b.count()))
 	}
 	want := []string{
-		"2-must-have:a+b=15", "2-must-have:c=8", "2-must-have:d=25", "2-must-have:e=3",
-		"3-user-facing:y+z=20",
-		"4-nice-to-have:m=21",
+		"2-must-have:a+b=30", "2-must-have:c=16", "2-must-have:d=50", "2-must-have:e=6",
+		"3-user-facing:y+z=40",
+		"4-nice-to-have:m=42",
 		"2-must-have:uptime-kuma=1",
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
@@ -133,12 +133,12 @@ func TestRestartBatches_forgejoFirst(t *testing.T) {
 		}
 		return x
 	}
-	in := []rsNamespace{ns("a", 15), ns("claude-agent", 5), ns("forgejo", 3)}
+	in := []rsNamespace{ns("a", 30), ns("claude-agent", 10), ns("forgejo", 6)}
 	var got []string
 	for _, b := range rsBatches(in) {
 		got = append(got, fmt.Sprintf("%s=%d", strings.Join(b.names(), "+"), b.count()))
 	}
-	want := []string{"forgejo+a=18", "claude-agent=5"}
+	want := []string{"forgejo+a=36", "claude-agent=10"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("batches\n got %v\nwant %v", got, want)
 	}
@@ -243,7 +243,7 @@ func rsStuckTrimNodes(f *fakeRsCluster) *fakeRsNode {
 	n.answers["pgrep -x fstrim"] = fakeRsAnswer{out: "4242\n777\n888\n999\n"}
 	n.answers["ps -o etimes=,args= -p 4242"] = fakeRsAnswer{out: "  812 fstrim -v " + rsTrimPath + "\n"}
 	n.answers["mountpoint -q "+rsTrimPath] = fakeRsAnswer{err: fakeRsExit(32)}
-	n.answers["ps -o etimes=,args= -p 777"] = fakeRsAnswer{out: "  100 fstrim -v /young\n"}
+	n.answers["ps -o etimes=,args= -p 777"] = fakeRsAnswer{out: "  45 fstrim -v /young\n"}
 	n.answers["mountpoint -q /young"] = fakeRsAnswer{err: fakeRsExit(32)}
 	n.answers["ps -o etimes=,args= -p 888"] = fakeRsAnswer{out: "  900 fstrim -v /mounted\n"}
 	n.answers["mountpoint -q /mounted"] = fakeRsAnswer{}
@@ -256,7 +256,7 @@ func rsStuckTrimNodes(f *fakeRsCluster) *fakeRsNode {
 	return n
 }
 
-// US3-4, release.fstrim: a trim running over 5 min on a path that is not
+// US3-4, release.fstrim: a trim running over 1 min on a path that is not
 // a mount point is killed, with the node, PID and path printed. A young
 // trim, one on a mount point and the system's weekly trim stay; an
 // unreachable node is skipped.
@@ -289,7 +289,7 @@ func TestRestartRelease_killsAStuckFstrim(t *testing.T) {
 	}
 }
 
-// US3-5, release.wait, release.summary: a batch not Ready after 10 min is
+// US3-5, release.wait, release.summary: a batch not Ready after 5 min is
 // named, release goes on to the next batch, ends with the workloads not
 // Ready and exits non-zero.
 func TestRestartRelease_batchTimeoutNamesAndGoesOn(t *testing.T) {
@@ -303,7 +303,7 @@ func TestRestartRelease_batchTimeoutNamesAndGoesOn(t *testing.T) {
 		t.Fatalf("released %s", got)
 	}
 	for _, want := range []string{
-		"[1/2] 3-user-facing: immich (3 workloads) not Ready after 600 s:",
+		"[1/2] 3-user-facing: immich (3 workloads) not Ready after 300 s:",
 		"    Deployment immich/immich-1: 0/1 Ready",
 		"[2/2] 4-nice-to-have: echo (1 workloads) Ready in ",
 		"Not Ready (1):\n  Deployment immich/immich-1: 0/1 Ready",
@@ -554,7 +554,7 @@ func TestRestartRelease_summaryWhenTheLastReadFails(t *testing.T) {
 	const held = "Deployment uptime-kuma/uptime-kuma-0: the operator still holds it at 0 (record 1)"
 	const timedOut = `list namespaces in "": etcdserver: request timed out`
 	for _, want := range []string{
-		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads) not Ready after 600 s:\n    " + held + "\n    The last read failed: " + timedOut + "\n",
+		"[4/4] 4-nice-to-have: uptime-kuma (1 workloads) not Ready after 300 s:\n    " + held + "\n    The last read failed: " + timedOut + "\n",
 		"Released 6 namespaces in 4 batches in ",
 		"The last check failed: cannot read the cluster after 2m0s: " + timedOut + ". Ready below is as each batch's wait left it.\n",
 		"Not Ready (1):\n  " + held + "\n",

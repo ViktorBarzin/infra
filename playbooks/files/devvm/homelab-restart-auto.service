@@ -1,0 +1,18 @@
+# Auto-release after a Proxmox host restart (spec 007, release.auto).
+# Does nothing unless `homelab restart hold --auto-release` left a marker in
+# wizard's ~/.local/state/homelab. Once every node has booted again it runs
+# `homelab restart release`, which needs wizard's kubeconfig and the ssh key
+# that reaches the nodes for the stuck-fstrim kill.
+[Unit]
+Description=homelab restart auto: release held apps after a host restart
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=wizard
+Group=wizard
+Environment=HOME=/home/wizard
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+WorkingDirectory=/home/wizard
+ExecStart=/usr/local/bin/homelab restart auto
