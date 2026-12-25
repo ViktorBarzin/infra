@@ -688,6 +688,13 @@ commit that touched `last-export` is the export time;
 commits from `stacks/ha-fleet` to `site.yml` do not count.
 `HAFleetConfigExportStale` fires when it is over 48 hours old.
 
+The export writes `REDACTED` in place of every password, secret, token,
+API key and webhook id in `.storage/core.config_entries`, so neither copy
+holds an integration login (spec 002, config.redacts-secrets). GitGuardian
+scans the GitHub copies; it flagged the MQTT and backup store passwords and
+the companion app's tokens there on 2026-12-24, before this. Values
+exported before 2026-12-25 stay in both repos' private history.
+
 ## Reset
 
 A Reset wipes a Box's Home Assistant and provisions it again from the
