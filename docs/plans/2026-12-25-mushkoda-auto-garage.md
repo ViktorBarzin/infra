@@ -7,6 +7,19 @@ plan: true
 
 The family opens two garage doors by hand on every arrival. Home Assistant Sofia opens both when a phone in the Skoda comes home. It closes the own door when nobody is in the garage. Version 2 uses 30 days of door, phone, alarm and camera history.
 
+## Switched off on 25 Dec 2026
+
+Viktor switched off all of Mushkoda at 22:30. The outer gate pulses only when cam 10 sees the car at the gate. It needs about 10 s to open, so at 22:09 the car waited.
+
+Emil can switch it on for himself as `ebarzin` in Home Assistant Sofia:
+
+| Step | Where |
+|---|---|
+| Turn on all 10 automations | Settings > Automations & scenes, search "mushkoda" |
+| Turn on `input_boolean.mushkoda_auto_open` and `..._auto_open_emil`; keep `..._viktor` and `..._valia` off | Settings > Devices & services > Helpers |
+| Close after 5 min with nobody there: turn on `input_boolean.mushkoda_auto_close` | Helpers |
+| Pushes to Emil instead of Viktor: change `['viktor']` to `['emil']` | YAML of "Mushkoda: open the garage on arrival" and "Mushkoda: close the garage when nobody is there" |
+
 <p class="swatches"><span style="--c:#a5d8ff">phones</span> <span style="--c:#b2f2bb">the automation</span> <span style="--c:#d3f9d8">its state</span> <span style="--c:#ffd8a8">cameras</span> <span style="--c:#e9ecef">doors and alarm</span></p>
 
 ## Arrival
