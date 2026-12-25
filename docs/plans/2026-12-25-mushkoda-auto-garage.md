@@ -71,6 +71,6 @@ The order of cam 16 and cam 15 gives the direction. Frigate read no plate on 25 
 | `automation.mushkoda_car_seen_on_cam_16_or_cam_15` | stores when a new car appears on cam 16 or cam 15 (Frigate MQTT) |
 | `automation.mushkoda_arrival_confirmed_by_cameras` | stops `timer.mushkoda_arrival` and sets "arriving" |
 | `automation.mushkoda_doors_opened_but_no_car_came_in` | the 3 min push |
-| `automation.mushkoda_in_the_garage_or_away` | sets `input_select.mushkoda_location` |
+| `automation.mushkoda_in_the_garage_or_away` | sets `input_select.mushkoda_location`, pushes Viktor "in the garage" or "left" |
 | `automation.house_mode_state_updater` | its two garage branches wait while `timer.mushkoda_arrival` runs |
 | Frigate camera `vermont-10` detection | on since 25 Dec, to learn if Frigate sees the Skoda outside the gate |
