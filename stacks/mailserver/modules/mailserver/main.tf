@@ -54,7 +54,7 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     # Rspamd uses the shared Redis (override.d/redis.conf), so DMS's internal
     # Valkey stays off. The old name ENABLE_RSPAMD_REDIS is ignored since DMS 17.
     ENABLE_RSPAMD_VALKEY = "0"
-    RSPAMD_LEARN        = "1"
+    RSPAMD_LEARN         = "1"
     # DISABLED 2026-07-08: postsrsd 1.10 deterministically busy-loops at ~100%
     # CPU without binding tcp:10001/10002 on a fresh start (independent of args
     # / secret / node) — so sender_canonical_maps=tcp:10001 makes postfix 451
@@ -68,7 +68,6 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     # building ghcr.io/viktorbarzin/postsrsd + a sidecar), not worth it for ~3
     # forwarding aliases. postsrsd 1.10 stays unused.
     ENABLE_SRS                             = "0"
-    FETCHMAIL_POLL                         = "120"
     ONE_DIR                                = "1"
     OVERRIDE_HOSTNAME                      = "mail.viktorbarzin.me"
     POSTFIX_MESSAGE_SIZE_LIMIT             = 1024 * 1024 * 200 # 200 MB
@@ -79,6 +78,15 @@ resource "kubernetes_config_map" "mailserver_env_config" {
     SSL_TYPE           = "manual"
     SSL_CERT_PATH      = "/tmp/ssl/tls.crt"
     SSL_KEY_PATH       = "/tmp/ssl/tls.key"
+    # DMS's own PROXY protocol listeners (Postfix 12525/10587/10465, Dovecot
+    # 10993) for OPNsense HAProxy, which reaches them through the NodePorts of
+    # Service mailserver-proxy. After kube-proxy SNAT the source is a node IP.
+    # Postfix cannot limit who sends a PROXY header, so DMS drops other sources
+    # with nftables (PROXY_PROTOCOL_FIREWALL defaults to 1, needs NET_ADMIN).
+    # Without that, any pod could forge a client IP such as 127.0.0.1 and skip
+    # rspamd. LAN clients that reach a NodePort also appear as a node IP, so
+    # this does not stop them.
+    PROXY_PROTOCOL_TRUSTED_NETWORKS = "10.0.20.0/24"
   }
 }
 
@@ -118,9 +126,6 @@ resource "kubernetes_config_map" "mailserver_config" {
     # outages (2026-11-10).
     "me-at-viktorbarzin.me.dovecot.sieve" = file("${path.module}/extra/me-at-viktorbarzin.me.dovecot.sieve")
 
-    KeyTable     = "mail._domainkey.viktorbarzin.me viktorbarzin.me:mail:/etc/opendkim/keys/viktorbarzin.me-mail.key\n"
-    SigningTable = "*@viktorbarzin.me mail._domainkey.viktorbarzin.me\n"
-    TrustedHosts = "127.0.0.1\nlocalhost\n"
     # Rspamd DKIM signing configuration
     "dkim_signing.conf" = <<-EOF
     enabled = true;
@@ -328,123 +333,14 @@ resource "kubernetes_config_map" "mailserver_config" {
       rrset-cache-size: 32m
     EOF
     # Increase max IMAP connections per user+IP - all Roundcube connections come from same pod IP
-    "dovecot.cf"  = <<-EOF
+    "dovecot.cf" = <<-EOF
     mail_max_userip_connections = 50
     # Throttle IMAP auth brute-force. CrowdSec handles the network-level
     # ban, this adds defense in depth at the auth layer — each failed
     # attempt waits 5s before responding, stretching a 1000-password
     # dictionary attack from <1s to ~85min. Addresses code-9mi.
     auth_failure_delay = 5s
-
-    # code-yiu Phase 5: alt IMAPS listener on :10993 that REQUIRES the
-    # HAProxy PROXY v2 wire format. pfSense HAProxy injects the header
-    # on backend connects via k8s-node:30128 → kube-proxy → pod :10993.
-    # Real client IP recovered from header despite kube-proxy SNAT.
-    # The stock :993 listener stays PROXY-free for internal clients
-    # (Roundcube, email-roundtrip-monitor) on the mailserver ClusterIP.
-    # haproxy_trusted_networks = source IPs allowed to *send* PROXY v2.
-    # Post kube-proxy SNAT the source is the k8s node IP (10.0.20.101-104);
-    # allow-list the whole VLAN 20 node subnet.
-    haproxy_trusted_networks = 10.0.20.0/24
-    service imap-login {
-      inet_listener imaps_proxy {
-        port = 10993
-        ssl = yes
-        haproxy = yes
-      }
-    }
     EOF
-    fail2ban_conf = <<-EOF
-    [DEFAULT]
-
-    #logtarget = /var/log/fail2ban.log
-    logtarget = SYSOUT
-    EOF
-  }
-}
-
-# code-yiu Phase 1a: user-patches.sh appends alt PROXY-speaking listeners to
-# Postfix master.cf at container startup. docker-mailserver runs
-# /tmp/docker-mailserver/user-patches.sh after initial config generation, so
-# our append lands on every fresh pod. Idempotent guard prevents double-append
-# on in-place container restarts. Dovecot extensions are in the dovecot.cf
-# ConfigMap entry (no patches.sh entry needed).
-resource "kubernetes_config_map" "mailserver_user_patches" {
-  metadata {
-    name      = "mailserver-user-patches"
-    namespace = kubernetes_namespace.mailserver.metadata[0].name
-    labels = {
-      app = "mailserver"
-    }
-    annotations = {
-      "reloader.stakater.com/match" = "true"
-    }
-  }
-
-  data = {
-    "user-patches.sh" = <<-EOT
-      #!/bin/bash
-      # code-yiu Phase 5: append PROXY-speaking alt listeners to Postfix master.cf:
-      #   :2525  postscreen (alt :25)   — injected with PROXY v2 by pfSense HAProxy
-      #   :4465  smtpd (alt :465 SMTPS) — ditto, wrappermode TLS
-      #   :5587  smtpd (alt :587 submission) — ditto
-      # Stock :25/:465/:587 stay in parallel (no PROXY required) so internal
-      # Roundcube/probe traffic on mailserver.svc ClusterIP keeps working.
-      # Dovecot alt IMAPS listener on :10993 is configured via dovecot.cf
-      # (not here) because that's a Dovecot config, not a Postfix master.cf.
-      set -euxo pipefail
-      MASTER_CF=/etc/postfix/master.cf
-      SENTINEL='# code-yiu:alt-proxy'
-      if ! grep -qF "$SENTINEL" "$MASTER_CF"; then
-        cat >> "$MASTER_CF" <<'PFXEOF'
-
-      # code-yiu:alt-proxy — PROXY-speaking alt listeners for pfSense HAProxy backend pool.
-      # Mirrors stock docker-mailserver submission/submissions options (incl. SASL via
-      # Dovecot's /dev/shm/sasl-auth.sock) but with PROXY v2 upstream. chroot=n so the
-      # SASL path is readable from the smtpd process (sockets live outside /var/spool).
-      2525      inet  n       -       n       -       1       postscreen
-        -o syslog_name=postfix/smtpd-proxy25
-        -o postscreen_upstream_proxy_protocol=haproxy
-        -o postscreen_upstream_proxy_timeout=5s
-      4465      inet  n       -       n       -       -       smtpd
-        -o syslog_name=postfix/smtpd-proxy465
-        -o smtpd_tls_wrappermode=yes
-        -o smtpd_sasl_auth_enable=yes
-        -o smtpd_sasl_type=dovecot
-        -o smtpd_tls_auth_only=yes
-        -o smtpd_reject_unlisted_recipient=no
-        -o smtpd_sasl_authenticated_header=yes
-        -o smtpd_client_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_sender_restrictions=$mua_sender_restrictions
-        -o smtpd_discard_ehlo_keywords=
-        -o milter_macro_daemon_name=ORIGINATING
-        -o cleanup_service_name=sender-cleanup
-        -o smtpd_upstream_proxy_protocol=haproxy
-        -o smtpd_upstream_proxy_timeout=5s
-      5587      inet  n       -       n       -       -       smtpd
-        -o syslog_name=postfix/smtpd-proxy587
-        -o smtpd_tls_security_level=encrypt
-        -o smtpd_sasl_auth_enable=yes
-        -o smtpd_sasl_type=dovecot
-        -o smtpd_tls_auth_only=yes
-        -o smtpd_reject_unlisted_recipient=no
-        -o smtpd_sasl_authenticated_header=yes
-        -o smtpd_client_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
-        -o smtpd_sender_restrictions=$mua_sender_restrictions
-        -o smtpd_discard_ehlo_keywords=
-        -o milter_macro_daemon_name=ORIGINATING
-        -o cleanup_service_name=sender-cleanup
-        -o smtpd_upstream_proxy_protocol=haproxy
-        -o smtpd_upstream_proxy_timeout=5s
-      PFXEOF
-      fi
-
-      # No policyd-spf patch since DMS 18: it disables policyd-spf by default,
-      # so SPF is checked only by rspamd, which scores mail drained from the
-      # backup MX (ADR-0019) against the original client IP via external_relay.
-    EOT
   }
 }
 
@@ -719,26 +615,14 @@ resource "kubernetes_deployment" "mailserver" {
           name              = "docker-mailserver"
           image             = "mailserver/docker-mailserver:18.0.1"
           image_pull_policy = "IfNotPresent"
-          # NET_ADMIN was originally required by docker-mailserver's
-          # Fail2ban (iptables ban actions). Fail2ban is DISABLED in this
-          # stack (ENABLE_FAIL2BAN=0, see above) — CrowdSec owns the
-          # brute-force policy. The capability is therefore unnecessary.
-          # Dropping it 2026-04-19 (code-4mu). If mail flow regresses,
-          # `kubectl logs -n mailserver -l app=mailserver -c docker-mailserver`
-          # will show permission-denied errors — revert if observed.
-          security_context {}
-
-          lifecycle {
-            post_start {
-              exec {
-                command = [
-                  "postmap",
-                  "/etc/postfix/sasl/passwd"
-                  # "/bin/sh",
-                  # "-c",
-                  # "cp -f /tmp/user-patches.sh /tmp/docker-mailserver/user-patches.sh && chown root:root /var/log/mail && chmod 755 /var/log/mail",
-                ]
-              }
+          # NET_ADMIN lets DMS install the nftables rules that restrict its
+          # Postfix PROXY protocol ports to PROXY_PROTOCOL_TRUSTED_NETWORKS. DMS
+          # refuses to start without it while PROXY_PROTOCOL_FIREWALL is 1. The
+          # rules live in the pod's own network namespace. Fail2ban stays off;
+          # CrowdSec owns brute-force bans.
+          security_context {
+            capabilities {
+              add = ["NET_ADMIN"]
             }
           }
 
@@ -792,49 +676,8 @@ resource "kubernetes_deployment" "mailserver" {
           }
           volume_mount {
             name       = "config"
-            mount_path = "/tmp/docker-mailserver/fetchmail.cf"
-            sub_path   = "fetchmail.cf"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "config"
             mount_path = "/tmp/docker-mailserver/dovecot.cf"
             sub_path   = "dovecot.cf"
-            read_only  = true
-          }
-          # volume_mount {
-          #   name       = "user-patches"
-          #   mount_path = "/tmp/user-patches.sh"
-          #   sub_path   = "user-patches.sh"
-          #   read_only  = true
-          # }
-          volume_mount {
-            name       = "config"
-            mount_path = "/tmp/docker-mailserver/opendkim/SigningTable"
-            sub_path   = "SigningTable"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "config"
-            mount_path = "/tmp/docker-mailserver/opendkim/KeyTable"
-            sub_path   = "KeyTable"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "config"
-            mount_path = "/tmp/docker-mailserver/opendkim/TrustedHosts"
-            sub_path   = "TrustedHosts"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "opendkim-key"
-            mount_path = "/tmp/docker-mailserver/opendkim/keys"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "opendkim-key"
-            mount_path = "/tmp/docker-mailserver/rspamd/dkim/viktorbarzin.me/mail.private"
-            sub_path   = "viktorbarzin.me-mail.key"
             read_only  = true
           }
           volume_mount {
@@ -919,25 +762,13 @@ resource "kubernetes_deployment" "mailserver" {
             name       = "var-run-dovecot"
             mount_path = "/var/run/dovecot"
           }
+          # Brevo relay credentials. DMS reads this file into a texthash map and
+          # sets the smtp_sasl_* settings for DEFAULT_RELAY_HOST itself, so no
+          # postmap hook or postfix-main.cf lines are needed.
           volume_mount {
             name       = "postfix-secrets"
-            mount_path = "/etc/postfix/sasl/passwd"
+            mount_path = "/tmp/docker-mailserver/postfix-sasl-password.cf"
             sub_path   = "sasl_passwd"
-            read_only  = true
-          }
-          volume_mount {
-            name       = "config"
-            mount_path = "/etc/fail2ban/fail2ban.local"
-            sub_path   = "fail2ban_conf"
-            read_only  = true
-          }
-          # code-yiu Phase 1a: user-patches.sh runs at container startup to
-          # append PROXY-speaking listeners to master.cf (see
-          # kubernetes_config_map.mailserver_user_patches).
-          volume_mount {
-            name       = "user-patches"
-            mount_path = "/tmp/docker-mailserver/user-patches.sh"
-            sub_path   = "user-patches.sh"
             read_only  = true
           }
           port {
@@ -960,22 +791,22 @@ resource "kubernetes_deployment" "mailserver" {
             container_port = 993
             protocol       = "TCP"
           }
-          # code-yiu Phase 5: alt PROXY-speaking listeners.
-          # Postfix: 2525 (postscreen), 4465 (smtps), 5587 (submission).
-          # Dovecot: 10993 (imaps). All require PROXY v2 from pfSense HAProxy.
+          # DMS's PROXY protocol listeners (PROXY_PROTOCOL_TRUSTED_NETWORKS):
+          # Postfix 12525 (postscreen), 10465 (smtps), 10587 (submission),
+          # Dovecot 10993 (imaps). All require PROXY v2 from OPNsense HAProxy.
           port {
             name           = "smtp-proxy"
-            container_port = 2525
+            container_port = 12525
             protocol       = "TCP"
           }
           port {
             name           = "smtps-proxy"
-            container_port = 4465
+            container_port = 10465
             protocol       = "TCP"
           }
           port {
             name           = "sub-proxy"
-            container_port = 5587
+            container_port = 10587
             protocol       = "TCP"
           }
           port {
@@ -1009,9 +840,12 @@ resource "kubernetes_deployment" "mailserver" {
             period_seconds        = 10
           }
 
+          # dms-healthcheck fails when a service DMS enabled is not RUNNING
+          # (since DMS 18 a crashing service ends FATAL instead of restarting
+          # forever). The port check catches a Dovecot that runs but hangs.
           liveness_probe {
-            tcp_socket {
-              port = 993
+            exec {
+              command = ["bash", "-c", "dms-healthcheck && timeout 5 bash -c '</dev/tcp/127.0.0.1/993'"]
             }
             initial_delay_seconds = 60
             period_seconds        = 60
@@ -1101,13 +935,6 @@ resource "kubernetes_deployment" "mailserver" {
         }
         # code-yiu Phase 1a
         volume {
-          name = "user-patches"
-          config_map {
-            name         = kubernetes_config_map.mailserver_user_patches.metadata[0].name
-            default_mode = "0755"
-          }
-        }
-        volume {
           name = "var-run-dovecot"
           empty_dir {}
         }
@@ -1190,7 +1017,7 @@ resource "kubernetes_service" "mailserver" {
 # the Roundcube host); pfSense forwards ::203 ports 25/465/587/993 to this VIP,
 # ::204. ETP Local keeps the client address, so these target the stock
 # listeners (no PROXY protocol) and Postfix/Dovecot see the real client IPv6.
-# Stock :25 runs the same postscreen as the :2525 PROXY listener. IPv4 mail is
+# Stock :25 runs the same postscreen as the :12525 PROXY listener. IPv4 mail is
 # unchanged (pfSense HAProxy -> mailserver_proxy NodePorts).
 resource "kubernetes_service" "mailserver_v6" {
   lifecycle {
@@ -1254,11 +1081,11 @@ resource "kubernetes_service" "mailserver_v6" {
 # re-introduced, add back: ClusterIP Service exposing port 9166
 # with selector app=mailserver.
 
-# code-yiu Phase 1a: NodePort Service for pfSense HAProxy backend connections.
-# External SMTP flow post-cutover:
-#   Client → pfSense WAN:25 → pfSense HAProxy → k8s-node:30125 (NodePort
-#   targeting container :2525 on any node, ETP: Cluster) → pod postscreen
-#   with PROXY v2 parsing → real client IP in maillog.
+# NodePort Service for OPNsense HAProxy backend connections.
+# External SMTP flow:
+#   Client → OPNsense WAN:25 → HAProxy (send-proxy-v2) → k8s-node:30125
+#   (NodePort targeting DMS's PROXY listener :12525 on any node, ETP: Cluster)
+#   → pod postscreen with PROXY v2 parsing → real client IP in maillog.
 # Internal flow (Roundcube, probe) stays on the mailserver ClusterIP Service
 # hitting container :25 without PROXY — unchanged.
 resource "kubernetes_service" "mailserver_proxy" {
@@ -1279,21 +1106,21 @@ resource "kubernetes_service" "mailserver_proxy" {
       name        = "smtp-proxy"
       protocol    = "TCP"
       port        = 25
-      target_port = 2525
+      target_port = 12525
       node_port   = 30125
     }
     port {
       name        = "smtps-proxy"
       protocol    = "TCP"
       port        = 465
-      target_port = 4465
+      target_port = 10465
       node_port   = 30126
     }
     port {
       name        = "sub-proxy"
       protocol    = "TCP"
       port        = 587
-      target_port = 5587
+      target_port = 10587
       node_port   = 30127
     }
     port {

@@ -20,19 +20,20 @@ so the edge firewall runs a small HAProxy (OPNsense plugin `os-haproxy`) that:
 
 Corresponding k8s-side setup (`stacks/mailserver/modules/mailserver/`):
 
-- ConfigMap `mailserver-user-patches` → `user-patches.sh` appends 3 alt
-  `master.cf` services to Postfix:
-  - `:2525` postscreen (alt :25) with `postscreen_upstream_proxy_protocol=haproxy`
-  - `:4465` smtpd (alt :465 SMTPS) with `smtpd_upstream_proxy_protocol=haproxy`
-  - `:5587` smtpd (alt :587 submission) with `smtpd_upstream_proxy_protocol=haproxy`
-- ConfigMap `mailserver.config` adds Dovecot `inet_listener imaps_proxy` on
-  port 10993 with `haproxy = yes` and `haproxy_trusted_networks = 10.0.20.0/24`.
+- `PROXY_PROTOCOL_TRUSTED_NETWORKS = 10.0.20.0/24` (ConfigMap
+  `mailserver.env.config`) makes docker-mailserver add its PROXY listeners:
+  - `:12525` postscreen (copy of stock :25) with `postscreen_upstream_proxy_protocol=haproxy`
+  - `:10465` smtpd (copy of stock :465) with `smtpd_upstream_proxy_protocol=haproxy`
+  - `:10587` smtpd (copy of stock :587) with `smtpd_upstream_proxy_protocol=haproxy`
+  - Dovecot `:10993` IMAPS with `haproxy = yes`
+  DMS drops other sources on the three Postfix ports with nftables in the pod
+  (needs the container's `NET_ADMIN`).
 - Service `mailserver-proxy` (NodePort, ETP:Cluster): 4 PROXY data ports +
   3 non-PROXY healthcheck ports:
   - Data (PROXY v2):
-    - `port 25 → targetPort 2525 → nodePort 30125`
-    - `port 465 → targetPort 4465 → nodePort 30126`
-    - `port 587 → targetPort 5587 → nodePort 30127`
+    - `port 25 → targetPort 12525 → nodePort 30125`
+    - `port 465 → targetPort 10465 → nodePort 30126`
+    - `port 587 → targetPort 10587 → nodePort 30127`
     - `port 993 → targetPort 10993 → nodePort 30128`
   - Healthcheck (no PROXY, stock SMTP/SMTPS/Submission listeners):
     - `port 2500 → targetPort 25 → nodePort 30145`  (smtp-check)
@@ -63,7 +64,7 @@ External mail (WAN) path: PROXY v2
 │  k8s-node<1-4>:{30125..30128}   ← any node (ETP:Cluster)            │
 │      │  kube-proxy SNAT (source IP lost on the wire)                │
 │      ▼                                                              │
-│  mailserver pod :{2525,4465,5587,10993}                             │
+│  mailserver pod :{12525,10465,10587,10993}                          │
 │      │  postscreen / smtpd / Dovecot parse PROXY v2 header          │
 │      │  → real client IP recovered despite kube-proxy SNAT          │
 │      ▼                                                              │
@@ -129,7 +130,7 @@ ssh root@10.0.10.1 "echo 'show servers state' | nc -U /var/run/haproxy.socket" \
 
 # Container listens on all 8 ports
 kubectl exec -n mailserver -c docker-mailserver deployment/mailserver -- \
-  ss -ltn | grep -E ':(25|2525|465|4465|587|5587|993|10993)\b'
+  ss -ltn | grep -E ':(25|12525|465|10465|587|10587|993|10993)\b'
 
 # pf rdr points at the firewall (10.0.20.1), not a <mailserver> alias
 ssh root@10.0.10.1 'pfctl -sn' | grep -E 'port = (25|smtp|submission|imaps|smtps)'
@@ -142,7 +143,7 @@ kubectl delete job probe-test -n mailserver
 
 # Real client IP in maillog post-delivery
 kubectl logs -c docker-mailserver deployment/mailserver -n mailserver \
-  | grep 'smtpd-proxy25.*CONNECT from' | tail -5
+  | grep 'postscreen.*CONNECT from' | tail -5
 # Expect external source IPs (e.g., Brevo 77.32.148.x), NOT 10.0.20.x
 ```
 

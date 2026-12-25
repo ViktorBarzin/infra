@@ -2,18 +2,13 @@
 # see defaults - https://github.com/docker-mailserver/docker-mailserver/blob/master/target/postfix/main.cf
 variable "postfix_cf" {
   default = <<EOT
-relayhost = [smtp-relay.brevo.com]:587
-smtp_sasl_auth_enable = yes
-smtp_sasl_password_maps = hash:/etc/postfix/sasl/passwd
-smtp_sasl_security_options = noanonymous
-smtp_sasl_tls_security_options = noanonymous
-smtp_tls_security_level = encrypt
+# The Brevo relay (relayhost, smtp_sasl_*, smtp_tls_security_level = encrypt)
+# is set by DMS from DEFAULT_RELAY_HOST and postfix-sasl-password.cf.
 # TLS cert/key come from docker-mailserver's SSL_TYPE=manual flow, which writes
 # the authoritative `smtpd_tls_chain_files` into main.cf at boot. Setting the
 # legacy smtpd_tls_cert_file/smtpd_tls_key_file here too makes postfix warn
 # ("Both smtpd_tls_chain_files and one or more of the legacy ...") and ignore
-# them. Dropped to silence the warning — functionally a no-op (chain_files wins).
-smtpd_use_tls=yes
+# them. DMS also sets smtpd_tls_security_level = may.
 # Require STARTTLS before any AUTH command on the SMTPD listener.
 # Without this, a misconfigured client that skips STARTTLS would send
 # PLAIN/LOGIN creds in the clear. docker-mailserver's default does NOT
