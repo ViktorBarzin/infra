@@ -1,0 +1,26 @@
+# VM 301, the Windows Server 2025 machine that takes over from VM 300
+# (docs/plans/2026-12-26-vm300-to-server-2025.md). playbooks/vm300.yml runs
+# against it only with -e vm300_target=vm301. Each switch here turns off a part
+# that must not run on VM 301 while VM 300 is still the live machine.
+
+# Its RD Licensing setup (stacks/windows-server-eval) is bound to this name.
+vm300_hostname: WINSRV-EVAL
+
+# Its KMS activation is stacks/windows-server-eval/kms-activation.tf's.
+vm300_kms_on: false
+
+# VM 300's restic repository is VM 300's until the switch.
+vm300_backup_on: false
+
+# The Viber relays move with Viber, at the switch.
+vm300_relays_on: false
+
+# Office is not part of the move; Viber is installed and linked at the switch.
+vm300_installs_skip:
+  - Office 2024 and Project 2024
+  - Viber for wizard
+  - Viber for Emo
+
+# iVMS-4200, LocalServiceComponents and BabyWare are installed in a later
+# step of the move, so their missing installs are listed, not a stop.
+vm300_manual_installs_stop: false

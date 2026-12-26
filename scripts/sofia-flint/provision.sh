@@ -72,7 +72,7 @@ ssh -o BatchMode=yes "$PVE" "ssh-keygen -F 192.168.1.1 >/dev/null || ssh-keyscan
 FORWARDS_YML="$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml"
 python3 "$HERE/forwards.py" "$FORWARDS_YML" "$TRANSIT_OPNSENSE" >/dev/null
 
-for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh sofia-agh.yaml sofia-agh-watchdog.sh sofia-agh-watchdog.init sofia-agh-querylog.sh sofia-syslog-nas.init sofia-tailscale.init sofia-tailscale.sh sofia-tailscale.kmwan sofia_kmwan.lua; do
+for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh sofia-agh.yaml sofia-agh-watchdog.sh sofia-agh-watchdog.init sofia-agh-querylog.sh sofia-syslog-nas.init sofia-syslog-nas.lua sofia-tailscale.init sofia-tailscale.sh sofia-tailscale.kmwan sofia_kmwan.lua; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
 
@@ -239,6 +239,8 @@ install /tmp/sofia-agh-querylog.sh /usr/bin/sofia-agh-querylog
 # A second syslog copy, to Log Center on the NAS: logd sends to one host only
 # (system.log_ip, alloy-syslog in the cluster), which is down with the R730.
 install /tmp/sofia-syslog-nas.init /etc/init.d/sofia-syslog-nas
+mkdir -p /usr/libexec
+install /tmp/sofia-syslog-nas.lua /usr/libexec/sofia-syslog-nas.lua 644
 # Our own tailscaled (sofia-tailscale.init), not GL's Tailscale app. The state
 # directory holds the node's login, so a firmware upgrade keeps it.
 install /tmp/sofia-tailscale.init /etc/init.d/sofia-tailscale

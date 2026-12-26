@@ -44,11 +44,29 @@ resource "helm_release" "kyverno" {
   version = "3.10.0"
 
   values = [yamlencode({
-    # When Kyverno is unavailable, allow pod creation to proceed without
-    # mutation/validation rather than blocking all admissions cluster-wide.
     features = {
+      # Each policy's own failurePolicy decides (2026-12-26, infra#338).
+      # This flag used to force every webhook to Ignore, which also made
+      # failurePolicy Fail on crowdsec-agent-idempotent-register do nothing.
+      # Every Mutating/ValidatingPolicy sets failurePolicy explicitly: Ignore,
+      # except that one, whose webhook covers only crowdsec agent and appsec
+      # pods. A CEL policy without the field defaults to Fail, so a new
+      # policy must set it. GeneratingPolicies are always Ignore in 1.20, and
+      # Kyverno's own policy and exception webhooks were Fail all along.
       forceFailurePolicyIgnore = {
-        enabled = true
+        enabled = false
+      }
+      # Generation label protection off (2026-12-26, infra#338). This
+      # built-in webhook matches CREATE and UPDATE on */* of every object
+      # labelled generate.kyverno.io/policy-name (about 721 objects, among
+      # them the generated ResourceQuotas in 156 namespaces). Its failure
+      # policy is Fail unless forceFailurePolicyIgnore is on, and pod
+      # admission updates resourcequotas/status, so with Kyverno down pod
+      # creation in those namespaces would fail. Turning it off lets the
+      # global Ignore flag go. Cost, accepted by Viktor: nothing stops an
+      # edit or removal of the generate labels on downstream objects.
+      protectGenerationLabels = {
+        enabled = false
       }
       # PolicyExceptions on (2026-10-10, software-currency design Phase 2).
       # The Trivy Operator node-collector needs hostPID, which
