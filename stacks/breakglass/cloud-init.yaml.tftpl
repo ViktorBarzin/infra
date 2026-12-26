@@ -242,11 +242,12 @@ write_files:
   - path: /etc/systemd/system/breakglass-infra-pull.timer
     content: |
       [Unit]
-      Description=Hourly pull of the infra repo for the break-glass agent
+      Description=Weekly pull of the infra repo for the break-glass agent
       [Timer]
       OnBootSec=5min
-      OnUnitActiveSec=1h
-      RandomizedDelaySec=5min
+      OnCalendar=weekly
+      Persistent=true
+      RandomizedDelaySec=1h
       [Install]
       WantedBy=timers.target
 

@@ -8,6 +8,12 @@
 #   <YYYY-MM-DD>/<bucket>/<key>   what this run overwrote or deleted, so the
 #                                 version the previous run had copied
 #
+# A bucket named in $NO_HISTORY_BUCKETS (comma-separated) is synced without
+# dated copies: current/ only. For the Postgres WAL archive
+# (pg-cluster-v18-wal) its objects never change and the deletes are the
+# plugin's retention, so history would only hold a second copy of expired
+# backups.
+#
 # A bucket that is gone from Garage moves whole from current/ into the dated
 # directory, so it ages out like a deleted object. The newest $KEEP dated
 # directories stay; older ones are deleted. Retention counts directories, not
@@ -51,8 +57,12 @@ while IFS= read -r bucket; do
   [ -n "$bucket" ] || continue
   total=$((total + 1))
   echo "== $bucket"
-  if ! rclone sync "garage:$bucket" "$BACKUP_ROOT/current/$bucket" \
-      --backup-dir "$STAGE/$DATE/$bucket" \
+  # The positional parameters hold the history flag, or nothing.
+  case ",${NO_HISTORY_BUCKETS:-}," in
+    *",$bucket,"*) set -- ;;
+    *) set -- --backup-dir "$STAGE/$DATE/$bucket" ;;
+  esac
+  if ! rclone sync "garage:$bucket" "$BACKUP_ROOT/current/$bucket" "$@" \
       --create-empty-src-dirs --stats-one-line --stats 0 -v; then
     echo "FAIL: $bucket"
     failed=$((failed + 1))

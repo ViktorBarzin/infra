@@ -71,7 +71,7 @@ If the Job fails, the apply fails with it. Its log names the admin API call and 
 On the metadata volume, a big `db.lmdb` does not mean a lot of metadata. While the daily snapshot is being copied, LMDB cannot reuse freed pages, so the file grows during the copy and never shrinks afterwards; the free pages inside it are reused later. Compare it with the newest compacted copy in `/var/lib/garage/data/snapshots/` (infra#241: 8.3 GB live against 834 MB compacted). The image has no shell. To read the files, mount the PVC read-only in a busybox pod pinned to the same node as Garage (`nodeName`, uid 1000); RWO allows a second pod on the same node.
 
 1. Check the PVCs: `kubectl -n garage get pvc` and the annotations.
-2. Before raising a limit, check the SAS thin pool: `ssh root@192.168.1.127 'lvs sas/data'` (`SASThinPoolFilling` warns at 80%) and `/srv/nfs` free space (the backup needs room for current plus 7 nights of changes).
+2. Before raising a limit, check the SAS thin pool: `ssh root@192.168.1.127 'lvs sas/data'` (`SASThinPoolFilling` warns at 85%) and `/srv/nfs` free space (the backup needs room for current plus 7 nights of changes).
 3. Raise `storage_limit` in `stacks/garage/main.tf`, commit, and let CI apply it.
 
 Which Buckets use the space: `/garage bucket info <bucket>` or the admin API `GetBucketInfo`. Shrinking a Bucket is the Project owner's job; each Bucket has a quota from its Size.
@@ -112,4 +112,6 @@ For B GiB of objects of which C GiB change or are deleted each night:
 | sda, `nfs-mirror` of the above | the same as NFS. A new dated directory is first hard-linked to sda's `current/`, so its objects are not copied again |
 | Synology, `offsite-sync-backup` (a legacy name for the On-site copy job) | the same as NFS, sent as changed files, with the same hard-link step for a new dated directory |
 
-So each GiB in Garage costs roughly 3 to 4 GiB across the host, more for Buckets whose objects are rewritten often. Up to 8 copies of a changed object exist on NFS, and again on sda and the Synology. Each byte crosses to sda and to the Synology once: the night it lands in `current/`.
+So each GiB in Garage costs roughly 3 to 4 GiB across the host, more for Buckets whose objects are rewritten often.
+
+The Postgres WAL archive, bucket `pg-cluster-v18-wal` (quota 160 GiB), is the largest bucket: up to 4 weekly base backups and 28 days of WAL, about 130 GB at its weekly peak. It is marked `history = false` in `local.app_buckets`, so the backup keeps only `current/` for it (`NO_HISTORY_BUCKETS` in `files/backup_sync.sh`): its objects never change and its deletes are the plugin's retention. Its cost is B on the SAS pool, B on NFS, B on sda and B on the Synology, so about 4 GiB per GiB with no dated copies. Up to 8 copies of a changed object exist on NFS, and again on sda and the Synology. Each byte crosses to sda and to the Synology once: the night it lands in `current/`.

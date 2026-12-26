@@ -49,7 +49,7 @@ Run in an elevated PowerShell on VM 300 (`ssh wizard@192.168.1.230` from the dev
 
 ## Restore onto a rebuilt Windows
 
-1. Bootstrap SSH: `python3 scripts/vm300-bootstrap.py`.
+1. Bootstrap SSH: `python3 scripts/vm300-bootstrap.py`. It also creates the `wizard` admin account, with its Vault password, when the account is missing.
 2. Apply the playbook. It installs restic and writes the repository files: `ansible-playbook -i playbooks/inventory.ini playbooks/vm300.yml`.
 3. Install the apps, then restore as above. Restore an app's data before its first start, so the app does not make a fresh profile.
 

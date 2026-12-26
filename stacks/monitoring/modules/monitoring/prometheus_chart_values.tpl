@@ -5726,18 +5726,24 @@ serverFiles:
             annotations:
               summary: "LVM PVC snapshot job failed (status={{ $value }})"
           # The SAS pool is 537 GiB, small enough that one wrongly placed bulk
-          # volume fills it. Warn at 80% used, well before LVMThinPoolLow.
+          # volume fills it. Warn at 85% used (80% until 2026-12-26). The
+          # Postgres WAL archive in Garage (bucket pg-cluster-v18-wal, up to
+          # about 130 GB with 4 bases and 28 days of WAL) takes the pool to
+          # 74-82% at its weekly peak by design, which Viktor accepted
+          # (docs/plans/2026-12-26-postgres-wal-archive.md); an 80% line would
+          # fire on that planned peak every week. 85% is above it and the same
+          # line as LVMThinPoolLow, which covers every pool.
           # Fed by lvm-pvc-snapshot, so it updates once a day (about 01:30 UTC,
           # the end of that nightly-chain step). The gauge is FREE percent, read
           # after the prune; StorageForecastFull (group "Storage forecast")
           # watches its trend.
           - alert: SASThinPoolFilling
-            expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg="sas"} < 20
+            expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg="sas"} < 15
             for: 0m
             labels:
               severity: warning
             annotations:
-              summary: "SAS thin pool sas/data has only {{ $value | printf \"%.0f\" }}% free (warns below 20% free, i.e. 80% used) — it is for small hot volumes; check what landed there"
+              summary: "SAS thin pool sas/data has only {{ $value | printf \"%.0f\" }}% free (warns below 15% free, i.e. 85% used) — it is for small hot volumes and the Postgres WAL archive in Garage; check what landed there and the size of bucket pg-cluster-v18-wal"
           - alert: LVMThinPoolLow
             expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot"} < 15
             for: 0m
