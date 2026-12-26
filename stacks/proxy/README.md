@@ -70,7 +70,8 @@ via NordVPN").
   **neko** container (upstream `ghcr.io/m1k1o/neko/nvidia-chromium`,
   DIGEST-pinned as `local.neko_image` in `main.tf`) serving its UI + signaling
   WebSocket on HTTP `:8080`. neko v3 streams **hardware H.264** (NVENC on the T4,
-  `nvcudah264enc` at 8 Mbps — not the legacy `nvh264enc`, whose presets the
+  `nvcudah264enc` at 8 Mbps and 60 fps, pointer left out of the picture (see
+  the phone layer below) — not the legacy `nvh264enc`, whose presets the
   T4's 595.x driver rejects, infra#129) plus **Opus audio** over WebRTC, at
   `NEKO_SCREEN=2560x1440@30` by default — an admin can change the resolution live
   from the UI, and a phone resizes it to its own shape (below). GPU scheduling: `nvidia.com/gpu=1` + a `viktorbarzin.me/gpumem`
@@ -110,8 +111,12 @@ via NordVPN").
   the session in control, and its client takes control at the first click, so
   the phone takes it (`/api/room/control/take`) once signed in and whenever a
   gesture starts after another session took it; otherwise the remote pointer
-  ignores drags. The layer draws no pointer of its own: the arrow is the one
-  in the video (`show-pointer=true`). The picture fills the screen, and a
+  ignores drags. The video leaves the pointer out (`show-pointer=false`), so
+  the pointer never waits for the stream: the layer draws it at the spot its
+  clicks go to, with the remote cursor image that neko's client puts on its
+  input layer as a CSS cursor for the session in control (an arrow until the
+  first one arrives), and neko's client shows it as a local cursor on a
+  computer. The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). Full screen uses the Fullscreen API where the browser
   has one. An iPhone browser tab has none, so there the page is made eight
