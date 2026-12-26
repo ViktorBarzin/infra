@@ -160,6 +160,9 @@ The host is On, Proxmox stays silent, and nobody is awake. The boot watchdog pow
 - The first run after deploy has no stored boot ID. It stores the ID and opens no window.
 - A boot that the watchdog's own ForceRestart caused continues the open window. Any other new boot while a window is open, such as a power cycle from the iDRAC GUI, closes it and opens a new window with a new thread and fresh limits.
 - iDRAC cannot be read: the run skips the boot checks, as the power logic already stops on that error.
+- The UPS cannot be read: the power-on gate counts as closed, so the host heal waits for the UPS; the VM and node heals go on.
+- The power logic sends an iDRAC reset in a run: that run takes no heal, and the heal waits for the next run.
+- While a heal is paused or a dry run, each "would" line is posted once a window, not on every run.
 - The API server does not answer: the watchdog has no node or app state, so it resets no node and posts no "nodes Ready". A window that reaches 2 h this way reports "needs a human" with the nodes as unknown.
 - The host answers on `:8006` but the ssh wrapper does not: the watchdog cannot see the VMs, so it starts and resets none. The window closes at 2 h with "needs a human".
 - A VM reset that Proxmox refuses, for example because a backup holds the VM's lock, still uses that VM's one heal. The report says it failed.
@@ -194,8 +197,8 @@ The host is On, Proxmox stays silent, and nobody is awake. The boot watchdog pow
 - **watchdog.mode**: The boot watchdog MUST be a mode of the NAS power watchdog program, run by the same DSM task every 5 min. The power logic MUST behave as it does today.
 - **watchdog.one-action**: Each run MUST read its state file, check, take at most one action across the power and boot logic, save its state, and exit. The power logic MUST go first. A run that finds another run still going MUST exit without acting.
 - **watchdog.window**: A boot window MUST open on any of: iDRAC power Off then On; a Proxmox boot ID other than the stored one; `:8006` silent while iDRAC says On and the boot ID cannot be read.
-- **watchdog.window-own-restart**: A boot caused by the watchdog's own ForceRestart MUST continue the open window.
-- **watchdog.window-closes**: The window MUST close when `:8006` answers, every boot VM is running and not hung, and every node that has a boot VM is Ready, or 2 h after it opened.
+- **watchdog.window-own-restart**: A boot caused by the watchdog's own ForceRestart MUST continue the open window. The first new boot ID read after the ForceRestart is that boot, also when the window had read no boot ID before it, as in a hang without ssh.
+- **watchdog.window-closes**: The window MUST close when `:8006` answers, every boot VM is running and passes the checks of **watchdog.vm-hung** (a VM that has not yet run 15 min can keep the window open, but is not yet hung), and every node that has a boot VM is Ready, or 2 h after it opened.
 - **watchdog.window-close-unhealthy**: A window that closes at 2 h with anything not healthy MUST report "needs a human", naming what is not healthy, and file an issue.
 - **watchdog.watch-only**: Outside a window the boot logic MUST act on nothing.
 - **watchdog.host-heal**: When iDRAC says On and `:8006` has been silent for 15 min since the window opened, the watchdog MUST send a Redfish ForceRestart, only if the power logic's power-on gate passes (on mains, charge at or above the power-on threshold, mains stable for the dwell time), and at most once per window.
@@ -205,14 +208,14 @@ The host is On, Proxmox stays silent, and nobody is awake. The boot watchdog pow
 - **watchdog.vm-reset**: A hung boot VM MUST be reset, and then resumed when QEMU leaves it paused, at most once per VM per window.
 - **watchdog.node-reset**: A Kubernetes node that is NotReady 30 min after its VM started, or after the watchdog last reset that VM, MUST have that VM reset, at most once per node per window. The VM is the boot VM with the node's name. A node with no such VM is never acted on.
 - **watchdog.order**: When more than one heal is due, the run MUST take the first in this order: the host heal, then starts, then VM resets, then node resets, each in boot order.
-- **watchdog.drill**: A drill flag MUST open a boot window on demand, optionally backdated, and a dry run flag MUST make the run log and report what it would do and act on nothing. Drill reports MUST say "drill".
+- **watchdog.drill**: A drill flag MUST open a boot window on demand, optionally backdated, and a dry run flag MUST make the whole run, the power logic included, log and report what it would do and act on nothing. Drill reports MUST say "drill". A dry run in a drill window files the `[drill]` issue of what it would do, so the drill shows the issue path; a dry run outside a drill files none.
 - **watchdog.targets**: The `:8006` address MUST be configurable, so that a drill can point it at a closed port.
 - **pause.file**: While `~/server-power-cycle/powercheck.disable` exists, the boot logic MUST log and report what it would do, act on nothing and file no issue.
 - **pause.window**: While `https://test-failover.viktorbarzin.me/.well-known/maintenance-window` answers 200, the boot logic MUST behave as under **pause.file**.
 - **pause.window-unknown**: Any other answer than 200 or 404, or none, MUST NOT pause the boot logic, and the report MUST say that the marker could not be read.
 - **pause.not-restarts**: Planned restarts, kured reboots, backups and upgrades MUST NOT pause the boot logic.
 - **access.key**: The watchdog MUST reach the Proxmox host as root with its own ssh key, which the host accepts only from 192.168.1.13, only with no pty and no forwarding, and only to run one wrapper.
-- **access.wrapper**: The wrapper MUST allow only: reading the host's boot ID; listing the boot VMs with their name, boot order and whether the guest agent is on; `qm status`, `qm start`, `qm reset`, `qm resume` and a guest agent ping of a boot VM; read-only `kubectl get` of nodes, namespaces, Deployments, StatefulSets and pods, and the last log lines of one pod; and the errors, failed units and emergency-mode cause from the current or previous boot's journal. It MUST refuse and log anything else.
+- **access.wrapper**: The wrapper MUST allow only: reading the host's boot ID; listing the boot VMs with their name, boot order and whether the guest agent is on, with each one's `qm status` (status, QMP status, uptime) so one call covers them all; `qm status`, `qm start`, `qm reset`, `qm resume` and a guest agent ping of a boot VM; read-only `kubectl get` of nodes, namespaces, Deployments, StatefulSets and pods, and the last log lines of one pod; and the errors, failed units and emergency-mode cause from the current or previous boot's journal, each repeated message folded into one line with a count. It MUST refuse and log anything else. The host's kubeconfig is the `pve-snapshot-admin` service account, so the ClusterRole `pve-boot-watchdog` (`stacks/proxmox-csi`) gives it the read of nodes, namespaces and pod logs that the wrapper needs.
 - **access.declared**: The key's line in root's `authorized_keys` and the wrapper MUST be declared in `playbooks/pve-host.yml`, in a task file of their own.
 - **access.idrac**: iDRAC access MUST stay as today, through `powercheck.env`.
 - **access.secrets**: The ssh private key, the Slack credential and the Forgejo token MUST live in Vault and on the NAS at mode 600, written there by the deploy script, and never in the repo.

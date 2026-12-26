@@ -1,0 +1,158 @@
+#!/bin/bash
+# boot-watchdog-pve: the forced command of the NAS boot watchdog's root key
+# (specs/008-host-boot, access.key and access.wrapper). root's
+# authorized_keys runs it for that key, which the host accepts only from the
+# NAS (192.168.1.13) and only with `restrict`:
+#   command="/usr/local/bin/boot-watchdog-pve",restrict,from="192.168.1.13"
+# The watchdog (scripts/server_safe_poweroff) asks for one verb a call; it
+# arrives in SSH_ORIGINAL_COMMAND. Anything not in the list below is refused
+# with exit 2 and logged. Every call is logged to /var/log/boot-watchdog-pve.log.
+#
+#   boot-id                       this boot's ID
+#   vms                           the boot VMs (onboot: 1), one a line, tab-separated:
+#                                 ID, name, startup order (0 = none), guest agent on
+#                                 (1/0), status, qmpstatus, uptime in seconds
+#   status|start|reset|resume <id>   qm on one boot VM
+#   agent-ping <id>               prints ok when its guest agent answers
+#   nodes                         node name, Ready condition status
+#   namespaces                    namespace, its downscaler/force-downtime value
+#   workloads                     Deployments and StatefulSets: kind, namespace,
+#                                 name, replicas, ready replicas, selector JSON
+#   pods <ns>                     name, phase, ready/total, restarts, reason, labels JSON
+#   logs <ns> <pod>               the pod's last 50 lines a container
+#   journal current|previous      errors, failed units and the emergency-mode
+#                                 cause of that boot, at most 64 KB
+#
+# Installed by playbooks/tasks/pve/boot-watchdog.yml (tag boot-watchdog).
+# Tests: playbooks/files/pve/boot-watchdog-pve.test.sh. The two BWP_ paths
+# exist for the tests; sshd passes no such variable to a forced command.
+set -uo pipefail
+
+CONF_DIR=${BWP_CONF_DIR:-/etc/pve/qemu-server}
+LOG=${BWP_LOG:-/var/log/boot-watchdog-pve.log}
+export KUBECONFIG=${KUBECONFIG:-/root/.kube/config}
+
+cmd=${SSH_ORIGINAL_COMMAND:-}
+src=${SSH_CLIENT%% *}
+
+log() { printf '%s from=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${src:-local}" "$*" >>"$LOG" 2>/dev/null || true; }
+
+refuse() {
+  log "REFUSED cmd='$cmd' ($1)"
+  echo "boot-watchdog-pve: refused: $1" >&2
+  exit 2
+}
+
+# The boot VMs from their configs: ID, name, order, agent. Only a config's
+# main section counts; snapshot sections ([name]) repeat its keys.
+boot_vms() {
+  local f
+  for f in "$CONF_DIR"/*.conf; do
+    [ -e "$f" ] || continue
+    awk -v id="$(basename "$f" .conf)" '
+      /^\[/ { exit }
+      /^name:/ { name = $2 }
+      /^onboot:/ { onboot = $2 }
+      /^agent:/ {
+        agent = 0
+        n = split($2, p, ",")
+        for (i = 1; i <= n; i++) if (p[i] == "1" || p[i] == "enabled=1") agent = 1
+      }
+      /^startup:/ { if (match($2, /order=[0-9]+/)) order = substr($2, RSTART + 6, RLENGTH - 6) }
+      END { if (onboot == 1) printf "%s\t%s\t%d\t%d\n", id, name, order, agent }
+    ' "$f"
+  done
+}
+
+# grep without -q reads all its input, so pipefail never sees a SIGPIPE.
+is_boot_vm() {
+  local re='^[0-9]{1,9}$'
+  [[ $1 =~ $re ]] && boot_vms | cut -f1 | grep -x "$1" >/dev/null
+}
+
+dns_name() {
+  local re='^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'
+  [[ ${#1} -le 253 && $1 =~ $re ]]
+}
+
+# dedupe keeps one line per message, its last occurrence, in the order the
+# messages first appeared, with a count: a driver that fails every 17 s
+# would otherwise fill the excerpt.
+dedupe() {
+  awk '{
+    key = $0; sub(/^[^ ]+ [^ ]+ /, "", key); gsub(/\[[0-9]+\]/, "", key)
+    if (!(key in n)) order[++k] = key
+    n[key]++; last[key] = $0
+  } END {
+    for (i = 1; i <= k; i++) printf "%s%s\n", last[order[i]], (n[order[i]] > 1 ? "  (" n[order[i]] " times)" : "")
+  }'
+}
+
+journal() { # current|previous
+  local b=0
+  [ "$1" = previous ] && b=-1
+  {
+    echo "--- errors (priority err and up) ---"
+    journalctl -b "$b" -p err -q --no-pager -o short-iso | dedupe | tail -n 100
+    echo "--- failed units ---"
+    [ "$b" = 0 ] && systemctl --failed --no-legend --plain
+    journalctl -b "$b" -q --no-pager -o short-iso | grep -E 'Failed with result|Failed to start' | dedupe | tail -n 40
+    echo "--- emergency mode ---"
+    journalctl -b "$b" -q --no-pager -o short-iso | grep -iE 'emergency|Dependency failed|Timed out waiting for device' | dedupe | tail -n 40
+  } 2>&1 | head -c 65536
+}
+
+main() {
+  # One verb and at most two plain arguments; nothing a shell would read.
+  local re='^[-a-z0-9. ]{1,300}$'
+  [[ $cmd =~ $re ]] || refuse "characters outside [a-z0-9 .-]"
+  local -a a
+  read -r -a a <<<"$cmd"
+  [ "${#a[@]}" -le 3 ] || refuse "too many arguments"
+  local verb=${a[0]} x=${a[1]:-} y=${a[2]:-} n=${#a[@]}
+  case "$verb:$n" in
+    boot-id:1 | vms:1 | nodes:1 | namespaces:1 | workloads:1) ;;
+    status:2 | start:2 | reset:2 | resume:2 | agent-ping:2) is_boot_vm "$x" || refuse "VM '$x' is not a boot VM" ;;
+    pods:2) dns_name "$x" || refuse "bad namespace" ;;
+    logs:3) { dns_name "$x" && dns_name "$y"; } || refuse "bad namespace or pod" ;;
+    journal:2) [[ "$x" == current || "$x" == previous ]] || refuse "journal current|previous" ;;
+    *) refuse "unknown verb or argument count" ;;
+  esac
+  log "verb=$verb $x $y"
+
+  case "$verb" in
+    boot-id) cat /proc/sys/kernel/random/boot_id ;;
+    vms)
+      local status
+      status=$(pvesh get "/nodes/$(hostname)/qemu" --full 1 --output-format json 2>/dev/null |
+        jq -r '.[] | [.vmid, .status, (.qmpstatus // .status), (.uptime // 0)] | @tsv') || exit 1
+      boot_vms | while IFS=$'\t' read -r id name order agent; do
+        IFS=$'\t' read -r _ st qmp up < <(grep -P "^$id\t" <<<"$status") || { st=unknown qmp=unknown up=0; }
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$name" "$order" "$agent" "$st" "$qmp" "$up"
+      done
+      ;;
+    status) qm status "$x" --verbose 2>/dev/null | grep -E '^(status|qmpstatus|uptime):' ;;
+    start | reset | resume) qm "$verb" "$x" 2>&1 | grep -v "ignore invalid acl token"; exit "${PIPESTATUS[0]}" ;;
+    agent-ping)
+      if timeout 15 qm guest cmd "$x" ping >/dev/null 2>&1; then echo ok; else
+        echo silent
+        exit 1
+      fi
+      ;;
+    nodes) kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' ;;
+    namespaces) kubectl get namespaces -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.downscaler/force-downtime}{"\n"}{end}' ;;
+    workloads) kubectl get deployments,statefulsets -A -o jsonpath='{range .items[*]}{.kind}{"\t"}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.replicas}{"\t"}{.status.readyReplicas}{"\t"}{.spec.selector.matchLabels}{"\n"}{end}' ;;
+    pods)
+      kubectl get pods -n "$x" -o json | jq -r '.items[] | (.status.containerStatuses // []) as $c |
+        [.metadata.name, .status.phase,
+         "\($c | map(select(.ready)) | length)/\($c | length)",
+         ($c | map(.restartCount) | add // 0),
+         ($c | map(.state.waiting.reason // .state.terminated.reason // empty) | first // ""),
+         (.metadata.labels // {} | tojson)] | @tsv'
+      ;;
+    logs) kubectl logs -n "$x" "$y" --all-containers --prefix --tail=50 2>&1 | head -c 32768 ;;
+    journal) journal "$x" ;;
+  esac
+}
+
+main

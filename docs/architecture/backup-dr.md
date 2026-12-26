@@ -884,6 +884,64 @@ PVE side instead (`du -sh` vs `du -slh` on `/mnt/backup/pvc-data`).
 
 > Memory: id=2673-2676 (Synology snapshot retention gotcha — deletion vs reclaim timing).
 
+### Power watchdog
+
+The NAS keeps the R730 safe through power cuts and checks each of its
+boots. It is one Go program, `scripts/server_safe_poweroff`
+(`powercheck-armv8`), run by a DSM task on the Synology every 5 min. The
+NAS is on the UPS and outside every VM, so it sees the whole outage and
+the whole boot. Each run reads its state file, checks, takes at most one
+action, saves its state and exits; a run that finds another still going
+exits at once. The power logic goes first.
+
+```
+UPS (SNMP 192.168.1.5) ──┐
+iDRAC (Redfish .1.4) ────┼──> NAS power watchdog, every 5 min
+:8006, DNS, HA :8123 ────┤      1. power logic: GracefulShutdown on battery,
+host wrapper (ssh) ──────┘         power On when the UPS gate passes
+                                2. boot watchdog: boot window, one heal
+                                ──> Slack #alerts: one thread per boot
+                                ──> Forgejo viktor/infra: an issue per heal
+```
+
+- **Power logic** (since 2026-07-19): with the host On and the UPS on
+  battery, it sends an iDRAC `GracefulShutdown` when the runtime left
+  drops below 20 min. With the host Off, it sends `On` only when the UPS
+  is on mains, the charge is at least 50% and mains has been stable for
+  10 min, so short outages that never let the UPS recharge cannot cycle
+  the host. `decision_test.go` covers both.
+- **Boot watchdog** (since 2026-12-26, spec 008): a **boot window** opens
+  when iDRAC goes Off then On, when the host's boot ID changes, or when
+  `:8006` and the host's ssh both go silent with iDRAC On. Inside it the
+  watchdog takes one heal per run, each at most once a window, in this
+  order: a Redfish `ForceRestart` when `:8006` has not answered 15 min
+  after the window opened and the UPS gate passes; `qm start` of a boot
+  VM (`onboot: 1`) still stopped 10 min after Proxmox came up; `qm reset`,
+  then `qm resume` if paused, of a boot VM hung for 15 min (paused, guest
+  agent silent, OPNsense not answering DNS on 10.0.20.1:53, Home
+  Assistant not answering on :8123); and a reset of a node's VM when the
+  node is NotReady 30 min after its VM started. The window closes when
+  all are healthy, or at 2 h with "needs a human". Outside a window it
+  acts on nothing. `powercheck.disable` and an open maintenance window
+  turn heals into "would" lines.
+- **Report**: every milestone (power Off and On, Proxmox up, VMs up,
+  nodes Ready, apps released, each heal, "needs a human", the app check
+  30 min after the apps came back) is a reply in one #alerts thread per
+  boot, posted with the bot token. A post that fails waits in the state
+  file and goes out later with its time. Each heal and "needs a human"
+  files a `broken` issue with the timeline, the journal excerpt and the
+  iDRAC lifecycle log; the issue waits in `boot-issues.json` until
+  Forgejo, which runs in the cluster, answers. A repeat of the same
+  failure comments on the open issue.
+- **Access**: the host wrapper and its key, `docs/architecture/security.md`
+  ("The NAS boot watchdog's root key"). Credentials: Vault
+  `secret/boot-watchdog`, and `secret/viktor` `slack_bot_token`.
+- **Operate**: deploy, schedule, pauses and drills are in
+  `docs/runbooks/proxmox-host-restart.md`, "The NAS watchdog". The
+  watchdog replaced the restart watcher, `restart_watch.sh`, that the
+  restart runbook armed by hand. `PowercheckWatchdogStale` fires when no
+  run has pushed metrics for 30 min.
+
 ### Deploying the PVE host scripts
 
 `lvm-pvc-snapshot`, `daily-backup`, `offsite-sync-backup`, `devvm-home-backup`,
@@ -964,6 +1022,7 @@ Nothing in this set is deployed by hand any more.
 | Path | Contents |
 |------|----------|
 | `secret/viktor/synology_ssh_key` | SSH key for Synology NAS SFTP access |
+| `secret/boot-watchdog` | NAS boot watchdog: `ssh_private_key` and `ssh_public_key` (its forced-command root key on PVE), `forgejo_token` (`write:issue`) |
 | `secret/vm300-backup` | VM 300 restic: `repo_password`, `rest_user`, `rest_password` |
 | `secret/viktor/pfsense_api_key` | pfSense API key + secret, used by the pfSense backup step until the 2026-11-10 cutover; the OPNsense step uses SSH |
 

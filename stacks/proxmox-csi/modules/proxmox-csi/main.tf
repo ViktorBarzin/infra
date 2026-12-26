@@ -348,6 +348,47 @@ resource "kubernetes_cluster_role_binding" "pve_snapshot_admin" {
   }
 }
 
+# The NAS boot watchdog (specs/008-host-boot) reads the cluster through the
+# host's /root/.kube/config, which is this service account, via its wrapper
+# playbooks/files/pve/boot-watchdog-pve: node readiness, the restart hold on
+# namespaces (spec 007) and the last log lines of a pod that is not Ready.
+# Read only.
+resource "kubernetes_cluster_role" "pve_boot_watchdog" {
+  metadata {
+    name = "pve-boot-watchdog"
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["nodes", "namespaces"]
+    verbs      = ["get", "list"]
+  }
+
+  rule {
+    api_groups = [""]
+    resources  = ["pods/log"]
+    verbs      = ["get"]
+  }
+}
+
+resource "kubernetes_cluster_role_binding" "pve_boot_watchdog" {
+  metadata {
+    name = "pve-boot-watchdog"
+  }
+
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "ClusterRole"
+    name      = kubernetes_cluster_role.pve_boot_watchdog.metadata[0].name
+  }
+
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account.pve_snapshot_admin.metadata[0].name
+    namespace = "kube-system"
+  }
+}
+
 # --- ExternalSecret for the plugin's cluster config (ADR-0046) ---
 # The controller reads /etc/proxmox/config.yaml. ESO renders it from Vault
 # secret/viktor, so the API token stays out of the Helm values and the state.
