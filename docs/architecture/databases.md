@@ -92,6 +92,7 @@ graph TB
 - claude-memory-mcp
 - tripit
 - langfuse (Session viewer: users, organisations, project keys; its session data is in ClickHouse)
+- grafana (Grafana's own state since 2026-12-26: role `grafana`, CONNECTION LIMIT 8, pool 5)
 - 5 active PG roles
 
 ### MySQL standalone
@@ -112,13 +113,14 @@ The InnoDB Cluster's leftovers (a CR stuck in deletion since 2026-04-18 on the f
 - nextcloud
 - forgejo
 - uptimekuma
-- grafana
 - freshrss
 - speedtest
 - shlink
 - phpipam
 - roundcubemail
 - `verify_probe`, written by the MySQL verify Job
+
+Grafana moved to Postgres on 2026-12-26 as a fresh start; its `grafana` schema stays here read-only, with the user and Vault role `mysql-grafana`, until the MySQL clean-up step of `docs/plans/2026-12-26-mysql-to-postgres-plan.md`.
 
 Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice) and the users `codimd`, `crowdsec`, `wrongmove`, `technitium` and `paperless-ngx` were dropped on 2026-12-26, with the Vault roles `mysql-codimd`, `mysql-wrongmove` and `mysql-technitium`. Their final dumps are on the PVE host in `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz`, outside the 14-day rotation. Technitium's query logs go to Postgres since 2026-08-04.
 
@@ -194,12 +196,13 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 - claude_memory
 - tripit (Vault static role `pg-tripit`)
 - langfuse (Vault static role `pg-langfuse`, Tuesday 10:07)
+- grafana (Vault static role `pg-grafana`, Tuesday 10:02)
 
 **MySQL Rotation**:
 - speedtest
 - nextcloud
 - shlink
-- grafana
+- grafana (`mysql-grafana`, unused since 2026-12-26 until the clean-up step)
 - uptimekuma
 - phpipam, plus the read-only `mysql-phpipam-read`
 - verify-probe

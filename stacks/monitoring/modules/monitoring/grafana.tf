@@ -49,15 +49,16 @@
 #   }
 # }
 
-# DB credentials from Vault database engine (rotated automatically)
-# Provides GF_DATABASE_PASSWORD that auto-updates when password rotates
-resource "kubernetes_manifest" "grafana_db_creds" {
-  # The external-secrets controller takes server-side-apply ownership of
-  # .spec.refreshInterval, so a plain TF apply conflicts ("conflict with
-  # external-secrets ... .spec.refreshInterval"). force_conflicts lets TF win
-  # (values match, so it's stable) — same pattern as the woodpecker/traefik/
-  # k8s-version-upgrade stacks. Surfaced 2026-06-24: the first monitoring apply
-  # in a while exposed this latent conflict (prior pushes were docs-only).
+# Grafana's own database: `grafana` on the shared Postgres, owner role
+# `grafana` (CONNECTION LIMIT 8, stacks/dbaas), Vault static role pg-grafana
+# rotated on Tuesdays at 10:02. GF_DATABASE_PASSWORD reaches grafana.ini through
+# envFromSecrets; Reloader restarts Grafana when ESO writes a new password.
+# Grafana ran on the shared MySQL until 2026-12-26 (Vault role mysql-grafana);
+# it moved as a fresh start, see "What Grafana keeps in code" in
+# docs/architecture/monitoring.md.
+resource "kubernetes_manifest" "grafana_pg_db_creds" {
+  # external-secrets takes server-side-apply ownership of .spec.refreshInterval;
+  # force_conflicts lets TF win (values match, so it is stable).
   field_manager {
     force_conflicts = true
   }
@@ -65,30 +66,20 @@ resource "kubernetes_manifest" "grafana_db_creds" {
     apiVersion = "external-secrets.io/v1"
     kind       = "ExternalSecret"
     metadata = {
-      name      = "grafana-db-creds"
+      name      = "grafana-pg-db-creds"
       namespace = kubernetes_namespace.monitoring.metadata[0].name
     }
     spec = {
       refreshInterval = "15m"
-      secretStoreRef = {
-        name = "vault-database"
-        kind = "ClusterSecretStore"
-      }
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
       target = {
-        name = "grafana-db-creds"
+        name = "grafana-pg-db-creds"
         template = {
-          data = {
-            GF_DATABASE_PASSWORD = "{{ .password }}"
-          }
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data     = { GF_DATABASE_PASSWORD = "{{ .password }}" }
         }
       }
-      data = [{
-        secretKey = "password"
-        remoteRef = {
-          key      = "static-creds/mysql-grafana"
-          property = "password"
-        }
-      }]
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-grafana", property = "password" } }]
     }
   }
 }
@@ -139,7 +130,7 @@ locals {
   # Grafana's own database, as host:port/name. The two null_resources below
   # carry it as a trigger: a new database starts empty, so both have to run
   # again after a switch.
-  grafana_database = "mysql://${var.mysql_host}:3306/grafana"
+  grafana_database = "postgres://${var.postgresql_host}:5432/grafana"
 
   # Grafana logins (Authentik usernames) that hold the org Admin role. Every
   # other login signs up as Viewer (grafana.ini auto_assign_org_role).
@@ -432,9 +423,9 @@ resource "helm_release" "grafana" {
   chart      = "grafana"
   version    = "14.9.0"
 
-  values = [templatefile("${path.module}/grafana_chart_values.yaml", { mysql_host = var.mysql_host })]
+  values = [templatefile("${path.module}/grafana_chart_values.yaml", { postgresql_host = var.postgresql_host })]
   depends_on = [
-    kubernetes_manifest.grafana_db_creds,
+    kubernetes_manifest.grafana_pg_db_creds,
     kubernetes_manifest.external_secret["grafana_admin"],
     kubernetes_manifest.external_secret["grafana_alerting"],
     kubernetes_config_map.grafana_alerting,
