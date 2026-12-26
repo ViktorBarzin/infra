@@ -196,6 +196,22 @@ x 24 to 40, y -150 to -140; Yiko stopped there on 2026-12-26 with error 103,
 then 104 (anti-drop sensors, it was partly lifted). A zone there must leave
 the right side free.
 
+### Yiko stuck off the dock with nobody home
+
+HA London automation `automation.yiko_alert_when_it_is_free_to_move_again`
+(id `yiko_free_again_alert`, added 2026-12-26) pushes to
+`notify.mobile_app_viktor_barzins_iphone_17` when `sensor.yiko_error` goes
+from an error to `0` or `322` for 1 min while Yiko is not docked; a normal
+clean does not fire it. Then drive it out by hand on clear floor, and send
+it home only once the path is open: on 2026-12-26 a dock command sent it
+straight onto the next bag.
+
+While Yiko reports `102` ("off the floor", wheels lifted) or `104`
+(anti-drop sensors), the robot answers `ok` to `move` but the wheels do not
+turn; `clean_V2 stop`, `return_to_base` and the relocate button do not clear
+it. Off the dock and in error it used about 5% battery an hour; a flat
+battery does no harm, it charges once docked.
+
 ### Drive Yiko by hand
 
 `homelab ha yiko drive forward|backward <cm>`, `turn left|right [deg]`, `stop`
