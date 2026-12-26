@@ -297,11 +297,25 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
       FOLDER='${each.key}'
       VIEWERS='${join(" ", each.value)}'
       KUBECONFIG_FLAG='--kubeconfig ${var.kube_config_path}'
-      POD=$(kubectl $KUBECONFIG_FLAG get pod -n monitoring -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
+      # Helm returns before the new pod is up (1 replica with maxUnavailable 1
+      # counts as ready at 0), and the old pod may still answer while it
+      # terminates. After a database switch that old pod still talks to the
+      # old database, so wait for the rollout and use a Ready pod that is not
+      # terminating.
+      kubectl $KUBECONFIG_FLAG rollout status deployment/grafana -n monitoring --timeout=600s
+      POD=$(kubectl $KUBECONFIG_FLAG get pod -n monitoring -l app.kubernetes.io/name=grafana -o json \
+        | jq -r '[.items[] | select(.metadata.deletionTimestamp == null)
+                  | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))]
+                 | sort_by(.metadata.creationTimestamp) | last | .metadata.name // ""')
+      if [ -z "$POD" ]; then
+        echo "ERROR: no Ready grafana pod"
+        exit 1
+      fi
       ADMIN_PW=$(kubectl $KUBECONFIG_FLAG get secret -n monitoring grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)
 
-      # Wait up to 60s for the dashboard sidecar to materialise the folder.
-      for i in $(seq 1 12); do
+      # Wait up to 3 min for the dashboard sidecar to materialise the folder;
+      # on an empty database it provisions every dashboard first.
+      for i in $(seq 1 36); do
         FOLDER_UID=$(kubectl $KUBECONFIG_FLAG exec -n monitoring "$POD" -c grafana -- \
           curl -sf -u "admin:$ADMIN_PW" "http://localhost:3000/api/folders" \
           | jq -r --arg t "$FOLDER" 'first(.[] | select(.title == $t) | .uid) // ""' || true)
@@ -310,7 +324,7 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
       done
 
       if [ -z "$FOLDER_UID" ]; then
-        echo "ERROR: folder '$FOLDER' not found in Grafana after 60s"
+        echo "ERROR: folder '$FOLDER' not found in Grafana after 3 min"
         exit 1
       fi
 
@@ -365,7 +379,20 @@ resource "null_resource" "grafana_org_admins" {
       set -euo pipefail
       LOGIN='${each.key}'
       KUBECONFIG_FLAG='--kubeconfig ${var.kube_config_path}'
-      POD=$(kubectl $KUBECONFIG_FLAG get pod -n monitoring -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
+      # Helm returns before the new pod is up (1 replica with maxUnavailable 1
+      # counts as ready at 0), and the old pod may still answer while it
+      # terminates. After a database switch that old pod still talks to the
+      # old database, so wait for the rollout and use a Ready pod that is not
+      # terminating.
+      kubectl $KUBECONFIG_FLAG rollout status deployment/grafana -n monitoring --timeout=600s
+      POD=$(kubectl $KUBECONFIG_FLAG get pod -n monitoring -l app.kubernetes.io/name=grafana -o json \
+        | jq -r '[.items[] | select(.metadata.deletionTimestamp == null)
+                  | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))]
+                 | sort_by(.metadata.creationTimestamp) | last | .metadata.name // ""')
+      if [ -z "$POD" ]; then
+        echo "ERROR: no Ready grafana pod"
+        exit 1
+      fi
       ADMIN_PW=$(kubectl $KUBECONFIG_FLAG get secret -n monitoring grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)
 
       gf() {
