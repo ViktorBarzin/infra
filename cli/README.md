@@ -220,6 +220,14 @@ prints the bare token to stdout so it composes in `$(…)`; it's read-tier like
 not tied to whoever first wrote the workflow (the user's key must be enrolled on
 the HA host).
 
+### v0.79 verbs: ha who
+
+| Command | Tier | What it does |
+|---|---|---|
+| `ha who [--instance sofia\|london] [--json]` | read | who is home at each house: one row per HA person that has trackers, with home or away, since when (house time), and whether Wi-Fi (a Device registry router tracker) or the phone app (GPS) decided it |
+
+Presence setup and its limits: `docs/runbooks/site-agent.md`, "Presence".
+
 ### v0.8 verbs — browser (headful anti-bot automation)
 
 Drive the cluster's **headful** Chrome (`chrome-service`, real Chrome under Xvfb)
