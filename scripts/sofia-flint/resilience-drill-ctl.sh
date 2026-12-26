@@ -158,7 +158,7 @@ verify_boot() {
 	check "tailscale logged in" r 'sofia-tailscale status --json | jsonfilter -e "@.BackendState" | grep -x Running'
 	check "tailscale route approved" r 'sofia-tailscale status --json | jsonfilter -e "@.Self.PrimaryRoutes[*]" | grep -x 192.168.1.0/24'
 	check "kmwan both lines online" r 'grep -c ":online" /proc/gl-kmwan/config | grep -x 2'
-	check "nas syslog sender" r 'pgrep -f "logread.*192.168.1.13" >/dev/null && echo running'
+	check "nas syslog sender" r 'pgrep -f "sofia-syslog-nas.lua" >/dev/null && echo running'
 	check "route 10/8 via opnsense" r 'ip route show 10.0.0.0/8 | grep "via 172.31.255.2"'
 	if [ "$DRILL_HOST" = devvm ]; then
 		check "netsec-agh rows" bash -c 'kubectl -n netsec logs deploy/netsec-agh --since=10m | grep -E "inserted=[1-9]" | tail -n 1 | grep .'
