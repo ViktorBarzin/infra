@@ -111,7 +111,7 @@ resource "kubernetes_cron_job_v1" "dns_digest" {
                 # agh: AdGuard Home on the Flint, the household's resolver;
                 # netsec-agh started copying its log on 2026-12-26.
                 name  = "SOFIA_INSTANCES"
-                value = "technitium,technitium-secondary,technitium-tertiary,agh@AGH_START"
+                value = "technitium,technitium-secondary,technitium-tertiary,agh@2026-12-26T11:00:00Z"
               }
               env {
                 # Secondary and tertiary started logging on 2026-11-04; hours
