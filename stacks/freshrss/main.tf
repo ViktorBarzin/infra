@@ -47,6 +47,34 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.immich]
 }
 
+# Postgres password (Vault static role pg-freshrss, rotated Tuesdays 10:11).
+# docs/plans/2026-12-26-mysql-to-postgres-plan.md
+resource "kubernetes_manifest" "pg_db" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "freshrss-pg-db"
+      namespace = kubernetes_namespace.immich.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
+      target = {
+        name = "freshrss-pg-db"
+        template = {
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data     = { password = "{{ .password }}" }
+        }
+      }
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-freshrss", property = "password" } }]
+    }
+  }
+}
+
 # FreshRSS data dir: config.php files, favicons, cache, tokens and logs. The
 # feeds and articles live in the shared MySQL, so nothing here is an embedded
 # DB and NFS is safe. Moved off the block PVC freshrss-data-proxmox on
