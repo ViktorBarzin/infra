@@ -176,7 +176,28 @@ BLOCKED_NAS = [
     "D=\"/volume1/Emo shared\"; ssh Administrator@192.168.1.13 \"find '$D' -name x\"",
 ]
 
+BLOCKED_T3_LOGS = [
+    # 21:58 on 2026-12-26, verbatim apart from the pattern: an agent looking
+    # for a Codex timeout read 612 MB of T3 logs that Loki already held.
+    "cd ~/.t3/userdata/logs && grep -l 'did not answer' provider/events.*.log",
+    "grep -rn 'did not answer' ~/.t3/userdata/logs",
+    "rg 'thread/resume' /home/wizard/.t3/userdata/logs/provider",
+    "cd /home/wizard/.t3/userdata/logs; rg resume",
+    "cat ~/.t3/userdata/logs/server.trace.ndjson.* | grep resume",
+    "find ~/.t3/userdata/logs -name '*.log' -newer x",
+    "ls -t ~/.t3/userdata/logs/provider/*.log | head -50 | xargs grep -l resume",
+]
+
 ALLOWED = [
+    # One named T3 log file, and a shallow listing of the folder.
+    # 2>&1 duplicates a descriptor: the 1 is not a path. On 2026-12-26 it
+    # read as a directory inside the folder the command had cd'd into.
+    "cd ~/.t3/userdata/logs; tail -n 30000 server.trace.ndjson | jq -c '.status' 2>&1 | sort | uniq -c",
+    "cd ~/.claude/projects/-home-wizard-code; tail -n 5 a.jsonl | jq -c .type 2>&1 | head",
+    "cd ~/.t3/userdata/logs; jq -c .status server.trace.ndjson >&2",
+    "tail -n 200 ~/.t3/userdata/logs/server.trace.ndjson",
+    "grep -c resume ~/.t3/userdata/logs/server.trace.ndjson",
+    "ls -la ~/.t3/userdata/logs",
     # The NAS's instant sources, shallow listings, and work off /volume1.
     "ssh Administrator@192.168.1.13 'df -h /volume1'",
     "ssh Administrator@192.168.1.13 'sudo btrfs qgroup show -prce --raw /volume1'",
@@ -282,7 +303,14 @@ class Blocks(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 hit = check(cmd)
                 self.assertIsNotNone(hit, cmd)
-                self.assertIn("homelab claude-usage", hit)
+                self.assertIn("homelab claude-sessions sql", hit)
+
+    def test_t3_log_scans(self):
+        for cmd in BLOCKED_T3_LOGS:
+            with self.subTest(cmd=cmd):
+                hit = check(cmd)
+                self.assertIsNotNone(hit, cmd)
+                self.assertIn('unit=~"t3-serve@.*"', hit)
 
     def test_whole_disk_scans(self):
         for cmd in BLOCKED_WIDE:
