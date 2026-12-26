@@ -3509,6 +3509,13 @@ serverFiles:
               severity: warning
             annotations:
               summary: "NAS boot watchdog has held boot report posts or issues for 3h: Slack or Forgejo refuses them (see the NAS log)"
+          - alert: PowercheckBootLogBlind
+            expr: powercheck_boot_lc_mark_age_seconds{job="powercheck"} > 7200 and on() powercheck_boot_wrapper_up{job="powercheck"} == 1
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog has not read the iDRAC lifecycle log for 2h while the R730 answers: without it a hang before the network comes up gets no ForceRestart (see the NAS log)"
           # Renamed from HighPowerUsage 2026-08-10: the name was shared with the
           # T4 GPU rule in the "Nvidia Tesla T4 GPU" group. Two unrelated alerts
           # under one alertname means Alertmanager (which groups by alertname)

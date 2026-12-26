@@ -95,6 +95,7 @@ graph TB
 - grafana (Grafana's own state since 2026-12-26: role `grafana`, CONNECTION LIMIT 8, pool 5)
 - roundcubemail (since 2026-12-26: role `roundcubemail`, CONNECTION LIMIT 5)
 - speedtest (since 2026-12-26: role `speedtest`, CONNECTION LIMIT 5)
+- shlink (since 2026-12-26: role `shlink`, CONNECTION LIMIT 12)
 - 5 active PG roles
 
 ### MySQL standalone
@@ -116,11 +117,10 @@ The InnoDB Cluster's leftovers (a CR stuck in deletion since 2026-04-18 on the f
 - forgejo
 - uptimekuma
 - freshrss
-- shlink
 - phpipam
 - `verify_probe`, written by the MySQL verify Job
 
-Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail and speedtest (2026-12-26). Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
+Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail, speedtest and shlink (2026-12-26). Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
 
 Grafana moved to Postgres on 2026-12-26 as a fresh start; its `grafana` schema stays here read-only, with the user and Vault role `mysql-grafana`, until the MySQL clean-up step of `docs/plans/2026-12-26-mysql-to-postgres-plan.md`.
 
@@ -200,12 +200,13 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 - langfuse (Vault static role `pg-langfuse`, Tuesday 10:07)
 - speedtest (Vault static role `pg-speedtest`, Tuesday 10:16)
 - roundcubemail (Vault static role `pg-roundcubemail`, Tuesday 10:22)
+- shlink (Vault static role `pg-shlink`, Tuesday 10:24)
 - grafana (Vault static role `pg-grafana`, Tuesday 10:02)
 
 **MySQL Rotation**:
 - speedtest (the MySQL copy, until its schema is dropped)
 - nextcloud
-- shlink
+- shlink (the MySQL copy, until its schema is dropped)
 - grafana (`mysql-grafana`, unused since 2026-12-26 until the clean-up step)
 - uptimekuma
 - phpipam, plus the read-only `mysql-phpipam-read`
