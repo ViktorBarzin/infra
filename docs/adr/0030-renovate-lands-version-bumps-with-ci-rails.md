@@ -67,4 +67,4 @@ Viktor decided, after a grilling session and two challenger reviews of a first s
 
 A review of the build added one rule: a verify pipeline applies beside push pipelines, so a ConfigMap lock (`woodpecker/infra-apply-lock`) keeps a push pipeline's apply-to-state-push and a verify's revert-to-push apart, a push pipeline holding it rebases onto the newest master first, and a verify pushes its revert before the rollback apply.
 
-The diff base of a push pipeline comes from the previous push pipeline, not `CI_PREV_COMMIT_SHA`: Woodpecker sets that from the previous pipeline of any event, which would now often be a verify or cron pipeline. Details: `docs/runbooks/renovate.md`, "Rails".
+The verify pipelines and the redispatch cron run on Woodpecker repo 1 (the GitHub registration of this repo), because the CI token belongs to the GitHub-forge Woodpecker user and cannot start pipelines on repo 82. The diff base of a push pipeline comes from the previous push pipeline, not `CI_PREV_COMMIT_SHA`: Woodpecker sets that from the previous pipeline of any event, so any manual or cron pipeline on repo 82 would move it. Details: `docs/runbooks/renovate.md`, "Rails".

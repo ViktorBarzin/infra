@@ -4,16 +4,26 @@
 # The push pipeline (default.yml) prepares and applies a Renovate bump, pushes
 # its state, and hands the verify off: it writes the rails workspace into one
 # ConfigMap woodpecker/renovate-rails-<push pipeline>, pinned to the commit it
-# pushed, and starts this pipeline through the Woodpecker API:
+# pushed, and starts this pipeline through the Woodpecker API on repo 1, the
+# GitHub registration of this repo (repo 82, the Forgejo one, runs the push
+# pipelines):
 #
-#   POST /api/repos/82/pipelines
+#   POST /api/repos/1/pipelines
 #   {"branch":"master","variables":{"PIPELINE":"renovate-verify",
 #     "RAILS_HANDOFF":"renovate-rails-<n>"}}
+#
+# Repo 1 because secret/ci/global woodpecker_api_token is the GitHub-forge
+# Woodpecker user's: Woodpecker resolves a manual pipeline's branch with the
+# caller's forge token, so that token cannot start one on repo 82. Repo 1
+# already runs the deploy and cron pipelines. Its clone comes from the GitHub
+# mirror; the verify step fetches the pinned commit from Forgejo.
 #
 # Woodpecker cancels running push pipelines on each push
 # (cancel_previous_pipeline_events = push, pull_request), never a manual one,
 # so a human push no longer cancels a bump's 10-minute alert watch or waits
-# for it. This pipeline claims the hand-off, checks out the pinned commit,
+# for it. Repo 1's timeout was raised from 60 to 120 minutes on 2026-12-26
+# (PATCH /api/repos/1 {"timeout":120}), like repo 82's: the watch can restart
+# up to 60 minutes after the apply, and a revert waits for the apply lock. This pipeline claims the hand-off, checks out the pinned commit,
 # verifies each stack, reverts a failed bump on the newest master, applies the
 # reverted tree, pushes (CI skip marker on the head), and deletes the
 # hand-off. A reverted bump turns this pipeline red; InfraCIRed reads push

@@ -77,15 +77,21 @@ EXTRA_SNAPSHOTS="cnpg=dbaas/postgresql-backup"
 ROLLBACK_WATCH=${RAILS_ROLLBACK_WATCH:-120}
 # Hand-off to the verify pipeline. The Woodpecker read API needs no token (the
 # repo is public); starting a pipeline uses secret/ci/global
-# woodpecker_api_token.
+# woodpecker_api_token. That token is the GitHub-forge Woodpecker user's, and
+# Woodpecker resolves a manual pipeline's branch through the repo's forge with
+# the caller's forge token, so it can start pipelines on repo 1 (the GitHub
+# registration of this repo, where the deploy and cron pipelines already run)
+# and not on repo 82 (Forgejo). The verify pipelines run on repo 1; the push
+# pipelines stay on repo 82.
 WP_API=${RAILS_WOODPECKER_API:-http://woodpecker-server.woodpecker.svc.cluster.local/api}
-WP_REPO=${RAILS_WOODPECKER_REPO:-82}
+WP_REPO=${RAILS_WOODPECKER_REPO:-1}
+WP_PUSH_REPO=${RAILS_WOODPECKER_PUSH_REPO:-82}
 VERIFY_PIPELINE=renovate-verify
 HANDOFF_LABEL=renovate-rails/handoff
 # The workspace files stage_finish reads, plus the .rails_baseline_* files.
 HANDOFF_FILES=".rails_mode .rails_reason .rails_commits .rails_stacks .rails_since .rails_snapshots .platform_failed .app_failed .apply_transient .apply_locked"
 # The verify floor's alert window, and the longest the watch may run from the
-# bump's apply when other applies keep restarting it (the repo timeout is 120 min).
+# bump's apply when other applies keep restarting it (repo 1's timeout is 120 min).
 VERIFY_WINDOW=${RAILS_VERIFY_WINDOW:-600}
 WATCH_MAX=${RAILS_WATCH_MAX:-3600}
 # Pushes to master: the first attempt plus 3 retries.
@@ -1417,7 +1423,7 @@ stage_push() { # label
 
 stage_prev_push() {
   local list
-  list=$(wp_api GET "/repos/$WP_REPO/pipelines?branch=master&event=push&perPage=50") || { log "ERROR: Woodpecker did not list the push pipelines" >&2; return 1; }
+  list=$(wp_api GET "/repos/$WP_PUSH_REPO/pipelines?branch=master&event=push&perPage=50") || { log "ERROR: Woodpecker did not list the push pipelines" >&2; return 1; }
   prev_push_commit "${CI_PIPELINE_NUMBER:?}" <<<"$list"
 }
 

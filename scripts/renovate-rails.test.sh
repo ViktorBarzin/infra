@@ -531,11 +531,11 @@ kc() {
 fake_wp_api() {
   local n
   case "$1 $2" in
-    "POST /repos/82/pipelines")
+    "POST /repos/1/pipelines")
       n=$(cat "$WP_NEXT"); echo $((n + 1)) >"$WP_NEXT"; echo "$3" >>"$WP_POSTS"
       jq --arg n "$n" '.[$n] = "pending"' "$WP_STATES" >"$WP_STATES.tmp" && mv "$WP_STATES.tmp" "$WP_STATES"
       echo "{\"number\":$n}" ;;
-    "GET /repos/82/pipelines/"*)
+    "GET /repos/1/pipelines/"*)
       n=${2##*/}
       jq -e --arg n "$n" 'has($n)' "$WP_STATES" >/dev/null || return 22
       jq -c --arg n "$n" '{number: ($n|tonumber), status: .[$n]}' "$WP_STATES" ;;

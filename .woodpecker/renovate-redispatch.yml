@@ -10,11 +10,12 @@
 # push pipeline does the same. Idempotent: a hand-off records its verify
 # pipeline, and a live one is left alone.
 #
-# The cron `renovate-rails-redispatch` on repo 82 (schedule "17 * * * *") was
-# created through the Woodpecker cron API, like the crons on repo 1; it is not
-# in Terraform. Recreate it with:
-#   POST /api/repos/82/cron {"name":"renovate-rails-redispatch",
-#     "schedule":"17 * * * *","branch":"master","enabled":true}
+# The cron `renovate-rails-redispatch` on repo 1 (schedule "47 * * * *"),
+# beside the other infra crons there, was created through the Woodpecker cron
+# API; it is not in Terraform. The verify pipelines run on repo 1 too
+# (renovate-verify.yml says why). Recreate it with:
+#   POST /api/repos/1/cron {"name":"renovate-rails-redispatch",
+#     "schedule":"47 * * * *","branch":"master","enabled":true}
 
 when:
   - event: cron
