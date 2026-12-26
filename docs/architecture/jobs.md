@@ -2,7 +2,7 @@
 
 Jobs answers recruiter mail, collects roles from job boards and pools pay data into Market Buckets. It replaces job-hunter and recruiter-responder. People use it at `https://jobs.viktorbarzin.me`. Code: Forgejo `viktor/jobs` (public), with the spec and plan in `specs/001-jobs` there; the infra steps are its plan's "Infra checklist". Stack: `stacks/jobs`, a `modules/kubernetes/tanstack_app` call plus a worker.
 
-Both Deployments run `replicas = 0` until go-live (build step 15 of the plan), when the stack sets them to 1.
+Both Deployments run 1 replica since go-live on 2026-12-26. Gmail connect is off (`GMAIL_CONNECT=off`) until the Google OAuth client exists and `secret/jobs` `google_client_id` and `google_client_secret` hold it.
 
 | Piece | Value |
 |---|---|

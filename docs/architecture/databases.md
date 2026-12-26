@@ -107,7 +107,7 @@ graph TB
 
 3. **Anti-Affinity**: excludes nodes labelled `nvidia.com/gpu.present=true`, keeping the database off the GPU node.
 
-4. **Resource Allocation**: 4Gi request / 6Gi limit (2Gi InnoDB buffer pool).
+4. **Resource Allocation**: 1Gi request / 2Gi limit, 256 MiB InnoDB buffer pool (4Gi/6Gi and 2 GiB until 2026-12-26, when seven of nine tenants moved to Postgres).
 
 5. **Write tuning** (`mysql-standalone-cnf`, shared by `mysql-v26-cnf`): `skip-log-bin`, `innodb_flush_log_at_trx_commit=2`, `innodb_doublewrite=DETECT_ONLY`, `innodb_flush_neighbors=0`, and `innodb_idle_flush_pct=1` (2026-12-10). The last one stops the page cleaner from writing every dirty page out in each idle second, so repeated updates to the same hot page (Uptime Kuma's heartbeat and stat tables) become one write: `Innodb_data_written` fell from ~38 to ~12 GB/day. `innodb_io_capacity` stays 2000 so free-page production keeps up (`Innodb_buffer_pool_wait_free` is the counter to watch). The StatefulSet has no config hash, so a cnf change takes effect at the next restart; apply it live with `SET GLOBAL` as well.
 

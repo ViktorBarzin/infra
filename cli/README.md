@@ -220,7 +220,7 @@ prints the bare token to stdout so it composes in `$(…)`; it's read-tier like
 not tied to whoever first wrote the workflow (the user's key must be enrolled on
 the HA host).
 
-### v0.79 verbs: ha who
+### v0.81 verbs: ha who
 
 | Command | Tier | What it does |
 |---|---|---|
