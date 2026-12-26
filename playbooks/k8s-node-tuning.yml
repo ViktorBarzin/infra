@@ -848,10 +848,36 @@
       register: containerd_timeout_dropin
       tags: containerd
 
-    - name: systemd reads the containerd drop-in
+    # containerd opens its metadata with bbolt's NoFreelistSync, a hard-coded
+    # default (plugins/metadata/plugin.go), so every start rebuilds the
+    # freelist by walking every page of meta.db. bbolt maps the file with
+    # MADV_RANDOM, which turns readahead off, so each page is its own 4 KiB
+    # read. On the shared spindle that took 3m52s to 6m23s per worker on
+    # 2026-12-26 (meta.db 48-64 MB); on node3's 56 MB file 14,467 random reads
+    # took 578 s against 4.65 s to read it end to end. Reading the file once,
+    # sequentially, puts every page in the page cache before bolt.Open, so the
+    # walk takes well under a second. Remove this when containerd stops walking
+    # the file with readahead off: containerd/containerd#14887, or a bbolt
+    # release with NoMadviseRandom (etcd-io/bbolt#939) adopted by containerd.
+    # A node without the file yet (first start) skips the read.
+    - name: containerd reads its metadata file sequentially before it opens it
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/containerd.service.d/20-prefetch-metadata.conf
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml. Edits here are overwritten.
+          # Why: containerd/containerd#14887 (see the playbook comment).
+          [Service]
+          ExecStartPre=/bin/sh -c '[ ! -e /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db ] || cat /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db > /dev/null'
+        owner: root
+        group: root
+        mode: "0644"
+      register: containerd_prefetch_dropin
+      tags: containerd
+
+    - name: systemd reads the containerd drop-ins
       ansible.builtin.systemd_service:
         daemon_reload: true
-      when: containerd_timeout_dropin.changed
+      when: containerd_timeout_dropin.changed or containerd_prefetch_dropin.changed
       tags: containerd
 
     # discard_unpacked_layers deletes the compressed layer blob once it has been
