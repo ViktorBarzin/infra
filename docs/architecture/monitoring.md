@@ -521,6 +521,20 @@ spec:
 - Pod resource usage
 - Application-specific metrics
 
+### What Grafana keeps in code
+
+Everything a person needs in Grafana is provisioned, so Grafana's own database holds only history (alert state, dashboard versions, short links, sessions) and can start empty:
+
+| Item | Where |
+|---|---|
+| Dashboards and their folders, including "Home Server" | `dashboards/*.json`, folder per file in `local.dashboard_folders` (`grafana.tf`), synced by the dashboard sidecar |
+| Data sources | `grafana_datasource=1` ConfigMaps; "Prometheus" (uid `PBFA97CFB590B2093`) in `grafana.tf`, "Loki" (uid `P8E80F9AEF21F6940`) in `loki.tf` |
+| Alert rule "High GPU Temperature", 4 contact points, the notification policy, template `ha_template` | `grafana_alerting.yaml`, mounted at `/etc/grafana/provisioning/alerting`; the Home Assistant webhook credentials come from Vault `secret/platform` (`grafana_ha_webhook_token`, `grafana_ha_webhook_password`) through ExternalSecret `grafana-alerting-secrets` |
+| Private folders "Finance (Personal)", "Security (Personal)", "Finance (Anca)" | `null_resource.grafana_admin_only_folder_acl` |
+| Org Admin for `vbarzin@gmail.com` and `emil.barzin@gmail.com` | `null_resource.grafana_org_admins`; every other login signs up as Viewer |
+
+Provisioned items are read-only in the UI. A dashboard or alert made in the UI lives only in the database: export it into these files to keep it. The two null_resources carry `local.grafana_database` as a trigger, so they run again when Grafana moves to another database.
+
 ### Alert Definitions
 
 #### Infrastructure Alerts

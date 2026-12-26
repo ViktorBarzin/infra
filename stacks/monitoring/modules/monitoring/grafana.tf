@@ -93,6 +93,59 @@ resource "kubernetes_manifest" "grafana_db_creds" {
   }
 }
 
+# The main Prometheus data source. 23 dashboards and the GPU alert rule refer
+# to it by this uid. It lived only in Grafana's database (made by hand long
+# ago) until Grafana moved to an empty Postgres database on 2026-12-26.
+resource "kubernetes_config_map" "grafana_prometheus_datasource" {
+  metadata {
+    name      = "grafana-prometheus-datasource"
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
+    labels = {
+      grafana_datasource = "1"
+    }
+  }
+  data = {
+    "prometheus-datasource.yaml" = yamlencode({
+      apiVersion = 1
+      datasources = [{
+        name      = "Prometheus"
+        type      = "prometheus"
+        uid       = "PBFA97CFB590B2093"
+        access    = "proxy"
+        url       = "http://prometheus-server"
+        isDefault = false
+        editable  = false
+      }]
+    })
+  }
+}
+
+# Alert rule, contact points, notification policy and template
+# (grafana_alerting.yaml). The chart mounts this at
+# /etc/grafana/provisioning/alerting (extraConfigmapMounts); Grafana reads it at
+# start, and Reloader restarts Grafana when it changes. file(), not
+# templatefile(): the content is full of Go-template braces.
+resource "kubernetes_config_map" "grafana_alerting" {
+  metadata {
+    name      = "grafana-alerting"
+    namespace = kubernetes_namespace.monitoring.metadata[0].name
+  }
+  data = {
+    "alerting.yaml" = file("${path.module}/grafana_alerting.yaml")
+  }
+}
+
+locals {
+  # Grafana's own database, as host:port/name. The two null_resources below
+  # carry it as a trigger: a new database starts empty, so both have to run
+  # again after a switch.
+  grafana_database = "mysql://${var.mysql_host}:3306/grafana"
+
+  # Grafana logins (Authentik usernames) that hold the org Admin role. Every
+  # other login signs up as Viewer (grafana.ini auto_assign_org_role).
+  grafana_org_admins = ["vbarzin@gmail.com", "emil.barzin@gmail.com"]
+}
+
 locals {
   # Dashboard folder assignments
   dashboard_folders = {
@@ -107,6 +160,12 @@ locals {
     "core_dns.json"        = "Networking"
     "nginx_ingress.json"   = "Networking"
     "network_traffic.json" = "Networking"
+    # Made in the UI in 2024 and put into code on 2026-12-26 before Grafana
+    # started on an empty Postgres database. It sat in General, which the
+    # sidecar cannot use (see below), so it moved here.
+    "nginx-ingress-nextgen.json" = "Networking"
+    # Made in the UI, put into code on 2026-12-26 like the one above.
+    "traefik.json" = "Cluster"
     # Goldmane east-west edge trail (ADR-0014). MUST be listed: the fallback
     # folder is "General", which aborts the whole provisioning walk.
     "east-west-traffic.json" = "Networking"
@@ -118,6 +177,12 @@ locals {
     "ups.json"                   = "Hardware"
     "nvidia.json"                = "Hardware"
     "rpi-sofia.json"             = "Hardware"
+
+    # Home Server: made in the UI, put into code on 2026-12-26 (see above).
+    # The folder also holds the "High GPU Temperature" rule in
+    # grafana_alerting.yaml.
+    "proxmox-via-prometheus.json" = "Home Server"
+    "idrac-old-host-stats.json"   = "Home Server"
 
     # Operations
     "backup_health.json" = "Operations"
@@ -205,7 +270,8 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
 
   # Re-runs when a dashboard in this folder is added, removed or edited. That
   # is when the dashboard sidecar can rebuild the folder and drop its ACL.
-  # Grafana keeps folders and ACLs in MySQL, so a pod restart does not.
+  # Grafana keeps folders and ACLs in its database, so a pod restart does not.
+  # It also re-runs when Grafana moves to another (empty) database.
   #
   # This used to be `always = timestamp()`, which made every plan of the
   # monitoring stack non-empty, so nightly drift detection counted monitoring
@@ -214,8 +280,9 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
   # code-yizt). What that trade gives up: a permission edited by hand in the
   # UI is no longer put back by the next unrelated monitoring apply.
   triggers = {
-    folder  = each.key
-    viewers = join(",", each.value)
+    folder   = each.key
+    viewers  = join(",", each.value)
+    database = local.grafana_database
     dashboards = sha1(join(",", [
       for f in sort(tolist(fileset("${path.module}/dashboards", "*.json"))) :
       "${f}:${filesha1("${path.module}/dashboards/${f}")}"
@@ -281,6 +348,49 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
   ]
 }
 
+# Org Admin for the logins in local.grafana_org_admins. auth.proxy signs every
+# new login up as Viewer and never changes the role of an existing one, so the
+# role is set here. Re-runs when the list or Grafana's database changes.
+resource "null_resource" "grafana_org_admins" {
+  for_each = toset(local.grafana_org_admins)
+
+  triggers = {
+    login    = each.key
+    database = local.grafana_database
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/bash", "-c"]
+    command     = <<-EOT
+      set -euo pipefail
+      LOGIN='${each.key}'
+      KUBECONFIG_FLAG='--kubeconfig ${var.kube_config_path}'
+      POD=$(kubectl $KUBECONFIG_FLAG get pod -n monitoring -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
+      ADMIN_PW=$(kubectl $KUBECONFIG_FLAG get secret -n monitoring grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)
+
+      gf() {
+        kubectl $KUBECONFIG_FLAG exec -i -n monitoring "$POD" -c grafana -- \
+          curl -sf -u "admin:$ADMIN_PW" -H "Content-Type: application/json" "$@"
+      }
+
+      # Same as the folder ACL step: create the account if the person has not
+      # signed in yet; auth.proxy later signs them into it by login.
+      USER_ID=$(gf "http://localhost:3000/api/users/lookup?loginOrEmail=$LOGIN" </dev/null | jq -r '.id // ""' || true)
+      if [ -z "$USER_ID" ]; then
+        USER_ID=$(jq -n --arg l "$LOGIN" --arg p "$(head -c 32 /dev/urandom | base64)" \
+            '{login:$l, email:$l, name:$l, password:$p}' \
+          | gf -X POST --data-binary @- "http://localhost:3000/api/admin/users" | jq -r '.id')
+        echo "created Grafana user '$LOGIN' (id=$USER_ID)"
+      fi
+
+      echo '{"role":"Admin"}' | gf -X PATCH --data-binary @- "http://localhost:3000/api/org/users/$USER_ID" >/dev/null
+      echo "set org role Admin for '$LOGIN' (id=$USER_ID)"
+    EOT
+  }
+
+  depends_on = [helm_release.grafana]
+}
+
 resource "helm_release" "grafana" {
   namespace        = kubernetes_namespace.monitoring.metadata[0].name
   create_namespace = true
@@ -295,6 +405,12 @@ resource "helm_release" "grafana" {
   chart      = "grafana"
   version    = "14.9.0"
 
-  values     = [templatefile("${path.module}/grafana_chart_values.yaml", { mysql_host = var.mysql_host })]
-  depends_on = [kubernetes_manifest.grafana_db_creds, kubernetes_manifest.external_secret["grafana_admin"]]
+  values = [templatefile("${path.module}/grafana_chart_values.yaml", { mysql_host = var.mysql_host })]
+  depends_on = [
+    kubernetes_manifest.grafana_db_creds,
+    kubernetes_manifest.external_secret["grafana_admin"],
+    kubernetes_manifest.external_secret["grafana_alerting"],
+    kubernetes_config_map.grafana_alerting,
+    kubernetes_config_map.grafana_prometheus_datasource,
+  ]
 }

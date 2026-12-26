@@ -104,6 +104,13 @@ sidecar:
     folderAnnotation: "grafana_folder"
     provider:
       foldersFromFilesStructure: true
+# Alerting provisioning (rule, contact points, policy, template), from
+# ConfigMap grafana-alerting in grafana.tf.
+extraConfigmapMounts:
+  - name: grafana-alerting
+    mountPath: /etc/grafana/provisioning/alerting
+    configMap: grafana-alerting
+    readOnly: true
 dashboardProviders:
   dashboardproviders.yaml:
     apiVersion: 1
@@ -117,6 +124,9 @@ dashboardProviders:
       path: "/var/lib/grafana/dashboards/default"
 envFromSecrets:
   - name: grafana-db-creds
+    optional: false
+  # $GRAFANA_HA_WEBHOOK_* of the contact points in grafana_alerting.yaml.
+  - name: grafana-alerting-secrets
     optional: false
   # Cross-namespace passwords for provisioned datasources backed by
   # rotating Vault static-roles. Each source stack creates the secret
