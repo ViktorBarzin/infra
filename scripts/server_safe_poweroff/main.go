@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -214,6 +215,7 @@ func runBoot(cfg config, m *metrics, st *watchdogState, powerState string, gate 
 		return
 	}
 	b.save = func() error { return saveState(cfg.stateFile, *st) }
+	b.cfg.kernelAddr = net.JoinHostPort(cfg.pveHost, "22")
 	s := b.run(&st.Boot, powerState, gate, powerActed)
 	if powerState == "On" {
 		m.haveBoot = true

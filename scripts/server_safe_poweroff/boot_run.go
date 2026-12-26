@@ -16,6 +16,7 @@ import (
 
 type bootConfig struct {
 	pveURL       string // :8006, configurable for the host drill (watchdog.targets)
+	kernelAddr   string // the host's ssh port, whose answer shows its kernel is up (watchdog.not-a-network-cut)
 	markerURL    string // the maintenance-window marker (pause.window)
 	disableFile  string // powercheck.disable (pause.file)
 	issuesFile   string // boot-issues.json, the issue queue (issue.queue)
@@ -32,6 +33,7 @@ type hostWrapper interface {
 
 type prober interface {
 	httpAnswers(url string) bool
+	tcpAnswers(addr string) bool // the host's kernel answered: connected or refused
 	dnsAnswers(addr string) bool
 	marker(url string) (int, error)
 }
@@ -40,6 +42,7 @@ type idracAPI interface {
 	forceRestart() error
 	lifecycleSince(t time.Time) (string, error)
 	runningJob() (string, error)
+	resetsAfter(mark int64) (newest int64, reset string, err error)
 }
 
 type bootRunner struct {
@@ -63,6 +66,7 @@ type upsGate struct {
 const (
 	pveHomeAssistantURL = "http://192.168.1.8:8123/"
 	opnsenseDNS         = "10.0.20.1:53"
+	lcMarkEvery         = 30 * time.Minute // how often a healthy run moves the lifecycle log mark
 )
 
 // bootStatus is what the run pushes to Prometheus, so the alerts see a
@@ -158,6 +162,25 @@ func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bo
 		o.BootID, o.Uptime = parseBootID(out)
 	}
 	inWindow := st.Window != nil || drill
+	if o.BootID != "" && (st.LCMark == 0 || o.Now.Unix()-st.LCMarkAt >= secs(lcMarkEvery)) {
+		// The host answers: mark the lifecycle log, so a reset logged after
+		// this shows the host rebooted since.
+		if newest, _, err := b.idrac.resetsAfter(0); err != nil {
+			glog.Warningf("boot: lifecycle log mark: %v", err)
+		} else {
+			o.LCNewest = newest
+		}
+	}
+	if o.BootID == "" && !o.PVEUp && (inWindow || st.NoRebootHeld) {
+		o.KernelAnswers = tries(2, func() bool { return b.probe.tcpAnswers(b.cfg.kernelAddr) })
+		if st.LCMark > 0 {
+			_, reset, err := b.idrac.resetsAfter(st.LCMark)
+			if err != nil {
+				glog.Warningf("boot: lifecycle log since the mark: %v", err)
+			}
+			o.ResetLogged, o.ResetsKnown = reset, err == nil
+		}
+	}
 	if (inWindow || st.GuestsHeld) && !o.PVEUp {
 		o.GuestsAnswer = b.opnsenseAnswers() || b.homeAssistantAnswers()
 	}

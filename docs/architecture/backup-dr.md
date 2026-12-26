@@ -967,6 +967,10 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
     was first seen;
   - a slow boot is timed from its own start, which the wrapper's uptime
     gives, not from the old boot's shutdown;
+  - a silent host is power-cycled only when it shows it rebooted or is up:
+    a reset in the iDRAC lifecycle log since it last answered, or its
+    kernel answering TCP on :22 (a refusal counts). A network cut shows
+    neither, so it gets "needs a human", not a ForceRestart;
   - a host that hangs after it answered in an open window gets the same
     heal, 15 min after it went silent; a drill window gives way to it;
   - a refused ForceRestart is retried, up to 3 times a window, then
