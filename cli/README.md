@@ -671,7 +671,9 @@ Both are admin-only: they read `/etc/claude-sessions/reader.env`, which is
 `homelab claude-sessions ingest` is the write half, run as root by
 `claude-sessions-ingest.timer` every hour. It sends only the bytes
 appended to each transcript since the last run, with a dedup token per batch.
-Since 2026-11-11 it also sends the rest of `~/.claude` and `~/.codex`
+Since v0.80 (ADR-0063) transcript lines go to `claude.lines_in`; ClickHouse
+stores each image in them once, in `claude.images`, and the view
+`claude.lines` returns every line as it was. Since 2026-11-11 it also sends the rest of `~/.claude` and `~/.codex`
 (history, plans, tasks, teams, todos, file-history, workflows, settings with
 secrets redacted, and a reduced `~/.claude.json` with project trust,
 user-scope MCP servers and the onboarding flags) to `claude.home_files` and
@@ -1001,6 +1003,19 @@ Rooms come from the `rooms` attribute of `vacuum.yiko`. `photo` and `clean`
 refuse 22:00-08:00 London time, the robot's own do-not-disturb window, unless
 `--night` is set. This is a scoped exception to ADR-0012; see its 2026-11-14
 note. Runbook: `docs/runbooks/london-yiko.md`.
+
+### v0.80: transcript lines go to claude.lines_in
+
+- `claude-sessions ingest` inserts transcript lines into `claude.lines_in`
+  instead of `claude.lines`, which is now a view. ClickHouse cuts each image
+  out of the line, stores it once by hash in `claude.images`, and keeps the
+  rest in `claude.lines_store`. Reading `claude.lines` gives the same rows,
+  byte for byte, as before.
+- An older binary fails its first transcript insert with `ACCESS_DENIED` and
+  stops; `t3-provision-users` installs v0.80 from master.
+- `claude-sessions schema` lists `lines` (view), `lines_store` and `images`.
+
+Design: ADR-0063, `docs/architecture/claude-session-store.md`.
 
 ### v0.70: Pi and Codex in the session store; claude-usage counts Pi
 

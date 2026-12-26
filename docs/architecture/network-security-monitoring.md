@@ -89,17 +89,22 @@ read-only, 120 s, 2 GB, 100,000 rows). Passwords in Vault
 The reader credential is on the devvm at `/etc/netsec/reader.env`,
 `root:sudo 0640`; Viktor is the only member of `sudo`.
 
-**Backup: rollups only.** `backup.sh` (CronJob `clickhouse-backup`, 01:40)
-saves `DATABASE claude` plus every `netsec` table named `*_hourly`, listed at
-run time, to `/srv/nfs/claude-sessions-backup/`, which reaches the sda mirror
-and Synology like the claude backups. Viktor chose this on 2026-11-11 because
-the rollups are kept forever and cannot be rebuilt; the full raw tables (about
-75 GB at steady state) would not fit Synology, which runs 91-98% full. The
-rollups still hold which address looked up which name each hour, so that much
-browsing data is now on NFS and the Synology, relaxing plan decision 7. The raw
-tables stay off both. Restore: `docs/runbooks/restore-claude-sessions.md`,
-"netsec rollups". Losing the PVC loses
-history, not protection.
+**Backup: every table.** `backup.sh` (CronJob `clickhouse-backup`, started by
+the host's nightly chain at about 00:01 UTC) saves `DATABASE netsec`, raw
+tables included, with `claude` and `langfuse`, to
+`/srv/nfs/claude-sessions-backup/`, which reaches the sda mirror and Synology
+like the claude backups. From 2026-11-11 to 2026-12-26 it saved only the
+`*_hourly` rollups: Viktor left the raw tables out because at their steady
+state (about 75 GB, the 365-day TTL full) they would not fit the Synology,
+which then ran 91-98% full. ADR-0062 made `netsec.technitium` the only DNS
+history older than 14 days, and ADR-0063 put the raw tables back. The chain
+hard-links a full's unchanged files to the previous full, so each week adds
+only new parts and parts that merges rewrote. The raw tables were 9.4 GiB on
+2026-12-26, 46 days after the first row, and grow toward the 75 GB until the
+TTL starts to drop rows. Browsing data is on NFS and the Synology, which plan
+decision 7 had ruled out. Restore: `docs/runbooks/restore-claude-sessions.md`,
+"Restore langfuse and netsec". Losing the PVC loses only what was written after
+the last backup.
 
 **Not in Grafana.** Every Authentik user is a Grafana Viewer, and OSS Grafana
 cannot restrict a datasource, so netsec has no Grafana datasource (plan
