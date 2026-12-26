@@ -287,14 +287,11 @@ mqtt_ha=$(vault kv get -field=mqtt_london_ha secret/wifi)
 # never on a command line on the router.
 # shellcheck disable=SC2086
 printf -- '-u site-agent\n-P %s\n' "$mqtt_agent" | ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'umask 077; cat > /tmp/site-agent.mqtt.new'
-# Mosquitto's password file: mosquitto-nossl has no mosquitto_passwd, so the
-# hashes are made here; a line that still matches its password is kept, so an
-# unchanged password rewrites nothing.
+# Mosquitto's password file holds the passwords in plain text: mosquitto-nossl
+# is built without OpenSSL and compares the file as written, so a PBKDF2 line
+# never matches. The file is mode 600, like the bridge password elsewhere.
 # shellcheck disable=SC2086
-ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'cat /etc/mosquitto/passwd 2>/dev/null || true' >"$tmp/mosquitto.passwd.cur"
-# shellcheck disable=SC2086
-printf 'site-agent\t%s\nha-london\t%s\n' "$mqtt_agent" "$mqtt_ha" |
-	python3 "$SA_DIR/mosquitto_passwd.py" "$tmp/mosquitto.passwd.cur" |
+printf 'site-agent:%s\nha-london:%s\n' "$mqtt_agent" "$mqtt_ha" |
 	ssh -o BatchMode=yes $SSH_OPTS "$ROUTER" 'umask 077; cat > /tmp/mosquitto.passwd.new'
 unset mqtt_agent mqtt_ha
 # shellcheck disable=SC2086
