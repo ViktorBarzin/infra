@@ -1,0 +1,212 @@
+# Windows Server 2025 Standard (Desktop Experience) evaluation, Proxmox VM 301.
+#
+# A test box for multi-user remote desktop (docs/research/2026-12-26-multi-user-
+# remote-desktop.md). It runs Microsoft's free 180-day evaluation and stays
+# unlicensed: no product key, no KMS. It sits on VLAN 10 next to the devvm,
+# not on the home LAN with VM 300, and shares no disk or network with VM 300.
+#
+# Windows installs itself from Microsoft's evaluation ISO, the VM's one CD,
+# and reads autounattend.xml from a read-only USB stick image that
+# terraform_data.unattend_usb builds on the Proxmox host. The stick also holds
+# the virtio-win guest tools (network driver, QEMU guest agent), which the
+# first logon installs. The Administrator
+# password is in Vault at secret/windows-server-eval (administrator_password)
+# and in Vaultwarden as "winsrv-eval".
+#
+# The VM holds no data anyone needs. The evaluation ends 180 days after
+# install; remove the VM then by deleting this stack's resources.
+
+ephemeral "vault_kv_secret_v2" "eval" {
+  mount = "secret"
+  name  = "windows-server-eval"
+}
+
+# The stacks/infra key: root on the Proxmox host from VLAN 20 and the devvm.
+ephemeral "vault_kv_secret_v2" "infra" {
+  mount = "secret"
+  name  = "infra"
+}
+
+# root@pam's password, as stacks/ha-fleet-sim uses it: only root@pam may set
+# a VM's QEMU args (kvm_arguments below), an API token may not.
+ephemeral "vault_kv_secret_v2" "pve" {
+  mount = "secret"
+  name  = "ha-fleet-sim"
+}
+
+locals {
+  vm_id    = 301
+  pve_host = "192.168.1.127"
+  # A FAT image of the answer-file stick, in the iso store under an .iso name.
+  unattend = "windows-server-eval-unattend.iso"
+  # Bump to rebuild the unattend ISO after the password in Vault changes.
+  # The state holds no hash of the password, so it cannot see the change.
+  unattend_secrets_version = 1
+}
+
+provider "proxmoxbpg" {
+  endpoint = "https://${local.pve_host}:8006/"
+  username = "root@pam"
+  password = ephemeral.vault_kv_secret_v2.pve.data["pve_root_password"]
+  # PVE's self-signed certificate, as for the telmate provider in stacks/infra.
+  insecure = true
+}
+
+# Microsoft's evaluation ISO: build 26100.1742, en-US, from the evaluation
+# center's direct link (https://go.microsoft.com/fwlink/?linkid=2293312), no
+# sign-up. It holds the Standard and Datacenter editions, Core and Desktop
+# Experience; autounattend.xml picks Standard Desktop Experience.
+resource "proxmox_download_file" "windows_iso" {
+  provider           = proxmoxbpg
+  node_name          = "pve"
+  datastore_id       = "local"
+  content_type       = "iso"
+  file_name          = "windows-server-2025-eval-26100.1742-en-us.iso"
+  url                = "https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso"
+  checksum           = "d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d"
+  checksum_algorithm = "sha256"
+  overwrite          = false
+}
+
+# Source of the guest tools copied onto the USB stick image.
+resource "proxmox_download_file" "virtio_iso" {
+  provider           = proxmoxbpg
+  node_name          = "pve"
+  datastore_id       = "local"
+  content_type       = "iso"
+  file_name          = "virtio-win-0.1.302.iso"
+  url                = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso"
+  checksum           = "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
+  checksum_algorithm = "sha256"
+  overwrite          = false
+}
+
+# The answer file holds the Administrator password, so it is built on the
+# Proxmox host from an ephemeral read and never enters the state. The image is
+# readable by root only, as the cloud-init snippets with passwords are.
+resource "terraform_data" "unattend_usb" {
+  triggers_replace = [
+    filesha256("${path.module}/autounattend.xml.tftpl"),
+    local.unattend_secrets_version,
+    proxmox_download_file.virtio_iso.id,
+  ]
+
+  connection {
+    type        = "ssh"
+    user        = "root"
+    host        = local.pve_host
+    private_key = ephemeral.vault_kv_secret_v2.infra.data["ssh_private_key"]
+  }
+
+  provisioner "remote-exec" {
+    inline = ["install -d -m 700 /root/windows-server-eval-unattend"]
+  }
+
+  provisioner "file" {
+    destination = "/root/windows-server-eval-unattend/autounattend.xml"
+    content = templatefile("${path.module}/autounattend.xml.tftpl", {
+      administrator_password = ephemeral.vault_kv_secret_v2.eval.data["administrator_password"]
+    })
+  }
+
+  provisioner "remote-exec" {
+    inline = [
+      "set -e",
+      "umask 077",
+      "w=/root/windows-server-eval-unattend",
+      "img=/var/lib/vz/template/iso/${local.unattend}",
+      "isoinfo -R -x /virtio-win-guest-tools.exe -i /var/lib/vz/template/iso/${proxmox_download_file.virtio_iso.file_name} > $w/virtio-win-guest-tools.exe",
+      "rm -f $img.new && truncate -s 64M $img.new && mkfs.vfat -n UNATTEND $img.new >/dev/null",
+      "install -d -m 700 $w/mnt && mount -o loop $img.new $w/mnt",
+      "cp $w/autounattend.xml $w/virtio-win-guest-tools.exe $w/mnt/ && umount $w/mnt",
+      "mv $img.new $img && chmod 600 $img",
+      "rm -rf $w",
+    ]
+  }
+}
+
+resource "proxmox_virtual_environment_vm" "eval" {
+  provider    = proxmoxbpg
+  depends_on  = [terraform_data.unattend_usb]
+  name        = "windows-server-eval"
+  node_name   = "pve"
+  vm_id       = local.vm_id
+  description = "Windows Server 2025 Standard evaluation (180 days, unlicensed) for remote desktop tests. stacks/windows-server-eval. Not VM 300."
+  tags        = ["windows", "evaluation", "terraform"]
+
+  # A test box: it does not start with the host and is not in a restart wave.
+  on_boot         = false
+  started         = true
+  stop_on_destroy = true
+
+  # SeaBIOS: on an empty disk the Windows CD boots with no "press any key"
+  # prompt, which OVMF would show, so the install needs no console input.
+  # Proxmox pins the machine version of Windows guests at create time, so a
+  # QEMU upgrade does not change the hardware Windows sees.
+  machine = "pc-q35-11.1"
+  bios    = "seabios"
+
+  cpu {
+    cores = 4
+    type  = "host"
+  }
+
+  memory {
+    dedicated = 8192
+  }
+
+  operating_system {
+    type = "win11"
+  }
+
+  # The agent comes from the virtio-win guest tools at first logon, some
+  # 20 to 30 minutes after the VM first starts; create waits for it.
+  agent {
+    enabled = true
+    timeout = "45m"
+  }
+
+  # Thin on local-lvm; Windows uses about 15 GB of it after install. A plain
+  # SATA disk as on VM 300: Windows Setup has the driver built in. With
+  # discard, SSD emulation and I/O caps, Setup wrote the partition table and
+  # then sat at "Searching for disks" for good (also on virtio-scsi).
+  disk {
+    interface    = "sata3"
+    datastore_id = "local-lvm"
+    size         = 64
+  }
+
+  cdrom {
+    interface = "sata0"
+    file_id   = proxmox_download_file.windows_iso.id
+  }
+
+  # The answer-file stick on its own USB controller, as stacks/ha-fleet-sim
+  # attaches its stick. Setup searches removable drives for autounattend.xml.
+  # Setting QEMU args needs root@pam, hence the provider login. (Two extra
+  # CDs on the SATA controller instead left Setup hung at "Searching for
+  # disks", with diskpart hung too.)
+  kvm_arguments = join(" ", [
+    "-device qemu-xhci,id=unattendxhci",
+    "-drive file=/var/lib/vz/template/iso/${local.unattend},if=none,id=unattendusb,format=raw,readonly=on",
+    "-device usb-storage,bus=unattendxhci.0,drive=unattendusb,removable=on",
+  ])
+
+  boot_order = ["sata3", "sata0"]
+
+  # VLAN 10 (management, 10.0.10.0/24, Kea DHCP on OPNsense), where the devvm
+  # is, so remote desktop clients there reach it. VM 300 is on the home LAN.
+  network_device {
+    bridge  = "vmbr1"
+    vlan_id = 10
+    model   = "virtio"
+  }
+}
+
+output "vm_id" {
+  value = proxmox_virtual_environment_vm.eval.vm_id
+}
+
+output "ipv4_addresses" {
+  value = proxmox_virtual_environment_vm.eval.ipv4_addresses
+}
