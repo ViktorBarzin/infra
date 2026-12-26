@@ -19,12 +19,16 @@
 # hot volumes and databases go; docs/architecture/storage.md), each its own PVC:
 #   metadata (LMDB)  1Gi, grows to 10Gi. Never on NFS: LMDB needs real locks
 #                    and fsync.
-#   data (blocks)    20Gi, grows to 100Gi. On 2026-11-21 the SAS thin pool
+#   data (blocks)    20Gi, grows to 260Gi. On 2026-11-21 the SAS thin pool
 #                    (sas/data, 537.6 GiB) had 189.6 GiB written (21.5%), with
-#                    530 GiB already promised to its volumes; SASThinPoolFilling
-#                    warns at 80% (430 GiB), so about 240 GiB is really free.
-#                    100Gi keeps Garage under half of that. Each copy on NFS
-#                    adds to the 3.3 of 4.0 TB already used there (87%).
+#                    530 GiB already promised to its volumes; 100Gi kept
+#                    Garage under half of what was free below the 80% line.
+#                    260Gi since 2026-12-26: the Postgres WAL archive
+#                    (bucket pg-cluster-v18-wal, quota 160 GiB, peak about
+#                    130 GB) came on top of the 100Gi. Viktor accepted the
+#                    pool reaching 74-82% at that peak (pool 58.6% used that
+#                    day), and SASThinPoolFilling moved to 85%. Each copy on
+#                    NFS adds to the 3.3 of 4.0 TB already used there (87%).
 #                    Raise the limit only after checking both.
 #
 # Credentials (Vault, written here write-only from ephemeral random values,
@@ -208,7 +212,7 @@ resource "kubernetes_persistent_volume_claim" "data" {
     annotations = {
       "resize.topolvm.io/threshold"     = "20%"
       "resize.topolvm.io/increase"      = "50%"
-      "resize.topolvm.io/storage_limit" = "100Gi"
+      "resize.topolvm.io/storage_limit" = "260Gi"
     }
   }
   spec {
@@ -519,8 +523,9 @@ locals {
   app_buckets = {
     # realestate-crawler web/ worker (bead wm-c4fg): listing photos and
     # floorplans (images/), LiDAR squares (lidar/), police.uk and Defra
-    # answers, the ONSPD and OS Open Roads zips. 50 GiB is half of the data
-    # volume's 100Gi limit, so Cloud Buckets keep the other half.
+    # answers, the ONSPD and OS Open Roads zips. 50 GiB was half of the data
+    # volume's 100Gi limit before the WAL archive, so Cloud Buckets keep the
+    # other half.
     wrongmove = { namespace = "wrongmove", quota_gib = 50, key_version = 1 }
     # The HA fleet's backup store (stacks/ha-fleet-backups): every Site's
     # nightly and pre-Reset Home Assistant backups and the golden backup.
@@ -543,6 +548,16 @@ locals {
     # backup = false: the events are a week-long copy (stacks/langfuse
     # events_cleanup.tf deletes older ones); the Session store is the record.
     langfuse = { namespace = "langfuse", quota_gib = 20, key_version = 1, backup = false }
+    # The WAL archive and weekly base backups of dbaas/pg-cluster-v18,
+    # written by the CNPG Barman Cloud plugin (stacks/cnpg, ObjectStore in
+    # stacks/dbaas; docs/plans/2026-12-26-postgres-wal-archive.md). The
+    # ObjectStore keeps a 14-day recovery window, and barman keeps the newest
+    # base older than that: up to 4 bases and 28 days of WAL, about 130 GB at
+    # 45 GB of databases and 4-9 GB of WAL a day. 160 GiB leaves margin. A
+    # full bucket stops archiving and WAL piles up in pg_wal, so the alerts
+    # in stacks/monitoring (group "Postgres WAL archive") fire at 80%.
+    # history = false: the backup copies it to current/ only (files/backup_sync.sh).
+    "pg-cluster-v18-wal" = { namespace = "dbaas", quota_gib = 160, key_version = 1, history = false }
   }
 
   app_bucket_env = { for b in keys(local.app_buckets) : b => upper(replace(b, "-", "_")) }
@@ -747,7 +762,8 @@ resource "kubernetes_job_v1" "app_buckets" {
 # deletes moved to /srv/nfs/cloud-buckets/<YYYY-MM-DD>/<bucket>/; the newest 7
 # dated directories stay (files/backup_sync.sh). Cloud's `cloud bucket
 # restore` (B26c) reads that layout. So an object that changed every night has
-# up to 8 copies: current plus 7 dated ones. /srv/nfs goes on to sda by
+# up to 8 copies: current plus 7 dated ones. An app bucket marked
+# history = false gets current/ only (NO_HISTORY_BUCKETS). /srv/nfs goes on to sda by
 # nfs-mirror and to the Synology by offsite-sync, like every other dump.
 #
 # The directory must exist on the PVE host before the first run, owned by the
@@ -874,6 +890,11 @@ resource "kubernetes_cron_job_v1" "backup" {
               env {
                 name  = "PUSHGATEWAY"
                 value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
+              }
+              env {
+                # App buckets marked history = false (local.app_buckets).
+                name  = "NO_HISTORY_BUCKETS"
+                value = join(",", sort([for b, v in local.app_buckets : b if !try(v.history, true)]))
               }
               env {
                 # rclone keeps its cache and lock files here.
