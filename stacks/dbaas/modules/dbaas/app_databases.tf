@@ -92,11 +92,12 @@ locals {
     # cutover so rehearsal copies load into the real target; the live Python
     # app stays on MySQL until then.
     #
-    # connection_limit 31 is every wrongmove process at once
-    # (stacks/real-estate-crawler wrongmove-jobs.tf on the cutover branch):
-    # 2 app pods x 5 (pool 4 + LISTEN), 1 surge pod x 5, migrate 1, the
-    # pg-boss worker 5, and 5 scrape CronJobs x 2.
-    wrongmove = { extensions = ["postgis"], connection_limit = 31 }
+    # connection_limit 40 covers every wrongmove process at a rollout's peak
+    # (stacks/real-estate-crawler wrongmove-jobs.tf has the breakdown): 5 web
+    # pods x 6, the worker 6, one scrape CronJob 2 = 38, plus 2 spare for a
+    # second CronJob. 31 until 2026-12-26, sized for 2 web pods of 5; with 3
+    # pods of 6 a rollout passed it and Postgres refused one on 2026-12-20.
+    wrongmove = { extensions = ["postgis"], connection_limit = 40 }
     # tatkovagradina (TanStack Start, Forgejo viktor/tatkovagradina, private):
     # the shop demo's catalog, orders, shipments, reviews, newsletter signups
     # and its jobs table. Drizzle migrations run from the `migrate` init
