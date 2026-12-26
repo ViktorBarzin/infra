@@ -7,7 +7,7 @@
   "effortLevel": "high",
   "showThinkingSummaries": true,
   "autoMemoryEnabled": false,
-  "cleanupPeriodDays": 180,
+  "cleanupPeriodDays": 30,
   "promptCacheTtl": "1h",
   "subagentPromptCacheTtl": "1h",
   "modelPicker": {

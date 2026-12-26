@@ -2381,6 +2381,27 @@ serverFiles:
             annotations:
               summary: "devvm is not being scraped — the shared workstation may be down"
               description: "Every Claude session, t3-serve and agent on this box is gone or unreachable. Check the VM on Proxmox first (qm status on proxmox-1); a QEMU stall looks identical to a reboot from here and was the 2026-06-11 failure. Journal history survives in Loki even while the box is unreachable: homelab logs query '{job=\"devvm-journal\"}' --since 1h. When the box is back, ClaudeSessionDied reports what did not come back with it."
+          - alert: DevvmRootDiskFillingFast
+            # The devvm's root filesystem fills in bursts: on 2026-12-26 it
+            # went from 48 to 22 GB free in 6 hours of agent builds, and on
+            # 2026-11-30 it reached 0 bytes. NodeFilesystemFull speaks at 5%
+            # (17 GB here), which at that rate is about 4 hours from ENOSPC,
+            # and an empty disk stops Terminal Lobby, T3 and every session.
+            # This rule speaks on the trend instead: the last 2 hours,
+            # extended 4 hours ahead, reach zero.
+            #
+            # Backtested over the 60 days to 2026-12-26 at a 10m step: 15
+            # episodes of 10 minutes or more, all inside the real fill events
+            # of 11-16, 11-29 to 12-05, 12-08 and 12-23 to 12-24. It was true
+            # from 20:45 on 11-29, hours before the disk ran out on 11-30.
+            # for: 20m drops the 10-minute blips (11-18, 12-08, 12-10).
+            expr: predict_linear(node_filesystem_avail_bytes{job="devvm", mountpoint="/"}[2h], 4 * 3600) < 0
+            for: 20m
+            labels:
+              severity: warning
+            annotations:
+              summary: "devvm / will be full within 4 hours at the rate of the last 2 hours"
+              description: "An empty root disk stops Terminal Lobby, T3 and every Claude session. Find the writer: homelab metrics query 'topk(5, increase(cgroup_io_write_ios_total{job=\"devvm\"}[2h]))'. Usual causes are Docker images, volumes and build caches from agent builds, and per-user tool caches. devvm-cleanup (playbooks/files/devvm/devvm-cleanup) runs daily at 04:00 and can be started at once with sudo systemctl start devvm-cleanup.service. Runbook: docs/architecture/devvm-io-guard.md warns against du over / or /home while the disk is busy."
           - alert: DevvmMemoryPressure
             # earlyoom SIGTERMs at 5% available and SIGKILLs at 3% (-m 5,3), and
             # when it fires on this box it takes claude processes: the 2026-08-16

@@ -5,7 +5,7 @@ Every Claude Code, Pi and Codex session on the devvm, for every user, kept in Cl
 ```mermaid
 flowchart LR
   subgraph devvm["devvm"]
-    T["/home/*/.claude, /home/*/.codex and /home/*/.pi/agent<br/>transcripts kept 180 days, history, plans,<br/>tasks, file-history, Codex and Pi sessions"]
+    T["/home/*/.claude, /home/*/.codex and /home/*/.pi/agent<br/>transcripts kept 30 days, history, plans,<br/>tasks, file-history, Codex and Pi sessions"]
     I["claude-sessions-ingest.timer<br/>root oneshot, hourly<br/>IOReadIOPSMax dm-0 60"]
     Q["homelab claude-sessions sql / schema / restore<br/>admins (sudo group)"]
     T -->|"new bytes only"| I
