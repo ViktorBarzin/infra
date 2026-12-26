@@ -81,6 +81,27 @@ Viktor runs `homelab restart release`. It waits for the core, then brings back g
 1. **Given** `--dry-run`, **When** `hold` or `release` runs, **Then** it prints what it would annotate, the health checks and each batch in order, and changes nothing.
 2. **Given** `--namespace <ns>` (repeatable), **When** `hold` or `release` runs, **Then** it acts on those namespaces only. A group 1 namespace is refused.
 
+### User Story 7 - A planned restart is quiet, and quiet mode ends by itself (Priority: P1)
+
+Viktor or an agent runs `homelab restart hold --auto-release` before a planned restart. Before it holds anything, quiet mode starts: an Alertmanager silence, a HetrixTools maintenance window for every uptime monitor, and the rpi-sofia uplink watcher stopped. Each ends by itself at the hold's end time, and a release that leaves nothing held ends all three early. On 2026-12-26 HetrixTools posted 34 messages to Slack #downtime-alerts during the restarts, and the watcher's hand-set 7 h resume fired while the host was still hung and emailed emo (infra#330).
+
+**Why this priority**: The devvm is down too in a hung boot, so nothing on it can end quiet mode; each piece must end on its own system.
+
+**Independent Test**: `homelab restart quiet on --for 10m`, then `quiet status`, then `quiet off`, with no hold.
+
+**Acceptance Scenarios**:
+
+1. **Given** no hold, **When** `hold --auto-release` runs with no `--namespace` and nothing refuses it, **Then** before it annotates a namespace it creates a silence with matcher `alertname=~".+"` that ends at the hold's end time, one HetrixTools scheduled maintenance window without notifications per uptime monitor from the next whole minute at least 15 s ahead to the end time rounded up to the minute, and a transient timer `homelab-quiet-resume.timer` on rpi-sofia that starts `home-uplink-watch.timer` at the end time, and stops `home-uplink-watch.timer`.
+2. **Given** a hold that is refused, a hold with `--namespace`, or a hold without `--auto-release`, **When** it runs, **Then** it starts no quiet mode.
+3. **Given** one piece fails, such as Alertmanager not answering, **When** `hold --auto-release` runs, **Then** it prints a warning that names that piece as not quiet, sets up the other two, and holds as before.
+4. **Given** quiet mode is on, **When** a full `release` ends with no namespace held, or `quiet off` runs, **Then** it expires the recorded silence, deletes the recorded HetrixTools windows and takes their monitors out of maintenance, stops `homelab-quiet-resume.timer` and starts `home-uplink-watch.timer`, and removes the record.
+5. **Given** lifting one piece fails, **When** `release` or `quiet off` runs, **Then** it still lifts the other two, keeps the failed piece in the record, names it and exits non-zero.
+6. **Given** quiet mode is on and nothing lifts it, **When** the end time passes, **Then** the silence, the HetrixTools windows and the Pi resume timer end or fire with nothing on the devvm running.
+7. **Given** quiet mode is on, **When** `hold --auto-release` runs again, **Then** it sets up all three until the new end time, then lifts the pieces of the old record that it replaced.
+8. **Given** `quiet on --for 10m`, **When** it runs, **Then** it starts quiet mode until 10 min from now and annotates, scales and arms nothing.
+9. **Given** HetrixTools answers 401, 403 or 429, **When** quiet mode calls it, **Then** it makes no further HetrixTools call in that run and names the status. After any failed window it schedules no more windows in that run.
+10. **Given** `hold --auto-release --dry-run`, **When** it runs, **Then** it says it would start quiet mode until the end time and calls none of the three.
+
 ### Edge Cases
 
 - A Cloud `p-*` namespace is never held. Cloud owns it, and Cloud's admission policy refuses an edge Deployment at 0. It starts with the host.
@@ -88,6 +109,11 @@ Viktor runs `homelab restart release`. It waits for the core, then brings back g
 - A Terraform or Helm apply during a hold can set a held workload's replicas back. The operator sets 0 again within 30 s and records the applied count. Terraform ignores `downscaler/*` annotations, so a plan during a hold shows no change from them.
 - A CronJob held over its schedule runs once at release when it has no `startingDeadlineSeconds`, because Kubernetes starts the last missed run.
 - DaemonSets and Jobs are never held.
+- Alertmanager is in group 2, so the hold stops it: quiet mode creates the silence before the first annotation. Alertmanager keeps silences on its PVC, so the silence lasts through the restart. A hold run again while Alertmanager is held cannot move the silence's end time; it warns, and the old silence still ends at the old end time.
+- Gatus on mx2 keeps posting "homelab unreachable" and its recovery to #alerts. Quiet mode leaves it alone; it is the view from outside.
+- A HetrixTools window has minute precision, so it starts up to 75 s after quiet mode and ends up to 59 s after the hold.
+- Deleting a HetrixTools window that has started leaves its monitor in maintenance; only the window's own end or a PUT ends it. On 2026-12-26 all 10 monitors stayed `maint_dnd` after their windows were deleted, so `quiet.off` ends each monitor's maintenance too. A window's own end did return all 10 to `active`, also after a second `quiet on` had replaced a started window.
+- The Pi resume timer is transient. If the Pi reboots during quiet mode, the watcher starts at boot, because `home-uplink-watch.timer` is enabled.
 - The operator skips a workload whose controller owner is a kind it knows (a Deployment, StatefulSet, CronJob, Job, CNPG Cluster, Prometheus, HelmRelease, Argo Rollout and a few more). Owners of other kinds, such as the Calico operator's Installation, do not stop it. On 2026-12-23 every workload with a controller owner was in `calico-system`, group 1.
 - tv in group 3 uses chrome-service and servarr in group 4. They come back with group 4.
 - The operator is in group 1. If it crashes while the API server is not up, kubelet restarts it.
@@ -119,6 +145,19 @@ Viktor runs `homelab restart release`. It waits for the core, then brings back g
 - **release.resumable**: `release` MUST skip namespaces that carry no `downscaler/force-downtime`, so it can run again after a stop.
 - **release.summary**: `release` MUST end with the workloads that are not Ready and the namespaces still held, and exit non-zero when there are any. When the last read fails, it MUST still print the summary, with Ready as each batch's wait left it.
 - **release.auto**: `homelab restart auto` MUST do nothing without the marker, and MUST remove a marker whose end time has passed. Otherwise it MUST run `release` once every node in the marker reports a new boot ID and is Ready, or 15 min after it first saw a node with a new boot ID, and remove the marker when `release` ends without an error. A full `release` that ends without an error MUST also remove the marker. `hold` and `release` MUST take one lock per user, and `auto` MUST wait while another holds it. A devvm timer MUST run `homelab restart auto` a minute after the devvm boots and a minute after each run ends, so a host restart needs no person or agent to release.
+- **quiet.on**: A `hold --auto-release` with no `--namespace` and no `--dry-run` MUST start quiet mode until the hold's end time after its refusal checks pass and before it writes the first annotation, in both a new hold and one under **hold.operator-down**. No other hold starts it.
+- **quiet.silence**: Quiet mode MUST create an Alertmanager silence with the matcher `alertname=~".+"` whose endsAt is the end time.
+- **quiet.hetrix**: Quiet mode MUST schedule one HetrixTools maintenance window without notifications for each uptime monitor that the v3 Uptime Monitors call lists, from the first whole UTC minute at least 15 s ahead to the end time rounded up to the next minute, in timezone `UTC`. HetrixTools answers 400 "starting time cannot be in the past" to the current minute (seen 2026-12-26). After the first window that fails, it MUST schedule no more in that run and name every monitor left out.
+- **quiet.uplink**: Quiet mode MUST first set the transient timer `homelab-quiet-resume.timer` on rpi-sofia (`pi@192.168.1.10`) to run `systemctl start home-uplink-watch.timer` at the end time, and only then stop `home-uplink-watch.timer`. When the resume timer cannot be set, it MUST leave the watcher running.
+- **quiet.expiry**: Each piece MUST end by itself at the end time on its own system: the silence's endsAt, the HetrixTools window's end and the Pi's resume timer.
+- **quiet.best-effort**: A piece that fails MUST NOT stop the hold. The hold MUST print a warning that names each piece that is not quiet. `quiet on` MUST exit non-zero when any piece failed.
+- **quiet.record**: Quiet mode MUST record the end time, the silence ID, each HetrixTools window ID with its monitor, and the Pi resume unit in `restart-quiet.json`, in the directory of the **hold.auto** marker, mode 600, and save it after each piece. A record whose end time has passed counts as no record.
+- **quiet.again**: When quiet mode starts while a record is live, it MUST set up each piece until the new end time and then lift the recorded piece it replaced. A recorded piece that it could not replace or lift MUST stay in the record.
+- **quiet.off**: A full `release` (no `--namespace`, no `--dry-run`), run by hand or by `auto`, that ends with no namespace held, and `quiet off`, MUST lift each recorded piece: expire the silence, delete each HetrixTools window and then take its monitor out of maintenance with v3 PUT Uptime Monitor Maintenance (`enabled: false`), stop `homelab-quiet-resume.timer` and start `home-uplink-watch.timer`. It MUST try all three when one fails, remove each lifted piece from the record, delete the record when none is left, and exit non-zero naming each piece it could not lift. A HetrixTools 404 counts as lifted. A record past its end time is deleted with no call. A release that leaves a namespace held MUST keep quiet mode and say so.
+- **quiet.manual**: `homelab restart quiet on --for D` (1 min to 24 h, default 6 h) MUST start quiet mode until now plus D, and `quiet off` MUST lift it. Neither MUST annotate, scale, or write the **hold.auto** marker.
+- **quiet.status**: `homelab restart quiet status` MUST print the record and the live state of each recorded piece: the silence's state and endsAt, the recorded HetrixTools windows from one Schedule Maintenance list call, and both Pi timers. It MUST change nothing.
+- **quiet.hetrix-budget**: The HetrixTools client MUST make no further call in a run after a 401, 403 or 429, and MUST wait for the rate-limit reset when the last answer left no call in the user limit, rather than send a call that would get 429.
+- **quiet.gatus**: Quiet mode MUST NOT quiet Gatus.
 - **status.show**: `status` MUST print each held namespace with its end time, and each group's Ready and total workload counts.
 - **cli.dry-run**: `hold` and `release` MUST accept `--dry-run`, print what they would do and change nothing.
 - **cli.namespace**: `hold` and `release` MUST accept `--namespace` (repeatable) to act on those namespaces only, and MUST refuse a group 1 namespace.
@@ -127,13 +166,14 @@ Viktor runs `homelab restart release`. It waits for the core, then brings back g
 - **operator.inert**: Without a `downscaler/force-downtime` annotation, the operator MUST change no workload that has no `downscaler/original-replicas` record.
 - **hold.expiry**: When a hold's end time passes, the operator MUST restore every workload it holds there.
 - **tf.ignore**: The Terraform Kubernetes provider MUST ignore annotations matching `^downscaler/` on every stack.
-- **runbook.steps**: `docs/runbooks/proxmox-host-restart.md` MUST run `check` in the pre-flight, silence alerts for 4 h before `hold`, run `release` after the boot, and record when Vault had a leader. (Until 2026-12-26 it also pointed the NAS watcher's public target at a group 1 host; spec 008 retired the watcher, report.retire-watcher.) It MUST say that during a maintenance window `check` fails on **check.window** and the restart skips `hold` and `release`.
+- **runbook.steps**: `docs/runbooks/proxmox-host-restart.md` MUST run `check` in the pre-flight, start quiet mode through `hold --auto-release` (**quiet.on**), run `release` after the boot, and record when Vault had a leader. (Until 2026-12-26 it also pointed the NAS watcher's public target at a group 1 host; spec 008 retired the watcher, report.retire-watcher.) It MUST say that during a maintenance window `check` fails on **check.window** and the restart skips `hold` and `release`.
 
 ### Key Entities
 
 - **Restart group**: the `restart-group` label value of a namespace.
 - **Hold**: the `downscaler/force-downtime` annotation on a namespace, with its end time.
 - **Record**: the `downscaler/original-replicas` annotation the operator writes on a workload it scales to 0.
+- **Quiet mode**: the silence, the HetrixTools windows and the stopped uplink watcher that a planned restart sets up, each with the hold's end time, recorded in `restart-quiet.json`.
 
 ## Success Criteria *(mandatory)*
 
@@ -142,6 +182,7 @@ Viktor runs `homelab restart release`. It waits for the core, then brings back g
 - **outcome.check-clean**: `homelab restart check` on the live cluster finds no namespace without a group.
 - **outcome.echo**: On `echo`, a hold takes it to 0 within 60 s, a release brings it back Ready, and a 2 min hold ends by itself within 60 s of its end time.
 - **outcome.rehearsal**: A full hold and release of groups 2 to 4, with the host up, returns every workload to its count, and the summary lists every workload that was not Ready.
+- **outcome.quiet**: `quiet on --for 10m` creates a silence ending in 10 min, 10 HetrixTools windows, and a stopped watcher with a resume timer at the end time; `quiet off` lifts all three.
 - **outcome.inert**: With the operator running and no hold, no workload changes replicas over 10 min.
 
 ## Assumptions
