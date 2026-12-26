@@ -1004,9 +1004,12 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
 `vzdump-vms`, `nfs-mirror`, `router-config-backup`, `nightly-chain` and `t3-state-pull`
 deploy from git through Woodpecker, not by hand. Push a change to any of their files under
 `infra/scripts/` (`<name>.sh`, `<name>.service`, `<name>.timer`) and
-`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>`, the units
-to `/etc/systemd/system/`, runs `bash -n` on each script, then `systemctl daemon-reload`
-and prints the timer list. Failures post to Slack.
+`.woodpecker/pve-scripts-sync.yml` copies the script to `/usr/local/bin/<name>.new`, runs
+`bash -n` on it and renames it over `/usr/local/bin/<name>`, copies the units to
+`/etc/systemd/system/`, then runs `systemctl daemon-reload` and prints the timer list.
+Failures post to Slack. The rename leaves a job that is running on the old file, so a
+push during the nightly chain no longer breaks the step in progress; the next run picks
+up the new script.
 
 The pipeline follows `pve-nfs-exports-sync.yml` and uses the same `pve_ssh_key` repo
 secret (private key mirrored in Vault `secret/woodpecker/pve_ssh_key`).

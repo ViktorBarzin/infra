@@ -76,15 +76,23 @@ for n in $NAMES; do
     done
 done
 
+# put copies a script beside its target and renames it into place. scp onto
+# the live file would rewrite the bytes a running job is still reading: bash
+# reads a script as it goes, so a job that was running when CI deployed
+# failed mid-run (offsite-sync-backup, 2026-12-26). A rename leaves the
+# running job on the old file, and the next run gets the new one.
+put() { # repo file, host path
+    scp -o BatchMode=yes "$1" "root@$PVE_HOST:$2.new"
+    $SSH "chmod 755 '$2.new' && bash -n '$2.new' && mv -f '$2.new' '$2'"
+}
+
 echo "---applying---"
 for n in $HELPERS; do
-    scp -o BatchMode=yes "scripts/$n.sh" "root@$PVE_HOST:/usr/local/bin/$n"
-    $SSH "chmod 755 /usr/local/bin/$n && bash -n /usr/local/bin/$n"
+    put "scripts/$n.sh" "/usr/local/bin/$n"
     echo "$n: deployed (helper)"
 done
 for n in $NAMES; do
-    scp -o BatchMode=yes "scripts/$n.sh" "root@$PVE_HOST:/usr/local/bin/$n"
-    $SSH "chmod 755 /usr/local/bin/$n && bash -n /usr/local/bin/$n"
+    put "scripts/$n.sh" "/usr/local/bin/$n"
     scp -o BatchMode=yes "scripts/$n.service" "scripts/$n.timer" \
         "root@$PVE_HOST:/etc/systemd/system/"
     echo "$n: deployed"
