@@ -493,6 +493,8 @@ Native LVM thin snapshots provide crash-consistent point-in-time recovery for 62
 - They already have app-level dumps (Layer 2)
 - Including them causes ~36% write amplification; excluding them reduces overhead to ~0%
 
+Single PVCs that rebuild themselves are excluded too, by `LVM_SNAP_EXCLUDE_PVC_RE`: woodpecker `buildkitd-cache` and the `wp-*` pipeline workspaces (since 2026-12-26), Renovate's three caches and `immich-memories-cache-encrypted` (since 2026-12-27). With no snapshot, `daily-backup` skips them as well.
+
 **Monitoring**: Pushes metrics to Pushgateway via NodePort (30091). Alerts: `LVMSnapshotStale` (>30h since last run + 30m `for:`), `LVMSnapshotFailing`, `LVMThinPoolLow` (<15% free), `StorageForecastFull` (the pool's 7-day or 28-day trend fills it within 30 days). `lvm_snapshot_thinpool_free_pct` is free percent, read after the prune.
 
 **Restore**: `lvm-pvc-snapshot restore <pvc-lv> <snapshot-lv>` — auto-discovers K8s workload, scales down, swaps LVs, scales back up. See `docs/runbooks/restore-lvm-snapshot.md`.

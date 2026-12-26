@@ -463,6 +463,31 @@
         - xfs_scrub_all.timer
         - xfs_scrub_all.service
 
+    # ---- NUT removed -----------------------------------------------------------
+    # NUT was installed by hand in 2025 for the Huawei UPS2000, with blazer_ser on
+    # /dev/ttyUSB0. The driver has never started on this host: it times out
+    # (restart 805 on 2026-12-26, 48,866 by 2026-09) and each try logs a
+    # deprecation banner. That was about 1,000 of the 5,000 journal lines an hour
+    # on 2026-12-26, and on a persistent journal every line costs disk writes
+    # (docs/research/2026-12-26-write-sources.md). Nothing reads it: the UPS is
+    # read over SNMP by Prometheus and by the NAS, whose power-cut watchdog
+    # gates the host. Removing the packages keeps /etc/nut for reference.
+    - name: Remove the NUT packages that never ran
+      ansible.builtin.apt:
+        name: [nut, nut-cgi, nut-client, nut-monitor, nut-server]
+        state: absent
+      tags: journal-noise
+
+    # Every root SSH login started and stopped user@0, root's user manager,
+    # about 940 journal lines an hour on 2026-12-26 (CI, the NAS watchdog and
+    # agents log in as root many times an hour). Lingering keeps one user
+    # manager running, so a login adds only its session lines.
+    - name: Keep root's user manager running between logins
+      ansible.builtin.command: loginctl enable-linger root
+      args:
+        creates: /var/lib/systemd/linger/root
+      tags: journal-noise
+
     # ---- fan control ---------------------------------------------------------
     # The IPMI fan actuator applies the setpoint Home Assistant computes
     # (docs/runbooks/fan-control.md). Until 2026-09-24 it reached the host by

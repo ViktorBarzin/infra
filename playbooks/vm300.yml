@@ -647,6 +647,21 @@
         - {name: ConfigStorageSenseDownloadsCleanupThreshold, data: 0}
       tags: settings
 
+    # Search indexing and SysMain (prefetch) only write: nobody searches this
+    # machine's files (Viktor, 2026-12-26), and its disk sits on the R730's
+    # hard-disk pool, where VM 300 wrote 23 GB a day
+    # (docs/research/2026-12-26-write-sources.md). Start menu search still finds
+    # apps; Outlook search, if used, falls back to its own slower search.
+    - name: Settings | search indexing and SysMain off
+      ansible.windows.win_service:
+        name: "{{ item }}"
+        start_mode: disabled
+        state: stopped
+      loop:
+        - WSearch
+        - SysMain
+      tags: settings
+
     # --- Installs: only when missing ------------------------------------------
     - name: Installs | which are missing
       ansible.windows.win_stat:

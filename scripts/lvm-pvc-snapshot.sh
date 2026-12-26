@@ -29,7 +29,11 @@ EXCLUDE_NAMESPACES="${LVM_SNAP_EXCLUDE_NS:-dbaas,monitoring}"
 # volumes that only churn the thin pool. woodpecker/buildkitd-cache is the
 # fallback runner's BuildKit layer cache, and woodpecker/wp-* are pipeline
 # workspaces, which live for one pipeline (both on VG sas since 2026-12-26).
-EXCLUDE_PVC_RE="${LVM_SNAP_EXCLUDE_PVC_RE:-^woodpecker/(buildkitd-cache|wp-[a-z0-9-]+)$}"
+# Since 2026-12-27 also Renovate's three caches and immich-memories' cache:
+# they rebuild themselves, and copy-on-write after each snapshot made them
+# part of the 6 GB/day of sas pool overhead
+# (docs/research/2026-12-26-write-sources.md).
+EXCLUDE_PVC_RE="${LVM_SNAP_EXCLUDE_PVC_RE:-^(woodpecker/(buildkitd-cache|wp-[a-z0-9-]+)|renovate/renovate(-[a-z-]+)?-cache|immich-memories/immich-memories-cache-encrypted)$}"
 
 # --- Logging ---
 log()  { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
