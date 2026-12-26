@@ -27,8 +27,13 @@ head="$head"'<meta name="apple-mobile-web-app-capable" content="yes">'
 head="$head"'<meta name="mobile-web-app-capable" content="yes">'
 head="$head"'<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
 head="$head"'<meta name="apple-mobile-web-app-title" content="Proxy">'
-head="$head"'<link rel="stylesheet" href="touchpad.css">'
-head="$head"'<script src="touchpad.js"></script>'
+# The layer's URLs carry a checksum of its files. Brave on iOS kept running a
+# cached touchpad.js after an update, without asking the server, although every
+# response says Cache-Control: no-cache; it does fetch the new index.html, so a
+# changed URL there makes it load the new files.
+v=$(cat /client/touchpad.js /client/touchpad.css | cksum | cut -d' ' -f1)
+head="$head"'<link rel="stylesheet" href="touchpad.css?v='"$v"'">'
+head="$head"'<script src="touchpad.js?v='"$v"'"></script>'
 
 sed -i "s#<meta name=\"viewport\"[^>]*>#$head#" /www/index.html
 sed -i 's#<title>[^<]*</title>#<title>Proxy</title>#' /www/index.html
