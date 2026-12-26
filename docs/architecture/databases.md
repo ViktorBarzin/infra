@@ -114,12 +114,11 @@ graph TB
 The InnoDB Cluster's leftovers (a CR stuck in deletion since 2026-04-18 on the finalizers of the removed operator, its scaled-to-zero StatefulSet, router Deployment, Services, PDB, Secrets and RoleBindings, plus the `mysql.oracle.com` and `zalando.org` kopf CRDs) were removed on 2026-10-10. None of them was in Terraform state.
 
 **Used by** (one schema each, 2026-12-26):
-- nextcloud
 - uptimekuma
 - phpipam
 - `verify_probe`, written by the MySQL verify Job
 
-Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail, speedtest, shlink, freshrss and forgejo (2026-12-26). Forgejo's schema came from `forgejo migrate` and its rows from a DuckDB copy; its own `forgejo dump --database postgres` does not load, because Forgejo 17 declares foreign keys inside CREATE TABLE and the dump creates tables in alphabetical order. `local.forgejo_db_backend` in `stacks/forgejo/database.tf` switches it between the two servers. Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
+Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail, speedtest, shlink, freshrss, forgejo and nextcloud (2026-12-26). Nextcloud used its own `occ db:convert-type` with three workarounds: a stand-in `nextcloud.MD5()` on MySQL (MySQL 26 removed the builtin, and convert-type runs migration data steps on the source, so the source cannot be read-only during it), an emptied target schema instead of `--clear-schema` (which fails on the `oc_sharing_*` foreign keys), and dropping four owned sequences on Snowflake-ID columns (`oc_jobs`, `oc_previews`, `oc_preview_versions`, `oc_preview_locations`) after schema creation, which otherwise break its sequence resync. The rotating password reaches Nextcloud as `NC_dbpassword`, which overrides `config.php`. Forgejo's schema came from `forgejo migrate` and its rows from a DuckDB copy; its own `forgejo dump --database postgres` does not load, because Forgejo 17 declares foreign keys inside CREATE TABLE and the dump creates tables in alphabetical order. `local.forgejo_db_backend` in `stacks/forgejo/database.tf` switches it between the two servers. Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
 
 Grafana moved to Postgres on 2026-12-26 as a fresh start; its `grafana` schema stays here read-only, with the user and Vault role `mysql-grafana`, until the MySQL clean-up step of `docs/plans/2026-12-26-mysql-to-postgres-plan.md`.
 
@@ -202,10 +201,11 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 - shlink (Vault static role `pg-shlink`, Tuesday 10:24)
 - freshrss (Vault static role `pg-freshrss`, Tuesday 10:11; reloader restarts the pod and its init container writes the new password into `data/config.php`)
 - grafana (Vault static role `pg-grafana`, Tuesday 10:02)
+- nextcloud (Vault static role `pg-nextcloud`, Tuesday 10:14; `NC_dbpassword` env, Reloader restarts the pod)
 
 **MySQL Rotation**:
 - speedtest (the MySQL copy, until its schema is dropped)
-- nextcloud
+- nextcloud (the MySQL copy, until its schema is dropped)
 - shlink (the MySQL copy, until its schema is dropped)
 - grafana (`mysql-grafana`, unused since 2026-12-26 until the clean-up step)
 - uptimekuma

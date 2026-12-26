@@ -4,13 +4,13 @@ variable "tls_secret_name" {
 }
 variable "nfs_server" { type = string }
 variable "redis_host" { type = string }
-variable "mysql_host" { type = string }
+variable "postgresql_host" { type = string }
 
 # Nextcloud image tag, read by Renovate (docker.io/library/nextcloud). Majors
 # step one at a time (32 -> 33 -> 34 -> 35): the image entrypoint refuses to
 # skip a major. Majors are held in renovate.json5 and applied by hand. Before
-# each hop: suspend the watchdog CronJob, maintenance mode on, a mysqldump of
-# the nextcloud DB, and thin LVM snapshots of the data and MySQL PVCs
+# each hop: suspend the watchdog CronJob, maintenance mode on, a pg_dump -Fc of
+# the nextcloud DB, and a thin LVM snapshot of the data PVC
 # (`lvcreate -s` on the Proxmox host, named <lv>_snap_<YYYYMMDD_HHMM> so the
 # nightly prune removes them). The entrypoint runs occ upgrade and keeps the
 # maintenance flag; after the last hop: maintenance off, occ app:update --all,
@@ -137,7 +137,7 @@ resource "kubernetes_manifest" "db_external_secret" {
       data = [{
         secretKey = "password"
         remoteRef = {
-          key      = "static-creds/mysql-nextcloud"
+          key      = "static-creds/pg-nextcloud"
           property = "password"
         }
       }]
@@ -197,7 +197,7 @@ resource "helm_release" "nextcloud" {
   cleanup_on_fail = false
   version         = "9.4.6"
 
-  values     = [templatefile("${path.module}/chart_values.yaml", { tls_secret_name = var.tls_secret_name, mysql_host = var.mysql_host, image_tag = var.nextcloud_image_tag })]
+  values     = [templatefile("${path.module}/chart_values.yaml", { tls_secret_name = var.tls_secret_name, postgresql_host = var.postgresql_host, image_tag = var.nextcloud_image_tag })]
   timeout    = 6000
   depends_on = [kubernetes_manifest.db_external_secret, kubernetes_manifest.redis_external_secret]
 }
@@ -391,50 +391,6 @@ resource "kubernetes_manifest" "wellknown_dav_redirect" {
   }
 }
 
-
-# Hook script: sync DB password from env var into config.php on every pod start.
-# Closes the Vault rotation gap: Vault rotates MySQL password → ESO syncs to K8s Secret →
-# Reloader restarts pod → this hook patches config.php with the current MYSQL_PASSWORD.
-resource "kubernetes_config_map" "db_password_sync_hook" {
-  metadata {
-    name      = "nextcloud-db-password-sync"
-    namespace = kubernetes_namespace.nextcloud.metadata[0].name
-  }
-
-  data = {
-    "sync-db-password.sh" = <<-EOF
-      #!/bin/bash
-      set -e
-      CONFIG="/var/www/html/config/config.php"
-      if [ -z "$MYSQL_PASSWORD" ]; then
-        echo "MYSQL_PASSWORD not set, skipping config.php sync"
-        exit 0
-      fi
-      if [ ! -f "$CONFIG" ]; then
-        echo "config.php not found, skipping (first install)"
-        exit 0
-      fi
-      CURRENT_PW=$(php -r "include '$CONFIG'; echo \$CONFIG['dbpassword'] ?? '';")
-      if [ "$CURRENT_PW" = "$MYSQL_PASSWORD" ]; then
-        echo "DB password in config.php already matches MYSQL_PASSWORD"
-        exit 0
-      fi
-      echo "Updating DB password in config.php to match MYSQL_PASSWORD..."
-      php /docker-entrypoint-hooks.d/before-starting/patch-db-pw.php "$CONFIG" "$MYSQL_PASSWORD"
-      echo "DB password updated successfully"
-    EOF
-
-    "patch-db-pw.php" = <<-EOF
-      <?php
-      $file = $argv[1];
-      $newPw = $argv[2];
-      $content = file_get_contents($file);
-      $escaped = str_replace(["'", "\\"], ["\\'", "\\\\"], $newPw);
-      $content = preg_replace("/'dbpassword'\\s*=>\\s*'[^']*'/", "'dbpassword' => '" . $escaped . "'", $content);
-      file_put_contents($file, $content);
-    EOF
-  }
-}
 
 resource "kubernetes_config_map" "backup-script" {
   metadata {
