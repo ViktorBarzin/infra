@@ -463,7 +463,7 @@ Priority class is `system-node-critical`; tolerations are permissive (`operator:
 
 ## CoreDNS Configuration
 
-CoreDNS is managed via Terraform in `stacks/technitium/modules/technitium/` — the Corefile ConfigMap lives in `main.tf`, and scaling/PDB are in `coredns.tf` (a `kubernetes_deployment_v1_patch` against the kubeadm-managed Deployment).
+CoreDNS is managed via Terraform in `stacks/technitium/modules/technitium/` — the Corefile ConfigMap lives in `main.tf`, and replicas, anti-affinity and the PDB are in `coredns.tf` (a `null_resource` that runs `kubectl patch` against the kubeadm-managed Deployment).
 
 ```
 .:53 {
@@ -493,7 +493,16 @@ viktorbarzin.lan:53 {
 }
 ```
 
-**Scaling**: 3 replicas, `required` anti-affinity on `kubernetes.io/hostname` (spread across 3 distinct nodes). PodDisruptionBudget `coredns` with `minAvailable=2`.
+**Scaling**: 3 replicas, `required` anti-affinity on `kubernetes.io/hostname` (spread across 3 distinct nodes). PodDisruptionBudget `coredns` with `minAvailable=2`. kubeadm's default is `preferred` anti-affinity, and under it the scheduler put all 3 pods on k8s-master.
+
+How the placement stays in place:
+
+| Path | When it runs | What it does |
+|---|---|---|
+| `coredns.tf` `null_resource.coredns_scale_and_affinity` | Every plan reads the live Deployment. A replica count other than 3, a missing required term, or a leftover `preferred` term makes the next apply run it. | One JSON patch sets `spec.replicas` and the whole `spec.template.spec.affinity`. Then it waits for `rollout status` and checks for 3 pods on 3 nodes. Any failure stops the apply. |
+| k8s-version-upgrade postflight (`coredns-sync.py`) | After each Kubernetes upgrade, after the image sync | Re-applies the rule from the `kube-system/coredns-affinity` ConfigMap, with DNS checks and rollback (`docs/runbooks/k8s-version-upgrade.md`). |
+
+The rule has one source: `local.coredns_affinity` in `coredns.tf`, which also writes the `coredns-affinity` ConfigMap. After a repair, the patch writes the annotation `infra.viktorbarzin.me/coredns-placement-repaired` on the Deployment. The next plan reads that annotation, so it shows no change. A drift therefore shows in the nightly drift detection, and one apply clears it.
 
 **Kyverno ndots injection**: A Kyverno policy injects `ndots:2` on all pods cluster-wide to reduce search domain expansion noise. The template regex is a second layer of defense for any queries that still get expanded.
 
