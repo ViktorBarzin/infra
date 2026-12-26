@@ -3,7 +3,7 @@ variable "tls_secret_name" {
   sensitive = true
 }
 variable "nfs_server" { type = string }
-variable "mysql_host" { type = string }
+variable "postgresql_host" { type = string }
 
 resource "kubernetes_namespace" "speedtest" {
   metadata {
@@ -142,7 +142,7 @@ resource "kubernetes_deployment" "speedtest" {
           app = "speedtest"
         }
         annotations = {
-          "dependency.kyverno.io/wait-for" = "mysql.dbaas:3306"
+          "dependency.kyverno.io/wait-for" = "pg-cluster-rw.dbaas:5432"
         }
       }
       spec {
@@ -183,13 +183,15 @@ resource "kubernetes_deployment" "speedtest" {
             name  = "APP_URL"
             value = "https://speedtest.viktorbarzin.me"
           }
+          # DB settings. On the shared Postgres since 2026-12-26 (MySQL until
+          # then; docs/plans/2026-12-26-mysql-to-postgres-plan.md).
           env {
             name  = "DB_CONNECTION"
-            value = "mysql"
+            value = "pgsql"
           }
           env {
             name  = "DB_HOST"
-            value = var.mysql_host
+            value = var.postgresql_host
           }
           env {
             name  = "DB_DATABASE"
@@ -203,14 +205,14 @@ resource "kubernetes_deployment" "speedtest" {
             name = "DB_PASSWORD"
             value_from {
               secret_key_ref {
-                name = "speedtest-secrets"
-                key  = "db_password"
+                name = kubernetes_manifest.pg_db.manifest.spec.target.name
+                key  = "password"
               }
             }
           }
           env {
             name  = "DB_PORT"
-            value = "3306"
+            value = "5432"
           }
           env {
             name  = "APP_TIMEZONE"

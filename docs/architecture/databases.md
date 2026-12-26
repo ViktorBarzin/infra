@@ -114,11 +114,11 @@ The InnoDB Cluster's leftovers (a CR stuck in deletion since 2026-04-18 on the f
 - uptimekuma
 - grafana
 - freshrss
-- speedtest
 - shlink
 - phpipam
-- roundcubemail
 - `verify_probe`, written by the MySQL verify Job
+
+Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail and speedtest (2026-12-26). Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
 
 Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice) and the users `codimd`, `crowdsec`, `wrongmove`, `technitium` and `paperless-ngx` were dropped on 2026-12-26, with the Vault roles `mysql-codimd`, `mysql-wrongmove` and `mysql-technitium`. Their final dumps are on the PVE host in `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz`, outside the 14-day rotation. Technitium's query logs go to Postgres since 2026-08-04.
 
@@ -194,9 +194,11 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 - claude_memory
 - tripit (Vault static role `pg-tripit`)
 - langfuse (Vault static role `pg-langfuse`, Tuesday 10:07)
+- speedtest (Vault static role `pg-speedtest`, Tuesday 10:16)
+- roundcubemail (Vault static role `pg-roundcubemail`, Tuesday 10:22)
 
 **MySQL Rotation**:
-- speedtest
+- speedtest (the MySQL copy, until its schema is dropped)
 - nextcloud
 - shlink
 - grafana

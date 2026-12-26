@@ -115,7 +115,7 @@ A secret that a stack generates lives in Vault, not in state (ADR-0046). `module
 Vault DB engine provides automatic 7 days credential rotation for:
 
 **MySQL databases** (8 roles):
-- speedtest
+- speedtest (the MySQL copy, until its schema is dropped)
 - nextcloud
 - shlink
 - grafana
@@ -123,12 +123,14 @@ Vault DB engine provides automatic 7 days credential rotation for:
 - phpipam, plus the read-only `mysql-phpipam-read`
 - verify-probe
 
-**PostgreSQL databases** (5):
+**PostgreSQL databases** (7):
 - health
 - linkwarden
 - affine
 - woodpecker
 - claude_memory
+- speedtest (`pg-speedtest`)
+- roundcubemail (`pg-roundcubemail`)
 
 **Excluded from rotation**:
 - authentik (uses PgBouncer, incompatible with rotation)
