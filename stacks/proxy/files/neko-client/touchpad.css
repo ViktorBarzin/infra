@@ -61,28 +61,6 @@ html.tp-touch.tp-scroll body {
 }
 html.tp-touch.tp-scroll body { min-height: var(--tp-page-h, 800vh); }
 
-/* Local cursor marker: a ring around the remote pointer's hot spot, drawn at
-   once so the pointer feels immediate while the video catches up. */
-.tp-cursor {
-  position: fixed;
-  left: 0;
-  top: 0;
-  width: 26px;
-  height: 26px;
-  margin: -13px 0 0 -13px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.85);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), inset 0 0 0 1px rgba(0, 0, 0, 0.6);
-  pointer-events: none;
-  z-index: 2147483000;
-  display: none;
-}
-.tp-cursor.tp-pulse { animation: tp-pulse 0.35s ease-out; }
-@keyframes tp-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(91, 140, 255, 0.9); }
-  100% { box-shadow: 0 0 0 16px rgba(91, 140, 255, 0); }
-}
-
 /* Connection-bar style toolbar: a small handle at the top centre that opens a
    row of buttons, like the Windows App session bar. */
 .tp-bar {
