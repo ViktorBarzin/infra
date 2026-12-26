@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests for scripts/nfs-mirror.sh's offsite manifest. Local directories stand
+# Tests for scripts/nfs-mirror.sh's sync manifest. Local directories stand
 # in for /srv/nfs (SRC), /mnt/backup (DST) and the Synology (SYN). After each
 # mirror run the test copies DST to SYN the way offsite-sync-backup Step 1's
 # incremental pass does (rsync -rltH --files-from=<manifest>) and checks that

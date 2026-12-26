@@ -103,7 +103,11 @@ via NordVPN").
   pointer" mode of Microsoft's Windows App instead: one finger drags the pointer
   from where it is, a tap clicks at the pointer, double-tap-and-drag holds the
   left button, a long press or a two-finger tap right-clicks, two fingers
-  scroll, and a pinch zooms the picture. The picture fills the screen, and a
+  scroll, and a pinch zooms the picture. neko sends pointer moves only from
+  the session in control, and its client takes control at the first click, so
+  the phone takes it (`/api/room/control/take`) once signed in and whenever a
+  gesture starts after another session took it; otherwise the remote pointer
+  stays put while the ring moves. The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). Full screen uses the Fullscreen API where the browser
   has one. An iPhone browser tab has none, so there the page is made eight
@@ -125,7 +129,9 @@ via NordVPN").
   neko's `/api/room/screen` with the session the client stored, so the picture
   fills the screen in either orientation and text is readable without zooming.
   It follows turns and the browser's bars, not the keyboard, and pauses while
-  Menus is open. The phone records the size it set and the first size it
+  Menus is open. Xorg builds each new size with libxcvt, whose pixel clock
+  rounds down, so about one size in six comes out at 29 Hz and neko refuses it
+  at 30 ("unsupported screen rate 30"); the client then asks again at 29 Hz. The phone records the size it set and the first size it
   replaced at the helper's `/_input/screen` (memory only); a computer that opens
   the browser later puts the replaced size back if the screen still has the
   phone's shape. A new pod starts at `NEKO_SCREEN` again.
@@ -148,7 +154,10 @@ via NordVPN").
   text) to the pod log, which is how behaviour on a real phone is checked. The browser pod's `neko-client`
   initContainer runs `patch-www.sh`, which copies the image's `/var/www` and
   adds the layer, so a neko upgrade keeps it; a change reaches a browser at its
-  next launch.
+  next launch. The layer's URLs carry a checksum of its files
+  (`touchpad.js?v=<cksum>`): Brave on iOS kept running a cached `touchpad.js`
+  after an update without asking the server, despite `Cache-Control: no-cache`,
+  while it did fetch the new `index.html`.
 
   **Image cache**: the 1.9 GB neko image is kept on the GPU node by the
   `proxy-neko-image-keeper` DaemonSet (`neko.tf`), a sleeping container on the

@@ -81,11 +81,12 @@ PAGE_JS = r"""
   const by = window.outerHeight - window.innerHeight * dpr - bx;
   // Above the page is Chromium's own toolbar, which the page cannot see. Its
   // address bar is the one text box there: the toolbar row (the 40 px above
-  // the page) between the navigation buttons and the extension icons, measured
-  // on the neko image at 2560x1440.
+  // the page) between the navigation buttons (130 px) and the extension icons
+  // (180 px), measured on the neko image. The icons keep their size on a
+  // narrow phone-shaped screen, so the bounds are pixels from each edge.
   const wx = args.x - window.screenX, wy = args.y - window.screenY;
   if (wy < by) {
-    const omnibox = wy >= by - 40 && wy <= by - 4 && wx >= 130 && wx <= window.outerWidth - 340;
+    const omnibox = wy >= by - 40 && wy <= by - 4 && wx >= 130 && wx <= window.outerWidth - 180;
     return {visible: true, editable: omnibox, where: omnibox ? 'omnibox' : 'toolbar'};
   }
   let x = (wx - bx) / dpr, y = (wy - by) / dpr;

@@ -1,0 +1,57 @@
+---
+# The NAS boot watchdog's way onto this host (specs/008-host-boot,
+# access.key, access.wrapper, access.declared). The watchdog is a mode of the
+# NAS power watchdog, scripts/server_safe_poweroff, which runs every 5 min on
+# the Synology NAS (192.168.1.13). It reaches the host as root with a key of
+# its own, which sshd accepts only from the NAS, with `restrict` (no pty, no
+# forwarding) and only to run /usr/local/bin/boot-watchdog-pve. The wrapper
+# allows the verbs its header lists and refuses and logs the rest. The key
+# pair lives in Vault secret/boot-watchdog; the private half reaches the NAS
+# through scripts/server_safe_poweroff/deploy_to_nas.sh. Imported from
+# playbooks/pve-host.yml with tag boot-watchdog. docs/architecture/security.md,
+# "Two privileged footholds", lists the key beside breakglass-pve.
+
+- name: Install the boot watchdog's forced-command wrapper
+  ansible.builtin.copy:
+    src: files/pve/boot-watchdog-pve
+    dest: /usr/local/bin/boot-watchdog-pve
+    mode: "0755"
+    owner: root
+    group: root
+
+- name: Rotate the wrapper's call log
+  ansible.builtin.copy:
+    dest: /etc/logrotate.d/boot-watchdog-pve
+    mode: "0644"
+    owner: root
+    group: root
+    content: |
+      # playbooks/tasks/pve/boot-watchdog.yml. About 300 calls a day outside
+      # a boot window, one line each.
+      /var/log/boot-watchdog-pve.log {
+          weekly
+          rotate 8
+          compress
+          missingok
+          notifempty
+      }
+
+- name: Read the boot watchdog's public key
+  ansible.builtin.command: vault kv get -field=ssh_public_key secret/boot-watchdog
+  delegate_to: localhost
+  become: false
+  register: pve_boot_watchdog_key
+  changed_when: false
+  check_mode: false
+
+# lineinfile, not authorized_key: authorized_key rewrites the whole file and
+# collapses lines that repeat a key, and this task must leave every other
+# line as it is. The regexp finds the line by the key's comment, so a new key
+# in Vault replaces the old line.
+- name: Let the NAS boot watchdog in, only to run its wrapper
+  ansible.builtin.lineinfile:
+    path: /root/.ssh/authorized_keys
+    regexp: '\sboot-watchdog@nas$'
+    line: 'command="/usr/local/bin/boot-watchdog-pve",restrict,from="192.168.1.13" {{ pve_boot_watchdog_key.stdout }}'
+    create: false
+    state: present

@@ -94,6 +94,6 @@ Then enter the new password in the camera profile.
   supported". SFTPGo is third-party; this is the support disclaimer, not a
   protocol limit.
 - Videos never upload automatically; send them from playback by hand.
-- The inbox is under `/srv/nfs`, so `offsite-sync-backup` may copy a photo
+- The inbox is under `/srv/nfs`, so `offsite-sync-backup` (a legacy name for the On-site copy job) may copy a photo
   that waits there over midnight to the Synology. It leaves on the next
   monthly full sync.

@@ -463,12 +463,10 @@ system settings there, not in the admin UI.
 - **authentik Admins** - Full Authentik admin UI access
 - **Headscale Users** - Can access Headscale control plane
 - **Home Server Admins** - Admin access to homelab services
-- **Wrongmove Users** - Access to Wrongmove real estate app. Adding someone here
-  is two steps: the group, plus reserving their row in the app database — see
-  `docs/runbooks/wrongmove-user-onboarding.md`. Wrongmove signup is open to
-  anyone, and it matches accounts by email whichever issuer vouched for them, so
-  an SSO member with no row yet can have their address registered by someone
-  else first.
+- **Wrongmove Users** - Access to Wrongmove real estate app. Sign-up and
+  sign-in from an account outside the group file an access request that the app
+  approves at once, so nobody needs adding by hand — see
+  `docs/runbooks/wrongmove-user-onboarding.md`.
 - **kubernetes-admins** - K8s cluster-admin role
 - **kubernetes-power-users** - K8s read-mostly access
 - **kubernetes-namespace-owners** - K8s namespace-scoped admin

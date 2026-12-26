@@ -43,6 +43,7 @@ when:
       - playbooks/files/opnsense/nat_port_forwards.yml
       - stacks/phpipam/files/sofia_flint_dump.sh
       - stacks/infra-map/files/sofia_flint_topology.sh
+      - stacks/netsec/files/sofia_agh_querylog.sh
   - event: cron
     cron: router-provision
     # A bare `event: manual` matches EVERY manual pipeline; same guard as the

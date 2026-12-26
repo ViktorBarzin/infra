@@ -245,8 +245,8 @@ Playwright 1.65's bundled node needs `libatomic1` installed on that base.
   are hard links and a generation costs only its changed files (~39 files,
   ~20 MB a day against a ~3,030-file, ~273 MB profile). Browser caches and
   re-downloadable component stores are excluded. The newest 14 generations
-  are kept. nfs-mirror copies the directory to sda and offsite with its hard
-  links (`docs/architecture/backup-dr.md`).
+  are kept. nfs-mirror copies the directory to sda, and from there it goes to the
+  Synology, with its hard links (`docs/architecture/backup-dr.md`).
 
 ## Auth + secrets
 

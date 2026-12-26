@@ -16,7 +16,8 @@
 # socat relays into guestns, copied byte for byte from the live Pi on
 # 2026-11-11 (infra#121), and the restricted SSH key the B4 watchdog add-on on
 # ha-sofia uses for the intercom relay (tag intercom_watch); the second
-# declares vermont-netmap. The rest of the
+# declares vermont-netmap; the third, the home router's backup WAN through
+# guestns (backup-wan.service). The rest of the
 # Pi (promtail, watchdogs, timers, MQTT monitor) is still configured by hand.
 #
 # RUN (from repo root; claim presence first:
@@ -246,5 +247,72 @@
           - "status.stdout is search('-s 10.0.20.101/32 .*--dst-range 10.77.1.111-10.77.1.117 .*--dport 80 -j RETURN')"
           - "'NETMAP --to 192.168.1.0/24' in status.stdout"
           - "status.stdout_lines | select('search', '-A VERMONT_NETMAP -s') | list | length == vermont_allowed_sources | length"
+        fail_msg: "{{ status.stdout }}"
+      when: not ansible_check_mode
+
+- name: rpi-sofia backup WAN for the home router
+  # The home router's second internet line (docs/architecture/networking.md,
+  # "Backup WAN through rpi-sofia"): VLAN 40 on the cable from the router to
+  # the Pi's eth1, moved into guestns as backupwan (172.31.255.6/30, the
+  # router is .5), NATed out eth0 to the complex gateway through its own
+  # routing table, capped at 60 Mbit/s each way. The router uses it only
+  # while A1 is down. Restarting it touches only that path, so a changed
+  # script or unit restarts it; camera-net is never restarted from here.
+  hosts: rpi_sofia
+  gather_facts: false
+  become: true
+
+  tasks:
+    - name: Install the script
+      ansible.builtin.copy:
+        src: files/rpi-sofia/backup-wan.sh
+        dest: /usr/local/sbin/backup-wan.sh
+        mode: "0755"
+        owner: root
+        group: root
+      register: script
+
+    - name: Install the unit
+      ansible.builtin.copy:
+        src: files/rpi-sofia/backup-wan.service
+        dest: /etc/systemd/system/backup-wan.service
+        mode: "0644"
+        owner: root
+        group: root
+      register: unit
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: unit.changed
+
+    - name: Enable and start the unit
+      ansible.builtin.systemd:
+        name: backup-wan.service
+        enabled: true
+        state: started
+      # A check run before the first install has no unit to look at.
+      when: not (ansible_check_mode and unit.changed)
+
+    - name: Restart it when the script or unit changed
+      ansible.builtin.systemd:
+        name: backup-wan.service
+        state: restarted
+      when: (script.changed or unit.changed) and not (ansible_check_mode and unit.changed)
+
+    - name: Read the live state
+      ansible.builtin.command: /usr/local/sbin/backup-wan.sh status
+      register: status
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Assert the backup WAN is up
+      ansible.builtin.assert:
+        that:
+          - "'172.31.255.6/30' in status.stdout"
+          - "'iif backupwan lookup 40' in status.stdout"
+          - "'default via 192.168.1.1 dev eth0' in status.stdout"
+          - "'-A BACKUP_WAN_FWD -i eth0 -o backupwan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' in status.stdout"
         fail_msg: "{{ status.stdout }}"
       when: not ansible_check_mode

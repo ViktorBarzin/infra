@@ -404,13 +404,13 @@
         state: "{{ 'restarted' if pve_ksmtuned_conf is changed else 'started' }}"
       tags: ksm
 
-    # ---- journald in RAM -----------------------------------------------------
-    # This host was the last one still writing its journal to disk, and that
-    # disk is pve-root on sdc. Measured 2026-09-13: 258.9 GB over 57.6 days of
-    # uptime = 4.5 GB/day, and 30 writes/s in a live 60-second sample, 15% of
-    # the whole thin pool. The k8s nodes were moved to volatile on 2026-06-30
-    # under code-oflt and node5's OS-disk writes fell about 94%. The reasoning
-    # and the trade live in the file itself.
+    # ---- journald on disk, capped ---------------------------------------------
+    # From 2026-09-13 to 2026-12-26 the journal lived in RAM, to stop 4.5 GB a
+    # day of writes to pve-root on sdc. Then the 2026-12-26 boot hung for 5 h,
+    # and that boot's journal was gone after the power cycle (spec 008,
+    # journal.persistent). snoopy, 70% of the lines, now writes to its own file
+    # in RAM (the snoopy section below), so the journal that comes back to disk
+    # is the other 30%, capped at 256M. The reasoning lives in the file itself.
     - name: Make room for journald drop-ins
       ansible.builtin.file:
         path: /etc/systemd/journald.conf.d
@@ -418,36 +418,29 @@
         owner: root
         group: root
         mode: "0755"
+      tags: host-boot
 
-    # Anything reading this host's journal from disk has to be told where it
-    # went. Promtail was not, and shipping to Loki stopped at the moment of
-    # the switch on 2026-09-13, which cost the host its 30 days of searchable
-    # history until it was noticed on 2026-09-15. Its path now says
-    # /run/log/journal (scripts/pve-promtail.yaml).
-    - name: Put the journal in RAM
+    # The restart handler flushes the RAM journal to /var/log/journal and then
+    # restarts promtail. promtail's journal path is unset, which follows both
+    # directories, but it does not see a directory that appears after it
+    # started. Moving the journal the other way on 2026-09-13 stopped shipping
+    # to Loki for two days, unnoticed (scripts/pve-promtail.yaml).
+    - name: Keep the journal on disk
       ansible.builtin.copy:
-        src: files/pve/90-journald-volatile.conf
-        dest: /etc/systemd/journald.conf.d/90-journald-volatile.conf
+        src: files/pve/90-journald-persistent.conf
+        dest: /etc/systemd/journald.conf.d/90-journald-persistent.conf
         mode: "0644"
         owner: root
         group: root
       notify: restart journald
+      tags: host-boot
 
-    # Restart journald BEFORE deleting the directory, not after. Handlers run
-    # at the end of the play, and journald keeps its journal files open, so a
-    # delete that happens first frees no space until the restart closes the
-    # descriptors. Flushing here makes the order explicit.
-    - name: Switch journald over before reclaiming its files
-      ansible.builtin.meta: flush_handlers
-
-    # Storage=volatile makes journald use /run and stop writing
-    # /var/log/journal, but it does not remove what is already there. Without
-    # this the 3.9 GB measured on 2026-09-13 would sit on sdc forever, read by
-    # nothing.
-    - name: Reclaim the on-disk journal
+    - name: Drop the journal-in-RAM setting
       ansible.builtin.file:
-        path: /var/log/journal
+        path: /etc/systemd/journald.conf.d/90-journald-volatile.conf
         state: absent
+      notify: restart journald
+      tags: host-boot
 
     # ---- xfs_scrub_all -------------------------------------------------------
     # xfsprogs enables a weekly xfs_scrub_all.timer, and on this host the run
@@ -515,6 +508,76 @@
         group: root
         validate: /usr/local/bin/promtail -check-syntax -config.file=%s
       notify: restart promtail
+      tags: host-boot
+
+    # ---- snoopy command audit --------------------------------------------------
+    # snoopy logs every execve on the host (loaded through /etc/ld.so.preload,
+    # still a hand step). Since 2026-12-26 it writes to a file in RAM instead of
+    # the journal (spec 008, journal.snoopy-file), and promtail's snoopy job
+    # ships that file to the same Loki stream as before (journal.snoopy-shipped).
+    # snoopy reads /etc/snoopy.ini at each exec and only opens its file, so the
+    # directory has to exist before the config points at it, and again after
+    # every boot: the tmpfiles line covers the boot, the directory task covers
+    # this run. A missing directory would make snoopy log nothing, silently.
+    - name: Recreate snoopy's RAM directory at every boot
+      ansible.builtin.copy:
+        src: files/pve/snoopy-tmpfiles.conf
+        dest: /etc/tmpfiles.d/snoopy.conf
+        mode: "0644"
+        owner: root
+        group: root
+      tags: host-boot
+
+    - name: Create snoopy's RAM directory now
+      ansible.builtin.file:
+        path: /run/snoopy
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      tags: host-boot
+
+    - name: Point snoopy at its RAM file
+      ansible.builtin.copy:
+        src: ../scripts/pve-snoopy.ini
+        dest: /etc/snoopy.ini
+        mode: "0644"
+        owner: root
+        group: root
+      tags: host-boot
+
+    # Caps the file at 64M plus one rotated copy, so it never takes more than
+    # 128M of RAM. The reasoning lives in snoopy-logrotate.conf.
+    - name: Install snoopy's log rotation
+      ansible.builtin.copy:
+        src: files/pve/snoopy-logrotate.conf
+        dest: /etc/snoopy-logrotate.conf
+        mode: "0644"
+        owner: root
+        group: root
+      tags: host-boot
+
+    - name: Install the snoopy-rotate unit and timer
+      ansible.builtin.copy:
+        src: "files/pve/{{ item }}"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: "0644"
+        owner: root
+        group: root
+      loop:
+        - snoopy-rotate.service
+        - snoopy-rotate.timer
+      register: pve_snoopy_rotate_units
+      tags: host-boot
+
+    - name: Enable the snoopy-rotate timer
+      ansible.builtin.systemd:
+        name: snoopy-rotate.timer
+        enabled: true
+        state: started
+        daemon_reload: "{{ pve_snoopy_rotate_units is changed }}"
+      when: not (ansible_check_mode and pve_snoopy_rotate_units is changed)
+      tags: host-boot
 
     # ---- LVM metadata archive ------------------------------------------------
     # LVM archives a volume group's metadata before every change, and the CSI
@@ -533,6 +596,119 @@
           backup {
               retain_days = 7
           }
+
+    # ---- boot: the thin pool check ---------------------------------------------
+    # At boot, thin_check on the pve/data thin pool read 140.5M chunk mappings
+    # (2.86 GiB of metadata) from sdc in about 179 s, inside an initramfs udev
+    # worker that udevd kills at its 180 s event_timeout. When the kill came
+    # first, pve/nfs-data was never activated, /srv/nfs failed and the host
+    # entered emergency mode: the likely cause of the 5 h hang on 2026-12-26
+    # (spec 008, infra#328). --skip-mappings checks the superblock and the
+    # space maps and skips the mapping tree, the part that took the time.
+    # LVM reads lvmlocal.conf over lvm.conf, and the initramfs-tools lvm2 hook
+    # copies all of /etc/lvm into the initramfs, so this one block applies in
+    # the initramfs and after it. Each installed kernel's initramfs is rebuilt
+    # so that any of them boots with it (boot.skip-mappings).
+    - name: Skip the mapping tree in thin_check
+      ansible.builtin.blockinfile:
+        path: /etc/lvm/lvmlocal.conf
+        marker: "# {mark} pve-host.yml: thin_check options"
+        block: |
+          global {
+              thin_check_options = [ "-q", "--clear-needs-check-flag", "--skip-mappings" ]
+          }
+      notify: rebuild every initramfs
+      tags: host-boot
+
+    # The second guard on the same race: should a udev event still take long,
+    # udevd waits 600 s before it kills the worker, not 180 s
+    # (boot.udev-timeout). GRUB_CMDLINE_LINUX reaches every GRUB entry, the
+    # fallback kernels and their recovery modes included;
+    # GRUB_CMDLINE_LINUX_DEFAULT would miss the recovery modes.
+    - name: Give udev events 600 s at boot
+      ansible.builtin.lineinfile:
+        path: /etc/default/grub
+        regexp: "^{{ item.key }}="
+        line: '{{ item.key }}="{{ item.value }}"'
+      loop:
+        - { key: GRUB_CMDLINE_LINUX_DEFAULT, value: "quiet" }
+        - { key: GRUB_CMDLINE_LINUX, value: "udev.event_timeout=600" }
+      loop_control:
+        label: "{{ item.key }}"
+      notify: update grub
+      tags: host-boot
+
+    # ---- boot: PVC snapshots stay inactive -------------------------------------
+    # lvm-pvc-snapshot creates its snapshots with autoactivation off since
+    # 2026-12-26 (snapshot.no-autoactivate). The ones made before had it on,
+    # 213 that day, and every boot activated each of them. This turns it off
+    # on any PVC snapshot that still has it (snapshot.existing-off). In check
+    # mode it only counts them. lvm-pvc-snapshot restore activates the
+    # snapshot it restores (snapshot.restore-activates).
+    - name: Turn off autoactivation on the PVC snapshots
+      ansible.builtin.shell: |
+        set -euo pipefail
+        snaps=$(lvs --noheadings --separator : -o vg_name,lv_name,autoactivation \
+          | tr -d ' ' \
+          | awk -F: '$2 ~ /^vm-[0-9]+-pvc-.*_snap_[0-9]{8}_[0-9]{4}$/ && $3 == "enabled" { print $1 "/" $2 }')
+        [ -n "$snaps" ] || exit 0
+        [ "$CHECK" = True ] || echo "$snaps" | xargs -r -n 20 lvchange --setautoactivation n >/dev/null
+        echo "$(echo "$snaps" | wc -l) PVC snapshots with autoactivation on"
+      args:
+        executable: /bin/bash
+      environment:
+        CHECK: "{{ ansible_check_mode }}"
+      check_mode: false
+      register: pve_snap_autoactivation
+      changed_when: pve_snap_autoactivation.stdout | length > 0
+      tags: host-boot
+
+    # ---- boot: a missing data volume degrades the boot -------------------------
+    # Without nofail, a data volume that does not appear fails local-fs.target
+    # and the whole boot stops in emergency mode, with no ssh and no Proxmox.
+    # With it, that one mount fails after 10 min and the boot goes on
+    # (mount.nofail). The units that need a mount say so with
+    # RequiresMountsFor: nfs-server for /srv/nfs and /srv/nfs-ssd, through the
+    # unit nfs-server-generator writes from /etc/exports, and the backup units
+    # for /mnt/backup and the trees they copy from (mount.backup-guard).
+    # nofail also stops local-fs.target waiting for these mounts, so a unit
+    # that uses one and lacks that line could start before it.
+    # state: present edits fstab and mounts nothing. A remount of /srv/nfs
+    # would break the NFS mounts of every pod, so the handler only reloads
+    # systemd, and the new options apply at the next boot.
+    - name: Mount the data volumes with nofail
+      ansible.posix.mount:
+        path: "{{ item.path }}"
+        src: "{{ item.src }}"
+        fstype: ext4
+        opts: "{{ item.opts }},nofail,x-systemd.device-timeout=10min"
+        dump: "0"
+        passno: "2"
+        state: present
+      loop:
+        - { path: /srv/nfs, src: /dev/pve/nfs-data, opts: "defaults,noatime,commit=30" }
+        - { path: /srv/nfs-ssd, src: /dev/ssd/nfs-ssd-data, opts: "defaults,noatime,commit=30" }
+        - { path: /mnt/backup, src: /dev/backup/data, opts: "defaults,noatime" }
+      loop_control:
+        label: "{{ item.path }}"
+      notify: reload systemd
+      tags: host-boot
+
+    # inotify on /srv/nfs and /srv/nfs-ssd, logging to /mnt/backup, for
+    # offsite-sync-backup's change list. Started before its mounts, it would
+    # watch the empty mount points and log to the root filesystem, and the
+    # offsite copy would miss every change. Until 2026-12-26 nothing deployed
+    # the repo copy; the host's was the same bytes. No restart: a restart
+    # re-walks both trees on sdc, and the new line counts from the next start.
+    - name: Install the NFS change tracker unit
+      ansible.builtin.copy:
+        src: ../scripts/nfs-change-tracker.service
+        dest: /etc/systemd/system/nfs-change-tracker.service
+        mode: "0644"
+        owner: root
+        group: root
+      notify: reload systemd
+      tags: host-boot
 
     # ---- NFS server: no delegations --------------------------------------------
     # nfsd grants delegations through kernel leases, so leases-enable=0 makes it
@@ -971,11 +1147,12 @@
       no_log: true
       tags: [t3-snapshot]
 
+    # lineinfile, not authorized_key: see "root keys used from the VLANs".
     - name: Let a new devvm read /mnt/backup/t3-state and nothing else
-      ansible.posix.authorized_key:
-        user: root
-        key: "{{ devvm_t3_seed_key.stdout }}"
-        key_options: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="10.0.10.0/24"'
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: 'command="/usr/bin/rrsync -ro /mnt/backup/t3-state",restrict,from="10.0.10.0/24" {{ devvm_t3_seed_key.stdout }}'
+        create: false
         state: present
       tags: [t3-snapshot]
 
@@ -988,8 +1165,13 @@
     #   claude-breakglass@cluster: the warm break-glass pod's VM 102 power
     #     verbs, forced to /usr/local/bin/breakglass-pve.
     #   infra-stack-automation: CI and devvm applies of stacks/infra.
-    # Only /root/.ssh/authorized_keys counts: since 2026-06-10 it is a file of
-    # its own, and sshd does not read /etc/pve/priv/authorized_keys.
+    # /root/.ssh/authorized_keys is a symlink to /etc/pve/priv/authorized_keys
+    # (pmxcfs): pveproxy's ExecStartPre runs `pvecm updatecerts`, which turns a
+    # file of its own back into that link at every start and merges its lines
+    # in. So the file repeats some keys, and two of them also carry
+    # from="192.168.1.2", which Viktor keeps. These tasks add their exact line
+    # with lineinfile and leave every other line as it is; authorized_key
+    # would rewrite the file and keep one line per key, dropping those.
     - name: Read the public halves of the VLAN root keys
       ansible.builtin.command: "vault kv get -field={{ item.field }} {{ item.path }}"
       delegate_to: localhost
@@ -1007,15 +1189,20 @@
       tags: [vlan-keys]
 
     - name: Let the VLAN root keys in from their sources
-      ansible.posix.authorized_key:
-        user: root
-        key: "{{ item.stdout }}"
-        key_options: "{{ item.item.options }}"
+      ansible.builtin.lineinfile:
+        path: /root/.ssh/authorized_keys
+        line: "{{ item.item.options }} {{ item.stdout }}"
+        create: false
         state: present
       loop: "{{ pve_vlan_root_keys.results }}"
       loop_control:
         label: "{{ item.item.path }}"
       tags: [vlan-keys]
+
+    # ---- the NAS boot watchdog's key and wrapper (spec 008) ------------------
+    - name: Boot watchdog access
+      ansible.builtin.import_tasks: tasks/pve/boot-watchdog.yml
+      tags: [boot-watchdog]
 
     # ---- break-glass host keys (stacks/breakglass) ---------------------------
     # The OCI break-glass host reaches this host over the tailnet through the
@@ -1549,6 +1736,22 @@
       ansible.builtin.systemd_service:
         name: systemd-journald
         state: restarted
+      notify:
+        - flush the journal
+        - restart promtail
+
+    # Moves what journald holds in /run/log/journal to /var/log/journal.
+    - name: flush the journal
+      ansible.builtin.command: journalctl --flush
+      changed_when: true
+
+    - name: rebuild every initramfs
+      ansible.builtin.command: update-initramfs -u -k all
+      changed_when: true
+
+    - name: update grub
+      ansible.builtin.command: update-grub
+      changed_when: true
 
     - name: reload systemd
       ansible.builtin.systemd_service:

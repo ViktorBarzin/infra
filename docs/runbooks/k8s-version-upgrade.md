@@ -85,7 +85,8 @@ Job 6 — postflight       (no pinning)
   ├── Verify all 5 nodes at target version
   ├── Verify no firing Upgrade Gates alerts
   ├── Compute pod-ready ratio (should be ≥ 0.9)
-  ├── CoreDNS to kubeadm's image for the target (coredns-sync.py, forward only)
+  ├── CoreDNS to kubeadm's image for the target (coredns-sync.py, forward only),
+  │   then its required anti-affinity back from kube-system/coredns-affinity
   ├── Clear k8s-upgrade-* annotations on namespace
   ├── Push k8s_upgrade_in_flight=0, k8s_upgrade_snapshot_taken=0, k8s_upgrade_started_timestamp=0
   └── Log: ✅ K8s upgrade complete (the Monday report shows it in Slack)
@@ -302,10 +303,18 @@ Postflight runs `scripts/coredns-sync.py`, which:
    change if that already fails;
 4. runs `kubectl set image deploy/coredns coredns=<kubeadm image>`, waits for
    `rollout status` (5 min) and repeats the DNS check;
-5. on a failed rollout or check, runs `kubectl rollout undo` and checks again.
+5. on a failed rollout or check, runs `kubectl rollout undo` and checks again;
+6. when the image step ended in `upgraded`, `unchanged`, `newer` or `unknown`,
+   reads the anti-affinity rule the technitium stack publishes in the
+   `kube-system/coredns-affinity` ConfigMap (one CoreDNS pod per node,
+   `docs/architecture/dns.md`). If the live pod template differs, it checks DNS,
+   sets the whole `spec.template.spec.affinity` with one JSON patch, and then
+   runs the same rollout wait, DNS check and rollback as steps 4 and 5. The
+   chain's ClusterRole may `get` that one ConfigMap.
 
-The last line it prints is `result=<r> live=<image> kubeadm=<image>`, and
-postflight logs it, and posts the WARN rows to Slack:
+The last line it prints is
+`result=<r> live=<image> kubeadm=<image> affinity=<a>`, and postflight logs it,
+and posts the WARN rows to Slack:
 
 | result | meaning | postflight |
 |---|---|---|
@@ -314,6 +323,13 @@ postflight logs it, and posts the WARN rows to Slack:
 | `newer` / `unknown` | live tag is ahead of kubeadm's, or not `X.Y.Z` | log only, left as is |
 | `rolled-back` / `dns-broken-before` | change not applied, CoreDNS on its previous image | Slack WARN, chain continues |
 | `rollback-failed` or no result | DNS may be broken | postflight fails (smoke test) |
+
+| affinity | meaning | postflight |
+|---|---|---|
+| `applied` | rule re-applied, 3 pods on 3 nodes, DNS answers from every pod | log only |
+| `in-sync` / `skipped` | already matched, or the image step failed (already reported above) | nothing |
+| `no-source` / `rolled-back` / `dns-broken-before` | rule not applied; the technitium stack's next apply repairs it | Slack WARN, chain continues |
+| `rollback-failed` | DNS may be broken | postflight fails (smoke test) |
 
 Status on 2026-10-19: live CoreDNS is v1.13.2 (Keel moved it there on
 2026-06-26), and kubeadm v1.35.9 ships v1.13.1, so the sync reports `newer`

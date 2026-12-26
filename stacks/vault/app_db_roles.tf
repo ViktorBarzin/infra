@@ -41,7 +41,7 @@ variable "pg_app_roles" {
     # The shop and its Listmonk share one slot: one namespace, one restart.
     tatkovagradina          = { username = "tatkovagradina", rotation_schedule = "3 10 * * TUE", rotation_window = 3600 }
     listmonk-tatkovagradina = { username = "listmonk_tatkovagradina", rotation_schedule = "3 10 * * TUE", rotation_window = 3600 }
-    # Same slot as mysql-wrongmove (main.tf): one consumer, one restart.
+    # Same slot as pg-wrongmove-readonly: one consumer, one restart.
     wrongmove = { username = "wrongmove", rotation_schedule = "18 10 * * TUE", rotation_window = 3600 }
     basket    = { username = "basket", rotation_schedule = "5 10 * * TUE", rotation_window = 3600 }
     # Langfuse web and worker (stacks/langfuse): one slot, one restart.

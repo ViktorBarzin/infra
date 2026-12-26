@@ -41,3 +41,7 @@ After ADR-0048 the server firewall's outside leg still sat on the home LAN at `1
 ## Amendment, 2026-12-18: the forwards live in GL's UI
 
 Viktor wants every home router setting that a web UI can hold to live in that UI (`docs/plans/2026-12-18-sofia-flint-settings-in-ui.md`). The 23 forwards moved from `provision.sh`'s fw3 redirects to GL's page Security > Port Forwarding. OPNsense's forward list stays the reference: `provision.sh` renders it with `forwards.py` and prints a WARNING for each forward the page lacks or adds. A new public forward is entered in both. GL's kernel module does the DNAT; it does not source-NAT a home LAN host's hairpin, so `sofia-perimeter` does that too. The other settings with a UI page also moved: the DNS upstreams to GL's DNS page, and the static routes, UPnP and DDNS to LuCI.
+
+## Amendment, 2026-12-26: DHCP reservations follow the device registry
+
+ADR-0059 makes the device registry the place where Sofia's DHCP reservations are set, once it is built. The GL UI stays usable for them: an agent on the home router imports a reservation edited there, and the registry wins only when both sides change the same reservation in one sync cycle. Every other setting with a UI page stays in that UI.

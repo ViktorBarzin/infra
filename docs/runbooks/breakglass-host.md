@@ -45,14 +45,17 @@ As user `breakglass` on the VM (`~/.ssh/config`):
 | Command | Reaches | Credential |
 |---|---|---|
 | `ssh pve` | root on the Proxmox host, port 52222 | `~/.ssh/pve_root`, `from="192.168.1.1"` |
-| `ssh router` | root on the Sofia Flint | `~/.ssh/router_root` (Viktor adds the public key to dropbear) |
+| `ssh router` | root on the Sofia Flint | `~/.ssh/router_root`, pinned in dropbear by `scripts/sofia-flint/provision.sh` |
 | `idrac getsysinfo`, `idrac serveraction powerup` | iDRAC racadm, one command per call | iDRAC user `breakglass` (slot 3): Login and System Control only |
 | `ssh -J pve root@10.0.20.1`, `ssh -J pve wizard@10.0.10.10` | OPNsense, devvm | through the Proxmox host |
 | `ssh nas` | NAS, through the Proxmox host | your own NAS login |
 
 The router source-NATs tailnet traffic to 192.168.1.1, so the LAN hosts need no
-route back to the tailnet. Keep the router's `--snat-subnet-routes` at its
-default (on): both PVE keys accept only 192.168.1.1.
+route back to the tailnet. Its tailscaled runs with netfilter mode off, so the
+SNAT is the router's own rule (`sofia-perimeter`, chain `sofia_tailnet_snat`),
+not `--snat-subnet-routes`: both PVE keys accept only 192.168.1.1. The path
+works over either of the router's internet lines; a switch between them
+costs about 3 s.
 
 ## Credentials
 
@@ -61,7 +64,7 @@ Vault `secret/breakglass` holds every value; the VM holds copies at mode 600.
 | Key | Use |
 |---|---|
 | `tailscale_api_token` | Terraform's tailscale provider. Expires 2027-03-26: make a new API key in the admin console and replace the field before then. Only applies need it |
-| `sofia_router_authkey` | single-use, pre-authorized `tag:sofia-router` auth key for the router. Expires unused after 90 days |
+| `sofia_router_authkey` | single-use, pre-authorized `tag:sofia-router` auth key for the router. Spent when the router joined on 2026-12-26; a reset router needs a new one (below) |
 | `vm_admin_ssh_private_key`, `_public_key` | `ubuntu` and `breakglass` on the VM. Devvm copy `~/.ssh/breakglass-vm` |
 | `viktor_ssh_public_keys` | Viktor's keys, authorized for `breakglass` |
 | `pve_root_ssh_private_key`, `_public_key` | root on PVE (`playbooks/pve-host.yml`, tag `breakglass-host`) |
@@ -93,24 +96,39 @@ template).
    `breakglass`.
 2. **Pair T3.** From the Mac: `ssh breakglass@breakglass.tail87ee0.ts.net t3 pair --base-dir /home/breakglass/.t3`,
    open the printed `https://breakglass.tail87ee0.ts.net/...` pairing URL in T3.
-3. **Sign in Claude.** `ssh breakglass@breakglass.tail87ee0.ts.net`, run `claude`,
-   follow `/login`. Then `breakglass-selftest --no-push` shows `claude: ok`.
-4. **Router:** add `router_root_ssh_public_key` to the router's
-   `/etc/dropbear/authorized_keys`, and join it with
-   `tailscale up --auth-key=<sofia_router_authkey> --advertise-tags=tag:sofia-router --advertise-routes=192.168.1.0/24 --hostname=sofia-router`.
-   The route is approved by policy.
-5. **Tailnet Lock**, after the Mac and the router have joined. On the Mac,
-   `tailscale lock` prints its tailnet-lock key (`tlpub:...`). The VM's key is
-   `tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`
-   (check with `ssh breakglass@breakglass.tail87ee0.ts.net tailscale lock`). Then
-   on the Mac:
-   `tailscale lock init --gen-disablements 3 --confirm tlpub:<mac> tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`.
-   Store the printed disablement secrets in Vaultwarden. (`--gen-disablement-for-support`
-   also sends one to Tailscale support, so they can turn the lock off for you.) Nodes present at init
-   stay signed; sign a later node from the Mac with
-   `tailscale lock sign nodekey:<...>`. A rebuilt VM has a new node key and a
-   new lock key: sign it, and replace the old lock key with
-   `tailscale lock remove` and `tailscale lock add`.
+3. **Claude sign-in** (done 2026-12-26): a 1-year `claude setup-token` in Vault
+   `secret/breakglass#claude_oauth_token`, written by cloud-init to
+   `/home/breakglass/.config/claude-oauth.env` (mode 600). T3 and the self-test
+   read it through `EnvironmentFile`; login shells through
+   `/etc/profile.d/30-claude-oauth.sh`. To renew: run `claude setup-token` as
+   `breakglass` in tmux, patch the Vault field, rewrite the env file and
+   `systemctl restart t3-serve`. Check: `breakglass-selftest --no-push` shows
+   `claude: ok`.
+4. **Router:** done by `scripts/sofia-flint/provision.sh` (CI, hourly): it pins
+   `router_root_ssh_public_key` in dropbear and runs the router's own
+   tailscaled, service `sofia-tailscale` (node `sofia-router`, `100.104.225.3`;
+   `docs/architecture/networking.md`, "Tailscale on the home router"). It logs
+   in with `sofia_router_authkey` only while the router has no login. After a
+   router reset, make a new key first:
+   `homelab tf apply breakglass` with `-replace=tailscale_tailnet_key.sofia_router`,
+   then `vault kv patch secret/breakglass sofia_router_authkey=<terraform output -raw sofia_router_authkey>`,
+   then run `provision.sh`. Check on the router: `sofia-tailscale status`.
+5. **Tailnet Lock** is on since 2026-12-26. Its only signing key is the VM's,
+   `tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`.
+   The router and the VM were signed at init. The two disablement secrets are
+   in Vault `secret/breakglass#tailnet_lock_disablement_secrets` and in
+   Vaultwarden item `tailscale-tailnet-lock` (`tailscale lock disable
+   <secret>` from any node turns the lock off for the whole tailnet).
+   - **A new device** (phone, Mac) shows "locked out" until it is signed. Find
+     its node key in the admin console or the API, then on the VM:
+     `sudo tailscale lock sign nodekey:<...>`.
+   - **Add the Mac as a second signing key**, once it has joined and been
+     signed: on the Mac `tailscale lock` prints its `tlpub:...`; on the VM
+     `sudo tailscale lock add tlpub:<mac>`.
+   - **A rebuilt VM** has a new node key and a new lock key, and the old lock
+     key is gone with the old disk. Sign the new node from the Mac if the Mac
+     is a signing key; otherwise turn the lock off with a disablement secret,
+     and init it again from the new VM.
 
 ## Self-test and alerts
 
@@ -154,7 +172,10 @@ firing alert is a real login. If Viktor did not open Claude, revoke (below).
    same WireGuard, or by SSH from the devvm or PVE:
    `racadm set iDRAC.Users.3.Enable Disabled`. To keep the user, change its
    password instead and update Vault `idrac_password`.
-4. **Router key:** delete its line from `/etc/dropbear/authorized_keys`.
+4. **Router key:** delete its line from `/etc/dropbear/authorized_keys`, and
+   the `breakglass_pub` pin in `scripts/sofia-flint/provision.sh`, or CI puts it
+   back within the hour. To take the router off the tailnet:
+   `/etc/init.d/sofia-tailscale stop; /etc/init.d/sofia-tailscale disable`.
 5. **OCI:** Compute, Instances, `breakglass`, Stop.
 
 ## Rebuild

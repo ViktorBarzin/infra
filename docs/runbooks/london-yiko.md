@@ -114,22 +114,30 @@ the `spotArea` clean type.
 - The camera failed with `20303` while the robot was idle on the dock. The
   stream started once the robot was out cleaning.
 
-### Daily clean of the kitchen and living room
+### Daily clean of the kitchen, living room and bedroom
 
 Viktor asked on 2026-11-21 for one clean a day of the kitchen and living
-room, on weekdays or when everyone is out. HA London automation
+room, on weekdays or when everyone is out, and on 2026-12-26 for the bedroom
+too. HA London automation
 `automation.yiko_daily_kitchen_and_living_room_clean` (id `yiko_daily_clean`,
-UI-managed, in `/config/automations.yaml`) does it.
+UI-managed, in `/config/automations.yaml`; the entity id keeps its old name)
+does it.
 
 | Part | Value |
 |---|---|
 | Triggers | 12:30 every day; `zone.home` below 1 for 10 min |
 | Runs when | the 12:30 trigger on Monday to Friday, or nobody is home (any day) |
-| Skips when | outside 08:00-21:00, it already ran today (its own `last_triggered`), `vacuum.yiko` is not `docked`, battery under 50%, `sensor.yiko_error` is not 0, or `script.yiko_photo` is on |
-| Action | `clean_V2` freeClean `"1,4"` (kitchen); wait for `vacuum.yiko` `cleaning` (5 min), then `docked` with `sensor.yiko_station_state` `idle` or `drying_mop` held for 3 min (60 min); then freeClean `"1,8"` (living room) |
-| Work mode | whatever `select.yiko_work_mode` is set to (vacuum and mop on 2026-11-21) |
+| Skips when | outside 08:00-21:00, it already ran today (its own `last_triggered`), `vacuum.yiko` is not `docked`, battery under 50%, `sensor.yiko_error` is not 0 or 322, or `script.yiko_photo` is on |
+| Action | for each room in turn (a phone push and a stop when Yiko is stuck, see below), kitchen (4), living room (8), bedroom1 (6): `clean_V2` freeClean `"1,<room>"`; wait for `vacuum.yiko` `cleaning` (5 min), then `docked` with `sensor.yiko_station_state` `idle` or `drying_mop` held for 3 min (60 min); the next room starts only if Yiko is docked and the error is 0 or 322 |
+| Work mode | whatever `select.yiko_work_mode` is set to (vacuum and mop on 2026-11-21). With error 322 set, a start first sets `vacuum`. If 322 appears after the start instead (in mop mode Yiko first goes to wash its mop, and the empty tank raises it), the room is stopped and started again in `vacuum`. Yiko returns to its previous work mode after each job, so mopping comes back once the tank is refilled |
 
-The rooms run as two jobs because one job with both rooms cleaned only the
+Error 322 is "Clean Water Tank is empty or not installed", a station error.
+Before 2026-12-26 the automation skipped on any error, so an empty tank
+stopped every daily clean from 3 Dec to 26 Dec without anyone noticing.
+The bedroom runs last because bags on its floor are the likeliest place for
+Yiko to get stuck; a stuck job then stops only the last room.
+
+The rooms run as separate jobs because one job with several rooms cleaned only the
 first. On 2026-11-21 `"1,4,8"` was accepted, but Yiko cleaned 4 m2 of the
 kitchen and docked to dry its mop. deebot-client `CleanAreaV2` builds
 `freeClean` as `<passes>,<room id>,...`, and this firmware takes one room.
@@ -140,10 +148,46 @@ second room. `drying_mop` (mop mode) or a lasting `idle` (vacuum mode) marks
 the end of the job.
 
 Room 8 is the living room; it has no name on the map. To change the rooms, edit
-the `value` of each start in the HA automation editor. The automation sends no
-notification. Its trace in the HA automation editor shows why a run was
+the `value` of each start in the HA automation editor. If Yiko reports an
+error other than 322 for 2 min during a room (for example 103 "WheelAbnormal"
+when a wheel catches on a bag, cable or rug edge), or a room takes over an
+hour, it sends a push to `notify.mobile_app_viktor_barzins_iphone_17` naming
+the room and the error, and the run stops; a person clears the floor and docks
+it (`homelab ha yiko dock` often works). Its trace in the HA automation editor shows why a run was
 skipped or where it stopped. Bank holidays count as weekdays. If HA restarts
-during a run, the run stops and the second room is skipped that day.
+during a run, the run stops and the remaining rooms are skipped that day.
+
+### Change settings HA cannot reach: no-go zones, obstacle sensitivity
+
+HA's Ecovacs integration cannot draw no-go zones, and the firmware refuses
+area cleans (`customArea` and `spotArea` answer `20011 unknown type`), so a
+room clean that skips a spot needs a no-go zone set in the Ecovacs Home app.
+Done on 2026-12-26 from the shared Android emulator
+(`stacks/android-emulator`):
+
+1. `presence claim service:android-emulator`, wake it through the gate, `adb connect 10.0.20.200:5555`.
+2. Install the arm64-v8a bundle from APKMirror (`com.eco.global.app`;
+   APKPure ships only armeabi-v7a, which this Android 16 x86_64 image cannot
+   run). Install `base.apk` with the `arm64_v8a`, `en` and `xxhdpi` splits.
+3. The app crashes on `libreactnative.so`: it does not extract its native
+   libraries and SoLoader looks only under `lib/x86_64`. With `adb root`,
+   push the `lib/arm64-v8a/*.so` files of the arm64 split into the app's
+   `/data/app/.../lib/arm64/`, `chown system:system`, `restorecon`.
+4. Region United Kingdom, sign in with Vaultwarden `ecovacs.com`; Ecovacs
+   emails a code to the account (Gmail `from:ecovacs`).
+5. Map: Map, Virtual Boundary, Rectangular, "No Entry Area". Each green
+   check saves that zone on the robot; HA's `image.yiko_map` then shows it
+   as a `class="v"` path, which is the check that it saved.
+6. Afterwards `pm clear com.eco.global.app` (signs out), `adb unroot`,
+   release the claim.
+
+Live since 2026-12-26: AIVI 3D 3.0 set to High Sensitivity (Robot Advanced
+Settings; was Standard), and two no-entry zones, in map units of 5 cm:
+the bedroom1 corner by the wardrobe and drying rack where bags stand
+(x 41.0 to 58.6, y -151.7 to -114.6, about 0.9 x 1.85 m), and the living-room
+strip along the balcony wall west of the dock with the fan and cables, where
+Yiko stopped with error 103 on 2026-12-26 (x -24.1 to 0.7, y -8.5 to 10.9,
+about 1.25 x 1 m, 0.6 m clear of the dock).
 
 ### Drive Yiko by hand
 
@@ -184,7 +228,7 @@ what one person with the app sends.
 | Risk | Guard |
 |---|---|
 | Stranded with a flat battery | `drive`, `turn`, `clean`, `photo` refuse under 20% |
-| Driving a stuck robot | they refuse while `sensor.yiko_error` is not 0 |
+| Driving a stuck robot | they refuse while `sensor.yiko_error` is not 0, except station error 322 (clean water tank empty), which does not stop the wheels |
 | Fighting the photo script | `drive`, `turn`, `clean` refuse while `script.yiko_photo` runs |
 | Left off the dock | `script.yiko_auto_dock` (mode restart): armed before every manual move, it calls `vacuum.return_to_base` 15 min after the last one, unless `sensor.yiko_area_cleaned` changed in that time (a clean). No arm, no move |
 | Command flood | 120 move commands an hour per user (app joystick: about 20 a minute) |

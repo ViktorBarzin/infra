@@ -96,7 +96,7 @@ and Synology like the claude backups. Viktor chose this on 2026-11-11 because
 the rollups are kept forever and cannot be rebuilt; the full raw tables (about
 75 GB at steady state) would not fit Synology, which runs 91-98% full. The
 rollups still hold which address looked up which name each hour, so that much
-browsing data is now on NFS and offsite, relaxing plan decision 7. The raw
+browsing data is now on NFS and the Synology, relaxing plan decision 7. The raw
 tables stay off both. Restore: `docs/runbooks/restore-claude-sessions.md`,
 "netsec rollups". Losing the PVC loses
 history, not protection.

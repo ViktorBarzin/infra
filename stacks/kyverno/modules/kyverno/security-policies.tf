@@ -59,8 +59,8 @@ locals {
     # enumerated from current cluster state. New entries added
     # 2026-05-22 after Enforce caught these as unallowlisted:
     # amruthpillai (resume), athomasson2 (ebook2audiobook),
-    # netboxcommunity (netbox), nousresearch (hermes-agent),
-    # opentripplanner (osm-routing), rhasspy (whisper/piper).
+    # nousresearch (hermes-agent), opentripplanner (osm-routing),
+    # rhasspy (whisper/piper). netboxcommunity went with netbox (2026-12-26).
     # 2026-06-05: mauriceboe (TREK group-trip planner trial).
     "actualbudget/*", "afadil/*", "amruthpillai/*", "athomasson2/*",
     "binwiederhier/*", "bitnami/*",
@@ -71,7 +71,7 @@ locals {
     "headscale/*", "jhonderson/*", "kebe/*", "library/*",
     "lissy93/*", "louislam/*", "matrixdotorg/*", "mauriceboe/*",
     "mendhak/*",
-    "mghee/*", "mindflavor/*", "mpepping/*", "netboxcommunity/*",
+    "mghee/*", "mindflavor/*", "mpepping/*",
     "netsampler/*", "nousresearch/*", "nvidia/*",
     # 2026-10-30: osminogin (tor-simple, replaced dperson/torproxy).
     "osminogin/*",

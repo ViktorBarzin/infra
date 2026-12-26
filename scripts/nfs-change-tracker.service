@@ -1,6 +1,11 @@
 [Unit]
 Description=Track NFS filesystem changes for incremental offsite backup
 After=local-fs.target
+# The mounts are nofail since 2026-12-26 (spec 008, mount.backup-guard), and
+# nofail stops local-fs.target waiting for them. Without this line the tracker
+# could start first, watch the empty mount points and log to the root
+# filesystem, and the offsite copy would miss every change.
+RequiresMountsFor=/srv/nfs /srv/nfs-ssd /mnt/backup
 
 [Service]
 Type=simple

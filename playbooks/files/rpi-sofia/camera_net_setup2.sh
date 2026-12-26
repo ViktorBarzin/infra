@@ -45,20 +45,24 @@ PORTS=(
 ### ============================
 ### HELPERS
 ### ============================
-wait_for_internet() {
-  echo "[+] Waiting for internet connectivity..."
-  local max_attempts=300   # 30 tries
+# Waits for the home router, not the internet: the router's backup WAN
+# (backup-wan.service) runs through guestns, so when the A1 line is down at
+# boot the internet only comes back after this script has run. Until
+# 2026-12-26 it pinged 1.1.1.1 and gave up after about 15 minutes.
+wait_for_router() {
+  echo "[+] Waiting for the home router..."
+  local max_attempts=300
   local attempt=1
-  while ! ping -c 1 -W 1 1.1.1.1 &>/dev/null; do
-    echo "Attempt $attempt/$max_attempts: no internet yet..."
+  while ! ping -I "$WAN_IF" -c 1 -W 1 192.168.1.1 &>/dev/null; do
+    echo "Attempt $attempt/$max_attempts: no home router yet..."
     attempt=$((attempt + 1))
     if [ "$attempt" -gt "$max_attempts" ]; then
-      echo "ERROR: Internet did not appear after $max_attempts attempts" >&2
+      echo "ERROR: the home router did not answer after $max_attempts attempts" >&2
       exit 1
     fi
     sleep 2
   done
-  echo "[+] Internet connectivity detected."
+  echo "[+] Home router answers."
 }
 
 ipt_add_once() {
@@ -248,7 +252,7 @@ port_forwarding_del() {
 cmd="${1:-setup}"
 case "$cmd" in
   setup)
-    wait_for_internet
+    wait_for_router
     create_ns_and_move_eth
     create_veth_and_ips
     sudo sysctl -w net.ipv4.ip_forward=1   # main-ns forwarding for camera DNAT (was implicitly set by Docker; fixed 2026-06-05)

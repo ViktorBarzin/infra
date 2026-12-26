@@ -48,6 +48,8 @@ sofia_perimeter() {
 	WAN=eth2
 	TUN=he6
 	LAN=br-lan
+	# The backup WAN, network.secondwan (provision.sh).
+	BACKUP_WAN=eth1.40
 	# The home LAN, and the networks behind OPNsense: its VLANs and the
 	# WireGuard tunnel (10/8), its own transit address (tailnet traffic leaves
 	# from it), the site LANs.
@@ -80,6 +82,14 @@ sofia_perimeter() {
 	chain "$IPT" filter sofia_tunnel_fwd
 	$IPT -A sofia_tunnel_fwd -p 41 -d "$HE_SERVER" -j DROP
 	hook "$IPT" filter FORWARD -p 41 -j sofia_tunnel_fwd
+	# HE accepts the tunnel only from A1's address. While the router is on the
+	# backup WAN its own tunnel packets would leave through it, get masqueraded,
+	# and the conntrack entry would keep rewriting them after A1 returned
+	# (2026-12-26: IPv6 down for 10 minutes after a failover test). Dropped in
+	# raw, before conntrack, so no entry is made.
+	chain "$IPT" raw sofia_tunnel_out
+	$IPT -t raw -A sofia_tunnel_out -p 41 -j DROP
+	hook "$IPT" raw OUTPUT -o "$BACKUP_WAN" -j sofia_tunnel_out
 
 	# IPv6 to the Flint itself over the tunnel.
 	chain "$IP6T" filter sofia_he6_in
@@ -175,6 +185,28 @@ sofia_perimeter() {
 	fi
 	hook "$IPT" nat PREROUTING -i "$LAN" -j sofia_hairpin
 	hook "$IPT" nat POSTROUTING -o "$LAN" -j sofia_hairpin_snat
+
+	# Tailnet to the home LAN (docs/runbooks/breakglass-host.md). The router's
+	# tailscaled (sofia-tailscale) runs with netfilter mode off, so this stands
+	# in for its --snat-subnet-routes: the break-glass host reaches the LAN as
+	# 192.168.1.1, the only source the Proxmox host's break-glass keys accept,
+	# and the LAN hosts need no route to the tailnet.
+	chain "$IPT" nat sofia_tailnet_snat
+	$IPT -t nat -A sofia_tailnet_snat -s 100.64.0.0/10 -j SNAT --to-source 192.168.1.1
+	hook "$IPT" nat POSTROUTING -o "$LAN" -j sofia_tailnet_snat
+
+	# Backup WAN (secondwan, eth1.40 to rpi-sofia and the Vermont complex line,
+	# docs/architecture/networking.md "Backup WAN through rpi-sofia"): only the
+	# home LAN and the guest Wi-Fi fail over. The networks behind OPNsense, the
+	# transit link and the WireGuard sites stay on A1: their traffic is
+	# rejected here while the router is on the backup line. The router's own
+	# traffic (DNS, Tailscale, its probes) is not forwarded and always passes.
+	chain "$IPT" filter sofia_backupwan
+	$IPT -A sofia_backupwan -s 192.168.1.0/24 -j RETURN
+	$IPT -A sofia_backupwan -s 192.168.11.0/24 -j RETURN
+	$IPT -A sofia_backupwan -m limit --limit 6/min -j LOG --log-prefix "sofia-backupwan: "
+	$IPT -A sofia_backupwan -j REJECT
+	hook "$IPT" filter FORWARD -o "$BACKUP_WAN" -j sofia_backupwan
 }
 
 ( flock 9 && sofia_perimeter ) 9>"${SOFIA_PERIMETER_LOCK:-/var/lock/sofia-perimeter.lock}"

@@ -19,7 +19,7 @@ flowchart LR
 | Image | `ghcr.io/sysadminsmedia/homebox:0.27.1` |
 | Workload | Deployment `homebox`, 1 replica, `Recreate`, because Homebox migrates its schema at start |
 | Database | `homebox` on the shared CNPG cluster (`stacks/dbaas` `app_databases`). Password from the Vault static role `pg-homebox`, rotated Tuesdays at 10:31 UTC |
-| Files | NFS `/srv/nfs/homebox` at `/data`: photos and attachments, one folder per collection. The nightly NFS mirror and offsite sync carry it |
+| Files | NFS `/srv/nfs/homebox` at `/data`: photos and attachments, one folder per collection. The nightly NFS mirror and the Synology sync carry it |
 | Secrets | Vault `secret/homebox`: `oidc_client_secret`, `api_key_pepper`. Vault `secret/homebox-agent`: `api_key`, `url` |
 | Ingress | `auth = "app"`, proxied. Homebox's own login gates the UI and the API. Per-client rate limit of 50 average, 300 burst, after real-ip, as for Bambuddy |
 | Uploads | Up to 30 MB a file (`HBOX_WEB_MAX_UPLOAD_SIZE`) |
