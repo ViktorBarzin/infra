@@ -56,6 +56,7 @@ write_files:
       Group=breakglass
       Environment=HOME=/home/breakglass
       Environment=PATH=/home/breakglass/.local/bin:/usr/local/bin:/usr/bin:/bin
+      EnvironmentFile=-/home/breakglass/.config/claude-oauth.env
       WorkingDirectory=/home/breakglass
       ExecStartPre=/bin/sh -c 'for i in $$(seq 1 60); do tailscale status >/dev/null 2>&1 && exit 0; sleep 5; done; exit 1'
       ExecStart=/usr/bin/t3 serve --host 127.0.0.1 --port 3773 --tailscale-serve --base-dir /home/breakglass/.t3
@@ -64,6 +65,19 @@ write_files:
       OOMPolicy=continue
       [Install]
       WantedBy=multi-user.target
+  # Claude's 1-year setup-token (Vault secret/breakglass#claude_oauth_token),
+  # read by T3, the self-test and the breakglass user's login shells.
+  - path: /home/breakglass/.config/claude-oauth.env
+    owner: breakglass:breakglass
+    permissions: "0600"
+    defer: true
+    content: |
+      CLAUDE_CODE_OAUTH_TOKEN=${claude_oauth_token}
+  - path: /etc/profile.d/30-claude-oauth.sh
+    content: |
+      if [ "$(id -un)" = breakglass ] && [ -r "$HOME/.config/claude-oauth.env" ]; then
+        set -a; . "$HOME/.config/claude-oauth.env"; set +a
+      fi
   # Daily check of every leg of the way in, pushed to gatus on mx2
   # (external endpoint "breakglass / daily self-test"), which posts to Slack
   # #alerts when a result fails or none arrives for 26 h.
@@ -92,7 +106,7 @@ write_files:
       leg pve ssh -o BatchMode=yes -o ConnectTimeout=20 pve-selftest true
       leg router ssh -o BatchMode=yes -o ConnectTimeout=20 router true
       leg idrac sh -c 'idrac getsysinfo | grep -q "Power Status"'
-      if [ -s "$HOME/.claude/.credentials.json" ]; then
+      if [ -n "$${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -s "$HOME/.claude/.credentials.json" ]; then
         leg claude sh -c 'claude -p "Reply with the single word ok." | grep -qi ok'
       else
         results+=("claude=skipped-not-signed-in"); echo "claude: skipped (not signed in)"
@@ -116,6 +130,7 @@ write_files:
       User=breakglass
       Environment=HOME=/home/breakglass
       Environment=PATH=/home/breakglass/.local/bin:/usr/local/bin:/usr/bin:/bin
+      EnvironmentFile=-/home/breakglass/.config/claude-oauth.env
       ExecStart=/usr/local/bin/breakglass-selftest
   - path: /etc/systemd/system/breakglass-selftest.timer
     content: |

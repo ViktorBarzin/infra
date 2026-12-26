@@ -28,6 +28,7 @@ module "vault_field" {
     idrac_username       = { path = "breakglass", field = "idrac_username" }
     idrac_password       = { path = "breakglass", field = "idrac_password" }
     selftest_gatus_token = { path = "breakglass", field = "selftest_gatus_token" }
+    claude_oauth_token   = { path = "breakglass", field = "claude_oauth_token" }
   }
   path  = each.value.path
   field = each.value.field
@@ -158,6 +159,7 @@ resource "oci_core_instance" "breakglass" {
       idrac_username       = local.vault.idrac_username
       idrac_password       = local.vault.idrac_password
       selftest_gatus_token = local.vault.selftest_gatus_token
+      claude_oauth_token   = local.vault.claude_oauth_token
     }))
   }
 
