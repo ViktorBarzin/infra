@@ -284,6 +284,16 @@ resource "kubernetes_deployment" "broker" {
             name  = "NEKO_IMAGE"
             value = local.neko_image
           }
+          # The shared neko setup (neko.tf, modules/kubernetes/neko_web): the
+          # settings every neko browser shares and the GPU capture pipeline.
+          env {
+            name  = "NEKO_BASE_ENV"
+            value = jsonencode(module.neko_web.env)
+          }
+          env {
+            name  = "NEKO_PIPELINE"
+            value = module.neko_web.pipelines.nvenc
+          }
           # coturn shared-secret (use-auth-secret) — the broker mints per-browser
           # ephemeral TURN-REST creds so neko relays its WebRTC media through
           # coturn (reachable from anywhere). Synced from Vault secret/coturn.

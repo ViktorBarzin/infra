@@ -96,7 +96,8 @@ via NordVPN").
   One per user, keyed on the `X-authentik-username` identity header.
 
   **Phones and tablets** get a layer on top of neko's stock web client
-  (`files/neko-client/`, ConfigMap `proxy-neko-client`), written for the React
+  (the shared neko setup in `modules/kubernetes/neko_web/`, which the chrome
+  cluster's browser uses too; ConfigMap `proxy-neko-client`), written for the React
   client that neko ships since 3.2.0. That client marks no element for it, so
   the layer finds the player by its test ids (`[data-testid=player]`,
   `[data-testid=player-overlay]`) and the input `<textarea>` inside it; a neko
@@ -158,7 +159,7 @@ via NordVPN").
 
   **Keyboard**: an iPhone opens its keyboard only when a page focuses an input
   during the user's own tap. Whenever the pointer comes to rest, the client asks
-  the pod's `input-helper` sidecar (`files/neko-client/input_helper.py`, served
+  the pod's `input-helper` sidecar (`modules/kubernetes/neko_web/files/input_helper.py`, served
   at `/_input/` on the browser host, gated by the token) whether the remote
   element under it takes text (Chromium's address bar, which the page cannot
   see, is recognised by its place on the screen); the helper evaluates one expression in the

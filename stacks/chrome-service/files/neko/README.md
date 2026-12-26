@@ -28,6 +28,11 @@ the force-installed uBlock Origin Lite + SponsorBlock extensions, is untouched):
 If a future neko bump changes the upstream policy, re-diff it against this file
 rather than assuming these are still the only three deltas.
 
+One key is added rather than changed: `CommandLineFlagSecurityWarningsEnabled:
+false` hides Chrome's "unsupported command-line flag: --no-sandbox" bar, which
+took a row of the screen, the most on a phone-shaped one. The proxy browsers
+set the same policy (`stacks/proxy/main.tf`, ConfigMap `proxy-chrome-policy`).
+
 ## browser-bridge is force-installed here (2026-09-21)
 
 `policies.json` carries a third forcelist entry,

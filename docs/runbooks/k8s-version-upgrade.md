@@ -558,8 +558,8 @@ kill %1
 `kubeadm` does **not** support in-place downgrade. If a run fails:
 
 #### Master broke during/after kubeadm upgrade
-1. Identify the etcd snapshot: `kubectl get ns k8s-upgrade -o jsonpath='{.metadata.annotations.viktorbarzin\.me/k8s-upgrade-snapshot-path}'`
-2. Restore etcd per `infra/docs/runbooks/restore-etcd.md`.
+1. Identify the etcd snapshot: `kubectl get ns k8s-upgrade -o jsonpath='{.metadata.annotations.viktorbarzin\.me/k8s-upgrade-snapshot-path}'`. Since 2026-12-26 it is an age-encrypted `etcd-snapshot-<ts>.db.age`.
+2. Restore etcd per `infra/docs/runbooks/restore-etcd.md`, which starts with the decrypt.
 3. Manually downgrade master `kubeadm`/`kubelet`/`kubectl` to the pre-upgrade version. Find versions in `/var/log/apt/history.log` on the node:
    ```bash
    ssh wizard@k8s-master 'sudo cat /var/log/apt/history.log | tail -40'
