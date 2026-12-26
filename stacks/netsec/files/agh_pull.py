@@ -239,12 +239,13 @@ def fetch(threshold, limit):
             older = nxt
         return True, entries, exhausted, pages
     finally:
-        timer.cancel()
+        # communicate() closes stdin, which ends the router's read loop.
         try:
-            proc.stdin.close()
-        except OSError:
-            pass
-        _, err = proc.communicate(timeout=10)
+            _, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            _, err = proc.communicate()
+        timer.cancel()
         if err.strip():
             sys.stderr.write("ssh: %s\n" % err.strip()[:500])
 
