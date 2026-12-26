@@ -28,7 +28,7 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   power watchdog sends on a power cut. The host runs `pve-guests` stop:
   Proxmox stops one startup-order group at a time, in reverse order, and
   the guests in one group in parallel (up to 8). The worst case is
-  120 + 180 + 180 + 60 + 120 + 60 s = 12 min. The devvm has its own group
+  120 + 60 + 180 + 180 + 120 + 60 s = 12 min. The devvm has its own group
   and stops after the cluster.
 - **Power-on**: the NAS power watchdog runs every 5 min. When the host is
   Off, its UPS gate passes on stable mains and charge, and it sends
@@ -42,9 +42,13 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   NotReady 30 min after its VM started. Each heal files a Forgejo issue.
   A planned restart arms nothing: the watchdog watches every boot.
 - **Boot**: guests start in `playbooks/reboot-boot-order.yml` order:
-  OPNsense, wait 30 s, the devvm, docker-registry, k8s-master, wait 30 s,
-  the five workers, then Home Assistant and Windows10. The devvm comes
-  first so its auto-release timer and the agent are back before the cluster.
+  OPNsense, wait 30 s, the devvm, k8s-master, wait 180 s, the five
+  workers, wait 60 s, docker-registry, wait 120 s, then Home Assistant and
+  Windows10, about 7 min in all. The devvm comes first so its auto-release
+  timer and the agent are back before the cluster. Every VM disk is on the
+  same HDD mirror, so the gaps give k8s-master, then the workers, the disk
+  before the rest (infra#329). docker-registry can start late because each
+  node's image mirror falls back to the upstream registry.
 - **Apps come back in waves**: `homelab restart hold` holds the apps of
   restart groups 2 to 4 at 0 before the shutdown, so they do not start
   with the host and group 1 gets the disk first. After the boot,

@@ -358,6 +358,12 @@ resource "kubectl_manifest" "installation_dual_stack" {
         # 5,833 new pods, p50 0.5 s, p99 6.3 s, max 19.8 s.
         linuxPolicySetupTimeoutSeconds = 30
       }
+      # No FlexVolume driver: this drops calico-node's flexvol-driver init
+      # container. Only Istio's app-layer policy uses it, and no pod here
+      # mounts a flexVolume. On the 2026-12-26 cold boot that init container
+      # took 2m23s on k8s-node5, and a node keeps its network-unavailable
+      # taint until all of calico-node's init containers finish (infra#329).
+      flexVolumePath = "None"
     }
   })
 }

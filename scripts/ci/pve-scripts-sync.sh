@@ -28,8 +28,10 @@ PVE_HOST="${PVE_HOST:-192.168.1.127}"
 NAMES="${NAMES:-lvm-pvc-snapshot daily-backup offsite-sync-backup devvm-home-backup vzdump-vms nfs-mirror router-config-backup nightly-chain t3-state-pull}"
 # Scripts with no units of their own, copied to /usr/local/bin/<name>.
 # kured-lock is sourced by nightly-chain (and by the k8s upgrade chain, which
-# gets it from its ConfigMap instead).
-HELPERS="${HELPERS:-kured-lock}"
+# gets it from its ConfigMap instead). nfs-changes-take (2026-12-26) hands
+# nfs-change-tracker's log to nfs-mirror and offsite-sync-backup, which both
+# run it. Helpers deploy before the scripts that call them.
+HELPERS="${HELPERS:-kured-lock nfs-changes-take}"
 
 # Timers that are deployed but must stay off. Their script and units keep
 # arriving with everyone else's, so re-enabling one is a single systemctl

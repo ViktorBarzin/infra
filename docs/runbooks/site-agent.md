@@ -127,6 +127,26 @@ ssh root@192.168.1.1 'logread -e site-agent | tail -30; cat /tmp/site-agent/last
   sh against a fake router root and a stub registry; each case names its spec
   ID).
 
+## Presence
+
+`homelab ha who` shows who is home at each house: one row per Home Assistant
+person, home or away, and whether Wi-Fi or the phone app decided it.
+
+- The agent's `presence` instance publishes one MQTT `device_tracker` per
+  **owned** Known device. A device with no owner publishes nothing.
+- HA counts a person as home while any of their Wi-Fi trackers is home, and
+  otherwise follows the phone app's location. A Wi-Fi tracker turns away up
+  to 10 minutes after the device goes quiet.
+- The registry does not link trackers to HA persons. After you give a device
+  an owner on `/admin`, add its tracker (`device_tracker.<person>_device_N`,
+  unique id `kd_<device id>`) to the person in each house's HA: Settings,
+  People, or the websocket `person/update` call. Add phones only: a device
+  that never leaves, such as a tablet or a Portal, keeps its person home.
+- An iPhone uses one private MAC per network name, so a phone at the other
+  house, or with **Private Wi-Fi Address** set to Rotating, arrives as a new
+  device with no owner. Claim or merge it, or set the address to Fixed on the
+  home networks.
+
 ## SiteAgentSyncStale
 
 `time() - wifi_site_last_sync_timestamp_seconds > 600` for 5 minutes, per

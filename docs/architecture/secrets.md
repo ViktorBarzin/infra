@@ -116,14 +116,14 @@ Vault DB engine provides automatic 7 days credential rotation for:
 
 **MySQL databases** (8 roles):
 - speedtest (the MySQL copy, until its schema is dropped)
-- nextcloud
+- nextcloud (the MySQL copy, until its schema is dropped)
 - shlink (the MySQL copy, until its schema is dropped)
 - grafana (unused since Grafana moved to Postgres on 2026-12-26; removed in the MySQL clean-up step)
 - uptimekuma
 - phpipam, plus the read-only `mysql-phpipam-read`
 - verify-probe
 
-**PostgreSQL databases** (11):
+**PostgreSQL databases** (12):
 - health
 - linkwarden
 - affine
@@ -134,6 +134,7 @@ Vault DB engine provides automatic 7 days credential rotation for:
 - shlink (`pg-shlink`)
 - freshrss (`pg-freshrss`)
 - grafana (`pg-grafana`, Tuesday 10:02)
+- nextcloud (`pg-nextcloud`, Tuesday 10:14; `NC_dbpassword` env, Reloader restarts the pod)
 - forgejo (`pg-forgejo`, Tuesday 10:09; Reloader restarts Forgejo, about 80 s of git and CI outage each week)
 
 **Excluded from rotation**:
