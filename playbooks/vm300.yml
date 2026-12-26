@@ -91,18 +91,24 @@
         check: C:\Program Files\Bambu Studio\bambu-studio.exe
         files: {Bambu_Studio_v02.09.02.65-20261207204539.exe: e93e9c97aa471d32b9695ca2d7e76c9fb20875f8c3df5cc9f707cd6f1df9aa15}
         run: Bambu_Studio_v02.09.02.65-20261207204539.exe /S
+      # Its installer has no silent mode. It also installs LocalServiceComponents
+      # 1.0.0.82 and Web Components 3.0.8.34, the Hikvision browser plugins.
       - name: iVMS-4200
         check: C:\Program Files (x86)\iVMS-4200 Site\iVMS-4200 Client\Client\iVMS-4200.Framework.C.exe
         files: {iVMS-4200V3.14.1.4_E.exe: ec52309a182a943e070b199915943c42b4e052c692949dcc4532e37077588679}
-        manual: run it as Emo, then restore its data (docs/runbooks/vm300-restore.md)
+        manual: run it in Emo's session with the default features, then restore its data (docs/runbooks/vm300-restore.md)
       - name: Hikvision LocalServiceComponents
         check: C:\Program Files (x86)\LocalServiceComponents\LocalServiceControl.exe
         files: {}
-        manual: install it as Emo from a Hikvision device's web page in Chrome (it offers the plugin)
+        manual: the iVMS-4200 installer installs it
+      # paradox.com needs a dealer login. This is the build on VM 300, signed by
+      # Paradox Security Systems Ltd. Its /S mode skips the uninstall entry,
+      # names the shortcuts wrongly and adds a database service, so install it
+      # in the GUI.
       - name: BabyWare
         check: C:\Program Files (x86)\Paradox Security Systems\BabyWare\Babyware.exe
-        files: {}
-        manual: download BabyWare from paradox.com, install it, then restore its data (docs/runbooks/vm300-restore.md)
+        files: {Babyware_v5.6.68_Setup.exe: f84b05e76d0daf7f2d0e4fa2a4c6b06e06c0075a7419623422aa2da285619325}
+        manual: run it in Emo's session, choose the Standalone database, clear "Run Babyware" on the last page, then restore its data (docs/runbooks/vm300-restore.md)
       - name: Viber for wizard
         check: C:\Users\wizard\AppData\Local\Viber\Viber.exe
         files: {ViberSetup.exe: 1dab8008df5c8e035928c1ffd4fe2c76c5e8643d44e9c3fe471dedf400b61c27}
