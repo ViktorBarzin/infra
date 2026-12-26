@@ -51,17 +51,18 @@
   // Events and counts only, never what is typed.
   function log(ev, extra) { api('log', Object.assign({ ev }, extra || {})); }
 
-  // neko's REST API for the remote screen size, with the session the client
-  // keeps after sign-in. Reading needs any session, changing it an admin.
-  function screenApi(size) {
+  // neko's REST API, with the session the client keeps after sign-in. The
+  // answer, {} for an empty one, or null when the call failed.
+  function neko(method, path, body) {
     const token = localStorage.getItem('neko_session');
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
-    return fetch('/api/room/screen', {
-      method: size ? 'POST' : 'GET', headers, cache: 'no-store',
-      body: size ? JSON.stringify(size) : undefined,
-    }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    return fetch('/api' + path, {
+      method, headers, cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
+    }).then((r) => (r.ok ? r.text().then((t) => (t ? JSON.parse(t) : {})) : null)).catch(() => null);
   }
+  // The remote screen size: reading needs any session, changing it an admin.
+  function screenApi(size) { return neko(size ? 'POST' : 'GET', '/room/screen', size); }
 
   // On a computer: if the remote screen still has the shape a phone gave it,
   // put back the size the phone replaced (the pod's input helper keeps both).
@@ -275,6 +276,7 @@
   function cancelLong() { if (longTimer) { clearTimeout(longTimer); longTimer = null; } }
 
   function onStart(e) {
+    ensureHost();
     const ts = e.touches;
     if (ts.length === 1) {
       const t = ts[0], now = performance.now();
@@ -717,12 +719,46 @@
       return;
     }
     fitTries = 0;
+    if (!me) ensureHost(true); // signed in now
     if (Math.abs(cur.width - w) <= 16 && Math.abs(cur.height - h) <= 16) return;
-    const rate = cur.rate || 30;
-    await api('screen', { set: w + 'x' + h, prev: cur.width + 'x' + cur.height + '@' + rate });
-    const ok = await screenApi({ width: w, height: h, rate });
-    log('fit', { size: w + 'x' + h, from: cur.width + 'x' + cur.height, ok: ok ? 1 : 0,
+    // neko's rates are multiples of 5; a 29 is an earlier retry (below).
+    const rate = Math.round((cur.rate || 30) / 5) * 5;
+    // Xorg makes a new size with libxcvt, whose pixel clock rounds down, so
+    // about one size in six comes out at 29 Hz, and neko refuses it at 30
+    // ("unsupported screen rate 30": 1128x440, an iPhone in landscape). The
+    // refused request has made the mode, so asking again at 29 Hz takes it.
+    let set = 0;
+    for (const r of [rate, rate - 1]) {
+      if (await screenApi({ width: w, height: h, rate: r })) { set = r; break; }
+    }
+    if (set) api('screen', { set: w + 'x' + h, prev: cur.width + 'x' + cur.height + '@' + rate });
+    log('fit', { size: w + 'x' + h, from: cur.width + 'x' + cur.height, rate: set,
                  vw: window.innerWidth, vh: window.innerHeight, o: String(window.orientation) });
+  }
+
+  // ------------------------------------------------------------------ control
+  // neko sends pointer moves only from the session in control, and the stock
+  // client takes control at its first click. Until then the ring moved but the
+  // remote pointer stayed where it was, and the first tap clicked away from the
+  // arrow. So the phone takes control once it is signed in, and again when a
+  // gesture starts after another session took it (checked at most every 10 s).
+  let me = null, hostChecked = 0;
+  async function ensureHost(force) {
+    const now = performance.now();
+    if (!force && now - hostChecked < 10000) return;
+    hostChecked = now;
+    if (!me) {
+      const w = await neko('GET', '/whoami');
+      me = w && w.id;
+      if (!me) { hostChecked = 0; return; } // not signed in yet
+    }
+    const c = await neko('GET', '/room/control');
+    if (!c || c.host_id === me) return;
+    if (await neko('POST', '/room/control/take')) {
+      log('host', { from: c.host_id ? 'other' : 'none' });
+      // the moves made meanwhile were dropped: put the pointer under the ring
+      setTimeout(() => { if (overlay && mode === 'trackpad') mouse('mousemove'); }, 300);
+    }
   }
 
   // In landscape only the side with the Dynamic Island needs a margin; iOS
@@ -769,6 +805,7 @@
     }
     scheduleHit(0);
     scheduleFit(300);
+    setTimeout(() => ensureHost(true), 1500);
     // The client re-letterboxes the picture when the stream starts or the
     // remote resolution changes, without a window resize: follow it.
     new ResizeObserver(() => { clampZoom(); applyZoom(); drawCursor(); }).observe(o);

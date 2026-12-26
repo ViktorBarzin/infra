@@ -30,7 +30,9 @@ resource "kubernetes_config_map_v1" "neko_client" {
 # weeks, so a phone that had opened the browser before kept the stock client and
 # never fetched the phone layer. Every browser Ingress (build_br_ingress in
 # broker.py) uses this middleware so the client revalidates each load; the
-# unchanged files answer 304.
+# unchanged files answer 304. Brave on iOS still reused a cached touchpad.js
+# without asking, so patch-www.sh also puts a checksum of the layer's files in
+# their URLs.
 resource "kubectl_manifest" "browser_no_cache" {
   yaml_body = yamlencode({
     apiVersion = "traefik.io/v1alpha1"

@@ -128,7 +128,7 @@ does it.
 | Triggers | 12:30 every day; `zone.home` below 1 for 10 min |
 | Runs when | the 12:30 trigger on Monday to Friday, or nobody is home (any day) |
 | Skips when | outside 08:00-21:00, it already ran today (its own `last_triggered`), `vacuum.yiko` is not `docked`, battery under 50%, `sensor.yiko_error` is not 0 or 322, or `script.yiko_photo` is on |
-| Action | for each room in turn, kitchen (4), living room (8), bedroom1 (6): `clean_V2` freeClean `"1,<room>"`; wait for `vacuum.yiko` `cleaning` (5 min), then `docked` with `sensor.yiko_station_state` `idle` or `drying_mop` held for 3 min (60 min); the next room starts only if Yiko is docked and the error is 0 or 322 |
+| Action | for each room in turn (a phone push and a stop when Yiko is stuck, see below), kitchen (4), living room (8), bedroom1 (6): `clean_V2` freeClean `"1,<room>"`; wait for `vacuum.yiko` `cleaning` (5 min), then `docked` with `sensor.yiko_station_state` `idle` or `drying_mop` held for 3 min (60 min); the next room starts only if Yiko is docked and the error is 0 or 322 |
 | Work mode | whatever `select.yiko_work_mode` is set to (vacuum and mop on 2026-11-21). With error 322 set, a start first sets `vacuum`. If 322 appears after the start instead (in mop mode Yiko first goes to wash its mop, and the empty tank raises it), the room is stopped and started again in `vacuum`. Yiko returns to its previous work mode after each job, so mopping comes back once the tank is refilled |
 
 Error 322 is "Clean Water Tank is empty or not installed", a station error.
@@ -148,8 +148,12 @@ second room. `drying_mop` (mop mode) or a lasting `idle` (vacuum mode) marks
 the end of the job.
 
 Room 8 is the living room; it has no name on the map. To change the rooms, edit
-the `value` of each start in the HA automation editor. The automation sends no
-notification. Its trace in the HA automation editor shows why a run was
+the `value` of each start in the HA automation editor. If Yiko reports an
+error other than 322 for 2 min during a room (for example 103 "WheelAbnormal"
+when a wheel catches on a bag, cable or rug edge), or a room takes over an
+hour, it sends a push to `notify.mobile_app_viktor_barzins_iphone_17` naming
+the room and the error, and the run stops; a person clears the floor and docks
+it (`homelab ha yiko dock` often works). Its trace in the HA automation editor shows why a run was
 skipped or where it stopped. Bank holidays count as weekdays. If HA restarts
 during a run, the run stops and the remaining rooms are skipped that day.
 

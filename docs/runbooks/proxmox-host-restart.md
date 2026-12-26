@@ -473,6 +473,7 @@ boot watchdog, and takes at most one action. Design:
 | Issue queue | `boot-issues.json` |
 | Credentials, mode 600 | `powercheck.env` (iDRAC), `boot-watchdog.env` (Slack, Forgejo), `boot-watchdog.key`, `known_hosts` |
 | Logs | `logs/powercheck-armv8.INFO`, kept 7 days; each run logs one `boot:` line |
+| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`; alerts `PowercheckBootWatchdogBlind` and `PowercheckBootReportStuck` beside the power ones |
 | Host side | `/usr/local/bin/boot-watchdog-pve`, its log `/var/log/boot-watchdog-pve.log` |
 
 - **Deploy**: `scripts/server_safe_poweroff/deploy_to_nas.sh` on the devvm

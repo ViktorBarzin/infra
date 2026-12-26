@@ -940,7 +940,9 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
   `docs/runbooks/proxmox-host-restart.md`, "The NAS watchdog". The
   watchdog replaced the restart watcher, `restart_watch.sh`, that the
   restart runbook armed by hand. `PowercheckWatchdogStale` fires when no
-  run has pushed metrics for 30 min.
+  run has pushed metrics for 30 min, `PowercheckBootWatchdogBlind` when
+  the host's wrapper has not answered for 30 min outside a boot window,
+  and `PowercheckBootReportStuck` when posts or issues have waited 3 h.
 
 ### Deploying the PVE host scripts
 
