@@ -147,13 +147,18 @@ def test_tailnet_reaches_the_lan_as_the_router(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(DASH is None, reason="needs dash")
-def test_backup_wan_carries_only_household_traffic(tmp_path: Path) -> None:
-    # The backup WAN (eth1.40, via rpi-sofia and the complex line) is for the
-    # home LAN and guest Wi-Fi only; the networks behind OPNsense stay on A1.
+def test_backup_wan_carries_the_whole_flat(tmp_path: Path) -> None:
+    # The backup WAN (eth1.40, via rpi-sofia and the complex line) carries the
+    # whole Sofia flat: home LAN, guest and IoT Wi-Fi, and the homelab behind
+    # OPNsense (10/8 and the transit link), so the devvm keeps its internet
+    # while A1 is down. The WireGuard sites are not the flat and stay rejected.
     rules = run_all(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
     chain = [r for r in rules if r.startswith("-A sofia_backupwan ")]
-    assert chain[:2] == ["-A sofia_backupwan -s 192.168.1.0/24 -j RETURN",
-                         "-A sofia_backupwan -s 192.168.11.0/24 -j RETURN"]
+    assert chain[:5] == ["-A sofia_backupwan -s 192.168.1.0/24 -j RETURN",
+                         "-A sofia_backupwan -s 192.168.11.0/24 -j RETURN",
+                         "-A sofia_backupwan -s 192.168.12.0/24 -j RETURN",
+                         "-A sofia_backupwan -s 10.0.0.0/8 -j RETURN",
+                         "-A sofia_backupwan -s 172.31.255.0/30 -j RETURN"]
     assert chain[-1] == "-A sofia_backupwan -j REJECT"
     assert "-t filter -I FORWARD 1 -o eth1.40 -j sofia_backupwan" in rules
 
