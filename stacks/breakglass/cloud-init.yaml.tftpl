@@ -253,7 +253,7 @@ write_files:
       - Infra changes still go through the infra repo and Terraform once the
         homelab is back; record what you changed by hand.
       - Self-test: `breakglass-selftest --no-push`.
-      - `~/infra` is a shallow clone of the infra repo (`git -C ~/infra pull`);
+      - `~/infra` is a clone of the infra repo (`git -C ~/infra pull`);
         the home resilience drill runs from it
         (docs/runbooks/home-resilience-drill.md).
       - Runbook: docs/runbooks/breakglass-host.md in the infra repo
@@ -280,9 +280,11 @@ runcmd:
   # Deferred write_files create parent directories as root.
   - chown -R breakglass:breakglass /home/breakglass
   # The public infra repo, for scripts the VM runs, such as the home
-  # resilience drill. Shallow, and git-crypt stays locked: those scripts are
-  # plaintext. Update with git -C ~/infra pull.
-  - for i in $(seq 1 5); do su - breakglass -c 'git clone -q --depth 1 https://github.com/ViktorBarzin/infra.git ~/infra' && break || sleep 20; done
+  # resilience drill. git-crypt stays locked: those scripts are plaintext.
+  # A full clone: a shallow one fetches the whole history on its first pull
+  # anyway, because merge commits reach past the shallow tip (seen
+  # 2026-12-26). Update with git -C ~/infra pull.
+  - for i in $(seq 1 5); do su - breakglass -c 'git clone -q https://github.com/ViktorBarzin/infra.git ~/infra' && break || sleep 20; done
   # The Serve route is set here rather than left to t3: t3 0.1.18 reads an
   # empty `tailscale serve status` as unreadable and leaves Serve off. With
   # the route in place it recognises it as its own (seen 2026-12-26).
