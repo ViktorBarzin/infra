@@ -588,6 +588,10 @@ resource "kubernetes_role_binding" "nextcloud_watchdog" {
   }
 }
 
+locals {
+  nextcloud_watchdog_suspended = true
+}
+
 resource "kubernetes_cron_job_v1" "nextcloud_watchdog" {
   metadata {
     name      = "nextcloud-watchdog"
@@ -620,6 +624,9 @@ resource "kubernetes_cron_job_v1" "nextcloud_watchdog" {
     # is the accepted cost of this change; shorten the cadence (not the grace,
     # which exists to protect deliberate maintenance windows) if it ever bites.
     schedule                      = "*/30 * * * *"
+    # true only for a planned window longer than the 30-minute grace below
+    # (the MySQL-to-Postgres convert on 2026-12-26). Back to false after it.
+    suspend                       = local.nextcloud_watchdog_suspended
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 3
     concurrency_policy            = "Forbid"
