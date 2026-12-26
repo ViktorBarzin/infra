@@ -88,6 +88,9 @@ via NordVPN").
   Each browser still gets its **own subdomain** `proxy-<token>.viktorbarzin.me`,
   which keeps neko's signaling WebSocket and assets at their own root; the token
   doubles as neko's admin password, so `?usr=proxy&pwd=<token>` auto-logs in.
+  neko removes `usr` and `pwd` from the address after it signs in, so a tab
+  opened again after the browser restarted would show neko's sign-in form;
+  `touchpad.js` puts them back from the hostname before the client starts.
   Chromium is neko's single app under openbox; the profile persists on the PVC.
   One per user, keyed on the `X-authentik-username` identity header.
 
@@ -397,6 +400,12 @@ it has not been retested against neko's `/ws`.)
   yet" rather than handing out a gateway with no endpoint behind its ClusterIP.
 - **Persistence**: profiles are encrypted PVCs (`proxmox-lvm-encrypted`), no
   backup — a rare loss = re-login. Deleting a browser KEEPS its profile.
+- **Recreate** (switch country, re-home): the broker deletes the old pod, waits
+  until it is gone (its shutdown takes about 30 s), then creates the new one
+  once. Each create the apiserver turns away with 409 still charges the
+  namespace quota until the quota controller's next resync, so retrying on 409
+  used up the 28Gi and got the new pod refused. A refused create is an error
+  the page shows, not a 202.
 - **Reaping**: an idle gateway (no browsers for `GW_IDLE_SECONDS=600`) is reaped,
   freeing its tunnel slot; the reaper also re-asserts peers each cycle. The
   permanent gateway at index 1 is **never reaped** — `plan_reaping` skips it and
@@ -415,7 +424,7 @@ it has not been retested against neko's `/ws`.)
 - Health/metrics: `proxy-broker` `/healthz`, `/metrics` (`proxy_gateways_active`,
   `proxy_browsers_active`, `proxy_max_countries`).
 - List: `kubectl get pods -n proxy -l 'app in (proxy-gateway,proxy-browser)'`.
-- Run the broker tests: `cd files/broker && python3 -m unittest pool_test wgkeys_test`.
+- Run the broker tests: `cd files/broker && python3 -m unittest pool_test wgkeys_test && python3 broker_capacity_test.py`.
 - **Check the egress path** from an unrelated pod in another namespace:
   `curl -x http://proxy-egress-uk.proxy.svc.cluster.local:8888 https://ipinfo.io/json`
   and the same through `socks5h://…:1080`. Confirm the address is a NordVPN one
