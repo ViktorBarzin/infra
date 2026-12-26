@@ -35,6 +35,7 @@ env vars):
 | `service.CF_TURNSTILE_SECRET` | from `forgejo-turnstile` Secret | Server-side verification |
 | `service.REGISTER_EMAIL_CONFIRM` | `true` | Account inactive until email is confirmed |
 | `mailer.*` | see below | Sends the activation email |
+| `service.DEFAULT_EMAIL_NOTIFICATIONS` | `onmention` | New accounts get notification email only when @-mentioned (since 2026-12-26) |
 | `oauth2_client.ENABLE_AUTO_REGISTRATION` | `true` | First GitHub (OAuth2) sign-in auto-creates the account |
 
 Captcha guards **registration only** — `REQUIRE_CAPTCHA_FOR_LOGIN` is left at the
@@ -79,6 +80,14 @@ the `/user/sign_up` HTML afterwards.
   `forgejo-email` K8s Secret (key `PASSWD`), referenced by `FORGEJO__mailer__PASSWD`.
 - The deployment carries `reloader.stakater.com/auto: "true"`, so a rotation of
   either secret rolls the pod automatically.
+- **Notification email per account**: new accounts start on `onmention`
+  (`DEFAULT_EMAIL_NOTIFICATIONS`). The setting is per user and the API cannot
+  change it, so existing accounts are set in Settings → Account, or in the
+  `user.email_notifications_preference` column (`enabled`, `onmention`,
+  `disabled`). Bot accounts use `@viktorbarzin.me` addresses that are not
+  mailboxes, so their mail reaches `spam@` through the catch-all; they are
+  `disabled`, and `viktor` is `onmention` (2026-12-26). Set a new bot account
+  to `disabled` when you create it.
 
 ## GitHub sign-in (OAuth2 source)
 
