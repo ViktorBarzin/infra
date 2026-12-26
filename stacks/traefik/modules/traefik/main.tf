@@ -64,6 +64,7 @@ resource "helm_release" "traefik" {
   # of about 860 KiB each (50 MB) by 2026-12-26, the largest share of the
   # cluster's 173 MB of Secrets. Every controller that lists all Secrets
   # (sealed-secrets) pays for them in memory. Helm prunes on the next upgrade.
+  # See docs/agents/monitoring.md, helm-unstick.
   max_history = 10
 
   values = [yamlencode({
