@@ -473,7 +473,7 @@ graph LR
 | MySQL Backup (per-db) | Daily 00:45, 14d retention | CronJob in `dbaas` namespace | mysqldump per database → `/backup/per-db/<db>/` |
 | etcd Backup | Nightly chain dumps, 30d | CronJob `backup-etcd` in `default` (`stacks/infra-maintenance`) | etcdctl snapshot, encrypted with age → `/srv/nfs/etcd-backup/etcd-snapshot-<ts>.db.age` |
 | Vaultwarden Backup | Every 6h, 30d retention | CronJob in `vaultwarden` | sqlite3 .backup + integrity |
-| Vault Backup | Weekly Sunday 02:00, 30d | CronJob in `vault` | raft snapshot |
+| Vault Backup | Sundays in the nightly chain (about 00:40 UTC), 30d | CronJob in `vault` | raft snapshot |
 | Redis Backup | Weekly Sunday 03:00, 30d | CronJob in `redis` | BGSAVE + copy |
 | Vaultwarden Integrity Check | Hourly | CronJob in `vaultwarden` | PRAGMA integrity_check → metric |
 | ~~TrueNAS Cloud Sync~~ | **DECOMMISSIONED 2026-04-13** | Was TrueNAS Cloud Sync Task 1 | Replaced by offsite-sync-backup + inotify change tracking on Proxmox host NFS |
@@ -735,7 +735,7 @@ K8s CronJobs run inside the cluster, dumping database/state to NFS-exported back
 **Daily backups (Sunday 01:00-04:00)**:
 - **etcd** (nightly chain, not Sunday): CronJob `default/backup-etcd` runs `etcdctl snapshot save` into a memory-backed `emptyDir`, encrypts it with age to the offline recipient in `state/age-recipient.txt` (the one the `terraform_state` dump uses) and writes `/srv/nfs/etcd-backup/etcd-snapshot-<UTC ts>.db.age`, under a hidden `.part` name until it is complete. The API server has no encryption provider, so a snapshot holds every Secret in plain text; since 2026-12-26 no plaintext snapshot reaches NFS, sda or the Synology. The plaintext `etcd-snapshot-*.db` files from before that day age out under the same 30-day retention. Critical for cluster recovery; runbook `docs/runbooks/restore-etcd.md`.
 - **Vaultwarden**: See "Vaultwarden Enhanced Protection" below. 30-day retention.
-- **Vault**: `vault-raft-backup` CronJob, `vault operator raft snapshot save /backup/vault-raft-$(date +%Y%m%d-%H%M%S).db` onto the NFS share `192.168.1.127:/srv/nfs/vault-backup` (PVC `vault-backup-host`). 30-day retention.
+- **Vault** (nightly chain, Sundays only): CronJob `vault/vault-raft-backup`, annotated `backup.viktorbarzin.me/nightly-chain=sunday` (its own schedule is suspended), runs `vault operator raft snapshot save /backup/vault-raft-$(date +%Y%m%d-%H%M%S).db` onto the NFS share `192.168.1.127:/srv/nfs/vault-backup` (PVC `vault-backup-host`). 30-day retention. Runbook `docs/runbooks/restore-vault.md`; `docs/runbooks/recovery-drill.md` restores the newest snapshot on a throwaway VM.
 - **Redis**: `redis-cli BGSAVE` then copy RDB file. 30-day retention.
 
 ### Vaultwarden Enhanced Protection
@@ -1526,6 +1526,7 @@ Detailed runbooks in `docs/runbooks/`:
 - **`restore-postgresql.md`** — Point-in-time restore from the WAL archive (scratch cluster, off-host copy, whole server), individual database (from per-db `pg_dump -Fc`) or full cluster (from `pg_dumpall`)
 - **`restore-mysql.md`** — Restore individual database (from per-db `mysqldump`) or full cluster (from `mysqldump --all-databases`)
 - **`restore-vault.md`** — Restore Vault from raft snapshot
+- **`recovery-drill.md`**: restore Vault, the `terraform_state` database and etcd on an isolated throwaway VM and list every Tier-1 state (`scripts/recovery-drill.sh`)
 - **`restore-vaultwarden.md`** — Restore password vault from sqlite3 backup
 - **`restore-etcd.md`** — Restore etcd cluster from snapshot
 - **`restore-full-cluster.md`** — Disaster recovery: rebuild cluster from the Synology backups
