@@ -852,8 +852,12 @@
     if (!overlay || nekoUi || keyboardUp() || document.hidden) return;
     const r = overlay.closest('[data-testid="player"]').getBoundingClientRect();
     if (r.width < 120 || r.height < 120) return;
-    const w = Math.min(2560, Math.round(r.width * SCREEN_SCALE / 8) * 8);
-    const h = Math.min(2560, Math.round(r.height * SCREEN_SCALE / 2) * 2);
+    // Both sides a multiple of 16: H.264 codes 16-pixel blocks, so any other
+    // size is sent padded with a crop instruction, and an iPhone showed such a
+    // picture scaled against its input layer (the pointer drifted towards the
+    // edges while lining up in the centre; Chrome crops it correctly).
+    const w = Math.min(2560, Math.round(r.width * SCREEN_SCALE / 16) * 16);
+    const h = Math.min(2560, Math.round(r.height * SCREEN_SCALE / 16) * 16);
     const cur = await screenApi();
     if (!cur || !cur.width) { // not signed in yet
       if (++fitTries < 40) scheduleFit(3000);

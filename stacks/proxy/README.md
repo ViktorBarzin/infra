@@ -138,7 +138,10 @@ via NordVPN").
   the Dynamic Island keeps a margin.
 
   **Screen size**: on a phone the remote screen takes the shape of the
-  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), through
+  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), both
+  sides rounded to a multiple of 16 (H.264 codes 16-pixel blocks; any other
+  size travels padded with a crop, which an iPhone was seen to display scaled
+  against neko's input layer), through
   neko's `/api/room/screen` with the session the client stored, so the picture
   fills the screen in either orientation and text is readable without zooming.
   It follows turns and the browser's bars, not the keyboard, and pauses while
