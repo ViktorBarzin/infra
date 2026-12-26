@@ -310,10 +310,36 @@ The restart is done when nothing that was green in the baseline is red:
 ### When the recovery stalls
 
 All VM disks share one spinning RAID-1 (`sdc`, VG `pve`). For the first
-hour after the boot it runs near 90% busy, so pods come back slowly. Two
+hour after the boot it runs near 90% busy, so pods come back slowly. Three
 faults turn that slow start into a stall. `homelab restart release` finds
-and kills the first one itself while it waits for group 1. Check for the
-second about 20 min after the VMs start:
+and kills the stuck `fstrim` itself while it waits for group 1. Check for
+the others:
+
+- **The host boots, but Proxmox never starts.** On 2026-12-26 the OS came
+  up 1.5 min after the watcher's power-on and answered ping, but the web UI
+  on `:8006` never answered and no VM started for 5 h. The watcher only
+  powers on a host that is Off, and it stops after 60 min. If
+  `https://192.168.1.127:8006/` does not answer 15 min after iDRAC reports
+  On, look at the iDRAC virtual console first: the host keeps no journal
+  across boots, so the screen is the only record of where it hangs. Then
+  power-cycle it once:
+  ```sh
+  curl -sk -u "root:$P" -H 'Content-Type: application/json' \
+    -d '{"ResetType":"ForceRestart"}' \
+    https://192.168.1.4/redfish/v1/Systems/System.Embedded.1/Actions/ComputerSystem.Reset
+  ```
+  The next boot on 2026-12-26 was normal. `homelab restart auto` waits
+  through all of this, but the hold's end time does not: once it passes,
+  the operator starts every app at once as soon as it runs. Move the end
+  time before that. While the operator is not Ready, `hold` refuses, so
+  set the annotation on the held namespaces directly, and the marker's
+  `until` to match (on 2026-12-26 the hold was moved from 07:58 to 09:58
+  at 07:46, 12 min before the operator came up):
+  ```sh
+  for ns in $(kubectl get ns -o jsonpath='{range .items[?(@.metadata.annotations.downscaler/force-downtime)]}{.metadata.name} {end}'); do
+    kubectl annotate ns "$ns" --overwrite "downscaler/force-downtime=until 2026-12-26T09:58:00Z"
+  done
+  ```
 
 - **A stuck `fstrim` on a node.** The Proxmox CSI node plugin (v0.23.0)
   runs `fstrim` on the staging path in `NodeUnstageVolume` before it
@@ -367,6 +393,7 @@ shutdown POST to the last done check.
 | Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Vault leader | Done checks green | Total |
 |---|---|---|---|---|---|---|---|
 | 2026-12-23 | 8 min 40 s | 76 min (cleaning) | 7 min 22 s, with one extra POST for the BIOS job | 96 min: VMs started in 2 min, node2 held 60 min by the `fstrim` fault | 43 min after the VMs started | 15:36 UTC | 3 h 10 min |
+| 2026-12-26 | 7 min 36 s | 16 s | 1 min 27 s, then the OS hung without Proxmox for 5 h 10 min until a power cycle from the iDRAC GUI; the second POST and kernel took 1 min 34 s | API server 17 min after the master VM started; group 1 healthy 34 min after the VMs started; auto-release brought every app back 47 min later, at 08:46 UTC | 32 min after the VMs started | 08:50 UTC, except langfuse-web (infra#327) and the postponed backups | 6 h 49 min, 5 h 10 min of it the hung boot |
 
 ## Rehearse without a restart
 
@@ -389,6 +416,28 @@ night.
    during the last batches, and the operator brought those back at once.
 4. When the log ends with `Every released workload is Ready.`, compare
    `homelab restart status` with the saved one and expire the silence.
+
+### Guest restart
+
+The closest test without restarting the host: Proxmox stops and starts
+every VM with the calls `pve-guests` makes at a host shutdown and boot, so
+the order, the timeouts, the VM boot, group 1 on cold nodes, the stuck
+`fstrim` and auto-release all run for real. The host's own POST, kernel and
+services do not, and that is where the 2026-12-26 restart hung. Every app
+is down for about 80 min, so run it at night, with quiet mode as for a
+restart:
+
+```sh
+homelab restart hold --auto-release
+ssh root@192.168.1.127 "systemd-run --unit=guest-restart-test /bin/sh -c \
+  'pvesh --nooutput create /nodes/localhost/stopall; pvesh --nooutput create /nodes/localhost/startall'"
+```
+
+The devvm stops too. Its timer releases the apps after the boot. On
+2026-12-26 the stop took 7 min 46 s and the start 1.5 min; the API server
+answered 5 min after the master started, auto-release began 16 min after
+the start, group 1 was healthy after 29 min, and every app was back after
+76 min.
 
 A batch that waits the full 5 min names its late workloads. Read them:
 an app that waits for an app in a later batch needs a change to the
