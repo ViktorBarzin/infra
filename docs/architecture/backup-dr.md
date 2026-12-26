@@ -408,6 +408,7 @@ graph TB
     FileBackup --> Type
     Offsite --> Type
 
+    Type -->|"Postgres pg-cluster-v18"| PITR["WAL archive point-in-time restore<br/>any second of the last 14 days<br/>restore-postgresql.md"]:::db
     Type -->|"Database (logical)"| AppBackup["App-level dump<br/>/srv/nfs/<service>-backup/<br/>OR Synology /Viki/pve-backup/<service>-backup/<br/>RTO: <10 min (single-DB or full)"]:::db
     Type -->|"PVC binary state"| Proceed["Proceed with<br/>selected restore method"]
     Type -->|"NFS files (nextcloud,<br/>audiobookshelf, …)"| NFSRestore["sda /mnt/backup/<svc>/<br/>OR Synology /Viki/pve-backup/<svc>/<br/>RTO: varies by size"]:::med
@@ -466,6 +467,7 @@ graph LR
 | VM 300 app data (restic) | Nightly 04:30 Sofia on VM 300; prune daily 10:00 UTC on the host; 7d/4w/12m | VM 300 task `\vm300\backup` → PVE host `vm300-rest-server` | restic with a VSS snapshot → append-only rest-server → `/mnt/backup/vm300-restic/vm300`; see "VM 300 app data" |
 | PostgreSQL Backup (full) | Nightly chain dumps, 14d retention | CronJob in `dbaas` namespace | pg_dumpall for all databases |
 | PostgreSQL Backup (per-db) | Nightly chain dumps (same Job as the full dump), 14d retention | CronJob in `dbaas` namespace | pg_dump -Fc per database → `/backup/per-db/<db>/`; Cloud `p_*` databases → `/backup/cloud-per-db/<db>/` |
+| PostgreSQL WAL archive | Continuous WAL, base Wednesday 13:00 UTC, 14d | Barman Cloud plugin (`cnpg-system`), ObjectStore and ScheduledBackup in `dbaas` | WAL and base backups of `pg-cluster-v18` → Garage bucket `pg-cluster-v18-wal`; weekly restore test `dbaas/pg-restore-test` |
 | Garage buckets (Cloud Buckets) | Nightly chain dumps, current plus 7 dated directories | CronJob `garage-backup` in `garage` namespace | `rclone sync --backup-dir` of every bucket → `/srv/nfs/cloud-buckets/current/<bucket>/`, overwritten or deleted objects → `/srv/nfs/cloud-buckets/<YYYY-MM-DD>/<bucket>/`; `docs/architecture/garage.md` |
 | MySQL Backup (full) | Daily 00:30, 14d retention | CronJob in `dbaas` namespace | mysqldump --all-databases |
 | MySQL Backup (per-db) | Daily 00:45, 14d retention | CronJob in `dbaas` namespace | mysqldump per database → `/backup/per-db/<db>/` |
@@ -722,6 +724,7 @@ K8s CronJobs run inside the cluster, dumping database/state to NFS-exported back
 
 **Daily backups (00:00-00:30)**:
 - **PostgreSQL** (`postgresql-backup`, 00:00): `pg_dumpall --globals-only` to `globals_*.sql.gz`, then `pg_dump -Fc` of each database to `/mnt/main/postgresql-backup/per-db/<dbname>/dump_*.dump`. Cloud's Project databases (`p_*`) go to `cloud-per-db/<dbname>/` beside it, and Cloud's on-demand dumps to `cloud-manual/<dbname>/`; Cloud's backup Jobs mount only those two (docs/runbooks/cloud.md). Single-database restore via `pg_restore -d <db> --clean --if-exists`; whole-cluster restore is globals then each database. 14-day rotation. Until 2026-11-03 a full `pg_dumpall` and a separate per-db job (00:15) each read every database.
+- **PostgreSQL WAL archive** (since 2026-12-26, continuous): the CloudNativePG Barman Cloud plugin (`stacks/cnpg`) archives every WAL segment of `pg-cluster-v18` to the Garage bucket `pg-cluster-v18-wal` (at least every 5 minutes, `archive_timeout`), and takes a base backup on a standby every Wednesday 13:00 UTC and after each failover. Retention 14 days, so any second of the last 14 days can be restored. `garage-backup` copies the bucket to `/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal` in the nightly chain, and from there it reaches sda and the Synology. CronJob `pg-restore-test` restores from that copy every Thursday and checks the result. The nightly dumps stay until the test has passed 3 weeks running (`docs/plans/2026-12-26-postgres-wal-archive.md`). Runbook: `docs/runbooks/restore-postgresql.md`, "Point-in-time restore".
 - The PostgreSQL job above and Immich's `postgresql-backup` (00:00, `pg_dumpall` of `immich-postgresql`) run on `docker.io/library/postgres:16.15-trixie`, so the client stays on PostgreSQL 16 like `pg-cluster`. Each job pushes `backup_last_success_timestamp` to the Pushgateway (jobs `postgresql-backup`, `postgresql-backup-per-db`, `immich-postgresql-backup`) with Perl's core `HTTP::Tiny`, because the image has no curl or wget. Until 2026-10-10 the jobs ran `postgres:16.4-bullseye` and installed curl at run time; that step failed once `bullseye-pgdg` left `apt.postgresql.org`, so the dumps kept succeeding while the timestamp stopped updating around 2026-09-06. The push result is logged as `pushgateway: <status>`.
 - **MySQL** (`mysql-backup`, 00:30): users and grants to `grants_*.sql.gz`, then `mysqldump --single-transaction --routines --events` of each database to `/mnt/main/mysql-backup/per-db/<dbname>/dump_*.sql.gz`. 14-day rotation. Until 2026-11-03 a full `--all-databases` dump and a separate per-db job (00:45) each read every database.
 - **ClickHouse** (rybbit, 01:10): CronJob `clickhouse-backup` writes schema plus Native-format rows per table to `/srv/nfs/clickhouse-backup/<yyyymmdd-hhmm>/`, after restoring the dump into `clickhouse-local` to check it. `session_replay_events` is dumped by UTC day into a shared store, `/srv/nfs/clickhouse-backup/chunks/`, and a day already stored is reused, so a night writes only the days that changed (infra#215). 14-day rotation; chunks no retained run lists are deleted. Runbook: `docs/runbooks/restore-clickhouse.md`.
@@ -1277,7 +1280,7 @@ kubectl logs -n dbaas job/postgresql-backup-<timestamp>
 
 **Fix**:
 1. If OOM: Increase `resources.limits.memory` in `stacks/dbaas/backup.tf`
-2. If NFS: Verify mount on worker node, restart NFS server on Proxmox host if needed (`systemctl restart nfs-server`)
+2. If NFS: Verify the mount on the worker node. Never restart the NFS server on the Proxmox host: it breaks NFS mounts in every pod
 3. Manually trigger: `kubectl create job --from=cronjob/postgresql-backup manual-backup -n dbaas`
 
 ### Vaultwarden Integrity Check Failing
@@ -1416,6 +1419,9 @@ module "nfs_backup" {
 │                                                                 │
 │  PostgreSQLBackupStale      > 36h since last success            │
 │  MySQLBackupStale           > 36h since last success            │
+│  PGWalArchivingFailing      archive failing or idle 15 min      │
+│  PGBaseBackupStale          > 8d  since last base backup        │
+│  PGRestoreTestFailed/Stale  failed, or > 8d since last pass     │
 │  EtcdBackupStale            > 8d  since last success            │
 │  VaultBackupStale           > 8d  since last success            │
 │  VaultwardenBackupStale     > 8d  since last success            │
@@ -1470,7 +1476,7 @@ pushes of the last 5 minutes.
 | Service | LVM Snapshots (7d) | File Backup (4w) | App Backup | Synology | Storage |
 |---------|:------------------:|:----------------:|:----------:|:-------:|---------|
 | **Databases** |
-| PostgreSQL (all DBs) | — | — | ✓ daily | ✓ | proxmox-lvm |
+| PostgreSQL (all DBs) | — | — | ✓ daily dumps, continuous WAL (14d point-in-time) | ✓ | proxmox-lvm |
 | MySQL (all DBs) | — | — | ✓ daily | ✓ | proxmox-lvm |
 | **Critical State** |
 | Vault | ✓ | ✓ | ✓ weekly | ✓ | proxmox-lvm |
@@ -1517,7 +1523,7 @@ Detailed runbooks in `docs/runbooks/`:
 
 - **`restore-lvm-snapshot.md`** — Instant rollback of a PVC using LVM snapshot (RTO <5 min)
 - **`restore-pvc-from-backup.md`** — Restore a PVC from sda file backup (when snapshots expired)
-- **`restore-postgresql.md`** — Restore individual database (from per-db `pg_dump -Fc`) or full cluster (from `pg_dumpall`)
+- **`restore-postgresql.md`** — Point-in-time restore from the WAL archive (scratch cluster, off-host copy, whole server), individual database (from per-db `pg_dump -Fc`) or full cluster (from `pg_dumpall`)
 - **`restore-mysql.md`** — Restore individual database (from per-db `mysqldump`) or full cluster (from `mysqldump --all-databases`)
 - **`restore-vault.md`** — Restore Vault from raft snapshot
 - **`restore-vaultwarden.md`** — Restore password vault from sqlite3 backup
