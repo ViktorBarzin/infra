@@ -8020,6 +8020,38 @@ serverFiles:
               lane: security
             annotations:
               summary: "No new Technitium lookups copied to netsec.technitium for 30m"
+          - alert: NetsecAghStale
+            # netsec-agh (stacks/netsec) copies the Sofia Flint's AdGuard Home
+            # query log into netsec.technitium every minute; AGH answers the
+            # household since 2026-12-26 and keeps its log in memory only. The
+            # quietest 15 minutes of household lookups in 7 days of Dec 2026 held
+            # 204 at the 1st percentile, so 15 minutes without a newer row while
+            # AGH is on, or 15 minutes without a finished run, means the
+            # collector, its SSH login to the Flint, AGH or ClickHouse is stuck,
+            # and lookups are being lost from AGH's ring
+            # (docs/runbooks/network-ids.md, "AdGuard Home query log").
+            expr: |
+              ((time() - max(netsec_agh_newest_row_timestamp)) > 900 and on() max(netsec_agh_enabled) == 1)
+              or (time() - max(netsec_agh_pull_last_success_timestamp)) > 900
+              or absent(netsec_agh_pull_last_success_timestamp)
+            for: 10m
+            labels:
+              severity: warning
+              lane: security
+            annotations:
+              summary: "No new Sofia household lookups copied from AdGuard Home to netsec for 15m"
+          - alert: NetsecAghEntriesLost
+            # netsec-agh found AdGuard Home's in-memory ring already past the
+            # last stored lookup: entries were lost because the ring
+            # (querylog size_memory) holds less than a minute or two of
+            # lookups, or AGH restarted. Gaps from before the collector's own
+            # start are not counted.
+            expr: increase(netsec_agh_gaps_total[1h]) > 0
+            labels:
+              severity: info
+              lane: security
+            annotations:
+              summary: "AdGuard Home's query log dropped Sofia lookups before netsec-agh read them; raise querylog size_memory on the Flint"
           - alert: NetsecLondonStale
             # london-netify on the London Flint posts connections, per-app bytes
             # and DNS lookups (hundreds a minute each). 30 minutes with no row
@@ -8649,13 +8681,19 @@ serverFiles:
           # 2026); the 24h median stayed in that range through the flood, and
           # this expression would have fired 0 times in the 45 days since the
           # monitor was fixed (11-04), even at a 20% threshold.
+          # Since 2026-12-26 AdGuard Home on the Flint answers the household
+          # and forwards only .lan, .me and reverse names here, so this series
+          # is Technitium's own load (pods, VLAN 10/20, those forwards), about
+          # 60% of what it was; the 24h median follows within a day and the
+          # 1000 floor still holds. Household DNS volume is watched by
+          # NetsecAghStale (netsec group).
           - alert: DNSQueryRateDropped
             expr: dns_anomaly_total_queries < 0.1 * quantile_over_time(0.5, dns_anomaly_total_queries[1d] offset 30m) and quantile_over_time(0.5, dns_anomaly_total_queries[1d] offset 30m) > 1000
             for: 10m
             labels:
               severity: warning
             annotations:
-              summary: "Sofia DNS answered {{ $value | printf \"%.0f\" }} queries in the last hour, under 10% of normal. Clients may not be reaching Technitium"
+              summary: "Technitium answered {{ $value | printf \"%.0f\" }} queries in the last hour, under 10% of normal. Pods, VLAN 10/20 hosts or AdGuard Home's forwards may not be reaching Technitium"
           # DNSHighErrorRate needs both a count and a share of the hour's queries.
           # SERVFAIL also comes back when one client looks up domains whose own
           # name servers are dead (Cloudflare answers SERVFAIL too, EDE 22): on
@@ -8701,7 +8739,7 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "dns-digest ran but checked no names for a site, or its threat feed was nearly empty. A query log may have stopped"
+              summary: "dns-digest ran but checked no names for a site (London, Sofia, or Sofia household: AdGuard Home's rows in netsec), or its threat feed was nearly empty. A query log or its copy into netsec may have stopped"
           - alert: TechnitiumZoneSyncFailed
             expr: technitium_zone_sync_status != 0
             for: 30m

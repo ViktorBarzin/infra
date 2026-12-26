@@ -886,6 +886,23 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                 summary = "{{ $labels.host }}: a CPU is stuck in the kernel, so a share of the router's traffic is dropped ({{ $value | printf \"%.0f\" }} lines in 15m). Read them: {job=\"syslog\", host=\"{{ $labels.host }}\"} |= \"stall\". On flint-sofia, sofia-stall-watchdog reboots it; reboot flint-london by hand. docs/architecture/networking.md, Sofia home router."
               }
             },
+            {
+              # AdGuard Home on the Sofia Flint answers household DNS (since
+              # 2026-12-26). When it misses 3 probes in a row (30 s),
+              # sofia-agh-watchdog turns it off, dnsmasq answers with public
+              # upstreams, and it logs "failover: ...". Household DNS keeps
+              # working without ad blocking or the per-device query log; the
+              # watchdog logs "failback: ..." once AGH answers again. While the
+              # failover lasts, provision.sh's hourly run also prints a WARNING
+              # (RouterProvisionWarnings). Tested 2026-12-26 by stopping AGH.
+              alert  = "FlintDnsFailover"
+              expr   = "sum by (host) (count_over_time({job=\"syslog\", host=\"flint-sofia\", app=\"sofia-agh-watchdog\"} |~ \"^failover: \" [15m])) > 0"
+              for    = "0s"
+              labels = { severity = "warning" }
+              annotations = {
+                summary = "{{ $labels.host }}: AdGuard Home stopped answering, so the watchdog handed household DNS to dnsmasq with public upstreams (no ad blocking, no per-device query log). Read: {job=\"syslog\", host=\"{{ $labels.host }}\", app=~\"AdGuardHome|sofia-agh-watchdog\"}. It turns AGH back on by itself once it answers. docs/architecture/dns.md, LAN Client."
+              }
+            },
           ]
         },
         {

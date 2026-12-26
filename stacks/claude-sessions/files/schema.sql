@@ -1056,12 +1056,16 @@ FROM netsec.tetragon
 WHERE ts >= toDateTime64('2026-11-11 12:05:00', 6, 'UTC')
 GROUP BY ALL;
 
--- Technitium query log (Sofia DNS: home LAN, VLAN 10 and 20, pods through
--- CoreDNS), copied from Postgres technitium.dns_logs by the netsec-technitium
--- CronJob (stacks/netsec, files/technitium_pull.sql). The only netsec source
--- for the home LAN and for VLAN 20 hosts, whose lookups never cross OPNsense,
--- and the only one that knows whether a lookup was blocked. 365 days; Postgres
--- keeps its own 90 days for Grafana and dns-digest.
+-- Sofia DNS lookups. Technitium's query log (VLAN 10 and 20, pods through
+-- CoreDNS, and the names AdGuard Home forwards to it) is copied from Postgres
+-- technitium.dns_logs by the netsec-technitium CronJob (stacks/netsec,
+-- files/technitium_pull.sql). Since 2026-12-26 AdGuard Home on the Flint
+-- answers the home LAN, and the netsec-agh Deployment (files/agh_pull.py)
+-- copies its in-memory query log here as instance 'agh', dlid 0, with
+-- AdGuard's filtering reason (and rule or service) in reason. The only netsec
+-- source for the home LAN and for VLAN 20 hosts, whose lookups never cross
+-- OPNsense, and the only one that knows whether a lookup was blocked.
+-- 365 days; Postgres keeps its own 90 days of Technitium rows for Grafana.
 CREATE TABLE IF NOT EXISTS netsec.technitium
 (
     ts           DateTime64(6, 'UTC') CODEC(Delta, ZSTD(1)),
@@ -1076,7 +1080,8 @@ CREATE TABLE IF NOT EXISTS netsec.technitium
     qname        String,
     qtype        LowCardinality(String),
     response_rtt Float32,
-    answer       String CODEC(ZSTD(3))
+    answer       String CODEC(ZSTD(3)),
+    reason       LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMMDD(ts)
@@ -1084,8 +1089,9 @@ ORDER BY (toStartOfHour(ts), client_ip, ts)
 TTL toDateTime(ts) + INTERVAL 365 DAY DELETE
 SETTINGS ttl_only_drop_parts = 1;
 
--- Technitium lookups per hour, client and name. Fills on every insert: the
--- pull job is the only writer and never inserts a dlid twice, so no cutoff.
+-- Sofia lookups per hour, client and name. Fills on every insert: each of the
+-- two writers inserts a lookup once (netsec-technitium by dlid, netsec-agh by
+-- time, client, name and type), so no cutoff.
 CREATE TABLE IF NOT EXISTS netsec.technitium_hourly
 (
     hour      DateTime('UTC'),

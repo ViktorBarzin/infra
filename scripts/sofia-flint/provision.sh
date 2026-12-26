@@ -3,7 +3,8 @@
 # IPv6 link to OPNsense, the perimeter firewall rules and the block lists
 # (CrowdSec bans and C2 blocks, Feodo Tracker C2) with their exporter metrics
 # (docs/architecture/networking.md, "IPv6 on the perimeter firewall";
-# docs/plans/2026-12-15-sofia-perimeter-firewall.md), the household DNS, the
+# docs/plans/2026-12-15-sofia-perimeter-firewall.md), the household DNS
+# (AdGuard Home and its watchdog), the second syslog copy to the NAS, the
 # transit link to OPNsense and the static routes over it, the kernel stall
 # watchdog, the IPv4 port forwards (ADR-0049), the break-glass WireGuard
 # (docs/runbooks/breakglass-ssh.md) and the three restricted SSH keys.
@@ -32,7 +33,9 @@
 #   This script creates a route only when it is missing, as on a reset router,
 #   and never changes one that exists.
 # The rest stays here: the IPv6 tunnel, the perimeter rules, the block lists,
-# the sysctls, the restricted SSH keys, dnsmasq's per-domain servers, the
+# the sysctls, the restricted SSH keys, AdGuard Home's settings (its own web
+# UI edits config.yaml, and this script puts sofia-agh.yaml back), dnsmasq's
+# per-domain servers, the
 # 2.4 GHz broadcast-to-unicast key in the Wi-Fi driver's profile and the
 # 2.4 GHz spatial reuse switch, and the transit interface and the break-glass
 # WireGuard. LuCI could edit
@@ -66,7 +69,7 @@ ssh -o BatchMode=yes "$PVE" "ssh-keygen -F 192.168.1.1 >/dev/null || ssh-keyscan
 FORWARDS_YML="$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml"
 python3 "$HERE/forwards.py" "$FORWARDS_YML" "$TRANSIT_OPNSENSE" >/dev/null
 
-for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh; do
+for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh sofia-agh.yaml sofia-agh-watchdog.sh sofia-agh-watchdog.init sofia-agh-querylog.sh sofia-syslog-nas.init; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
 
@@ -160,6 +163,12 @@ fi
 # traffic until a reboot (2026-12-22); the watchdog reboots on a stall of about
 # 4 minutes (sofia-stall-watchdog.sh).
 install /tmp/sofia-stall-watchdog.sh /usr/bin/sofia-stall-watchdog
+install /tmp/sofia-agh-watchdog.sh /usr/bin/sofia-agh-watchdog
+install /tmp/sofia-agh-watchdog.init /etc/init.d/sofia-agh-watchdog
+install /tmp/sofia-agh-querylog.sh /usr/bin/sofia-agh-querylog
+# A second syslog copy, to Log Center on the NAS: logd sends to one host only
+# (system.log_ip, alloy-syslog in the cluster), which is down with the R730.
+install /tmp/sofia-syslog-nas.init /etc/init.d/sofia-syslog-nas
 cron_line='* * * * * /usr/bin/sofia-stall-watchdog >/dev/null 2>&1'
 if ! grep -qxF "$cron_line" /etc/crontabs/root 2>/dev/null; then
 	echo "$cron_line" >>/etc/crontabs/root
@@ -356,23 +365,63 @@ else
 	sh /etc/firewall.sofia-perimeter
 fi
 
-# Household DNS (docs/architecture/dns.md, "LAN client"). DHCP hands out only
-# the Flint; dnsmasq forwards public names to two public resolvers from GL's
-# DNS page (mode Manual, checked below), and the WAN's resolvers are ignored.
-# The household's internet must keep working while the R730 is down, so no
-# general upstream may live on it: on 2026-12-26 the R730 hung at boot for
-# 5 h, Technitium (10.0.20.201) was the first upstream under strict-order,
-# and every household lookup waited on it, so the home had no internet while
-# the Flint's WAN was up. Technitium now gets only the names that exist
-# nowhere else, from the servers file below: viktorbarzin.lan (GL's
-# local=/lan/ would answer it from the leases alone) and the private reverse
-# zones (boguspriv would answer them locally otherwise). These fail while the
-# R730 is down; nothing on the internet needs them. The per-domain servers
-# live in a servers file, because GL's page rewrites dnsmasq's own server
-# list. dnsmasq's log line "using nameserver" lists the servers in the order
-# it tries them.
-# Guests get Quad9 directly: they cannot reach the internal addresses that
-# Technitium's split horizon would hand them.
+# Household DNS (docs/architecture/dns.md, "LAN Client"). DHCP hands out only
+# the Flint. GL's AdGuard Home (AGH) answers the household: with AGH on and
+# "handle client requests" (dns_enabled), GL redirects every lookup a client
+# sends to the Flint from port 53 to AGH on 3053, so AGH sees and logs each
+# device. Its settings are sofia-agh.yaml: no rate limit, Quad9 and
+# Cloudflare's malware-blocking resolvers over DoH in parallel with a 2 s
+# timeout, the OISD Big and StevenBlack lists, a query log of 5000 lookups in
+# RAM and statistics in /tmp. .lan names and private reverse lookups go to
+# dnsmasq (its leases); viktorbarzin.lan and viktorbarzin.me go to Technitium
+# (10.0.20.201, on the R730), and plain 9.9.9.9 and 1.1.1.2 answer when
+# Technitium does not. The household's internet must not depend on the R730:
+# on 2026-12-26 it hung at boot for 5 h, Technitium was dnsmasq's first
+# upstream under strict-order, the unanswered lookups filled all 150 of
+# dnsmasq's forward slots, and the home had no DNS while the WAN was up.
+# AGH's filter lists are on the flash (/etc/AdGuardHome/data/filters, about
+# 7.5 MB, rewritten when a list changes, at most once a day); nothing else of
+# AGH writes there.
+#
+# GL's set_config moves dnsmasq's upstreams from GL's DNS page to server_old
+# and points dnsmasq at AGH (127.0.0.1#3053); turning AGH off puts them back.
+# sofia-agh-watchdog turns AGH off when it stops answering, and writes
+# /tmp/sofia-agh-failover; this script then leaves AGH off, and the watchdog
+# turns it on again once it answers.
+agh_conf=/etc/AdGuardHome/config.yaml
+agh_mark=/tmp/sofia-agh-failover
+agh_on=
+if [ ! -x /usr/bin/AdGuardHome ]; then
+	rm -f /tmp/sofia-agh.yaml
+	echo "WARNING agh: /usr/bin/AdGuardHome is missing; install AdGuard Home from GL's Applications page"
+else
+	# GL's sysupgrade keeps config.yaml (/lib/upgrade/keep.d/adguardhome-conntrack).
+	if ! cmp -s /tmp/sofia-agh.yaml "$agh_conf"; then
+		mv /tmp/sofia-agh.yaml "$agh_conf"
+		chmod 600 "$agh_conf"
+		echo "changed: installed $agh_conf"
+		if /etc/init.d/adguardhome running; then
+			/etc/init.d/adguardhome restart
+			echo "changed: AdGuard Home restarted"
+		fi
+	else
+		rm -f /tmp/sofia-agh.yaml
+	fi
+	if [ -e "$agh_mark" ]; then
+		echo "WARNING agh: sofia-agh-watchdog turned AdGuard Home off at $(cat "$agh_mark") because it stopped answering; dnsmasq answers with public upstreams until AGH answers again (logread -e sofia-agh-watchdog)"
+	elif [ "$(uci -q get adguardhome.config.enabled)" != 1 ] || [ "$(uci -q get adguardhome.config.dns_enabled)" != 1 ]; then
+		ubus call gl-session call '{"module":"adguardhome","func":"set_config","params":{"enabled":true,"dns_enabled":true}}' >/dev/null
+		echo "changed: AdGuard Home turned on, handling client requests"
+		sleep 5
+	fi
+	if [ "$(uci -q get adguardhome.config.enabled)" = 1 ]; then agh_on=1; fi
+fi
+# dnsmasq answers AGH's .lan names and private reverse lookups, and the whole
+# household while AGH is off. Its viktorbarzin.lan and private reverse zones
+# go to Technitium (GL's local=/lan/ would answer viktorbarzin.lan from the
+# leases alone, boguspriv the reverse zones). These fail while the R730 is
+# down; nothing on the internet needs them. They live in a servers file,
+# because GL rewrites dnsmasq's own server list.
 dhcp_changed=
 servers=/etc/dnsmasq.servers
 printf 'server=%s\n' /viktorbarzin.lan/10.0.20.201 /1.168.192.in-addr.arpa/10.0.20.201 /10.in-addr.arpa/10.0.20.201 >/tmp/dnsmasq.servers.new
@@ -384,42 +433,43 @@ else
 	rm -f /tmp/dnsmasq.servers.new
 fi
 grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.conf
-# Each forwarded lookup carries the asking device's address as an EDNS Client
-# Subnet /32. Technitium trusts it from 192.168.1.1 only and logs the device
-# instead of the Flint, so the DNS digest can name it (stacks/technitium,
-# technitium-password-sync). dnsmasq does not cache these replies; Technitium
-# caches them. Since 2026-12-26 public names go to the public resolvers, which
-# also receive the option: they get the private 192.168.1.x address, and
-# dnsmasq caches none of those replies either; Technitium logs only the names
-# from the servers file. IPv6 askers send no address (prefix 0). OpenWrt 21.02's uci has
-# no option for it, and dnsmasq reads /etc/dnsmasq.conf through conf-file=.
-grep -qxF add-subnet=32 /etc/dnsmasq.conf || { echo add-subnet=32 >>/etc/dnsmasq.conf; dhcp_changed=1; echo "changed: dnsmasq add-subnet=32 added"; }
-grep -qxF /etc/dnsmasq.conf /etc/sysupgrade.conf || echo /etc/dnsmasq.conf >>/etc/sysupgrade.conf
+# From 2026-12-16 to 2026-12-26 dnsmasq added each client's address as an EDNS
+# Client Subnet /32 (add-subnet=32 in /etc/dnsmasq.conf), so Technitium could
+# log the device. AGH's query log names the device now, and with the option
+# dnsmasq cached no reply and sent private addresses to the public resolvers.
+if grep -qxF add-subnet=32 /etc/dnsmasq.conf; then
+	sed -i '/^add-subnet=32$/d' /etc/dnsmasq.conf
+	dhcp_changed=1
+	echo "changed: dnsmasq add-subnet=32 removed"
+fi
 # dhcp_set KEY VALUE: set a uci option, noting a change.
 dhcp_set() {
 	[ "$(uci -q get "$1")" = "$2" ] || { uci set "$1=$2"; dhcp_changed=1; }
 }
-# dhcp_list KEY VALUE: make a uci list hold only VALUE.
-dhcp_list() {
-	[ "$(uci -q get "$1")" = "$2" ] || { uci -q delete "$1" || true; uci add_list "$1=$2"; dhcp_changed=1; }
-}
 dhcp_set 'dhcp.@dnsmasq[0].serversfile' "$servers"
 dhcp_set 'dhcp.@dnsmasq[0].noresolv' 1
-dhcp_set 'dhcp.@dnsmasq[0].strictorder' 1
+# Without strict-order dnsmasq asks the public resolver that answers fastest,
+# and the other when one is silent.
+dhcp_set 'dhcp.@dnsmasq[0].strictorder' 0
 if [ -n "$dhcp_changed" ]; then
 	uci commit dhcp
 	/etc/init.d/dnsmasq restart
 	echo "changed: dnsmasq restarted"
 fi
 # GL's UI settings that the household DNS depends on: checked, not set.
-# GL's page holds DNS Server 1 9.9.9.9 and DNS Server 2 1.1.1.2; dnsmasq asks
-# the last one first. Any upstream in 10.0.0.0/8, 172.31.255.0/30 or
-# 192.168.1.0/24 sits on the R730 or behind OPNsense, which runs on it, and
-# brings back the 2026-12-26 outage.
-dns_up=$(uci -q get 'dhcp.@dnsmasq[0].server' || true)
+# GL's DNS page holds DNS Server 1 9.9.9.9 and DNS Server 2 1.1.1.2; while AGH
+# is on, GL keeps them in server_old and dnsmasq's server is AGH. Any upstream
+# in 10.0.0.0/8, 172.31.255.0/30 or 192.168.1.0/24 sits on the R730 or behind
+# OPNsense, which runs on it, and brings back the 2026-12-26 outage.
+if [ -n "$agh_on" ]; then
+	dns_up=$(uci -q get 'dhcp.@dnsmasq[0].server_old' || true)
+	[ "$(uci -q get 'dhcp.@dnsmasq[0].server')" = 127.0.0.1#3053 ] || echo "WARNING dns: AdGuard Home is on, but dnsmasq's server is '$(uci -q get 'dhcp.@dnsmasq[0].server')', not 127.0.0.1#3053"
+else
+	dns_up=$(uci -q get 'dhcp.@dnsmasq[0].server' || true)
+fi
 case " $dns_up " in
 *" 10."* | *" 172.31."* | *" 192.168.1."*)
-	echo "WARNING dns: upstreams are '$dns_up'; one of them is on the R730, so the household loses internet whenever the R730 is down. In GL's DNS page, mode Manual, set only public resolvers: DNS Server 1 9.9.9.9, DNS Server 2 1.1.1.2"
+	echo "WARNING dns: dnsmasq's upstreams are '$dns_up'; one of them is on the R730, so the household loses internet whenever the R730 is down while AdGuard Home is off. In GL's DNS page, mode Manual, set only public resolvers: DNS Server 1 9.9.9.9, DNS Server 2 1.1.1.2"
 	;;
 esac
 [ -n "$dns_up" ] || echo "WARNING dns: GL's DNS page lists no upstreams; mode Manual, set DNS Server 1 9.9.9.9 and DNS Server 2 1.1.1.2"
@@ -438,7 +488,7 @@ done
 
 # A service restarts only when one of its files changed, and starts when it
 # is not running, as after a firmware upgrade.
-for svc in sofia-ipv6 sofia-bans; do
+for svc in sofia-ipv6 sofia-bans sofia-agh-watchdog sofia-syslog-nas; do
 	/etc/init.d/$svc enabled || { /etc/init.d/$svc enable; echo "changed: $svc enabled at boot"; }
 	grep -qxF /etc/rc.d/S99$svc /etc/sysupgrade.conf || echo /etc/rc.d/S99$svc >>/etc/sysupgrade.conf
 	if ! /etc/init.d/$svc running; then
@@ -474,6 +524,17 @@ if [ "$(dig +short +time=2 +tries=2 @127.0.0.1 idrac.viktorbarzin.lan | tail -1)
 	echo "dnsmasq: viktorbarzin.lan resolves via Technitium"
 else
 	echo "WARNING dnsmasq: idrac.viktorbarzin.lan does not resolve via Technitium"
+fi
+# Canaries through AGH, as a household device asks: a Technitium name and an
+# ad name from the block lists.
+if [ -n "$agh_on" ]; then
+	a=$(dig +short +time=2 +tries=2 @127.0.0.1 -p 3053 idrac.viktorbarzin.lan | tail -1)
+	b=$(dig +short +time=2 +tries=2 @127.0.0.1 -p 3053 doubleclick.net | tail -1)
+	if [ "$a" = 192.168.1.4 ] && [ "$b" = 0.0.0.0 ]; then
+		echo "agh: answers viktorbarzin.lan via Technitium and blocks doubleclick.net"
+	else
+		echo "WARNING agh: idrac.viktorbarzin.lan gave '$a' (want 192.168.1.4), doubleclick.net gave '$b' (want 0.0.0.0)"
+	fi
 fi
 EOF
 

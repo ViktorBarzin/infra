@@ -8,7 +8,9 @@ person may need to act on. Nothing is posted on a day with nothing to report.
     Intelligence Feeds list (malware, phishing, command-and-control). London's
     lookups come from the Flint's dnsmasq query log in Loki
     ({job="syslog", host="flint-london"}, --log-queries=extra lines); Sofia's
-    from Technitium's Postgres query log (table dns_logs).
+    from ClickHouse netsec.technitium, which holds both Sofia query logs:
+    Technitium's (copied from Postgres) and, since 2026-12-26, AdGuard Home's
+    on the Flint (instance 'agh'), which answers the household.
   * London DNS errors: SERVFAIL/REFUSED answers and dnsmasq's concurrent-query
     limit. Posted only when they point at a real problem: any "config error"
     (dnsmasq reached no upstream), the concurrent-query limit, or at least three
@@ -18,7 +20,13 @@ person may need to act on. Nothing is posted on a day with nothing to report.
   * Blocked by GL content protection: names London's dnsmasq added to the
     GL_DPI_BLOCK ipset with a real address.
   * Monitoring gaps: hours in which a query log recorded nothing, per Sofia
-    instance and for London, so a log that stops does not look like a quiet day.
+    instance (AdGuard Home included) and for London, so a log that stops does
+    not look like a quiet day.
+
+Sofia's window is the 24 full hours that ended an hour before the run: the
+copies into netsec run every minute (AdGuard Home) and every 15 minutes
+(Technitium), so the last hour may not be complete yet. Consecutive runs
+cover consecutive windows.
 
 Every successful run pushes dns_digest_* metrics to the Pushgateway, so an
 alert fires if the digest stops running or checks no names (see
@@ -31,21 +39,19 @@ Env (all have in-cluster defaults except the database password):
   LOKI_URL           default http://loki.monitoring.svc.cluster.local:3100
   PUSHGATEWAY_URL    default http://prometheus-prometheus-pushgateway.monitoring:9091
   FEED_URL           HaGeZi TIF wildcard domains list
-  PGHOST/PGUSER/PGDATABASE/PGPASSWORD  Technitium's query-log database (psql)
-  SOFIA_INSTANCES    Technitium instances expected to log, comma-separated
+  CH_URL             ClickHouse HTTP, default http://clickhouse.claude-sessions.svc.cluster.local:8123
+  CH_USER/CH_PASSWORD  read-only ClickHouse user (netsec_alerts: SELECT on netsec.technitium)
+  SOFIA_INSTANCES    instances expected to log, comma-separated; name@ISO8601 sets a later start for one
   COVERAGE_START     ISO 8601 UTC; hours before it are not reported as gaps
   SLACK_WEBHOOK_URL  Slack incoming-webhook URL. Empty (or DRY_RUN) -> print.
   SLACK_CHANNEL      default "#alerts"
   DRY_RUN            if set, print instead of posting and do not push metrics.
 """
-import csv
 import datetime
-import io
 import json
 import os
 import re
 import socket
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -56,8 +62,9 @@ PUSHGATEWAY_URL = os.environ.get(
     "PUSHGATEWAY_URL", "http://prometheus-prometheus-pushgateway.monitoring:9091").rstrip("/")
 FEED_URL = os.environ.get(
     "FEED_URL", "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt")
-SOFIA_INSTANCES = [s for s in os.environ.get(
-    "SOFIA_INSTANCES", "technitium,technitium-secondary,technitium-tertiary").split(",") if s]
+CH_URL = os.environ.get("CH_URL", "http://clickhouse.claude-sessions.svc.cluster.local:8123").rstrip("/")
+CH_USER = os.environ.get("CH_USER", "netsec_alerts")
+SOFIA_INSTANCES = os.environ.get("SOFIA_INSTANCES", "technitium,technitium-secondary,technitium-tertiary")
 COVERAGE_START = os.environ.get("COVERAGE_START", "").strip()
 SLACK_WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "").strip()
 SLACK_CHANNEL = os.environ.get("SLACK_CHANNEL", "#alerts")
@@ -109,20 +116,25 @@ OVERFLOW_24H = 'sum(count_over_time(' + FLINT + ' |= "Maximum number of concurre
 ERRORS_RAW = FLINT + ' |~ ` (reply|config) error is (SERVFAIL|REFUSED)`'
 NEIGH_RAW = '{job="london-neigh"}'
 
-# Technitium response types 4-6: Blocked, UpstreamBlocked, UpstreamBlockedCached.
+# netsec.technitium (stacks/claude-sessions/files/schema.sql): blocked covers
+# Technitium's response types 4-6 and AdGuard Home's filter and service blocks.
+# Window bounds are filled in as 'YYYY-MM-DD HH:MM:SS' UTC.
+_SOFIA_WINDOW = "ts >= toDateTime64('%s', 6, 'UTC') AND ts < toDateTime64('%s', 6, 'UTC')"
 SOFIA_LOOKUPS = (
-    "COPY (SELECT client_ip, qname, count(*), bool_or(response_type IN (4, 5, 6)) FROM dns_logs"
-    " WHERE timestamp > now() - interval '24 hours' GROUP BY 1, 2) TO STDOUT WITH CSV"
+    "SELECT replaceRegexpOne(IPv6NumToString(client_ip), '^::ffff:', '') AS c, qname, count(), max(blocked)"
+    " FROM netsec.technitium WHERE " + _SOFIA_WINDOW + " GROUP BY c, qname FORMAT TSV"
+)
+SOFIA_HOUSEHOLD_NAMES = (
+    "SELECT uniqExact(qname) FROM netsec.technitium WHERE instance = 'agh' AND " + _SOFIA_WINDOW + " FORMAT TSV"
 )
 SOFIA_COVERAGE = (
-    "COPY (SELECT server, date_trunc('hour', timestamp), count(*) FROM dns_logs"
-    " WHERE timestamp >= '%s' GROUP BY 1, 2) TO STDOUT WITH CSV"
+    "SELECT instance, toStartOfHour(ts) AS h, count() FROM netsec.technitium"
+    " WHERE " + _SOFIA_WINDOW + " GROUP BY instance, h FORMAT TSV"
 )
 
 _ERROR_RE = re.compile(r"^(\d+) ([^/ ]+)/(\d+) (reply|config) error is (SERVFAIL|REFUSED)\b")
 _QUERY_RE = re.compile(r"^(\d+) ([^/ ]+)/(\d+) query\[[A-Z0-9]+\] (\S+) from ")
 _NEIGH_RE = re.compile(r"^(\S+) dev \S+ .*lladdr ([0-9a-f:]{17})")
-_POD_SUFFIX_RE = re.compile(r"-[a-z0-9]{6,10}-[a-z0-9]{5}$")
 _ROUTER = {"127.0.0.1", "::1"}
 
 
@@ -288,34 +300,66 @@ def find_threats(rows, domains):
 
 # --- pure seams: Sofia query log -------------------------------------------
 
-def parse_sofia_lookups(csv_text):
-    """psql CSV 'client_ip,qname,count,blocked' -> [("Sofia", client, name, count, blocked)]."""
+def _tsv(text):
+    """ClickHouse TSV -> lists of unescaped fields."""
+    unesc = {"t": "\t", "n": "\n", "\\": "\\", "0": "\0", "r": "\r", "'": "'"}
+    for line in text.splitlines():
+        out, cur, i = [], [], 0
+        while i < len(line):
+            ch = line[i]
+            if ch == "\\" and i + 1 < len(line):
+                cur.append(unesc.get(line[i + 1], line[i + 1]))
+                i += 2
+                continue
+            if ch == "\t":
+                out.append("".join(cur))
+                cur = []
+            else:
+                cur.append(ch)
+            i += 1
+        out.append("".join(cur))
+        yield out
+
+
+def parse_sofia_lookups(tsv_text):
+    """ClickHouse TSV 'client, qname, count, blocked' -> [("Sofia", client, name, count, blocked)]."""
     rows = []
-    for rec in csv.reader(io.StringIO(csv_text)):
+    for rec in _tsv(tsv_text):
         if len(rec) != 4 or not rec[1]:
             continue
-        rows.append(("Sofia", rec[0], rec[1], int(rec[2]), rec[3] == "t"))
+        rows.append(("Sofia", rec[0], rec[1], int(rec[2]), rec[3] in ("1", "true")))
     return rows
-
-
-def instance_of(server):
-    """Technitium's server name is the pod name at first start: drop the pod suffix."""
-    return _POD_SUFFIX_RE.sub("", server)
 
 
 def _parse_hour(text):
     return datetime.datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc)
 
 
-def parse_sofia_coverage(csv_text):
-    """psql CSV 'server,hour,count' (UTC) -> {instance: {hour: count}}."""
+def parse_sofia_coverage(tsv_text):
+    """ClickHouse TSV 'instance, hour, count' (UTC) -> {instance: {hour: count}}."""
     out = {}
-    for rec in csv.reader(io.StringIO(csv_text)):
+    for rec in _tsv(tsv_text):
         if len(rec) != 3:
             continue
-        inst, hour = instance_of(rec[0]), _parse_hour(rec[1])
+        inst, hour = rec[0], _parse_hour(rec[1])
         out.setdefault(inst, {})
         out[inst][hour] = out[inst].get(hour, 0) + int(rec[2])
+    return out
+
+
+def _iso(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def parse_instances(spec, since):
+    """'a,b@2026-12-26T11:00:00Z' -> [(name, start)]: start is the later of since and the instance's own."""
+    out = []
+    for item in spec.split(","):
+        name, _, start = item.strip().partition("@")
+        if not name:
+            continue
+        own = _iso(start) if start else None
+        out.append((name, max(t for t in (since, own) if t) if (since or own) else None))
     return out
 
 
@@ -445,7 +489,7 @@ def metrics_text(names_checked, feed_entries, matches, now):
     return "\n".join(lines) + "\n"
 
 
-# --- I/O: feed, Loki, Postgres, Slack, Pushgateway -------------------------
+# --- I/O: feed, Loki, ClickHouse, Slack, Pushgateway -------------------------
 
 def fetch_feed():
     req = urllib.request.Request(FEED_URL, headers={"User-Agent": "homelab-dns-digest"})
@@ -564,15 +608,21 @@ def fetch_errors(now):
     return [(c, n, r, k, cnt) for (c, n, r, k), cnt in counts.items()]
 
 
-def psql_copy(statement):
-    """Run one COPY ... TO STDOUT through psql (PG* env) in UTC; return the CSV text."""
-    proc = subprocess.run(
-        ["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", "SET TIME ZONE 'UTC'", "-c", statement],
-        capture_output=True, text=True, timeout=300, env=dict(os.environ, PGCONNECT_TIMEOUT="30"),
-    )
-    if proc.returncode != 0:
-        raise RuntimeError("psql failed: %s" % proc.stderr.strip()[:500])
-    return proc.stdout
+def ch_query(statement):
+    """Run one read-only query on ClickHouse over HTTP; return the TSV text.
+
+    The reader profile cuts results at 100k rows without an error; this asks
+    for an error instead, so a flood of unique names fails the run rather
+    than hiding lookups."""
+    params = urllib.parse.urlencode({"query": statement, "max_result_rows": 2000000,
+                                     "result_overflow_mode": "throw"})
+    req = urllib.request.Request("%s/?%s" % (CH_URL, params), headers={
+        "X-ClickHouse-User": CH_USER, "X-ClickHouse-Key": os.environ.get("CH_PASSWORD", "")})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            return resp.read().decode("utf-8")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("ClickHouse HTTP %d: %s" % (e.code, e.read().decode("utf-8", "replace")[:500]))
 
 
 def reverse_names(addresses):
@@ -612,16 +662,17 @@ def push_metrics(text):
 def main():
     now = datetime.datetime.now(datetime.timezone.utc)
     hours = last_full_hours(now)
-    since = None
-    if COVERAGE_START:
-        since = datetime.datetime.fromisoformat(COVERAGE_START.replace("Z", "+00:00"))
+    since = _iso(COVERAGE_START) if COVERAGE_START else None
+    sofia_hours = last_full_hours(now - datetime.timedelta(hours=1))
+    window = tuple(h.strftime("%Y-%m-%d %H:%M:%S") for h in (sofia_hours[0], sofia_hours[-1] + datetime.timedelta(hours=1)))
     try:
         feed = fetch_feed()
         check_feed(feed, now)
 
         names = london_names(now)
         london_hits = [n for n in names if feed_match(n, feed.domains)]
-        sofia = parse_sofia_lookups(psql_copy(SOFIA_LOOKUPS))
+        sofia = parse_sofia_lookups(ch_query(SOFIA_LOOKUPS % window))
+        household_names = int((ch_query(SOFIA_HOUSEHOLD_NAMES % window).strip() or "0"))
         threats = find_threats(london_rows(london_hits, now) + sofia, feed.domains)
 
         overflow = sum(int(float(r["value"][1])) for r in _instant(OVERFLOW_24H, now))
@@ -629,9 +680,10 @@ def main():
         dpi = _per_client(_by_client(_instant(DPI_24H, now)))
 
         gaps = []
-        sofia_cov = parse_sofia_coverage(psql_copy(SOFIA_COVERAGE % hours[0].strftime("%Y-%m-%d %H:%M:%S+00")))
-        for inst, missing in sorted(coverage_gaps(sofia_cov, SOFIA_INSTANCES, hours, since).items()):
-            gaps.append(("Sofia query log", inst, missing))
+        sofia_cov = parse_sofia_coverage(ch_query(SOFIA_COVERAGE % window))
+        for inst, start in parse_instances(SOFIA_INSTANCES, since):
+            for name, missing in coverage_gaps(sofia_cov, [inst], sofia_hours, start).items():
+                gaps.append(("Sofia query log", name, missing))
         london_missing = [h for h in london_gaps(now, hours) if since is None or h >= since]
         if london_missing:
             gaps.append(("London query log", None, london_missing))
@@ -639,7 +691,7 @@ def main():
         devices = build_device_map(_lines(NEIGH_RAW, now - datetime.timedelta(hours=24), now, limit=500))
         devices.update(reverse_names({t[1] for t in threats if t[0] == "Sofia"}))
     except (FeedError, RuntimeError, OSError, ValueError, KeyError) as e:
-        # Feed, Loki or Postgres unavailable or wrong: send nothing rather than a
+        # Feed, Loki or ClickHouse unavailable or wrong: send nothing rather than a
         # partial report, and push no success metric, so DNSDigestStale fires.
         sys.stderr.write("dns-digest: %s: %s; sending nothing\n" % (type(e).__name__, e))
         sys.exit(1)
@@ -650,7 +702,7 @@ def main():
     else:
         post_to_slack(msg)
     sofia_names = len({r[2] for r in sofia})
-    push_metrics(metrics_text({"London": len(names), "Sofia": sofia_names},
+    push_metrics(metrics_text({"London": len(names), "Sofia": sofia_names, "Sofia household": household_names},
                               len(feed.domains), sum(t[4] for t in threats), now))
 
 
