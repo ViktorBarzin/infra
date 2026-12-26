@@ -49,7 +49,7 @@ graph TB
 |-----------|---------|----------|---------|
 | PostgreSQL (CNPG) | PG 18.6 with PostGIS and pgvector (`ghcr.io/viktorbarzin/cnpg-postgis-pgvector:18-pgvector0.8.7-20261117`, pinned by digest; `vector` is a trusted extension, so a database owner can create it; PostGIS needs a superuser) | `dbaas` namespace | `pg-cluster-v18`: primary + 1 replica, auto-failover. The PG16 rollback copy `pg-cluster` was deleted on 2026-12-07 |
 | PgBouncer | - | `authentik` namespace | Pools Authentik's own connections only. App databases have no pooler |
-| MySQL | 26.7.0 (`docker.io/library/mysql:26.7.0`) | `dbaas` namespace | Single MySQL instance (StatefulSet `mysql-v26`); `mysql-standalone` (8.4.8, read-only) is the rollback copy, at 0 replicas since 2026-10-19 (PVC kept) |
+| MySQL | 26.10.0 (`docker.io/library/mysql:26.10.0`) | `dbaas` namespace | Single MySQL instance (StatefulSet `mysql-v26`). The 8.4.8 rollback copy `mysql-standalone` was deleted on 2026-12-26 |
 | Redis | Latest | `redis` namespace | Shared cache layer |
 | Vault DB Engine | - | `vault` namespace | Automated credential rotation |
 
@@ -96,9 +96,9 @@ graph TB
 
 ### MySQL standalone
 
-1. **Topology**: one MySQL 26.7.0 instance, a raw `kubernetes_stateful_set_v1` (`mysql-v26`) in `stacks/dbaas/modules/dbaas/main.tf`. It took over from the 8.4.8 StatefulSet `mysql-standalone` on 2026-10-15 in a blue-green move (`docs/runbooks/mysql-major-upgrade.md`); `mysql-standalone` stays as the rollback copy with `super_read_only` persisted in its datadir, scaled to 0 replicas on 2026-10-19 after a restore test of the nightly 26.7 dump, and `local.mysql_active` selects which one the `mysql` Service points at. `mysql-standalone` itself replaced the MySQL InnoDB Cluster on 2026-04-16.
+1. **Topology**: one MySQL 26.10.0 instance, a raw `kubernetes_stateful_set_v1` (`mysql-v26`) in `stacks/dbaas/modules/dbaas/main.tf`. It took over from the 8.4.8 StatefulSet `mysql-standalone` on 2026-10-15 in a blue-green move (`docs/runbooks/mysql-major-upgrade.md`), and `local.mysql_active` names the instance the `mysql` Service points at. `mysql-standalone` was kept as a read-only rollback copy until 2026-12-26, when it, its PVC and its Services were deleted; rollback now means restoring the nightly per-database dumps (`docs/runbooks/restore-mysql.md`). `mysql-standalone` itself replaced the MySQL InnoDB Cluster on 2026-04-16.
 
-2. **Storage**: PVC `data-mysql-v26-0`, 30Gi on `proxmox-lvm-encrypted-sas` (the SAS RAID1, autoresizer limit 60Gi). The rollback copy keeps `data-mysql-standalone-0` (30Gi) while scaled to 0.
+2. **Storage**: PVC `data-mysql-v26-0`, 30Gi on `proxmox-lvm-encrypted-sas` (the SAS RAID1, autoresizer limit 60Gi).
 
 3. **Anti-Affinity**: excludes nodes labelled `nvidia.com/gpu.present=true`, keeping the database off the GPU node.
 
@@ -108,14 +108,19 @@ graph TB
 
 The InnoDB Cluster's leftovers (a CR stuck in deletion since 2026-04-18 on the finalizers of the removed operator, its scaled-to-zero StatefulSet, router Deployment, Services, PDB, Secrets and RoleBindings, plus the `mysql.oracle.com` and `zalando.org` kopf CRDs) were removed on 2026-10-10. None of them was in Terraform state.
 
-**Used by**:
-- wrongmove (realestate-crawler)
-- speedtest
-- codimd
+**Used by** (one schema each, 2026-12-26):
 - nextcloud
-- shlink
+- forgejo
+- uptimekuma
 - grafana
-- technitium (DNS query logs via QueryLogsMySqlApp plugin)
+- freshrss
+- speedtest
+- shlink
+- phpipam
+- roundcubemail
+- `verify_probe`, written by the MySQL verify Job
+
+Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice) and the users `codimd`, `crowdsec`, `wrongmove`, `technitium` and `paperless-ngx` were dropped on 2026-12-26, with the Vault roles `mysql-codimd`, `mysql-wrongmove` and `mysql-technitium`. Their final dumps are on the PVE host in `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz`, outside the 14-day rotation. Technitium's query logs go to Postgres since 2026-08-04.
 
 **Observability** (added 2026-10-10, software-currency groundwork): Deployment `mysqld-exporter` in `dbaas` (`prom/mysqld-exporter:v0.20.0`, port 9104; Renovate proposes image bumps) connects to `mysql.dbaas.svc.cluster.local:3306` as the read-only `exporter` user and is scraped by the annotation-driven `kubernetes-pods` job (`app="mysqld-exporter"`). It is a separate Deployment rather than a sidecar, so it can be changed without restarting mysqld. The user has `PROCESS`, `REPLICATION CLIENT` and `SELECT` on `performance_schema` only, with `MAX_USER_CONNECTIONS 3`; it is created by `null_resource.mysql_exporter_user` the same way as the static application users, and its password is derived from the root password (`sha256`), so it rotates with it. Uptime Kuma separately polls MySQL as `MySQL Standalone (dbaas)`, logged in as its own `uptimekuma` user; `internal-monitor-sync` reads that user's password from the `uptime-kuma-db-creds` Secret (Vault static role `mysql-uptimekuma`) on each run, so the weekly rotation reaches the monitor within 10 minutes. The MySQL verify Job logs in as `verify_probe` (ALL on the `verify_probe` schema only, `MAX_USER_CONNECTIONS 3`), created by `null_resource.mysql_verify_probe_user`; its password is the Vault static role `mysql-verify-probe`, delivered by ESO to the `verify` namespace. Alerts: `MysqlStandaloneDown` (no ready replica of the active StatefulSet, `mysql-v26`, critical; the name predates the 26.7 move) and `MySQLNotServing` (`mysql_up == 0` for 5m while the pod is ready, critical; it stays quiet when `MysqlStandaloneDown` already covers the outage).
 
@@ -192,12 +197,12 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 
 **MySQL Rotation**:
 - speedtest
-- wrongmove
-- codimd
 - nextcloud
 - shlink
 - grafana
-- technitium (password synced to Technitium DNS app via CronJob every 6h)
+- uptimekuma
+- phpipam, plus the read-only `mysql-phpipam-read`
+- verify-probe
 
 **Excluded from Rotation**:
 - authentik (uses PgBouncer, incompatible)
@@ -208,7 +213,6 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 1. Vault rotates the MySQL user's password (static role, 7-day period)
 2. ExternalSecrets Operator syncs new password to K8s Secret (15-min refresh)
 3. Apps read from K8s Secret via `secret_key_ref` env vars
-4. Special case: Technitium stores its MySQL connection in internal app config, so a CronJob pushes the rotated password to the Technitium API every 6 hours
 
 ## Configuration
 
@@ -307,7 +311,7 @@ Earlier versions of this page described a shared 3-replica PgBouncer in `dbaas`.
 
 ### Why a single MySQL instance?
 
-The cluster ran MySQL InnoDB Cluster until 2026-04-16, when MySQL moved to the single `mysql-standalone` StatefulSet (and on 2026-10-15 to `mysql-v26`, MySQL 26.7). Recovery relies on the daily dumps (`mysql-backup`, `mysql-backup-per-db`) and `docs/runbooks/restore-mysql.md`. The original comparison is kept below for history.
+The cluster ran MySQL InnoDB Cluster until 2026-04-16, when MySQL moved to the single `mysql-standalone` StatefulSet (and on 2026-10-15 to `mysql-v26`, MySQL 26.x). Recovery relies on the nightly per-database dumps of `mysql-backup` and `docs/runbooks/restore-mysql.md`. The original comparison is kept below for history.
 
 **Alternatives considered at the time** (InnoDB Cluster era):
 1. **Single MySQL instance**: No HA

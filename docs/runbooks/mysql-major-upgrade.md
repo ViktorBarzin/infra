@@ -1,13 +1,15 @@
 # MySQL major upgrade (blue-green) and rollback
 
-Last updated: 2026-10-19 (rollback copy scaled to 0 after a restore test of the nightly 26.7 dump)
+Last updated: 2026-12-26 (rollback copy `mysql-standalone` deleted)
 
 The shared MySQL in `dbaas` moved from the 8.4 LTS to the 26.7 innovation
 release by building a second instance next to the first and switching the
-`mysql` Service over, rather than upgrading in place. The 8.4.8 instance stays
-as a read-only copy, so a rollback is a one-line change. Since 2026-10-19 that
-copy runs at 0 replicas with its PVC kept, so a rollback first starts it
-again.
+`mysql` Service over, rather than upgrading in place. The 8.4.8 instance was
+kept as a read-only copy, at 0 replicas from 2026-10-19, and was deleted with
+its PVC and its Services on 2026-12-26. A rollback now means restoring the
+nightly per-database dumps (`docs/runbooks/restore-mysql.md`); the 8.4.8
+rollback steps below are kept as a record and as the pattern for the next
+blue-green move.
 
 ## Why not in place
 
@@ -33,23 +35,27 @@ Release notes that mattered for this move:
 
 | Piece | Value |
 |---|---|
-| Active instance | StatefulSet `mysql-v26`, image `docker.io/library/mysql:26.7.0`, PVC `data-mysql-v26-0` (30Gi, `proxmox-lvm-encrypted`, autoresizer limit 60Gi) |
-| Rollback copy | StatefulSet `mysql-standalone`, `mysql:8.4.8`, PVC `data-mysql-standalone-0` (30Gi), `super_read_only=ON` and `read_only=ON` set with `SET PERSIST` (stored in its datadir, so a restart keeps them), data as of 23:11 UTC on 2026-10-15. At 0 replicas since 2026-10-19; Renovate holds its image pin |
+| Active instance | StatefulSet `mysql-v26`, image `docker.io/library/mysql:26.10.0` (26.7.0 at the cutover), PVC `data-mysql-v26-0` (30Gi, `proxmox-lvm-encrypted`, autoresizer limit 60Gi) |
+| Rollback copy | StatefulSet `mysql-standalone`, `mysql:8.4.8`, PVC `data-mysql-standalone-0` (30Gi), `super_read_only=ON` and `read_only=ON` set with `SET PERSIST` (stored in its datadir, so a restart keeps them), data as of 23:11 UTC on 2026-10-15. At 0 replicas from 2026-10-19; deleted with its PVC on 2026-12-26 |
 | The switch | `local.mysql_active` in `stacks/dbaas/modules/dbaas/main.tf` |
 | What follows the switch | the `mysql` Service, so every app, Vault's database secrets engine, `mysqld-exporter`, phpMyAdmin and both backup CronJobs (host `mysql.dbaas`); the `mysql_static_user`, `mysql_exporter_user` and `mysql_verify_probe_user` provisioners (they exec into `<active>-0`) |
-| Direct addresses | `mysql-v26.dbaas.svc.cluster.local` (new). `mysql-standalone` and `mysql-standalone-headless` are Services left over from the Bitnami chart and select the old pod. On 2026-10-16 only `mysql-standalone-headless` had an endpoint (the `mysql-standalone` EndpointSlice was empty and connections were refused), so reach the old server through `mysql-standalone-headless.dbaas.svc.cluster.local` |
-| Config | config map `mysql-v26-cnf`, derived from `mysql-standalone-cnf` with `replace()`, so a tuning change to the old file reaches both |
-| Backup clients | `mysql-backup` (which absorbed `mysql-backup-per-db` on 2026-11-03) runs `docker.io/library/mysql:26.7.0` (were `mysql:8.0`) |
+| Direct addresses | `mysql-v26.dbaas.svc.cluster.local`. The Bitnami leftover Services `mysql-standalone` and `mysql-standalone-headless`, which selected the old pod, were deleted on 2026-12-26 |
+| Config | config map `mysql-v26-cnf`, derived from `mysql-standalone-cnf` with `replace()`. `mysql-standalone-cnf` stays for that reason, and a tuning change goes into it |
+| Backup clients | `mysql-backup` (which absorbed `mysql-backup-per-db` on 2026-11-03) runs `docker.io/library/mysql:26.10.0` (were `mysql:8.0`) |
 
 ```mermaid
 flowchart LR
   apps[apps, Vault, exporter, phpMyAdmin, backup CronJobs] --> svc[Service mysql.dbaas]
-  svc -->|selector instance = local.mysql_active| v26[(mysql-v26, MySQL 26.7.0)]
-  old[(mysql-standalone, MySQL 8.4.8, super_read_only)]
+  svc -->|selector instance = local.mysql_active| v26[(mysql-v26, MySQL 26.10.0)]
   tf[null_resource user provisioners] -->|kubectl exec active-0| v26
 ```
 
-## Rollback to 8.4.8
+## Rollback to 8.4.8 (historical)
+
+This path no longer works: `mysql-standalone` and `data-mysql-standalone-0`
+were deleted on 2026-12-26. Restore from the nightly dumps instead
+(`docs/runbooks/restore-mysql.md`). The steps are kept because a future
+blue-green move would keep its old instance the same way.
 
 Writes made on 26.7 after the cutover are not on the 8.4.8 copy. If they
 matter, copy the changed tables back first (`mysqldump` from `mysql-v26-0` with
@@ -242,9 +248,8 @@ repeat this blue-green procedure with a new StatefulSet and flip
 
 ## Open items
 
-- `mysql-standalone` runs at 0 replicas since 2026-10-19; it and its PVC
-  `data-mysql-standalone-0` are kept until Viktor decides to delete them. Its
-  image stays on 8.4.8; do not bump it (a Renovate rule holds the pin).
+- `mysql-standalone`, its PVC `data-mysql-standalone-0` and the Renovate
+  hold on its 8.4.8 pin were removed on 2026-12-26.
 - The off-cluster dump lives in `/mnt/backup/manual-upgrade-20261015/mysql/`
   on 192.168.1.127. The first copy, taken before the cutover, was deleted by
   the nfs-mirror run that finished at 23:28 UTC on 2026-10-15, because
@@ -257,4 +262,4 @@ repeat this blue-green procedure with a new StatefulSet and flip
   file), `table-inventory.tsv` and `SHA256SUMS`. It was checked by restoring
   every file into a scratch 8.4.8 server: 659 tables and 8,178,205 rows, the
   same totals as the source. FLOAT columns are rounded by `mysqldump`; the
-  exact values remain on the old server's PVC.
+  exact values were on the old server's PVC, deleted on 2026-12-26.

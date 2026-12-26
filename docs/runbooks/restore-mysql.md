@@ -1,14 +1,14 @@
 # Restore MySQL (Standalone)
 
-Last updated: 2026-10-19 (rollback copy `mysql-standalone` scaled to 0)
+Last updated: 2026-12-26 (rollback copy `mysql-standalone` deleted, eight unused schemas dropped)
 
 Applies to the `mysql-v26` StatefulSet in the `dbaas` namespace (raw
-`kubernetes_stateful_set_v1`, MySQL 26.7.0 since 2026-10-15). The previous
-instance, `mysql-standalone` (8.4.8), is the read-only rollback copy for that
-move, at 0 replicas with its PVC kept since 2026-10-19; its rollback is in `docs/runbooks/mysql-major-upgrade.md`.
+`kubernetes_stateful_set_v1`, MySQL 26.10.0, on 26.x since 2026-10-15). The
+previous 8.4.8 instance, `mysql-standalone`, and its PVC were deleted on
+2026-12-26, so there is no rollback copy: this runbook is the only way back.
 The historic InnoDB-Cluster recovery flow is gone.
 
-Restoring a dump made by the 8.4 servers into 26.7 is a supported logical
+Restoring a dump made by the 8.4 servers into 26.x is a supported logical
 upgrade. FLOAT columns in a dump carry only about 6 significant digits (see
 the gotchas in `mysql-major-upgrade.md`), so a restore rounds them.
 
@@ -25,6 +25,7 @@ the gotchas in `mysql-major-upgrade.md`), so a restore rounds them.
 | `/srv/nfs/mysql-backup/grants_YYYY_MM_DD_HH_MM.sql.gz` | Users and grants (`SHOW CREATE USER` + `SHOW GRANTS`), CronJob `mysql-backup`, daily 00:30 UTC | 14 days |
 | `/srv/nfs/mysql-backup/per-db/<dbname>/dump_*.sql.gz` | Per-DB dumps with routines and events, same job and run | 14 days |
 | `/srv/nfs/mysql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz` | Old full `--all-databases` dumps, written until 2026-11-02 (then a separate `mysql-backup-per-db` job made the per-DB files) | ages out by 2026-11-17 |
+| `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz` | Final dumps of the eight schemas dropped on 2026-12-26: wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice | kept; the rotation prunes only the top level and `per-db/` |
 | Synology `Backup/Viki/nfs/mysql-backup/` | On-site copy via inotify-tracked rsync | unlimited |
 
 Latest full dump is ~230MB compressed (~3GB uncompressed). Restore
@@ -77,7 +78,7 @@ ssh root@192.168.1.127 'zcat /srv/nfs/mysql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz 
 
 If the upgrade was triggered by a Keel bump on a floating tag
 (`mysql:8.4`), edit `stacks/dbaas/modules/dbaas/main.tf` to pin to a
-known-good exact version (`mysql:26.7.0` on `mysql-v26` since 2026-10-15).
+known-good exact version (`mysql:26.10.0` on `mysql-v26` today).
 Commit but don't apply yet.
 
 ### B.4 Wipe the corrupted PVC
@@ -124,7 +125,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: restore
-        image: docker.io/library/mysql:26.7.0
+        image: docker.io/library/mysql:26.10.0
         command: ["bash","-c"]
         args:
         - |
@@ -184,8 +185,8 @@ SQL
 on freshly-restored DBs (stale grant-table cache); `DROP USER` +
 `CREATE USER` is the reliable form.
 
-Vault-rotated app users (nextcloud, codimd, grafana, paperless,
-phpipam, etc.) are managed by Vault DB engine and their dump password
+Vault-rotated app users (nextcloud, grafana, phpipam, shlink,
+speedtest, uptimekuma, etc.) are managed by Vault DB engine and their dump password
 already matches the live K8s secret, so they need no manual fixup.
 
 ### B.8 Restart MySQL-dependent apps
@@ -264,7 +265,7 @@ IO capacity and pinning a proper maintenance window.**
 
 The 8.4 instance stayed pinned to `mysql:8.4.8` exactly, not the
 floating `mysql:8.4` tag, until it became the read-only rollback copy on
-2026-10-15. The active `mysql-v26` is pinned to `mysql:26.7.0` the same way. Keel no longer manages it; version bumps
+2026-10-15; it was deleted on 2026-12-26. The active `mysql-v26` is pinned to `mysql:26.10.0` the same way. Keel no longer manages it; version bumps
 arrive as Renovate commits through the CI rails, which run the dbaas
 backup CronJobs first (Renovate holds MySQL majors).
 

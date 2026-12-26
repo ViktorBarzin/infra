@@ -83,19 +83,18 @@ To give Projects more, raise `max_connections` together with the primary's memor
 
 ## MySQL
 
-One MySQL server serves every MySQL tenant (20 schemas on 2026-10-19, among them nextcloud, forgejo, grafana, uptimekuma, wrongmove, phpipam, roundcubemail and technitium). It is a plain StatefulSet in `stacks/dbaas/modules/dbaas/main.tf`, not an operator or a Helm chart.
+One MySQL server serves every MySQL tenant: nine schemas (nextcloud, forgejo, uptimekuma, grafana, freshrss, speedtest, shlink, phpipam and roundcubemail), plus `verify_probe` for the verify Job. Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice) were dropped on 2026-12-26; their final dumps are in `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz` on the PVE host, outside the 14-day rotation. It is a plain StatefulSet in `stacks/dbaas/modules/dbaas/main.tf`, not an operator or a Helm chart.
 
 | Piece | Value |
 |---|---|
 | Active instance | StatefulSet `mysql-v26`, `docker.io/library/mysql:26.10.0`, PVC `data-mysql-v26-0` (30Gi, `proxmox-lvm-encrypted-sas`), config map `mysql-v26-cnf` |
 | Host for apps | `mysql.dbaas.svc.cluster.local:3306` (`var.mysql_host`). The `mysql` Service selects the instance named in `local.mysql_active` |
-| Rollback copy | StatefulSet `mysql-standalone`, `mysql:8.4.8`, at 0 replicas since 2026-10-19. Its PVC `data-mysql-standalone-0` is kept and holds the data as of the 2026-10-15 23:11 UTC cutover, with `super_read_only` persisted in the datadir. Renovate holds its image pin |
 | Users | the `mysql_static_user`, `mysql_exporter_user` and `mysql_verify_probe_user` provisioners exec into `<local.mysql_active>-0`; Vault's database engine rotates the rest. The stack reads the static passwords ephemerally (ADR-0046), so after changing one in Vault increment its `password_version` (for the root password, the one on `mysql_exporter_user`) and apply `dbaas` |
 | Backups | `mysql-backup` (00:30 UTC: users and grants to `grants_<ts>.sql.gz`, then one `mysqldump --single-transaction --routines --events` per database; it replaced the full `--all-databases` dump plus the separate `mysql-backup-per-db` job on 2026-11-03) on the 26.10.0 client, to `/srv/nfs/mysql-backup` on 192.168.1.127 (PVC `dbaas-mysql-backup-host`), 14-day retention. `mysqldump` rounds FLOAT columns to about 6 significant digits; DOUBLE and DECIMAL are exact |
 | Monitoring | `mysqld-exporter` connects through the `mysql` Service. `MysqlStandaloneDown` and `MySQLNotServing` watch `mysql-v26` (the first alert keeps its old name) |
 | Health script | `.claude/scripts/db-health.sh` checks that `mysql-v26-0` is ready and writable, and its connection count |
 
-To bring the rollback copy back, set `replicas = 1` on `kubernetes_stateful_set_v1.mysql_standalone` and apply `dbaas`; the pod reattaches `data-mysql-standalone-0` and starts read-only. Major upgrades and the full rollback: `docs/runbooks/mysql-major-upgrade.md`. Restores: `docs/runbooks/restore-mysql.md`.
+There is no rollback copy: the 8.4.8 StatefulSet `mysql-standalone` and its PVC were deleted on 2026-12-26, so going back means restoring the nightly per-database dumps. Restores: `docs/runbooks/restore-mysql.md`. Major upgrades: `docs/runbooks/mysql-major-upgrade.md`.
 
 ## Redis Service Naming (read before wiring a new consumer)
 
