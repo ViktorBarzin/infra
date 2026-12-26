@@ -148,7 +148,10 @@ via NordVPN").
   text) to the pod log, which is how behaviour on a real phone is checked. The browser pod's `neko-client`
   initContainer runs `patch-www.sh`, which copies the image's `/var/www` and
   adds the layer, so a neko upgrade keeps it; a change reaches a browser at its
-  next launch.
+  next launch. The layer's URLs carry a checksum of its files
+  (`touchpad.js?v=<cksum>`): Brave on iOS kept running a cached `touchpad.js`
+  after an update without asking the server, despite `Cache-Control: no-cache`,
+  while it did fetch the new `index.html`.
 
   **Image cache**: the 1.9 GB neko image is kept on the GPU node by the
   `proxy-neko-image-keeper` DaemonSet (`neko.tf`), a sleeping container on the

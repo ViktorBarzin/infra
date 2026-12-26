@@ -225,6 +225,10 @@ any row in mx2's VCN. Decision 2 changes as follows.
 5. **Storage.** The importer writes an address as its decimal value, as
    phpIPAM does, instead of `INET_ATON`, which takes IPv4 only.
 
+## Amendment: names come from the device registry (2026-12-26)
+
+ADR-0059 adds a device registry that names Known devices at every site. Once it is built, the importer takes names from it ahead of reservation and lease names, and a registry name gets an A record in `viktorbarzin.lan`, Sofia included. The Sofia PTR-only rule above still holds for lease names the registry has not reviewed. The site suffixes end for registry names, which are unique across sites.
+
 ## Open questions
 
 - Whether a ping sweep every 5 minutes disturbs any of the Sofia LAN's IoT
