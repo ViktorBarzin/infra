@@ -117,6 +117,8 @@ func TestRestartCommands_registeredWithTiers(t *testing.T) {
 	want := map[string]Tier{
 		"restart": TierRead, "restart check": TierRead, "restart status": TierRead,
 		"restart hold": TierWrite, "restart release": TierWrite, "restart auto": TierWrite,
+		"restart quiet": TierRead, "restart quiet status": TierRead,
+		"restart quiet on": TierWrite, "restart quiet off": TierWrite,
 	}
 	for name, tier := range want {
 		if tiers[name] != tier {

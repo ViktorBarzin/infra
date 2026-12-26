@@ -37,9 +37,8 @@ resource "kubernetes_deployment_v1" "worker" {
   }
 
   spec {
-    # 0 until go-live (build step 15), then 1. One worker: Recreate, so a
-    # rollout never runs two on the same queues.
-    replicas = 0
+    # One worker: Recreate, so a rollout never runs two on the same queues.
+    replicas = 1
     strategy {
       type = "Recreate"
     }
