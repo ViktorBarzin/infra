@@ -35,7 +35,7 @@ The devvm's services: Terminal Lobby (`ttyd`, `agent-api`, `file-api`,
 
 Everything else lives on the server and is absent here: Vault, the
 `homelab` CLI, memory, presence, Terraform state. Your credentials are the
-ones on this VM. `~/infra` is the infra repo, pulled every hour from the
+ones on this VM. `~/infra` is the infra repo, pulled weekly from the
 GitHub mirror; its docs say how each system works. Its AGENTS.md, loaded
 when you work inside `~/infra`, describes the devvm: where it says
 Terraform only or names Vault, `homelab` or memory, the rules below apply
