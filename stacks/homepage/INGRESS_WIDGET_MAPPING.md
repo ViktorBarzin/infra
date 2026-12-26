@@ -66,7 +66,7 @@ Widget-capable matches (candidate): **27**
 | `plotting-book` | `plotting-book` | `https://plotting-book.viktorbarzin.me` | `link-only` |
 | `poison-fountain` | `poison-fountain` | `https://poison.viktorbarzin.me` | `link-only` |
 | `privatebin` | `privatebin` | `https://pb.viktorbarzin.me` | `link-only` |
-| `realestate-crawler` | `wrongmove` | `https://wrongmove.viktorbarzin.me` | `link-only` |
+| `wrongmove` | `wrongmove` | `https://wrongmove.viktorbarzin.me` | `link-only` |
 | `resume` | `resume` | `https://resume.viktorbarzin.me` | `link-only` |
 | `reverse-proxy` | `files` | `https://files.viktorbarzin.me` | `link-only` |
 | `reverse-proxy` | `gw` | `https://gw.viktorbarzin.me` | `link-only` |
