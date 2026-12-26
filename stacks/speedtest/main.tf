@@ -51,6 +51,34 @@ resource "kubernetes_manifest" "external_secret" {
   depends_on = [kubernetes_namespace.speedtest]
 }
 
+# Postgres password (Vault static role pg-speedtest, rotated Tuesdays 10:16).
+# docs/plans/2026-12-26-mysql-to-postgres-plan.md
+resource "kubernetes_manifest" "pg_db" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "speedtest-pg-db"
+      namespace = kubernetes_namespace.speedtest.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
+      target = {
+        name = "speedtest-pg-db"
+        template = {
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data     = { password = "{{ .password }}" }
+        }
+      }
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-speedtest", property = "password" } }]
+    }
+  }
+}
+
 resource "random_id" "secret_key" {
   byte_length = 32 # 32 bytes × 2 hex chars = 64 hex characters
 }
