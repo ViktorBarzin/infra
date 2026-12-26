@@ -8,8 +8,9 @@
 # 2026-05-19 — also Enforce now, with an explicit registry allowlist (the
 # `*/*` catch-all was removed so unknown registries fail closed at admission).
 # To allow a new image source, add it to policy_require_trusted_registries below.
-# failurePolicy stays Ignore (chart-level) to prevent admission webhook
-# failures from cascading.
+# failurePolicy stays Ignore (set in each policy file, since the chart-level
+# forceFailurePolicyIgnore is off) to prevent admission webhook failures
+# from cascading.
 
 # Shared namespace exclude list: 30 critical namespaces first listed for the
 # Keel rollout (memory id=1970) + `frigate` (legitimately needs host access for
