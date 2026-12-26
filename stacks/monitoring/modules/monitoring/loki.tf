@@ -1721,8 +1721,9 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # PVC — >5/60s on any busy CI window), and post-boot-reconcile
             # (reboot self-heal: restarts pods that missed Kyverno wait-for
             # injection on a cold boot — capped at 15/run), and the NVIDIA
-            # gpu-operator (deletes its ConfigMaps and pods while it reinstalls
-            # the driver after every GPU node reboot; 2026-10-24). A human (me@viktorbarzin.me /
+            # gpu-operator (deletes its ConfigMaps and pods after a GPU node
+            # reboot; 2026-10-24, when it also reinstalled the driver there; the
+            # driver is on the host since 2026-12-26). A human (me@viktorbarzin.me /
             # kubernetes-admin) or an app-namespace SA doing >5 deletes/60s still
             # fires.
             # chrome-broker deleting its OWN pool pods (chrome-worker-*) is also
