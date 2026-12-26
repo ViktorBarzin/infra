@@ -172,7 +172,12 @@ own rules.
 - **A Mosquitto password**: change the key in Vault and run the site's
   `provision.sh`; for `mqtt_london_ha` also update ha-london's MQTT
   integration, for `mqtt_sofia_bridge` the `site-agent-sofia` login in
-  ha-sofia's Mosquitto add-on (Emil's system: tell him first).
+  ha-sofia's Mosquitto add-on (Emil's system: tell him first). The add-on
+  takes logins from its options and applies them only at start, so set the
+  login in its `logins` list (Supervisor `POST /addons/core_mosquitto/options`
+  over `ssh vbarzin@192.168.1.8`, login shell for `$SUPERVISOR_TOKEN`), then
+  restart it. The restart drops ha-sofia's own MQTT clients, the Paradox alarm
+  included, for a few seconds; they reconnect on their own.
 
 ## Vault keys
 
