@@ -994,6 +994,10 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
     since Windows installs updates before its agent starts, and one that
     answered gets 30 min of silence; a node must read NotReady on two runs
     in a row;
+  - OPNsense and Home Assistant are judged by their DNS and HTTP answers
+    only, although both run the guest agent for the break-glass host: a
+    dead agent does not reset a firewall that routes
+    (`watchdog.service-vm-ignores-agent`);
   - a VM is reset only when it looks hung on two runs in a row, and an
     agent ping whose ssh call fails counts as unknown;
   - no node VM is reset when more than half the nodes are NotReady;

@@ -80,6 +80,10 @@ resource "proxmox_virtual_environment_vm" "opnsense" {
   # here: PVE requires Sys.Modify on / to set it ("changes host behaviour",
   # PVE/API2/Qemu.pm), which this stack's token deliberately lacks.
   stop_on_destroy = true
+  # Never let an apply restart the edge firewall: a change PVE applies only at
+  # the next start (the agent flag, CPU, ...) stays pending with a warning
+  # instead of the provider stopping and starting VM 100.
+  reboot_after_update = false
 
   bios          = "seabios"
   scsi_hardware = "virtio-scsi-single"
@@ -97,8 +101,18 @@ resource "proxmox_virtual_environment_vm" "opnsense" {
     type = "other"
   }
 
+  # The guest agent (os-qemu-guest-agent, playbooks/tasks/opnsense/
+  # qemu_guest_agent.yml) lets the Proxmox host run `qm guest exec 100` with
+  # OPNsense's network down; the break-glass host depends on it
+  # (docs/runbooks/breakglass-host.md). PVE adds the virtio-serial port only
+  # when the VM starts, so the flag takes effect at the next cold start.
+  # wait_for_ip disabled: the provider would otherwise ask the agent for
+  # addresses on every refresh and wait up to agent.timeout when it is down.
   agent {
-    enabled = false
+    enabled = true
+    wait_for_ip {
+      disabled = true
+    }
   }
 
   disk {
@@ -138,6 +152,8 @@ resource "proxmox_virtual_environment_vm" "opnsense" {
   }
 }
 
+# From the NIC config: with the agent enabled and wait_for_ip disabled, the
+# provider's mac_addresses attribute reads back empty.
 output "mac_addresses" {
-  value = proxmox_virtual_environment_vm.opnsense.mac_addresses
+  value = [for nic in proxmox_virtual_environment_vm.opnsense.network_device : nic.mac_address]
 }
