@@ -1701,9 +1701,9 @@ resource "vault_database_secret_backend_connection" "mysql" {
   backend = vault_mount.database.path
   name    = "mysql"
   allowed_roles = [
-    "mysql-speedtest", "mysql-wrongmove", "mysql-codimd",
+    "mysql-speedtest",
     "mysql-nextcloud", "mysql-shlink", "mysql-grafana",
-    "mysql-technitium", "mysql-phpipam",
+    "mysql-phpipam",
     "mysql-verify-probe", "mysql-uptimekuma",
     "mysql-phpipam-read",
   ]
@@ -1767,7 +1767,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 # (docs/runbooks/db-credential-rotation.md).
 #
 #   10:00 pg-tv, pg-tv-readonly   10:20 mysql-phpipam          10:35 pg-instagram-poster
-#   10:02 Grafana and its sources 10:22 mysql-codimd
+#   10:02 Grafana and its sources 10:22 free
 #         (mysql-grafana,         10:24 mysql-shlink           10:37 pg-nextcloud-todos
 #                                 10:26 pg-tripit              10:38 pg-recruiter-responder
 #         pg-wealthfolio-sync,    10:28 pg-affine              10:39 pg-tasks (app_db_roles.tf)
@@ -1778,7 +1778,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #                                                              10:44 pg-ntfy (app_db_roles.tf)
 #         pg-job-hunter,          10:32 pg-goodreads-sync      10:45 pg-terraform-state, away
 #         pg-payslip-ingest,      10:34 pg-health                    from the CI-heavy slots
-#         both technitium roles)
+#         pg-technitium)
 #   10:01 pg-bite-to-watch (app_db_roles.tf)
 #   10:03 tatkovagradina: pg-tatkovagradina and pg-listmonk-tatkovagradina
 #         (app_db_roles.tf)
@@ -1790,7 +1790,7 @@ resource "vault_database_secret_backend_connection" "postgresql" {
 #   10:14 mysql-nextcloud   10:15 pg-reels (app_db_roles.tf)   10:16 mysql-speedtest
 #   10:17 Cloud: pg-cloud (app_db_roles.tf), pg-cloud-provisioner and
 #         pg-cloud-state (cloud.tf)
-#   10:18 Wrongmove: mysql-wrongmove, pg-wrongmove and pg-wrongmove-readonly
+#   10:18 Wrongmove: pg-wrongmove and pg-wrongmove-readonly
 #         (app_db_roles.tf)
 #   10:19 pg-vermont-access (app_db_roles.tf)
 #   10:21 Infra: pg-infra-map (app_db_roles.tf), pg-goldmane-edges-read and
@@ -1809,7 +1809,7 @@ locals {
   # MySQL keeps the previous password valid alongside the new one (dual
   # password, MySQL 8.0.14+), so a pod still holding it keeps logging in until
   # it restarts. The next rotation replaces the retained password, so an old
-  # one lives at most one week. Applies to users at host '%', which all ten are.
+  # one lives at most one week. Applies to users at host '%', which all of them are.
   mysql_dual_password_rotation = [
     "ALTER USER '{{name}}'@'%' IDENTIFIED BY '{{password}}' RETAIN CURRENT PASSWORD",
   ]
@@ -1823,26 +1823,6 @@ resource "vault_database_secret_backend_static_role" "mysql_speedtest" {
   name                = "mysql-speedtest"
   username            = "speedtest"
   rotation_schedule   = "16 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_wrongmove" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-wrongmove"
-  username            = "wrongmove"
-  rotation_schedule   = "18 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_codimd" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-codimd"
-  username            = "codimd"
-  rotation_schedule   = "22 10 * * TUE"
   rotation_window     = 3600
   rotation_statements = local.mysql_dual_password_rotation
 }
@@ -1872,16 +1852,6 @@ resource "vault_database_secret_backend_static_role" "mysql_grafana" {
   db_name             = vault_database_secret_backend_connection.mysql.name
   name                = "mysql-grafana"
   username            = "grafana"
-  rotation_schedule   = "2 10 * * TUE"
-  rotation_window     = 3600
-  rotation_statements = local.mysql_dual_password_rotation
-}
-
-resource "vault_database_secret_backend_static_role" "mysql_technitium" {
-  backend             = vault_mount.database.path
-  db_name             = vault_database_secret_backend_connection.mysql.name
-  name                = "mysql-technitium"
-  username            = "technitium"
   rotation_schedule   = "2 10 * * TUE"
   rotation_window     = 3600
   rotation_statements = local.mysql_dual_password_rotation

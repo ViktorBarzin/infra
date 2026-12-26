@@ -129,7 +129,7 @@ After collecting the top PVC writers from 3a, map each PVC UUID to its namespace
 
 | Namespace | GB/day | Top PVC |
 |-----------|--------|---------|
-| dbaas | ... | mysql-standalone, pg-cluster |
+| dbaas | ... | mysql-v26, pg-cluster-v18 |
 | monitoring | ... | prometheus-data |
 
 ### 3d. Historical Trend (7-day total)
