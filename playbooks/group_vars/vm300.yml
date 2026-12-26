@@ -1,0 +1,2 @@
+# VM 300, read by playbooks/vm300.yml.
+vm300_hostname: WIN10PRO-DS32   # the alerts match process owners by it
