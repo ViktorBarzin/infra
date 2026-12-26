@@ -1,6 +1,6 @@
 # DNS Architecture
 
-Last updated: 2026-12-26 (household public lookups go from the Flint to Quad9 and Cloudflare 1.1.1.2, not Technitium, so the home keeps internet while the R730 is down; only viktorbarzin.lan and the private reverse zones still go to Technitium). Previously 2026-12-16 (the Flint passes each household client's address to Technitium as an ECS /32, so the query log and the DNS digest name the device). Previously 2026-12-15 (household clients resolve through the Sofia Flint's dnsmasq, which forwards to Technitium with Quad9 as its fallback). Previously 2026-12-11 (the internal viktorbarzin.me zone is derived from the public one, ADR-0047). Previously 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
+Last updated: 2026-12-26 (AdGuard Home on the Flint answers household DNS: blocklists, a per-device query log in RAM, viktorbarzin.lan and viktorbarzin.me from Technitium with public resolvers as the fallback, and a watchdog that hands DNS to dnsmasq if AdGuard Home stops answering). Previously 2026-12-26 (household public lookups go from the Flint to Quad9 and Cloudflare 1.1.1.2, not Technitium, so the home keeps internet while the R730 is down; only viktorbarzin.lan and the private reverse zones still go to Technitium). Previously 2026-12-16 (the Flint passes each household client's address to Technitium as an ECS /32, so the query log and the DNS digest name the device). Previously 2026-12-15 (household clients resolve through the Sofia Flint's dnsmasq, which forwards to Technitium with Quad9 as its fallback). Previously 2026-12-11 (the internal viktorbarzin.me zone is derived from the public one, ADR-0047). Previously 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
 
 ## Overview
 
@@ -61,7 +61,7 @@ graph TB
     CF -->|CNAME to tunnel| CFTunnel
     CF -->|"status A (grey-cloud)"| MX2
     MX2 -->|probes public hostnames<br/>edge-unreachable alerts| CF
-    LAN -->|DNS query 53 to the Flint 192.168.1.1<br/>dnsmasq forwards viktorbarzin.lan and private reverse only| LB_DNS
+    LAN -->|DNS query 53 to the Flint 192.168.1.1<br/>AdGuard Home forwards viktorbarzin.lan and .me only| LB_DNS
     pf_kea -->|lease event| pf_ddns
     pf_ddns -->|A + PTR| LB_DNS
 
@@ -166,61 +166,98 @@ Pod → NodeLocal DNSCache (intercepts on kube-dns:10.96.0.10)
 
 ```
 Client gets DNS=192.168.1.1 (the Flint 4) from DHCP
-  → Flint dnsmasq (strict-order, no-resolv; upstreams from GL's DNS page,
-    per-domain servers from /etc/dnsmasq.servers):
-    - bare names and <name>.lan → its own leases
-    - viktorbarzin.lan, 1.168.192.in-addr.arpa, 10.in-addr.arpa
-      → Technitium LB 10.0.20.201, from source 192.168.1.1, with the client's
-        address as an EDNS Client Subnet /32 (add-subnet=32)
-    - everything else → Cloudflare 1.1.1.2, then Quad9 9.9.9.9
-      (GL's DNS page; nothing on the R730)
+  → GL's firewall redirects port 53 to AdGuard Home on :3053 (AGH sees the client)
+    - ad and tracker names (OISD Big, StevenBlack) → 0.0.0.0
+    - <name>.lan, private reverse lookups → dnsmasq 127.0.0.1:53 (leases)
+    - viktorbarzin.lan, viktorbarzin.me → Technitium LB 10.0.20.201,
+      from source 192.168.1.1 (split horizon: internal addresses)
+    - everything else → Quad9 and Cloudflare's malware-blocking resolvers
+      over DoH, asked in parallel
+    - an upstream silent for 1 s, twice → plain 9.9.9.9 / 1.1.1.2 (fallback)
+  AGH down (watchdog) → dnsmasq answers, upstreams 9.9.9.9 and 1.1.1.2
 ```
 
-**Household internet must not depend on the R730** (since 2026-12-26). Until
-then every household lookup went to Technitium first under strict-order, with
-Quad9 only as the fallback. On 2026-12-26 the R730 hung at boot for 5 h; each
-lookup waited on the dead first upstream, and the home had no usable internet
-although the Flint's WAN and routing were up (rpi-sofia pinged 1.1.1.1 through
-it throughout). GL's DNS page now holds only public resolvers, and
-`scripts/sofia-flint/provision.sh` warns when an upstream inside 10.0.0.0/8,
-172.31.255.0/30 or 192.168.1.0/24 comes back. What the household gives up:
-Technitium's block lists and query log for public names (the DNS digest sees
-only the servers-file names from Sofia household devices), and Split Horizon
-for non-proxied `*.viktorbarzin.me` names, which now resolve to the public
-address and rely on the Flint's port forwards (checked 2026-12-26:
-`ha-sofia.viktorbarzin.me` answers 200 from rpi-sofia). While the R730 is
-down, only the servers-file names fail.
+**Household DNS must not depend on the R730.** On 2026-12-26 the R730 hung at
+boot for 5 h. The Flint's dnsmasq asked Technitium first under strict-order,
+did not cache (add-subnet), and the unanswered lookups filled all 150 of its
+forward slots, so the home had no DNS although the Flint's WAN was up. Since
+then the Flint answers every household lookup itself with GL's built-in
+AdGuard Home (AGH) 0.107.73, and only homelab names go to Technitium.
 
-The paragraph below describes the Technitium path, which now carries only the
-servers-file names.
+How it is set up (all by `scripts/sofia-flint/provision.sh`, which CI runs
+hourly):
 
-Since 2026-12-15 (`scripts/sofia-flint/provision.sh`). Before, DHCP handed out
-`192.168.1.2, 94.140.14.14`, so a client that picked AdGuard public failed
-`.lan` about half the time. dnsmasq 2.85 reads the servers file bottom up, so
-the file lists Quad9 first; its log line `using nameserver` shows the order it
-tries them. Since 2026-12-16 dnsmasq adds each client's address to the
-forwarded query as an EDNS Client Subnet /32 (`add-subnet=32` in
-`/etc/dnsmasq.conf`), and Technitium's "ECS source address" setting
-(`enableEDnsClientSubnetSourceAddress`, trusted from `dnsReverseProxyNetworkACL`
-= `192.168.1.1` only, set on all three instances by `technitium-password-sync`)
-uses it as the client. The query log, the DNS digest, split horizon and rate
-limits therefore see the household device, not the Flint; from 2026-12-15 to
-2026-12-16 every household lookup was logged as `192.168.1.1`. dnsmasq does not
-cache replies to queries it adds a client address to, so every household lookup
-reaches Technitium, which caches it. `eDnsClientSubnet` stays off, so no client
-address goes upstream. Guests (192.168.11.0/24) get Quad9 directly, because they
-cannot reach the internal addresses the split horizon returns. The Proxmox
-host resolves through the Flint too (`playbooks/pve-host.yml`, tag `dns`, since
-2026-12-15), and rpi-sofia's dnsmasq takes its upstream from the DHCP-supplied
-`192.168.1.1`, so no home-LAN host uses OPNsense for DNS. Since ADR-0049
-(2026-12-16) `192.168.1.2` is not OPNsense's address and answers no DNS.
+- **AGH settings** are `scripts/sofia-flint/sofia-agh.yaml`, installed as
+  `/etc/AdGuardHome/config.yaml`. A change in AGH's own web UI is put back on
+  the next run (a `changed:` line, so `RouterProvisionReverted` fires). No rate
+  limit (the default 20 per second per /24 would drop the household, which all
+  shares 192.168.1.0/24). AAAA answers are off, as dnsmasq's `filter_aaaa` had
+  them: the household has no IPv6.
+- **AGH on, "handle client requests"**: provision turns it on through GL's
+  RPC, `ubus call gl-session call '{"module":"adguardhome","func":"set_config","params":{"enabled":true,"dns_enabled":true}}'`,
+  which is what GL's AdGuard Home page does. GL then redirects TCP and UDP 53
+  to the Flint's own addresses on `br-lan` and `br-guest` to :3053 (iptables
+  chain `adg_redirect`), moves dnsmasq's upstreams from GL's DNS page
+  (`9.9.9.9 1.1.1.2`) to `server_old` and points dnsmasq at AGH
+  (`127.0.0.1#3053`). The Flint's own lookups (NTP, No-IP DDNS) use the WAN's
+  resolvers from `/tmp/resolv.conf` and do not touch AGH or dnsmasq.
+- **Fallback**: AGH's `upstream_timeout` is 1 s, and dnsproxy tries a silent
+  plain upstream twice, so a lookup for a Technitium name falls back to the
+  public resolvers after about 2 s (measured 2.03 s with Technitium's replies
+  dropped). `viktorbarzin.me` then gets public answers, cached for their TTL
+  (up to 5 minutes) after Technitium is back; `viktorbarzin.lan` gets
+  NXDOMAIN. Public names do not wait on Technitium at all.
+- **dnsmasq** keeps the leases (`.lan` names, `local=/lan/`) and the servers
+  file `/etc/dnsmasq.servers` (viktorbarzin.lan, 1.168.192.in-addr.arpa and
+  10.in-addr.arpa to Technitium) for the lookups AGH hands it and for the time
+  AGH is off. strict-order is off and `add-subnet=32` is gone.
+- **Watchdog**: `sofia-agh-watchdog` (procd,
+  `scripts/sofia-flint/sofia-agh-watchdog.sh`) asks AGH every 10 s for
+  `agh-watchdog.invalid`, a rewrite AGH answers itself, so an outage of the
+  internet line or of Technitium does not count. After 3 misses it turns AGH
+  off with the same RPC (`false`); stopping the service alone would leave the
+  redirect pointing at a closed port. dnsmasq then answers the household with
+  9.9.9.9 and 1.1.1.2. It writes `/tmp/sofia-agh-failover`, which provision
+  respects (it prints a WARNING instead of turning AGH on). Every 2 minutes it
+  starts a copy of AGH by hand, without the redirect, and when that copy
+  answers it turns AGH on again. It logs `failover: ...` and `failback: ...`
+  under the tag `sofia-agh-watchdog`; Loki alert `FlintDnsFailover` fires on
+  the first. Tested 2026-12-26 by stopping AGH (`kill -STOP`): 30 s without
+  DNS, then dnsmasq answered; failback 2 min later with a 4 s gap while GL
+  restarted AGH. A reboot clears the marker, and the next provision run turns
+  AGH on again.
+- **Flash**: the query log is in RAM only (`querylog.file_enabled: false`,
+  5000 lookups, about an hour of household traffic) and the statistics are
+  in `/tmp/stats.db`. The filter lists (about 7.5 MB) are on the flash in
+  `/etc/AdGuardHome/data/filters` and are rewritten when a list changes, at
+  most once a day.
+- **Guests** (192.168.11.0/24) get Quad9 directly from DHCP and do not pass
+  through AGH: they cannot reach the internal addresses Technitium hands out.
+  The Proxmox host and rpi-sofia resolve through the Flint like any household
+  device.
+
+**Who asked what**: Technitium sees the Flint (`192.168.1.1`) for every
+household lookup it gets; AGH does not pass the client on (no ECS). The
+per-device record is AGH's query log, which Deployment `netsec-agh` copies
+into ClickHouse `netsec.technitium` every minute (`instance = 'agh'`, see
+"Query Logging"). On the Flint,
+`/usr/bin/sofia-agh-querylog ['limit=N&older_than=<RFC 3339>']` prints it as
+JSON (AGH's `GET /control/querylog`, newest first; each entry has `time`,
+`client`, `client_info.name`, `question.name`, `question.type`, `status`,
+`reason`, `upstream`, `elapsedMs`). GL runs AGH with `--glinet`, so the API
+takes only GL's session cookie `Admin-Token=<token>`, valid while
+`/tmp/gl_token_<token>` holds a Unix time (4 bytes, little-endian) less than
+an hour old; the helper writes such a file for one request and deletes it.
+From 2026-12-16 to 2026-12-26 dnsmasq passed each device's address to
+Technitium as an EDNS Client Subnet /32 (`add-subnet=32`); Technitium still
+trusts ECS from `192.168.1.1` (`technitium-password-sync`), but no longer
+receives it.
 
 OPNsense still redirects DNS to its WAN address to Technitium: the rdr is `DNS
 forward to Technitium (preserve client IP)` in
 `playbooks/files/opnsense/nat_port_forwards.yml`, carried over from pfSense. It
 has no `public:` list, so the Flint does not forward it, and its WAN address is
-`172.31.255.2` since ADR-0049. LAN DNS depends on Technitium, and the Unbound
-auth-zone serves the VLANs.
+`172.31.255.2` since ADR-0049; no home host uses it as a resolver.
 
 **History**: from 2026-04-19 (Workstream D) pfSense Unbound answered
 192.168.1.2:53 directly with no rdr, which took the Split Horizon translation
@@ -328,6 +365,8 @@ Blocking is configured on the primary and copied to the replicas:
 - The **Drop Requests** app: drops `viktorbarzin.lan` questions from outside the private ranges.
 
 Change blocking on the primary (web UI or API). The `technitium-blocking-sync` CronJob (`blocking_sync.tf`, every 6h at :20) copies the built-in blocking settings and both app configs to secondary and tertiary, and installs any of those apps a replica is missing. It sends only the blocking keys, so the replicas' forwarders and recursion settings stay their own (today the primary forwards to Cloudflare DoH and the replicas resolve recursively).
+
+**Sofia household**: since 2026-12-26 household lookups do not reach Technitium's lists. AdGuard Home on the Flint blocks with the same two lists, OISD Big (`https://big.oisd.nl/`) and StevenBlack (`https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts`), updated every 24 h, and answers blocked names with `0.0.0.0` (TTL 10 s) instead of NXDOMAIN; the public upstreams (Quad9, Cloudflare 1.1.1.2) also drop malware domains. The `kids` group has no counterpart there: `192.168.10.20` is a London address. See "LAN Client".
 
 Until 2026-11-04 only the primary blocked. `DNS_SERVER_ENABLE_BLOCKING=true` turned blocking on for the replicas, but they had no lists, and the LB sends about 7 in 10 lookups to them (last-hour share measured that day: tertiary 46%, secondary 25%, primary 29%). An ad domain tested against each pod was blocked by the primary and answered by both replicas.
 
@@ -687,7 +726,7 @@ History. Until 2026-11-04 the monitor ran in the monitoring namespace and called
 
 ### Daily DNS digest
 
-`dns-digest` (`stacks/monitoring/modules/monitoring/dns_digest.py`, tests `dns_digest_test.py`) checks the last 24 h of lookups at both sites against HaGeZi's Threat Intelligence Feeds list (about 1.8M malware, phishing and C2 domains; an entry covers its subdomains). Sofia's lookups come from ClickHouse `netsec.technitium` over HTTP as the read-only `netsec_alerts` user, London's from the Flint's dnsmasq log in Loki (`docs/architecture/london-site.md`). That table holds Technitium's log and, since 2026-12-26, the household's lookups from AdGuard Home on the Flint (`instance = 'agh'`, under each device's own address). Sofia's window is the 24 full hours that ended an hour before the run, because the copies into netsec lag by up to 15 minutes; consecutive runs cover consecutive windows. Between 2026-12-15 and 2026-12-16 household lookups were all listed under `192.168.1.1`. The VLAN hosts keep their own addresses. A Sofia address becomes a name through reverse DNS. `phpipam-import` keeps a PTR for every named phpIPAM row in `192.168.1.0/24`, leases included, so a device is listed by address only when it announced no usable name and has no hand row. The post lists threat-feed matches per site and device with whether the lookup was blocked, London DNS errors that point at a real problem, GL content-protection blocks, and hours in which a query log recorded nothing (per Sofia instance, `agh` included from 2026-12-26 11:00 UTC through `SOFIA_INSTANCES` `agh@<start>`, and for London). It posts nothing on a quiet day. Each successful run PUTs `dns_digest_last_success`, `dns_digest_names_checked{site}` (`London`, `Sofia`, and `Sofia household` for the AdGuard Home rows alone), `dns_digest_feed_entries` and `dns_digest_threat_matches`; `DNSDigestStale` (no success in 26h) and `DNSDigestBlind` (a site checked no names, or the feed is nearly empty) fire when it stops working.
+`dns-digest` (`stacks/monitoring/modules/monitoring/dns_digest.py`, tests `dns_digest_test.py`) checks the last 24 h of lookups at both sites against HaGeZi's Threat Intelligence Feeds list (about 1.8M malware, phishing and C2 domains; an entry covers its subdomains). Sofia's lookups come from ClickHouse `netsec.technitium` over HTTP as the read-only `netsec_alerts` user, London's from the Flint's dnsmasq log in Loki (`docs/architecture/london-site.md`). That table holds Technitium's log and, since 2026-12-26, the household's lookups from AdGuard Home on the Flint (`instance = 'agh'`, under each device's own address); the household's `.lan` and `.me` lookups that AdGuard Home forwards to Technitium appear there under `192.168.1.1`, because AdGuard Home passes no client subnet. Sofia's window is the 24 full hours that ended an hour before the run, because the copies into netsec lag by up to 15 minutes; consecutive runs cover consecutive windows. From 2026-12-16 to 2026-12-26 Technitium logged every household lookup under the device's own address (an EDNS Client Subnet /32); between 2026-12-15 and 2026-12-16 they were all listed under `192.168.1.1`. The VLAN hosts keep their own addresses. A Sofia address becomes a name through reverse DNS. `phpipam-import` keeps a PTR for every named phpIPAM row in `192.168.1.0/24`, leases included, so a device is listed by address only when it announced no usable name and has no hand row. The post lists threat-feed matches per site and device with whether the lookup was blocked, London DNS errors that point at a real problem, GL content-protection blocks, and hours in which a query log recorded nothing (per Sofia instance, `agh` included from 2026-12-26 11:00 UTC through `SOFIA_INSTANCES` `agh@<start>`, and for London). It posts nothing on a quiet day. Each successful run PUTs `dns_digest_last_success`, `dns_digest_names_checked{site}` (`London`, `Sofia`, and `Sofia household` for the AdGuard Home rows alone), `dns_digest_feed_entries` and `dns_digest_threat_matches`; `DNSDigestStale` (no success in 26h) and `DNSDigestBlind` (a site checked no names, or the feed is nearly empty) fire when it stops working.
 
 Replayed before rollout over London's 30 days (19,933 names) and Sofia's 90 days (25,849 names), the feed matched two names, both from Sofia, both real and both already blocked: `cdn.polyfill.io` (the compromised polyfill CDN, 20 lookups from the devvm on 2026-09-23, a browser session) and `pahtef.tech` (malvertising on a news site, 2026-11-01).
 
@@ -716,10 +755,13 @@ Since 2026-12-08 the Calico CNI holds a new pod's containers until Felix has pro
 
 ### LAN Clients Can't Resolve
 
-Household clients ask the Flint (`192.168.1.1`), which forwards public names to Cloudflare 1.1.1.2 and Quad9, and only `viktorbarzin.lan` and the private reverse zones to Technitium (see "LAN Client" above). For a public name start with the Flint; for an internal name, with Technitium (the section above):
+Household clients ask the Flint (`192.168.1.1`), where AdGuard Home answers (see "LAN Client"). Start there:
 
-- `ssh root@192.168.1.1 'uci get dhcp.@dnsmasq[0].server; logread -e dnsmasq | grep "using nameserver" | tail -8'`: the uci list must read `9.9.9.9 1.1.1.2` (GL's DNS page, mode Manual), and Technitium (`10.0.20.201`) may appear only with `for domain`. A general upstream on the R730 takes the household's internet down with it (2026-12-26); fix it in GL's page, then run `scripts/sofia-flint/provision.sh`, which warns about it
-- `ssh root@192.168.1.1 'dig +short @127.0.0.1 idrac.viktorbarzin.lan'` must print `192.168.1.4`; NXDOMAIN in 0 ms means the `/viktorbarzin.lan/` line is missing and GL's `local=/lan/` answered
+- `ssh root@192.168.1.1 'uci show adguardhome; ls /tmp/sofia-agh-failover; logread -e sofia-agh-watchdog | tail -4'`: `enabled` and `dns_enabled` are `1` when AGH serves. A marker file means the watchdog turned AGH off and dnsmasq answers; the log says when, and the watchdog turns AGH on again once it answers
+- `ssh root@192.168.1.1 'dig +short @127.0.0.1 -p 3053 agh-watchdog.invalid; dig +short @127.0.0.1 -p 3053 idrac.viktorbarzin.lan; dig +short @127.0.0.1 -p 3053 doubleclick.net'` must print `127.0.0.1`, `192.168.1.4` and `0.0.0.0`. A `.lan` failure alone is Technitium (the section above); everything failing is AGH (`logread -e AdGuardHome`)
+- What one device asked: `ssh root@192.168.1.1 sofia-agh-querylog 'limit=1000' | jq '.data[] | select(.client=="192.168.1.x")'`
+- dnsmasq's public upstreams, used while AGH is off: `uci get dhcp.@dnsmasq[0].server_old` (AGH on) or `.server` (AGH off) must read `9.9.9.9 1.1.1.2` (GL's DNS page, mode Manual). A general upstream on the R730 takes the household's internet down with it whenever AGH is off (2026-12-26); `provision.sh` warns about it
+- `ssh root@192.168.1.1 'dig +short @127.0.0.1 idrac.viktorbarzin.lan'` (dnsmasq) must print `192.168.1.4`; NXDOMAIN in 0 ms means the `/viktorbarzin.lan/` line is missing and GL's `local=/lan/` answered
 
 Clients behind OPNsense that query its addresses reach Unbound, or Technitium through the rdr on its WAN address; for those check the rdr and Unbound on OPNsense:
 
@@ -736,11 +778,10 @@ Clients behind OPNsense that query its addresses reach Unbound, or Technitium th
 **Since 2026-06-10 this is largely solved at the resolver**: OPNsense Unbound
 carries a domain override forwarding the entire `viktorbarzin.me` zone to
 Technitium, so any client that queries the firewall gets the internal Traefik
-answer. From 2026-12-15 to 2026-12-26 the Flint's dnsmasq forwarded every
-household lookup to Technitium, so household clients got it too. Since
-2026-12-26 household clients resolve `*.viktorbarzin.me` through public
-resolvers (see "LAN Client") and reach non-proxied hosts through the Flint's
-port forwards. If hairpin still fails for a client, first check which resolver it
+answer. Household clients get it too: AdGuard Home on the Flint sends
+`viktorbarzin.me` to Technitium (see "LAN Client"); while Technitium is down
+they get public answers and reach non-proxied hosts through the Flint's port
+forwards. If hairpin still fails for a client, first check which resolver it
 actually uses: a client with its own static or encrypted DNS bypasses
 Technitium. Options for those:
 

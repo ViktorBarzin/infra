@@ -114,12 +114,13 @@ ssh root@192.168.1.1 'uci get adguardhome.config.enabled; pgrep AdGuardHome'
   `no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.
 - `enabled=0`: AGH is off on the Flint, so the household is not using it;
   the collector stores nothing and `NetsecAghStale` stays quiet.
-- `empty answer from AGH`: AGH is not answering on `127.0.0.1:3000`, or its
-  `--glinet` auth refused the token file (check `/tmp` is writable).
+- `empty answer from AGH`: `sofia-agh-querylog` failed on the router: AGH
+  is not answering on `127.0.0.1:3000`, or the helper is missing (CI's router
+  provision reinstalls it within the hour).
 - `gap: the ring starts at ...`: AGH restarted, or its ring
-  (`querylog` `size_memory` in `/etc/AdGuardHome/config.yaml`) holds less than
-  the minutes the collector missed. Raise `size_memory`; a RAM-only entry is
-  about 1 KB.
+  (`querylog.size_memory`, 5000 lookups, about an hour, in
+  `scripts/sofia-flint/sofia-agh.yaml`) holds less than the minutes the
+  collector missed. Raise `size_memory` there.
 - Test the router side by hand (prints `enabled=1` and one page):
   `printf 'limit=2\n' | ssh root@192.168.1.1 "$(cat stacks/netsec/files/sofia_agh_querylog.sh)"`
 

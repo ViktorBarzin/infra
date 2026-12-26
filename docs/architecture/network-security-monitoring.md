@@ -460,10 +460,11 @@ flowchart TD
   session to `root@192.168.1.1` a minute with the key in Vault
   `secret/netsec#agh_flint_ssh_key`; the router's `authorized_keys` pins that
   key (comment `netsec-agh@k8s`) to `files/sofia_agh_querylog.sh`. That script
-  makes a one-hour token file `/tmp/gl_token_<uuid>` (AGH's `--glinet` mode
-  checks the `Admin-Token` cookie against it), answers each request line on
-  stdin with one `/control/querylog` page from `127.0.0.1:3000`, and removes
-  the token on exit. The collector asks for the entries newer than its newest
+  prints whether AGH is on, then answers each request line on stdin (AGH
+  query-string parameters, checked against `[0-9A-Za-z=:.&-]`) with one
+  `/control/querylog` page from `/usr/bin/sofia-agh-querylog`, the router's own
+  reader (`scripts/sofia-flint/sofia-agh-querylog.sh`, which makes and removes
+  the GL session token AGH's `--glinet` mode wants). The collector asks for the entries newer than its newest
   stored row less 60 s, pads each page boundary by 30 s (AGH stamps an entry
   with its start time but cuts pages in the order lookups ended), and inserts
   the rows not already stored into `netsec.technitium` as `instance = 'agh'`,

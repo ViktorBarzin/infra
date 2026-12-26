@@ -5,8 +5,9 @@ AdGuard Home (AGH) answers the Sofia household's DNS on the Flint and keeps its
 query log in memory only: a ring of querylog size_memory entries, lost when
 AGH restarts. Once a minute this process opens one SSH session to the Flint.
 The router key runs only files/sofia_agh_querylog.sh, which reads request
-lines on stdin and answers each with one /control/querylog page from AGH on
-127.0.0.1:3000. This side decides which pages to ask for.
+lines on stdin and answers each with one /control/querylog page through the
+router's own reader, /usr/bin/sofia-agh-querylog. This side decides which
+pages to ask for.
 
 Each minute it asks for the entries since the newest row it already stored,
 less OVERLAP, and inserts the ones not yet stored into netsec.technitium with
