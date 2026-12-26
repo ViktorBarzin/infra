@@ -127,7 +127,7 @@ The measurements and reasoning for each item sit next to its task in
 the playbook.
 
 The host-local bulk-copy units of the nightly chain (`nfs-mirror`,
-`daily-backup`, `offsite-sync-backup`, `t3-state-pull`, under `scripts/`,
+`daily-backup`, `offsite-sync-backup` (a legacy name for the On-site copy job), `t3-state-pull`, under `scripts/`,
 deployed by `.woodpecker/pve-scripts-sync.yml`, not this playbook) carry
 `MemoryHigh=4G` since 2026-12-12. Without it their page cache pushed guest
 RAM into swap: nfs-mirror's start on 2026-12-12 swapped 11.7 GiB out with
@@ -273,8 +273,11 @@ everything was off.
    connectivity, look at the `wan-gateway-icmp` and `internet-egress-icmp`
    probes and the router before touching the host.
 2. **For the restart itself**, follow `docs/runbooks/proxmox-host-restart.md`:
-   pre-flight, a watcher on the NAS that sees the whole restart, the
-   iDRAC shutdown and power-on, and the done checks. Pods stay on their
+   pre-flight, the iDRAC shutdown and power-on, and the done checks. The
+   NAS boot watchdog watches every boot, planned or not, with nothing to
+   arm: one #alerts thread per boot, and one heal per problem while the
+   boot window is open (spec 008; that runbook's "The NAS watchdog").
+   Pods stay on their
    nodes because the NotReady toleration is 1800 s (commit 863d23065), so
    they find their images and volumes where they left them; recovery that
    runs past 30 minutes moves pods and needs image pulls, which need
@@ -283,7 +286,7 @@ everything was off.
 ## Related docs
 
 - `docs/runbooks/proxmox-host-restart.md` — planned restart of this host,
-  watched from the NAS.
+  and the NAS boot watchdog that watches every boot.
 - `docs/architecture/dns.md` — where each resolver IP lives and which
   subnet it serves.
 - `docs/runbooks/nfs-prerequisites.md` — other operations on this

@@ -108,7 +108,8 @@ ssh root@192.168.1.1 'uci get adguardhome.config.enabled; pgrep AdGuardHome'
 ```
 
 - `Permission denied (publickey)`: the router lost the `netsec-agh@k8s` line
-  in `/etc/dropbear/authorized_keys`. Its public half is Vault
+  in `/etc/dropbear/authorized_keys`; `scripts/sofia-flint/provision.sh` (CI,
+  hourly and on a change to the script) pins it again. Its public half is Vault
   `secret/netsec#agh_flint_ssh_pub`; the line runs only
   `stacks/netsec/files/sofia_agh_querylog.sh` with `command="..."`,
   `no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty`.

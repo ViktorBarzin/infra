@@ -14,7 +14,7 @@ import (
 // not break the robot, and do not get the Ecovacs account flagged.
 //
 // Robot: refuse to move below 20% battery or while the robot reports an
-// error, refuse manual moves while the photo script drives it, and arm HA's
+// error (station-only errors excepted), refuse manual moves while the photo script drives it, and arm HA's
 // script.yiko_auto_dock before every manual move, which sends Yiko home 15
 // minutes after the last one unless it started cleaning.
 //
@@ -30,6 +30,11 @@ const (
 	yikoCameraBudget   = 10  // camera starts per hour
 	yikoAutoDockScript = "script.yiko_auto_dock"
 )
+
+// yikoStationErrors are errors of the dock station, not the robot. The robot
+// can still drive with them, so they do not block a move. 322: the clean water
+// tank is empty; it stayed set for weeks while nobody was home to refill it.
+var yikoStationErrors = map[string]bool{"322": true}
 
 // yikoBudgetPath is the budget file, a variable so tests can use a temp dir.
 var yikoBudgetPath = func() string {
@@ -54,7 +59,7 @@ func yikoPreflight(api haAPI, needIdle bool) error {
 	if err != nil {
 		return err
 	}
-	if e.State != "0" && e.State != "unknown" && e.State != "unavailable" && e.State != "" {
+	if e.State != "0" && e.State != "unknown" && e.State != "unavailable" && e.State != "" && !yikoStationErrors[e.State] {
 		desc, _ := e.Attributes["description"].(string)
 		return fmt.Errorf("Yiko reports error %s (%s): fix that first; moving a stuck robot can strain its wheels", e.State, desc)
 	}

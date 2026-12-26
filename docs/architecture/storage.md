@@ -477,7 +477,7 @@ A one-shot K8s bootstrap Job applies the manifest idempotently on every `tg appl
 
 **Trade-off**: a compromised NC admin account has destructive reach over the cluster NFS roots (admin sees the root browser mounts). Accepted — Viktor's account is the single high-value target either way. No lateral movement to databases or block PVCs via this path (those are not NFS).
 
-**Backup**: Synology retains a frozen copy of each archive (3-2-1 coverage); the existing `offsite-sync-backup` pipeline provides nightly delta sync from `/srv/nfs/<archive>` → Synology `nfs/`.
+**Backup**: Synology retains a frozen copy of each archive (3-2-1 coverage); the existing `offsite-sync-backup` pipeline (a legacy name for the On-site copy job) provides nightly delta sync from `/srv/nfs/<archive>` → Synology `nfs/`.
 
 ## Related
 

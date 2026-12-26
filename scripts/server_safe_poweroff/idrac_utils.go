@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/golang/glog"
@@ -20,6 +21,7 @@ type ResetType string
 const (
 	On               ResetType = "On"
 	GracefulShutdown ResetType = "GracefulShutdown"
+	ForceRestart     ResetType = "ForceRestart" // the boot watchdog's host heal
 )
 
 // idracHTTPClient trusts the iDRAC self-signed certificate (without
@@ -110,4 +112,67 @@ func performResetType(cred idracCredentials, resetType ResetType) error {
 	}
 	glog.Warningf("Reset %q accepted by iDRAC (HTTP %d).", resetType, resp.StatusCode)
 	return nil
+}
+
+// idracClient is the boot watchdog's view of the iDRAC (boot_run.go).
+type idracClient struct{ cred idracCredentials }
+
+func (c idracClient) forceRestart() error { return performResetType(c.cred, ForceRestart) }
+
+// lifecycleSince returns the lifecycle log entries created at or after since,
+// oldest first, without the login and logout entries that the NAS and Home
+// Assistant add every few minutes. It reads at most 8 pages of 50, newest
+// first.
+func (c idracClient) lifecycleSince(since time.Time) (string, error) {
+	type entry struct {
+		Created   string `json:"Created"`
+		MessageID string `json:"MessageId"`
+		Message   string `json:"Message"`
+	}
+	var kept []entry
+	next := "/redfish/v1/Managers/iDRAC.Embedded.1/Logs/Lclog"
+	for page := 0; page < 8 && next != ""; page++ {
+		req, err := http.NewRequest("GET", c.cred.url+next, nil)
+		if err != nil {
+			return "", err
+		}
+		req.SetBasicAuth(c.cred.username, c.cred.password)
+		req.Header.Set("Accept", "application/json")
+		resp, err := idracHTTPClient().Do(req)
+		if err != nil {
+			return "", fmt.Errorf("lifecycle log: %v", err)
+		}
+		var body struct {
+			Members  []entry `json:"Members"`
+			NextLink string  `json:"Members@odata.nextLink"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if err != nil {
+			return "", fmt.Errorf("lifecycle log: HTTP %d: %v", resp.StatusCode, err)
+		}
+		older := false
+		for _, e := range body.Members {
+			t, err := time.Parse(time.RFC3339, e.Created)
+			if err == nil && t.Before(since) {
+				older = true
+				break
+			}
+			if !strings.HasPrefix(e.MessageID, "USR") {
+				kept = append(kept, e)
+			}
+		}
+		if older {
+			break
+		}
+		next = body.NextLink
+	}
+	var s strings.Builder
+	for i := len(kept) - 1; i >= 0; i-- {
+		fmt.Fprintf(&s, "%s %s %s\n", kept[i].Created, kept[i].MessageID, kept[i].Message)
+	}
+	if s.Len() == 0 {
+		return "(no entries apart from logins)", nil
+	}
+	return s.String(), nil
 }

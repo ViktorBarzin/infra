@@ -9,6 +9,10 @@ to know before the tap whether the spot under the pointer takes text. It asks:
   GET /_input/hit?x=<px>&y=<px>&t=<token>   is the element at that screen point editable?
   GET /_input/focus?t=<token>               is the focused element editable right now?
   GET /_input/log?t=<token>&ev=...          one line of client diagnostics to stdout
+  GET /_input/screen?t=<token>[&set=WxH&prev=WxH@R][&clear=1]
+                                            the remote screen size a phone set, and
+                                            the size it replaced, for a computer
+                                            that opens the browser later to put back
 
 Answers are {"editable": true|false|null, "where": "page"|"omnibox"|"toolbar"};
 null means "cannot tell" (for example a cross-origin frame), and the client then
@@ -26,9 +30,11 @@ import base64
 import hmac
 import json
 import os
+import re
 import socket
 import struct
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -75,11 +81,12 @@ PAGE_JS = r"""
   const by = window.outerHeight - window.innerHeight * dpr - bx;
   // Above the page is Chromium's own toolbar, which the page cannot see. Its
   // address bar is the one text box there: the toolbar row (the 40 px above
-  // the page) between the navigation buttons and the extension icons, measured
-  // on the neko image at 2560x1440.
+  // the page) between the navigation buttons (130 px) and the extension icons
+  // (180 px), measured on the neko image. The icons keep their size on a
+  // narrow phone-shaped screen, so the bounds are pixels from each edge.
   const wx = args.x - window.screenX, wy = args.y - window.screenY;
   if (wy < by) {
-    const omnibox = wy >= by - 40 && wy <= by - 4 && wx >= 130 && wx <= window.outerWidth - 340;
+    const omnibox = wy >= by - 40 && wy <= by - 4 && wx >= 130 && wx <= window.outerWidth - 180;
     return {visible: true, editable: omnibox, where: omnibox ? 'omnibox' : 'toolbar'};
   }
   let x = (wx - bx) / dpr, y = (wy - by) / dpr;
@@ -264,6 +271,29 @@ def focus_in_frames(c, ts):
     return None
 
 
+# ---------------------------------------------------------- screen size
+# The phone client resizes the remote screen to its own shape; it records here
+# the size it set and the first size it replaced. Memory only: a new pod starts
+# at the default size, with nothing to put back.
+SIZE = re.compile(r"^\d{2,5}x\d{2,5}(@\d{1,3})?$")
+SCREEN = {"phone": "", "prev": ""}
+SCREEN_LOCK = threading.Lock()
+
+
+def screen(q):
+    def arg(k):
+        v = q.get(k, [""])[0]
+        return v if SIZE.match(v) else ""
+    with SCREEN_LOCK:
+        if q.get("clear"):
+            SCREEN.update(phone="", prev="")
+        if arg("set"):
+            if not SCREEN["prev"]:
+                SCREEN["prev"] = arg("prev")
+            SCREEN["phone"] = arg("set")
+        return dict(SCREEN)
+
+
 # ------------------------------------------------------------------ HTTP
 def authorised(q):
     return bool(TOKEN) and hmac.compare_digest(q.get("t", [""])[0], TOKEN)
@@ -291,6 +321,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, check({"x": x, "y": y}))
         if u.path == "/_input/focus":
             return self._json(200, check(None))
+        if u.path == "/_input/screen":
+            return self._json(200, screen(q))
         if u.path == "/_input/log":
             rec = {k: v[0][:200] for k, v in q.items() if k != "t"}
             rec.update(ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), user=PROXY_USER, kind="client")

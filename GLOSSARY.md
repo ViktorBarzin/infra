@@ -1,6 +1,6 @@
 # Homelab infrastructure
 
-The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, and host restarts; add other areas as their terms settle.
+The language we use for the homelab's infrastructure. It covers network security monitoring, sites and backups, deal watches, notifications, the London radio, Viktor's London day, saved films and episodes, sharing the Stremio setup, stack state and secrets, split-horizon DNS, Home Assistant history, borrowing Anca's Codex account, the devvm's T3 data, the shared Windows machine, VM 300, host restarts, and device identity across sites; add other areas as their terms settle.
 
 ## Language
 
@@ -495,3 +495,29 @@ _Avoid_: grace period, boot phase
 **Boot report**:
 The running account of one boot of the R730: each milestone and fix as it happens, in one thread, and an issue for each fix.
 _Avoid_: restart timeline, boot log
+
+### Device identity across sites
+
+**Known device**:
+One physical device as the homelab knows it at every **Site**, whatever MAC addresses it uses there. It owns all of its MACs, one name and at most one **Device owner**. Every device seen on a site's main LAN becomes one; guest-network devices do not.
+_Avoid_: client, host, device (alone, which collides with the phpIPAM Device), identity
+
+**Device owner**:
+The household person a **Known device** belongs to. A shared device, such as a TV or a plug, has none.
+_Avoid_: user, assignee
+
+**Device registry**:
+The one place where **Known devices** are recorded and named. Every site router, DNS, Home Assistant, the security logs and the address inventory follow it.
+_Avoid_: inventory (that is phpIPAM), IPAM, device database
+
+**Site reservation**:
+The fixed LAN address one MAC of a **Known device** gets at one **Site**, recorded in the **Device registry** whether it was set there or on the site's router. Each MAC has at most one per site, so a device with two interfaces in use has two. Its addresses at different sites differ, because each site has its own range. The address that stays the same everywhere is its tailnet address.
+_Avoid_: static IP, central DHCP lease
+
+**Device role**:
+What a **Known device** may reach in the homelab beyond its own LAN. A device has at most one, and it holds at every **Site** the device visits; on the tailnet it adds to what the device's user already reaches. A device with none is treated as a guest at every site. It does not cover traffic between neighbours on one LAN.
+_Avoid_: London role, permission, group, VLAN
+
+**Device merge**:
+Joining two **Known devices** that turn out to be one physical device, such as a phone seen under a new private MAC, into one record that keeps both MACs and their history. A person always confirms it.
+_Avoid_: dedupe, link (alone)

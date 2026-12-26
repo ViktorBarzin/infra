@@ -73,7 +73,7 @@ via NordVPN").
   `nvcudah264enc` at 8 Mbps — not the legacy `nvh264enc`, whose presets the
   T4's 595.x driver rejects, infra#129) plus **Opus audio** over WebRTC, at
   `NEKO_SCREEN=2560x1440@30` by default — an admin can change the resolution live
-  from the UI. GPU scheduling: `nvidia.com/gpu=1` + a `viktorbarzin.me/gpumem`
+  from the UI, and a phone resizes it to its own shape (below). GPU scheduling: `nvidia.com/gpu=1` + a `viktorbarzin.me/gpumem`
   slot (`GPUMEM_MIB`, ~384) pins the pod to node1, and `GPU_BROWSERS_MAX` caps
   concurrent GPU browsers (1 today — the T4 budget is full). An `xorg-glx-fix`
   initContainer disables GLX in the stock image's `xorg.conf`; the GPU is needed
@@ -103,17 +103,38 @@ via NordVPN").
   pointer" mode of Microsoft's Windows App instead: one finger drags the pointer
   from where it is, a tap clicks at the pointer, double-tap-and-drag holds the
   left button, a long press or a two-finger tap right-clicks, two fingers
-  scroll, and a pinch zooms the picture. The picture fills the screen, and a
+  scroll, and a pinch zooms the picture. neko sends pointer moves only from
+  the session in control, and its client takes control at the first click, so
+  the phone takes it (`/api/room/control/take`) once signed in and whenever a
+  gesture starts after another session took it; otherwise the remote pointer
+  stays put while the ring moves. The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). Full screen uses the Fullscreen API where the browser
   has one. An iPhone browser tab has none, so there the page is made eight
-  screens long behind the pinned picture and starts scrolled to its middle,
-  and a "Swipe up for full screen" hint lets one finger scroll it: Safari and
-  Brave then hide their bars, and keep them hidden while the page stays away
-  from its top (Brave's rules are in `ToolbarVisibilityViewModel.swift` in
-  brave-core). The hint shows on load while the bars look present, and again
-  from Full screen. A Home Screen app needs none of this: the patched
-  manifest's start URL signs in and opens edge to edge, with a globe icon.
+  screens long (the same height in both orientations) behind the pinned
+  picture and sits scrolled to its middle. Touches on the picture never
+  scroll it, so while the browser's bars are up a "Swipe up for full screen"
+  pill at the bottom takes one native swipe: Safari and Brave then hide their
+  bars, and keep them hidden while the page stays away from its top. Brave
+  shows them again on every turn of the phone and on a tap on the address
+  (`ToolbarVisibilityViewModel.swift` and `BrowserViewController.swift` in
+  brave-core), and the pill comes back with them. Full screen shows a larger
+  hint. A tab always keeps the clock and Brave's one-line address strip; a
+  Home Screen app hides those too: the patched manifest's start URL signs in
+  and opens edge to edge, with a globe icon. In landscape only the side with
+  the Dynamic Island keeps a margin.
+
+  **Screen size**: on a phone the remote screen takes the shape of the
+  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), through
+  neko's `/api/room/screen` with the session the client stored, so the picture
+  fills the screen in either orientation and text is readable without zooming.
+  It follows turns and the browser's bars, not the keyboard, and pauses while
+  Menus is open. Xorg builds each new size with libxcvt, whose pixel clock
+  rounds down, so about one size in six comes out at 29 Hz and neko refuses it
+  at 30 ("unsupported screen rate 30"); the client then asks again at 29 Hz. The phone records the size it set and the first size it
+  replaced at the helper's `/_input/screen` (memory only); a computer that opens
+  the browser later puts the replaced size back if the screen still has the
+  phone's shape. A new pod starts at `NEKO_SCREEN` again.
 
   **Keyboard**: an iPhone opens its keyboard only when a page focuses an input
   during the user's own tap. Whenever the pointer comes to rest, the client asks
@@ -125,13 +146,18 @@ via NordVPN").
   a flat session. A tap there focuses the client's textarea in the same touch,
   so the keyboard opens, and it closes when the remote text box loses focus.
   If the pointer had not settled, a "Keyboard" button appears once the page
-  reports a focused text box. While the keyboard is up the picture zooms to 1.8x
-  and keeps the pointer in the part of the screen the keyboard leaves free. The
+  reports a focused text box. While the keyboard is up the page keeps the size
+  it had (iOS would shrink it into the space above the keyboard), and the
+  picture zooms to 1.8x and keeps the pointer in the part of the screen the
+  keyboard leaves free. The
   helper writes client events (`/_input/log`, events and counts, never typed
   text) to the pod log, which is how behaviour on a real phone is checked. The browser pod's `neko-client`
   initContainer runs `patch-www.sh`, which copies the image's `/var/www` and
   adds the layer, so a neko upgrade keeps it; a change reaches a browser at its
-  next launch.
+  next launch. The layer's URLs carry a checksum of its files
+  (`touchpad.js?v=<cksum>`): Brave on iOS kept running a cached `touchpad.js`
+  after an update without asking the server, despite `Cache-Control: no-cache`,
+  while it did fetch the new `index.html`.
 
   **Image cache**: the 1.9 GB neko image is kept on the GPU node by the
   `proxy-neko-image-keeper` DaemonSet (`neko.tf`), a sleeping container on the

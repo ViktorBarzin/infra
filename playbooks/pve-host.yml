@@ -1193,6 +1193,11 @@
         label: "{{ item.item.path }}"
       tags: [vlan-keys]
 
+    # ---- the NAS boot watchdog's key and wrapper (spec 008) ------------------
+    - name: Boot watchdog access
+      ansible.builtin.import_tasks: tasks/pve/boot-watchdog.yml
+      tags: [boot-watchdog]
+
     # ---- break-glass host keys (stacks/breakglass) ---------------------------
     # The OCI break-glass host reaches this host over the tailnet through the
     # Sofia router, which source-NATs subnet-route traffic to its LAN address

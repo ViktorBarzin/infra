@@ -1,6 +1,7 @@
-# Signs a second Windows user in on VM 300 after a boot, then gives the console
-# back to the autologon user. Installed by playbooks/vm300.yml as the SYSTEM
-# startup task `second-signin`; docs/architecture/viber.md.
+# Signs a second Windows user in on VM 300, then gives the console back to the
+# autologon user. Installed by playbooks/vm300.yml as the SYSTEM task
+# `second-signin`, which has no trigger: scripts/vm300/session.ps1 starts it on
+# request (`homelab vm300 signin`); docs/architecture/t3-windows.md.
 #
 # Windows 10 Pro signs one user in by itself, and an RDP sign-in for a second
 # user is refused while the console user does not answer the hand-over prompt.
@@ -36,6 +37,8 @@ function SetAutologon($u) {
     if ($p.ExitCode -ne 0) { throw "install-autologon $u failed: $($p.StandardError.ReadToEnd())" }
 }
 
+function ConsoleId { foreach ($l in (& query.exe session 2>$null)) { if ($l -match '^.console\s+\S*\s*(\d+)\s') { return [int]$matches[1] } } }
+
 function DesktopUp($u) {
     $s = SessionOf $u
     $s -and @(Get-Process explorer -IncludeUserName -ErrorAction SilentlyContinue |
@@ -44,8 +47,9 @@ function DesktopUp($u) {
 
 for ($i = 0; $i -lt 120 -and -not (DesktopUp $Primary); $i++) { Start-Sleep 5 }
 if (-not (DesktopUp $Primary)) { Log "no $Primary desktop after 10 minutes"; exit 1 }
-if ((SessionOf $Second) -and -not $Force) { exit 0 }  # quiet: the boot task repeats
-Start-Sleep 30  # let the primary user's startup apps settle
+if ((SessionOf $Second) -and -not $Force) { exit 0 }
+$uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+if ($uptime.TotalMinutes -lt 15) { Start-Sleep 30 }  # let the primary user's startup apps settle
 
 # The console lock (ADR-0054, C:\ProgramData\t3-windows\console.ps1) keeps GUI
 # agents off the screen while the console moves. After 5 minutes it goes ahead
@@ -57,9 +61,18 @@ if (Test-Path $lock) {
 }
 try {
     SetAutologon $Second
-    & tsdiscon.exe (SessionOf $Primary).Id
+    # Autologon runs when a new console session starts, which disconnecting the
+    # console user causes. So the primary user goes to the console first; one
+    # signed in over RDP loses the connection and can reconnect.
+    $p = SessionOf $Primary
+    if ((ConsoleId) -ne $p.Id) { & tscon.exe $p.Id /dest:console; Start-Sleep 3 }
+    & tsdiscon.exe $p.Id
     for ($i = 0; $i -lt 60 -and -not (DesktopUp $Second); $i++) { Start-Sleep 5 }
-    if (DesktopUp $Second) { Log "$Second signed in, session $((SessionOf $Second).Id)"; Start-Sleep 45 }
+    if (DesktopUp $Second) {
+        Log "$Second signed in, session $((SessionOf $Second).Id)"
+        (Get-Date).ToString('o') | Set-Content "$dir\$($Second.ToLower()).last-use"   # session.ps1's idle clock
+        Start-Sleep 45
+    }
     else { Log "$Second did not sign in within 5 minutes" }
 }
 finally {

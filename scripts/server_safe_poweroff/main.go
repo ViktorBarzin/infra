@@ -36,9 +36,21 @@ type config struct {
 	shutdownMinMinutes   int   // shut down when UPS minutes-remaining < this while on battery
 	powerOnMinChargePct  int   // only power on when UPS charge% >= this
 	mainsStableDwellSecs int64 // and mains has been continuously on-line >= this
+	dryRun               bool  // -dryRun: act on nothing, as with the disable file
+
+	// The boot watchdog (specs/008-host-boot, boot_*.go). It runs only when
+	// its ssh key exists, so a NAS without the key keeps the power logic alone.
+	boot         bootConfig
+	pveHost      string
+	sshKey       string
+	knownHosts   string
+	slackToken   string
+	forgejoURL   string
+	forgejoRepo  string
+	forgejoToken string
 }
 
-// watchdogState persists between the 10-minute runs (the process is stateless
+// watchdogState persists between the 5-minute runs (the process is stateless
 // otherwise). It backs both the mains-stability dwell timer and the latched
 // "last actuation attempt + outcome" observability signals.
 type watchdogState struct {
@@ -47,6 +59,8 @@ type watchdogState struct {
 	LastShutdownError   bool  `json:"last_shutdown_error"`
 	LastPowerOnAttempt  int64 `json:"last_power_on_attempt"` // unix s; 0 = never
 	LastPowerOnError    bool  `json:"last_power_on_error"`
+
+	Boot bootState `json:"boot"` // the boot watchdog's window and report
 }
 
 // metrics is the snapshot pushed to the Prometheus Pushgateway at the end of
@@ -64,6 +78,13 @@ type metrics struct {
 	batteryStatus     int64
 	mainsStableSecs   int64
 
+	// the boot watchdog, when it ran with the host On
+	haveBoot          bool
+	bootWrapperUp     int
+	bootWindowOpen    int
+	bootPendingPosts  int64
+	bootPendingIssues int64
+
 	// latched from state; always pushed so the alerts survive across runs
 	lastShutdownAttempt int64
 	lastShutdownError   int
@@ -73,6 +94,16 @@ type metrics struct {
 
 func main() {
 	cfg := loadConfig()
+
+	// watchdog.one-action: a run that finds another still going exits
+	// without acting (a hand-started drill and the DSM task can overlap).
+	lock, err := tryGetLock()
+	if err != nil {
+		glog.Warningf("another watchdog run holds the lock (%v); exiting without acting", err)
+		glog.Flush()
+		return
+	}
+	defer lock.Unlock()
 
 	m := &metrics{}
 	runErr := run(cfg, m)
@@ -98,6 +129,10 @@ func loadConfig() config {
 	shutdownMinMinutes := flag.Int("shutdownMinMinutes", 20, "shut down when UPS minutes-remaining drops below this while on battery (env SHUTDOWN_MIN_MINUTES)")
 	powerOnMinChargePct := flag.Int("powerOnMinChargePct", 50, "only power on when UPS charge percentage is at least this (env POWERON_MIN_CHARGE_PCT)")
 	mainsStableDwellMinutes := flag.Int("mainsStableDwellMinutes", 10, "only power on after mains has been continuously on-line for this many minutes (env MAINS_STABLE_DWELL_MINUTES)")
+	pveURL := flag.String("pveURL", "https://192.168.1.127:8006/", "Proxmox web UI the boot watchdog checks (env PVE_URL)")
+	drill := flag.Bool("drill", false, "open a boot watchdog drill window now")
+	drillAge := flag.Duration("drillAge", 0, "backdate the drill window by this much, e.g. 16m")
+	dryRun := flag.Bool("dryRun", false, "act on nothing: log and report what the run would do")
 	flag.Parse()
 
 	host := envStr("IDRAC_HOST", *idracHost)
@@ -115,6 +150,69 @@ func loadConfig() config {
 		shutdownMinMinutes:   int(envInt("SHUTDOWN_MIN_MINUTES", int64(*shutdownMinMinutes))),
 		powerOnMinChargePct:  int(envInt("POWERON_MIN_CHARGE_PCT", int64(*powerOnMinChargePct))),
 		mainsStableDwellSecs: envInt("MAINS_STABLE_DWELL_MINUTES", int64(*mainsStableDwellMinutes)) * 60,
+		dryRun:               *dryRun,
+		boot: bootConfig{
+			pveURL:       envStr("PVE_URL", *pveURL),
+			markerURL:    envStr("MAINTENANCE_MARKER_URL", "https://test-failover.viktorbarzin.me/.well-known/maintenance-window"),
+			disableFile:  envStr("DISABLE_FILE", *disableFile),
+			issuesFile:   envStr("BOOT_ISSUES_FILE", "boot-issues.json"),
+			slackChannel: envStr("SLACK_CHANNEL", "alerts"),
+			drill:        *drill,
+			drillAge:     *drillAge,
+			dryRun:       *dryRun,
+		},
+		pveHost:      envStr("PVE_HOST", "192.168.1.127"),
+		sshKey:       envStr("BOOT_SSH_KEY", "boot-watchdog.key"),
+		knownHosts:   envStr("BOOT_KNOWN_HOSTS", "known_hosts"),
+		slackToken:   envStr("SLACK_BOT_TOKEN", ""),
+		forgejoURL:   envStr("FORGEJO_URL", "https://forgejo.viktorbarzin.me/api/v1"),
+		forgejoRepo:  envStr("FORGEJO_REPO", "viktor/infra"),
+		forgejoToken: envStr("FORGEJO_TOKEN", ""),
+	}
+}
+
+// bootRunnerFor wires the boot watchdog to the real world, or returns nil
+// when its ssh key is missing.
+func bootRunnerFor(cfg config) *bootRunner {
+	if !fileExists(cfg.sshKey) {
+		glog.Warningf("boot watchdog off: no ssh key at %s", cfg.sshKey)
+		return nil
+	}
+	b := &bootRunner{
+		cfg:   cfg.boot,
+		now:   time.Now,
+		host:  sshWrapper{host: cfg.pveHost, key: cfg.sshKey, knownHosts: cfg.knownHosts, timeout: 20 * time.Second},
+		probe: netProber{},
+		idrac: idracClient{cred: cfg.idrac},
+	}
+	if cfg.slackToken != "" {
+		b.slack = slackClient{base: "https://slack.com/api", token: cfg.slackToken, http: &http.Client{Timeout: 10 * time.Second}}
+	}
+	if cfg.forgejoToken != "" {
+		b.forgejo = forgejoClient{base: cfg.forgejoURL, repo: cfg.forgejoRepo, token: cfg.forgejoToken, http: &http.Client{Timeout: 10 * time.Second}}
+	}
+	return b
+}
+
+// runBoot runs the boot logic after the power logic. gate is the power-on
+// gate the host heal needs; it is closed when the UPS could not be read.
+func runBoot(cfg config, m *metrics, st *watchdogState, powerState string, gate upsGate, powerActed bool) {
+	// A fault in the boot logic must not cost the power logic its state save
+	// or its metrics push (watchdog.mode).
+	defer func() {
+		if r := recover(); r != nil {
+			glog.Errorf("boot watchdog panic: %v", r)
+		}
+	}()
+	b := bootRunnerFor(cfg)
+	if b == nil {
+		return
+	}
+	s := b.run(&st.Boot, powerState, gate, powerActed)
+	if powerState == "On" {
+		m.haveBoot = true
+		m.bootWrapperUp, m.bootWindowOpen = b2i(s.wrapperUp), b2i(s.windowOpen)
+		m.bootPendingPosts, m.bootPendingIssues = int64(s.pendingPosts), int64(s.pendingIssues)
 	}
 }
 
@@ -138,7 +236,10 @@ func run(cfg config, m *metrics) error {
 	if err := snmp.Connect(); err != nil {
 		st.MainsOnlineSince = 0 // unknown mains -> restart the dwell (fail-safe)
 		saveState(cfg.stateFile, st)
-		return fmt.Errorf("connect UPS SNMP %s: %w", cfg.snmpTarget, err)
+		upsErr := fmt.Errorf("connect UPS SNMP %s: %w", cfg.snmpTarget, err)
+		runBoot(cfg, m, &st, powerState, upsGate{why: upsErr.Error()}, false)
+		saveState(cfg.stateFile, st)
+		return upsErr
 	}
 	defer snmp.Conn.Close()
 
@@ -146,7 +247,10 @@ func run(cfg config, m *metrics) error {
 	if err != nil {
 		st.MainsOnlineSince = 0
 		saveState(cfg.stateFile, st)
-		return fmt.Errorf("read UPS SNMP: %w", err)
+		upsErr := fmt.Errorf("read UPS SNMP: %w", err)
+		runBoot(cfg, m, &st, powerState, upsGate{why: upsErr.Error()}, false)
+		saveState(cfg.stateFile, st)
+		return upsErr
 	}
 	m.haveUPS = true
 	m.chargePct = int64(ups.chargePercent)
@@ -177,21 +281,30 @@ func run(cfg config, m *metrics) error {
 	m.mainsStableSecs = mainsStableSecs
 	m.up = 1
 
-	dryRun := fileExists(cfg.disableFile)
+	dryRun := fileExists(cfg.disableFile) || cfg.dryRun
 	if dryRun {
 		m.actuationDisabled = 1
-		glog.Warningf("Actuation DISABLED (%s present) — decisions logged as [DRY-RUN], no iDRAC reset will be issued.", cfg.disableFile)
+		glog.Warningf("Actuation DISABLED (%s present or -dryRun) — decisions logged as [DRY-RUN], no iDRAC reset will be issued.", cfg.disableFile)
 	}
 
+	var acted bool
 	switch powerState {
 	case "On":
-		handleWhenServerOn(cfg, ups, onMains, dryRun, &st)
+		acted = handleWhenServerOn(cfg, ups, onMains, dryRun, &st)
 	case "Off":
-		handleWhenServerOff(cfg, ups, onMains, mainsStableSecs, dryRun, &st)
+		acted = handleWhenServerOff(cfg, ups, onMains, mainsStableSecs, dryRun, &st)
 	default:
 		saveState(cfg.stateFile, st)
 		return fmt.Errorf("unknown server power state %q", powerState)
 	}
+
+	// The host heal uses the same gate as power-on (watchdog.host-heal).
+	gate := upsGate{ok: decideWhenOff(ups, onMains, mainsStableSecs, cfg.powerOnMinChargePct, cfg.mainsStableDwellSecs) == actPowerOn}
+	if !gate.ok {
+		gate.why = fmt.Sprintf("on mains %v, charge %d%% (needs %d%%), mains stable %ds (needs %ds)",
+			onMains, ups.chargePercent, cfg.powerOnMinChargePct, mainsStableSecs, cfg.mainsStableDwellSecs)
+	}
+	runBoot(cfg, m, &st, powerState, gate, acted)
 
 	saveState(cfg.stateFile, st)
 	syncMetricsFromState(m, st)
@@ -242,7 +355,8 @@ func decideWhenOff(ups UPSPowerState, onMains bool, mainsStableSecs int64, minCh
 	return actPowerOn
 }
 
-func handleWhenServerOn(cfg config, ups UPSPowerState, onMains, dryRun bool, st *watchdogState) {
+// handleWhenServerOn returns true when it sent an iDRAC reset.
+func handleWhenServerOn(cfg config, ups UPSPowerState, onMains, dryRun bool, st *watchdogState) bool {
 	switch decideWhenOn(ups, onMains, cfg.shutdownMinMinutes) {
 	case actNone:
 		glog.Infof("Server On, UPS on mains (input %dV, charge %d%%). Nothing to do.", ups.inputVoltage, ups.chargePercent)
@@ -252,21 +366,24 @@ func handleWhenServerOn(cfg config, ups UPSPowerState, onMains, dryRun bool, st 
 	case actShutdown:
 		if dryRun {
 			glog.Warningf("[DRY-RUN] Server On, on BATTERY, minutes %d < %d — WOULD issue GracefulShutdown.", ups.minutesRemaining, cfg.shutdownMinMinutes)
-			return
+			return false
 		}
 		glog.Warningf("Server On, on BATTERY, minutes %d < threshold %d. Issuing iDRAC GracefulShutdown.", ups.minutesRemaining, cfg.shutdownMinMinutes)
 		st.LastShutdownAttempt = time.Now().Unix()
 		if err := performGracefulShutdown(cfg.idrac); err != nil {
 			st.LastShutdownError = true
 			glog.Errorf("GRACEFUL SHUTDOWN FAILED: %v", err)
-			return
+			return true
 		}
 		st.LastShutdownError = false
 		glog.Warning("Graceful shutdown request accepted by iDRAC.")
+		return true
 	}
+	return false
 }
 
-func handleWhenServerOff(cfg config, ups UPSPowerState, onMains bool, mainsStableSecs int64, dryRun bool, st *watchdogState) {
+// handleWhenServerOff returns true when it sent an iDRAC reset.
+func handleWhenServerOff(cfg config, ups UPSPowerState, onMains bool, mainsStableSecs int64, dryRun bool, st *watchdogState) bool {
 	// UPS-safe power-on gate: power on ONLY when the battery has recharged AND
 	// mains has been stable for a dwell — else we risk a power-cycle loop that
 	// drains a UPS which never recharges (Viktor 2026-07-19).
@@ -283,7 +400,7 @@ func handleWhenServerOff(cfg config, ups UPSPowerState, onMains bool, mainsStabl
 		if dryRun {
 			glog.Warningf("[DRY-RUN] Server Off, mains stable %ds, charge %d%% >= %d%% — WOULD issue power ON.",
 				mainsStableSecs, ups.chargePercent, cfg.powerOnMinChargePct)
-			return
+			return false
 		}
 		glog.Warningf("Server Off, mains stable for %ds and charge %d%% >= %d%%. Issuing iDRAC power ON.",
 			mainsStableSecs, ups.chargePercent, cfg.powerOnMinChargePct)
@@ -291,11 +408,13 @@ func handleWhenServerOff(cfg config, ups UPSPowerState, onMains bool, mainsStabl
 		if err := performPowerOn(cfg.idrac); err != nil {
 			st.LastPowerOnError = true
 			glog.Errorf("POWER-ON FAILED: %v", err)
-			return
+			return true
 		}
 		st.LastPowerOnError = false
 		glog.Warning("Power-on request accepted by iDRAC.")
+		return true
 	}
+	return false
 }
 
 // ---- state ----
@@ -360,6 +479,12 @@ func pushMetrics(cfg config, m *metrics) {
 		writeGauge(&b, "powercheck_ups_battery_status", "UPS battery status (2=normal, 3=low, 0=unknown).", m.batteryStatus)
 		writeGauge(&b, "powercheck_mains_stable_seconds", "Seconds mains has been continuously on-line (0 on battery).", m.mainsStableSecs)
 	}
+	if m.haveBoot {
+		writeGauge(&b, "powercheck_boot_wrapper_up", "1 if the boot watchdog read the host's boot ID through its ssh wrapper this run.", int64(m.bootWrapperUp))
+		writeGauge(&b, "powercheck_boot_window_open", "1 while a boot window is open.", int64(m.bootWindowOpen))
+		writeGauge(&b, "powercheck_boot_pending_posts", "Boot report milestones waiting for Slack.", m.bootPendingPosts)
+		writeGauge(&b, "powercheck_boot_pending_issues", "Boot watchdog issues waiting for Forgejo.", m.bootPendingIssues)
+	}
 	writeGauge(&b, "powercheck_last_shutdown_attempt_timestamp_seconds", "Unix time of the last GracefulShutdown POST attempt (0=never).", m.lastShutdownAttempt)
 	writeGauge(&b, "powercheck_last_shutdown_error", "1 if the last shutdown POST failed, 0 if it succeeded.", int64(m.lastShutdownError))
 	writeGauge(&b, "powercheck_last_poweron_attempt_timestamp_seconds", "Unix time of the last power-On POST attempt (0=never).", m.lastPowerOnAttempt)
@@ -422,7 +547,7 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// tryGetLock is retained (currently unused) for a future single-flight guard.
+// tryGetLock is the single-flight guard main takes before a run.
 func tryGetLock() (*lockfile.Lockfile, error) {
 	lock, err := lockfile.New("/tmp/server_safe_poweroff.pid")
 	if err != nil {

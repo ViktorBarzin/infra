@@ -69,7 +69,7 @@ Viber Desktop runs only while someone reads or sends. A call starts it. Thirty m
 
 ### User Story 4 - The VM comes back by itself (Priority: P2)
 
-After a reboot of the VM, Windows signs the account's user in, the app starts, and calls work again with nobody at the VM.
+After a reboot of the VM, calls work again with nobody at the VM. Windows signs Viktor's user in by itself. emo's user is signed in on demand: the first call that finds his app down signs him in, and his session ends after 4 idle hours (Viktor, 2026-12-25: his session should not hold the VM all the time).
 
 **Why this priority**: Agents call Viber at any time; a reboot must not need Viktor.
 
@@ -77,8 +77,10 @@ After a reboot of the VM, Windows signs the account's user in, the app starts, a
 
 **Acceptance Scenarios**:
 
-1. **Given** the VM rebooted, **When** it has booted, **Then** the account's Windows user is signed in and the app answers.
+1. **Given** the VM rebooted, **When** it has booted, **Then** Viktor's Windows user is signed in and his app answers.
 2. **Given** the app answers after a reboot, **When** the owner runs read, **Then** the read works with no new scan.
+3. **Given** emo is not signed in on the VM, **When** emo runs read, **Then** the CLI signs him in, waits for his app, and the read works with no new scan.
+4. **Given** emo's session has had no use for 4 hours, **When** the VM's idle check runs, **Then** it signs him out.
 
 ---
 
@@ -185,7 +187,9 @@ emo asked on 2026-12-23 that Claude write a message, and that he then open Viber
 - **link.wait-limit**: Link waits at most 10 minutes for a scan, then exits non-zero.
 - **key.stays-in-app**: The message store key is captured from the running Viber process by the app. It lives only in the app's memory. It is never written to disk, a log, Vault or the repo, never sent over the network, and no call returns it.
 - **profile.survives-restart**: A restart of Viber, the app or the VM keeps the account linked.
-- **host.auto-signin**: After a VM reboot, Windows signs each account's user in by itself and starts that user's app. The Windows password lives in Vault and in the owner's Vaultwarden, never in the repo.
+- **host.auto-signin**: After a VM reboot, Windows signs Viktor's user in by itself and starts his app. The Windows password lives in Vault and in the owner's Vaultwarden, never in the repo.
+- **host.signin-on-demand**: emo's user is not signed in at boot. A call whose connection to his app is refused signs him in through `homelab vm300 signin`, waits up to 10 minutes for the app to listen, then makes the call once more. `homelab vm300 signin` also does it by hand.
+- **host.idle-signout**: The VM signs emo out when his session has been disconnected and unused for 4 hours. Use is a connection to his relay, Windows T3 or Windows-MCP, his session on the screen, or a sign-in request.
 - **api.token-required**: Every call to the app carries that account's token. A call without it, or with another account's token, is refused before any Viber work. Tokens live in Vault.
 - **api.lan-reachable**: The app listens on the VM's LAN address. Any LAN host that holds the token may call it.
 - **access.own-account-only**: A user reads, sends and links only through the account mapped to their own OS user. A user with no mapping is refused.
@@ -215,6 +219,7 @@ emo asked on 2026-12-23 that Claude write a message, and that he then open Viber
 - **outcome.link-one-scan**: The owner links an account with one scan of the QR code.
 - **outcome.restart-no-rescan**: After 3 restarts of the VM in a row, reads still work with no new scan.
 - **outcome.reboot-unattended**: After a VM reboot, a read from the devvm succeeds with nobody at the VM.
+- **outcome.signin-read-under-10min**: A read by emo while he is signed out returns in under 10 minutes, sign-in included.
 - **outcome.draft-text-intact**: A drafted text opened on the phone shows in Viber's message box character for character.
 - **outcome.no-key-at-rest**: A search of the VM's disk, the app's logs and the repo finds the message store key 0 times.
 

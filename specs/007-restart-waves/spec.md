@@ -127,7 +127,7 @@ Viktor runs `homelab restart release`. It waits for the core, then brings back g
 - **operator.inert**: Without a `downscaler/force-downtime` annotation, the operator MUST change no workload that has no `downscaler/original-replicas` record.
 - **hold.expiry**: When a hold's end time passes, the operator MUST restore every workload it holds there.
 - **tf.ignore**: The Terraform Kubernetes provider MUST ignore annotations matching `^downscaler/` on every stack.
-- **runbook.steps**: `docs/runbooks/proxmox-host-restart.md` MUST run `check` in the pre-flight, silence alerts for 4 h before `hold`, run `release` after the boot, point the NAS watcher's public target at a group 1 host, and record when Vault had a leader. It MUST say that during a maintenance window `check` fails on **check.window** and the restart skips `hold` and `release`.
+- **runbook.steps**: `docs/runbooks/proxmox-host-restart.md` MUST run `check` in the pre-flight, silence alerts for 4 h before `hold`, run `release` after the boot, and record when Vault had a leader. (Until 2026-12-26 it also pointed the NAS watcher's public target at a group 1 host; spec 008 retired the watcher, report.retire-watcher.) It MUST say that during a maintenance window `check` fails on **check.window** and the restart skips `hold` and `release`.
 
 ### Key Entities
 

@@ -3413,7 +3413,7 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "NAS power watchdog silent for {{ $value | humanizeDuration }} (>30m = 3 missed 10-min cycles)"
+              summary: "NAS power watchdog silent for {{ $value | humanizeDuration }} (>30m = 6 missed 5-min cycles)"
           - alert: PowercheckUnhealthy
             expr: powercheck_up{job="powercheck"} == 0
             for: 12m
@@ -3442,6 +3442,25 @@ serverFiles:
               severity: critical
             annotations:
               summary: "Watchdog issued a GracefulShutdown but the server is STILL ON — shutdown ineffective"
+          # Boot watchdog (spec 008): the same binary's boot mode. During a
+          # boot window the host's ssh wrapper may be down on purpose; outside
+          # one, a silent wrapper means the watchdog is blind to the next boot
+          # (key or host key changed, sshd down). Runbook:
+          # docs/runbooks/proxmox-host-restart.md, "The NAS watchdog".
+          - alert: PowercheckBootWatchdogBlind
+            expr: powercheck_boot_wrapper_up{job="powercheck"} == 0 and on() powercheck_boot_window_open{job="powercheck"} == 0
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog cannot reach the R730's ssh wrapper outside a boot window: it would miss the next hung boot"
+          - alert: PowercheckBootReportStuck
+            expr: powercheck_boot_pending_posts{job="powercheck"} > 0 or powercheck_boot_pending_issues{job="powercheck"} > 0
+            for: 3h
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog has held boot report posts or issues for 3h: Slack or Forgejo refuses them (see the NAS log)"
           # Renamed from HighPowerUsage 2026-08-10: the name was shared with the
           # T4 GPU rule in the "Nvidia Tesla T4 GPU" group. Two unrelated alerts
           # under one alertname means Alertmanager (which groups by alertname)
@@ -4793,23 +4812,17 @@ serverFiles:
           - alert: VM300EndpointDown
             expr: |
               up{job="vm300"} == 0
-              or probe_success{job="vm300-endpoints"} == 0
+              or probe_success{job="vm300-endpoints", service!~".*-emo"} == 0
+              or (
+                probe_success{job="vm300-endpoints", service=~".*-emo"} == 0
+                unless on() (absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1))
+              )
             for: 25m
             labels:
               severity: warning
             annotations:
               summary: "VM 300 {{ if $labels.service }}{{ $labels.service }} ({{ $labels.instance }}){{ else }}windows_exporter{{ end }} is not answering"
-              description: "The windows_exporter (:9182) or a TCP port of a relay or Windows T3 has not answered from the cluster for 25m. Check the VM: `qm status 300` on 192.168.1.127, then `ssh wizard@192.168.1.230 'Get-Service windows_exporter; Get-ScheduledTask -TaskPath \\*'`. Docs: docs/architecture/t3-windows.md, docs/architecture/viber.md."
-          - alert: VM300EmoNotSignedIn
-            expr: |
-              absent(windows_terminal_services_session_info{job="vm300", user="WIN10PRO-DS32\\Emo", state=~"active|disconnected"} == 1)
-              and on() up{job="vm300"} == 1
-            for: 25m
-            labels:
-              severity: warning
-            annotations:
-              summary: "Emo has no session on VM 300, so his iVMS, Viber, relay and Windows T3 are not running"
-              description: "After a reboot the SYSTEM task second-signin signs Emo in (log: C:\\ProgramData\\second-signin\\signin.log). Run it again with `python3 scripts/viber-relay-deploy.py signin --account emo --test`. Docs: docs/architecture/viber.md, \"After a VM 300 reboot\"."
+              description: "The windows_exporter (:9182) or a TCP port of a relay or Windows T3 has not answered from the cluster for 25m. Emo's ports count only while he is signed in: he is signed in on demand (`homelab vm300 status`). Check the VM: `qm status 300` on 192.168.1.127, then `ssh wizard@192.168.1.230 'Get-Service windows_exporter; Get-ScheduledTask -TaskPath \\*'`. Docs: docs/architecture/t3-windows.md, docs/architecture/viber.md."
           - alert: VM300SessionAppDown
             expr: |
               (
@@ -10501,6 +10514,43 @@ serverFiles:
               description: "Blackbox ICMP from the cluster to 10.3.2.5 has failed for >10m. Either Valchedrym's internet (A1 PPPoE) is down, the router is off, or its WireGuard peer is not handshaking with OPNsense (check `wg show wg0` on OPNsense for peer YWljpS...). Nothing at the house can be fixed remotely; on the router `ifstatus wan` shows how long the WAN has been up. Settings: docs/architecture/vpn.md (WireGuard, Valchedrym)."
       - name: Egress / pfSense
         rules:
+          # The Sofia Flint's backup WAN (docs/architecture/networking.md,
+          # "Backup WAN through rpi-sofia"): kmwan's view of each line, from
+          # scripts/sofia-flint/sofia_kmwan.lua. While the Flint is on the
+          # backup line, homelab traffic has no internet by design, so
+          # InternetEgressDown fires too and Slack hears of both only once A1
+          # returns; the household stays online.
+          - alert: FlintSofiaOnBackupWan
+            expr: sofia_kmwan_online{job="flint-sofia", interface="wan"} == 0 and on() sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 1
+            for: 1m
+            labels:
+              severity: critical
+              subsystem: flint-sofia
+            annotations:
+              summary: "The Sofia home router is on the backup WAN: A1 is down, the household runs over the Vermont complex line, the homelab has no internet"
+              description: >-
+                kmwan on 192.168.1.1 sees A1 (wan, eth2) offline and the
+                backup line (secondwan, eth1.40 via rpi-sofia) online. It
+                switches back on its own when A1 answers its pings again.
+                Check: `cat /proc/gl-kmwan/config /proc/gl-kmwan/status`,
+                `logread -e sofia-kmwan`, `ifstatus wan`. Public services,
+                the London tunnel and IPv6 are down until A1 returns.
+          - alert: FlintSofiaBackupWanDown
+            expr: sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 0 or (absent(sofia_kmwan_online{job="flint-sofia", interface="secondwan"}) and on() (max(up{job="flint-sofia"}) == 1))
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: flint-sofia
+            annotations:
+              summary: "The Sofia home router's backup WAN is down: if A1 fails, the household has no internet"
+              description: >-
+                kmwan on 192.168.1.1 sees secondwan (eth1.40, VLAN 40 to
+                rpi-sofia) offline, or does not track it. Check
+                `ping 172.31.255.6` on the router, then on rpi-sofia
+                `systemctl status backup-wan camera-net` and
+                `sudo /usr/local/sbin/backup-wan.sh status`, and whether the
+                complex line answers from guestns. Rebuild:
+                playbooks/rpi-sofia-netmap.yml, scripts/sofia-flint/provision.sh.
           - alert: WANGatewayUnreachable
             # In-cluster ICMP to the pfSense WAN gateway (192.168.1.1). 0 = the
             # gateway pfSense routes through is unreachable from the cluster.

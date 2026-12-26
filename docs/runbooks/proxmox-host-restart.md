@@ -10,14 +10,16 @@ not the host.
 
 ```
 devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC (192.168.1.4)
-  pre-flight, baseline ─┐
-  arm watcher ──────────┼──────────> restart_watch.sh (5 s loop)
-  hold groups 2-4       │
-  GracefulShutdown POST ┴──────────────────────────────────────────────> ACPI power button
-  (devvm stops after the cluster)    sees PowerState Off
-                                     runs powercheck-armv8 once ────────> Redfish "On"
-                                     posts each comeback to Slack #alerts
-  devvm boots after OPNsense;        "every watched target is back"
+  pre-flight, baseline              power watchdog, DSM task every 5 min
+  hold groups 2-4
+  GracefulShutdown POST ───────────────────────────────────────────────> ACPI power button
+  (devvm stops after the cluster)    sees PowerState Off: "power Off",
+                                     the first post of the boot's thread
+                                     powers it on (UPS gate) ───────────> Redfish "On"
+                                     boot window: Proxmox up, VMs up,
+                                     nodes Ready, apps released; heals
+                                     what stays down, once each
+  devvm boots after OPNsense;
   its timer releases the apps,
   the agent's thread resumes for the done checks
 ```
@@ -28,10 +30,17 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   the guests in one group in parallel (up to 8). The worst case is
   120 + 180 + 180 + 60 + 120 + 60 s = 12 min. The devvm has its own group
   and stops after the cluster.
-- **Power-on**: the watcher runs the watchdog binary once. Its UPS gate
-  passes on stable mains and charge, and it sends Redfish `On`. The DSM
-  task runs the same binary every 5 min, so it powers the host on even if
-  the watcher dies.
+- **Power-on**: the NAS power watchdog runs every 5 min. When the host is
+  Off, its UPS gate passes on stable mains and charge, and it sends
+  Redfish `On`, so the host is back on within one run interval of the
+  10 min mains dwell.
+- **Boot report and heals**: the same run is the **boot watchdog**
+  (spec 008, "The NAS watchdog" below). It opens a boot window at power
+  On and posts each milestone in one #alerts thread per boot. Inside the
+  window it heals, once each: a host whose `:8006` stays silent 15 min,
+  a boot VM still stopped 10 min after Proxmox came up, a hung VM, a node
+  NotReady 30 min after its VM started. Each heal files a Forgejo issue.
+  A planned restart arms nothing: the watchdog watches every boot.
 - **Boot**: guests start in `playbooks/reboot-boot-order.yml` order:
   OPNsense, wait 30 s, the devvm, docker-registry, k8s-master, wait 30 s,
   the five workers, then Home Assistant and Windows10. The devvm comes
@@ -48,39 +57,41 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
 
 | Role | Does |
 |---|---|
-| Agent on the devvm | Pre-flight, baseline, quiet mode, arms the watcher, holds the apps with auto-release, sends the shutdown. When the devvm is back, runs the done checks |
+| Agent on the devvm | Pre-flight, baseline, quiet mode, holds the apps with auto-release, sends the shutdown. When the devvm is back, runs the done checks |
 | devvm timer `homelab-restart-auto` | Releases the apps once every node has booted again |
-| NAS watcher | Timeline, power-on, Slack milestones, a warning if the host is still On 15 min after the shutdown |
-| Viktor | Watches Slack #alerts and, on site, the iDRAC virtual console. Decides what to do if the warning fires. Nothing forces the power off |
+| NAS power watchdog (DSM task, every 5 min) | Power-on, the boot's #alerts thread, one heal per problem inside the boot window, a Forgejo issue for each heal and each "needs a human" |
+| Viktor | Watches the thread and, on site, the iDRAC virtual console. Acts on "needs a human" and on a host still On 15 min after the shutdown. Nothing forces the power off |
 
 ## Hardware work: the host stays off
 
 For cleaning or other work inside the box, nothing may power the host on
-until the work is done. Both the watcher and the DSM task run the watchdog,
-and it powers an Off host on within 5 min. So:
+until the work is done. The DSM task runs the watchdog every 5 min, and it
+powers an Off host on after the 10 min mains dwell. So:
 
 - Before the shutdown, hold power-on:
   `ssh Administrator@nas 'touch ~/server-power-cycle/powercheck.disable'`.
   The watchdog then logs its decisions as `[DRY-RUN]` and acts on nothing.
-- Arm the watcher with a longer limit, for example
-  `GIVE_UP_SECS=14400 setsid nohup ./restart_watch.sh ...`.
+  The boot watchdog pauses too: when the host comes back On, its window
+  opens and posts only "would" lines, and it files no issue, until the
+  file is gone (pause.file).
 - Add the length of the work to the Alertmanager silence and to the hold.
   For 4 h of work, silence for 8 h and run `homelab restart hold --for 10h`.
   A hold lasts at most 24 h. A hold that ends while the host is off holds
   nothing at the boot, so every app starts with the host.
 - Unplugging the power cords is safe: `AcPwrRcvry` is `Last`, and the last
   state is Off, so the host stays off when they go back in.
-- When the work is done, press the front power button. The watcher posts
-  each comeback as usual.
+- When the work is done, press the front power button. The boot's thread
+  posts each milestone as usual.
 - In the done checks, remove `powercheck.disable`. Until then the watchdog
-  cannot shut the host down on a power cut.
-- If the NAS is powered off for the work too, the watcher stops with it:
-  there is no Slack timeline and no power-on. Read the timings from the
+  cannot shut the host down on a power cut, and the boot watchdog heals
+  nothing.
+- If the NAS is powered off for the work too, there is no watchdog and no
+  report: no Slack thread and no power-on. Read the timings from the
   iDRAC lifecycle log instead
   (`SSHPASS="$P" sshpass -e ssh root@192.168.1.4 racadm lclog view -n 80`).
   After the cords go back in, the iDRAC clock runs on UTC until its NTP
-  sync, then on EET, so the log mixes the two. Remove the NAS files from
-  the done checks when the NAS is back.
+  sync, then on EET, so the log mixes the two. Remove `powercheck.disable`
+  in the done checks when the NAS is back.
 
 ## 1. Pre-flight (agent)
 
@@ -124,11 +135,11 @@ and it powers an Off host on within 5 min. So:
    - A guest that is running but has `onboot: 0` (for example the
      ha-fleet test box, VM 310) does not come back by itself. Note it
      for the done checks.
-6. Copy the watcher to the NAS and give it the Slack token for this run:
+6. Check that the NAS watchdog runs and is not paused. The newest log
+   line is under 5 min old and says `boot: watching`, and
+   `powercheck.disable` is absent unless this is hardware work:
    ```sh
-   rsync scripts/server_safe_poweroff/restart_watch.sh Administrator@nas:~/server-power-cycle/
-   vault kv get -field=slack_bot_token secret/viktor | sed 's/^/SLACK_BOT_TOKEN=/' \
-     | ssh Administrator@nas 'umask 077; cat > ~/server-power-cycle/restart-watch.env'
+   ssh Administrator@nas 'cd ~/server-power-cycle; grep "boot:" logs/powercheck-armv8.INFO | tail -1; ls powercheck.disable 2>/dev/null'
    ```
 7. Check the restart groups. It changes nothing:
    ```sh
@@ -145,7 +156,7 @@ and it powers an Off host on within 5 min. So:
 
    During a maintenance window it also fails with "a maintenance window is
    open": each Twin is a Deployment labelled `island-twin=true`. That is
-   expected. Go on with the restart, and skip `hold` in step 3.2 and
+   expected. Go on with the restart, and skip `hold` in step 3.1 and
    `release` in section 5.
 
 ## 2. Quiet mode (agent)
@@ -166,19 +177,9 @@ and it powers an Off host on within 5 min. So:
 2. Stop the household uplink watcher on rpi-sofia, so emo gets no email:
    `ssh pi@192.168.1.10 sudo systemctl stop home-uplink-watch.timer`.
 
-## 3. Arm and shut down (agent)
+## 3. Hold and shut down (agent)
 
-1. Arm the watcher, and wait for its "watcher armed" post in #alerts:
-   ```sh
-   ssh Administrator@nas 'cd ~/server-power-cycle && setsid nohup ./restart_watch.sh >/dev/null 2>&1 &'
-   ```
-   The post lists targets that were down before the restart. The watcher
-   does not wait for them. Its public target is Authentik's health URL,
-   `https://authentik.viktorbarzin.me/-/health/live/`. Authentik is in
-   restart group 1, so it answers before `release` runs. The blog at
-   `viktorbarzin.me` is in `website`, group 3, and stays down until its
-   wave.
-2. Hold the apps of restart groups 2 to 4 at 0. Run it right before the
+1. Hold the apps of restart groups 2 to 4 at 0. Run it right before the
    shutdown: the apps are down for their users from here.
    ```sh
    homelab restart hold --auto-release
@@ -204,10 +205,10 @@ and it powers an Off host on within 5 min. So:
    `hold` refuses while a maintenance window is open. Each Twin is a
    Deployment in its app's namespace, so the operator would scale the
    Twins to 0 too. Skip `hold` and `release` for that restart.
-3. Mark the time and send the shutdown. The devvm stops after the
-   cluster, so this is about the last command it runs:
+2. Send the shutdown. The devvm stops after the cluster, so this is about
+   the last command it runs. Note the time for section 7:
    ```sh
-   ssh Administrator@nas 'date +%s > ~/server-power-cycle/restart-watch.t0'
+   date -u
    P=$(vault kv get -field=monitoring_idrac_password secret/viktor)
    curl -sk -u "root:$P" -H 'Content-Type: application/json' \
      -d '{"ResetType":"GracefulShutdown"}' \
@@ -216,16 +217,19 @@ and it powers an Off host on within 5 min. So:
 
 ## 4. Watch (Viktor)
 
-Slack #alerts shows, with the time since the shutdown: iDRAC `On -> Off`,
-the power-on, iDRAC `Off -> On`, then each target as it comes back, and
-"every watched target is back". The iDRAC virtual console
+The boot's thread in Slack #alerts starts with "power Off" and then has,
+each with its time: "power On", "Proxmox up", "VMs up", "nodes Ready",
+"apps released", the boot window closing, and 30 min after "apps
+released" the app check. A heal, a heal it would make while paused, and
+"needs a human" are replies in the same thread. The iDRAC virtual console
 (`https://192.168.1.4`) shows POST and the boot.
 
-- "still reports On 15 min after the shutdown": the host is stuck in the
-  shutdown. Look at the console. A forced stop
-  (`ResetType` `ForceOff`) can cut a VM mid-write, so it is your decision.
-- "stopped watching after 60 min": the watcher has given up. The DSM
-  task still powers the host on if it is Off.
+- No "power Off" 15 min after the shutdown POST: the host is stuck in the
+  shutdown. Look at the console. A forced stop (`ResetType` `ForceOff`)
+  can cut a VM mid-write, so it is your decision. Nothing posts this case.
+- "needs a human": the watchdog has stopped acting in this window. Its
+  issue holds the timeline, the journal excerpt and the iDRAC log. See
+  "The host boots, but Proxmox never starts" below.
 
 ## 5. Release the apps (agent, when the devvm is back)
 
@@ -243,7 +247,7 @@ the timer's holds it for its whole release. To take over by hand, stop it
 first: `sudo systemctl stop homelab-restart-auto.timer
 homelab-restart-auto.service` (SIGTERM ends the release cleanly), and start
 the timer again afterwards. Start it by hand only after a hold without
-`--auto-release`, when the watcher posts "every watched target is back", so
+`--auto-release`, when the boot's thread posts "nodes Ready", so
 the group 1 checks read fresh status, not the status from before the
 shutdown. It can run for over an hour: up to 30 min for group 1, then
 about 10 batches of up to 5 min each. A rehearsal with the VMs up took
@@ -316,13 +320,16 @@ and kills the stuck `fstrim` itself while it waits for group 1. Check for
 the others:
 
 - **The host boots, but Proxmox never starts.** On 2026-12-26 the OS came
-  up 1.5 min after the watcher's power-on and answered ping, but the web UI
-  on `:8006` never answered and no VM started for 5 h. The watcher only
-  powers on a host that is Off, and it stops after 60 min. If
-  `https://192.168.1.127:8006/` does not answer 15 min after iDRAC reports
-  On, look at the iDRAC virtual console first: the host keeps no journal
-  across boots, so the screen is the only record of where it hangs. Then
-  power-cycle it once:
+  up 1.5 min after the power-on and answered ping, but the web UI on
+  `:8006` never answered and no VM started for 5 h, until a power cycle
+  from the iDRAC GUI. Since spec 008 the boot watchdog does that power
+  cycle itself: when `:8006` has not answered 15 min after the window
+  opened and the UPS gate passes, it sends one Redfish `ForceRestart`,
+  posts it and files an issue. When `:8006` is still silent 15 min after
+  that, it posts "needs a human" and acts on nothing more in that window.
+  Then look at the iDRAC virtual console first, and read the issue's
+  journal excerpt, the previous boot's errors. Power-cycle again by hand
+  only after that:
   ```sh
   curl -sk -u "root:$P" -H 'Content-Type: application/json' \
     -d '{"ResetType":"ForceRestart"}' \
@@ -379,22 +386,24 @@ Then undo quiet mode and clean up:
 kubectl -n monitoring exec prometheus-alertmanager-0 -- amtool silence expire \
   --alertmanager.url=http://localhost:9093 <silence-id>
 ssh pi@192.168.1.10 sudo systemctl start home-uplink-watch.timer
-ssh Administrator@nas 'rm -f ~/server-power-cycle/restart-watch.env ~/server-power-cycle/restart-watch.t0 ~/server-power-cycle/powercheck.disable'
+ssh Administrator@nas 'rm -f ~/server-power-cycle/powercheck.disable'
 presence release host:proxmox-1
 ```
 
 ## 7. Record the timings
 
-The watcher's timeline is `~/server-power-cycle/logs/restart-watch-<date>.log`
-on the NAS. Add one row to the table below. The restart time runs from the
-shutdown POST to the last done check.
+The timeline is the boot's #alerts thread; each post carries its time.
+The NAS keeps the runs' logs in `~/server-power-cycle/logs/` for 7 days.
+Add one row to the table below. The restart time runs from the shutdown
+POST to the last done check.
 
 - **Vault leader** is the time from the VMs starting to the moment Vault
   had an active node. Read it from `active_time` in
   `vault status -format=json` before anything restarts Vault.
-- Since the waves, the watcher's public target is Authentik, so "all
-  targets back" means group 1 is back. The apps of groups 2 to 4 are back
-  at "Done checks green".
+- Rows up to 2026-12-26 come from the retired restart watcher, whose
+  "all targets back" meant group 1 was back. From then on, read "nodes
+  Ready" and "apps released" from the thread. The apps of groups 2 to 4
+  are back at "Done checks green".
 
 | Date | Shutdown (POST to Off) | Off to On | POST and kernel | VMs to all targets back | Vault leader | Done checks green | Total |
 |---|---|---|---|---|---|---|---|
@@ -448,3 +457,62 @@ the start, group 1 was healthy after 29 min, and every app was back after
 A batch that waits the full 5 min names its late workloads. Read them:
 an app that waits for an app in a later batch needs a change to the
 release order, as Forgejo needed.
+
+## The NAS watchdog
+
+The power watchdog (`scripts/server_safe_poweroff`, spec 008) runs on the
+Synology NAS from the DSM task "Check server power state", every 5 min.
+Each run does the power logic first (UPS shutdown and power-on), then the
+boot watchdog, and takes at most one action. Design:
+`docs/architecture/backup-dr.md`, "Power watchdog".
+
+| What | Where, in `~/server-power-cycle/` on the NAS unless named |
+|---|---|
+| Binary and the task's script | `powercheck-armv8`, `synology_main.sh` |
+| State | `powercheck-state.json`; `boot` holds the window, the report and the Slack outbox |
+| Issue queue | `boot-issues.json` |
+| Credentials, mode 600 | `powercheck.env` (iDRAC), `boot-watchdog.env` (Slack, Forgejo), `boot-watchdog.key`, `known_hosts` |
+| Logs | `logs/powercheck-armv8.INFO`, kept 7 days; each run logs one `boot:` line |
+| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`; alerts `PowercheckBootWatchdogBlind` and `PowercheckBootReportStuck` beside the power ones |
+| Host side | `/usr/local/bin/boot-watchdog-pve`, its log `/var/log/boot-watchdog-pve.log` |
+
+- **Deploy**: `scripts/server_safe_poweroff/deploy_to_nas.sh` on the devvm
+  with a Vault token. It runs the tests, builds, writes the credentials
+  from Vault, pins the host's ed25519 key and checks the key with
+  `boot-id`. The host side is
+  `ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml --tags boot-watchdog`.
+- **Schedule**: DSM keeps it, not the repo. It is every 5 min since
+  2026-12-26; before that it was every 10. On the NAS,
+  `grep "repeat min" /usr/syno/etc/synoschedule.d/root/1.task` prints
+  `repeat min=5`, and in Prometheus
+  `changes(powercheck_last_run_timestamp_seconds[1h])` is 12. Change it in
+  DSM, Control Panel, Task Scheduler, or with the DSM API
+  `SYNO.Core.TaskScheduler` method `set`, signed in as Administrator with
+  the one-time code from the Vaultwarden item `nas.viktorbarzin.me`.
+- **Pauses**: `powercheck.disable` makes the whole run a dry run. An open
+  maintenance window pauses only the boot watchdog. A planned restart
+  pauses nothing.
+
+### Drills
+
+Run one at a time, by hand on the NAS, with the boot's thread open in
+#alerts. Each heal files a `[drill]` issue with no `broken` label and
+closes it. No drill power-cycles the host.
+
+```sh
+ssh Administrator@nas
+cd ~/server-power-cycle && set -a && . ./powercheck.env && . ./boot-watchdog.env && set +a
+```
+
+| Drill | Steps | Pass |
+|---|---|---|
+| VM start | `qm shutdown 300` on the host, then `./powercheck-armv8 -drill -drillAge 11m -logtostderr` | VM 300 runs; the thread says "drill: heal: start VM 300 Windows10" |
+| Worker reset | `presence claim host:proxmox-1`, a heads-up in #alerts, then `qm suspend <vmid>` of a worker that runs none of agent-pool, the CNPG primary, `mysql-v26-0`, the active Vault pod, the Traefik or Technitium VIP; then `./powercheck-armv8 -drill -drillAge 16m -logtostderr` | the VM is reset and resumed, and its node is Ready within 5 min |
+| Host, dry | `cp powercheck-state.json drill-state.json`, then `PVE_URL=https://192.168.1.127:1/ ./powercheck-armv8 -drill -drillAge 16m -dryRun -stateFile drill-state.json -pushgateway= -logtostderr`, then `rm drill-state.json` | the log and the thread say "would ForceRestart"; the iDRAC lifecycle log has no new `RAC0701` or `RAC0702` |
+
+`-drillAge` backdates the window, so a drill does not wait out the
+spec's waits. The VM drills use the live state: their window stays open,
+marked drill, until a later run sees everything healthy. The host drill
+copies the live state because the copy keeps the mains dwell; a new state
+file would hold the heal for the 10 min dwell. `-dryRun` makes the whole
+run act on nothing, and `-pushgateway=` keeps it out of the metrics.

@@ -110,7 +110,7 @@ flowchart TD
 |---|---|---|
 | admin | everything | sign-in by a member of `london-admin`, or Viktor on `/admin` |
 | storage | 192.168.1.13 TCP 445 | sign-in by a member of `london-storage`, or Viktor |
-| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 5432 (history database), 10.0.20.203 TCP 443 (Frigate camera events, "Day timeline" below) | Viktor (ha-london) |
+| infra-ha | 192.168.1.127 TCP 2049 (backups), 10.0.20.200 TCP 19532 (journal upload), 8554 and 8080 (vacuum camera), 10.0.20.100 TCP 6443 (k8s API, to switch the vacuum camera on and off), 5432 (history database), 10.0.20.203 TCP 443 (Frigate camera events, "Day timeline" below) | Viktor (ha-london) |
 | infra-k8s | 10.0.20.0/24 | Viktor (dell-worker) |
 | media | 10.0.20.203 TCP 443, Traefik's web services | Viktor (the projector and portal-london, for ImmichFrame; the tablet). The Portal's frame app shows "The frame stopped showing photos" without it |
 | iot | nothing; same as guest | Viktor (plugs, air sensor) |
@@ -469,7 +469,7 @@ backup agent `hassio.proxmox`).
 | left out | `core_whisper` and `core_piper` since 2026-11-04 (about 520 MB of writes). Version Control (`4ab554b2_home-assistant-version-control`) since 2026-12-08 (Viktor): it has no published image, so each backup exported its locally built image, 93 s of the 2.9-minute run on 2026-12-07. The Pi froze at 05:01:30 on 2026-12-06 straight after that export finished, and the watchdog reset it at about 05:11. The config it tracks is in git (ha-london-config). To restore it, install it again from its repository and enter its options again, with the GitHub token from Vault `secret/viktor` `github_pat` |
 | missed run | A failed Sunday run is retried at 05:00 the next day (HA's catch-up backup): the 2026-12-06 freeze was followed by a good run on 2026-12-07 |
 | export | `scripts/pve-nfs-exports`, clients `10.3.2.6`, the Flint's tunnel address while it masquerades into the tunnel, and `192.168.8.103`, the Pi's own address when it does not, since ADR-0049 (2026-12-16). Until then the export named `192.168.1.2`, because OPNsense source-NATed London traffic to the Sofia home LAN to that address. An export limited to the Pi's own address would refuse it, which is how the Synology mount hung the Pi for 4 minutes on 2026-09-18 |
-| copies | nfs-mirror carries the directory to sda nightly and offsite-sync to the Synology (`docs/architecture/backup-dr.md`) |
+| copies | nfs-mirror carries the directory to sda nightly and offsite-sync (a legacy name for the On-site copy job) to the Synology (`docs/architecture/backup-dr.md`) |
 | alert | `HomeAssistantLondonBackupStale` pages when the newest `*.tar` there is over 8 days old or the metric is missing, from `ha-london-backup-status` on the host (hourly, `playbooks/pve-host.yml` tag `ha-london-backup`) |
 
 First run, 2026-11-11 12:56 UTC (`backup/generate_with_automatic_settings`):
