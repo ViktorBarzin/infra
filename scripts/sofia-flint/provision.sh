@@ -357,18 +357,20 @@ else
 fi
 
 # Household DNS (docs/architecture/dns.md, "LAN client"). DHCP hands out only
-# the Flint; dnsmasq asks Technitium first and Quad9 only when Technitium
-# does not answer (strict-order), and the WAN's resolvers are ignored. The
-# Flint's own lookups take the same path through 127.0.0.1. Its queries to
-# Technitium leave from 192.168.1.1, inside 192.168.1.0/24, so Technitium's
-# split horizon still gives household clients the internal addresses.
-# viktorbarzin.lan needs its own line, because GL's local=/lan/ would answer
-# it from the leases alone. Reverse lookups of private addresses go to
-# Technitium too: boguspriv would answer them locally otherwise.
-# Technitium and Quad9 are GL's DNS page (mode Manual, checked below). The
-# per-domain servers live in a servers file, because GL's page rewrites
-# dnsmasq's own server list. dnsmasq's log line "using nameserver" lists the
-# servers in the order it tries them.
+# the Flint; dnsmasq forwards public names to two public resolvers from GL's
+# DNS page (mode Manual, checked below), and the WAN's resolvers are ignored.
+# The household's internet must keep working while the R730 is down, so no
+# general upstream may live on it: on 2026-12-26 the R730 hung at boot for
+# 5 h, Technitium (10.0.20.201) was the first upstream under strict-order,
+# and every household lookup waited on it, so the home had no internet while
+# the Flint's WAN was up. Technitium now gets only the names that exist
+# nowhere else, from the servers file below: viktorbarzin.lan (GL's
+# local=/lan/ would answer it from the leases alone) and the private reverse
+# zones (boguspriv would answer them locally otherwise). These fail while the
+# R730 is down; nothing on the internet needs them. The per-domain servers
+# live in a servers file, because GL's page rewrites dnsmasq's own server
+# list. dnsmasq's log line "using nameserver" lists the servers in the order
+# it tries them.
 # Guests get Quad9 directly: they cannot reach the internal addresses that
 # Technitium's split horizon would hand them.
 dhcp_changed=
@@ -386,7 +388,10 @@ grep -qxF "$servers" /etc/sysupgrade.conf || echo "$servers" >>/etc/sysupgrade.c
 # Subnet /32. Technitium trusts it from 192.168.1.1 only and logs the device
 # instead of the Flint, so the DNS digest can name it (stacks/technitium,
 # technitium-password-sync). dnsmasq does not cache these replies; Technitium
-# caches them. IPv6 askers send no address (prefix 0). OpenWrt 21.02's uci has
+# caches them. Since 2026-12-26 public names go to the public resolvers, which
+# also receive the option: they get the private 192.168.1.x address, and
+# dnsmasq caches none of those replies either; Technitium logs only the names
+# from the servers file. IPv6 askers send no address (prefix 0). OpenWrt 21.02's uci has
 # no option for it, and dnsmasq reads /etc/dnsmasq.conf through conf-file=.
 grep -qxF add-subnet=32 /etc/dnsmasq.conf || { echo add-subnet=32 >>/etc/dnsmasq.conf; dhcp_changed=1; echo "changed: dnsmasq add-subnet=32 added"; }
 grep -qxF /etc/dnsmasq.conf /etc/sysupgrade.conf || echo /etc/dnsmasq.conf >>/etc/sysupgrade.conf
@@ -407,11 +412,17 @@ if [ -n "$dhcp_changed" ]; then
 	echo "changed: dnsmasq restarted"
 fi
 # GL's UI settings that the household DNS depends on: checked, not set.
-# dnsmasq tries the servers of its config last first, so GL's page lists them
-# backwards: DNS Server 1 Quad9, DNS Server 2 Technitium, and Technitium is
-# asked first. In the right-looking order Quad9 answers first and the
-# household loses Technitium's internal answers (2026-12-18).
-[ "$(uci -q get 'dhcp.@dnsmasq[0].server')" = "9.9.9.9 10.0.20.201" ] || echo "WARNING dns: upstreams are '$(uci -q get 'dhcp.@dnsmasq[0].server')'; in GL's DNS page, mode Manual, set DNS Server 1 9.9.9.9 and DNS Server 2 10.0.20.201 (backwards on purpose: dnsmasq asks the last one first)"
+# GL's page holds DNS Server 1 9.9.9.9 and DNS Server 2 1.1.1.2; dnsmasq asks
+# the last one first. Any upstream in 10.0.0.0/8, 172.31.255.0/30 or
+# 192.168.1.0/24 sits on the R730 or behind OPNsense, which runs on it, and
+# brings back the 2026-12-26 outage.
+dns_up=$(uci -q get 'dhcp.@dnsmasq[0].server' || true)
+case " $dns_up " in
+*" 10."* | *" 172.31."* | *" 192.168.1."*)
+	echo "WARNING dns: upstreams are '$dns_up'; one of them is on the R730, so the household loses internet whenever the R730 is down. In GL's DNS page, mode Manual, set only public resolvers: DNS Server 1 9.9.9.9, DNS Server 2 1.1.1.2"
+	;;
+esac
+[ -n "$dns_up" ] || echo "WARNING dns: GL's DNS page lists no upstreams; mode Manual, set DNS Server 1 9.9.9.9 and DNS Server 2 1.1.1.2"
 if [ "$(uci -q get 'dhcp.@dnsmasq[0].rebind_protection')" = 1 ]; then
 	echo "WARNING dns: rebind protection is on in GL's DNS page; it drops Technitium's internal answers"
 fi
