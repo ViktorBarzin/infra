@@ -135,7 +135,11 @@ resource "kubernetes_config_map" "mysql_standalone_cnf" {
       # reason above. Dynamic (SET GLOBAL), no restart.
       innodb_idle_flush_pct=1
       innodb_redo_log_capacity=1073741824
-      innodb_buffer_pool_size=2147483648
+      # 2 GiB -> 256 MiB, 2026-12-26: seven of nine tenants moved to Postgres
+      # (docs/plans/2026-12-26-mysql-to-postgres-plan.md). The two that stay,
+      # Uptime Kuma and phpIPAM, hold about 94 MB. With a pool under 1 GiB
+      # InnoDB runs 1 pool instance, so innodb_page_cleaners below clamps to 1.
+      innodb_buffer_pool_size=268435456
       # DETECT_ONLY: stop writing full page content to the doublewrite buffer
       # (~halves page-flush writes on the IOPS-bound sdc) while keeping torn-page
       # DETECTION; recovery is restore-from-backup. OK with BBU+UPS+daily
@@ -318,13 +322,17 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
             }
           }
 
+          # 4Gi/6Gi -> 1Gi/2Gi, 2026-12-26, with the 256 MiB buffer pool. On
+          # 2026-12-26 MySQL allocated 0.5 GiB outside the pool plus about
+          # 0.5 GiB the allocator kept. Lower the request to the 7-day peak
+          # plus 20% once a week of data exists (the plan's step 8).
           resources {
             requests = {
               cpu    = "250m"
-              memory = "4Gi"
+              memory = "1Gi"
             }
             limits = {
-              memory = "6Gi"
+              memory = "2Gi"
             }
           }
 
