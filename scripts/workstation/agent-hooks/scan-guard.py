@@ -389,9 +389,9 @@ def _unwrap(argv):
 def _norm(path):
     """The directory a path walks: `D/*` and `D/.[!.]*` walk all of D."""
     path = path.rstrip("/") or "/"
-    head, _, last = path.rpartition("/")
+    head, sep, last = path.rpartition("/")
     if last in ALL_CHILDREN:
-        path = head.rstrip("/") or "/"
+        path = (head.rstrip("/") or "/") if sep else "."
     return path
 
 
@@ -446,9 +446,9 @@ def _claude_root(path):
 
 
 def _is_wide(path, cwd_wide):
-    if cwd_wide and path in (".", "./"):
-        return True
     norm = _norm(path)
+    if cwd_wide and norm == ".":
+        return True
     return norm in WIDE or bool(A_HOME.match(norm))
 
 
@@ -720,7 +720,8 @@ def check(cmd, cwd=None, depth=0):
                 touches = touches or any(PROJ in p for p in _reader_args(
                     os.path.basename(s[0]), s[1:])[1])
 
-    cwd_projects = cwd_wide = False
+    cwd_projects = False
+    cwd_wide = _is_wide(base or os.getcwd(), False)
     for argv in segs:
         name = os.path.basename(argv[0])
         args = argv[1:]

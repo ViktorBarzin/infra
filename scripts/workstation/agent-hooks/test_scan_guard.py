@@ -407,6 +407,15 @@ class Scripts(unittest.TestCase):
 
 
 class Allows(unittest.TestCase):
+    def test_child_globs_use_the_working_directory(self):
+        for glob in ("*", "./*", ".[!.]*"):
+            cmd = "du -sh " + glob
+            self.assertIsNone(check(cmd, cwd="/home/owner/code"))
+            self.assertIsNotNone(check(cmd, cwd="/home/owner"))
+            self.assertIsNotNone(check("cd ~; " + cmd))
+        self.assertIsNotNone(check("du -sh /*"))
+
+
     def test_normal_work(self):
         for cmd in ALLOWED:
             with self.subTest(cmd=cmd):
