@@ -10,7 +10,7 @@ variable "mysql_host" { type = string }
 variable "postgresql_host" { type = string }
 
 locals {
-  forgejo_db_backend = "mysql"
+  forgejo_db_backend = "postgres"
 
   forgejo_db = {
     mysql = {

@@ -115,12 +115,11 @@ The InnoDB Cluster's leftovers (a CR stuck in deletion since 2026-04-18 on the f
 
 **Used by** (one schema each, 2026-12-26):
 - nextcloud
-- forgejo
 - uptimekuma
 - phpipam
 - `verify_probe`, written by the MySQL verify Job
 
-Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail, speedtest, shlink and freshrss (2026-12-26). Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
+Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail, speedtest, shlink, freshrss and forgejo (2026-12-26). Forgejo's schema came from `forgejo migrate` and its rows from a DuckDB copy; its own `forgejo dump --database postgres` does not load, because Forgejo 17 declares foreign keys inside CREATE TABLE and the dump creates tables in alphabetical order. `local.forgejo_db_backend` in `stacks/forgejo/database.tf` switches it between the two servers. Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
 
 Grafana moved to Postgres on 2026-12-26 as a fresh start; its `grafana` schema stays here read-only, with the user and Vault role `mysql-grafana`, until the MySQL clean-up step of `docs/plans/2026-12-26-mysql-to-postgres-plan.md`.
 
