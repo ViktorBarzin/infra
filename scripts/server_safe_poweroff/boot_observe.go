@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -67,6 +69,18 @@ func (netProber) httpAnswers(url string) bool {
 	}
 	resp.Body.Close()
 	return true
+}
+
+// tcpAnswers is true when a TCP connect to addr is accepted or refused
+// within 3 s: either way the host's kernel answered, so its network is up.
+// A network cut gives no answer at all.
+func (netProber) tcpAnswers(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err == nil {
+		conn.Close()
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func (netProber) marker(url string) (int, error) {

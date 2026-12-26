@@ -87,6 +87,7 @@ locals {
     "617" = "bite-to-watch"            # ViktorBarzin/bite-to-watch
     "618" = "tatkovagradina"           # ViktorBarzin/tatkovagradina
     "619" = "basket"                   # ViktorBarzin/basket (lands with stacks/basket: the RoleBinding needs the namespace)
+    "620" = "jobs"                     # ViktorBarzin/jobs (lands after stacks/jobs: the RoleBinding needs the namespace)
   }
   ci_deploy_namespaces = toset(values(local.ci_deploy_repos))
   # Accounts whose namespace is gone but whose name a binding elsewhere still

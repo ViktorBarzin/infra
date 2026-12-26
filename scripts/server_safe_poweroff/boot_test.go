@@ -857,7 +857,7 @@ func TestGuestsAnsweredThenHangHealed(t *testing.T) { // watchdog.guests-answer
 	w.pveUp, w.hostDown, w.guestsLive = false, true, true
 	w.runFor(20 * time.Minute)
 	w.wantPosted("needs a human", "its VMs run")
-	w.guestsLive = false // the host locks up
+	w.guestsLive = false // the host reboots into a hang: VMs quiet, kernel answers
 	w.runFor(10 * time.Minute)
 	w.wantActs() // 15 min from the VMs going quiet, not from the window
 	w.wantPosted("stopped answering too")
@@ -981,4 +981,57 @@ func TestRefusedForceRestartRetried(t *testing.T) { // watchdog.host-heal
 	if w.posted("still silent 15 min after the ForceRestart") {
 		t.Fatal("reported a refused ForceRestart as sent")
 	}
+}
+
+// A network cut is not a boot: :8006, ssh, OPNsense and Home Assistant all
+// go silent, but the iDRAC logged no reset and the host's kernel does not
+// answer TCP. No ForceRestart; one "needs a human", and no new window every
+// 2 h while the cut lasts.
+func TestNetworkCutNoForceRestart(t *testing.T) { // watchdog.not-a-network-cut
+	w := newWorld(t)
+	w.pveUp, w.hostDown, w.kernelDown = false, true, true
+	w.runFor(5 * time.Hour)
+	w.wantActs()
+	w.wantPosted("needs a human", "a network cut or a frozen host")
+	opened := 0
+	for _, p := range w.posts {
+		if strings.Contains(p.text, "boot window open") {
+			opened++
+		}
+	}
+	if opened != 1 || !w.st.NoRebootHeld {
+		t.Fatalf("%d windows opened, held %v; want 1 and true", opened, w.st.NoRebootHeld)
+	}
+	w.pveUp, w.hostDown, w.kernelDown = true, false, false // the cut ends
+	w.runFor(10 * time.Minute)
+	w.wantActs()
+	if w.st.NoRebootHeld || w.st.Window != nil {
+		t.Fatal("the hold or a window outlived the cut")
+	}
+}
+
+// A warm reboot that hangs before the network comes up: the kernel is
+// silent, but the iDRAC logged the reset, so the host heal applies.
+func TestWarmRebootLoggedResetHealed(t *testing.T) { // watchdog.not-a-network-cut
+	w := newWorld(t)
+	w.pveUp, w.bootID, w.kernelDown = false, "", true
+	w.logReset()
+	w.runFor(20 * time.Minute)
+	w.wantActs("ForceRestart")
+}
+
+// A network cut, then someone power-cycles the host from the iDRAC between
+// two runs, and the boot hangs: the reset shows, and the heal follows 15 min
+// later.
+func TestNetworkCutThenRebootHealed(t *testing.T) { // watchdog.not-a-network-cut
+	w := newWorld(t)
+	w.pveUp, w.hostDown, w.kernelDown = false, true, true
+	w.runFor(20 * time.Minute)
+	w.wantActs()
+	w.logReset()
+	w.runFor(10 * time.Minute)
+	w.wantActs()
+	w.wantPosted("the host shows a reboot now")
+	w.runFor(10 * time.Minute)
+	w.wantActs("ForceRestart")
 }

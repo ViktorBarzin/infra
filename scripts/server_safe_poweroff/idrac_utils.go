@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -184,6 +185,60 @@ func runningJobOf(jobs []idracJob) (string, error) {
 		return "", errors.New("iDRAC jobs: no job carries a JobState; the $expand query is not honoured")
 	}
 	return "", nil
+}
+
+// resetsAfter reads the lifecycle log, newest first, down to the entry
+// numbered mark. It returns the newest entry's number and the newest host
+// reset after mark: SYS1000 (turning on), SYS1001 (turning off) or SYS1003
+// (CPU resetting), which the iDRAC logs at every power change and reset.
+// With mark 0 it reads only the newest entry. The entry numbers, not the
+// times, order the log: the iDRAC's clock has jumped across a power cycle
+// (watchdog.not-a-network-cut).
+func (c idracClient) resetsAfter(mark int64) (int64, string, error) {
+	var newest int64
+	next := "/redfish/v1/Managers/iDRAC.Embedded.1/Logs/Lclog"
+	for page := 0; page < 8 && next != ""; page++ {
+		req, err := http.NewRequest("GET", c.cred.url+next, nil)
+		if err != nil {
+			return newest, "", err
+		}
+		req.SetBasicAuth(c.cred.username, c.cred.password)
+		req.Header.Set("Accept", "application/json")
+		resp, err := idracHTTPClient().Do(req)
+		if err != nil {
+			return newest, "", fmt.Errorf("lifecycle log: %v", err)
+		}
+		var body struct {
+			Members []struct {
+				ID        string `json:"Id"`
+				Created   string `json:"Created"`
+				MessageID string `json:"MessageId"`
+				Message   string `json:"Message"`
+			} `json:"Members"`
+			NextLink string `json:"Members@odata.nextLink"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return newest, "", fmt.Errorf("lifecycle log: HTTP %d: %v", resp.StatusCode, err)
+		}
+		for _, e := range body.Members {
+			id, err := strconv.ParseInt(e.ID, 10, 64)
+			if err != nil {
+				continue
+			}
+			newest = max(newest, id)
+			if mark == 0 || id <= mark {
+				return newest, "", nil
+			}
+			switch e.MessageID {
+			case "SYS1000", "SYS1001", "SYS1003":
+				return newest, fmt.Sprintf("%s %q at %s", e.MessageID, e.Message, e.Created), nil
+			}
+		}
+		next = body.NextLink
+	}
+	return newest, "", fmt.Errorf("lifecycle log: entry %d is more than 8 pages back", mark)
 }
 
 // lifecycleSince returns the lifecycle log entries created at or after since,

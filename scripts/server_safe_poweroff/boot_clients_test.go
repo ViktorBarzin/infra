@@ -2,8 +2,10 @@ package main
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -96,5 +98,51 @@ func TestRunningJobOf(t *testing.T) { // watchdog.idrac-job
 		if got != c.want || (err != nil) != c.wantErr {
 			t.Errorf("runningJobOf(%v) = %q, %v; want %q, error %v", c.jobs, got, err, c.want, c.wantErr)
 		}
+	}
+}
+
+// The lifecycle log as this R730's iDRAC 8 returns it: newest first, the
+// entry number a string. resetsAfter finds a host reset logged after the
+// mark, and only after it.
+func TestResetsAfter(t *testing.T) { // watchdog.not-a-network-cut
+	page := `{"Members":[
+		{"Id":"1083928","Created":"2026-12-26T09:25:44+02:00","MessageId":"LOG007","Message":"The previous log entry was repeated 1 times."},
+		{"Id":"1083927","Created":"2026-12-26T09:25:43+02:00","MessageId":"NIC100","Message":"The NIC Integrated 1 Port 1 network link is down."},
+		{"Id":"1083926","Created":"2026-12-26T09:20:45+02:00","MessageId":"SYS1003","Message":"System CPU Resetting."},
+		{"Id":"1083925","Created":"2026-12-26T09:20:44+02:00","MessageId":"SYS1000","Message":"System is turning on."},
+		{"Id":"1083924","Created":"2026-12-26T09:20:37+02:00","MessageId":"RAC0702","Message":"Requested system powercycle."}]}`
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+	c := idracClient{cred: idracCredentials{url: srv.URL, username: "u", password: "p"}}
+	for _, tc := range []struct {
+		mark      int64
+		wantReset string
+	}{
+		{0, ""},
+		{1083924, "SYS1003"},
+		{1083926, ""},
+	} {
+		newest, reset, err := c.resetsAfter(tc.mark)
+		if err != nil || newest != 1083928 || !strings.HasPrefix(reset, tc.wantReset) || (tc.wantReset == "") != (reset == "") {
+			t.Errorf("resetsAfter(%d) = %d, %q, %v; want 1083928 and a reset starting %q", tc.mark, newest, reset, err, tc.wantReset)
+		}
+	}
+}
+
+// tcpAnswers counts a refused connect as the host's kernel answering.
+func TestTCPAnswers(t *testing.T) { // watchdog.not-a-network-cut
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := l.Addr().String()
+	if !(netProber{}).tcpAnswers(open) {
+		t.Errorf("an open port does not count as answering")
+	}
+	l.Close()
+	if !(netProber{}).tcpAnswers(open) {
+		t.Errorf("a refused connect does not count as answering")
 	}
 }
