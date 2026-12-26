@@ -960,19 +960,24 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
     runs: the host runs its VMs, so it reports "needs a human" instead
     (pmxcfs down takes root's `authorized_keys` and so the wrapper with it),
     and the VM and node heals go on; if the VMs go quiet too, the host heal
-    returns 15 min later;
+    returns 15 min after they did; a window that closes this way holds new
+    windows while the VMs still answer;
   - no ForceRestart while an iDRAC firmware, BIOS or RAID job runs, such as
-    a flash in the Lifecycle Controller, for at most 45 min;
+    a flash in the Lifecycle Controller, for at most 45 min after the job
+    was first seen;
   - a slow boot is timed from its own start, which the wrapper's uptime
     gives, not from the old boot's shutdown;
   - a host that hangs after it answered in an open window gets the same
     heal, 15 min after it went silent; a drill window gives way to it;
-  - a refused ForceRestart is retried, up to 3 times a window;
+  - a refused ForceRestart is retried, up to 3 times a window, then
+    "needs a human" without a hold;
   - a window that sent its ForceRestart and closes with the host still
     silent stops new windows until the host answers or powers Off, so one
     hang gets one ForceRestart;
   - a guest agent never heard from in the window gets 1 h before a reset,
-    since Windows installs updates before its agent starts;
+    since Windows installs updates before its agent starts, and one that
+    answered gets 30 min of silence; a node must read NotReady on two runs
+    in a row;
   - a VM is reset only when it looks hung on two runs in a row, and an
     agent ping whose ssh call fails counts as unknown;
   - no node VM is reset when more than half the nodes are NotReady;

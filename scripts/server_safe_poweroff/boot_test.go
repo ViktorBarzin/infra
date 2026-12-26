@@ -111,10 +111,14 @@ func TestWatchdogResetsHungVM(t *testing.T) { // watchdog.resets-hung-vm
 	w.nodes["k8s-node5"] = false // keeps the window open
 	w.runFor(5 * time.Minute)    // the agent answers once
 	w.vms[201].agentDead = true
-	w.runFor(5 * time.Minute)
-	w.wantActs()
-	w.runFor(5 * time.Minute)
-	w.wantActs("reset 201")
+	w.runFor(25 * time.Minute) // silent 25 min: not yet
+	if w.hasAct("reset 201") {
+		t.Fatalf("reset before 30 min of silence: %v", w.acts)
+	}
+	w.runFor(10 * time.Minute)
+	if !w.hasAct("reset 201") {
+		t.Fatalf("no reset after 30 min of silence: %v", w.acts)
+	}
 	w.wantPosted("reset VM 201 k8s-node1", "guest agent does not answer")
 
 	// A paused VM is reset and then resumed, since a reset leaves it paused.
@@ -128,7 +132,9 @@ func TestWatchdogResetsHungVM(t *testing.T) { // watchdog.resets-hung-vm
 func TestWatchdogResetsHungAgentlessVM(t *testing.T) { // watchdog.resets-hung-agentless-vm
 	w := newWorld(t).boot("boot-2")
 	w.dnsUp, w.haUp = false, false
-	w.runFor(15 * time.Minute)
+	w.runFor(15 * time.Minute) // silent 10 min since first seen: not yet
+	w.wantActs()
+	w.runFor(5 * time.Minute)
 	w.wantActs("reset 100")
 	w.wantPosted("10.0.20.1 does not answer DNS")
 	w.runFor(5 * time.Minute)
@@ -482,6 +488,8 @@ func TestDrillResetsSuspendedWorker(t *testing.T) { // drill.resets-suspended-wo
 	w.vms[205].QMP = "paused" // qm suspend 205
 	w.nodes["k8s-node5"] = false
 	w.advance(time.Minute).drill(16*time.Minute, false)
+	w.wantActs() // hung on one run: marked only
+	w.runFor(5 * time.Minute)
 	w.wantActs("reset 205", "resume 205")
 	w.nodes["k8s-node5"] = true
 	w.runFor(5 * time.Minute)
@@ -768,7 +776,7 @@ func TestIDRACJobHoldsHostHeal(t *testing.T) { // watchdog.idrac-job
 	// A job stuck in Running holds the heal 45 min, then the heal goes on.
 	w = newWorld(t).hang()
 	w.idracJob = "JID_2 Firmware Update: PERC (Running)"
-	w.runFor(55 * time.Minute)
+	w.runFor(45 * time.Minute)
 	w.wantActs()
 	w.runFor(10 * time.Minute)
 	w.wantActs("ForceRestart")
@@ -850,9 +858,99 @@ func TestGuestsAnsweredThenHangHealed(t *testing.T) { // watchdog.guests-answer
 	w.runFor(20 * time.Minute)
 	w.wantPosted("needs a human", "its VMs run")
 	w.guestsLive = false // the host locks up
+	w.runFor(10 * time.Minute)
+	w.wantActs() // 15 min from the VMs going quiet, not from the window
+	w.wantPosted("stopped answering too")
+	w.runFor(10 * time.Minute)
+	w.wantActs("ForceRestart")
+
+	// One run where both guest probes miss does not power-cycle a host that
+	// runs its VMs.
+	w = newWorld(t)
+	w.pveUp, w.hostDown, w.guestsLive = false, true, true
+	w.runFor(20 * time.Minute)
+	w.guestsLive = false
+	w.advance(5 * time.Minute).run()
+	w.guestsLive = true
+	w.runFor(time.Hour)
+	w.wantActs()
+}
+
+// After guests-answer, the 2 h close holds new windows while the VMs still
+// answer, so one fault files one issue; the hold ends when they go quiet.
+func TestGuestsHeldNoNewWindows(t *testing.T) { // watchdog.guests-answer
+	w := newWorld(t)
+	w.pveUp, w.hostDown, w.guestsLive = false, true, true
+	w.runFor(8 * time.Hour)
+	opened := 0
+	for _, p := range w.posts {
+		if strings.Contains(p.text, "boot window open") {
+			opened++
+		}
+	}
+	if opened != 1 || !w.st.GuestsHeld {
+		t.Fatalf("%d windows opened in 8 h, held %v; want 1 and true", opened, w.st.GuestsHeld)
+	}
+	w.wantActs()
+	w.guestsLive = false // the host hangs for real
 	w.runFor(25 * time.Minute)
 	w.wantActs("ForceRestart")
-	w.wantPosted("stopped answering too")
+}
+
+// A ForceRestart the iDRAC refuses 3 times: "needs a human", and no hold,
+// so the next window tries again.
+func TestThirdRefusalNotHeld(t *testing.T) { // watchdog.host-heal
+	w := newWorld(t).hang()
+	w.restartRefusals = 3
+	w.runFor(2*time.Hour + 5*time.Minute)
+	w.wantActs()
+	w.wantPosted("refused the ForceRestart 3 times")
+	if w.posted("still silent 15 min after the ForceRestart") || w.st.SilentHeld {
+		t.Fatalf("a refused ForceRestart counted as sent; held %v", w.st.SilentHeld)
+	}
+	w.runFor(25 * time.Minute)
+	w.wantActs("ForceRestart")
+}
+
+// A node read NotReady on one run only keeps its VM.
+func TestNodeOneNotReadyNoReset(t *testing.T) { // watchdog.vm-hung-twice
+	w := newWorld(t).boot("boot-2")
+	w.vms[300].Status, w.vms[300].stayDown = "stopped", true // keeps the window open
+	w.runFor(40 * time.Minute)
+	w.nodes["k8s-node1"] = false
+	w.advance(5 * time.Minute).run()
+	w.nodes["k8s-node1"] = true
+	w.runFor(30 * time.Minute)
+	if w.hasAct("reset 201") {
+		t.Fatalf("node VM reset on one NotReady read: %v", w.acts)
+	}
+}
+
+// A guest that answered and then restarts itself for updates keeps its QEMU
+// uptime; its agent gets 30 min of silence, not two runs.
+func TestGuestRestartForUpdatesNotReset(t *testing.T) { // watchdog.vm-hung
+	w := newWorld(t).boot("boot-2")
+	w.nodes["k8s-node5"] = false // keeps the window open
+	w.runFor(40 * time.Minute)   // VM 300's agent answers throughout
+	w.vms[300].agentDead = true  // Windows restarts into "Working on updates"
+	w.runFor(20 * time.Minute)
+	if w.hasAct("reset 300") {
+		t.Fatalf("VM 300 reset 20 min into an update: %v", w.acts)
+	}
+}
+
+// When the hung boot kept its journal in RAM, the "previous boot" excerpt is
+// the healthy boot before it; the issue says so.
+func TestHungBootLeftNoJournal(t *testing.T) { // issue.on-heal
+	w := newWorld(t)
+	w.journal = "--- boot boot-1 ---\n--- errors (priority err and up) ---\nDec 26 a line of the healthy boot"
+	w.hang().runFor(15 * time.Minute)
+	w.wantActs("ForceRestart")
+	w.pveUp, w.bootID = true, "boot-2"
+	w.runFor(5 * time.Minute)
+	if len(w.issues) == 0 || !strings.Contains(w.issues[0].body, "the hung boot left no journal on disk") {
+		t.Fatalf("host-restart issue does not say its journal is of the wrong boot: %+v", w.issues)
+	}
 }
 
 // Windows installing updates keeps its agent silent before its services

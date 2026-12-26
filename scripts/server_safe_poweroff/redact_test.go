@@ -100,6 +100,8 @@ func TestRedactKeepsContext(t *testing.T) {
 		`PVEAuthCookie=PVE:root@pam:ABC::sig`:               `PVEAuthCookie=[REDACTED]`,
 		`hook https://hooks.slack.com/services/T0/B0/xyz`:   `hook https://hooks.slack.com/services/[REDACTED]`,
 		`bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ`: `bot [REDACTED]`,
+		`redis://:S3cret@cache:6379`:                        `redis://:[REDACTED]@cache:6379`,
+		"curl " + "-sfu admin:pw https://x":                 "curl " + "-sfu admin:[REDACTED] https://x",
 		`vault s.AbCdEfGhIjKlMnOpQrStUvWx used`:             `vault [REDACTED] used`,
 	}
 	for in, want := range cases {

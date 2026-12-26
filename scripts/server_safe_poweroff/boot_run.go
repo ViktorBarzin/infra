@@ -158,14 +158,16 @@ func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bo
 		o.BootID, o.Uptime = parseBootID(out)
 	}
 	inWindow := st.Window != nil || drill
-	if inWindow && !o.PVEUp {
+	if (inWindow || st.GuestsHeld) && !o.PVEUp {
 		o.GuestsAnswer = b.opnsenseAnswers() || b.homeAssistantAnswers()
+	}
+	if inWindow && !o.PVEUp {
 		job, err := b.idrac.runningJob()
 		if err != nil {
 			// An unreadable job list must not stop the heal of a real hang.
 			glog.Warningf("boot: %v; counted as no running job", err)
 		}
-		o.IDRACJob = job
+		o.IDRACJob, o.JobsRead = job, err == nil
 	}
 	if o.BootID == "" || !(inWindow || st.reportWaiting()) {
 		return o
@@ -319,15 +321,19 @@ func (b *bootRunner) take(st *bootState, q *issueQueue, w *bootWindow, h heal, m
 	case healHostRestart:
 		err = b.idrac.forceRestart()
 		result = "Redfish ForceRestart sent"
-		if errors.Is(err, errResetRefused) && w.HostTries < hostRetries-1 {
-			// Refused, so not done: the heal is not used up, and the next
-			// run tries again.
-			w.HostTries++
-			delete(w.Healed, h.key())
+		if errors.Is(err, errResetRefused) {
+			// Refused, so not done: nothing restarted, so the window must
+			// not hold the next one as if it had.
 			w.ForceRestartAt = 0
-			glog.Errorf("boot: ForceRestart refused: %v", err)
-			st.note(now, fmt.Sprintf("the iDRAC refused the ForceRestart (%v); the next run tries again (%d of %d)", err, w.HostTries+1, hostRetries))
-			return
+			if w.HostTries < hostRetries-1 {
+				w.HostTries++
+				delete(w.Healed, h.key())
+				glog.Errorf("boot: ForceRestart refused: %v", err)
+				st.note(now, fmt.Sprintf("the iDRAC refused the ForceRestart (%v); the next run tries again (%d of %d)", err, w.HostTries+1, hostRetries))
+				return
+			}
+			w.NeedsHuman = true
+			err = fmt.Errorf("needs a human: the iDRAC refused the ForceRestart %d times, the last: %w", hostRetries, err)
 		}
 	case healVMStart:
 		_, err = b.host.call("start", id)
@@ -351,8 +357,11 @@ func (b *bootRunner) take(st *bootState, q *issueQueue, w *bootWindow, h heal, m
 	text := fmt.Sprintf("heal: %s. %s%s", h.describe(), result, markerNote)
 	st.note(now, text)
 	journal := "current"
-	if h.Kind == healHostRestart {
+	switch {
+	case h.Kind == healHostRestart && err == nil:
 		journal = "previous" // read once the host is back (issue.on-heal)
+	case h.Kind == healHostRestart:
+		journal = "" // nothing restarted, and the host does not answer
 	}
 	q.add(b.newIssue(st, w, h.key(), h.describe(), text, journal))
 }
@@ -409,12 +418,26 @@ func (b *bootRunner) finishWaitingIssues(st *bootState, q *issueQueue, o bootObs
 	}
 }
 
+// journalBoot is the boot ID on the wrapper's "--- boot <id> ---" line,
+// without dashes, as journalctl prints it.
+func journalBoot(out string) string {
+	first, _, _ := strings.Cut(out, "\n")
+	id := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(first), "--- boot "), " ---")
+	return strings.ReplaceAll(id, "-", "")
+}
+
 func (b *bootRunner) finishIssue(st *bootState, it *issueItem, journal string) {
 	if journal != "" {
 		it.JournalBoot = journal
 		out, err := b.host.call("journal", journal)
 		if err != nil {
 			out = fmt.Sprintf("(could not read the host journal: %v)", err)
+		}
+		if journal == "previous" && it.WaitBootID != "" && journalBoot(out) == strings.ReplaceAll(it.WaitBootID, "-", "") {
+			// The boot before this one is the healthy boot before the hang:
+			// the hung boot kept its journal in RAM, and the ForceRestart
+			// lost it.
+			out = "(the hung boot left no journal on disk; this excerpt is of the boot before it)\n" + out
 		}
 		it.Journal = out
 	}

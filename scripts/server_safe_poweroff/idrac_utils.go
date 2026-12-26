@@ -176,7 +176,7 @@ func runningJobOf(jobs []idracJob) (string, error) {
 			continue
 		}
 		switch strings.ToLower(j.JobState) {
-		case "running", "downloading", "starting":
+		case "running", "starting": // a download can be cut short safely
 			return fmt.Sprintf("%s %s (%s)", j.ID, j.Name, j.JobState), nil
 		}
 	}

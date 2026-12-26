@@ -13,14 +13,16 @@
 #                                 ID, name, startup order (0 = none), guest agent on
 #                                 (1/0), status, qmpstatus, uptime in seconds
 #   status|start|reset|resume <id>   qm on one boot VM
-#   agent-ping <id>               prints ok when its guest agent answers
+#   agent-ping <id>               ok when its guest agent answers, silent when qm
+#                                 says the agent is not running or timed out,
+#                                 unknown for any other failure
 #   nodes                         node name, Ready condition status
 #   namespaces                    namespace, its downscaler/force-downtime value
 #   workloads                     Deployments and StatefulSets: kind, namespace,
 #                                 name, replicas, ready replicas, selector JSON
 #   pods <ns>                     name, phase, ready/total, restarts, reason, labels JSON
-#   journal current|previous      errors, failed units and the emergency-mode
-#                                 cause of that boot, at most 64 KB, without
+#   journal current|previous      the boot's ID, then its errors, failed units and
+#                                 emergency-mode cause, at most 64 KB, without
 #                                 snoopy's command lines (the issues are public)
 #
 # Installed by playbooks/tasks/pve/boot-watchdog.yml (tag boot-watchdog).
@@ -97,6 +99,7 @@ journal() { # current|previous
   local b=0
   [ "$1" = previous ] && b=-1
   {
+    echo "--- boot $(journalctl -b "$b" -n 1 -o export 2>/dev/null | sed -n 's/^_BOOT_ID=//p' | head -n 1) ---"
     echo "--- errors (priority err and up) ---"
     jl -b "$b" -p err | dedupe | tail -n 100
     echo "--- failed units ---"
@@ -138,8 +141,18 @@ main() {
     status) qm status "$x" --verbose 2>/dev/null | grep -E '^(status|qmpstatus|uptime):' ;;
     start | reset | resume) qm "$verb" "$x" 2>&1 | grep -v "ignore invalid acl token"; exit "${PIPESTATUS[0]}" ;;
     agent-ping)
-      if timeout 15 qm guest cmd "$x" ping >/dev/null 2>&1; then echo ok; else
+      # Only qm's own word on the agent counts as silent. timeout's 124 (qm
+      # itself slow under boot load) and other errors are unknown.
+      local out rc
+      out=$(timeout 20 qm guest cmd "$x" ping 2>&1)
+      rc=$?
+      if [ "$rc" = 0 ]; then
+        echo ok
+      elif [ "$rc" != 124 ] && grep -qiE 'agent is not running|got timeout' <<<"$out"; then
         echo silent
+        exit 1
+      else
+        echo unknown
         exit 1
       fi
       ;;

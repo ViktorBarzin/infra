@@ -88,6 +88,7 @@ func TestRunningJobOf(t *testing.T) { // watchdog.idrac-job
 		{[]idracJob{done, {ID: "JID_2", Name: "Firmware Update: BIOS", JobType: "FirmwareUpdate", JobState: "Running"}}, "JID_2 Firmware Update: BIOS (Running)", false},
 		{[]idracJob{{ID: "JID_3", Name: "Export: Server Configuration Profile", JobType: "ExportConfiguration", JobState: "Running"}}, "", false},
 		{[]idracJob{{ID: "JID_4", Name: "Firmware Update: BIOS", JobType: "FirmwareUpdate", JobState: "Scheduled"}}, "", false},
+		{[]idracJob{{ID: "JID_6", Name: "Firmware Update: BIOS", JobType: "FirmwareUpdate", JobState: "Downloading"}}, "", false},
 		{[]idracJob{{ID: "JID_5"}}, "", true},
 	}
 	for _, c := range cases {

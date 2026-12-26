@@ -49,16 +49,30 @@ cat >"$T/conf/105.conf" <<'EOF'
 name: pbs
 EOF
 
-for tool in qm kubectl systemctl; do
+for tool in kubectl systemctl; do
   cat >"$T/bin/$tool" <<EOF
 #!/usr/bin/env bash
 echo "$tool \$*" >>"$T/calls"
 EOF
   chmod +x "$T/bin/$tool"
 done
+# qm records its call; a ping answers as $T/qm-ping says: dead or other.
+cat >"$T/bin/qm" <<EOF
+#!/usr/bin/env bash
+echo "qm \$*" >>"$T/calls"
+if [ "\$2" = cmd ] && [ -f "$T/qm-ping" ]; then
+  case \$(cat "$T/qm-ping") in
+    dead) echo "QEMU guest agent is not running" >&2; exit 255 ;;
+    other) echo "unable to read config" >&2; exit 2 ;;
+  esac
+fi
+exit 0
+EOF
+chmod +x "$T/bin/qm"
 cat >"$T/bin/journalctl" <<EOF
 #!/usr/bin/env bash
 echo "journalctl \$*" >>"$T/calls"
+case " \$* " in *" -o export "*) echo "_BOOT_ID=b0b0"; exit 0 ;; esac
 printf '%s\\n' \\
   '2026-12-26T12:30:55+02:00 pve blazer_ser[120287]: No supported UPS detected' \\
   '2026-12-26T12:30:58+02:00 pve kernel: thin: Data device (dm-3) discard unsupported' \\
@@ -91,15 +105,21 @@ run "reset 205" >/dev/null
 eq "reset runs qm reset" "qm reset 205" "$(calls)"
 run "resume 205" >/dev/null
 eq "resume runs qm resume" "qm resume 205" "$(calls)"
-run "agent-ping 300" >/dev/null
+eq "agent-ping says ok when the agent answers" "ok" "$(run "agent-ping 300")"
 eq "agent-ping pings the guest agent" "qm guest cmd 300 ping" "$(calls)"
+echo dead >"$T/qm-ping"
+eq "agent-ping says silent when qm says the agent is not running" "silent" "$(run "agent-ping 300")"
+echo other >"$T/qm-ping"
+eq "agent-ping says unknown for any other qm failure" "unknown" "$(run "agent-ping 300")"
+rm -f "$T/qm-ping"
 eq "boot-id prints the boot ID and the uptime in seconds" "7ee650d3-de80-4670-810d-b2e1c46cbf2b 17394.52" "$(run boot-id)"
 out=$(run "journal previous")
 eq "journal leaves out snoopy's command lines" "0" "$(grep -c snoopy <<<"$out")"
-eq "journal previous reads boot -1 only" "3" "$(grep -c -- '-b -1' "$T/calls")"
+eq "journal previous reads boot -1 only" "4" "$(grep -c -- '-b -1' "$T/calls")"
+eq "journal names the boot it read first" "--- boot b0b0 ---" "$(head -n 1 <<<"$out")"
 eq "journal folds a repeated message into its last line with a count" \
   "$(printf '%s\n' '2026-12-26T12:31:22+02:00 pve blazer_ser[120573]: No supported UPS detected  (2 times)' '2026-12-26T12:30:58+02:00 pve kernel: thin: Data device (dm-3) discard unsupported')" \
-  "$(sed -n '2,3p' <<<"$out")"
+  "$(sed -n '3,4p' <<<"$out")"
 run nodes >/dev/null
 eq "nodes is a read-only kubectl get" "kubectl get" "$(calls | cut -d' ' -f1-2)"
 

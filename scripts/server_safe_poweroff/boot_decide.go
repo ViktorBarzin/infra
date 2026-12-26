@@ -23,6 +23,7 @@ const (
 	windowMax       = 2 * time.Hour    // watchdog.window-closes
 	appCheckWait    = 30 * time.Minute // issue.apps
 	agentFirstWait  = time.Hour        // watchdog.vm-hung: an agent not yet heard from in the window
+	agentSilentWait = 30 * time.Minute // watchdog.vm-hung: an agent silent since it last answered
 	idracJobMax     = 45 * time.Minute // watchdog.idrac-job: the longest a running job holds the host heal
 	hostRetries     = 3                // watchdog.host-heal: ForceRestarts the iDRAC may refuse in a window
 	offRestartGrace = 10 * time.Minute // a ForceRestart may read as Off for a moment
@@ -56,6 +57,14 @@ type bootState struct {
 	// that stays hung gets one ForceRestart, not one every 2 h
 	// (watchdog.heals-once-per-hang).
 	SilentHeld bool `json:"silent_held,omitempty"`
+	// GuestsHeld: a window closed while :8006 and ssh were silent and the
+	// host's VMs answered. No new "silent" window opens while that lasts;
+	// the guests are still probed every run, and the hold ends when they go
+	// quiet, the host answers or the power goes Off (watchdog.guests-answer).
+	GuestsHeld bool `json:"guests_held,omitempty"`
+	// JobSeen: when each running iDRAC job was first seen, so a job stuck in
+	// Running holds the host heal 45 min in all, not 45 min a window.
+	JobSeen map[string]int64 `json:"job_seen,omitempty"`
 }
 
 type bootWindow struct {
@@ -81,13 +90,13 @@ type bootWindow struct {
 	// HostBootAt: when the newest boot the wrapper reported in this window
 	// started (now less its uptime), so a slow boot is not counted as hung
 	// from the old boot's shutdown.
-	HostBootAt   int64            `json:"host_boot_at,omitempty"`
-	JobWaitSince int64            `json:"job_wait_since,omitempty"` // watchdog.idrac-job
-	HostTries    int              `json:"host_tries,omitempty"`     // ForceRestarts the iDRAC refused
-	AgentSeen    map[string]bool  `json:"agent_seen,omitempty"`     // VM ID -> its agent answered in this window
-	Healed       map[string]int64 `json:"healed,omitempty"`         // heal key -> when it was taken
-	Would        map[string]bool  `json:"would,omitempty"`          // heal keys reported as "would"
-	Suspect      map[string]int64 `json:"suspect,omitempty"`        // VM reset key -> the run it first looked hung
+	HostBootAt    int64            `json:"host_boot_at,omitempty"`
+	GuestsQuietAt int64            `json:"guests_quiet_at,omitempty"` // when the VMs went quiet after guests-answer
+	HostTries     int              `json:"host_tries,omitempty"`      // ForceRestarts the iDRAC refused
+	AgentOKAt     map[string]int64 `json:"agent_ok_at,omitempty"`     // VM ID -> its agent's last answer in this window
+	Healed        map[string]int64 `json:"healed,omitempty"`          // heal key -> when it was taken
+	Would         map[string]bool  `json:"would,omitempty"`           // heal keys reported as "would"
+	Suspect       map[string]int64 `json:"suspect,omitempty"`         // VM reset key -> the run it first looked hung
 }
 
 type bootReport struct {
@@ -130,6 +139,7 @@ type bootObs struct {
 	// IDRACJob: an iDRAC job running now, such as a firmware flash, read
 	// while :8006 was silent in a window (watchdog.idrac-job).
 	IDRACJob  string
+	JobsRead  bool // the job list was read this run
 	VMsKnown  bool
 	VMs       []vmObs
 	Nodes     map[string]bool // node name -> Ready; nil when the API server did not answer
@@ -216,7 +226,7 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 	}
 
 	if o.Power != "On" {
-		st.SilentHeld = false
+		st.SilentHeld, st.GuestsHeld = false, false
 		if w := st.Window; w != nil && w.ForceRestartAt > 0 && now-w.ForceRestartAt < secs(offRestartGrace) {
 			// The watchdog's own ForceRestart reads as Off for a moment: the
 			// window and its report go on.
@@ -236,8 +246,12 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 	}
 
 	if o.BootID != "" || o.PVEUp {
-		st.SilentHeld = false
+		st.SilentHeld, st.GuestsHeld = false, false
 	}
+	if st.GuestsHeld && !o.GuestsAnswer {
+		st.GuestsHeld = false // the VMs went quiet: the host may have hung since
+	}
+	st.trackJob(o)
 	if st.Window == nil {
 		// watchdog.window: the three ways a boot shows. A first run (no
 		// stored ID) only stores the ID.
@@ -248,7 +262,7 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 		case o.BootID != "" && st.BootID != "" && o.BootID != st.BootID:
 			st.openWindow(now, "new boot ID", false, false)
 			st.note(now, "the host rebooted (new boot ID): boot window open")
-		case o.BootID == "" && !o.PVEUp && !st.SilentHeld:
+		case o.BootID == "" && !o.PVEUp && !st.SilentHeld && !st.GuestsHeld:
 			st.openWindow(now, "Proxmox and ssh silent", false, false)
 			st.note(now, "Proxmox (:8006) and the host's ssh are silent with power On: boot window open")
 		}
@@ -352,6 +366,7 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 		// try, and a drill window leaves the hold as it was.
 		if !w.Drill {
 			st.SilentHeld = o.BootID == "" && !o.PVEUp && w.ForceRestartAt > 0
+			st.GuestsHeld = o.BootID == "" && !o.PVEUp && w.GuestsAnswered && o.GuestsAnswer
 		}
 		return
 	}
@@ -376,15 +391,23 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 	} else {
 		w.SilentSince = 0
 	}
-	if w.GuestsAnswered && silent && !guestsRun(o) {
+	switch {
+	case w.GuestsAnswered && silent && !guestsRun(o):
 		// The VMs went quiet too: the host may have hung for real since.
 		w.GuestsAnswered = false
-		w.SilentSince = now
+		w.GuestsQuietAt = now
 		st.note(now, "the host's VMs stopped answering too: the host heal applies again 15 min from now")
+	case w.GuestsQuietAt > 0 && guestsRun(o):
+		// They answer again before the heal: back to guests-answer, quietly.
+		w.GuestsAnswered = true
+		w.GuestsQuietAt = 0
 	}
 	downSince := w.SilentSince
 	if w.ProxmoxUpAt == 0 {
 		downSince = max(w.OpenedAt, w.HostBootAt)
+	}
+	if downSince > 0 {
+		downSince = max(downSince, w.GuestsQuietAt)
 	}
 	if downSince > 0 && !w.GuestsAnswered {
 		if w.ForceRestartAt > 0 {
@@ -415,16 +438,17 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			if o.IDRACJob != "" {
 				// watchdog.idrac-job: a ForceRestart could cut a firmware
 				// flash short; wait for the job, but not for a stuck one.
-				if w.JobWaitSince == 0 {
-					w.JobWaitSince = now
-					st.note(now, "the host heal waits for an iDRAC job that is running: "+o.IDRACJob)
-				}
-				if now-w.JobWaitSince < secs(idracJobMax) {
+				seen := st.JobSeen[jobID(o.IDRACJob)]
+				if now-seen < secs(idracJobMax) {
+					if !w.Would["idrac-job:"+o.IDRACJob] {
+						w.Would["idrac-job:"+o.IDRACJob] = true
+						st.note(now, "the host heal waits for an iDRAC job that is running: "+o.IDRACJob)
+					}
 					return
 				}
 				if !w.Would["idrac-job-over"] {
 					w.Would["idrac-job-over"] = true
-					st.note(now, fmt.Sprintf("the iDRAC job has held the host heal %s: the heal goes on", fmtDur(now-w.JobWaitSince)))
+					st.note(now, fmt.Sprintf("the iDRAC job has been running %s: the heal goes on", fmtDur(now-seen)))
 				}
 			}
 			if w.Drill && !w.DryRun {
@@ -463,12 +487,12 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			}
 		}
 	}
-	if w.AgentSeen == nil {
-		w.AgentSeen = map[string]bool{}
+	if w.AgentOKAt == nil {
+		w.AgentOKAt = map[string]int64{}
 	}
 	for _, vm := range vms {
 		if vm.AgentOK {
-			w.AgentSeen[fmt.Sprint(vm.ID)] = true
+			w.AgentOKAt[fmt.Sprint(vm.ID)] = now
 		}
 		h := heal{Kind: healVMReset, VMID: vm.ID, Name: vm.Name, Why: hungWhy(vm)}
 		switch {
@@ -485,13 +509,7 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			w.Suspect[h.key()] = now
 			continue
 		}
-		wait := vmHungWait
-		if vm.QMP == "running" && vm.Agent && !vm.AgentOK && !w.AgentSeen[fmt.Sprint(vm.ID)] {
-			// An agent not yet heard from may be a slow guest boot, such as
-			// Windows installing updates before its services start.
-			wait = agentFirstWait
-		}
-		if w.runFor(vm, now) < secs(wait-runSlack) {
+		if !w.hungLongEnough(vm, now, now-w.Suspect[h.key()]) {
 			continue
 		}
 		if w.Healed[h.key()] == 0 {
@@ -509,14 +527,72 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 	}
 	for _, vm := range vms {
 		ready, isNode := o.Nodes[vm.Name]
-		if !isNode || ready || vm.Status != "running" || w.runFor(vm, now) < secs(nodeResetWait-runSlack) {
+		h := heal{Kind: healNodeReset, VMID: vm.ID, Name: vm.Name, Why: fmt.Sprintf("NotReady %s after its VM started", fmtDur(w.runFor(vm, now)))}
+		switch {
+		case !isNode || ready || vm.Status != "running":
+			delete(w.Suspect, h.key())
+			continue
+		case w.Suspect[h.key()] == 0:
+			// watchdog.vm-hung-twice, for nodes: NotReady on two runs in a row.
+			w.Suspect[h.key()] = now
 			continue
 		}
-		h := heal{Kind: healNodeReset, VMID: vm.ID, Name: vm.Name, Why: fmt.Sprintf("NotReady %s after its VM started", fmtDur(w.runFor(vm, now)))}
+		if w.runFor(vm, now) < secs(nodeResetWait-runSlack) {
+			continue
+		}
 		if w.Healed[h.key()] == 0 {
 			d.Heals = append(d.Heals, h)
 		}
 	}
+}
+
+// hungLongEnough says whether a VM that looked hung on two runs in a row has
+// been hung long enough to reset (watchdog.vm-hung). streak is how long it
+// has looked hung without a break.
+func (w *bootWindow) hungLongEnough(vm vmObs, now, streak int64) bool {
+	run := w.runFor(vm, now)
+	switch {
+	case vm.QMP == "paused" || vm.QMP == "prelaunch":
+		return run >= secs(vmHungWait-runSlack)
+	case vm.Agent && vm.AgentKnown && !vm.AgentOK:
+		last := w.AgentOKAt[fmt.Sprint(vm.ID)]
+		if last == 0 {
+			// Not heard from in this window: maybe a slow guest boot, such
+			// as Windows installing updates before its services start.
+			return run >= secs(agentFirstWait-runSlack)
+		}
+		// Silent since it last answered, or since its VM was last started
+		// or reset; a guest that restarts itself for updates keeps its
+		// QEMU uptime, so the silence is what counts.
+		return min(now-last, run) >= secs(agentSilentWait-runSlack)
+	default:
+		// OPNsense's DNS or Home Assistant's HTTP, silent without a break.
+		return run >= secs(vmHungWait-runSlack) && streak >= secs(vmHungWait-runSlack)
+	}
+}
+
+// trackJob keeps when each running iDRAC job was first seen, and forgets
+// them once none runs (watchdog.idrac-job).
+func (st *bootState) trackJob(o bootObs) {
+	if o.IDRACJob == "" {
+		if o.JobsRead {
+			st.JobSeen = nil
+		}
+		return
+	}
+	id := jobID(o.IDRACJob)
+	if st.JobSeen == nil {
+		st.JobSeen = map[string]int64{}
+	}
+	if _, ok := st.JobSeen[id]; !ok {
+		st.JobSeen[id] = o.Now.Unix()
+	}
+}
+
+// jobID is the job's ID, the first word of how runningJob names it.
+func jobID(job string) string {
+	id, _, _ := strings.Cut(job, " ")
+	return id
 }
 
 // guestsRun is true when the host shows it runs its VMs: OPNsense or Home
