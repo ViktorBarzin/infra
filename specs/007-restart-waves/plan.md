@@ -38,6 +38,7 @@ An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace an
 | Output | One line per batch: group, namespaces, workloads, seconds to Ready. `--dry-run` prints the same plan without acting | cli.dry-run |
 | Operator down | `hold` splits its targets by whether they carry `downscaler/force-downtime`. With the operator not Ready and no other refusal, it writes the new end time on the ones that do, names the others as refused, and returns no `errRsRefused` once it wrote one, so `restartHoldMain` still arms or disarms the marker. `rsNextMarker` then keeps the old marker and moves only its end time | hold.operator-down, hold.auto |
 | Presence | Write verbs claim `infra:restart-waves` through their own small presence client: a 30 min TTL for `hold`, 6 h for `release`, a quiet re-claim every 5 min with one session id per run, because presence's Dolt (`beads-server`, group 2) is down during a hold and comes back with the first release batches | cli.presence |
+| Quiet mode | `cli/restart_quiet.go` holds the record and the on, off and status logic over three small interfaces; `restart_quiet_hetrix.go` is the HetrixTools v3 client. The silence is `amtool silence add --end=<RFC 3339>` through `kubectl exec` in `prometheus-alertmanager-0`, the way the runbook did it; status reads `/api/v2/silence/<id>` there with `wget`. HetrixTools: `GET /v3/uptime-monitors?per_page=200`, then `POST /v3/schedule-maintenance` per monitor (`start`/`end` as `YYYY-MM-DD HH:MM`, `timezone: UTC`, `with_notifications: false`), `DELETE /v3/schedule-maintenance/{id}` and then `PUT /v3/uptime-monitors/{id}/maintenance` with `enabled: false` to lift, because a deleted window that has started leaves its monitor in maintenance. The token is `secret/hetrixtools` field `api_key` (scope: Ping, GET monitors, PUT monitor maintenance, GET/POST/DELETE schedule maintenance, GET API scope); the user limit was 20 calls a minute on 2026-12-26, so the client reads `ratelimit-remaining-user` and `ratelimit-reset-user`. Pi: one `ssh pi@192.168.1.10` per action running `sudo systemd-run --unit=homelab-quiet-resume --on-calendar='<UTC time> UTC' ... systemctl start home-uplink-watch.timer`, then `systemctl stop home-uplink-watch.timer`. `rsHoldOpts.BeforeAnnotate` runs quiet mode after the refusal checks; `restartReleaseMain` and `auto` lift it when a read after the release finds nothing held. The record is its own file beside the marker, because a hold without `--auto-release` removes the marker and `quiet on` has none | quiet.* |
 | Docs | `cli/README.md` section and verb table; `docs/agents/homelab-cli.md`; `docs/runbooks/proxmox-host-restart.md` (runbook.steps); `docs/architecture/restart-waves.md` (short); `.claude/reference/service-catalog.md` row for kube-downscaler; `docs/agents/new-app.md`; ADR-0058 | runbook.steps |
 
 ## Groups
@@ -59,10 +60,11 @@ An open-source operator, GoKubeDownscaler 1.4.4, keeps the state: a namespace an
 | 4 | CLI verbs with tests | `go test ./...` green; built binary run against the live cluster |
 | 5 | Live tests | outcome.echo, then outcome.rehearsal at night |
 | 6 | Docs and runbook | render the runbook |
+| 7 | Quiet mode (infra#330) | `go test ./...` with fakes and saved HetrixTools answers; live `quiet on --for 10m`, `quiet status`, `quiet off` (outcome.quiet) |
 
 ## Constitution Check
 
 | Principle | How this plan meets it |
 |---|---|
 | Declared state only | The operator, the provider setting and the labels are Terraform. The hold annotations are runtime state that Terraform ignores by design (ADR-0058), written only by `homelab restart` and removed by `release` or by expiry. |
-| Public repo | No secret is involved. |
+| Public repo | No secret is in the repo. The HetrixTools token stays in Vault and is read at run time. |
