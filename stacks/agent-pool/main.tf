@@ -64,18 +64,14 @@ locals {
       "claude-haiku-5-5", "claude-haiku-4-5-20251001", "claude-3-5-haiku-20241022",
     ] : { name = m }],
     [
-      # Released 2026-12-21, not in the catalogue of v8.1.35. Same thinking
-      # shape as claude-opus-5-5: adaptive only, cannot be turned off.
-      {
-        name           = "claude-opus-5-6"
-        "display-name" = "Claude Opus 5.6"
-        thinking = {
-          "dynamic-allowed" = true
-          levels            = ["low", "medium", "high", "xhigh", "max"]
-        }
-      },
-      # Released with Opus 5.6 and missing from the same catalogue; same
-      # thinking shape: adaptive only, effort low to max, default medium.
+      # claude-opus-5-6 (released 2026-12-21, not in the v8.1.35 catalogue)
+      # is left out: the Agent subscriptions answer not_found_error for it,
+      # and clients must not be offered a model the Pool cannot serve. Add it
+      # back, with the thinking block below, once a request for it through
+      # the Pool answers.
+      #
+      # Released with Opus 5.6 and missing from the same catalogue. Adaptive
+      # thinking only, effort low to max, default medium.
       {
         name           = "claude-sonnet-5-6"
         "display-name" = "Claude Sonnet 5.6"

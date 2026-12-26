@@ -84,6 +84,10 @@ _Avoid_: location, region, datacenter
 A backup copy kept at a different Site from the data it protects.
 _Avoid_: offsite (for a copy in the same Site), remote backup
 
+**On-site copy**:
+A backup copy on a different device at the same Site as the data it protects, such as the Synology copy of the R730's backups in Sofia. It survives the loss of one machine, not the loss of the Site.
+_Avoid_: offsite, offsite copy, Copy 3 (offsite)
+
 **Opportunistic worker**:
 A machine that runs non-critical, retryable work whenever it is online; nothing depends on it being up.
 _Avoid_: spare node, batch box, build server

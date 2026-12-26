@@ -6,8 +6,10 @@ VM 300 (the shared Windows machine, 192.168.1.230) backs up its app data every n
 
 | Path on VM 300 | What |
 |---|---|
-| `C:\Program Files (x86)\iVMS-4200 Site` | iVMS-4200's program files and logs only. Its database (devices, persons, users, events) is in `C:\Users\Public\iVMS-4200 Site\UserData`, which the backup does not take |
+| `C:\Program Files (x86)\iVMS-4200 Site` | iVMS-4200's program files |
+| `C:\Users\Public\iVMS-4200 Site\UserData` | iVMS-4200's database: devices, persons, users, events. `Log`, `Dump` and `Temp` are left out (since 2026-12-26) |
 | `C:\Users\Public\Documents\Paradox Security Systems` | BabyWare: the alarm panel configuration |
+| `C:\Program Files (x86)\Paradox Security Systems\BabyWare\Data.cfg` | BabyWare: which data folder it opens (since 2026-12-26) |
 | `C:\Program Files\Microsoft SQL Server\MSSQL12.MSSQLSERVER\MSSQL\DATA` | SQL Server data files (Microinvest databases, TRZ), consistent through SQL Server's VSS writer |
 | `C:\Users\Emo\AppData\Roaming`, `C:\Users\Valia\AppData\Roaming` | App settings and profiles, Emo's Viber profile included |
 | `C:\Users\wizard\AppData\Roaming\ViberPC` | wizard's Viber profile |
