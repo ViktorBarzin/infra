@@ -1,4 +1,5 @@
 variable "mysql_host" { type = string }
+variable "postgresql_host" { type = string }
 
 resource "kubernetes_config_map" "roundcubemail_config" {
   metadata {
@@ -76,6 +77,35 @@ resource "kubernetes_manifest" "roundcube_db" {
       data = [
         { secretKey = "password", remoteRef = { key = "platform", property = "mailserver_roundcubemail_db_password" } },
       ]
+    }
+  }
+}
+
+# The Postgres password, from the Vault static role pg-roundcubemail (weekly,
+# Tuesday 10:22). Reloader restarts Roundcube when it changes, because the
+# entrypoint writes the password into config.docker.inc.php only at start.
+resource "kubernetes_manifest" "roundcube_pg_db" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "roundcubemail-pg-db"
+      namespace = kubernetes_namespace.mailserver.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
+      target = {
+        name = "roundcubemail-pg-db"
+        template = {
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data     = { password = "{{ .password }}" }
+        }
+      }
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-roundcubemail", property = "password" } }]
     }
   }
 }
