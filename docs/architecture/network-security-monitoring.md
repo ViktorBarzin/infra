@@ -211,6 +211,12 @@ Traffic between VLAN 10 and VLAN 20 crosses both inspected interfaces, so it
 is logged twice with the same `community_id` (DNS from the devvm to Technitium,
 for example). Collapse with `LIMIT 1 BY community_id, event_type` (runbook).
 
+The Device registry's port checks (`wifi` pod, every 6 h, 12 TCP ports per
+device seen in the last hour) cross VLAN 20 to the Sofia LAN, so connects from
+the `wifi` pod to `192.168.1.0/24` on those ports are expected. They run one
+connect at a time so Suricata does not read them as a sweep, and CrowdSec
+drops private sources, so an alert on them never becomes a ban.
+
 ## Phase 3: alerts into bans
 
 ```mermaid
