@@ -125,7 +125,9 @@
             </grants>
         </netsec_reader>
         <!-- The netsec alert job (stacks/netsec CronJob netsec-alerts) reads
-             alerts only, to post home-host malware hits to Alertmanager. -->
+             alerts, to post home-host malware hits to Alertmanager, and the
+             daily dns-digest (stacks/monitoring) reads Sofia's lookups from
+             netsec.technitium to check them against the threat feed. -->
         <netsec_alerts>
             <password from_env="NETSEC_ALERTS_PASSWORD"/>
             <profile>reader</profile>
@@ -133,6 +135,7 @@
             <networks><ip>::/0</ip></networks>
             <grants>
                 <query>GRANT SELECT ON netsec.eve</query>
+                <query>GRANT SELECT ON netsec.technitium</query>
             </grants>
         </netsec_alerts>
         <!-- Session viewer (Langfuse, stacks/langfuse, ADR-0057; spec 006

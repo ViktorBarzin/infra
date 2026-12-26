@@ -547,6 +547,166 @@ resource "kubernetes_cron_job_v1" "technitium_pull" {
   depends_on = [kubernetes_manifest.technitium_pg]
 }
 
+# netsec-agh: once a minute, copies new entries of the Sofia Flint's AdGuard
+# Home query log into netsec.technitium (instance 'agh'). Since 2026-12-26 AGH
+# on the Flint answers the household, and Technitium sees only the names AGH
+# forwards to it (.lan, .me, reverse). AGH keeps its log in memory only, so
+# this reads it over SSH with a key the router pins to one command,
+# files/sofia_agh_querylog.sh. Collector and tests: files/agh_pull{,_test}.py.
+resource "kubernetes_manifest" "agh_ssh" {
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "netsec-agh-ssh"
+      namespace = local.namespace
+    }
+    spec = {
+      refreshInterval = "1h"
+      secretStoreRef = {
+        name = "vault-kv"
+        kind = "ClusterSecretStore"
+      }
+      target = {
+        name = "netsec-agh-ssh"
+      }
+      data = [{
+        # The router's authorized_keys line for this key runs only
+        # files/sofia_agh_querylog.sh (comment netsec-agh@k8s).
+        secretKey = "id_ed25519"
+        remoteRef = {
+          key      = "netsec"
+          property = "agh_flint_ssh_key"
+        }
+      }]
+    }
+  }
+  depends_on = [kubernetes_namespace.netsec]
+}
+
+resource "kubernetes_config_map" "agh_pull" {
+  metadata {
+    name      = "netsec-agh"
+    namespace = kubernetes_namespace.netsec.metadata[0].name
+  }
+  data = {
+    "agh_pull.py" = file("${path.module}/files/agh_pull.py")
+    # The Sofia Flint's host key, the line CI's router provision pins.
+    "known_hosts" = join("\n", [for l in split("\n", file("${path.module}/../../scripts/ci/router-known-hosts")) : l if startswith(l, "192.168.1.1 ")])
+  }
+}
+
+resource "kubernetes_deployment" "agh_pull" {
+  metadata {
+    name      = "netsec-agh"
+    namespace = kubernetes_namespace.netsec.metadata[0].name
+    labels = {
+      app  = "netsec-agh"
+      tier = local.tiers.aux
+    }
+    annotations = {
+      "reloader.stakater.com/auto" = "true"
+    }
+  }
+  spec {
+    replicas = 1
+    # One writer at a time: the collector dedupes against what is stored, but
+    # two pods inserting the same minute at once could both miss each other.
+    strategy {
+      type = "Recreate"
+    }
+    selector {
+      match_labels = {
+        app = "netsec-agh"
+      }
+    }
+    template {
+      metadata {
+        labels = {
+          app = "netsec-agh"
+        }
+      }
+      spec {
+        container {
+          name    = "pull"
+          image   = "ghcr.io/viktorbarzin/job-runtime:latest"
+          command = ["python3", "-u", "/app/agh_pull.py"]
+          env {
+            name  = "CH_URL"
+            value = "http://clickhouse.claude-sessions.svc.cluster.local:8123"
+          }
+          env {
+            name  = "PUSHGATEWAY"
+            value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
+          }
+          env {
+            name  = "ROUTER"
+            value = "root@192.168.1.1"
+          }
+          env {
+            name  = "SSH_KEY"
+            value = "/ssh/id_ed25519"
+          }
+          env {
+            name  = "KNOWN_HOSTS"
+            value = "/app/known_hosts"
+          }
+          env {
+            name = "NETSEC_WRITER_PASSWORD"
+            value_from {
+              secret_key_ref {
+                name = "netsec-secrets"
+                key  = "netsec_writer_password"
+              }
+            }
+          }
+          volume_mount {
+            name       = "app"
+            mount_path = "/app"
+            read_only  = true
+          }
+          volume_mount {
+            name       = "ssh"
+            mount_path = "/ssh"
+            read_only  = true
+          }
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "48Mi"
+            }
+            limits = {
+              memory = "192Mi"
+            }
+          }
+        }
+        volume {
+          name = "app"
+          config_map {
+            name = kubernetes_config_map.agh_pull.metadata[0].name
+          }
+        }
+        volume {
+          name = "ssh"
+          secret {
+            secret_name  = "netsec-agh-ssh"
+            default_mode = "0400"
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    ignore_changes = [
+      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
+      metadata[0].annotations["kubernetes.io/change-cause"],
+      metadata[0].annotations["deployment.kubernetes.io/revision"],
+      spec[0].template[0].metadata[0].annotations["reloader.stakater.com/last-reloaded-from"], # RELOADER_LIFECYCLE_V1
+    ]
+  }
+  depends_on = [kubernetes_manifest.agh_ssh, kubernetes_manifest.external_secret]
+}
+
 resource "kubernetes_cron_job_v1" "alerts" {
   metadata {
     name      = "netsec-alerts"

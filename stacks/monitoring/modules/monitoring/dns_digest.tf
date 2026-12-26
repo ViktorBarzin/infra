@@ -6,13 +6,16 @@
 # errors that point at a real problem, GL content-protection blocks, and hours
 # in which a query log recorded nothing. Posts nothing on a quiet day.
 # London lookups come from the Flint's dnsmasq log in Loki; Sofia's from
-# Technitium's Postgres query log (dns_logs), read with psql.
+# ClickHouse netsec.technitium, which holds Technitium's query log and, since
+# 2026-12-26, the household's lookups from AdGuard Home on the Flint (instance
+# agh, copied every minute by stacks/netsec's netsec-agh). Read over HTTP as
+# the read-only netsec_alerts user.
 #
 # Replaced london-dns-digest on 2026-11-04. Its "newly blocked by AdGuard"
 # section listed 300-760 names a day, almost all ad and tracker names, and is
 # gone (Viktor). History: docs/plans/2026-10-02-london-dns-block-monitoring.md.
 #
-# job-runtime has python3 and psql baked in, so nothing installs at runtime.
+# job-runtime has python3 baked in, so nothing installs at runtime.
 # The script is ConfigMap-mounted (tests: python3 dns_digest_test.py).
 # Each successful run PUTs dns_digest_* to the Pushgateway; the DNSDigestStale
 # and DNSDigestBlind alerts (prometheus_chart_values.tpl) fire if it stops.
@@ -60,7 +63,7 @@ resource "kubernetes_cron_job_v1" "dns_digest" {
             # still starting, and it failed. Kyverno injects a wait-for init
             # container, so the pod waits for Loki and the Pushgateway instead.
             annotations = {
-              "dependency.kyverno.io/wait-for" = "loki.monitoring:3100,prometheus-prometheus-pushgateway.monitoring:9091"
+              "dependency.kyverno.io/wait-for" = "loki.monitoring:3100,prometheus-prometheus-pushgateway.monitoring:9091,clickhouse.claude-sessions:8123"
             }
           }
           spec {
@@ -88,32 +91,27 @@ resource "kubernetes_cron_job_v1" "dns_digest" {
                 value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
               }
               env {
-                name  = "PGHOST"
-                value = var.postgresql_host
+                name  = "CH_URL"
+                value = "http://clickhouse.claude-sessions.svc.cluster.local:8123"
               }
               env {
-                name  = "PGUSER"
-                value = "technitium"
+                name  = "CH_USER"
+                value = "netsec_alerts"
               }
               env {
-                name  = "PGDATABASE"
-                value = "technitium"
-              }
-              env {
-                # Vault static role pg-technitium, synced by the
-                # grafana-technitium-pg-creds ExternalSecret (technitium stack).
-                # Read once at pod start; the Tuesday rotation is outside 08:00.
-                name = "PGPASSWORD"
+                name = "CH_PASSWORD"
                 value_from {
                   secret_key_ref {
-                    name = "grafana-technitium-pg-creds"
-                    key  = "TECHNITIUM_PG_PASSWORD"
+                    name = kubernetes_manifest.external_secret["dns_digest_clickhouse"].manifest.spec.target.name
+                    key  = "CH_PASSWORD"
                   }
                 }
               }
               env {
+                # agh: AdGuard Home on the Flint, the household's resolver;
+                # netsec-agh started copying its log on 2026-12-26.
                 name  = "SOFIA_INSTANCES"
-                value = "technitium,technitium-secondary,technitium-tertiary"
+                value = "technitium,technitium-secondary,technitium-tertiary,agh@AGH_START"
               }
               env {
                 # Secondary and tertiary started logging on 2026-11-04; hours
