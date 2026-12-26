@@ -99,6 +99,37 @@ resource "kubernetes_manifest" "db_external_secret" {
   depends_on = [kubernetes_namespace.shlink]
 }
 
+# Postgres login (Vault static role pg-shlink, rotated Tuesdays 10:24), read
+# by the shlink pod with env_from. docs/plans/2026-12-26-mysql-to-postgres-plan.md
+resource "kubernetes_manifest" "pg_db_external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "url-pg-db-creds"
+      namespace = kubernetes_namespace.shlink.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
+      target = {
+        name = "url-pg-db-creds"
+        template = {
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data = {
+            DB_USER     = "shlink"
+            DB_PASSWORD = "{{ .password }}"
+          }
+        }
+      }
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-shlink", property = "password" } }]
+    }
+  }
+}
+
 # mysql-config: the KV copy of the shlink MySQL login. The pod reads
 # url-db-creds (the rotated one) instead; this Secret is kept for anything
 # outside this stack that still reads it. ESO fills it from secret/url, so the
