@@ -83,6 +83,46 @@ runuser -u vm300-rest -- restic -r /mnt/backup/vm300-restic/vm300 \
     --include '/C/Users/Public/Documents/Paradox Security Systems'
 ```
 
+## SQL Server and TRZ Pro
+
+Microinvest TRZ Pro 2.00.051 (Valia's payroll program) keeps its data in SQL Server. VM 300 runs SQL Server 2014 Express, which TRZ's installer put there. VM 301 runs SQL Server 2022 Express, which `playbooks/vm300.yml` installs and sets up as VM 300's: default instance `MSSQLSERVER`, collation `Cyrillic_General_CI_AS`, TCP 1433, no SQL Browser, mixed-mode sign-in, `sa` disabled. On VM 301 the Administrators group is sysadmin.
+
+What TRZ reads:
+
+| What | Where |
+|---|---|
+| Server `localhost`, SQL login `Micro`, its password (encrypted), database `TRZPro_default` | `C:\ProgramData\Microinvest\TRZ Pro\TRZ Pro.config` |
+| The list of company databases (name, company, version; no server name) | database `MicroinvestDatabasesCatalog`, table `MicroinvestDatabases` |
+| Payroll data, TRZ's own users and settings | database `TRZPro_default` |
+| Install path and values bound to the machine (DPAPI) | `HKLM\SOFTWARE\WOW6432Node\Microinvest\TRZ Pro`, written by the installer; do not copy them |
+
+`Micro` is a SQL login and a sysadmin. Its password is TRZ's built-in default; Vault `secret/vm300-trz` has it (`sql_password`) with the login's SID (`sql_sid`). Both databases belong to `Micro`.
+
+To move the databases to a new SQL Server:
+
+1. Restore the data files to a scratch folder on the Proxmox host (as in "Restore from the Proxmox host", with `--include '/C/Program Files/Microsoft SQL Server/MSSQL12.MSSQLSERVER/MSSQL/DATA'`). Copy `MicroinvestDatabasesCatalog.mdf`, `MicroinvestDatabasesCatalog_log.ldf`, `TRZPro_default.mdf` and `TRZPro_default_log.ldf` to the new machine.
+2. Copy them into `C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\DATA` with `Copy-Item`, so they take that folder's permissions.
+3. Create the login with its old SID, so the databases' `dbo` maps to it, then attach. In `sqlcmd -S lpc:. -E` on the new machine:
+
+   ```sql
+   CREATE LOGIN [Micro] WITH PASSWORD = N'<sql_password>', SID = <sql_sid>,
+       DEFAULT_DATABASE = [master], CHECK_POLICY = OFF, CHECK_EXPIRATION = OFF;
+   ALTER SERVER ROLE [sysadmin] ADD MEMBER [Micro];
+   CREATE DATABASE [MicroinvestDatabasesCatalog] ON
+       (FILENAME = N'<DATA>\MicroinvestDatabasesCatalog.mdf'), (FILENAME = N'<DATA>\MicroinvestDatabasesCatalog_log.ldf') FOR ATTACH;
+   CREATE DATABASE [TRZPro_default] ON
+       (FILENAME = N'<DATA>\TRZPro_default.mdf'), (FILENAME = N'<DATA>\TRZPro_default_log.ldf') FOR ATTACH;
+   ALTER AUTHORIZATION ON DATABASE::[MicroinvestDatabasesCatalog] TO [Micro];
+   ALTER AUTHORIZATION ON DATABASE::[TRZPro_default] TO [Micro];
+   ```
+
+   The attach upgrades the files to SQL Server 2022's format. SQL Server 2014 cannot open them after that. The compatibility level stays 120. SQL Server 2022 setup creates the `BUILTIN\Users` login itself.
+4. Check: `EXEC sp_change_users_login 'Report'` in each database returns no rows.
+5. Install TRZ Pro: run `Setup_TRZPro_x64.exe` (in `/mnt/backup/vm300-installers`) as an administrator in a Remote Desktop session. Choose Bulgarian and "workstation", which does not install SQL Server, and clear the firewall box (the playbook owns the 1433 rule). The installer adds the SAP Crystal Reports runtime and SQL Server Native Client. At the type page, "Инсталиране" takes the defaults: `C:\Program Files (x86)\Microinvest\TRZ Pro`, the `Micro` login. Do not start TRZ from the last page.
+6. Copy `TRZ Pro.config` and `ControlsState.xml` from the old machine's `C:\ProgramData\Microinvest\TRZ Pro` to the same folder. TRZ then opens `TRZPro_default` with no setup questions.
+
+TRZ checks for updates when it starts, and it offers newer versions on a "Нови версии" tab. Its licence agreement ties a registration to the computer's configuration. On VM 301 TRZ starts with the notice that this copy is not officially registered; Help, Licensing ("Помощ", "Лицензиране") registers it with a key from Microinvest.
+
 ## Checks
 
 - Last run: `C:\ProgramData\vm300-backup\backup.log` on VM 300, or the `vm300_backup_*` series in Prometheus (job `vm300`).

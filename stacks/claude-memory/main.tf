@@ -8,8 +8,10 @@ resource "kubernetes_namespace" "claude-memory" {
   metadata {
     name = "claude-memory"
     labels = {
-      tier            = local.tiers.aux
-      "restart-group" = "4-nice-to-have"
+      tier = local.tiers.aux
+      # 3-user-facing since 2026-12-26: every agent session recalls from it,
+      # and in group 4 it was released 55 min after the host power cycle.
+      "restart-group" = "3-user-facing"
     }
   }
   lifecycle {

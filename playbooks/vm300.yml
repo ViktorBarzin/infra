@@ -91,6 +91,30 @@
         check: C:\Program Files\Bambu Studio\bambu-studio.exe
         files: {Bambu_Studio_v02.09.02.65-20261207204539.exe: e93e9c97aa471d32b9695ca2d7e76c9fb20875f8c3df5cc9f707cd6f1df9aa15}
         run: Bambu_Studio_v02.09.02.65-20261207204539.exe /S
+      # Microinvest TRZ Pro's database server on VM 301, the default instance
+      # MSSQLSERVER as VM 300's SQL Server 2014 Express is: TRZ and the LAN
+      # clients reach it on TCP 1433. Windows sign-in only at setup, so sa
+      # stays disabled; "SQL Server |" below turns on mixed mode for TRZ's SQL
+      # login. Then the December 2026 security update (CU28 + GDR, 16.0.4335.5).
+      # VM 300 skips both (group_vars/vm300.yml).
+      - name: SQL Server 2022 Express
+        check: C:\Program Files\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQL\Binn\sqlservr.exe
+        files: {SQLEXPR_x64_ENU.exe: 2e61c8bbde6021f9026c54ad9db4bbb1227e68761d4c00a6a50a2c70fe7afe05}
+        run: >-
+          SQLEXPR_x64_ENU.exe /Q /ACTION=Install /FEATURES=SQLEngine /INSTANCENAME=MSSQLSERVER
+          /SQLSYSADMINACCOUNTS=BUILTIN\Administrators /SQLCOLLATION=Cyrillic_General_CI_AS
+          /TCPENABLED=1 /NPENABLED=0 /BROWSERSVCSTARTUPTYPE=Disabled /SQLTELSVCSTARTUPTYPE=Disabled
+          /UPDATEENABLED=False /IACCEPTSQLSERVERLICENSETERMS /SUPPRESSPRIVACYSTATEMENTNOTICE
+      - name: SQL Server 2022 security update
+        check: C:\Program Files\Microsoft SQL Server\160\Setup Bootstrap\Update Cache\KB5133578
+        files: {SQLServer2022-KB5133578-x64.exe: 8eae3ceb86b6c0b949b9a51ef46bb797979a5fdd32eea828e014462be41e6eeb}
+        run: SQLServer2022-KB5133578-x64.exe /quiet /IAcceptSQLServerLicenseTerms /Action=Patch /AllInstances
+      # Its installer asks for the database server; its databases come from the
+      # backup (docs/runbooks/vm300-restore.md, "SQL Server and TRZ Pro").
+      - name: Microinvest TRZ Pro
+        check: C:\Program Files (x86)\Microinvest\TRZ Pro\Microinvest TRZ.exe
+        files: {Setup_TRZPro_x64.exe: 297aa2476d31173613e5fbdf3d9f8d54fa4b312951e5cd2b52faca96fd34b6d8}
+        manual: attach its databases, then run the installer as in docs/runbooks/vm300-restore.md, "SQL Server and TRZ Pro"
       # Its installer has no silent mode. It also installs LocalServiceComponents
       # 1.0.0.82 and Web Components 3.0.8.34, the Hikvision browser plugins.
       - name: iVMS-4200
@@ -119,6 +143,9 @@
         manual: run it in Emo's session (Viber installs per user), then restore his profile before the first start
     # Per-host settings are in group_vars/<group>.yml: vm300_hostname, and the
     # vm300_*_on switches and install lists, which default to VM 300's values.
+    # SQL Server 2022 and its settings belong to the hosts that do not skip it.
+    vm300_sql2022: "{{ 'SQL Server 2022 Express' not in vm300_installs_skip | default([]) }}"
+    vm300_sql2022_key: HKLM:\SOFTWARE\Microsoft\Microsoft SQL Server\MSSQL16.MSSQLSERVER\MSSQLServer
     # Windows accounts. A password is set from Vault only when the account is
     # created; Valia's is not in Vault, so a rebuild creates her account only
     # once it is stored there.
@@ -402,6 +429,13 @@
     - name: Machine | time zone (Sofia)
       ansible.windows.win_timezone:
         timezone: FLE Standard Time
+      tags: machine
+
+    # Programs that are not Unicode, TRZ Pro's installer among them, show
+    # Bulgarian Cyrillic (code page 1251). Takes effect at the next restart.
+    - name: Machine | language for non-Unicode programs (Bulgarian)
+      ansible.windows.win_region:
+        unicode_language: bg-BG
       tags: machine
 
     - name: Accounts | passwords from Vault
@@ -690,6 +724,51 @@
       failed_when: vm300_manual_installs_stop | default(true)
       when: vm300_missing | selectattr('manual', 'defined') | list | length > 0
       tags: installs
+
+    # --- SQL Server 2022: set up as VM 300's SQL Server 2014 is ----------------
+    # TRZ Pro signs in with its SQL login Micro, so sign-in is mixed mode. LAN
+    # clients use TCP 1433 with no SQL Browser. sa stays disabled; the
+    # Administrators group is sysadmin.
+    - name: SQL Server | mixed-mode sign-in, TCP on port 1433
+      ansible.windows.win_regedit:
+        path: "{{ vm300_sql2022_key }}{{ item.path }}"
+        name: "{{ item.name }}"
+        data: "{{ item.data }}"
+        type: "{{ item.type }}"
+      loop:
+        - {path: "", name: LoginMode, data: 2, type: dword}
+        - {path: \SuperSocketNetLib\Tcp, name: Enabled, data: 1, type: dword}
+        - {path: \SuperSocketNetLib\Tcp\IPAll, name: TcpPort, data: "1433", type: string}
+        - {path: \SuperSocketNetLib\Tcp\IPAll, name: TcpDynamicPorts, data: "", type: string}
+      loop_control:
+        label: "{{ item.name }}"
+      when: vm300_sql2022 | bool
+      notify: restart SQL Server
+      tags: sql
+
+    - name: SQL Server | SQL Browser and SQL telemetry off
+      ansible.windows.win_service:
+        name: "{{ item }}"
+        start_mode: disabled
+        state: stopped
+      loop: [SQLBrowser, SQLTELEMETRY]
+      when: vm300_sql2022 | bool
+      tags: sql
+
+    - name: SQL Server | sa disabled
+      ansible.windows.win_powershell:
+        script: |
+          [CmdletBinding(SupportsShouldProcess)] param()
+          if (-not (Get-Service MSSQLSERVER -ErrorAction SilentlyContinue)) { $Ansible.Changed = $true; return }
+          $c = New-Object System.Data.SqlClient.SqlConnection 'Server=lpc:.;Integrated Security=true;Connect Timeout=60'
+          $c.Open()
+          $q = $c.CreateCommand()
+          $q.CommandText = "SELECT is_disabled FROM sys.server_principals WHERE name = 'sa'"
+          $Ansible.Changed = -not [bool]$q.ExecuteScalar()
+          if ($Ansible.Changed -and -not $Ansible.CheckMode) { $q.CommandText = 'ALTER LOGIN sa DISABLE'; [void]$q.ExecuteNonQuery() }
+          $c.Close()
+      when: vm300_sql2022 | bool
+      tags: sql
 
     # --- Start-up: autologon, and Emo's session on demand ----------------------
     # Windows signs wizard in at boot. Emo is signed in only on request: the
@@ -1227,6 +1306,12 @@
       tags: [windows-mcp, secrets]
 
   handlers:
+    - name: restart SQL Server
+      ansible.windows.win_service:
+        name: MSSQLSERVER
+        state: restarted
+        force_dependent_services: true
+
     - name: restart sshd
       ansible.windows.win_service:
         name: sshd
