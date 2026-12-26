@@ -70,7 +70,8 @@ via NordVPN").
   **neko** container (upstream `ghcr.io/m1k1o/neko/nvidia-chromium`,
   DIGEST-pinned as `local.neko_image` in `main.tf`) serving its UI + signaling
   WebSocket on HTTP `:8080`. neko v3 streams **hardware H.264** (NVENC on the T4,
-  `nvcudah264enc` at 8 Mbps — not the legacy `nvh264enc`, whose presets the
+  `nvcudah264enc` at 8 Mbps and 60 fps, pointer left out of the picture (see
+  the phone layer below) — not the legacy `nvh264enc`, whose presets the
   T4's 595.x driver rejects, infra#129) plus **Opus audio** over WebRTC, at
   `NEKO_SCREEN=2560x1440@30` by default — an admin can change the resolution live
   from the UI, and a phone resizes it to its own shape (below). GPU scheduling: `nvidia.com/gpu=1` + a `viktorbarzin.me/gpumem`
@@ -110,8 +111,20 @@ via NordVPN").
   the session in control, and its client takes control at the first click, so
   the phone takes it (`/api/room/control/take`) once signed in and whenever a
   gesture starts after another session took it; otherwise the remote pointer
-  ignores drags. The layer draws no pointer of its own: the arrow is the one
-  in the video (`show-pointer=true`). The picture fills the screen, and a
+  ignores drags. The video leaves the pointer out (`show-pointer=false`), so
+  the pointer never waits for the stream: the layer draws it where the remote
+  pixel its clicks go to appears in the picture, with the remote cursor image
+  that neko's client puts on its input layer as a CSS cursor for the session
+  in control (an arrow until the first one arrives), and neko's client shows
+  it as a local cursor on a computer. The pointer is an element of the player
+  box, so it moves with the picture, zoom included. On an iPhone the picture
+  itself is copied frame by frame into a canvas in the box and the `<video>`
+  is hidden: iOS composites a `<video>` on a layer of its own, and on an
+  iPhone that layer was seen about 31 points below the element, so a pointer
+  placed by the page pointed above what the picture showed. If the hidden
+  video stops delivering frames for 6 s the copy stops and the video shows
+  again (`mirror` events, `ok=0`). The phone logs the decoded and reported
+  sizes (`geo` events). The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). Full screen uses the Fullscreen API where the browser
   has one. An iPhone browser tab has none, so there the page is made eight
@@ -129,7 +142,10 @@ via NordVPN").
   the Dynamic Island keeps a margin.
 
   **Screen size**: on a phone the remote screen takes the shape of the
-  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), through
+  picture's area at 1.5 remote pixels per phone point (`SCREEN_SCALE`), both
+  sides rounded to a multiple of 16 (H.264 codes 16-pixel blocks; any other
+  size travels padded with a crop, which an iPhone was seen to display scaled
+  against neko's input layer), through
   neko's `/api/room/screen` with the session the client stored, so the picture
   fills the screen in either orientation and text is readable without zooming.
   It follows turns and the browser's bars, not the keyboard, and pauses while

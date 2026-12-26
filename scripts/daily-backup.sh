@@ -48,6 +48,27 @@ check_manifest_size() {
     fi
 }
 
+# sqlite_copy <src> <dest>: copy the SQLite database <src>, which sits on a
+# read-only snapshot, to <dest>, with the rows still in its -wal.
+#
+# VACUUM INTO, not `.backup`: on a read-only snapshot of a WAL database the
+# app had open, `.backup` copies 100 pages per step, sees the -shm as changed
+# at each step and starts again from page 1, forever. Until 2026-12-26 that
+# hit the 300 s timeout every night for calibre app.db, navidrome and
+# immich-memories (20 of daily-backup's 30 minutes), and the cp fallback then
+# copied the .db without its -wal. VACUUM INTO reads in one transaction.
+# It refuses an existing <dest>, so last night's copy and any -wal or
+# -journal left beside it go first.
+sqlite_copy() {
+    local src=$1 dest=$2
+    rm -f "${dest}" "${dest}-wal" "${dest}-shm" "${dest}-journal"
+    timeout "${SQLITE_TIMEOUT:-300}" sqlite3 "file://${src}?mode=ro" \
+        "VACUUM INTO '${dest//\'/\'\'}'" 2>/dev/null
+}
+
+# Tests source the functions above without running a backup.
+[ "${DAILY_BACKUP_SOURCE_ONLY:-0}" = 1 ] && return 0
+
 # --- Locking ---
 # Track whether we got SIGTERM/SIGINT so cleanup can push a non-success metric.
 # Without this, a systemd timeout-kill leaves WeeklyBackupFailing alerts blind:
@@ -431,14 +452,14 @@ else
                         relpath="${dbfile#${PVC_MOUNT}/}"
                         dest_file="${BACKUP_ROOT}/sqlite-backup/${WEEK}/${ns_pvc}/${relpath}"
                         mkdir -p "$(dirname "${dest_file}")"
-                        # 5-min sqlite timeout — same hang-prevention idea
-                        # as rsync above. A corrupted SQLite or one held
-                        # open by a writer in the snapshot can otherwise
-                        # block .backup indefinitely.
-                        if timeout 300 sqlite3 "file://${dbfile}?mode=ro" ".backup '${dest_file}'" 2>/dev/null; then
+                        # sqlite_copy caps each database at 5 minutes, the
+                        # same hang guard as the rsync above; a corrupt one
+                        # falls back to a raw copy.
+                        if sqlite_copy "${dbfile}" "${dest_file}"; then
                             log "    SQLite: ${ns_pvc}/${relpath}"
                             echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
                         elif cp "${dbfile}" "${dest_file}" 2>/dev/null; then
+                            log "    SQLite (raw copy, VACUUM INTO failed): ${ns_pvc}/${relpath}"
                             echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
                         fi
                     fi

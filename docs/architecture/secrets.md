@@ -123,7 +123,7 @@ Vault DB engine provides automatic 7 days credential rotation for:
 - phpipam, plus the read-only `mysql-phpipam-read`
 - verify-probe
 
-**PostgreSQL databases** (10):
+**PostgreSQL databases** (11):
 - health
 - linkwarden
 - affine
@@ -134,6 +134,7 @@ Vault DB engine provides automatic 7 days credential rotation for:
 - shlink (`pg-shlink`)
 - freshrss (`pg-freshrss`)
 - grafana (`pg-grafana`, Tuesday 10:02)
+- forgejo (`pg-forgejo`, Tuesday 10:09; Reloader restarts Forgejo, about 80 s of git and CI outage each week)
 
 **Excluded from rotation**:
 - authentik (uses PgBouncer, incompatible with rotation)

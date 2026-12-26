@@ -145,13 +145,9 @@ vault kv get -field=router_token_sofia secret/wifi | ssh -o BatchMode=yes "$ROUT
 mqtt_agent=$(vault kv get -field=mqtt_sofia_agent secret/wifi)
 mqtt_bridge=$(vault kv get -field=mqtt_sofia_bridge secret/wifi)
 printf -- '-u site-agent\n-P %s\n' "$mqtt_agent" | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/site-agent.mqtt"
-# mosquitto-nossl has no mosquitto_passwd: the hash is made here, and a line
-# that still matches its password is kept, so a rerun changes nothing.
-passwd_cur=$(mktemp)
-ssh -o BatchMode=yes "$ROUTER" 'cat /etc/mosquitto/passwd 2>/dev/null || true' >"$passwd_cur"
-printf 'site-agent\t%s\n' "$mqtt_agent" | python3 "$SA_DIR/mosquitto_passwd.py" "$passwd_cur" |
-	ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/mosquitto.passwd"
-rm -f "$passwd_cur"
+# Plain text: mosquitto-nossl is built without OpenSSL and compares the
+# password file as written, so a PBKDF2 line never matches. Mode 600.
+printf 'site-agent:%s\n' "$mqtt_agent" | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/mosquitto.passwd"
 # The bridge's password sits in mosquitto.conf, so the file is mode 600.
 cat <<CONF | ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/mosquitto.conf"
 # Written by scripts/sofia-flint/provision.sh. Presence trackers from
@@ -648,6 +644,9 @@ if [ "$(uci -q get mosquitto.owrt.use_uci)" = 1 ]; then
 	installed="$installed /etc/mosquitto/uci"
 	echo "changed: mosquitto reads /etc/mosquitto/mosquitto.conf"
 fi
+# Mosquitto reads both files only at start, so a change restarts it below.
+cmp -s /tmp/mosquitto.conf /etc/mosquitto/mosquitto.conf || installed="$installed /etc/mosquitto/mosquitto.conf"
+cmp -s /tmp/mosquitto.passwd /etc/mosquitto/passwd || installed="$installed /etc/mosquitto/passwd"
 install /tmp/mosquitto.conf /etc/mosquitto/mosquitto.conf 600
 install /tmp/mosquitto.passwd /etc/mosquitto/passwd 600
 chown mosquitto:mosquitto /etc/mosquitto/mosquitto.conf /etc/mosquitto/passwd

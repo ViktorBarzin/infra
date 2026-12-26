@@ -10664,9 +10664,8 @@ serverFiles:
           # The Sofia Flint's backup WAN (docs/architecture/networking.md,
           # "Backup WAN through rpi-sofia"): kmwan's view of each line, from
           # scripts/sofia-flint/sofia_kmwan.lua. While the Flint is on the
-          # backup line, homelab traffic has no internet by design, so
-          # InternetEgressDown fires too and Slack hears of both only once A1
-          # returns; the household stays online.
+          # backup line the whole flat, homelab included, leaves through it
+          # at up to 60 Mbit/s, so this alert reaches Slack during the outage.
           - alert: FlintSofiaOnBackupWan
             expr: sofia_kmwan_online{job="flint-sofia", interface="wan"} == 0 and on() sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 1
             for: 1m
@@ -10674,14 +10673,16 @@ serverFiles:
               severity: critical
               subsystem: flint-sofia
             annotations:
-              summary: "The Sofia home router is on the backup WAN: A1 is down, the household runs over the Vermont complex line, the homelab has no internet"
+              summary: "The Sofia home router is on the backup WAN: A1 is down, the flat and the homelab run over the Vermont complex line at up to 60 Mbit/s"
               description: >-
                 kmwan on 192.168.1.1 sees A1 (wan, eth2) offline and the
                 backup line (secondwan, eth1.40 via rpi-sofia) online. It
                 switches back on its own when A1 answers its pings again.
                 Check: `cat /proc/gl-kmwan/config /proc/gl-kmwan/status`,
-                `logread -e sofia-kmwan`, `ifstatus wan`. Public services,
-                the London tunnel and IPv6 are down until A1 returns.
+                `logread -e sofia-kmwan`, `ifstatus wan`. Services behind
+                Cloudflare's tunnel stay up; services on the public address
+                176.12.22.76, the WireGuard sites and IPv6 are down until A1
+                returns.
           - alert: FlintSofiaBackupWanDown
             expr: sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 0 or (absent(sofia_kmwan_online{job="flint-sofia", interface="secondwan"}) and on() (max(up{job="flint-sofia"}) == 1))
             for: 15m

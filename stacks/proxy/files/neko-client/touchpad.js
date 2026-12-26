@@ -104,6 +104,41 @@
     window.matchMedia('(pointer: coarse)').matches;
   if (!isTouch) { restoreScreen(); return; }
 
+  // The picture's connection, for checking delay on real phone networks: one
+  // `rtc` event every 20 s while it plays (round trip, jitter buffer, frame
+  // rate, bitrate, losses and the path: relay, srflx or host).
+  const pcs = [];
+  if (window.RTCPeerConnection) {
+    const P = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends P {
+      constructor(...a) { super(...a); pcs.push(this); }
+    };
+  }
+  let rtcPrev = null;
+  setInterval(async () => {
+    const pc = pcs.find((p) => p.connectionState === 'connected');
+    if (!pc || document.hidden) return;
+    let v = null, pair = null;
+    const kinds = {};
+    (await pc.getStats()).forEach((x) => {
+      if (x.type === 'inbound-rtp' && x.kind === 'video') v = x;
+      if (x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded') pair = x;
+      if (x.type === 'local-candidate' || x.type === 'remote-candidate') kinds[x.id] = x.candidateType;
+    });
+    if (!v) return;
+    const d = (k) => (rtcPrev ? (v[k] || 0) - (rtcPrev[k] || 0) : 0);
+    const shown = d('jitterBufferEmittedCount');
+    log('rtc', {
+      rtt: pair ? Math.round(1000 * (pair.currentRoundTripTime || 0)) : '',
+      jb: shown ? Math.round(1000 * d('jitterBufferDelay') / shown) : '',
+      fps: v.framesPerSecond || '', w: v.frameWidth, h: v.frameHeight,
+      kbps: rtcPrev ? Math.round(8 * d('bytesReceived') / (v.timestamp - rtcPrev.timestamp)) : '',
+      lost: d('packetsLost'), nack: d('nackCount'), freeze: d('freezeCount'), drop: d('framesDropped'),
+      path: pair ? kinds[pair.localCandidateId] + '/' + kinds[pair.remoteCandidateId] : '',
+    });
+    rtcPrev = v;
+  }, 20000);
+
   const TAP_MS = 280;            // a touch shorter than this, that did not move, is a tap
   const SLOP_PX = 9;             // finger travel before a touch counts as movement
   const LONG_PRESS_MS = 550;     // a still finger held this long is a right click
@@ -152,6 +187,7 @@
     container.style.transformOrigin = '0 0';
     container.style.transform = zoom.s === 1 && !zoom.tx && !zoom.ty ? '' :
       'translate(' + zoom.tx + 'px,' + zoom.ty + 'px) scale(' + zoom.s + ')';
+    drawCursor();
   }
 
   function clampZoom() {
@@ -211,6 +247,7 @@
     cursor.x = (x - r.left) / r.width;
     cursor.y = (y - r.top) / r.height;
     mouse('mousemove');
+    drawCursor();
   }
 
   // ------------------------------------------------------------ remote input
@@ -273,6 +310,7 @@
     cursor.y = Math.min(1, Math.max(0, cursor.y + dy * g / r.height));
     followCursor();
     mouse('mousemove');
+    drawCursor();
     scheduleHit();
   }
 
@@ -404,10 +442,12 @@
   document.addEventListener('gesturestart', (e) => { if (owns(e.target)) e.preventDefault(); });
 
   // ----------------------------------------------------------------- keyboard
+  // Remote screen pixels under the pointer, as neko maps the input layer: the
+  // layer's box against the screen size the server reports (not the decoded
+  // video's size, which can differ, see pictureBox).
   function remotePoint() {
-    const v = container && container.querySelector('video');
-    const w = (v && v.videoWidth) || 0, h = (v && v.videoHeight) || 0;
-    return { x: Math.round(cursor.x * w), y: Math.round(cursor.y * h), ok: w > 0 };
+    const s = remoteSize();
+    return { x: Math.round(cursor.x * s.width), y: Math.round(cursor.y * s.height), ok: s.width > 0 };
   }
 
   // Whether the remote element under the resting pointer takes text.
@@ -554,6 +594,136 @@
     }
   }
 
+  // ------------------------------------------------------------------ pointer
+  // The phone draws the remote pointer itself, at its own idea of where the
+  // pointer is (the same spot clicks go to), so it moves with the finger; the
+  // video leaves it out (show-pointer=false in the broker's capture pipeline).
+  // The picture is the remote one: neko's client sets the remote cursor image
+  // as the CSS cursor of its input layer for whoever is in control, which a
+  // touch screen never shows, so it is read from there. An arrow stands in
+  // until the first one arrives.
+  const ARROW = 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="25" viewBox="0 0 17 25">' +
+    '<path d="M1 1v20l5-5 3.5 7.5 3-1.4L9 14.7h7z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/></svg>');
+  const pointer = document.createElement('img');
+  pointer.className = 'tp-pointer';
+  pointer.alt = '';
+  let shape = { src: ARROW, x: 1, y: 1 };
+  pointer.src = ARROW;
+  pointer.addEventListener('load', () => drawCursor());
+  function readShape() {
+    const m = /url\(["']?(.+?)["']?\)\s+(\d+)\s+(\d+)/.exec(overlay ? overlay.style.cursor : '');
+    if (!m || m[1] === shape.src) return;
+    shape = { src: m[1], x: +m[2], y: +m[3] };
+    pointer.src = shape.src;
+  }
+  // The remote screen size neko reports (fitScreen and the video's resize
+  // events read it); the decoded video's size until then.
+  let remoteScreen = null;
+  function remoteSize() {
+    if (remoteScreen) return remoteScreen;
+    const v = container && container.querySelector('video');
+    return { width: (v && v.videoWidth) || 0, height: (v && v.videoHeight) || 0 };
+  }
+  function readScreen() {
+    return screenApi().then((c) => {
+      if (c && c.width) remoteScreen = { width: c.width, height: c.height };
+      drawCursor();
+    });
+  }
+
+  // Where the picture is on the page (for the geo log): the decoded video
+  // fitted into its element. neko sizes the player box, and the input layer
+  // that maps touches to the remote screen, to the screen size the server
+  // reports; the two agree while the decoded picture is that size.
+  function pictureBox() {
+    const v = container && container.querySelector('video');
+    const r = v ? v.getBoundingClientRect() : rect();
+    const vw = (v && v.videoWidth) || 0, vh = (v && v.videoHeight) || 0;
+    if (!vw || !vh) { const s = remoteSize(); return { left: r.left, top: r.top, k: s.width ? r.width / s.width : 1 }; }
+    const k = Math.min(r.width / vw, r.height / vh); // page pixels per remote pixel
+    return { left: r.left + (r.width - vw * k) / 2, top: r.top + (r.height - vh * k) / 2, k };
+  }
+
+  // The pointer lives in the player box, next to the picture, in the box's
+  // own pixels: it moves with the picture whatever the page around it does,
+  // zoom included. Remote pixel (X, Y) is where the decoded picture, fitted
+  // into the box, shows it.
+  function drawCursor() {
+    const v = container && container.querySelector('video');
+    const s = remoteSize();
+    const bw = container ? container.clientWidth : 0, bh = container ? container.clientHeight : 0;
+    const vw = (v && v.videoWidth) || s.width, vh = (v && v.videoHeight) || s.height;
+    if (!overlay || mode !== 'trackpad' || !document.documentElement.classList.contains('tp-ready') ||
+        !bw || !bh || !vw || !vh) {
+      pointer.style.display = 'none';
+      return;
+    }
+    const k = Math.min(bw / vw, bh / vh); // box pixels per remote pixel
+    const x = (bw - vw * k) / 2 + cursor.x * s.width * k, y = (bh - vh * k) / 2 + cursor.y * s.height * k;
+    pointer.style.display = 'block';
+    pointer.style.width = pointer.naturalWidth * k + 'px';
+    pointer.style.transform = 'translate(' + (x - shape.x * k) + 'px,' + (y - shape.y * k) + 'px)';
+  }
+
+  // iPhone: the picture is copied into a canvas in the page, and the <video>
+  // is hidden. iOS composites a <video> on a layer of its own, and on Viktor's
+  // iPhone that layer sat about 31 points below the element: the pointer,
+  // drawn by the page where the remote pointer was, pointed above what the
+  // picture showed there (and the old ring sat above the video's own arrow).
+  // A canvas is drawn where the page puts it. If no frame comes through (an
+  // iOS that stops decoding a hidden video), the video is shown again.
+  const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let mirror = null; // { video, canvas, frames }
+  function mirrorVideo(v) {
+    if (!IOS || !v.requestVideoFrameCallback || (mirror && mirror.video === v)) return;
+    if (mirror) { mirror.video.classList.remove('tp-mirrored'); mirror.canvas.remove(); }
+    const c = document.createElement('canvas');
+    c.className = 'tp-mirror';
+    v.after(c);
+    const g = c.getContext('2d', { alpha: false });
+    const m = mirror = { video: v, canvas: c, frames: 0 };
+    const paint = () => {
+      if (mirror !== m) return;
+      if (v.videoWidth) {
+        if (c.width !== v.videoWidth || c.height !== v.videoHeight) { c.width = v.videoWidth; c.height = v.videoHeight; }
+        g.drawImage(v, 0, 0, c.width, c.height);
+        m.frames++;
+      }
+      v.requestVideoFrameCallback(paint);
+    };
+    v.requestVideoFrameCallback(paint);
+    v.classList.add('tp-mirrored');
+    let seen = 0, quiet = 0, said = false;
+    const watch = setInterval(() => {
+      if (mirror !== m) { clearInterval(watch); return; }
+      if (v.paused || v.readyState < 2) return; // nothing to show yet
+      quiet = m.frames === seen ? quiet + 1 : 0;
+      seen = m.frames;
+      if (m.frames && !said) { said = true; log('mirror', { ok: 1 }); }
+      if (quiet >= 2) { // 6 s without a frame while the video plays
+        clearInterval(watch);
+        mirror = null;
+        v.classList.remove('tp-mirrored');
+        c.remove();
+        log('mirror', { ok: 0, frames: m.frames });
+      }
+    }, 3000);
+  }
+
+  // Sizes as this phone sees them, to check the pointer against the picture
+  // on a real device: decoded video, reported screen, input box, picture.
+  function logGeo(why) {
+    const v = container && container.querySelector('video');
+    if (!v || !overlay) return;
+    const r = rect(), d = pictureBox(), s = remoteSize(), q = v.getBoundingClientRect();
+    const f = (a) => a.map((n) => Math.round(n * 10) / 10).join(',');
+    log('geo', { why, video: v.videoWidth + 'x' + v.videoHeight, screen: s.width + 'x' + s.height,
+                 box: f([r.left, r.top, r.width, r.height]), el: f([q.left, q.top, q.width, q.height]),
+                 pic: f([d.left, d.top, v.videoWidth * d.k, v.videoHeight * d.k]), dpr: window.devicePixelRatio });
+  }
+
   // ------------------------------------------------------------------ toolbar
   const bar = document.createElement('div');
   bar.className = 'tp-bar';
@@ -594,6 +764,7 @@
     bar.querySelector('[data-act=zoom]').hidden = zoom.s === 1;
     bar.querySelector('[data-act=fullscreen]').hidden = standalone() || !!document.fullscreenElement;
     if (mode !== 'trackpad' && zoom.s !== 1) { zoom.s = 1; clampZoom(); applyZoom(); }
+    drawCursor();
   }
 
   bar.addEventListener('click', (e) => {
@@ -734,14 +905,19 @@
     if (!overlay || nekoUi || keyboardUp() || document.hidden) return;
     const r = overlay.closest('[data-testid="player"]').getBoundingClientRect();
     if (r.width < 120 || r.height < 120) return;
-    const w = Math.min(2560, Math.round(r.width * SCREEN_SCALE / 8) * 8);
-    const h = Math.min(2560, Math.round(r.height * SCREEN_SCALE / 2) * 2);
+    // Both sides a multiple of 16: H.264 codes 16-pixel blocks, so any other
+    // size is sent padded with a crop instruction, and an iPhone showed such a
+    // picture scaled against its input layer (the pointer drifted towards the
+    // edges while lining up in the centre; Chrome crops it correctly).
+    const w = Math.min(2560, Math.round(r.width * SCREEN_SCALE / 16) * 16);
+    const h = Math.min(2560, Math.round(r.height * SCREEN_SCALE / 16) * 16);
     const cur = await screenApi();
     if (!cur || !cur.width) { // not signed in yet
       if (++fitTries < 40) scheduleFit(3000);
       return;
     }
     fitTries = 0;
+    remoteScreen = { width: cur.width, height: cur.height };
     if (!me) ensureHost(true); // signed in now
     if (Math.abs(cur.width - w) <= 16 && Math.abs(cur.height - h) <= 16) return;
     // neko's rates are multiples of 5; a 29 is an earlier retry (below).
@@ -755,6 +931,7 @@
       if (await screenApi({ width: w, height: h, rate: r })) { set = r; break; }
     }
     if (set) api('screen', { set: w + 'x' + h, prev: cur.width + 'x' + cur.height + '@' + rate });
+    await readScreen(); // the size it took, which neko may round
     log('fit', { size: w + 'x' + h, from: cur.width + 'x' + cur.height, rate: set,
                  vw: window.innerWidth, vh: window.innerHeight, o: String(window.orientation) });
   }
@@ -802,6 +979,8 @@
     overlay = o;
     container = box;
     document.documentElement.classList.add('tp-ready');
+    new MutationObserver(() => { readShape(); drawCursor(); }).observe(o, { attributes: true, attributeFilter: ['style'] });
+    readShape();
     // A plain keyboard: no capitals, corrections or suggestions to rewrite
     // what reaches the remote page.
     for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['autocomplete', 'off'],
@@ -817,18 +996,22 @@
     o.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && kbdAuto === 'omnibox') setTimeout(closeKeyboard, 150);
     });
+    container.append(pointer);
     const video = container.querySelector('video');
     if (video) {
+      mirrorVideo(video);
       video.addEventListener('loadedmetadata', () => { scheduleHit(0); scheduleFit(300); });
       // A new remote screen size: send the phone's pointer position again.
       video.addEventListener('resize', () => {
         if (mode === 'trackpad' && video.videoWidth) mouse('mousemove');
+        readScreen().then(() => setTimeout(() => logGeo('resize'), 1500));
         scheduleHit(0);
       });
     }
     scheduleHit(0);
     scheduleFit(300);
     setTimeout(() => ensureHost(true), 1500);
+    setTimeout(() => logGeo('attach'), 6000);
     // The client re-letterboxes the picture when the stream starts or the
     // remote resolution changes, without a window resize: follow it.
     new ResizeObserver(() => { clampZoom(); applyZoom(); }).observe(o);

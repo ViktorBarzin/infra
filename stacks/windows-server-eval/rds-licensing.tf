@@ -12,9 +12,10 @@
 # a purchased licence. Fine for this homelab eval box; do not rely on it for a
 # billed workload.
 #
-# The grace period (120 days from 2026-12-26, so ~2026-04-25) and the OS
-# evaluation (180 days, expires 2027-06-24) are independent clocks. This stack
-# only removes the RDS grace-period cliff; the OS eval still ends 2027-06-24.
+# The RDS grace period (120 days from 2026-12-26, so ~2026-04-25) is independent
+# of OS licensing. This stack only removes the RDS grace-period cliff; the OS
+# licence is handled in kms-activation.tf, which converted the box out of
+# evaluation and KMS-activated it on a renewing 180-day cycle.
 #
 # Idempotent: activation is skipped when GetActivationStatus is already 0
 # (activated), so re-applies make no second clearinghouse call. The mode and

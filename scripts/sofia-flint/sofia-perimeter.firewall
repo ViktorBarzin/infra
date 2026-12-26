@@ -196,14 +196,20 @@ sofia_perimeter() {
 	hook "$IPT" nat POSTROUTING -o "$LAN" -j sofia_tailnet_snat
 
 	# Backup WAN (secondwan, eth1.40 to rpi-sofia and the Vermont complex line,
-	# docs/architecture/networking.md "Backup WAN through rpi-sofia"): only the
-	# home LAN and the guest Wi-Fi fail over. The networks behind OPNsense, the
-	# transit link and the WireGuard sites stay on A1: their traffic is
-	# rejected here while the router is on the backup line. The router's own
+	# docs/architecture/networking.md "Backup WAN through rpi-sofia"): the
+	# whole Sofia flat fails over: home LAN, guest and IoT Wi-Fi, and the
+	# homelab behind OPNsense (its VLANs in 10/8, and its own transit address,
+	# which its tailnet traffic leaves from), so the devvm keeps its internet
+	# while A1 is down (Viktor, 2026-12-26). The 60 Mbit/s cap on the Pi still
+	# keeps the complex cameras' share. Anything else,
+	# such as a WireGuard site's traffic, is rejected here. The router's own
 	# traffic (DNS, Tailscale, its probes) is not forwarded and always passes.
 	chain "$IPT" filter sofia_backupwan
 	$IPT -A sofia_backupwan -s 192.168.1.0/24 -j RETURN
 	$IPT -A sofia_backupwan -s 192.168.11.0/24 -j RETURN
+	$IPT -A sofia_backupwan -s 192.168.12.0/24 -j RETURN
+	$IPT -A sofia_backupwan -s 10.0.0.0/8 -j RETURN
+	$IPT -A sofia_backupwan -s 172.31.255.0/30 -j RETURN
 	$IPT -A sofia_backupwan -m limit --limit 6/min -j LOG --log-prefix "sofia-backupwan: "
 	$IPT -A sofia_backupwan -j REJECT
 	hook "$IPT" filter FORWARD -o "$BACKUP_WAN" -j sofia_backupwan

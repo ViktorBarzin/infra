@@ -61,6 +61,27 @@ html.tp-touch.tp-scroll body {
 }
 html.tp-touch.tp-scroll body { min-height: var(--tp-page-h, 800vh); }
 
+/* The remote pointer, drawn by the phone in the player box (touchpad.js). */
+.tp-pointer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 2;
+  display: none;
+  max-width: none;
+}
+/* iPhone: the picture, copied from the hidden <video> into the page. */
+.tp-mirror {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+video.tp-mirrored { opacity: 0 !important; }
+
 /* Connection-bar style toolbar: a small handle at the top centre that opens a
    row of buttons, like the Windows App session bar. */
 .tp-bar {
