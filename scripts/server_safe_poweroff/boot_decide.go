@@ -22,6 +22,9 @@ const (
 	nodeResetWait   = 30 * time.Minute // watchdog.node-reset
 	windowMax       = 2 * time.Hour    // watchdog.window-closes
 	appCheckWait    = 30 * time.Minute // issue.apps
+	agentFirstWait  = time.Hour        // watchdog.vm-hung: an agent not yet heard from in the window
+	idracJobMax     = 45 * time.Minute // watchdog.idrac-job: the longest a running job holds the host heal
+	hostRetries     = 3                // watchdog.host-heal: ForceRestarts the iDRAC may refuse in a window
 	offRestartGrace = 10 * time.Minute // a ForceRestart may read as Off for a moment
 	reportMaxAge    = 24 * time.Hour   // stop waiting for "apps released"
 	timelineMax     = 100
@@ -74,10 +77,17 @@ type bootWindow struct {
 	SilentSince int64 `json:"silent_since,omitempty"`
 	// GuestsAnswered: the host heal found the host running its VMs and
 	// reported it instead (watchdog.guests-answer).
-	GuestsAnswered bool             `json:"guests_answered,omitempty"`
-	Healed         map[string]int64 `json:"healed,omitempty"`  // heal key -> when it was taken
-	Would          map[string]bool  `json:"would,omitempty"`   // heal keys reported as "would"
-	Suspect        map[string]int64 `json:"suspect,omitempty"` // VM reset key -> the run it first looked hung
+	GuestsAnswered bool `json:"guests_answered,omitempty"`
+	// HostBootAt: when the newest boot the wrapper reported in this window
+	// started (now less its uptime), so a slow boot is not counted as hung
+	// from the old boot's shutdown.
+	HostBootAt   int64            `json:"host_boot_at,omitempty"`
+	JobWaitSince int64            `json:"job_wait_since,omitempty"` // watchdog.idrac-job
+	HostTries    int              `json:"host_tries,omitempty"`     // ForceRestarts the iDRAC refused
+	AgentSeen    map[string]bool  `json:"agent_seen,omitempty"`     // VM ID -> its agent answered in this window
+	Healed       map[string]int64 `json:"healed,omitempty"`         // heal key -> when it was taken
+	Would        map[string]bool  `json:"would,omitempty"`          // heal keys reported as "would"
+	Suspect      map[string]int64 `json:"suspect,omitempty"`        // VM reset key -> the run it first looked hung
 }
 
 type bootReport struct {
@@ -200,6 +210,10 @@ func decideBoot(st *bootState, o bootObs) bootDecision {
 	now := o.Now.Unix()
 	prev := st.LastPower
 	st.LastPower = o.Power
+	if w := st.Window; w != nil && !o.VMsKnown {
+		// watchdog.vm-hung-twice: a run that cannot see the VMs breaks the row.
+		clear(w.Suspect)
+	}
 
 	if o.Power != "On" {
 		st.SilentHeld = false
@@ -332,60 +346,86 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			st.note(now, d.NeedsHuman)
 		}
 		st.Window = nil
-		// watchdog.heals-once-per-hang: only a window that used its host heal
-		// on this silence holds; one whose heal the UPS gate, a pause or a
-		// drill held back leaves the next window free to send it.
-		st.SilentHeld = !w.Drill && o.BootID == "" && !o.PVEUp && (w.ForceRestartAt > 0 || w.GuestsAnswered)
+		// watchdog.heals-once-per-hang: only a window that sent its
+		// ForceRestart holds. One whose heal the UPS gate, a pause, a running
+		// job or guests answering held back leaves the next window free to
+		// try, and a drill window leaves the hold as it was.
+		if !w.Drill {
+			st.SilentHeld = o.BootID == "" && !o.PVEUp && w.ForceRestartAt > 0
+		}
 		return
 	}
 	if w.NeedsHuman {
 		return
 	}
 
-	// watchdog.host-heal: :8006 has not answered since the window opened,
-	// or :8006 and ssh both went silent after the host had answered.
-	if o.BootID == "" && !o.PVEUp {
+	if o.Uptime > 0 {
+		if b := now - o.Uptime; b > w.HostBootAt {
+			w.HostBootAt = b
+		}
+	}
+
+	// watchdog.host-heal: :8006 has not answered since the window opened or
+	// the newest boot started, or :8006 and ssh both went silent after the
+	// host had answered.
+	silent := o.BootID == "" && !o.PVEUp
+	if silent {
 		if w.SilentSince == 0 {
 			w.SilentSince = now
 		}
 	} else {
 		w.SilentSince = 0
 	}
+	if w.GuestsAnswered && silent && !guestsRun(o) {
+		// The VMs went quiet too: the host may have hung for real since.
+		w.GuestsAnswered = false
+		w.SilentSince = now
+		st.note(now, "the host's VMs stopped answering too: the host heal applies again 15 min from now")
+	}
 	downSince := w.SilentSince
 	if w.ProxmoxUpAt == 0 {
-		downSince = w.OpenedAt
+		downSince = max(w.OpenedAt, w.HostBootAt)
 	}
-	if downSince > 0 {
+	if downSince > 0 && !w.GuestsAnswered {
 		if w.ForceRestartAt > 0 {
-			if waited(now, w.ForceRestartAt, restartWait) {
+			// After the ForceRestart, count from it, or from a new silence
+			// or a new boot that came after it.
+			if waited(now, max(w.ForceRestartAt, downSince), restartWait) {
 				w.NeedsHuman = true
 				d.NeedsHuman = "needs a human: Proxmox (:8006) is still silent 15 min after the ForceRestart; the watchdog acts on nothing more in this window"
+				if w.ProxmoxUpAt > 0 && w.SilentSince > w.ForceRestartAt {
+					d.NeedsHuman = "needs a human: the host came back after the ForceRestart, then :8006 and ssh went silent again for 15 min; the watchdog acts on nothing more in this window"
+				}
 				st.note(now, d.NeedsHuman)
 			}
 			return
 		}
-		if w.GuestsAnswered {
+		if !waited(now, downSince, hostHealWait) {
 			return
 		}
-		if waited(now, downSince, hostHealWait) {
-			if guestsRun(o) && !w.Drill {
-				// watchdog.guests-answer: the host runs its VMs, so it is not
-				// a hung boot, whatever :8006 and ssh say (pmxcfs down, for one:
-				// root's authorized_keys lives on it). A drill skips this: it
-				// never power-cycles the host anyway.
-				w.GuestsAnswered = true
-				d.NeedsHuman = "needs a human: Proxmox (:8006) is silent but its VMs run (OPNsense or Home Assistant answer, or the wrapper lists a running VM); the watchdog does not power-cycle the host"
-				st.note(now, d.NeedsHuman)
-				return
-			}
+		if guestsRun(o) && !w.Drill {
+			// watchdog.guests-answer: the host runs its VMs, so it is not
+			// a hung boot, whatever :8006 and ssh say (pmxcfs down, for one:
+			// root's authorized_keys lives on it). The VM and node heals go
+			// on below. A drill skips this: it never power-cycles the host.
+			w.GuestsAnswered = true
+			d.NeedsHuman = "needs a human: Proxmox (:8006) is silent but its VMs run (OPNsense or Home Assistant answer, or the wrapper lists a running VM); the watchdog does not power-cycle the host"
+			st.note(now, d.NeedsHuman)
+		} else {
 			if o.IDRACJob != "" {
 				// watchdog.idrac-job: a ForceRestart could cut a firmware
-				// flash short; wait for the job.
-				if !w.Would["idrac-job"] {
-					w.Would["idrac-job"] = true
+				// flash short; wait for the job, but not for a stuck one.
+				if w.JobWaitSince == 0 {
+					w.JobWaitSince = now
 					st.note(now, "the host heal waits for an iDRAC job that is running: "+o.IDRACJob)
 				}
-				return
+				if now-w.JobWaitSince < secs(idracJobMax) {
+					return
+				}
+				if !w.Would["idrac-job-over"] {
+					w.Would["idrac-job-over"] = true
+					st.note(now, fmt.Sprintf("the iDRAC job has held the host heal %s: the heal goes on", fmtDur(now-w.JobWaitSince)))
+				}
 			}
 			if w.Drill && !w.DryRun {
 				// watchdog.drill: no drill power-cycles the host.
@@ -402,21 +442,20 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 				}
 				return
 			}
-			why := fmt.Sprintf("Proxmox (:8006) silent %s after the window opened", fmtDur(age))
+			why := fmt.Sprintf("Proxmox (:8006) silent %s after the window opened", fmtDur(now-downSince))
 			if w.ProxmoxUpAt > 0 {
 				why = fmt.Sprintf("Proxmox (:8006) and the host's ssh silent for %s after they had answered", fmtDur(now-downSince))
 			}
 			d.Heals = []heal{{Kind: healHostRestart, Why: why}}
+			return
 		}
-		return
 	}
 	if !o.VMsKnown {
-		clear(w.Suspect) // a run that could not see the VMs breaks "two runs in a row"
 		return
 	}
 
 	vms := bootOrder(o.VMs)
-	if waited(now, w.ProxmoxUpAt, vmStartWait) {
+	if w.ProxmoxUpAt > 0 && waited(now, w.ProxmoxUpAt, vmStartWait) {
 		for _, vm := range vms {
 			h := heal{Kind: healVMStart, VMID: vm.ID, Name: vm.Name, Why: fmt.Sprintf("stopped %s after Proxmox came up", fmtDur(now-w.ProxmoxUpAt))}
 			if vm.Status == "stopped" && w.Healed[h.key()] == 0 {
@@ -424,7 +463,13 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			}
 		}
 	}
+	if w.AgentSeen == nil {
+		w.AgentSeen = map[string]bool{}
+	}
 	for _, vm := range vms {
+		if vm.AgentOK {
+			w.AgentSeen[fmt.Sprint(vm.ID)] = true
+		}
 		h := heal{Kind: healVMReset, VMID: vm.ID, Name: vm.Name, Why: hungWhy(vm)}
 		switch {
 		case vm.Status != "running":
@@ -440,7 +485,13 @@ func (st *bootState) windowStep(o bootObs, d *bootDecision) {
 			w.Suspect[h.key()] = now
 			continue
 		}
-		if w.runFor(vm, now) < secs(vmHungWait-runSlack) {
+		wait := vmHungWait
+		if vm.QMP == "running" && vm.Agent && !vm.AgentOK && !w.AgentSeen[fmt.Sprint(vm.ID)] {
+			// An agent not yet heard from may be a slow guest boot, such as
+			// Windows installing updates before its services start.
+			wait = agentFirstWait
+		}
+		if w.runFor(vm, now) < secs(wait-runSlack) {
 			continue
 		}
 		if w.Healed[h.key()] == 0 {

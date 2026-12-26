@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -108,7 +109,7 @@ func performResetType(cred idracCredentials, resetType ResetType) error {
 	body, _ := io.ReadAll(resp.Body)
 	// Redfish reset actions return 200, 202 or 204 on success.
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("reset %q unexpected status %d: %s", resetType, resp.StatusCode, string(body))
+		return fmt.Errorf("reset %q unexpected status %d: %s: %w", resetType, resp.StatusCode, string(body), errResetRefused)
 	}
 	glog.Warningf("Reset %q accepted by iDRAC (HTTP %d).", resetType, resp.StatusCode)
 	return nil
@@ -119,10 +120,16 @@ type idracClient struct{ cred idracCredentials }
 
 func (c idracClient) forceRestart() error { return performResetType(c.cred, ForceRestart) }
 
+// errResetRefused: the iDRAC answered a reset with an error status, so the
+// reset was not done. A transport error is not this: the reset may have gone
+// through.
+var errResetRefused = errors.New("refused by the iDRAC")
+
 // idracJob is one entry of the iDRAC's job queue.
 type idracJob struct {
 	ID       string `json:"Id"`
 	Name     string `json:"Name"`
+	JobType  string `json:"JobType"`
 	JobState string `json:"JobState"`
 }
 
@@ -142,25 +149,41 @@ func (c idracClient) runningJob() (string, error) {
 		return "", fmt.Errorf("iDRAC jobs: %v", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("iDRAC jobs: HTTP %d", resp.StatusCode)
+	}
 	var body struct {
 		Members []idracJob `json:"Members"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return "", fmt.Errorf("iDRAC jobs: HTTP %d: %v", resp.StatusCode, err)
+		return "", fmt.Errorf("iDRAC jobs: %v", err)
 	}
-	return runningJobOf(body.Members), nil
+	return runningJobOf(body.Members)
 }
 
-// runningJobOf is the first job in a running state. A job that is only
-// scheduled does not count: one that never runs would block the heal forever.
-func runningJobOf(jobs []idracJob) string {
+// runningJobOf is the first firmware, BIOS or RAID job in a running state.
+// Other job types, and a job that is only scheduled, do not count: neither
+// can be cut short by a reset, and a stale one would hold the heal.
+func runningJobOf(jobs []idracJob) (string, error) {
+	states := 0
 	for _, j := range jobs {
+		if j.JobState != "" {
+			states++
+		}
+		switch j.JobType {
+		case "FirmwareUpdate", "BIOSConfiguration", "RAIDConfiguration":
+		default:
+			continue
+		}
 		switch strings.ToLower(j.JobState) {
 		case "running", "downloading", "starting":
-			return fmt.Sprintf("%s %s (%s)", j.ID, j.Name, j.JobState)
+			return fmt.Sprintf("%s %s (%s)", j.ID, j.Name, j.JobState), nil
 		}
 	}
-	return ""
+	if len(jobs) > 0 && states == 0 {
+		return "", errors.New("iDRAC jobs: no job carries a JobState; the $expand query is not honoured")
+	}
+	return "", nil
 }
 
 // lifecycleSince returns the lifecycle log entries created at or after since,

@@ -73,3 +73,27 @@ func TestForgejoClientNotFound(t *testing.T) { // issue.repeat
 		}
 	}
 }
+
+// The job list as this R730's iDRAC 8 returns it for
+// Jobs?$expand=*($levels=1): only a running firmware, BIOS or RAID job holds
+// the host heal, and a list with no job states is an error, not "no job".
+func TestRunningJobOf(t *testing.T) { // watchdog.idrac-job
+	done := idracJob{ID: "JID_981279827466", Name: "Firmware Update: iDRAC with Lifecycle Controller", JobType: "FirmwareUpdate", JobState: "Completed"}
+	cases := []struct {
+		jobs    []idracJob
+		want    string
+		wantErr bool
+	}{
+		{[]idracJob{done}, "", false},
+		{[]idracJob{done, {ID: "JID_2", Name: "Firmware Update: BIOS", JobType: "FirmwareUpdate", JobState: "Running"}}, "JID_2 Firmware Update: BIOS (Running)", false},
+		{[]idracJob{{ID: "JID_3", Name: "Export: Server Configuration Profile", JobType: "ExportConfiguration", JobState: "Running"}}, "", false},
+		{[]idracJob{{ID: "JID_4", Name: "Firmware Update: BIOS", JobType: "FirmwareUpdate", JobState: "Scheduled"}}, "", false},
+		{[]idracJob{{ID: "JID_5"}}, "", true},
+	}
+	for _, c := range cases {
+		got, err := runningJobOf(c.jobs)
+		if got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("runningJobOf(%v) = %q, %v; want %q, error %v", c.jobs, got, err, c.want, c.wantErr)
+		}
+	}
+}

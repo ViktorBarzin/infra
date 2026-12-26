@@ -91,6 +91,16 @@ func TestRedactKeepsContext(t *testing.T) {
 		`VAULT_TOKEN hvs.CAESIabcdefghijklmnop seen`:     `VAULT_TOKEN [REDACTED] seen`,
 		`token 0123456789abcdef0123456789abcdef01234567`: `token [REDACTED]`,
 		`tskey-auth-kAbCdEf123456 used`:                  `[REDACTED] used`,
+		`postgres://app:Ab3/xY+zQ9@pg/db`:                `postgres://app:[REDACTED]@pg/db`,
+		`pvedaemon[1]: authentication failure; rhost=::ffff:10.0.0.9 user=hunter2@pam msg=no such user`: `pvedaemon[1]: authentication failure; rhost=::ffff:10.0.0.9 user=[REDACTED] msg=no such user`,
+		`{"secret":"ab\"cd","x":1}`:                         `{"secret":"[REDACTED]","x":1}`,
+		`{"auths":{"r":{"auth":"dXNlcjpwYXNz"}}}`:           `{"auths":{"r":{"auth":"[REDACTED]"}}}`,
+		`mysql -uroot -pS3cret db`:                          `mysql -uroot -p[REDACTED] db`,
+		`{"Authorization":"Basic dXNlcjpwYXNz"}`:            `{"Authorization":"[REDACTED]"}`,
+		`PVEAuthCookie=PVE:root@pam:ABC::sig`:               `PVEAuthCookie=[REDACTED]`,
+		`hook https://hooks.slack.com/services/T0/B0/xyz`:   `hook https://hooks.slack.com/services/[REDACTED]`,
+		`bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ`: `bot [REDACTED]`,
+		`vault s.AbCdEfGhIjKlMnOpQrStUvWx used`:             `vault [REDACTED] used`,
 	}
 	for in, want := range cases {
 		if got := redact(in); got != want {

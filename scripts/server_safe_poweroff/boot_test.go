@@ -108,8 +108,10 @@ func TestWatchdogStartsStoppedVM(t *testing.T) { // watchdog.starts-stopped-vm
 
 func TestWatchdogResetsHungVM(t *testing.T) { // watchdog.resets-hung-vm
 	w := newWorld(t).boot("boot-2")
+	w.nodes["k8s-node5"] = false // keeps the window open
+	w.runFor(5 * time.Minute)    // the agent answers once
 	w.vms[201].agentDead = true
-	w.runFor(10 * time.Minute)
+	w.runFor(5 * time.Minute)
 	w.wantActs()
 	w.runFor(5 * time.Minute)
 	w.wantActs("reset 201")
@@ -148,10 +150,10 @@ func TestWatchdogResetsNotReadyNode(t *testing.T) { // watchdog.resets-notready-
 func TestWatchdogHealsOnce(t *testing.T) { // watchdog.heals-once
 	w := newWorld(t).boot("boot-2")
 	w.vms[300].Status, w.vms[300].stayDown = "stopped", true
-	w.vms[201].agentDead = true
+	w.vms[201].agentDead = true // never heard from: its wait is 1 h
 	w.nodes["k8s-node5"] = false
 	w.runFor(time.Hour + 50*time.Minute)
-	w.wantActs("start 300", "reset 201", "reset 205")
+	w.wantActs("start 300", "reset 205", "reset 201")
 }
 
 func TestWatchdogOneActionPerRun(t *testing.T) { // watchdog.one-action-per-run
@@ -350,7 +352,7 @@ func TestIssueQueuedWhileForgejoDown(t *testing.T) { // issue.queued-while-forge
 	// A 403 stops the run's filing at the first call.
 	w = newWorld(t).boot("boot-2")
 	w.forgejoCode = 403
-	w.vms[300].Status, w.vms[201].agentDead = "stopped", true
+	w.vms[300].Status, w.vms[205].QMP = "stopped", "paused"
 	w.runFor(15 * time.Minute)
 	calls := w.forgejoCalls
 	w.runFor(5 * time.Minute)
@@ -665,7 +667,6 @@ func TestOwnRestartOffKeepsReport(t *testing.T) { // report.one-thread-per-boot
 	}
 }
 
-// A heal is never sent before the state that records it is on disk.
 // A heal is never sent before the state that records it is on disk, and one
 // that was not sent is not used up: the next run that can save sends it.
 func TestHealNotSentUnsaved(t *testing.T) {
@@ -763,18 +764,123 @@ func TestIDRACJobHoldsHostHeal(t *testing.T) { // watchdog.idrac-job
 	w.idracJob = ""
 	w.runFor(5 * time.Minute)
 	w.wantActs("ForceRestart")
+
+	// A job stuck in Running holds the heal 45 min, then the heal goes on.
+	w = newWorld(t).hang()
+	w.idracJob = "JID_2 Firmware Update: PERC (Running)"
+	w.runFor(55 * time.Minute)
+	w.wantActs()
+	w.runFor(10 * time.Minute)
+	w.wantActs("ForceRestart")
+	w.wantPosted("the heal goes on")
 }
 
-// Guests answering stops only the host heal: once Proxmox comes up, the VM
-// heals of that boot go on.
+// Guests answering stops only the host heal: a hung VM is reset while :8006
+// stays silent, and once Proxmox comes up the VM starts go on too.
 func TestGuestsAnswerKeepsVMHeals(t *testing.T) { // watchdog.guests-answer
 	w := newWorld(t)
 	w.vms[300].Status, w.vms[300].stayDown = "stopped", true
+	w.vms[205].QMP = "paused"
 	w.pveUp = false
 	w.boot("boot-2").runFor(20 * time.Minute)
-	w.wantActs()
+	w.wantActs("reset 205", "resume 205")
 	w.wantPosted("needs a human", "its VMs run")
 	w.pveUp = true
 	w.runFor(15 * time.Minute)
-	w.wantActs("start 300")
+	w.wantActs("reset 205", "resume 205", "start 300")
+}
+
+// One missed probe after a ForceRestart that worked is not "still silent":
+// the window keeps healing.
+func TestBlipAfterRestartKeepsHealing(t *testing.T) { // watchdog.needs-human
+	w := newWorld(t).hang()
+	w.runFor(15 * time.Minute)
+	w.wantActs("ForceRestart")
+	w.pveUp, w.bootID = true, "boot-2"
+	w.vms[300].Status, w.vms[300].stayDown = "stopped", true // keeps the window open
+	w.runFor(10 * time.Minute)
+	w.pveUp, w.bootID = false, "" // one run sees neither :8006 nor ssh
+	w.advance(5 * time.Minute).run()
+	w.pveUp, w.bootID = true, "boot-2"
+	w.runFor(15 * time.Minute)
+	if w.posted("still silent 15 min after the ForceRestart") || w.st.Window == nil || w.st.Window.NeedsHuman {
+		t.Fatalf("one missed probe after the ForceRestart stopped the window:\n%s", w.postLog())
+	}
+	if !w.hasAct("start 300") {
+		t.Fatalf("the window stopped healing: %v", w.acts)
+	}
+}
+
+// A slow but healthy boot is timed from its own start, not from the old
+// boot's shutdown that opened the window.
+func TestSlowBootNotForceRestarted(t *testing.T) { // watchdog.host-heal
+	w := newWorld(t)
+	w.pveUp, w.bootID = false, "" // shutdown: :8006 and ssh go quiet
+	w.advance(5 * time.Minute).run()
+	w.runFor(10 * time.Minute)
+	w.bootID = "boot-2" // ssh is back 13 min in; the boot started 3 min ago
+	for _, v := range w.vms {
+		v.Status, v.QMP = "stopped", "stopped"
+	}
+	w.advance(3 * time.Minute).run()
+	w.runFor(5 * time.Minute)
+	w.wantActs()
+}
+
+// A run that sees neither :8006 nor ssh breaks "hung on two runs in a row".
+func TestSilentRunBreaksHungRow(t *testing.T) { // watchdog.vm-hung-twice
+	w := newWorld(t).boot("boot-2")
+	w.vms[300].Status, w.vms[300].stayDown = "stopped", true // keeps the window open
+	w.runFor(20 * time.Minute)                               // agents answer; 300 started once
+	w.vms[102].agentDead = true
+	w.runFor(5 * time.Minute) // hung, run 1
+	w.pveUp, w.bootID = false, ""
+	w.runFor(5 * time.Minute) // the host is unseen
+	w.pveUp, w.bootID = true, "boot-2"
+	w.runFor(5 * time.Minute) // hung again, but not two in a row
+	if w.hasAct("reset 102") {
+		t.Fatalf("reset across an unseen run: %v", w.acts)
+	}
+}
+
+// Guests answering, then a full lockup: the host heal comes back.
+func TestGuestsAnsweredThenHangHealed(t *testing.T) { // watchdog.guests-answer
+	w := newWorld(t)
+	w.pveUp, w.hostDown, w.guestsLive = false, true, true
+	w.runFor(20 * time.Minute)
+	w.wantPosted("needs a human", "its VMs run")
+	w.guestsLive = false // the host locks up
+	w.runFor(25 * time.Minute)
+	w.wantActs("ForceRestart")
+	w.wantPosted("stopped answering too")
+}
+
+// Windows installing updates keeps its agent silent before its services
+// start: an agent never heard from in the window gets 1 h, not 15 min.
+func TestWindowsUpdateNotReset(t *testing.T) { // watchdog.vm-hung
+	w := newWorld(t).boot("boot-2")
+	w.vms[300].agentDead = true
+	w.nodes["k8s-node5"] = false // keeps the window open
+	w.runFor(50 * time.Minute)
+	if w.hasAct("reset 300") {
+		t.Fatalf("VM 300 reset while its agent had not yet started: %v", w.acts)
+	}
+	w.runFor(15 * time.Minute)
+	if !w.hasAct("reset 300") {
+		t.Fatalf("VM 300 never reset after 1 h: %v", w.acts)
+	}
+}
+
+// A ForceRestart the iDRAC refuses is not done, so the next run tries again.
+func TestRefusedForceRestartRetried(t *testing.T) { // watchdog.host-heal
+	w := newWorld(t).hang()
+	w.restartRefusals = 1
+	w.runFor(15 * time.Minute)
+	w.wantActs()
+	w.wantPosted("refused the ForceRestart")
+	w.runFor(5 * time.Minute)
+	w.wantActs("ForceRestart")
+	if w.posted("still silent 15 min after the ForceRestart") {
+		t.Fatal("reported a refused ForceRestart as sent")
+	}
 }
