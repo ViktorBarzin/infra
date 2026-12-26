@@ -47,11 +47,24 @@ if not arg then
 	return { format = format }
 end
 
+-- procd starts services with SIGPIPE ignored, so a logread whose reader has
+-- died never exits. logread writes its pid here; a new run stops the old one
+-- (sofia-syslog-nas.init's stop_service does the same).
+local PIDFILE = "/var/run/sofia-syslog-nas.logread"
+local f = io.open(PIDFILE)
+local pid = f and f:read("*n")
+if f then f:close() end
+local c = pid and io.open("/proc/" .. pid .. "/cmdline")
+if c then
+	if c:read("*a"):find(PIDFILE, 1, true) then os.execute("kill " .. pid) end
+	c:close()
+end
+
 local host, ip, port = arg[1], arg[2], tonumber(arg[3])
 local udp = assert(require("socket").udp())
 assert(udp:setpeername(ip, port))
 -- -l 1: start from the newest line, so a restart resends one line, not the ring.
-local log = assert(io.popen("exec /sbin/logread -f -l 1"))
+local log = assert(io.popen("exec /sbin/logread -f -l 1 -p " .. PIDFILE))
 for line in log:lines() do
 	udp:send(format(line, host))
 end
