@@ -233,6 +233,15 @@ Method, numbers, and the broader SoTA survey:
   `model.gguf` / `mmproj.gguf` symlinks per model dir so the
   llama-swap config doesn't need to track exact HF filenames (which
   change between releases).
+- **CUDA kernel cache on the models volume** — llama.cpp's release
+  builds carry only PTX for the T4 (`75-virtual` in ggml-cuda's
+  CMakeLists), so the driver compiles about 85 MB of kernels the first
+  time a model runs. `CUDA_CACHE_PATH=/models/.cuda-cache` keeps that
+  cache on the NFS-SSD volume. Before 2026-12-26 it lived in the
+  container's own layer and was lost at every restart: the first prompt
+  after a restart took 127 s. With the cache it takes 0.22 s. CUDA
+  rebuilds the cache once after a driver upgrade. Upstream will not ship
+  Turing SASS (ggml-org/llama.cpp#29513), so this stays while we run a T4.
 - **TF schema** — `llama-cpp` (PG backend on dbaas).
 
 ## Why qwen3-8b runs at 8192 and not 16384
