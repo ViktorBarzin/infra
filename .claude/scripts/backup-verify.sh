@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # backup-verify.sh — Full 3-2-1 backup health inspection
 # Checks: LVM snapshots, weekly backup, PVC file copies, pfsense, NFS mirror,
-#          offsite sync, DB CronJobs, CNPG backups
+#          Synology sync, DB CronJobs, CNPG backups
 # Usage: backup-verify.sh [--fix] [--dry-run]
 set -euo pipefail
 
@@ -308,7 +308,8 @@ check_pfsense_backup_freshness() {
 }
 
 # ============================================================
-# LAYER 3: Offsite Sync
+# LAYER 3: Synology sync, the On-site copy ("offsite" in the names below is
+# a legacy name: the Synology is in Sofia with the R730)
 # ============================================================
 
 check_offsite_sync_freshness() {
@@ -538,7 +539,7 @@ check_pvc_data_freshness
 check_nfs_mirror_freshness
 check_pfsense_backup_freshness
 
-# Layer 3: Offsite Sync
+# Layer 3: Synology sync
 check_offsite_sync_freshness
 check_offsite_sync_status
 check_offsite_sync_timer

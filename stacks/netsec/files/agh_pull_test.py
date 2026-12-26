@@ -97,6 +97,24 @@ def test_request_line_is_url_safe():
     assert request_line(500, at) == "limit=500&older_than=2026-12-26T10:00:04.500000Z"
 
 
+def test_router_command_accepts_every_request_line():
+    # The router's forced command (sofia_agh_querylog.sh) exits 2 on a line
+    # with a character outside its allowlist. Until 2026-12-26 the list lacked
+    # "_", so every second page (older_than=) ended the session.
+    import shutil
+    import subprocess
+    sh = shutil.which("busybox")
+    argv = [sh, "sh", "-c"] if sh else ["sh", "-c"]
+    with open(os.path.join(HERE, "sofia_agh_querylog.sh")) as f:
+        script = f.read().replace("uci -q get adguardhome.config.enabled", "echo 1").replace(
+            "sofia-agh-querylog $q", "echo served")
+    at = dt.datetime(2026, 12, 26, 10, 0, 4, 500000, UTC)
+    lines = [request_line(500, None), request_line(2000, at), "limit=1;reboot"]
+    out = subprocess.run(argv + [script], input="\n".join(lines) + "\n", capture_output=True, text=True)
+    assert out.stdout.split("\n")[:3] == ["enabled=1", "served", "served"], out.stdout
+    assert out.returncode == 2, "a line with ';' must end the session"
+
+
 def test_page_done_when_it_reaches_past_the_threshold_by_the_window():
     threshold = dt.datetime(2026, 12, 26, 10, 0, 40, tzinfo=UTC)
     times = [parse_time(e["time"]) for e in PAGE["data"]]

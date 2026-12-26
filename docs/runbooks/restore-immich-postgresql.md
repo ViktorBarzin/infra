@@ -16,7 +16,7 @@ database. This runbook restores the database from the nightly `pg_dumpall`.
 | Format | `pg_dumpall` piped through `gzip -6`, written as `.partial` and renamed when complete. Dumps before 2026-10-20 are plain `.sql` |
 | Size (2026-10-20) | 1.44 GB compressed, 3.66 GB uncompressed, database 3.8 GB on disk |
 | Retention | 14 days; stale `.partial` files are removed after a day |
-| Offsite | Synology `Backup/Viki/nfs/immich/` (offsite-sync step 2) |
+| On-site copy | Synology `Backup/Viki/nfs/immich/` (step 2 of `offsite-sync-backup`, a legacy name for the On-site copy job) |
 | Server image | `ghcr.io/immich-app/postgres:15-vectorchord0.4.3-pgvectors0.2.0` (PG 15.14) |
 | Extensions in the dump | `vchord` 0.4.3, `vector` 0.8.1, `cube`, `earthdistance`, `pg_trgm`, `unaccent`, `uuid-ossp`, `pg_buffercache`, `pg_prewarm` |
 | Preload the server needs | `shared_preload_libraries = 'vchord.so, vectors.so'` (the image's entrypoint writes it into `/etc/postgresql/postgresql.conf`; the Deployment adds `pg_prewarm` through `postgresql.override.conf`) |

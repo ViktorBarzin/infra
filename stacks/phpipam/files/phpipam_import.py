@@ -17,14 +17,19 @@ Each run reads every Source first:
     table, and the WireGuard peers;
   - Kubernetes: node addresses and LoadBalancer addresses, from the API;
   - Headscale: tailnet nodes, from its API;
-  - Technitium: the viktorbarzin.lan zone, for existing names.
+  - Technitium: the viktorbarzin.lan zone, for existing names;
+  - the device registry (stacks/wifi, GET /api/registry/names, research R4 of
+    wifi specs/001-device-registry): each named device once, at the site it
+    was last seen. Skipped when REGISTRY_URL or REGISTRY_TOKEN is unset.
 Ranges with no Source (tunnels, the Vermont complex alias, Kubernetes, IPv6)
 and STATIC_HOSTS, a few addresses no Source reports, are declared below.
 Then it reconciles phpIPAM rows (hand rows are never touched), publishes the
-OpenWrt sites' lease names and the hand-row names to viktorbarzin.lan, and
-exits non-zero if any Source failed. A failed Source's rows are left as they
-are. A site router that answers neither SSH nor ping from the firewall is
-offline (fetch_sources.sh marks it ---OFFLINE---): it is skipped like a failed
+registry names, the OpenWrt sites' lease names and the hand-row names to
+viktorbarzin.lan, and exits non-zero if any Source failed. Hand rows win a
+name over the registry, and the registry wins over router and lease names.
+If the registry fetch fails, every DNS pass only adds missing records, so its
+names survive. A failed Source's rows are left as they are. A site router
+that answers neither SSH nor ping from the firewall is offline (fetch_sources.sh marks it ---OFFLINE---): it is skipped like a failed
 Source but does not fail the run, because <Site>TunnelDown reports it. DRY_RUN=1 prints every write instead of making it.
 """
 from __future__ import annotations
@@ -42,6 +47,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 ZONE = "viktorbarzin.lan"
@@ -657,10 +663,12 @@ def plan_rows(seen: list[Obs], rows: list[Row], now: dt.datetime, failed: set[st
     return plan
 
 
-def plan_dns(desired: dict[str, str], current: dict[str, set[str]]) -> tuple[dict[str, str], dict[str, set[str]]]:
-    """(upserts, deletes): write a key whose value set differs, drop keys no longer wanted."""
-    upserts = {k: v for k, v in desired.items() if current.get(k) != {v}}
-    deletes = {k: set(v) for k, v in current.items() if k not in desired}
+def plan_dns(desired: dict[str, str], current: dict[str, set[str]],
+             add_only: bool = False) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """(upserts, deletes): write a key whose value set differs, drop keys no longer wanted.
+    add_only writes only missing keys and drops nothing, so no existing record changes."""
+    upserts = {k: v for k, v in desired.items() if (k not in current if add_only else current.get(k) != {v})}
+    deletes = {} if add_only else {k: set(v) for k, v in current.items() if k not in desired}
     return upserts, deletes
 
 
@@ -728,6 +736,10 @@ class Zone:
                     out.setdefault(name, set()).add(v)
         return out
 
+    def marked_outside(self, name: str, nets: list[Net]) -> bool:
+        """Whether every record of `name` outside `nets` is an A record this job marked."""
+        return all(t == "A" and c == COMMENT for t, v, c in self.recs.get(name, []) if network_of(v) not in nets or t != "A")
+
     def is_marked(self, name: str) -> bool:
         rs = self.recs.get(name, [])
         return bool(rs) and all(t == "A" and c == COMMENT for t, _, c in rs)
@@ -759,8 +771,9 @@ def hand_names(rows: list[Row], zone: Zone) -> tuple[dict[str, str], list[str]]:
     return want, dups
 
 
-def plan_hand_dns(want: dict[str, str], zone: Zone) -> tuple[dict[str, str], dict[str, set[str]], list[str]]:
-    """(writes, deletes, conflicts) for hand-row names outside the site ranges."""
+def plan_hand_dns(want: dict[str, str], zone: Zone,
+                  add_only: bool = False) -> tuple[dict[str, str], dict[str, set[str]], list[str]]:
+    """(writes, deletes, conflicts) for hand-row and registry names outside the site ranges."""
     writes: dict[str, str] = {}
     conflicts: list[str] = []
     for name, ip in sorted(want.items()):
@@ -774,8 +787,154 @@ def plan_hand_dns(want: dict[str, str], zone: Zone) -> tuple[dict[str, str], dic
             writes[name] = ip
         else:
             conflicts.append(name)
-    deletes = {n: ips for n, ips in zone.marked_a().items() if n not in want}
+    deletes = {} if add_only else {n: ips for n, ips in zone.marked_a().items() if n not in want}
     return writes, deletes, conflicts
+
+
+# --- the device registry's names ----------------------------------------------
+
+REGISTRY_HEADER = ["name", "site", "ip", "macs"]
+TAILNET = "100.64.0.0/10"
+
+
+@dataclass(frozen=True)
+class RegistryName:
+    """One row of GET /api/registry/names: a named device at its last-seen site."""
+    name: str
+    site: str
+    ip: str
+    macs: tuple[str, ...]
+
+
+def parse_registry_names(text: str) -> list[RegistryName]:
+    """The registry's TSV (header name, site, ip, macs). A row whose name is not
+    a DNS label or whose address is not IPv4 is dropped; a missing header raises."""
+    lines = text.splitlines()
+    if not lines or lines[0].split("\t") != REGISTRY_HEADER:
+        raise ValueError(f"registry: unexpected header {lines[0][:80] if lines else ''!r}")
+    out = []
+    for line in lines[1:]:
+        parts = line.split("\t")
+        if len(parts) != 4:
+            continue
+        name, site, ip, macs = parts
+        if sanitize(name) != name:
+            continue
+        try:
+            if ipaddress.ip_address(ip).version != 4:
+                continue
+        except ValueError:
+            continue
+        out.append(RegistryName(name=name, site=site, ip=ip,
+                                macs=tuple(m.lower() for m in macs.split(",") if _MAC_RE.fullmatch(m))))
+    return out
+
+
+def load_registry(env: dict[str, str], fetch: Callable[[str, str], str]) -> tuple[list[RegistryName], bool]:
+    """(names, failed). Without REGISTRY_URL and REGISTRY_TOKEN, no names and not failed."""
+    url, token = env.get("REGISTRY_URL"), env.get("REGISTRY_TOKEN")
+    if not url or not token:
+        return [], False
+    try:
+        return parse_registry_names(fetch(f"{url.rstrip('/')}/api/registry/names", token)), False
+    except Exception as e:  # the run goes on add-only and fails at the end
+        print(f"SOURCE FAILED registry: {e}; DNS passes delete nothing this run")
+        return [], True
+
+
+@dataclass(frozen=True)
+class Registry:
+    """The registry's names this run, after hand rows took theirs."""
+    at_site: dict[str, dict[str, str]]  # OpenWrt site -> name -> address
+    outside: dict[str, str]  # name -> address outside the site ranges (Sofia)
+    mac_names: dict[str, RegistryName]  # MAC -> its device's entry
+    held_by_hand: list[str]
+    skipped: list[str]  # address in no range that holds rows
+
+    def names(self) -> set[str]:
+        return set(self.outside) | {n for names in self.at_site.values() for n in names}
+
+
+def merge_registry(entries: list[RegistryName], rows: list[Row]) -> Registry:
+    hand = {sanitize(r.hostname) for r in rows if row_kind(r.description)[0] == "hand"} - {None}
+    at_site: dict[str, dict[str, str]] = {}
+    outside: dict[str, str] = {}
+    mac_names: dict[str, RegistryName] = {}
+    held, skipped = [], []
+    for e in entries:
+        net = network_of(e.ip)
+        if e.name in hand:
+            held.append(e.name)
+            continue
+        if net is None or net.cidr == TAILNET:
+            skipped.append(e.name)
+            continue
+        if net.publish:
+            at_site.setdefault(net.publish, {})[e.name] = e.ip
+        else:
+            outside[e.name] = e.ip
+        for mac in e.macs:
+            mac_names.setdefault(mac, e)
+    return Registry(at_site, outside, mac_names, held, skipped)
+
+
+def registry_name_for(registry: Registry, mac: str, ip: str) -> str | None:
+    """The registry name for `mac` when the registry places its device in the network of `ip`."""
+    e = registry.mac_names.get(mac)
+    return e.name if e and network_of(e.ip) == network_of(ip) else None
+
+
+def site_lease_names(leases: list[Lease], curated: dict[str, str], taken: set[str], site: str,
+                     registry: Registry) -> dict[str, str | None]:
+    """assign_names for the leases the registry does not know; its devices get the registry
+    name where it was last seen (no site suffix) and no name elsewhere."""
+    names = assign_names([lease for lease in leases if lease.mac not in registry.mac_names], curated, taken, site)
+    for lease in leases:
+        if lease.mac in registry.mac_names:
+            names[lease.mac] = registry_name_for(registry, lease.mac, lease.ip)
+    return names
+
+
+def site_desired(fixed: dict[str, str], registry_at: dict[str, str], site_rows: list[Row], zone: Zone,
+                 nets: list[Net]) -> tuple[dict[str, str], set[str]]:
+    """(desired name -> address, names held outside the site) for one OpenWrt site:
+    hand rows, then registry names, then the newest row per name. A registry name
+    whose only records elsewhere are this job's (it moved here) is no clash."""
+    desired = dict(fixed)
+    for name, ip in registry_at.items():
+        desired.setdefault(name, ip)
+    for r in sorted(site_rows, key=lambda r: r.last_seen, reverse=True):
+        if r.hostname:
+            desired.setdefault(r.hostname.lower(), r.ip)
+    clash = {n for n in set(desired) & zone.names_outside(nets)
+             if not (n in registry_at and zone.marked_outside(n, nets))}
+    for n in clash:
+        desired.pop(n)
+    return desired, clash
+
+
+def site_ptrs(desired: dict[str, str], fixed: dict[str, str], registry_at: dict[str, str], net: Net) -> dict[str, str]:
+    """PTRs for a site net: a hand row's name wins its address, then a registry name, then a lease name."""
+    out = name_ptrs(desired, net)
+    out.update(name_ptrs({n: ip for n, ip in registry_at.items() if desired.get(n) == ip}, net))
+    out.update(name_ptrs({n: ip for n, ip in fixed.items() if desired.get(n) == ip}, net))
+    return out
+
+
+def outside_want(hand_want: dict[str, str], claimed: set[str], registry_outside: dict[str, str]) -> dict[str, str]:
+    """Names to publish outside the site ranges: hand rows, then registry names (Sofia)."""
+    want = {n: ip for n, ip in hand_want.items() if n not in claimed}
+    for name, ip in registry_outside.items():
+        want.setdefault(name, ip)
+    return want
+
+
+def merged_row_ptrs(rows: list[Row], registry_outside: dict[str, str], net: Net) -> dict[str, str]:
+    """row_ptrs, with a registry name ahead of a lease row's name and a hand row's ahead of both."""
+    out = row_ptrs([r for r in rows if row_kind(r.description)[0] != "hand"], net)
+    out.update(name_ptrs(registry_outside, net))
+    out.update(row_ptrs([r for r in rows if row_kind(r.description)[0] == "hand"], net))
+    return out
 
 
 # --- I/O -----------------------------------------------------------------------
@@ -833,6 +992,12 @@ def http_json(url: str, headers: dict[str, str], ctx: ssl.SSLContext | None = No
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
         return json.load(resp)
+
+
+def fetch_registry(url: str, token: str) -> str:
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.read().decode()
 
 
 def read_text(path: str) -> str:
@@ -1028,6 +1193,12 @@ def main() -> int:
     for ip, (name, note) in STATIC_HOSTS.items():
         obs_raw.append((ip, "declared", "", desc(f"static {note}"), name, None, "static", 0))
 
+    registry_entries, add_only = load_registry(dict(os.environ), fetch_registry)
+    if add_only:
+        failed.add("registry")
+    elif os.environ.get("REGISTRY_URL"):
+        print(f"source registry: {len(registry_entries)} names")
+
     db = pymysql.connect(
         host=os.environ["DB_HOST"], port=int(os.environ.get("DB_PORT", "3306")), user=os.environ["DB_USER"],
         password=os.environ["DB_PASS"], database=os.environ["DB_NAME"],
@@ -1051,9 +1222,16 @@ def main() -> int:
 
     # --- names for the OpenWrt sites (London rules), site by site ------------
     hand_rows = [r for r in rows if row_kind(r.description)[0] == "hand"]
+    registry = merge_registry(registry_entries, rows)
+    for name in registry.held_by_hand:
+        print(f"  WARN registry name {name!r} is a hand row's; the hand row keeps it")
+    for name in registry.skipped:
+        print(f"  WARN registry name {name!r} has an address in no tracked range; not published")
     site_nets = {s: [n for n in NETWORKS if n.publish == s] for s in SITES}
     all_site_nets = [n for n in NETWORKS if n.publish]
-    claimed: set[str] = set()  # names given to earlier sites in this run
+    # Registry names first, so no lease takes one, then names given to earlier
+    # sites in this run.
+    claimed: set[str] = set(registry.names())
     site_names: dict[str, dict[str, str | None]] = {}
     site_fixed: dict[str, dict[str, str]] = {}
     for site in SITES:
@@ -1064,7 +1242,7 @@ def main() -> int:
             continue
         others = {sanitize(r.hostname) for r in hand_rows if sanitize(r.hostname)} - set(fixed)
         taken = zone.names_outside(site_nets[site]) | set(fixed) | others | claimed
-        names = assign_names(site_leases[site], site_curated[site], taken, site)
+        names = site_lease_names(site_leases[site], site_curated[site], taken, site, registry)
         site_names[site] = names
         claimed |= {n for n in names.values() if n}
 
@@ -1077,6 +1255,10 @@ def main() -> int:
             # A leased device at an OpenWrt site: the London rules decided its
             # name, whether this observation is its lease or its static lease.
             name = site_names[source][mac]
+        elif mac in registry.mac_names:
+            # A registry device is named where the registry last saw it, and
+            # nowhere else (inventory.names-from-registry).
+            name = registry_name_for(registry, mac, ip)
         elif net and net.publish:
             name = sanitize(reserved)
         else:
@@ -1123,17 +1305,12 @@ def main() -> int:
             print(f"DNS {site}: skipped, source failed")
             continue
         nets = site_nets[site]
-        desired: dict[str, str] = dict(site_fixed[site])
         site_rows = [r for r in rows if network_of(r.ip) in nets and row_kind(r.description)[1] == site]
-        for r in sorted(site_rows, key=lambda r: r.last_seen, reverse=True):
-            if r.hostname:
-                desired.setdefault(r.hostname.lower(), r.ip)
-        clash = set(desired) & zone.names_outside(nets)
+        registry_at = registry.at_site.get(site, {})
+        desired, clash = site_desired(site_fixed[site], registry_at, site_rows, zone, nets)
         if clash:
             print(f"  WARN {site}: names held outside the site, not written: {sorted(clash)}")
-            for n in clash:
-                desired.pop(n)
-        upserts, deletes = plan_dns(desired, zone.a_into(nets))
+        upserts, deletes = plan_dns(desired, zone.a_into(nets), add_only=add_only)
         for name, ip in sorted(upserts.items()):
             print(f"  A {name} -> {ip}")
             tech.write("/api/zones/records/add", domain=f"{name}.{ZONE}", zone=ZONE, type="A",
@@ -1147,35 +1324,37 @@ def main() -> int:
         print(f"DNS {site}: {len(upserts)} written, {len(deletes)} removed, {len(desired) - len(upserts)} unchanged")
         for net in nets:
             if net.reverse_zone:
-                sync_ptrs(tech, zones, net.reverse_zone, name_ptrs(desired, net))
+                sync_ptrs(tech, zones, net.reverse_zone, site_ptrs(desired, site_fixed[site], registry_at, net),
+                          add_only=add_only)
 
-    # --- DNS: hand rows outside the site ranges -------------------------------------
+    # --- DNS: hand rows and registry names outside the site ranges (Sofia) ----------
     outside = [r for r in rows if network_of(r.ip) and not network_of(r.ip).publish
                and network_of(r.ip).cidr != "100.64.0.0/10"]
     want, dups = hand_names(outside, zone)
     for name in dups:
         print(f"  WARN hand rows share the name {name!r}: {'published once' if name in want else 'not published'}")
-    want = {n: ip for n, ip in want.items() if n not in claimed}
-    writes, deletes, conflicts = plan_hand_dns(want, zone)
+    want = outside_want(want, claimed, registry.outside)
+    writes, deletes, conflicts = plan_hand_dns(want, zone, add_only=add_only)
     for name in conflicts:
-        print(f"  WARN hand row name {name!r} ({want[name]}) is held elsewhere in DNS ({sorted(zone.a(name)) or 'non-A'}); not published")
+        print(f"  WARN name {name!r} ({want[name]}) is held elsewhere in DNS ({sorted(zone.a(name)) or 'non-A'}); not published")
     for name, ip in sorted(writes.items()):
-        print(f"  A {name} -> {ip} (hand row)")
+        print(f"  A {name} -> {ip} ({'registry' if name in registry.outside else 'hand row'})")
         tech.write("/api/zones/records/add", domain=f"{name}.{ZONE}", zone=ZONE, type="A",
                    ipAddress=ip, overwrite="true", ttl=str(TTL), comments=COMMENT)
         zone.set_a(name, ip, COMMENT)
     for name, ips in sorted(deletes.items()):
         for ip in sorted(ips):
-            print(f"  A {name} -> {ip} removed (hand row gone)")
+            print(f"  A {name} -> {ip} removed (hand row or registry name gone)")
             tech.write("/api/zones/records/delete", domain=f"{name}.{ZONE}", zone=ZONE, type="A", ipAddress=ip)
             zone.delete_a(name, ip)
-    print(f"DNS hand rows: {len(writes)} written, {len(deletes)} removed, {len(conflicts)} conflicts")
+    print(f"DNS hand rows and registry: {len(writes)} written, {len(deletes)} removed, {len(conflicts)} conflicts")
 
     # --- DNS: reverse names for subnets with no published forward names ----------
-    # The Sofia home LAN: each named row, lease or hand row, names its address.
+    # The Sofia home LAN: each named row, lease or hand row, names its address,
+    # and a registry name beats a lease row's.
     for net in NETWORKS:
         if net.reverse_zone and not net.publish:
-            sync_ptrs(tech, zones, net.reverse_zone, row_ptrs(rows, net))
+            sync_ptrs(tech, zones, net.reverse_zone, merged_row_ptrs(rows, registry.outside, net), add_only=add_only)
 
     # --- where each Sofia home address is connected: port or SSID --------------
     # Live state like lastSeen, so it is kept current on hand rows too; a row
@@ -1227,15 +1406,15 @@ def apply_plan_in_memory(rows: list[Row], plan: RowPlan, now: dt.datetime) -> li
     return out
 
 
-def sync_ptrs(tech: Technitium, zones: set[str], rev: str, want: dict[str, str]) -> None:
-    """Make the PTR records of reverse zone `rev` exactly `want` (owner -> target)."""
+def sync_ptrs(tech: Technitium, zones: set[str], rev: str, want: dict[str, str], add_only: bool = False) -> None:
+    """Make the PTR records of reverse zone `rev` exactly `want` (owner -> target); add_only deletes nothing."""
     if rev not in zones:
         print(f"  creating reverse zone {rev}")
         tech.write("/api/zones/create", zone=rev, type="Primary")
         current: dict[str, set[str]] = {}
     else:
         current = tech.ptrs(rev)
-    up, dele = plan_dns(want, current)
+    up, dele = plan_dns(want, current, add_only)
     for owner, target in sorted(up.items()):
         tech.write("/api/zones/records/add", domain=owner, zone=rev, type="PTR", ptrName=target,
                    overwrite="true", ttl=str(TTL))

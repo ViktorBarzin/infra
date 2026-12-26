@@ -1,6 +1,6 @@
 # Runbook: Proxmox host (pve, 192.168.1.127)
 
-Last updated: 2026-10-21
+Last updated: 2026-12-26
 
 The Proxmox host is a baremetal hypervisor on the storage LAN
 (192.168.1.0/24) with a single IP `192.168.1.127`. It hosts every
@@ -104,7 +104,13 @@ ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml
 | `vm.watermark_boost_factor` 0 (`/etc/sysctl.d/90-watermark-boost.conf`, tag `thp`), added 2026-12-11 | At the default 15000, every fragmenting allocation made kswapd reclaim extra memory, so the host swapped with RAM free. node_exporter also exports buddyinfo and the reclaim, compaction and THP counters from `/proc/vmstat` (`node_vmstat_*`, `node_buddyinfo_blocks`) to show the next burst's cause |
 | `ksmtuned` with `KSM_NPAGES_MAX=300` (`/etc/ksmtuned.conf`, tag `ksm`), added 2026-12-05 | The default 1250 kept KSM at its fastest scan rate all the time. Check `cat /sys/kernel/mm/ksm/pages_sharing` (6.97M pages, 26.6 GiB, before the change) |
 | Routes to the networks behind OPNsense (`pve_behind_opnsense`: 10.0.0.0/16, 10.3.2.0/24 and the WireGuard site LANs) via `10.0.20.1` on the VLAN 20 leg `vmbr1.20` (10.0.20.3), as `post-up` lines in `/etc/network/interfaces` plus the live routes (tags `routes`, `vlan20`), since 2026-12-16 | OPNsense routes `192.168.1.127/32` back via `10.0.20.3`, so both directions take the same leg (ADR-0049). The host's own connections to the homelab leave from `10.0.20.3`. The old route `10.0.0.0/16 via 192.168.1.2` on `vmbr0` is removed. See `docs/architecture/networking.md`, "Proxmox host to the cluster" |
-| journald in RAM (`Storage=volatile`) | The on-disk journal wrote about 4.5 GB/day to sdc |
+| journald on disk, at most 256M (`/etc/systemd/journald.conf.d/90-journald-persistent.conf`, tag `host-boot`), since 2026-12-26 | The journal of the boot that hung on 2026-12-26 was lost, because it lived in RAM (`Storage=volatile`, 2026-09-13 to 2026-12-26, to save sdc 4.5 GB/day). `journalctl -b -1` reads the previous boot. snoopy, 70% of the lines, moved out first (next row) |
+| snoopy writes to `/run/snoopy/snoopy.log` (`/etc/snoopy.ini` from `scripts/pve-snoopy.ini`, `/etc/tmpfiles.d/snoopy.conf`, `snoopy-rotate.timer` every 5 min, tag `host-boot`), since 2026-12-26 | Keeps the command audit out of the on-disk journal. The file is in RAM, root only, at most 64M plus one rotated copy. promtail's `snoopy` job ships it to the same Loki stream, `{job="pve-journal", identifier="snoopy"}`, with the same redaction |
+| `thin_check_options` with `--skip-mappings` (`/etc/lvm/lvmlocal.conf`, tag `host-boot`), and every installed kernel's initramfs rebuilt, since 2026-12-26 | At boot `thin_check` read the pve/data pool's 140.5M chunk mappings in about 179 s, inside a udev worker killed at 180 s. When the kill came first, `/srv/nfs` never mounted and the host stopped in emergency mode, the likely cause of the 5 h hang on 2026-12-26 (spec 008). The initramfs-tools lvm2 hook copies all of `/etc/lvm`. Check with `lvmconfig global/thin_check_options`; after a boot, `dmesg | grep "thin: Data device"` should show under 30 s |
+| `udev.event_timeout=600` in `GRUB_CMDLINE_LINUX` (`/etc/default/grub`, tag `host-boot`), since 2026-12-26 | The second guard on the same race: udevd waits 600 s, not 180 s, before it kills a worker. `GRUB_CMDLINE_LINUX` reaches every entry, recovery modes included. Check `cat /proc/cmdline` after a boot |
+| Autoactivation off on every PVC snapshot (tag `host-boot`), since 2026-12-26 | Every boot activated all of them, 213 on 2026-12-26. `lvm-pvc-snapshot` creates new ones with it off, and `lvm-pvc-snapshot restore` activates the snapshot it restores. Check `lvs -o lv_name,autoactivation` |
+| `nofail,x-systemd.device-timeout=10min` on `/srv/nfs`, `/srv/nfs-ssd` and `/mnt/backup` (`/etc/fstab`, tag `host-boot`), since 2026-12-26 | A data volume that does not appear fails its own mount after 10 min, and the host still reaches ssh and Proxmox instead of emergency mode. The playbook edits fstab and reloads systemd; it never remounts, since a remount of `/srv/nfs` breaks every pod's NFS mounts. The units that use a mount carry `RequiresMountsFor` (below) |
+| `nfs-change-tracker.service` (`scripts/nfs-change-tracker.service`, tag `host-boot`), since 2026-12-26 | It needs its three mounts now that `nofail` stops `local-fs.target` waiting for them. Nothing deployed the repo copy before. The playbook does not restart it, since a restart re-walks both trees on sdc |
 | `xfs_scrub_all.timer` and `xfs_scrub_all.service` masked | The host has no XFS filesystems, and the scrub deadlocks here on its own `lsblk` output, which kept systemd reporting "starting" from 2026-07-18 to 2026-09-24 |
 | Fan actuator (`scripts/fan-control.sh` and its unit) | Replaces the old scp deploy. The script passes the Home Assistant token through a file descriptor, so it no longer appears in the host's command audit |
 | promtail config (`scripts/pve-promtail.yaml`) | Redacts secret-shaped values before the journal reaches Loki |
@@ -121,12 +127,18 @@ The measurements and reasoning for each item sit next to its task in
 the playbook.
 
 The host-local bulk-copy units of the nightly chain (`nfs-mirror`,
-`daily-backup`, `offsite-sync-backup`, `t3-state-pull`, under `scripts/`,
+`daily-backup`, `offsite-sync-backup` (a legacy name for the On-site copy job), `t3-state-pull`, under `scripts/`,
 deployed by `.woodpecker/pve-scripts-sync.yml`, not this playbook) carry
 `MemoryHigh=4G` since 2026-12-12. Without it their page cache pushed guest
 RAM into swap: nfs-mirror's start on 2026-12-12 swapped 11.7 GiB out with
 9-10 GiB free. The cap makes the kernel reclaim the unit's own cache inside
 its cgroup first. Check with `systemctl show -p MemoryHigh,MemoryCurrent nfs-mirror`.
+Since 2026-12-26 the same units, `nightly-chain`, `devvm-home-backup` and
+`router-config-backup` carry `RequiresMountsFor` for `/mnt/backup`, and
+`nfs-mirror` and `offsite-sync-backup` for the `/srv/nfs` trees they copy
+with `--delete`. With the mounts `nofail`, a missing volume fails the unit
+instead of letting it write into, or mirror, an empty mount point
+(`docs/architecture/backup-dr.md`, the 2026-12-26 note).
 
 ## Drive health
 
@@ -221,6 +233,50 @@ ssh root@192.168.1.127 smartctl -a -d megaraid,0 /dev/bus/0          # health, e
 ssh root@192.168.1.127 smartctl -l farm -d megaraid,0 /dev/bus/0     # Seagate FARM (Exos only)
 ```
 
+## Storage forecast
+
+`StorageForecastFull` (group "Storage forecast", warning) fires when a
+least-squares line through the last 7 or 28 days says a target fills
+within 30 days. The summary gives the target, the days left and the
+window. It watches four targets:
+
+| Target | Metric | What fills it |
+|---|---|---|
+| Thin pool `pve/data` (sdc, 10.54 TB) | `lvm_snapshot_thinpool_free_pct{vg="pve"}` | PVCs on the sdc classes, the VM disks, the thin LV `pve/nfs-data` under `/srv/nfs`, and 3 days of PVC snapshots |
+| Thin pool `sas/data` (sdd, 537.6 GiB) | `lvm_snapshot_thinpool_free_pct{vg="sas"}` | PVCs on the `proxmox-lvm*-sas` classes and their snapshots |
+| `/srv/nfs` (LV `pve/nfs-data`) | `node_filesystem_avail_bytes{mountpoint="/srv/nfs"}` | NFS volumes, the database dumps and the ClickHouse backups |
+| `/mnt/backup` (sda, VG `backup`) | `node_filesystem_avail_bytes{mountpoint="/mnt/backup"}` | nfs-mirror, daily-backup and t3-state-pull |
+
+The thin-pool gauge is free percent (100 minus `lvs` `data_percent`).
+`lvm-pvc-snapshot` pushes it once a day at the end of its nightly-chain
+step, after it prunes old snapshots. An `lvs` run before the prune can
+read about 3 points fuller on `sas`, so compare with the journal line
+(`journalctl -u lvm-pvc-snapshot`), not with an `lvs` taken later.
+
+1. Read both trends in GB a day (or points a day for a pool):
+
+   ```sh
+   homelab metrics query 'deriv(node_filesystem_avail_bytes{job="proxmox-host",mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) * 86400 / 1e9'
+   homelab metrics query 'deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot"}[7d]) * 86400'
+   ```
+
+   Repeat with `[28d]`. If only the 28-day trend fires, look for a one-off
+   fill early in the window, such as a library that grew to its cap. The
+   alert clears when the window moves past it.
+2. Find what grew. Prefer an app's own size metric (for example
+   `tv_recorder_stored_bytes`, `backup_output_bytes`). For a thin pool,
+   `lvs -o lv_name,lv_size,data_percent <vg>` on the host. For a
+   filesystem, size one top-level directory at a time with `timeout`; a
+   `du` of a whole share on the HDDs takes many minutes and loads sdc for
+   every VM.
+3. Free space first: data that no job expires (a retired app, a hand-made
+   copy), then a retention that kept too much. For `/mnt/backup` see
+   "Backup Disk Full" in `docs/architecture/backup-dr.md`.
+4. Grow only after that. `/srv/nfs` grows with
+   `docs/runbooks/grow-pve-nfs-lv.md`, which takes the space from
+   `pve/data`, so check that pool's trend too. `sas/data` is for small,
+   hot volumes; move a bulk volume off it instead of growing it.
+
 ## Monthly Proxmox updates
 
 Debian security updates install themselves every day. Proxmox packages
@@ -261,8 +317,11 @@ everything was off.
    connectivity, look at the `wan-gateway-icmp` and `internet-egress-icmp`
    probes and the router before touching the host.
 2. **For the restart itself**, follow `docs/runbooks/proxmox-host-restart.md`:
-   pre-flight, a watcher on the NAS that sees the whole restart, the
-   iDRAC shutdown and power-on, and the done checks. Pods stay on their
+   pre-flight, the iDRAC shutdown and power-on, and the done checks. The
+   NAS boot watchdog watches every boot, planned or not, with nothing to
+   arm: one #alerts thread per boot, and one heal per problem while the
+   boot window is open (spec 008; that runbook's "The NAS watchdog").
+   Pods stay on their
    nodes because the NotReady toleration is 1800 s (commit 863d23065), so
    they find their images and volumes where they left them; recovery that
    runs past 30 minutes moves pods and needs image pulls, which need
@@ -271,7 +330,7 @@ everything was off.
 ## Related docs
 
 - `docs/runbooks/proxmox-host-restart.md` — planned restart of this host,
-  watched from the NAS.
+  and the NAS boot watchdog that watches every boot.
 - `docs/architecture/dns.md` — where each resolver IP lives and which
   subnet it serves.
 - `docs/runbooks/nfs-prerequisites.md` — other operations on this

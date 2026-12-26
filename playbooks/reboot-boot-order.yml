@@ -10,7 +10,7 @@
 # WHY: on the 2026-07-18 power-return the workers booted BEFORE the firewall/DNS
 # (pfSense) and the control plane (k8s-master) — because those had no `startup`
 # order set and *unordered VMs boot last*. This sets a coherent order:
-# OPNsense -> devvm -> docker-registry -> k8s-master -> workers (one group) ->
+# OPNsense -> devvm -> k8s-master -> workers (one group) -> docker-registry ->
 # the other guests (one group). Planned restarts: docs/runbooks/proxmox-host-restart.md. It also runs an anti-zombie guard: any onboot=1 non-template VM NOT in
 # the roster is forced onboot=0 (the k8s-node6/206 zombie-rejoin class).
 #
@@ -40,23 +40,29 @@
       # cluster (decided with Viktor 2026-12-26). It also stops after the
       # cluster, so the agent watches the shutdown longer.
       - { vmid: 102,  name: devvm,           state: active,   order: 2,  up: 0,  down: 120 }
-      - { vmid: 220,  name: docker-registry, state: active,   order: 5,  up: 0,  down: 60 }
       # k8s nodes use down=180 (not 120): kubelet graceful-node-shutdown drains
       # pods lowest-priority-tier first, and 180s gives it headroom to reach and
       # drain the database tier (tier-1-cluster, 90s grace) before the host
       # force-stops the VM. The five workers share order 20, so Proxmox stops
       # them in parallel (stopall runs one order group at a time, up to 8 guests
       # at once) and starts them back to back: one 180 s ceiling, not five.
-      # up= is the wait after a start before the next order group. Only the
-      # firewall and the control plane get one (30 s); kubelets and apps retry
-      # on their own (decided with Viktor 2026-12-18; the old values cost 465 s
-      # of the 2026-10-23 boot).
-      - { vmid: 200,  name: k8s-master,      state: active,   order: 10, up: 30, down: 180 }
+      # up= is the wait after starting that VM before Proxmox starts the next
+      # one. Every VM boots from the same HDD mirror with a cold page cache, so
+      # the boot is spread out to give the cluster the disk first (infra#329,
+      # decided with Viktor 2026-12-26): k8s-master gets 180 s alone before any
+      # worker, the workers start together, k8s-node5 (the last of order 20)
+      # holds docker-registry back 60 s, and docker-registry holds Home
+      # Assistant and Windows10 back 120 s. docker-registry can start late:
+      # every node's image mirror falls back to the upstream registry. The
+      # whole start takes about 7 min, inside the boot watchdog's 10 min
+      # "VM still stopped" heal.
+      - { vmid: 200,  name: k8s-master,      state: active,   order: 10, up: 180, down: 180 }
       - { vmid: 201,  name: k8s-node1,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 202,  name: k8s-node2,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 203,  name: k8s-node3,       state: active,   order: 20, up: 0,  down: 180 }
       - { vmid: 204,  name: k8s-node4,       state: active,   order: 20, up: 0,  down: 180 }
-      - { vmid: 205,  name: k8s-node5,       state: active,   order: 20, up: 0,  down: 180 }
+      - { vmid: 205,  name: k8s-node5,       state: active,   order: 20, up: 60, down: 180 }
+      - { vmid: 220,  name: docker-registry, state: active,   order: 25, up: 120, down: 60 }
       # Independent of each other: one shared order, so they stop in parallel.
       - { vmid: 103,  name: home-assistant,  state: active,   order: 30, up: 0,  down: 60 }
       - { vmid: 300,  name: Windows10,       state: active,   order: 30, up: 0,  down: 120 }

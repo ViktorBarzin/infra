@@ -1,8 +1,8 @@
 # Runbook: Synology NAS storage — navigate, assess, clean
 
 **Target:** Synology DS218 (`NAS_Barzini`), `192.168.1.13`, `/volume1`
-(5.3 TiB btrfs). This is the **offsite backup target** (Copy 3 of the
-3-2-1 strategy) **and a shared family volume** — homelab data is only
+(5.3 TiB btrfs). This is the **On-site copy target** (Copy 3 of the
+3-2-1 strategy; it is in Sofia with the R730, so it is not an Off-site copy) **and a shared family volume** — homelab data is only
 under `Backup/Viki/`; `Anca/`, `Emo/`, `Common/`, `music`, `video`,
 `photo` etc. are family data.
 
@@ -116,15 +116,17 @@ sudo /usr/syno/bin/synowebapi --exec api=SYNO.Core.FileServ.NFS.SharePrivilege m
 > This section used to claim the Synology surfaced to Prometheus as a PVE host
 > NFS mount `/mnt/synology-backup` (`job="proxmox-host"`, `fstype=nfs4`), caught by
 > the global `NodeFilesystemFull` rule. **That mount does not exist** — the
-> directory is there but nothing is mounted on it (the offsite script mounts
+> directory is there but nothing is mounted on it (the sync script mounts
 > on demand), and the PVE `node_exporter` exports **no nfs4 filesystem at all**.
-> `NodeFilesystemFull` could never match, so the offsite destination was
+> `NodeFilesystemFull` could never match, so the Synology destination was
 > effectively unmonitored. It reached 99% / 103 GiB free on 2026-08-06 —
 > roughly one day from stopping Copy 3 — and surfaced only by accident, because
 > an unrelated `navidrome-music` PVC happens to live on the same `/volume1` and
 > is scraped via `kubelet_volume_stats`.
 
-**Real signal (2026-08-06):** `offsite-sync-backup` SSHes to the Synology every
+**Real signal (2026-08-06):** `offsite-sync-backup` (a legacy name, like the
+`offsite-backup-sync` job and the `Offsite*` alerts below: it writes the On-site
+copy) SSHes to the Synology every
 run anyway, so it now reads `df -kP /volume1` and pushes
 `offsite_dest_available_bytes` + `offsite_dest_size_bytes` to Pushgateway job
 `offsite-backup-sync`, alongside the existing freshness metric. Best-effort — a
@@ -162,8 +164,8 @@ crossed 10% until 2026-09-02.
 98% on 2026-05-24. The **`Backup` share is 4.42 TiB (86%)**:
 Administrator/homelab **3.92 TiB**, Emo/family **504 GiB**. By type:
 Other 1.76 TiB, Videos 1.33 TiB, Pictures 631 GiB, Zipped 495 GiB,
-DiskImage 77 GiB. The ~1.9 TiB of media is mostly the **Immich offsite
-backup** (`Viki/nfs/immich` + `nfs-ssd/immich`), which **grows daily —
+DiskImage 77 GiB. The ~1.9 TiB of media is mostly the **Immich backup
+on the Synology** (`Viki/nfs/immich` + `nfs-ssd/immich`), which **grows daily —
 the structural capacity driver now that one-off cleanups are spent.**
 
 ### Already reclaimed (verified gone)

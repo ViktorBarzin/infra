@@ -40,6 +40,7 @@ when:
     path:
       - scripts/ci/pve-scripts-sync.sh
       - scripts/kured-lock.sh
+      - scripts/nfs-changes-take.sh
       - scripts/nightly-chain.sh
       - scripts/nightly-chain.service
       - scripts/nightly-chain.timer

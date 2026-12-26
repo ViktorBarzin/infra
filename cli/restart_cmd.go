@@ -26,6 +26,10 @@ func restartCommands() []Command {
 		{Path: []string{"restart", "status"}, Tier: TierRead, Summary: "print each held namespace with its end time and each group's Ready workloads; changes nothing", Run: restartStatusMain},
 		{Path: []string{"restart", "hold"}, Tier: TierWrite, Summary: "before a host shutdown, hold groups 2 to 4 at 0: annotate their namespaces for GoKubeDownscaler and wait", Run: restartHoldMain},
 		{Path: []string{"restart", "release"}, Tier: TierWrite, Summary: "after the boot, wait for group 1, then release groups 2, 3 and 4 in batches that wait for Ready", Run: restartReleaseMain},
+		{Path: []string{"restart", "quiet"}, Tier: TierRead, Summary: "quiet mode for a planned restart: on|off|status (run `homelab restart quiet` for help)", Run: restartQuietMain},
+		{Path: []string{"restart", "quiet", "on"}, Tier: TierWrite, Summary: "silence Alertmanager, put HetrixTools monitors in maintenance and stop the rpi-sofia uplink watcher, each until a time; scales nothing", Run: func(a []string) error { return restartQuietMain(append([]string{"on"}, a...)) }},
+		{Path: []string{"restart", "quiet", "off"}, Tier: TierWrite, Summary: "lift the quiet mode that quiet on or hold --auto-release recorded", Run: func(a []string) error { return restartQuietMain(append([]string{"off"}, a...)) }},
+		{Path: []string{"restart", "quiet", "status"}, Tier: TierRead, Summary: "print the recorded quiet mode and the live state of each piece; changes nothing", Run: func(a []string) error { return restartQuietMain(append([]string{"status"}, a...)) }},
 		{Path: []string{"restart", "auto"}, Tier: TierWrite, Summary: "run by a devvm timer: after a hold --auto-release, run release once every node has booted again", Run: restartAutoMain},
 	}
 }
@@ -39,11 +43,12 @@ func rsHelp(w io.Writer, args []string) error {
 		if len(c.Path) < 2 {
 			continue
 		}
-		fmt.Fprintf(w, "  homelab %-16s %s\n", c.name(), c.Summary)
+		fmt.Fprintf(w, "  homelab %-22s %s\n", c.name(), c.Summary)
 	}
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Each namespace's group is its restart-group label. GoKubeDownscaler keeps the")
-	fmt.Fprintln(w, "state; these verbs write only the downscaler/force-downtime namespace annotation.")
+	fmt.Fprintln(w, "state; hold and release write only the downscaler/force-downtime namespace")
+	fmt.Fprintln(w, "annotation in the cluster. Quiet mode writes to Alertmanager, HetrixTools and rpi-sofia.")
 	fmt.Fprintln(w, "Steps: docs/runbooks/proxmox-host-restart.md. Decision: ADR-0058.")
 	if len(args) == 0 {
 		return nil
@@ -87,7 +92,10 @@ Run it again to move the end time. The hold ends by itself at that time.
   --auto-release    after the hold, save each node's boot ID and the end
                     time in ~/.local/state/homelab/restart-auto-release.json,
                     so homelab restart auto releases after the restart. A
-                    hold without it removes that file.
+                    hold without it removes that file. Without --namespace,
+                    it also starts quiet mode until the end time before it
+                    holds anything (see homelab restart quiet --help); a
+                    piece that fails is named and the hold goes on.
   --dry-run         print what it would annotate and change nothing
 
 A full hold refuses while any namespace has no group: run check first.
@@ -112,6 +120,7 @@ last, and waits up to 5 min for each batch to be Ready. It ends with the
 workloads that are not Ready and exits non-zero when there are any. It
 skips namespaces that are no longer held, so it can run again after a stop.
 A full release that ends without an error removes the auto-release marker.
+A full release that leaves nothing held lifts quiet mode.
 
 While the API server does not answer, it reads again for up to 30 min. A
 failed hold removal is tried again for up to 2 min. If it still fails,
@@ -129,6 +138,35 @@ only once the batch with beads-server is Ready. hold and release also take
 ~/.local/state/homelab/restart.lock: while another hold or release of this
 user runs, they fail at once.
 `,
+	"quiet": `usage: homelab restart quiet on [--for 6h] | off | status
+
+Quiet mode for a planned host restart. A full hold --auto-release starts it
+before it holds anything, and a full release that leaves nothing held
+lifts it. These verbs do the same by hand; they hold and scale nothing.
+
+  on     until now + --for (1m to 24h, default 6h):
+           - an Alertmanager silence for every alert (alertname=~".+")
+             that ends at that time;
+           - a HetrixTools maintenance window without notifications for
+             every uptime monitor, ending at that time rounded up to the
+             minute;
+           - on rpi-sofia, homelab-quiet-resume.timer set to start
+             home-uplink-watch.timer at that time, then the watcher stopped.
+         Each piece ends by itself at that time, on its own system, so a
+         hung boot that takes the devvm down too still ends it. A piece
+         that fails is named and the others go ahead; on exits non-zero.
+         Run again, it moves all three to the new time.
+  off    expire the silence, delete the windows, stop the resume timer and
+         start the watcher. It tries all three; a piece it cannot lift
+         stays recorded and off exits non-zero.
+  status print the record and the live state of each piece. One
+         HetrixTools call. Changes nothing.
+
+What was set up is recorded in ~/.local/state/homelab/restart-quiet.json.
+Gatus keeps posting to #alerts. The HetrixTools token is read from Vault,
+secret/hetrixtools api_key; after a 401, 403 or 429 the run makes no more
+HetrixTools calls.
+`,
 	"auto": `usage: homelab restart auto
 
 A devvm timer runs it every minute. It does nothing unless hold
@@ -136,6 +174,7 @@ A devvm timer runs it every minute. It does nothing unless hold
 Then it reads each node's boot ID. Once every node in the marker has
 booted again and is Ready, or 15 min after it first saw a new boot ID, it
 runs release and removes the marker when release ends without an error.
+That release lifts quiet mode when it leaves nothing held.
 A release that fails leaves the marker, so the next run starts it again
 and release skips what it already released. While another hold or release
 of this user runs, it waits. The opportunistic node away from the R730 is
@@ -155,11 +194,14 @@ type rsArgs struct {
 
 // rsFlags lists the flags each verb takes, and whether each takes a value.
 var rsFlags = map[string]map[string]bool{
-	"check":   {},
-	"status":  {},
-	"hold":    {"for": true, "namespace": true, "auto-release": false, "dry-run": false},
-	"release": {"force": false, "namespace": true, "dry-run": false},
-	"auto":    {},
+	"check":        {},
+	"status":       {},
+	"hold":         {"for": true, "namespace": true, "auto-release": false, "dry-run": false},
+	"quiet on":     {"for": true},
+	"quiet off":    {},
+	"quiet status": {},
+	"release":      {"force": false, "namespace": true, "dry-run": false},
+	"auto":         {},
 }
 
 func rsParseArgs(verb string, args []string) (rsArgs, error) {
@@ -254,8 +296,26 @@ func restartHoldMain(args []string) error {
 		}
 		return err
 	}
+	opts := rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun}
+	// quiet.on: a full hold --auto-release is a planned restart.
+	quiet := a.AutoRelease && len(a.Namespaces) == 0
+	if quiet && a.DryRun {
+		fmt.Printf("With --auto-release, hold would first start quiet mode until its end time: an Alertmanager silence, HetrixTools maintenance for every uptime monitor, and the rpi-sofia uplink watcher stopped until then.\n")
+	}
+	if quiet && !a.DryRun {
+		qenv, err := rsQuietRealEnv(os.Stdout)
+		if err != nil {
+			return err
+		}
+		opts.BeforeAnnotate = func(ctx context.Context, until time.Time) {
+			if problems := rsQuietOn(ctx, qenv, until); len(problems) > 0 {
+				rsPrintQuietProblems(os.Stdout, problems)
+				fmt.Println("The hold goes on; `homelab restart quiet on --for <time left>` tries the failed pieces again.")
+			}
+		}
+	}
 	return rsWriteMain("hold", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
-		extended, err := rsHold(ctx, env, rsHoldOpts{For: a.For, Namespaces: a.Namespaces, DryRun: a.DryRun})
+		extended, err := rsHold(ctx, env, opts)
 		if a.DryRun || errors.Is(err, errRsRefused) {
 			return err
 		}
@@ -283,12 +343,29 @@ func restartReleaseMain(args []string) error {
 	}
 	return rsWriteMain("release", a.DryRun, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
 		err := rsRelease(ctx, env, rsReleaseOpts{Namespaces: a.Namespaces, Force: a.Force, DryRun: a.DryRun})
-		if err != nil || a.DryRun || len(a.Namespaces) > 0 {
+		if a.DryRun || len(a.Namespaces) > 0 {
 			return err
 		}
+		quietErr := rsLiftQuiet(env)
+		if err != nil {
+			return errors.Join(err, quietErr)
+		}
 		// Still under the lock, so a hold cannot write a new marker between.
-		return rsDisarmQuietly()
+		return errors.Join(quietErr, rsDisarmQuietly())
 	})
+}
+
+// rsLiftQuiet lifts quiet mode after a full release when nothing is held
+// any more (quiet.off). Its own context: an interrupted release must not
+// stop the lift half way, and the pieces end by themselves anyway.
+func rsLiftQuiet(env rsEnv) error {
+	qenv, err := rsQuietRealEnv(env.Out)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	return rsQuietAfterRelease(ctx, env.Kube, qenv)
 }
 
 // rsClaimTTL is how long each write verb's presence claim lasts, where

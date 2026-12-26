@@ -1,0 +1,8 @@
+# VM 300, read by playbooks/vm300.yml.
+vm300_hostname: WIN10PRO-DS32   # the alerts match process owners by it
+
+# VM 300 runs SQL Server 2014 Express, which TRZ Pro's installer put there.
+# SQL Server 2022 is VM 301's.
+vm300_installs_skip:
+  - SQL Server 2022 Express
+  - SQL Server 2022 security update

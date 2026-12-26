@@ -6,7 +6,13 @@ metadata:
     policies.kyverno.io/title: CrowdSec Agent Idempotent LAPI Registration
     policies.kyverno.io/description: "Replaces the crowdsec-agent and crowdsec-appsec wait-for-lapi-and-register init command with a variant that skips `cscli lapi register` when /tmp_config/local_api_credentials.yaml already exists (pod restart after a node reboot). The upstream chart re-registers unconditionally and LAPI 403s 'user already exist', wedging the agent."
 spec:
-  failurePolicy: Ignore
+  # Fail, the one policy here that is (infra#338). A pod admitted without
+  # this mutation, e.g. during a host boot before Kyverno answers, wedges
+  # with "user already exist" at its node's next reboot. With Fail, the
+  # DaemonSet and Deployment controllers retry until Kyverno is up. The
+  # matchCondition gives this policy its own webhook, limited by the
+  # selectors below to crowdsec agent and appsec pods.
+  failurePolicy: Fail
   # No pod-controller variants. MutatingPolicy autogen is on by default for
   # pod policies, and it does not rewrite JSONPatch paths, so a variant would
   # write /spec/... onto the Deployment itself (seen with kyverno-cli 1.19.1).

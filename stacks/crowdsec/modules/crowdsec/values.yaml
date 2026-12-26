@@ -673,6 +673,13 @@ config:
       db_name:  crowdsec
       host:     ${postgresql_host}
       port:     5432
+      # Per LAPI process. Unset, CrowdSec opens up to 100 per pod (3 pods:
+      # 300 of the shared cluster's 347 usable slots). Live each pod holds
+      # about 4, and all pods together peaked at 16 over 30 days to
+      # 2026-12-26, so 10 per pod (30 in all) leaves room for bursts. Past
+      # 10 a request waits for a free connection; Postgres refuses nothing.
+      # cscli run inside a LAPI pod reads this file too and gets its own 10.
+      max_open_conns: 10
       flush:
         max_items: 10000
         max_age: "7d"

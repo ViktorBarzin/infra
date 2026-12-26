@@ -26,3 +26,7 @@ A **Stack state** saves every attribute that a provider returns, data sources in
 - A Vault outage blocks Tier-1 plans and applies. Tier-0 stacks still apply, which is how Vault is rebuilt.
 - To rotate a generated secret, bump its `*_wo_version`. Changing the value in Vault alone leaves the stack unaware of it.
 - Terraform can no longer read our states. Rolling back to Terraform needs a decrypted export.
+
+## Amendment 2026-12-26: Postgres WAL archive
+
+The WAL archive and the weekly base backup of `pg-cluster-v18` (`docs/plans/2026-12-26-postgres-wal-archive.md`) hold the `terraform_state` database as Postgres stores it. They do not have the age layer that the nightly dump of that database has. Viktor accepted this. The states inside the database stay OpenTofu-encrypted, so a reader of the bucket, or of its copies on NFS, sda and the Synology, gets ciphertext states and still needs the `tofu-state` transit key or the Tier-0 passphrase. The bucket key is in Vault at `secret/garage-apps/pg-cluster-v18-wal`.

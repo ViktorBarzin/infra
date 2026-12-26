@@ -8,7 +8,8 @@
 # no trigger sees a change there: after changing it, bump password_version and
 # apply, which sets the new password; then update the Pi's secrets.yaml.
 # The Pi reaches Postgres through postgresql-lb (10.0.20.200:5432) with the
-# Flint's infra-ha role (scripts/london-flint/london-roles.sh).
+# infra-ha Device role (grants in the wifi app's src/lib/roles.ts, applied on
+# the London Flint by scripts/site-agent/site-agent.sh).
 
 variable "pg_ha_london_password" {
   type      = string

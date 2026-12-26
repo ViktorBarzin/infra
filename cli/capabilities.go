@@ -69,6 +69,20 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// Viktor, 2026-12-26: Wi-Fi presence from the Device registry feeds
+			// the HA persons in both houses; agents need one way to read it.
+			Intent:  "see who is home or away at each house: presence of Viktor, Emil, Valia, Anca and the rest",
+			Use:     "homelab ha who [--instance sofia|london] [--json]",
+			Instead: "guessing from one phone's location, curl over /api/states by hand, or reading the routers' lease tables",
+			Synonyms: []string{"who is home", "who's home", "whos home", "is anyone home", "at home", "home", "away",
+				"presence", "present", "person", "people", "emo", "emil", "valia", "anca", "wifi presence", "arrived", "left"},
+			Detail: []string{
+				"One row per HA person: home or away, and BY: Wi-Fi (a router tracker from the Device registry, site-agent on each house's Flint) or phone app (GPS).",
+				"Wi-Fi wins while any of a person's Wi-Fi trackers is home; leaving shows up to 10 minutes late, the router's idle window.",
+				"A phone counts only once its MAC is owned in the registry (devices.viktorbarzin.me/admin) and its tracker is on the HA person: docs/runbooks/site-agent.md, \"Presence\".",
+			},
+		},
+		{
 			// Viktor, 2026-12-05: the kitchen camera is how an agent sees the
 			// London living room; it may turn it, and should reframe it when
 			// Frigate sees people badly.
@@ -519,7 +533,7 @@ func capabilities() []capability {
 				"NetFlow, Suricata alerts, TLS/HTTP/SSH metadata, mail clients, traffic patterns over months, " +
 				"London devices too (DPI per connection with app and SNI, per-app bytes, DNS lookups)",
 			Use: "homelab netsec schema  /  homelab netsec sql \"SELECT ...\"",
-			Instead: "Technitium's Postgres dns_logs (90 days), Loki {job=\"syslog\", host=\"opnsense\"}, " +
+			Instead: "Technitium's Postgres dns_logs (its last 14 days only), Loki {job=\"syslog\", host=\"opnsense\"}, " +
 				"or the OPNsense and Technitium GUIs",
 			Synonyms: []string{"netflow", "flows", "suricata", "ids", "intrusion", "who talked to", "network traffic",
 				"top talkers", "netsec", "dns queries", "dns lookups", "query log", "technitium", "dns history",
@@ -530,6 +544,7 @@ func capabilities() []capability {
 					"(docs/architecture/network-security-monitoring.md).",
 				"Full rows 365 days; *_hourly rollups kept forever for patterns over months.",
 				"technitium: every Sofia DNS lookup with blocked or not: Technitium's, and the home LAN's from AdGuard Home on the Flint (instance agh) since 2026-12-26.",
+				"DNS lookups older than 14 days are only here: Technitium's Postgres dns_logs keeps 14 days (ADR-0062).",
 				"london_*: the London Flint since 2026-12-04, keyed by device MAC: london_flows (one row per connection: app, SNI, JA4), " +
 					"london_apps (bytes per app), london_dns (dnsmasq lookups and answers). Queries: docs/runbooks/network-ids.md, \"London DPI\".",
 				"Viktor only: it shows what every device looks up and connects to.",

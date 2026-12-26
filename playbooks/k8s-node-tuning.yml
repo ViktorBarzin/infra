@@ -1839,3 +1839,95 @@
         regexp: 'systemctl start systemd-resolved'
         state: absent
       tags: dns
+
+# ---------------------------------------------------------------------------
+# GPU node: the NVIDIA driver lives on the host
+# ---------------------------------------------------------------------------
+# WHY (2026-12-26). Until now the GPU Operator's driver container installed
+# the driver on k8s-node1 at every boot: kernel headers from apt, then the
+# open kernel module built against the held 6.8.0-117 kernel. On the
+# 2026-12-26 power cycle that took 07:48 to 08:04 UTC, and the GPU was not
+# schedulable until 08:06, so frigate waited six minutes in the first
+# release batch. A host driver is built once, by DKMS, when the package or a
+# kernel is installed; at boot udev loads the module in seconds.
+#
+# Why the host and not a precompiled driver image: node1 runs Ubuntu 26.04
+# with a 24.04 os-release and kernel (docs/known-issues.md, 2026-05-17).
+# NVIDIA publishes precompiled images only for its long-term 580 branch, and
+# Ubuntu's signed 595 modules for 6.8.0-117 belong to 595.71.05, whose
+# userland is no longer in the archive. The 26.04 archive's own 595 -server
+# packages build against 6.8.0-117 with gcc 13 (13.4; the kernel was built
+# with 13.3, so DKMS prints a compiler-differs warning and builds), checked
+# 2026-12-26.
+#
+# The version is pinned at priority 1001, so neither unattended-upgrades nor
+# an `apt upgrade` moves it: a new userland next to the loaded module breaks
+# every new GPU container until a reboot. To change the driver, change
+# gpu_driver_version in inventory.ini, run this play, reboot the node.
+#
+# Set per host in inventory.ini: gpu_driver (the -server branch, e.g. 595)
+# and gpu_driver_version (the exact Ubuntu package version). Hosts without
+# gpu_driver skip the play, and so do Physical nodes: physical-node.yml
+# installs theirs with ubuntu-drivers, which picks the signed modules of their
+# own kernel. The GPU Operator runs with driver.enabled=false
+# (stacks/nvidia/modules/nvidia/values.yaml) and keeps its container toolkit,
+# which uses the host driver at /.
+#
+#   ansible-playbook -i playbooks/inventory.ini playbooks/k8s-node-tuning.yml \
+#     --tags gpu-driver --limit 10.0.20.101 --check --diff
+- name: Kubernetes GPU node host driver
+  hosts: "{{ k8s_nodes_target | default('k8s_nodes') }}"
+  gather_facts: false
+
+  tasks:
+    - name: Only VM nodes with a GPU driver set
+      ansible.builtin.meta: end_host
+      when: >-
+        gpu_driver | default('') | string | length == 0
+        or physical_node | default(false) | bool
+      tags: gpu-driver
+
+    - name: Both the branch and the exact version are set
+      ansible.builtin.assert:
+        that:
+          - gpu_driver_version | default('') | string | length > 0
+          - (gpu_driver | string) in (gpu_driver_version | string)
+        fail_msg: >-
+          {{ inventory_hostname }} sets gpu_driver={{ gpu_driver }} but
+          gpu_driver_version is missing or names another branch
+          ({{ gpu_driver_version | default('unset') }}).
+      tags: gpu-driver
+
+    - name: The driver packages stay at the pinned version
+      ansible.builtin.copy:
+        dest: /etc/apt/preferences.d/nvidia-driver-pin
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by playbooks/k8s-node-tuning.yml (Kubernetes GPU node host driver).
+          # A newer userland next to the loaded module breaks new GPU containers until
+          # a reboot, so the version moves only through gpu_driver_version.
+          Package: /-{{ gpu_driver }}-server/
+          Pin: version {{ gpu_driver_version }}
+          Pin-Priority: 1001
+      tags: gpu-driver
+
+    - name: The -server driver, open kernel module through DKMS, and nvidia-smi
+      ansible.builtin.apt:
+        name:
+          - "nvidia-headless-{{ gpu_driver }}-server-open={{ gpu_driver_version }}"
+          - "nvidia-utils-{{ gpu_driver }}-server={{ gpu_driver_version }}"
+        install_recommends: false
+        state: present
+      tags: gpu-driver
+
+    - name: DKMS built the module for the running kernel
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          dkms status -k "$(uname -r)" | grep -E '^nvidia(-srv)?/{{ gpu_driver_version | regex_replace('-.*$', '') }}.*: installed'
+        executable: /bin/bash
+      changed_when: false
+      when: not ansible_check_mode
+      tags: gpu-driver

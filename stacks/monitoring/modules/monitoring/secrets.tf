@@ -79,6 +79,16 @@ locals {
       }
       template_data = { admin-user = "admin" }
     }
+    # Credentials of the Home Assistant webhook contact points in
+    # grafana_alerting.yaml, read by Grafana as $GRAFANA_HA_WEBHOOK_* through
+    # envFromSecrets. The token is a Home Assistant long-lived access token.
+    grafana_alerting = {
+      name = "grafana-alerting-secrets"
+      data = {
+        GRAFANA_HA_WEBHOOK_TOKEN    = { key = "platform", property = "grafana_ha_webhook_token" }
+        GRAFANA_HA_WEBHOOK_PASSWORD = { key = "platform", property = "grafana_ha_webhook_password" }
+      }
+    }
     # GitGuardian personal access token of the gitguardian CronJob
     # (gitguardian.tf): incidents:read and incidents:write.
     gitguardian = {

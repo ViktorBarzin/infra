@@ -341,8 +341,8 @@ Log line: `temp=64C cmd=49% rpm=9380 (was -1%)` (`cmd` = the % read from HA and
 applied). `HA command miss — holding 49%` = a transient HA blip being ridden out;
 `HA command lost (...) — Dell auto` = sustained loss.
 
-The host journal is kept in memory (`Storage=volatile`) and on 2026-10-18 reached back
-about 27 hours. Loki keeps the same lines for 26 weeks:
+The host journal is on disk again since 2026-12-26 (`Storage=persistent`, capped at
+256M), and `journalctl -b -1` reads the previous boot. Loki keeps the same lines for 26 weeks:
 ```bash
 homelab logs query '{job="pve-journal", identifier="fan-control"}' --since 7d --limit 2000
 ```

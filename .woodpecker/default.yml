@@ -50,11 +50,18 @@ clone:
 steps:
   # Audit feed for the allow-then-audit contribution model: any master push by
   # a NON-admin author is surfaced in Slack (Viktor's own pushes are not).
-  # Runs before apply and never blocks it. Note: [ci skip] commits never reach
+  # Runs beside apply and never blocks it. Note: [ci skip] commits never reach
   # this step (Woodpecker skips the whole pipeline) — hence the rule that
   # non-admins must not use [ci skip].
+  #
+  # depends_on: [] starts it at the same time as apply. Run serially it held
+  # apply back by a median 5 s (mean 6 s) per pipeline, about a tenth of the
+  # 57 s median pipeline (225 pipelines, December 2026). Once any step sets
+  # depends_on, Woodpecker runs the steps as a graph, so apply and
+  # notify-failure below name what they wait for.
   - name: notify-nonadmin-push
     image: curlimages/curl
+    depends_on: []
     environment:
       SLACK_WEBHOOK:
         from_secret: slack_webhook
@@ -74,6 +81,7 @@ steps:
   - name: apply
     image: ghcr.io/viktorbarzin/infra-ci:latest
     pull: true
+    depends_on: []
     backend_options:
       kubernetes:
         resources:
@@ -640,6 +648,7 @@ steps:
   # Slack on failure (runs even if apply step fails)
   - name: notify-failure
     image: curlimages/curl
+    depends_on: [apply]
     commands:
       - |
         curl -s -X POST -H 'Content-type: application/json' \

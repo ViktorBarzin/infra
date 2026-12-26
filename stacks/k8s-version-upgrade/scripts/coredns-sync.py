@@ -5,17 +5,24 @@ Called by upgrade-step.sh (postflight) after every node is on the target
 release. CoreDNS is kubeadm-created but kubeadm's own addon phase is skipped
 (scripts/update_k8s.sh): it would replace the custom Corefile that the
 technitium stack owns. So the chain only sets the image, and only forward.
+After the image it puts back the pod anti-affinity that keeps the 3 replicas
+on 3 nodes, as published by the technitium stack in the
+kube-system/coredns-affinity ConfigMap (stacks/technitium/.../coredns.tf).
 
   coredns-sync.py --kubeadm-image registry.k8s.io/coredns/coredns:v1.13.1
   kubeadm config images list --kubernetes-version vX.Y.Z | coredns-sync.py --images-list -
 
 Steps: DNS check against every CoreDNS pod; if the live tag is older than
 kubeadm's, `kubectl set image`, wait for the rollout, DNS check again. A failed
-rollout or check is rolled back with `kubectl rollout undo`.
+rollout or check is rolled back with `kubectl rollout undo`. Then the same
+for the affinity, when the live one differs from the published rule.
 
-The last stdout line is `result=<r> live=<image> kubeadm=<image>`, where r is
-one of unchanged, newer, unknown, upgraded, rolled-back, dns-broken-before,
-rollback-failed. Exit 0 for the first four, 1 otherwise.
+The last stdout line is `result=<r> live=<image> kubeadm=<image> affinity=<a>`,
+where r is one of unchanged, newer, unknown, upgraded, rolled-back,
+dns-broken-before, rollback-failed, and a is one of in-sync, applied, drifted
+(dry run), skipped (r failed), no-source, rolled-back, dns-broken-before,
+rollback-failed. Exit 0 when r is one of the first four and a one of the first
+three, 1 otherwise.
 """
 import argparse
 import json
@@ -33,6 +40,9 @@ CONTAINER = "coredns"
 POD_SELECTOR = "k8s-app=kube-dns"
 CHECK_NAME = "kubernetes.default.svc.cluster.local"
 ROLLOUT_TIMEOUT = "300s"
+AFFINITY_CM = "coredns-affinity"
+IMAGE_OK = ("unchanged", "newer", "unknown", "upgraded")
+AFFINITY_OK = ("in-sync", "applied", "drifted")
 
 _TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 
@@ -126,6 +136,20 @@ def rollout_ok(kc: str) -> bool:
         return False
 
 
+def settle(kc: str, done: str) -> str:
+    """Wait for the rollout and check DNS; roll back when either fails."""
+    if rollout_ok(kc):
+        ok, detail = dns_ok(kc)
+        print(f"DNS after: {detail}")
+        if ok:
+            return done
+    print("rolling back")
+    kubectl(kc, "-n", NS, "rollout", "undo", f"deploy/{DEPLOY}")
+    if rollout_ok(kc) and dns_ok(kc)[0]:
+        return "rolled-back"
+    return "rollback-failed"
+
+
 def sync(kc: str, kubeadm_image: str, dry_run: bool) -> str:
     live = live_image(kc)
     verdict = decide(live, kubeadm_image)
@@ -140,16 +164,34 @@ def sync(kc: str, kubeadm_image: str, dry_run: bool) -> str:
         print("dry run: not changing the image")
         return "unchanged"
     kubectl(kc, "-n", NS, "set", "image", f"deploy/{DEPLOY}", f"{CONTAINER}={kubeadm_image}")
-    if rollout_ok(kc):
-        ok, detail = dns_ok(kc)
-        print(f"DNS after: {detail}")
-        if ok:
-            return "upgraded"
-    print("rolling back")
-    kubectl(kc, "-n", NS, "rollout", "undo", f"deploy/{DEPLOY}")
-    if rollout_ok(kc) and dns_ok(kc)[0]:
-        return "rolled-back"
-    return "rollback-failed"
+    return settle(kc, "upgraded")
+
+
+def sync_affinity(kc: str, dry_run: bool) -> str:
+    """Set the pod template's affinity to the rule in kube-system/coredns-affinity."""
+    try:
+        want = json.loads(kubectl(kc, "-n", NS, "get", "configmap", AFFINITY_CM,
+                                  "-o", "jsonpath={.data.affinity\\.json}"))
+    except (subprocess.CalledProcessError, ValueError) as e:
+        print(f"cannot read the rule in {NS}/{AFFINITY_CM}: {e}")
+        return "no-source"
+    raw = kubectl(kc, "-n", NS, "get", "deploy", DEPLOY, "-o",
+                  "jsonpath={.spec.template.spec.affinity}").strip()
+    live = json.loads(raw) if raw else None
+    print(f"CoreDNS affinity live={json.dumps(live, sort_keys=True)}")
+    if live == want:
+        return "in-sync"
+    if dry_run:
+        print(f"dry run: not setting the affinity to {json.dumps(want, sort_keys=True)}")
+        return "drifted"
+    ok, detail = dns_ok(kc)
+    print(f"DNS before: {detail}")
+    if not ok:
+        return "dns-broken-before"
+    # "add" replaces the field when it exists and creates it when it does not.
+    patch = [{"op": "add", "path": "/spec/template/spec/affinity", "value": want}]
+    kubectl(kc, "-n", NS, "patch", "deploy", DEPLOY, "--type=json", "-p", json.dumps(patch))
+    return settle(kc, "applied")
 
 
 def main() -> int:
@@ -163,8 +205,9 @@ def main() -> int:
     a = ap.parse_args()
     want = a.kubeadm_image or coredns_from_images_list(a.images_list.read())
     result = sync(a.kubectl, want, a.dry_run)
-    print(f"result={result} live={live_image(a.kubectl)} kubeadm={want}")
-    return 0 if result in ("unchanged", "newer", "unknown", "upgraded") else 1
+    affinity = sync_affinity(a.kubectl, a.dry_run) if result in IMAGE_OK else "skipped"
+    print(f"result={result} live={live_image(a.kubectl)} kubeadm={want} affinity={affinity}")
+    return 0 if result in IMAGE_OK and affinity in AFFINITY_OK else 1
 
 
 if __name__ == "__main__":

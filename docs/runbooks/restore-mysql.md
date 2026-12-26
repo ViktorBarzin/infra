@@ -1,14 +1,14 @@
 # Restore MySQL (Standalone)
 
-Last updated: 2026-10-19 (rollback copy `mysql-standalone` scaled to 0)
+Last updated: 2026-12-26 (rollback copy `mysql-standalone` deleted, eight unused schemas dropped)
 
 Applies to the `mysql-v26` StatefulSet in the `dbaas` namespace (raw
-`kubernetes_stateful_set_v1`, MySQL 26.7.0 since 2026-10-15). The previous
-instance, `mysql-standalone` (8.4.8), is the read-only rollback copy for that
-move, at 0 replicas with its PVC kept since 2026-10-19; its rollback is in `docs/runbooks/mysql-major-upgrade.md`.
+`kubernetes_stateful_set_v1`, MySQL 26.10.0, on 26.x since 2026-10-15). The
+previous 8.4.8 instance, `mysql-standalone`, and its PVC were deleted on
+2026-12-26, so there is no rollback copy: this runbook is the only way back.
 The historic InnoDB-Cluster recovery flow is gone.
 
-Restoring a dump made by the 8.4 servers into 26.7 is a supported logical
+Restoring a dump made by the 8.4 servers into 26.x is a supported logical
 upgrade. FLOAT columns in a dump carry only about 6 significant digits (see
 the gotchas in `mysql-major-upgrade.md`), so a restore rounds them.
 
@@ -22,10 +22,11 @@ the gotchas in `mysql-major-upgrade.md`), so a restore rounds them.
 
 | Location | Purpose | Retention |
 |---|---|---|
-| `/srv/nfs/mysql-backup/grants_YYYY_MM_DD_HH_MM.sql.gz` | Users and grants (`SHOW CREATE USER` + `SHOW GRANTS`), CronJob `mysql-backup`, daily 00:30 UTC | 14 days |
+| `/srv/nfs/mysql-backup/grants_YYYY_MM_DD_HH_MM.sql.gz` | Users and grants (`SHOW CREATE USER` + `SHOW GRANTS`), CronJob `mysql-backup`, started each night by the PVE host's nightly chain (`scripts/nightly-chain.sh`) | 14 days |
 | `/srv/nfs/mysql-backup/per-db/<dbname>/dump_*.sql.gz` | Per-DB dumps with routines and events, same job and run | 14 days |
-| `/srv/nfs/mysql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz` | Old full `--all-databases` dumps, written until 2026-11-02 (then a separate `mysql-backup-per-db` job made the per-DB files) | ages out by 2026-11-17 |
-| Synology `Backup/Viki/nfs/mysql-backup/` | Offsite mirror via inotify-tracked rsync | unlimited |
+| `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz` | Final dumps of the eight schemas dropped on 2026-12-26: wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice | kept; the rotation prunes only the top level and `per-db/` |
+| sda `/mnt/backup/mysql-backup/` | Copy of the share by nfs-mirror, nightly chain | follows the share |
+| Synology `192.168.1.13:/volume1/Backup/Viki/pve-backup/mysql-backup/` | On-site copy of sda by offsite-sync-backup Step 1 | follows sda; deletions land at the next full pass |
 
 Latest full dump is ~230MB compressed (~3GB uncompressed). Restore
 of a full dump into a fresh MySQL pod takes ~3 minutes.
@@ -37,12 +38,13 @@ When one DB is corrupted but MySQL is otherwise fine.
 ```bash
 ROOT_PWD=$(kubectl -n dbaas get secret cluster-secret -o jsonpath='{.data.ROOT_PASSWORD}' | base64 -d)
 
-# List per-db dumps for the affected database
-kubectl -n dbaas exec mysql-v26-0 -- ls -lt /backup/per-db/<dbname>/
+# List per-db dumps for the affected database. The mysql-v26-0 pod does not
+# mount the backup share; read it on the PVE host.
+ssh root@192.168.1.127 'ls -lt /srv/nfs/mysql-backup/per-db/<dbname>/'
 
 # Pipe a chosen dump into MySQL (REPLACE existing data in <dbname>):
-kubectl -n dbaas exec -i mysql-v26-0 -- \
-    sh -c "zcat /backup/per-db/<dbname>/dump_YYYY_MM_DD_HH_MM.sql.gz | mysql -uroot -p\"$ROOT_PWD\" <dbname>"
+ssh root@192.168.1.127 'zcat /srv/nfs/mysql-backup/per-db/<dbname>/dump_YYYY_MM_DD_HH_MM.sql.gz' \
+  | kubectl -n dbaas exec -i mysql-v26-0 -- sh -c "mysql -uroot -p\"$ROOT_PWD\" <dbname>"
 
 # Restart consumers
 kubectl -n <ns> rollout restart deployment
@@ -67,17 +69,19 @@ kubectl -n dbaas scale statefulset mysql-v26 --replicas=0
 ### B.2 Verify the dump you intend to restore is healthy
 
 ```bash
-ssh root@192.168.1.127 'ls -la /srv/nfs/mysql-backup/dump_*.sql.gz | tail -5'
-# Sanity-check the header
-ssh root@192.168.1.127 'zcat /srv/nfs/mysql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz | head -20'
-# Should show "MySQL dump 10.13 ... Server version 8.4.X"
+# Pick a run: its grants file and one per-db dump per database share the timestamp
+ssh root@192.168.1.127 'ls -la /srv/nfs/mysql-backup/grants_*.sql.gz | tail -5'
+ssh root@192.168.1.127 'ls /srv/nfs/mysql-backup/per-db/*/dump_YYYY_MM_DD_HH_MM.sql.gz'
+# Sanity-check a header
+ssh root@192.168.1.127 'zcat /srv/nfs/mysql-backup/per-db/<dbname>/dump_YYYY_MM_DD_HH_MM.sql.gz | head -20'
+# Should show "MySQL dump ... Server version 26.X"
 ```
 
 ### B.3 Pin MySQL image in Terraform (if it auto-bumped)
 
 If the upgrade was triggered by a Keel bump on a floating tag
 (`mysql:8.4`), edit `stacks/dbaas/modules/dbaas/main.tf` to pin to a
-known-good exact version (`mysql:26.7.0` on `mysql-v26` since 2026-10-15).
+known-good exact version (`mysql:26.10.0` on `mysql-v26` today).
 Commit but don't apply yet.
 
 ### B.4 Wipe the corrupted PVC
@@ -124,7 +128,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: restore
-        image: docker.io/library/mysql:26.7.0
+        image: docker.io/library/mysql:26.10.0
         command: ["bash","-c"]
         args:
         - |
@@ -184,8 +188,8 @@ SQL
 on freshly-restored DBs (stale grant-table cache); `DROP USER` +
 `CREATE USER` is the reliable form.
 
-Vault-rotated app users (nextcloud, codimd, grafana, paperless,
-phpipam, etc.) are managed by Vault DB engine and their dump password
+Vault-rotated app users (nextcloud, grafana, phpipam, shlink,
+speedtest, uptimekuma, etc.) are managed by Vault DB engine and their dump password
 already matches the live K8s secret, so they need no manual fixup.
 
 ### B.8 Restart MySQL-dependent apps
@@ -202,11 +206,7 @@ for ns_app in \
     "monitoring:deploy/grafana" \
     "paperless-ngx:deploy/paperless-ngx" \
     "uptime-kuma:deploy/uptime-kuma" \
-    "url:deploy/shlink" \
-    "realestate-crawler:deploy/realestate-crawler-api" \
-    "realestate-crawler:deploy/realestate-crawler-celery" \
-    "realestate-crawler:deploy/realestate-crawler-celery-beat" \
-    "realestate-crawler:deploy/realestate-crawler-ui"; do
+    "url:deploy/shlink"; do
   ns=${ns_app%%:*}; app=${ns_app##*:}
   kubectl -n "$ns" rollout restart "$app" &
 done
@@ -264,7 +264,7 @@ IO capacity and pinning a proper maintenance window.**
 
 The 8.4 instance stayed pinned to `mysql:8.4.8` exactly, not the
 floating `mysql:8.4` tag, until it became the read-only rollback copy on
-2026-10-15. The active `mysql-v26` is pinned to `mysql:26.7.0` the same way. Keel no longer manages it; version bumps
+2026-10-15; it was deleted on 2026-12-26. The active `mysql-v26` is pinned to `mysql:26.10.0` the same way. Keel no longer manages it; version bumps
 arrive as Renovate commits through the CI rails, which run the dbaas
 backup CronJobs first (Renovate holds MySQL majors).
 

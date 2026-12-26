@@ -18,7 +18,7 @@ Documentation=https://forgejo.viktorbarzin.me/viktor/infra/src/branch/main/docs/
 # Sunday 01:00 — same slot as before, ahead of nfs-mirror (02:00),
 # lvm-pvc-snapshot (03:00), devvm-home-backup (03:30), daily-backup (05:00) and
 # offsite-sync (06:00), so a fresh image is on sda before the monthly full
-# offsite pass mirrors /mnt/backup to Synology.
+# pass mirrors /mnt/backup to Synology.
 OnCalendar=Sun *-*-* 01:00:00
 RandomizedDelaySec=10min
 Persistent=true

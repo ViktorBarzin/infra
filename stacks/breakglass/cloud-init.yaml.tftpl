@@ -56,6 +56,7 @@ write_files:
       Group=breakglass
       Environment=HOME=/home/breakglass
       Environment=PATH=/home/breakglass/.local/bin:/usr/local/bin:/usr/bin:/bin
+      EnvironmentFile=-/home/breakglass/.config/claude-oauth.env
       WorkingDirectory=/home/breakglass
       ExecStartPre=/bin/sh -c 'for i in $$(seq 1 60); do tailscale status >/dev/null 2>&1 && exit 0; sleep 5; done; exit 1'
       ExecStart=/usr/bin/t3 serve --host 127.0.0.1 --port 3773 --tailscale-serve --base-dir /home/breakglass/.t3
@@ -64,6 +65,19 @@ write_files:
       OOMPolicy=continue
       [Install]
       WantedBy=multi-user.target
+  # Claude's 1-year setup-token (Vault secret/breakglass#claude_oauth_token),
+  # read by T3, the self-test and the breakglass user's login shells.
+  - path: /home/breakglass/.config/claude-oauth.env
+    owner: breakglass:breakglass
+    permissions: "0600"
+    defer: true
+    content: |
+      CLAUDE_CODE_OAUTH_TOKEN=${claude_oauth_token}
+  - path: /etc/profile.d/30-claude-oauth.sh
+    content: |
+      if [ "$(id -un)" = breakglass ] && [ -r "$HOME/.config/claude-oauth.env" ]; then
+        set -a; . "$HOME/.config/claude-oauth.env"; set +a
+      fi
   # Daily check of every leg of the way in, pushed to gatus on mx2
   # (external endpoint "breakglass / daily self-test"), which posts to Slack
   # #alerts when a result fails or none arrives for 26 h.
@@ -92,7 +106,10 @@ write_files:
       leg pve ssh -o BatchMode=yes -o ConnectTimeout=20 pve-selftest true
       leg router ssh -o BatchMode=yes -o ConnectTimeout=20 router true
       leg idrac sh -c 'idrac getsysinfo | grep -q "Power Status"'
-      if [ -s "$HOME/.claude/.credentials.json" ]; then
+      # The second way in: rpi-sofia answers, and its tailscaled still leaves
+      # over the complex line (breakglass-path.service, table 41).
+      leg pi ssh -o BatchMode=yes -o ConnectTimeout=30 pi 'ip route get 1.1.1.1 mark 0x80000 | grep -q "table 41"'
+      if [ -n "$${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -s "$HOME/.claude/.credentials.json" ]; then
         leg claude sh -c 'claude -p "Reply with the single word ok." | grep -qi ok'
       else
         results+=("claude=skipped-not-signed-in"); echo "claude: skipped (not signed in)"
@@ -116,6 +133,7 @@ write_files:
       User=breakglass
       Environment=HOME=/home/breakglass
       Environment=PATH=/home/breakglass/.local/bin:/usr/local/bin:/usr/bin:/bin
+      EnvironmentFile=-/home/breakglass/.config/claude-oauth.env
       ExecStart=/usr/local/bin/breakglass-selftest
   - path: /etc/systemd/system/breakglass-selftest.timer
     content: |
@@ -134,7 +152,8 @@ write_files:
       #!/bin/bash
       . "$HOME/.config/breakglass/idrac.env"
       export SSHPASS="$IDRAC_PASSWORD"
-      exec sshpass -e ssh -o BatchMode=no idrac racadm "$@"
+      # IDRAC_VIA=pi goes through rpi-sofia when the router path is down.
+      exec sshpass -e ssh -o BatchMode=no "idrac$${IDRAC_VIA:+-via-$IDRAC_VIA}" racadm "$@"
   - path: /home/breakglass/.ssh/config
     defer: true
     owner: breakglass:breakglass
@@ -169,6 +188,41 @@ write_files:
       Host nas
         HostName 192.168.1.13
         ProxyJump pve
+      # The second way in: rpi-sofia's tailscaled leaves over the Vermont
+      # complex line, so it answers with the router down. tailscale nc finds
+      # it by node name; the VM does not use MagicDNS.
+      Host pi
+        HostName sofia-pi
+        HostKeyAlias rpi-sofia
+        User pi
+        IdentityFile ~/.ssh/pi
+        IdentitiesOnly yes
+        ProxyCommand tailscale nc %h %p
+      Host pve-via-pi
+        HostName 192.168.1.127
+        Port 52222
+        User root
+        IdentityFile ~/.ssh/pve_root
+        IdentitiesOnly yes
+        HostKeyAlias [192.168.1.127]:52222
+        ProxyJump pi
+      Host router-via-pi
+        HostName 192.168.1.1
+        User root
+        IdentityFile ~/.ssh/router_root
+        IdentitiesOnly yes
+        HostKeyAlias 192.168.1.1
+        ProxyJump pi
+      Host idrac-via-pi
+        HostName 192.168.1.4
+        User ${idrac_username}
+        PubkeyAuthentication no
+        PreferredAuthentications password,keyboard-interactive
+        HostKeyAlgorithms +ssh-rsa
+        KexAlgorithms +diffie-hellman-group14-sha1
+        Ciphers +aes128-cbc
+        HostKeyAlias 192.168.1.4
+        ProxyJump pi
       Host *
         StrictHostKeyChecking yes
         ServerAliveInterval 30
@@ -180,6 +234,7 @@ write_files:
     content: |
       [192.168.1.127]:52222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKETUxV5Aq9bZj4v8ylRhQ1fmkpNYkV6H8WILpbG9RJO
       192.168.1.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO+wImnIgyi3UAvZMAqNQZawJBxm+a7lnbUTWxMWlg2T
+      rpi-sofia ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGLiuRENZAo3aRvARr7Gj4p6jP1uX+GjL2pIbDJybGfi
       192.168.1.4 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPGS1sc6R9LetzknZyfzjmi3it40/2goh+Kx8DggpzXDOxMTdukrVU2LGWnQN/Gdg/mLGg7G8W4gBf9sipbKqHs=
   - path: /home/breakglass/.ssh/pve_root
     defer: true
@@ -193,6 +248,12 @@ write_files:
     permissions: "0600"
     content: |
       ${indent(6, trimspace(pve_selftest_ssh_key))}
+  - path: /home/breakglass/.ssh/pi
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      ${indent(6, trimspace(pi_ssh_key))}
   - path: /home/breakglass/.ssh/router_root
     defer: true
     owner: breakglass:breakglass
@@ -211,35 +272,30 @@ write_files:
     permissions: "0600"
     content: |
       GATUS_TOKEN='${selftest_gatus_token}'
-  - path: /home/breakglass/.claude/CLAUDE.md
-    defer: true
-    owner: breakglass:breakglass
+  # Keeps ~/infra current: Claude's instructions and its kube and vmexec
+  # helpers are links into it (stacks/breakglass/agent). It pulls from the
+  # GitHub mirror, which stays readable while the homelab is down.
+  - path: /etc/systemd/system/breakglass-infra-pull.service
     content: |
-      # Break-glass host
-
-      You run on an Oracle Cloud VM in Frankfurt, outside Sofia. Viktor opens
-      you when the Sofia homelab is down. You reach the home LAN
-      192.168.1.0/24 through the Sofia router's tailscale subnet route.
-
-      | Host | Reach | Login |
-      |---|---|---|
-      | Proxmox host (R730) 192.168.1.127 | `ssh pve` | root, port 52222 |
-      | Sofia router (Flint) 192.168.1.1 | `ssh router` | root, dropbear |
-      | iDRAC 192.168.1.4 | `idrac <racadm args>` | user with Login and Server Control only; one racadm command per call |
-      | NAS 192.168.1.13 | `ssh -J pve ...` | |
-
-      Behind the Proxmox host: OPNsense 10.0.20.1, the k8s API 10.0.20.100,
-      the devvm 10.0.10.10 (use `ssh -J pve`).
-
-      - Power: `idrac getsysinfo`, `idrac serveraction powerstatus|powerup|graceshutdown|powercycle`.
-      - Every login on the Proxmox host with this key posts a critical alert.
-      - Diagnose and report first. Ask Viktor before power actions, reboots
-        of the Proxmox host, or anything that changes data.
-      - Infra changes still go through the infra repo and Terraform once the
-        homelab is back; record what you changed by hand.
-      - Self-test: `breakglass-selftest --no-push`.
-      - Runbook: docs/runbooks/breakglass-host.md in the infra repo
-        (https://github.com/ViktorBarzin/infra).
+      [Unit]
+      Description=Pull the infra repo for the break-glass agent
+      Wants=network-online.target
+      After=network-online.target
+      [Service]
+      Type=oneshot
+      User=breakglass
+      ExecStart=/usr/bin/git -C /home/breakglass/infra pull -q --ff-only
+  - path: /etc/systemd/system/breakglass-infra-pull.timer
+    content: |
+      [Unit]
+      Description=Weekly pull of the infra repo for the break-glass agent
+      [Timer]
+      OnBootSec=5min
+      OnCalendar=weekly
+      Persistent=true
+      RandomizedDelaySec=1h
+      [Install]
+      WantedBy=timers.target
 
 runcmd:
   # Trust the tailnet interface ahead of the image's REJECT rule. Public SSH
@@ -261,9 +317,21 @@ runcmd:
   - for i in $(seq 1 5); do su - breakglass -c 'curl -fsSL https://claude.ai/install.sh | bash' && break || sleep 20; done
   # Deferred write_files create parent directories as root.
   - chown -R breakglass:breakglass /home/breakglass
+  # The public infra repo, for scripts the VM runs, such as the home
+  # resilience drill. git-crypt stays locked: those scripts are plaintext.
+  # A full clone: a shallow one fetches the whole history on its first pull
+  # anyway, because merge commits reach past the shallow tip (seen
+  # 2026-12-26). Update with git -C ~/infra pull.
+  - for i in $(seq 1 5); do su - breakglass -c 'git clone -q https://github.com/ViktorBarzin/infra.git ~/infra' && break || sleep 20; done
+  # Claude's instructions and helpers live in the repo, so a pull updates
+  # them without a rebuild.
+  - su - breakglass -c 'mkdir -p ~/.claude ~/.local/bin && ln -sfn ~/infra/stacks/breakglass/agent/instructions.md ~/.claude/CLAUDE.md && ln -sfn ~/infra/stacks/breakglass/agent/bin/kube ~/.local/bin/kube && ln -sfn ~/infra/stacks/breakglass/agent/bin/vmexec ~/.local/bin/vmexec'
   # The Serve route is set here rather than left to t3: t3 0.1.18 reads an
   # empty `tailscale serve status` as unreadable and leaves Serve off. With
   # the route in place it recognises it as its own (seen 2026-12-26).
   - su breakglass -c 'tailscale serve --bg --https=443 http://127.0.0.1:3773'
   - systemctl daemon-reload
-  - systemctl enable --now t3-serve.service breakglass-selftest.timer
+  - systemctl enable --now t3-serve.service breakglass-selftest.timer breakglass-infra-pull.timer
+  # T3's project is the home folder, so sessions start outside ~/infra,
+  # whose AGENTS.md describes the devvm.
+  - su - breakglass -c 't3 project add /home/breakglass --title Break-glass --base-dir /home/breakglass/.t3'

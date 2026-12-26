@@ -7,6 +7,9 @@ cd /var/services/homes/Administrator/server-power-cycle
 # NOT in git) so the iDRAC login + the SNMP community aren't baked into the binary.
 # Also honours POWERON_MIN_CHARGE_PCT / MAINS_STABLE_DWELL_MINUTES overrides.
 [ -f ./powercheck.env ] && set -a && . ./powercheck.env && set +a
+# The boot watchdog's Slack and Forgejo tokens (chmod 600, written by
+# deploy_to_nas.sh from Vault). Without the file the boot report waits.
+[ -f ./boot-watchdog.env ] && set -a && . ./boot-watchdog.env && set +a
 echo "Starting powercheck"
 ./powercheck-armv8 -log_dir=./logs
 

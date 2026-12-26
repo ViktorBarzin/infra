@@ -114,21 +114,28 @@ A secret that a stack generates lives in Vault, not in state (ADR-0046). `module
 
 Vault DB engine provides automatic 7 days credential rotation for:
 
-**MySQL databases** (7):
-- speedtest
-- wrongmove
-- codimd
-- nextcloud
-- shlink
-- grafana
-- technitium
+**MySQL databases** (8 roles):
+- speedtest (the MySQL copy, until its schema is dropped)
+- nextcloud (the MySQL copy, until its schema is dropped)
+- shlink (the MySQL copy, until its schema is dropped)
+- grafana (unused since Grafana moved to Postgres on 2026-12-26; removed in the MySQL clean-up step)
+- uptimekuma
+- phpipam, plus the read-only `mysql-phpipam-read`
+- verify-probe
 
-**PostgreSQL databases** (5):
+**PostgreSQL databases** (12):
 - health
 - linkwarden
 - affine
 - woodpecker
 - claude_memory
+- speedtest (`pg-speedtest`)
+- roundcubemail (`pg-roundcubemail`)
+- shlink (`pg-shlink`)
+- freshrss (`pg-freshrss`)
+- grafana (`pg-grafana`, Tuesday 10:02)
+- nextcloud (`pg-nextcloud`, Tuesday 10:14; `NC_dbpassword` env, Reloader restarts the pod)
+- forgejo (`pg-forgejo`, Tuesday 10:09; Reloader restarts Forgejo, about 80 s of git and CI outage each week)
 
 **Excluded from rotation**:
 - authentik (uses PgBouncer, incompatible with rotation)
@@ -273,7 +280,7 @@ spec:
 
 **CronJob**: `vault-raft-backup`
 - Logs in through Kubernetes auth as ServiceAccount `vault-raft-backup` (role `vault-raft-backup`, policy `raft-backup`: read on `sys/storage/raft/snapshot` only, 15-minute token). It used the root token in the hand-made `vault-root-token` Secret until 2026-12-06; that token was revoked and the Secret deleted, and Vault keeps no standing root token
-- Writes a Raft snapshot weekly (Sunday 02:00) to the NFS share `192.168.1.127:/srv/nfs/vault-backup` on the PVE host (PVC `vault-backup-host`), 30-day retention
+- Writes a Raft snapshot every Sunday, started by the PVE host's nightly chain at about 00:40 UTC (the CronJob's own schedule is suspended), to the NFS share `192.168.1.127:/srv/nfs/vault-backup` on the PVE host (PVC `vault-backup-host`), 30-day retention
 - Runs the same `hashicorp/vault` image as the server (`local.vault_version`)
 - Since Vault 2.x the image runs as `USER vault` (uid 100) and the CronJob sets no securityContext, so snapshots written from 2026-10-09 onward are owned by uid 100; older ones are owned by root. The share is mode 2777 (group 33, no sticky bit), so the 30-day `find -delete` removes both
 - The server and `auto-unseal` containers are unaffected by that image change: the pod securityContext already runs them as uid 100, gid 1000

@@ -27,11 +27,11 @@ each successful push:
 |---|---|
 | Registry VM disk (10.0.20.10) | `/opt/registry/data/private/_breakglass/infra-ci-<sha>.tar.gz` |
 | Registry VM disk (latest symlink) | `/opt/registry/data/private/_breakglass/infra-ci-latest.tar.gz` |
-| Synology NAS (offsite copy via daily-backup sync) | `/volume1/Backup/Viki/pve-backup/_forgejo-breakglass/` |
+| Synology NAS (On-site copy via daily-backup sync) | `/volume1/Backup/Viki/pve-backup/_forgejo-breakglass/` |
 
 The registry VM keeps the last 5 tarballs. Synology mirrors them
 through the existing offsite-sync-backup job (`/usr/local/bin/
-offsite-sync-backup`).
+offsite-sync-backup`; a legacy name for the On-site copy job).
 
 ## Recovery procedure
 

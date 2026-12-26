@@ -1,0 +1,4 @@
+#!/bin/sh
+# /etc/init.d/dnsmasq stand-in: logs the verb.
+mkdir -p "$SA_ROOT/log"
+echo "$*" >>"$SA_ROOT/log/dnsmasq.init"

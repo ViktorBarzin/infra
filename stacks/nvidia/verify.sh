@@ -26,6 +26,16 @@ _cluster_policy() {
     [ "$(jq -r '.spec.devicePlugin.config.default' <<<"$j")" = any ]
 }
 
+# The driver is on the host (playbooks/k8s-node-tuning.yml, gpu-driver), so
+# the operator runs no driver DaemonSet, and GFD reports the host's version.
+_host_driver() {
+  local v ds
+  v=$(kubectl get node "$GPU_NODE" -o jsonpath='{.metadata.labels.nvidia\.com/cuda\.driver-version\.full}')
+  ds=$(kubectl -n nvidia get ds nvidia-driver-daemonset --ignore-not-found -o name)
+  echo "$GPU_NODE driver ${v:-unknown}; driver DaemonSet: ${ds:-none}"
+  [ -n "$v" ] && [ -z "$ds" ]
+}
+
 _validator() {
   local j
   j=$(kubectl get pods -n nvidia -l app=nvidia-operator-validator -o json) || return 1
@@ -84,7 +94,7 @@ _frigate() {
 verify_component() {
   check "nvidia.com/gpu allocatable is 100 on $GPU_NODE" retry 600 30 _allocatable
   check "ClusterPolicy ready with the time-slicing config" retry 600 30 _cluster_policy
-  check "driver DaemonSet converged" retry 300 10 workload_ready nvidia daemonset/nvidia-driver-daemonset
+  check "host driver reported by GFD, no driver DaemonSet" retry 300 10 _host_driver
   check "device plugin converged" retry 300 10 workload_ready nvidia daemonset/nvidia-device-plugin-daemonset
   check "DCGM exporter converged" retry 300 10 workload_ready nvidia daemonset/nvidia-dcgm-exporter
   check "operator validator: driver, toolkit, CUDA and plugin validations passed" retry 600 30 _validator

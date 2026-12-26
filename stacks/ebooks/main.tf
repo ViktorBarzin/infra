@@ -76,7 +76,6 @@ variable "book_search_proxy_url" {
   # REVERTED 2026-08-16 after measuring. The pilot answered its question and the
   # answer was no: routing book-search through the UK exit changed nothing on any
   # of its blocked endpoints. Measured from the pod, direct vs proxied:
-  #   annas-archive.gl/search  403 -> 403
   #   googleapis.com/books     429 -> 429   (a quota limit, not an IP block)
   #   libgen                   error -> error
   # This matches the design's stated expectation: NordVPN exits sit in hosting
@@ -276,15 +275,6 @@ module "nfs_calibre_ingest_host" {
   namespace          = kubernetes_namespace.ebooks.metadata[0].name
   nfs_server         = "192.168.1.127"
   nfs_path           = "/srv/nfs/calibre-web-automated/cwa-book-ingest"
-  storage_class_name = "nfs-pve"
-}
-
-module "nfs_mam_farming_host" {
-  source             = "../../modules/kubernetes/nfs_volume"
-  name               = "ebooks-mam-farming-host"
-  namespace          = "ebooks"
-  nfs_server         = "192.168.1.127"
-  nfs_path           = "/srv/nfs/servarr/mam-farming"
   storage_class_name = "nfs-pve"
 }
 
@@ -587,129 +577,6 @@ module "calibre_ingress" {
   }
 }
 
-# Stacks - Anna's Archive Download Manager
-resource "kubernetes_deployment" "annas-archive-stacks" {
-  metadata {
-    name      = "annas-archive-stacks"
-    namespace = kubernetes_namespace.ebooks.metadata[0].name
-    labels = {
-      # Deliberately NOT sablier-enrolled (un-enrolled 2026-07-14, Viktor):
-      # book-search consumes this service SERVER-SIDE via ClusterIP
-      # (STACKS_URL in book-search/backend/annas.py) — that path can never
-      # trigger a sablier wake, so a parked instance silently kills the
-      # Anna's Archive download pipeline. Always-on; do not re-enroll.
-      app  = "annas-archive-stacks"
-      tier = local.tiers.edge
-    }
-  }
-  spec {
-    replicas = 1
-    selector {
-      match_labels = {
-        app = "annas-archive-stacks"
-      }
-    }
-    template {
-      metadata {
-        labels = {
-          app = "annas-archive-stacks"
-        }
-      }
-      spec {
-        container {
-          image = "zelest/stacks:v1.3.0"
-          name  = "annas-archive-stacks"
-          resources {
-            requests = {
-              cpu    = "10m"
-              memory = "384Mi"
-            }
-            limits = {
-              memory = "384Mi"
-            }
-          }
-          port {
-            container_port = 7788
-          }
-          liveness_probe {
-            http_get {
-              path = "/api/version"
-              port = 7788
-            }
-            initial_delay_seconds = 15
-            period_seconds        = 30
-            timeout_seconds       = 5
-            failure_threshold     = 3
-          }
-          volume_mount {
-            name       = "config"
-            mount_path = "/opt/stacks/config"
-          }
-          volume_mount {
-            name       = "ingest"
-            mount_path = "/opt/stacks/download"
-          }
-        }
-        volume {
-          name = "config"
-          persistent_volume_claim {
-            claim_name = module.nfs_calibre_stacks_config_host.claim_name
-          }
-        }
-        volume {
-          name = "ingest"
-          persistent_volume_claim {
-            claim_name = module.nfs_calibre_ingest_host.claim_name
-          }
-        }
-      }
-    }
-  }
-  lifecycle {
-    ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      metadata[0].annotations["kubernetes.io/change-cause"],
-      metadata[0].annotations["deployment.kubernetes.io/revision"],
-    ]
-  }
-}
-
-resource "kubernetes_service" "annas-archive-stacks" {
-  metadata {
-    name      = "annas-archive-stacks"
-    namespace = kubernetes_namespace.ebooks.metadata[0].name
-    labels = {
-      "app" = "annas-archive-stacks"
-    }
-  }
-
-  spec {
-    selector = {
-      app = "annas-archive-stacks"
-    }
-    port {
-      name        = "http"
-      port        = "80"
-      target_port = 7788
-    }
-  }
-}
-
-module "stacks_ingress" {
-  source          = "../../modules/kubernetes/ingress_factory"
-  dns_type        = "proxied"
-  namespace       = kubernetes_namespace.ebooks.metadata[0].name
-  name            = "stacks"
-  homepage_group  = "Media & Entertainment"
-  service_name    = "annas-archive-stacks"
-  tls_secret_name = var.tls_secret_name
-  auth            = "required"
-  allowed_groups  = ["Home Server Admins", "Home Users"]
-  extra_annotations = {
-    "gethomepage.dev/enabled" = "false"
-  }
-}
-
 # Audiobookshelf Deployment
 resource "kubernetes_deployment" "audiobookshelf" {
   metadata {
@@ -994,40 +861,8 @@ resource "kubernetes_deployment" "book_search" {
             }
           }
           env {
-            name = "MAM_EMAIL"
-            value_from {
-              secret_key_ref {
-                name = "servarr-secrets"
-                key  = "mam_email"
-              }
-            }
-          }
-          env {
-            name = "MAM_PASSWORD"
-            value_from {
-              secret_key_ref {
-                name = "servarr-secrets"
-                key  = "mam_password"
-              }
-            }
-          }
-          env {
             name  = "CWA_INGEST_PATH"
             value = "/cwa-book-ingest"
-          }
-          env {
-            name = "MAM_ID"
-            value_from {
-              secret_key_ref {
-                name     = "servarr-secrets"
-                key      = "mam_id"
-                optional = true
-              }
-            }
-          }
-          env {
-            name  = "MAM_ID_FILE"
-            value = "/mam-farming/mam_id"
           }
           env {
             name = "API_KEY"
@@ -1041,10 +876,6 @@ resource "kubernetes_deployment" "book_search" {
           env {
             name  = "SHORTCUT_ICLOUD_URL"
             value = ""
-          }
-          env {
-            name  = "STACKS_DB_PATH"
-            value = "/stacks-config/queue.db"
           }
           env {
             name  = "CALIBRE_WEB_USER"
@@ -1124,19 +955,14 @@ resource "kubernetes_deployment" "book_search" {
             value = var.book_search_proxy_url
           }
           # Bypass list. Inert while the proxy URL is "", so it stays put across
-          # flips. myanonamouse.net is load-bearing: mam.py documents the MAM
-          # session as ASN/IP-locked, and a UK exit changes both — worse, if
-          # dynamicSeedbox.php then re-locks the session to the VPN address,
-          # flipping the proxy back off breaks MAM a second time.
-          # FQDN suffixes only: the match is against the full hostname, so a
+          # flips. FQDN suffixes only: the match is against the full hostname, so a
           # bare short name (`calibre.ebooks`) would still take the tunnel — use
           # FQDNs in service URLs. No CIDRs either — httpx splits a NO_PROXY
           # entry on "/" and builds a malformed pattern, and the app makes no
-          # raw-IP HTTP calls. Routing verified live in the pod, 2026-08-16:
-          # in-cluster + MAM + localhost direct, libgen/annas/openlibrary via UK.
+          # raw-IP HTTP calls.
           env {
             name  = "NO_PROXY"
-            value = ".svc.cluster.local,.cluster.local,localhost,127.0.0.1,myanonamouse.net,.viktorbarzin.me"
+            value = ".svc.cluster.local,.cluster.local,localhost,127.0.0.1,.viktorbarzin.me"
           }
           resources {
             requests = {
@@ -1171,11 +997,6 @@ resource "kubernetes_deployment" "book_search" {
             name       = "calibre-library"
             mount_path = "/calibre-library"
           }
-          volume_mount {
-            name       = "mam-farming"
-            mount_path = "/mam-farming"
-            read_only  = true
-          }
         }
         volume {
           name = "cwa-ingest"
@@ -1199,12 +1020,6 @@ resource "kubernetes_deployment" "book_search" {
           name = "stacks-config"
           persistent_volume_claim {
             claim_name = module.nfs_calibre_stacks_config_host.claim_name
-          }
-        }
-        volume {
-          name = "mam-farming"
-          persistent_volume_claim {
-            claim_name = module.nfs_mam_farming_host.claim_name
           }
         }
       }

@@ -17,7 +17,7 @@ A wipe destroys no irreplaceable data — the device is a set of thin clients:
 
 | Thing | Where it actually lives (survives a wipe) |
 |---|---|
-| The photos | Immich in-cluster (`immich` ns) → Synology `Viki/nfs/immich` offsite |
+| The photos | Immich in-cluster (`immich` ns) → Synology `Viki/nfs/immich` (On-site copy) |
 | Frame look (albums, interval, weather) | `infra/stacks/immich/frame.tf` + Vault (`frame_api_key`) |
 | The frame APK | `portal-immich-frame` — one-command rebuild (`scripts/build-apk.sh`) |
 | Frame signing key (for in-place `install -r`) | Vault `secret/portal-immich-frame` (`debug_keystore_b64`) |
@@ -167,7 +167,7 @@ needs re-issuing if wanted. Nothing needs reinstalling or re-granting.
 
 The name follows whatever address the Mac currently leases: the Mac's Wi-Fi
 MAC carries the name `mbp-london` on the wifi app's manager page
-(`wifi.viktorbarzin.me/admin`), the role agent writes it to the Flint, and
+(`devices.viktorbarzin.me/admin`), the role agent writes it to the Flint, and
 phpipam-import publishes it in `viktorbarzin.lan` within 30 minutes
 (`docs/architecture/london-site.md`, "Device names"). The Mac also has the
 fixed address 192.168.8.199 there: phpipam-import names a London device only

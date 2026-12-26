@@ -6,7 +6,7 @@
 # /etc/config, keys, passwords, the files listed in /etc/sysupgrade.conf, and
 # with -k the installed-package list etc/backup/installed_packages.txt) over
 # SSH into /mnt/backup/routers/<name>/backup-<name>-<YYYYMMDD>.tar.gz. The file
-# is appended to the offsite manifest, so the next daily offsite-sync copies it
+# is appended to the sync manifest, so the next daily offsite-sync copies it
 # (and only it) to Synology:/Backup/Viki/pve-backup/routers/.
 #
 # Auth: dedicated key /root/.ssh/id_router_backup. On each router that key is

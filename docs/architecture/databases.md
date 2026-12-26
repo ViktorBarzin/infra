@@ -49,7 +49,7 @@ graph TB
 |-----------|---------|----------|---------|
 | PostgreSQL (CNPG) | PG 18.6 with PostGIS and pgvector (`ghcr.io/viktorbarzin/cnpg-postgis-pgvector:18-pgvector0.8.7-20261117`, pinned by digest; `vector` is a trusted extension, so a database owner can create it; PostGIS needs a superuser) | `dbaas` namespace | `pg-cluster-v18`: primary + 1 replica, auto-failover. The PG16 rollback copy `pg-cluster` was deleted on 2026-12-07 |
 | PgBouncer | - | `authentik` namespace | Pools Authentik's own connections only. App databases have no pooler |
-| MySQL | 26.7.0 (`docker.io/library/mysql:26.7.0`) | `dbaas` namespace | Single MySQL instance (StatefulSet `mysql-v26`); `mysql-standalone` (8.4.8, read-only) is the rollback copy, at 0 replicas since 2026-10-19 (PVC kept) |
+| MySQL | 26.10.0 (`docker.io/library/mysql:26.10.0`) | `dbaas` namespace | Single MySQL instance (StatefulSet `mysql-v26`). The 8.4.8 rollback copy `mysql-standalone` was deleted on 2026-12-26 |
 | Redis | Latest | `redis` namespace | Shared cache layer |
 | Vault DB Engine | - | `vault` namespace | Automated credential rotation |
 
@@ -71,7 +71,7 @@ graph TB
    - Auto-failover on primary failure
    - Replicas for read scaling
 
-2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`). `max_connections` is 350 on `pg-cluster-v18` (raised from 200 to 300 on 2026-11-16 for Cloud, backlog B15, and to 350 on 2026-12-02 for wrongmove, bead wm-kbg7), so each app's pool size counts against one shared budget.
+2. **Connections**: apps connect directly to the primary. There is no pooler in `dbaas`; PgBouncer runs only in front of Authentik (`stacks/authentik/modules/authentik/pgbouncer.tf`). `max_connections` is 400 on `pg-cluster-v18` (raised from 200 to 300 on 2026-11-16 for Cloud, backlog B15, to 350 on 2026-12-02 for wrongmove, bead wm-kbg7, and to 400 on 2026-12-26 for the apps that moved from MySQL), so each app's pool size counts against one shared budget. Server-side TCP keepalives (idle 60 s, interval 10 s, count 6, `tcp_user_timeout` 120 s, since 2026-12-26) drop the session of a pod that died without closing it about 2 min after its last traffic; before, the kernel's 7200 s default kept such sessions for over 2 h (`docs/agents/databases.md`, "CNPG tuning").
 
 3. **Credential Rotation**: Vault DB engine rotates credentials every 7 days
    - Apps fetch credentials from Vault on startup
@@ -92,30 +92,37 @@ graph TB
 - claude-memory-mcp
 - tripit
 - langfuse (Session viewer: users, organisations, project keys; its session data is in ClickHouse)
+- grafana (Grafana's own state since 2026-12-26: role `grafana`, CONNECTION LIMIT 8, pool 5)
+- roundcubemail (since 2026-12-26: role `roundcubemail`, CONNECTION LIMIT 5)
+- speedtest (since 2026-12-26: role `speedtest`, CONNECTION LIMIT 5)
+- shlink (since 2026-12-26: role `shlink`, CONNECTION LIMIT 12)
+- freshrss (since 2026-12-26: role `freshrss`, CONNECTION LIMIT 5; its password reaches FreshRSS through `data/config.php`, which an init container rewrites at every start)
 - 5 active PG roles
 
 ### MySQL standalone
 
-1. **Topology**: one MySQL 26.7.0 instance, a raw `kubernetes_stateful_set_v1` (`mysql-v26`) in `stacks/dbaas/modules/dbaas/main.tf`. It took over from the 8.4.8 StatefulSet `mysql-standalone` on 2026-10-15 in a blue-green move (`docs/runbooks/mysql-major-upgrade.md`); `mysql-standalone` stays as the rollback copy with `super_read_only` persisted in its datadir, scaled to 0 replicas on 2026-10-19 after a restore test of the nightly 26.7 dump, and `local.mysql_active` selects which one the `mysql` Service points at. `mysql-standalone` itself replaced the MySQL InnoDB Cluster on 2026-04-16.
+1. **Topology**: one MySQL 26.10.0 instance, a raw `kubernetes_stateful_set_v1` (`mysql-v26`) in `stacks/dbaas/modules/dbaas/main.tf`. It took over from the 8.4.8 StatefulSet `mysql-standalone` on 2026-10-15 in a blue-green move (`docs/runbooks/mysql-major-upgrade.md`), and `local.mysql_active` names the instance the `mysql` Service points at. `mysql-standalone` was kept as a read-only rollback copy until 2026-12-26, when it, its PVC and its Services were deleted; rollback now means restoring the nightly per-database dumps (`docs/runbooks/restore-mysql.md`). `mysql-standalone` itself replaced the MySQL InnoDB Cluster on 2026-04-16.
 
-2. **Storage**: PVC `data-mysql-v26-0`, 30Gi on `proxmox-lvm-encrypted-sas` (the SAS RAID1, autoresizer limit 60Gi). The rollback copy keeps `data-mysql-standalone-0` (30Gi) while scaled to 0.
+2. **Storage**: PVC `data-mysql-v26-0`, 30Gi on `proxmox-lvm-encrypted-sas` (the SAS RAID1, autoresizer limit 60Gi).
 
 3. **Anti-Affinity**: excludes nodes labelled `nvidia.com/gpu.present=true`, keeping the database off the GPU node.
 
-4. **Resource Allocation**: 4Gi request / 6Gi limit (2Gi InnoDB buffer pool).
+4. **Resource Allocation**: 1Gi request / 2Gi limit, 256 MiB InnoDB buffer pool (4Gi/6Gi and 2 GiB until 2026-12-26, when seven of nine tenants moved to Postgres).
 
 5. **Write tuning** (`mysql-standalone-cnf`, shared by `mysql-v26-cnf`): `skip-log-bin`, `innodb_flush_log_at_trx_commit=2`, `innodb_doublewrite=DETECT_ONLY`, `innodb_flush_neighbors=0`, and `innodb_idle_flush_pct=1` (2026-12-10). The last one stops the page cleaner from writing every dirty page out in each idle second, so repeated updates to the same hot page (Uptime Kuma's heartbeat and stat tables) become one write: `Innodb_data_written` fell from ~38 to ~12 GB/day. `innodb_io_capacity` stays 2000 so free-page production keeps up (`Innodb_buffer_pool_wait_free` is the counter to watch). The StatefulSet has no config hash, so a cnf change takes effect at the next restart; apply it live with `SET GLOBAL` as well.
 
 The InnoDB Cluster's leftovers (a CR stuck in deletion since 2026-04-18 on the finalizers of the removed operator, its scaled-to-zero StatefulSet, router Deployment, Services, PDB, Secrets and RoleBindings, plus the `mysql.oracle.com` and `zalando.org` kopf CRDs) were removed on 2026-10-10. None of them was in Terraform state.
 
-**Used by**:
-- wrongmove (realestate-crawler)
-- speedtest
-- codimd
-- nextcloud
-- shlink
-- grafana
-- technitium (DNS query logs via QueryLogsMySqlApp plugin)
+**Used by** (one schema each, 2026-12-26):
+- uptimekuma
+- phpipam
+- `verify_probe`, written by the MySQL verify Job
+
+Moved to Postgres under `docs/plans/2026-12-26-mysql-to-postgres-plan.md`: roundcubemail, speedtest, shlink, freshrss, forgejo and nextcloud (2026-12-26). Nextcloud used its own `occ db:convert-type` with three workarounds: a stand-in `nextcloud.MD5()` on MySQL (MySQL 26 removed the builtin, and convert-type runs migration data steps on the source, so the source cannot be read-only during it), an emptied target schema instead of `--clear-schema` (which fails on the `oc_sharing_*` foreign keys), and dropping four owned sequences on Snowflake-ID columns (`oc_jobs`, `oc_previews`, `oc_preview_versions`, `oc_preview_locations`) after schema creation, which otherwise break its sequence resync. The rotating password reaches Nextcloud as `NC_dbpassword`, which overrides `config.php`. Forgejo's schema came from `forgejo migrate` and its rows from a DuckDB copy; its own `forgejo dump --database postgres` does not load, because Forgejo 17 declares foreign keys inside CREATE TABLE and the dump creates tables in alphabetical order. `local.forgejo_db_backend` in `stacks/forgejo/database.tf` switches it between the two servers. Their MySQL schemas and users stay, set `READ ONLY`, for 7 days as a data copy, and are then dropped.
+
+Grafana moved to Postgres on 2026-12-26 as a fresh start; its `grafana` schema stays here read-only, with the user and Vault role `mysql-grafana`, until the MySQL clean-up step of `docs/plans/2026-12-26-mysql-to-postgres-plan.md`.
+
+Eight unused schemas (wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice) and the users `codimd`, `crowdsec`, `wrongmove`, `technitium` and `paperless-ngx` were dropped on 2026-12-26, with the Vault roles `mysql-codimd`, `mysql-wrongmove` and `mysql-technitium`. Their final dumps are on the PVE host in `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz`, outside the 14-day rotation. Technitium's query logs go to Postgres since 2026-08-04.
 
 **Observability** (added 2026-10-10, software-currency groundwork): Deployment `mysqld-exporter` in `dbaas` (`prom/mysqld-exporter:v0.20.0`, port 9104; Renovate proposes image bumps) connects to `mysql.dbaas.svc.cluster.local:3306` as the read-only `exporter` user and is scraped by the annotation-driven `kubernetes-pods` job (`app="mysqld-exporter"`). It is a separate Deployment rather than a sidecar, so it can be changed without restarting mysqld. The user has `PROCESS`, `REPLICATION CLIENT` and `SELECT` on `performance_schema` only, with `MAX_USER_CONNECTIONS 3`; it is created by `null_resource.mysql_exporter_user` the same way as the static application users, and its password is derived from the root password (`sha256`), so it rotates with it. Uptime Kuma separately polls MySQL as `MySQL Standalone (dbaas)`, logged in as its own `uptimekuma` user; `internal-monitor-sync` reads that user's password from the `uptime-kuma-db-creds` Secret (Vault static role `mysql-uptimekuma`) on each run, so the weekly rotation reaches the monitor within 10 minutes. The MySQL verify Job logs in as `verify_probe` (ALL on the `verify_probe` schema only, `MAX_USER_CONNECTIONS 3`), created by `null_resource.mysql_verify_probe_user`; its password is the Vault static role `mysql-verify-probe`, delivered by ESO to the `verify` namespace. Alerts: `MysqlStandaloneDown` (no ready replica of the active StatefulSet, `mysql-v26`, critical; the name predates the 26.7 move) and `MySQLNotServing` (`mysql_up == 0` for 5m while the pod is ready, critical; it stays quiet when `MysqlStandaloneDown` already covers the outage).
 
@@ -153,7 +160,7 @@ Single-replica Deployment `clickhouse` in the `rybbit` namespace (`clickhouse/cl
 
 ### ClickHouse (claude-sessions)
 
-Single-replica Deployment `clickhouse` in the `claude-sessions` namespace (`clickhouse/clickhouse-server:26.11.22.26`, same pin as rybbit, `Recreate`), the store of every Claude Code session on the devvm and, since 2026-11-11, the rest of each user's `~/.claude` and `~/.codex` for `homelab claude-sessions restore` (ADR-0039). Data on PVC `claude-sessions-data-encrypted` (`proxmox-lvm-encrypted-sas`, 20Gi, autoresizes to 200Gi). Config, users, initdb schema and the backup script are in `stacks/claude-sessions/files/`. Users: `default` (admin), `ingest` (INSERT only), `reader` (SELECT with limits), and others listed in the session store doc. Since 2026-12-23 it also holds the `langfuse` database of the Session viewer (Langfuse, ADR-0057, `docs/architecture/session-viewer.md`) under its own user `langfuse`, which reaches only that database; it is not in the backup, and the pod's memory went to a 2Gi request and 6Gi limit with `max_server_memory_usage` 5.2 GB. Exposed to the LAN as `claude-sessions-db.viktorbarzin.me` (internal DNS, IP allowlist). Backup: CronJob `clickhouse-backup`, 01:40 UTC, native `BACKUP` to `/srv/nfs/claude-sessions-backup` (full Sunday, incremental otherwise), pushing `backup_last_success_timestamp{job="claude-sessions-backup"}`. Alerts: `ClaudeSessionsDBDown`, `ClaudeSessionsIngestStale`, `ClaudeSessionsUserWaitingForRestore`, `ClaudeSessionsMCPSecretsUncaptured`, `ClaudeSessionsMCPSecretsUnfilled`, `ClaudeSessionsBackupStale`, `ClaudeSessionsBackupNeverRun`. Details: `docs/architecture/claude-session-store.md`; restore: `docs/runbooks/restore-claude-sessions.md`.
+Single-replica Deployment `clickhouse` in the `claude-sessions` namespace (`clickhouse/clickhouse-server:26.11.22.26`, same pin as rybbit, `Recreate`), the store of every Claude Code session on the devvm and, since 2026-11-11, the rest of each user's `~/.claude` and `~/.codex` for `homelab claude-sessions restore` (ADR-0039). Data on PVC `claude-sessions-data-encrypted` (`proxmox-lvm-encrypted-sas`, 20Gi, autoresizes to 200Gi). Config, users, initdb schema and the backup script are in `stacks/claude-sessions/files/`. Users: `default` (admin), `ingest` (INSERT only), `reader` (SELECT with limits), and others listed in the session store doc. Since 2026-12-23 it also holds the `langfuse` database of the Session viewer (Langfuse, ADR-0057, `docs/architecture/session-viewer.md`) under its own user `langfuse`, which reaches only that database, and the pod's memory went to a 2Gi request and 6Gi limit with `max_server_memory_usage` 5.2 GB. Exposed to the LAN as `claude-sessions-db.viktorbarzin.me` (internal DNS, IP allowlist). Backup: CronJob `clickhouse-backup`, started by the nightly chain at about 00:01 UTC, native `BACKUP` of `claude`, `langfuse` and `netsec` to `/srv/nfs/claude-sessions-backup` (full Sunday, incremental on the night before otherwise, 35 days by chain, ADR-0063), pushing `backup_last_success_timestamp{job="claude-sessions-backup"}`. Alerts: `ClaudeSessionsDBDown`, `ClaudeSessionsIngestStale`, `ClaudeSessionsUserWaitingForRestore`, `ClaudeSessionsMCPSecretsUncaptured`, `ClaudeSessionsMCPSecretsUnfilled`, `ClaudeSessionsBackupStale`, `ClaudeSessionsBackupNeverRun`. Details: `docs/architecture/claude-session-store.md`; restore: `docs/runbooks/restore-claude-sessions.md`.
 
 ### Dolt (beads-server)
 
@@ -189,15 +196,21 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 - claude_memory
 - tripit (Vault static role `pg-tripit`)
 - langfuse (Vault static role `pg-langfuse`, Tuesday 10:07)
+- speedtest (Vault static role `pg-speedtest`, Tuesday 10:16)
+- roundcubemail (Vault static role `pg-roundcubemail`, Tuesday 10:22)
+- shlink (Vault static role `pg-shlink`, Tuesday 10:24)
+- freshrss (Vault static role `pg-freshrss`, Tuesday 10:11; reloader restarts the pod and its init container writes the new password into `data/config.php`)
+- grafana (Vault static role `pg-grafana`, Tuesday 10:02)
+- nextcloud (Vault static role `pg-nextcloud`, Tuesday 10:14; `NC_dbpassword` env, Reloader restarts the pod)
 
 **MySQL Rotation**:
-- speedtest
-- wrongmove
-- codimd
-- nextcloud
-- shlink
-- grafana
-- technitium (password synced to Technitium DNS app via CronJob every 6h)
+- speedtest (the MySQL copy, until its schema is dropped)
+- nextcloud (the MySQL copy, until its schema is dropped)
+- shlink (the MySQL copy, until its schema is dropped)
+- grafana (`mysql-grafana`, unused since 2026-12-26 until the clean-up step)
+- uptimekuma
+- phpipam, plus the read-only `mysql-phpipam-read`
+- verify-probe
 
 **Excluded from Rotation**:
 - authentik (uses PgBouncer, incompatible)
@@ -208,7 +221,6 @@ Single-replica Deployment `dolt` in the `beads-server` namespace (`dolthub/dolt-
 1. Vault rotates the MySQL user's password (static role, 7-day period)
 2. ExternalSecrets Operator syncs new password to K8s Secret (15-min refresh)
 3. Apps read from K8s Secret via `secret_key_ref` env vars
-4. Special case: Technitium stores its MySQL connection in internal app config, so a CronJob pushes the rotated password to the Technitium API every 6 hours
 
 ## Configuration
 
@@ -307,7 +319,7 @@ Earlier versions of this page described a shared 3-replica PgBouncer in `dbaas`.
 
 ### Why a single MySQL instance?
 
-The cluster ran MySQL InnoDB Cluster until 2026-04-16, when MySQL moved to the single `mysql-standalone` StatefulSet (and on 2026-10-15 to `mysql-v26`, MySQL 26.7). Recovery relies on the daily dumps (`mysql-backup`, `mysql-backup-per-db`) and `docs/runbooks/restore-mysql.md`. The original comparison is kept below for history.
+The cluster ran MySQL InnoDB Cluster until 2026-04-16, when MySQL moved to the single `mysql-standalone` StatefulSet (and on 2026-10-15 to `mysql-v26`, MySQL 26.x). Recovery relies on the nightly per-database dumps of `mysql-backup` and `docs/runbooks/restore-mysql.md`. The original comparison is kept below for history.
 
 **Alternatives considered at the time** (InnoDB Cluster era):
 1. **Single MySQL instance**: No HA
@@ -342,7 +354,7 @@ The cluster ran MySQL InnoDB Cluster until 2026-04-16, when MySQL moved to the s
 
 ### PostgreSQL: "Too many connections"
 
-**Cause**: the sum of app connection pools has reached `max_connections` (350). There is no pooler in front of app databases.
+**Cause**: the sum of app connection pools has reached `max_connections` (400). There is no pooler in front of app databases. Sessions of pods that died count too until TCP keepalives drop them, about 2 min after their last traffic.
 
 **Fix**: find which roles hold the connections, then lower that app's pool size in its stack.
 ```bash
@@ -381,7 +393,7 @@ homelab metrics query 'sum(increase(kube_pod_container_status_restarts_total{nam
 
 **Cause**: in CNPG 1.30.1 the instance liveness probe runs the primary isolation check. The primary asks the apiserver for its Cluster; if that request fails and it also cannot reach another instance, the probe fails, and after `failureThreshold` failures the kubelet kills Postgres. With the defaults (1000 ms request timeout, 30 s liveness timeout) a slow-etcd window on the shared pve HDD was enough. On 2026-10-19 at 05:41 the k8s-node5 reboot took replica `pg-cluster-v18-2` away, the primary's apiserver GET failed three times at 10 s intervals ("Instance connectivity error - liveness probe failing ... context deadline exceeded"), and it shut down. Failover to `pg-cluster-v18-3` completed at 05:45:07, about 3.5 minutes without a primary. The same `10.96.0.1:443 ... context deadline exceeded` lines appear from every instance on every node during slow-etcd windows; they are apiserver latency, not a per-node network fault.
 
-**Fix in place** (2026-10-19, Viktor's choice over moving etcd off the HDD; see `storage.md`, "Why etcd Stays on the Shared HDD"): the `pg-cluster-v18` spec in `stacks/dbaas/modules/dbaas/main.tf` sets `livenessProbeTimeout: 60` (failureThreshold 6), `probes.liveness.timeoutSeconds: 10`, and `isolationCheck.requestTimeout: 3000` / `connectionTimeout: 1000`. A primary now self-fences after about 60 s of isolation instead of about 30 s, which is also how long a genuinely isolated primary can keep accepting writes. Changing these fields rolls the instances and restarts the primary in place (`primaryUpdateMethod: restart`), so apply at a quiet hour.
+**Fix in place** (2026-10-19, Viktor's choice over moving etcd off the HDD; see `storage.md`, "Why etcd Stays on the Shared HDD"): the `pg-cluster-v18` spec in `stacks/dbaas/modules/dbaas/main.tf` sets `livenessProbeTimeout: 60` (failureThreshold 6), `probes.liveness.timeoutSeconds: 10`, and `isolationCheck.requestTimeout: 3000` / `connectionTimeout: 1000`. A primary now self-fences after about 60 s of isolation instead of about 30 s, which is also how long a genuinely isolated primary can keep accepting writes. Changing these fields rolls the instances; since 2026-12-26 (`primaryUpdateMethod: switchover`) the primary moves to the restarted replica instead of restarting in place.
 
 ```bash
 kubectl -n dbaas get pod -l cnpg.io/cluster=pg-cluster-v18,cnpg.io/instanceRole=primary \

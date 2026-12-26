@@ -3060,12 +3060,13 @@ locals {
   # it. Its own namespace is managed, so updating an Ingress never clashes
   # with itself. HostRegexp hosts cannot be compared, as in taken_hosts.tf.
   #
-  # failurePolicy Fail: if a lookup fails, the write is refused. While the
-  # Kyverno chart runs with features.forceFailurePolicyIgnore
-  # (stacks/kyverno), Kyverno treats every policy as Ignore, this one too,
-  # so a failed lookup or an unavailable Kyverno admits the Ingress; then
-  # cloud-managed-ingress, which needs nothing at runtime, is the only
-  # layer. docs/agents/security.md, "Live host guard".
+  # failurePolicy Ignore (was Fail until 2026-12-26, infra#338): a failed
+  # lookup, a webhook timeout or an unavailable Kyverno admits the Ingress,
+  # and cloud-managed-ingress, which needs nothing at runtime, is the only
+  # layer. Viktor chose Ignore so the guard never blocks Ingress writes
+  # while Kyverno is down, also once the Kyverno chart stops running with
+  # features.forceFailurePolicyIgnore (stacks/kyverno), which today makes
+  # every policy Ignore anyway. docs/agents/security.md, "Live host guard".
   cloud_live_host_guard_name = "cloud-ingress-live-hosts"
   cloud_live_host_guard = {
     apiVersion = "policies.kyverno.io/v1"
@@ -3081,7 +3082,7 @@ locals {
     }
     spec = {
       validationActions = ["Deny"]
-      failurePolicy     = "Fail"
+      failurePolicy     = "Ignore"
       # Admission only. Background scans are off on this cluster, and each
       # evaluation lists every Ingress and IngressRoute.
       evaluation = { background = { enabled = false } }

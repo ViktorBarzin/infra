@@ -16,7 +16,10 @@
 # socat relays into guestns, copied byte for byte from the live Pi on
 # 2026-11-11 (infra#121), and the restricted SSH key the B4 watchdog add-on on
 # ha-sofia uses for the intercom relay (tag intercom_watch); the second
-# declares vermont-netmap. The rest of the
+# declares vermont-netmap; the third, the home router's backup WAN through
+# guestns (backup-wan.service); the fourth, the break-glass host's second way
+# into the flat: tailscaled on the tailscale.com tailnet, leaving over the
+# complex line (breakglass-path.service). The rest of the
 # Pi (promtail, watchdogs, timers, MQTT monitor) is still configured by hand.
 #
 # RUN (from repo root; claim presence first:
@@ -247,4 +250,188 @@
           - "'NETMAP --to 192.168.1.0/24' in status.stdout"
           - "status.stdout_lines | select('search', '-A VERMONT_NETMAP -s') | list | length == vermont_allowed_sources | length"
         fail_msg: "{{ status.stdout }}"
+      when: not ansible_check_mode
+
+- name: rpi-sofia backup WAN for the home router
+  # The home router's second internet line (docs/architecture/networking.md,
+  # "Backup WAN through rpi-sofia"): VLAN 40 on the cable from the router to
+  # the Pi's eth1, moved into guestns as backupwan (172.31.255.6/30, the
+  # router is .5), NATed out eth0 to the complex gateway through its own
+  # routing table, capped at 60 Mbit/s each way. The router uses it only
+  # while A1 is down. Restarting it touches only that path, so a changed
+  # script or unit restarts it; camera-net is never restarted from here.
+  hosts: rpi_sofia
+  gather_facts: false
+  become: true
+
+  tasks:
+    - name: Install the script
+      ansible.builtin.copy:
+        src: files/rpi-sofia/backup-wan.sh
+        dest: /usr/local/sbin/backup-wan.sh
+        mode: "0755"
+        owner: root
+        group: root
+      register: script
+
+    - name: Install the unit
+      ansible.builtin.copy:
+        src: files/rpi-sofia/backup-wan.service
+        dest: /etc/systemd/system/backup-wan.service
+        mode: "0644"
+        owner: root
+        group: root
+      register: unit
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: unit.changed
+
+    - name: Enable and start the unit
+      ansible.builtin.systemd:
+        name: backup-wan.service
+        enabled: true
+        state: started
+      # A check run before the first install has no unit to look at.
+      when: not (ansible_check_mode and unit.changed)
+
+    - name: Restart it when the script or unit changed
+      ansible.builtin.systemd:
+        name: backup-wan.service
+        state: restarted
+      when: (script.changed or unit.changed) and not (ansible_check_mode and unit.changed)
+
+    - name: Read the live state
+      ansible.builtin.command: /usr/local/sbin/backup-wan.sh status
+      register: status
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Assert the backup WAN is up
+      ansible.builtin.assert:
+        that:
+          - "'172.31.255.6/30' in status.stdout"
+          - "'iif backupwan lookup 40' in status.stdout"
+          - "'default via 192.168.1.1 dev eth0' in status.stdout"
+          - "'-A BACKUP_WAN_FWD -i eth0 -o backupwan -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' in status.stdout"
+        fail_msg: "{{ status.stdout }}"
+      when: not ansible_check_mode
+
+- name: rpi-sofia break-glass path
+  # The second way into the flat (docs/runbooks/breakglass-host.md, "Second
+  # way in: rpi-sofia"): the Pi's tailscaled joins Viktor's tailscale.com
+  # tailnet as sofia-pi (tag:sofia-pi, stacks/breakglass/tailscale.tf) and
+  # leaves over the Vermont complex line (breakglass-path.service), so the
+  # break-glass host reaches the Pi when the Flint is down. The break-glass
+  # host logs in as pi with its own key (Vault secret/breakglass
+  # pi_ssh_public_key), only from the tailnet.
+  hosts: rpi_sofia
+  gather_facts: false
+  become: true
+
+  tasks:
+    - name: Install the script
+      ansible.builtin.copy:
+        src: files/rpi-sofia/breakglass-path.sh
+        dest: /usr/local/sbin/breakglass-path.sh
+        mode: "0755"
+        owner: root
+        group: root
+      register: bg_script
+
+    - name: Install the unit
+      ansible.builtin.copy:
+        src: files/rpi-sofia/breakglass-path.service
+        dest: /etc/systemd/system/breakglass-path.service
+        mode: "0644"
+        owner: root
+        group: root
+      register: bg_unit
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: bg_unit.changed
+
+    - name: Enable and start the unit
+      ansible.builtin.systemd:
+        name: breakglass-path.service
+        enabled: true
+        state: started
+      when: not (ansible_check_mode and bg_unit.changed)
+
+    - name: Re-apply the routes when the script or unit changed
+      ansible.builtin.systemd:
+        name: breakglass-path.service
+        state: restarted
+      when: (bg_script.changed or bg_unit.changed) and not (ansible_check_mode and bg_unit.changed)
+
+    - name: Read the break-glass host's public key
+      ansible.builtin.command: vault kv get -field=pi_ssh_public_key secret/breakglass
+      delegate_to: localhost
+      become: false
+      register: bg_pubkey
+      changed_when: false
+      check_mode: false
+
+    - name: Let the break-glass host in as pi, from the tailnet only
+      ansible.builtin.lineinfile:
+        path: /home/pi/.ssh/authorized_keys
+        line: 'from="100.64.0.0/10",no-agent-forwarding,no-X11-forwarding {{ bg_pubkey.stdout | trim }}'
+        regexp: 'breakglass-host->rpi-sofia-pi$'
+        owner: pi
+        group: pi
+        mode: "0600"
+
+    - name: Enable tailscaled
+      ansible.builtin.systemd:
+        name: tailscaled.service
+        enabled: true
+        state: started
+
+    - name: Read the tailnet login state
+      ansible.builtin.command: tailscale status --json
+      register: ts_status
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Read the single-use auth key
+      ansible.builtin.command: vault kv get -field=sofia_pi_authkey secret/breakglass
+      delegate_to: localhost
+      become: false
+      register: ts_authkey
+      changed_when: false
+      check_mode: false
+      no_log: true
+      when: (ts_status.stdout | from_json).BackendState == 'NeedsLogin'
+
+    # Only on a logged-out node: the key is single-use, and a joined node's
+    # key does not expire (tagged). A reset Pi needs a new key first
+    # (stacks/breakglass/tailscale.tf, `-replace` the key) and, with Tailnet
+    # Lock on, `tailscale lock sign` on the break-glass host.
+    - name: Join the tailnet
+      ansible.builtin.command: >-
+        tailscale up --auth-key={{ ts_authkey.stdout }} --hostname=sofia-pi
+        --advertise-tags=tag:sofia-pi --accept-routes=false --accept-dns=false
+      no_log: true
+      when: (ts_status.stdout | from_json).BackendState == 'NeedsLogin'
+
+    - name: Read the live state
+      ansible.builtin.command: /usr/local/sbin/breakglass-path.sh status
+      register: bg_status
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Assert tailscaled's traffic leaves over the complex line
+      ansible.builtin.assert:
+        that:
+          - "'fwmark 0x80000/0xff0000 lookup 41' in bg_status.stdout"
+          - "'from 10.200.1.1 iif veth-guest lookup 41' in bg_status.stdout"
+          - "'default via 192.168.1.1 dev eth0' in bg_status.stdout"
+          - "'dev veth-host table 41' in bg_status.stdout"
+        fail_msg: "{{ bg_status.stdout }}"
       when: not ansible_check_mode

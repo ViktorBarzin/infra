@@ -12,9 +12,10 @@
 #     --> Valkey    langfuse-valkey, below
 #     --> Garage    bucket langfuse (stacks/garage), the event queue
 #
-# Langfuse's ClickHouse data is a copy, not backed up (store.no-backup): the
-# backfill rebuilds it from the Session store. Its Postgres database (users,
-# organisations, project keys, settings) is in the nightly per-database dump.
+# Langfuse's ClickHouse data is in the claude-sessions backup chain since
+# 2026-12-26 (store.backed-up, ADR-0063); the backfill rebuilds only the
+# sessions the Session store holds. Its Postgres database (users, organisations,
+# project keys, settings) is in the nightly per-database dump.
 
 variable "tls_secret_name" {
   type      = string

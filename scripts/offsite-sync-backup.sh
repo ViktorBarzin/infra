@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # offsite-sync-backup — Sync backups to Synology NAS
+# The name is a legacy one: the Synology is in Sofia with the R730, so this job
+# makes an On-site copy, not an Off-site copy. The script, unit, Pushgateway job
+# and alert names keep "offsite" so metric history and alerts carry on.
 # Deploy to PVE host at /usr/local/bin/offsite-sync-backup
 # Schedule: Daily 06:00 via systemd timer (After=daily-backup.service)
 #
@@ -19,6 +22,7 @@ MANIFEST="${BACKUP_ROOT}/.changed-files"
 NFS_CHANGE_LOG="${BACKUP_ROOT}/.nfs-changes.log"
 # Change-log entries taken out of NFS_CHANGE_LOG and not yet synced (Step 2).
 # Outside /mnt/backup so nfs-mirror's --delete and Step 1 never see it.
+# nfs-changes-take writes it; keep its OFFSITE_NFS_PENDING default the same.
 NFS_PENDING="${OFFSITE_NFS_PENDING:-/var/lib/offsite-sync-backup/nfs-changes.pending}"
 PUSHGATEWAY="${OFFSITE_SYNC_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB="offsite-backup-sync"
@@ -103,7 +107,7 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
     # retained weeks are HARDLINKS and cost ~1x on sda. Without -H rsync breaks
     # every link in transit and each week lands on the Synology as an
     # INDEPENDENT FULL COPY (~4x). That silently filled /volume1 to 99% (103 GiB
-    # left, ~100 GiB/day) — the offsite leg was ~1 day from stopping. -H makes
+    # left, ~100 GiB/day) — the Synology leg was ~1 day from stopping. -H makes
     # rsync rebuild the link farm remotely, collapsing the 4 weeks back to ~1x.
     # Costs an in-memory inode map on the PVE host (267 GiB RAM — affordable).
     rsync -rltH --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r \
@@ -117,6 +121,7 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
         --exclude='/f1-stream/replays-mp4/' \
         --exclude='/tv/replays-mp4/' \
         --exclude='/tv/recordings/' \
+        --exclude='/poison-fountain/cache/' \
         "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || FULL_RC=$?
     if [ "${FULL_RC:-0}" -eq 0 ]; then
         rm -f "${FORCE_FULL_FLAG}"
@@ -158,9 +163,12 @@ elif [ -s "${MANIFEST}" ]; then
     # f1-stream/replays-mp4: regenerable race media, excluded at the nfs-mirror
     # source since 2026-09-11 so it should never reach BACKUP_ROOT. Belt and
     # braces here for the same reason as anca-elements, and because 54G of it
-    # was already offsite when the exclude was written. tv/replays-mp4 is the
+    # was already on the Synology when the exclude was written. tv/replays-mp4 is the
     # same library after the project's rename to tv (2026-11-01). tv/recordings
-    # is excluded at the nfs-mirror source too (2026-11-08); same belt here.
+    # is excluded at the nfs-mirror source too (2026-11-08), and so is
+    # poison-fountain/cache (2026-12-26, regenerable filler); same belt here.
+    # An exclude here also keeps a full pass's --delete from removing that
+    # path on the Synology, so its copy there was deleted by hand.
     #
     # -H here only links files WITHIN this manifest batch (rsync can't see the
     # generations it isn't transferring), so it limits new breakage rather than
@@ -179,6 +187,7 @@ elif [ -s "${MANIFEST}" ]; then
         --exclude='f1-stream/replays-mp4/' \
         --exclude='tv/replays-mp4/' \
         --exclude='tv/recordings/' \
+        --exclude='poison-fountain/cache/' \
         "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || STATUS=1
 else
     log "No changed files in manifest, nothing to sync"
@@ -195,9 +204,9 @@ fi
 # excluded from both legs — intentionally NOT backed up.
 #
 # nfs-ssd: as of 2026-06-01 this leg is ALSO immich-only. ollama (59G) and
-# llamacpp (26G) on the SSD were filling the offsite Synology (5.3T hit 97%)
+# llamacpp (26G) on the SSD were filling the Synology (5.3T hit 97%)
 # for re-pullable model blobs, so they're dropped — live copy stays on the
-# SSD, no offsite. The monthly --delete pass below reaps them from Synology
+# SSD, no Synology copy. The monthly --delete pass below reaps them from Synology
 # nfs-ssd/; a one-off direct delete cleared the bulk on 2026-06-01.
 #
 # Keep this aligned with /usr/local/bin/nfs-mirror's EXCLUDES. Both legs now
@@ -215,14 +224,16 @@ NFS_SDA_BYPASS_RE='^/srv/nfs/immich/'
 # and those files waited for the next monthly full pass, up to a month for
 # Immich. Moving them out first also keeps events that arrive while this step
 # runs in the log for tomorrow; before, they were emptied with the rest.
-# Copy and truncate are not atomic: a line written between the two is lost, a
-# window of microseconds against the minutes it was before.
-mkdir -p "$(dirname "${NFS_PENDING}")"
-if [ -s "${NFS_CHANGE_LOG}" ]; then
-    cat "${NFS_CHANGE_LOG}" >> "${NFS_PENDING}"
-    : > "${NFS_CHANGE_LOG}"
-fi
+# Since 2026-12-26 nfs-changes-take does the taking, for this script and for
+# nfs-mirror, which reads the same log earlier in the chain: it appends every
+# line to NFS_PENDING as this script did, and records the changed /srv/nfs
+# trees for nfs-mirror's next run. A failed take leaves the lines in the log.
 STEP2_STATUS=0
+if ! OFFSITE_NFS_PENDING="${NFS_PENDING}" NFS_CHANGES_LOG="${NFS_CHANGE_LOG}" \
+        "${NFS_CHANGES_TAKE:-/usr/local/bin/nfs-changes-take}"; then
+    warn "nfs-changes-take failed; the change-log lines stay in ${NFS_CHANGE_LOG} for the next run"
+    STEP2_STATUS=1
+fi
 
 # rsync include/exclude args for the monthly full sync (HDD).
 NFS_FULL_INCLUDES=(
@@ -261,7 +272,7 @@ elif [ -s "${NFS_PENDING}" ]; then
             || { warn "nfs/ incremental failed"; STEP2_STATUS=1; }
     fi
 
-    # SSD NFS — immich-only (2026-06-01); ollama/llamacpp are live-only, no offsite.
+    # SSD NFS — immich-only (2026-06-01); ollama/llamacpp are live-only, no Synology copy.
     grep '^/srv/nfs-ssd/immich/' /tmp/nfs-changes-deduped | \
         while IFS= read -r f; do [ -f "$f" ] && echo "${f#/srv/nfs-ssd/}"; done \
         > /tmp/sync-nfs-ssd.list 2>/dev/null || true
@@ -304,7 +315,7 @@ fi
 # that mount does NOT exist (the dir is there, unmounted; node_exporter on the
 # PVE host exports no nfs4 filesystem at all), so the alert could never fire.
 # The volume reached 99% / 103 GiB free on 2026-08-06, ~1 day from stopping the
-# offsite leg, and the ONLY reason it surfaced was an unrelated navidrome PVC
+# Synology leg, and the ONLY reason it surfaced was an unrelated navidrome PVC
 # that happens to share /volume1 and gets scraped via kubelet_volume_stats.
 #
 # We already SSH to the Synology every run, so ask it directly and publish the

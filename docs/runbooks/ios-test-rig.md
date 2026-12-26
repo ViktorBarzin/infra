@@ -119,7 +119,7 @@ every developer service, and the service reports "the phone is locked"
 the guest SSID
 `5G-Tower` with Private Wi-Fi Address set to Fixed, so its name and fixed
 address (`iphone-london`, 192.168.8.205, on the wifi app's manager page
-`wifi.viktorbarzin.me/admin`) keep matching; for Safari, Settings >
+`devices.viktorbarzin.me/admin`) keep matching; for Safari, Settings >
 Apps > Safari > Advanced > Web Inspector and Remote Automation switched on.
 
 **Python.** The tunnel's TLS-PSK needs Python 3.13 or later (3.12 fails with
@@ -641,7 +641,7 @@ the verb fails with `Safari never came to the front`.
 The Mac is addressed as `mbp-london.viktorbarzin.lan`. Since 2026-10-13 the
 name follows whatever address the Mac currently leases, as long as the MAC it
 presents carries the name `mbp-london` on the wifi app's manager page
-(`wifi.viktorbarzin.me/admin`; `docs/architecture/london-site.md`, "Device
+(`devices.viktorbarzin.me/admin`; `docs/architecture/london-site.md`, "Device
 names"), with the fixed address 192.168.8.199 so the name is published even
 when the Flint's lease file lacks the Mac's lease. A Mac that joins another SSID presents a new
 private MAC, and the name stays on the old one (seen 2026-12-05): move the name
@@ -696,7 +696,7 @@ now the same answer.
 **Check which SSID it is on first.** Since 2026-11-22 the flat has one
 network: `5G-Tower` and `2.4G-Tower` both land on lan, `192.168.8.0/24`, and
 `5G-Tower Admin` and the guest network are gone. Join `5G-Tower`. What a
-device may reach in Sofia now depends on its role on wifi.viktorbarzin.me
+device may reach in Sofia now depends on its role on devices.viktorbarzin.me
 (`docs/architecture/london-site.md`, "Device roles"), not on the SSID; the
 devvm reaches every London device either way.
 
@@ -709,7 +709,7 @@ The service cannot complete RemotePairing with the phone. Check, in order:
    phone holding that lease. If the MAC is missing, the phone changed its
    private Wi-Fi address or joined another SSID; set it back to Fixed on
    `5G-Tower`, or give the new MAC the name `iphone-london` and the address
-   192.168.8.205 on `wifi.viktorbarzin.me/admin` (clear them from the old
+   192.168.8.205 on `devices.viktorbarzin.me/admin` (clear them from the old
    MAC first).
 2. `tail -50 ~/.local/state/ios-rig/service.log`. `PairVerify ... kNotFoundErr`
    on the phone side, or a reset right after the handshake, means the pairing

@@ -19,6 +19,19 @@ Playbook-ът не рестартира `camera-net`: спирането му т
 камерите, HA и инвертора. Рестартът е на ръка, в тих момент, с втори достъп
 (`pi@192.168.1.16`): `sudo systemctl restart camera-net vermont-netmap`.
 
+От 26.12.2026 същият `guestns` носи и резервния интернет на домашния рутер
+(`backup-wan.service`, третата част на playbook-а; описание в
+`docs/architecture/networking.md`, „Backup WAN through rpi-sofia"): VLAN 40 по
+кабела Flint–Pi влиза в `guestns` като `backupwan` и излиза с NAT през `eth0`
+към рутера на комплекса, по собствена таблица, така че пътищата към камерите и
+NETMAP-ът не се променят. Ползва се само докато A1 не работи. На `eth0` има
+HTB: трафикът към камерите и дома е с приоритет и може да ползва целия
+100 Mbit/s линк, резервният интернет е до 60 Mbit/s във всяка посока.
+`backup-wan` е PartOf `camera-net`, така че рестартът по-горе рестартира и него;
+playbook-ът рестартира само `backup-wan`. `camera_net_setup2.sh` при старт чака
+домашния рутер (`192.168.1.1` през `eth1`), а не интернета: ако A1 е паднал при
+рестарт на Pi-то, интернетът идва чак след като `guestns` е вдигнат.
+
 ## Втори адрес на комплекса: 10.77.1.0/24
 
 `10.77.1.x` е устройството `192.168.1.x` в комплекса, на всички портове
@@ -66,7 +79,9 @@ iVMS-4200 е на Windows VM 300 (`192.168.1.230`,
 към едни и същи устройства; `stacks/ivms` е изтрит при `ec0ecbdd3`.
 
 - Super user: Vault `secret/emo/ivms-vm300-admin`.
-- Backup: всеки ден в 00:00 в `C:\ivms-backup` (≡ → System → Auto Backup);
+- Backup: базата на iVMS (`C:\Users\Public\iVMS-4200 Site\UserData`) влиза в
+  нощния restic backup на VM 300 (`docs/runbooks/vm300-restore.md`). Auto Backup
+  на самия iVMS не работи: в `C:\ivms-backup` има само ръчен архив от 19.10.2026.
   Restore („View") чете само тази папка. Преди голяма промяна: snapshot на VM 300.
 - Спиране: `taskkill /f /im WatchDog.exe`, после `taskkill` без `/f` за сървърите.
 

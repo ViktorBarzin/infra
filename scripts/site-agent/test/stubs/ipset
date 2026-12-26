@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""ipset stand-in: sets in $SA_ROOT/state/ipset.json, every call logged to
+$SA_ROOT/log/ipset. `add SET MEMBER packets N` stores the counter, so a test
+can seed would-block counts."""
+import json
+import os
+import sys
+
+root = os.environ.get("SA_ROOT", "")
+os.makedirs(root + "/log", exist_ok=True)
+os.makedirs(root + "/state", exist_ok=True)
+args = sys.argv[1:]
+with open(root + "/log/ipset", "a") as f:
+    f.write(" ".join(args) + "\n")
+path = root + "/state/ipset.json"
+sets = json.load(open(path)) if os.path.exists(path) else {}
+exist = "-exist" in args
+args = [a for a in args if a != "-exist"]
+op = args[0]
+
+
+def fail(msg):
+    sys.stderr.write("ipset v7.11: %s\n" % msg)
+    sys.exit(1)
+
+
+if op == "create":
+    if args[1] in sets:
+        if not exist:
+            fail("Set cannot be created: set with the same name already exists")
+    else:
+        sets[args[1]] = {"type": args[2], "opts": args[3:], "members": {}}
+elif op == "list":
+    names = [a for a in args[1:] if a != "-n"]
+    s = sets.get(names[0])
+    if s is None:
+        fail("The set with the given name does not exist")
+    if "-n" in args:
+        print(names[0])
+        sys.exit(0)
+    print("Name: %s\nType: %s\nHeader: %s\nMembers:" % (names[0], s["type"], " ".join(s["opts"])))
+    for m, extra in s["members"].items():
+        print((m + " " + extra).strip())
+    sys.exit(0)
+elif args[1] not in sets:
+    fail("The set with the given name does not exist")
+elif op == "flush":
+    sets[args[1]]["members"] = {}
+elif op == "add":
+    if args[2] in sets[args[1]]["members"] and not exist:
+        fail("Element cannot be added to the set: it's already added")
+    sets[args[1]]["members"].setdefault(args[2], " ".join(args[3:]))
+elif op == "del":
+    sets[args[1]]["members"].pop(args[2], None)
+elif op == "swap":
+    if args[2] not in sets:
+        fail("The set with the given name does not exist")
+    sets[args[1]], sets[args[2]] = sets[args[2]], sets[args[1]]
+elif op == "destroy":
+    del sets[args[1]]
+elif op == "test":
+    sys.exit(0 if args[2] in sets[args[1]]["members"] else 1)
+else:
+    fail("stub: " + op)
+json.dump(sets, open(path, "w"))

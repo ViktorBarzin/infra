@@ -1,0 +1,85 @@
+{
+  "monitors": [
+    {
+      "id": "4af26a9a11b80b0f776dc45be85e446e",
+      "name": "viktorbarzin.me",
+      "type": "website",
+      "monitor_status": "active",
+      "target": "https://viktorbarzin.me"
+    },
+    {
+      "id": "6700c0ef3c0587330a363a651ab645f4",
+      "name": "mail.viktorbarzin.me",
+      "type": "smtp",
+      "monitor_status": "active",
+      "target": "mail.viktorbarzin.me"
+    },
+    {
+      "id": "f0964f512d610dcecf2983af35eb9fc4",
+      "name": "f1.viktorbarzin.me",
+      "type": "website",
+      "monitor_status": "active",
+      "target": "http://f1.viktorbarzin.me/"
+    },
+    {
+      "id": "4736c8b21929517cfadfa001c872b298",
+      "name": "Ping home viktorbarzin.ddns.net",
+      "type": "ping",
+      "monitor_status": "active",
+      "target": "viktorbarzin.ddns.net"
+    },
+    {
+      "id": "a86ae2414009a4c65e5bd1b9d4a8352c",
+      "name": "vaultwarden.viktorbarzin.me",
+      "type": "website",
+      "monitor_status": "active",
+      "target": "https://vaultwarden.viktorbarzin.me"
+    },
+    {
+      "id": "cb5f1af1dafa743d12bf8053a22e8551",
+      "name": "immich.viktorbarzin.me",
+      "type": "website",
+      "monitor_status": "active",
+      "target": "https://immich.viktorbarzin.me"
+    },
+    {
+      "id": "e557af48ae16222c02e3e02299664061",
+      "name": "uptime.viktorbarzin.me",
+      "type": "website",
+      "monitor_status": "active",
+      "target": "https://uptime.viktorbarzin.me"
+    },
+    {
+      "id": "a1d9f614e0b4fcf1023e4ae951060a1a",
+      "name": "calibre.viktorbarzin.me",
+      "type": "website",
+      "monitor_status": "active",
+      "target": "https://calibre.viktorbarzin.me"
+    },
+    {
+      "id": "705386dc16f75a1b69c2b2b4a728e367",
+      "name": "valchedrym.ddns.net",
+      "type": "ping",
+      "monitor_status": "active",
+      "target": "valchedrym.ddns.net"
+    },
+    {
+      "id": "0d8bfeb2d4fd6b8747ae3aacde6b5d48",
+      "name": "ha-sofia.viktorbarzin.me",
+      "type": "website",
+      "monitor_status": "active",
+      "target": "https://ha-sofia.viktorbarzin.me"
+    }
+  ],
+  "meta": {
+    "total": 10,
+    "total_filtered": 10,
+    "returned": 10,
+    "pagination": {
+      "current": 1,
+      "last": 1,
+      "previous": null,
+      "next": null
+    }
+  }
+}

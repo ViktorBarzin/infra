@@ -15,7 +15,7 @@ secrets that those files hold as a separate step.
 |---|---|---|
 | git-crypt key (current) | Vault `secret/recovery/infra-git-crypt#git_crypt_key_b64` (base64); Vaultwarden "infra git-crypt key"; emergency kit | wizard's `~/code/infra/.git/git-crypt/keys/default`; Secrets `woodpecker/git-crypt-key` and `claude-agent/git-crypt-key` (both built from that file at apply time); `scripts/t3-provision-users.sh` on a rebuilt devvm |
 | git-crypt key (before 2026-12-06) | `secret/recovery/infra-git-crypt#git_crypt_key_old_b64` | reading old history only |
-| age, offline (`age1pq18wsz...`, `state/age-recipient.txt`) | Vaultwarden "sops age offline recovery key"; emergency kit (`docs/runbooks/restore-full-cluster.md`, "Emergency kit") | the nightly `terraform_state` dump encrypts to it; it opens those dumps and the SOPS state files in git history |
+| age, offline (`age1pq18wsz...`, `state/age-recipient.txt`) | Vaultwarden "sops age offline recovery key"; emergency kit (`docs/runbooks/restore-full-cluster.md`, "Emergency kit") | the nightly `terraform_state` dump and the nightly etcd snapshots (`backup-etcd`, since 2026-12-26) encrypt to it; it opens those and the SOPS state files in git history |
 
 The SOPS automation age key and the six `sops-state-<stack>` transit keys
 were retired on 2026-12-07, when SOPS left the apply path (ADR-0046 Finish).
@@ -127,15 +127,17 @@ with the bypass flags.
 
 SOPS is no longer in the apply path (ADR-0046 Finish, 2026-12-07), so there
 are no SOPS recipients to re-key. The offline age key encrypts the nightly
-`terraform_state` dumps. To replace it:
+`terraform_state` dumps and the nightly etcd snapshots. To replace it:
 
 1. Make the key with age 1.4.0: `age-keygen -o file` makes a post-quantum
    `age1pq1` key. Put it only in Vaultwarden, through stdin:
    `grep '^AGE-SECRET-KEY-PQ-' file | homelab vault put "sops age offline recovery key" --update --password-stdin`.
-   Keep the old identity until the last dump encrypted to it has aged out
-   (14 days), or you cannot open those dumps.
+   Keep the old identity until the last file encrypted to it has aged out
+   (14 days for the dumps, 30 for the etcd snapshots), or you cannot open
+   those files.
 2. Write the public key to `state/age-recipient.txt` and apply `dbaas`
-   (the `postgresql-backup` CronJob reads the file).
+   and `infra-maintenance` (the `postgresql-backup` and `backup-etcd`
+   CronJobs read the file).
 3. Rebuild the emergency kit with `scripts/emergency-kit-build.sh`. It
    refuses an offline identity whose recipient is not in
    `state/age-recipient.txt`.

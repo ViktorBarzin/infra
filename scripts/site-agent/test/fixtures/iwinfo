@@ -1,0 +1,6 @@
+apcli0    ESSID: unknown
+          Mode: Client  Channel: 11 (2.462 GHz) HT Mode: HE20
+ra0       ESSID: "2.4G-Tower"
+          Mode: Master  Channel: 11 (2.462 GHz) HT Mode: HE20
+rax0      ESSID: "5G-Tower"
+          Mode: Master  Channel: 44 (5.220 GHz) HT Mode: HE80

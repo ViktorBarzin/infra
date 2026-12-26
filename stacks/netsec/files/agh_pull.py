@@ -129,7 +129,7 @@ def entry_row(entry):
 
 
 def request_line(limit, older_than):
-    """A request for files/sofia_agh_querylog.sh: AGH query-string parameters, only [0-9A-Za-z=&:.-]."""
+    """A request for files/sofia_agh_querylog.sh: AGH query-string parameters, only [0-9A-Za-z=&:._-]."""
     line = "limit=%d" % limit
     if older_than is not None:
         line += "&older_than=" + older_than.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")

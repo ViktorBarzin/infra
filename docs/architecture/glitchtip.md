@@ -116,7 +116,7 @@ The Authentik client secret is in `secret/generated/glitchtip/oidc` (key `client
 
 ## Backups
 
-The events live in Postgres, and the nightly `postgresql-backup` job dumps every database on the shared cluster (`pg_dump -Fc` per database), which reaches the offsite copy (`docs/agents/storage-backup.md`). The uploads volume has no backup job: its files are build artifacts that CI uploads again with each release. Losing it means older releases' crashes stay obfuscated until they age out.
+The events live in Postgres, and the nightly `postgresql-backup` job dumps every database on the shared cluster (`pg_dump -Fc` per database), which reaches the On-site copy on the Synology (`docs/agents/storage-backup.md`). The uploads volume has no backup job: its files are build artifacts that CI uploads again with each release. Losing it means older releases' crashes stay obfuscated until they age out.
 
 ## Monitoring
 

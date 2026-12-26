@@ -497,7 +497,7 @@ func (c dbConn) insert(query, token string, rows []byte) error {
 }
 
 const (
-	insertLines = "INSERT INTO claude.lines (os_user, project, session_id, agent_id, file, byte_offset, ts_hint, raw) FORMAT JSONEachRow"
+	insertLines = "INSERT INTO claude.lines_in (os_user, project, session_id, agent_id, file, byte_offset, ts_hint, raw) FORMAT JSONEachRow"
 	insertFiles = "INSERT INTO claude.files (os_user, project, session_id, path, kind, mtime, content) FORMAT JSONEachRow"
 	// A side file larger than this is recorded with its content cut, not
 	// skipped, so its existence is still searchable.
@@ -555,7 +555,9 @@ type sideFileRow struct {
 }
 
 // runIngest does one pass over every user's ~/.claude, ~/.codex and
-// ~/.pi/agent: Claude transcripts to claude.lines, Pi session files to
+// ~/.pi/agent: Claude transcripts to claude.lines_in (ClickHouse stores them
+// in claude.lines_store and claude.images; claude.lines reads them back
+// whole, ADR-0063), Pi session files to
 // claude.pi_lines, Codex rollouts to claude.codex_lines, other .jsonl files
 // to claude.home_lines and the rest whole to claude.home_files. A database
 // error stops the run (the state keeps every batch that was accepted); a
@@ -712,7 +714,7 @@ func ingestOne(cfg ingestConfig, state *ingestState, st *ingestStats, user strin
 	st.FilesChanged++
 	// A transcript Claude Code rewrote (a new inode) that starts with the
 	// bytes already sent goes on from where the old copy stopped, so its
-	// lines are not stored twice (claude.lines is a plain MergeTree, and the
+	// lines are not stored twice (claude.lines_store is a plain MergeTree, and the
 	// session cost and turn figures would count them twice).
 	if info.Kind == kindTranscript && offset == 0 && prev != nil && prev.Inode != sys.Ino && prev.Sum != "" && prev.Offset > 0 && size >= prev.Offset {
 		if h, err := prefixSum(f, prev.Offset); err == nil && sumState(h) == prev.Sum {

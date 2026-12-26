@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""iptables stand-in: chains and rules in $SA_ROOT/state/iptables.json,
+every call logged to $SA_ROOT/log/iptables."""
+import json
+import os
+import sys
+
+root = os.environ.get("SA_ROOT", "")
+os.makedirs(root + "/log", exist_ok=True)
+os.makedirs(root + "/state", exist_ok=True)
+args = [a for a in sys.argv[1:] if a != "-w"]
+with open(root + "/log/iptables", "a") as f:
+    f.write(" ".join(args) + "\n")
+path = root + "/state/iptables.json"
+chains = json.load(open(path)) if os.path.exists(path) else {}
+
+
+def save():
+    json.dump(chains, open(path, "w"))
+
+
+op, chain, rest = args[0], (args[1] if len(args) > 1 else None), args[2:]
+rule = " ".join(rest)
+if op == "-N":
+    if chain in chains:
+        sys.stderr.write("iptables: Chain already exists.\n")
+        sys.exit(1)
+    chains[chain] = []
+elif op in ("-F", "-X", "-A", "-I", "-D", "-C") and chain not in chains:
+    sys.stderr.write("iptables: No chain/target/match by that name.\n")
+    sys.exit(1)
+elif op == "-F":
+    chains[chain] = []
+elif op == "-X":
+    del chains[chain]
+elif op == "-A":
+    chains[chain].append(rule)
+elif op == "-I":
+    if rest and rest[0].isdigit():
+        chains[chain].insert(int(rest[0]) - 1, " ".join(rest[1:]))
+    else:
+        chains[chain].insert(0, rule)
+elif op == "-D":
+    if rule not in chains[chain]:
+        sys.stderr.write("iptables: Bad rule (does a matching rule exist in that chain?).\n")
+        sys.exit(1)
+    chains[chain].remove(rule)
+elif op == "-C":
+    sys.exit(0 if rule in chains[chain] else 1)
+elif op == "-S":
+    for name in [chain] if chain else list(chains):
+        print("-N " + name)
+        for r in chains.get(name, []):
+            print("-A %s %s" % (name, r))
+    sys.exit(0)
+else:
+    sys.exit("iptables stub: " + op)
+save()

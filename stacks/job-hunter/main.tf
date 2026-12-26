@@ -162,7 +162,9 @@ resource "kubernetes_deployment" "job_hunter" {
   }
 
   spec {
-    replicas = 1
+    # Retired 2026-12-26: the Jobs app (stacks/jobs) replaced job-hunter. The
+    # namespace, database and Vault entries stay until a later cleanup.
+    replicas = 0
     strategy {
       type = "Recreate"
     }

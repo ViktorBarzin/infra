@@ -8,8 +8,9 @@
 # 2026-05-19 — also Enforce now, with an explicit registry allowlist (the
 # `*/*` catch-all was removed so unknown registries fail closed at admission).
 # To allow a new image source, add it to policy_require_trusted_registries below.
-# failurePolicy stays Ignore (chart-level) to prevent admission webhook
-# failures from cascading.
+# failurePolicy stays Ignore (set in each policy file, since the chart-level
+# forceFailurePolicyIgnore is off) to prevent admission webhook failures
+# from cascading.
 
 # Shared namespace exclude list: 30 critical namespaces first listed for the
 # Keel rollout (memory id=1970) + `frigate` (legitimately needs host access for
@@ -59,8 +60,8 @@ locals {
     # enumerated from current cluster state. New entries added
     # 2026-05-22 after Enforce caught these as unallowlisted:
     # amruthpillai (resume), athomasson2 (ebook2audiobook),
-    # netboxcommunity (netbox), nousresearch (hermes-agent),
-    # opentripplanner (osm-routing), rhasspy (whisper/piper).
+    # nousresearch (hermes-agent), opentripplanner (osm-routing),
+    # rhasspy (whisper/piper). netboxcommunity went with netbox (2026-12-26).
     # 2026-06-05: mauriceboe (TREK group-trip planner trial).
     "actualbudget/*", "afadil/*", "amruthpillai/*", "athomasson2/*",
     "binwiederhier/*", "bitnami/*",
@@ -71,7 +72,7 @@ locals {
     "headscale/*", "jhonderson/*", "kebe/*", "library/*",
     "lissy93/*", "louislam/*", "matrixdotorg/*", "mauriceboe/*",
     "mendhak/*",
-    "mghee/*", "mindflavor/*", "mpepping/*", "netboxcommunity/*",
+    "mghee/*", "mindflavor/*", "mpepping/*",
     "netsampler/*", "nousresearch/*", "nvidia/*",
     # 2026-10-30: osminogin (tor-simple, replaced dperson/torproxy).
     "osminogin/*",

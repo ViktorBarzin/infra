@@ -5,7 +5,8 @@ package main
 // resume`, and Pi's session picker) work on a rebuilt devvm
 // (docs/plans/2026-11-11-disposable-devvm.md, ADR-0051).
 //
-// It writes transcripts and subagent transcripts (claude.lines), their side
+// It writes transcripts and subagent transcripts (claude.lines, a view that
+// puts the stored images back, ADR-0063), their side
 // files (claude.files), Codex rollouts (claude.codex_lines), Pi session files
 // (claude.pi_lines), and the rest of the three directories (claude.home_files
 // and claude.home_lines). Files that already exist are left alone unless

@@ -296,7 +296,7 @@ func TestIngestEndToEndIsIncremental(t *testing.T) {
 	if _, err := runIngest(cfg); err != nil {
 		t.Fatal(err)
 	}
-	lines := fake.rows("lines")
+	lines := fake.rows("lines_in")
 	if len(lines) != 3 {
 		t.Fatalf("first run: want 3 lines (2 main + 1 subagent), got %d: %v", len(lines), lines)
 	}
@@ -379,7 +379,7 @@ func TestIngestRidesOutAShortDatabaseOutage(t *testing.T) {
 	if _, err := runIngest(cfg); err != nil {
 		t.Fatalf("a short 503 outage must not fail the run: %v", err)
 	}
-	if got := len(fake.rows("lines")); got != 1 {
+	if got := len(fake.rows("lines_in")); got != 1 {
 		t.Fatalf("want the line stored once, got %d", got)
 	}
 }
@@ -449,7 +449,7 @@ func TestIngestResumesAfterFailingMidFile(t *testing.T) {
 	if _, err := runIngest(cfg); err == nil {
 		t.Fatal("want an error from the failed second batch")
 	}
-	sent := len(fake.rows("lines"))
+	sent := len(fake.rows("lines_in"))
 	if sent == 0 || sent == 6 {
 		t.Fatalf("expected a partial first run, sent %d", sent)
 	}
@@ -457,7 +457,7 @@ func TestIngestResumesAfterFailingMidFile(t *testing.T) {
 	if _, err := runIngest(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(fake.rows("lines")); got != 6 {
+	if got := len(fake.rows("lines_in")); got != 6 {
 		t.Fatalf("after the retry every line should be sent exactly once, got %d", got)
 	}
 }

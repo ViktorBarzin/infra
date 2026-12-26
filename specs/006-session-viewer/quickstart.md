@@ -12,4 +12,4 @@ Run after each stage of [plan.md](./plan.md). Each check names the requirement i
 8. **sources.agents**: run a claude-agent-service job; it appears in Agents.
 9. **sources.never-blocks**: with the Langfuse web pods scaled to 0, a Claude Code turn ends without an error, at most 5 s later than usual.
 10. **backfill.last-30-days**, **backfill.no-duplicates**, **outcome.complete-30-days**: compare session counts for the last 30 days in `claude.lines` and in Langfuse; run the backfill again; counts do not change.
-11. **store.no-backup**: the next nightly backup log lists only `claude` and the netsec rollups.
+11. **store.backed-up**: the next nightly backup log lists `claude`, `langfuse` and `netsec`.

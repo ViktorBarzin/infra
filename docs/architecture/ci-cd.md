@@ -293,6 +293,33 @@ Woodpecker is **deploy + cluster-touching steps only**:
 
 **No build/test pipeline exists on any repo.** Do not (re)introduce one.
 
+### Pipeline and log retention
+
+Woodpecker has no retention of its own (upstream issue #1068), so every
+pipeline and its step logs stay in the `woodpecker` database on
+`pg-cluster-v18` until something deletes them. On 2026-12-26 the
+`log_entries` table held 13 million rows and 2.8 GB, 97% of the database, all
+of it in the nightly `pg_dump`.
+
+The CronJob `woodpecker-log-purge` (`stacks/woodpecker/log_purge.tf`,
+20:00 UTC) runs `woodpecker-cli pipeline purge --older-than 720h --keep-min 50`
+for every repo on the server, both forges, from the admin list `GET /api/repos`.
+It deletes pipelines older than 30 days and always keeps each repo's newest 50.
+Deleting a pipeline deletes its workflows, steps and log rows. Running and
+pending pipelines are skipped. It uses the admin token `woodpecker_api_token`
+from Vault `secret/ci/global` through the ExternalSecret `woodpecker-log-purge`,
+and the in-cluster Service, because the public ingress answers 429 after a few
+hundred calls. For a dry run, run `stacks/woodpecker/log-purge.sh` on the
+devvm with `DRY_RUN=1`, `WOODPECKER_CLI` set to a local `woodpecker-cli`
+v3.19.0 binary, `WOODPECKER_SERVER` set to a port-forward of
+`svc/woodpecker-server`, and the token in `WOODPECKER_TOKEN`. It lists what it
+would delete per repo and pushes nothing.
+
+Each run pushes `woodpecker_log_purge_*` to the Pushgateway (job
+`woodpecker-log-purge`). `WoodpeckerLogPurgeStale` fires after 50 h without a
+clean run. Postgres reuses the freed pages instead of shrinking the table
+files, so the table's size on disk stays flat while the dump shrinks.
+
 ### Reading a drift report (2026-08-16)
 
 The nightly run posts the changed **resources** per stack, not just a list of

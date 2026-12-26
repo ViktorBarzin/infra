@@ -1,0 +1,18 @@
+#!/bin/sh
+# dnsmasq stand-in for `dnsmasq --test -C FILE`: like dnsmasq 2.85-2.92 it
+# refuses two dhcp-host lines for one address.
+mkdir -p "$SA_ROOT/log"
+echo "$*" >>"$SA_ROOT/log/dnsmasq"
+if [ "$1" != --test ] || [ "$2" != -C ]; then
+	echo "dnsmasq stub: $*" >&2
+	exit 2
+fi
+awk -F'[=,]' '
+	/^dhcp-host=/ {
+		for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+			if ($i in seen) { bad = 1; printf "\ndnsmasq: duplicate dhcp-host IP address %s at line %d of %s\n", $i, NR, FILENAME; exit 1 }
+			seen[$i] = 1
+		}
+	}
+	END { if (!bad) print "dnsmasq: syntax check OK." }
+' "$3" >&2

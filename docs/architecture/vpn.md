@@ -250,7 +250,8 @@ keys. A client is in one of the two at a time.
 | Node | Tag | Role |
 |---|---|---|
 | `breakglass` (OCI Frankfurt, `stacks/breakglass`) | `tag:breakglass` | Claude Code and T3 (Tailscale Serve HTTPS) |
-| Sofia Flint | `tag:sofia-router` | subnet router for `192.168.1.0/24`, SNAT on |
+| `sofia-router`, the Sofia Flint (`100.104.225.3`, since 2026-12-26) | `tag:sofia-router` | subnet router for `192.168.1.0/24`; its own tailscaled service `sofia-tailscale`, not GL's app, with the router's own SNAT to `192.168.1.1` (`docs/architecture/networking.md`, "Tailscale on the home router"). Reachable over A1 or the backup WAN |
+| `sofia-pi`, rpi-sofia (`100.109.213.89`, since 2026-12-26) | `tag:sofia-pi` | the break-glass host's second way into the flat; its tailscaled leaves over the Vermont complex line (`docs/runbooks/breakglass-host.md`, "Second way in: rpi-sofia"). No routes advertised |
 | Viktor's Mac and phone | none (`autogroup:admin`) | clients |
 
 The policy in `stacks/breakglass/tailscale.tf` is the whole policy: the
@@ -446,7 +447,7 @@ If the second tunnel does not come up, delete it and leave the main tunnel alone
 - Allowed IPs: `10.0.0.0/8, 192.168.1.0/24, 192.168.0.0/24`
 - Keepalive: 25 seconds
 - Policy routing: GL-iNet marks traffic via iptables mangle → routing table 1001 (ipset `dst_net10`)
-- No masquerade since 2026-11-22: London devices reach Sofia under their own addresses (`firewall.wgclient1.masq '0'`, `wireguard.peer_855.masq '0'`, set by `scripts/london-flint/provision.sh`). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs London traffic to the Sofia home LAN either: it reaches home LAN hosts through the Sofia Flint with its own address. Since ADR-0050 (2026-12-16) traffic the homelab VLANs start toward London keeps its own address too; see `london-site.md`, "No masquerade on the tunnel". Which London devices may open connections to Sofia is decided per device by the `london_roles` chain (`london-site.md`, "Device roles").
+- No masquerade since 2026-11-22: London devices reach Sofia under their own addresses (`firewall.wgclient1.masq '0'`, `wireguard.peer_855.masq '0'`, set by `scripts/london-flint/provision.sh`). Since ADR-0049 (2026-12-16) OPNsense no longer source-NATs London traffic to the Sofia home LAN either: it reaches home LAN hosts through the Sofia Flint with its own address. Since ADR-0050 (2026-12-16) traffic the homelab VLANs start toward London keeps its own address too; see `london-site.md`, "No masquerade on the tunnel". Which London devices may open connections to Sofia is decided per device by the `site_agent` chain, which `site-agent` builds from the Device registry's roles (`scripts/site-agent/`, installed by `scripts/london-flint/provision.sh`; `london-site.md`, "Device roles").
 - Persistence: `/etc/firewall.user` injects LOCAL_POLICY mangle rule (GL-iNet's `gl-tertf` creates TUNNEL10_ROUTE_POLICY but not the LOCAL_POLICY rule for router-originated traffic)
 
 **GL-iNet AllowedIPs format**: UCI `list allowed_ips` entries are concatenated by the `wgclient` protocol handler. Use a **single comma-separated entry** (`'10.0.0.0/8,192.168.1.0/24,192.168.0.0/24'`), NOT multiple list entries. Multiple entries cause a parse error like `10.0.0.0/8192.168.1.0/24` (no separator).

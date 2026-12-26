@@ -2,6 +2,11 @@
 Description=Mirror /srv/nfs (selective) to /mnt/backup (local 2nd copy of critical NFS)
 After=network-online.target local-fs.target
 Wants=network-online.target
+# The mounts are nofail since 2026-12-26 (spec 008, mount.backup-guard). When
+# /mnt/backup is missing this unit fails instead of writing into the empty
+# mount point. When /srv/nfs is missing it fails instead of mirroring an empty
+# directory with --delete, which would empty the mirror.
+RequiresMountsFor=/mnt/backup /srv/nfs
 
 [Service]
 Type=oneshot

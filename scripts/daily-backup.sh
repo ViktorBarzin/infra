@@ -48,6 +48,27 @@ check_manifest_size() {
     fi
 }
 
+# sqlite_copy <src> <dest>: copy the SQLite database <src>, which sits on a
+# read-only snapshot, to <dest>, with the rows still in its -wal.
+#
+# VACUUM INTO, not `.backup`: on a read-only snapshot of a WAL database the
+# app had open, `.backup` copies 100 pages per step, sees the -shm as changed
+# at each step and starts again from page 1, forever. Until 2026-12-26 that
+# hit the 300 s timeout every night for calibre app.db, navidrome and
+# immich-memories (20 of daily-backup's 30 minutes), and the cp fallback then
+# copied the .db without its -wal. VACUUM INTO reads in one transaction.
+# It refuses an existing <dest>, so last night's copy and any -wal or
+# -journal left beside it go first.
+sqlite_copy() {
+    local src=$1 dest=$2
+    rm -f "${dest}" "${dest}-wal" "${dest}-shm" "${dest}-journal"
+    timeout "${SQLITE_TIMEOUT:-300}" sqlite3 "file://${src}?mode=ro" \
+        "VACUUM INTO '${dest//\'/\'\'}'" 2>/dev/null
+}
+
+# Tests source the functions above without running a backup.
+[ "${DAILY_BACKUP_SOURCE_ONLY:-0}" = 1 ] && return 0
+
 # --- Locking ---
 # Track whether we got SIGTERM/SIGINT so cleanup can push a non-success metric.
 # Without this, a systemd timeout-kill leaves WeeklyBackupFailing alerts blind:
@@ -193,7 +214,7 @@ PREV=$(ls -1d "${BACKUP_ROOT}/pvc-data"/????-?? 2>/dev/null | tail -1 || true)
 # to rebuild them on the Synology; see the end of this step.
 NEW_WEEK=""
 [ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ] || NEW_WEEK=1
-# Files this run actually wrote, relative to BACKUP_ROOT, for the offsite
+# Files this run actually wrote, relative to BACKUP_ROOT, for the sync
 # manifest. Filled per PVC from rsync's own report.
 CHANGED_LIST=$(mktemp)
 RSYNC_OUT=$(mktemp)
@@ -239,17 +260,17 @@ else
             continue
         fi
 
-        # Skip-list: PVCs we deliberately don't keep offsite copies of.
+        # Skip-list: PVCs we deliberately don't copy to sda or the Synology.
         #   nextcloud-data-proxmox — orphaned pre-encryption PV (Released,
         #   Retain). Nextcloud moved to nextcloud-data-encrypted on 2026-04-13;
         #   this old unencrypted PV lingers (Retain) and was still being backed
-        #   up weekly, filling the offsite Synology. Stop copying it (2026-06-01).
+        #   up weekly, filling the Synology. Stop copying it (2026-06-01).
         #   repowise/repowise-workspace — the Corpus: git clones of every
         #   Forgejo repo plus their derived SQLite indexes. Entirely
         #   regenerable (the reconciler re-clones and reindexes from scratch),
         #   and every byte of it already lives in Forgejo, which is backed up.
-        #   LVM snapshots are kept for 7-day rollback; only the offsite legs
-        #   are skipped. Same rationale as ollama / prometheus-backup.
+        #   LVM snapshots are kept for 7-day rollback; only the sda and Synology
+        #   legs are skipped. Same rationale as ollama / prometheus-backup.
         case "${ns_pvc}" in
             nextcloud/nextcloud-data-proxmox)
                 log "  skip ${ns_pvc} (orphaned pre-encryption PVC)"
@@ -260,8 +281,8 @@ else
             # Database and object-store volumes whose own backup job already
             # writes a restorable copy to /srv/nfs, which nfs-mirror (or, for
             # Immich, offsite-sync Step 2) carries to sda and the Synology.
-            # Copying their raw files here as well sent the same data offsite
-            # twice: on 2026-12-05 these five were 72.7k of the 75.2k changed
+            # Copying their raw files here as well sent the same data to the
+            # Synology twice: on 2026-12-05 these five were 72.7k of the 75.2k changed
             # files and 11.6 of the 17.5 GB, and garage-data hit the 30-minute
             # rsync timeout three nights running (12-03..12-05), which failed
             # the whole backup. Raw database files copied from a live snapshot
@@ -273,7 +294,7 @@ else
             immich/immich-postgresql-data-encrypted)
                 # immich/postgresql-backup: pg_dumpall to
                 # /srv/nfs/immich/postgresql/dump_<date>.sql.gz, 14 kept;
-                # offsite by Step 2 (immich bypasses sda).
+                # to the Synology by Step 2 (immich bypasses sda).
                 log "  skip ${ns_pvc} (covered by immich/postgresql-backup dumps)"
                 continue ;;
             rybbit/rybbit-clickhouse-data-proxmox)
@@ -377,13 +398,13 @@ else
             # finish the rest.
             # --out-format lists what rsync wrote (">f" new or changed file,
             # "hf" new hard link, "cL" new symlink); files it hard-linked
-            # from --link-dest are not listed. Only those go to the offsite
+            # from --link-dest are not listed. Only those go to the sync
             # manifest. -H keeps hard links inside a volume as links.
             # %i is always 11 characters, and an item whose attributes are all
             # unchanged prints spaces in place of the dots ("hf" + 9 spaces).
             # The sed skips exactly 11 + the separator: until 2026-12-15 it
             # stopped at the first space, so such a hard link went into the
-            # manifest with 9 leading spaces, offsite Step 1 failed on the
+            # manifest with 9 leading spaces, offsite-sync Step 1 failed on the
             # missing path (rsync 23) and kept failing on the kept manifest.
             # A timed-out copy is retried once. The second rsync skips what the
             # first one wrote, so it finishes a slow night instead of starting
@@ -431,14 +452,14 @@ else
                         relpath="${dbfile#${PVC_MOUNT}/}"
                         dest_file="${BACKUP_ROOT}/sqlite-backup/${WEEK}/${ns_pvc}/${relpath}"
                         mkdir -p "$(dirname "${dest_file}")"
-                        # 5-min sqlite timeout — same hang-prevention idea
-                        # as rsync above. A corrupted SQLite or one held
-                        # open by a writer in the snapshot can otherwise
-                        # block .backup indefinitely.
-                        if timeout 300 sqlite3 "file://${dbfile}?mode=ro" ".backup '${dest_file}'" 2>/dev/null; then
+                        # sqlite_copy caps each database at 5 minutes, the
+                        # same hang guard as the rsync above; a corrupt one
+                        # falls back to a raw copy.
+                        if sqlite_copy "${dbfile}" "${dest_file}"; then
                             log "    SQLite: ${ns_pvc}/${relpath}"
                             echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
                         elif cp "${dbfile}" "${dest_file}" 2>/dev/null; then
+                            log "    SQLite (raw copy, VACUUM INTO failed): ${ns_pvc}/${relpath}"
                             echo "${dest_file#"${BACKUP_ROOT}"/}" >> "${CHANGED_LIST}"
                         fi
                     fi
@@ -471,7 +492,7 @@ else
     log "  ${CHANGED_COUNT} written files added to the offsite manifest"
     rm -f "${CHANGED_LIST}" "${RSYNC_OUT}"
 
-    # Weekly full offsite walk: see NEW_WEEK above. It also carries this
+    # Weekly full Synology walk: see NEW_WEEK above. It also carries this
     # week's deletions and the prune below to the Synology.
     if [ -n "${NEW_WEEK}" ] && [ -d "${BACKUP_ROOT}/pvc-data/${WEEK}" ]; then
         log "  new week ${WEEK}: flagging next offsite-sync as full"

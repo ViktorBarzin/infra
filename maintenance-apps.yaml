@@ -110,7 +110,6 @@ exclude:
   - {namespace: chrome-service, reason: needs Sofia}
   - {namespace: android-emulator, reason: needs Sofia}
   - {namespace: claude-breakglass, reason: needs Sofia}
-  - {namespace: dashy, reason: needs Sofia}
   - {namespace: servarr, reason: needs Sofia}
   - {namespace: headscale, reason: needs Sofia}
   - {namespace: rybbit, reason: needs Sofia}

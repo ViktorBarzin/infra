@@ -5,6 +5,9 @@
 # Three kinds of node and nothing else:
 #   tag:breakglass    the OCI VM in this stack (Claude Code + T3)
 #   tag:sofia-router  the Sofia Flint, subnet router for 192.168.1.0/24
+#   tag:sofia-pi      rpi-sofia, the second way into the flat: its tailscaled
+#                     leaves over the Vermont complex line, so it stays
+#                     reachable when the Flint is down
 #   autogroup:admin   Viktor's own devices (Mac, phone)
 # Tagged nodes are owned by the tailnet, not a user, so their keys do not
 # expire. The policy must be in place before any node advertises the route.
@@ -18,6 +21,7 @@ resource "tailscale_acl" "policy" {
     tagOwners = {
       "tag:breakglass"   = ["autogroup:admin"]
       "tag:sofia-router" = ["autogroup:admin"]
+      "tag:sofia-pi"     = ["autogroup:admin"]
     }
 
     grants = [
@@ -26,6 +30,13 @@ resource "tailscale_acl" "policy" {
       {
         src = ["tag:breakglass"]
         dst = ["192.168.1.0/24", "tag:sofia-router"]
+        ip  = ["*"]
+      },
+      # ...and rpi-sofia over the complex line, from where it reaches the
+      # home LAN when the router's routing or tailscale is down.
+      {
+        src = ["tag:breakglass"]
+        dst = ["tag:sofia-pi"]
         ip  = ["*"]
       },
       # Viktor's devices reach the break-glass host: T3 over Tailscale Serve
@@ -46,7 +57,12 @@ resource "tailscale_acl" "policy" {
     tests = [
       {
         src    = "tag:breakglass"
-        accept = ["192.168.1.127:52222", "192.168.1.4:22", "192.168.1.1:22", "tag:sofia-router:22"]
+        accept = ["192.168.1.127:52222", "192.168.1.4:22", "192.168.1.1:22", "tag:sofia-router:22", "tag:sofia-pi:22"]
+      },
+      {
+        # Nor has the Pi.
+        src  = "tag:sofia-pi"
+        deny = ["tag:breakglass:22", "tag:breakglass:443", "tag:sofia-router:22"]
       },
       {
         # The router has no business opening connections to anything.
@@ -94,5 +110,22 @@ resource "tailscale_tailnet_key" "sofia_router" {
 output "sofia_router_authkey" {
   description = "Single-use auth key for the Sofia router (tag:sofia-router). Copied into Vault secret/breakglass sofia_router_authkey."
   value       = tailscale_tailnet_key.sofia_router.key
+  sensitive   = true
+}
+
+# rpi-sofia's key. Its value goes to Vault secret/breakglass sofia_pi_authkey,
+# where playbooks/rpi-sofia-netmap.yml ("break-glass path") reads it.
+resource "tailscale_tailnet_key" "sofia_pi" {
+  description   = "sofia pi"
+  reusable      = false
+  ephemeral     = false
+  preauthorized = true
+  tags          = ["tag:sofia-pi"]
+  depends_on    = [tailscale_acl.policy]
+}
+
+output "sofia_pi_authkey" {
+  description = "Single-use auth key for rpi-sofia (tag:sofia-pi). Copied into Vault secret/breakglass sofia_pi_authkey."
+  value       = tailscale_tailnet_key.sofia_pi.key
   sensitive   = true
 }

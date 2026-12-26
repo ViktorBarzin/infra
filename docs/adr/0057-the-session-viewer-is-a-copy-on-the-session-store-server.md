@@ -4,7 +4,7 @@ Date: 2026-12-23
 
 ## Status
 
-Accepted (Viktor, 2026-12-23)
+Accepted (Viktor, 2026-12-23). Amended by ADR-0063 on 2026-12-26: the `langfuse` database is in the session store's backup (store.backed-up replaces store.no-backup).
 
 ## Context
 

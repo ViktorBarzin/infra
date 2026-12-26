@@ -1,12 +1,12 @@
 # Runbook: Restore PVC from LVM Thin Snapshot
 
-Last updated: 2026-04-06
+Last updated: 2026-12-26
 
 ## When to Use
 
 - Rolling back a PVC to a previous state after a bad migration, data corruption, or accidental deletion
 - Pre-upgrade safety: snapshot before upgrade, restore if upgrade fails
-- Fast recovery for data changed within the last 7 days
+- Fast recovery for data changed within the last 3 days
 
 ## Prerequisites
 
@@ -16,11 +16,12 @@ Last updated: 2026-04-06
 
 ## Snapshot Retention
 
-- **Daily snapshots**: Created at 03:00 via systemd timer
-- **Retention**: 7 days (older snapshots automatically pruned)
-- **Coverage**: All proxmox-lvm PVCs except `dbaas` and `monitoring` namespaces
+- **Daily snapshots**: step 4 of the nightly backup chain (`nightly-chain.timer`, 00:00 UTC; `docs/architecture/backup-dr.md`)
+- **Retention**: 3 days (older snapshots automatically pruned)
+- **Coverage**: All proxmox-lvm PVCs except `dbaas` and `monitoring` namespaces, in the `pve` and `sas` volume groups
+- **Inactive after a boot**: since 2026-12-26 snapshots have autoactivation off, so the host does not activate them at boot (spec 008). A snapshot is active from its creation until the next host boot, then inactive. `lvm-pvc-snapshot restore` activates the snapshot it restores; a manual restore must do it by hand (below). The `lv_active` column of `lvs` shows which are active.
 
-**If you need data older than 7 days**, see "Alternative: Restore from sda Backup" below.
+**If you need data older than 3 days**, see "Alternative: Restore from sda Backup" below.
 
 ## Procedure
 
@@ -55,10 +56,14 @@ The script will:
 2. Show a dry-run of all actions
 3. Ask for confirmation (type `yes`)
 4. Scale down the workload (Deployment or StatefulSet)
-5. Rename the current LV to `<name>_pre_restore_<timestamp>`
-6. Rename the snapshot LV to the original name
-7. Scale the workload back up
-8. Wait for pod to become Ready
+5. Wait, up to 180 s, until the node's VM releases the LV (`lvs -o lv_device_open` no longer says `open`), then deactivate it. If it cannot, it stops with "still in use, so nothing was swapped" and prints the command that scales the workload back
+6. Activate the snapshot LV (`lvchange -ay`), which is inactive after a host boot
+7. Rename the current LV to `<name>_pre_restore_<timestamp>`
+8. Rename the snapshot LV to the original name
+9. Scale the workload back up
+10. Wait for pod to become Ready
+
+Step 5 exists since 2026-12-26. Before, the script waited 5 s and swapped even when the LV was still open. In a drill that day the node's VM still held the disk, so the new pod got the old device back, and the script reported "Restore complete!" with nothing restored. Proxmox CSI took 12 to 40 s to release the disk after the pod stopped.
 
 ### 4. Verify
 
@@ -94,14 +99,17 @@ kubectl wait --for=delete pod -l app=<name> -n <ns> --timeout=120s
 # 3. SSH to PVE host
 ssh root@192.168.1.127
 
-# 4. Verify LV is inactive
-lvs -o lv_name,lv_active pve | grep <lv-name>
+# 4. Verify the node's VM released the LV: lv_device_open must be empty, not "open"
+lvs -o lv_name,lv_active,lv_device_open pve | grep <lv-name>
 
-# 5. Rename LVs
+# 5. Activate the snapshot (inactive after a host boot, autoactivation is off)
+lvchange -ay pve/<snapshot-lv>
+
+# 6. Rename LVs
 lvrename pve <original-lv> <original-lv>_pre_restore_$(date +%Y%m%d_%H%M)
 lvrename pve <snapshot-lv> <original-lv>
 
-# 6. Scale back up
+# 7. Scale back up
 kubectl scale deployment/<name> -n <ns> --replicas=1
 ```
 
@@ -154,6 +162,6 @@ See `restore-pvc-from-backup.md` for detailed walkthrough.
 | Problem | Cause | Fix |
 |---------|-------|-----|
 | "Another instance is running" | Concurrent snapshot/restore | Wait for timer to finish: `systemctl status lvm-pvc-snapshot.service` |
-| LV still active after scale-down | Proxmox CSI hasn't detached | Wait 30s, or `lvchange -an pve/<lv>` |
+| Restore stops with "still in use, so nothing was swapped" | The node's VM still holds the disk after 180 s | Check `kubectl get pods -n <ns>` and `lvs -o lv_name,lv_device_open pve/<lv>`. Scale the workload back with the printed command, or wait for the detach and run the restore again |
 | Pod stuck in ContainerCreating | Volume not attached to node | `kubectl describe pod` — check events for attach errors |
 | No PV found for volume handle | LV name doesn't match any PV | Check `kubectl get pv -o yaml` for the correct volumeHandle format |

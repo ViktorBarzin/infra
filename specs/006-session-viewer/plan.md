@@ -12,7 +12,7 @@ Langfuse v4 runs in a new stack `stacks/langfuse` from the official Helm chart w
 
 **Primary Dependencies**: Langfuse v4.104 (chart `langfuse/langfuse` 2.4.x), langfuse/Claude-Observability-Plugin 1.2.x, langfuse/codex-observability-plugin 0.4.x, @langfuse/pi-observability-plugin 0.1.x, Valkey 8 or Redis 8, existing ClickHouse 26.11, CNPG Postgres 18.6, Garage 2.6, Authentik
 
-**Storage**: ClickHouse `langfuse` database (not backed up, store.no-backup); Postgres `langfuse` (CNPG backups); Garage bucket `langfuse` (event queue); Vault `secret/langfuse` (salt, encryption key, init keys, per-organisation project keys), `secret/claude-sessions#langfuse_password`, `secret/generated/langfuse/oidc`, `secret/garage-apps/langfuse`
+**Storage**: ClickHouse `langfuse` database (in the session store's backup chain, store.backed-up); Postgres `langfuse` (CNPG backups); Garage bucket `langfuse` (event queue); Vault `secret/langfuse` (salt, encryption key, init keys, per-organisation project keys), `secret/claude-sessions#langfuse_password`, `secret/generated/langfuse/oidc`, `secret/garage-apps/langfuse`
 
 **Testing**: `python3 -m pytest scripts/workstation/test_session_viewer_client.py test_roster_engine.py`; `bash scripts/test-t3-provision-session-viewer.sh`; backfill driver unit test on fixtures. Live checks per stage below.
 

@@ -93,7 +93,7 @@ resource "kubernetes_deployment" "forgejo" {
   # The forgejo-email Secret is materialised by the External Secrets operator
   # from the forgejo-email ExternalSecret (email-secret.tf); ensure the CR
   # exists before this deployment references it on a from-scratch apply.
-  depends_on = [kubernetes_manifest.forgejo_email_secret]
+  depends_on = [kubernetes_manifest.forgejo_email_secret, kubernetes_manifest.forgejo_mysql_db, kubernetes_manifest.forgejo_pg_db]
   spec {
     replicas = 1
     strategy {
@@ -298,8 +298,8 @@ resource "kubernetes_deployment" "forgejo" {
             value = "1000"
           }
           # --- MySQL connection-pool cap (2026-09-01 incident, infra#83).
-          # Forgejo shares `mysql.dbaas` (max_connections=80) with 7 other apps
-          # (nextcloud, grafana, phpipam, shlink, codimd, speedtest, wrongmove).
+          # Forgejo shared `mysql.dbaas` (max_connections=80) with 7 other apps
+          # at the time. On Postgres its role has CONNECTION LIMIT 30.
           # Forgejo's app.ini set NO MAX_OPEN_CONNS, and forgejo's default is 0
           # (unlimited). A distributed AI-crawler storm on /commit/<sha> +
           # /src/commit/<sha> links opened enough connections to exhaust all 80,
@@ -316,6 +316,36 @@ resource "kubernetes_deployment" "forgejo" {
           # reserved for the other apps. Raise together if forgejo's steady-state
           # concurrency grows, but keep the sum of all mysql.dbaas apps' caps
           # comfortably under 80.
+          # --- Database connection (database.tf, local.forgejo_db_backend). ---
+          env {
+            name  = "FORGEJO__database__DB_TYPE"
+            value = local.forgejo_db[local.forgejo_db_backend].type
+          }
+          env {
+            name  = "FORGEJO__database__HOST"
+            value = local.forgejo_db[local.forgejo_db_backend].host
+          }
+          env {
+            name  = "FORGEJO__database__NAME"
+            value = "forgejo"
+          }
+          env {
+            name  = "FORGEJO__database__USER"
+            value = "forgejo"
+          }
+          env {
+            name  = "FORGEJO__database__SSL_MODE"
+            value = "disable"
+          }
+          env {
+            name = "FORGEJO__database__PASSWD"
+            value_from {
+              secret_key_ref {
+                name = local.forgejo_db[local.forgejo_db_backend].secret
+                key  = "PASSWD"
+              }
+            }
+          }
           env {
             name  = "FORGEJO__database__MAX_OPEN_CONNS"
             value = "25"
@@ -361,6 +391,15 @@ resource "kubernetes_deployment" "forgejo" {
           env {
             name  = "FORGEJO__service__REGISTER_EMAIL_CONFIRM"
             value = "true"
+          }
+          # New accounts get email only when @-mentioned. Bot accounts are
+          # made by hand and used to start on "enabled", so every issue and PR
+          # they took part in mailed their @viktorbarzin.me address, which the
+          # catch-all delivers to spam@ (about 96 a month in 2026-12). The API
+          # cannot change this per user; people can turn it on in Settings.
+          env {
+            name  = "FORGEJO__service__DEFAULT_EMAIL_NOTIFICATIONS"
+            value = "onmention"
           }
           # Mailer: reuse the noreply@viktorbarzin.me mailserver SASL account
           # (same as Authentik). MUST use the public host mail.viktorbarzin.me,

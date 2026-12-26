@@ -73,7 +73,7 @@ The **Session viewer** adds a way to read sessions. It removes nothing: the **Se
 
 1. **Given** the **Session viewer** is live, **When** the hourly ingest runs, **Then** it succeeds as before.
 2. **Given** the **Session viewer**'s data is lost, **When** the backfill is run again, **Then** the devvm sessions it covers come back.
-3. **Given** the nightly database backup runs, **When** it finishes, **Then** it has not grown by the **Session viewer**'s data.
+3. **Given** the nightly database backup runs, **When** it finishes, **Then** it holds the **Session viewer**'s data.
 
 ---
 
@@ -109,7 +109,7 @@ The **Session viewer** adds a way to read sessions. It removes nothing: the **Se
 - **backfill.disk-limit**: The backfill MUST read transcripts under the same disk read limit as the **Session store**'s hourly ingest and MUST read only transcript files it names, never scan the transcript folders.
 - **backfill.no-duplicates**: Running the backfill again MUST NOT create a second copy of a session.
 - **store.shared-server**: The **Session viewer** MUST keep its data on the **Session store**'s database server, in its own database, under a user that can reach nothing else on that server.
-- **store.no-backup**: The **Session viewer**'s session data MUST NOT be in the nightly database backup, and MUST NOT expire. Its accounts, organisations and settings MUST be backed up.
+- **store.backed-up**: The **Session viewer**'s session data MUST be in the nightly database backup of the **Session store**'s server, and MUST NOT expire. Its accounts, organisations and settings MUST be backed up.
 - **store.archive-unharmed**: The **Session store** ingest, its restore, the network data and the Grafana "Agent pool limits" dashboard MUST keep working.
 - **cost.zero-spend**: Nothing in this feature may cost money: no paid licence, plan or cloud resource.
 - **ops.monitored**: The **Session viewer** MUST have an uptime check and an alert when it is down.
@@ -133,7 +133,7 @@ The **Session viewer** adds a way to read sessions. It removes nothing: the **Se
 
 ## Assumptions
 
-- In-cluster agents have no transcripts in the **Session store**, so their sessions in the **Session viewer** are the only copy, and they are not backed up. Accepted: they had no readable record before.
+- In-cluster agents have no transcripts in the **Session store**, so their sessions in the **Session viewer** are the only live copy; the nightly backup is the other.
 - Sessions sent while the **Session viewer** is down are not re-sent later; the **Session store** still has them, and the backfill can load them.
 - The **Session viewer** shows cost at list price from its own price table. The **Pool**'s spend in Grafana stays the reference for plan limits.
 - Long text in a tool output may be shortened in the viewer; the full text stays in the **Session store**.

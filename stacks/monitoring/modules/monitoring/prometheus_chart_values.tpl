@@ -377,11 +377,12 @@ alertmanager:
         target_matchers:
           - alertname = ScrapeTargetDown
           - job = flint-london
-      # The role sync rides the same tunnel.
+      # London's site-agent sync rides the same tunnel.
       - source_matchers:
           - alertname = LondonTunnelDown
         target_matchers:
-          - alertname = LondonRoleSyncStale
+          - alertname = SiteAgentSyncStale
+          - site = london
       - source_matchers:
           - alertname =~ "WANGatewayUnreachable|InternetEgressDown|EdgeFirewallVMDown"
         target_matchers:
@@ -442,12 +443,21 @@ alertmanager:
   # web.external-url seems to be hardcoded, edited deployment manually
   # extraArgs:
   #   web.external-url: "https://prometheus.viktorbarzin.me"
+  # Requests 128Mi: the 30-day working-set peak was 90 MiB for alertmanager
+  # and 50 MiB for its configmap-reload sidecar, which had no resources and
+  # took the LimitRange default (infra audit 2026-12-26). Limits stay 256Mi.
   resources:
     requests:
       cpu: 25m
-      memory: 256Mi
+      memory: 128Mi
     limits:
       memory: 256Mi
+  configmapReload:
+    resources:
+      requests:
+        memory: 128Mi
+      limits:
+        memory: 256Mi
 # kube-state-metrics idles ~45Mi but briefly spikes past the monitoring-namespace
 # LimitRange default (256Mi) during a full object relist (450+ pods, 150+ jobs, all
 # secrets/endpoints), so it gets OOMKilled. Each OOM blacks out KSM-derived series
@@ -467,6 +477,35 @@ kube-state-metrics:
   # gap is ~20 s (the pod is Ready 14 s after start), inside
   # KubeStateMetricsDown's for: 5m.
   updateStrategy: Recreate
+  # Only the collectors with at least one metric that the
+  # kubernetes-service-endpoints keep list below admits. The chart default
+  # also ran certificatesigningrequests, configmaps, endpointslices,
+  # horizontalpodautoscalers, leases, limitranges,
+  # mutatingwebhookconfigurations, networkpolicies, persistentvolumes,
+  # poddisruptionbudgets, replicationcontrollers, secrets, services,
+  # storageclasses and validatingwebhookconfigurations, whose whole output
+  # (17.4k of 87.5k samples per scrape on 2026-12-26) the relabel rules
+  # dropped, so nothing could read it. Turning them off also drops their
+  # watches and the chart's RBAC for them (secrets, configmaps).
+  # namespaces exports nothing that is kept either, but the
+  # kube-state-metrics dashboard's namespace variable names
+  # kube_namespace_created, so it stays on.
+  # A new rule or panel on a kube_* metric needs its collector listed here
+  # AND the metric in the keep list below.
+  collectors:
+    - cronjobs
+    - daemonsets
+    - deployments
+    - ingresses
+    - jobs
+    - namespaces
+    - nodes
+    - persistentvolumeclaims
+    - pods
+    - replicasets
+    - resourcequotas
+    - statefulsets
+    - volumeattachments
   # Export the sablier.enable Deployment label on kube_deployment_labels so the
   # SablierWakeFailed alert can scope to scale-to-zero-enrolled workloads
   # (ADR-0022). KSM exports NO workload labels unless allowlisted here.
@@ -531,6 +570,16 @@ prometheus-pushgateway:
       memory: 64Mi
     limits:
       memory: 256Mi
+# prometheus-server's configmap-reload sidecar. It had no resources and took
+# the LimitRange default (256Mi); its 30-day working-set peak was 43 MiB
+# (infra audit 2026-12-26).
+configmapReload:
+  prometheus:
+    resources:
+      requests:
+        memory: 128Mi
+      limits:
+        memory: 256Mi
 server:
   # Until the Keel cutover (batch B12, 2026-10-10) this Deployment carried
   # deploymentAnnotations keel.sh/policy: never. Keel patch-bumped the
@@ -978,8 +1027,8 @@ serverFiles:
           # by ReelsWorkerDown and ReelsQueueStuck).
           # wealth_.+ is the wealth app's job processes (stacks/wealth jobs.tf): queue
           # state, job runs and connector runs, read by the Wealth alert group.
-          # wifi_.+ is the London Wi-Fi role manager's (stacks/wifi), read by
-          # LondonRoleSyncStale.
+          # wifi_.+ is the device registry's (stacks/wifi), read by
+          # SiteAgentSyncStale.
           # cloud_.+ is Cloud's (stacks/cloud): the reconciler's reconcile, queue and
           # Postgres size series and the console's, read by the Cloud alert group.
           # alert_fixer_.+ is the alert fixer's in claude-agent-service (poll, queue,
@@ -3413,7 +3462,7 @@ serverFiles:
             labels:
               severity: warning
             annotations:
-              summary: "NAS power watchdog silent for {{ $value | humanizeDuration }} (>30m = 3 missed 10-min cycles)"
+              summary: "NAS power watchdog silent for {{ $value | humanizeDuration }} (>30m = 6 missed 5-min cycles)"
           - alert: PowercheckUnhealthy
             expr: powercheck_up{job="powercheck"} == 0
             for: 12m
@@ -3442,6 +3491,32 @@ serverFiles:
               severity: critical
             annotations:
               summary: "Watchdog issued a GracefulShutdown but the server is STILL ON — shutdown ineffective"
+          # Boot watchdog (spec 008): the same binary's boot mode. During a
+          # boot window the host's ssh wrapper may be down on purpose; outside
+          # one, a silent wrapper means the watchdog is blind to the next boot
+          # (key or host key changed, sshd down). Runbook:
+          # docs/runbooks/proxmox-host-restart.md, "The NAS watchdog".
+          - alert: PowercheckBootWatchdogBlind
+            expr: powercheck_boot_wrapper_up{job="powercheck"} == 0 and on() powercheck_boot_window_open{job="powercheck"} == 0
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog cannot reach the R730's ssh wrapper outside a boot window: it would miss the next hung boot"
+          - alert: PowercheckBootReportStuck
+            expr: powercheck_boot_pending_posts{job="powercheck"} > 0 or powercheck_boot_pending_issues{job="powercheck"} > 0
+            for: 3h
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog has held boot report posts or issues for 3h: Slack or Forgejo refuses them (see the NAS log)"
+          - alert: PowercheckBootLogBlind
+            expr: powercheck_boot_lc_mark_age_seconds{job="powercheck"} > 7200 and on() powercheck_boot_wrapper_up{job="powercheck"} == 1
+            for: 30m
+            labels:
+              severity: warning
+            annotations:
+              summary: "NAS boot watchdog has not read the iDRAC lifecycle log for 2h while the R730 answers: without it a hang before the network comes up gets no ForceRestart (see the NAS log)"
           # Renamed from HighPowerUsage 2026-08-10: the name was shared with the
           # T4 GPU rule in the "Nvidia Tesla T4 GPU" group. Two unrelated alerts
           # under one alertname means Alertmanager (which groups by alertname)
@@ -3897,6 +3972,50 @@ serverFiles:
               severity: critical
             annotations:
               summary: "Only {{ $value | printf \"%.0f\" }} node(s) have NFS activity — Proxmox NFS (192.168.1.127) may be down (need ≥2)"
+      # The PVE host's four big storage targets, a month ahead (infra audit
+      # 2026-12-26). The value is days until full on a least-squares line
+      # through the last 7 or 28 days: the line's value now divided by its
+      # slope. It fires below 30 days on either window, and a target whose
+      # free space is flat or growing gives a negative number and stays quiet.
+      #   - the thin pools pve/data (sdc, the PVC fleet and /srv/nfs's LV) and
+      #     sas/data: lvm_snapshot_thinpool_free_pct is FREE percent (100 -
+      #     lvs data_percent), pushed once a day at the end of lvm-pvc-snapshot
+      #     (nightly-chain, about 01:30 UTC), after the prune. A pre-prune lvs
+      #     reads up to ~3 points fuller on sas, so compare with the journal's
+      #     post-prune number, not a midday lvs.
+      #   - /srv/nfs (pve/nfs-data) and /mnt/backup (sda), node_filesystem
+      #     avail bytes from the host's node_exporter.
+      # The group runs every 15m: a 28-day range is ~20k samples per series and
+      # the thin-pool gauge moves once a day. keep_firing_for holds one episode
+      # through a nightly backup that nudges a borderline trend back over 30d.
+      - name: Storage forecast
+        interval: 15m
+        rules:
+          - alert: StorageForecastFull
+            expr: |
+              label_replace(
+                predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d], 0)
+                  / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[7d]) / 86400 > 0 < 30,
+                "trend", "7-day", "", "")
+              or label_replace(
+                predict_linear(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d], 0)
+                  / -deriv(lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg=~"pve|sas"}[28d]) / 86400 > 0 < 30,
+                "trend", "28-day", "", "")
+              or label_replace(
+                predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d], 0)
+                  / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[7d]) / 86400 > 0 < 30,
+                "trend", "7-day", "", "")
+              or label_replace(
+                predict_linear(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d], 0)
+                  / -deriv(node_filesystem_avail_bytes{job="proxmox-host", instance="pve-node-r730", mountpoint=~"/srv/nfs|/mnt/backup"}[28d]) / 86400 > 0 < 30,
+                "trend", "28-day", "", "")
+            for: 1h
+            keep_firing_for: 1d
+            labels:
+              severity: warning
+            annotations:
+              summary: "{{ with $labels.vg }}Thin pool {{ . }}/data{{ else }}{{ $labels.mountpoint }}{{ end }} on the PVE host fills in {{ $value | printf \"%.0f\" }} days on its {{ $labels.trend }} trend"
+              description: "A linear trend, not a measurement: a one-off bulk write inside the window (a restore, a library filling to its cap) steepens it until the window moves past. Find what grew before freeing or growing anything. Runbook: docs/runbooks/proxmox-host.md, \"Storage forecast\"."
       - name: K8s Health
         rules:
           # keep_firing_for: a pod that crashloops, recovers, and crashloops again
@@ -4901,6 +5020,36 @@ serverFiles:
             annotations:
               summary: "The VM 300 drift check has not run in 36h"
               description: "A drift check that stops running hides the drift it exists to catch. Check: systemctl status vm300-drift-check.timer on the devvm."
+      # VM 301, the Windows Server evaluation box (stacks/windows-server-eval).
+      # Its scheduled task "Reset RDS grace period" runs on the 1st of each
+      # month and pushes to Pushgateway job rds-grace-reset. Both rules need
+      # the VM running (pve_up), so they stay quiet while it is off and stop
+      # by themselves once the VM is deleted. Remove this group with the stack.
+      - name: VM 301
+        rules:
+          - alert: RDSGraceResetFailed
+            expr: |
+              rds_grace_reset_success{job="rds-grace-reset"} == 0
+              and on() pve_up{id="qemu/301"} == 1
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The monthly RDS grace period reset on VM 301 failed"
+              description: "Read C:\\ProgramData\\rds-grace\\reset.log on WINSRV-EVAL (10.0.10.102): `ssh root@192.168.1.127 'qm guest exec 301 -- powershell -Command Get-Content C:\\ProgramData\\rds-grace\\reset.log -Tail 20'`. Rerun with `Start-ScheduledTask -TaskName \"Reset RDS grace period\"`; it restarts the VM. Per-User licensing (rds-licensing.tf) keeps RDS working past the grace period, so this is not urgent."
+          - alert: RDSGraceResetStale
+            expr: |
+              (
+                (time() - rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"}) > 3024000
+                or absent(rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"})
+              )
+              and on() pve_up{id="qemu/301"} == 1
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 301 has had no successful RDS grace period reset in 35 days"
+              description: "The task runs at 04:00 Sofia time on the 1st, or at the next start if VM 301 was off. Check it exists and ran: `Get-ScheduledTaskInfo -TaskName \"Reset RDS grace period\"` through `qm guest exec 301` on 192.168.1.127, then read C:\\ProgramData\\rds-grace\\reset.log. If the log says it succeeded, VM 301 could not reach Pushgateway at 10.0.20.100:30091. Reinstall the task with `homelab tf apply windows-server-eval`."
       - name: Infrastructure Health
         rules:
           - alert: HomeAssistantDown
@@ -5040,12 +5189,32 @@ serverFiles:
               severity: warning
             annotations:
               summary: "CoreDNS SERVFAIL rate: {{ $value | printf \"%.1f\" }}/s (threshold: 1/s)"
+          # CoreDNS has 3 replicas with required pod anti-affinity on hostname
+          # (stacks/technitium coredns.tf). Under the old `preferred` rule the
+          # scheduler put all 3 on k8s-master (2026-12-26), so one node failure
+          # took cluster DNS down to NodeLocal DNSCache's stale answers. The
+          # kube-dns Service selects k8s-app=kube-dns and its job scrapes only
+          # Ready endpoints, each with the pod's node, so this counts the nodes
+          # with a Ready CoreDNS pod. `or on() vector(0)` keeps it firing when
+          # none is left. 10m rides out a rolling restart.
+          - alert: CoreDNSOnOneNode
+            expr: |
+              (
+                count(count by (node) (up{job="kubernetes-service-endpoints", namespace="kube-system", service="kube-dns"} == 1))
+                or on() vector(0)
+              ) < 2
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Ready CoreDNS pods run on {{ $value | printf \"%.0f\" }} node(s): one node failure takes cluster DNS down"
+              description: "Check `kubectl -n kube-system get pods -l k8s-app=kube-dns -o wide` and the Deployment's affinity. The required anti-affinity comes from stacks/technitium/modules/technitium/coredns.tf: `homelab tf apply technitium` puts it back, and the k8s-version-upgrade postflight re-applies it after a Kubernetes upgrade. Pods Pending with it in place mean fewer than 3 nodes can take one. Runbook: docs/architecture/dns.md, \"CoreDNS Configuration\" (how the placement is kept and repaired)."
           - alert: ScrapeTargetDown
             # node_role_viktorbarzin_me_opportunistic is copied from the node
             # label by the kubernetes-nodes and -cadvisor labelmaps; an
             # Opportunistic worker is offline by design (see the
             # "Opportunistic nodes" group).
-            expr: up{job!~"istiod|envoy-stats|openwrt", node_role_viktorbarzin_me_opportunistic!="true"} == 0
+            expr: up{job!~"istiod|envoy-stats", node_role_viktorbarzin_me_opportunistic!="true"} == 0
             for: 30m
             labels:
               severity: warning
@@ -5557,15 +5726,24 @@ serverFiles:
             annotations:
               summary: "LVM PVC snapshot job failed (status={{ $value }})"
           # The SAS pool is 537 GiB, small enough that one wrongly placed bulk
-          # volume fills it. Warn at 80% used, well before LVMThinPoolLow.
-          # Fed by lvm-pvc-snapshot, so it updates once a day (03:02).
+          # volume fills it. Warn at 85% used (80% until 2026-12-26). The
+          # Postgres WAL archive in Garage (bucket pg-cluster-v18-wal, up to
+          # about 130 GB with 4 bases and 28 days of WAL) takes the pool to
+          # 74-82% at its weekly peak by design, which Viktor accepted
+          # (docs/plans/2026-12-26-postgres-wal-archive.md); an 80% line would
+          # fire on that planned peak every week. 85% is above it and the same
+          # line as LVMThinPoolLow, which covers every pool.
+          # Fed by lvm-pvc-snapshot, so it updates once a day (about 01:30 UTC,
+          # the end of that nightly-chain step). The gauge is FREE percent, read
+          # after the prune; StorageForecastFull (group "Storage forecast")
+          # watches its trend.
           - alert: SASThinPoolFilling
-            expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg="sas"} < 20
+            expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot", vg="sas"} < 15
             for: 0m
             labels:
               severity: warning
             annotations:
-              summary: "SAS thin pool sas/data has only {{ $value | printf \"%.0f\" }}% free (warns below 20% free, i.e. 80% used) — it is for small hot volumes; check what landed there"
+              summary: "SAS thin pool sas/data has only {{ $value | printf \"%.0f\" }}% free (warns below 15% free, i.e. 85% used) — it is for small hot volumes and the Postgres WAL archive in Garage; check what landed there and the size of bucket pg-cluster-v18-wal"
           - alert: LVMThinPoolLow
             expr: lvm_snapshot_thinpool_free_pct{job="lvm-pvc-snapshot"} < 15
             for: 0m
@@ -7320,13 +7498,6 @@ serverFiles:
               severity: warning
             annotations:
               summary: "ForwardAuth fallback active — check Poison Fountain and Authentik availability"
-          # - alert: OpenWRT High Memory Usage
-          #   expr: 100 - ((openwrt_node_memory_MemAvailable_bytes * 100) / openwrt_node_memory_MemTotal_bytes) > 90
-          #   for: 10m
-          #   labels:
-          #     severity: page
-          #   annotations:
-          #     summary: OpenWRT high memory usage. Can cause services getting stuck.
           # MailServerDown, HackmdDown, PrivatebinDown moved to "Application Health" group
           # New Tailscale client moved to "Infrastructure Health" group
       - name: "Slow Ingress Latency"
@@ -9361,6 +9532,24 @@ serverFiles:
             annotations:
               summary: 'infra-ci-status has not reported for 90m+, so InfraCIRed cannot see whether infra CI is applying'
               description: 'The infra-ci-status CronJob (namespace ci-pipeline-health, every 30 minutes) has not pushed infra_ci_status_last_run_timestamp_seconds. kubectl -n ci-pipeline-health get jobs -l app=infra-ci-status; kubectl -n ci-pipeline-health logs job/<latest>. It reads http://woodpecker-server.woodpecker.svc.cluster.local/api, so WoodpeckerDown may be the cause. Runbook: docs/runbooks/infra-ci-red.md'
+      - name: Woodpecker log purge
+        # The woodpecker-log-purge CronJob (stacks/woodpecker/log_purge.tf,
+        # 20:00 UTC) deletes pipelines older than 30 days, keeping each repo's
+        # newest 50, and pushes job="woodpecker-log-purge". A failed run keeps
+        # the previous last-success timestamp, so one rule covers a run that
+        # fails, one that never starts, and a Pushgateway that lost it.
+        rules:
+          - alert: WoodpeckerLogPurgeStale
+            expr: |
+              (time() - max(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})) > 50 * 3600
+              or
+              absent(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: 'woodpecker-log-purge has not finished cleanly in 50h+, so Woodpecker pipelines and logs are piling up in the woodpecker database again'
+              description: 'kubectl -n woodpecker get jobs -l app=woodpecker-log-purge; kubectl -n woodpecker logs job/<latest> -c purge. woodpecker_log_purge_repos_failed counts the repos whose purge failed in the last run. The job reads http://woodpecker-server.woodpecker.svc.cluster.local/api with Vault secret/ci/global woodpecker_api_token, so WoodpeckerDown or a rotated token are likely causes.'
       - name: Infrastructure Drift
         # Metrics pushed by .woodpecker/drift-detection.yml after each cron run.
         # See Wave 7 of the state-drift consolidation plan.
@@ -9699,20 +9888,21 @@ serverFiles:
             annotations:
               summary: "Alexa assistant cannot reach the ha-london delivery webhook"
               description: "More than two webhook calls to ha-london failed in an hour, so results are not being spoken. ha-london has no uptime monitor of its own; check https://ha-london.viktorbarzin.me."
-      - name: London Wi-Fi roles
+      - name: Site agents
         rules:
-          - alert: LondonRoleSyncStale
-            # The London Flint long-polls stacks/wifi every 50 s; the app
-            # records each poll. No poll for 10 minutes means the router runs
-            # on its last saved role list and new roles do not reach it.
-            expr: time() - max(wifi_router_last_poll_timestamp_seconds) > 600
+          - alert: SiteAgentSyncStale
+            # Each site router's site-agent long-polls stacks/wifi every 50 s;
+            # the app records the last sync per site, and only for sites that
+            # have synced. No sync for 10 minutes means that router runs on its
+            # last saved state and registry changes do not reach it.
+            expr: time() - max by (site) (wifi_site_last_sync_timestamp_seconds) > 600
             for: 5m
             labels:
               severity: warning
-              subsystem: london
+              subsystem: site-agent
             annotations:
-              summary: "The London Flint has not synced Wi-Fi roles for over 10 minutes"
-              description: "The router keeps its last saved role list, so nothing breaks, but role changes on wifi.viktorbarzin.me do not reach it. Check the agent on the router (ssh root@10.3.2.6 'logread -e london-roles | tail'; /etc/init.d/london-roles status) and the app (kubectl -n wifi get pods). Design: docs/plans/2026-11-22-london-network-roles-design.md, runbook section in docs/architecture/london-site.md (Device roles)."
+              summary: "The {{ $labels.site }} router has not synced with the device registry for over 10 minutes"
+              description: "site-agent on the {{ $labels.site }} router keeps its last saved state, so nothing breaks, but registry changes on devices.viktorbarzin.me do not reach it. Check the agent on the router (logread -e site-agent | tail; /etc/init.d/site-agent status) and the app (kubectl -n wifi get pods). Runbook: docs/runbooks/site-agent.md."
       - name: Reels
         rules:
           - alert: ReelsWorkerDown
@@ -10440,7 +10630,7 @@ serverFiles:
           - alert: GarageDiskFull
             # Garage reports the filesystem under data_dir and metadata_dir.
             # pvc-autoresizer grows each PVC at 80% (threshold 20% free) until
-            # its storage_limit (data 100Gi, metadata 10Gi), so this fires once
+            # its storage_limit (data 260Gi, metadata 30Gi), so this fires once
             # a volume is at its limit or the resizer is stuck.
             expr: (1 - garage_local_disk_avail{job="garage"} / garage_local_disk_total{job="garage"}) > 0.85
             for: 15m
@@ -10469,6 +10659,88 @@ serverFiles:
               subsystem: cloud
             annotations:
               summary: "Garage bucket backup has never reported a successful run to Pushgateway"
+      - name: Postgres WAL archive
+        rules:
+          # pg-cluster-v18 archives its WAL and weekly base backups to the
+          # Garage bucket pg-cluster-v18-wal through the CNPG Barman Cloud
+          # plugin (stacks/dbaas wal_archive.tf, stacks/cnpg barman_cloud.tf).
+          # Plan: docs/plans/2026-12-26-postgres-wal-archive.md. Runbook:
+          # docs/runbooks/restore-postgresql.md. Tests:
+          # tests/pg-wal-archive.test.sh.
+          - alert: PGWalArchivingFailing
+            # Either the archiver's newest event is a failure (a single failed
+            # file followed by successes, as when a timeline history file is
+            # archived during a failover, does not count), or nothing was
+            # archived for 15 min although archive_timeout closes a segment
+            # every 5 min. Unarchived WAL stays in pg_wal: about 29 GB free on
+            # the 80Gi volume, so about 5 days at the average rate and about 6
+            # hours during a migration burst before the primary's disk fills.
+            expr: |
+              (cnpg_pg_stat_archiver_seconds_since_last_failure{cnpg_cluster="pg-cluster-v18", cnpg_role="primary"}
+                < cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18", cnpg_role="primary"})
+              or cnpg_pg_stat_archiver_seconds_since_last_archival{cnpg_cluster="pg-cluster-v18", cnpg_role="primary"} > 900
+            for: 10m
+            labels:
+              severity: critical
+              subsystem: postgres
+            annotations:
+              summary: "pg-cluster-v18 is not archiving WAL to Garage; WAL piles up in pg_wal on {{ $labels.pod }}"
+              description: "The primary's archive_command (the barman-cloud sidecar) is failing or has archived nothing for 15 min. Point-in-time restore stops at the last archived segment, and pg_wal grows until the 80Gi volume fills (all 64 databases stop). Check the sidecar log (kubectl -n dbaas logs {{ $labels.pod }} -c plugin-barman-cloud), Garage (GarageDown), the bucket quota (garage bucket info pg-cluster-v18-wal) and the plugin Deployment in cnpg-system. Runbook: docs/runbooks/restore-postgresql.md, \"WAL archive\"."
+          - alert: PGBaseBackupStale
+            # A ScheduledBackup takes a base every Wednesday 13:00 UTC, and
+            # CronJob pg-wal-timeline-backup takes one after a failover. The
+            # metric is 0 while there is no base at all, which also fires.
+            expr: (time() - max by (cnpg_cluster) (barman_cloud_cloudnative_pg_io_last_available_backup_timestamp{cnpg_cluster="pg-cluster-v18"})) > 691200
+            for: 1h
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "pg-cluster-v18's newest base backup in Garage is {{ $value | humanizeDuration }} old (threshold: 8 days, weekly schedule)"
+              description: "The weekly base backup (ScheduledBackup dbaas/pg-cluster-v18-weekly) did not complete. Without it the archive keeps growing WAL to replay and the 14-day window cannot advance. kubectl -n dbaas get backups, and the sidecar log of the pod the last Backup ran on. Runbook: docs/runbooks/restore-postgresql.md, \"WAL archive\"."
+          - alert: PGWalArchiveBucketNearQuota
+            # garage-backup pushes each bucket's size and quota nightly
+            # (stacks/garage files/backup_prepare.py). Planned peak is about
+            # 130 GB of the 160 GiB quota (4 bases, 28 days of WAL). A full
+            # bucket fails every WAL upload, which PGWalArchivingFailing catches.
+            expr: |
+              garage_bucket_bytes{job="garage-backup", bucket="pg-cluster-v18-wal"}
+                / on(bucket) (garage_bucket_quota_bytes{job="garage-backup", bucket="pg-cluster-v18-wal"} > 0) > 0.8
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "Garage bucket pg-cluster-v18-wal is {{ $value | humanizePercentage }} of its quota"
+              description: "The WAL archive is above 80% of its 160 GiB quota. Above the planned peak (about 130 GB) the WAL volume grew or retention is not deleting old bases. Check the newest Backups (kubectl -n dbaas get backups) and the sidecar log for retention errors; raising quota_gib in stacks/garage local.app_buckets also needs room in the SAS pool (SASThinPoolFilling) and the data PVC's storage_limit. Runbook: docs/runbooks/garage.md, \"Storage cost\"."
+          - alert: PGRestoreTestFailed
+            # The weekly restore test (CronJob dbaas/pg-restore-test, Thursday)
+            # pushes pg_restore_test_success 1 or 0 on every run.
+            expr: pg_restore_test_success{job="pg-restore-test"} == 0
+            for: 0m
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "The weekly Postgres restore test failed"
+              description: "pg-restore-test could not restore pg-cluster-v18 from the off-host copy of its WAL archive (/srv/nfs/cloud-buckets/current/pg-cluster-v18-wal), or the restored data failed the marker check. Read the last Job's log (kubectl -n dbaas logs job/<latest pg-restore-test job>) and check that the scratch namespace pg-restore-test is gone. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
+          - alert: PGRestoreTestStale
+            expr: (time() - pg_restore_test_last_success_timestamp{job="pg-restore-test"}) > 691200
+            for: 0m
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "The Postgres restore test last passed {{ $value | humanizeDuration }} ago (threshold: 8 days, weekly)"
+              description: "Nobody has proved for over a week that the WAL archive restores. Check the pg-restore-test CronJob and its last Job. Runbook: docs/runbooks/restore-postgresql.md, \"Restore test\"."
+          - alert: PGRestoreTestNeverRun
+            expr: absent(pg_restore_test_last_success_timestamp{job="pg-restore-test"})
+            for: 48h
+            labels:
+              severity: warning
+              subsystem: postgres
+            annotations:
+              summary: "The Postgres restore test has never reported a success to Pushgateway"
       - name: Mladost 3 site
         rules:
           - alert: Mladost3TunnelDown
@@ -10495,6 +10767,44 @@ serverFiles:
               description: "Blackbox ICMP from the cluster to 10.3.2.5 has failed for >10m. Either Valchedrym's internet (A1 PPPoE) is down, the router is off, or its WireGuard peer is not handshaking with OPNsense (check `wg show wg0` on OPNsense for peer YWljpS...). Nothing at the house can be fixed remotely; on the router `ifstatus wan` shows how long the WAN has been up. Settings: docs/architecture/vpn.md (WireGuard, Valchedrym)."
       - name: Egress / pfSense
         rules:
+          # The Sofia Flint's backup WAN (docs/architecture/networking.md,
+          # "Backup WAN through rpi-sofia"): kmwan's view of each line, from
+          # scripts/sofia-flint/sofia_kmwan.lua. While the Flint is on the
+          # backup line the whole flat, homelab included, leaves through it
+          # at up to 60 Mbit/s, so this alert reaches Slack during the outage.
+          - alert: FlintSofiaOnBackupWan
+            expr: sofia_kmwan_online{job="flint-sofia", interface="wan"} == 0 and on() sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 1
+            for: 1m
+            labels:
+              severity: critical
+              subsystem: flint-sofia
+            annotations:
+              summary: "The Sofia home router is on the backup WAN: A1 is down, the flat and the homelab run over the Vermont complex line at up to 60 Mbit/s"
+              description: >-
+                kmwan on 192.168.1.1 sees A1 (wan, eth2) offline and the
+                backup line (secondwan, eth1.40 via rpi-sofia) online. It
+                switches back on its own when A1 answers its pings again.
+                Check: `cat /proc/gl-kmwan/config /proc/gl-kmwan/status`,
+                `logread -e sofia-kmwan`, `ifstatus wan`. Services behind
+                Cloudflare's tunnel stay up; services on the public address
+                176.12.22.76, the WireGuard sites and IPv6 are down until A1
+                returns.
+          - alert: FlintSofiaBackupWanDown
+            expr: sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 0 or (absent(sofia_kmwan_online{job="flint-sofia", interface="secondwan"}) and on() (max(up{job="flint-sofia"}) == 1))
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: flint-sofia
+            annotations:
+              summary: "The Sofia home router's backup WAN is down: if A1 fails, the household has no internet"
+              description: >-
+                kmwan on 192.168.1.1 sees secondwan (eth1.40, VLAN 40 to
+                rpi-sofia) offline, or does not track it. Check
+                `ping 172.31.255.6` on the router, then on rpi-sofia
+                `systemctl status backup-wan camera-net` and
+                `sudo /usr/local/sbin/backup-wan.sh status`, and whether the
+                complex line answers from guestns. Rebuild:
+                playbooks/rpi-sofia-netmap.yml, scripts/sofia-flint/provision.sh.
           - alert: WANGatewayUnreachable
             # In-cluster ICMP to the pfSense WAN gateway (192.168.1.1). 0 = the
             # gateway pfSense routes through is unreachable from the cluster.
@@ -12490,27 +12800,6 @@ extraScrapeConfigs: |
         action: replace
         regex: '(.*)'
         replacement: 'r730_idrac_$${1}'
-  - job_name: 'openwrt'
-    static_configs:
-        - targets:
-          #- "home.viktorbarzin.lan:9100"
-          #- "10.0.20.100:9100"
-          - "192.168.2.1:9100"
-    metrics_path: '/metrics'
-    #relabel_configs:
-    #  - source_labels: [__address__]
-    #    target_label: __param_target
-    #  - source_labels: [__param_target]
-    #    target_label: instance
-    #  - target_label: __address__
-    #    #replacement: 'home.viktorbarzin.lan:9100'
-    #    #replacement: '10.0.20.100:9100'
-    metric_relabel_configs:
-      - source_labels: [ __name__ ]
-        target_label: '__name__'
-        action: replace
-        regex: '(.*)'
-        replacement: 'openwrt_$${1}'
   - job_name: 'snmp-ups'
     # Keep UPS fast: 30s overrides the 2m global so PowerOutage / LowUPSBattery
     # detect within ~30s instead of 2m.

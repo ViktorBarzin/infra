@@ -1,10 +1,15 @@
 """First step of the garage-backup CronJob (stacks/garage/main.tf).
 
 Uses Garage's admin API (v2) to make sure the S3 key `cloud-backup` exists
-and can read every bucket, then writes two files for the rclone step:
+and can read every bucket, then writes three files for the rclone step:
 
   /work/buckets      one bucket name (its global alias) per line
   /work/rclone.env   the key as RCLONE_CONFIG_GARAGE_* lines, mode 0600
+  /work/metrics.prom garage_bucket_bytes, garage_bucket_objects and
+                     garage_bucket_quota_bytes (0 = no quota) per bucket,
+                     which the rclone step pushes with its own metrics.
+                     Garage's /metrics has no per-bucket size; alert
+                     PGWalArchiveBucketNearQuota reads these.
 
 Cloud's reconciler creates buckets at any time, so the grant is renewed on
 every run. The key has read only: the backup cannot change a bucket. A bucket
@@ -64,11 +69,15 @@ def main():
     key = backup_key()
     readable = {b["id"] for b in key["buckets"] if b["permissions"].get("read")}
     names = []
+    sizes = []
     for bucket in api("GET", "/v2/ListBuckets"):
         aliases = bucket.get("globalAliases") or []
         if not aliases:
             print(f"WARN: bucket {bucket['id']} has no global alias; skipped")
             continue
+        info = api("GET", f"/v2/GetBucketInfo?id={bucket['id']}")
+        quota = (info.get("quotas") or {}).get("maxSize") or 0
+        sizes.append((sorted(aliases)[0], info.get("bytes", 0), info.get("objects", 0), quota))
         if set(aliases) & NO_BACKUP:
             print(f"bucket {sorted(aliases)[0]} is marked backup = false; skipped")
             continue
@@ -99,6 +108,11 @@ def main():
             f"RCLONE_CONFIG_GARAGE_ACCESS_KEY_ID={key['accessKeyId']}\n"
             f"RCLONE_CONFIG_GARAGE_SECRET_ACCESS_KEY={key['secretAccessKey']}\n"
         )
+    with open(os.path.join(WORK, "metrics.prom"), "w") as f:
+        for name, size, objects, quota in sorted(sizes):
+            f.write(f'garage_bucket_bytes{{bucket="{name}"}} {size}\n')
+            f.write(f'garage_bucket_objects{{bucket="{name}"}} {objects}\n')
+            f.write(f'garage_bucket_quota_bytes{{bucket="{name}"}} {quota}\n')
     print(f"{len(names)} bucket(s) to back up")
 
 

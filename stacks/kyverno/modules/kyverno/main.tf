@@ -44,11 +44,29 @@ resource "helm_release" "kyverno" {
   version = "3.10.0"
 
   values = [yamlencode({
-    # When Kyverno is unavailable, allow pod creation to proceed without
-    # mutation/validation rather than blocking all admissions cluster-wide.
     features = {
+      # Each policy's own failurePolicy decides (2026-12-26, infra#338).
+      # This flag used to force every webhook to Ignore, which also made
+      # failurePolicy Fail on crowdsec-agent-idempotent-register do nothing.
+      # Every Mutating/ValidatingPolicy sets failurePolicy explicitly: Ignore,
+      # except that one, whose webhook covers only crowdsec agent and appsec
+      # pods. A CEL policy without the field defaults to Fail, so a new
+      # policy must set it. GeneratingPolicies are always Ignore in 1.20, and
+      # Kyverno's own policy and exception webhooks were Fail all along.
       forceFailurePolicyIgnore = {
-        enabled = true
+        enabled = false
+      }
+      # Generation label protection off (2026-12-26, infra#338). This
+      # built-in webhook matches CREATE and UPDATE on */* of every object
+      # labelled generate.kyverno.io/policy-name (about 721 objects, among
+      # them the generated ResourceQuotas in 156 namespaces). Its failure
+      # policy is Fail unless forceFailurePolicyIgnore is on, and pod
+      # admission updates resourcequotas/status, so with Kyverno down pod
+      # creation in those namespaces would fail. Turning it off lets the
+      # global Ignore flag go. Cost, accepted by Viktor: nothing stops an
+      # edit or removal of the generate labels on downstream objects.
+      protectGenerationLabels = {
+        enabled = false
       }
       # PolicyExceptions on (2026-10-10, software-currency design Phase 2).
       # The Trivy Operator node-collector needs hostPID, which
@@ -296,3 +314,24 @@ resource "kubectl_manifest" "mutate_tier_from_namespace" {
 #     }
 #   }
 # }
+
+# Every policy that Kyverno serves through an admission webhook must say its
+# failurePolicy. Since 2026-12-26 (infra#338) Kyverno no longer forces every
+# policy to Ignore, and an unset value means Fail, so a new policy that leaves
+# it out would refuse its objects cluster-wide whenever Kyverno is down. Only
+# crowdsec-agent-idempotent-register is meant to be Fail. A plan stops here
+# instead.
+resource "terraform_data" "policies_set_failure_policy" {
+  input = sort(fileset("${path.module}/policies", "*.yaml"))
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for f in fileset("${path.module}/policies", "*.yaml") :
+        !can(regex("(?m)^kind:\\s*(MutatingPolicy|ValidatingPolicy|ImageValidatingPolicy)\\s*$", file("${path.module}/policies/${f}")))
+        || can(regex("(?m)^\\s+failurePolicy:\\s*(Ignore|Fail)\\s*$", file("${path.module}/policies/${f}")))
+      ])
+      error_message = "A Kyverno Mutating/Validating/ImageValidating policy under policies/ has no explicit failurePolicy. Set Ignore unless refusing its objects while Kyverno is down is the point (infra#338)."
+    }
+  }
+}

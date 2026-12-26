@@ -1,0 +1,20 @@
+#!/bin/sh
+# /etc/firewall.site-agent: firewall include (uci firewall.site_agent) that
+# rebuilds the role sets and the site_agent chain from /etc/site-agent.state
+# after every firewall reload, and jumps to the chain only while the agent
+# runs (site-agent firewall; scripts/site-agent/site-agent.sh). GL reloads the
+# firewall on every WAN lease renewal.
+[ -x /usr/bin/site-agent ] && /usr/bin/site-agent firewall
+# A GL firmware upgrade keeps /etc/init.d/site-agent (it is in
+# /etc/sysupgrade.conf) but can drop its /etc/rc.d link, which left the
+# agent off after an upgrade once (infra#253). This include runs on every boot
+# and reload, so it turns the agent back on; the agent adds its jump when it
+# starts. In the background, so the firewall never waits for procd.
+if [ -x /etc/init.d/site-agent ] && ! /usr/bin/site-agent alive; then
+	(
+		/etc/init.d/site-agent enabled || /etc/init.d/site-agent enable
+		/etc/init.d/site-agent start
+		logger -t site-agent "agent was not running: started it from the firewall include"
+	) >/dev/null 2>&1 </dev/null &
+fi
+exit 0

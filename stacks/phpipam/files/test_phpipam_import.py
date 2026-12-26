@@ -776,3 +776,286 @@ class OfflineSiteTests(unittest.TestCase):
     def test_full_dump_reads(self):
         leases, hosts, arp = pi.read_openwrt("valchedrym", "\n---UCI---\n\n---ARP---\n")
         self.assertEqual((leases, hosts, arp), ([], [], []))
+
+
+# --- the device registry's names (wifi specs/001-device-registry, research R4) ---
+
+REGISTRY_TSV = (Path(__file__).parent / "testdata" / "registry_names.tsv").read_text()
+LONDON_NETS = [n for n in pi.NETWORKS if n.publish == "london"]
+LONDON_LAN = pi.network_of("192.168.8.1")
+HOME_LAN = pi.network_of("192.168.1.1")
+
+
+def reg(name, ip, macs=(), site="london"):
+    return pi.RegistryName(name=name, site=site, ip=ip, macs=tuple(macs))
+
+
+def hand(id, ip, hostname, subnet=5):
+    return row(id, ip, subnet, hostname=hostname, description="typed by hand")
+
+
+class FakeTech:
+    """Technitium writes recorded, PTRs served from a dict."""
+
+    def __init__(self, ptrs=None):
+        self._ptrs = ptrs or {}
+        self.calls = []
+
+    def ptrs(self, zone):
+        return self._ptrs
+
+    def write(self, path, **params):
+        self.calls.append((path, params))
+
+
+class ParseRegistryNamesTests(unittest.TestCase):
+    def test_inventory_names_from_registry_reads_each_row(self):
+        """inventory.names-from-registry: one entry per usable row, MACs lowercase."""
+        got = pi.parse_registry_names(REGISTRY_TSV)
+        self.assertEqual(got[:3], [
+            reg("viktor-iphone", "192.168.8.199", ("46:ae:bb:74:a8:e6", "f8:2a:e2:64:7c:f7")),
+            reg("emil-laptop", "192.168.1.57", ("aa:bb:cc:00:00:01",), site="sofia"),
+            reg("printer", "192.168.8.20", ("aa:bb:cc:00:00:02",)),
+        ])
+
+    def test_rows_that_are_not_a_dns_label_or_an_ipv4_address_are_dropped(self):
+        names = [r.name for r in pi.parse_registry_names(REGISTRY_TSV)]
+        self.assertEqual(names, ["viktor-iphone", "emil-laptop", "printer", "nowhere"])
+
+    def test_a_body_without_the_header_is_refused(self):
+        with self.assertRaises(ValueError):
+            pi.parse_registry_names("viktor-iphone\tlondon\t192.168.8.199\t46:ae:bb:74:a8:e6\n")
+        with self.assertRaises(ValueError):
+            pi.parse_registry_names("")
+
+    def test_header_only_is_an_empty_registry(self):
+        self.assertEqual(pi.parse_registry_names("name\tsite\tip\tmacs\n"), [])
+
+
+class LoadRegistryTests(unittest.TestCase):
+    def test_unset_url_or_token_behaves_as_before(self):
+        def fetch(url, token):
+            raise AssertionError("must not fetch")
+        for env in ({}, {"REGISTRY_URL": "http://x"}, {"REGISTRY_TOKEN": "t"}):
+            with self.subTest(env=env):
+                self.assertEqual(pi.load_registry(env, fetch), ([], False))
+
+    def test_fetch_sends_the_names_path_and_token(self):
+        seen = []
+
+        def fetch(url, token):
+            seen.append((url, token))
+            return "name\tsite\tip\tmacs\nprinter\tlondon\t192.168.8.20\taa:bb:cc:00:00:02\n"
+        entries, failed = pi.load_registry({"REGISTRY_URL": "http://wifi:3000/", "REGISTRY_TOKEN": "t"}, fetch)
+        self.assertEqual(seen, [("http://wifi:3000/api/registry/names", "t")])
+        self.assertEqual((entries, failed), ([reg("printer", "192.168.8.20", ("aa:bb:cc:00:00:02",))], False))
+
+    def test_a_failed_fetch_is_reported_and_names_nothing(self):
+        for body in (OSError("refused"), "<html>403</html>"):
+            def fetch(url, token, body=body):
+                if isinstance(body, Exception):
+                    raise body
+                return body
+            with self.subTest(body=body):
+                self.assertEqual(pi.load_registry({"REGISTRY_URL": "u", "REGISTRY_TOKEN": "t"}, fetch), ([], True))
+
+
+class MergeRegistryTests(unittest.TestCase):
+    def test_london_names_go_to_the_site_and_sofia_names_outside(self):
+        """name.sofia-forward-records: a Sofia name is published like a hand name, with an A record."""
+        r = pi.merge_registry([reg("viktor-iphone", "192.168.8.199"), reg("emil-laptop", "192.168.1.57", site="sofia"),
+                               reg("guest-tv", "192.168.9.30")], [])
+        self.assertEqual(r.at_site, {"london": {"viktor-iphone": "192.168.8.199", "guest-tv": "192.168.9.30"}})
+        self.assertEqual(r.outside, {"emil-laptop": "192.168.1.57"})
+        self.assertEqual(r.names(), {"viktor-iphone", "emil-laptop", "guest-tv"})
+
+    def test_hand_rows_win_a_name(self):
+        r = pi.merge_registry([reg("printer", "192.168.8.20", ["aa:bb:cc:00:00:02"]), reg("nas", "192.168.1.13")],
+                              [hand(1, "192.168.1.50", "Printer"), row(2, "192.168.1.13", 5, hostname="nas")])
+        # Row 2 is a lease row, not a hand row: the registry name stands.
+        self.assertEqual(r.held_by_hand, ["printer"])
+        self.assertEqual(r.names(), {"nas"})
+        self.assertEqual(r.mac_names, {})
+
+    def test_addresses_outside_the_tracked_ranges_are_skipped(self):
+        r = pi.merge_registry([reg("nowhere", "8.8.8.8"), reg("tailnet", "100.64.0.5")], [])
+        self.assertEqual(r.names(), set())
+        self.assertEqual(r.skipped, ["nowhere", "tailnet"])
+
+    def test_empty_registry_changes_nothing(self):
+        r = pi.merge_registry([], [hand(1, "192.168.1.50", "printer")])
+        self.assertEqual((r.at_site, r.outside, r.mac_names, r.held_by_hand), ({}, {}, {}, []))
+
+
+class RegistryLeaseNameTests(unittest.TestCase):
+    def setUp(self):
+        self.REG = pi.merge_registry([reg("viktor-iphone", "192.168.8.199", ["46:ae:bb:74:a8:e6", "f8:2a:e2:64:7c:f7"]),
+                                      reg("emil-laptop", "192.168.1.57", ["aa:bb:cc:00:00:01"], site="sofia")], [])
+
+    def test_name_no_site_suffix_registry_device_keeps_its_bare_name(self):
+        """name.no-site-suffix: the router's own section name equals the registry name, which is claimed."""
+        leases = [lease("46:ae:bb:74:a8:e6", "192.168.8.199", "Viktors-iPhone")]
+        curated = {"46:ae:bb:74:a8:e6": "viktor-iphone"}
+        taken = self.REG.names()
+        self.assertEqual(pi.site_lease_names(leases, curated, taken, "london", self.REG),
+                         {"46:ae:bb:74:a8:e6": "viktor-iphone"})
+
+    def test_inventory_names_from_registry_beats_reservation_and_lease_names(self):
+        """inventory.names-from-registry: a second MAC of the device gets the registry name too."""
+        leases = [lease("f8:2a:e2:64:7c:f7", "192.168.8.199", "iPhone")]
+        curated = {"f8:2a:e2:64:7c:f7": "old-name"}
+        self.assertEqual(pi.site_lease_names(leases, curated, self.REG.names(), "london", self.REG),
+                         {"f8:2a:e2:64:7c:f7": "viktor-iphone"})
+
+    def test_lease_names_never_take_a_registry_name(self):
+        leases = [lease("aa:aa:aa:aa:aa:01", "192.168.8.50", "viktor-iphone")]
+        names = pi.site_lease_names(leases, {}, self.REG.names(), "london", self.REG)
+        self.assertNotIn("viktor-iphone", names.values())
+
+    def test_registry_device_seen_last_elsewhere_is_unnamed_here(self):
+        """name.resolves-last-seen: the name is published once, at the last-seen site only."""
+        leases = [lease("aa:bb:cc:00:00:01", "192.168.8.77", "emil-laptop")]
+        self.assertEqual(pi.site_lease_names(leases, {}, self.REG.names(), "london", self.REG),
+                         {"aa:bb:cc:00:00:01": None})
+
+    def test_registry_name_for_follows_the_network(self):
+        self.assertEqual(pi.registry_name_for(self.REG, "aa:bb:cc:00:00:01", "192.168.1.200"), "emil-laptop")
+        self.assertIsNone(pi.registry_name_for(self.REG, "aa:bb:cc:00:00:01", "192.168.11.5"))
+        self.assertIsNone(pi.registry_name_for(self.REG, "00:00:00:00:00:00", "192.168.1.200"))
+
+    def test_without_a_registry_naming_is_unchanged(self):
+        leases = [lease("aa:aa:aa:aa:aa:01", "192.168.8.50", "watch"), lease("aa:aa:aa:aa:aa:02", "192.168.8.51", "tv")]
+        empty = pi.merge_registry([], [])
+        self.assertEqual(pi.site_lease_names(leases, {}, {"tv"}, "london", empty),
+                         pi.assign_names(leases, {}, {"tv"}, "london"))
+
+
+class RegistrySiteDnsTests(unittest.TestCase):
+    """The London pass: registry names in its desired A set and its PTRs."""
+
+    def test_every_registry_name_is_desired_so_the_exact_pass_keeps_it(self):
+        z = pi.Zone()
+        z.add("viktor-iphone", "A", "192.168.8.199", "")
+        desired, clash = pi.site_desired({"nas": "192.168.8.2"}, {"viktor-iphone": "192.168.8.199"}, [], z, LONDON_NETS)
+        self.assertEqual(desired, {"nas": "192.168.8.2", "viktor-iphone": "192.168.8.199"})
+        self.assertEqual(clash, set())
+        _, deletes = pi.plan_dns(desired, z.a_into(LONDON_NETS))
+        self.assertEqual(deletes, {})
+
+    def test_registry_name_beats_a_lease_row_with_the_same_name(self):
+        rows = [row(1, "192.168.8.77", LAN, hostname="viktor-iphone")]
+        desired, _ = pi.site_desired({}, {"viktor-iphone": "192.168.8.199"}, rows, pi.Zone(), LONDON_NETS)
+        self.assertEqual(desired, {"viktor-iphone": "192.168.8.199"})
+
+    def test_name_resolves_last_seen_a_move_from_sofia_lands_in_one_run(self):
+        """name.resolves-last-seen: the old Sofia record is ours (marked), so it is no clash."""
+        z = pi.Zone()
+        z.add("emil-laptop", "A", "192.168.1.57", pi.COMMENT)
+        z.add("proxmox", "A", "10.0.10.1", "")
+        desired, clash = pi.site_desired({}, {"emil-laptop": "192.168.8.60", "proxmox": "192.168.8.61"}, [], z,
+                                         LONDON_NETS)
+        self.assertEqual(desired, {"emil-laptop": "192.168.8.60"})
+        self.assertEqual(clash, {"proxmox"})
+
+    def test_lease_rows_still_clash_with_names_held_outside(self):
+        z = pi.Zone()
+        z.add("printer", "A", "192.168.1.50", pi.COMMENT)
+        rows = [row(1, "192.168.8.20", LAN, hostname="printer")]
+        desired, clash = pi.site_desired({}, {}, rows, z, LONDON_NETS)
+        self.assertEqual((desired, clash), ({}, {"printer"}))
+
+    def test_ptr_hand_wins_then_registry_then_lease(self):
+        desired = {"nas": "192.168.8.2", "viktor-iphone": "192.168.8.199", "ipad": "192.168.8.199",
+                   "other": "192.168.8.2"}
+        ptrs = pi.site_ptrs(desired, {"nas": "192.168.8.2"}, {"viktor-iphone": "192.168.8.199"}, LONDON_LAN)
+        self.assertEqual(ptrs, {"2.8.168.192.in-addr.arpa": "nas.viktorbarzin.lan",
+                                "199.8.168.192.in-addr.arpa": "viktor-iphone.viktorbarzin.lan"})
+
+
+class RegistryOutsideDnsTests(unittest.TestCase):
+    """Sofia: registry names are written like hand names (marked), with PTRs."""
+
+    def test_name_sofia_forward_records_registry_name_is_wanted_and_written(self):
+        """name.sofia-forward-records"""
+        want = pi.outside_want({"printer": "192.168.1.50"}, {"emil-laptop", "viktor-iphone"},
+                               {"emil-laptop": "192.168.1.57"})
+        self.assertEqual(want, {"printer": "192.168.1.50", "emil-laptop": "192.168.1.57"})
+        writes, deletes, conflicts = pi.plan_hand_dns(want, pi.Zone())
+        self.assertEqual(writes, want)
+        self.assertEqual((deletes, conflicts), ({}, []))
+
+    def test_written_registry_record_survives_the_next_run(self):
+        z = pi.Zone()
+        z.add("emil-laptop", "A", "192.168.1.57", pi.COMMENT)
+        want = pi.outside_want({}, {"emil-laptop"}, {"emil-laptop": "192.168.1.57"})
+        self.assertEqual(pi.plan_hand_dns(want, z), ({}, {}, []))
+
+    def test_moved_to_london_the_marked_sofia_record_goes(self):
+        z = pi.Zone()
+        z.add("emil-laptop", "A", "192.168.1.57", pi.COMMENT)
+        want = pi.outside_want({}, {"emil-laptop"}, {})
+        self.assertEqual(pi.plan_hand_dns(want, z)[1], {"emil-laptop": {"192.168.1.57"}})
+
+    def test_ptrs_merge_rows_registry_and_hand_rows_in_that_order(self):
+        rows = [
+            row(1, "192.168.1.57", 5, hostname="emils-mbp", description="-- dhcp sofia-flint --"),
+            row(2, "192.168.1.50", 5, hostname="printer", description="typed by hand"),
+            row(3, "192.168.1.150", 5, hostname="viktorbnsiphone", description="-- dhcp sofia-flint --"),
+        ]
+        ptrs = pi.merged_row_ptrs(rows, {"emil-laptop": "192.168.1.57", "hp": "192.168.1.50"}, HOME_LAN)
+        self.assertEqual(ptrs, {
+            "57.1.168.192.in-addr.arpa": "emil-laptop.viktorbarzin.lan",
+            "50.1.168.192.in-addr.arpa": "printer.viktorbarzin.lan",
+            "150.1.168.192.in-addr.arpa": "viktorbnsiphone.viktorbarzin.lan",
+        })
+
+    def test_without_a_registry_ptrs_are_unchanged(self):
+        rows = [row(1, "192.168.1.150", 5, hostname="viktorbnsiphone", description="-- dhcp sofia-flint --"),
+                row(2, "192.168.1.50", 5, hostname="printer", description="typed by hand")]
+        self.assertEqual(pi.merged_row_ptrs(rows, {}, HOME_LAN), pi.row_ptrs(rows, HOME_LAN))
+
+
+class RegistryFetchFailedTests(unittest.TestCase):
+    """A failed fetch runs every DNS pass add-only, so registry records survive."""
+
+    def test_site_pass_deletes_nothing(self):
+        upserts, deletes = pi.plan_dns({"watch": "192.168.8.116"}, {"viktor-iphone": {"192.168.8.199"}},
+                                       add_only=True)
+        self.assertEqual((upserts, deletes), ({"watch": "192.168.8.116"}, {}))
+
+    def test_hand_pass_deletes_nothing(self):
+        z = pi.Zone()
+        z.add("emil-laptop", "A", "192.168.1.57", pi.COMMENT)
+        self.assertEqual(pi.plan_hand_dns({}, z, add_only=True), ({}, {}, []))
+
+    def test_existing_records_are_not_repointed(self):
+        """A lease name must not take over a registry name's PTR while the registry is unknown."""
+        current = {"57.1.168.192.in-addr.arpa": {"emil-laptop.viktorbarzin.lan"}}
+        want = {"57.1.168.192.in-addr.arpa": "emils-mbp.viktorbarzin.lan",
+                "58.1.168.192.in-addr.arpa": "tv.viktorbarzin.lan"}
+        self.assertEqual(pi.plan_dns(want, current, add_only=True),
+                         ({"58.1.168.192.in-addr.arpa": "tv.viktorbarzin.lan"}, {}))
+
+    def test_ptr_pass_deletes_nothing(self):
+        tech = FakeTech({"57.1.168.192.in-addr.arpa": {"emil-laptop.viktorbarzin.lan"}})
+        pi.sync_ptrs(tech, {"1.168.192.in-addr.arpa"}, "1.168.192.in-addr.arpa", {}, add_only=True)
+        self.assertEqual(tech.calls, [])
+
+    def test_ptr_pass_deletes_when_the_fetch_worked(self):
+        tech = FakeTech({"57.1.168.192.in-addr.arpa": {"emil-laptop.viktorbarzin.lan"}})
+        pi.sync_ptrs(tech, {"1.168.192.in-addr.arpa"}, "1.168.192.in-addr.arpa", {})
+        self.assertEqual([c[0] for c in tech.calls], ["/api/zones/records/delete"])
+
+
+class RegistryWiringTests(unittest.TestCase):
+    """main() wires the helpers; these read its source, since it needs MySQL and Technitium."""
+
+    SRC = (Path(__file__).parent / "phpipam_import.py").read_text()
+    MAIN = SRC[SRC.index("def main()"):SRC.index("def apply_plan_in_memory")]
+
+    def test_registry_names_are_claimed_before_the_site_loop(self):
+        self.assertLess(self.MAIN.index("claimed: set[str] = set(registry.names())"),
+                        self.MAIN.index("names = site_lease_names("))
+
+    def test_a_failed_fetch_fails_the_run(self):
+        self.assertIn('failed.add("registry")', self.MAIN)

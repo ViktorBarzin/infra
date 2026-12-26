@@ -13,14 +13,22 @@
 # travel time refresh), so those need no CronJob. The CronJobs only queue a
 # sweep job and exit; the worker sends the requests to the listing site.
 #
-# Postgres connections (role wrongmove, pg-cluster-v18), against the 31 that
-# bead wm-infra-db recorded:
-#   2 app pods x 5 (pool 4 + 1 LISTEN), 1 surge pod x 5, migrate 1  = 16
-#   worker JOB_POOL_MAX 5                                           =  5
-#   5 scrape CronJobs x JOB_POOL_MAX 2                              = 10
-#   every process at once                                           = 31
-# The CronJobs start 30 minutes apart and the four app-image ones exit
-# within seconds, so at most one runs at a time: the real peak is 23.
+# Postgres connections (role wrongmove, pg-cluster-v18), against its
+# CONNECTION LIMIT of 40 (stacks/dbaas app_databases.tf), from the app code
+# at image 3eb808ea:
+#   a web pod: pool 4, 1 LISTEN, 1 beside the pool (db.server.ts)    =  6
+#   3 web pods, plus 1 surge pod and 1 still draining at a rollout   = 30
+#     (maxSurge 1, preStop 10 s; the surge pod's migrate holds 1
+#     before its app starts, so it adds nothing)
+#   worker JOB_POOL_MAX 5 + 1 for the prepared-row builder            =  6
+#   one scrape CronJob, JOB_POOL_MAX 2                                =  2
+#   worst case                                                        = 38
+# The 2 spare cover a second CronJob. The scrape CronJobs start 30 minutes
+# apart and exit within seconds, so one runs at a time (at most 1 running
+# in the 30 days to 2026-12-26); two start together only when the CronJob
+# controller catches up on missed schedules. Steady state is 24 (3 web
+# pods and the worker, measured 2026-12-26). The limit was 31 until
+# 2026-12-26, sized for 2 web pods of 5.
 # The three copy CronJobs at the end (pool 2 each) run only at cutover, one
 # at a time, while the worker is at 0 replicas and the scrapes are
 # suspended, so they fit inside the worker's share.
@@ -600,222 +608,4 @@ resource "kubernetes_cron_job_v1" "wrongmove_scrape_openrent" {
   }
 
   depends_on = [module.wrongmove, kubernetes_manifest.wrongmove_telemetry]
-}
-
-# --- Cutover copy -----------------------------------------------------------
-#
-# The final copy of the old app's MySQL into this app's Postgres runs here,
-# not on the devvm (realestate-crawler docs/runbooks/cutover.md, steps 4 to
-# 6). Each step is a Job that the runbook starts by hand from one of these
-# suspended CronJobs (kubectl create job --from=cronjob/<name>), in order:
-# copy, verify, place. All three run legacy-import.js from the app image.
-#
-# MySQL is read only: every statement the copy and the check send to MySQL
-# is a SELECT (web/src/server/legacy/mysql.server.ts and verify.server.ts).
-# They sign in as the old app's own MySQL user, through the same Vault
-# static role, so no new grant is needed. The placement reads no MySQL.
-# None of the three starts a scrape: legacy-import.js queues no job.
-
-locals {
-  wrongmove_legacy_labels = { app = "wrongmove-legacy" }
-  wrongmove_legacy_mysql  = "wrongmove-legacy-mysql"
-
-  # Peaks are the rehearsal of 2026-12-01 on the devvm (runbook, "Timings"):
-  # copy 1,569 s at 754 MB resident, verify 1,050 s at 224 MB, placement
-  # 4,910 s at 277 MB. Each limit is about twice the peak, and each deadline
-  # leaves room for MySQL and Postgres being across the network here.
-  wrongmove_legacy_jobs = {
-    import = {
-      args     = []
-      mysql    = true
-      deadline = 3600
-      request  = "768Mi"
-      limit    = "1536Mi"
-    }
-    verify = {
-      args     = ["--verify"]
-      mysql    = true
-      deadline = 3600
-      request  = "256Mi"
-      limit    = "512Mi"
-    }
-    place = {
-      args     = ["--place"]
-      mysql    = false
-      deadline = 21600
-      request  = "320Mi"
-      limit    = "640Mi"
-    }
-  }
-}
-
-# The old app's MySQL URL, as main.tf's realestate-crawler-db-creds builds
-# it. legacy-import.js reads it from a file (LEGACY_MYSQL_URL_FILE), since it
-# holds the password.
-resource "kubernetes_manifest" "wrongmove_legacy_mysql" {
-  field_manager {
-    force_conflicts = true
-  }
-  manifest = {
-    apiVersion = "external-secrets.io/v1"
-    kind       = "ExternalSecret"
-    metadata = {
-      name      = local.wrongmove_legacy_mysql
-      namespace = module.wrongmove.namespace
-    }
-    spec = {
-      refreshInterval = "15m"
-      secretStoreRef = {
-        name = "vault-database"
-        kind = "ClusterSecretStore"
-      }
-      target = {
-        name = local.wrongmove_legacy_mysql
-        template = {
-          data = {
-            LEGACY_MYSQL_URL = "mysql://wrongmove:{{ .password }}@${var.mysql_host}:3306/wrongmove"
-          }
-        }
-      }
-      data = [{
-        secretKey = "password"
-        remoteRef = {
-          key      = "static-creds/mysql-wrongmove"
-          property = "password"
-        }
-      }]
-    }
-  }
-  depends_on = [module.wrongmove]
-}
-
-resource "kubernetes_cron_job_v1" "wrongmove_legacy" {
-  for_each = local.wrongmove_legacy_jobs
-
-  metadata {
-    name      = "wrongmove-legacy-${each.key}"
-    namespace = module.wrongmove.namespace
-    labels    = merge(local.wrongmove_legacy_labels, { "wrongmove/step" = each.key })
-  }
-
-  spec {
-    # Never on a timer: 31 February matches no date, so even an unsuspended
-    # CronJob starts no copy. The runbook starts each Job by hand.
-    schedule                      = "0 0 31 2 *"
-    timezone                      = "Etc/UTC"
-    suspend                       = true
-    concurrency_policy            = "Forbid"
-    successful_jobs_history_limit = 1
-    failed_jobs_history_limit     = 1
-
-    job_template {
-      metadata {
-        labels = merge(local.wrongmove_legacy_labels, { "wrongmove/step" = each.key })
-      }
-      spec {
-        # 0: a failed step is read from its log and started again by hand,
-        # under a new Job name (the copy is idempotent).
-        backoff_limit           = 0
-        active_deadline_seconds = each.value.deadline
-        template {
-          metadata {
-            labels = merge(local.wrongmove_legacy_labels, { "wrongmove/step" = each.key })
-          }
-          spec {
-            restart_policy = "Never"
-            image_pull_secrets {
-              name = "ghcr-credentials"
-            }
-            security_context {
-              run_as_non_root = true
-              run_as_user     = 10001
-              run_as_group    = 10001
-              fs_group        = 10001
-            }
-
-            container {
-              name    = "legacy-${each.key}"
-              image   = local.wrongmove_app_image
-              command = concat(["bun", "entrypoints/legacy-import.js"], each.value.args)
-
-              dynamic "env" {
-                for_each = concat(local.wrongmove_db_env, [
-                  { name = "NODE_ENV", value = "production" },
-                  ], each.value.mysql ? [
-                  { name = "LEGACY_MYSQL_URL_FILE", value = "/secrets/legacy-mysql/url" },
-                ] : [])
-                content {
-                  name  = env.value.name
-                  value = env.value.value
-                }
-              }
-              env {
-                name = "SENTRY_DSN"
-                value_from {
-                  secret_key_ref {
-                    name = local.wrongmove_telemetry_secret
-                    key  = "sentry_dsn"
-                  }
-                }
-              }
-
-              volume_mount {
-                name       = "db-password"
-                mount_path = "/secrets/db"
-                read_only  = true
-              }
-              dynamic "volume_mount" {
-                for_each = each.value.mysql ? [1] : []
-                content {
-                  name       = "legacy-mysql"
-                  mount_path = "/secrets/legacy-mysql"
-                  read_only  = true
-                }
-              }
-
-              resources {
-                requests = { cpu = "100m", memory = each.value.request }
-                limits   = { memory = each.value.limit }
-              }
-            }
-
-            volume {
-              name = "db-password"
-              secret {
-                secret_name  = "wrongmove-db-creds"
-                default_mode = "0440"
-                items {
-                  key  = "DB_PASSWORD"
-                  path = "password"
-                }
-              }
-            }
-            dynamic "volume" {
-              for_each = each.value.mysql ? [1] : []
-              content {
-                name = "legacy-mysql"
-                secret {
-                  secret_name  = local.wrongmove_legacy_mysql
-                  default_mode = "0440"
-                  items {
-                    key  = "LEGACY_MYSQL_URL"
-                    path = "url"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  lifecycle {
-    ignore_changes = [
-      spec[0].job_template[0].spec[0].template[0].spec[0].dns_config,         # KYVERNO_LIFECYCLE_V1
-      spec[0].job_template[0].spec[0].template[0].spec[0].container[0].image, # CI_SETS_IMAGE: moves with the app image
-    ]
-  }
-
-  depends_on = [module.wrongmove, kubernetes_manifest.wrongmove_telemetry, kubernetes_manifest.wrongmove_legacy_mysql]
 }

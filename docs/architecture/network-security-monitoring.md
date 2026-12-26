@@ -89,17 +89,22 @@ read-only, 120 s, 2 GB, 100,000 rows). Passwords in Vault
 The reader credential is on the devvm at `/etc/netsec/reader.env`,
 `root:sudo 0640`; Viktor is the only member of `sudo`.
 
-**Backup: rollups only.** `backup.sh` (CronJob `clickhouse-backup`, 01:40)
-saves `DATABASE claude` plus every `netsec` table named `*_hourly`, listed at
-run time, to `/srv/nfs/claude-sessions-backup/`, which reaches the sda mirror
-and Synology like the claude backups. Viktor chose this on 2026-11-11 because
-the rollups are kept forever and cannot be rebuilt; the full raw tables (about
-75 GB at steady state) would not fit Synology, which runs 91-98% full. The
-rollups still hold which address looked up which name each hour, so that much
-browsing data is now on NFS and offsite, relaxing plan decision 7. The raw
-tables stay off both. Restore: `docs/runbooks/restore-claude-sessions.md`,
-"netsec rollups". Losing the PVC loses
-history, not protection.
+**Backup: every table.** `backup.sh` (CronJob `clickhouse-backup`, started by
+the host's nightly chain at about 00:01 UTC) saves `DATABASE netsec`, raw
+tables included, with `claude` and `langfuse`, to
+`/srv/nfs/claude-sessions-backup/`, which reaches the sda mirror and Synology
+like the claude backups. From 2026-11-11 to 2026-12-26 it saved only the
+`*_hourly` rollups: Viktor left the raw tables out because at their steady
+state (about 75 GB, the 365-day TTL full) they would not fit the Synology,
+which then ran 91-98% full. ADR-0062 made `netsec.technitium` the only DNS
+history older than 14 days, and ADR-0063 put the raw tables back. The chain
+hard-links a full's unchanged files to the previous full, so each week adds
+only new parts and parts that merges rewrote. The raw tables were 9.4 GiB on
+2026-12-26, 46 days after the first row, and grow toward the 75 GB until the
+TTL starts to drop rows. Browsing data is on NFS and the Synology, which plan
+decision 7 had ruled out. Restore: `docs/runbooks/restore-claude-sessions.md`,
+"Restore langfuse and netsec". Losing the PVC loses only what was written after
+the last backup.
 
 **Not in Grafana.** Every Authentik user is a Grafana Viewer, and OSS Grafana
 cannot restrict a datasource, so netsec has no Grafana datasource (plan
@@ -234,6 +239,10 @@ flowchart TD
   resolvers, Cloudflare and GitHub's own ranges. `lapi_allowlist_dns` adds our
   sites with a dynamic public IPv4: the CronJob (every 5 minutes) resolves
   each name, allowlists the current address and deletes any decision on it.
+  Each run execs into a Ready LAPI pod and retries for up to 3 minutes inside
+  its 240 s deadline: while a LAPI replica starts it re-adds the shared cscli
+  machine, and cscli calls in that window fail with "incorrect Username or
+  Password" (infra#331). A fault that outlasts the retries fails the job.
   Valchedrym (`valchedrym.ddns.net`) needs it because its router forwards WAN
   :443 to Sofia's xray REALITY, a second VPN entrypoint, with masquerade, so
   scans of Valchedrym reach Suricata with Valchedrym as the source
@@ -445,12 +454,16 @@ flowchart TD
   of Postgres `technitium.dns_logs` with `postgresql()` and insert them into
   `netsec.technitium`; a materialized view fills `technitium_hourly`.
   `technitium_pull.sql` copies `dlid > newest - 20000` and skips dlids already
-  present, so a late-committed row is caught and no row is copied twice. The 90
-  days Postgres held (14,682,621 rows from 2026-08-13) were backfilled once as
-  the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds them in
-  213 MB against 8.1 GB in Postgres. Postgres logging stays as is for Grafana
-  and Grafana. Viktor agreed to keep the home LAN's lookups for 365 days
-  and the rollup forever (2026-11-11). Alert `NetsecTechnitiumStale`.
+  present, so a row that commits late, by fewer than 20,000 dlids, is caught
+  and no row is copied twice. A row later than that is missed (one in the 90
+  days to 2026-12-26; `docs/runbooks/network-ids.md`, "Rows the copy missed").
+  The 90 days Postgres held (14,682,621 rows from 2026-08-13) were backfilled
+  once as the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds
+  them in 213 MB against 8.1 GB in Postgres. Since ADR-0062 Postgres keeps 14
+  days, for Technitium's Grafana dashboard and as the source a missed row can
+  be filled from, so lookups older than that are only here. Viktor agreed to
+  keep the home LAN's lookups for 365 days and the rollup forever
+  (2026-11-11). Alert `NetsecTechnitiumStale`.
 - **AdGuard Home query log** (since 2026-12-26): AdGuard Home (AGH) on the
   Sofia Flint answers the home LAN and forwards only `.lan`, `.me` and reverse
   names to Technitium, so Technitium's log lost the household. AGH keeps its
@@ -521,6 +534,32 @@ flowchart TD
   drops that batch and logs the loss instead of queueing it.
 - **Alert**: `NetsecLondonStale`, one of the three kinds writing no row for
   30 minutes while the tunnel is up.
+- **Device names** (ADR-0059, `logs.resolve-at-query`): rows keep the MAC
+  only. The dictionary `netsec.devices_by_mac` (`mac`, `device`, `owner`)
+  reads the Device registry's `GET /api/registry/macs.tsv` (`stacks/wifi`)
+  over HTTP every 4 to 6 minutes, and keeps its last good copy when a reload
+  fails. It lists the MACs of Known devices that have a name or an owner, so a
+  rename or a **Device merge** relabels old rows too. Its URL and bearer
+  header come from the named collection `wifi_registry` in
+  `stacks/claude-sessions/files/config.xml`, whose header value is read from
+  the env var `WIFI_REGISTRY_AUTH`; the ExternalSecret `wifi-registry` fills
+  it from Vault `secret/wifi` `registry_token_clickhouse`. The token is in
+  neither the public repo nor the DDL. The `wifi` NetworkPolicy admits the
+  `claude-sessions` namespace on port 3000. The DDL is in `schema.sql` and is
+  applied by hand (`docs/runbooks/site-agent.md`, "ClickHouse dictionary").
+  `netsec_reader` and `netsec_alerts` may call it:
+
+  ```sql
+  SELECT dictGet('netsec.devices_by_mac', 'device', mac) AS device,
+         dictGet('netsec.devices_by_mac', 'owner', mac) AS owner,
+         sum(upload + download) AS bytes
+  FROM netsec.london_apps
+  WHERE ts > now() - INTERVAL 1 DAY
+  GROUP BY device, owner ORDER BY bytes DESC
+  ```
+
+  An unknown MAC gives empty strings. `london_dns` has no MAC column; its
+  `client_ip` maps to a MAC through `london_apps`, which records both.
 
 ## Open questions
 

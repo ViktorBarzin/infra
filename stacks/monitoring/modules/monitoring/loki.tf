@@ -136,6 +136,19 @@ resource "kubernetes_daemon_set_v1" "sysctl-inotify" {
           security_context {
             privileged = true
           }
+          # Without its own resources the init container took the namespace
+          # LimitRange default (256Mi, 100m), and the scheduler reserves the
+          # largest init request for the pod's whole life: 256Mi on each of
+          # the 6 nodes for three sysctl calls (infra audit 2026-12-26).
+          resources {
+            requests = {
+              cpu    = "10m"
+              memory = "16Mi"
+            }
+            limits = {
+              memory = "32Mi"
+            }
+          }
         }
         container {
           name  = "pause"
@@ -1285,13 +1298,36 @@ resource "kubernetes_config_map" "loki_alert_rules" {
               # The host is never quiet: 653 lines in five minutes measured
               # 2026-09-15, driven by snoopy execve logging, the fan-control
               # loop and a nut-driver restart loop. 30m of silence is dead.
+              #
+              # Since 2026-12-26 (spec 008) the journal is on disk again and
+              # snoopy's lines come from promtail's file job, not the journal,
+              # under the same job label. identifier!="snoopy" keeps this
+              # alert on the journal itself: otherwise snoopy's file would keep
+              # the selector alive while the journal shipped nothing. The
+              # journal without snoopy is about 5,700 lines an hour.
               alert  = "PveJournalSilent"
-              expr   = "absent_over_time({job=\"pve-journal\"}[30m]) == 1"
+              expr   = "absent_over_time({job=\"pve-journal\", identifier!=\"snoopy\"}[30m]) == 1"
               for    = "15m"
               labels = { severity = "critical" }
               annotations = {
                 summary     = "PVE host journal has stopped reaching Loki"
-                description = "No {job=\"pve-journal\"} lines for >45m, so the host's journal, its sshd auth feed and the snoopy command audit are all blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by .woodpecker/pve-scripts-sync.yml. journald is Storage=volatile here, so the journal lives in /run/log/journal and the promtail journal block must leave path UNSET, which follows both locations."
+                description = "No {job=\"pve-journal\"} journal lines (snoopy aside) for >45m, so the host's journal and its sshd auth feed are blind. Check on 192.168.1.127: systemctl status promtail; curl -s localhost:9080/metrics | grep -E 'sent_entries|journal_target_lines|429'; journalctl -u promtail. Config source-of-truth: scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml. The journal is persistent here (/var/log/journal) since 2026-12-26, and the promtail journal block must leave path UNSET, which follows both /run/log/journal and /var/log/journal; promtail needs a restart to see a journal directory created after it started. The snoopy command audit comes from /run/snoopy/snoopy.log through promtail's snoopy job."
+              }
+            },
+            {
+              # Sibling of PveJournalSilent for snoopy's file (spec 008,
+              # 2026-12-26). The file path has its own ways to break: no
+              # /run/snoopy after a boot, a bad /etc/snoopy.ini, or promtail's
+              # snoopy job. Silence here is never real quiet: snoopy-rotate.timer
+              # alone runs logrotate every 5 min, and the fan-control loop
+              # makes about 700 lines a minute (measured 2026-12-26).
+              alert  = "PveSnoopySilent"
+              expr   = "absent_over_time({job=\"pve-journal\", identifier=\"snoopy\"}[30m]) == 1"
+              for    = "15m"
+              labels = { severity = "warning" }
+              annotations = {
+                summary     = "PVE host command audit (snoopy) has stopped reaching Loki"
+                description = "No snoopy lines from the PVE host for >45m, so the root command audit is blind. Check on 192.168.1.127: ls -l /run/snoopy/ (tail snoopy.log; tmpfiles.d/snoopy.conf recreates the directory at boot); cat /etc/snoopy.ini (output = file:/run/snoopy/snoopy.log); systemctl status promtail and its snoopy job. Sources: scripts/pve-snoopy.ini and scripts/pve-promtail.yaml, deployed by playbooks/pve-host.yml."
               }
             },
             {
@@ -1685,8 +1721,9 @@ resource "kubernetes_config_map" "loki_alert_rules" {
             # PVC — >5/60s on any busy CI window), and post-boot-reconcile
             # (reboot self-heal: restarts pods that missed Kyverno wait-for
             # injection on a cold boot — capped at 15/run), and the NVIDIA
-            # gpu-operator (deletes its ConfigMaps and pods while it reinstalls
-            # the driver after every GPU node reboot; 2026-10-24). A human (me@viktorbarzin.me /
+            # gpu-operator (deletes its ConfigMaps and pods after a GPU node
+            # reboot; 2026-10-24, when it also reinstalled the driver there; the
+            # driver is on the host since 2026-12-26). A human (me@viktorbarzin.me /
             # kubernetes-admin) or an app-namespace SA doing >5 deletes/60s still
             # fires.
             # chrome-broker deleting its OWN pool pods (chrome-worker-*) is also
@@ -2650,8 +2687,9 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           ]
         },
         {
-          # The proxy's phone controls (stacks/proxy/files/neko-client/
-          # touchpad.js) hook into neko's stock web client by its test ids.
+          # The phone controls of every neko browser (proxy and chrome-service,
+          # modules/kubernetes/neko_web/files/touchpad.js) hook into neko's
+          # stock web client by its test ids.
           # Renovate's neko 3.1.4 -> 3.2.0 bump (24 Dec 2026) replaced that
           # client, the hooks found nothing, and phones fell back to neko's
           # stock touch input for a day with no signal. The page now reports
@@ -2660,16 +2698,16 @@ resource "kubernetes_config_map" "loki_alert_rules" {
           # The player renders before the connection, so a slow or failed
           # connection does not trip this. It fires only when someone opens
           # a browser on a phone or tablet.
-          name = "Proxy browser phone controls"
+          name = "neko browser phone controls"
           rules = [
             {
               alert  = "ProxyPhoneControlsDetached"
-              expr   = "sum(count_over_time({namespace=\"proxy\", container=\"input-helper\"} |= `\"ev\":\"no-player\"` [1h])) > 0"
+              expr   = "sum by (namespace) (count_over_time({namespace=~\"proxy|chrome-service\", container=\"input-helper\"} |= `\"ev\":\"no-player\"` [1h])) > 0"
               for    = "0m"
               labels = { severity = "warning" }
               annotations = {
-                summary     = "The proxy browser's phone controls did not attach to neko's page"
-                description = "A phone opened a proxy browser and touchpad.js found no [data-testid=player] textarea, so taps move the remote pointer to the finger again. Usually a neko image upgrade changed its web client. Compare the client source of the running image (stacks/proxy/main.tf local.neko_image) with the hooks in stacks/proxy/files/neko-client/touchpad.js (attach, owns, wheel) and touchpad.css, port them, apply proxy and restart a browser. Events: {namespace=\"proxy\", container=\"input-helper\"} |= \"kind\\\":\\\"client\"."
+                summary     = "A neko browser's phone controls did not attach to neko's page ({{ $labels.namespace }})"
+                description = "A phone opened a neko browser in {{ $labels.namespace }} and touchpad.js found no [data-testid=player] textarea, so taps move the remote pointer to the finger again. Usually a neko image upgrade changed its web client. Compare the client source of the running image (local.neko_image in stacks/proxy/main.tf or stacks/chrome-service/main.tf) with the hooks in modules/kubernetes/neko_web/files/touchpad.js (attach, owns, wheel) and touchpad.css, port them, apply both stacks and restart the browsers. Events: {namespace=\"{{ $labels.namespace }}\", container=\"input-helper\"} |= \"kind\\\":\\\"client\"."
               }
             },
           ]
@@ -2691,8 +2729,11 @@ resource "kubernetes_config_map" "grafana_loki_datasource" {
     "loki-datasource.yaml" = yamlencode({
       apiVersion = 1
       datasources = [{
-        name      = "Loki"
-        type      = "loki"
+        name = "Loki"
+        type = "loki"
+        # The uid Grafana derived from the name; dashboards refer to it, so
+        # it is fixed here rather than left to a database.
+        uid       = "P8E80F9AEF21F6940"
         access    = "proxy"
         url       = "http://loki.monitoring.svc.cluster.local:3100"
         isDefault = false

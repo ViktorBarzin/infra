@@ -285,10 +285,13 @@ resource "kubernetes_cluster_role" "k8s_upgrade_job" {
   # Read the apiserver-OIDC restore script (published by the rbac stack to
   # kube-system) so phase_master can re-apply --authentication-config after a
   # kubeadm control-plane upgrade drops it. Name-scoped get only.
+  # `coredns-affinity` (2026-12-26): the CoreDNS anti-affinity rule the
+  # technitium stack publishes to kube-system; postflight's coredns-sync.py
+  # re-applies it.
   rule {
     api_groups     = [""]
     resources      = ["configmaps"]
-    resource_names = ["apiserver-oidc-restore"]
+    resource_names = ["apiserver-oidc-restore", "coredns-affinity"]
     verbs          = ["get"]
   }
 }

@@ -1,6 +1,6 @@
 # DNS Architecture
 
-Last updated: 2026-12-26 (AdGuard Home on the Flint answers household DNS: blocklists, a per-device query log in RAM, viktorbarzin.lan and viktorbarzin.me from Technitium with public resolvers as the fallback, and a watchdog that hands DNS to dnsmasq if AdGuard Home stops answering). Previously 2026-12-26 (household public lookups go from the Flint to Quad9 and Cloudflare 1.1.1.2, not Technitium, so the home keeps internet while the R730 is down; only viktorbarzin.lan and the private reverse zones still go to Technitium). Previously 2026-12-16 (the Flint passes each household client's address to Technitium as an ECS /32, so the query log and the DNS digest name the device). Previously 2026-12-15 (household clients resolve through the Sofia Flint's dnsmasq, which forwards to Technitium with Quad9 as its fallback). Previously 2026-12-11 (the internal viktorbarzin.me zone is derived from the public one, ADR-0047). Previously 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
+Last updated: 2026-12-26 (Technitium's Postgres query log keeps 14 days, ADR-0062; ClickHouse `netsec.technitium` holds the DNS query history). Previously 2026-12-26 (AdGuard Home on the Flint answers household DNS: blocklists, a per-device query log in RAM, viktorbarzin.lan and viktorbarzin.me from Technitium with public resolvers as the fallback, and a watchdog that hands DNS to dnsmasq if AdGuard Home stops answering). Previously 2026-12-26 (household public lookups go from the Flint to Quad9 and Cloudflare 1.1.1.2, not Technitium, so the home keeps internet while the R730 is down; only viktorbarzin.lan and the private reverse zones still go to Technitium). Previously 2026-12-16 (the Flint passes each household client's address to Technitium as an ECS /32, so the query log and the DNS digest name the device). Previously 2026-12-15 (household clients resolve through the Sofia Flint's dnsmasq, which forwards to Technitium with Quad9 as its fallback). Previously 2026-12-11 (the internal viktorbarzin.me zone is derived from the public one, ADR-0047). Previously 2026-12-08 (troubleshooting: a new pod that fails its first lookup is usually Calico programming lag, now held off by the CNI pod-start wait). Previously 2026-11-14 (replicas follow the primary by NOTIFY within seconds, viktorbarzin.me SOA refresh 5 min, alert `TechnitiumReplicaSerialBehind`; Cloud App hosts get their internal CNAME from `external-dns-cloud`). Previously 2026-11-10 (OPNsense replaced pfSense as the edge firewall, ADR-0038: Unbound, Kea and the WAN DNS redirect run on OPNsense on the same addresses). Previously 2026-10-14 (external-dns now creates and deletes the records for `*.viktorbarzin.lan` Ingress hosts from the kube API, ADR-0033; the `technitium-dynamic-updates` CronJob keeps the TSIG keys and update policy on all three Technitium instances. Previously 2026-07-08: record cleanup: 13 verified-dead Cloudflare records deleted, zone now **185/200** of the free-plan cap — see "Zone record budget" below. Same day, ADR-0020 — mx2 is the deployed external vantage; `status.viktorbarzin.me` moves proxied-CNAME → grey-cloud A on mx2; new `test-failover` synthetic record. Previously 2026-04-19: WS C — NodeLocal DNSCache deployed; WS D — pfSense Unbound replaces dnsmasq; WS E — Kea multi-IP DHCP option 6 + TSIG-signed DDNS)
 
 ## Overview
 
@@ -97,7 +97,7 @@ graph TB
 | Kea DHCP-DDNS | 10.0.20.1 | OPNsense 26.7.8 | Automatic DNS registration on DHCP lease. Not running on pfSense since 2026-07-18 and not configured on OPNsense (see "Dynamic updates" below) |
 | external-dns | K8s namespace `technitium` | v0.23.0 (chart 1.23.0) | A + TXT ownership records for `*.viktorbarzin.lan` Ingress hosts, over TSIG-signed RFC 2136 (ADR-0033) |
 | internal-view-sync | K8s namespace `technitium` | octoDNS 1.22.0 | Writes the whole internal `viktorbarzin.me` zone from the public Cloudflare zone, over TSIG-signed RFC 2136 (ADR-0047; see "Internal view of viktorbarzin.me") |
-| phpIPAM | K8s namespace `phpipam` | v1.9.3 | Address inventory; publishes hand-row and remote-site lease names (ADR-0032) |
+| phpIPAM | K8s namespace `phpipam` | v1.9.3 | Address inventory; publishes hand-row names, Device registry names and remote-site lease names (ADR-0032, ADR-0059) |
 
 ### Terraform Stacks
 
@@ -329,7 +329,7 @@ All three pods share the `dns-server=true` label, so the DNS LoadBalancer (10.0.
 | `viktorbarzin.lan` | Primary | 30+ A/CNAME | Internal hosts (idrac, grafana, proxmox, vaultwarden, etc.) |
 | `10.0.10.in-addr.arpa` | Primary | PTR | Reverse DNS for management VLAN |
 | `20.0.10.in-addr.arpa` | Primary | PTR | Reverse DNS for K8s VLAN |
-| `1.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for the Sofia home LAN, kept by `phpipam-import` since 2026-12-16: one PTR per named phpIPAM row (hand rows and Flint leases), with no A records for lease names (ADR-0032) |
+| `1.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for the Sofia home LAN, kept by `phpipam-import` since 2026-12-16: one PTR per named phpIPAM row (hand rows and Flint leases), a Device registry name ahead of a lease name and a hand row's ahead of both. Lease names get no A record; registry names do (ADR-0032 as amended by ADR-0059, "Device registry names") |
 | `2.3.10.in-addr.arpa` | Primary | PTR | Reverse DNS for VPN |
 | `0.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for Valchedrym site |
 | `8.168.192.in-addr.arpa`, `9.168.192.in-addr.arpa` | Primary | PTR | Reverse DNS for the London LAN and guest networks (created and kept by `phpipam-import`, see "London devices"); `0.168.192` and `3.168.192` are kept by it too |
@@ -375,16 +375,17 @@ Until 2026-11-04 only the primary blocked. `DNS_SERVER_ENABLE_BLOCKING=true` tur
 | Backend | Status | Retention | Purpose |
 |---------|--------|-----------|---------|
 | MySQL (`technitium` DB) | Disabled | — | Legacy, disabled by password-sync CronJob |
-| PostgreSQL (`technitium` DB on CNPG) | Enabled on all three instances | 90 days | Query log store (`dns_logs`), read by Grafana and copied to netsec |
+| PostgreSQL (`technitium` DB on CNPG) | Enabled on all three instances | 14 days (ADR-0062) | Query log store (`dns_logs`), read by Grafana and copied to netsec within 15 minutes |
 
-All three instances write to the same `dns_logs` table. Since 2026-12-26 AdGuard Home on the Flint answers the home LAN, so `dns_logs` holds only what reaches Technitium: pods, VLAN 10 and 20, and the `.lan`, `.me` and reverse names AdGuard Home forwards. AdGuard Home's own query log (memory only) is copied every minute into the same ClickHouse table as `instance = 'agh'` by Deployment `netsec-agh` (`docs/architecture/network-security-monitoring.md`, "AdGuard Home query log"). Since 2026-11-11 CronJob `netsec-technitium` (`stacks/netsec`) copies `dns_logs` every 15 minutes into ClickHouse `netsec.technitium` (365 days, plus `technitium_hourly` kept forever), which is where to query lookup history beyond 90 days or together with the other network data (`homelab netsec sql`, `docs/architecture/network-security-monitoring.md`). The `server` column holds each instance's server name, which is the pod name it first started with (`technitium-658c8944b9-lmd52` for the primary); strip the two pod suffixes to get the deployment name.
+All three instances write to the same `dns_logs` table. Since 2026-12-26 AdGuard Home on the Flint answers the home LAN, so `dns_logs` holds only what reaches Technitium: pods, VLAN 10 and 20, and the `.lan`, `.me` and reverse names AdGuard Home forwards. AdGuard Home's own query log (memory only) is copied every minute into the same ClickHouse table as `instance = 'agh'` by Deployment `netsec-agh` (`docs/architecture/network-security-monitoring.md`, "AdGuard Home query log"). Since 2026-11-11 CronJob `netsec-technitium` (`stacks/netsec`) copies `dns_logs` every 15 minutes into ClickHouse `netsec.technitium` (365 days, plus `technitium_hourly` kept forever), which is where to query lookup history beyond 14 days or together with the other network data (`homelab netsec sql`, `docs/architecture/network-security-monitoring.md`). The `server` column holds each instance's server name, which is the pod name it first started with (`technitium-658c8944b9-lmd52` for the primary); strip the two pod suffixes to get the deployment name.
 
-- The primary runs a side-loaded build named **Query Logs (Postgres)** 1.0 (installed from a zip on 2026-04-12). It owns retention: it deletes rows older than 90 days by timestamp.
+- **ClickHouse holds the DNS query history; Postgres keeps 14 days** ([ADR-0062](../adr/0062-dns-query-history-lives-in-clickhouse.md); 90 days until 2026-12-26). Lookups older than 14 days exist only in `netsec.technitium`. A row the copy misses can be filled only while Postgres still has it: `docs/runbooks/network-ids.md`, "Rows the copy missed".
+- The primary runs a side-loaded build named **Query Logs (Postgres)** 1.0 (installed from a zip on 2026-04-12). It owns retention: it deletes rows older than `maxLogDays` (14) by timestamp, with one `DELETE` per cleanup run. Its connection string sets no command timeout, so that `DELETE` gets Npgsql's 30 s default. A backlog of many days runs past it, rolls back and starts again on the next run, so before lowering `maxLogDays` delete the extra rows by hand, one day per statement, with a lower and an upper bound on `timestamp`. A statement with only the upper bound walks the index entries of every row already deleted, which stay until vacuum: on 2026-12-26 that took one day's delete from 1 s to 43 s within ten days. Pace the statements on etcd's WAL fsync p99 and the CNPG replica lag: during that trim, the 71 s statement coincided with an etcd p99 of 8 s.
 - Secondary and tertiary run the store app **Query Logs (PostgreSQL)** (installed by `technitium-blocking-sync`, configured by `technitium-password-sync`) with `maxLogDays=0`. The store app trims by counting old rows and then deleting that many of the lowest `dlid`s, which removes rows inside the window when several instances run it at once, so it does no retention here.
 - All three apps run with `maxQueueSize=50000` (set by `technitium-password-sync`). The queue is an in-memory channel of queries not yet inserted, about 3 KB each, so it is sized to fit inside the instances' 1Gi limit: roughly 150 MiB, or two hours of normal traffic through a Postgres outage. When it is full the app drops log rows; DNS answers are unaffected. At the earlier 1,000,000 a 7 s flood of about 150k queries from the Flint grew the primary by 450 MiB and OOMKilled it (2026-12-16).
-- Before 2026-11-04 only the primary logged (about 6.6 GB for 13.75M rows). With all three, expect roughly 20 GB at steady state; the CNPG volumes autoresize up to 100Gi.
+- Size: 14 days at about 360k rows a day is about 5M rows. At 90 days (31.9M rows, 2026-12-26) the table took 18 GB on disk, 13 GB of it in ten indexes, and its nightly dump was 6.7 GB. The files did not shrink after the cut: Postgres reuses the freed space inside the table, and only `VACUUM FULL`, which locks the table, would return it to the volume.
 
-Grafana dashboard (`grafana-technitium-dashboard` ConfigMap) visualizes query logs from the Postgres datasource; since 2026-12-26 that is Technitium's own load, not the household's. A Grafana datasource is auto-provisioned via sidecar.
+Grafana dashboard (`grafana-technitium-dashboard` ConfigMap) visualizes query logs from the Postgres datasource; since 2026-12-26 that is Technitium's own load, not the household's. It can show at most the 14 days Postgres keeps, so its quick ranges stop at 14 days. A Grafana datasource is auto-provisioned via sidecar.
 
 ### Web UI & Ingress
 
@@ -463,7 +464,7 @@ Priority class is `system-node-critical`; tolerations are permissive (`operator:
 
 ## CoreDNS Configuration
 
-CoreDNS is managed via Terraform in `stacks/technitium/modules/technitium/` — the Corefile ConfigMap lives in `main.tf`, and scaling/PDB are in `coredns.tf` (a `kubernetes_deployment_v1_patch` against the kubeadm-managed Deployment).
+CoreDNS is managed via Terraform in `stacks/technitium/modules/technitium/` — the Corefile ConfigMap lives in `main.tf`, and replicas, anti-affinity and the PDB are in `coredns.tf` (a `null_resource` that runs `kubectl patch` against the kubeadm-managed Deployment).
 
 ```
 .:53 {
@@ -493,7 +494,16 @@ viktorbarzin.lan:53 {
 }
 ```
 
-**Scaling**: 3 replicas, `required` anti-affinity on `kubernetes.io/hostname` (spread across 3 distinct nodes). PodDisruptionBudget `coredns` with `minAvailable=2`.
+**Scaling**: 3 replicas, `required` anti-affinity on `kubernetes.io/hostname` (spread across 3 distinct nodes). PodDisruptionBudget `coredns` with `minAvailable=2`. kubeadm's default is `preferred` anti-affinity, and under it the scheduler put all 3 pods on k8s-master.
+
+How the placement stays in place:
+
+| Path | When it runs | What it does |
+|---|---|---|
+| `coredns.tf` `null_resource.coredns_scale_and_affinity` | Every plan reads the live Deployment. A replica count other than 3, a missing required term, or a leftover `preferred` term makes the next apply run it. | One JSON patch sets `spec.replicas` and the whole `spec.template.spec.affinity`. Then it waits for `rollout status` and checks for 3 pods on 3 nodes. Any failure stops the apply. |
+| k8s-version-upgrade postflight (`coredns-sync.py`) | After each Kubernetes upgrade, after the image sync | Re-applies the rule from the `kube-system/coredns-affinity` ConfigMap, with DNS checks and rollback (`docs/runbooks/k8s-version-upgrade.md`). |
+
+The rule has one source: `local.coredns_affinity` in `coredns.tf`, which also writes the `coredns-affinity` ConfigMap. After a repair, the patch writes the annotation `infra.viktorbarzin.me/coredns-placement-repaired` on the Deployment. The next plan reads that annotation, so it shows no change. A drift therefore shows in the nightly drift detection, and one apply clears it.
 
 **Kyverno ndots injection**: A Kyverno policy injects `ndots:2` on all pods cluster-wide to reduce search domain expansion noise. The template regex is a second layer of defense for any queries that still get expanded.
 
@@ -607,7 +617,7 @@ Devices get automatic DNS registration without manual intervention. See [network
 Summary:
 1. **Kea DHCP** on OPNsense assigns IP (9 reservations across 3 subnets, `playbooks/files/opnsense/dhcp.yml`). DHCP option 6 (DNS servers) is pushed with two IPs per internal subnet: internal resolver + AdGuard public fallback (`94.140.14.14`) — clients survive an internal DNS outage.
 2. **Kea DDNS** sends **TSIG-signed** RFC 2136 dynamic update to Technitium (A + PTR records) — immediate. Key `kea-ddns` (HMAC-SHA256); Technitium enforces both source-IP ACL and TSIG signature on `viktorbarzin.lan` + reverse zones. Off since 2026-07-18 on pfSense and not configured on OPNsense (see "Dynamic updates" above), so DHCP names currently reach DNS through phpipam-import only.
-3. **phpipam-import** CronJob (every 30 min, ADR-0032) records every address in phpIPAM from Kea, OPNsense ARP (after a ping sweep of the home LAN), the Sofia Flint 4 (read for phpIPAM only; its names are not published), the site routers, Kubernetes, WireGuard and Headscale. Names flow into phpIPAM from DHCP and DNS; it publishes to Technitium only the OpenWrt sites' lease names (below) and the names on hand rows (rows whose description does not start with `-- `), marking the records it owns outside the site ranges with the record comment `phpipam`. It never overwrites a record it does not own. `phpipam-pfsense-import`, `phpipam-remote-import` and `phpipam-dns-sync` were replaced by it on 2026-10-13.
+3. **phpipam-import** CronJob (every 30 min, ADR-0032) records every address in phpIPAM from Kea, OPNsense ARP (after a ping sweep of the home LAN), the Sofia Flint 4 (read for phpIPAM; its lease names are not published), the site routers, Kubernetes, WireGuard and Headscale. Names flow into phpIPAM from DHCP and DNS; it publishes to Technitium only the Device registry's names ("Device registry names" below), the OpenWrt sites' lease names (below) and the names on hand rows (rows whose description does not start with `-- `), marking the records it owns outside the site ranges with the record comment `phpipam`. It never overwrites a record it does not own. `phpipam-pfsense-import`, `phpipam-remote-import` and `phpipam-dns-sync` were replaced by it on 2026-10-13.
 
 ### London devices
 
@@ -624,11 +634,22 @@ flowchart LR
   F -->|forwarded over the tunnel| T
 ```
 
-- **Names.** A curated name wins: a Flint static lease (`uci` dhcp `host`) with a `name`, keyed by MAC. For London these are set on the wifi app's manager page (`wifi.viktorbarzin.me/admin`), and the role agent writes them as `lr_<mac hex>` sections (`docs/architecture/london-site.md`, "Device names"); until 2026-11-22 `provision.sh` declared them with `ensure_host`. Otherwise the hostname the device announces, lowercased to `[a-z0-9-]`. A name that already exists outside London (any record type, including Sofia's Kea DDNS names and the Ingress records external-dns writes) gets `-london`; a name several London devices announce gets each one's last four MAC hex digits (`kp115-3011`). A device that announces no name stays unnamed until it is given a curated one.
-- **Ownership.** `phpipam-import` is the only writer of A records that point into London (and, by the same rules, into Valchedrym `192.168.0.0/24` and Mladost 3 `192.168.3.0/24`, with `-valchedrym` and `-mladost3` as the site suffixes). It writes only what differs, and deletes London A records that no current device or hand-made row claims, so a renamed or moved device does not leave its old name behind. Rows it creates in phpIPAM carry a description starting with `-- ` (`-- dhcp london --`, `-- reservation london --`, `-- arp london --`); hand-made rows (`ha-london`, `rpi-london`, `openwrt-london`) are read as fixed names and never changed. A departed device keeps its row and name for 24 hours.
+- **Names.** A hand row's name wins, then a Device registry name ("Device registry names" below), published as the registry holds it. A device the registry has not named gets a curated name: a Flint static lease (`uci` dhcp `host`) with a `name`, keyed by MAC; site-agent writes London's from the registry (`docs/architecture/london-site.md`, "Device names and Site reservations"); until 2026-11-22 `provision.sh` declared them with `ensure_host`. Otherwise the hostname the device announces, lowercased to `[a-z0-9-]`. Such a lease name that already exists outside London (any record type, including Sofia's Kea DDNS names, registry names and the Ingress records external-dns writes) gets `-london`; a name several London devices announce gets each one's last four MAC hex digits (`kp115-3011`). A device that announces no name stays unnamed until it is given a curated one.
+- **Ownership.** `phpipam-import` is the only writer of A records that point into London (and, by the same rules, into Valchedrym `192.168.0.0/24` and Mladost 3 `192.168.3.0/24`, with `-valchedrym` and `-mladost3` as the site suffixes for lease names). It writes only what differs, and deletes London A records that no current device or hand-made row claims, so a renamed or moved device does not leave its old name behind. Rows it creates in phpIPAM carry a description starting with `-- ` (`-- dhcp london --`, `-- reservation london --`, `-- arp london --`); hand-made rows (`ha-london`, `rpi-london`, `openwrt-london`) are read as fixed names and never changed. A departed device keeps its row and name for 24 hours.
 - **London clients.** The Flint forwards `viktorbarzin.lan`, `1.168.192.in-addr.arpa` and `10.in-addr.arpa` to `10.0.20.201` over the tunnel (from `/etc/dnsmasq.servers`), so London clients see the same answers Sofia does. Every other name goes to AdGuard public DNS over TLS (`docs/architecture/london-site.md`, "DNS upstream"). Bare names and `<name>.lan` are still answered by the Flint from its own leases, including while the tunnel is down. GL's firewall drops dnsmasq's TCP fallback (`tcp_dns_leak_drop`), so a forwarded answer larger than 1232 bytes fails; A lookups are far below that.
 - **Code and tests.** `stacks/phpipam/files/phpipam_import.py` and `fetch_sources.sh`, tests in `test_phpipam_import.py` next to them (`cd stacks/phpipam/files && python3 -m unittest test_phpipam_import`). `DRY_RUN=1` prints every write instead of making it.
 - **Before 2026-10-13** the remote import ran hourly with a MariaDB client that could not log in to MySQL 8.4 and discarded the error, so it had written nothing since 2026-04-10; London names were three hand-made records plus three in `technitium-static-records`. `phpipam-pfsense-import` (Sofia) uses the same client and has the same failure; Kea DDNS keeps Sofia's names in DNS independently of it.
+
+### Device registry names
+
+The Device registry (the wifi app, `stacks/wifi`, ADR-0059) holds one name per **Known device**, whatever MACs it uses (`GLOSSARY.md`, "Device identity across sites"). `<name>.viktorbarzin.lan` points at the device's address at the site where it was last seen, at London and at Sofia alike. The importer publishes the name as the registry holds it and adds no site suffix; a name a person chose may name a site, such as `projector-london` (`name.no-site-suffix`, `name.resolves-last-seen`).
+
+- **Source.** Each `phpipam-import` run reads `GET http://wifi.wifi.svc.cluster.local:3000/api/registry/names` with its own bearer token (env `REGISTRY_TOKEN`, from Vault `secret/wifi` `registry_token_phpipam`, which the app accepts on that path only). The answer is TSV, `name site ip macs`, one row per named device at its last-seen site; a device with no current address there is left out. Only pods in the `phpipam` and `claude-sessions` namespaces reach the path: the `wifi` NetworkPolicy admits them on port 3000, and nginx on 10.0.20.215 and the Traefik ingress answer 403 for `/api/registry/` (`consumer.cluster-only`).
+- **Publishing.** Each name is written once per run, as an A record and a PTR, in the same pass as the other names: London addresses through the London rules above, Sofia home LAN addresses (192.168.1.0/24) as A records marked `phpipam` beside the hand-row names, with the PTR in `1.168.192.in-addr.arpa`. The device's MACs get the registry name only at that site and no name at any other. Registry names are claimed before lease names, so no lease takes one. A name with an address in no tracked range, or on the tailnet, is skipped with a `WARN` line.
+- **Precedence.** A hand row with the same name keeps it, and the run logs `WARN registry name ... is a hand row's`. A name another writer holds elsewhere in the zone is not written (`WARN name ... is held elsewhere in DNS`); the registry refuses a name on its reserved list when it is set (`name.unique`), but in phase 1 it does not yet ask Technitium, so a clash with another writer's record shows up here first. A registry name that moves between sites is not a clash with its own old `phpipam` records.
+- **When the registry cannot be read**, the run marks the source `registry` failed, and every DNS pass, A or PTR, only adds missing records: it changes and deletes none, so the registry's names stay as they were. The run exits non-zero (`CronJobFailingRepeatedly`). Without `REGISTRY_URL` or `REGISTRY_TOKEN` it skips the registry and runs as before.
+- **Latency.** A rename or a move reaches DNS within an hour: the job runs every 30 minutes and records have a TTL of 300 s (`outcome.name-follows-in-1h`).
+- **Valchedrym and Mladost 3** follow in phase 2, when their routers report to the registry; until then their names come from their routers' leases with the site suffixes.
 
 ## Automation CronJobs
 
@@ -641,7 +662,7 @@ flowchart LR
 | `technitium-split-horizon-sync` | `15 */6 * * *` | technitium | Split Horizon + DNS Rebinding Protection on all 3 instances |
 | `technitium-dns-optimization` | `30 */6 * * *` | technitium | Min cache TTL 60s, emrsn.org stub zone |
 | `technitium-static-records` | `35 * * * *` | technitium | Internal-only A records for names served by a LoadBalancer rather than an Ingress (currently `turn`) |
-| `phpipam-import` | `*/30 * * * *` | phpipam | Address inventory (ADR-0032): every source → phpIPAM; site lease names and hand-row names → Technitium A + PTR; Sofia home LAN row names → PTR only. Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
+| `phpipam-import` | `*/30 * * * *` | phpipam | Address inventory (ADR-0032): every source → phpIPAM; Device registry names, site lease names and hand-row names → Technitium A + PTR; other Sofia home LAN row names → PTR only. Alerts: `CronJobFailingRepeatedly` for failing runs, `PhpipamImportStale` after 90 min without a run starting |
 
 ### Password Rotation Flow
 
@@ -656,7 +677,7 @@ Vault DB engine rotates password
     1. Logs into Technitium API
     2. Uninstalls MySQL + SQLite query-log plugins (migrated to PG)
     3. Checks PG plugin is loaded (warns if missing)
-    4. Configures PG query logging: the primary's app with 90-day retention,
+    4. Configures PG query logging: the primary's app with 14-day retention,
        the replicas' app with retention off (see Query Logging)
     5. Sets maxLogFileDays=7 on all three instances (see below)
 ```
@@ -692,7 +713,7 @@ password produced the same-looking auth-path failure.
 | Metric Source | Dashboard | Alerts |
 |---------------|-----------|--------|
 | Technitium query logs (PostgreSQL) | Grafana `technitium-dns.json` | — |
-| CoreDNS Prometheus metrics (:9153) | Grafana CoreDNS dashboard | `CoreDNSErrors`, `CoreDNSForwardFailureRate` |
+| CoreDNS Prometheus metrics (:9153) | Grafana CoreDNS dashboard | `CoreDNSErrors`, `CoreDNSForwardFailureRate`, `CoreDNSOnOneNode` (Ready pods on fewer than 2 nodes) |
 | Technitium zone-sync CronJob (Pushgateway) | — | `TechnitiumZoneSyncFailed`, `TechnitiumZoneSyncStale`, `TechnitiumZoneCountMismatch` |
 | Technitium DNS pod availability | — | `TechnitiumDNSDown` |
 | blackbox SOA probe, job `technitium-soa` (each instance x `viktorbarzin.me`, `viktorbarzin.lan`) | — | `TechnitiumReplicaSerialBehind` (a replica's serial differs from the primary's for 10 min), `TechnitiumSOAProbeFailed` |
@@ -824,7 +845,7 @@ For internal `.viktorbarzin.lan` records:
 0. A service behind Traefik needs nothing: give its Ingress a `*.viktorbarzin.lan` host (`root_domain = "viktorbarzin.lan"` on `ingress_factory`) and external-dns writes the A record on the primary within seconds, and deletes it when the Ingress goes away. The replicas follow in seconds by NOTIFY; OPNsense's Unbound copy follows on its SOA refresh, up to 15 minutes. Hosts on a Traefik IngressRoute with no Ingress object are not covered; declare those in `technitium-static-records`.
 1. In the phpIPAM web UI (`phpipam.viktorbarzin.me`), set the hostname on the address and give it a description that does not start with `-- ` (that makes it a hand row, which the importer never changes)
 2. Within 30 minutes `phpipam-import` publishes it to Technitium, unless the name already points elsewhere (it logs a warning and leaves it)
-3. A London, Valchedrym or Mladost 3 device is better named with a static lease on its site router (for London, a name on the wifi app's manager page, `wifi.viktorbarzin.me/admin`)
+3. A London or Sofia device is better named in the Device registry (`devices.viktorbarzin.me`: the device's owner on its own page, or Viktor on `/admin`), which names it at whichever site it was last seen; a Valchedrym or Mladost 3 device with a static lease on its site router
 4. Or add directly in Technitium web UI (`technitium.viktorbarzin.me`), or declaratively in `technitium-static-records` (`.lan` only)
 
 ### Cloud App hosts

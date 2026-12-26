@@ -52,4 +52,24 @@
         <allowed_disk>backups</allowed_disk>
         <allowed_path>/backups/</allowed_path>
     </backups>
+
+    <!-- The device registry (stacks/wifi, wifi specs/001-device-registry,
+         logs.resolve-at-query) for the dictionary netsec.devices_by_mac
+         (schema.sql). The bearer token comes from the env var, which the
+         wifi-registry Secret fills (main.tf), so it is in neither this public
+         repo nor the DDL. Checked on 26.11.22.26: the dictionary sends this
+         header, and without the env var the server still starts and only
+         this dictionary fails to load. -->
+    <named_collections>
+        <wifi_registry>
+            <url>http://wifi.wifi.svc.cluster.local:3000/api/registry/macs.tsv</url>
+            <format>TSVWithNames</format>
+            <headers>
+                <header>
+                    <name>Authorization</name>
+                    <value from_env="WIFI_REGISTRY_AUTH"/>
+                </header>
+            </headers>
+        </wifi_registry>
+    </named_collections>
 </clickhouse>

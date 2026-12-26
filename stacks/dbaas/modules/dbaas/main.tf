@@ -75,15 +75,18 @@ resource "kubernetes_resource_quota" "dbaas" {
   }
 }
 
-#### MYSQL — Standalone (migration target)
+#### MYSQL — base config
 #
+# The 8.4 StatefulSet `mysql-standalone` that first used this file was the
+# rollback copy after the 26.x move and was removed on 2026-12-26 with its
+# PVC; mysql-v26-cnf below derives from this config map, which keeps its name.
 # Standalone MySQL without Group Replication. Eliminates ~95 GB/day of GR
 # write overhead (binlog, relay log, XCom cache). The 20 tenant databases held
 # ~35 MB when this was written; they hold 7,830 MB across 692 tables as of
 # 2026-09-04, which is worth knowing before quoting any dump-and-restore
 # window from the old number.
 # Binary logging disabled entirely (skip-log-bin) since no replication needed.
-# Uses official mysql:8.4 image (Bitnami images deprecated by Broadcom Aug 2025).
+# Uses the official mysql image (Bitnami images deprecated by Broadcom Aug 2025).
 
 resource "kubernetes_config_map" "mysql_standalone_cnf" {
   metadata {
@@ -132,7 +135,11 @@ resource "kubernetes_config_map" "mysql_standalone_cnf" {
       # reason above. Dynamic (SET GLOBAL), no restart.
       innodb_idle_flush_pct=1
       innodb_redo_log_capacity=1073741824
-      innodb_buffer_pool_size=2147483648
+      # 2 GiB -> 256 MiB, 2026-12-26: seven of nine tenants moved to Postgres
+      # (docs/plans/2026-12-26-mysql-to-postgres-plan.md). The two that stay,
+      # Uptime Kuma and phpIPAM, hold about 94 MB. With a pool under 1 GiB
+      # InnoDB runs 1 pool instance, so innodb_page_cleaners below clamps to 1.
+      innodb_buffer_pool_size=268435456
       # DETECT_ONLY: stop writing full page content to the doublewrite buffer
       # (~halves page-flush writes on the IOPS-bound sdc) while keeping torn-page
       # DETECTION; recovery is restore-from-backup. OK with BBU+UPS+daily
@@ -193,220 +200,6 @@ resource "kubernetes_config_map" "mysql_standalone_cnf" {
   }
 }
 
-resource "kubernetes_stateful_set_v1" "mysql_standalone" {
-  metadata {
-    name      = "mysql-standalone"
-    namespace = kubernetes_namespace.dbaas.metadata[0].name
-    labels = {
-      "app.kubernetes.io/name"      = "mysql"
-      "app.kubernetes.io/instance"  = "mysql-standalone"
-      "app.kubernetes.io/component" = "primary"
-      # Declared because the sync-tier-label-from-namespace Kyverno policy
-      # stamps it live; without it every apply strips the label and the
-      # policy re-adds it (perma-drift that fed provider identity bugs).
-      tier = var.tier
-    }
-    # The MySQL version is the image pin below. Renovate proposes 8.4.x
-    # patch and minor bumps through the CI rails and holds majors
-    # (renovate.json5). Keel no longer manages it, so the former
-    # keel.sh/policy = "never" opt-out annotation is gone.
-  }
-  spec {
-    service_name = "mysql-standalone"
-    # 0 since 2026-10-19: the rollback copy is stopped, its PVC
-    # data-mysql-standalone-0 is kept. The nightly 26.7 mysqldump was
-    # restore-tested first (docs/runbooks/mysql-major-upgrade.md). To bring
-    # it back, set 1 and apply dbaas: the pod reattaches the PVC and starts
-    # with super_read_only=ON from its persisted config.
-    replicas = 0
-
-    selector {
-      match_labels = {
-        "app.kubernetes.io/instance"  = "mysql-standalone"
-        "app.kubernetes.io/component" = "primary"
-      }
-    }
-
-    template {
-      metadata {
-        labels = {
-          "app.kubernetes.io/name"      = "mysql"
-          "app.kubernetes.io/instance"  = "mysql-standalone"
-          "app.kubernetes.io/component" = "primary"
-        }
-      }
-      spec {
-        # 90s (was default 30) so InnoDB fast-shutdown finishes cleanly on a
-        # node/host shutdown instead of self-SIGKILLing -> InnoDB crash recovery
-        # on boot (2026-07-19 shutdown tuning; complements the startup_probe).
-        termination_grace_period_seconds = 90
-
-        affinity {
-          node_affinity {
-            required_during_scheduling_ignored_during_execution {
-              node_selector_term {
-                match_expressions {
-                  key      = "nvidia.com/gpu.present"
-                  operator = "NotIn"
-                  values   = ["true"]
-                }
-              }
-            }
-          }
-        }
-
-        container {
-          name = "mysql"
-          # Pinned to mysql:8.4.8. Read this before bumping it.
-          #
-          # 2026-05-18: an automatic bump to 8.4.9 stalled in the in-server
-          # data-dictionary upgrade (80408 -> 80409): about 24s of writes, then
-          # no progress and no CPU. Recovery took ~25 min of full MySQL
-          # downtime, with Forgejo, the registry and 7 apps down behind it
-          # (code-eme8 outage, code-k40p recovery).
-          #
-          # 2026-09-04 rehearsal (bead code-963q, memory #2237) disproved the
-          # low-IO-settings theory: a throwaway copy on the same storage class,
-          # restored to 692 tables / 7,584 MB with row counts matching prod,
-          # upgraded in place 8.4.8 -> 8.4.9 in 33.7s at the original settings,
-          # 8.4.9 -> 8.4.11 in 10.3s, and 8.4.8 -> 8.4.11 in one hop in 6.9s.
-          # An in-place image bump worked on that copy, so the wipe + re-init
-          # path in docs/plans/2026-05-19-mysql-8.4.9-upgrade-{design,plan}.md
-          # is no longer the planned route. Causes of the May stall that are still untested: client
-          # load (20 apps reconnecting, none in the rehearsal), repeated
-          # liveness kills mid-upgrade (the startup_probe added 2026-07-19 now
-          # gives 5 min before liveness arms), and MySQL Bug #117983 (memory
-          # growth when upgrading with thousands of tables; limit was 4Gi in
-          # May, 6Gi now).
-          #
-          # To bump: take a fresh dump first (mysql-backup CronJob), then
-          # change the tag. Restore path: docs/runbooks/restore-mysql.md.
-          #
-          # Since 2026-10-15 this instance is the ROLLBACK COPY for the move to
-          # MySQL 26.7 (mysql_v26 below). It runs with super_read_only=ON,
-          # persisted in its datadir (mysqld-auto.cnf), holds the data as of
-          # the cutover, and no Service sends consumers to it. Keep it on
-          # 8.4.8: do not bump it. Rollback: docs/runbooks/mysql-major-upgrade.md.
-          image = "mysql:8.4.8"
-
-          port {
-            container_port = 3306
-            name           = "mysql"
-          }
-
-          env {
-            name = "MYSQL_ROOT_PASSWORD"
-            value_from {
-              secret_key_ref {
-                name = kubernetes_manifest.external_secret["cluster-secret"].manifest.spec.target.name
-                key  = "ROOT_PASSWORD"
-              }
-            }
-          }
-
-          resources {
-            requests = {
-              cpu    = "250m"
-              memory = "4Gi"
-            }
-            # 6Gi (was 4Gi) — code-oflt 2026-06-30: headroom for the 2Gi InnoDB
-            # buffer pool (was 1Gi); the pod was already at ~3.7Gi/4Gi (near OOM).
-            limits = {
-              memory = "6Gi"
-            }
-          }
-
-          volume_mount {
-            name       = "data"
-            mount_path = "/var/lib/mysql"
-          }
-
-          volume_mount {
-            name       = "config"
-            mount_path = "/etc/mysql/conf.d"
-            read_only  = true
-          }
-
-          # startup_probe gates liveness/readiness until MySQL first answers.
-          # Without it, after an UNCLEAN stop (power-loss reboot) InnoDB crash
-          # recovery can exceed the liveness budget (30s + 3*10s ~= 60s) and the
-          # kubelet SIGKILLs mysqld mid-recovery (exit 137) -> restart -> recovery
-          # restarts -> crashloop. 30*10s = 5min budget covers recovery for this
-          # DB's size; liveness only arms after the first successful ping.
-          # (reboot self-heal, 2026-07-19; code-avx0 sibling for InnoDB recovery)
-          startup_probe {
-            exec {
-              command = ["mysqladmin", "ping", "-h", "localhost"]
-            }
-            period_seconds    = 10
-            timeout_seconds   = 5
-            failure_threshold = 30
-          }
-
-          liveness_probe {
-            exec {
-              command = ["mysqladmin", "ping", "-h", "localhost"]
-            }
-            initial_delay_seconds = 30
-            period_seconds        = 10
-            timeout_seconds       = 5
-            failure_threshold     = 3
-          }
-
-          readiness_probe {
-            exec {
-              command = ["mysqladmin", "ping", "-h", "localhost"]
-            }
-            initial_delay_seconds = 10
-            period_seconds        = 10
-            timeout_seconds       = 5
-            failure_threshold     = 3
-          }
-        }
-
-        volume {
-          name = "config"
-          config_map {
-            name = kubernetes_config_map.mysql_standalone_cnf.metadata[0].name
-          }
-        }
-      }
-    }
-
-    volume_claim_template {
-      metadata {
-        name = "data"
-        annotations = {
-          "resize.topolvm.io/threshold"     = "10%"
-          "resize.topolvm.io/increase"      = "100%"
-          "resize.topolvm.io/storage_limit" = "50Gi"
-        }
-      }
-      spec {
-        access_modes       = ["ReadWriteOnce"]
-        storage_class_name = "proxmox-lvm-encrypted"
-        resources {
-          requests = {
-            storage = "5Gi"
-          }
-        }
-      }
-    }
-  }
-
-  lifecycle {
-    ignore_changes = [
-      spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      # StatefulSet volumeClaimTemplates are immutable post-creation, and the
-      # pvc-autoresizer rewrites their annotations on the live object
-      # (storage_limit/threshold), so TF's desired VCT can never apply and a
-      # broad `dbaas` apply errors out. The autoresizer owns PVC sizing; ignore
-      # the VCT so other STS changes (e.g. resources) apply cleanly. (code-oflt 2026-06-30)
-      spec[0].volume_claim_template,
-    ]
-  }
-}
-
 # Compatibility service: mysql.dbaas.svc.cluster.local:3306
 # Every MySQL consumer (apps, Vault's database engine, mysqld-exporter,
 # phpMyAdmin, the backup CronJobs) connects through this Service, so
@@ -428,7 +221,7 @@ resource "kubernetes_service" "mysql" {
     }
   }
 
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 }
 
 #### MYSQL 26.x (blue-green target, 2026-10-15)
@@ -439,9 +232,9 @@ resource "kubernetes_service" "mysql" {
 # releases cannot be downgraded in place, so the move is blue-green: a fresh
 # 26.7 instance with its own PVC, loaded from a per-database mysqldump of
 # mysql-standalone, with the `mysql` Service switched over in one place
-# (local.mysql_active). mysql-standalone stays running, pinned to 8.4.8 and
-# set to super_read_only (SET PERSIST, so it survives restarts), as the
-# rollback copy. Rollback steps: docs/runbooks/mysql-major-upgrade.md.
+# (local.mysql_active). mysql-standalone was kept read-only as the rollback
+# copy until 2026-12-26, when it and its PVC were removed; a rollback now
+# restores the nightly per-database dumps (docs/runbooks/restore-mysql.md).
 #
 # Config is the mysql-standalone file minus `mysql-native-password=ON`: the
 # mysql_native_password plugin was removed in 9.0 and the option would stop
@@ -529,13 +322,17 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
             }
           }
 
+          # 4Gi/6Gi -> 1Gi/2Gi, 2026-12-26, with the 256 MiB buffer pool. On
+          # 2026-12-26 MySQL allocated 0.5 GiB outside the pool plus about
+          # 0.5 GiB the allocator kept. Lower the request to the 7-day peak
+          # plus 20% once a week of data exists (the plan's step 8).
           resources {
             requests = {
               cpu    = "250m"
-              memory = "4Gi"
+              memory = "1Gi"
             }
             limits = {
-              memory = "6Gi"
+              memory = "2Gi"
             }
           }
 
@@ -615,8 +412,7 @@ resource "kubernetes_stateful_set_v1" "mysql_v26" {
   lifecycle {
     ignore_changes = [
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
-      # Same reason as mysql_standalone: the pvc-autoresizer owns PVC sizing
-      # and the VCT is immutable.
+      # The pvc-autoresizer owns PVC sizing and the VCT is immutable.
       spec[0].volume_claim_template,
     ]
   }
@@ -682,7 +478,7 @@ locals {
 resource "null_resource" "mysql_static_user" {
   for_each = local.mysql_static_users
 
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username         = each.key
@@ -705,7 +501,7 @@ EOT
 }
 
 # =============================================================================
-# mysqld_exporter for mysql-standalone
+# mysqld_exporter for the active MySQL
 # =============================================================================
 # Prometheus metrics for MySQL (mysql_up, status and InnoDB counters), so the
 # DB checks and the MySQLNotServing alert have a signal that reads MySQL itself
@@ -734,7 +530,7 @@ locals {
 }
 
 resource "null_resource" "mysql_exporter_user" {
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username         = local.mysql_exporter_user
@@ -763,7 +559,7 @@ EOT
 # password is owned by Vault (static role `mysql-verify-probe`, stacks/vault),
 # so this only creates the user and never resets the password.
 resource "null_resource" "mysql_verify_probe_user" {
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username = "verify_probe"
@@ -790,7 +586,7 @@ EOT
 # limit 3. The password is owned by Vault (static role `mysql-phpipam-read`,
 # stacks/vault), so this only creates the user and never resets the password.
 resource "null_resource" "mysql_phpipam_read_user" {
-  depends_on = [kubernetes_stateful_set_v1.mysql_standalone, kubernetes_stateful_set_v1.mysql_v26]
+  depends_on = [kubernetes_stateful_set_v1.mysql_v26]
 
   triggers = {
     username = "phpipam_read"
@@ -1754,11 +1550,12 @@ resource "null_resource" "pg_cluster_v18" {
   triggers = {
     instances      = tostring(var.pg_cluster_v18_instances)
     image          = var.pg_cluster_v18_image
-    storage_size   = "40Gi"
+    storage_size   = "80Gi"
     storage_class  = "proxmox-lvm-encrypted-sas"
-    memory_limit   = "5Gi"
-    memory_request = "3328Mi"
-    pg_params      = "v5-checkpoint-60min-prewarm-3600"
+    memory_limit   = "7Gi"
+    memory_request = "4352Mi"
+    pg_params      = "v8-sb3072-conn400-archive5min-keepalive60"
+    update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
     monitoring     = "custom-queries-v1"
@@ -1766,6 +1563,11 @@ resource "null_resource" "pg_cluster_v18" {
     # pg_hba rules (local.pg_cluster_v18_pg_hba). CNPG reloads on a
     # pg_hba change; it does not restart an instance.
     pg_hba = sha1(jsonencode(local.pg_cluster_v18_pg_hba))
+    # WAL archive to Garage through the Barman Cloud plugin (wal_archive.tf).
+    plugins = "barman-cloud-v1"
+    # smartShutdownTimeout (spec comment below). Not in the pod spec, so a
+    # change rolls no instance.
+    smart_shutdown = "0"
   }
 
   provisioner "local-exec" {
@@ -1789,7 +1591,22 @@ resource "null_resource" "pg_cluster_v18" {
           topologyKey: kubernetes.io/hostname
         imageName: ${var.pg_cluster_v18_image}
         primaryUpdateStrategy: unsupervised
-        primaryUpdateMethod: restart
+        # switchover since 2026-12-26 (MySQL to Postgres plan): a restart of
+        # the primary in place refused new connections for up to 3 min
+        # (smartShutdownTimeout 180); a switchover promotes the already
+        # restarted replica first, so writes pause for seconds.
+        primaryUpdateMethod: switchover
+        # 0 since 2026-12-26 (was 180, the default CNPG 1.30 stored when the
+        # Cluster was created). When an instance stops, the instance manager
+        # skips the smart shutdown and goes straight to a fast one after its
+        # CHECKPOINT. A smart shutdown refuses every new connection and waits
+        # for the open ones to close, and pooled clients never close theirs,
+        # so it always ran the full 180 s: when CNPG restarted the primary in
+        # place to add the WAL-archiver sidecar, that wait was 3 of the 5
+        # minutes with no writes. CNPG 1.31 made 0 the default for this
+        # reason. Switchovers are unaffected: the old primary always gets a
+        # fast shutdown, bounded by switchoverDelay.
+        smartShutdownTimeout: 0
         # Liveness and the primary isolation check, loosened 2026-10-19 (Viktor
         # chose this over moving etcd off the shared pve HDD). The primary's
         # liveness probe asks the apiserver for this Cluster; with the 1000 ms
@@ -1868,10 +1685,15 @@ resource "null_resource" "pg_cluster_v18" {
             # rollout (docs/agents/databases.md). 300 left -42. Memory: anon
             # 1.06-1.27 GB + shmem 2.25 GB on the primary, 6.6 to 9.6 MiB anon
             # per backend, so 50 more slots need at most 480 MiB of the 5Gi.
-            max_connections: "350"
-            shared_buffers: "2048MB"
-            # 3072MB -> 4096MB with the 5Gi limit, 2026-11-16. A planner hint only.
-            effective_cache_size: "4096MB"
+            # 350 -> 400 and shared_buffers 2048MB -> 3072MB, 2026-12-26: seven
+            # apps move here from MySQL (docs/plans/2026-12-26-mysql-to-postgres-plan.md).
+            # Their role limits add 97; they peaked at 28 connections on MySQL.
+            # The 2 GB pool was full (dawarich) and evicting ~250 buffers/s
+            # before Nextcloud's ~0.65 GB working set arrives.
+            max_connections: "400"
+            shared_buffers: "3072MB"
+            # 4096MB -> 5120MB with the 7Gi limit, 2026-12-26. A planner hint only.
+            effective_cache_size: "5120MB"
             work_mem: "16MB"
             wal_compression: "zstd"
             random_page_cost: "4"
@@ -1895,8 +1717,31 @@ resource "null_resource" "pg_cluster_v18" {
             # behind during an outage, so it can catch up instead of needing a
             # re-clone. Costs disk space in pg_wal only.
             wal_keep_size: "2GB"
-            archive_timeout: "0"
+            # "0" until 2026-12-26, when nothing stood behind archive_command.
+            # 5min since the WAL archive (wal_archive.tf): a segment is
+            # archived when it fills or 5 min after the first write in it,
+            # so a point-in-time restore loses at most about 5 min. Cost: up
+            # to 288 segment switches a day. Reload only (sighup).
+            archive_timeout: "5min"
             commit_delay: "2500"
+            # Server-side TCP keepalives, 2026-12-26 (audit phase 4,
+            # docs/plans/2026-12-26-infra-audit-followups.md). At 0 the kernel
+            # default applied: the first probe after 7200 s idle, so a pod that
+            # died without closing its sockets held its backends for over 2 h
+            # (at least 30 after the k8s-node2 reboot that day). Now an idle
+            # socket is probed after 60 s, every 10 s, and dropped after 6
+            # unanswered probes: about 2 min. tcp_user_timeout 120000 equals
+            # 60 + 6 x 10 s: with it set, Linux closes a keepalive-probed
+            # socket once that much time has passed with no reply and ignores
+            # the probe count, so a smaller value would cut the 2 min short.
+            # It also caps sends to a dead peer at 2 min instead of the ~15
+            # min of retransmits. Context user: reload only, no restart. A
+            # session applies them when it next processes a command, so a
+            # socket that was already idle keeps the kernel default.
+            tcp_keepalives_idle: "60"
+            tcp_keepalives_interval: "10"
+            tcp_keepalives_count: "6"
+            tcp_user_timeout: "120000"
           enableAlterSystem: true
         # Primary lease timings, 2026-12-10 (defaults 15/10/2). The primary
         # renews the dbaas/pg-cluster-v18 Lease every retryPeriodSeconds, an
@@ -1911,6 +1756,21 @@ resource "null_resource" "pg_cluster_v18" {
         # 60 > 40 > 10 * 1.2. The primary reads these when it acquires the
         # lease, so they take effect at its next restart or switchover; CNPG
         # 1.30.2 does not roll pods for this change.
+        # WAL archive and base backups (wal_archive.tf, ObjectStore
+        # pg-cluster-v18-wal). The plugin injects its sidecar into each
+        # instance pod, so adding or removing this rolls the instances. The
+        # replica goes first, but CNPG 1.30 then restarts the PRIMARY IN
+        # PLACE, not by switchover ("Primary is missing the WAL-archiver
+        # sidecar; recreating it in place instead of switching over"), so
+        # writes stop until it is back. On 2026-12-26 that restart met etcd
+        # timeouts and ended in a failover to the replica: writes were down
+        # 17:14-17:19 UTC. Change this only in a maintenance window. Only
+        # the primary archives.
+        plugins:
+          - name: barman-cloud.cloudnative-pg.io
+            isWALArchiver: true
+            parameters:
+              barmanObjectName: pg-cluster-v18-wal
         primaryLease:
           leaseDurationSeconds: 60
           renewDeadlineSeconds: 40
@@ -1927,7 +1787,10 @@ resource "null_resource" "pg_cluster_v18" {
             - name: pg-custom-queries
               key: queries
         storage:
-          size: 40Gi
+          # 40Gi -> 80Gi, 2026-12-26: the autoresizer had grown the PVCs to
+          # 58Gi with 11 GB free, and Nextcloud's convert-type writes several
+          # GB of data and WAL in one go (the plan's disk gate).
+          size: 80Gi
           # The SAS RAID1 (VG sas) since 2026-11-03: database engines live
           # there. Applies to instances created from now on; existing ones move
           # by being rebuilt one at a time (docs/architecture/storage.md).
@@ -1941,11 +1804,13 @@ resource "null_resource" "pg_cluster_v18" {
           # of free requests and the N-1 margin of
           # ClusterCannotTolerateNonGpuNodeLoss drops from 12.7 to 11.7 GiB
           # (measured 2026-11-16).
+          # 3328Mi/5Gi -> 4352Mi/7Gi, 2026-12-26: +1 GiB of shared_buffers.
+          # The primary's 7-day peak was 4.97 GiB against the 5Gi limit.
           requests:
             cpu: "50m"
-            memory: "3328Mi"
+            memory: "4352Mi"
           limits:
-            memory: "5Gi"
+            memory: "7Gi"
       EOF
     EOT
   }
@@ -2744,17 +2609,24 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out"
                   fi
                 done
-                # Rotate — 14 day retention. Top-level dump_*.sql.gz are the old
-                # full dumps, which stop being written on 2026-11-03 and age out.
+                # Rotate. Every dump keeps retention_days. wrongmove keeps
+                # wrongmove_retention_days instead: its dump is about 4 GB a night
+                # (57.6 GB of the 82 GB at 14 days), and the pg-cluster-v18 WAL
+                # archive gives 14 days of point-in-time restore (Viktor, 2026-12-26).
+                # Top-level dump_*.sql.gz are the old full dumps, which stop being
+                # written on 2026-11-03 and age out.
+                retention_days=14
+                wrongmove_retention_days=7
                 cd /backup
-                find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +14 -delete
-                find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +14 -delete
-                find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +14 -delete
-                find /backup/per-db -name "dump_*.dump*" -type f -mtime +14 -delete
-                # Same 14 days for Cloud's nightly and on-demand dumps. A .part
+                find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +$retention_days -delete
+                find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +$retention_days -delete
+                find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +$retention_days -delete
+                find /backup/per-db -name "dump_*.dump*" -type f -mtime +$retention_days -delete
+                find /backup/per-db/wrongmove -name "dump_*.dump*" -type f -mtime +$wrongmove_retention_days -delete
+                # Same retention_days for Cloud's nightly and on-demand dumps. A .part
                 # file is an on-demand dump whose Job died before it finished.
-                find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +14 -delete
-                find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +14 -delete
+                find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +$retention_days -delete
+                find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +$retention_days -delete
                 find /backup/cloud-manual -name "*.part" -type f -mtime +1 -delete
                 _dur=$(($(date +%s) - _t0))
                 _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)

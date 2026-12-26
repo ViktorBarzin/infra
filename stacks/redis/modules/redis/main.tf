@@ -592,10 +592,12 @@ resource "kubernetes_cron_job_v1" "redis-backup" {
 # CONFIGURED but idle (3): authentik (5 running pods carry the env; it opens
 #   connections lazily), redis itself (the redis-backup CronJob below runs
 #   weekly and connects to redis-master.redis), uptime-kuma (Redis monitor).
-# PARKED at 0/0 replicas but configured (4): affine, grampsweb, netbox, ytdlp
+# PARKED at 0/0 replicas but configured (3): affine, grampsweb, ytdlp
 #   (its yt-highlights deployment). Each live Deployment spec still names
 #   redis-master, so scaling one back up must not hit a closed port. Drop a
 #   name here if its stack is ever retired.
+# Retired since the snapshot, and dropped from the list: realestate-crawler
+#   (the old Wrongmove app) and netbox, on 2026-12-26.
 #
 # Two extra rules cover the exporter sidecar on 9121: Prometheus scrapes the
 # pod IP directly from the monitoring namespace, and the sidecar's httpGet
@@ -634,10 +636,8 @@ locals {
     # mailserver, added 2026-10-31: rspamd keeps Bayes, history and replies
     # state in db 5.
     "mailserver",
-    "netbox",
     "nextcloud",
     "paperless-ngx",
-    "realestate-crawler",
     "redis",
     # rybbit, added 2026-11-09: Rybbit 2.9 keeps sessions, sticky identity and
     # bot counters in Redis (ADR-0041). It cannot pick a database, so it uses

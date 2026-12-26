@@ -4,6 +4,8 @@
 # R730, and with it alloy-syslog (system.log_ip, 10.0.20.208), is down.
 # logd keeps the log in RAM only; nothing here writes the flash.
 # Log Center files it in /volume1/Backup/Viki/logs/SYNOSYSLOGDB__ARCH.DB
+# The relay sends it at warning at most, so Log Center's err mail never fires
+# for the Flint (sofia-syslog-nas.lua).
 # (docs/architecture/networking.md, "Sofia home router").
 # Installed by scripts/sofia-flint/provision.sh.
 START=99
@@ -11,8 +13,16 @@ USE_PROCD=1
 
 start_service() {
 	procd_open_instance
-	procd_set_param command /sbin/logread -f -u -h "$(uci -q get system.@system[0].hostname)" -r 192.168.1.13 514 -p /var/run/logread.nas.pid
+	procd_set_param command /usr/bin/lua /usr/libexec/sofia-syslog-nas.lua "$(uci -q get system.@system[0].hostname)" 192.168.1.13 514
 	procd_set_param respawn 3600 5 0
 	procd_set_param stderr 1
 	procd_close_instance
+}
+
+# The relay's logread child would outlive it (SIGPIPE is ignored under procd).
+stop_service() {
+	local pid
+	pid=$(cat /var/run/sofia-syslog-nas.logread 2>/dev/null)
+	[ -n "$pid" ] && grep -qF sofia-syslog-nas.logread "/proc/$pid/cmdline" 2>/dev/null && kill "$pid"
+	return 0
 }

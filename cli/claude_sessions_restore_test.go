@@ -20,7 +20,7 @@ type memSource struct {
 }
 
 func newMemSource(f *fakeClickHouse) *memSource {
-	return &memSource{lines: f.rows("lines"), files: f.rows("files"), hFiles: f.rows("home_files"), hLines: f.rows("home_lines"),
+	return &memSource{lines: f.rows("lines_in"), files: f.rows("files"), hFiles: f.rows("home_files"), hLines: f.rows("home_lines"),
 		cLines: f.rows("codex_lines"), pLines: f.rows("pi_lines")}
 }
 

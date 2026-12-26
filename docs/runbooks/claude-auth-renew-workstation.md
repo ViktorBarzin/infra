@@ -181,7 +181,7 @@ forbidden shared token, and it never crosses OS users.
    siblings), (b) versioned by Vault KV v2 with `max_versions=50` on these paths
    (an accidental overwrite is recoverable via `vault kv get -version=<n>` / `kv
    rollback`), and (c) captured in the weekly `vault-raft-backup` snapshot (→ NFS →
-   Synology offsite). Once a `setup_token` is active, `claude-auth-sync` stops the
+   the Synology). Once a `setup_token` is active, `claude-auth-sync` stops the
    6-hourly write to this path, so the token version stays stable.
 
 **Disable it:** clear the field (`vault kv patch -method=rw
