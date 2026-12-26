@@ -239,7 +239,7 @@ func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bo
 		if vm.Status != "running" || vm.QMP != "running" {
 			continue
 		}
-		if vm.Agent {
+		if vm.agentJudged() {
 			// Only the wrapper's own answer counts. An ssh error or timeout
 			// leaves the agent unknown, never hung.
 			out, err := b.host.call("agent-ping", strconv.Itoa(vm.ID))

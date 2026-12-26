@@ -1230,12 +1230,14 @@
       changed_when: false
       check_mode: false
       loop:
-        - { field: pve_root_ssh_public_key, options: 'from="192.168.1.1",no-agent-forwarding,no-X11-forwarding' }
+        - { field: pve_root_ssh_public_key, options: 'from="192.168.1.1,192.168.1.10",no-agent-forwarding,no-X11-forwarding' }
         - { field: pve_selftest_ssh_public_key, options: 'command="true",restrict,from="192.168.1.1"' }
       loop_control:
         label: "{{ item.field }}"
       tags: [breakglass-host]
 
+    # pve_root also from rpi-sofia (192.168.1.10): the second way in, when the
+    # router's routing or tailscale is down (alias pve-via-pi on the host).
     - name: Let the break-glass host's keys in on :52222 from the router's address
       ansible.posix.authorized_key:
         user: root
