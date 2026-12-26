@@ -2,9 +2,40 @@
 # nfs-mirror — local 2nd copy of /srv/nfs (selective) → /mnt/backup
 #
 # Deploy to PVE host at /usr/local/bin/nfs-mirror.
-# Schedule: daily 02:00 via nfs-mirror.timer (OnCalendar=*-*-* 02:00:00,
-#           Persistent=true). The header used to say weekly Mon 04:00; the
-#           unit on the host disagreed, checked 2026-08-22.
+# Schedule: nightly, a step of nightly-chain (scripts/nightly-chain.sh) after
+#           the DB dumps. Its own nfs-mirror.timer stays disabled.
+#
+# Usage: nfs-mirror [--full]
+#
+# TWO MODES (2026-12-26). On 2026-12-25 a full pass took 31.5 min: rsync
+# walked 1,756,271 entries (426k directories) on two HDDs to copy about 8-9k
+# files (15.7 GB). The walk, not the copy, is the cost. So:
+#   incremental (nightly)  rsync only the top-level trees of /srv/nfs that
+#       nfs-change-tracker saw change since the last successful run. About
+#       35 of 132 trees change on a given day. Each tree is a source of the
+#       form /srv/nfs/./<tree> with --relative, so paths on /mnt/backup and
+#       the root-anchored excludes below are the same as in a full walk, and
+#       --delete reaches only inside the listed trees. Proved on rsync 3.2.8
+#       and the host's 3.5.0: an unlisted tree, a file at the /mnt/backup root
+#       and the excluded receiver dirs (/pvc-data/, /vzdump/, ...) are not
+#       touched. Working by tree, not by file, is deliberate: the tracker
+#       ignores *-wal/-shm/-journal files, and a new directory's first files
+#       land before inotify watches it, but both still mark their tree.
+#   full walk  the whole of /srv/nfs, as every night before. Runs on Sunday,
+#       with --full, when the state below is missing or unreadable, when the
+#       change log cannot be taken, and when the tracker is not running or
+#       started after the last successful run (a reboot or crash, whose gap
+#       the log does not cover). It catches whatever inotify missed (queue
+#       overflow) and removes trees deleted from /srv/nfs, which incremental
+#       mode skips.
+# The trees come from nfs-changes-take (scripts/nfs-changes-take.sh), the one
+# reader of /mnt/backup/.nfs-changes.log: offsite-sync-backup empties that log
+# about an hour after this step, so this script cannot read it directly.
+# State, in STATE_DIR (/var/lib/nfs-mirror):
+#   changed-trees  trees nfs-changes-take recorded and nobody claimed yet
+#   claimed-trees  trees this script took for a run; removed only after a
+#                  run succeeds, so a failed run's trees come back next night
+#   last-success   start time (epoch) of the last successful run, either mode
 #
 # ROLE in the 3-2-1 strategy:
 #   Copy 1 (sdc):       /srv/nfs/* (live PVE NFS)
@@ -49,6 +80,15 @@ SRC="${NFS_MIRROR_SRC:-/srv/nfs/}"
 DST="${NFS_MIRROR_DST:-/mnt/backup/}"
 LOG="${NFS_MIRROR_LOG:-/var/log/nfs-mirror.log}"
 LOCKFILE="${NFS_MIRROR_LOCKFILE:-/run/nfs-mirror.lock}"
+STATE_DIR="${NFS_MIRROR_STATE:-/var/lib/nfs-mirror}"
+TREES_PENDING="${STATE_DIR}/changed-trees"
+CLAIMED="${STATE_DIR}/claimed-trees"
+LAST_SUCCESS="${STATE_DIR}/last-success"
+NFS_CHANGES_TAKE="${NFS_CHANGES_TAKE:-/usr/local/bin/nfs-changes-take}"
+TRACKER_UNIT=nfs-change-tracker.service
+# Day of the weekly full walk, as date +%u (7 = Sunday, host local time).
+FULL_WEEKDAY=7
+TODAY="${NFS_MIRROR_TODAY:-$(date +%u)}"
 # Manifest of files changed under /mnt/backup since the last offsite-sync.
 # offsite-sync-backup Step 1 reads this and rsyncs the listed files to Synology
 # pve-backup/ on its next daily run. Without populating it, nfs-mirror's writes
@@ -152,6 +192,13 @@ EXCLUDES=(
     # in /bite-to-watch/ are backed up as usual. Covers the Synology leg too.
     --exclude='/bite-to-watch-video/'
 
+    # ---- poison-fountain cache: live-only, never backed up (2026-12-26) ----
+    # Filler text the poison-fountain CronJob fetches and refills on its own
+    # (stacks/poison-fountain, /data/cache), served to AI scrapers. Viktor's
+    # call: no backup. The copies already on sda and the Synology (580M each)
+    # were deleted by hand the same day. Covers the Synology leg too.
+    --exclude='/poison-fountain/cache/'
+
     # ---- f1-stream CONVERTED library: same call, a path the 2026-08-22 exclude
     # above did not cover (added 2026-09-11). That line named the torrent cache
     # (/srv/nfs/servarr/downloads/f1-replays, mounted /replay-cache); the
@@ -216,12 +263,16 @@ manifest_append() {
     ) 200>"${MANIFEST_LOCK}"
 }
 
+FULL_WALK=1   # until the mode is chosen
+TREE_COUNT=0
 push_metrics() {
     local status="${1:-0}" bytes="${2:-0}"
     cat <<EOF | curl -s --connect-timeout 5 --max-time 10 --data-binary @- "${PUSHGATEWAY}/metrics/job/${PUSHGATEWAY_JOB}" 2>/dev/null || true
 nfs_mirror_last_run_timestamp $(date +%s)
 nfs_mirror_last_status ${status}
 nfs_mirror_bytes ${bytes}
+nfs_mirror_full_walk ${FULL_WALK}
+nfs_mirror_trees ${TREE_COUNT}
 EOF
 }
 
@@ -239,6 +290,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'KILLED=1; exit 143' TERM INT
 
+FORCE_FULL=""
+case "${1:-}" in
+    "") ;;
+    --full) FORCE_FULL=1 ;;
+    *) echo "usage: nfs-mirror [--full]" >&2; exit 2 ;;
+esac
+
 if ! ( set -o noclobber; echo $$ > "$LOCKFILE" ) 2>/dev/null; then
     log "FATAL: another instance running (pid $(cat "$LOCKFILE" 2>/dev/null || echo unknown))"
     exit 1
@@ -249,6 +307,59 @@ mountpoint -q "$DST" || { log "FATAL: $DST not mounted"; push_metrics 1 0; exit 
 
 log "=== mirror starting: $SRC → $DST ==="
 log "skip: immich (Synology direct), frigate/temp (no backup), anca-elements, ollama/prometheus-backup/audiblez/ebook2audiobook (regenerable, live-only)"
+
+# Take the change log and claim every changed tree, in either mode: a full
+# walk covers the claimed trees too, and clears them when it succeeds.
+mkdir -p "$STATE_DIR" || warn "cannot create $STATE_DIR; this run walks everything"
+# Recorded as last-success, so a tracker restart during this run makes the
+# next run a full walk.
+RUN_START=$(date +%s)
+TAKE_OK=1
+NFS_CHANGES_LOG="${DST}.nfs-changes.log" NFS_CHANGES_ROOT="${SRC%/}" \
+    NFS_MIRROR_TREES_PENDING="$TREES_PENDING" \
+    "$NFS_CHANGES_TAKE" --claim-trees "$CLAIMED" 2>&1 | tee -a "$LOG" || TAKE_OK=""
+
+# Full walk or incremental: the first reason found wins.
+FULL_REASON=""
+LAST=$(cat "$LAST_SUCCESS" 2>/dev/null || true)
+if [ -n "$FORCE_FULL" ]; then
+    FULL_REASON="--full given"
+elif [ "$TODAY" = "$FULL_WEEKDAY" ]; then
+    FULL_REASON="weekly, day $TODAY"
+elif ! [[ "$LAST" =~ ^[0-9]+$ ]]; then
+    FULL_REASON="no readable $LAST_SUCCESS"
+elif [ -z "$TAKE_OK" ] || ! [ -r "$CLAIMED" ]; then
+    FULL_REASON="could not take the change log"
+elif ! systemctl is-active --quiet "$TRACKER_UNIT"; then
+    FULL_REASON="$TRACKER_UNIT is not running"
+else
+    SINCE=$(systemctl show --timestamp=unix "$TRACKER_UNIT" -p ActiveEnterTimestamp --value 2>/dev/null || true)
+    SINCE="${SINCE#@}"
+    if ! [[ "$SINCE" =~ ^[0-9]+$ ]] || [ "$SINCE" -ge "$LAST" ]; then
+        FULL_REASON="$TRACKER_UNIT started after the last successful run"
+    fi
+fi
+
+# rsync sources: the whole of SRC, or one /srv/nfs/./<tree> per claimed tree.
+SOURCES=()
+RELATIVE=()
+if [ -n "$FULL_REASON" ]; then
+    log "mode: full walk ($FULL_REASON)"
+    SOURCES=("$SRC")
+else
+    FULL_WALK=0
+    while IFS= read -r tree; do
+        case "$tree" in ""|.|..|*/*) continue ;; esac
+        if [ -e "${SRC}${tree}" ] || [ -L "${SRC}${tree}" ]; then
+            SOURCES+=("${SRC}./${tree}")
+        else
+            log "tree $tree changed but is gone from $SRC; the next full walk removes its copy"
+        fi
+    done <"$CLAIMED"
+    TREE_COUNT=${#SOURCES[@]}
+    log "mode: incremental, $TREE_COUNT changed trees"
+    RELATIVE=(--relative)
+fi
 
 # What this run wrote, for the sync manifest. ITEMS is the main rsync's
 # itemized output; WRITTEN collects the paths to list.
@@ -289,13 +400,16 @@ fi
 RSYNC_RC=0
 # --out-format itemizes every item rsync changes on sda; the manifest is built
 # from those lines below. -8 keeps UTF-8 names unescaped in that output.
-rsync \
-    -rlt --delete -H -8 \
-    --no-perms --no-owner --no-group \
-    --info=stats2 \
-    --out-format='%i %n%L' \
-    "${EXCLUDES[@]}" \
-    "$SRC" "$DST" >"$ITEMS" 2> >(tee -a "$LOG" >&2) || RSYNC_RC=$?
+# With --relative an item is named from the "./" on, as a full walk names it.
+if [ "${#SOURCES[@]}" -gt 0 ]; then
+    rsync \
+        -rlt --delete -H -8 "${RELATIVE[@]}" \
+        --no-perms --no-owner --no-group \
+        --info=stats2 \
+        --out-format='%i %n%L' \
+        "${EXCLUDES[@]}" \
+        "${SOURCES[@]}" "$DST" >"$ITEMS" 2> >(tee -a "$LOG" >&2) || RSYNC_RC=$?
+fi
 
 # The log keeps rsync's summary, not the item lines.
 ITEM_RE='^([<>ch.][fdLDS].{9}|\*deleting ) '
@@ -339,11 +453,12 @@ DST_BYTES=$(df -B1 --output=used "$DST" | tail -1)
 # NfsMirrorFailing doesn't false-fire.
 if [ "$RSYNC_RC" -eq 0 ] || [ "$RSYNC_RC" -eq 24 ]; then
     [ "$RSYNC_RC" -eq 24 ] && warn "rsync exited 24 (source files vanished mid-transfer) — treating as success"
+    { echo "$RUN_START" >"$LAST_SUCCESS" && rm -f "$CLAIMED"; } || warn "could not record this run in $STATE_DIR; the next run walks everything"
     log "=== mirror complete; ${NEW_COUNT} files added to offsite manifest ==="
     log "$DST used: $(df -h --output=used "$DST" | tail -1 | tr -d ' ')"
     push_metrics 0 "$DST_BYTES"
 else
-    log "=== mirror failed: rsync exited $RSYNC_RC; ${NEW_COUNT} written files added to offsite manifest ==="
+    log "=== mirror failed: rsync exited $RSYNC_RC; ${NEW_COUNT} written files added to offsite manifest; claimed trees kept for the next run ==="
     push_metrics 1 "$DST_BYTES"
     exit "$RSYNC_RC"
 fi
