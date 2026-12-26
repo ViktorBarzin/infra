@@ -112,11 +112,15 @@ via NordVPN").
   the phone takes it (`/api/room/control/take`) once signed in and whenever a
   gesture starts after another session took it; otherwise the remote pointer
   ignores drags. The video leaves the pointer out (`show-pointer=false`), so
-  the pointer never waits for the stream: the layer draws it at the spot its
-  clicks go to, with the remote cursor image that neko's client puts on its
-  input layer as a CSS cursor for the session in control (an arrow until the
-  first one arrives), and neko's client shows it as a local cursor on a
-  computer. The picture fills the screen, and a
+  the pointer never waits for the stream: the layer draws it where the remote
+  pixel its clicks go to appears in the picture, with the remote cursor image
+  that neko's client puts on its input layer as a CSS cursor for the session
+  in control (an arrow until the first one arrives), and neko's client shows
+  it as a local cursor on a computer. It is placed on the picture, not on
+  neko's input layer: neko sizes that layer to the screen size the server
+  reports, while the `<video>` shows the decoded picture at its own aspect
+  ratio, and the two differ whenever the decoded size does. The phone logs
+  both (`geo` events). The picture fills the screen, and a
   handle at the top opens Keyboard, Trackpad/Touch, Fit, Full screen and Menus
   (neko's own panels). Full screen uses the Fullscreen API where the browser
   has one. An iPhone browser tab has none, so there the page is made eight
