@@ -788,10 +788,18 @@ resource "kubernetes_deployment" "workbench" {
     labels = {
       app  = "dolt-workbench"
       tier = local.tiers.aux
+      # Scale-to-zero (ADR-0022): parked when idle, woken by the first
+      # request through the ingress. Occasional use, about 200-280 MiB awake.
+      "sablier.enable" = "true"
+      "sablier.group"  = "dolt-workbench"
+      # 5s settling delay after k8s readiness: covers Traefik endpoint-list
+      # propagation so the first forwarded request never hits a 503 race.
+      "sablier.ready-after" = "5s"
     }
   }
   spec {
-    replicas = 1
+    # Sablier-managed 0<->1: parked after 3h without a request.
+    replicas = 0
     selector {
       match_labels = {
         app = "dolt-workbench"
@@ -949,6 +957,7 @@ resource "kubernetes_deployment" "workbench" {
       spec[0].template[0].spec[0].dns_config, # KYVERNO_LIFECYCLE_V1
       metadata[0].annotations["kubernetes.io/change-cause"],
       metadata[0].annotations["deployment.kubernetes.io/revision"],
+      spec[0].replicas, # SABLIER_MANAGED_REPLICAS — sablier scales 0<->1 (ADR-0022)
     ]
   }
 }
@@ -986,6 +995,11 @@ module "ingress" {
   tls_secret_name = var.tls_secret_name
   # auth = "none": Dolt Workbench is client-side encrypted task database; no backend user auth required; Anubis PoW fronts ingress.
   auth = "none"
+  # Scale-to-zero (ADR-0022): the loading page wakes the workbench, 3h idle park.
+  sablier = {
+    group        = "dolt-workbench"
+    display_name = "Dolt Workbench"
+  }
   extra_annotations = {
     "gethomepage.dev/enabled"      = "true"
     "gethomepage.dev/name"         = "Dolt Workbench"
@@ -1006,6 +1020,11 @@ resource "kubernetes_ingress_v1" "graphql" {
     annotations = {
       # No Authentik — browser fetch() can't follow 302 redirects on POST.
       # Main page (/) is still protected. GraphQL has no sensitive data beyond task list.
+      #
+      # The page's Sablier middleware (module.ingress), so the GraphQL calls
+      # the open page makes keep the 3h session alive. While the workbench
+      # runs, the middleware passes every request straight through.
+      "traefik.ingress.kubernetes.io/router.middlewares" = "${kubernetes_namespace.beads.metadata[0].name}-sablier-dolt-workbench@kubernetescrd"
     }
   }
   spec {
@@ -1032,6 +1051,8 @@ resource "kubernetes_ingress_v1" "graphql" {
       }
     }
   }
+  # The middleware it names is created by module.ingress.
+  depends_on = [module.ingress]
 }
 
 # ── BeadBoard (task visualization dashboard) ──
