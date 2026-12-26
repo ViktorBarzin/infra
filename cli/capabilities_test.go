@@ -404,12 +404,16 @@ func TestMapPhrasingsFindTheMapVerb(t *testing.T) {
 
 // ClickHouse netsec is the source of truth for questions about what devices
 // looked up or connected to (Viktor, 2026-11-11), so `homelab how` must send
-// those questions there first, ahead of Technitium's Postgres or Loki.
+// those questions there first, ahead of Technitium's Postgres or Loki. Since
+// ADR-0062 Technitium's Postgres log keeps only 14 days, so a question that
+// names that table must not land on `homelab k8s db` either.
 func TestHowRoutesTrafficAndDNSHistoryToNetsec(t *testing.T) {
 	for _, task := range []string{
 		"which device looked up a domain last month",
 		"dns lookups from the home lan",
 		"technitium query log history",
+		"query technitium dns_logs in postgres",
+		"dns lookups older than two weeks",
 		"traffic patterns over the last year",
 		"was this domain blocked for a client",
 	} {

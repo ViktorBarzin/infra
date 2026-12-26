@@ -165,7 +165,7 @@ for r in d['data']['result']:
 | Source | Expected GB/day | Notes |
 |--------|----------------|-------|
 | MySQL standalone | 5-10 | uptimekuma heartbeats + phpipam. `skip-log-bin`, no GR |
-| PostgreSQL cluster | 5-15 | Technitium DNS query logs (90-day retention) + app DBs |
+| PostgreSQL cluster | 5-15 | Technitium DNS query logs (14-day retention since ADR-0062, 90 before) + app DBs |
 | k8s-master etcd | 30-50 | etcd WAL + snapshot compaction |
 | k8s-node VMs | 10-30 each | containerd layers, kubelet journals, ephemeral storage |
 | Prometheus | 3-5 | TSDB compaction |

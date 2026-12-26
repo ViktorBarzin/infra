@@ -533,7 +533,7 @@ func capabilities() []capability {
 				"NetFlow, Suricata alerts, TLS/HTTP/SSH metadata, mail clients, traffic patterns over months, " +
 				"London devices too (DPI per connection with app and SNI, per-app bytes, DNS lookups)",
 			Use: "homelab netsec schema  /  homelab netsec sql \"SELECT ...\"",
-			Instead: "Technitium's Postgres dns_logs (90 days), Loki {job=\"syslog\", host=\"opnsense\"}, " +
+			Instead: "Technitium's Postgres dns_logs (its last 14 days only), Loki {job=\"syslog\", host=\"opnsense\"}, " +
 				"or the OPNsense and Technitium GUIs",
 			Synonyms: []string{"netflow", "flows", "suricata", "ids", "intrusion", "who talked to", "network traffic",
 				"top talkers", "netsec", "dns queries", "dns lookups", "query log", "technitium", "dns history",
@@ -544,6 +544,7 @@ func capabilities() []capability {
 					"(docs/architecture/network-security-monitoring.md).",
 				"Full rows 365 days; *_hourly rollups kept forever for patterns over months.",
 				"technitium: every Sofia DNS lookup with blocked or not: Technitium's, and the home LAN's from AdGuard Home on the Flint (instance agh) since 2026-12-26.",
+				"DNS lookups older than 14 days are only here: Technitium's Postgres dns_logs keeps 14 days (ADR-0062).",
 				"london_*: the London Flint since 2026-12-04, keyed by device MAC: london_flows (one row per connection: app, SNI, JA4), " +
 					"london_apps (bytes per app), london_dns (dnsmasq lookups and answers). Queries: docs/runbooks/network-ids.md, \"London DPI\".",
 				"Viktor only: it shows what every device looks up and connects to.",
