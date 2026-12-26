@@ -1,15 +1,20 @@
 # Restore etcd
 
 ## Prerequisites
-- SSH access to `k8s-master` node
-- etcd snapshot available on NFS at `/mnt/main/etcd-backup/`
-- etcd PKI certs at `/etc/kubernetes/pki/etcd/` on master node
+- SSH access to `k8s-master` (`wizard@k8s-master`, passwordless sudo) and to the PVE host (`root@192.168.1.127`)
+- The offline age identity: Vaultwarden "sops age offline recovery key" (`homelab vault get ... --field password` on the devvm) or `age/offline-identity.txt` in the emergency kit (`restore-full-cluster.md`, "Emergency kit")
+- `age` 1.3 or later where you decrypt; the recipient is post-quantum (`age1pq1...`). The devvm has 1.4.0 (`devvm_age_version` in `playbooks/devvm.yml`)
+- etcd PKI certs at `/etc/kubernetes/pki/etcd/` on the master
 
 ## Backup Location
-- NFS: `/mnt/main/etcd-backup/etcd-snapshot-YYYYMMDD-HHMMSS.db`
-- Replicated to Synology NAS (192.168.1.13) via Proxmox host offsite-sync-backup (a legacy name for the On-site copy job; inotify-driven rsync)
-- Retention: 30 days
-- Schedule: Daily at 00:00
+- Written by CronJob `default/backup-etcd` (`stacks/infra-maintenance`), started each night by the PVE host's nightly chain (`scripts/nightly-chain.sh`; the CronJob's own schedule is suspended). Start one by hand with `kubectl -n default create job --from=cronjob/backup-etcd <name>`.
+- Since 2026-12-26 each snapshot is encrypted with age to the offline recipient in `state/age-recipient.txt`, the same one as the `terraform_state` dump. The API server has no encryption provider, so a snapshot holds every Secret, the Vault unseal key included, in plain text. The plaintext exists only in the Job pod's memory-backed `emptyDir`.
+- File name: `etcd-snapshot-YYYYMMDD-HHMMSS.db.age`, time in UTC. The Job's log line `Backup done: <file> (<bytes> bytes)` names the file and gives the snapshot's size before encryption.
+- PVE host NFS: `/srv/nfs/etcd-backup/` (PVC `infra-etcd-backup-host` in `default`). The newest snapshot is the newest `etcd-snapshot-*.db.age` there.
+- sda: `/mnt/backup/etcd-backup/` (nfs-mirror, nightly chain).
+- Synology: `192.168.1.13:/volume1/Backup/Viki/pve-backup/etcd-backup/` (offsite-sync-backup Step 1, from sda).
+- Retention: 30 days on the NFS share, the same on sda (nfs-mirror deletes what the share deleted); the Synology drops a file at the next full pass.
+- Snapshots from before 2026-12-26 are plaintext `etcd-snapshot-*.db`. They age out with the same 30-day rule; skip the decrypt step for one of them.
 
 ## CRITICAL: etcd is the foundation of the cluster
 Restoring etcd will reset the entire Kubernetes state to the snapshot time. All objects created after the snapshot will be lost. This is a last-resort operation.
@@ -18,17 +23,41 @@ Restoring etcd will reset the entire Kubernetes state to the snapshot time. All 
 
 ## Restore Procedure
 
-### 1. SSH to the master node
+### 1. Identify the snapshot to restore
 ```bash
-ssh k8s-master
+ssh root@192.168.1.127 'ls -lt /srv/nfs/etcd-backup/etcd-snapshot-*.db.age | head -10'
 ```
 
-### 2. Identify the snapshot to restore
+### 2. Decrypt it onto the master
+Run this where the identity is (the devvm, or a machine with the emergency
+kit). The identity stays there; the plaintext goes straight to the master as a
+root-only file and touches no other disk.
 ```bash
-ls -lt /mnt/main/etcd-backup/etcd-snapshot-*.db | head -10
+SNAP=etcd-snapshot-YYYYMMDD-HHMMSS.db.age
+D=$(mktemp -d); chmod 700 "$D"
+# devvm: from Vaultwarden. With the kit: cp age/offline-identity.txt "$D/id.txt"
+( umask 077; homelab vault get "sops age offline recovery key" --field password | tr -d '\n' > "$D/id.txt"; echo >> "$D/id.txt" )
+age-keygen -y "$D/id.txt" | diff - state/age-recipient.txt && echo "identity matches"   # from the infra repo root
+ssh root@192.168.1.127 "cat /srv/nfs/etcd-backup/$SNAP" \
+  | age -d -i "$D/id.txt" \
+  | ssh wizard@k8s-master 'sudo sh -c "umask 077; cat > /var/lib/etcd-restore.db"'
+rm -rf "$D"
 ```
+If the PVE host's NFS share is gone, read the same file from sda
+(`/mnt/backup/etcd-backup/`) or from the Synology path above.
 
-### 3. Stop the API server and etcd
+### 3. SSH to the master and check the snapshot
+The master has `etcdctl` 3.5 on the host, older than the 3.6 server, and no
+`etcdutl`. Run `etcdutl` from the image the etcd static pod runs:
+```bash
+ssh wizard@k8s-master
+ETCD_IMAGE=$(sudo grep -oP 'image: \K\S+' /etc/kubernetes/manifests/etcd.yaml)   # registry.k8s.io/etcd:3.6.6-0 on 2026-12-26
+etcdutl() { sudo ctr -n k8s.io run --rm --mount type=bind,src=/var/lib,dst=/var/lib,options=rbind:rw "$ETCD_IMAGE" etcd-restore etcdutl "$@"; }
+etcdutl snapshot status /var/lib/etcd-restore.db -w table
+```
+A good snapshot prints a hash, a revision and about 21,000 keys.
+
+### 4. Stop the API server and etcd
 ```bash
 # Move static pod manifests to stop them
 sudo mv /etc/kubernetes/manifests/kube-apiserver.yaml /etc/kubernetes/
@@ -37,27 +66,31 @@ sudo mv /etc/kubernetes/manifests/etcd.yaml /etc/kubernetes/
 # Wait for pods to stop
 sudo crictl ps | grep -E "etcd|apiserver"
 ```
+`ETCD_IMAGE` from step 3 stays set; read it before moving the manifest.
 
-### 4. Back up current etcd data
+### 5. Back up current etcd data
 ```bash
 sudo mv /var/lib/etcd /var/lib/etcd.bak.$(date +%Y%m%d-%H%M%S)
 ```
 
-### 5. Restore the snapshot
+### 6. Restore the snapshot
+The name and peer URL match the live etcd flags (`--name=k8s-master`,
+`--initial-advertise-peer-urls=https://10.0.20.100:2380`).
 ```bash
-sudo ETCDCTL_API=3 etcdctl snapshot restore /mnt/main/etcd-backup/etcd-snapshot-YYYYMMDD-HHMMSS.db \
+etcdutl snapshot restore /var/lib/etcd-restore.db \
   --data-dir=/var/lib/etcd \
   --name=k8s-master \
-  --initial-cluster=k8s-master=https://127.0.0.1:2380 \
-  --initial-advertise-peer-urls=https://127.0.0.1:2380
+  --initial-cluster=k8s-master=https://10.0.20.100:2380 \
+  --initial-advertise-peer-urls=https://10.0.20.100:2380
 ```
 
-### 6. Fix permissions
+### 7. Fix permissions and delete the plaintext
 ```bash
 sudo chown -R root:root /var/lib/etcd
+sudo rm -f /var/lib/etcd-restore.db
 ```
 
-### 7. Restart etcd and API server
+### 8. Restart etcd and API server
 ```bash
 sudo mv /etc/kubernetes/etcd.yaml /etc/kubernetes/manifests/
 # Wait for etcd to be ready
@@ -65,7 +98,7 @@ sleep 30
 sudo mv /etc/kubernetes/kube-apiserver.yaml /etc/kubernetes/manifests/
 ```
 
-### 8. Verify restoration
+### 9. Verify restoration
 ```bash
 # Check etcd health
 sudo ETCDCTL_API=3 etcdctl \
@@ -80,7 +113,7 @@ kubectl get nodes
 kubectl get pods -A | head -20
 ```
 
-### 9. Reconcile state
+### 10. Reconcile state
 After etcd restore, some objects may be stale:
 ```bash
 # Re-apply critical infrastructure
@@ -91,6 +124,14 @@ scripts/tg apply stacks/platform
 kubectl get pods -A | grep -E "Terminating|Error|Unknown"
 ```
 
+## What has been tested
+On 2026-12-26 steps 1 to 3 ran against `etcd-snapshot-20261226-182759.db.age`
+(the decrypt on the devvm into tmpfs instead of onto the master, and
+`etcdutl` 3.7.5 through podman): 502,485,024 bytes, the snapshot's embedded
+SHA-256 matched, `etcdutl snapshot status` read revision 438414298 and 21,017
+keys. Steps 4 to 10 were not run on the live master.
+
 ## Estimated Time
+- Decrypt: ~2 minutes for a 500 MB snapshot (128 s on 2026-12-26)
 - Snapshot restore: ~10-15 minutes
 - Full reconciliation: ~30-60 minutes (depends on drift)

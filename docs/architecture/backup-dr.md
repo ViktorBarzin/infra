@@ -292,8 +292,8 @@ graph TB
         NFS_Backup["NFS *-backup dirs<br/>(populated by in-cluster CronJobs)"]
 
         subgraph AppBackups["App-Level Backup CronJobs"]
-            CronDaily["Nightly chain step 2<br/>PostgreSQL, MySQL and other dumps<br/>14d retention"]
-            CronWeekly["Weekly Sunday<br/>etcd, Vault, Redis<br/>Vaultwarden 6h<br/>30d retention"]
+            CronDaily["Nightly chain step 2<br/>PostgreSQL, MySQL, etcd and other dumps<br/>14d retention, etcd 30d"]
+            CronWeekly["Weekly Sunday<br/>Vault, Redis<br/>Vaultwarden 6h<br/>30d retention"]
         end
 
         CronDaily --> NFS_Backup
@@ -469,7 +469,7 @@ graph LR
 | Garage buckets (Cloud Buckets) | Nightly chain dumps, current plus 7 dated directories | CronJob `garage-backup` in `garage` namespace | `rclone sync --backup-dir` of every bucket → `/srv/nfs/cloud-buckets/current/<bucket>/`, overwritten or deleted objects → `/srv/nfs/cloud-buckets/<YYYY-MM-DD>/<bucket>/`; `docs/architecture/garage.md` |
 | MySQL Backup (full) | Daily 00:30, 14d retention | CronJob in `dbaas` namespace | mysqldump --all-databases |
 | MySQL Backup (per-db) | Daily 00:45, 14d retention | CronJob in `dbaas` namespace | mysqldump per database → `/backup/per-db/<db>/` |
-| etcd Backup | Weekly Sunday 01:00, 30d | CronJob in `kube-system` | etcdctl snapshot |
+| etcd Backup | Nightly chain dumps, 30d | CronJob `backup-etcd` in `default` (`stacks/infra-maintenance`) | etcdctl snapshot, encrypted with age → `/srv/nfs/etcd-backup/etcd-snapshot-<ts>.db.age` |
 | Vaultwarden Backup | Every 6h, 30d retention | CronJob in `vaultwarden` | sqlite3 .backup + integrity |
 | Vault Backup | Weekly Sunday 02:00, 30d | CronJob in `vault` | raft snapshot |
 | Redis Backup | Weekly Sunday 03:00, 30d | CronJob in `redis` | BGSAVE + copy |
@@ -730,7 +730,7 @@ K8s CronJobs run inside the cluster, dumping database/state to NFS-exported back
 - **Dolt history** (beads-server, 01:45): CronJob `dolt-history-backup` copies each database's store from the `dolt-data` PVC (mounted read-only by a co-located pod; manifest first, chunk journal last), checks the copy with `dolt fsck`, runs `dolt backup sync-url` from the copy, and writes `<db>.tar` to `/srv/nfs/dolt-backup/history/<yyyymmdd-hhmm>/` after restoring it with `dolt backup restore` and comparing commit and branch counts. Keeps commit history, branches, tags and working sets; the live server only answers two count queries. Keeps the newest 14 runs. The Renovate rails run it before a Dolt bump. Runbook: `docs/runbooks/restore-dolt.md`.
 
 **Daily backups (Sunday 01:00-04:00)**:
-- **etcd**: `etcdctl snapshot save /mnt/main/etcd-backup/snapshot-$(date +%Y%m%d).db`. 30-day retention. Critical for cluster recovery.
+- **etcd** (nightly chain, not Sunday): CronJob `default/backup-etcd` runs `etcdctl snapshot save` into a memory-backed `emptyDir`, encrypts it with age to the offline recipient in `state/age-recipient.txt` (the one the `terraform_state` dump uses) and writes `/srv/nfs/etcd-backup/etcd-snapshot-<UTC ts>.db.age`, under a hidden `.part` name until it is complete. The API server has no encryption provider, so a snapshot holds every Secret in plain text; since 2026-12-26 no plaintext snapshot reaches NFS, sda or the Synology. The plaintext `etcd-snapshot-*.db` files from before that day age out under the same 30-day retention. Critical for cluster recovery; runbook `docs/runbooks/restore-etcd.md`.
 - **Vaultwarden**: See "Vaultwarden Enhanced Protection" below. 30-day retention.
 - **Vault**: `vault-raft-backup` CronJob, `vault operator raft snapshot save /backup/vault-raft-$(date +%Y%m%d-%H%M%S).db` onto the NFS share `192.168.1.127:/srv/nfs/vault-backup` (PVC `vault-backup-host`). 30-day retention.
 - **Redis**: `redis-cli BGSAVE` then copy RDB file. 30-day retention.
@@ -1120,7 +1120,7 @@ Each backup CronJob is defined in the application's stack:
 - PostgreSQL/MySQL: `stacks/dbaas/backup.tf`
 - Vault: `stacks/vault/backup.tf`
 - Vaultwarden: `stacks/vaultwarden/backup.tf`
-- etcd: `stacks/platform/etcd-backup.tf`
+- etcd: `stacks/infra-maintenance/modules/infra-maintenance/main.tf`
 
 ## Decisions & Rationale
 
@@ -1474,7 +1474,7 @@ pushes of the last 5 minutes.
 | MySQL (all DBs) | — | — | ✓ daily | ✓ | proxmox-lvm |
 | **Critical State** |
 | Vault | ✓ | ✓ | ✓ weekly | ✓ | proxmox-lvm |
-| etcd | ✓ | ✓ | ✓ weekly | ✓ | proxmox-lvm |
+| etcd | — | — | ✓ nightly, age-encrypted | ✓ | k8s-master VM disk |
 | Vaultwarden | ✓ | ✓ | ✓ 6h + integrity | ✓ | proxmox-lvm |
 | Redis | ✓ | ✓ | ✓ weekly | ✓ | proxmox-lvm |
 | **Applications (65 proxmox-lvm PVCs)** |
