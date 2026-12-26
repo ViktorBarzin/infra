@@ -122,8 +122,13 @@ func claudeSessionsSQL(args []string) error {
 
 const claudeSessionsGuide = `
 How to read it
-  lines     one row per transcript line; every column is derived from raw,
-            the original JSON line (JSONExtract* works on it for anything else).
+  lines     view, one row per transcript line; every column is derived from
+            raw, the original JSON line (JSONExtract* works on it for
+            anything else). The view puts each image back into raw.
+  lines_store  the same rows as stored: raw has each image's base64 cut
+            out (image_hashes, image_offsets say what goes where). For JSON
+            fields other than image data, read raw here: it is faster.
+  images    each image once, as bytes, keyed by SHA-256 (hash).
             type: user | assistant | system | attachment | cost-state | ...
             subtype: system subtype or attachment type (turn_duration,
             compact_boundary, hook_success, ...). agent_id != '' is a subagent.
@@ -185,8 +190,8 @@ How to read it
 
 Search: hasAnyTokens(text, 'traefik') / hasAllTokens(text, ['git','crypt'])
 use the text index (case-insensitive, whole words). ILIKE '%...%' works but
-scans. Filter by os_user and a time range first; tables are partitioned by
-month and sorted by (os_user, session_id, ts).
+scans. Filter by os_user and a time range first; lines is partitioned by
+week and most other tables by month; they are sorted by (os_user, session_id, ts).
 
 Examples
   -- spend per week and model

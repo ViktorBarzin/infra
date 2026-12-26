@@ -110,8 +110,8 @@ func TestRebuildRestoreSeedsTheIngestState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.rows("lines")) != 0 || len(fake.rows("home_files")) != 0 || len(fake.rows("files")) != 0 {
-		t.Fatalf("restored files were sent again: lines=%d home_files=%d files=%d", len(fake.rows("lines")), len(fake.rows("home_files")), len(fake.rows("files")))
+	if len(fake.rows("lines_in")) != 0 || len(fake.rows("home_files")) != 0 || len(fake.rows("files")) != 0 {
+		t.Fatalf("restored files were sent again: lines=%d home_files=%d files=%d", len(fake.rows("lines_in")), len(fake.rows("home_files")), len(fake.rows("files")))
 	}
 	if hl := fake.rows("home_lines"); len(hl) != 1 || hl[0]["path"] != ".claude/history.jsonl" || st.UsersWaiting != 0 {
 		t.Fatalf("home_lines %v, stats %+v", hl, st)
@@ -175,7 +175,7 @@ func TestIngestWaitsForRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err = runIngest(cfg)
-	if err != nil || st.UsersWaiting != 0 || len(fake.rows("lines")) == 0 {
+	if err != nil || st.UsersWaiting != 0 || len(fake.rows("lines_in")) == 0 {
 		t.Fatalf("after the marker: stats %+v err %v", st, err)
 	}
 }
@@ -265,7 +265,7 @@ func TestIngestTokensChangeWhenAFileIsReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	tp := filepath.Join(home, ".claude/projects/-home-emo-code/5e55.jsonl")
-	first := fake.insertsTo("lines")
+	first := fake.insertsTo("lines_in")
 	if len(first) != 1 {
 		t.Fatalf("inserts %d", len(first))
 	}
@@ -278,11 +278,11 @@ func TestIngestTokensChangeWhenAFileIsReplaced(t *testing.T) {
 	}
 	// The rewritten copy starts with the bytes already sent, so only the
 	// new line goes, under a token of its own.
-	all := fake.insertsTo("lines")
+	all := fake.insertsTo("lines_in")
 	if len(all) != 2 || all[1].Token == first[0].Token || all[1].Token != tp+"@"+strconv.FormatUint(inodeOf(t, tp), 10)+":"+strconv.Itoa(len(old)) {
 		t.Fatalf("tokens %q then %q", first[0].Token, all[len(all)-1].Token)
 	}
-	if rows := fake.rows("lines"); len(rows) != 2 {
+	if rows := fake.rows("lines_in"); len(rows) != 2 {
 		t.Fatalf("lines stored %d, want 2 (no line twice)", len(rows))
 	}
 
@@ -292,7 +292,7 @@ func TestIngestTokensChangeWhenAFileIsReplaced(t *testing.T) {
 	if _, err := runIngest(cfg); err != nil {
 		t.Fatal(err)
 	}
-	all = fake.insertsTo("lines")
+	all = fake.insertsTo("lines_in")
 	if len(all) != 3 || !strings.HasSuffix(all[2].Token, ":0") {
 		t.Fatalf("a changed prefix must be sent from 0, token %q", all[len(all)-1].Token)
 	}
@@ -330,7 +330,7 @@ func TestIngestBuildsTheHashForAnOldState(t *testing.T) {
 	if _, err := runIngest(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if rows := fake.rows("lines"); len(rows) != 3 {
+	if rows := fake.rows("lines_in"); len(rows) != 3 {
 		t.Fatalf("lines stored %d, want 3", len(rows))
 	}
 }

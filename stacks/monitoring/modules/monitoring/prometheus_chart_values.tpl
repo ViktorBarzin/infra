@@ -5020,6 +5020,36 @@ serverFiles:
             annotations:
               summary: "The VM 300 drift check has not run in 36h"
               description: "A drift check that stops running hides the drift it exists to catch. Check: systemctl status vm300-drift-check.timer on the devvm."
+      # VM 301, the Windows Server evaluation box (stacks/windows-server-eval).
+      # Its scheduled task "Reset RDS grace period" runs on the 1st of each
+      # month and pushes to Pushgateway job rds-grace-reset. Both rules need
+      # the VM running (pve_up), so they stay quiet while it is off and stop
+      # by themselves once the VM is deleted. Remove this group with the stack.
+      - name: VM 301
+        rules:
+          - alert: RDSGraceResetFailed
+            expr: |
+              rds_grace_reset_success{job="rds-grace-reset"} == 0
+              and on() pve_up{id="qemu/301"} == 1
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "The monthly RDS grace period reset on VM 301 failed"
+              description: "Read C:\\ProgramData\\rds-grace\\reset.log on WINSRV-EVAL (10.0.10.102): `ssh root@192.168.1.127 'qm guest exec 301 -- powershell -Command Get-Content C:\\ProgramData\\rds-grace\\reset.log -Tail 20'`. Rerun with `Start-ScheduledTask -TaskName \"Reset RDS grace period\"`; it restarts the VM. Per-User licensing (rds-licensing.tf) keeps RDS working past the grace period, so this is not urgent."
+          - alert: RDSGraceResetStale
+            expr: |
+              (
+                (time() - rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"}) > 3024000
+                or absent(rds_grace_reset_last_success_timestamp_seconds{job="rds-grace-reset"})
+              )
+              and on() pve_up{id="qemu/301"} == 1
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: "VM 301 has had no successful RDS grace period reset in 35 days"
+              description: "The task runs at 04:00 Sofia time on the 1st, or at the next start if VM 301 was off. Check it exists and ran: `Get-ScheduledTaskInfo -TaskName \"Reset RDS grace period\"` through `qm guest exec 301` on 192.168.1.127, then read C:\\ProgramData\\rds-grace\\reset.log. If the log says it succeeded, VM 301 could not reach Pushgateway at 10.0.20.100:30091. Reinstall the task with `homelab tf apply windows-server-eval`."
       - name: Infrastructure Health
         rules:
           - alert: HomeAssistantDown
