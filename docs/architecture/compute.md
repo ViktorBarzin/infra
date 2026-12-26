@@ -168,21 +168,21 @@ graph TB
 | Assigned VM | VMID 201 (k8s-node1) — physical location only, no Terraform pin |
 | Node Label | `nvidia.com/gpu.present=true` (auto-applied by gpu-feature-discovery; also `feature.node.kubernetes.io/pci-10de.present=true` from NFD) |
 | Node Taint | none since 2026-12-10; `null_resource.gpu_node_config` removes `nvidia.com/gpu` taints from every NFD-tagged GPU node. GPU pods win their place by priority (gpu-workload, gpu-workload-first) |
-| Driver | NVIDIA GPU Operator, chart v26.7.2 (since 2026-10-13), driver 595.91.07 (`-ubuntu24.04` image, open kernel module compiled against 6.8.0-117, since 2026-10-15) |
+| Driver | Host driver since 2026-12-26: Ubuntu 26.04's `nvidia-headless-595-server-open` 595.112.07, open kernel module built by DKMS against the held 6.8.0-117 kernel, pinned in `playbooks/inventory.ini` (`gpu_driver`, `gpu_driver_version`) and installed by `playbooks/k8s-node-tuning.yml` (tag `gpu-driver`). The GPU Operator (chart v26.7.3) runs with `driver.enabled=false` and manages the toolkit, device plugin, GFD, DCGM and validator |
 | Resource Name | `nvidia.com/gpu` |
 
-**Driver pod restarts.** The driver DaemonSet is `OnDelete` with auto-upgrade
-off, so a chart change that alters its template takes effect only when the
-driver pod is deleted (or node1 reboots). On start, driver-manager turns off
-the operand labels, evicts every pod that requests `nvidia.com/gpu`, unloads
-the module, and the driver container recompiles it (about 21 minutes on
-node1). Two settings keep that eviction from failing, both added 2026-10-10
-after driver-manager v0.12.1 refused to proceed:
-`driver.manager.env DRAIN_DELETE_EMPTYDIR_DATA=true` in `values.yaml`
-(frigate, tv and stremio use emptyDir), and a
-`nvidia.com/gpu.deploy.client: "true"` nodeSelector on any DaemonSet that
-requests `nvidia.com/gpu` (today only `gpu-pod-exporter`), so driver-manager
-moves it aside instead of counting it as a pod it cannot evict.
+**Driver on the host.** Until 2026-12-26 the operator's driver container
+installed the driver at every boot: kernel headers from apt, then a module
+build on the held kernel. It took 07:48 to 08:04 UTC on the 2026-12-26 power
+cycle, and GPU pods could not be scheduled until 08:06. DKMS now builds the
+module once, when the package or a kernel is installed, and udev loads it at
+boot. The version is pinned at apt priority 1001, so unattended-upgrades does
+not move it: a new userland next to the loaded module breaks new GPU
+containers until a reboot. To change the driver, set `gpu_driver_version` in
+`playbooks/inventory.ini`, run the `gpu-driver` play, and reboot k8s-node1.
+A precompiled driver image was ruled out: NVIDIA publishes them only for
+the 580 branch, and Ubuntu's signed 595 modules for 6.8.0-117 belong to
+595.71.05, whose userland is no longer in the archive.
 
 ### Resource Management Stack
 
