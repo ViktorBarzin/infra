@@ -112,5 +112,14 @@ resource "helm_release" "barman_cloud" {
     }
   })]
 
+  # No leader election: with controller-runtime's 15s/10s lease a slow etcd
+  # write made the plugin exit (4 restarts in 30 min on 2026-12-26), and while
+  # it is down the operator stops reconciling pg-cluster-v18. One replica with
+  # the Recreate strategy needs no election. The chart hard-codes the flag, so
+  # a post-renderer removes it (tests/cnpg-barman-postrender.test.sh).
+  postrender = {
+    binary_path = "${path.module}/files/barman-cloud-postrender.sh"
+  }
+
   depends_on = [helm_release.cnpg, kubernetes_secret_v1.barman_cloud_tls]
 }

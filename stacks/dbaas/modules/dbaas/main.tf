@@ -1554,7 +1554,7 @@ resource "null_resource" "pg_cluster_v18" {
     storage_class  = "proxmox-lvm-encrypted-sas"
     memory_limit   = "7Gi"
     memory_request = "4352Mi"
-    pg_params      = "v6-sb3072-conn400"
+    pg_params      = "v7-sb3072-conn400-archive5min"
     update_method  = "switchover"
     primary_lease  = "60-40-10"
     affinity       = "required-hostname-v1"
@@ -1563,6 +1563,8 @@ resource "null_resource" "pg_cluster_v18" {
     # pg_hba rules (local.pg_cluster_v18_pg_hba). CNPG reloads on a
     # pg_hba change; it does not restart an instance.
     pg_hba = sha1(jsonencode(local.pg_cluster_v18_pg_hba))
+    # WAL archive to Garage through the Barman Cloud plugin (wal_archive.tf).
+    plugins = "barman-cloud-v1"
   }
 
   provisioner "local-exec" {
@@ -1701,7 +1703,12 @@ resource "null_resource" "pg_cluster_v18" {
             # behind during an outage, so it can catch up instead of needing a
             # re-clone. Costs disk space in pg_wal only.
             wal_keep_size: "2GB"
-            archive_timeout: "0"
+            # "0" until 2026-12-26, when nothing stood behind archive_command.
+            # 5min since the WAL archive (wal_archive.tf): a segment is
+            # archived when it fills or 5 min after the first write in it,
+            # so a point-in-time restore loses at most about 5 min. Cost: up
+            # to 288 segment switches a day. Reload only (sighup).
+            archive_timeout: "5min"
             commit_delay: "2500"
           enableAlterSystem: true
         # Primary lease timings, 2026-12-10 (defaults 15/10/2). The primary
@@ -1717,6 +1724,21 @@ resource "null_resource" "pg_cluster_v18" {
         # 60 > 40 > 10 * 1.2. The primary reads these when it acquires the
         # lease, so they take effect at its next restart or switchover; CNPG
         # 1.30.2 does not roll pods for this change.
+        # WAL archive and base backups (wal_archive.tf, ObjectStore
+        # pg-cluster-v18-wal). The plugin injects its sidecar into each
+        # instance pod, so adding or removing this rolls the instances. The
+        # replica goes first, but CNPG 1.30 then restarts the PRIMARY IN
+        # PLACE, not by switchover ("Primary is missing the WAL-archiver
+        # sidecar; recreating it in place instead of switching over"), so
+        # writes stop until it is back. On 2026-12-26 that restart met etcd
+        # timeouts and ended in a failover to the replica: writes were down
+        # 17:14-17:19 UTC. Change this only in a maintenance window. Only
+        # the primary archives.
+        plugins:
+          - name: barman-cloud.cloudnative-pg.io
+            isWALArchiver: true
+            parameters:
+              barmanObjectName: pg-cluster-v18-wal
         primaryLease:
           leaseDurationSeconds: 60
           renewDeadlineSeconds: 40
