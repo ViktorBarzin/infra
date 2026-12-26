@@ -1,5 +1,5 @@
 ---
-status: approved
+status: executing
 plan: true
 ---
 
@@ -40,8 +40,8 @@ Each phase ends with a live check. Two blind challengers reviewed this plan; the
 | 1 | kube-state-metrics: collectors whose output is all dropped are off; dead OpenWrt target gone | `stacks/monitoring` | samples per scrape |
 | 1 | Docs call the Synology copy an **On-site copy** | `docs/` prose only | grep |
 | 2 | ClickHouse backup adds `langfuse` and raw `netsec`; dailies chain on the day before; a week's chain expires as one unit; files hard-linked only when name, size and checksum match; 35 days kept | `stacks/claude-sessions/files/backup.sh` | restore the newest and the oldest point |
-| 2 | `claude.lines` rebuilt once with ingest stopped: weekly partitions, each image stored once by hash, a view gives the verbatim line (ADR-0061) | `stacks/claude-sessions`, `cli/`, restore runbook | hash of every row matches; one pre-rebuild full kept until it does |
-| 2 | Technitium Postgres log keeps 14 days, after the 93 rows missing from 12-16 are backfilled into ClickHouse (ADR-0060) | `stacks/technitium`, `dns.md`, netsec runbook | per-day counts match; oldest `dns_logs` row |
+| 2 | `claude.lines` rebuilt once with ingest stopped: weekly partitions, each image stored once by hash, a view gives the verbatim line (ADR-0063) | `stacks/claude-sessions`, `cli/`, restore runbook | hash of every row matches; one pre-rebuild full kept until it does |
+| 2 | Technitium Postgres log keeps 14 days, after every row missing from ClickHouse is backfilled into ClickHouse (ADR-0062) | `stacks/technitium`, `dns.md`, netsec runbook | per-day counts match; oldest `dns_logs` row |
 | 3 | etcd snapshots encrypted with `age` 1.4 to the `terraform_state` recipient; plaintext only in an emptyDir; retention covers `.age`; log line unchanged | `stacks/infra-maintenance`, `restore-etcd.md` | snapshot decrypts and restores in the drill |
 | 3 | Recovery drill script and runbook: refuses to run while live Vault or Postgres answers; offline provider cache; records its token source | `scripts/`, `docs/runbooks/` | every Tier-1 `state list` passes |
 | 4 | Postgres TCP keepalives; idle timeout in `@viktorbarzin/pg` and TV | `stacks/dbaas`, app-kit, tv | free slots at the 7-day peak |
