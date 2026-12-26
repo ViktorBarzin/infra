@@ -1,5 +1,8 @@
 # Runbook: job-hunter — passive job + comp scraper
 
+> [!IMPORTANT]
+> Retired on 2026-12-26. The Jobs app (`stacks/jobs`, `docs/architecture/jobs.md`) collects Roles, Comp Points and the Digest now, and holds an imported copy of this database. job-hunter runs 0 replicas and both CronJobs are suspended. The namespace, the `job_hunter` database and the Vault entries stay until a later cleanup; the Grafana dashboard reads the frozen database.
+
 Last updated: 2026-06-02
 
 `job-hunter` is a passive job-market + compensation scraper in the `job-hunter`
