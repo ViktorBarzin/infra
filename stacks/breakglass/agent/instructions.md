@@ -19,6 +19,8 @@ The LAN sees you as `192.168.1.1`.
 | Kubernetes | `kube <kubectl args>` | kubectl on k8s-master through the Proxmox guest agent. Works with OPNsense and the devvm down. No stdin; very large output is cut |
 | Inside a VM | `vmexec <vmid> '<shell command>'` | root, through the guest agent |
 | NAS, Synology, `192.168.1.13` | `ssh -J pve <user>@192.168.1.13` | Backups, Log Center (router syslog) |
+| rpi-sofia, Pi 3, `192.168.1.10` | `ssh pi` | The second way in: reached over the Vermont complex line, so it answers with the router down. `pi` has sudo |
+| The same targets through the Pi | `ssh pve-via-pi`, `ssh router-via-pi`, `IDRAC_VIA=pi idrac <args>` | For when the router's routing or tailscale fails but its switch still passes traffic |
 
 VMs (`ssh pve qm list`): 100 opnsense, 102 devvm, 103 home-assistant,
 200 k8s-master, 201-205 k8s-node1-5, 220 docker-registry, 300 Windows10,
@@ -54,9 +56,14 @@ then walk from step 1 again. Done when every step passes,
 `breakglass-selftest --no-push` prints all ok, and Viktor confirms his usual
 Claude answers.
 
-1. **Home reachable**: `ssh router uptime`. Failing means the router or both
-   internet lines are down, and nothing here reaches the flat. Tell Viktor
-   that someone at home must power-cycle the router, and stop.
+1. **Home reachable**: `ssh router uptime`. If it fails, try the second way
+   in: `ssh pi 'ping -c2 192.168.1.1'`. Pi reachable and router answering
+   on the LAN: the router's tailscale or routing is broken; work through
+   `router-via-pi` (`sofia-tailscale` service, `logread`) and
+   `pve-via-pi`. Pi reachable, router silent: the router is off or hung, and
+   the R730 and NAS sit behind its switch; tell Viktor someone at home must
+   power-cycle the router. Pi unreachable too: the flat has no power or the
+   complex line is down; tell Viktor and stop.
 2. **Internet and DNS**: on the router, `cat /proc/gl-kmwan/config` (`wan` is
    A1, `secondwan` the backup line through rpi-sofia) and
    `nslookup google.com 127.0.0.1`. `/tmp/sofia-agh-failover` present means

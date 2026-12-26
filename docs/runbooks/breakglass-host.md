@@ -34,10 +34,12 @@ admin console are overwritten.
 | From | To |
 |---|---|
 | `tag:breakglass` | `192.168.1.0/24:*`, `tag:sofia-router:*` |
+| `tag:breakglass` | `tag:sofia-pi:*` (rpi-sofia, the second way in) |
 | `autogroup:admin` (Viktor's devices) | `tag:breakglass:*` |
 
 `192.168.1.0/24` is auto-approved when `tag:sofia-router` advertises it. Nothing
-else is allowed: the router cannot open connections into the tailnet.
+else is allowed: neither the router nor the Pi can open connections into the
+tailnet.
 
 ## What it can do
 
@@ -50,6 +52,8 @@ As user `breakglass` on the VM (`~/.ssh/config`):
 | `idrac getsysinfo`, `idrac serveraction powerup` | iDRAC racadm, one command per call | iDRAC user `breakglass` (slot 3): Login and System Control only |
 | `ssh -J pve root@10.0.20.1`, `ssh -J pve wizard@10.0.10.10` | OPNsense, devvm | through the Proxmox host |
 | `ssh nas` | NAS, through the Proxmox host | your own NAS login |
+| `ssh pi` | `pi` on rpi-sofia, over the complex line ("Second way in" below) | `~/.ssh/pi`, `from="100.64.0.0/10"` |
+| `ssh pve-via-pi`, `ssh router-via-pi`, `IDRAC_VIA=pi idrac ...` | the same targets, through rpi-sofia | the same keys; PVE accepts `pve_root` from `192.168.1.1` and `192.168.1.10` |
 
 The router source-NATs tailnet traffic to 192.168.1.1, so the LAN hosts need no
 route back to the tailnet. Its tailscaled runs with netfilter mode off, so the
@@ -61,6 +65,39 @@ runs from this VM, because the VM keeps its internet in every case: a
 transient unit `sofia-drill-<time>` runs `resilience-drill-ctl.sh run-all`
 as `breakglass` and measures this path with `ssh router true` and
 `ssh pve-selftest true` every 5 s. It does not use the `pve` key.
+
+### Second way in: rpi-sofia
+
+The router path above depends on the Flint. rpi-sofia (`192.168.1.10`, Pi 3)
+is a second tailnet node, `sofia-pi` (`tag:sofia-pi`), whose tailscaled
+leaves over the Vermont complex line, so the VM reaches the Pi while the
+Flint's routing, Wi-Fi or tailscale is down, or both its internet lines are.
+
+```
+breakglass VM ── tailnet ── complex line (2.56.52.209) ── rpi-sofia guestns eth0
+                                                              │ veth
+                                                         rpi-sofia host ── eth1 ── Flint switch ── R730, iDRAC, NAS
+```
+
+- `breakglass-path.service` (`playbooks/rpi-sofia-netmap.yml`, fourth play,
+  script `playbooks/files/rpi-sofia/breakglass-path.sh`): tailscaled marks its
+  own sockets `0x80000`; rule 5200 sends them to table 41, into netns
+  `guestns` over the veth pair; there rule 1041 (`from 10.200.1.1 iif
+  veth-guest`) sends them to the complex gateway on `eth0`, where the existing
+  MASQUERADE NATs them. Unmarked traffic, the camera DNAT, the NETMAP alias
+  and the backup WAN keep their own routes. `breakglass-path.sh status` shows
+  it; `tailscale netcheck` on the Pi shows `2.56.52.209`.
+- Beyond the Pi, the LAN still runs through the Flint's switch (the R730 is on
+  its LAN6, the NAS on LAN8). With the Flint powered off, the VM reaches the
+  Pi and nothing behind it; with the Flint up but its routing or tailscale
+  broken, `pve-via-pi`, `router-via-pi` and `IDRAC_VIA=pi idrac` work.
+- Tested 2026-12-26: with every packet on the Pi's `eth1` and `wlan0` dropped
+  for 3 min (the Pi cut off from the Flint), `ssh pi` from the VM worked on
+  every try, and `tailscale netcheck` on the Pi showed `2.56.52.209`.
+- A reset Pi rejoins with a new `tag:sofia-pi` key (`-replace
+  tailscale_tailnet_key.sofia_pi`, then `vault kv patch secret/breakglass
+  sofia_pi_authkey=...`, then the playbook) and a `tailscale lock sign` on the
+  VM.
 
 ## Credentials
 
@@ -75,6 +112,8 @@ Vault `secret/breakglass` holds every value; the VM holds copies at mode 600.
 | `pve_root_ssh_private_key`, `_public_key` | root on PVE (`playbooks/pve-host.yml`, tag `breakglass-host`) |
 | `pve_selftest_ssh_private_key`, `_public_key` | the self-test's PVE key, forced to `true` |
 | `router_root_ssh_private_key`, `_public_key` | root on the router |
+| `pi_ssh_private_key`, `_public_key` | `pi` on rpi-sofia, from the tailnet only (`playbooks/rpi-sofia-netmap.yml`) |
+| `sofia_pi_authkey` | single-use `tag:sofia-pi` auth key; spent when the Pi joined on 2026-12-26 |
 | `idrac_username`, `idrac_password` | the iDRAC user |
 | `selftest_gatus_token` | push token for gatus on mx2 |
 
@@ -147,6 +186,7 @@ each leg twice and prints one line per leg:
 | `pve` | `ssh pve-selftest true` works |
 | `router` | `ssh router true` works |
 | `idrac` | `idrac getsysinfo` prints the power status |
+| `pi` | `ssh pi` works and the Pi still routes tailscaled through table 41 |
 | `claude` | `claude -p` answers; `skipped-not-signed-in` until step 3 |
 
 The result goes to gatus on mx2, external endpoint `breakglass / daily self-test`
