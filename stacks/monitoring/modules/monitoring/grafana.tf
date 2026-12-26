@@ -341,9 +341,11 @@ resource "null_resource" "grafana_admin_only_folder_acl" {
         ITEMS=$(echo "$ITEMS" | jq -c --argjson id "$USER_ID" '. + [{"userId":$id,"permission":1}]')
       done
 
-      # Retried: on the 2026-12-26 switch to an empty database one of three
-      # folders failed here once while the sidecar was still provisioning,
-      # which left that private folder open to every Viewer until a re-apply.
+      # Retried: the three folders run in parallel, and on an empty database
+      # the first permission calls race to create the same managed role. On the
+      # 2026-12-26 switch one lost with a 500 (pq 23505 on
+      # UQE_role_org_id_name), which left that folder open to every Viewer
+      # until a re-apply. A retry finds the role made by the winner.
       BODY=$(jq -n -c --argjson items "$ITEMS" '{items:$items}')
       for i in $(seq 1 12); do
         if OUT=$(echo "$BODY" | kubectl $KUBECONFIG_FLAG exec -i -n monitoring "$POD" -c grafana -- \
