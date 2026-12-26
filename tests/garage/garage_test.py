@@ -297,6 +297,25 @@ class Garage(unittest.TestCase):
         self.assertFalse(self.exists("2026-01-02", NO_HISTORY))
         self.assertFalse(self.exists(".staging"))
 
+    def test_4c_bucket_size_metrics(self):
+        """garage_bucket_bytes and garage_bucket_quota_bytes per bucket, for the
+        WAL archive's quota alert (PGWalArchiveBucketNearQuota)."""
+        info = self.api("GET", f"/v2/GetBucketInfo?globalAlias={NO_HISTORY}")
+        self.api("POST", f"/v2/UpdateBucket?id={info['id']}", {"quotas": {"maxSize": 10 * 1024 * 1024, "maxObjects": None}})
+        r = self.night("2026-01-02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with urllib.request.urlopen(self.pgw + "/metrics", timeout=5) as resp:
+            text = resp.read().decode()
+        def series(name, bucket):
+            m = re.search(r'^%s\{[^}]*bucket="%s"[^}]*job="garage-backup"[^}]*\} (\S+)$' % (name, re.escape(bucket)), text, re.M)
+            self.assertIsNotNone(m, f"{name}{{bucket={bucket}}} not pushed")
+            return float(m.group(1))
+        self.assertEqual(series("garage_bucket_quota_bytes", NO_HISTORY), 10 * 1024 * 1024)
+        self.assertGreater(series("garage_bucket_bytes", NO_HISTORY), 0)
+        self.assertGreater(series("garage_bucket_objects", NO_HISTORY), 0)
+        # A bucket without a size quota reports 0, not a missing series.
+        self.assertEqual(series("garage_bucket_quota_bytes", BUCKET), 0)
+
     def test_5_deleted_bucket_ages_out(self):
         b = self.api("POST", "/v2/CreateBucket", {"globalAlias": "p-gone-files"})
         env = self.app_key(b["id"], "cloud:gone/files")

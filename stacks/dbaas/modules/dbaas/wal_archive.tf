@@ -112,3 +112,140 @@ resource "kubernetes_manifest" "wal_archive_store" {
   }
   depends_on = [kubernetes_manifest.wal_archive_s3]
 }
+
+# Weekly base backup, Wednesday 13:00 UTC (CNPG cron has a seconds field).
+# By day and mid-week: away from the nightly chain (00:00-03:00 UTC, sdd 59-90%
+# busy then, 20-25% by day) and from the Sunday dumps. The garage-backup run of
+# the following night copies it off the SAS pool, and the restore test reads
+# that copy on Thursday. It runs on the standby when one is up (CNPG's
+# prefer-standby default), so the primary only does the start checkpoint.
+resource "kubernetes_manifest" "wal_archive_weekly_base" {
+  manifest = {
+    apiVersion = "postgresql.cnpg.io/v1"
+    kind       = "ScheduledBackup"
+    metadata = {
+      name      = "pg-cluster-v18-weekly"
+      namespace = kubernetes_namespace.dbaas.metadata[0].name
+    }
+    spec = {
+      schedule = "0 0 13 * * 3"
+      cluster  = { name = "pg-cluster-v18" }
+      method   = "plugin"
+      pluginConfiguration = {
+        name = "barman-cloud.cloudnative-pg.io"
+      }
+      # Backup objects stay when the ScheduledBackup goes; barman's 14-day
+      # retention deletes the data in the bucket, not these records.
+      backupOwnerReference = "none"
+    }
+  }
+  depends_on = [kubernetes_manifest.wal_archive_store]
+}
+
+# After a failover or switchover the new primary writes a new timeline, and a
+# point-in-time restore needs a base backup on it. This hourly CronJob takes
+# one as soon as the timeline has none (files/wal-timeline-backup.sh, tests in
+# tests/pg-wal-timeline.test.sh), outside the nightly chain window.
+resource "kubernetes_service_account_v1" "wal_timeline_backup" {
+  metadata {
+    name      = "pg-wal-timeline-backup"
+    namespace = kubernetes_namespace.dbaas.metadata[0].name
+  }
+}
+
+resource "kubernetes_role_v1" "wal_timeline_backup" {
+  metadata {
+    name      = "pg-wal-timeline-backup"
+    namespace = kubernetes_namespace.dbaas.metadata[0].name
+  }
+  rule {
+    api_groups     = ["postgresql.cnpg.io"]
+    resources      = ["clusters"]
+    resource_names = ["pg-cluster-v18"]
+    verbs          = ["get"]
+  }
+  rule {
+    api_groups = ["postgresql.cnpg.io"]
+    resources  = ["backups"]
+    verbs      = ["list", "create"]
+  }
+}
+
+resource "kubernetes_role_binding_v1" "wal_timeline_backup" {
+  metadata {
+    name      = "pg-wal-timeline-backup"
+    namespace = kubernetes_namespace.dbaas.metadata[0].name
+  }
+  role_ref {
+    api_group = "rbac.authorization.k8s.io"
+    kind      = "Role"
+    name      = kubernetes_role_v1.wal_timeline_backup.metadata[0].name
+  }
+  subject {
+    kind      = "ServiceAccount"
+    name      = kubernetes_service_account_v1.wal_timeline_backup.metadata[0].name
+    namespace = kubernetes_namespace.dbaas.metadata[0].name
+  }
+}
+
+resource "kubernetes_config_map" "wal_timeline_backup" {
+  metadata {
+    name      = "pg-wal-timeline-backup"
+    namespace = kubernetes_namespace.dbaas.metadata[0].name
+  }
+  data = {
+    "wal-timeline-backup.sh" = file("${path.module}/files/wal-timeline-backup.sh")
+  }
+}
+
+resource "kubernetes_cron_job_v1" "wal_timeline_backup" {
+  metadata {
+    name      = "pg-wal-timeline-backup"
+    namespace = kubernetes_namespace.dbaas.metadata[0].name
+  }
+  spec {
+    schedule                      = "7 * * * *"
+    concurrency_policy            = "Forbid"
+    successful_jobs_history_limit = 1
+    failed_jobs_history_limit     = 3
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit              = 0
+        ttl_seconds_after_finished = 86400
+        template {
+          metadata {
+            labels = { app = "pg-wal-timeline-backup" }
+          }
+          spec {
+            service_account_name = kubernetes_service_account_v1.wal_timeline_backup.metadata[0].name
+            restart_policy       = "Never"
+            container {
+              name    = "check"
+              image   = "bitnami/kubectl:latest@sha256:dcd171e373cc4d94003388f7f63aa95a67ec17aef68cdb65f122ee324d72da3f"
+              command = ["bash", "/scripts/wal-timeline-backup.sh"]
+              resources {
+                requests = { cpu = "10m", memory = "32Mi" }
+                limits   = { memory = "128Mi" }
+              }
+              volume_mount {
+                name       = "scripts"
+                mount_path = "/scripts"
+              }
+            }
+            volume {
+              name = "scripts"
+              config_map {
+                name = kubernetes_config_map.wal_timeline_backup.metadata[0].name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}

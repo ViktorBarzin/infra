@@ -146,7 +146,7 @@ against the **Sessions** list of each organisation over the same 30 days.
 
 ## Rebuild after the viewer's data is lost
 
-The viewer's ClickHouse data is not in the backup (store.no-backup). A restore of the claude-sessions server from its backup brings back `claude` and the netsec rollups, never `langfuse`. Users, organisations and keys are in Postgres and survive.
+The viewer's ClickHouse data is in the claude-sessions backup since 2026-12-26 (store.backed-up). Restore `langfuse` from it first ([restore-claude-sessions.md](restore-claude-sessions.md), "Restore langfuse and netsec"), then replay only the days after that backup with the steps below. Users, organisations and keys are in Postgres and survive.
 
 1. If the `langfuse` database is gone, create it again ([step 2](#set-up-from-nothing)), then restart the web pod so its migrations make the tables: `kubectl -n langfuse rollout restart deployment/langfuse-web`.
 2. The plugins' own records still say every session was sent, so a replay would send nothing. For each user, as the user, move the Claude record aside and remove the Codex sidecars of the window. Both are named, not searched for:
