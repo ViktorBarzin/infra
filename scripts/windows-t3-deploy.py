@@ -14,12 +14,11 @@ user's files: Claude Code, uv, Windows-MCP, the Pool key, git credentials.
 
 A VM 300 restart must be a Proxmox stop/start (`qm reboot 300` or the API's
 status/reboot): a restart from inside Windows does not apply pending changes.
-After it Windows signs only wizard in (autologon); the SYSTEM boot task
-second-signin (scripts/vm300/second-signin.ps1, installed by
-playbooks/vm300.yml) signs Emo in and hands the console
-back. after-restart waits for that, runs the task once more if Emo is still
-missing, starts any app that ran in Emo's session before and is missing now,
-and checks both T3 servers.
+After it Windows signs only wizard in (autologon). Emo is signed in on demand
+(`homelab vm300 signin`, which runs the SYSTEM task second-signin from
+scripts/vm300/second-signin.ps1), so after-restart leaves him signed out. When
+he is signed in, it starts any app that ran in his session before and is
+missing now. Then it checks both T3 servers.
 """
 import argparse, json, os, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
@@ -33,7 +32,7 @@ ACCOUNTS = {
     "wizard": {"winuser": "wizard", "port": 3773, "host": "t3-windows.viktorbarzin.me",
                "pool_key": "client_key_wizard", "second_signin": False},  # autologon signs wizard in
     "emo": {"winuser": "Emo", "port": 3774, "host": "t3-windows-emo.viktorbarzin.me",
-            "pool_key": "client_key_emo", "second_signin": True},  # the second-signin boot task
+            "pool_key": "client_key_emo", "second_signin": True},  # signed in on demand
 }
 VM_MEMORY_MB = 12288
 POOL_URL = "https://ai.viktorbarzin.me"
@@ -321,6 +320,8 @@ $miss | ConvertTo-Json -Compress -Depth 3
     for name, a in ACCOUNTS.items():
         if not a["second_signin"]:
             continue  # the autologon account starts its own apps
+        if not has_session(g, a["winuser"]):
+            continue  # signed in on demand, and not now
         paths = miss.get(a["winuser"].lower()) or []
         if isinstance(paths, str):
             paths = [paths]
@@ -343,24 +344,8 @@ def after_restart(g):
     mem = check(g, "[math]::Round((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize/1MB,1)", "memory").strip()
     print(f"VM 300 memory: {mem} GB")
     for name, a in ACCOUNTS.items():
-        if not a["second_signin"]:
-            continue
-        # second-signin waits for wizard's desktop, then about 3 minutes more
-        for _ in range(72):
-            if has_session(g, a["winuser"]):
-                break
-            time.sleep(10)
-        else:
-            print(f"{name}: not signed in after 12 minutes; running the second-signin task again")
-            check(g, "Start-ScheduledTask -TaskName second-signin", "run second-signin")
-            for _ in range(48):
-                time.sleep(10)
-                if has_session(g, a["winuser"]):
-                    break
-            else:
-                sys.exit(f"{name}: still not signed in; see C:\\ProgramData\\second-signin\\signin.log")
-        print(f"{name}: signed in")
-        time.sleep(60)  # let the session's startup apps start
+        if a["second_signin"] and not has_session(g, a["winuser"]):
+            print(f"{name}: not signed in; signed in on demand with `homelab vm300 signin`")
     start_missing_apps(g)
     start(g)
     status()

@@ -196,7 +196,7 @@ func TestViberAccountFor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := viberAccount{baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia"}
+		want := viberAccount{baseURL: "http://192.168.1.230:8766", vaultPath: "secret/emo/viber", tz: "Europe/Sofia", onDemand: true}
 		if a != want {
 			t.Errorf("got %+v, want %+v", a, want)
 		}
