@@ -11,8 +11,14 @@
 # never is.
 # Sunday (or when no full backup exists yet) takes a full backup; other days
 # take an incremental against the newest full, so a restore needs at most two
-# backups. Retention: incrementals 28 days, fulls 35 days, which keeps the
+# backups. Retention: incrementals 14 days, fulls 21 days, which keeps the
 # base of every retained incremental (a base is at most 7 days older).
+# Was 28 and 35 until 2026-12-26: the directory reached 236 GB (12 fulls of
+# 3.5-18 GB, 52 incrementals of 2.5-4.6 GB) and was most of /srv/nfs's
+# ~8 GB/day decline (StorageForecastFull). Incrementals are cumulative against
+# the week's full, so each holds up to a week of new and merged parts; 14
+# days of them still gives two weeks of daily restore points, the same window
+# as the postgres and mysql dumps.
 # Restore: docs/runbooks/restore-claude-sessions.md.
 #
 # Bandwidth cap: the BACKUP query reads at most BACKUP_BANDWIDTH bytes/s
@@ -83,8 +89,8 @@ if [ ! -f "/backups/$name/.backup" ]; then
 fi
 
 lines=$(ch -q "SELECT count() FROM claude.lines")
-find /backups -mindepth 1 -maxdepth 1 -type d -name 'incr-*' -mtime +28 -exec rm -rf {} +
-find /backups -mindepth 1 -maxdepth 1 -type d -name 'full-*' -mtime +35 -exec rm -rf {} +
+find /backups -mindepth 1 -maxdepth 1 -type d -name 'incr-*' -mtime +14 -exec rm -rf {} +
+find /backups -mindepth 1 -maxdepth 1 -type d -name 'full-*' -mtime +21 -exec rm -rf {} +
 
 dur=$(( $(date -u +%s) - t0 ))
 bytes=$(du -sb "/backups/$name" | cut -f1)
