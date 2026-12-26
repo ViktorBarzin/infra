@@ -83,6 +83,11 @@ esac
 
 
 def run(tmp_path: Path, wan: str) -> list[str]:
+    return [line for line in run_all(tmp_path, wan) if line.startswith("-t nat ")]
+
+
+def run_all(tmp_path: Path, wan: str) -> list[str]:
+    """Every IPv4 iptables call, without the leading "iptables -w "."""
     assert DASH is not None
     bin_dir, state = tmp_path / "bin", tmp_path / "state"
     bin_dir.mkdir()
@@ -98,7 +103,7 @@ def run(tmp_path: Path, wan: str) -> list[str]:
            "SOFIA_PERIMETER_LOCK": str(tmp_path / "lock")}
     subprocess.run([DASH, str(SCRIPT)], env=env, check=True, capture_output=True, text=True, timeout=20)
     return [line.removeprefix("iptables -w ") for line in log.read_text().splitlines()
-            if line.startswith("iptables -w -t nat ")]
+            if line.startswith("iptables -w ")]
 
 
 @pytest.mark.skipif(DASH is None, reason="needs dash")
@@ -129,3 +134,32 @@ def test_no_wan_address_means_no_hairpin_rules(tmp_path: Path) -> None:
     nat = run(tmp_path, "")
     assert not [r for r in nat if r.startswith(("-t nat -A sofia_hairpin ", "-t nat -A sofia_hairpin_dnat "))]
     assert "-t nat -I PREROUTING 1 -i br-lan -j sofia_hairpin" in nat
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_tailnet_reaches_the_lan_as_the_router(tmp_path: Path) -> None:
+    # sofia-tailscale runs with netfilter mode off, so this SNAT stands in for
+    # --snat-subnet-routes: the Proxmox host's break-glass keys accept only
+    # 192.168.1.1.
+    nat = run(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
+    assert "-t nat -A sofia_tailnet_snat -s 100.64.0.0/10 -j SNAT --to-source 192.168.1.1" in nat
+    assert "-t nat -I POSTROUTING 1 -o br-lan -j sofia_tailnet_snat" in nat
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_backup_wan_carries_only_household_traffic(tmp_path: Path) -> None:
+    # The backup WAN (eth1.40, via rpi-sofia and the complex line) is for the
+    # home LAN and guest Wi-Fi only; the networks behind OPNsense stay on A1.
+    rules = run_all(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
+    chain = [r for r in rules if r.startswith("-A sofia_backupwan ")]
+    assert chain[:2] == ["-A sofia_backupwan -s 192.168.1.0/24 -j RETURN",
+                         "-A sofia_backupwan -s 192.168.11.0/24 -j RETURN"]
+    assert chain[-1] == "-A sofia_backupwan -j REJECT"
+    assert "-t filter -I FORWARD 1 -o eth1.40 -j sofia_backupwan" in rules
+
+
+@pytest.mark.skipif(DASH is None, reason="needs dash")
+def test_he_tunnel_never_leaves_by_the_backup_wan(tmp_path: Path) -> None:
+    rules = run_all(tmp_path, f"4: eth2    inet {WAN_IP}/20 scope global eth2\n")
+    assert "-t raw -A sofia_tunnel_out -p 41 -j DROP" in rules
+    assert "-t raw -I OUTPUT 1 -o eth1.40 -j sofia_tunnel_out" in rules

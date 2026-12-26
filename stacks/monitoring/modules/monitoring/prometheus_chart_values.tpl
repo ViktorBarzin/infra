@@ -10495,6 +10495,43 @@ serverFiles:
               description: "Blackbox ICMP from the cluster to 10.3.2.5 has failed for >10m. Either Valchedrym's internet (A1 PPPoE) is down, the router is off, or its WireGuard peer is not handshaking with OPNsense (check `wg show wg0` on OPNsense for peer YWljpS...). Nothing at the house can be fixed remotely; on the router `ifstatus wan` shows how long the WAN has been up. Settings: docs/architecture/vpn.md (WireGuard, Valchedrym)."
       - name: Egress / pfSense
         rules:
+          # The Sofia Flint's backup WAN (docs/architecture/networking.md,
+          # "Backup WAN through rpi-sofia"): kmwan's view of each line, from
+          # scripts/sofia-flint/sofia_kmwan.lua. While the Flint is on the
+          # backup line, homelab traffic has no internet by design, so
+          # InternetEgressDown fires too and Slack hears of both only once A1
+          # returns; the household stays online.
+          - alert: FlintSofiaOnBackupWan
+            expr: sofia_kmwan_online{job="flint-sofia", interface="wan"} == 0 and on() sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 1
+            for: 1m
+            labels:
+              severity: critical
+              subsystem: flint-sofia
+            annotations:
+              summary: "The Sofia home router is on the backup WAN: A1 is down, the household runs over the Vermont complex line, the homelab has no internet"
+              description: >-
+                kmwan on 192.168.1.1 sees A1 (wan, eth2) offline and the
+                backup line (secondwan, eth1.40 via rpi-sofia) online. It
+                switches back on its own when A1 answers its pings again.
+                Check: `cat /proc/gl-kmwan/config /proc/gl-kmwan/status`,
+                `logread -e sofia-kmwan`, `ifstatus wan`. Public services,
+                the London tunnel and IPv6 are down until A1 returns.
+          - alert: FlintSofiaBackupWanDown
+            expr: sofia_kmwan_online{job="flint-sofia", interface="secondwan"} == 0 or (absent(sofia_kmwan_online{job="flint-sofia", interface="secondwan"}) and on() (max(up{job="flint-sofia"}) == 1))
+            for: 15m
+            labels:
+              severity: warning
+              subsystem: flint-sofia
+            annotations:
+              summary: "The Sofia home router's backup WAN is down: if A1 fails, the household has no internet"
+              description: >-
+                kmwan on 192.168.1.1 sees secondwan (eth1.40, VLAN 40 to
+                rpi-sofia) offline, or does not track it. Check
+                `ping 172.31.255.6` on the router, then on rpi-sofia
+                `systemctl status backup-wan camera-net` and
+                `sudo /usr/local/sbin/backup-wan.sh status`, and whether the
+                complex line answers from guestns. Rebuild:
+                playbooks/rpi-sofia-netmap.yml, scripts/sofia-flint/provision.sh.
           - alert: WANGatewayUnreachable
             # In-cluster ICMP to the pfSense WAN gateway (192.168.1.1). 0 = the
             # gateway pfSense routes through is unreachable from the cluster.

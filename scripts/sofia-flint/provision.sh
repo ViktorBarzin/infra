@@ -7,7 +7,10 @@
 # (AdGuard Home and its watchdog), the second syslog copy to the NAS, the
 # transit link to OPNsense and the static routes over it, the kernel stall
 # watchdog, the IPv4 port forwards (ADR-0049), the break-glass WireGuard
-# (docs/runbooks/breakglass-ssh.md) and the three restricted SSH keys.
+# (docs/runbooks/breakglass-ssh.md), the router on the tailscale.com tailnet
+# (sofia-tailscale, docs/runbooks/breakglass-host.md), the backup WAN through
+# rpi-sofia (secondwan on VLAN 40) and the SSH keys of CI, the break-glass
+# host and four restricted readers.
 #
 # CI runs it every hour and after every push that changes a file it installs
 # (.woodpecker/router-provision.yml), so a GL firmware upgrade or a reset is
@@ -69,7 +72,7 @@ ssh -o BatchMode=yes "$PVE" "ssh-keygen -F 192.168.1.1 >/dev/null || ssh-keyscan
 FORWARDS_YML="$HERE/../../playbooks/files/opnsense/nat_port_forwards.yml"
 python3 "$HERE/forwards.py" "$FORWARDS_YML" "$TRANSIT_OPNSENSE" >/dev/null
 
-for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh sofia-agh.yaml sofia-agh-watchdog.sh sofia-agh-watchdog.init sofia-agh-querylog.sh sofia-syslog-nas.init; do
+for f in sofia-ipv6.sh sofia-ipv6.init sofia-perimeter.firewall sofia-bans.sh sofia-bans.init sofia_blocklists.lua sofia-routes.sh sofia-routes.hotplug sofia-stall-watchdog.sh sofia-agh.yaml sofia-agh-watchdog.sh sofia-agh-watchdog.init sofia-agh-querylog.sh sofia-syslog-nas.init sofia-tailscale.init sofia-tailscale.sh sofia-tailscale.kmwan sofia_kmwan.lua; do
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/$f" <"$HERE/$f"
 done
 
@@ -88,6 +91,21 @@ inframap_cmd=$(tr -d '\n' <"$HERE/../../stacks/infra-map/files/sofia_flint_topol
 inframap_pub=$(vault kv get -field=flint_ssh_key secret/infra-map | ssh-keygen -y -f /dev/stdin | cut -d' ' -f1,2)
 printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s infra-map@k8s\n' "$inframap_cmd" "$inframap_pub" |
 	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-inframap"
+# netsec's AdGuard Home collector (stacks/netsec, Deployment netsec-agh) logs
+# in every minute with a key that can only run files/sofia_agh_querylog.sh:
+# it reads AGH's query log a page at a time (docs/runbooks/network-ids.md,
+# "AdGuard Home query log"). Vault holds the public half.
+netsec_cmd=$(tr -d '\n' <"$HERE/../../stacks/netsec/files/sofia_agh_querylog.sh")
+netsec_pub=$(vault kv get -field=agh_flint_ssh_pub secret/netsec | cut -d' ' -f1,2)
+printf 'command="%s",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty %s netsec-agh@k8s\n' "$netsec_cmd" "$netsec_pub" |
+	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-netsec"
+# The break-glass host (stacks/breakglass, docs/runbooks/breakglass-host.md)
+# logs in as root over the tailnet, as `ssh router` on the host. A plain key:
+# dropbear 2024.86 has no from= option, and the tailnet policy already lets
+# only tag:breakglass reach the router.
+breakglass_pub=$(vault kv get -field=router_root_ssh_public_key secret/breakglass | cut -d' ' -f1,2)
+printf '%s breakglass-host->sofia-router-root\n' "$breakglass_pub" |
+	ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-key-breakglass"
 
 # CI's hourly run of this script (.woodpecker/router-provision.yml) logs in
 # as root with its own key. The private half lives in Vault
@@ -106,6 +124,12 @@ echo "$BREAKGLASS_PEERS" | while read -r name addr; do
 	echo "$name $(vault kv get -field="sofia_breakglass_wg_${name}_public_key" secret/viktor) $addr"
 done | ssh -o BatchMode=yes "$ROUTER" "cat > /tmp/sofia-bgwg.peers"
 
+# The router's tailnet auth key (stacks/breakglass, tailscale.tf): single-use,
+# tagged tag:sofia-router. The router uses it only while it has no login
+# (below); afterwards the key is spent and the node runs on its saved state.
+vault kv get -field=sofia_router_authkey secret/breakglass |
+	ssh -o BatchMode=yes "$ROUTER" "umask 077; cat > /tmp/sofia-ts.authkey"
+
 # ssh joins its arguments into one command line, so the key goes in quotes.
 ssh -o BatchMode=yes "$ROUTER" sh -s -- "'$backup_key'" <<'EOF'
 set -eu
@@ -123,6 +147,10 @@ pin_key 'phpipam-import@k8s' "$(cat /tmp/sofia-key-phpipam)"
 rm -f /tmp/sofia-key-phpipam
 pin_key 'infra-map@k8s' "$(cat /tmp/sofia-key-inframap)"
 rm -f /tmp/sofia-key-inframap
+pin_key 'netsec-agh@k8s' "$(cat /tmp/sofia-key-netsec)"
+rm -f /tmp/sofia-key-netsec
+pin_key 'breakglass-host->sofia-router-root' "$(cat /tmp/sofia-key-breakglass)"
+rm -f /tmp/sofia-key-breakglass
 pin_key 'router-provision@ci' "$(cat /tmp/sofia-key-ci)"
 rm -f /tmp/sofia-key-ci
 
@@ -149,6 +177,7 @@ install /tmp/sofia-perimeter.firewall /etc/firewall.sofia-perimeter
 install /tmp/sofia-bans.sh /usr/bin/sofia-bans
 install /tmp/sofia-bans.init /etc/init.d/sofia-bans
 install /tmp/sofia_blocklists.lua /usr/lib/lua/prometheus-collectors/sofia_blocklists.lua
+install /tmp/sofia_kmwan.lua /usr/lib/lua/prometheus-collectors/sofia_kmwan.lua
 install /tmp/sofia-routes.sh /usr/bin/sofia-routes
 install /tmp/sofia-routes.hotplug /etc/hotplug.d/iface/95-sofia-routes
 # The hotplug script repairs at once after an interface event; a plain network
@@ -169,6 +198,23 @@ install /tmp/sofia-agh-querylog.sh /usr/bin/sofia-agh-querylog
 # A second syslog copy, to Log Center on the NAS: logd sends to one host only
 # (system.log_ip, alloy-syslog in the cluster), which is down with the R730.
 install /tmp/sofia-syslog-nas.init /etc/init.d/sofia-syslog-nas
+# Our own tailscaled (sofia-tailscale.init), not GL's Tailscale app. The state
+# directory holds the node's login, so a firmware upgrade keeps it.
+install /tmp/sofia-tailscale.init /etc/init.d/sofia-tailscale
+install /tmp/sofia-tailscale.sh /usr/bin/sofia-tailscale
+mkdir -p /etc/hotplug.d/kmwan
+install /tmp/sofia-tailscale.kmwan /etc/hotplug.d/kmwan/50-sofia-tailscale
+grep -qxF /etc/sofia-tailscale/ /etc/sysupgrade.conf || echo /etc/sofia-tailscale/ >>/etc/sysupgrade.conf
+# GL's app stays off. Its init script only runs `tailscaled --cleanup` at boot
+# while the app is off, and its hotplug script (19-tailscale-iface) does
+# nothing while tailscale.settings.enabled is unset; set to 0 it runs that
+# cleanup, which removes only the ts-* netfilter chains, and sofia-tailscale
+# makes none. Turning the app on in GL's page would start a second node.
+if /etc/init.d/tailscale enabled 2>/dev/null; then
+	/etc/init.d/tailscale disable
+	echo "changed: GL's tailscale init disabled at boot"
+fi
+[ "$(uci -q get tailscale.settings.enabled)" = 1 ] && echo "WARNING tailscale: GL's Tailscale app is on (tailscale.settings.enabled=1); turn it off in GL's page Applications > Tailscale, the router's node is sofia-tailscale"
 cron_line='* * * * * /usr/bin/sofia-stall-watchdog >/dev/null 2>&1'
 if ! grep -qxF "$cron_line" /etc/crontabs/root 2>/dev/null; then
 	echo "$cron_line" >>/etc/crontabs/root
@@ -234,6 +280,25 @@ done <<END
 $ROUTES
 END
 
+# Backup WAN (docs/architecture/networking.md, "Backup WAN through
+# rpi-sofia"): VLAN 40, tagged on the cable to rpi-sofia (switch0 port 1) next
+# to the untagged home LAN, ends in the Pi's netns guestns, which NATs it out
+# the Vermont complex's Prolan line (playbooks/rpi-sofia-netmap.yml). GL's
+# interface secondwan, already a member of kmwan's failover (metric 15, ping
+# tracking) and of the wan zone, is that VLAN: 172.31.255.5/30, gateway the
+# Pi's 172.31.255.6. kmwan moves the router to it only while A1 is down, and
+# sofia-perimeter lets only the home LAN and guest Wi-Fi out through it. GL's
+# Multi-WAN page cannot pick a VLAN device, so this script owns the interface.
+uset net_changed network.sofia_backupwan_vlan switch_vlan
+uset net_changed network.sofia_backupwan_vlan.device switch0
+uset net_changed network.sofia_backupwan_vlan.vlan 40
+uset net_changed network.sofia_backupwan_vlan.ports '1t 5t'
+uset net_changed network.secondwan.device eth1.40
+uset net_changed network.secondwan.proto static
+uset net_changed network.secondwan.ipaddr 172.31.255.5
+uset net_changed network.secondwan.netmask 255.255.255.252
+uset net_changed network.secondwan.gateway 172.31.255.6
+
 # Break-glass WireGuard: a netifd interface of its own, not GL's
 # wireguard_server (that one takes 51820 and GL's UI rewrites it). UDP 51830
 # ends on the Flint itself, so it works with OPNsense and the cluster down.
@@ -263,6 +328,13 @@ if [ -n "$net_changed" ]; then
 	ubus call network reload
 	echo "changed: network reloaded"
 	sleep 2
+fi
+# netifd does not program the switch; the boot-time switch setup reads the
+# switch_vlan above. Adding the VLAN live leaves VLAN 1 as it is.
+if [ "$(echo $(swconfig dev switch0 vlan 40 get ports))" != "1t 5t" ]; then
+	swconfig dev switch0 vlan 40 set ports '1t 5t'
+	swconfig dev switch0 set apply
+	echo "changed: switch0 carries VLAN 40 to rpi-sofia"
 fi
 # netifd installs a changed route before it deletes the old one; the kernel
 # refuses the add as a duplicate, then the delete removes the route
@@ -344,6 +416,32 @@ uset changed firewall.sofia_bgwg_in.family ipv4
 uset changed firewall.sofia_bgwg_in.proto udp
 uset changed firewall.sofia_bgwg_in.dest_port 51830
 uset changed firewall.sofia_bgwg_in.target ACCEPT
+# The tailnet (sofia-tailscale, tun tailscale1): the break-glass host reaches
+# the router and, through the subnet route, the home LAN; sofia-perimeter
+# source-NATs that to 192.168.1.1. Nothing goes the other way, and nothing on
+# the LAN reaches tailscaled's own UDP port.
+uset changed firewall.sofia_tailnet zone
+uset changed firewall.sofia_tailnet.name tailnet
+ulist changed firewall.sofia_tailnet.device tailscale1
+uset changed firewall.sofia_tailnet.input ACCEPT
+uset changed firewall.sofia_tailnet.output ACCEPT
+uset changed firewall.sofia_tailnet.forward REJECT
+uset changed firewall.sofia_tailnet.mtu_fix 1
+uset changed firewall.sofia_tailnet_lan forwarding
+uset changed firewall.sofia_tailnet_lan.src tailnet
+uset changed firewall.sofia_tailnet_lan.dest lan
+uset changed firewall.sofia_lan_tailnet rule
+uset changed firewall.sofia_lan_tailnet.name Block-LAN-to-tailnet
+uset changed firewall.sofia_lan_tailnet.src lan
+uset changed firewall.sofia_lan_tailnet.dest tailnet
+uset changed firewall.sofia_lan_tailnet.proto all
+uset changed firewall.sofia_lan_tailnet.target REJECT
+uset changed firewall.sofia_lan_tsport rule
+uset changed firewall.sofia_lan_tsport.name Block-LAN-to-tailscaled
+uset changed firewall.sofia_lan_tsport.src lan
+uset changed firewall.sofia_lan_tsport.proto udp
+uset changed firewall.sofia_lan_tsport.dest_port 41642
+uset changed firewall.sofia_lan_tsport.target DROP
 if [ "$(uci -q get firewall.sofia_perimeter.path)" != /etc/firewall.sofia-perimeter ]; then
 	uci set firewall.sofia_perimeter=include
 	uci set firewall.sofia_perimeter.type='script'
@@ -488,7 +586,7 @@ done
 
 # A service restarts only when one of its files changed, and starts when it
 # is not running, as after a firmware upgrade.
-for svc in sofia-ipv6 sofia-bans sofia-agh-watchdog sofia-syslog-nas; do
+for svc in sofia-ipv6 sofia-bans sofia-agh-watchdog sofia-syslog-nas sofia-tailscale; do
 	/etc/init.d/$svc enabled || { /etc/init.d/$svc enable; echo "changed: $svc enabled at boot"; }
 	grep -qxF /etc/rc.d/S99$svc /etc/sysupgrade.conf || echo /etc/rc.d/S99$svc >>/etc/sysupgrade.conf
 	if ! /etc/init.d/$svc running; then
@@ -504,7 +602,24 @@ for svc in sofia-ipv6 sofia-bans sofia-agh-watchdog sofia-syslog-nas; do
 		esac
 	fi
 done
-case "$installed" in *sofia_blocklists.lua*)
+# The tailnet login: only while tailscaled has none, as on a new or reset
+# router. With a saved login this leaves tailscaled alone and only checks it.
+ts_state=
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	ts_state=$(sofia-tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null || true)
+	case "$ts_state" in '' | NoState) sleep 1 ;; *) break ;; esac
+done
+if [ "$ts_state" = NeedsLogin ]; then
+	if timeout 60 sofia-tailscale up --auth-key=file:/tmp/sofia-ts.authkey --hostname=sofia-router \
+		--advertise-tags=tag:sofia-router --advertise-routes=192.168.1.0/24 \
+		--accept-routes=false --accept-dns=false --netfilter-mode=off >/dev/null 2>&1; then
+		echo "changed: tailscale logged in as sofia-router"
+	else
+		echo "WARNING tailscale: login failed; the auth key in Vault secret/breakglass sofia_router_authkey may be spent or expired (docs/runbooks/breakglass-host.md)"
+	fi
+fi
+rm -f /tmp/sofia-ts.authkey
+case "$installed" in *sofia_blocklists.lua* | *sofia_kmwan.lua*)
 	/etc/init.d/prometheus-node-exporter-lua restart
 	echo "changed: node exporter restarted"
 	;;
@@ -516,8 +631,27 @@ ping6 -c 2 -W 2 2001:470:6e:43d::1 >/dev/null 2>&1 && echo "HE: answers" || echo
 [ "$(wg show bgwg listen-port 2>/dev/null)" = 51830 ] && echo "bgwg: listening on 51830, $(wg show bgwg peers | wc -l) peers" || echo "WARNING: bgwg is not listening on 51830"
 ip route get 10.0.20.1 | grep -q 'via 172.31.255.2 dev br-lan src 192.168.1.1 ' && echo "routes: own traffic to 10/8 goes over the transit link from 192.168.1.1" || echo "WARNING routes: $(ip route get 10.0.20.1 | head -1)"
 ping -c 1 -W 2 172.31.255.2 >/dev/null 2>&1 && echo "transit: OPNsense answers on 172.31.255.2" || echo "WARNING transit: 172.31.255.2 does not answer"
+# The backup WAN: the Pi answers on the VLAN, and kmwan tracks the line.
+ping -c 1 -W 2 172.31.255.6 >/dev/null 2>&1 && echo "backup wan: rpi-sofia answers on 172.31.255.6" || echo "WARNING backup wan: rpi-sofia does not answer on 172.31.255.6 (backup-wan.service on the Pi)"
+bwan=$(sed -n 's/^secondwan://p' /proc/gl-kmwan/config 2>/dev/null)
+[ "$bwan" = online ] && echo "backup wan: kmwan sees secondwan online" || echo "WARNING backup wan: kmwan sees secondwan '$bwan', not online (/proc/gl-kmwan/config, /proc/gl-kmwan/status)"
 for set in sofia_ban4 sofia_ban6 sofia_c2 sofia_c2_6 sofia_feodo; do
 	echo "$set: $(ipset list -t $set | awk '/^Number of entries:/ { print $4 }') entries"
+done
+# The tailnet node: logged in, the route approved, the preferences this
+# script logs in with.
+ts_json=$(sofia-tailscale status --json 2>/dev/null || true)
+ts_prefs=$(sofia-tailscale debug prefs 2>/dev/null || true)
+ts_ip=$(echo "$ts_json" | jsonfilter -e '@.Self.TailscaleIPs[0]' 2>/dev/null || true)
+ts_route=$(echo "$ts_json" | jsonfilter -e '@.Self.PrimaryRoutes[*]' 2>/dev/null || true)
+if [ "$(echo "$ts_json" | jsonfilter -e '@.BackendState' 2>/dev/null)" = Running ] && [ "$ts_route" = 192.168.1.0/24 ]; then
+	echo "tailscale: sofia-router $ts_ip, route 192.168.1.0/24 approved"
+else
+	echo "WARNING tailscale: state '$(echo "$ts_json" | jsonfilter -e '@.BackendState' 2>/dev/null)', primary routes '$ts_route' (sofia-tailscale status)"
+fi
+for want in '@.RouteAll=false' '@.CorpDNS=false' '@.NetfilterMode=0' '@.AdvertiseRoutes[0]=192.168.1.0/24'; do
+	[ "$(echo "$ts_prefs" | jsonfilter -e "${want%=*}" 2>/dev/null)" = "${want#*=}" ] ||
+		echo "WARNING tailscale: preference ${want%=*} is '$(echo "$ts_prefs" | jsonfilter -e "${want%=*}" 2>/dev/null)', want ${want#*=} (sofia-tailscale debug prefs)"
 done
 # Canary: a name only Technitium knows.
 if [ "$(dig +short +time=2 +tries=2 @127.0.0.1 idrac.viktorbarzin.lan | tail -1)" = 192.168.1.4 ]; then

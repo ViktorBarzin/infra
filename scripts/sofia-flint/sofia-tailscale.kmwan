@@ -1,0 +1,25 @@
+#!/bin/sh
+# kmwan, GL's multi-WAN failover, moved the router to another line
+# (STATUS=online|offline, INTERFACE=wan|secondwan; the backup WAN is
+# secondwan, docs/architecture/networking.md "Backup WAN through rpi-sofia").
+# Installed by scripts/sofia-flint/provision.sh as
+# /etc/hotplug.d/kmwan/50-sofia-tailscale.
+#
+# 1. Flows that left by the backup line stay masqueraded to its address
+#    172.31.255.5 after A1 returns and hang; drop them so clients reconnect.
+#    The same for the HE tunnel's entry (proto 41), which must ride A1 only.
+# 2. tailscaled keeps its DERP and control connections and its UDP socket on
+#    the old line, and on 2026-12-26 stayed unreachable for the whole 76 s of
+#    a failover test: make it rebind and reconnect at once.
+logger -t sofia-kmwan "$INTERFACE $STATUS"
+conntrack -D -p 41 >/dev/null 2>&1
+if [ "$INTERFACE" = wan ] && [ "$STATUS" = online ]; then
+	conntrack -D --reply-dst 172.31.255.5 >/dev/null 2>&1
+fi
+[ -S /var/run/sofia-tailscale/tailscaled.sock ] || exit 0
+(
+	sleep 1
+	for c in rebind break-derp-conns break-tcp-conns restun; do
+		/usr/bin/sofia-tailscale debug "$c" >/dev/null 2>&1
+	done
+) &

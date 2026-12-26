@@ -250,7 +250,7 @@ keys. A client is in one of the two at a time.
 | Node | Tag | Role |
 |---|---|---|
 | `breakglass` (OCI Frankfurt, `stacks/breakglass`) | `tag:breakglass` | Claude Code and T3 (Tailscale Serve HTTPS) |
-| Sofia Flint | `tag:sofia-router` | subnet router for `192.168.1.0/24`, SNAT on |
+| `sofia-router`, the Sofia Flint (`100.104.225.3`, since 2026-12-26) | `tag:sofia-router` | subnet router for `192.168.1.0/24`; its own tailscaled service `sofia-tailscale`, not GL's app, with the router's own SNAT to `192.168.1.1` (`docs/architecture/networking.md`, "Tailscale on the home router"). Reachable over A1 or the backup WAN |
 | Viktor's Mac and phone | none (`autogroup:admin`) | clients |
 
 The policy in `stacks/breakglass/tailscale.tf` is the whole policy: the
