@@ -2609,17 +2609,24 @@ resource "kubernetes_cron_job_v1" "postgresql-backup" {
                     failed=$((failed + 1)); echo "  $db FAILED"; rm -f "$out"
                   fi
                 done
-                # Rotate — 14 day retention. Top-level dump_*.sql.gz are the old
-                # full dumps, which stop being written on 2026-11-03 and age out.
+                # Rotate. Every dump keeps retention_days. wrongmove keeps
+                # wrongmove_retention_days instead: its dump is about 4 GB a night
+                # (57.6 GB of the 82 GB at 14 days), and the pg-cluster-v18 WAL
+                # archive gives 14 days of point-in-time restore (Viktor, 2026-12-26).
+                # Top-level dump_*.sql.gz are the old full dumps, which stop being
+                # written on 2026-11-03 and age out.
+                retention_days=14
+                wrongmove_retention_days=7
                 cd /backup
-                find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +14 -delete
-                find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +14 -delete
-                find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +14 -delete
-                find /backup/per-db -name "dump_*.dump*" -type f -mtime +14 -delete
-                # Same 14 days for Cloud's nightly and on-demand dumps. A .part
+                find . -maxdepth 1 -name "globals_*.sql.gz" -type f -mtime +$retention_days -delete
+                find . -maxdepth 1 -name "dump_*.sql.gz" -type f -mtime +$retention_days -delete
+                find . -maxdepth 1 -name "dump_*.sql" -type f -mtime +$retention_days -delete
+                find /backup/per-db -name "dump_*.dump*" -type f -mtime +$retention_days -delete
+                find /backup/per-db/wrongmove -name "dump_*.dump*" -type f -mtime +$wrongmove_retention_days -delete
+                # Same retention_days for Cloud's nightly and on-demand dumps. A .part
                 # file is an on-demand dump whose Job died before it finished.
-                find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +14 -delete
-                find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +14 -delete
+                find /backup/cloud-per-db -name "dump_*.dump" -type f -mtime +$retention_days -delete
+                find /backup/cloud-manual -name "manual_*.dump" -type f -mtime +$retention_days -delete
                 find /backup/cloud-manual -name "*.part" -type f -mtime +1 -delete
                 _dur=$(($(date +%s) - _t0))
                 _rb1=$(awk '/^read_bytes/{print $2}' /proc/$$/io 2>/dev/null || echo 0)
