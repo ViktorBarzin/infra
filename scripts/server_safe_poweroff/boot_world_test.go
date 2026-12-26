@@ -71,8 +71,10 @@ type world struct {
 	st         bootState
 	cfg        bootConfig
 	powerActed bool
-	saveErr    error  // what saving the state file returns
-	idracJob   string // an iDRAC job running now
+	saveErr    error    // what saving the state file returns
+	lc         []string // the fake lifecycle log, entry 1001 first
+	kernelDown bool     // the host's kernel does not answer TCP: a network cut or a freeze
+	idracJob   string   // an iDRAC job running now
 	// restartRefusals: how many ForceRestarts the iDRAC refuses next.
 	restartRefusals int
 }
@@ -289,6 +291,25 @@ func (w *world) forceRestart() error {
 }
 
 func (w *world) runningJob() (string, error) { return w.idracJob, nil }
+
+// logReset adds a host reset to the fake lifecycle log, as the iDRAC does at
+// every power change and reset.
+func (w *world) logReset() { w.lc = append(w.lc, "SYS1003") }
+
+func (w *world) resetsAfter(mark int64) (int64, string, error) {
+	newest := int64(1000 + len(w.lc))
+	for id := newest; id > 1000 && (mark == 0 || id > mark); id-- {
+		if mark != 0 && w.lc[id-1001] == "SYS1003" {
+			return newest, "SYS1003 \"System CPU Resetting.\"", nil
+		}
+		if mark == 0 {
+			break
+		}
+	}
+	return newest, "", nil
+}
+
+func (w *world) tcpAnswers(string) bool { return w.power == "On" && !w.kernelDown }
 
 func (w *world) lifecycleSince(time.Time) (string, error) {
 	return "2026-12-26T03:20:00+02:00 RAC0702 Requested system hardreset.\n", nil

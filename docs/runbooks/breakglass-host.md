@@ -23,7 +23,7 @@ Viktor's Mac / phone ──tailscale.com tailnet──▶ breakglass (OCI Frankf
 | Tailnet | Viktor's tailscale.com tailnet `tail87ee0.ts.net` (not Headscale). Node `breakglass`, `tag:breakglass`, 100.80.25.95, key expiry off |
 | T3 | `t3-serve.service`, `t3 serve` on 127.0.0.1:3773, published by Tailscale Serve at `https://breakglass.tail87ee0.ts.net/`. Not linked to T3 Connect |
 | Claude Code | native install in `~breakglass/.local/bin`, signed out until Viktor signs in. `~breakglass/.claude/CLAUDE.md` tells it where it is and what it may do |
-| Infra repo | `~breakglass/infra`, a shallow clone of the public repo from GitHub, git-crypt locked (the scripts it runs are plaintext). Cloud-init clones it; `git -C ~/infra pull` updates it. The home resilience drill runs from it |
+| Infra repo | `~breakglass/infra`, a clone of the public repo from GitHub, git-crypt locked (the scripts it runs are plaintext). Cloud-init clones it; `git -C ~/infra pull` updates it. The home resilience drill runs from it |
 | Other units | `keepalive-cpu` (Oracle idle reclamation), `unattended-upgrades` (reboots at 04:30 UTC when a package needs it), `breakglass-selftest.timer` (07:00 UTC) |
 
 ### Tailnet policy

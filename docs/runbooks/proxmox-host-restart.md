@@ -335,6 +335,12 @@ the others:
     -d '{"ResetType":"ForceRestart"}' \
     https://192.168.1.4/redfish/v1/Systems/System.Embedded.1/Actions/ComputerSystem.Reset
   ```
+  A "needs a human" that says "a network cut or a frozen host" means
+  `:8006`, ssh and the VMs went silent with no reset in the iDRAC log and
+  no TCP answer from the host. Check the iDRAC lifecycle log for
+  `NIC100 ... network link is down` on the host's ports, and the switch.
+  If the links are up and the iDRAC virtual console shows a frozen host,
+  power-cycle it by hand as below.
   The next boot on 2026-12-26 was normal. `homelab restart auto` waits
   through all of this, but the hold's end time does not: once it passes,
   the operator starts every app at once as soon as it runs. Move the end
