@@ -94,41 +94,21 @@ NEKO_PORT = int(os.environ.get("NEKO_PORT", "8080"))
 # is in its own gluetun netns, and no per-user NodePort is needed (external reach
 # is via the coturn relay candidate, not this host candidate).
 NEKO_UDPMUX = int(os.environ.get("NEKO_UDPMUX", "59000"))
-# The input-helper sidecar (files/neko-client/input_helper.py), at /_input/.
+# The input-helper sidecar (modules/kubernetes/neko_web/files/input_helper.py), at /_input/.
 INPUT_HELPER_PORT = int(os.environ.get("INPUT_HELPER_PORT", "8090"))
 # Default virtual-desktop resolution. neko admins can change it LIVE from the UI
 # (screen-size menu, any value via xrandr). GPU/NVENC hardware-encodes it, so
 # 1440p is smooth (~0.9 core, ~230 MiB VRAM); admins can push to 4K live.
 NEKO_SCREEN = os.environ.get("NEKO_SCREEN", "2560x1440@30")
-# GPU hardware-H.264 (NVENC) capture pipeline — offloads the encode from CPU x264
-# (~4.4 cores at 1440p) to the T4 (~0.9 core). Verified end-to-end (memory #10279):
-# the stock nvidia-chromium image runs once GLX is disabled in Xorg (initContainer
-# below; we only need the GPU for encode, not render).
-# Encoder element: nvcudah264enc (GStreamer's newer CUDA NVENC element, present in
-# the pinned 3.1.4 image's GStreamer 1.24.2), NOT the legacy nvh264enc. The T4
-# driver 595.91.07 rejects every legacy nvh264enc preset ("Selected preset not
-# supported" -> caps not-negotiated -> the viewer gets no video), infra#129.
-# preset p4 + tune ultra-low-latency + CBR is the new-API equivalent of the old
-# preset=2 (hq) + rc-mode=6 (cbr-ld-hq). The element keeps name=encoder because
-# neko looks it up by that name to change the bitrate at runtime.
-# Delay: the video leaves the pointer out (show-pointer=false). neko's client
-# shows it from neko's cursor events as a local cursor on a computer, and the
-# phone layer draws it where the finger put it (touchpad.js), so the pointer
-# does not wait for the stream. 60 fps instead of ximagesrc's default 25; a
-# one-frame leaky queue drops a frame rather than queue frames behind a slow
-# encode; a 1 Mbit VBV (about 125 ms at 8 Mbit/s) instead of a full second
-# keeps bursts short on a phone link; one keyframe a second (neko forces one
-# only when a viewer joins, not on loss, so this is also the recovery time).
+# GPU hardware H.264 (NVENC on the T4) instead of CPU x264 (~4.4 cores at
+# 1440p, ~0.9 core on the GPU; memory #10279). The stock nvidia-chromium image
+# runs once GLX is disabled in Xorg (initContainer below; the GPU only encodes).
+# The capture pipeline and the neko settings every browser shares come from the
+# shared neko setup (modules/kubernetes/neko_web, outputs `pipelines.nvenc` and
+# `env`), passed in by stacks/proxy/main.tf as NEKO_PIPELINE and NEKO_BASE_ENV.
 NEKO_GPU = os.environ.get("NEKO_GPU", "1") == "1"
-NEKO_PIPELINE = os.environ.get(
-    "NEKO_PIPELINE",
-    "ximagesrc display-name={display} show-pointer=false use-damage=false "
-    "! video/x-raw,framerate=60/1 ! videoconvert "
-    "! queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream "
-    "! video/x-raw,format=NV12 "
-    "! nvcudah264enc name=encoder preset=p4 tune=ultra-low-latency rate-control=cbr "
-    "gop-size=60 spatial-aq=true temporal-aq=true bitrate=8000 vbv-buffer-size=1000 "
-    "! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream ! appsink name=appsink")
+NEKO_PIPELINE = os.environ.get("NEKO_PIPELINE", "")
+NEKO_BASE_ENV = json.loads(os.environ.get("NEKO_BASE_ENV", "{}"))
 # per-browser T4 VRAM budget slot (measured ~311 MiB actual). 384 fits the current
 # ~400 MiB free budget without a gpumem_total_mib bump; a 2nd GPU browser needs the
 # budget raised (stacks/nvidia gpumem_total_mib) or a smaller per-slot value.
@@ -428,23 +408,15 @@ def _neko_env(userkey, token):
         ice_backend.append({"urls": [COTURN_BACKEND_URL], "username": u, "credential": p})
         ice_frontend.insert(0, {"urls": [COTURN_FRONTEND_URL], "username": u, "credential": p})
     locked_pw = hmac.new(TOKEN_SALT, (userkey + ":locked").encode(), hashlib.sha256).hexdigest()[:24]
-    env = [
+    env = [{"name": k, "value": v} for k, v in sorted(NEKO_BASE_ENV.items())] + [
         {"name": "NEKO_DESKTOP_SCREEN", "value": NEKO_SCREEN},
-        {"name": "NEKO_MEMBER_PROVIDER", "value": "multiuser"},
         {"name": "NEKO_MEMBER_MULTIUSER_USER_PASSWORD", "value": locked_pw},
         {"name": "NEKO_MEMBER_MULTIUSER_ADMIN_PASSWORD", "value": token},
-        {"name": "NEKO_SESSION_IMPLICIT_HOSTING", "value": "true"},
-        {"name": "NEKO_SESSION_MERCIFUL_RECONNECT", "value": "true"},
-        {"name": "NEKO_SERVER_BIND", "value": "0.0.0.0:%d" % NEKO_PORT},
-        {"name": "NEKO_SERVER_PROXY", "value": "true"},
-        {"name": "NEKO_WEBRTC_ICELITE", "value": "false"},
-        {"name": "NEKO_WEBRTC_UDPMUX", "value": str(NEKO_UDPMUX)},
         {"name": "NEKO_WEBRTC_ICESERVERS_BACKEND", "value": json.dumps(ice_backend)},
         {"name": "NEKO_WEBRTC_ICESERVERS_FRONTEND", "value": json.dumps(ice_frontend)},
     ]
     if NEKO_GPU:
         env += [
-            {"name": "NEKO_CAPTURE_VIDEO_CODEC", "value": "h264"},
             {"name": "NEKO_CAPTURE_VIDEO_PIPELINE", "value": NEKO_PIPELINE},
             {"name": "NVIDIA_VISIBLE_DEVICES", "value": "all"},
             {"name": "NVIDIA_DRIVER_CAPABILITIES", "value": "all"},
@@ -473,7 +445,7 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
         {"name": "www", "emptyDir": {"sizeLimit": "64Mi"}},
         {"name": "neko-client", "configMap": {"name": "proxy-neko-client"}}]
     # Copies the image's own /var/www and patches the phone layer into it
-    # (files/neko-client/patch-www.sh). The token goes into the home screen
+    # (modules/kubernetes/neko_web/files/patch-www.sh). The token goes into the home screen
     # app's start URL; it is already this browser's hostname and password.
     init_containers = [{
         "name": "neko-client", "image": NEKO_IMAGE, "imagePullPolicy": "IfNotPresent",
@@ -579,14 +551,14 @@ def build_br_pod(userkey, country, gw_idx, wg_ip, gw_pub, gw_endpoint_ip, pubkey
                                "limits": {"memory": "96Mi"}}},
                 # input-helper: answers the phone client's "is the pointer over a
                 # text box?" from Chromium's CDP on loopback, so a tap there can
-                # open the iPhone keyboard in the same touch (files/neko-client/
+                # open the iPhone keyboard in the same touch (modules/kubernetes/neko_web/files/
                 # input_helper.py). Served at /_input/ on this browser's host and
                 # gated by the same token.
                 {"name": "input-helper",
                  "image": "docker.io/library/python:3.12-alpine",
                  "imagePullPolicy": "IfNotPresent",
                  "command": ["python3", "/app/input_helper.py"],
-                 "env": [{"name": "PROXY_USER", "value": owner},
+                 "env": [{"name": "OWNER", "value": owner},
                          {"name": "TOKEN", "value": token},
                          {"name": "PORT", "value": str(INPUT_HELPER_PORT)},
                          {"name": "CDP_URL", "value": "http://127.0.0.1:9222"}],

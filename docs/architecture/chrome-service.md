@@ -278,6 +278,8 @@ Playwright 1.65's bundled node needs `libatomic1` installed on that base.
     excludes both, so a label added there later does not open CDP to their
     other pods.
   - **TCP/8080** (neko UI + WS signaling): only the `traefik` namespace.
+  - **TCP/8090** (the phone layer's input helper, `/_input/`): only the
+    `traefik` namespace.
   - **TCP/8088** (snapshot-server): only the `traefik` namespace
     (bearer-token check happens in `snapshot_server.py`).
 - **CDP port 9222** is internal-only (no ingress, no Cloudflare DNS).
@@ -298,6 +300,20 @@ which brings its own Xorg, openbox, PulseAudio and capture pipeline and launches
 real Google Chrome as its single app. The `google-chrome` variant — not
 `chromium` — because the proprietary H.264/AAC codecs are the reason this stack
 moved off bundled Chromium in the first place (see "Browser binary" above).
+
+**One neko setup with the proxy browsers.** Since 2026-12-26 this browser uses
+`modules/kubernetes/neko_web` (`neko.tf`), the same module as `stacks/proxy`:
+the shared neko settings, a capture pipeline that leaves the pointer out of the
+video (a computer shows neko's local cursor, a phone draws its own), the phone
+layer patched into neko's web client by the `neko-client` initContainer, the
+`input-helper` sidecar at `/_input/` (its own Ingress, same Authentik gate,
+token = neko's admin password, reads Chrome's DevTools on `127.0.0.1:9223`),
+and `Cache-Control: no-cache` on the page. On a phone the remote screen takes
+the phone's shape at 1.5 remote pixels per point, so an agent job running
+while Viktor watches on his phone sees a phone-sized window; the next computer
+that opens the page restores 1920x1080. The pipeline stays software x264 at
+30 fps (about 1.2 cores while someone watches). What each piece does:
+`modules/kubernetes/neko_web/README.md`.
 
 **Chrome's flags are ours, not upstream's.** neko launches the browser from a
 plain supervisord program file, so a ConfigMap mounted (subPath) over
@@ -341,7 +357,9 @@ Nothing long-lived needs rotating by hand.
 2026-11-08: Viktor and `svc-agent`; was `Chrome Users`, ADR-0023)
 plus neko's own admin password from Vault
 (`secret/chrome-service.neko_admin_password`). A bookmark with `?pwd=<value>`
-keeps it one click. The user-role password is a fresh random value generated per
+keeps it one click. The phone layer remembers the password from that link or
+the sign-in form on each device, so a tab reopened after a pod restart signs
+in again instead of showing neko's form. The user-role password is a fresh random value generated per
 pod start, which makes the view-only role unusable by design — the admin
 password is the only way in. Two gates rather than one because this browser holds
 every cookie logged in by hand.

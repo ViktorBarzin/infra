@@ -22,11 +22,11 @@ the gotchas in `mysql-major-upgrade.md`), so a restore rounds them.
 
 | Location | Purpose | Retention |
 |---|---|---|
-| `/srv/nfs/mysql-backup/grants_YYYY_MM_DD_HH_MM.sql.gz` | Users and grants (`SHOW CREATE USER` + `SHOW GRANTS`), CronJob `mysql-backup`, daily 00:30 UTC | 14 days |
+| `/srv/nfs/mysql-backup/grants_YYYY_MM_DD_HH_MM.sql.gz` | Users and grants (`SHOW CREATE USER` + `SHOW GRANTS`), CronJob `mysql-backup`, started each night by the PVE host's nightly chain (`scripts/nightly-chain.sh`) | 14 days |
 | `/srv/nfs/mysql-backup/per-db/<dbname>/dump_*.sql.gz` | Per-DB dumps with routines and events, same job and run | 14 days |
-| `/srv/nfs/mysql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz` | Old full `--all-databases` dumps, written until 2026-11-02 (then a separate `mysql-backup-per-db` job made the per-DB files) | ages out by 2026-11-17 |
 | `/srv/nfs/mysql-backup/archive/<schema>_final_2026-12-26.sql.gz` | Final dumps of the eight schemas dropped on 2026-12-26: wrongmove, crowdsec, crowdsec-metabase, codimd, finance, finance-backup, vikunja, onlyoffice | kept; the rotation prunes only the top level and `per-db/` |
-| Synology `Backup/Viki/nfs/mysql-backup/` | On-site copy via inotify-tracked rsync | unlimited |
+| sda `/mnt/backup/mysql-backup/` | Copy of the share by nfs-mirror, nightly chain | follows the share |
+| Synology `192.168.1.13:/volume1/Backup/Viki/pve-backup/mysql-backup/` | On-site copy of sda by offsite-sync-backup Step 1 | follows sda; deletions land at the next full pass |
 
 Latest full dump is ~230MB compressed (~3GB uncompressed). Restore
 of a full dump into a fresh MySQL pod takes ~3 minutes.
@@ -38,12 +38,13 @@ When one DB is corrupted but MySQL is otherwise fine.
 ```bash
 ROOT_PWD=$(kubectl -n dbaas get secret cluster-secret -o jsonpath='{.data.ROOT_PASSWORD}' | base64 -d)
 
-# List per-db dumps for the affected database
-kubectl -n dbaas exec mysql-v26-0 -- ls -lt /backup/per-db/<dbname>/
+# List per-db dumps for the affected database. The mysql-v26-0 pod does not
+# mount the backup share; read it on the PVE host.
+ssh root@192.168.1.127 'ls -lt /srv/nfs/mysql-backup/per-db/<dbname>/'
 
 # Pipe a chosen dump into MySQL (REPLACE existing data in <dbname>):
-kubectl -n dbaas exec -i mysql-v26-0 -- \
-    sh -c "zcat /backup/per-db/<dbname>/dump_YYYY_MM_DD_HH_MM.sql.gz | mysql -uroot -p\"$ROOT_PWD\" <dbname>"
+ssh root@192.168.1.127 'zcat /srv/nfs/mysql-backup/per-db/<dbname>/dump_YYYY_MM_DD_HH_MM.sql.gz' \
+  | kubectl -n dbaas exec -i mysql-v26-0 -- sh -c "mysql -uroot -p\"$ROOT_PWD\" <dbname>"
 
 # Restart consumers
 kubectl -n <ns> rollout restart deployment
@@ -68,10 +69,12 @@ kubectl -n dbaas scale statefulset mysql-v26 --replicas=0
 ### B.2 Verify the dump you intend to restore is healthy
 
 ```bash
-ssh root@192.168.1.127 'ls -la /srv/nfs/mysql-backup/dump_*.sql.gz | tail -5'
-# Sanity-check the header
-ssh root@192.168.1.127 'zcat /srv/nfs/mysql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz | head -20'
-# Should show "MySQL dump 10.13 ... Server version 8.4.X"
+# Pick a run: its grants file and one per-db dump per database share the timestamp
+ssh root@192.168.1.127 'ls -la /srv/nfs/mysql-backup/grants_*.sql.gz | tail -5'
+ssh root@192.168.1.127 'ls /srv/nfs/mysql-backup/per-db/*/dump_YYYY_MM_DD_HH_MM.sql.gz'
+# Sanity-check a header
+ssh root@192.168.1.127 'zcat /srv/nfs/mysql-backup/per-db/<dbname>/dump_YYYY_MM_DD_HH_MM.sql.gz | head -20'
+# Should show "MySQL dump ... Server version 26.X"
 ```
 
 ### B.3 Pin MySQL image in Terraform (if it auto-bumped)

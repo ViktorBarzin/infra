@@ -39,18 +39,54 @@
 (() => {
   'use strict';
 
-  // The hostname is proxy-<token>.<domain>; the token gates the input helper.
-  const TOKEN = (location.hostname.match(/^proxy-([0-9a-f]{16,})\./) || [])[1] ||
-    new URLSearchParams(location.search).get('pwd') || '';
+  // Settings from patch-www.sh, on this script's own tag (modules/kubernetes/
+  // neko_web): the neko user name to sign in as, and whether the hostname
+  // carries the password (<prefix>-<token>.<domain>, the proxy browsers).
+  const CFG = (document.currentScript && document.currentScript.dataset) || {};
+  const USER = CFG.user || 'admin';
+  const LOGIN_KEY = 'neko-layer-login';
+
+  // The token is neko's admin password; it also gates the input helper. It comes
+  // from the hostname, the address (?pwd=), or the last sign-in on this device.
+  function saved() {
+    try { return JSON.parse(localStorage.getItem(LOGIN_KEY) || 'null') || {}; } catch (e) { return {}; }
+  }
+  function save(usr, pwd) {
+    try { localStorage.setItem(LOGIN_KEY, JSON.stringify({ usr, pwd })); } catch (e) { /* private mode */ }
+  }
+  const here = new URL(location.href);
+  const fromHost = CFG.hostToken === '1' ?
+    (location.hostname.match(/^[a-z0-9]+-([0-9a-f]{16,})\./) || [])[1] || '' : '';
+  const fromUrl = here.searchParams.get('pwd') || '';
+  if (fromUrl && !fromHost) save(here.searchParams.get('usr') || USER, fromUrl);
+  let TOKEN = fromHost || fromUrl || saved().pwd || '';
+
+  // A password typed into neko's own sign-in form is kept the same way. The
+  // client signs in with fetch POST /api/login {username, password}.
+  if (!fromHost && window.fetch) {
+    const f = window.fetch;
+    window.fetch = function (input, init) {
+      const p = f.apply(this, arguments);
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (/\/api\/login$/.test(url) && init && init.body) {
+        p.then((r) => {
+          if (!r.ok) return;
+          try {
+            const b = JSON.parse(init.body);
+            if (b.password) { save(b.username || USER, b.password); TOKEN = b.password; }
+          } catch (e) { /* not JSON */ }
+        }, () => {});
+      }
+      return p;
+    };
+  }
 
   // neko takes ?usr=&pwd= off the address once it has signed in. A tab opened
   // again after the browser restarted then holds a session the server no longer
-  // knows and shows neko's sign-in form, which asks for a password nobody has.
-  // The password is the token in the hostname, so put the link back; this runs
-  // before the client reads the address.
-  const here = new URL(location.href);
+  // knows and shows neko's sign-in form. Put the link back from the token; this
+  // runs before the client reads the address.
   if (TOKEN && !here.searchParams.has('pwd')) {
-    here.searchParams.set('usr', 'proxy');
+    here.searchParams.set('usr', fromHost ? USER : saved().usr || USER);
     here.searchParams.set('pwd', TOKEN);
     history.replaceState(history.state, '', here);
   }
