@@ -20,6 +20,7 @@ notify-adapter         --GET /agent-off-->          |
 4. The run uses `.claude/agents/alert-fixer.md`. It gets alertnames, severities and labels, never annotations, plus the last 3 records per alertname. It ends with one `alert-fixer-verdict` JSON block: `fixed`, `silenced`, `cleared`, `deferred` or `stuck` per alertname.
 5. The fixer acts on the verdicts: it watches a `fixed` alert until the time the agent gave (at most 8 days), creates a proposed silence after checking its matchers, and escalates as the plan's "Escalate" rule says.
 6. While the disk breaker is open, the fixer starts no run and sends no escalation. Polls, job reads and silences go on.
+7. A run plans and applies stacks inside the claude-agent-service container, so that container needs the memory of the largest plan. `stacks/monitoring`, where most alert rules live, takes about 3.3 GB, so the container limit is 6Gi, the same as the Woodpecker apply step. At 3Gi (until 2026-12-26) each plan of that stack OOM-killed the container, and the fixer recorded the run as "the job was lost".
 
 ## Disk breaker
 

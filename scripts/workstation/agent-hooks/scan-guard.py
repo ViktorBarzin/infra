@@ -10,7 +10,7 @@ to it. The session-reflection detector had already counted 39 transcript greps
 by 2026-09-01, with `homelab claude-usage` named in every user's instructions,
 so a written rule was not enough. A hook runs before the command does.
 
-It blocks five shapes, with no override:
+It blocks these shapes, with no override:
 
   1. grep, rg, ugrep, jq, cat, find, or `xargs grep`, across
      ~/.claude/projects: a glob, a directory, a recursive search, or a `cd`
@@ -28,6 +28,13 @@ It blocks five shapes, with no override:
      test databases made 45% of the devvm's fsyncs, about 2,000 per initdb.
      `devpg start` runs the same server with its data in RAM. A client run
      from the image (psql, pg_dump, --entrypoint) is allowed.
+  5. The same readers, find, or `xargs grep` across T3's logs under
+     ~/.t3/userdata/logs (612 MB on 2026-12-26). That evening an agent read
+     them all to find a Codex timeout that Loki already held, from the
+     t3-serve@<user> journals. One named file is allowed.
+
+Each message names the indexed source that answers the question instead:
+ClickHouse for agent sessions, Loki for logs, Prometheus for disk use.
 
   5. On the Synology NAS (an ssh to 192.168.1.13 or nas.viktorbarzin.lan):
      du, ncdu, a recursive grep or ls -R, or find deeper than -maxdepth 2,
@@ -73,6 +80,7 @@ import stat
 import sys
 
 PROJ = ".claude/projects"
+T3_LOGS = ".t3/userdata/logs"
 GLOB = re.compile(r"[*?\[]")
 FILE_LIKE = re.compile(r"\.[A-Za-z0-9]{1,8}$")
 HOME = os.path.expanduser("~")
@@ -107,12 +115,22 @@ TRANSCRIPT_MSG = (
     "{what}\n"
     "Transcripts under ~/.claude/projects are 7.6 GB on a disk shared with the\n"
     "Kubernetes control plane. Scanning them on 2026-10-11 pushed etcd fsync to\n"
-    "8 s and set off false critical alerts. Instead:\n"
+    "8 s and set off false critical alerts. Every session of every user is\n"
+    "already indexed in ClickHouse. Instead:\n"
+    "  - search or count across sessions:  homelab claude-sessions sql \"SELECT ...\"\n"
+    "    (run `homelab claude-sessions schema` first; Claude, Codex and Pi)\n"
     "  - one past session:  homelab claude-usage --session <id|name>\n"
-    "  - how Claude is used here:  homelab claude-usage\n"
-    "  - across sessions:  homelab logs query with a label filter\n"
-    "    (infra/docs/adr/0025-claude-session-telemetry.md has the LogQL)\n"
     "  - or narrow it to one named .jsonl file, which is allowed.\n"
+    "There is no override."
+)
+T3_LOGS_MSG = (
+    "{what}\n"
+    "T3's logs are 600 MB on a disk shared with the Kubernetes control plane,\n"
+    "and they are already indexed. Instead:\n"
+    "  - T3 server output and errors, every user:\n"
+    "    homelab logs query '{{job=\"devvm-journal\", unit=~\"t3-serve@.*\"}} |= \"<text>\"' --since 24h\n"
+    "  - what an agent said or ran in a thread:  homelab claude-sessions sql\n"
+    "  - or tail or grep one named file there, which is allowed.\n"
     "There is no override."
 )
 WIDE_MSG = (
@@ -120,8 +138,10 @@ WIDE_MSG = (
     "This walks a whole filesystem on a disk shared with the Kubernetes control\n"
     "plane; `find /` and `du` runs were part of the 2026-10-11 etcd stall.\n"
     "Instead, narrow the path to the directory you mean, or for find add\n"
-    "-maxdepth 2. For logs use `homelab logs query`, and for past Claude\n"
-    "sessions `homelab claude-usage`. There is no override."
+    "-maxdepth 2. What fills or loads a disk is already in Prometheus:\n"
+    "`homelab how \"find what fills the devvm disk\"` gives the queries. For logs\n"
+    "use `homelab logs query`, and for past agent sessions\n"
+    "`homelab claude-sessions sql`. There is no override."
 )
 
 POSTGRES_MSG = (
@@ -341,8 +361,9 @@ def _segments(cmd, stdin=None):
             continue
         if tok and all(ch in "();<>|&" for ch in tok):
             if "<" in tok or ">" in tok:
-                if not tok.endswith("&"):
-                    skip = tok if tok == "<" else True   # the target
+                # Every redirection has a target. For >& and <& it is a
+                # descriptor (2>&1 lexes as 2, >&, 1), which is not a path.
+                skip = tok if tok == "<" else True
                 if cur and cur[-1].isdigit():
                     cur.pop()     # the fd number in 2>/dev/null
                 continue
@@ -620,9 +641,16 @@ def _script_hit(path, base, depth, direct):
 
 
 def _in_projects(path, cwd_projects, claude_root=False):
-    if PROJ in path or (claude_root and _claude_root(path)):
+    if claude_root and _claude_root(path):
         return True
-    return cwd_projects and not path.startswith(("/", "~", "$"))
+    return _in_tree(path, PROJ, cwd_projects)
+
+
+def _in_tree(path, tree, cwd_in):
+    """`path` lies under `tree`, by name or relative to a cwd inside it."""
+    if tree in path:
+        return True
+    return cwd_in and not path.startswith(("/", "~", "$"))
 
 
 def _too_broad(path):
@@ -720,7 +748,10 @@ def check(cmd, cwd=None, depth=0):
                 touches = touches or any(PROJ in p for p in _reader_args(
                     os.path.basename(s[0]), s[1:])[1])
 
+    t3_touches = any(T3_LOGS in t and not re.search(r"\s", t)
+                     for s in segs for t in s[1:])
     cwd_projects = False
+    cwd_t3 = T3_LOGS in (base or os.getcwd())
     cwd_wide = _is_wide(base or os.getcwd(), False)
     for argv in segs:
         name = os.path.basename(argv[0])
@@ -729,6 +760,7 @@ def check(cmd, cwd=None, depth=0):
         if name == "cd":
             target = args[0] if args else "~"
             cwd_projects = PROJ in target or _claude_root(target)
+            cwd_t3 = T3_LOGS in target
             cwd_wide = _is_wide(target, False)
             target = os.path.expanduser(target)
             if not target.startswith("$"):
@@ -783,12 +815,16 @@ def check(cmd, cwd=None, depth=0):
                 return TRANSCRIPT_MSG.format(
                     what="BLOCKED by scan-guard: xargs feeding transcripts "
                          "under ~/.claude/projects to a reader.")
+            if (t3_touches or cwd_t3) and any(a in READERS for a in sub):
+                return T3_LOGS_MSG.format(
+                    what="BLOCKED by scan-guard: xargs feeding T3 logs "
+                         "under ~/.t3/userdata/logs to a reader.")
             continue
 
         if name in READERS:
             flags, paths = _reader_args(name, args)
             recursive = name in GREPS and _recursive(name, flags)
-            if not paths and recursive and (cwd_projects or cwd_wide):
+            if not paths and recursive and (cwd_projects or cwd_t3 or cwd_wide):
                 paths = ["."]
             for p in paths:
                 if (_in_projects(p, cwd_projects, claude_root=True)
@@ -796,6 +832,11 @@ def check(cmd, cwd=None, depth=0):
                     return TRANSCRIPT_MSG.format(
                         what="BLOCKED by scan-guard: `%s` over %s reads many "
                              "transcripts." % (name, p))
+                if (_in_tree(p, T3_LOGS, cwd_t3)
+                        and (_too_broad(p) or recursive)):
+                    return T3_LOGS_MSG.format(
+                        what="BLOCKED by scan-guard: `%s` over %s reads many "
+                             "T3 logs." % (name, p))
             where = recursive and _wide_walk(name, paths, cwd_wide, values, trees)
             if where:
                 return WIDE_MSG.format(
@@ -811,6 +852,10 @@ def check(cmd, cwd=None, depth=0):
                     return TRANSCRIPT_MSG.format(
                         what="BLOCKED by scan-guard: `find` across "
                              "~/.claude/projects.")
+                if _in_tree(r, T3_LOGS, cwd_t3) and (has_exec or not shallow):
+                    return T3_LOGS_MSG.format(
+                        what="BLOCKED by scan-guard: `find` across "
+                             "~/.t3/userdata/logs.")
             where = not shallow and _wide_walk(name, roots, cwd_wide, values, trees)
             if where:
                 return WIDE_MSG.format(

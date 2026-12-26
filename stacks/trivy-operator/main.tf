@@ -239,6 +239,24 @@ resource "helm_release" "trivy_operator" {
             paths     = ["/**/gems/openid_connect-*/spec/mock_response/public_keys/private_key.pem"]
             statement = "Public test-fixture key in the openid_connect Ruby gem's specs, bundled in the dawarich image."
           },
+          {
+            id = "azure-storage-account-key"
+            # Langfuse's compiled Next.js bundle (langfuse/langfuse 4.104.0 and
+            # 4.105.0, checked 2026-12-26): the match is the Azurite emulator
+            # connection string (AccountName=devstoreaccount1), a key Microsoft
+            # publishes for local development. Langfuse uses it as the default
+            # for its Azure blob-storage client in dev.
+            paths     = ["/app/web/.next/**"]
+            statement = "Public Azurite emulator key (devstoreaccount1) in Langfuse's Next.js bundle."
+          },
+          {
+            id = "gcp-service-account"
+            # Same bundle: the matches are the placeholder text of the
+            # blob-storage and LLM-connection settings forms
+            # (placeholder:'{"type": "service_account", ...}'), not a key.
+            paths     = ["/app/web/.next/**"]
+            statement = "GCP service-account JSON placeholder in Langfuse's settings forms (Next.js bundle)."
+          },
         ]
       }
 

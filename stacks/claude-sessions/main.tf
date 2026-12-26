@@ -647,3 +647,150 @@ resource "kubernetes_cron_job_v1" "backup" {
     ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
   }
 }
+
+# The snapshot script lives in its own ConfigMap: clickhouse-config has
+# reloader auto through the Deployment, so a change to a script there restarts
+# ClickHouse and kills a running backup.
+resource "kubernetes_config_map" "snapshot" {
+  metadata {
+    name      = "clickhouse-snapshot"
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+  }
+  data = {
+    "snapshot.sh" = file("${path.module}/files/snapshot.sh")
+  }
+}
+
+# Nightly snapshot with clickhouse-backup (files/snapshot.sh). Under test
+# beside the native backup above; started only by hand with
+# `kubectl create job --from=cronjob/clickhouse-snapshot`.
+resource "kubernetes_cron_job_v1" "snapshot" {
+  metadata {
+    name      = "clickhouse-snapshot"
+    namespace = kubernetes_namespace.claude_sessions.metadata[0].name
+  }
+  spec {
+    concurrency_policy            = "Forbid"
+    schedule                      = "40 1 * * *"
+    suspend                       = true
+    starting_deadline_seconds     = 600
+    successful_jobs_history_limit = 3
+    failed_jobs_history_limit     = 3
+    job_template {
+      metadata {}
+      spec {
+        backoff_limit = 2
+        template {
+          metadata {}
+          spec {
+            restart_policy = "Never"
+            # The Service "clickhouse" would put CLICKHOUSE_PORT=tcp://...:8123
+            # into the environment, which clickhouse-backup reads as its port.
+            enable_service_links = false
+            # clickhouse-backup must see the server's own files: same node,
+            # same volume. The volume is ReadWriteOnce, which allows a second
+            # pod on the node that has it.
+            affinity {
+              pod_affinity {
+                required_during_scheduling_ignored_during_execution {
+                  label_selector {
+                    match_labels = {
+                      app = "clickhouse"
+                    }
+                  }
+                  topology_key = "kubernetes.io/hostname"
+                }
+              }
+            }
+            security_context {
+              run_as_user  = 101
+              run_as_group = 101
+            }
+            container {
+              name = "snapshot"
+              # The -full image has rsync, GNU tar, perl, wget and
+              # clickhouse-client beside clickhouse-backup.
+              image   = "docker.io/altinity/clickhouse-backup-full:2.8.5@sha256:caa31c6767e68538335f4d644a3bd65829ca186bb8be94c352cfa798b17eddc8"
+              command = ["/bin/bash", "/scripts/snapshot.sh"]
+              env {
+                name  = "CLICKHOUSE_HOST"
+                value = "${kubernetes_service.clickhouse.metadata[0].name}.${local.namespace}.svc.cluster.local"
+              }
+              env {
+                name  = "CLICKHOUSE_PORT"
+                value = "9000"
+              }
+              env {
+                name  = "CLICKHOUSE_USERNAME"
+                value = "default"
+              }
+              # The server's "backups" disk is the NFS share itself, for the
+              # native BACKUP; clickhouse-backup would make a backup/ folder
+              # there.
+              env {
+                name  = "CLICKHOUSE_SKIP_DISKS"
+                value = "backups"
+              }
+              env {
+                name  = "PUSHGATEWAY"
+                value = "http://prometheus-prometheus-pushgateway.monitoring:9091"
+              }
+              env {
+                name = "CLICKHOUSE_PASSWORD"
+                value_from {
+                  secret_key_ref {
+                    name = "claude-sessions-secrets"
+                    key  = "clickhouse_password"
+                  }
+                }
+              }
+              resources {
+                requests = {
+                  cpu    = "50m"
+                  memory = "128Mi"
+                }
+                limits = {
+                  memory = "1Gi"
+                }
+              }
+              volume_mount {
+                name       = "scripts"
+                mount_path = "/scripts"
+              }
+              volume_mount {
+                name       = "data"
+                mount_path = "/var/lib/clickhouse"
+              }
+              volume_mount {
+                name       = "backups"
+                mount_path = "/backups"
+              }
+            }
+            volume {
+              name = "scripts"
+              config_map {
+                name = kubernetes_config_map.snapshot.metadata[0].name
+              }
+            }
+            volume {
+              name = "data"
+              persistent_volume_claim {
+                claim_name = kubernetes_persistent_volume_claim.data.metadata[0].name
+              }
+            }
+            volume {
+              name = "backups"
+              persistent_volume_claim {
+                claim_name = module.nfs_backup.claim_name
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  lifecycle {
+    # KYVERNO_LIFECYCLE_V1: Kyverno admission webhook mutates dns_config with ndots=2
+    ignore_changes = [spec[0].job_template[0].spec[0].template[0].spec[0].dns_config]
+  }
+}

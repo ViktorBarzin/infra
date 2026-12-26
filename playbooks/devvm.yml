@@ -242,6 +242,7 @@
     devvm_io_guard_clamp_max_secs: 300
     devvm_io_guard_kill_min_mb: 20
     devvm_io_guard_kill_min_rios: 1000
+    devvm_io_guard_kill_min_wait_secs: 120
     # Stage 3 (2026-12-12, Viktor): stop the T3 thread reading most of the
     # disk. That day the guard clamped 6 times and logged no-victim 82 times,
     # because builds and agents are never scanners; in a 20 s sample one T3
@@ -4255,9 +4256,11 @@
           # longest a clamp lasts before it has to be earned again.
           DEVVM_IO_GUARD_OWN_RIOPS={{ devvm_io_guard_own_riops }}
           DEVVM_IO_GUARD_CLAMP_MAX_SECS={{ devvm_io_guard_clamp_max_secs }}
-          # What a scanner must have read in the ranking window to be stopped.
+          # What a scanner must have read in the ranking window, or waited on IO
+          # since it started, to be stopped.
           DEVVM_IO_GUARD_KILL_MIN_MB={{ devvm_io_guard_kill_min_mb }}
           DEVVM_IO_GUARD_KILL_MIN_RIOS={{ devvm_io_guard_kill_min_rios }}
+          DEVVM_IO_GUARD_KILL_MIN_WAIT_SECS={{ devvm_io_guard_kill_min_wait_secs }}
           # Stage 3: stop the T3 thread with this share of the devvm's reads and
           # this many MB in a minute, after this long clamped; one per cooldown.
           DEVVM_IO_GUARD_SESSION_STOP={{ devvm_io_guard_session_stop }}
