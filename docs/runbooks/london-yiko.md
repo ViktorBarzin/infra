@@ -157,6 +157,38 @@ it (`homelab ha yiko dock` often works). Its trace in the HA automation editor s
 skipped or where it stopped. Bank holidays count as weekdays. If HA restarts
 during a run, the run stops and the remaining rooms are skipped that day.
 
+### Change settings HA cannot reach: no-go zones, obstacle sensitivity
+
+HA's Ecovacs integration cannot draw no-go zones, and the firmware refuses
+area cleans (`customArea` and `spotArea` answer `20011 unknown type`), so a
+room clean that skips a spot needs a no-go zone set in the Ecovacs Home app.
+Done on 2026-12-26 from the shared Android emulator
+(`stacks/android-emulator`):
+
+1. `presence claim service:android-emulator`, wake it through the gate, `adb connect 10.0.20.200:5555`.
+2. Install the arm64-v8a bundle from APKMirror (`com.eco.global.app`;
+   APKPure ships only armeabi-v7a, which this Android 16 x86_64 image cannot
+   run). Install `base.apk` with the `arm64_v8a`, `en` and `xxhdpi` splits.
+3. The app crashes on `libreactnative.so`: it does not extract its native
+   libraries and SoLoader looks only under `lib/x86_64`. With `adb root`,
+   push the `lib/arm64-v8a/*.so` files of the arm64 split into the app's
+   `/data/app/.../lib/arm64/`, `chown system:system`, `restorecon`.
+4. Region United Kingdom, sign in with Vaultwarden `ecovacs.com`; Ecovacs
+   emails a code to the account (Gmail `from:ecovacs`).
+5. Map: Map, Virtual Boundary, Rectangular, "No Entry Area". Each green
+   check saves that zone on the robot; HA's `image.yiko_map` then shows it
+   as a `class="v"` path, which is the check that it saved.
+6. Afterwards `pm clear com.eco.global.app` (signs out), `adb unroot`,
+   release the claim.
+
+Live since 2026-12-26: AIVI 3D 3.0 set to High Sensitivity (Robot Advanced
+Settings; was Standard), and two no-entry zones, in map units of 5 cm:
+the bedroom1 corner by the wardrobe and drying rack where bags stand
+(x 41.0 to 58.6, y -151.7 to -114.6, about 0.9 x 1.85 m), and the living-room
+strip along the balcony wall west of the dock with the fan and cables, where
+Yiko stopped with error 103 on 2026-12-26 (x -24.1 to 0.7, y -8.5 to 10.9,
+about 1.25 x 1 m, 0.6 m clear of the dock).
+
 ### Drive Yiko by hand
 
 `homelab ha yiko drive forward|backward <cm>`, `turn left|right [deg]`, `stop`
