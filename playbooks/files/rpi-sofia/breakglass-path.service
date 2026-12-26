@@ -1,0 +1,17 @@
+# Managed by playbooks/rpi-sofia-netmap.yml — edit there, not here.
+[Unit]
+Description=Send tailscaled out the Vermont complex line (break-glass second way in)
+Documentation=file:///usr/local/sbin/breakglass-path.sh
+After=camera-net.service
+Requires=camera-net.service
+PartOf=camera-net.service
+Before=tailscaled.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/breakglass-path.sh apply
+ExecStop=/usr/local/sbin/breakglass-path.sh stop
+
+[Install]
+WantedBy=camera-net.service multi-user.target

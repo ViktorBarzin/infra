@@ -106,6 +106,9 @@ write_files:
       leg pve ssh -o BatchMode=yes -o ConnectTimeout=20 pve-selftest true
       leg router ssh -o BatchMode=yes -o ConnectTimeout=20 router true
       leg idrac sh -c 'idrac getsysinfo | grep -q "Power Status"'
+      # The second way in: rpi-sofia answers, and its tailscaled still leaves
+      # over the complex line (breakglass-path.service, table 41).
+      leg pi ssh -o BatchMode=yes -o ConnectTimeout=30 pi 'ip route get 1.1.1.1 mark 0x80000 | grep -q "table 41"'
       if [ -n "$${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -s "$HOME/.claude/.credentials.json" ]; then
         leg claude sh -c 'claude -p "Reply with the single word ok." | grep -qi ok'
       else
