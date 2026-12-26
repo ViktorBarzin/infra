@@ -44,6 +44,16 @@ variable "pg_app_roles" {
     # Same slot as pg-wrongmove-readonly: one consumer, one restart.
     wrongmove = { username = "wrongmove", rotation_schedule = "18 10 * * TUE", rotation_window = 3600 }
     basket    = { username = "basket", rotation_schedule = "5 10 * * TUE", rotation_window = 3600 }
+    # Apps moving from MySQL (plan 2026-12-26). Each takes its old mysql-<app>
+    # slot, so the app restarts once; Forgejo, FreshRSS and Roundcube had no
+    # MySQL role and take free slots.
+    roundcubemail = { username = "roundcubemail", rotation_schedule = "22 10 * * TUE", rotation_window = 3600 }
+    speedtest     = { username = "speedtest", rotation_schedule = "16 10 * * TUE", rotation_window = 3600 }
+    shlink        = { username = "shlink", rotation_schedule = "24 10 * * TUE", rotation_window = 3600 }
+    freshrss      = { username = "freshrss", rotation_schedule = "11 10 * * TUE", rotation_window = 3600 }
+    grafana       = { username = "grafana", rotation_schedule = "2 10 * * TUE", rotation_window = 3600 }
+    forgejo       = { username = "forgejo", rotation_schedule = "9 10 * * TUE", rotation_window = 3600 }
+    nextcloud     = { username = "nextcloud", rotation_schedule = "14 10 * * TUE", rotation_window = 3600 }
     # Langfuse web and worker (stacks/langfuse): one slot, one restart.
     langfuse = { username = "langfuse", rotation_schedule = "7 10 * * TUE", rotation_window = 3600 }
     # Not an app_databases entry: the read-only login on the wrongmove
