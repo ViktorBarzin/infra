@@ -684,10 +684,14 @@ resource "kubernetes_cron_job_v1" "pvc_reaper" {
     namespace = kubernetes_namespace.woodpecker.metadata[0].name
   }
   spec {
-    # Daily is plenty — a leak costs ~20 MB and a permanently-firing alert, not
-    # an outage. Offset minute is the house convention so reapers do not all
-    # land on the same tick.
-    schedule                      = "37 4 * * *"
+    # Hourly since 2026-12-26 (was daily at 04:37). A leak costs ~20 MB, but
+    # every leaked claim also fires PVCStuckPending, and with a daily run and
+    # the old 24h age gate a claim leaked in the evening fired for ~34 hours
+    # (wp-01masv3s4dh81r5ecpnrwbsbxg, leaked 2026-12-26 18:52 UTC when an
+    # apiserver EOF made "could not destroy workflow" skip stopVolume).
+    # Offset minute is the house convention so reapers do not all land on the
+    # same tick.
+    schedule                      = "37 * * * *"
     successful_jobs_history_limit = 1
     failed_jobs_history_limit     = 1
     concurrency_policy            = "Forbid"
@@ -739,13 +743,14 @@ resource "kubernetes_cron_job_v1" "pvc_reaper" {
 
                       # Age gate. A pipeline can outlive its own pods briefly
                       # between steps, so a claim is only orphaned if it has been
-                      # unreferenced AND is older than any plausible pipeline. The
-                      # longest observed infra pipeline is well under an hour; 24h
-                      # is deliberately far past it, because deleting a live
-                      # workspace fails a build and reclaiming 20 MB a day later
-                      # costs nothing.
+                      # unreferenced AND is older than any plausible workflow.
+                      # Measured in the Woodpecker DB over the 30 days to
+                      # 2026-12-26 (7,137 finished workflows): p99.9 55 min, max
+                      # 1h55m (a killed one; the 1h pipeline timeout ends the
+                      # rest). 6h is three times that max, because deleting a
+                      # live workspace fails a build. Was 24h until 2026-12-26.
                       age_start=$(date -d "$created" +%s 2>/dev/null) || continue
-                      [ $((now - age_start)) -gt 86400 ] || continue
+                      [ $((now - age_start)) -gt 21600 ] || continue
 
                       echo "reaping orphaned workspace PVC $name (created $created)"
                       kubectl -n woodpecker delete pvc "$name" --ignore-not-found
