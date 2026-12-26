@@ -8,6 +8,8 @@ to know before the tap whether the spot under the pointer takes text. It asks:
 
   GET /_input/hit?x=<px>&y=<px>&t=<token>   is the element at that screen point editable?
   GET /_input/focus?t=<token>               is the focused element editable right now?
+  GET /_input/fields?t=<token>              where every text field on the screen is, so the
+                                            client can decide at the tap without asking
   GET /_input/log?t=<token>&ev=...          one line of client diagnostics to stdout
   GET /_input/screen?t=<token>[&set=WxH&prev=WxH@R][&clear=1]
                                             the remote screen size a phone set, and
@@ -45,13 +47,50 @@ PORT = int(os.environ.get("PORT", "8090"))
 TOKEN = os.environ.get("TOKEN", "")
 PROXY_USER = os.environ.get("PROXY_USER", "")
 
+# Shared by the page scripts below: what counts as a text field, and the box
+# around one that a click focuses it through (a search box pads its input, and
+# a click on the padding focuses it): up to three parents that hold no other
+# field and are not much bigger than it.
+FIELD_LIB_JS = r"""
+  const TEXT = /^(text|search|email|url|tel|password|number|date|datetime-local|month|time|week)$/;
+  const SEL = 'input, textarea, [contenteditable]';
+  const isField = (n) => n.isContentEditable ? !(n.parentElement && n.parentElement.isContentEditable)
+    : n.tagName === 'TEXTAREA' ? !n.disabled && !n.readOnly
+    : n.tagName === 'INPUT' ? TEXT.test(n.type || 'text') && !n.disabled && !n.readOnly : false;
+  const area = (el) => {
+    const r = el.getBoundingClientRect();
+    let a = r;
+    for (let n = el.parentElement, i = 0; n && i < 3 && n.tagName !== 'BODY'; n = n.parentElement, i++) {
+      if (/^(A|BUTTON|FORM)$/.test(n.tagName)) break;
+      const q = n.getBoundingClientRect();
+      if (q.height > Math.max(r.height * 2.5, r.height + 40) || q.width > r.width + 240) break;
+      if (n.querySelectorAll(SEL).length !== 1) break;
+      a = q;
+    }
+    return a;
+  };
+  // A point on the box around a field (not the field itself) counts as the field.
+  const nearField = (el, x, y) => {
+    for (let n = el, i = 0; n && i < 3 && n.tagName !== 'BODY'; n = n.parentElement, i++) {
+      if (/^(A|BUTTON|FORM)$/.test(n.tagName)) return false;
+      const fs = n.querySelectorAll(SEL);
+      if (fs.length > 1) return false;
+      if (fs.length === 1 && isField(fs[0])) {
+        const a = area(fs[0]);
+        return x >= a.left && x <= a.right && y >= a.top && y <= a.bottom;
+      }
+    }
+    return false;
+  };
+"""
+
 # Runs in the page. `__ARGS__` is replaced with JSON {x, y} (screen pixels) or
 # null for a focus check. Returns true/false, or null when it cannot tell.
 PAGE_JS = r"""
 (() => {
   const args = __ARGS__;
   if (document.visibilityState !== 'visible') return {visible: false};
-  const TEXT = /^(text|search|email|url|tel|password|number|date|datetime-local|month|time|week)$/;
+__LIB__
   const editable = (el) => {
     for (let n = el; n; n = n.parentElement) {
       if (n.isContentEditable) return true;
@@ -110,9 +149,60 @@ PAGE_JS = r"""
     }
     break;
   }
-  return {visible: true, editable: !!el && editable(el)};
+  return {visible: true, editable: !!el && (editable(el) || nearField(el, x, y))};
 })()
-"""
+""".replace("__LIB__", FIELD_LIB_JS)
+
+# Runs in the page: every text field a click would type into, with the box
+# around it (area), as screen rectangles [x, y, w, h, where], plus the
+# cross-origin frames it cannot see into. A field covered by something else
+# (a dialog, a cookie banner) is left out.
+FIELDS_JS = r"""
+(() => {
+  if (document.visibilityState !== 'visible') return {visible: false};
+__LIB__
+  const dpr = window.devicePixelRatio || 1;
+  const bx = Math.max(0, (window.outerWidth - window.innerWidth * dpr) / 2);
+  const by = window.outerHeight - window.innerHeight * dpr - bx;
+  const sx = (x) => Math.round(window.screenX + bx + x * dpr);
+  const sy = (y) => Math.round(window.screenY + by + y * dpr);
+  const fields = [], frames = [];
+  const visit = (doc, root, ox, oy, depth) => {
+    const W = doc.defaultView.innerWidth, H = doc.defaultView.innerHeight;
+    const roots = [root];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+    for (const r0 of roots) {
+      for (const el of r0.querySelectorAll(SEL)) {
+        if (fields.length >= 100 || !isField(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2 || r.bottom <= 0 || r.right <= 0 || r.top >= H || r.left >= W) continue;
+        const cx = Math.min(W - 1, Math.max(0, r.left + r.width / 2));
+        const cy = Math.min(H - 1, Math.max(0, r.top + r.height / 2));
+        const top = r0.elementFromPoint(cx, cy);
+        const a = area(el);
+        if (top && !el.contains(top) && !top.contains(el)) continue; // covered
+        const l = Math.max(0, a.left), t = Math.max(0, a.top);
+        const w = Math.min(W, a.right) - l, h = Math.min(H, a.bottom) - t;
+        if (w > 0 && h > 0) fields.push([sx(ox + l), sy(oy + t), Math.round(w * dpr), Math.round(h * dpr), 'page']);
+      }
+      if (depth > 2) continue;
+      for (const f of r0.querySelectorAll('iframe, frame')) {
+        const r = f.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2 || r.bottom <= 0 || r.top >= H) continue;
+        let d = null;
+        try { d = f.contentDocument; } catch (e) { d = null; }
+        if (d && d.documentElement) visit(d, d, ox + r.left + f.clientLeft, oy + r.top + f.clientTop, depth + 1);
+        else frames.push([sx(ox + r.left), sy(oy + r.top), Math.round(r.width * dpr), Math.round(r.height * dpr)]);
+      }
+    }
+  };
+  visit(document, document, 0, 0, 0);
+  // Chromium's address bar, from the same bounds as the hit check above.
+  fields.push([Math.round(window.screenX + 130), Math.round(window.screenY + by - 40),
+               Math.round(window.outerWidth - 310), 36, 'omnibox']);
+  return {visible: true, fields, frames};
+})()
+""".replace("__LIB__", FIELD_LIB_JS)
 
 
 # ------------------------------------------------------------------ CDP client
@@ -256,6 +346,27 @@ def check(point):
         c.close()
 
 
+def fields():
+    """{"fields": [[x, y, w, h, where], ...], "frames": [[x, y, w, h], ...]} in
+    screen pixels for the visible tab, or {"fields": None} when it cannot be read."""
+    try:
+        c = CDP(browser_ws())
+    except (OSError, ValueError, KeyError, ConnectionError):
+        return {"fields": None}
+    try:
+        for t in targets(c):
+            if t.get("type") != "page":
+                continue
+            v = evaluate(c, t["targetId"], FIELDS_JS)
+            if isinstance(v, dict) and v.get("visible"):
+                return {"fields": v.get("fields") or [], "frames": v.get("frames") or []}
+        return {"fields": None}
+    except (OSError, ValueError, ConnectionError):
+        return {"fields": None}
+    finally:
+        c.close()
+
+
 def focus_in_frames(c, ts):
     """Cross-origin frames run as their own targets: ask the one holding focus."""
     expr = ("(() => { if (!document.hasFocus()) return null; let el = document.activeElement;"
@@ -321,6 +432,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, check({"x": x, "y": y}))
         if u.path == "/_input/focus":
             return self._json(200, check(None))
+        if u.path == "/_input/fields":
+            return self._json(200, fields())
         if u.path == "/_input/screen":
             return self._json(200, screen(q))
         if u.path == "/_input/log":
