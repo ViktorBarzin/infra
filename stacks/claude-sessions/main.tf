@@ -586,6 +586,13 @@ resource "kubernetes_cron_job_v1" "backup" {
               # Must match the server tag: clickhouse-client of the same release.
               image   = "clickhouse/clickhouse-server:26.11.22.26"
               command = ["/bin/bash", "/scripts/backup.sh"]
+              # Sunday 2026-12-27 would start a new native chain with a 26 GB
+              # full. The clickhouse-backup snapshots replace this job once
+              # their restore tests pass, so take incrementals until then.
+              env {
+                name  = "FORCE_INCREMENTAL"
+                value = "1"
+              }
               env {
                 name  = "CH_HOST"
                 value = "${kubernetes_service.clickhouse.metadata[0].name}.${local.namespace}.svc.cluster.local"
