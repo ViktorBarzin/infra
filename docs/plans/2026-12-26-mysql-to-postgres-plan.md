@@ -1,5 +1,5 @@
 ---
-status: approved
+status: executing
 plan: true
 ---
 
@@ -72,8 +72,8 @@ Kyverno `wait-for` annotations change from `mysql.dbaas:3306` to `pg-cluster-rw.
 
 | | Reserved before | Reserved after |
 |---|---|---|
-| MySQL | 4096 Mi | about 768 Mi |
+| MySQL | 4096 Mi | 1024 Mi since 2026-12-26 (508 Mi used after the restart); the 7-day peak plus 20% in step 8 |
 | Postgres, 2 instances | 6656 Mi | 8704 Mi |
-| Total | 10752 Mi | about 9472 Mi |
+| Total | 10752 Mi | 9728 Mi now, lower after step 8 |
 
 Real memory use stays about the same: Postgres needs the cache that MySQL gives up. The Nextcloud practice copy also tests the iOS media-timeline query on Postgres.

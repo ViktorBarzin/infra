@@ -197,7 +197,7 @@ sdc /srv/nfs/immich/  ──inotify (nfs-change-tracker)──→  offsite-sync 
 sdc PVCs (LVM thin)   ──daily-backup~snapshot~rsync──→  sda /mnt/backup/{pvc-data,sqlite-backup,opnsense,pve-config}/  ──Step 1──→  Synology /Backup/Viki/pve-backup/
 ```
 
-The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch), `/srv/nfs/bite-to-watch-video/` (a Child's meal video, kept 90 days by the app; since 2026-12-13). Everything else rides leg 1 via `nfs-mirror`.
+The **bypass list** (leg 2) is just `/srv/nfs/immich/` — too big for sda (1.5 T). **Not backed up at all**: `/srv/nfs/frigate/` (camera ring buffer), `/srv/nfs/temp/` (scratch), `/srv/nfs/bite-to-watch-video/` (a Child's meal video, kept 90 days by the app; since 2026-12-13), `/srv/nfs/poison-fountain/cache/` (filler the poison-fountain CronJob refills; since 2026-12-26). Everything else rides leg 1 via `nfs-mirror`.
 
 `/srv/nfs/ha-london-backup/` (since 2026-11-11) holds ha-london's own encrypted Home Assistant backups (since 2026-11-28 without history: ha-london's recorder is the `ha_london` database on the shared CNPG cluster, in the nightly `postgresql-backup` dumps; the SQLite file of the cutover is kept there as `pre-postgres-2026-11-28.db.gz`), which the Pi in London writes through Supervisor network storage over the WireGuard tunnel (`docs/architecture/london-site.md`, "Backups"). It has no exclude in `scripts/nfs-mirror.sh`, so it rides leg 1 like any service directory; `HomeAssistantLondonBackupStale` pages when its newest archive is over 8 days old.
 
@@ -784,25 +784,33 @@ Two-step sync to the Synology:
 
 **Method**: `rsync --files-from /mnt/backup/.nfs-changes.log` with regex filter `^/srv/nfs/immich/`. The monthly full sync uses `--include='/immich/***' --exclude='*'` for the HDD leg, and a plain `--delete` for the SSD leg.
 
-**Change tracking**: `nfs-change-tracker.service` (systemd, inotifywait) on PVE host watches `/srv/nfs` and `/srv/nfs-ssd` continuously. Changed file paths are logged to `/mnt/backup/.nfs-changes.log`. Step 2 first moves the log's lines to `/var/lib/offsite-sync-backup/nfs-changes.pending` and empties the log, then transfers only the changed files matching the bypass regex. The pending file is deleted only after Step 2 succeeds, so a failed night's entries are tried again the next night (before 2026-12-05 they were dropped). Incremental syncs complete in seconds.
+**Change tracking**: `nfs-change-tracker.service` (systemd, inotifywait) on PVE host watches `/srv/nfs` and `/srv/nfs-ssd` continuously. Changed file paths are logged to `/mnt/backup/.nfs-changes.log`. The log has two readers, nfs-mirror and Step 2, and one taker: `/usr/local/bin/nfs-changes-take` (`scripts/nfs-changes-take.sh`, since 2026-12-26). Under a lock it moves the log's lines out, appends every line to `/var/lib/offsite-sync-backup/nfs-changes.pending`, and adds each changed top-level `/srv/nfs` tree to `/var/lib/nfs-mirror/changed-trees`. Both scripts run it, so the first one to run cannot take lines the other still needs. Step 2 then transfers only the changed files matching the bypass regex. The pending file is deleted only after Step 2 succeeds, so a failed night's entries are tried again the next night (before 2026-12-05 they were dropped). Incremental syncs complete in seconds.
 
 **Monthly full sync**: On days 1-7 of each month, runs `rsync --delete` with the immich-only include list. The `--delete` pass also reaps any stale Synology `/Viki/nfs/<dir>/` from the broader pre-2026-05-26 bypass list (ollama, audiblez, ebook2audiobook, *-backup, frigate, prometheus, loki, temp, alertmanager).
 
 **`/srv/nfs/anca-elements/` history**: had its own dedicated Synology exclusion line earlier in 2026-05-24 because the original Synology source (`/volume1/Backup/Anca/Elements`) was being preserved while we moved canonical to PVE. After the original was deleted (same day), anca-elements joined the broader "NOT bypassing sda" category and is covered by Step 1 via `nfs-mirror`.
 
-**Layer 3a: NFS local mirror on sda (3-2-1 second copy)**: `/usr/local/bin/nfs-mirror` rsyncs `/srv/nfs/` → `/mnt/backup/<service>/` daily at 02:00 (switched from weekly Mon 04:00 on 2026-05-26 — steady-state delta is 10-20 min of mostly-metadata rsync, cuts non-CronJob app-data RPO from 7d to ~24h). Single rsync invocation, single destination. As of 2026-05-26 the skip-list (in `nfs-mirror.sh` `EXCLUDES`) is intentionally minimal:
+**Layer 3a: NFS local mirror on sda (3-2-1 second copy)**: `/usr/local/bin/nfs-mirror` rsyncs `/srv/nfs/` → `/mnt/backup/<service>/` every night as a step of the nightly chain (daily since 2026-05-26, which cut non-CronJob app-data RPO from 7d to ~24h). Single rsync invocation, single destination.
+
+**Two modes** (since 2026-12-26). On 2026-12-25 a full pass took 31.5 min: rsync walked 1,756,271 entries (426k directories) on the two HDDs to copy about 8-9k files (15.7 GB). The walk is the cost, not the copy.
+
+- **Incremental** (most nights): rsync walks only the top-level trees of `/srv/nfs` that `nfs-change-tracker` saw change since the last successful run, about 35 of 132 on a given day. nfs-mirror runs `nfs-changes-take --claim-trees`, which moves `/var/lib/nfs-mirror/changed-trees` into `claimed-trees`; each claimed tree becomes a source `/srv/nfs/./<tree>` under `--relative`. Paths, root-anchored excludes and the manifest lines are the same as in a full walk, and `--delete` reaches only inside the listed trees: an unlisted tree, a file at the `/mnt/backup` root and the excluded receiver directories (`/pvc-data/`, `/vzdump/`, ...) are not touched (checked on rsync 3.2.8 and the host's 3.5.0, and in `scripts/nfs-mirror-incremental.test.sh`). `claimed-trees` is removed only after a successful run, so a failed night's trees come back the next night. The unit is a tree, not a file, on purpose: the tracker ignores `*-wal`/`-shm`/`-journal` files, and files written into a new directory before inotify watches it are missed, but both still mark their tree. A claimed tree that is gone from `/srv/nfs` is skipped.
+- **Full walk**: the whole of `/srv/nfs`, as every night before 2026-12-26. Runs on Sunday (host local time), with `nfs-mirror --full`, when `/var/lib/nfs-mirror/last-success` is missing or unreadable, when the change log cannot be taken, and when `nfs-change-tracker` is not running or started after the last successful run (a reboot or a crash leaves a gap the log does not cover). It picks up whatever inotify missed and removes the copy of a tree deleted from `/srv/nfs`.
+
+The skip-list (in `nfs-mirror.sh` `EXCLUDES`) is intentionally minimal:
 
 - **immich** (1.5 T) — too big for sda; ships sdc → Synology direct (leg 2)
 - **frigate** (camera ring buffer) — intentionally NOT backed up
 - **temp** (scratch) — intentionally NOT backed up
 - **anca-elements** (legacy) — now in Immich; `/mnt/backup/anca-elements` deleted 2026-05-26
+- **poison-fountain/cache** (2026-12-26) — filler the poison-fountain CronJob refills; the 580M copies on sda and the Synology were deleted by hand, since an exclude does not remove what is already there
 - **/srv/nfs-ssd** entirely — its three dirs (immich-ML, ollama, llamacpp) all ship direct to Synology nfs-ssd/
 
 Everything else under `/srv/nfs/` — nextcloud, health, audiobookshelf, servarr, technitium, openclaw, ollama (HDD), audiblez, ebook2audiobook, every `*-backup` CronJob output, … — lands at `/mnt/backup/<svc>/`. Mirror size ≈ 400 GB post-2026-05-26 (was ~900 GB with anca-elements).
 
 **Sync manifest** (since 2026-12-05): nfs-mirror runs its rsync with `--out-format='%i %n%L'` and appends to `/mnt/backup/.changed-files` the paths of its `>f` (new or changed file), `cL` (symlink) and `hf`/`hL` (new hard link) lines. rsync prints a new hard link as `<path> => <first path of its group>`, and both paths are listed. offsite-sync Step 1's `rsync -H --files-from` then sees the group's first path, which is already on the Synology and unchanged, and makes the new path a hard link to it instead of a full copy. A new `cloud-buckets/<YYYY-MM-DD>/` is listed whole, because rsync does not itemize the files it linked from `--link-dest`. The list is written even when rsync fails. Before, the list was `find /mnt/backup -cnewer <stamp>`: making a hard link changes the inode's ctime, so find listed every path of each file that gained a link. `chrome-service-backup` keeps its generations as `rsync --link-dest` hard links, and each new generation put every unchanged file of every generation in the list. `scripts/nfs-mirror.test.sh` checks that a Synology fed only by the list matches sda, hard links included.
 
-Pushes `nfs_mirror_last_run_timestamp` + `nfs_mirror_last_status` + `nfs_mirror_bytes` to Pushgateway. Alerts: `NfsMirrorStale` (>16d), `NfsMirrorFailing` (status != 0). `rsync -rlt --delete -H -8 --no-perms --no-owner --no-group`; idempotent. Nice=10, IOSchedulingClass=idle (won't compete with foreground IO). `MemoryHigh=4G` since 2026-12-12, like daily-backup, offsite-sync-backup and t3-state-pull: its page cache is reclaimed inside its own cgroup instead of pushing guest RAM into host swap (`ProxmoxHostSwapping`, 11.7 GiB swapped out at nfs-mirror's start that night; `docs/runbooks/proxmox-host.md`).
+Pushes `nfs_mirror_last_run_timestamp` + `nfs_mirror_last_status` + `nfs_mirror_bytes` + `nfs_mirror_full_walk` (1 or 0) + `nfs_mirror_trees` (trees walked in incremental mode) to Pushgateway. Alerts: `NfsMirrorStale` (>16d), `NfsMirrorFailing` (status != 0). `rsync -rlt --delete -H -8 --no-perms --no-owner --no-group`; idempotent. Nice=10, IOSchedulingClass=idle (won't compete with foreground IO). `MemoryHigh=4G` since 2026-12-12, like daily-backup, offsite-sync-backup and t3-state-pull: its page cache is reclaimed inside its own cgroup instead of pushing guest RAM into host swap (`ProxmoxHostSwapping`, 11.7 GiB swapped out at nfs-mirror's start that night; `docs/runbooks/proxmox-host.md`).
 
 > History: `anca-elements-mirror.{sh,service,timer}` was a precursor (2026-05-24 morning) dedicated to /srv/nfs/anca-elements only. Subsumed by `nfs-mirror` later the same day to consolidate ad-hoc copy scripts into one.
 
@@ -1042,6 +1050,10 @@ changing anything.
 `nfs-mirror` joined 2026-09-04, the last one still deployed by hand. All three of its
 files were byte-identical between repo and host when it joined.
 
+`nfs-changes-take` (2026-12-26) is a helper like `kured-lock`: no units, copied to
+`/usr/local/bin/nfs-changes-take` before the scripts that call it (nfs-mirror and
+offsite-sync-backup).
+
 `t3-state-pull` joined 2026-11-11 with its timer in `DISABLED_TIMERS` from the start.
 
 Nothing in this set is deployed by hand any more.
@@ -1060,8 +1072,13 @@ Nothing in this set is deployed by hand any more.
 | `/mnt/backup/` | PVE host: sda mount point (1.1TB backup disk) |
 | `/mnt/backup/vzdump/` | PVE host: vzdump VM images (keep 3 per VMID). Empty since 2026-11-22: the job is retired and its images were deleted |
 | `/mnt/backup/devvm-home/` | PVE host: devvm `/home` hardlink generations (keep 14). Deleted 2026-11-22: the job is retired |
-| `/mnt/backup/.nfs-changes.log` | NFS change log from inotifywait, consumed by offsite-sync |
+| `/mnt/backup/.nfs-changes.log` | NFS change log from inotifywait, taken by `nfs-changes-take` for nfs-mirror and offsite-sync |
 | `/var/lib/offsite-sync-backup/nfs-changes.pending` | offsite-sync Step 2: change-log lines taken out of the log and not yet synced; deleted after a successful Step 2 |
+| `/usr/local/bin/nfs-changes-take` | the one taker of `.nfs-changes.log`, run by nfs-mirror and offsite-sync (source `infra/scripts/nfs-changes-take.sh`) |
+| `/var/lib/nfs-changes/inbox` | lines `nfs-changes-take` moved out of the log and has not handed out yet; normally absent |
+| `/var/lib/nfs-mirror/changed-trees` | top-level `/srv/nfs` trees changed since nfs-mirror last claimed them |
+| `/var/lib/nfs-mirror/claimed-trees` | trees nfs-mirror took for its current or last failed run; removed after a successful run |
+| `/var/lib/nfs-mirror/last-success` | start time (epoch) of nfs-mirror's last successful run; missing or unreadable forces a full walk |
 | `/mnt/backup/.changed-files` | sync manifest: files written to sda since the last successful offsite-sync run (nfs-mirror, daily-backup, t3-state-pull, router-config-backup, vm300-restic-prune) |
 | `/mnt/backup/vm300-restic/` | PVE host: VM 300's restic repository, owned by `vm300-rest`, served by `vm300-rest-server` (`playbooks/pve-host.yml`) |
 | `/mnt/backup/vm300-installers/` | PVE host: the installers `playbooks/vm300.yml` copies to VM 300 when an app is missing (root, 0700); written once, listed in the sync manifest |
@@ -1169,6 +1186,7 @@ Evaluated K8s-native backup solutions (Velero, Longhorn):
 **Hybrid approach**:
 - Fast incremental weekly via inotify change tracking (completes in seconds)
 - Monthly full `rsync --delete` for cleanup (tolerates longer runtime)
+- nfs-mirror uses the same split one level up (2026-12-26): nightly it walks only the changed top-level trees, each with `--delete`, so deletions inside a changed tree are carried; a weekly full walk catches inotify misses and deleted trees
 
 ### Why 6h Vaultwarden Backup vs Daily for Others?
 
@@ -1222,7 +1240,14 @@ systemctl status offsite-sync-backup.service
 journalctl -u offsite-sync-backup.service --since "7 days ago"
 wc -l /mnt/backup/.nfs-changes.log  # verify change log exists
 systemctl status nfs-change-tracker.service  # verify inotify watcher
+wc -l /var/lib/offsite-sync-backup/nfs-changes.pending  # lines taken, not yet synced
 ```
+
+A failed `nfs-changes-take` leaves its lines in the log, or in `/var/lib/nfs-changes/inbox` when it died after emptying the log; the next take hands those out first.
+
+### nfs-mirror: force a full walk
+
+nfs-mirror walks only changed trees on most nights (Layer 3a). If you suspect the change log missed something, or you deleted a whole tree from `/srv/nfs` and want its copy gone before Sunday, run `/usr/local/bin/nfs-mirror --full` on the PVE host while the nightly chain is idle (`systemctl is-active nightly-chain`). Removing `/var/lib/nfs-mirror/last-success` makes the next chain run a full walk instead. The log line `mode: ...` in `/var/log/nfs-mirror.log` says which mode a run used and why.
 
 **Common causes**:
 - Synology NAS unreachable (network, SFTP down)

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# kube ARGS...: kubectl on k8s-master (VM 200) with its admin kubeconfig,
+# through the Proxmox guest agent (vmexec). Works with OPNsense and the
+# devvm down, and keeps no cluster credential on the break-glass host.
+# No stdin: write a manifest on the master with vmexec 200 first.
+set -euo pipefail
+[ $# -ge 1 ] || { echo "usage: kube <kubectl args>" >&2; exit 2; }
+exec "$(dirname "$(readlink -f "$0")")/vmexec" 200 "kubectl --kubeconfig /etc/kubernetes/admin.conf $(printf '%q ' "$@")"

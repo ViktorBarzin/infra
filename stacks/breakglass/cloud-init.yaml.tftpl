@@ -226,38 +226,30 @@ write_files:
     permissions: "0600"
     content: |
       GATUS_TOKEN='${selftest_gatus_token}'
-  - path: /home/breakglass/.claude/CLAUDE.md
-    defer: true
-    owner: breakglass:breakglass
+  # Keeps ~/infra current: Claude's instructions and its kube and vmexec
+  # helpers are links into it (stacks/breakglass/agent). It pulls from the
+  # GitHub mirror, which stays readable while the homelab is down.
+  - path: /etc/systemd/system/breakglass-infra-pull.service
     content: |
-      # Break-glass host
-
-      You run on an Oracle Cloud VM in Frankfurt, outside Sofia. Viktor opens
-      you when the Sofia homelab is down. You reach the home LAN
-      192.168.1.0/24 through the Sofia router's tailscale subnet route.
-
-      | Host | Reach | Login |
-      |---|---|---|
-      | Proxmox host (R730) 192.168.1.127 | `ssh pve` | root, port 52222 |
-      | Sofia router (Flint) 192.168.1.1 | `ssh router` | root, dropbear |
-      | iDRAC 192.168.1.4 | `idrac <racadm args>` | user with Login and Server Control only; one racadm command per call |
-      | NAS 192.168.1.13 | `ssh -J pve ...` | |
-
-      Behind the Proxmox host: OPNsense 10.0.20.1, the k8s API 10.0.20.100,
-      the devvm 10.0.10.10 (use `ssh -J pve`).
-
-      - Power: `idrac getsysinfo`, `idrac serveraction powerstatus|powerup|graceshutdown|powercycle`.
-      - Every login on the Proxmox host with this key posts a critical alert.
-      - Diagnose and report first. Ask Viktor before power actions, reboots
-        of the Proxmox host, or anything that changes data.
-      - Infra changes still go through the infra repo and Terraform once the
-        homelab is back; record what you changed by hand.
-      - Self-test: `breakglass-selftest --no-push`.
-      - `~/infra` is a clone of the infra repo (`git -C ~/infra pull`);
-        the home resilience drill runs from it
-        (docs/runbooks/home-resilience-drill.md).
-      - Runbook: docs/runbooks/breakglass-host.md in the infra repo
-        (https://github.com/ViktorBarzin/infra).
+      [Unit]
+      Description=Pull the infra repo for the break-glass agent
+      Wants=network-online.target
+      After=network-online.target
+      [Service]
+      Type=oneshot
+      User=breakglass
+      ExecStart=/usr/bin/git -C /home/breakglass/infra pull -q --ff-only
+  - path: /etc/systemd/system/breakglass-infra-pull.timer
+    content: |
+      [Unit]
+      Description=Weekly pull of the infra repo for the break-glass agent
+      [Timer]
+      OnBootSec=5min
+      OnCalendar=weekly
+      Persistent=true
+      RandomizedDelaySec=1h
+      [Install]
+      WantedBy=timers.target
 
 runcmd:
   # Trust the tailnet interface ahead of the image's REJECT rule. Public SSH
@@ -285,9 +277,15 @@ runcmd:
   # anyway, because merge commits reach past the shallow tip (seen
   # 2026-12-26). Update with git -C ~/infra pull.
   - for i in $(seq 1 5); do su - breakglass -c 'git clone -q https://github.com/ViktorBarzin/infra.git ~/infra' && break || sleep 20; done
+  # Claude's instructions and helpers live in the repo, so a pull updates
+  # them without a rebuild.
+  - su - breakglass -c 'mkdir -p ~/.claude ~/.local/bin && ln -sfn ~/infra/stacks/breakglass/agent/instructions.md ~/.claude/CLAUDE.md && ln -sfn ~/infra/stacks/breakglass/agent/bin/kube ~/.local/bin/kube && ln -sfn ~/infra/stacks/breakglass/agent/bin/vmexec ~/.local/bin/vmexec'
   # The Serve route is set here rather than left to t3: t3 0.1.18 reads an
   # empty `tailscale serve status` as unreadable and leaves Serve off. With
   # the route in place it recognises it as its own (seen 2026-12-26).
   - su breakglass -c 'tailscale serve --bg --https=443 http://127.0.0.1:3773'
   - systemctl daemon-reload
-  - systemctl enable --now t3-serve.service breakglass-selftest.timer
+  - systemctl enable --now t3-serve.service breakglass-selftest.timer breakglass-infra-pull.timer
+  # T3's project is the home folder, so sessions start outside ~/infra,
+  # whose AGENTS.md describes the devvm.
+  - su - breakglass -c 't3 project add /home/breakglass --title Break-glass --base-dir /home/breakglass/.t3'

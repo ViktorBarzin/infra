@@ -69,6 +69,20 @@ func capabilities() []capability {
 			},
 		},
 		{
+			// Viktor, 2026-12-26: Wi-Fi presence from the Device registry feeds
+			// the HA persons in both houses; agents need one way to read it.
+			Intent:  "see who is home or away at each house: presence of Viktor, Emil, Valia, Anca and the rest",
+			Use:     "homelab ha who [--instance sofia|london] [--json]",
+			Instead: "guessing from one phone's location, curl over /api/states by hand, or reading the routers' lease tables",
+			Synonyms: []string{"who is home", "who's home", "whos home", "is anyone home", "at home", "home", "away",
+				"presence", "present", "person", "people", "emo", "emil", "valia", "anca", "wifi presence", "arrived", "left"},
+			Detail: []string{
+				"One row per HA person: home or away, and BY: Wi-Fi (a router tracker from the Device registry, site-agent on each house's Flint) or phone app (GPS).",
+				"Wi-Fi wins while any of a person's Wi-Fi trackers is home; leaving shows up to 10 minutes late, the router's idle window.",
+				"A phone counts only once its MAC is owned in the registry (wifi.viktorbarzin.me/admin) and its tracker is on the HA person: docs/runbooks/site-agent.md, \"Presence\".",
+			},
+		},
+		{
 			// Viktor, 2026-12-05: the kitchen camera is how an agent sees the
 			// London living room; it may turn it, and should reframe it when
 			// Frigate sees people badly.

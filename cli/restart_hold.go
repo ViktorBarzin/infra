@@ -170,6 +170,11 @@ type rsHoldOpts struct {
 	For        time.Duration
 	Namespaces []string
 	DryRun     bool
+	// BeforeAnnotate runs once the refusal checks pass, before the first
+	// annotation, with the hold's end time. hold --auto-release starts
+	// quiet mode here, while Alertmanager, in group 2, still runs
+	// (quiet.on).
+	BeforeAnnotate func(ctx context.Context, until time.Time)
 }
 
 // rsHold sets the hold on each target namespace and waits until the
@@ -256,6 +261,9 @@ func rsHold(ctx context.Context, env rsEnv, o rsHoldOpts) (extended bool, err er
 		return extended, unheldErr
 	}
 
+	if o.BeforeAnnotate != nil {
+		o.BeforeAnnotate(ctx, until)
+	}
 	for _, n := range targets {
 		if err := env.Kube.SetHold(ctx, n.Name, value); err != nil {
 			return extended, fmt.Errorf("annotate namespace %s: %w", n.Name, err)

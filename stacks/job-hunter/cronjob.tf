@@ -17,6 +17,9 @@ resource "kubernetes_cron_job_v1" "job_hunter_refresh" {
   }
   spec {
     schedule                      = "0 4 * * 0"
+    # Retired 2026-12-26: the Jobs app (stacks/jobs) collects Roles and
+    # sends the Digest now (Jobs plan migrate.retire-python).
+    suspend                       = true
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 3
     failed_jobs_history_limit     = 3
@@ -129,6 +132,9 @@ resource "kubernetes_cron_job_v1" "job_hunter_alert" {
   }
   spec {
     schedule                      = "0 5 * * 0"
+    # Retired 2026-12-26: the Jobs app (stacks/jobs) collects Roles and
+    # sends the Digest now (Jobs plan migrate.retire-python).
+    suspend                       = true
     concurrency_policy            = "Forbid"
     successful_jobs_history_limit = 3
     failed_jobs_history_limit     = 3

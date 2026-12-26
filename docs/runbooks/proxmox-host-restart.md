@@ -28,7 +28,7 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   power watchdog sends on a power cut. The host runs `pve-guests` stop:
   Proxmox stops one startup-order group at a time, in reverse order, and
   the guests in one group in parallel (up to 8). The worst case is
-  120 + 180 + 180 + 60 + 120 + 60 s = 12 min. The devvm has its own group
+  120 + 60 + 180 + 180 + 120 + 60 s = 12 min. The devvm has its own group
   and stops after the cluster.
 - **Power-on**: the NAS power watchdog runs every 5 min. When the host is
   Off, its UPS gate passes on stable mains and charge, and it sends
@@ -42,9 +42,13 @@ devvm (agent)                       Synology NAS (192.168.1.13)           iDRAC 
   NotReady 30 min after its VM started. Each heal files a Forgejo issue.
   A planned restart arms nothing: the watchdog watches every boot.
 - **Boot**: guests start in `playbooks/reboot-boot-order.yml` order:
-  OPNsense, wait 30 s, the devvm, docker-registry, k8s-master, wait 30 s,
-  the five workers, then Home Assistant and Windows10. The devvm comes
-  first so its auto-release timer and the agent are back before the cluster.
+  OPNsense, wait 30 s, the devvm, k8s-master, wait 180 s, the five
+  workers, wait 60 s, docker-registry, wait 120 s, then Home Assistant and
+  Windows10, about 7 min in all. The devvm comes first so its auto-release
+  timer and the agent are back before the cluster. Every VM disk is on the
+  same HDD mirror, so the gaps give k8s-master, then the workers, the disk
+  before the rest (infra#329). docker-registry can start late because each
+  node's image mirror falls back to the upstream registry.
 - **Apps come back in waves**: `homelab restart hold` holds the apps of
   restart groups 2 to 4 at 0 before the shutdown, so they do not start
   with the host and group 1 gets the disk first. After the boot,
@@ -74,8 +78,8 @@ powers an Off host on after the 10 min mains dwell. So:
   The boot watchdog pauses too: when the host comes back On, its window
   opens and posts only "would" lines, and it files no issue, until the
   file is gone (pause.file).
-- Add the length of the work to the Alertmanager silence and to the hold.
-  For 4 h of work, silence for 8 h and run `homelab restart hold --for 10h`.
+- Add the length of the work to the hold. Quiet mode ends with it. For
+  4 h of work, run `homelab restart hold --auto-release --for 10h`.
   A hold lasts at most 24 h. A hold that ends while the host is off holds
   nothing at the boot, so every app starts with the host.
 - Unplugging the power cords is safe: `AcPwrRcvry` is `Last`, and the last
@@ -161,21 +165,31 @@ powers an Off host on after the 10 min mains dwell. So:
 
 ## 2. Quiet mode (agent)
 
-1. Silence Alertmanager for 4 h, before `homelab restart hold`.
-   Alertmanager is in `monitoring`, restart group 2, so the hold stops it
-   and it cannot take a silence after that. 4 h covers the hold, the
-   restart and the release. Alertmanager keeps silences on its PVC, so the
-   silence survives the restart. Keep the ID it prints:
-   ```sh
-   kubectl -n monitoring exec prometheus-alertmanager-0 -- amtool silence add \
-     --alertmanager.url=http://localhost:9093 --duration=4h \
-     --comment="planned host restart" 'alertname=~".+"'
-   ```
-   Gatus on mx2 is outside Alertmanager. It posts "homelab unreachable"
-   and its recovery to Slack. That is expected, and it is a second view
-   from outside.
-2. Stop the household uplink watcher on rpi-sofia, so emo gets no email:
-   `ssh pi@192.168.1.10 sudo systemctl stop home-uplink-watch.timer`.
+Quiet mode is automatic: `homelab restart hold --auto-release` in step 3.1
+starts it before it holds anything, and the release lifts it (spec 007,
+`quiet.*`; infra#330). It has three pieces, and each ends by itself at the
+hold's end time on its own system, because in a hung boot the devvm is
+down too:
+
+| Piece | Set up | Ends by itself | Lifted early by |
+|---|---|---|---|
+| Alertmanager | a silence `alertname=~".+"`, made before the hold stops Alertmanager (group 2); it lives on the PVC through the restart | its endsAt | expire |
+| HetrixTools | one scheduled maintenance window without notifications per uptime monitor (10), from the next minute | the window's end, rounded up to the minute | delete the window, then take the monitor out of maintenance |
+| rpi-sofia uplink watcher | `homelab-quiet-resume.timer` on the Pi set to start `home-uplink-watch.timer` at the end time, then the watcher stopped | the resume timer fires | stop the resume timer, start the watcher |
+
+- `hold` prints each piece. A piece that fails is named as `WARNING, not
+  quiet: ...`, and the hold goes on. To try the failed pieces again before
+  the shutdown, run `homelab restart quiet on --for <time left in the hold>`.
+- What was set up is recorded in `~/.local/state/homelab/restart-quiet.json`,
+  so the release lifts exactly those. A full release, by hand or by
+  `homelab restart auto`, lifts quiet mode once no namespace is held. A
+  release that leaves a namespace held keeps it and says so.
+- `homelab restart quiet status` shows the record and each piece live, and
+  `homelab restart quiet off` lifts it by hand.
+- For hardware work, the hold's `--for` sets quiet mode's end too.
+- Gatus on mx2 is outside quiet mode. It posts "homelab unreachable" and
+  its recovery to #alerts. That is expected, and it is a second view from
+  outside.
 
 ## 3. Hold and shut down (agent)
 
@@ -190,6 +204,8 @@ powers an Off host on after the 10 min mains dwell. So:
    booted again and is Ready, or 15 min after it first sees a node with a new
    boot ID, if one never returns (section 5). A hold without `--auto-release` removes
    the marker.
+   Before it annotates anything, it starts quiet mode until the hold's
+   end time (section 2).
    It sets `downscaler/force-downtime: "until <now + 6 h>"` on each
    namespace in groups 2 to 4. Within 30 s the operator scales each
    Deployment and StatefulSet there to 0, suspends each CronJob, and
@@ -378,6 +394,10 @@ the others:
   `ProxmoxCsiUnstageStuck` alert fires for this fault, so it also catches
   it after a single node reboots. During a full host restart Loki may sit
   on the blocked node itself, so do not wait for the alert.
+  Since 2026-12-26 the node plugin runs the upstream `edge` build, which
+  skips the trim when the staging path is not a mount (infra#332), so this
+  should no longer happen. The kill in `release` and the alert stay until
+  the v0.23.1 release replaces `edge`.
 - **The registry cache stack did not start.** `docker-compose-registry` on
   the docker-registry VM is a oneshot `docker compose up` that waits for
   every backend to report healthy. In the boot storm that takes longer
@@ -386,12 +406,12 @@ the others:
   retries it every 30 s until it starts. If nginx is still not `Up`, look
   at `systemctl status docker-compose-registry` on 10.0.20.10.
 
-Then undo quiet mode and clean up:
+Then check that quiet mode is off and clean up. The release lifts it;
+`homelab restart quiet status` prints `Quiet mode is off` once it has, and
+`homelab restart quiet off` lifts what is left:
 
 ```sh
-kubectl -n monitoring exec prometheus-alertmanager-0 -- amtool silence expire \
-  --alertmanager.url=http://localhost:9093 <silence-id>
-ssh pi@192.168.1.10 sudo systemctl start home-uplink-watch.timer
+homelab restart quiet status
 ssh Administrator@nas 'rm -f ~/server-power-cycle/powercheck.disable'
 presence release host:proxmox-1
 ```
@@ -425,7 +445,8 @@ reboot. The apps of groups 2 to 4 are down for about an hour, so run it at
 night.
 
 1. Run `homelab restart check`, and save `homelab restart status`.
-2. Silence Alertmanager for 2 h, as in "Quiet mode".
+2. Start quiet mode for 2 h: `homelab restart quiet on --for 2h`. The
+   rehearsal's hold has no `--auto-release`, so it starts none.
 3. Run `hold` and `release` from one detached shell, so the release runs
    even when the agent that started it stops. `release` runs even when
    `hold` exits non-zero, and prints `Nothing is held.` if it held nothing:
@@ -436,7 +457,8 @@ night.
    Set `--for` longer than the release. With `--for 1h`, the hold ended
    during the last batches, and the operator brought those back at once.
 4. When the log ends with `Every released workload is Ready.`, compare
-   `homelab restart status` with the saved one and expire the silence.
+   `homelab restart status` with the saved one. The release has lifted
+   quiet mode; `homelab restart quiet status` confirms it.
 
 ### Guest restart
 

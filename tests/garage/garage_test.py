@@ -38,6 +38,10 @@ GARAGE = f"garage-test-{SUFFIX}"
 PGW = f"garage-test-pgw-{SUFFIX}"
 UID = f"{os.getuid()}:{os.getgid()}"
 BUCKET = "p-demo-files-0123456789"
+# A bucket synced without dated history (NO_HISTORY_BUCKETS), like the WAL
+# archive pg-cluster-v18-wal: its objects never change, and what its owner
+# deletes is meant to go.
+NO_HISTORY = "pg-demo-wal"
 
 
 def docker(*args, check=True, capture=True):
@@ -160,6 +164,7 @@ class Garage(unittest.TestCase):
             "run", "--rm", "--network", NET, "--user", UID, "--entrypoint", "/bin/sh",
             "-e", "BACKUP_ROOT=/backup", "-e", "KEEP=7", "-e", f"BACKUP_DATE={date}",
             "-e", f"PUSHGATEWAY=http://{PGW}:9091", "-e", "HOME=/tmp",
+            "-e", f"NO_HISTORY_BUCKETS={NO_HISTORY}",
             "-v", f"{STACK}/files:/scripts:ro", "-v", f"{self.tmp}/work:/work:ro",
             "-v", f"{self.tmp}/backup:/backup",
             RCLONE_IMAGE, "/scripts/backup_sync.sh", check=False,
@@ -269,6 +274,47 @@ class Garage(unittest.TestCase):
         self.assertEqual(len(keys), 1)
         info = self.api("GET", f"/v2/GetKeyInfo?id={keys[0]['id']}")
         self.assertEqual({(x["permissions"].get("read"), x["permissions"].get("write")) for x in info["buckets"]}, {(True, False)})
+
+    def test_4b_no_history_bucket(self):
+        b = self.api("POST", "/v2/CreateBucket", {"globalAlias": NO_HISTORY})
+        env = self.app_key(b["id"], "app:" + NO_HISTORY)
+        self.put(env, NO_HISTORY, "wals/000001", "w1")
+        self.put(env, NO_HISTORY, "base/b1", "b1")
+        r = self.night("2026-01-02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.read("current", NO_HISTORY, "wals", "000001"), "w1")
+
+        # Retention deletes the old base and its WAL; a new base arrives.
+        self.rclone(env, "deletefile", f"g:{NO_HISTORY}/wals/000001")
+        self.rclone(env, "deletefile", f"g:{NO_HISTORY}/base/b1")
+        self.put(env, NO_HISTORY, "base/b2", "b2")
+        time.sleep(1)
+        r = self.night("2026-01-02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.read("current", NO_HISTORY, "base", "b2"), "b2")
+        self.assertFalse(self.exists("current", NO_HISTORY, "wals", "000001"))
+        self.assertFalse(self.exists("current", NO_HISTORY, "base", "b1"))
+        self.assertFalse(self.exists("2026-01-02", NO_HISTORY))
+        self.assertFalse(self.exists(".staging"))
+
+    def test_4c_bucket_size_metrics(self):
+        """garage_bucket_bytes and garage_bucket_quota_bytes per bucket, for the
+        WAL archive's quota alert (PGWalArchiveBucketNearQuota)."""
+        info = self.api("GET", f"/v2/GetBucketInfo?globalAlias={NO_HISTORY}")
+        self.api("POST", f"/v2/UpdateBucket?id={info['id']}", {"quotas": {"maxSize": 10 * 1024 * 1024, "maxObjects": None}})
+        r = self.night("2026-01-02")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with urllib.request.urlopen(self.pgw + "/metrics", timeout=5) as resp:
+            text = resp.read().decode()
+        def series(name, bucket):
+            m = re.search(r'^%s\{[^}]*bucket="%s"[^}]*job="garage-backup"[^}]*\} (\S+)$' % (name, re.escape(bucket)), text, re.M)
+            self.assertIsNotNone(m, f"{name}{{bucket={bucket}}} not pushed")
+            return float(m.group(1))
+        self.assertEqual(series("garage_bucket_quota_bytes", NO_HISTORY), 10 * 1024 * 1024)
+        self.assertGreater(series("garage_bucket_bytes", NO_HISTORY), 0)
+        self.assertGreater(series("garage_bucket_objects", NO_HISTORY), 0)
+        # A bucket without a size quota reports 0, not a missing series.
+        self.assertEqual(series("garage_bucket_quota_bytes", BUCKET), 0)
 
     def test_5_deleted_bucket_ages_out(self):
         b = self.api("POST", "/v2/CreateBucket", {"globalAlias": "p-gone-files"})

@@ -603,7 +603,7 @@ a download; vendoring removes the download.
 
 ### Kyverno Policy Engine
 
-Kyverno enforces cluster-wide policies via admission webhooks. All policies use `failurePolicy=Ignore` to prevent blocking cluster operations.
+Kyverno enforces cluster-wide policies via admission webhooks. Every policy uses `failurePolicy: Ignore` so a Kyverno outage does not block cluster operations, with one exception: `crowdsec-agent-idempotent-register` is `Fail`, and its webhook covers only crowdsec agent and appsec pods (infra#338, 2026-12-26). A pod of those two kinds admitted without the mutation wedges at its node's next reboot, so it waits for Kyverno instead. The chart's `forceFailurePolicyIgnore` flag, which used to force every webhook to Ignore, is off, and so is the built-in `protectGenerationLabels` webhook, which would have been Fail on every generated object. A new CEL policy must set `failurePolicy`, because the default is Fail; a plan of `stacks/kyverno` stops with a precondition error (`terraform_data.policies_set_failure_policy`) when a Mutating, Validating or ImageValidating policy under `policies/` leaves it out.
 
 #### 5-Tier Resource Governance
 
@@ -1274,7 +1274,7 @@ spec:
 
 **Fix**:
 1. Check policy reports: `kubectl get policyreport -A`
-2. Verify `failurePolicy=Ignore` is set (should never block)
+2. Verify the policy has `failurePolicy: Ignore` (every policy except `crowdsec-agent-idempotent-register`). A refusal that names a `kyverno.svc-fail-finegrained-*` webhook while Kyverno is down is that Fail policy working as designed.
 3. If blocking, switch the policy to audit: set `validationActions: [Audit]` in `stacks/kyverno/modules/kyverno/policies/<policy>.yaml` and apply the stack
 4. Investigate root cause, fix workload or update policy
 

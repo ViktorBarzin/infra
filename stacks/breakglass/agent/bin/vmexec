@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# vmexec VMID 'COMMAND': run a shell command as root inside a Proxmox VM
+# through its guest agent (qm guest exec), so it works without the VM's
+# network or SSH. Prints the command's stdout and stderr and exits with its
+# code. Large output is cut by the agent; the note says so.
+# Used by Claude on the break-glass host (stacks/breakglass/agent/instructions.md).
+set -euo pipefail
+[ $# -ge 2 ] || { echo "usage: vmexec VMID 'COMMAND'" >&2; exit 2; }
+vmid=$1; shift
+timeout=${VMEXEC_TIMEOUT:-300}
+# One SSH connection for many calls: each new login on the Proxmox host
+# posts an alert, and a reused one is faster over the tailnet.
+ssh -o ControlMaster=auto -o ControlPath="$HOME/.ssh/cm-%r@%h:%p" -o ControlPersist=10m \
+	pve "qm guest exec $vmid --timeout $timeout -- sh -c $(printf '%q' "$*")" |
+	jq -r '
+		(."out-data" // "" | if . == "" then empty else sub("\n$"; "") end),
+		(."err-data" // "" | if . == "" then empty else "stderr: " + sub("\n$"; "") end),
+		(if (."out-truncated" // 0) == 1 or (."err-truncated" // 0) == 1 then "note: output cut by the guest agent" else empty end),
+		(if .exited == 0 then "note: still running after \(env.VMEXEC_TIMEOUT // "300") s (pid \(.pid))" else empty end),
+		"__exit=\(.exitcode // 1)"' |
+	{
+		code=1
+		while IFS= read -r line; do
+			case $line in __exit=*) code=${line#__exit=} ;; *) printf '%s\n' "$line" ;; esac
+		done
+		exit "$code"
+	}
