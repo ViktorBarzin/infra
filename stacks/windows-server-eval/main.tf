@@ -146,13 +146,16 @@ resource "proxmox_virtual_environment_vm" "eval" {
   machine = "pc-q35-11.1"
   bios    = "seabios"
 
+  # Sized to take over VM 300's work (docs/plans/2026-12-26-vm300-to-server-
+  # 2025.md): several people's desktops, SQL Server and iVMS-4200 at once.
+  # The provider restarts the VM to apply a change of cores or memory.
   cpu {
-    cores = 4
+    cores = 8
     type  = "host"
   }
 
   memory {
-    dedicated = 8192
+    dedicated = 16384
   }
 
   operating_system {
@@ -166,14 +169,15 @@ resource "proxmox_virtual_environment_vm" "eval" {
     timeout = "45m"
   }
 
-  # Thin on local-lvm; Windows uses about 15 GB of it after install. A plain
+  # Thin on local-lvm; Windows uses about 15 GB of it after install. Disks
+  # only grow: after a bigger size, extend C: inside Windows. A plain
   # SATA disk as on VM 300: Windows Setup has the driver built in. With
   # discard, SSD emulation and I/O caps, Setup wrote the partition table and
   # then sat at "Searching for disks" for good (also on virtio-scsi).
   disk {
     interface    = "sata3"
     datastore_id = "local-lvm"
-    size         = 64
+    size         = 200
   }
 
   cdrom {
