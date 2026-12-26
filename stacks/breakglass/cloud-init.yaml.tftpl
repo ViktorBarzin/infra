@@ -261,5 +261,9 @@ runcmd:
   - for i in $(seq 1 5); do su - breakglass -c 'curl -fsSL https://claude.ai/install.sh | bash' && break || sleep 20; done
   # Deferred write_files create parent directories as root.
   - chown -R breakglass:breakglass /home/breakglass
+  # The Serve route is set here rather than left to t3: t3 0.1.18 reads an
+  # empty `tailscale serve status` as unreadable and leaves Serve off. With
+  # the route in place it recognises it as its own (seen 2026-12-26).
+  - su breakglass -c 'tailscale serve --bg --https=443 http://127.0.0.1:3773'
   - systemctl daemon-reload
   - systemctl enable --now t3-serve.service breakglass-selftest.timer
