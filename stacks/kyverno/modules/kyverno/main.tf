@@ -314,3 +314,24 @@ resource "kubectl_manifest" "mutate_tier_from_namespace" {
 #     }
 #   }
 # }
+
+# Every policy that Kyverno serves through an admission webhook must say its
+# failurePolicy. Since 2026-12-26 (infra#338) Kyverno no longer forces every
+# policy to Ignore, and an unset value means Fail, so a new policy that leaves
+# it out would refuse its objects cluster-wide whenever Kyverno is down. Only
+# crowdsec-agent-idempotent-register is meant to be Fail. A plan stops here
+# instead.
+resource "terraform_data" "policies_set_failure_policy" {
+  input = sort(fileset("${path.module}/policies", "*.yaml"))
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for f in fileset("${path.module}/policies", "*.yaml") :
+        !can(regex("(?m)^kind:\\s*(MutatingPolicy|ValidatingPolicy|ImageValidatingPolicy)\\s*$", file("${path.module}/policies/${f}")))
+        || can(regex("(?m)^\\s+failurePolicy:\\s*(Ignore|Fail)\\s*$", file("${path.module}/policies/${f}")))
+      ])
+      error_message = "A Kyverno Mutating/Validating/ImageValidating policy under policies/ has no explicit failurePolicy. Set Ignore unless refusing its objects while Kyverno is down is the point (infra#338)."
+    }
+  }
+}
