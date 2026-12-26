@@ -906,8 +906,12 @@ resource "kubernetes_cron_job_v1" "backup" {
                   cpu    = "50m"
                   memory = "128Mi"
                 }
+                # Page cache of the files rclone writes counts against this
+                # limit. The WAL bucket's base backup is one ~10 GB object, and
+                # at 512Mi its dirty NFS pages got the container OOM-killed
+                # (2026-12-26).
                 limits = {
-                  memory = "512Mi"
+                  memory = "2Gi"
                 }
               }
               volume_mount {
