@@ -71,8 +71,12 @@ type world struct {
 	st         bootState
 	cfg        bootConfig
 	powerActed bool
-	saveErr    error  // what saving the state file returns
-	idracJob   string // an iDRAC job running now
+	saveErr    error    // what saving the state file returns
+	lc         []string // the fake lifecycle log, entry 1001 first
+	lcErrs     int      // how many lifecycle log reads fail next
+	lcBroken   bool     // every lifecycle log read fails
+	kernelDown bool     // the host's kernel does not answer TCP: a network cut or a freeze
+	idracJob   string   // an iDRAC job running now
 	// restartRefusals: how many ForceRestarts the iDRAC refuses next.
 	restartRefusals int
 }
@@ -122,6 +126,7 @@ func (w *world) advance(d time.Duration) *world { w.now = w.now.Add(d); return w
 
 func (w *world) run() *world {
 	w.t.Helper()
+	w.lc = append(w.lc, "LOG007") // the iDRAC logs something between runs
 	b := &bootRunner{cfg: w.cfg, now: func() time.Time { return w.now }, host: w, probe: w, idrac: w, slack: w, forgejo: w,
 		save: func() error { return w.saveErr }}
 	b.run(&w.st, w.power, w.gate, w.powerActed)
@@ -140,9 +145,11 @@ func (w *world) runFor(d time.Duration) *world {
 // VM freshly started.
 func (w *world) boot(id string) *world {
 	w.power = "Off"
+	w.logReset("SYS1001", "SYS1003")
 	w.run()
 	w.advance(5 * time.Minute)
 	w.power, w.bootID = "On", id
+	w.logReset("SYS1000", "SYS1003")
 	for _, v := range w.vms {
 		v.startedAt = w.now
 	}
@@ -285,10 +292,50 @@ func (w *world) forceRestart() error {
 		return fmt.Errorf("reset \"ForceRestart\" unexpected status 503: busy: %w", errResetRefused)
 	}
 	w.acts = append(w.acts, "ForceRestart")
+	w.logReset()
 	return nil
 }
 
 func (w *world) runningJob() (string, error) { return w.idracJob, nil }
+
+// logReset adds a host reset to the fake lifecycle log, as the iDRAC does at
+// every power change and reset.
+func (w *world) logReset(ids ...string) {
+	if len(ids) == 0 {
+		ids = []string{"SYS1003"}
+	}
+	w.lc = append(w.lc, ids...)
+}
+
+// resetsAfter reads the fake log as the iDRAC's: entry 1001 is w.lc[0], newest
+// last; a read fails while lcErrs > 0 or lcBroken.
+func (w *world) resetsAfter(mark int64) (int64, string, error) {
+	if w.lcBroken || w.lcErrs > 0 {
+		if w.lcErrs > 0 {
+			w.lcErrs--
+		}
+		return 0, "", errors.New("lifecycle log: HTTP 503")
+	}
+	newest := int64(1000 + len(w.lc))
+	if mark == 0 {
+		return newest, "", nil
+	}
+	if newest < mark {
+		return newest, "", errLCRenumbered
+	}
+	for id := newest; id > mark; id-- {
+		if e := w.lc[id-1001]; strings.HasPrefix(e, "SYS100") {
+			return newest, e, nil
+		}
+	}
+	return newest, "", nil
+}
+
+// tcpRefused models the host's kernel refusing :22: it is up, with no sshd
+// (a boot that hung, as in emergency mode), and its network is not cut.
+func (w *world) tcpRefused(string) bool {
+	return w.power == "On" && !w.kernelDown && w.bootID == ""
+}
 
 func (w *world) lifecycleSince(time.Time) (string, error) {
 	return "2026-12-26T03:20:00+02:00 RAC0702 Requested system hardreset.\n", nil

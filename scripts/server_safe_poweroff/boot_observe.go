@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -67,6 +69,19 @@ func (netProber) httpAnswers(url string) bool {
 	}
 	resp.Body.Close()
 	return true
+}
+
+// tcpRefused is true when a TCP connect to addr is refused within 3 s: the
+// host's kernel answered, so its network is up, and nothing listens there,
+// as with sshd in emergency mode. A network cut gives no answer, and an
+// accepted connect means sshd runs.
+func (netProber) tcpRefused(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err == nil {
+		conn.Close()
+		return false
+	}
+	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func (netProber) marker(url string) (int, error) {

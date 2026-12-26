@@ -16,6 +16,7 @@ import (
 
 type bootConfig struct {
 	pveURL       string // :8006, configurable for the host drill (watchdog.targets)
+	kernelAddr   string // the host's ssh port, whose answer shows its kernel is up (watchdog.not-a-network-cut)
 	markerURL    string // the maintenance-window marker (pause.window)
 	disableFile  string // powercheck.disable (pause.file)
 	issuesFile   string // boot-issues.json, the issue queue (issue.queue)
@@ -32,6 +33,7 @@ type hostWrapper interface {
 
 type prober interface {
 	httpAnswers(url string) bool
+	tcpRefused(addr string) bool // the host's kernel refused: its network is up, sshd is not
 	dnsAnswers(addr string) bool
 	marker(url string) (int, error)
 }
@@ -40,6 +42,7 @@ type idracAPI interface {
 	forceRestart() error
 	lifecycleSince(t time.Time) (string, error)
 	runningJob() (string, error)
+	resetsAfter(mark int64) (newest int64, reset string, err error)
 }
 
 type bootRunner struct {
@@ -63,12 +66,14 @@ type upsGate struct {
 const (
 	pveHomeAssistantURL = "http://192.168.1.8:8123/"
 	opnsenseDNS         = "10.0.20.1:53"
+	lcMarkEvery         = 30 * time.Minute // how often a healthy run moves the lifecycle log mark
 )
 
 // bootStatus is what the run pushes to Prometheus, so the alerts see a
 // watchdog that cannot reach the host or cannot post its report.
 type bootStatus struct {
-	wrapperUp     bool // the host wrapper answered this run
+	wrapperUp     bool  // the host wrapper answered this run
+	lcMarkAge     int64 // seconds since the lifecycle log was last marked
 	windowOpen    bool
 	pendingPosts  int
 	pendingIssues int
@@ -87,6 +92,7 @@ func (b *bootRunner) run(st *bootState, power string, gate upsGate, powerActed b
 
 	o := b.observe(st, power, gate, b.cfg.drill)
 	status.wrapperUp = o.BootID != ""
+	defer func() { status.lcMarkAge = b.now().Unix() - st.LCMarkAt }()
 	if b.cfg.drill {
 		b.openDrill(st, o)
 	}
@@ -151,13 +157,45 @@ func (b *bootRunner) observe(st *bootState, power string, gate upsGate, drill bo
 	}
 	// Two tries: a window opens only when :8006 and ssh are both silent, and
 	// one lost probe should not be half of that.
+	inWindow := st.Window != nil || drill
+	if inWindow || st.NoRebootHeld {
+		// The kernel probe goes first: a cut that ends while :8006 and ssh
+		// are probed must not read as a sign (watchdog.not-a-network-cut).
+		o.KernelRefused = tries(2, func() bool { return b.probe.tcpRefused(b.cfg.kernelAddr) })
+	}
 	o.PVEUp = tries(2, func() bool { return b.probe.httpAnswers(b.cfg.pveURL) })
 	if out, err := b.host.call("boot-id"); err != nil {
 		glog.Warningf("boot: the host wrapper does not answer: %v", err)
 	} else {
 		o.BootID, o.Uptime = parseBootID(out)
 	}
-	inWindow := st.Window != nil || drill
+	now := o.Now.Unix()
+	newBoot := o.BootID != "" && o.BootID != st.LCMarkBootID
+	if (o.BootID != "" || o.PVEUp) && (newBoot || st.LCMark == 0 || now-st.LCMarkAt >= secs(lcMarkEvery)) {
+		// The host answers: mark the lifecycle log, so a reset logged after
+		// this shows the host rebooted since. A new boot moves the mark at
+		// once, past that boot's own reset.
+		if newest, _, err := b.idrac.resetsAfter(0); err != nil {
+			glog.Warningf("boot: lifecycle log mark: %v", err)
+		} else {
+			o.LCNewest = newest
+		}
+	}
+	if o.BootID == "" && !o.PVEUp && (inWindow || st.NoRebootHeld) && st.LCMark > 0 {
+		newest, reset, err := b.idrac.resetsAfter(max(st.LCMark, st.LCChecked))
+		switch {
+		case errors.Is(err, errLCRenumbered):
+			glog.Warningf("boot: %v; the mark is reset", err)
+			o.LCRenumbered = true
+		case err != nil:
+			glog.Warningf("boot: lifecycle log since the mark: %v", err)
+		default:
+			o.ResetLogged, o.ResetsKnown = reset, true
+			if reset == "" {
+				o.LCCheckedTo = newest
+			}
+		}
+	}
 	if (inWindow || st.GuestsHeld) && !o.PVEUp {
 		o.GuestsAnswer = b.opnsenseAnswers() || b.homeAssistantAnswers()
 	}

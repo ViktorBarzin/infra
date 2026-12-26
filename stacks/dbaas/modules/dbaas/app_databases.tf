@@ -113,6 +113,12 @@ locals {
     # the app pod 5 (pool 4 + LISTEN), the migrate init container 1 and the
     # worker 3 (JOB_POOL_MAX).
     basket = { connection_limit = 10 }
+    # jobs (TanStack Start, Forgejo viktor/jobs): recruiter replies, job
+    # boards and pooled pay data, with a pg-boss worker (stacks/jobs
+    # worker.tf). connection_limit 10 covers the peak of 9: the app pod 5
+    # (pool 4 + LISTEN), the migrate init container 1 and the worker 3
+    # (JOB_POOL_MAX).
+    jobs = { connection_limit = 10 }
     # The seven apps that move here from the shared MySQL
     # (docs/plans/2026-12-26-mysql-to-postgres-plan.md). Each limit covers the
     # app's peak during a rollout: Nextcloud's 30 Apache workers plus cron,

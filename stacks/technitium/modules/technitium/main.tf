@@ -698,7 +698,12 @@ resource "kubernetes_config_map" "grafana_technitium_datasource" {
         database = "technitium"
         user     = "technitium"
         uid      = "technitium-pg"
+        # Grafana 11.2+ reads the database name from jsonData.database and
+        # ignores the top-level field. The old row in Grafana's MySQL database
+        # carried it from a hand fix, so the dashboard broke ("no default
+        # database") when Grafana started on an empty database (2026-12-26).
         jsonData = {
+          database        = "technitium"
           sslmode         = "disable"
           postgresVersion = 1600
           timescaledb     = false

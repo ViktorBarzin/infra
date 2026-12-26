@@ -2,7 +2,7 @@ variable "tls_secret_name" {
   type      = string
   sensitive = true
 }
-variable "mysql_host" { type = string }
+variable "postgresql_host" { type = string }
 
 ## Setup
 ## Need to manually add
@@ -97,6 +97,37 @@ resource "kubernetes_manifest" "db_external_secret" {
     }
   }
   depends_on = [kubernetes_namespace.shlink]
+}
+
+# Postgres login (Vault static role pg-shlink, rotated Tuesdays 10:24), read
+# by the shlink pod with env_from. docs/plans/2026-12-26-mysql-to-postgres-plan.md
+resource "kubernetes_manifest" "pg_db_external_secret" {
+  field_manager {
+    force_conflicts = true
+  }
+  manifest = {
+    apiVersion = "external-secrets.io/v1"
+    kind       = "ExternalSecret"
+    metadata = {
+      name      = "url-pg-db-creds"
+      namespace = kubernetes_namespace.shlink.metadata[0].name
+    }
+    spec = {
+      refreshInterval = "15m"
+      secretStoreRef  = { name = "vault-database", kind = "ClusterSecretStore" }
+      target = {
+        name = "url-pg-db-creds"
+        template = {
+          metadata = { annotations = { "reloader.stakater.com/match" = "true" } }
+          data = {
+            DB_USER     = "shlink"
+            DB_PASSWORD = "{{ .password }}"
+          }
+        }
+      }
+      data = [{ secretKey = "password", remoteRef = { key = "static-creds/pg-shlink", property = "password" } }]
+    }
+  }
 }
 
 # mysql-config: the KV copy of the shlink MySQL login. The pod reads
@@ -229,7 +260,7 @@ resource "kubernetes_deployment" "shlink" {
           run = "shlink"
         }
         annotations = {
-          "dependency.kyverno.io/wait-for" = "mysql.dbaas:3306"
+          "dependency.kyverno.io/wait-for" = "pg-cluster-rw.dbaas:5432"
         }
       }
       spec {
@@ -273,14 +304,16 @@ resource "kubernetes_deployment" "shlink" {
             name  = "TASK_WORKER_NUM"
             value = "2"
           }
-          # DB config
+          # DB config. On the shared Postgres since 2026-12-26 (MySQL until
+          # then; docs/plans/2026-12-26-mysql-to-postgres-plan.md). The postgres
+          # driver defaults the port to 5432 and the database name to shlink.
           env {
             name  = "DB_DRIVER"
-            value = "mysql"
+            value = "postgres"
           }
           env {
             name  = "DB_HOST"
-            value = var.mysql_host
+            value = var.postgresql_host
           }
           # env {
           #   name  = "DB_USER"
@@ -288,7 +321,7 @@ resource "kubernetes_deployment" "shlink" {
           # }
           env_from {
             secret_ref {
-              name = "url-db-creds"
+              name = kubernetes_manifest.pg_db_external_secret.manifest.spec.target.name
             }
           }
           # env {

@@ -335,6 +335,12 @@ the others:
     -d '{"ResetType":"ForceRestart"}' \
     https://192.168.1.4/redfish/v1/Systems/System.Embedded.1/Actions/ComputerSystem.Reset
   ```
+  A "needs a human" that says "a network cut or a frozen host" means
+  `:8006`, ssh and the VMs went silent with no reset in the iDRAC log and
+  no TCP refusal from the host. Check the iDRAC lifecycle log for
+  `NIC100 ... network link is down` on the host's ports, and the switch.
+  If the links are up and the iDRAC virtual console shows a frozen host,
+  power-cycle it by hand as below.
   The next boot on 2026-12-26 was normal. `homelab restart auto` waits
   through all of this, but the hold's end time does not: once it passes,
   the operator starts every app at once as soon as it runs. Move the end
@@ -473,7 +479,7 @@ boot watchdog, and takes at most one action. Design:
 | Issue queue | `boot-issues.json` |
 | Credentials, mode 600 | `powercheck.env` (iDRAC), `boot-watchdog.env` (Slack, Forgejo), `boot-watchdog.key`, `known_hosts` |
 | Logs | `logs/powercheck-armv8.INFO`, kept 7 days; each run logs one `boot:` line |
-| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`; alerts `PowercheckBootWatchdogBlind` and `PowercheckBootReportStuck` beside the power ones |
+| Metrics and alerts | Pushgateway job `powercheck`: `powercheck_boot_wrapper_up`, `_boot_window_open`, `_boot_pending_posts`, `_boot_pending_issues`, `_boot_lc_mark_age_seconds`; alerts `PowercheckBootWatchdogBlind`, `PowercheckBootReportStuck` and `PowercheckBootLogBlind` beside the power ones |
 | Host side | `/usr/local/bin/boot-watchdog-pve`, its log `/var/log/boot-watchdog-pve.log` |
 
 - **Deploy**: `scripts/server_safe_poweroff/deploy_to_nas.sh` on the devvm

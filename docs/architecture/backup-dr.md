@@ -967,6 +967,11 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
     was first seen;
   - a slow boot is timed from its own start, which the wrapper's uptime
     gives, not from the old boot's shutdown;
+  - a silent host is power-cycled only when it shows it rebooted or is up
+    without sshd: a reset in the iDRAC lifecycle log since it last answered
+    (marked at each new boot and every 30 min), or its kernel refusing TCP
+    on :22. A network cut shows neither, so it gets "needs a human", not a
+    ForceRestart; an unreadable log makes the heal wait a run;
   - a host that hangs after it answered in an open window gets the same
     heal, 15 min after it went silent; a drill window gives way to it;
   - a refused ForceRestart is retried, up to 3 times a window, then
@@ -1001,7 +1006,9 @@ host wrapper (ssh) ──────┘         power On when the UPS gate pass
   restart runbook armed by hand. `PowercheckWatchdogStale` fires when no
   run has pushed metrics for 30 min, `PowercheckBootWatchdogBlind` when
   the host's wrapper has not answered for 30 min outside a boot window,
-  and `PowercheckBootReportStuck` when posts or issues have waited 3 h.
+  `PowercheckBootReportStuck` when posts or issues have waited 3 h, and
+  `PowercheckBootLogBlind` when the iDRAC lifecycle log has not been read
+  for 2 h while the host answers.
 
 ### Deploying the PVE host scripts
 

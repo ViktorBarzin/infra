@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -82,6 +83,7 @@ type metrics struct {
 	haveBoot          bool
 	bootWrapperUp     int
 	bootWindowOpen    int
+	bootLCMarkAge     int64
 	bootPendingPosts  int64
 	bootPendingIssues int64
 
@@ -214,10 +216,12 @@ func runBoot(cfg config, m *metrics, st *watchdogState, powerState string, gate 
 		return
 	}
 	b.save = func() error { return saveState(cfg.stateFile, *st) }
+	b.cfg.kernelAddr = net.JoinHostPort(cfg.pveHost, "22")
 	s := b.run(&st.Boot, powerState, gate, powerActed)
 	if powerState == "On" {
 		m.haveBoot = true
 		m.bootWrapperUp, m.bootWindowOpen = b2i(s.wrapperUp), b2i(s.windowOpen)
+		m.bootLCMarkAge = s.lcMarkAge
 		m.bootPendingPosts, m.bootPendingIssues = int64(s.pendingPosts), int64(s.pendingIssues)
 	}
 }
@@ -490,6 +494,7 @@ func pushMetrics(cfg config, m *metrics) {
 	if m.haveBoot {
 		writeGauge(&b, "powercheck_boot_wrapper_up", "1 if the boot watchdog read the host's boot ID through its ssh wrapper this run.", int64(m.bootWrapperUp))
 		writeGauge(&b, "powercheck_boot_window_open", "1 while a boot window is open.", int64(m.bootWindowOpen))
+		writeGauge(&b, "powercheck_boot_lc_mark_age_seconds", "Seconds since the boot watchdog last marked the iDRAC lifecycle log while the host answered.", m.bootLCMarkAge)
 		writeGauge(&b, "powercheck_boot_pending_posts", "Boot report milestones waiting for Slack.", m.bootPendingPosts)
 		writeGauge(&b, "powercheck_boot_pending_issues", "Boot watchdog issues waiting for Forgejo.", m.bootPendingIssues)
 	}
