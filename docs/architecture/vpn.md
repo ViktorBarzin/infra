@@ -239,6 +239,26 @@ Results of the post-quantum plan (`docs/plans/2026-12-06-post-quantum-hardening.
 
 **Status page.** mx2 runs Ubuntu 24.04 with OpenSSL 3.0.13 and nginx 1.24, and OpenSSL 3.0 has no ML-KEM. OpenSSL 3.5 puts X25519MLKEM768 first in its default groups, and nginx keeps that default when `ssl_ecdh_curve` is unset. Ubuntu 26.04 ships OpenSSL 3.5.5 and nginx 1.28.3. The route is a rebuild of mx2 on 26.04 (`operating_system_version` in `stacks/backup-mx/main.tf`, cloud-init as the recipe) or a `do-release-upgrade` in place.
 
+### Break-glass tailnet (tailscale.com)
+
+Headscale runs in the cluster, so it is gone when the homelab is. A second
+tailnet on tailscale.com, under Viktor's own account (`tail87ee0.ts.net`), is the
+way in for that case (plan `docs/plans/2026-12-26-home-resilience.md`). It is
+separate from Headscale: different control server, different nodes, no shared
+keys. A client is in one of the two at a time.
+
+| Node | Tag | Role |
+|---|---|---|
+| `breakglass` (OCI Frankfurt, `stacks/breakglass`) | `tag:breakglass` | Claude Code and T3 (Tailscale Serve HTTPS) |
+| Sofia Flint | `tag:sofia-router` | subnet router for `192.168.1.0/24`, SNAT on |
+| Viktor's Mac and phone | none (`autogroup:admin`) | clients |
+
+The policy in `stacks/breakglass/tailscale.tf` is the whole policy: the
+break-glass host reaches `192.168.1.0/24` and the router, Viktor's devices reach
+the break-glass host, and nothing else. The route is auto-approved for
+`tag:sofia-router`. Tagged nodes do not expire. Runbook:
+`docs/runbooks/breakglass-host.md`.
+
 ### DERP Relay for NAT Traversal
 
 **Problem**: Symmetric NAT or restrictive firewalls prevent direct WireGuard connections between clients.
@@ -301,6 +321,7 @@ Removing a user from the group revokes VPN access on next re-authentication (eve
 | AdGuard | `stacks/adguard/` | Deployment, Service, PVC |
 | Technitium | `stacks/technitium/` | Deployment, Service, PVC |
 | OPNsense (Sofia) | `stacks/opnsense/` (VM only) | WireGuard hub and Tailscale node in `playbooks/files/opnsense/wireguard.yml` and `tailscale.yml`, applied by `playbooks/opnsense.yml` |
+| Break-glass tailnet | `stacks/breakglass/` | tailscale.com policy, tailnet settings and auth keys; the OCI break-glass VM (see below) |
 
 ### Headscale Configuration
 
@@ -679,6 +700,7 @@ Vault versions (below).
   - `docs/runbooks/add-headscale-user.md`
   - `docs/runbooks/reset-derp-relay.md`
   - `docs/runbooks/update-wireguard-peer.md`
+  - `docs/runbooks/breakglass-host.md`
 - **Architecture Docs**:
   - `docs/architecture/networking.md` — Core network architecture
   - `docs/architecture/dns.md` — Full DNS architecture (coming soon)

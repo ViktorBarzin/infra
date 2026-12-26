@@ -1801,6 +1801,23 @@ resource "kubernetes_config_map" "loki_alert_rules" {
                 runbook = "docs/runbooks/security-incident.md#s1-pve-sshd-auth-success-from-unexpected-ip"
               }
             },
+            # S2: any PVE login with the break-glass host's root key (Vault
+            # secret/breakglass pve_root_ssh_public_key, stacks/breakglass).
+            # Matched by key fingerprint, not source: the Sofia router SNATs
+            # tailnet traffic to 192.168.1.1, which S1 allowlists. The daily
+            # self-test logs in with a separate key forced to `true`
+            # (pve_selftest_ssh_public_key), so every hit here is a real use.
+            # Rotating the key means changing the fingerprint here.
+            {
+              alert  = "PVEsshLoginWithBreakglassHostKey"
+              expr   = "sum(count_over_time({job=\"sshd-pve\"} |= \"Accepted publickey\" |= \"SHA256:dqZuwwDu+bbhPHahu0QIy+tRS6PA/xZUf5SHESXIBmA\" [5m])) > 0"
+              for    = "0m"
+              labels = { severity = "critical", lane = "security" }
+              annotations = {
+                summary = "Root login on the Proxmox host with the break-glass host's key"
+                runbook = "docs/runbooks/breakglass-host.md#alerts"
+              }
+            },
           ]
         },
         {

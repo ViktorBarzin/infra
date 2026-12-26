@@ -21,9 +21,16 @@ phone or laptop (anywhere) ── WireGuard UDP 51830 ──▶ Sofia Flint 192.
   2026-12-23 (step 7 of `docs/plans/2026-12-15-sofia-network-simplification.md`).
   The way in is the break-glass WireGuard on the Flint (below). WireGuard answers
   nothing without a valid peer key, so a scan sees a closed port.
-- **Key-only** on `:52222`. It trusts **only** the dedicated break-glass key
-  (`/root/.ssh/authorized_keys.breakglass`), separate from root's normal
-  LAN-admin keys, so it is independently revocable.
+- **Key-only** on `:52222`. It trusts **only** the keys in
+  `/root/.ssh/authorized_keys.breakglass`, separate from root's normal
+  LAN-admin keys, so they are independently revocable. That file holds the
+  laptop and phone key below and, since 2026-12-26, the two keys of the OCI
+  break-glass host (`from="192.168.1.1"`, placed by `playbooks/pve-host.yml`
+  tag `breakglass-host`; `docs/runbooks/breakglass-host.md`).
+- **Second way in:** the break-glass host, a Claude Code and T3 server in
+  Frankfurt that reaches this LAN over Viktor's tailscale.com tailnet through
+  the Flint's subnet route. It needs no WireGuard client on the phone, only
+  the Tailscale app: `docs/runbooks/breakglass-host.md`.
 - **Rate limit and fail2ban** on the Proxmox host stay; they apply to sources
   outside `192.168.1.0/24` and `10.0.0.0/8`, which bgwg peers (`172.31.254.0/24`) are.
 - **No dependency on the cluster or OPNsense**: the Flint ends the tunnel and
@@ -169,6 +176,8 @@ Source of truth lives in `infra/scripts/`. To (re)deploy:
 # 1. break-glass key authorized for the exposed port
 PUB="$(vault kv get -field=breakglass_ssh_pubkey secret/viktor)"
 ssh root@192.168.1.127 "printf '%s\n' '$PUB' > /root/.ssh/authorized_keys.breakglass && chmod 600 /root/.ssh/authorized_keys.breakglass"
+# ...which drops the break-glass host's keys; put them back:
+ansible-playbook -i playbooks/inventory.ini playbooks/pve-host.yml --tags breakglass-host
 
 # 2. sshd drop-in (dual-port, Match-isolated) — validate before reload (anti-lockout)
 scp scripts/sshd-10-breakglass.conf root@192.168.1.127:/etc/ssh/sshd_config.d/10-breakglass.conf
@@ -213,6 +222,8 @@ break-glass WireGuard. Router password: Vault `secret/viktor` key
 ## Rotate / revoke
 
 - **Revoke instantly:** remove the line from `/root/.ssh/authorized_keys.breakglass`.
+  Leave the `breakglass-host->...` lines unless you mean to cut off the break-glass
+  host too (its own revocation: `docs/runbooks/breakglass-host.md`).
   The same public key is also in `/root/.ssh/authorized_keys` for LAN logins; remove it there too.
 - **Rotate the key:** `ssh-keygen -t ed25519 -a 100 -f ~/.ssh/breakglass_ed25519`,
   `vault kv patch secret/viktor breakglass_ssh_privkey=@... breakglass_ssh_pubkey=...`,

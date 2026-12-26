@@ -1,0 +1,180 @@
+# Runbook: break-glass host
+
+A Claude Code and T3 server outside Sofia that reaches the Sofia home LAN when
+the homelab is down. Plan: `docs/plans/2026-12-26-home-resilience.md`, "The way
+in". Stack: `stacks/breakglass`.
+
+```
+Viktor's Mac / phone ──tailscale.com tailnet──▶ breakglass (OCI Frankfurt)
+                                                  │ T3 on https://breakglass.tail87ee0.ts.net
+                                                  │ Claude Code, user breakglass
+                                                  ▼ subnet route 192.168.1.0/24
+                                         Sofia router 192.168.1.1 (tag:sofia-router, SNAT)
+                                                  ▼
+                       PVE 192.168.1.127:52222 · iDRAC 192.168.1.4 · NAS 192.168.1.13
+```
+
+## What it is
+
+| | |
+|---|---|
+| VM | OCI Always-Free `VM.Standard.E2.1.Micro` `breakglass`, Frankfurt AD-3, Ubuntu 24.04, 1 GB RAM plus a 2 GB swap file. The second and last free Micro of the tenancy (mx2 is the first). The tenancy is FREE_TIER with no payment method, so it cannot bill |
+| Public address | Ephemeral, changes on stop/start. Security list: SSH from the homelab WAN /32 only, nothing else. `terraform output breakglass_public_ip` |
+| Tailnet | Viktor's tailscale.com tailnet `tail87ee0.ts.net` (not Headscale). Node `breakglass`, `tag:breakglass`, 100.80.25.95, key expiry off |
+| T3 | `t3-serve.service`, `t3 serve` on 127.0.0.1:3773, published by Tailscale Serve at `https://breakglass.tail87ee0.ts.net/`. Not linked to T3 Connect |
+| Claude Code | native install in `~breakglass/.local/bin`, signed out until Viktor signs in. `~breakglass/.claude/CLAUDE.md` tells it where it is and what it may do |
+| Other units | `keepalive-cpu` (Oracle idle reclamation), `unattended-upgrades` (reboots at 04:30 UTC when a package needs it), `breakglass-selftest.timer` (07:00 UTC) |
+
+### Tailnet policy
+
+Terraform owns the whole policy (`stacks/breakglass/tailscale.tf`); edits in the
+admin console are overwritten.
+
+| From | To |
+|---|---|
+| `tag:breakglass` | `192.168.1.0/24:*`, `tag:sofia-router:*` |
+| `autogroup:admin` (Viktor's devices) | `tag:breakglass:*` |
+
+`192.168.1.0/24` is auto-approved when `tag:sofia-router` advertises it. Nothing
+else is allowed: the router cannot open connections into the tailnet.
+
+## What it can do
+
+As user `breakglass` on the VM (`~/.ssh/config`):
+
+| Command | Reaches | Credential |
+|---|---|---|
+| `ssh pve` | root on the Proxmox host, port 52222 | `~/.ssh/pve_root`, `from="192.168.1.1"` |
+| `ssh router` | root on the Sofia Flint | `~/.ssh/router_root` (Viktor adds the public key to dropbear) |
+| `idrac getsysinfo`, `idrac serveraction powerup` | iDRAC racadm, one command per call | iDRAC user `breakglass` (slot 3): Login and System Control only |
+| `ssh -J pve root@10.0.20.1`, `ssh -J pve wizard@10.0.10.10` | OPNsense, devvm | through the Proxmox host |
+| `ssh nas` | NAS, through the Proxmox host | your own NAS login |
+
+The router source-NATs tailnet traffic to 192.168.1.1, so the LAN hosts need no
+route back to the tailnet. Keep the router's `--snat-subnet-routes` at its
+default (on): both PVE keys accept only 192.168.1.1.
+
+## Credentials
+
+Vault `secret/breakglass` holds every value; the VM holds copies at mode 600.
+
+| Key | Use |
+|---|---|
+| `tailscale_api_token` | Terraform's tailscale provider. Expires 2027-03-26: make a new API key in the admin console and replace the field before then. Only applies need it |
+| `sofia_router_authkey` | single-use, pre-authorized `tag:sofia-router` auth key for the router. Expires unused after 90 days |
+| `vm_admin_ssh_private_key`, `_public_key` | `ubuntu` and `breakglass` on the VM. Devvm copy `~/.ssh/breakglass-vm` |
+| `viktor_ssh_public_keys` | Viktor's keys, authorized for `breakglass` |
+| `pve_root_ssh_private_key`, `_public_key` | root on PVE (`playbooks/pve-host.yml`, tag `breakglass-host`) |
+| `pve_selftest_ssh_private_key`, `_public_key` | the self-test's PVE key, forced to `true` |
+| `router_root_ssh_private_key`, `_public_key` | root on the router |
+| `idrac_username`, `idrac_password` | the iDRAC user |
+| `selftest_gatus_token` | push token for gatus on mx2 |
+
+Pinned host keys are in `~breakglass/.ssh/known_hosts` (from the cloud-init
+template).
+
+## Reach it
+
+- **T3:** with the Mac or phone on the tailnet, add the environment
+  `https://breakglass.tail87ee0.ts.net/` in T3 and pair it (below).
+- **SSH:** `ssh breakglass@breakglass.tail87ee0.ts.net` from a tailnet device, or
+  `ssh -i ~/.ssh/breakglass-vm ubuntu@<public ip>` from the devvm (homelab WAN only).
+- **Neither works:** OCI console (cloud.oracle.com, region Frankfurt) or the OCI
+  app: Compute, Instances, `breakglass`, Reboot. From the devvm:
+  `oci compute instance action --action SOFTRESET --instance-id <id>` (id from
+  `oci compute instance list --compartment-id <tenancy> --all`). The serial
+  console is not a way in: no account on the VM has a password.
+
+## Interactive steps (Viktor)
+
+1. **Join the Mac to the tailnet.** Tailscale app, sign in to tailscale.com with
+   the Apple ID account. If the Mac is on Headscale, the Tailscale app switches
+   between the two accounts (one at a time). Check: `tailscale status` lists
+   `breakglass`.
+2. **Pair T3.** From the Mac: `ssh breakglass@breakglass.tail87ee0.ts.net t3 pair --base-dir /home/breakglass/.t3`,
+   open the printed `https://breakglass.tail87ee0.ts.net/...` pairing URL in T3.
+3. **Sign in Claude.** `ssh breakglass@breakglass.tail87ee0.ts.net`, run `claude`,
+   follow `/login`. Then `breakglass-selftest --no-push` shows `claude: ok`.
+4. **Router:** add `router_root_ssh_public_key` to the router's
+   `/etc/dropbear/authorized_keys`, and join it with
+   `tailscale up --auth-key=<sofia_router_authkey> --advertise-tags=tag:sofia-router --advertise-routes=192.168.1.0/24 --hostname=sofia-router`.
+   The route is approved by policy.
+5. **Tailnet Lock**, after the Mac and the router have joined. On the Mac,
+   `tailscale lock` prints its tailnet-lock key (`tlpub:...`). The VM's key is
+   `tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`
+   (check with `ssh breakglass@breakglass.tail87ee0.ts.net tailscale lock`). Then
+   on the Mac:
+   `tailscale lock init --gen-disablements 3 --confirm tlpub:<mac> tlpub:d7acfdc8de1be95b4d0c7e554f0c458fa9b4723691de4e772375bbeb9a7396fd`.
+   Store the printed disablement secrets in Vaultwarden. (`--gen-disablement-for-support`
+   also sends one to Tailscale support, so they can turn the lock off for you.) Nodes present at init
+   stay signed; sign a later node from the Mac with
+   `tailscale lock sign nodekey:<...>`. A rebuilt VM has a new node key and a
+   new lock key: sign it, and replace the old lock key with
+   `tailscale lock remove` and `tailscale lock add`.
+
+## Self-test and alerts
+
+`breakglass-selftest` (daily at 07:00 UTC, or by hand with `--no-push`) checks
+each leg twice and prints one line per leg:
+
+| Leg | Passes when |
+|---|---|
+| `tailnet` | tailscaled is running |
+| `lan-route` | `192.168.1.127` routes via `tailscale0` (router online, route approved) |
+| `pve` | `ssh pve-selftest true` works |
+| `router` | `ssh router true` works |
+| `idrac` | `idrac getsysinfo` prints the power status |
+| `claude` | `claude -p` answers; `skipped-not-signed-in` until step 3 |
+
+The result goes to gatus on mx2, external endpoint `breakglass / daily self-test`
+(`stacks/backup-mx/cloud-init.yaml.tftpl`). Gatus posts to Slack `#alerts` on
+the first failed run, and when 26 h pass without a result. The error text names
+each leg. A history is in `~breakglass/.local/state/breakglass/selftest.log`.
+
+### Alerts
+
+`PVEsshLoginWithBreakglassHostKey` (Loki, `lane=security`, critical) fires on
+every Proxmox login with the `pve_root` key, matched by fingerprint
+`SHA256:dqZuwwDu+bbhPHahu0QIy+tRS6PA/xZUf5SHESXIBmA`. The source address does
+not help: the router's SNAT makes it 192.168.1.1, which
+`PVEsshLoginFromUnexpectedIP` allows. The self-test uses its own key, so a
+firing alert is a real login. If Viktor did not open Claude, revoke (below).
+
+## Revoke (from a phone)
+
+1. **Tailnet:** login.tailscale.com, Machines, `breakglass`, Remove. This cuts
+   every path at once.
+2. **PVE key:** over the Flint's break-glass WireGuard (`docs/runbooks/breakglass-ssh.md`),
+   `ssh breakglass` (PVE :52222), delete the `breakglass-host->pve-root` and
+   `breakglass-host-selftest->pve` lines from `/root/.ssh/authorized_keys.breakglass`.
+   Then delete the two entries in `playbooks/pve-host.yml` so the next run does not
+   put them back.
+3. **iDRAC:** as iDRAC root (password Vault `secret/viktor`
+   `monitoring_idrac_password`), in the web UI `https://192.168.1.4` over the
+   same WireGuard, or by SSH from the devvm or PVE:
+   `racadm set iDRAC.Users.3.Enable Disabled`. To keep the user, change its
+   password instead and update Vault `idrac_password`.
+4. **Router key:** delete its line from `/etc/dropbear/authorized_keys`.
+5. **OCI:** Compute, Instances, `breakglass`, Stop.
+
+## Rebuild
+
+cloud-init runs on first boot only and `metadata` is in `ignore_changes`, so a
+template edit changes nothing live. Mirror a live change into
+`cloud-init.yaml.tftpl` in the same session, or rebuild:
+
+1. Remove the old node in the tailscale admin console (or the new one joins as
+   `breakglass-1`).
+2. `homelab tf apply breakglass` with
+   `-replace=tailscale_tailnet_key.vm -replace=oci_core_instance.breakglass`
+   (pass through `scripts/tg apply` from `stacks/breakglass`).
+3. Wait for `cloud-init status` = done (about 8 minutes), sign Claude in again,
+   pair T3 again, and sign the new node key if Tailnet Lock is on.
+
+The PVE, router and iDRAC credentials survive a rebuild: they come from Vault.
+
+## Memory
+
+Measured 2026-12-26 with T3 idle and tailscaled running: 453 MB used, 498 MB
+available of 952 MB, 48 MB of swap in use. T3's server is the largest process
+(about 210 MB RSS).

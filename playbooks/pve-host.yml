@@ -1017,6 +1017,45 @@
         label: "{{ item.item.path }}"
       tags: [vlan-keys]
 
+    # ---- break-glass host keys (stacks/breakglass) ---------------------------
+    # The OCI break-glass host reaches this host over the tailnet through the
+    # Sofia router, which source-NATs subnet-route traffic to its LAN address
+    # 192.168.1.1 (tailscale's default --snat-subnet-routes). Both keys go in
+    # authorized_keys.breakglass, the file sshd reads on :52222 only
+    # (scripts/sshd-10-breakglass.conf), next to the laptop key placed by
+    # docs/runbooks/breakglass-ssh.md, which this task leaves alone.
+    #   pve_root:     Claude on the host; a full root shell. Every login with
+    #                 it alerts (PVEsshLoginWithBreakglassHostKey in loki.tf).
+    #   pve_selftest: the daily self-test; runs `true` and nothing else.
+    # Revoke by deleting the line here and on the host (runbook
+    # docs/runbooks/breakglass-host.md).
+    - name: Read the break-glass host's public keys
+      ansible.builtin.command: "vault kv get -field={{ item.field }} secret/breakglass"
+      delegate_to: localhost
+      become: false
+      register: pve_breakglass_host_keys
+      changed_when: false
+      check_mode: false
+      loop:
+        - { field: pve_root_ssh_public_key, options: 'from="192.168.1.1",no-agent-forwarding,no-X11-forwarding' }
+        - { field: pve_selftest_ssh_public_key, options: 'command="true",restrict,from="192.168.1.1"' }
+      loop_control:
+        label: "{{ item.field }}"
+      tags: [breakglass-host]
+
+    - name: Let the break-glass host's keys in on :52222 from the router's address
+      ansible.posix.authorized_key:
+        user: root
+        path: /root/.ssh/authorized_keys.breakglass
+        manage_dir: false
+        key: "{{ item.stdout }}"
+        key_options: "{{ item.item.options }}"
+        state: present
+      loop: "{{ pve_breakglass_host_keys.results }}"
+      loop_control:
+        label: "{{ item.item.field }}"
+      tags: [breakglass-host]
+
     # What stacks/devvm's token may touch: VMs in the pool `devvm` and the
     # VMID slots in pve_devvm_tf_vmids, plus the storage, network and node
     # rights to create one. The slots are needed as well as the pool because

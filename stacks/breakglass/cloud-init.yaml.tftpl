@@ -1,0 +1,269 @@
+#cloud-config
+# Break-glass host. This file is the machine; it runs on first boot only.
+# Runbook: docs/runbooks/breakglass-host.md. Lessons from mx2 kept here:
+# package fetches wait for egress (OCI's gateway route lags boot 30-90 s),
+# and inbound rules go above the image's iptables REJECT.
+
+hostname: breakglass
+
+swap:
+  filename: /swapfile
+  size: 2G
+  maxsize: 2G
+
+users:
+  - default
+  - name: breakglass
+    gecos: Break-glass operator (Claude Code, T3)
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - ${vm_admin_ssh_pubkey}
+%{ for k in viktor_ssh_keys ~}
+      - ${k}
+%{ endfor ~}
+
+write_files:
+  # Oracle reclaims an idle Always-Free VM (CPU p95, network and memory all
+  # under 20% over 7 days). Holding CPU above the bar is enough. Idle
+  # scheduling: real work always preempts it. Same unit as mx2.
+  - path: /etc/systemd/system/keepalive-cpu.service
+    content: |
+      [Unit]
+      Description=Hold CPU above Oracle Always-Free idle-reclamation threshold
+      [Service]
+      ExecStart=/usr/bin/stress-ng --cpu 1 --cpu-load 30
+      Nice=19
+      CPUSchedulingPolicy=idle
+      Restart=always
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/apt/apt.conf.d/52breakglass-unattended
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "04:30";
+  # T3 on loopback, published on the tailnet only by Tailscale Serve (HTTPS
+  # 443 on breakglass.<tailnet>.ts.net). Never linked to T3 Connect.
+  - path: /etc/systemd/system/t3-serve.service
+    content: |
+      [Unit]
+      Description=T3 Code server for breakglass (tailnet only)
+      Wants=network-online.target tailscaled.service
+      After=network-online.target tailscaled.service
+      [Service]
+      User=breakglass
+      Group=breakglass
+      Environment=HOME=/home/breakglass
+      Environment=PATH=/home/breakglass/.local/bin:/usr/local/bin:/usr/bin:/bin
+      WorkingDirectory=/home/breakglass
+      ExecStartPre=/bin/sh -c 'for i in $$(seq 1 60); do tailscale status >/dev/null 2>&1 && exit 0; sleep 5; done; exit 1'
+      ExecStart=/usr/bin/t3 serve --host 127.0.0.1 --port 3773 --tailscale-serve --base-dir /home/breakglass/.t3
+      Restart=always
+      RestartSec=15
+      OOMPolicy=continue
+      [Install]
+      WantedBy=multi-user.target
+  # Daily check of every leg of the way in, pushed to gatus on mx2
+  # (external endpoint "breakglass / daily self-test"), which posts to Slack
+  # #alerts when a result fails or none arrives for 26 h.
+  - path: /usr/local/bin/breakglass-selftest
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      # Usage: breakglass-selftest [--no-push]. Prints one line per leg.
+      set -u
+      . "$HOME/.config/breakglass/selftest.env"
+      results=(); failed=0
+      leg() {
+        local name=$1; shift
+        local out
+        for try in 1 2; do
+          if out=$(timeout 90 "$@" 2>&1); then results+=("$name=ok"); echo "$name: ok"; return; fi
+          sleep 10
+        done
+        results+=("$name=FAIL"); failed=1
+        echo "$name: FAIL: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
+      }
+      leg tailnet sh -c 'tailscale status --json | jq -e ".BackendState == \"Running\"" >/dev/null'
+      leg lan-route sh -c 'ip route get 192.168.1.127 | grep -q tailscale0'
+      # Its own key, forced to `true`, so the daily run does not trip the
+      # alert on the real PVE key.
+      leg pve ssh -o BatchMode=yes -o ConnectTimeout=20 pve-selftest true
+      leg router ssh -o BatchMode=yes -o ConnectTimeout=20 router true
+      leg idrac sh -c 'idrac getsysinfo | grep -q "Power Status"'
+      if [ -s "$HOME/.claude/.credentials.json" ]; then
+        leg claude sh -c 'claude -p "Reply with the single word ok." | grep -qi ok'
+      else
+        results+=("claude=skipped-not-signed-in"); echo "claude: skipped (not signed in)"
+      fi
+      summary="$${results[*]}"
+      ok=true; [ "$failed" = 0 ] || ok=false
+      install -d "$HOME/.local/state/breakglass"
+      printf '%s %s %s\n' "$(date -u +%FT%TZ)" "$ok" "$summary" >> "$HOME/.local/state/breakglass/selftest.log"
+      [ "$${1:-}" = --no-push ] && exit 0
+      err=$(jq -rn --arg s "$summary" '$s|@uri')
+      curl -fsS -m 30 -o /dev/null -X POST -H "Authorization: Bearer $GATUS_TOKEN" \
+        "https://status.viktorbarzin.me/api/v1/endpoints/breakglass_daily-self-test/external?success=$ok&error=$err"
+  - path: /etc/systemd/system/breakglass-selftest.service
+    content: |
+      [Unit]
+      Description=Break-glass self-test (PVE, router, iDRAC, Claude), pushed to gatus on mx2
+      Wants=network-online.target
+      After=network-online.target tailscaled.service
+      [Service]
+      Type=oneshot
+      User=breakglass
+      Environment=HOME=/home/breakglass
+      Environment=PATH=/home/breakglass/.local/bin:/usr/local/bin:/usr/bin:/bin
+      ExecStart=/usr/local/bin/breakglass-selftest
+  - path: /etc/systemd/system/breakglass-selftest.timer
+    content: |
+      [Unit]
+      Description=Daily break-glass self-test
+      [Timer]
+      OnCalendar=*-*-* 07:00:00 UTC
+      Persistent=true
+      [Install]
+      WantedBy=timers.target
+  # racadm over SSH: iDRAC8 fw 2.84 takes one command per SSH call and a
+  # password login. Usage: idrac getsysinfo | idrac serveraction powerup
+  - path: /usr/local/bin/idrac
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      . "$HOME/.config/breakglass/idrac.env"
+      export SSHPASS="$IDRAC_PASSWORD"
+      exec sshpass -e ssh -o BatchMode=no idrac racadm "$@"
+  - path: /home/breakglass/.ssh/config
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      # All three are reached through the Sofia router's subnet route.
+      Host pve
+        HostName 192.168.1.127
+        Port 52222
+        User root
+        IdentityFile ~/.ssh/pve_root
+        IdentitiesOnly yes
+      Host pve-selftest
+        HostName 192.168.1.127
+        Port 52222
+        User root
+        IdentityFile ~/.ssh/pve_selftest
+        IdentitiesOnly yes
+      Host router
+        HostName 192.168.1.1
+        User root
+        IdentityFile ~/.ssh/router_root
+        IdentitiesOnly yes
+      Host idrac
+        HostName 192.168.1.4
+        User ${idrac_username}
+        PubkeyAuthentication no
+        PreferredAuthentications password,keyboard-interactive
+        HostKeyAlgorithms +ssh-rsa
+        KexAlgorithms +diffie-hellman-group14-sha1
+        Ciphers +aes128-cbc
+      Host nas
+        HostName 192.168.1.13
+        ProxyJump pve
+      Host *
+        StrictHostKeyChecking yes
+        ServerAliveInterval 30
+  # Host keys pinned from the LAN on 2026-12-26.
+  - path: /home/breakglass/.ssh/known_hosts
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      [192.168.1.127]:52222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKETUxV5Aq9bZj4v8ylRhQ1fmkpNYkV6H8WILpbG9RJO
+      192.168.1.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO+wImnIgyi3UAvZMAqNQZawJBxm+a7lnbUTWxMWlg2T
+      192.168.1.4 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBPGS1sc6R9LetzknZyfzjmi3it40/2goh+Kx8DggpzXDOxMTdukrVU2LGWnQN/Gdg/mLGg7G8W4gBf9sipbKqHs=
+  - path: /home/breakglass/.ssh/pve_root
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      ${indent(6, trimspace(pve_root_ssh_key))}
+  - path: /home/breakglass/.ssh/pve_selftest
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      ${indent(6, trimspace(pve_selftest_ssh_key))}
+  - path: /home/breakglass/.ssh/router_root
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      ${indent(6, trimspace(router_root_ssh_key))}
+  - path: /home/breakglass/.config/breakglass/idrac.env
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      IDRAC_PASSWORD='${idrac_password}'
+  - path: /home/breakglass/.config/breakglass/selftest.env
+    defer: true
+    owner: breakglass:breakglass
+    permissions: "0600"
+    content: |
+      GATUS_TOKEN='${selftest_gatus_token}'
+  - path: /home/breakglass/.claude/CLAUDE.md
+    defer: true
+    owner: breakglass:breakglass
+    content: |
+      # Break-glass host
+
+      You run on an Oracle Cloud VM in Frankfurt, outside Sofia. Viktor opens
+      you when the Sofia homelab is down. You reach the home LAN
+      192.168.1.0/24 through the Sofia router's tailscale subnet route.
+
+      | Host | Reach | Login |
+      |---|---|---|
+      | Proxmox host (R730) 192.168.1.127 | `ssh pve` | root, port 52222 |
+      | Sofia router (Flint) 192.168.1.1 | `ssh router` | root, dropbear |
+      | iDRAC 192.168.1.4 | `idrac <racadm args>` | user with Login and Server Control only; one racadm command per call |
+      | NAS 192.168.1.13 | `ssh -J pve ...` | |
+
+      Behind the Proxmox host: OPNsense 10.0.20.1, the k8s API 10.0.20.100,
+      the devvm 10.0.10.10 (use `ssh -J pve`).
+
+      - Power: `idrac getsysinfo`, `idrac serveraction powerstatus|powerup|graceshutdown|powercycle`.
+      - Every login on the Proxmox host with this key posts a critical alert.
+      - Diagnose and report first. Ask Viktor before power actions, reboots
+        of the Proxmox host, or anything that changes data.
+      - Infra changes still go through the infra repo and Terraform once the
+        homelab is back; record what you changed by hand.
+      - Self-test: `breakglass-selftest --no-push`.
+      - Runbook: docs/runbooks/breakglass-host.md in the infra repo
+        (https://github.com/ViktorBarzin/infra).
+
+runcmd:
+  # Trust the tailnet interface ahead of the image's REJECT rule. Public SSH
+  # stays limited by the security list.
+  - iptables -I INPUT 1 -i tailscale0 -j ACCEPT
+  - netfilter-persistent save
+  - for i in $(seq 1 40); do getent hosts pkgs.tailscale.com && break || sleep 15; done
+  # Tailscale from its official apt repo.
+  - curl -fsSL --retry 5 https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+  - curl -fsSL --retry 5 https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list -o /etc/apt/sources.list.d/tailscale.list
+  - for i in $(seq 1 5); do apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y tailscale stress-ng sshpass jq unattended-upgrades && break || sleep 20; done
+  - systemctl enable --now keepalive-cpu.service
+  # Join before the heavier installs, so the node shows up early.
+  - tailscale up --auth-key=${tailscale_authkey} --hostname=breakglass --advertise-tags=tag:breakglass --accept-routes --accept-dns=false --operator=breakglass
+  # Node 22 (t3 needs ^22.16) from NodeSource, then t3 from npm.
+  - for i in $(seq 1 5); do curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs && break || sleep 20; done
+  - for i in $(seq 1 5); do npm install -g t3@latest && break || sleep 20; done
+  # Claude Code, native installer, per user. Sign-in is Viktor's step.
+  - for i in $(seq 1 5); do su - breakglass -c 'curl -fsSL https://claude.ai/install.sh | bash' && break || sleep 20; done
+  # Deferred write_files create parent directories as root.
+  - chown -R breakglass:breakglass /home/breakglass
+  # The Serve route is set here rather than left to t3: t3 0.1.18 reads an
+  # empty `tailscale serve status` as unreadable and leaves Serve off. With
+  # the route in place it recognises it as its own (seen 2026-12-26).
+  - su breakglass -c 'tailscale serve --bg --https=443 http://127.0.0.1:3773'
+  - systemctl daemon-reload
+  - systemctl enable --now t3-serve.service breakglass-selftest.timer
