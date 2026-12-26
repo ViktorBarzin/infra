@@ -455,7 +455,7 @@ graph LR
 |-----------|-----------------|----------|---------|
 | LVM Thin Snapshots | Nightly chain step 4, 3d retention | PVE host: `lvm-pvc-snapshot` | CoW snapshots of 62 proxmox-lvm PVCs |
 | Daily PVC Backup | Nightly chain step 5, 4 weeks | PVE host: `daily-backup` | File-level PVC copy to sda |
-| Auto SQLite Backup | Nightly chain step 5 (daily-backup) | PVE host: magic number check + ?mode=ro | Safe SQLite backup from PVC snapshots |
+| Auto SQLite Backup | Nightly chain step 5 (daily-backup) | PVE host: magic number check + ?mode=ro + VACUUM INTO | Safe SQLite backup from PVC snapshots |
 | NFS Change Tracker | Continuous (inotifywait) | PVE host: `nfs-change-tracker.service` | Logs changed NFS file paths to `/mnt/backup/.nfs-changes.log` |
 | OPNsense Backup | Nightly chain step 5 (daily-backup) | PVE host: `scp` over SSH | `/conf/config.xml`, newest 14 copies kept |
 | Site-router config | Weekly, Sunday 04:30 | PVE host: `router-config-backup` | `sysupgrade -k -b` archive (settings plus installed-package list) per OpenWrt router (mladost3-openwrt, flint-sofia), 8 kept |
