@@ -124,7 +124,8 @@ The full procedure is docs/runbooks/restore-full-cluster.md in the infra repo.
 - age/offline-identity.txt: the offline age identity (recipient in
   state/age-recipient.txt). It opens the nightly terraform_state dumps
   (per-db/terraform_state/dump_*.dump.age), the nightly etcd snapshots
-  (etcd-backup/etcd-snapshot-*.db.age, since 2026-12-26) and the SOPS
+  (etcd-backup/etcd-snapshot-*.db.gz.age, gzip inside age, and the
+  age-only etcd-snapshot-*.db.age of 2026-12-26) and the SOPS
   Tier-0 state files in git history (terraform.tfstate.enc, removed
   2026-12-07).
 - tofu/tier0-passphrase.txt: the OpenTofu passphrase (pbkdf2 key provider)
