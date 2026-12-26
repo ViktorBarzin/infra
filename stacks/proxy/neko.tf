@@ -1,47 +1,28 @@
 # Two things the broker's neko browser pods rely on.
 
-# 1. The phone layer for neko's stock web client: trackpad-style touch input
-#    and a full-screen picture (files/neko-client/touchpad.js explains the
-#    gestures), the Home Screen icons, and input_helper.py, the sidecar that
-#    tells the phone whether a tap lands in a text box so its keyboard opens. Each browser pod's neko-client initContainer runs patch-www.sh,
-#    which copies the image's /var/www and adds these files to it. A change here
-#    reaches a browser the next time it is launched.
-resource "kubernetes_config_map_v1" "neko_client" {
-  metadata {
-    name      = "proxy-neko-client"
-    namespace = local.namespace
-    labels    = local.labels
-  }
-  data = {
-    "patch-www.sh"    = file("${path.module}/files/neko-client/patch-www.sh")
-    "touchpad.js"     = file("${path.module}/files/neko-client/touchpad.js")
-    "touchpad.css"    = file("${path.module}/files/neko-client/touchpad.css")
-    "input_helper.py" = file("${path.module}/files/neko-client/input_helper.py")
-  }
-  binary_data = {
-    "icon-180.png" = filebase64("${path.module}/files/neko-client/icon-180.png")
-    "icon-192.png" = filebase64("${path.module}/files/neko-client/icon-192.png")
-    "icon-512.png" = filebase64("${path.module}/files/neko-client/icon-512.png")
-  }
+# 1. The shared neko setup (modules/kubernetes/neko_web): the phone layer, the
+#    input helper, the no-cache middleware, and the neko settings and GPU
+#    pipeline the broker passes to every browser. The names stay the ones the
+#    broker and existing browser Ingresses already use.
+module "neko_web" {
+  source          = "../../modules/kubernetes/neko_web"
+  namespace       = local.namespace
+  config_map_name = "proxy-neko-client"
+  middleware_name = "browser-no-cache"
+  title           = "Proxy"
+  user            = "proxy"
+  host_token      = true
+  labels          = local.labels
 }
 
-# neko's static file server sends no Cache-Control, only Last-Modified. With the
-# image's April 2026 timestamps, browsers judged a cached index.html fresh for
-# weeks, so a phone that had opened the browser before kept the stock client and
-# never fetched the phone layer. Every browser Ingress (build_br_ingress in
-# broker.py) uses this middleware so the client revalidates each load; the
-# unchanged files answer 304. Brave on iOS still reused a cached touchpad.js
-# without asking, so patch-www.sh also puts a checksum of the layer's files in
-# their URLs.
-resource "kubectl_manifest" "browser_no_cache" {
-  yaml_body = yamlencode({
-    apiVersion = "traefik.io/v1alpha1"
-    kind       = "Middleware"
-    metadata   = { name = "browser-no-cache", namespace = local.namespace }
-    spec = {
-      headers = { customResponseHeaders = { "Cache-Control" = "no-cache" } }
-    }
-  })
+moved {
+  from = kubernetes_config_map_v1.neko_client
+  to   = module.neko_web.kubernetes_config_map_v1.client
+}
+
+moved {
+  from = kubectl_manifest.browser_no_cache
+  to   = module.neko_web.kubectl_manifest.no_cache
 }
 
 # 2. Keep the neko image cached on the GPU node. Browsers run only there, and

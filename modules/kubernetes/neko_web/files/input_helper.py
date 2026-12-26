@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Proxy input helper: tells the phone client whether a tap will land in a text box.
+"""neko input helper: tells the phone client whether a tap will land in a text box.
 
-Runs as a sidecar in each browser pod (proxy-br-<user>) next to neko. The phone
+Runs as a sidecar in each neko browser pod (modules/kubernetes/neko_web). The phone
 client (touchpad.js) moves a remote pointer; an iPhone only opens its on-screen
 keyboard when a page focuses an input *during* the user's tap, so the client has
 to know before the tap whether the spot under the pointer takes text. It asks:
@@ -21,10 +21,10 @@ null means "cannot tell" (for example a cross-origin frame), and the client then
 falls back to a keyboard button. "omnibox" is Chromium's address bar, which the
 page cannot see, so it is recognised by where it sits on the screen.
 
-It reads Chromium over the DevTools protocol on loopback (the port the visit
-collector also uses), evaluates one expression in the visible tab, and never
-reads or logs page content, form values or keystrokes. Requests must carry the
-browser's token (the same secret as the hostname and neko's password).
+It reads Chromium over the DevTools protocol on loopback (CDP_URL), evaluates
+one expression in the visible tab, and never reads or logs page content, form
+values or keystrokes. Requests must carry the
+browser's token: neko's admin password (on the proxy, also the hostname).
 
 Pure stdlib, like the visit collector: a stock python image with no pip.
 """
@@ -45,7 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CDP_URL = os.environ.get("CDP_URL", "http://127.0.0.1:9222").rstrip("/")
 PORT = int(os.environ.get("PORT", "8090"))
 TOKEN = os.environ.get("TOKEN", "")
-PROXY_USER = os.environ.get("PROXY_USER", "")
+OWNER = os.environ.get("OWNER", "")
 
 # Shared by the page scripts below: what counts as a text field, and the box
 # around one that a click focuses it through (a search box pads its input, and
@@ -438,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, screen(q))
         if u.path == "/_input/log":
             rec = {k: v[0][:200] for k, v in q.items() if k != "t"}
-            rec.update(ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), user=PROXY_USER, kind="client")
+            rec.update(ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), user=OWNER, kind="client")
             sys.stdout.write(json.dumps(rec, separators=(",", ":")) + "\n")
             sys.stdout.flush()
             return self._json(200, {"ok": True})

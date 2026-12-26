@@ -42,7 +42,7 @@ locals {
   # fallback but cannot reach an external client today, because the ISP router in
   # front of pfSense forwards only UDP 3478 and not coturn's 49152-49252 relay
   # range (measured 2026-08-11).
-  neko_udpmux = 59000
+  neko_udpmux = module.neko_web.udpmux
   # Dedicated MetalLB address for the media port. Must NOT be the shared .200:
   # ETP=Local (needed so the real client address survives) cannot coexist with the
   # shared IP's ETP=Cluster. Reachable from the LAN, the London WireGuard tunnel
@@ -313,6 +313,30 @@ resource "kubernetes_deployment" "chrome_service" {
           }
         }
 
+        # Copies the neko image's own /var/www and patches the phone layer into
+        # it (modules/kubernetes/neko_web/files/patch-www.sh). No NEKO_TOKEN:
+        # the admin password stays out of the page, and the Home Screen app
+        # starts at "/".
+        init_container {
+          name              = "neko-client"
+          image             = local.neko_image
+          image_pull_policy = "IfNotPresent"
+          command           = ["sh", "/client/patch-www.sh"]
+          volume_mount {
+            name       = "www"
+            mount_path = "/www"
+          }
+          volume_mount {
+            name       = "neko-client"
+            mount_path = "/client"
+            read_only  = true
+          }
+          resources {
+            requests = { cpu = "10m", memory = "32Mi" }
+            limits   = { memory = "64Mi" }
+          }
+        }
+
         # neko v3 — the browser AND the display. neko owns Xorg, openbox,
         # PulseAudio and the H.264/Opus capture pipeline, and launches real
         # Google Chrome as its single app. This replaced the previous
@@ -374,38 +398,17 @@ resource "kubernetes_deployment" "chrome_service" {
               }
             }
           }
-          env {
-            name  = "NEKO_MEMBER_PROVIDER"
-            value = "multiuser"
-          }
-          # Single-owner browser: whoever connects gets control without having to
-          # request it, and a dropped WebSocket resumes the same session.
-          env {
-            name  = "NEKO_SESSION_IMPLICIT_HOSTING"
-            value = "true"
-          }
-          env {
-            name  = "NEKO_SESSION_MERCIFUL_RECONNECT"
-            value = "true"
-          }
-          env {
-            name  = "NEKO_SERVER_BIND"
-            value = "0.0.0.0:8080"
-          }
-          # Trust Traefik's forwarded headers (neko is always behind the ingress).
-          env {
-            name  = "NEKO_SERVER_PROXY"
-            value = "true"
-          }
-          # Full ICE, not ice-lite: neko has to gather the coturn relay candidate
-          # itself, since its host candidate is an unroutable pod IP.
-          env {
-            name  = "NEKO_WEBRTC_ICELITE"
-            value = "false"
-          }
-          env {
-            name  = "NEKO_WEBRTC_UDPMUX"
-            value = tostring(local.neko_udpmux)
+          # The neko settings every neko browser shares (module.neko_web, in
+          # neko.tf): multiuser members, implicit hosting and merciful reconnect
+          # for a single-owner browser, Traefik's forwarded headers, full ICE
+          # (neko gathers the coturn relay candidate itself), the media mux port
+          # and H.264.
+          dynamic "env" {
+            for_each = module.neko_web.env
+            content {
+              name  = env.key
+              value = env.value
+            }
           }
           # Advertise the media LoadBalancer address as the ICE host candidate, so
           # viewers connect to the media port DIRECTLY and carry no dependency on
@@ -431,38 +434,16 @@ resource "kubernetes_deployment" "chrome_service" {
             name  = "NEKO_WEBRTC_NAT1TO1"
             value = local.media_lb_ip
           }
-          # H.264, explicitly, with an explicit pipeline.
-          #
-          # The codec variable ALONE is not enough: with no pipeline set, neko
-          # logs "no video pipelines specified, using default" and builds a VP8
-          # pipeline (vp8enc, ~2 Mbps) regardless of the codec — verified live on
-          # the first two rollouts. H.264 is what this display was sized and
-          # chosen for: the ~25 fps @1080p / ~1.2 cores figure is a software x264
-          # measurement, and a viewer's browser gets hardware H.264 decode far
-          # more often than VP8.
-          #
-          # Software x264, mirroring the proxy's pipeline shape but with x264enc
-          # in place of its GPU nvh264enc (verified present in this image as
-          # libgstx264.so, with h264parse from libgstvideoparsersbad.so).
-          # zerolatency + veryfast keep interactive latency and CPU down; 4 Mbps
-          # suits 1080p30 (the proxy runs 8 Mbps at 1440p on hardware). The
-          # element names matter — neko looks up `encoder` and `framerate` to
-          # adjust bitrate and fps at runtime.
+          # An explicit pipeline: with none, neko logs "no video pipelines
+          # specified, using default" and builds VP8 whatever the codec says
+          # (verified live on the first two rollouts). Software x264 from the
+          # shared neko setup: the video leaves the pointer out, so a computer
+          # shows neko's local cursor and a phone draws its own, and neither
+          # waits for the stream. 30 fps keeps the CPU cost at ~1.2 cores while
+          # someone watches (Viktor's choice, 2026-12-26).
           env {
-            name  = "NEKO_CAPTURE_VIDEO_CODEC"
-            value = "h264"
-          }
-          env {
-            name = "NEKO_CAPTURE_VIDEO_PIPELINE"
-            value = join(" ", [
-              "ximagesrc display-name={display} show-pointer=true use-damage=false",
-              "! capsfilter caps=video/x-raw,framerate=30/1 name=framerate",
-              "! videoconvert ! queue ! video/x-raw,format=I420",
-              "! x264enc name=encoder threads=4 bitrate=4000 key-int-max=30",
-              "byte-stream=true tune=zerolatency speed-preset=veryfast",
-              "! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream",
-              "! appsink name=appsink",
-            ])
+            name  = "NEKO_CAPTURE_VIDEO_PIPELINE"
+            value = module.neko_web.pipelines.x264
           }
           # Fallback for a client that cannot establish WebRTC at all: JPEG over
           # HTTP. Upstream is explicit that it is high-latency and not a primary
@@ -540,6 +521,13 @@ resource "kubernetes_deployment" "chrome_service" {
             mount_path = "/ice"
             read_only  = true
           }
+          # The stock web client plus the phone layer, assembled by the
+          # neko-client initContainer.
+          volume_mount {
+            name       = "www"
+            mount_path = "/var/www"
+            read_only  = true
+          }
           volume_mount {
             name       = "neko-conf"
             mount_path = "/etc/neko/supervisord/google-chrome.conf"
@@ -572,6 +560,63 @@ resource "kubernetes_deployment" "chrome_service" {
             limits = {
               memory = "4Gi"
             }
+          }
+        }
+
+        # input-helper: answers the phone layer's "is the pointer over a text
+        # box?" from Chrome's CDP on loopback, so a tap there opens the iPhone
+        # keyboard in the same touch, and remembers the screen size a phone
+        # replaced (modules/kubernetes/neko_web/files/input_helper.py). Served
+        # at /_input/ on chrome.viktorbarzin.me and gated by neko's admin
+        # password as well as Authentik.
+        container {
+          name              = "input-helper"
+          image             = local.python_image
+          image_pull_policy = "IfNotPresent"
+          command           = ["python3", "/app/input_helper.py"]
+          env {
+            name  = "OWNER"
+            value = "viktor"
+          }
+          env {
+            name = "TOKEN"
+            value_from {
+              secret_key_ref {
+                name = "chrome-service-secrets"
+                key  = "neko_admin_password"
+              }
+            }
+          }
+          env {
+            name  = "PORT"
+            value = tostring(module.neko_web.input_helper_port)
+          }
+          # Chrome itself on loopback, not the cdp-bridge.
+          env {
+            name  = "CDP_URL"
+            value = "http://127.0.0.1:9223"
+          }
+          port {
+            name           = "input"
+            container_port = module.neko_web.input_helper_port
+            protocol       = "TCP"
+          }
+          readiness_probe {
+            http_get {
+              path = "/healthz"
+              port = module.neko_web.input_helper_port
+            }
+            period_seconds = 10
+          }
+          volume_mount {
+            name       = "neko-client"
+            mount_path = "/app/input_helper.py"
+            sub_path   = "input_helper.py"
+            read_only  = true
+          }
+          resources {
+            requests = { cpu = "10m", memory = "24Mi" }
+            limits   = { memory = "64Mi" }
           }
         }
 
@@ -733,6 +778,20 @@ resource "kubernetes_deployment" "chrome_service" {
           name = "ice"
           empty_dir {}
         }
+        # neko's web client with the phone layer (neko-client initContainer),
+        # and the files it is built from (module.neko_web).
+        volume {
+          name = "www"
+          empty_dir {
+            size_limit = "64Mi"
+          }
+        }
+        volume {
+          name = "neko-client"
+          config_map {
+            name = module.neko_web.config_map_name
+          }
+        }
         # Our Chrome launch flags, mounted over neko's stock supervisord program
         # file for the browser (files/neko/google-chrome.conf).
         volume {
@@ -849,6 +908,12 @@ resource "kubernetes_service" "chrome_view" {
       target_port = 8080
       protocol    = "TCP"
     }
+    port {
+      name        = "input"
+      port        = module.neko_web.input_helper_port
+      target_port = module.neko_web.input_helper_port
+      protocol    = "TCP"
+    }
   }
 }
 
@@ -933,12 +998,34 @@ module "ingress" {
   # so allowed_groups stays at the default. emo has his own hub (stacks/chrome-emo).
   # neko serves its UI at / and the signaling WebSocket at /ws on the same host.
   ingress_path = ["/"]
+  # neko's file server sends no Cache-Control; without this a phone keeps a
+  # cached page and never loads the phone layer (modules/kubernetes/neko_web).
+  extra_middlewares = [module.neko_web.no_cache_middleware]
   extra_annotations = {
     "gethomepage.dev/enabled"     = "true"
     "gethomepage.dev/name"        = "Chrome Service"
     "gethomepage.dev/description" = "Live neko WebRTC view of headed Chrome"
     "gethomepage.dev/icon"        = "chromium.png"
     "gethomepage.dev/group"       = "Infrastructure"
+  }
+}
+
+# The phone layer's input helper at /_input/ on the same host, behind the same
+# Authentik gate as the browser, plus its own check of neko's admin password.
+module "ingress_input" {
+  source           = "../../modules/kubernetes/ingress_factory"
+  auth             = "required"
+  dns_type         = "none" # DNS already created by module.ingress
+  external_monitor = false
+  namespace        = kubernetes_namespace.chrome_service.metadata[0].name
+  name             = "chrome-input"
+  host             = "chrome"
+  service_name     = kubernetes_service.chrome_view.metadata[0].name
+  port             = module.neko_web.input_helper_port
+  ingress_path     = ["/_input/"]
+  tls_secret_name  = var.tls_secret_name
+  extra_annotations = {
+    "gethomepage.dev/enabled" = "false"
   }
 }
 
@@ -1109,6 +1196,11 @@ resource "kubernetes_network_policy_v1" "ws_ingress" {
       }
       ports {
         port     = "8088"
+        protocol = "TCP"
+      }
+      # The phone layer's input helper (/_input/).
+      ports {
+        port     = tostring(module.neko_web.input_helper_port)
         protocol = "TCP"
       }
     }
