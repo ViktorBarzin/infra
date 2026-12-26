@@ -7,6 +7,7 @@
   "BrowserAddPersonEnabled": false,
   "BrowserGuestModeEnabled": false,
   "BrowserSignin": 0,
+  "CommandLineFlagSecurityWarningsEnabled": false,
   "DefaultNotificationsSetting": 2,
   "DefaultPopupsSetting": 2,
   "DeveloperToolsAvailability": 0,
