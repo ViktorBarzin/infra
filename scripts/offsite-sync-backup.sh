@@ -22,6 +22,7 @@ MANIFEST="${BACKUP_ROOT}/.changed-files"
 NFS_CHANGE_LOG="${BACKUP_ROOT}/.nfs-changes.log"
 # Change-log entries taken out of NFS_CHANGE_LOG and not yet synced (Step 2).
 # Outside /mnt/backup so nfs-mirror's --delete and Step 1 never see it.
+# nfs-changes-take writes it; keep its OFFSITE_NFS_PENDING default the same.
 NFS_PENDING="${OFFSITE_NFS_PENDING:-/var/lib/offsite-sync-backup/nfs-changes.pending}"
 PUSHGATEWAY="${OFFSITE_SYNC_PUSHGATEWAY:-http://10.0.20.100:30091}"
 PUSHGATEWAY_JOB="offsite-backup-sync"
@@ -120,6 +121,7 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
         --exclude='/f1-stream/replays-mp4/' \
         --exclude='/tv/replays-mp4/' \
         --exclude='/tv/recordings/' \
+        --exclude='/poison-fountain/cache/' \
         "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || FULL_RC=$?
     if [ "${FULL_RC:-0}" -eq 0 ]; then
         rm -f "${FORCE_FULL_FLAG}"
@@ -163,7 +165,10 @@ elif [ -s "${MANIFEST}" ]; then
     # braces here for the same reason as anca-elements, and because 54G of it
     # was already on the Synology when the exclude was written. tv/replays-mp4 is the
     # same library after the project's rename to tv (2026-11-01). tv/recordings
-    # is excluded at the nfs-mirror source too (2026-11-08); same belt here.
+    # is excluded at the nfs-mirror source too (2026-11-08), and so is
+    # poison-fountain/cache (2026-12-26, regenerable filler); same belt here.
+    # An exclude here also keeps a full pass's --delete from removing that
+    # path on the Synology, so its copy there was deleted by hand.
     #
     # -H here only links files WITHIN this manifest batch (rsync can't see the
     # generations it isn't transferring), so it limits new breakage rather than
@@ -182,6 +187,7 @@ elif [ -s "${MANIFEST}" ]; then
         --exclude='f1-stream/replays-mp4/' \
         --exclude='tv/replays-mp4/' \
         --exclude='tv/recordings/' \
+        --exclude='poison-fountain/cache/' \
         "${BACKUP_ROOT}/" "${PVE_BACKUP_DEST}/" 2>&1 || STATUS=1
 else
     log "No changed files in manifest, nothing to sync"
@@ -218,14 +224,16 @@ NFS_SDA_BYPASS_RE='^/srv/nfs/immich/'
 # and those files waited for the next monthly full pass, up to a month for
 # Immich. Moving them out first also keeps events that arrive while this step
 # runs in the log for tomorrow; before, they were emptied with the rest.
-# Copy and truncate are not atomic: a line written between the two is lost, a
-# window of microseconds against the minutes it was before.
-mkdir -p "$(dirname "${NFS_PENDING}")"
-if [ -s "${NFS_CHANGE_LOG}" ]; then
-    cat "${NFS_CHANGE_LOG}" >> "${NFS_PENDING}"
-    : > "${NFS_CHANGE_LOG}"
-fi
+# Since 2026-12-26 nfs-changes-take does the taking, for this script and for
+# nfs-mirror, which reads the same log earlier in the chain: it appends every
+# line to NFS_PENDING as this script did, and records the changed /srv/nfs
+# trees for nfs-mirror's next run. A failed take leaves the lines in the log.
 STEP2_STATUS=0
+if ! OFFSITE_NFS_PENDING="${NFS_PENDING}" NFS_CHANGES_LOG="${NFS_CHANGE_LOG}" \
+        "${NFS_CHANGES_TAKE:-/usr/local/bin/nfs-changes-take}"; then
+    warn "nfs-changes-take failed; the change-log lines stay in ${NFS_CHANGE_LOG} for the next run"
+    STEP2_STATUS=1
+fi
 
 # rsync include/exclude args for the monthly full sync (HDD).
 NFS_FULL_INCLUDES=(

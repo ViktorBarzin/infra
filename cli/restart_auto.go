@@ -372,7 +372,7 @@ func restartAutoMain(args []string) error {
 		fmt.Printf("Every node has booted since the hold at %s. Releasing.\n", m.HeldAt.Format(time.RFC3339))
 	}
 	if err := rsRunWrite("release", false, rsRealEnv(os.Stdout), func(ctx context.Context, env rsEnv) error {
-		return rsRelease(ctx, env, rsReleaseOpts{})
+		return errors.Join(rsRelease(ctx, env, rsReleaseOpts{}), rsLiftQuiet(env))
 	}); err != nil {
 		return err
 	}

@@ -38,8 +38,13 @@ run_mirror() { # -> rc of nfs-mirror; its log is in $WORK/log
     export PATH="$WORK/bin:$PATH" LC_ALL=C
     export NFS_MIRROR_SRC="$SRC/" NFS_MIRROR_DST="$DST/"
     export NFS_MIRROR_LOG="$WORK/log" NFS_MIRROR_LOCKFILE="$WORK/lock"
-    export NFS_MIRROR_PUSHGATEWAY=http://stub
-    bash "$HERE/nfs-mirror.sh"
+    export NFS_MIRROR_PUSHGATEWAY=http://stub NFS_MIRROR_STATE="$WORK/state"
+    export NFS_CHANGES_TAKE="$HERE/nfs-changes-take.sh"
+    export NFS_CHANGES_INBOX="$WORK/take/inbox" NFS_CHANGES_LOCK="$WORK/take/lock"
+    export OFFSITE_NFS_PENDING="$WORK/take/offsite.pending"
+    # Every night a full walk: the incremental mode has its own tests in
+    # nfs-mirror-incremental.test.sh.
+    bash "$HERE/nfs-mirror.sh" --full
   ) >/dev/null 2>&1
 }
 
