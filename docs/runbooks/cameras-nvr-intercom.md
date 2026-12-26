@@ -79,7 +79,9 @@ iVMS-4200 е на Windows VM 300 (`192.168.1.230`,
 към едни и същи устройства; `stacks/ivms` е изтрит при `ec0ecbdd3`.
 
 - Super user: Vault `secret/emo/ivms-vm300-admin`.
-- Backup: всеки ден в 00:00 в `C:\ivms-backup` (≡ → System → Auto Backup);
+- Backup: базата на iVMS (`C:\Users\Public\iVMS-4200 Site\UserData`) влиза в
+  нощния restic backup на VM 300 (`docs/runbooks/vm300-restore.md`). Auto Backup
+  на самия iVMS не работи: в `C:\ivms-backup` има само ръчен архив от 19.10.2026.
   Restore („View") чете само тази папка. Преди голяма промяна: snapshot на VM 300.
 - Спиране: `taskkill /f /im WatchDog.exe`, после `taskkill` без `/f` за сървърите.
 

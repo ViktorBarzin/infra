@@ -454,12 +454,16 @@ flowchart TD
   of Postgres `technitium.dns_logs` with `postgresql()` and insert them into
   `netsec.technitium`; a materialized view fills `technitium_hourly`.
   `technitium_pull.sql` copies `dlid > newest - 20000` and skips dlids already
-  present, so a late-committed row is caught and no row is copied twice. The 90
-  days Postgres held (14,682,621 rows from 2026-08-13) were backfilled once as
-  the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds them in
-  213 MB against 8.1 GB in Postgres. Postgres logging stays as is for Grafana
-  and Grafana. Viktor agreed to keep the home LAN's lookups for 365 days
-  and the rollup forever (2026-11-11). Alert `NetsecTechnitiumStale`.
+  present, so a row that commits late, by fewer than 20,000 dlids, is caught
+  and no row is copied twice. A row later than that is missed (one in the 90
+  days to 2026-12-26; `docs/runbooks/network-ids.md`, "Rows the copy missed").
+  The 90 days Postgres held (14,682,621 rows from 2026-08-13) were backfilled
+  once as the admin on 2026-11-11, matching Postgres exactly; ClickHouse holds
+  them in 213 MB against 8.1 GB in Postgres. Since ADR-0062 Postgres keeps 14
+  days, for Technitium's Grafana dashboard and as the source a missed row can
+  be filled from, so lookups older than that are only here. Viktor agreed to
+  keep the home LAN's lookups for 365 days and the rollup forever
+  (2026-11-11). Alert `NetsecTechnitiumStale`.
 - **AdGuard Home query log** (since 2026-12-26): AdGuard Home (AGH) on the
   Sofia Flint answers the home LAN and forwards only `.lan`, `.me` and reverse
   names to Technitium, so Technitium's log lost the household. AGH keeps its

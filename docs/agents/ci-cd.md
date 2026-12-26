@@ -137,6 +137,12 @@ GitHub forge = repo 1. `InfraCIRed` (critical) fires when repo 82's master
 push pipelines stay red: 2+ in a row and no success for 1h. While it fires,
 nothing applies from CI. Runbook `docs/runbooks/infra-ci-red.md`.
 
+**Retention**: the CronJob `woodpecker-log-purge` (`stacks/woodpecker/log_purge.tf`,
+20:00 UTC) deletes every repo's pipelines older than 30 days, keeping the
+newest 50 per repo, with their logs. Pipelines and logs older than that are
+gone; read them before then. Details and the dry run:
+`docs/architecture/ci-cd.md`, "Pipeline and log retention".
+
 **Woodpecker YAML gotchas**:
 - Commands with `${VAR}:${VAR}` must be **quoted** — unquoted `:` triggers YAML map parsing when vars are empty
 - Use `bitnami/kubectl:latest` (not pinned versions — entrypoint compatibility issues)

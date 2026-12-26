@@ -868,7 +868,14 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 # the ~600 MiB peak working set, and still holds ~2 h of normal
                 # traffic (100-400 queries a minute) through a Postgres outage.
                 # A flood beyond it drops log rows, not DNS answers.
-                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":90,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
+                # maxLogDays=14 (was 90 until ADR-0062): netsec-technitium copies
+                # every row into ClickHouse netsec.technitium within 15 minutes,
+                # which keeps them 365 days, so Postgres holds only the window in
+                # which a row the copy missed can still be filled
+                # (docs/runbooks/network-ids.md). The app deletes with one DELETE
+                # under Npgsql's 30 s default timeout, so lowering this with a
+                # large backlog needs the old rows trimmed by hand first.
+                PG_CONFIG="{\"enableLogging\":true,\"maxQueueSize\":50000,\"maxLogDays\":14,\"maxLogRecords\":0,\"databaseName\":\"technitium\",\"connectionString\":\"Host=${var.postgresql_host}; Port=5432; Username=technitium; Password=$$DB_PASSWORD;\"}"
                 curl -sf -X POST "http://technitium-web:5380/api/apps/config/set?token=$$TOKEN" --data-urlencode "name=Query Logs (Postgres)" --data-urlencode "config=$$PG_CONFIG"
                 echo "PG logging configured on primary"
 
@@ -904,8 +911,9 @@ resource "kubernetes_cron_job_v1" "technitium_password_sync" {
                 #     pruned: 112 daily files / 4.3 GB had accumulated.
                 #   logQueries=false — the primary was writing EVERY query to the
                 #     daily file (~223 MB/day) on top of the PG query log. That
-                #     duplication was the actual volume driver; PG (dns_logs, 90-day
-                #     retention) is the query-log system of record. Secondary and
+                #     duplication was the actual volume driver; PG (dns_logs, 14
+                #     days) and its ClickHouse copy (netsec.technitium, 365 days,
+                #     ADR-0062) are the query log. Secondary and
                 #     tertiary already had it off. Server events (startup, zone
                 #     loads, errors) are governed by enableLogging and are retained.
                 for INST in http://technitium-web:5380 http://technitium-secondary-web:5380 http://technitium-tertiary-web:5380; do

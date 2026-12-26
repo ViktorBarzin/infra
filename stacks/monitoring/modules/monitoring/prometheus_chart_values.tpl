@@ -9532,6 +9532,24 @@ serverFiles:
             annotations:
               summary: 'infra-ci-status has not reported for 90m+, so InfraCIRed cannot see whether infra CI is applying'
               description: 'The infra-ci-status CronJob (namespace ci-pipeline-health, every 30 minutes) has not pushed infra_ci_status_last_run_timestamp_seconds. kubectl -n ci-pipeline-health get jobs -l app=infra-ci-status; kubectl -n ci-pipeline-health logs job/<latest>. It reads http://woodpecker-server.woodpecker.svc.cluster.local/api, so WoodpeckerDown may be the cause. Runbook: docs/runbooks/infra-ci-red.md'
+      - name: Woodpecker log purge
+        # The woodpecker-log-purge CronJob (stacks/woodpecker/log_purge.tf,
+        # 20:00 UTC) deletes pipelines older than 30 days, keeping each repo's
+        # newest 50, and pushes job="woodpecker-log-purge". A failed run keeps
+        # the previous last-success timestamp, so one rule covers a run that
+        # fails, one that never starts, and a Pushgateway that lost it.
+        rules:
+          - alert: WoodpeckerLogPurgeStale
+            expr: |
+              (time() - max(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})) > 50 * 3600
+              or
+              absent(woodpecker_log_purge_last_success_timestamp_seconds{job="woodpecker-log-purge"})
+            for: 1h
+            labels:
+              severity: warning
+            annotations:
+              summary: 'woodpecker-log-purge has not finished cleanly in 50h+, so Woodpecker pipelines and logs are piling up in the woodpecker database again'
+              description: 'kubectl -n woodpecker get jobs -l app=woodpecker-log-purge; kubectl -n woodpecker logs job/<latest> -c purge. woodpecker_log_purge_repos_failed counts the repos whose purge failed in the last run. The job reads http://woodpecker-server.woodpecker.svc.cluster.local/api with Vault secret/ci/global woodpecker_api_token, so WoodpeckerDown or a rotated token are likely causes.'
       - name: Infrastructure Drift
         # Metrics pushed by .woodpecker/drift-detection.yml after each cron run.
         # See Wave 7 of the state-drift consolidation plan.
