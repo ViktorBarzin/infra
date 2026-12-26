@@ -120,7 +120,9 @@ non-zero with that namespace still held.
 
 It holds the presence claim infra:restart-waves. presence keeps its
 claims in beads-server, which a hold stops, so the claim is on the board
-only once the batch with beads-server is Ready.
+only once the batch with beads-server is Ready. hold and release also take
+~/.local/state/homelab/restart.lock: while another hold or release of this
+user runs, they fail at once.
 `,
 	"auto": `usage: homelab restart auto
 
@@ -255,10 +257,14 @@ func restartHoldMain(args []string) error {
 		// A hold without --auto-release takes the restart back by hand, so it
 		// drops any marker an earlier hold left (hold.auto).
 		if !a.AutoRelease {
-			return errors.Join(err, rsDisarmAutoRelease())
+			return errors.Join(err, rsDisarmAutoRelease(env.Out))
 		}
+		// Its own context: an interrupted hold wait leaves the namespaces
+		// held, and they still need the marker.
+		armCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
 		now := time.Now()
-		return errors.Join(err, rsArmAutoRelease(ctx, env.Out, now, now.Add(a.For)))
+		return errors.Join(err, rsArmAutoRelease(armCtx, env.Out, now, now.Add(a.For)))
 	})
 }
 
@@ -285,7 +291,7 @@ func restartReleaseMain(args []string) error {
 
 // rsClaimTTL is how long each write verb's presence claim lasts, where
 // presence's own default is 15 min. hold waits up to 5 min. release waits
-// up to 30 min for group 1 and up to 10 min for each of about 20 batches,
+// up to 30 min for group 1 and up to 5 min for each of about 10 batches,
 // and 6 h is also the default hold, after which the operator restores
 // every workload anyway.
 var rsClaimTTL = map[string]time.Duration{"hold": 30 * time.Minute, "release": 6 * time.Hour}

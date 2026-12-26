@@ -75,14 +75,30 @@ func rsAutoDue(m rsAutoMarker, nodes []rsNodeBoot, now time.Time) (bool, string)
 	return false, reason
 }
 
-// rsAutoRebooted says whether any node in the marker has a new boot ID.
+// rsAutoRebooted says whether any node in the marker has a new boot ID. A
+// node listed with no boot ID yet does not count.
 func rsAutoRebooted(m rsAutoMarker, nodes []rsNodeBoot) bool {
 	for _, n := range nodes {
-		if old, ok := m.BootIDs[n.Name]; ok && n.BootID != old {
+		if old, ok := m.BootIDs[n.Name]; ok && n.BootID != "" && n.BootID != old {
 			return true
 		}
 	}
 	return false
+}
+
+// rsAutoAllRebooted says whether every node in the marker is listed with a
+// new boot ID.
+func rsAutoAllRebooted(m rsAutoMarker, nodes []rsNodeBoot) bool {
+	now := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		now[n.Name] = n.BootID
+	}
+	for name, old := range m.BootIDs {
+		if id, ok := now[name]; !ok || id == "" || id == old {
+			return false
+		}
+	}
+	return len(m.BootIDs) > 0
 }
 
 // rsAutoLate names the first node in the marker that is not back, or "".
@@ -101,7 +117,7 @@ func rsAutoLate(m rsAutoMarker, nodes []rsNodeBoot) string {
 		switch {
 		case !ok:
 			return name + " is not in the cluster"
-		case n.BootID == m.BootIDs[name]:
+		case n.BootID == "" || n.BootID == m.BootIDs[name]:
 			return name + " has not booted since the hold"
 		case !n.Ready:
 			return name + " is not Ready"
@@ -223,11 +239,13 @@ func rsRemoveAutoMarker(path string) error {
 }
 
 // rsNextMarker is the marker a hold --auto-release leaves. A hold run
-// again while the marker is live only moves the end time: after the
-// restart the nodes have new boot IDs, and saving those would stop `auto`
-// from ever seeing the restart.
+// again while the marker is live and its restart is still under way only
+// moves the end time: once some nodes have new boot IDs, saving those
+// would stop `auto` from seeing the restart. A marker with no end time
+// (v0.79.0), or one whose nodes have all booted again, belongs to a
+// restart that is over, and keeping it would release the new hold at once.
 func rsNextMarker(old rsAutoMarker, ok bool, nodes []rsNodeBoot, now, until time.Time) rsAutoMarker {
-	if ok && old.rsLive(now) {
+	if ok && !old.Until.IsZero() && old.rsLive(now) && !rsAutoAllRebooted(old, nodes) {
 		old.Until = until.UTC()
 		return old
 	}
@@ -264,11 +282,14 @@ func rsArmAutoRelease(ctx context.Context, out io.Writer, now, until time.Time) 
 	return nil
 }
 
-// rsDisarmAutoRelease removes the marker.
-func rsDisarmAutoRelease() error {
+// rsDisarmAutoRelease removes the marker, and says so when there was one.
+func rsDisarmAutoRelease(out io.Writer) error {
 	path, err := rsAutoMarkerPath()
 	if err != nil {
 		return err
+	}
+	if _, ok, _ := rsReadAutoMarker(path); ok {
+		fmt.Fprintf(out, "Auto-release is off: this hold has no --auto-release, so %s is removed.\n", path)
 	}
 	return rsRemoveAutoMarker(path)
 }

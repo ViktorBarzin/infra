@@ -234,8 +234,9 @@ With `hold --auto-release`, nobody starts it: the devvm timer
 starts `release` once every node has a new boot ID and is Ready. Follow it
 with `journalctl -u homelab-restart-auto -f`. A release that fails runs
 again on the next tick, until the hold's end time removes the marker. A
-release you start by hand waits for the timer's, and the timer waits for
-yours: both take one lock in `~/.local/state/homelab/restart.lock`. Start it by hand only after a hold without
+release you start by hand while the timer's runs fails at once with
+"another homelab restart hold or release is running"; the timer waits for
+yours. Both take one lock in `~/.local/state/homelab/restart.lock`. Start it by hand only after a hold without
 `--auto-release`, when the watcher posts "every watched target is back", so
 the group 1 checks read fresh status, not the status from before the
 shutdown. It can run for over an hour: up to 30 min for group 1, then
@@ -383,6 +384,6 @@ night.
 4. When the log ends with `Every released workload is Ready.`, compare
    `homelab restart status` with the saved one and expire the silence.
 
-A batch that waits the full 10 min names its late workloads. Read them:
+A batch that waits the full 5 min names its late workloads. Read them:
 an app that waits for an app in a later batch needs a change to the
 release order, as Forgejo needed.

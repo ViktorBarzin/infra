@@ -55,16 +55,29 @@ func TestRestartAutoDue(t *testing.T) {
 // keeps the boot IDs from before the restart. A stale marker is replaced.
 func TestRestartAutoNextMarker(t *testing.T) {
 	held := time.Date(2026, 12, 26, 1, 0, 0, 0, time.UTC)
-	old := rsAutoMarker{HeldAt: held, Until: held.Add(6 * time.Hour), BootIDs: map[string]string{"k8s-master": "before"}}
+	old := rsAutoMarker{HeldAt: held, Until: held.Add(6 * time.Hour), BootIDs: map[string]string{"k8s-master": "before", "k8s-node1": "n1"}}
 	after := []rsNodeBoot{{"k8s-master", "after", true}}
+	midway := []rsNodeBoot{{"k8s-master", "after", true}, {"k8s-node1", "n1", false}}
 
-	again := rsNextMarker(old, true, after, held.Add(time.Hour), held.Add(9*time.Hour))
+	again := rsNextMarker(old, true, midway, held.Add(time.Hour), held.Add(9*time.Hour))
 	if again.BootIDs["k8s-master"] != "before" || !again.Until.Equal(held.Add(9*time.Hour)) || !again.HeldAt.Equal(held) {
-		t.Errorf("live marker: got %+v, want the old boot ids and held_at with the new end time", again)
+		t.Errorf("live marker mid-restart: got %+v, want the old boot ids and held_at with the new end time", again)
 	}
 	fresh := rsNextMarker(old, true, after, held.Add(7*time.Hour), held.Add(13*time.Hour))
 	if fresh.BootIDs["k8s-master"] != "after" || !fresh.HeldAt.Equal(held.Add(7*time.Hour)) {
 		t.Errorf("stale marker: got %+v, want a new marker with today's boot ids", fresh)
+	}
+	// Left by a restart that is over: every node booted again (a release that
+	// kept failing), or a v0.79.0 marker with no end time. Keeping its boot
+	// ids would release the new hold within a minute, before the shutdown.
+	two := rsAutoMarker{HeldAt: held, Until: held.Add(6 * time.Hour), BootIDs: map[string]string{"k8s-master": "m1", "k8s-node1": "n1"}}
+	bothBack := []rsNodeBoot{{"k8s-master", "m2", true}, {"k8s-node1", "n2", true}}
+	if m := rsNextMarker(two, true, bothBack, held.Add(time.Hour), held.Add(7*time.Hour)); m.BootIDs["k8s-node1"] != "n2" {
+		t.Errorf("marker of a finished restart: got %+v, want today's boot ids", m)
+	}
+	legacy := rsAutoMarker{HeldAt: held, BootIDs: map[string]string{"k8s-master": "before"}}
+	if m := rsNextMarker(legacy, true, after, held.Add(time.Hour), held.Add(7*time.Hour)); m.BootIDs["k8s-master"] != "after" || m.Until.IsZero() {
+		t.Errorf("v0.79.0 marker: got %+v, want today's boot ids and an end time", m)
 	}
 }
 
@@ -84,8 +97,8 @@ func TestRestartAutoNodes(t *testing.T) {
 	}
 }
 
-// A hand-run release and the timer's release must not run at once; the
-// second one waits (release.auto).
+// A hand-run release and the timer's release must not run at once: the
+// second one gets errRsBusy, which `auto` treats as "wait" (release.auto).
 func TestRestartLock(t *testing.T) {
 	t.Setenv("HOMELAB_RESTART_MARKER", t.TempDir()+"/state/restart-auto-release.json")
 	unlock, err := rsLock()
