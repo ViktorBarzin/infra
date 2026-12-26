@@ -110,6 +110,6 @@ For B GiB of objects of which C GiB change or are deleted each night:
 | Host `daily-backup` file copy on sda, 4 weekly generations, hardlinked | metadata only since 2026-12-05; the data PVC is skipped because the NFS copy below holds every object |
 | NFS `/srv/nfs/cloud-buckets` | B for `current/`, plus up to 7 C for the dated directories; up to 8 B if every object changes every night |
 | sda, `nfs-mirror` of the above | the same as NFS. A new dated directory is first hard-linked to sda's `current/`, so its objects are not copied again |
-| Synology, `offsite-sync-backup` | the same as NFS, sent as changed files, with the same hard-link step for a new dated directory |
+| Synology, `offsite-sync-backup` (a legacy name for the On-site copy job) | the same as NFS, sent as changed files, with the same hard-link step for a new dated directory |
 
 So each GiB in Garage costs roughly 3 to 4 GiB across the host, more for Buckets whose objects are rewritten often. Up to 8 copies of a changed object exist on NFS, and again on sda and the Synology. Each byte crosses to sda and to the Synology once: the night it lands in `current/`.

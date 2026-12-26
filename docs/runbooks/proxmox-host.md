@@ -121,7 +121,7 @@ The measurements and reasoning for each item sit next to its task in
 the playbook.
 
 The host-local bulk-copy units of the nightly chain (`nfs-mirror`,
-`daily-backup`, `offsite-sync-backup`, `t3-state-pull`, under `scripts/`,
+`daily-backup`, `offsite-sync-backup` (a legacy name for the On-site copy job), `t3-state-pull`, under `scripts/`,
 deployed by `.woodpecker/pve-scripts-sync.yml`, not this playbook) carry
 `MemoryHigh=4G` since 2026-12-12. Without it their page cache pushed guest
 RAM into swap: nfs-mirror's start on 2026-12-12 swapped 11.7 GiB out with

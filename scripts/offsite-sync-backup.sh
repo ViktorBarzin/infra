@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # offsite-sync-backup — Sync backups to Synology NAS
+# The name is a legacy one: the Synology is in Sofia with the R730, so this job
+# makes an On-site copy, not an Off-site copy. The script, unit, Pushgateway job
+# and alert names keep "offsite" so metric history and alerts carry on.
 # Deploy to PVE host at /usr/local/bin/offsite-sync-backup
 # Schedule: Daily 06:00 via systemd timer (After=daily-backup.service)
 #
@@ -103,7 +106,7 @@ if [ "${DAY_OF_MONTH}" -le 7 ] || [ -n "${FORCE_FULL}" ]; then
     # retained weeks are HARDLINKS and cost ~1x on sda. Without -H rsync breaks
     # every link in transit and each week lands on the Synology as an
     # INDEPENDENT FULL COPY (~4x). That silently filled /volume1 to 99% (103 GiB
-    # left, ~100 GiB/day) — the offsite leg was ~1 day from stopping. -H makes
+    # left, ~100 GiB/day) — the Synology leg was ~1 day from stopping. -H makes
     # rsync rebuild the link farm remotely, collapsing the 4 weeks back to ~1x.
     # Costs an in-memory inode map on the PVE host (267 GiB RAM — affordable).
     rsync -rltH --delete --chmod=Du=rwx,Dgo=rx,Fu=rw,Fog=r \
@@ -158,7 +161,7 @@ elif [ -s "${MANIFEST}" ]; then
     # f1-stream/replays-mp4: regenerable race media, excluded at the nfs-mirror
     # source since 2026-09-11 so it should never reach BACKUP_ROOT. Belt and
     # braces here for the same reason as anca-elements, and because 54G of it
-    # was already offsite when the exclude was written. tv/replays-mp4 is the
+    # was already on the Synology when the exclude was written. tv/replays-mp4 is the
     # same library after the project's rename to tv (2026-11-01). tv/recordings
     # is excluded at the nfs-mirror source too (2026-11-08); same belt here.
     #
@@ -195,9 +198,9 @@ fi
 # excluded from both legs — intentionally NOT backed up.
 #
 # nfs-ssd: as of 2026-06-01 this leg is ALSO immich-only. ollama (59G) and
-# llamacpp (26G) on the SSD were filling the offsite Synology (5.3T hit 97%)
+# llamacpp (26G) on the SSD were filling the Synology (5.3T hit 97%)
 # for re-pullable model blobs, so they're dropped — live copy stays on the
-# SSD, no offsite. The monthly --delete pass below reaps them from Synology
+# SSD, no Synology copy. The monthly --delete pass below reaps them from Synology
 # nfs-ssd/; a one-off direct delete cleared the bulk on 2026-06-01.
 #
 # Keep this aligned with /usr/local/bin/nfs-mirror's EXCLUDES. Both legs now
@@ -261,7 +264,7 @@ elif [ -s "${NFS_PENDING}" ]; then
             || { warn "nfs/ incremental failed"; STEP2_STATUS=1; }
     fi
 
-    # SSD NFS — immich-only (2026-06-01); ollama/llamacpp are live-only, no offsite.
+    # SSD NFS — immich-only (2026-06-01); ollama/llamacpp are live-only, no Synology copy.
     grep '^/srv/nfs-ssd/immich/' /tmp/nfs-changes-deduped | \
         while IFS= read -r f; do [ -f "$f" ] && echo "${f#/srv/nfs-ssd/}"; done \
         > /tmp/sync-nfs-ssd.list 2>/dev/null || true
@@ -304,7 +307,7 @@ fi
 # that mount does NOT exist (the dir is there, unmounted; node_exporter on the
 # PVE host exports no nfs4 filesystem at all), so the alert could never fire.
 # The volume reached 99% / 103 GiB free on 2026-08-06, ~1 day from stopping the
-# offsite leg, and the ONLY reason it surfaced was an unrelated navidrome PVC
+# Synology leg, and the ONLY reason it surfaced was an unrelated navidrome PVC
 # that happens to share /volume1 and gets scraped via kubelet_volume_stats.
 #
 # We already SSH to the Synology every run, so ask it directly and publish the

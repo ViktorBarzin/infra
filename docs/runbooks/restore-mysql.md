@@ -25,7 +25,7 @@ the gotchas in `mysql-major-upgrade.md`), so a restore rounds them.
 | `/srv/nfs/mysql-backup/grants_YYYY_MM_DD_HH_MM.sql.gz` | Users and grants (`SHOW CREATE USER` + `SHOW GRANTS`), CronJob `mysql-backup`, daily 00:30 UTC | 14 days |
 | `/srv/nfs/mysql-backup/per-db/<dbname>/dump_*.sql.gz` | Per-DB dumps with routines and events, same job and run | 14 days |
 | `/srv/nfs/mysql-backup/dump_YYYY_MM_DD_HH_MM.sql.gz` | Old full `--all-databases` dumps, written until 2026-11-02 (then a separate `mysql-backup-per-db` job made the per-DB files) | ages out by 2026-11-17 |
-| Synology `Backup/Viki/nfs/mysql-backup/` | Offsite mirror via inotify-tracked rsync | unlimited |
+| Synology `Backup/Viki/nfs/mysql-backup/` | On-site copy via inotify-tracked rsync | unlimited |
 
 Latest full dump is ~230MB compressed (~3GB uncompressed). Restore
 of a full dump into a fresh MySQL pod takes ~3 minutes.

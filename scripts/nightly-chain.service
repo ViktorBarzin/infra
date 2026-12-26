@@ -12,5 +12,5 @@ StandardError=journal
 SyslogIdentifier=nightly-chain
 # The chain only waits on Jobs and on the step units, which carry their own
 # IO class and timeouts. 12 h covers a 2 h lock wait plus the slowest night
-# seen (dumps up to ~80 min each, nfs-mirror, daily and offsite).
+# seen (dumps up to ~80 min each, nfs-mirror, daily and offsite-sync).
 TimeoutStartSec=12h

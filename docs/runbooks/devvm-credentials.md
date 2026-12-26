@@ -121,7 +121,8 @@ Copies of the deleted files were in the devvm-home backup generations
 (`/mnt/backup/devvm-home/`) and the retired vzdump images of VM 102
 (`/mnt/backup/vzdump/`) on the Proxmox host until 2026-11-22, when both were
 deleted from sda. The Synology copy of `/mnt/backup` keeps them until the next
-monthly full pass of `offsite-sync-backup` (days 1-7 of the month).
+monthly full pass of `offsite-sync-backup` (a legacy name for the On-site
+copy job; days 1-7 of the month).
 The server's own data has more copies on the host: MeshCentral's nightly
 autobackup zips in `/srv/nfs/meshcentral/meshcentral-backups` (the pod's
 backups volume), a stale 2026-04 copy of the data volume in
